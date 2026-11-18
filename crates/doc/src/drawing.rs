@@ -645,9 +645,13 @@ impl Drawing {
         }
     }
 
-    /// Whether `id` names an object a sheet shows: a view, a dimension or a balloon.
+    /// Whether `id` names an object a sheet shows: a view, a dimension, a balloon, a note or a revision tag.
     pub fn has_object(&self, id: u64) -> bool {
-        self.view(id).is_some() || self.dimension(id).is_some() || self.balloons.by_id(id).is_some() || self.notes.by_id(id).is_some()
+        self.view(id).is_some()
+            || self.dimension(id).is_some()
+            || self.balloons.by_id(id).is_some()
+            || self.notes.by_id(id).is_some()
+            || self.revisions.tags().iter().any(|tag| tag.id == id)
     }
 
     /// What is on sheet `id`: its views and the dimensions and balloons in them, and the images and authored sketches placed on it.

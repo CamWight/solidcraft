@@ -2,7 +2,7 @@
 //! sketching), timeline features and sketches (with the features that depend on them),
 //! construction planes and axes, bodies (a Remove feature from here on in the timeline), occurrences and
 //! components, canvases, point clouds and joints; or, with a drawing open, its views, dimensions,
-//! balloons and notes. `dry_run` reports what would go and what would fail without changing anything, so the UI
+//! balloons, notes and revision tags. `dry_run` reports what would go and what would fail without changing anything, so the UI
 //! can ask first.
 
 use std::collections::BTreeSet;
@@ -25,7 +25,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("selection.delete", "De
     .contract(&DELETE_CONTRACT)
     .output(output_schema_for::<SelectionDeleteResult>)
     .params(
-        "items?: [selection items]; components?, occurrences?, canvases?, point_clouds?, joints?: [ids or names]; dry_run?: bool → deleted, deleted_joints, would_fail, skipped (one undo step). With a drawing open, items are its views, dimensions and balloons ({type: drawing, drawing, object}); each view takes its dimensions and balloons with it; a view with views projected or cut from it is refused, naming them, unless they are in items or contents: delete takes them too → views, dimensions, balloons: [the ids that went]",
+        "items?: [selection items]; components?, occurrences?, canvases?, point_clouds?, joints?: [ids or names]; dry_run?: bool → deleted, deleted_joints, would_fail, skipped (one undo step). With a drawing open, items are its views, dimensions, balloons, notes and revision tags ({type: drawing, drawing, object}); each view takes its dimensions and balloons with it; a view with views projected or cut from it is refused, naming them, unless they are in items or contents: delete takes them too → views, dimensions, balloons, notes, tags: [the ids that went]",
     )];
 
 /// Run another command's body inside this one (so the whole delete is one undo step).
@@ -58,7 +58,7 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// Deletes the views, dimensions, balloons and notes `items` name in the drawing open, as one change: the
+/// Deletes the views, dimensions, balloons, notes and revision tags `items` name in the drawing open, as one change: the
 /// record's removal ([`solidcraft_doc::drawing::Drawing::remove_objects`]), with no model evaluated.
 fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value> {
     let cmd = "selection.delete";
@@ -68,7 +68,7 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
     }
     let with_projected = super::drawing_sheet::contents_delete(cmd, p, "a view goes with the views projected or cut from it")?;
     let open = s.drawing(cmd)?.clone();
-    let (mut views, mut dimensions, mut balloons, mut notes) = (BTreeSet::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut views, mut dimensions, mut balloons, mut notes, mut tags) = (BTreeSet::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for item in items {
         let Sel::Drawing { drawing, object } = item else { return Err(model()) };
         if *drawing != open.id {
@@ -82,11 +82,13 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
             balloons.push(*object);
         } else if open.notes.by_id(*object).is_some() {
             notes.push(*object);
+        } else if open.revisions.tags().iter().any(|tag| tag.id == *object) {
+            tags.push(*object);
         } else {
-            return Err(bad(cmd, format!("the drawing open has no view, dimension, balloon or note {}", ids::encode(*object))));
+            return Err(bad(cmd, format!("the drawing open has no view, dimension, balloon, note or revision tag {}", ids::encode(*object))));
         }
     }
-    if views.is_empty() && dimensions.is_empty() && balloons.is_empty() && notes.is_empty() {
+    if views.is_empty() && dimensions.is_empty() && balloons.is_empty() && notes.is_empty() && tags.is_empty() {
         return Err(bad(cmd, "nothing to delete"));
     }
     let all = open.with_projected(&views);
@@ -108,6 +110,9 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
     gone.notes.extend(notes);
     gone.notes.sort_unstable();
     gone.notes.dedup();
+    gone.tags.extend(tags);
+    gone.tags.sort_unstable();
+    gone.tags.dedup();
     s.edit_drawing(cmd, |d| {
         d.remove_objects(&gone);
         Ok(())
@@ -115,7 +120,7 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
     let listed = |objects: &[u64]| objects.iter().map(|id| ids::encode(*id)).collect::<Vec<_>>();
     let (views, dimensions, balloons) = (listed(&gone.views), listed(&gone.dimensions), listed(&gone.balloons));
     Ok(
-        json!({ "deleted": [], "deleted_joints": [], "would_fail": [], "skipped": [], "views": views, "dimensions": dimensions, "balloons": balloons, "notes": listed(&gone.notes) }),
+        json!({ "deleted": [], "deleted_joints": [], "would_fail": [], "skipped": [], "views": views, "dimensions": dimensions, "balloons": balloons, "notes": listed(&gone.notes), "tags": listed(&gone.tags) }),
     )
 }
 
@@ -672,6 +677,31 @@ mod tests {
         json!(ids_of.iter().map(|id| ids::encode(*id)).collect::<Vec<_>>())
     }
 
+    /// A revision tag is selected and deleted like a note: by its id, in one undo step that brings
+    /// it back; a dry run lists it and changes nothing. Its revision row stays.
+    #[test]
+    fn a_selected_revision_tag_is_deleted_in_one_undo_step() {
+        let (mut s, [front, ..], _, _, drawing) = sheet_objects();
+        let row = run(&mut s, "drawing.revision.add", json!({}))["row"].clone();
+        let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+        let tag = run(&mut s, "drawing.revision.tag.add", json!({"row": row, "sheet": sheet, "at": [200.0, 40.0]}))["tag"].clone();
+        let tag = ids::decode(tag.as_str().unwrap()).unwrap();
+        run(&mut s, "select.set", json!({"items": [item(drawing, tag)]}));
+        assert_eq!(s.selection, [Sel::Drawing { drawing, object: tag }]);
+        let record = s.drawing("test").unwrap().clone();
+        let (doc, steps) = (s.doc.clone(), s.undo.len());
+        let said = run(&mut s, "selection.delete", json!({"items": [item(drawing, tag)], "dry_run": true}));
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.doc) && s.undo.len() == steps, "a dry run changes nothing");
+        let reply = run(&mut s, "selection.delete", json!({"items": [item(drawing, tag)]}));
+        assert_eq!(said, reply);
+        assert_eq!((&reply["tags"], &reply["views"]), (&listed(&[tag]), &json!([])), "{reply}");
+        assert_eq!(s.undo.len(), steps + 1);
+        let d = s.drawing("test").unwrap();
+        assert!(d.revisions.tags().is_empty() && d.revisions.rows().len() == 1 && d.view(front).is_some());
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.drawing("test").unwrap(), &record);
+    }
+
     /// A view goes with its dimensions and balloons and the views made from it, its pictorial view
     /// too, as one undo step that brings all back. A dry run says the same and changes nothing, and
     /// the selection is cleared only by the real delete.
@@ -811,8 +841,8 @@ mod tests {
         let before = s.drawing("test").unwrap().clone();
         let good = item(drawing, front);
         for (p, says) in [
-            (json!({"items": [good, item(drawing, 99)]}), "no view, dimension, balloon or note"),
-            (json!({"items": [good, item(drawing, sheet)]}), "no view, dimension, balloon or note"),
+            (json!({"items": [good, item(drawing, 99)]}), "no view, dimension, balloon, note or revision tag"),
+            (json!({"items": [good, item(drawing, sheet)]}), "no view, dimension, balloon, note or revision tag"),
             (json!({"items": [good, item(99, front)]}), "isn't the drawing open"),
             (json!({"items": [good, {"type": "body", "name": "Block"}]}), "a drawing is open"),
             (json!({"items": [{"type": "feature", "id": 1}]}), "a drawing is open"),
