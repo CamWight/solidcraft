@@ -27,6 +27,7 @@ pub(super) enum Tool {
     Dimension(Option<u64>),
     Note(Option<u64>),
     PartsList(Option<u64>),
+    RevisionTag(Option<u64>),
 }
 
 impl Tool {
@@ -38,6 +39,7 @@ impl Tool {
             "drawing.dimension" => Some(Self::Dimension(None)),
             "drawing.note" => Some(Self::Note(None)),
             "drawing.parts_list" => Some(Self::PartsList(None)),
+            "drawing.revision.tag.add.planned" => Some(Self::RevisionTag(None)),
             _ => None,
         }
     }
@@ -50,6 +52,7 @@ impl Tool {
             Self::Dimension(_) => tr("ui.drawing_panel.dimension"),
             Self::Note(_) => tr("ui.drawing_panel.note"),
             Self::PartsList(_) => tr("ui.drawing_panel.parts_list"),
+            Self::RevisionTag(_) => tr("ui.drawing_panel.revision_tag"),
         }
     }
 }
@@ -117,7 +120,7 @@ pub(super) fn tool_body(app: &SolveApp, ui: &mut egui::Ui, tool: Tool) {
         Tool::Base | Tool::Projected => base_view(ui, &app.session.doc.name, tool == Tool::Projected),
         Tool::Edit(_) => {}
         Tool::Dimension(selected) => dimension(ui, drawing, sheet, selected),
-        Tool::Note(_) => {}
+        Tool::Note(_) | Tool::RevisionTag(_) => {}
         Tool::PartsList(table) => parts_list(ui, drawing, sheet, table, &app.session.doc.name),
     }
 }

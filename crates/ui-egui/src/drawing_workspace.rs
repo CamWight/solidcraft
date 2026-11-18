@@ -17,6 +17,7 @@ mod first_sheet;
 pub(crate) mod note;
 mod panels;
 pub(crate) mod placement;
+pub(crate) mod revision_tag;
 
 use panels::Tool;
 
@@ -29,6 +30,7 @@ pub struct State {
     options: Option<Tool>,
     placement: Option<placement::Placement>,
     note: Option<note::Draft>,
+    revision_tag: Option<revision_tag::Draft>,
     view_edit: Option<panels::ViewEdit>,
     dimension: Option<dimension::Draft>,
     add_sheet: Option<panels::AddSheet>,
@@ -70,6 +72,7 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.options = None;
         app.drawing_workspace.placement = None;
         app.drawing_workspace.note = None;
+        app.drawing_workspace.revision_tag = None;
         app.drawing_workspace.view_edit = None;
         app.drawing_workspace.dimension = None;
         app.drawing_workspace.add_sheet = None;
@@ -120,6 +123,15 @@ pub(crate) fn placing_dimension(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::Dimension(None))
 }
 
+pub(crate) fn placing_revision_tag(app: &SolveApp) -> bool {
+    app.drawing_workspace.options == Some(Tool::RevisionTag(None))
+}
+
+/// Whether a click on the sheet places something, so it selects and drags nothing.
+pub(crate) fn placing(app: &SolveApp) -> bool {
+    placing_view(app) || placing_note(app) || placing_dimension(app) || placing_revision_tag(app)
+}
+
 pub fn can_open_options(id: &str) -> bool {
     Tool::for_command(id).is_some() || matches!(id, "drawing.sheet.add" | "drawing.sheet.set")
 }
@@ -136,6 +148,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.options = None;
     app.drawing_workspace.placement = None;
     app.drawing_workspace.note = None;
+    app.drawing_workspace.revision_tag = None;
     app.drawing_workspace.view_edit = None;
     app.drawing_workspace.dimension = None;
     app.drawing_workspace.add_sheet = None;
@@ -175,6 +188,7 @@ pub(super) fn edit_object(app: &mut SolveApp, kind: &str, object: u64) {
         "view" => Tool::Edit(Some(object)),
         "dimension" => Tool::Dimension(Some(object)),
         "note" => Tool::Note(Some(object)),
+        "revision_tag" => Tool::RevisionTag(Some(object)),
         "parts_list" => Tool::PartsList(Some(object)),
         _ => return,
     };
@@ -843,6 +857,8 @@ fn panel_fields(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
     } else if let Some(Tool::Note(selected)) = app.drawing_workspace.options {
         note::editor(app, ui, selected);
+    } else if let Some(Tool::RevisionTag(selected)) = app.drawing_workspace.options {
+        revision_tag::panel(app, ui, selected);
     } else if let Some(Tool::Edit(view)) = app.drawing_workspace.options {
         if panels::view_editor(app, ui, view) {
             close_panel(app);

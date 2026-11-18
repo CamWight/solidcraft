@@ -60,6 +60,162 @@ fn dimension_tool_places_a_view_edge_length() {
     assert!((placed.offset_mm.abs() - 12.0).abs() < 0.75, "offset was {} mm", placed.offset_mm);
 }
 
+/// Where paper millimetres `x`, `y` of the plate's A3 sheet are on screen.
+fn screen_of(x: f64, y: f64) -> [f32; 2] {
+    let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+    [paper.left() + paper.width() * (x / 420.0) as f32, paper.bottom() - paper.height() * (y / 297.0) as f32]
+}
+
+/// The plate sheet with two revision rows: the harness and the rows' ids, the oldest first.
+fn revised_sheet() -> (Harness, [u64; 2]) {
+    let (mut h, _) = plate_sheet();
+    let mut row = || {
+        let added = h.app.run("drawing.revision.add", json!({})).unwrap();
+        solidcraft_engine::doc::ids::decode(added["row"].as_str().unwrap()).unwrap()
+    };
+    let rows = [row(), row()];
+    settle(&mut h);
+    (h, rows)
+}
+
+fn tags(h: &Harness) -> Vec<solidcraft_engine::geom::revision::Tag> {
+    h.app.session.drawing("drawing.inspect").unwrap().revisions.tags().to_vec()
+}
+
+/// A tag added by command at paper millimetres `at`, bound to row `row`, with the sheet drawn again.
+fn tag_at(h: &mut Harness, row: u64, at: [f64; 2]) {
+    let encode = solidcraft_engine::doc::ids::encode;
+    let sheet = encode(active_sheet(&h.app).unwrap());
+    h.app.run("drawing.revision.tag.add", json!({"row": encode(row), "sheet": sheet, "at": at})).unwrap();
+    settle(h);
+}
+
+/// Revision Tag stays on: each click places a tag for the drawing's newest revision on the active
+/// sheet, where it was clicked, each its own undo step, until Esc ends it. The tag is then hovered
+/// as a revision tag.
+#[test]
+fn revision_tag_tool_places_the_newest_revision_until_escape() {
+    let (mut h, [_, newest]) = revised_sheet();
+    h.app.ui.tab = "DRAWING REVIEW".into();
+    h.frames(4);
+    h.step(&json!({"click": {"handle": "button:drawing.revision.tag.add.planned"}})).unwrap();
+    h.frames(4);
+    assert!(crate::drawing_workspace::placing_revision_tag(&h.app));
+    let sheet = active_sheet(&h.app).unwrap();
+    let steps = h.app.session.undo.len();
+    for (n, [x, y]) in [[300.0, 200.0], [60.0, 250.0]].into_iter().enumerate() {
+        // Apart from the click before, so egui reads no double-click.
+        h.frames(30);
+        h.step(&json!({"click": screen_of(x, y)})).unwrap();
+        let placed = tags(&h);
+        assert_eq!(placed.len(), n + 1, "{placed:?}");
+        let tag = &placed[n];
+        assert_eq!((tag.row, tag.sheet, tag.size_mm, tag.text.as_deref()), (newest, sheet, 8.3, None));
+        assert!((tag.at[0] - x).abs() < 1.0 && (tag.at[1] - y).abs() < 1.0, "{:?}", tag.at);
+        assert_eq!(h.app.session.undo.len(), steps + n + 1, "one undo step each");
+    }
+    h.step(&json!({"key": "Escape"})).unwrap();
+    assert!(!crate::drawing_workspace::placing_revision_tag(&h.app));
+    h.frames(30);
+    h.step(&json!({"click": screen_of(200.0, 60.0)})).unwrap();
+    assert_eq!(tags(&h).len(), 2, "Esc ended the tool");
+    settle(&mut h);
+    h.step(&json!({"move": screen_of(300.0, 200.0)})).unwrap();
+    assert_eq!(page(&mut h)["hover"]["kind"], "revision_tag");
+}
+
+/// With no revision row, the tool says so and a click places nothing.
+#[test]
+fn revision_tag_tool_says_when_the_drawing_has_no_revision() {
+    let (mut h, _) = plate_sheet();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.revision.tag.add.planned"));
+    h.frames(4);
+    assert!(h.widget(solidcraft_ui_text::tr("ui.drawing_revision_tag.no_revision")).is_some());
+    let (doc, steps) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    h.step(&json!({"click": screen_of(300.0, 200.0)})).unwrap();
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (doc, steps));
+}
+
+/// A double-click on a tag opens its panel. OK runs one edit with what changed: a text, then the
+/// text emptied (the tag shows its revision again); a size the record refuses changes nothing.
+#[test]
+fn double_clicking_a_revision_tag_opens_its_panel_and_ok_edits_it() {
+    let (mut h, [_, newest]) = revised_sheet();
+    tag_at(&mut h, newest, [300.0, 200.0]);
+    let at = screen_of(300.0, 200.0);
+    let open = |h: &mut Harness| {
+        // Clear of the clicks before, so egui reads two clicks, not three.
+        h.frames(60);
+        h.step(&json!({"click": at, "double": true})).unwrap();
+        h.frames(3);
+        assert_eq!(crate::drawing_workspace::inspector_title(&h.app), solidcraft_ui_text::tr("ui.drawing_panel.revision_tag"));
+    };
+    let field = |h: &mut Harness, name: &str, keys: usize, text: &str| {
+        let centre = crate::scenario::rect_of(&format!("drawing:revision_tag:{name}")).unwrap().center();
+        h.step(&json!({"click": [centre.x, centre.y]})).unwrap();
+        for _ in 0..keys {
+            h.step(&json!({"key": "Backspace"})).unwrap();
+        }
+        if !text.is_empty() {
+            h.step(&json!({"text": text})).unwrap();
+        }
+        h.step(&json!({"widget": solidcraft_ui_text::tr("ui.heading_ok")})).unwrap();
+        h.frames(2);
+    };
+    let steps = h.app.session.undo.len();
+    open(&mut h);
+    field(&mut h, "text", 0, "A1");
+    assert_eq!(tags(&h)[0].text.as_deref(), Some("A1"));
+    assert_eq!(h.app.session.undo.len(), steps + 1);
+    open(&mut h);
+    field(&mut h, "text", 4, "");
+    assert_eq!(tags(&h)[0].text, None, "an empty text shows the revision again");
+    assert_eq!(h.app.session.undo.len(), steps + 2);
+    open(&mut h);
+    field(&mut h, "size", 6, "60");
+    assert_eq!((tags(&h)[0].size_mm, h.app.session.undo.len()), (8.3, steps + 2), "a side over 50 mm is refused");
+}
+
+/// One double-click on empty paper with the tool on places one tag, not one for each click.
+#[test]
+fn a_double_click_with_the_tag_tool_on_places_one_tag() {
+    let (mut h, _) = revised_sheet();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.revision.tag.add.planned"));
+    h.frames(4);
+    let [x, y] = screen_of(300.0, 200.0);
+    let at = egui::pos2(x, y);
+    h.app.synthetic.push(egui::Event::PointerMoved(at));
+    h.frame();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.app.synthetic.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.frame();
+        }
+    }
+    h.frames(4);
+    assert_eq!(tags(&h).len(), 1);
+}
+
+/// A tag's Browser row opens the same panel as a double-click on the sheet.
+#[test]
+fn the_revision_tag_browser_row_opens_its_panel() {
+    let (mut h, [_, newest]) = revised_sheet();
+    h.app.ui.show_browser = true;
+    tag_at(&mut h, newest, [300.0, 200.0]);
+    h.frames(6);
+    let label = solidcraft_ui_text::format("ui.drawing_browser_revision_tag", &[("number", "1")]);
+    let row = format!("row:{label}");
+    assert!(crate::scenario::handle_at(&row).is_some(), "the Browser shows {row}");
+    h.step(&json!({"click": {"handle": row}, "double": true})).unwrap();
+    h.frames(3);
+    assert_eq!(crate::drawing_workspace::inspector_title(&h.app), solidcraft_ui_text::tr("ui.drawing_panel.revision_tag"));
+}
+
 /// Frames until no view or dimension is waiting to be drawn.
 fn settle(h: &mut Harness) {
     for _ in 0..5_000 {
