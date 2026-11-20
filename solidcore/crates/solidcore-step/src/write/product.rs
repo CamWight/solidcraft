@@ -12,6 +12,7 @@
 //!
 //! [`products`] writes products and assemblies, [`bodies`] the bodies of one part, and
 //! [`solidcore_bodies`] solidcore bodies (`solidcore_ops::Body`) as one part, in one call.
+//! [`validated`] writes products with each part's geometric validation properties ([`Figures`]).
 //!
 //! Origin: moved from SolidCraft's STEP export adapter (MIT OR Apache-2.0) with its history
 //! (RFC 0003, 1.7).
@@ -59,6 +60,41 @@ pub struct ExportProduct<'a> {
     pub bodies: Vec<ExportBody<'a>>,
     /// (child product index, rigid placement in this product, column-major 4×4, occurrence name).
     pub children: Vec<(usize, [[f64; 4]; 4], String)>,
+}
+
+/// A part's solids as its validation properties state them (CAx-IF GVP 4.6, §4.7): their total
+/// volume (mm³) and surface area (mm²), and their centre (mm, weighted by volume).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SolidFigures {
+    /// The solids' total volume, mm³.
+    pub volume: f64,
+    /// The solids' total surface area, mm².
+    pub area: f64,
+    /// The solids' centre, mm.
+    pub centre: [f64; 3],
+}
+
+/// A part's sheets (its independent surfaces) as its validation properties state them (GVP 4.6,
+/// §4.8): their total area (mm²) and their centre (mm, weighted by area).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SheetFigures {
+    /// The sheets' total area, mm².
+    pub area: f64,
+    /// The sheets' centre, mm.
+    pub centre: [f64; 3],
+}
+
+/// A part's geometric validation properties: the figures a receiving system measures the part's
+/// bodies against (CAx-IF Recommended Practices for Geometric and Assembly Validation
+/// Properties 4.6). Solids and sheets are stated apart (§4.6). A set is written only when its
+/// numbers are finite and its volume and area positive: a figure that is not a measure would
+/// make a receiver report a good import as bad.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Figures {
+    /// The part's solids, when it has any.
+    pub solids: Option<SolidFigures>,
+    /// The part's sheets, when it has any.
+    pub sheets: Option<SheetFigures>,
 }
 
 /// STEP text with the exact correspondence from input faces to written entities.
@@ -209,6 +245,19 @@ pub fn products(products: &[ExportProduct], root: usize, header: &Header) -> Res
 ///
 /// As [`products`].
 pub fn products_with_face_ids(products: &[ExportProduct], root: usize, header: &Header) -> Result<Exported> {
+    validated(products, &[], root, header)
+}
+
+/// [`products_with_face_ids`] with each part's geometric validation properties: `figures` is
+/// indexed as `products`, and a product past its end, or with [`Figures::default`], states none.
+/// They are written after every body (so a file's body and face ids are the same with them or
+/// without), on the part's product definition shape (GVP §4.4), and the file then names the
+/// practice in its `FILE_DESCRIPTION` (§3).
+///
+/// # Errors
+///
+/// As [`products`].
+pub fn validated(products: &[ExportProduct], figures: &[Figures], root: usize, header: &Header) -> Result<Exported> {
     if products.is_empty() || root >= products.len() {
         return Err(ExportError::Nothing);
     }
@@ -302,6 +351,7 @@ pub fn products_with_face_ids(products: &[ExportProduct], root: usize, header: &
         }
     }
     let mut pd = vec![0u64; products.len()];
+    let mut shapes = vec![0u64; products.len()];
     let mut shape_rep = vec![0u64; products.len()];
     let mut product_ids = Vec::new();
     let mut styled = Vec::new();
@@ -313,6 +363,9 @@ pub fn products_with_face_ids(products: &[ExportProduct], root: usize, header: &
         let pdf = w.add_distinct("PRODUCT_DEFINITION_FORMATION", &[s(""), s(""), r(prod)]);
         let d = w.add_distinct("PRODUCT_DEFINITION", &[s("design"), s(""), r(pdf), r(pdctx)]);
         let pds = w.add_distinct("PRODUCT_DEFINITION_SHAPE", &[s(""), s(""), r(d)]);
+        if let Some(slot) = shapes.get_mut(pi) {
+            *slot = pds;
+        }
         let mut items = vec![origin];
         items.extend(placements.get(pi).into_iter().flatten().copied());
         let srep = w.add_distinct("SHAPE_REPRESENTATION", &[s(&name), refs(&items), r(ctx)]);
@@ -414,10 +467,12 @@ pub fn products_with_face_ids(products: &[ExportProduct], root: usize, header: &
     if !styled.is_empty() {
         w.add_distinct("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION", &[s(""), refs(&styled), r(ctx)]);
     }
+    let stated = validation(&mut w, &reached, figures, &shapes, mm, ctx);
 
     let mut text = String::new();
     text.push_str("ISO-10303-21;\nHEADER;\n");
-    let _ = writeln!(text, "FILE_DESCRIPTION(({}),'2;1');", string(&header.description));
+    let practice = if stated { format!(",{}", string(GVP_PRACTICE)) } else { String::new() };
+    let _ = writeln!(text, "FILE_DESCRIPTION(({}{practice}),'2;1');", string(&header.description));
     let _ = writeln!(
         text,
         "FILE_NAME({},{},({}),({}),{},{},'');",
@@ -458,6 +513,65 @@ fn context(w: &mut Writer, units: [u64; 3], uncertainty: f64, number: usize) -> 
         ("GLOBAL_UNIT_ASSIGNED_CONTEXT", vec![refs(&units)]),
         ("REPRESENTATION_CONTEXT", vec![s(&format!("Context #{number}")), s("3D Context with UNIT and UNCERTAINTY")]),
     ])
+}
+
+/// The practice a file with validation properties names in its `FILE_DESCRIPTION` (GVP §3).
+const GVP_PRACTICE: &str = "CAx-IF Rec.Pracs.---Geometric and Assembly Validation Properties---4.6---2023-04-21";
+
+/// Each reached product's validation properties ([`Figures`]), as one combined representation in
+/// the file's context `ctx` (GVP §4.12): its solids' volume, surface area and centre (§4.7) and
+/// its sheets' area and centre (§4.8), on its product definition shape (`shapes`, by product).
+/// The area and volume units, of the millimetre `mm`, are written once each, when a figure needs
+/// them. Whether any property was written.
+fn validation(w: &mut Writer, reached: &[(usize, &ExportProduct)], figures: &[Figures], shapes: &[u64], mm: u64, ctx: u64) -> bool {
+    let finite = |v: &[f64]| v.iter().all(|x| x.is_finite());
+    let (mut area_unit, mut volume_unit) = (None, None);
+    let mut stated = false;
+    for &(pi, p) in reached {
+        let (Some(f), Some(&shape)) = (figures.get(pi), shapes.get(pi)) else { continue };
+        let solids = f.solids.filter(|x| finite(&[x.volume, x.area]) && finite(&x.centre) && x.volume > 0.0 && x.area > 0.0);
+        let sheets = f.sheets.filter(|x| x.area.is_finite() && finite(&x.centre) && x.area > 0.0);
+        let mut items = Vec::new();
+        if let Some(x) = solids {
+            let volume = *volume_unit.get_or_insert_with(|| unit(w, mm, "VOLUME_UNIT", 3.0, "CUBIC MILLIMETRE"));
+            let area = *area_unit.get_or_insert_with(|| unit(w, mm, "AREA_UNIT", 2.0, "SQUARE MILLIMETRE"));
+            items.push(measure(w, "volume measure", "VOLUME_MEASURE", x.volume, volume));
+            items.push(measure(w, "surface area measure", "AREA_MEASURE", x.area, area));
+            items.push(point(w, "centre point", x.centre));
+        }
+        if let Some(x) = sheets {
+            let area = *area_unit.get_or_insert_with(|| unit(w, mm, "AREA_UNIT", 2.0, "SQUARE MILLIMETRE"));
+            items.push(measure(w, "independent surface area measure", "AREA_MEASURE", x.area, area));
+            items.push(point(w, "surface centre point", x.centre));
+        }
+        if items.is_empty() {
+            continue;
+        }
+        let property = w.add_distinct("PROPERTY_DEFINITION", &[s("geometric validation property"), s(&product_name(p)), r(shape)]);
+        let rep = w.add_distinct("REPRESENTATION", &[s(""), refs(&items), r(ctx)]);
+        w.add_distinct("PROPERTY_DEFINITION_REPRESENTATION", &[r(property), r(rep)]);
+        stated = true;
+    }
+    stated
+}
+
+/// An area or volume unit (`kind`) of the millimetre `mm` to `exponent`, named `name`, as the User
+/// Defined Attributes practice (1.8, Annex C.4.2) writes one for AP242.
+fn unit(w: &mut Writer, mm: u64, kind: &str, exponent: f64, name: &str) -> u64 {
+    let element = w.add_distinct("DERIVED_UNIT_ELEMENT", &[r(mm), Param::Real(exponent)]);
+    let unit = w.add_distinct(kind, &[refs(&[element])]);
+    w.add_distinct("NAME_ATTRIBUTE", &[s(name), r(unit)]);
+    unit
+}
+
+/// A validation measure: `value` as a `kind` (`AREA_MEASURE`, `VOLUME_MEASURE`) in `unit`.
+fn measure(w: &mut Writer, name: &str, kind: &str, value: f64, unit: u64) -> u64 {
+    w.add_distinct("MEASURE_REPRESENTATION_ITEM", &[s(name), Param::Typed(kind.into(), vec![Param::Real(value)]), r(unit)])
+}
+
+/// A validation point: an entity of its own, not shared with the geometry's points.
+fn point(w: &mut Writer, name: &str, at: [f64; 3]) -> u64 {
+    w.add_distinct("CARTESIAN_POINT", &[s(name), Param::List(at.iter().map(|x| Param::Real(*x)).collect())])
 }
 
 /// A product's name as written: `Part` when it is blank.
@@ -717,6 +831,112 @@ mod tests {
         };
         let text = solidcore_bodies(&[("Block", &bx)], &header).unwrap();
         assert!(text.contains("FILE_DESCRIPTION(('d'),'2;1');\nFILE_NAME('f.step','2026-11-12T00:00:00',('a'),('o'),'p','s','');\n"), "{text}");
+    }
+
+    /// Each part's figures are its geometric validation properties (CAx-IF GVP 4.6): one combined
+    /// representation on its product definition shape, in the file's context, its solids' volume,
+    /// area and centre and its sheets' area and centre under the practice's names, in square and
+    /// cubic millimetres (UDA 1.8, Annex C.4.2) written once each, and the practice named in
+    /// FILE_DESCRIPTION. A part placed twice states them once; a part with no figures, or with
+    /// figures that are not a measure, states none; a file with none is as it was; and the bodies'
+    /// entities are the same with them or without.
+    #[test]
+    fn a_parts_validation_properties_are_one_combined_representation() {
+        let record = box_record();
+        let list = [
+            ExportProduct {
+                name: "Root".into(),
+                bodies: vec![body("A", &record)],
+                children: vec![(1, IDENTITY, String::new()), (2, IDENTITY, String::new()), (1, IDENTITY, String::new())],
+            },
+            ExportProduct { name: "Plate".into(), bodies: vec![body("B", &record)], children: vec![] },
+            ExportProduct { name: "Bad".into(), bodies: vec![body("C", &record)], children: vec![] },
+        ];
+        let solid = SolidFigures { volume: 6.0, area: 22.0, centre: [0.5, 1.0, 1.5] };
+        let sheet = SheetFigures { area: 2.5, centre: [0.25, 0.5, 3.0] };
+        let bad = Figures { solids: Some(SolidFigures { volume: f64::NAN, ..solid }), sheets: Some(SheetFigures { area: 0.0, ..sheet }) };
+        let figures = [Figures { solids: Some(solid), sheets: None }, Figures { solids: Some(solid), sheets: Some(sheet) }, bad];
+        let header = Header::default();
+        let plain = products_with_face_ids(&list, 0, &header).unwrap();
+        let with = validated(&list, &figures, 0, &header).unwrap();
+        // None stated: the file as it was.
+        assert_eq!(validated(&list, &[Figures::default(); 3], 0, &header).unwrap(), plain);
+        assert_eq!(validated(&list, &[], 0, &header).unwrap(), plain);
+        // Stated: the bodies' entities first, as they were, and the same face ids.
+        let data = |t: &str| t.split_once("DATA;\n").unwrap().1.to_string();
+        let before = data(&plain.text);
+        assert!(data(&with.text).starts_with(before.trim_end_matches("ENDSEC;\nEND-ISO-10303-21;\n")), "{}", with.text);
+        assert_eq!(with.face_ids, plain.face_ids);
+        let ex = p21::parse(&with.text).unwrap();
+        assert_eq!(ex.header.descriptions, ["", GVP_PRACTICE]);
+        assert!(!plain.text.contains("Validation Properties"), "{}", plain.text);
+        fn of<'a>(ex: &'a p21::Exchange, name: &'a str) -> impl Iterator<Item = (&'a u64, &'a p21::Entity)> + 'a {
+            ex.entities.iter().filter(move |(_, e)| e.name() == name)
+        }
+        let at = |p: &p21::Param| -> &p21::Entity { ex.get(p.as_ref_id().unwrap()).unwrap() };
+        // The units: square and cubic millimetres, once each.
+        let mm = ex.entities.iter().find(|(_, e)| e.has("LENGTH_UNIT")).map(|(id, _)| *id).unwrap();
+        let mut units = std::collections::BTreeMap::new();
+        for kind in ["AREA_UNIT", "VOLUME_UNIT"] {
+            let found: Vec<_> = of(&ex, kind).collect();
+            assert_eq!(found.len(), 1, "{kind}: {}", with.text);
+            let (id, u) = found[0];
+            let element = at(&u.params()[0].as_list().unwrap()[0]);
+            assert_eq!(element.name(), "DERIVED_UNIT_ELEMENT");
+            assert_eq!(element.params()[0].as_ref_id(), Some(mm));
+            units.insert(kind, (*id, element.params()[1].as_f64().unwrap()));
+        }
+        assert_eq!(units["AREA_UNIT"].1, 2.0);
+        assert_eq!(units["VOLUME_UNIT"].1, 3.0);
+        let named: Vec<(&str, u64)> =
+            of(&ex, "NAME_ATTRIBUTE").map(|(_, e)| (e.params()[0].as_str().unwrap(), e.params()[1].as_ref_id().unwrap())).collect();
+        assert!(named.contains(&("SQUARE MILLIMETRE", units["AREA_UNIT"].0)) && named.contains(&("CUBIC MILLIMETRE", units["VOLUME_UNIT"].0)));
+        // One property per part with figures, on its product definition shape, named after it.
+        let context = of(&ex, "SHAPE_REPRESENTATION").next().unwrap().1.params()[2].as_ref_id();
+        let mut parts = std::collections::BTreeMap::new();
+        for (id, pd) in of(&ex, "PROPERTY_DEFINITION") {
+            let p = pd.params();
+            assert_eq!(p[0].as_str(), Some("geometric validation property"));
+            let shape = at(&p[2]);
+            assert_eq!(shape.name(), "PRODUCT_DEFINITION_SHAPE");
+            assert_eq!(at(&shape.params()[2]).name(), "PRODUCT_DEFINITION", "on the part, not an occurrence");
+            let (_, pdr) = of(&ex, "PROPERTY_DEFINITION_REPRESENTATION").find(|(_, e)| e.params()[0].as_ref_id() == Some(*id)).unwrap();
+            let rep = at(&pdr.params()[1]);
+            assert_eq!(rep.name(), "REPRESENTATION");
+            assert_eq!(rep.params()[0].as_str(), Some(""), "a combined representation has no name");
+            assert_eq!(rep.params()[2].as_ref_id(), context);
+            let items: Vec<String> = rep.params()[1]
+                .as_list()
+                .unwrap()
+                .iter()
+                .map(|i| {
+                    let item = at(i);
+                    let p = item.params();
+                    match item.name() {
+                        "MEASURE_REPRESENTATION_ITEM" => {
+                            let p21::Param::Typed(kind, v) = &p[1] else { panic!("{p:?}") };
+                            let unit = if kind == "AREA_MEASURE" { units["AREA_UNIT"].0 } else { units["VOLUME_UNIT"].0 };
+                            assert_eq!(p[2].as_ref_id(), Some(unit), "{kind}");
+                            format!("{} {kind} {}", p[0].as_str().unwrap(), v[0].as_f64().unwrap())
+                        }
+                        "CARTESIAN_POINT" => {
+                            let c: Vec<f64> = p[1].as_list().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+                            format!("{} {c:?}", p[0].as_str().unwrap())
+                        }
+                        other => panic!("{other}"),
+                    }
+                })
+                .collect();
+            parts.insert(p[1].as_str().unwrap().to_string(), items);
+        }
+        let solids = ["volume measure VOLUME_MEASURE 6", "surface area measure AREA_MEASURE 22", "centre point [0.5, 1.0, 1.5]"];
+        let sheets = ["independent surface area measure AREA_MEASURE 2.5", "surface centre point [0.25, 0.5, 3.0]"];
+        let expected: std::collections::BTreeMap<String, Vec<String>> =
+            [("Root", solids.to_vec()), ("Plate", solids.iter().chain(&sheets).copied().collect())]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.into_iter().map(String::from).collect()))
+                .collect();
+        assert_eq!(parts, expected, "{}", with.text);
     }
 
     /// A box's record, and a body of it named `name`.
