@@ -156,6 +156,23 @@ fn a_table_draws_where_its_record_says() {
     assert_eq!(exported["svg"], s.execute("drawing.export", &json!({"sheet": sheet, "format": "svg"})).unwrap()["svg"], "the same bytes");
 }
 
+/// A design of one part, with no component placed, lists that part (#19883): a row for it, item 1,
+/// one of it, its heading and that row drawn.
+#[test]
+fn a_design_of_one_part_lists_the_part() {
+    let mut s = Session::default();
+    s.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10, "body_name": "Block"})).unwrap();
+    s.execute("drawing.create", &json!({})).unwrap();
+    let sheet = sheet_of(&s);
+    let list = id_of(&run(&mut s, ADD, json!({"sheet": sheet, "kind": "parts_list"})));
+    let reply = inspected(&mut s, list);
+    assert_eq!((reply["status"].as_str(), reply["listed"].as_u64()), (Some("ok"), Some(1)), "{reply}");
+    let rows = reply["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{reply}");
+    let bounds = on_sheet(&s, list).1.unwrap();
+    assert!((bounds.size().y - 2.0 * 7.0).abs() < 1e-9, "a heading and one row: {bounds:?}");
+}
+
 /// An offset moves an anchored table; a heading at the bottom keeps the same corner of the outline;
 /// a free place names the outline's top left. A change of paper takes an anchored table along and
 /// leaves a free one where it was.
@@ -223,6 +240,30 @@ fn a_table_that_cant_be_read_says_why_and_the_sheet_still_draws() {
     let scene = s.execute("drawing.scene", &json!({"sheet": sheet})).unwrap();
     let said = scene["tables"].as_array().unwrap().iter().find(|t| t["table"] == json!(ids::encode(bad))).cloned().unwrap();
     assert_eq!((said["status"].as_str(), said["drawn"].as_bool()), (Some("failed"), Some(false)), "{said}");
+}
+
+/// A parts list a file made that lists another design's file says why it can't be read and draws
+/// nothing: it is never filled with the parts of the design the drawing is in (`Session::drawn`).
+#[test]
+fn a_list_of_a_linked_design_is_never_filled_from_this_one() {
+    let mut s = assembly();
+    let sheet = sheet_of(&s);
+    let table = id_of(&run(&mut s, ADD, json!({"sheet": sheet, "kind": "parts_list"})));
+    let mut d = (**s.drawing("test").unwrap()).clone();
+    let linked = d.sources.iter().map(|source| source.id).max().unwrap() + 1;
+    d.sources.push(solidcraft_doc::drawing::Source { id: linked, path: Some("plate.solidcraft".into()) });
+    s.doc_mut().put_drawing(Arc::new(d));
+    put_table(&mut s, table, |table| {
+        if let Kind::PartsList(list) = &mut table.kind {
+            list.of.source = linked;
+        }
+    });
+    s.drawing("test").unwrap().validate().unwrap();
+    let (state, bounds) = on_sheet(&s, table);
+    assert_eq!((state.drawn, state.failed, bounds), (false, true, None), "{state:?}");
+    assert!(state.why.as_deref().is_some_and(|why| why.contains("linked design")), "{state:?}");
+    let reply = inspected(&mut s, table);
+    assert_eq!((reply["status"].as_str(), reply["listed"].as_u64()), (Some("failed"), Some(0)), "{reply}");
 }
 
 /// Inspect gives what a placed table shows: its outline (the scene's box round it), each row with its
@@ -385,7 +426,7 @@ fn a_tables_word_waits_for_its_font_off_the_windows_thread() {
     let table = id_of(&run(&mut s, ADD, json!({"sheet": ids::encode(sheet), "kind": "parts_list"})));
     crate::drawing_scene::extract(&mut s, sheet).unwrap();
     let key = inspected(&mut s, table)["rows"][0]["key"].as_str().unwrap().to_string();
-    let overrides = json!([{"row": key, "column": "name", "text": "Bolt \u{30f9}"}]);
+    let overrides = json!([{"row": key, "column": "name", "text": "Bolt \u{30f5}"}]);
     run(&mut s, EDIT, json!({"table": ids::encode(table), "set": {"overrides": overrides}}));
     let started = std::time::Instant::now();
     let mut answer = crate::drawing_scene::extract(&mut s, sheet).unwrap();

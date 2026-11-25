@@ -166,6 +166,7 @@ impl PartsList {
             fold: self.fold,
             mass: false,
             purchased_contents: self.purchased_contents,
+            suppressed_parts: false,
         }
     }
 
@@ -482,6 +483,9 @@ impl Drawing {
             }
             Kind::General(general) => general.check(&t.table)?,
             Kind::Revision | Kind::Family(_) => {}
+        }
+        if !matches!(t.kind, Kind::PartsList(_)) {
+            require(t.table.filter.ballooned.is_none(), || "only a parts list has rows a balloon reads".to_string())?;
         }
         let [x, y] = match t.place {
             Place::Anchor { offset_mm, .. } => offset_mm,

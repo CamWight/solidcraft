@@ -6,6 +6,9 @@
 //!   symbols placed on a drawing can use it too.
 //! - **The place** is on paper: in millimetres from the sheet's lower-left corner for a note on a
 //!   sheet, and from the view's centre for any other, so that note moves with its view.
+//! - **The alignment** ([`HAlign`], the one title blocks and tables use) says which end of the text
+//!   sits at the place: its start (left), its middle (centre) or its end (right), each line the same
+//!   way. A new note starts at its place; a note saved before this has none and keeps its layout.
 //! - **The content** is the title block's text with fields ([`Content`]), so a sheet's number works
 //!   in a note. It reads what a note can name: never an answer given when a block was placed, or a
 //!   table's row.
@@ -26,12 +29,12 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 use solidcore_record::Vec3;
-use solidcraft_geom::cell::{Content, Part, Source};
+use solidcraft_geom::cell::{Content, HAlign, Part, Source};
 use solidcraft_geom::drawing_view::is_paper_coordinate;
 use solidcraft_geom::paper::MAX_SIDE_MM;
 
 use super::by_id::Record;
-use super::dimension::{Lookup, ModelEdge, ModelPoint, Status, check_edge, check_point};
+use super::dimension::{Lookup, ModelEdge, ModelPoint, Reference, Status, check_edge, check_point};
 use super::{Drawing, require};
 use crate::{DocError, Document, Model, Result, ids};
 
@@ -73,13 +76,18 @@ impl Anchor {
         }
     }
 
-    /// The occurrence path of the model reference its leader points at, if it points at one.
-    pub fn path(&self) -> Option<&[u64]> {
+    /// The model reference its leader points at, if it points at one.
+    pub fn reference(&self) -> Option<Reference<'_>> {
         match self {
             Anchor::Sheet(_) | Anchor::View(_) => None,
-            Anchor::Edge { edge, .. } => Some(&edge.path),
-            Anchor::Corner { point, .. } => Some(&point.path),
+            Anchor::Edge { edge, .. } => Some(Reference::Edge(edge)),
+            Anchor::Corner { point, .. } => Some(Reference::Point(point)),
         }
+    }
+
+    /// The occurrence path of the model reference its leader points at, if it points at one.
+    pub fn path(&self) -> Option<&[u64]> {
+        self.reference().map(Reference::path)
     }
 
     /// The same anchor on view `view`, when it is on one.
@@ -138,21 +146,38 @@ pub struct Note {
     /// The height of its capitals on paper, when it sets its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cap_mm: Option<f64>,
+    /// Which end of its text sits at its place, and how each line stands in the block: left starts at the
+    /// place, centre centres on it, right ends at it, each line of several the same way (#20122). None
+    /// is the layout every note had before alignments: the block centred on the place, its lines
+    /// starting at the block's left edge. A note saved without one reads as None and draws exactly as it
+    /// did; the commands make a new note left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<HAlign>,
     /// Its leaders beside its anchor's, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub branches: Vec<Branch>,
 }
 
 impl Note {
-    /// The occurrence paths of the model references its leaders point at: the anchor's, then each
-    /// branch's.
-    pub fn paths(&self) -> impl Iterator<Item = &[u64]> {
-        self.anchor.path().into_iter().chain(self.branches.iter().map(Branch::path))
+    /// The model references its leaders point at: the anchor's, then each branch's.
+    pub fn references(&self) -> impl Iterator<Item = Reference<'_>> {
+        fn branch(branch: &Branch) -> Reference<'_> {
+            match branch {
+                Branch::Edge(edge) => Reference::Edge(edge),
+                Branch::Corner(point) => Reference::Point(point),
+            }
+        }
+        self.anchor.reference().into_iter().chain(self.branches.iter().map(branch))
     }
 
-    /// Whether one of its leaders points at the model ([`Note::paths`]).
+    /// The occurrence paths of the model references its leaders point at ([`Note::references`]).
+    pub fn paths(&self) -> impl Iterator<Item = &[u64]> {
+        self.references().map(Reference::path)
+    }
+
+    /// Whether one of its leaders points at the model ([`Note::references`]).
     pub fn on_model(&self) -> bool {
-        self.paths().next().is_some()
+        self.references().next().is_some()
     }
 }
 

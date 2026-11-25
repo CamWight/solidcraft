@@ -17,7 +17,7 @@ use solidcraft_doc::drawing::{Drawing, OnSheet, SheetComponent};
 use solidcraft_doc::ids;
 use solidcraft_geom::Aabb2;
 use solidcraft_geom::cell::Warning;
-use solidcraft_geom::table::{MAX_COLUMNS, MAX_KEY_BYTES};
+use solidcraft_geom::table::{BALLOONED, MAX_COLUMNS, MAX_KEY_BYTES};
 use solidcraft_sketch::PaperFonts;
 
 use super::CommandSpec;
@@ -41,7 +41,7 @@ const INSPECT: &str = "drawing.table.inspect";
 const INSPECT_CONTRACT: TypedContract<InspectParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
-    CommandSpec::new(ADD, "Add Table", crate::checked!("drawing.table.add", add))
+    CommandSpec::new(ADD, "Add Table", crate::checked!("drawing.table.add", add)).begins_edit()
         .icon("new")
         .in_drawing()
         .doc_only()
@@ -55,8 +55,7 @@ pub static COMMANDS: &[CommandSpec] = &[
              list saves the numbers its view shows, if it has none saved, so what is printed doesn't move. One undo step; no \
              model is evaluated.",
         ),
-    CommandSpec::new(EDIT, "Edit Table", crate::checked!("drawing.table.edit", edit))
-        .at("DRAWING PARTS", "TABLES")
+    CommandSpec::new(EDIT, "Edit Table", crate::checked!("drawing.table.edit", edit)).begins_edit_when(crate::edit_start::changes_editor_fields)
         .icon("edit")
         .in_drawing()
         .doc_only()
@@ -66,7 +65,8 @@ pub static COMMANDS: &[CommandSpec] = &[
             "table: its id; set: {sheet?, list?: {component?, levels?, group_by?, group_children?, show_purchased_contents?, mass?: \
              {unit: g|kg|lb, decimals}}, general?: {rows?: [{key: text}] (every row, each its cells by column key), cells?: \
              [{row (from 1 to the last), column (its key), text (\"\" clears it)}] (after rows)}, columns?, heading?: top|bottom, row_height_mm?, cap_mm?, filter?, overrides?, split?: {rows, gap_mm?, side?: left|right} or null, sort?: [{column, descending?}] (at most 4, the first first, each level of a parts list on its own; [] for the list's order), place?: \
-             {anchor: {corner, offset_mm?}} or {at: [x, y]}}, columns, filter and overrides as a drawing saves them → as \
+             {anchor: {corner, offset_mm?}} or {at: [x, y]}}, columns, filter ({only?, ballooned?: sheet|drawing: only the rows \
+             a balloon there reads, text?}) and overrides as a drawing saves them → as \
              drawing.table.add. One undo step, none when nothing changes.",
         ),
     CommandSpec::new(DELETE, "Delete Table", crate::checked!("drawing.table.delete", delete))
@@ -85,7 +85,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<InspectResult>)
         .params(
             "table: its id → {table, sheet, status: ok|failed, why?, outline_mm?: [x0, y0, x1, y1] on the sheet, rows?: [{key, \
-             rect_mm}] those it shows, listed: how many before its filter, overrides?: [{row, column, text, replaced}], warnings?: \
+             rect_mm, balloons?: how many point at it}] those it shows, listed: how many before its filter, overrides?: [{row, column, text, replaced}], warnings?: \
              [{row?, column, warning: width|height|chars}]}, laid out in the drawing's font as the sheet draws it. Read-only; a parts \
              list showing a mass weighs the design.",
         ),
@@ -97,7 +97,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let sheet = sheet_id(&record, &request.sheet, ADD)?;
     let kind = match request.kind {
         KindParam::Revision => Kind::Revision,
-        KindParam::PartsList => Kind::PartsList(new_list(&record, sheet)?),
+        KindParam::PartsList => Kind::PartsList(new_list(s, &record, sheet)?),
         KindParam::Family => Kind::Family(Family { of: sheet_component(&record, sheet)? }),
         KindParam::General => Kind::General(General::default()),
     };
@@ -194,7 +194,9 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
                 if let Some(key) = &row.key {
-                    reply.rows.push(InspectRow { key: key.clone(), rect_mm: corners(row.rect) });
+                    let read = placed.rows.iter().find(|one| one.key == *key);
+                    let balloons = read.and_then(|one| one.fields.get(BALLOONED)).and_then(|count| count.parse().ok());
+                    reply.rows.push(InspectRow { key: key.clone(), rect_mm: corners(row.rect), balloons });
                 }
             }
         }
@@ -214,16 +216,19 @@ fn warning_word(warning: Warning) -> &'static str {
     }
 }
 
-/// The component a new table on `sheet` lists: what its sheet documents, else the design.
+/// The component a new table on `sheet` lists: what its sheet documents, else the design the
+/// drawing is in, else the first it draws.
 fn sheet_component(d: &Drawing, sheet: u64) -> Result<SheetComponent> {
     let documents = d.sheets.iter().find(|s| s.id == sheet).and_then(|s| s.documents);
-    let design = || d.sources.first().map(|source| SheetComponent { source: source.id, component: 0 });
+    let design = || d.own_source().or_else(|| d.sources.first().map(|source| source.id)).map(|source| SheetComponent { source, component: 0 });
     documents.or_else(design).ok_or_else(|| bad(ADD, "the drawing draws no design to list"))
 }
 
-/// The list a parts list on `sheet` starts with.
-fn new_list(d: &Drawing, sheet: u64) -> Result<PartsList> {
+/// The list a parts list on `sheet` starts with: [`sheet_component`]'s, a design `s` can read
+/// ([`Session::drawn`]).
+fn new_list(s: &Session, d: &Drawing, sheet: u64) -> Result<PartsList> {
     let of = sheet_component(d, sheet)?;
+    s.drawn(d, of.source).map_err(|why| bad(ADD, why.to_string()))?;
     Ok(PartsList { of, view: Default::default(), group: Default::default(), fold: false, purchased_contents: false, mass: MassFormat::default() })
 }
 
@@ -241,7 +246,7 @@ fn apply(s: &Session, d: &Drawing, table: &mut SheetTable, set: TableSet, cmd: &
     }
     if let Some(list) = set.list {
         let Kind::PartsList(old) = &mut table.kind else { return Err(bad(cmd, "`list` is for a parts list")) };
-        apply_list(s, old, list, cmd)?;
+        apply_list(s, d, old, list, cmd)?;
     }
     if let Some(general) = set.general {
         match &mut table.kind {
@@ -269,15 +274,17 @@ fn apply(s: &Session, d: &Drawing, table: &mut SheetTable, set: TableSet, cmd: &
     Ok(())
 }
 
-/// `set` on a parts list, in the words it saves them in.
-fn apply_list(s: &Session, list: &mut PartsList, set: ListSet, cmd: &str) -> Result<()> {
+/// `set` on a parts list of `d`, in the words it saves them in: a component found in the design it
+/// lists ([`Session::drawn`]).
+fn apply_list(s: &Session, d: &Drawing, list: &mut PartsList, set: ListSet, cmd: &str) -> Result<()> {
     if let Some(component) = set.component {
         let key = match &component {
             Value::String(key) => key.clone(),
             Value::Number(id) => id.to_string(),
             _ => return Err(bad(cmd, "`component` must be a component id or name")),
         };
-        list.of.component = s.doc.find_component(&key).ok_or_else(|| bad(cmd, format!("no component `{key}`")))?;
+        let design = s.drawn(d, list.of.source).map_err(|why| bad(cmd, why.to_string()))?;
+        list.of.component = design.doc.find_component(&key).ok_or_else(|| bad(cmd, format!("no component `{key}`")))?;
     }
     *list = merged(
         list,
