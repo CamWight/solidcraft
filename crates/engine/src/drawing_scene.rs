@@ -696,7 +696,16 @@ pub fn as_shown(s: &mut Session, d: &Drawing, sheet: u64) -> Result<SheetScene> 
     let notes_and_balloons = of(shown.stale_notes, ObjectKind::Note).chain(of(shown.stale_balloons, ObjectKind::Balloon));
     let up_to_date = of(shown.stale_dimensions, ObjectKind::Dimension).chain(notes_and_balloons);
     let annotations = out_of_date_annotations(d, &shown.stale, up_to_date);
-    let on_the_sheet = of(shown.stale_sketches, ObjectKind::Sketch).chain(of(shown.stale_fills, ObjectKind::Fill));
+    // A view sketch's links follow its view's model on `drawing.update` (Session::follow_view_links),
+    // so a linked one on a view out of date is out of date with it.
+    let linked = sketches_on(d, sheet).into_iter().filter(|record| {
+        !record.sketch.links.is_empty()
+            && record.owner.view().is_some_and(|view| shown.stale.contains(&view))
+            && !shown.stale_sketches.contains(&record.id)
+    });
+    let linked: Vec<u64> = linked.map(|record| record.id).collect();
+    let sketches = of(shown.stale_sketches, ObjectKind::Sketch).chain(of(linked, ObjectKind::Sketch));
+    let on_the_sheet = sketches.chain(of(shown.stale_fills, ObjectKind::Fill));
     let out_of_date = shown.stale.iter().map(|&view| (view, ObjectKind::View)).chain(annotations).chain(on_the_sheet).collect();
     let (scene, objects) = (Arc::unwrap_or_clone(shown.scene), shown.objects.to_vec());
     // Each view in the scene as it was last drawn, from the world state it was drawn from.

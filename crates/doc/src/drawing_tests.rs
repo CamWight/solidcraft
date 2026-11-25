@@ -2532,6 +2532,28 @@ fn a_view_edge_on_a_part_placed_twice_follows_its_own_copy() {
 /// A view sketch holds view-edge links: projected, each naming its edge by the drawing's edge
 /// reference rules, its linked points and curves naming one of them. A sheet sketch holds no link,
 /// as before. The file reads back and saves the same bytes.
+/// A drawing holds at most [`MAX_LINKED_SKETCHES`] view sketches with links, as a change to the
+/// model follows each of them: one more is refused, and a sketch with no links doesn't count.
+#[test]
+fn a_drawing_holds_at_most_its_budget_of_linked_view_sketches() {
+    let (doc, model, id, _) = view_edge_design();
+    let (d, _) = with_view_edge(&doc, &model, id, solidcore_record::Vec3::new(80.0, 0.0, 15.0), &[]);
+    let linked = (**d.sheet_sketch(VIEW_SKETCH).unwrap()).clone();
+    let mut ids = IdSource::seeded(SEED + 1);
+    let mut at_cap = d.clone();
+    for _ in 1..MAX_LINKED_SKETCHES {
+        let id = at_cap.allocate_id(&mut ids).unwrap();
+        at_cap.sketches.push(Arc::new(SheetSketch { id, ..linked.clone() }));
+    }
+    let id = at_cap.allocate_id(&mut ids).unwrap();
+    at_cap.sketches.push(Arc::new(SheetSketch { id, sketch: solidcraft_sketch::Sketch::new(), ..linked.clone() }));
+    at_cap.validate().unwrap();
+    let mut over = at_cap.clone();
+    let id = over.allocate_id(&mut ids).unwrap();
+    over.sketches.push(Arc::new(SheetSketch { id, ..linked }));
+    assert!(over.validate().unwrap_err().to_string().contains("linked view sketch limit exceeded"));
+}
+
 #[test]
 fn a_view_sketch_keeps_its_view_edges_to_the_edge_references_rules() {
     let (doc, model, id, _) = view_edge_design();

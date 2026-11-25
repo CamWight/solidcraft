@@ -101,6 +101,7 @@ pub use fill::{
 };
 pub use newer::NewerDrawing;
 pub use sketch::FollowedSketch;
+pub use sketch::MAX_LINKED_SKETCHES;
 pub use sketch::ViewLinkState;
 pub use sketch::{MAX_SHEET_SKETCHES, Owner, SheetSketch, SolvedSheetSketch};
 

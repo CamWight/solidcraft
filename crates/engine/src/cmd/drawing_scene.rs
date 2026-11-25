@@ -46,10 +46,9 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(STATUS, "Drawing Status
     .icon("update")
     .in_drawing()
     .noundo()
-    .doc_only()
     .contract(&UPDATE_CONTRACT)
     .output(output_schema_for::<DrawingUpdateResult>)
-    .params("→ {waiting}: a deferred drawing's views may draw from the model as it is now, until that moves on; waiting: how many are out of date until they are drawn. Nothing is drawn here: the sheet page draws them, and for a deferred drawing so do drawing.scene and an export of their sheet. A drawing that isn't deferred follows the model already: its scenes and exports draw from the model at once, and waiting counts only what the sheet page hasn't drawn yet."),
+    .params("→ {waiting}: a deferred drawing's views may draw from the model as it is now, until that moves on; waiting: how many are out of date until they are drawn. Nothing is drawn here: the sheet page draws them, and for a deferred drawing so do drawing.scene and an export of their sheet. A drawing that isn't deferred follows the model already: its scenes and exports draw from the model at once, and waiting counts only what the sheet page hasn't drawn yet. The drawing's view sketches' links to model edges follow the model here, deferred or not."),
     CommandSpec::new(HIT, "What Is Under a Point", crate::checked!("drawing.scene.hit", hit))
     .icon("inspect")
     .in_drawing()
@@ -105,8 +104,12 @@ fn status(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn update(s: &mut Session, p: &Value) -> Result<Value> {
     let _: DrawingUpdateParams = crate::schema::read(UPDATE, p)?;
-    let d = s.drawing(UPDATE)?.clone();
+    let open = s.drawing(UPDATE)?.id;
     crate::drawing_scene::update(s);
+    // Its view sketches' links follow the model as its views now may; execute draws the change.
+    let before = s.doc.clone();
+    s.follow_view_links(&before, true, Some(open));
+    let d = s.drawing(UPDATE)?.clone();
     let waiting = crate::drawing_scene::standing(s, &d).views.iter().filter(|v| v.status == "out_of_date").count();
     serde_json::to_value(DrawingUpdateResult { waiting, param_warnings: Vec::new() }).map_err(|e| EngineError::Other(e.to_string()))
 }

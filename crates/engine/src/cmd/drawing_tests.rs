@@ -5092,3 +5092,136 @@ fn sheet_circumscribed_polygon_keeps_a_parameter_named_size_as_a_sheet_expressio
         assert_eq!(dim.param.as_deref(), Some(expr), "{key}: the authored expression stays on the dimension");
     }
 }
+
+// W38c: a view sketch's links to model edges follow the model (#5425). No command makes a link
+// yet, so these put one in the drawing's record, as a file would bring it.
+
+/// `s` with a parameter `Len` of 80 mm and a box `Box`, Len by 40 by 30 from the origin.
+fn len_box() -> Session {
+    let mut s = Session::default();
+    run(&mut s, "parameters.change", json!({"name": "Len", "expression": "80 mm", "unit": "mm"}));
+    run(&mut s, "solid.box", json!({"length": "Len", "width": 40, "height": 30, "body_name": "Box"}));
+    s
+}
+
+/// A drawing of `s`, open, with its front view at 1:2 (x along X, y along Z) and on it a sketch with
+/// one link to the model edge through `at`, placed through `path`, still at a placeholder line: the
+/// view, the sketch and the link.
+fn linked_view_sketch(s: &mut Session, at: [f64; 3], path: &[u64]) -> (u64, u64, String) {
+    use solidcraft_doc::drawing::dimension::EdgePick;
+    use solidcraft_doc::drawing::view::{View, ViewKind, ViewPlace};
+    use solidcraft_doc::drawing::{Owner, SheetSketch};
+    use solidcraft_doc::drawing_view::{ViewDirection, ViewOverrides};
+    use solidcraft_geom::drawing_view::NamedView;
+    run(s, "drawing.create", json!({}));
+    let mut d = (*open_one(s)).clone();
+    let mut seed = IdSource::seeded(5425);
+    let view = d.allocate_id(&mut seed).unwrap();
+    let (sheet, source) = (d.sheets[0].id, d.sources[0].id);
+    let kind = ViewKind::Base { source, view: ViewDirection::Named(NamedView::Front) };
+    let settings = ViewOverrides { scale: Some("1:2".parse().unwrap()), ..ViewOverrides::default() };
+    d.add_views([Arc::new(View {
+        id: view,
+        sheet,
+        kind,
+        place: ViewPlace::At([200.0, 150.0]),
+        settings,
+        reference_shown_percent: 0.0,
+        centre_marks: None,
+        label: None,
+    })]);
+    let edge = s.doc.edge_reference(&s.model, &EdgePick::Point(solidcore_record::Vec3::from(at)), path).unwrap();
+    let placeholder = [solidcraft_sketch::LinkGeom::Line(solidcore_record::Vec2::new(0.0, 0.0), solidcore_record::Vec2::new(1.0, 0.0))];
+    let mut sketch = solidcraft_sketch::Sketch::new();
+    let link = sketch.add_link(solidcraft_sketch::LinkKind::Project, edge.to_source(), &placeholder).unwrap();
+    let id = d.allocate_id(&mut seed).unwrap();
+    d.sketches.push(Arc::new(SheetSketch { id, owner: Owner::View(view), name: "Edges".into(), sketch }));
+    d.validate().unwrap();
+    s.doc_mut().put_drawing(Arc::new(d));
+    (view, id, link)
+}
+
+/// The two ends of the one line link `link` of sketch `sketch` of drawing `drawing` owns, as its
+/// record has them, lower first, to a micrometre: in its view's plane, in model millimetres.
+fn linked_ends(s: &Session, drawing: u64, sketch: u64, link: &str) -> [[f64; 2]; 2] {
+    let sk = &s.doc.drawing(drawing).unwrap().sheet_sketch(sketch).unwrap().sketch;
+    let curves = sk.link_curves(link);
+    let [curve] = curves.as_slice() else { panic!("{link} owns {curves:?}") };
+    let solidcraft_sketch::CurveKind::Line { a, b } = sk.curves[*curve].kind else { panic!("{:?}", sk.curves[*curve].kind) };
+    let um = |v: f64| (v * 1000.0).round() / 1000.0 + 0.0;
+    let mut ends = [sk.points[a].pos, sk.points[b].pos].map(|p| [um(p.x), um(p.y)]);
+    ends.sort_by(|p, q| p[1].total_cmp(&q[1]).then(p[0].total_cmp(&q[0])));
+    ends
+}
+
+/// A view sketch's link follows a model change in the change's own step, open drawing or not: Len 80
+/// to 90 moves its line 10 mm in the view's plane (model millimetres, which the view draws at half
+/// size). Undo and redo of the model's step move it back and forth, with no step of their own.
+#[test]
+fn a_view_sketch_link_follows_a_model_change_in_its_step() {
+    let mut s = len_box();
+    let (_, sketch, link) = linked_view_sketch(&mut s, [80.0, 0.0, 15.0], &[]);
+    let d = s.open_drawing.unwrap();
+    run(&mut s, "drawing.close", json!({}));
+    let steps = s.undo.len();
+    run(&mut s, "parameters.change", json!({"name": "Len", "expression": "90 mm"}));
+    assert_eq!(s.undo.len(), steps + 1, "one step, the model's");
+    assert_eq!(linked_ends(&s, d, sketch, &link), [[90.0, 0.0], [90.0, 30.0]]);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(linked_ends(&s, d, sketch, &link), [[80.0, 0.0], [80.0, 30.0]], "undone");
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(linked_ends(&s, d, sketch, &link), [[90.0, 0.0], [90.0, 30.0]], "redone");
+    assert_eq!(s.undo.len(), steps + 1);
+    run(&mut s, "drawing.open", json!({"drawing": ids::encode(d)}));
+    run(&mut s, "parameters.change", json!({"name": "Len", "expression": "100 mm"}));
+    assert_eq!(linked_ends(&s, d, sketch, &link), [[100.0, 0.0], [100.0, 30.0]], "with the drawing open too");
+}
+
+/// A link on an exploded view follows its edge where the view draws it: read on the copy the view
+/// draws from, with the bolt lifted 50, not on the design, where the bolt sits at the origin.
+#[test]
+fn a_view_sketch_link_on_an_exploded_view_follows_where_the_view_draws_its_part() {
+    let mut s = Session::default();
+    let bolt = run(&mut s, "component.create", json!({"name": "Bolt"}))["occurrence"].as_u64().unwrap();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "Bolt", "operation": "new"}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    run(&mut s, "component.create", json!({"name": "Nut"}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [30, 0, 0], "body_name": "Nut", "operation": "new"}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    run(&mut s, "explode.create", json!({"name": "Apart", "moves": [{"occurrence": bolt, "translate": [0, 0, 50]}]}));
+    let (view, sketch, link) = linked_view_sketch(&mut s, [10.0, 0.0, 5.0], &[bolt]);
+    let mut d = (*open_one(&s)).clone();
+    let record = d.views.iter_mut().find(|v| v.id == view).unwrap();
+    Arc::make_mut(record).settings.exploded = Some(solidcraft_doc::drawing_view::Exploded::View(s.doc.assembly.exploded[0].id));
+    d.validate().unwrap();
+    let id = d.id;
+    s.doc_mut().put_drawing(Arc::new(d));
+    run(&mut s, "drawing.update", json!({}));
+    assert_eq!(linked_ends(&s, id, sketch, &link), [[10.0, 50.0], [10.0, 60.0]], "where the view draws the bolt");
+}
+
+/// A deferred drawing's view sketch links follow on `drawing.update`, with its views: until then
+/// its record keeps the line it had, and the sheet lists the sketch out of date with its view.
+#[test]
+fn a_deferred_drawings_view_sketch_links_follow_on_its_update() {
+    let mut s = len_box();
+    let (_, sketch, link) = linked_view_sketch(&mut s, [80.0, 0.0, 15.0], &[]);
+    let d = s.open_drawing.unwrap();
+    run(&mut s, "drawing.set", json!({"updates": "deferred"}));
+    run(&mut s, "drawing.update", json!({}));
+    assert_eq!(linked_ends(&s, d, sketch, &link), [[80.0, 0.0], [80.0, 30.0]]);
+    let sheet = open_one(&s).sheets[0].id;
+    let out_of_date = |s: &mut Session| {
+        let open = open_one(s);
+        crate::drawing_scene::as_shown(s, &open, sheet).unwrap().out_of_date.iter().any(|(id, _)| *id == sketch)
+    };
+    assert!(!out_of_date(&mut s));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [0, 60, 0], "body_name": "Tower", "operation": "new"}));
+    assert!(out_of_date(&mut s), "held with its view");
+    run(&mut s, "parameters.change", json!({"name": "Len", "expression": "90 mm"}));
+    assert_eq!(linked_ends(&s, d, sketch, &link), [[80.0, 0.0], [80.0, 30.0]], "a deferred drawing waits for its update");
+    assert!(out_of_date(&mut s));
+    run(&mut s, "drawing.update", json!({}));
+    assert_eq!(linked_ends(&s, d, sketch, &link), [[90.0, 0.0], [90.0, 30.0]]);
+    assert!(!out_of_date(&mut s));
+}

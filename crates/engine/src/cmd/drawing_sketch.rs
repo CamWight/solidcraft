@@ -1,12 +1,14 @@
 //! Sheet-owned sketch lifecycle on the embedded drawing receiver (W38a).
 //! Geometry tools reuse cmd::sketch and cmd::sketch_store; there is no second sketcher.
 use super::{CommandSpec, sketch_store};
+use crate::drawing_view::ViewSessions;
 use crate::params::bad;
 use crate::schema::{drawing_sketch as contract, output_schema_for};
 use crate::{Result, Session, SheetSketchEdit};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use solidcraft_doc::drawing::{Owner, SheetSketch};
+use solidcraft_doc::Document;
+use solidcraft_doc::drawing::{Drawing, Owner, SheetSketch, Updates};
 use solidcraft_doc::ids;
 use solidcraft_sketch::Sketch;
 use std::sync::Arc;
@@ -218,4 +220,42 @@ pub(super) fn cancel(s: &mut Session, p: &Value) -> Result<Value> {
         removed,
     })
     .map_err(|e| bad(cmd, e.to_string()))
+}
+
+/// The drawings of the design whose view sketches' links to model edges moved with a change from
+/// `before` ([`Document::follow_view_links`]), each view's read on the session it draws from
+/// ([`ViewSessions::read_on`]), so an exploded, posed or configuration view's links follow the copy
+/// it draws. `asked`: the one drawing `drawing.update` follows, deferred or not. Otherwise each
+/// automatic drawing: every one when `model` (the change reached the model), else those the change
+/// edited (a view moved, turned or rescaled). A deferred drawing waits for its update
+/// ([`Updates::Deferred`]). A drawing holds at most
+/// [`solidcraft_doc::drawing::MAX_LINKED_SKETCHES`] linked sketches, which bounds each one's follow.
+/// A drawing whose followed sketches would break its rules is left as it was.
+pub(crate) fn follow_view_links(s: &Session, before: &Document, model: bool, asked: Option<u64>) -> Vec<Arc<Drawing>> {
+    let follows = |d: &&Arc<Drawing>| match asked {
+        Some(id) => d.id == id,
+        None => d.updates == Updates::Automatic && (model || before.drawing(d.id).is_none_or(|was| !Arc::ptr_eq(was, d))),
+    };
+    let mut sessions = ViewSessions::new(s);
+    let mut out = Vec::new();
+    for d in s.doc.drawings.iter().filter(follows) {
+        let on_views = d.sketches.iter().filter(|record| !record.sketch.links.is_empty());
+        let linked: Vec<(u64, u64)> = on_views.filter_map(|record| Some((record.id, record.owner.view()?))).collect();
+        if linked.is_empty() {
+            continue;
+        }
+        let Ok(followed) = sessions.read_on(d, &linked, Document::follow_view_links) else { continue };
+        let mut next = (**d).clone();
+        let mut moved = false;
+        for one in followed {
+            if let (Some(sketch), Some(slot)) = (one.moved, next.sketches.iter_mut().find(|record| record.id == one.sketch)) {
+                Arc::make_mut(slot).sketch = sketch;
+                moved = true;
+            }
+        }
+        if moved && next.validate().is_ok() {
+            out.push(Arc::new(next));
+        }
+    }
+    out
 }

@@ -18,6 +18,10 @@ use crate::{DocError, Result};
 
 /// Maximum sheet sketches in one drawing; independently of the number of sheets.
 pub const MAX_SHEET_SKETCHES: usize = 1000;
+/// Maximum view sketches with links to model edges in one drawing: a change to the model follows
+/// each of them ([`crate::Document::follow_view_links`]), so this bounds that work, as
+/// [`super::MAX_FILLED_SKETCHES`] bounds a change's fill refresh.
+pub const MAX_LINKED_SKETCHES: usize = 128;
 // One drawing cannot multiply the shared sketch array caps by its sketch count.
 const MAX_ENTITIES: usize = MAX_POINTS + MAX_CURVES + MAX_CONSTRAINTS;
 const MAX_VALIDATION_WORK: usize = 2_000_000;
@@ -194,8 +198,12 @@ fn raw_tree(value: &Value, depth: usize, nodes: &mut usize, bytes: &mut usize) -
 fn check_budget<'a>(records: impl Iterator<Item = &'a SheetSketch>) -> Result<()> {
     let mut entities = 0;
     let mut work = 0;
+    let mut linked = 0;
     for record in records {
         let sk = &record.sketch;
+        if !sk.links.is_empty() {
+            charge(&mut linked, 1, MAX_LINKED_SKETCHES, "linked view sketch")?;
+        }
         let counts =
             [(sk.points.len(), MAX_POINTS), (sk.curves.len(), MAX_CURVES), (sk.constraints.len(), MAX_CONSTRAINTS), (sk.links.len(), MAX_CURVES)];
         for (count, cap) in counts {

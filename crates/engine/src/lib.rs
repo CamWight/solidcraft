@@ -2078,6 +2078,25 @@ impl Session {
         Ok(out)
     }
 
+    /// Each drawing's view sketches with their links followed to the model and its views as they are
+    /// now ([`cmd::follow_view_links`], which says what `before`, `model` and `asked` choose), put in
+    /// the design for the caller to draw. Nothing follows while the model is stale: its edges aren't
+    /// the design's yet. Whether the design changed.
+    pub(crate) fn follow_view_links(&mut self, before: &Document, model: bool, asked: Option<u64>) -> bool {
+        if self.model.is_stale() {
+            return false;
+        }
+        let followed = cmd::follow_view_links(self, before, model, asked);
+        if followed.is_empty() {
+            return false;
+        }
+        let doc = self.doc_mut();
+        for drawing in followed {
+            doc.put_drawing(drawing);
+        }
+        true
+    }
+
     /// Source parameters can change a paper sketch without editing its record.
     /// Retention snapshots join that same model command, never a new Drawing
     /// undo step. Prepare every replacement before publishing any of them.
@@ -3538,6 +3557,7 @@ impl Session {
                         self.redo.retain(|step| step.part != part);
                     }
                     let pin = outermost && live_edit.is_none() && !render_only;
+                    let follows = outermost && live.is_none() && live_edit.is_none() && !display_only && self.replacements == replacements;
                     match live_edit {
                         Some(edit) => {
                             let sketch = edit.sketch;
@@ -3554,6 +3574,15 @@ impl Session {
                         let numbered = self.doc.clone();
                         if cmd::record_item_numbers(self) {
                             self.refresh_render(&numbered);
+                        }
+                    }
+                    // View sketches' links to model edges follow what the change did to the model or
+                    // to their views, in the same step, as item numbers do: a live frame's wait for
+                    // its end, and a deferred drawing's for its update. They draw no model.
+                    if follows {
+                        let followed = self.doc.clone();
+                        if self.follow_view_links(&previous_doc, !render_only, None) {
+                            self.refresh_render(&followed);
                         }
                     }
                     if pin {
