@@ -60,18 +60,24 @@ pub(crate) struct Text {
 }
 
 impl Text {
-    /// `text` in the drawing's `lettering`, its capitals `cap_mm` high.
-    pub(crate) fn set(text: Option<&str>, cap_mm: f64, lettering: &PaperFonts) -> Text {
+    /// `text` in the drawing's `lettering`, its capitals `cap_mm` high, its lines standing by
+    /// `style`'s alignment in a box that starts at 0 along the baseline.
+    pub(crate) fn set(text: Option<&str>, cap_mm: f64, lettering: &PaperFonts, style: &TextStyle) -> Text {
         let unset = |why, pending| Text { runs: Vec::new(), fonts: Vec::new(), half: Vec2::new(0.0, cap_mm * 0.5), why, pending };
-        match text.map(|text| Outcome::from(lettering.text(text, Vec2::ZERO, cap_mm, 0.0, &TextStyle::default()))) {
+        match text.map(|text| Outcome::from(lettering.text(text, Vec2::ZERO, cap_mm, 0.0, style))) {
             None | Some(Outcome::Set(None)) => unset(None, false),
             Some(Outcome::Pending) => unset(None, true),
             Some(Outcome::Refused(why)) => unset(Some(why), false),
-            Some(Outcome::Set(Some((runs, fonts)))) => {
-                let width = runs.iter().map(TextRun::reach).fold(0.0, f64::max);
+            Some(Outcome::Set(Some((mut runs, fonts)))) => {
+                // A centred or right line starts before the anchor: the box is moved to start at 0.
+                let start = runs.iter().map(|run| run.origin.x).fold(0.0, f64::min);
+                let end = runs.iter().map(|run| run.origin.x + run.reach()).fold(0.0, f64::max);
+                for run in &mut runs {
+                    run.origin.x -= start;
+                }
                 // Its lines stand below the first one's baseline.
                 let below = runs.iter().map(|run| -run.origin.y).fold(0.0, f64::max);
-                Text { runs, fonts, half: Vec2::new(width, cap_mm + below) * 0.5, why: None, pending: false }
+                Text { runs, fonts, half: Vec2::new(end - start, cap_mm + below) * 0.5, why: None, pending: false }
             }
         }
     }
@@ -91,6 +97,8 @@ pub enum LineRole {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layout {
     pub lines: Vec<(LineRole, Vec<Vec2>)>,
+    /// Painted dimension lines after arrowhead trimming, in the same local coordinates.
+    pub painted_dimension_lines: Vec<Vec<Vec2>>,
     /// Each arrowhead's tip and the unit direction it points in.
     pub arrows: Vec<(Vec2, Vec2)>,
     /// Each set text's box: its cap height and measured width, as the arrows fit by, its corners
@@ -157,7 +165,7 @@ pub struct OnPaper {
 pub fn paper_group(dimension: &Dimension, resolved: &Resolved, frame: &ViewFrame, group: LineGroup, lettering: &PaperFonts) -> Option<OnPaper> {
     let line_mm = LineKind::Thin.width_mm(group);
     let on: Vec<Vec2> = resolved.points.iter().map(|p| frame.to_paper(*p)).collect();
-    let set = |text: Option<&str>| Text::set(text, TEXT_MM, lettering);
+    let set = |text: Option<&str>| Text::set(text, TEXT_MM, lettering, &TextStyle::default());
     let mut drawn = Drawn::default();
     if let DimensionKind::Ordinate { direction, .. } = &dimension.kind {
         ordinate(&on, *direction, dimension.offset_mm, resolved, &set, &mut drawn)?;
@@ -176,6 +184,8 @@ pub fn paper_group(dimension: &Dimension, resolved: &Resolved, frame: &ViewFrame
     for (tip, dir) in &arrows {
         lines.iter_mut().for_each(|line| stop_at_base(line, *tip, *dir));
     }
+    laid.painted_dimension_lines =
+        laid.lines.iter().zip(&lines).filter(|((role, _), _)| *role == LineRole::Dimension).map(|(_, line)| line.clone()).collect();
     let mut items: Vec<Item> = lines.iter().filter_map(|line| stroke(line, line_mm)).collect();
     for (tip, dir) in &arrows {
         items.extend(ARROW.place(*tip, *tip - *dir, line_mm).ok()?.0);
@@ -284,7 +294,7 @@ pub(crate) fn dragged(
     let (offset, place) = (dimension.offset_mm, dimension.text);
     // The text's half size, which a linear one's lift above its line depends on.
     let half = || {
-        let text = Text::set(resolved.text.as_deref(), TEXT_MM, lettering);
+        let text = Text::set(resolved.text.as_deref(), TEXT_MM, lettering, &TextStyle::default());
         if text.pending { Err(NotDragged::TextWaits) } else { Ok(text.half) }
     };
     match (&dimension.kind, on.as_slice(), drag) {
@@ -511,7 +521,8 @@ fn meet(a: [Vec2; 2], b: [Vec2; 2]) -> Option<Vec2> {
 }
 
 /// The angle between two lines (each from one end to the other), at the point they meet on the view,
-/// `offset` out from it. `None` when they are parallel there, as they then never meet.
+/// `offset` out from it. Its text is towards its `place`, or else in the middle when it fits there, or
+/// beyond an arrow ([`DimText::Across`]). `None` when they are parallel there, as they then never meet.
 fn angular(a: [Vec2; 2], b: [Vec2; 2], other_side: bool, offset: f64, place: &TextPlace, text: Text) -> Option<Piece> {
     let [a0, a1] = a;
     let [b0, b1] = b;
@@ -524,9 +535,10 @@ fn angular(a: [Vec2; 2], b: [Vec2; 2], other_side: bool, offset: f64, place: &Te
     let cross = from_a.perp().dot(from_b);
     let d0 = if cross >= 0.0 { from_a } else { from_b };
     let sweep = cross.abs().atan2(from_a.dot(from_b));
-    let middle = Vec2::from_angle(d0.angle() + sweep * 0.5);
-    let towards = at_of(place).and_then(|at| (at - vertex).normalized()).unwrap_or(middle);
-    Some(Piece { frame: DimFrame::Angular { vertex, d0, sweep }, at: DimText::At(towards * offset.abs()), text })
+    // A place with no direction from the vertex (on it) gives none: the text goes as an unplaced one.
+    let towards = at_of(place).and_then(|at| (at - vertex).normalized());
+    let at = towards.map_or(DimText::Across(offset.abs()), |u| DimText::At(u * offset.abs()));
+    Some(Piece { frame: DimFrame::Angular { vertex, d0, sweep }, at, text })
 }
 
 /// A circle's or an arc's radius or diameter, from its centre and the arc's start, middle and end,
