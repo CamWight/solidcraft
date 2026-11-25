@@ -354,6 +354,36 @@ fn a_lost_note_is_listed() {
     assert_eq!(of_kind(&checked(&mut s, json!({})), "lost"), [named("note", &note)]);
 }
 
+/// A view sketch's links (#5425) stand as a reference does: with both edges found there is no
+/// finding on the sketch. A fillet on the right edge loses its link, and a notch splitting the top
+/// edge makes its link ambiguous: each is a finding on the sketch, its why naming its link.
+#[test]
+fn a_view_sketchs_lost_and_ambiguous_links_are_listed_and_ok_ones_are_not() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    let sheet = run(&mut s, "drawing.create", json!({}))["sheets"][0]["id"].clone();
+    let view = run(&mut s, "drawing.view.base", json!({"sheet": sheet, "view": "front", "scale": "1:2", "position_mm": [200, 150]}))["view"].clone();
+    let sketch = run(&mut s, "drawing.sketch.create", json!({"owner": view}))["sketch"].clone();
+    let made = run(&mut s, "sketch.project", json!({"refs": [{"edge": [80, 0, 15]}, {"edge": [40, 0, 30]}]}));
+    let [right, top] = [0, 1].map(|i| made["links"][i]["link"].as_str().unwrap().to_string());
+    run(&mut s, "sketch.finish", json!({}));
+    let on_sketch = |reply: &Value| {
+        let findings = reply["findings"].as_array().unwrap().iter().filter(|f| f["object"]["kind"] == "sketch");
+        findings.map(|f| (f["kind"].as_str().unwrap().to_string(), f["why"].as_str().unwrap().to_string())).collect::<Vec<_>>()
+    };
+    assert_eq!(on_sketch(&checked(&mut s, json!({}))), Vec::<(String, String)>::new(), "both links ok");
+
+    with_the_model(&mut s, |s| {
+        run(s, "solid.fillet", json!({"body": "Box", "radius": 4, "edges": [[80, 0, 15]]}));
+        run(s, "solid.box", json!({"length": 10, "width": 5, "height": 5, "corner": [35, -1, 26], "operation": "cut"}));
+    });
+    let reply = checked(&mut s, json!({}));
+    assert_eq!((of_kind(&reply, "lost"), of_kind(&reply, "ambiguous")), (vec![named("sketch", &sketch)], vec![named("sketch", &sketch)]), "{reply}");
+    let findings = on_sketch(&reply);
+    assert!(findings.iter().any(|(kind, why)| kind == "lost" && why.starts_with(&format!("link {right}: "))), "{findings:?}");
+    assert!(findings.iter().any(|(kind, why)| kind == "ambiguous" && why.starts_with(&format!("link {top}: "))), "{findings:?}");
+}
+
 /// A component, Bolt, of a 10 x 10 x 40 mm box called Shank, placed once; a drawing of the design,
 /// open, with a front view at 1:1 and a parts list on its sheet. The view, the list and the Bolt's
 /// occurrence.
