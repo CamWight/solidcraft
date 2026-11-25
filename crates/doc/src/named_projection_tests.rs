@@ -380,6 +380,25 @@ fn a_model_sketch_loses_a_view_edge_link_and_keeps_its_line() {
     assert_eq!((&sketch.points, &sketch.curves), (&saved.points, &saved.curves));
 }
 
+/// Sketch Project's reader of an edge it found by name ([`crate::project::named_edge_geom`]) gives
+/// the curves `sketch.project` gives that edge, on a plane above a box and on a tilted one.
+#[test]
+fn the_named_edge_reader_gives_the_curves_project_gives() {
+    let doc = Document::default();
+    let mut state = ModelState::default();
+    state.bodies.push(named_box("Body1", 20., 10.));
+    let body = state.body("Body1").unwrap();
+    let source = LinkSource::Edge { body: "Body1".into(), at: Vec3::new(10., 0., 10.) };
+    let tilted = Plane::new(Vec3::ZERO, Vec3::new(0.8, 0., 0.6), Vec3::Y).unwrap();
+    for plane in [Plane::XY.offset(20.), tilted] {
+        let resolved = crate::project::resolve(&doc, &BTreeMap::new(), &state, &plane, LinkKind::Project, &source).unwrap();
+        let index = resolved.edge_index.unwrap();
+        let read = crate::project::named_edge_geom(body, &body.mesh(), &plane, LinkKind::Project, index, &mut Vec::new(), &mut Vec::new()).unwrap();
+        assert!(!read.is_empty());
+        assert_eq!(read, resolved.geom, "{plane:?}");
+    }
+}
+
 #[test]
 fn numbered_manual_projection_rebuilds_from_the_whole_planar_face() {
     let mut doc = Document::default();

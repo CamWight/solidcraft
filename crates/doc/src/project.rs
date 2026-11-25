@@ -1548,33 +1548,48 @@ fn resolve_named_edge(st: &ModelState, plane: &Plane, kind: LinkKind, body: &str
     if let Some(hit) = cache_get(&lookup) {
         return Ok(hit);
     }
-    let pts = target.mesh().edges.get(index).cloned().unwrap_or_default();
-    let at = pts
-        .windows(2)
+    let mesh = target.mesh();
+    let at = mesh
+        .edges
+        .get(index)
+        .into_iter()
+        .flat_map(|pts| pts.windows(2))
         .filter_map(|w| Some(closest_on_segment(near, *w.first()?, *w.get(1)?)))
         .min_by(|a, b| a.dist(near).total_cmp(&b.dist(near)))
         .ok_or_else(|| lost("named projection edge"))?;
     let (mut wires, mut exact) = (Vec::new(), Vec::new());
-    let planar = || Ok(exact_edges(target, plane, &[index])?.pop().flatten());
-    let section = || edge_section(target, index, plane);
-    let geom = edge_geom(plane, kind, planar, section, (pts, || edge_curves(Some(target), index)), &mut wires, &mut exact)?;
+    let geom = named_edge_geom(target, &mesh, plane, kind, index, &mut wires, &mut exact)?;
+    let source = LinkSource::Edge { body: body.into(), at };
+    let resolved =
+        Resolved { geom, wires, exact, source, moved: false, face_index: None, edge_index: Some(index), vertex_index: None, edge_names: Vec::new() };
+    cache_insert(&lookup, resolved.clone());
+    Ok(resolved)
+}
+
+/// What edge `index` of `body` gives a sketch on `plane` for a link of `kind` ([`edge_geom`]): its
+/// curves in the plane's own coordinates, read exactly ([`exact_edges`]) for a body that isn't a
+/// mesh, and for an included edge that leaves the plane its 3D curve in `wires` and `exact`. Sketch
+/// Project's one reader of an edge it has found by name: a model sketch's link and a drawing view
+/// sketch's link read their edge through it. An edge that gives nothing is refused. `mesh` is the
+/// body's display mesh the caller already holds: its polyline of the edge is [`edge_geom`]'s
+/// fallback, as in [`projected_edges_named`].
+pub(crate) fn named_edge_geom(
+    body: &crate::ModelBody,
+    mesh: &Mesh,
+    plane: &Plane,
+    kind: LinkKind,
+    index: usize,
+    wires: &mut Vec<Vec<Vec3>>,
+    exact: &mut Vec<Vec<WireCurve>>,
+) -> Result<Vec<LinkGeom>> {
+    let pts = mesh.edges.get(index).cloned().unwrap_or_default();
+    let planar = || Ok(exact_edges(body, plane, &[index])?.pop().flatten());
+    let section = || edge_section(body, index, plane);
+    let geom = edge_geom(plane, kind, planar, section, (pts, || edge_curves(Some(body), index)), wires, exact)?;
     if geom.is_empty() && wires.is_empty() {
         return Err(DocError::Invalid("named edge projects to nothing on this sketch plane".into()));
     }
-    let source = LinkSource::Edge { body: body.into(), at };
-    let resolved = Resolved {
-        geom: merge_split_circles(geom),
-        wires,
-        exact,
-        source,
-        moved: false,
-        face_index: None,
-        edge_index: Some(index),
-        vertex_index: None,
-        edge_names: Vec::new(),
-    };
-    cache_insert(&lookup, resolved.clone());
-    Ok(resolved)
+    Ok(merge_split_circles(geom))
 }
 
 /// A vertex found by its persistent name: vertex `index` of `body` at its evaluated point `at`.
@@ -2469,11 +2484,7 @@ pub(crate) fn refresh_sketch_links_with(
                 }
                 // Match a face by its saved model-edge names while retaining the occurrence
                 // motion and the exact list of constraints a rebuild removed.
-                let updated = if l.kind == LinkKind::Project {
-                    sk.update_link_named_detail(&l.id, &geom, &r.edge_names)
-                } else {
-                    sk.update_link_detail(&l.id, &geom)
-                };
+                let updated = update_link_curves(sk, l, &geom, &r.edge_names, &mut warn);
                 // A name captured from a point on this rebuild did not identify
                 // the saved curve. Publish it only after matching the old link.
                 if let Some(name) = new_edge_name
@@ -2481,34 +2492,21 @@ pub(crate) fn refresh_sketch_links_with(
                 {
                     link.edge_name = Some(name);
                 }
-                match updated {
-                    Ok(update) => {
-                        if let Some(m) = &motion {
-                            for i in sk.link_points(&l.id) {
-                                if let Some(p) = sk.points.get_mut(i) {
-                                    p.pos = m.point(p.pos);
-                                }
+                if let Some(removed) = updated {
+                    if let Some(m) = &motion {
+                        for i in sk.link_points(&l.id) {
+                            if let Some(p) = sk.points.get_mut(i) {
+                                p.pos = m.point(p.pos);
                             }
                         }
-                        if let (Some(now), Some(link)) = (relative, sk.links.iter_mut().find(|link| link.id == l.id))
-                            && let Some(placement) = link.placement.as_mut()
-                        {
-                            placement.seen = Some(now);
-                        }
-                        if update.rebuilt && !update.dropped.is_empty() {
-                            warn.push(format!(
-                                "projected {} changed shape; removed {} on geometry that is gone ({})",
-                                l.source.describe(),
-                                if update.dropped.len() == 1 { "1 constraint".to_string() } else { format!("{} constraints", update.dropped.len()) },
-                                update.dropped.join(", ")
-                            ));
-                        } else if r.moved {
-                            warn.push(format!("projected {} was re-found on the nearest geometry", l.source.describe()));
-                        }
                     }
-                    Err(e) => {
-                        sk.set_link_lost(&l.id, true);
-                        warn.push(format!("projected {}: {e}", l.source.describe()));
+                    if let (Some(now), Some(link)) = (relative, sk.links.iter_mut().find(|link| link.id == l.id))
+                        && let Some(placement) = link.placement.as_mut()
+                    {
+                        placement.seen = Some(now);
+                    }
+                    if !removed && r.moved {
+                        warn.push(format!("projected {} was re-found on the nearest geometry", l.source.describe()));
                     }
                 }
             }
@@ -2523,6 +2521,35 @@ pub(crate) fn refresh_sketch_links_with(
     }
     warn.extend(refresh_wire_targets(doc, vals, st, plane, sk, frame));
     Ok(warn)
+}
+
+/// Give link `l` of `sk` the curves `geom` it reads now (`names`: the persistent name of the edge each
+/// piece is projected from, where known): a projection's are matched to its curves by those names,
+/// any other link's by their shape. What that took from the user's work, the constraints on curves
+/// it took away, is said in `warn`. A link whose curves can't be updated is marked lost, keeps them,
+/// and says why. The one step every link follow gives a link its new curves by: `Some` when it was
+/// updated, with whether it removed constraints, and `None` when it was lost.
+pub(crate) fn update_link_curves(sk: &mut Sketch, l: &Link, geom: &[LinkGeom], names: &[String], warn: &mut Vec<String>) -> Option<bool> {
+    let updated = if l.kind == LinkKind::Project { sk.update_link_named_detail(&l.id, geom, names) } else { sk.update_link_detail(&l.id, geom) };
+    match updated {
+        Ok(update) => {
+            let removed = update.rebuilt && !update.dropped.is_empty();
+            if removed {
+                warn.push(format!(
+                    "projected {} changed shape; removed {} on geometry that is gone ({})",
+                    l.source.describe(),
+                    if update.dropped.len() == 1 { "1 constraint".to_string() } else { format!("{} constraints", update.dropped.len()) },
+                    update.dropped.join(", ")
+                ));
+            }
+            Some(removed)
+        }
+        Err(e) => {
+            sk.set_link_lost(&l.id, true);
+            warn.push(format!("projected {}: {e}", l.source.describe()));
+            None
+        }
+    }
 }
 
 /// A link whose face or edge `name` finds nothing, keeping its geometry. The sketch fails naming
