@@ -354,6 +354,20 @@ pub struct ModelEdge {
     pub path: Vec<u64>,
 }
 
+impl ModelEdge {
+    /// The link source a view sketch keeps for this edge: the same four fields.
+    pub fn to_source(&self) -> solidcraft_sketch::LinkSource {
+        let ModelEdge { body, origin_feature, name, path } = self.clone();
+        solidcraft_sketch::LinkSource::ViewEdge { body, origin_feature, name, path }
+    }
+
+    /// The edge a view-edge link source names; `None` for any other source.
+    pub fn from_source(source: &solidcraft_sketch::LinkSource) -> Option<ModelEdge> {
+        let solidcraft_sketch::LinkSource::ViewEdge { body, origin_feature, name, path } = source else { return None };
+        Some(ModelEdge { body: body.clone(), origin_feature: *origin_feature, name: name.clone(), path: path.clone() })
+    }
+}
+
 /// A face of a body, by its persistent name, as [`ModelEdge`] names an edge.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1314,6 +1328,31 @@ impl<'a> Lookup<'a> {
         let exact = named && indices.iter().all(|e| names.verified(*e));
         let placed = |e: &usize| names.mesh.edges.get(*e).map(|line| (*e, line.iter().map(|p| apply_point(&frame, *p)).collect()));
         Ok(Edges { pieces: indices.iter().filter_map(placed).collect(), whole, exact, body: i, frame })
+    }
+
+    /// The curves a view sketch's link to `edge` holds, as the view through `basis` draws the edge, in
+    /// the view plane's own coordinates: Sketch Project's own reader ([`crate::project::named_edge_geom`])
+    /// on the view's plane taken into the frame the body is placed in. A placement is rigid, so the
+    /// plane's own coordinates are the same there. A split edge's pieces are listed and none is taken,
+    /// and an edge the view sees end on draws no line. The reader's display mesh is the one the lookup
+    /// already holds for the body's edge names.
+    pub(super) fn view_edge(&mut self, edge: &ModelEdge, basis: &Plane) -> std::result::Result<Vec<solidcraft_sketch::LinkGeom>, Status> {
+        let found = self.edges(edge)?;
+        if !found.whole {
+            return Err(Status::Ambiguous(edge_candidates(&edge.body, &found)));
+        }
+        let index = found.pieces.first().map(|(index, _)| *index).ok_or_else(|| Status::lost(format!("edge `{}` no longer exists", edge.name)))?;
+        let mesh = Arc::clone(&self.names(found.body)?.mesh);
+        let body = self.state.bodies.get(found.body).ok_or_else(|| Status::lost("its body no longer exists"))?;
+        let flattened = || Status::Unmeasurable(format!("the placement of body `{}` flattens this view", edge.body));
+        let local = mat_inverse(&found.frame).and_then(|back| map_plane(&back, basis)).ok_or_else(flattened)?;
+        let projection = solidcraft_sketch::LinkKind::Project;
+        let geom = crate::project::named_edge_geom(body, &mesh, &local, projection, index, &mut Vec::new(), &mut Vec::new())
+            .map_err(|e| Status::Unmeasurable(format!("edge `{}`: {e}", edge.name)))?;
+        if geom.iter().all(|piece| matches!(piece, solidcraft_sketch::LinkGeom::Point(_))) {
+            return Err(Status::Unmeasurable(format!("edge `{}` is seen end on in this view: it draws no line", edge.name)));
+        }
+        Ok(geom)
     }
 
     /// [`Document::finds_one`]: the one edge (or the one piece left of it), the corner, the one face.

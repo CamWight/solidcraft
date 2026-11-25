@@ -100,6 +100,8 @@ pub use fill::{
     ResolvedSketchFill, SheetFillProfile, SheetFillProfiles, SketchFill,
 };
 pub use newer::NewerDrawing;
+pub use sketch::FollowedSketch;
+pub use sketch::ViewLinkState;
 pub use sketch::{MAX_SHEET_SKETCHES, Owner, SheetSketch, SolvedSheetSketch};
 
 use balloon::Balloon;

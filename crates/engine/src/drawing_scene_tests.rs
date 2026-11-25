@@ -470,6 +470,7 @@ fn sheet_sketch_strokes_refuse_hostile_geometry_without_a_polyline_fallback() {
     add(|s| s.sketch.curves[0].infinite = true);
     add(|s| s.sketch.view.three_d = true);
     add(|s| s.sketch.curves[0].link = Some("unresolved".into()));
+    add(|s| s.sketch.points[1].link = Some("unresolved".into()));
     add(|s| {
         s.sketch.equations.push(solidcraft_sketch::EquationCurve {
             curve: s.sketch.curves[0].id.clone(),
@@ -487,6 +488,20 @@ fn sheet_sketch_strokes_refuse_hostile_geometry_without_a_polyline_fallback() {
         assert!(why.contains("sheet sketch"), "{why}");
     }
     assert_eq!(sketch::paper_group(&original, 0.5).unwrap().items.len(), 1, "no partial output or mutation after errors");
+}
+
+/// A view sketch's linked curves lie on its view's own lines (#5425): they are never printed, and
+/// only the sketch's own curves become strokes.
+#[test]
+fn sheet_sketch_strokes_leave_linked_curves_out() {
+    let (mut s, owner, id) = stroke_editor();
+    run(&mut s, "sketch.line", json!({"points":[[10,10],[30,10]],"infer":false}));
+    let mut solved = s.doc.solve_sheet_sketch(owner, id).unwrap();
+    let source = solidcraft_sketch::LinkSource::ViewEdge { body: "Body1".into(), origin_feature: 1, name: "F1:e#1".into(), path: Vec::new() };
+    let line = solidcraft_sketch::LinkGeom::Line(solidcore_record::Vec2::new(0.0, 0.0), solidcore_record::Vec2::new(20.0, 0.0));
+    solved.sketch.add_link(solidcraft_sketch::LinkKind::Project, source, &[line]).unwrap();
+    assert_eq!(solved.sketch.curves.len(), 2);
+    assert_eq!(sketch::paper_group(&solved, 0.5).unwrap().items.len(), 1);
 }
 
 #[test]

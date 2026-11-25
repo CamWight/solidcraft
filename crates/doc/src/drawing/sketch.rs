@@ -1,6 +1,7 @@
 //! W38a's first record slice: sheet-owned, paper-mm geometry, with no model evaluation.
-//! The Sketch payload stays the shared type. Links, patterns and offsets await the
-//! receiver-aware store: refusing them here is explicit, never silent data loss.
+//! The Sketch payload stays the shared type. A view's sketch may link to the model edges its view
+//! draws ([`crate::Document::follow_view_links`], #5425). Other links, patterns and offsets await
+//! the receiver-aware store: refusing them here is explicit, never silent data loss.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -8,8 +9,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use solidcore_record::Vec2;
-use solidcraft_sketch::{ConstraintKind, CurveKind, MAX_CONSTRAINTS, MAX_COORD, MAX_CURVES, MAX_POINTS, MAX_SPLINE_POINTS, Sketch};
+use solidcraft_sketch::{ConstraintKind, CurveKind, Link, LinkKind, MAX_CONSTRAINTS, MAX_COORD, MAX_CURVES, MAX_POINTS, MAX_SPLINE_POINTS, Sketch};
 
+use super::dimension::{Lookup, ModelEdge, Status, check_edge};
+use super::view::ViewKind;
 use super::{Drawing, MAX_DRAWING_BYTES, check_name, require};
 use crate::{DocError, Result};
 
@@ -108,7 +111,9 @@ pub(super) fn check_raw_records<'a>(records: impl IntoIterator<Item = &'a Value>
     for record in records {
         raw_tree(record, 0, &mut nodes, &mut bytes)?;
         let Some(sketch) = record.get("sketch") else { continue };
-        for (key, limit) in [("points", MAX_POINTS), ("curves", MAX_CURVES), ("constraints", MAX_CONSTRAINTS)] {
+        // A view's sketch may hold links to its view's edges ([`check_view_link`]): each makes a curve.
+        let links = on_view(record).then_some(("links", MAX_CURVES));
+        for (key, limit) in [("points", MAX_POINTS), ("curves", MAX_CURVES), ("constraints", MAX_CONSTRAINTS)].into_iter().chain(links) {
             if let Some(array) = sketch.get(key) {
                 let array = array.as_array().ok_or_else(|| invalid(format!("{key} must be an array")))?;
                 require(array.len() <= limit, || format!("sheet sketch {key} limit exceeded"))?;
@@ -138,10 +143,16 @@ pub(super) fn check_raw_records<'a>(records: impl IntoIterator<Item = &'a Value>
     Ok(())
 }
 
-/// Reject unsupported auxiliary arrays in one sketch after checking the drawing's raw bounds.
+/// Whether a raw sketch record is owned by a view.
+fn on_view(record: &Value) -> bool {
+    record.get("owner").and_then(|owner| owner.get("view")).is_some()
+}
+
+/// Reject unsupported auxiliary arrays in one sketch after checking the drawing's raw bounds: a
+/// view's sketch may hold links.
 pub(super) fn check_raw_support(record: &Value) -> Result<()> {
     if let Some(sketch) = record.get("sketch") {
-        for key in AUXILIARY {
+        for key in AUXILIARY.into_iter().filter(|key| !(on_view(record) && *key == "links")) {
             if let Some(array) = sketch.get(key).and_then(Value::as_array) {
                 require(array.is_empty(), || format!("not supported yet: sheet sketch {key}"))?;
             }
@@ -185,7 +196,9 @@ fn check_budget<'a>(records: impl Iterator<Item = &'a SheetSketch>) -> Result<()
     let mut work = 0;
     for record in records {
         let sk = &record.sketch;
-        for (count, cap) in [(sk.points.len(), MAX_POINTS), (sk.curves.len(), MAX_CURVES), (sk.constraints.len(), MAX_CONSTRAINTS)] {
+        let counts =
+            [(sk.points.len(), MAX_POINTS), (sk.curves.len(), MAX_CURVES), (sk.constraints.len(), MAX_CONSTRAINTS), (sk.links.len(), MAX_CURVES)];
+        for (count, cap) in counts {
             require(count <= cap, || "sheet sketch array limit exceeded".into())?;
             charge(&mut entities, count, MAX_ENTITIES, "drawing sketch entity")?;
         }
@@ -227,8 +240,9 @@ pub(super) fn check_drawing(drawing: &Drawing) -> Result<()> {
 fn check_payload(record: &SheetSketch) -> Result<()> {
     check_name(&record.name, "sheet sketch")?;
     let sk = &record.sketch;
+    let on_view = matches!(record.owner, Owner::View(_));
     require(
-        sk.links.is_empty()
+        (on_view || sk.links.is_empty())
             && sk.patterns.is_empty()
             && sk.offsets.is_empty()
             && sk.freeform_offsets.is_empty()
@@ -236,6 +250,17 @@ fn check_payload(record: &SheetSketch) -> Result<()> {
             && sk.wires.is_empty(),
         || "not supported yet: sheet sketch links, patterns, offsets or 3D wires".into(),
     )?;
+    let mut links = BTreeSet::new();
+    for link in &sk.links {
+        check_view_link(link)?;
+        identity(&mut links, &link.id)?;
+    }
+    // A linked point or curve names one of its own sketch's links: only a view's sketch has any.
+    let linked = |link: &Option<String>, what: &str| match link {
+        None => Ok(()),
+        Some(_) if !on_view => Err(invalid(format!("not supported yet: linked sheet sketch {what}"))),
+        Some(id) => require(links.contains(id.as_str()), || format!("sheet sketch {what} names no link of its sketch")),
+    };
     require(sk.equations.is_empty(), || "not supported yet: sheet sketch equations".into())?;
     require(!sk.view.three_d && !sk.view.slice, || "model-only sketch view is not a sheet sketch".into())?;
     let origin = sk.points.first().ok_or_else(|| invalid("missing sketch origin"))?;
@@ -246,7 +271,7 @@ fn check_payload(record: &SheetSketch) -> Result<()> {
     for point in &sk.points {
         identity(&mut seen, &point.id)?;
         position(point.pos)?;
-        require(point.link.is_none(), || "not supported yet: linked sheet sketch point".into())?;
+        linked(&point.link, "point")?;
         if let Some(expressions) = &point.exprs {
             for expression in [&expressions.x, &expressions.y].into_iter().flatten() {
                 text(expression)?;
@@ -256,7 +281,7 @@ fn check_payload(record: &SheetSketch) -> Result<()> {
     for curve in &sk.curves {
         identity(&mut seen, &curve.id)?;
         require(!curve.centerline, || "not supported yet: paper centerline styling".into())?;
-        require(curve.link.is_none(), || "not supported yet: linked sheet sketch curve".into())?;
+        linked(&curve.link, "curve")?;
         if let CurveKind::Spline { pts, degree, control, .. } = &curve.kind {
             require(
                 (2..=MAX_SPLINE_POINTS).contains(&pts.len()) && (1..=5).contains(degree) && (!control || pts.len() > usize::from(*degree)),
@@ -288,6 +313,27 @@ fn check_payload(record: &SheetSketch) -> Result<()> {
     }
     sk.validate_periodic_splines().map_err(|e| invalid(e.to_string()))?;
     Ok(())
+}
+
+/// A view sketch's link: a projection of one model edge its view draws, named by the drawing's edge
+/// reference rules ([`check_edge`]), with none of a model sketch's own link state. Its curves are in
+/// the view plane's own coordinates.
+fn check_view_link(link: &Link) -> Result<()> {
+    let plain = link.kind == LinkKind::Project
+        && link.face_name.is_none()
+        && link.edge_name.is_none()
+        && link.vertex_name.is_none()
+        && link.sketch_placements.is_empty()
+        && link.profile_boundary.is_empty()
+        && link.omit_edges.is_empty()
+        && link.placement.is_none()
+        && !link.auto_face
+        && !link.frozen
+        && !link.name_dropped;
+    let edge = ModelEdge::from_source(&link.source)
+        .filter(|_| plain)
+        .ok_or_else(|| invalid("a view sketch link projects one of its view's edges, nothing else"))?;
+    check_edge(&edge)
 }
 
 /// Sort references, not the live geometry. Sheet order stays authored; sketch
@@ -334,7 +380,7 @@ impl Drawing {
         self.validate_structure()?;
         check_budget(self.sketches.iter().map(AsRef::as_ref))?;
         let original = self.sheet_sketch(sketch).ok_or_else(|| invalid("the selected drawing has no such sheet sketch"))?;
-        solve_record(design, self, original, (**original).clone())
+        solve_record(design, self, original, (**original).clone(), false)
     }
 
     /// Stage an atomic edit of one sketch on this drawing, without writing to the
@@ -363,7 +409,7 @@ impl Drawing {
         if let Some(file) = &self.newer_file {
             file.check_sketch_budget(records())?;
         }
-        let solved = solve_record(design, self, &original, candidate)?;
+        let solved = solve_record(design, self, &original, candidate, false)?;
         if solved.sketch != original.sketch {
             let next = SheetSketch { sketch: solved.sketch.clone(), ..(*original).clone() };
             let records = || self.sketches.iter().map(|record| if record.id == sketch { &next } else { record.as_ref() });
@@ -378,7 +424,16 @@ impl Drawing {
     }
 }
 
-fn solve_record(design: &crate::Document, owner: &Drawing, original: &SheetSketch, mut candidate: SheetSketch) -> Result<SolvedSheetSketch> {
+/// `followed`: the candidate is the original with its links moved to their edges, so the solve walks
+/// from the stored state ([`crate::Document::solve_sketch`]'s `moved_from`), as a model sketch's does
+/// after its links moved. An edit solves from where the edit put things.
+fn solve_record(
+    design: &crate::Document,
+    owner: &Drawing,
+    original: &SheetSketch,
+    mut candidate: SheetSketch,
+    followed: bool,
+) -> Result<SolvedSheetSketch> {
     // Only the candidate is admitted before the solver sees its input-derived
     // indices. No link/pattern/offset or 3D path bypasses the existing checks.
     check_payload(&candidate)?;
@@ -415,12 +470,120 @@ fn solve_record(design: &crate::Document, owner: &Drawing, original: &SheetSketc
         }
     }
     let stored = original.sketch.driving_values();
-    let report = design.solve_sketch(&values, &mut candidate.sketch, &stored, None)?;
+    let report = design.solve_sketch(&values, &mut candidate.sketch, &stored, followed.then_some(&original.sketch))?;
     require(report.keeps_orientation(), || report.failure(|conflicts| format!("sheet sketch edit would conflict with {conflicts}")))?;
     check_budget(std::iter::once(&candidate))?;
     check_payload(&candidate)?;
     let sheet = owner.sketch_sheet(original).ok_or_else(|| invalid("its owner is not in this drawing"))?;
     Ok(SolvedSheetSketch { drawing: owner.id, sheet, id: original.id, sketch: candidate.sketch, report })
+}
+
+/// How a view sketch's link to a model edge stands with the model ([`crate::Document::follow_view_links`]),
+/// in a drawing dimension's words: ok, ambiguous (a split edge's pieces), suppressed, failed, lost or
+/// unmeasurable, with why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewLinkState {
+    pub link: String,
+    pub status: Status,
+}
+
+/// A view sketch as its links read the model now ([`crate::Document::follow_view_links`]).
+#[derive(Clone, Debug)]
+pub struct FollowedSketch {
+    pub sketch: u64,
+    /// Each link and how it stands, in the sketch's order.
+    pub links: Vec<ViewLinkState>,
+    /// The sketch with each link's curves moved to its edge, a link that can't be read marked lost
+    /// and kept where it was, solved again from where it was. `None` when every link reads as the
+    /// record has it, or when its links' new places leave the sketch unsolvable: then it keeps its
+    /// last solved state, and its next edit says why.
+    pub moved: Option<Sketch>,
+}
+
+impl Drawing {
+    /// Why a sketch on view `view` can't link to the model's edges, if it can't: the view isn't one
+    /// of this drawing's or doesn't resolve, its kind draws no model edges
+    /// ([`ViewKind::no_model_edges`]), it is a section view (its cut edges aren't read yet), or it
+    /// draws another design's file. The one rule a link is made and followed by.
+    pub fn no_view_links(&self, view: u64) -> Option<String> {
+        let Some(record) = self.view(view) else { return Some(format!("the drawing has no view {}", crate::ids::encode(view))) };
+        if let Some(why) = record.kind.no_model_edges() {
+            return Some(why.into());
+        }
+        if matches!(record.kind, ViewKind::Section { .. }) {
+            return Some("not supported yet: a link to a section view's edges".into());
+        }
+        match self.resolve_view(view) {
+            Err(e) => Some(e.to_string()),
+            Ok(resolved) if self.own_source() != Some(resolved.source) => {
+                Some("not supported yet: a link to the edges of another design's file (#3890)".into())
+            }
+            Ok(_) => None,
+        }
+    }
+}
+
+impl crate::Document {
+    /// Each of `sketches`, sketches of views of `drawing` (one of this design's drawings), with its
+    /// links followed to their model edges as `model` has them: this design's model, or the copy a
+    /// view draws from (an exploded, posed or configuration view's). Each link's curves move to where
+    /// the view draws its edge, in the view plane's own coordinates ([`FollowedSketch::moved`]). A
+    /// link whose edge is gone, split, seen end on, or on a view that can't hold links
+    /// ([`Drawing::no_view_links`]) is marked lost and keeps its last curves: a sketch never fails for
+    /// a link. Edge names are worked out once per body for the call. A sheet's sketch, one with no
+    /// links and one the drawing doesn't have are left out.
+    pub fn follow_view_links(&self, model: &crate::Model, drawing: &Drawing, sketches: &[u64]) -> Result<Vec<FollowedSketch>> {
+        let mut lookup = Lookup::new(self, model);
+        let records = sketches.iter().take(MAX_SHEET_SKETCHES).filter_map(|id| drawing.sheet_sketch(*id));
+        Ok(records.filter_map(|record| self.followed(&mut lookup, drawing, record)).collect())
+    }
+
+    /// [`Self::follow_view_links`] for one sketch: `None` for a sheet's sketch or one with no links.
+    fn followed(&self, lookup: &mut Lookup<'_>, drawing: &Drawing, record: &SheetSketch) -> Option<FollowedSketch> {
+        let view = record.owner.view().filter(|_| !record.sketch.links.is_empty())?;
+        let mut sketch = record.sketch.clone();
+        let links = follow_links(lookup, drawing, view, &mut sketch);
+        let moved = (sketch != record.sketch)
+            .then(|| SheetSketch { id: record.id, owner: record.owner, name: record.name.clone(), sketch })
+            .and_then(|candidate| solve_record(self, drawing, record, candidate, true).ok())
+            .map(|solved| solved.sketch);
+        Some(FollowedSketch { sketch: record.id, links, moved })
+    }
+}
+
+/// Each link of `sketch`, a sketch of view `view` of `drawing`, followed to its edge through `lookup`:
+/// its curves given by Sketch Project's update step ([`crate::project::update_link_curves`]), or, when
+/// its edge can't be read, marked lost with its curves kept.
+fn follow_links(lookup: &mut Lookup<'_>, drawing: &Drawing, view: u64, sketch: &mut Sketch) -> Vec<ViewLinkState> {
+    let basis = match drawing.no_view_links(view) {
+        Some(why) => Err(Status::Unmeasurable(why)),
+        None => drawing.resolve_view(view).map(|resolved| resolved.basis).map_err(|e| Status::Unmeasurable(e.to_string())),
+    };
+    let links = sketch.links.clone();
+    links
+        .iter()
+        .map(|link| {
+            let read = basis.clone().and_then(|basis| {
+                let edge =
+                    ModelEdge::from_source(&link.source).ok_or_else(|| Status::Unmeasurable("a view sketch link names a model edge".into()))?;
+                lookup.view_edge(&edge, &basis)
+            });
+            let status = match read {
+                Ok(geom) => {
+                    let mut warn = Vec::new();
+                    match crate::project::update_link_curves(sketch, link, &geom, &[], &mut warn) {
+                        Some(_) => Status::Ok,
+                        None => Status::lost(warn.pop().unwrap_or_default()),
+                    }
+                }
+                Err(status) => {
+                    sketch.set_link_lost(&link.id, true);
+                    status
+                }
+            };
+            ViewLinkState { link: link.id.clone(), status }
+        })
+        .collect()
 }
 
 /// Names are collected after record admission, with cumulative expression work
