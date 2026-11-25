@@ -62,6 +62,13 @@ impl Placement {
         Some(placement)
     }
 
+    /// Base View's placement with the Iso chip chosen: the ribbon's Pictorial View (#18995).
+    pub(super) fn pictorial(app: &SolveApp) -> Option<Self> {
+        let mut placement = Self::new(app)?;
+        placement.orientation = ORIENTATIONS.iter().position(|(orientation, _)| *orientation == "iso")?;
+        Some(placement)
+    }
+
     fn orientation(&self) -> &str {
         ORIENTATIONS.get(self.orientation).unwrap_or(&ORIENTATIONS[0]).0
     }
