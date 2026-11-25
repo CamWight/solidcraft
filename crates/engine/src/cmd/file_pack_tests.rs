@@ -434,3 +434,25 @@ fn a_file_behind_a_step_link_that_isnt_step_is_listed_not_packed() {
     assert_eq!(entries(&reply), ["designs/plate.solidcraft", "designs/block.step"], "{reply}");
     assert_eq!(reply["left_out"], json!([]));
 }
+
+/// A STEP file is packed whatever the STEP reader skips or reads past before its header: a
+/// `/* */` comment, blank space, the keyword in lower case, a comment before its `;`. The reader
+/// opens the same file.
+#[test]
+fn a_step_file_with_a_comment_before_its_header_is_packed() {
+    let folder = Folder::new("pack-step-comment");
+    let step = folder.path("block.step");
+    let mut block = Session::default();
+    run(&mut block, "solid.box", json!({"length": 10, "width": 10, "height": 10}));
+    run(&mut block, "file.export", json!({"path": step}));
+    let mut s = Session::default();
+    run(&mut s, "file.insert_step", json!({"path": step}));
+    run(&mut s, "file.save", json!({"path": folder.path("case.solidcraft")}));
+    let text = std::fs::read(&step).unwrap();
+    let body = text.strip_prefix(&b"ISO-10303-21;"[..]).unwrap();
+    std::fs::write(&step, [&b"/* written by hand */\n iso-10303-21 /* the header */ ;"[..], body].concat()).unwrap();
+    run(&mut Session::default(), "file.insert_step", json!({"path": step}));
+    let reply = run(&mut s, CMD, json!({"path": folder.path("out.zip")}));
+    assert_eq!(entries(&reply), ["designs/block.step"], "{reply}");
+    assert_eq!(reply["left_out"], json!([]));
+}

@@ -386,12 +386,28 @@ pub(super) fn read_linked_file(file: &Path, design: Option<&str>) -> Result<Vec<
     solidcraft_io::vfs::read_design_path(&shown, design, limit).map_err(|e| io_problem(&shown, &solidcraft_io::limits::explain(kind, e)))
 }
 
-/// Whether `bytes` start as STEP text does: `ISO-10303-21;`, after a UTF-8 byte order mark or
-/// blank space, as the STEP reader takes them. A design pack (`file.pack`) packs a linked STEP
-/// file only so.
+/// Whether `bytes` start as the STEP reader takes a STEP text to start: after a UTF-8 byte order
+/// mark, blank space and `/* */` comments, the keyword `ISO-10303-21` in any case, then `;` after
+/// more of the same. The reader's lexer is private to solidcore-record, so its rule is followed
+/// here, in its order (`step/p21.rs`: `parse_limited` 924-940, `Lexer::ws` 475, `Lexer::keyword`
+/// 506, `Lexer::expect` 499). A design pack (`file.pack`) packs a linked STEP file only so.
 pub(super) fn is_step_text(bytes: &[u8]) -> bool {
     let text = bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes);
-    text.trim_ascii_start().starts_with(b"ISO-10303-21;")
+    let Some(text) = skip_blank(text) else { return false };
+    let word = text.iter().take_while(|&&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-').count();
+    text.get(..word).is_some_and(|keyword| keyword.eq_ignore_ascii_case(b"ISO-10303-21"))
+        && text.get(word..).and_then(skip_blank).is_some_and(|rest| rest.starts_with(b";"))
+}
+
+/// `text` after its leading blank space and `/* */` comments, as the STEP reader's `Lexer::ws`
+/// skips them; `None` for a comment with no end, which the reader refuses.
+fn skip_blank(mut text: &[u8]) -> Option<&[u8]> {
+    loop {
+        text = text.trim_ascii_start();
+        let Some(comment) = text.strip_prefix(b"/*") else { return Some(text) };
+        let end = comment.windows(2).position(|w| w == b"*/")?;
+        text = comment.get(end + 2..)?;
+    }
 }
 
 #[cfg(test)]
