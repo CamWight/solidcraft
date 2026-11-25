@@ -306,6 +306,29 @@ fn intersect_dialog_takes_a_line_of_another_sketch() {
     assert!(at[0].dist(solidcore_record::Vec3::new(20.0, 0.0, 0.0)) < 1e-6, "{at:?}");
 }
 
+/// A Project dialog's picks are in the sketch it opened in: when a plugin run finishes that sketch
+/// and opens another, the window closes the dialog, as it closes any dialog whose command needs the
+/// sketch open (#7424). Project's own enabled rule (#5425) is one of those. The plugin run's work is
+/// done here on the session, and its reply's sketch exit is reported as the window's plugin job
+/// reports one (`sketch_closed`).
+#[test]
+fn a_project_dialog_closes_when_a_plugin_run_opens_another_sketch() {
+    let mut h = Harness::new();
+    h.app.run("solid.box", json!({"length":40,"width":30,"height":20,"body_name":"Post"})).unwrap();
+    h.app.run("sketch.create", json!({"plane":"XY","offset":30})).unwrap();
+    let first = h.app.session.active_sketch.unwrap();
+    h.settle();
+    h.app.start("sketch.project");
+    h.settle();
+    assert!(h.app.dialog.as_ref().is_some_and(|d| matches!(d.kind, Kind::SketchProject { .. })), "Project opens its dialog");
+    h.app.session.execute("sketch.finish", &json!({})).unwrap();
+    h.app.session.execute("sketch.create", &json!({"plane":"XZ"})).unwrap();
+    assert!(h.app.session.active_sketch.is_some_and(|open| open != first), "another sketch is open");
+    assert!(solidcraft_engine::find_command("sketch.project").unwrap().disabled_refusal(&h.app.session).is_none(), "Project runs in it");
+    h.app.sketch_closed(Some(first));
+    assert!(h.app.dialog.is_none(), "the Project dialog closed with the sketch its picks are in");
+}
+
 /// A Project of an edge and a vertex beside it names both in the status line: the curve, and
 /// the point that is not one of its ends.
 #[test]

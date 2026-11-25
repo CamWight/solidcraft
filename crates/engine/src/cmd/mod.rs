@@ -538,7 +538,7 @@ impl CommandSpec {
             // A tool of the model's sketch has no sketch to work on while the sheet's is the one
             // being edited (and the model's isn't): it isn't offered on a sheet. That holds no
             // model command: entering a model sketch ends the sheet's (`Session::execute`).
-            (Part::Model, true) if s.sheet_sketching() && s.active_sketch.is_none() && std::ptr::fn_addr_eq(self.enabled, in_sketch as Enabled) => {
+            (Part::Model, true) if s.sheet_sketching() && s.active_sketch.is_none() && self.needs_open_sketch() => {
                 Err("not available on a sheet sketch".into())
             }
             (Part::Drawing, false) => Err("open a drawing first (drawing.open, or drawing.create)".into()),
@@ -559,6 +559,13 @@ impl CommandSpec {
     /// the message can tell it from a failure of the command itself.
     pub fn disabled_refusal(&self, s: &Session) -> Option<String> {
         self.allowed(s).err().map(|why| crate::EngineError::Disabled(self.id.to_string(), why).to_string())
+    }
+    /// Whether the command works only on the sketch open: its enabled rule is [`in_sketch`], or
+    /// Project's, which narrows it to a part's sketch or a view's (#5425). The one list of those
+    /// rules: a model sketch's tool isn't offered on a sheet ([`Self::allowed`]), and the window
+    /// closes such a command's dialog with its sketch.
+    pub fn needs_open_sketch(&self) -> bool {
+        [in_sketch as Enabled, sketch_project::in_part_or_view_sketch as Enabled].into_iter().any(|rule| std::ptr::fn_addr_eq(self.enabled, rule))
     }
     /// The parameters the session's selection gives this command, when it is enabled and the
     /// selection is complete and unambiguous for it; menus offer the command for the selection

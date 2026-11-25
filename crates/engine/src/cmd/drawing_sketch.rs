@@ -25,7 +25,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("drawing.sketch.inspect", "Inspect Sheet Sketch", crate::checked!("drawing.sketch.inspect", inspect))
         .in_drawing().doc_only().noundo().icon("inspect")
         .contract(&contract::INSPECT).output(output_schema_for::<contract::Reading>)
-        .params("sketch?: exact encoded id, else the active sheet sketch. Reports resolved points in its owner's frame (paper millimetres for a sheet's sketch, model millimetres in the view's plane for a view's) and local entity ids without adopting the solution."),
+        .params("sketch?: exact encoded id, else the active sheet sketch. Reports resolved points in its owner's frame (paper millimetres for a sheet's sketch, model millimetres in the view's plane for a view's) and local entity ids without adopting the solution; a view's sketch also lists its links to model edges (links), each with its status as the model has its edge now."),
 
 ];
 
@@ -163,8 +163,23 @@ fn reading(s: &Session, sketch: u64, cmd: &str) -> Result<Value> {
             .collect(),
         curves: solved.sketch.curves.iter().map(|curve| curve.id.clone()).collect(),
         constraints: solved.sketch.constraints.iter().map(|constraint| constraint.id.clone()).collect(),
+        links: link_readings(s, owner, record),
     };
     serde_json::to_value(reading).map_err(|e| bad(cmd, e.to_string()))
+}
+
+/// Each link of `record`, a sketch of `d`, as its edge reads now on the session its view draws from
+/// ([`Document::follow_view_links`]), in a drawing dimension's words; none for a sheet's sketch or
+/// one with no links. Read only: nothing is kept.
+fn link_readings(s: &Session, d: &Drawing, record: &SheetSketch) -> Vec<contract::LinkReading> {
+    let Some(view) = record.owner.view().filter(|_| !record.sketch.links.is_empty()) else { return Vec::new() };
+    let read = ViewSessions::new(s).read_on(d, &[(record.id, view)], Document::follow_view_links);
+    let states = read.ok().and_then(|mut followed| followed.pop()).map(|one| one.links).unwrap_or_default();
+    let reading = |state: solidcraft_doc::drawing::ViewLinkState| {
+        let (status, why, candidates) = super::drawing_dimension::status_words(state.status);
+        contract::LinkReading { link: state.link, status, why, candidates }
+    };
+    states.into_iter().map(reading).collect()
 }
 
 pub(super) fn finish(s: &mut Session, p: &Value) -> Result<Value> {

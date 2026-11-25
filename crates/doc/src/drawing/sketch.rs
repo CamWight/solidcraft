@@ -557,16 +557,37 @@ impl crate::Document {
             .map(|solved| solved.sketch);
         Some(FollowedSketch { sketch: record.id, links, moved })
     }
+
+    /// The curves model edge `edge` gives a sketch on view `view` of `drawing`, read on `model` (the
+    /// model that view draws from) as its link follows it ([`Self::follow_view_links`]), in the view
+    /// plane's own coordinates; or, when it gives none, how it stands and why. What Project in a
+    /// view's sketch links.
+    pub fn view_edge_curves(
+        &self,
+        model: &crate::Model,
+        drawing: &Drawing,
+        view: u64,
+        edge: &ModelEdge,
+    ) -> std::result::Result<Vec<solidcraft_sketch::LinkGeom>, Status> {
+        let basis = view_basis(drawing, view)?;
+        Lookup::new(self, model).view_edge(edge, &basis)
+    }
+}
+
+/// The plane view `view` of `drawing` draws on, for its sketch's links, or why its sketch can hold
+/// none ([`Drawing::no_view_links`]).
+fn view_basis(drawing: &Drawing, view: u64) -> std::result::Result<solidcore_record::Plane, Status> {
+    if let Some(why) = drawing.no_view_links(view) {
+        return Err(Status::Unmeasurable(why));
+    }
+    drawing.resolve_view(view).map(|resolved| resolved.basis).map_err(|e| Status::Unmeasurable(e.to_string()))
 }
 
 /// Each link of `sketch`, a sketch of view `view` of `drawing`, followed to its edge through `lookup`:
 /// its curves given by Sketch Project's update step ([`crate::project::update_link_curves`]), or, when
 /// its edge can't be read, marked lost with its curves kept.
 fn follow_links(lookup: &mut Lookup<'_>, drawing: &Drawing, view: u64, sketch: &mut Sketch) -> Vec<ViewLinkState> {
-    let basis = match drawing.no_view_links(view) {
-        Some(why) => Err(Status::Unmeasurable(why)),
-        None => drawing.resolve_view(view).map(|resolved| resolved.basis).map_err(|e| Status::Unmeasurable(e.to_string())),
-    };
+    let basis = view_basis(drawing, view);
     let links = sketch.links.clone();
     links
         .iter()

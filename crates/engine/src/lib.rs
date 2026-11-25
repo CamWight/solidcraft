@@ -3341,8 +3341,10 @@ impl Session {
         if self.open_drawing.is_some() {
             spec.allowed(self).map_err(|why| EngineError::Disabled(spec.id.to_string(), why))?;
         }
+        // A shared sketch tool on a sheet reads only the drawing, except Project, which reads the
+        // edges a view's sketch links to.
         let reads_model = spec.reads_model
-            && !(self.sheet_sketching() && spec.part == cmd::Part::Sketch)
+            && !(self.sheet_sketching() && spec.part == cmd::Part::Sketch && spec.id != "sketch.project")
             && !(spec.id == "selection.delete" && cmd::delete::in_drawing(self, params));
         // What an import's SMLib check found since it was shown is in the model a command reads.
         self.model.settle_import_checks();

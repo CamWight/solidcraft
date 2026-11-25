@@ -5225,3 +5225,219 @@ fn a_deferred_drawings_view_sketch_links_follow_on_its_update() {
     assert_eq!(linked_ends(&s, d, sketch, &link), [[90.0, 0.0], [90.0, 30.0]]);
     assert!(!out_of_date(&mut s));
 }
+
+/// [`len_box`]'s drawing, open, with its front view at 1:2 made by `drawing.view.base`, and a sketch
+/// on that view being edited. The front view looks along +Y: its plane's x is the model's x and its
+/// y the model's z, from the model's origin. The session, the drawing, the view and the sketch.
+fn view_sketch_of_a_box() -> (Session, u64, u64, u64) {
+    let mut s = len_box();
+    let sheet = run(&mut s, "drawing.create", json!({}))["sheets"][0]["id"].clone();
+    let view = run(&mut s, "drawing.view.base", json!({"sheet": sheet, "view": "front", "scale": "1:2", "position_mm": [200, 150]}))["view"].clone();
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner": view}));
+    let id = |v: &Value| ids::decode(v.as_str().unwrap()).unwrap();
+    (s, id(&made["drawing"]), id(&view), id(&made["sketch"]))
+}
+
+/// Sketch `sketch` of drawing `drawing`, as its record has it.
+fn sketch_record(s: &Session, drawing: u64, sketch: u64) -> solidcraft_sketch::Sketch {
+    s.doc.drawing(drawing).unwrap().sheet_sketch(sketch).unwrap().sketch.clone()
+}
+
+/// `drawing.sketch.inspect`'s first link of sketch `sketch`.
+fn first_link(s: &mut Session, sketch: u64) -> Value {
+    run(s, "drawing.sketch.inspect", json!({"sketch": ids::encode(sketch)}))["links"][0].clone()
+}
+
+/// Project in a view's sketch (#5425): the box's right edge comes in as a line at x 80, named as a
+/// drawing dimension names an edge, in one undo step. When `Len` becomes 90 the line follows to x 90,
+/// and a point made coincident with its top end follows too. A fillet on the edge loses it: the line
+/// stays where it last was, the link says why, and the sketch is still drawn, with the linked line
+/// left off paper and the free line on it; reading it changes nothing. Undoing the fillet finds the
+/// edge again.
+#[test]
+fn a_projected_view_edge_follows_the_model_and_keeps_its_line_when_lost() {
+    use crate::drawing_scene::tests::in_the_model;
+    let (mut s, d, _, sketch) = view_sketch_of_a_box();
+    let steps = s.undo.len();
+    let made = run(&mut s, "sketch.project", json!({"refs": [{"edge": [80, 0, 15]}]}));
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    let link = made["links"][0]["link"].as_str().unwrap().to_string();
+    let at = |x: f64| [[x, 0.0], [x, 30.0]];
+    assert_eq!(linked_ends(&s, d, sketch, &link), at(80.0));
+    let source = sketch_record(&s, d, sketch).link(&link).unwrap().source.clone();
+    assert!(matches!(&source, solidcraft_sketch::LinkSource::ViewEdge { body, .. } if body == "Box"), "{source:?}");
+    let top = {
+        let sk = sketch_record(&s, d, sketch);
+        let mut ends = sk.link_points(&link).into_iter().map(|p| &sk.points[p]);
+        ends.find(|p| (p.pos.x - 80.0).abs() < 1e-6 && (p.pos.y - 30.0).abs() < 1e-6).unwrap().id.clone()
+    };
+    run(&mut s, "sketch.line", json!({"points": [[100, 30], [120, 30]]}));
+    run(&mut s, "sketch.point", json!({"point": [100, 30], "id": "pin", "connect": false}));
+    run(&mut s, "sketch.constraint.coincident", json!({"a": "pin", "b": top}));
+    let pin = |s: &Session| {
+        let sk = sketch_record(s, d, sketch);
+        let p = sk.points[sk.resolve_point("pin").unwrap()].pos;
+        [p.x, p.y]
+    };
+    let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).abs() < 1e-6 && (p[1] - q[1]).abs() < 1e-6;
+    assert!(near(pin(&s), [80.0, 30.0]), "{:?}", pin(&s));
+    run(&mut s, "sketch.finish", json!({}));
+
+    in_the_model(&mut s, "parameters.change", json!({"name": "Len", "expression": "90 mm"}));
+    assert_eq!(linked_ends(&s, d, sketch, &link), at(90.0));
+    assert!(near(pin(&s), [90.0, 30.0]), "{:?}", pin(&s));
+    assert_eq!(first_link(&mut s, sketch)["status"], "ok");
+
+    in_the_model(&mut s, "solid.fillet", json!({"body": "Box", "radius": 4, "edges": [[90, 0, 15]]}));
+    assert_eq!(linked_ends(&s, d, sketch, &link), at(90.0), "the line stays where it last was");
+    assert!(sketch_record(&s, d, sketch).link(&link).unwrap().lost);
+    let (doc, dirty) = (s.doc.clone(), s.is_dirty());
+    let lost = first_link(&mut s, sketch);
+    assert_eq!((&lost["link"], &lost["status"]), (&json!(link), &json!("lost")), "{lost}");
+    assert!(lost["why"].as_str().is_some_and(|why| !why.is_empty()), "{lost}");
+    let sheet = open_one(&s).sheets[0].id;
+    let scene = crate::drawing_scene::build(&s, &open_one(&s), sheet).unwrap();
+    let state = scene.sketches.iter().find(|state| state.sketch == sketch).unwrap();
+    assert_eq!(state.status.name(), "drawn", "{state:?}");
+    let group = scene.scene.groups.iter().find(|group| group.object == sketch).unwrap();
+    assert_eq!(group.items.len(), 1, "only the free line is printed: {group:?}");
+    assert!(Arc::ptr_eq(&s.doc, &doc) && s.is_dirty() == dirty, "reading changes nothing");
+
+    in_the_model(&mut s, "edit.undo", json!({}));
+    assert_eq!(linked_ends(&s, d, sketch, &link), at(90.0));
+    assert!(!sketch_record(&s, d, sketch).link(&link).unwrap().lost, "found again");
+}
+
+/// Project is offered in a part's sketch and in a view's sketch, and not in a sheet's own sketch,
+/// which has no model edges: there it stays faded, as before #5425. On a view whose edges a sketch
+/// can't link, a section view or a flat pattern view, it is faded too, with the reason the command
+/// refuses by (`Drawing::no_view_links`).
+#[test]
+fn project_is_offered_in_a_part_sketch_and_a_views_sketch_but_not_a_sheets_own() {
+    let offered = |s: &Session| find_command("sketch.project").unwrap().info(s).enabled;
+    let faded = |s: &Session, why: &str| {
+        let info = find_command("sketch.project").unwrap().info(s);
+        assert!(s.sheet_sketching() && !info.enabled, "{why}: {info:?}");
+        assert!(info.disabled_reason.as_deref().is_some_and(|reason| reason.contains(why)), "{why}: {info:?}");
+    };
+    let (mut s, _, view, _) = view_sketch_of_a_box();
+    assert!(s.sheet_sketching() && offered(&s), "a view's sketch");
+    run(&mut s, "sketch.finish", json!({}));
+    let sheet = ids::encode(open_one(&s).sheets[0].id);
+    run(&mut s, "drawing.sketch.create", json!({"owner": sheet}));
+    faded(&s, "a sheet's own sketch");
+    run(&mut s, "sketch.finish", json!({}));
+    let line = json!({"kind": "full", "points": [[40.0, -10.0], [40.0, 40.0]], "arrows": "right"});
+    let section =
+        run(&mut s, "drawing.view.section", json!({"parent": ids::encode(view), "line": line, "place": {"at": [320.0, 150.0]}}))["view"].clone();
+    run(&mut s, "drawing.sketch.create", json!({"owner": section}));
+    faded(&s, "not supported yet: a link to a section view's edges");
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "sketch.create", json!({"plane": "XY"}));
+    assert!(offered(&s), "a part's sketch");
+
+    let mut s = crate::drawing_scene::tests::plate();
+    let flat = run(&mut s, "drawing.view.flat", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [300, 150]}))["view"].clone();
+    run(&mut s, "drawing.sketch.create", json!({"owner": flat}));
+    faded(&s, "a flat pattern view draws its body's flat");
+}
+
+/// A notch cut through the box's top front edge splits it in two: its link reads ambiguous, lists
+/// both pieces as candidates, and keeps its line; with the notch undone it is one edge again.
+#[test]
+fn a_projected_view_edge_split_by_a_cut_is_ambiguous_and_keeps_its_line() {
+    use crate::drawing_scene::tests::in_the_model;
+    let (mut s, d, _, sketch) = view_sketch_of_a_box();
+    let link = run(&mut s, "sketch.project", json!({"refs": [{"edge": [40, 0, 30]}]}))["links"][0]["link"].as_str().unwrap().to_string();
+    run(&mut s, "sketch.finish", json!({}));
+    let top = [[0.0, 30.0], [80.0, 30.0]];
+    assert_eq!(linked_ends(&s, d, sketch, &link), top);
+    in_the_model(&mut s, "solid.box", json!({"length": 10, "width": 5, "height": 5, "corner": [35, -1, 26], "operation": "cut"}));
+    assert_eq!(linked_ends(&s, d, sketch, &link), top);
+    assert!(sketch_record(&s, d, sketch).link(&link).unwrap().lost);
+    let split = first_link(&mut s, sketch);
+    assert_eq!(split["status"], "ambiguous", "{split}");
+    let candidates = split["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2, "{split}");
+    assert!(candidates.iter().all(|c| c["edge"]["body"] == "Box"), "{split}");
+    in_the_model(&mut s, "edit.undo", json!({}));
+    assert_eq!(linked_ends(&s, d, sketch, &link), top);
+    assert!(!sketch_record(&s, d, sketch).link(&link).unwrap().lost);
+}
+
+/// On an exploded view, Project reads its edge where that view draws it, as the view's dimensions
+/// do: the Bolt's left edge, x 0 from z 20 to 30 as the design places it, is 50 mm higher on a view
+/// of exploded view Apart, which lifts the Bolt 50 mm.
+#[test]
+fn a_projected_view_edge_on_an_exploded_view_is_where_the_view_draws_it() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 60, "height": 10, "body_name": "Plate"}));
+    let bolt = run(&mut s, "component.create", json!({"name": "Bolt"}))["occurrence"].as_u64().unwrap();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [0, 0, 20], "body_name": "Cube", "operation": "new"}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    run(&mut s, "component.create", json!({"name": "Nut"}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [30, 0, 20], "body_name": "Nut", "operation": "new"}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    run(&mut s, "explode.create", json!({"name": "Apart", "moves": [{"occurrence": bolt, "translate": [0, 0, 50]}]}));
+    let sheet = run(&mut s, "drawing.create", json!({}))["sheets"][0]["id"].clone();
+    let d = s.open_drawing.unwrap();
+    for (exploded, at, z) in [("assembled", [100, 150], 20.0), ("Apart", [300, 150], 70.0)] {
+        let p = json!({"sheet": sheet, "view": "front", "scale": "1:1", "position_mm": at, "exploded": exploded});
+        let view = run(&mut s, "drawing.view.base", p)["view"].clone();
+        let sketch = ids::decode(run(&mut s, "drawing.sketch.create", json!({"owner": view}))["sketch"].as_str().unwrap()).unwrap();
+        let made = run(&mut s, "sketch.project", json!({"refs": [{"edge": [0, 0, 25], "path": [bolt]}]}));
+        let link = made["links"][0]["link"].as_str().unwrap().to_string();
+        assert_eq!(linked_ends(&s, d, sketch, &link), [[0.0, z], [0.0, z + 10.0]], "{exploded}");
+        run(&mut s, "sketch.finish", json!({}));
+    }
+}
+
+/// What a view's sketch can't link to is refused with its reason, changing nothing: an edge the view
+/// sees end on, a reference that isn't an edge, an edge already projected, a sheet's own sketch, a
+/// section view's cut edges, a view of another design's file, and a flat pattern view, whose lines
+/// aren't the model's whatever the edge's path.
+#[test]
+fn a_view_sketch_refuses_what_it_cant_link_to() {
+    let refuses = |s: &mut Session, refs: Value, why: &str| {
+        let (doc, steps) = (s.doc.clone(), s.undo.len());
+        let e = refused(s, "sketch.project", json!({"refs": [refs]}));
+        assert!(e.contains(why), "{refs}: {e}");
+        assert!(Arc::ptr_eq(&s.doc, &doc) && s.undo.len() == steps, "{refs}: nothing changed");
+    };
+    let (mut s, d, view, _) = view_sketch_of_a_box();
+    refuses(&mut s, json!({"edge": [80, 20, 30]}), "seen end on");
+    for not_an_edge in [json!("origin"), json!({"body": "Box"}), json!({"edge": [80, 0, 15], "body": "Box"})] {
+        refuses(&mut s, not_an_edge, "projects the edges its view draws");
+    }
+    run(&mut s, "sketch.project", json!({"refs": [{"edge": [80, 0, 15]}]}));
+    refuses(&mut s, json!({"edge": [80, 0, 15]}), "already projected into this sketch");
+    run(&mut s, "sketch.finish", json!({}));
+    let sheet = ids::encode(open_one(&s).sheets[0].id);
+    run(&mut s, "drawing.sketch.create", json!({"owner": sheet}));
+    refuses(&mut s, json!({"edge": [80, 0, 15]}), "not available on a sheet's own sketch");
+    run(&mut s, "sketch.finish", json!({}));
+
+    let line = json!({"kind": "full", "points": [[40.0, -10.0], [40.0, 40.0]], "arrows": "right"});
+    let section =
+        run(&mut s, "drawing.view.section", json!({"parent": ids::encode(view), "line": line, "place": {"at": [320.0, 150.0]}}))["view"].clone();
+    run(&mut s, "drawing.sketch.create", json!({"owner": section}));
+    refuses(&mut s, json!({"edge": [80, 0, 15]}), "not supported yet: a link to a section view's edges");
+    run(&mut s, "sketch.finish", json!({}));
+
+    // A file can name another design's file as the view's source; a link can't read one yet.
+    let mut linked = (*open_one(&s)).clone();
+    linked.sources[0].path = Some("other.solidcraft".into());
+    s.doc_mut().put_drawing(Arc::new(linked));
+    run(&mut s, "drawing.sketch.create", json!({"owner": ids::encode(view)}));
+    refuses(&mut s, json!({"edge": [80, 0, 15]}), "not supported yet: a link to the edges of another design's file");
+    run(&mut s, "sketch.finish", json!({}));
+    assert_eq!(s.open_drawing, Some(d));
+
+    let mut s = crate::drawing_scene::tests::plate();
+    let flat = run(&mut s, "drawing.view.flat", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [300, 150]}))["view"].clone();
+    run(&mut s, "drawing.sketch.create", json!({"owner": flat}));
+    for edge in [json!({"edge": [50, 0, 2]}), json!({"edge": [50, 0, 2], "path": []})] {
+        refuses(&mut s, edge, "a flat pattern view draws its body's flat");
+    }
+}
