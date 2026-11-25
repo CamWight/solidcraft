@@ -1,5 +1,5 @@
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -111,7 +111,11 @@ fn names_are_numbered_apart_and_deeper_links_listed() {
     let reply = run(&mut s, CMD, json!({"path": folder.path("case.zip")}));
     let entries: Vec<&str> = reply["designs"].as_array().unwrap().iter().map(|d| d["entry"].as_str().unwrap()).collect();
     assert_eq!(entries, ["designs/plate.solidcraft", "designs/plate-2.solidcraft"]);
-    assert_eq!(reply["deeper"], json!([{"design": "designs/plate-2.solidcraft", "path": "bolt.solidcraft"}]));
+    // The file the second plate's link names, found from the file that plate was copied from.
+    let from = reply["designs"][1]["file"].as_str().unwrap();
+    let named = super::absolute(&super::resolve(Some(from), "bolt.solidcraft"));
+    assert_eq!(reply["deeper"], json!([{"design": "designs/plate-2.solidcraft", "path": named.to_string_lossy()}]));
+    assert_eq!(std::fs::read(&named).unwrap(), std::fs::read(&bolt).unwrap(), "the bolt is the file named");
     let elsewhere = Folder::new("pack-names-unpacked");
     unpack(&folder.path("case.zip"), &elsewhere.0);
     let mut opened = Session::default();
@@ -210,9 +214,131 @@ fn a_pack_carries_at_most_its_designs() {
                 (i, link)
             })
             .collect();
-        linked_files(&s, &case).map(|files| files.len()).map_err(|e| e.to_string())
+        packed_files(&s, &case).map(|files| files.len()).map_err(|e| e.to_string())
     };
     assert_eq!(files(MAX_PACK_DESIGNS), Ok(MAX_PACK_DESIGNS));
     let e = files(MAX_PACK_DESIGNS + 1).unwrap_err();
     assert!(e.contains("a pack holds at most 256"), "{e}");
+}
+
+/// A drawing's source is packed as a link's file is: the design's links and drawings all point
+/// into the pack, and unpacked anywhere the design opens with its part, its drawings and the
+/// file a drawing draws. A drawing of the design itself names no file, and stays so.
+#[test]
+fn a_pack_carries_the_files_its_drawings_draw() {
+    let folder = Folder::new("pack-drawings");
+    std::fs::create_dir_all(folder.0.join("parts")).unwrap();
+    std::fs::create_dir_all(folder.0.join("asm")).unwrap();
+    let (plate, block) = (folder.path("parts/plate.solidcraft"), folder.path("parts/block.solidcraft"));
+    save_box(&plate, 30.0);
+    save_box(&block, 5.0);
+    let case = folder.path("asm/case.solidcraft");
+    let mut s = assembly(&case, &[&plate]);
+    for p in [json!({}), json!({"source": block})] {
+        run(&mut s, "drawing.create", p);
+        run(&mut s, "drawing.close", json!({}));
+    }
+    run(&mut s, "file.save", json!({}));
+    let zip = folder.path("out.zip");
+    let reply = run(&mut s, CMD, json!({"path": zip}));
+    let entries: Vec<&str> = reply["designs"].as_array().unwrap().iter().map(|d| d["entry"].as_str().unwrap()).collect();
+    assert_eq!(entries, ["designs/plate.solidcraft", "designs/block.solidcraft"], "{reply}");
+    let elsewhere = Folder::new("pack-drawings-unpacked");
+    let unpacked = unpack(&zip, &elsewhere.0);
+    let entry = |name: &str| unpacked.iter().find(|(n, _)| n == name).map(|(_, bytes)| bytes.clone()).unwrap();
+    assert_eq!(entry("designs/block.solidcraft"), std::fs::read(&block).unwrap(), "byte for byte");
+    // The design in the pack names the entries.
+    let top = solidcraft_io::read_design(&entry("case.solidcraft")).unwrap();
+    assert!(top.links.values().all(|l| l.path == "designs/plate.solidcraft"), "{:?}", top.links);
+    let mut sources: Vec<Option<String>> = top.drawings.iter().flat_map(|d| d.sources.iter().map(|s| s.path.clone())).collect();
+    sources.sort();
+    assert_eq!(sources, [None, Some("designs/block.solidcraft".to_string())]);
+    // Unpacked elsewhere: the part found, both drawings, and the drawn file beside it.
+    let mut opened = Session::default();
+    run(&mut opened, "doc.open", json!({"path": elsewhere.path("case.solidcraft")}));
+    let links = run(&mut opened, "component.links", json!({}));
+    assert!(links["links"].as_array().unwrap().iter().all(|l| l["found"] == true), "{links}");
+    assert_eq!(opened.doc.drawings.len(), 2);
+    let drawn: Vec<PathBuf> =
+        opened.doc.drawings.iter().flat_map(|d| d.sources.iter().filter_map(|s| s.path.as_deref().map(|p| super::absolute(Path::new(p))))).collect();
+    assert_eq!(drawn, [super::absolute(&elsewhere.0.join("designs/block.solidcraft"))]);
+    assert!((volume(&mut opened) - volume(&mut s)).abs() < 1e-6);
+}
+
+/// A link to a design that came from the session names no file (#16829): the pack keeps it as it
+/// is and packs the file the other link names, rather than refusing the design.
+#[test]
+fn a_link_to_a_design_from_the_session_is_packed_as_it_is() {
+    let folder = Folder::new("pack-session-link");
+    let plate = folder.path("plate.solidcraft");
+    save_box(&plate, 30.0);
+    let mut held = Session::default();
+    run(&mut held, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "Cube"}));
+    let mut s = Session::default();
+    run(&mut s, "component.insert_design", json!({"document": held.doc.to_json()}));
+    run(&mut s, "component.insert_design", json!({"path": plate}));
+    run(&mut s, "file.save", json!({"path": folder.path("case.solidcraft")}));
+    let before = volume(&mut s);
+    let zip = folder.path("out.zip");
+    let reply = run(&mut s, CMD, json!({"path": zip}));
+    let entries: Vec<&str> = reply["designs"].as_array().unwrap().iter().map(|d| d["entry"].as_str().unwrap()).collect();
+    assert_eq!(entries, ["designs/plate.solidcraft"], "{reply}");
+    let elsewhere = Folder::new("pack-session-link-unpacked");
+    let unpacked = unpack(&zip, &elsewhere.0);
+    let top = unpacked.iter().find(|(n, _)| n == "case.solidcraft").map(|(_, bytes)| solidcraft_io::read_design(bytes).unwrap()).unwrap();
+    let mut paths: Vec<&str> = top.links.values().map(|l| l.path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["", "designs/plate.solidcraft"]);
+    let mut opened = Session::default();
+    run(&mut opened, "doc.open", json!({"path": elsewhere.path("case.solidcraft")}));
+    assert!((volume(&mut opened) - before).abs() < 1e-6);
+}
+
+/// A design saved without the bodies of its linked files (`linked_bodies: false`) is packed
+/// without them too, its linked STEP file packed beside its linked design, and opens anywhere
+/// with the bodies read from the files in the pack. Saved with them again, the next pack has them.
+#[test]
+fn a_pack_keeps_the_linked_bodies_choice() {
+    let folder = Folder::new("pack-linked-bodies");
+    let plate = folder.path("plate.solidcraft");
+    save_box(&plate, 30.0);
+    let step = folder.path("block.step");
+    let mut block = Session::default();
+    run(&mut block, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [100, 0, 0]}));
+    run(&mut block, "file.export", json!({"path": step}));
+    let mut s = Session::default();
+    run(&mut s, "component.insert_design", json!({"path": plate}));
+    run(&mut s, "file.insert_step", json!({"path": step}));
+    run(&mut s, "file.save", json!({"path": folder.path("case.solidcraft"), "linked_bodies": false}));
+    // The 10 x 20 x 30 plate and the 10 mm cube: 6000 + 1000 mm3.
+    let before = volume(&mut s);
+    assert!((before - 7000.0).abs() < 1e-5, "{before}");
+    // The pack written as `name`.zip, unpacked: its entries, whether its design says the linked
+    // bodies are left out, and whether each link's Import feature keeps its bodies.
+    let packed = |s: &mut Session, name: &str| {
+        let zip = folder.path(&format!("{name}.zip"));
+        let reply = run(s, CMD, json!({"path": zip}));
+        let entries: Vec<String> = reply["designs"].as_array().unwrap().iter().map(|d| d["entry"].as_str().unwrap().to_string()).collect();
+        let elsewhere = Folder::new(&format!("pack-linked-bodies-{name}"));
+        let unpacked = unpack(&zip, &elsewhere.0);
+        let top = unpacked.iter().find(|(n, _)| n == "case.solidcraft").map(|(_, bytes)| solidcraft_io::read_design(bytes).unwrap()).unwrap();
+        let kept: Vec<bool> = top
+            .links
+            .values()
+            .map(|link| match &top.feature(link.feature).unwrap().kind {
+                solidcraft_doc::FeatureKind::Import { step, records, .. } => !step.is_empty() || records.is_some(),
+                _ => panic!("a link's feature is an Import"),
+            })
+            .collect();
+        (entries, top.linked_bodies_left_out, kept, elsewhere)
+    };
+    let (entries, left_out, kept, elsewhere) = packed(&mut s, "without");
+    assert_eq!(entries, ["designs/plate.solidcraft", "designs/block.step"]);
+    assert!(left_out && kept == [false, false], "{kept:?}");
+    let mut opened = Session::default();
+    run(&mut opened, "doc.open", json!({"path": elsewhere.path("case.solidcraft")}));
+    assert!((volume(&mut opened) - before).abs() < 1e-6, "the bodies are read from the files in the pack");
+    run(&mut s, "file.save", json!({"linked_bodies": true}));
+    let (_, left_out, kept, _) = packed(&mut s, "with");
+    assert!(!left_out && kept == [true, true], "{kept:?}");
 }

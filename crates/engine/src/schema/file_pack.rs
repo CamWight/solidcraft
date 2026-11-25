@@ -3,7 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Pack the saved design and the designs its links name into one .zip to hand on.
+/// Pack the saved design and the files its links and its drawings' sources name into one .zip
+/// to hand on.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
@@ -12,7 +13,7 @@ pub struct PackParams {
     pub path: String,
 }
 
-/// A linked design in the pack.
+/// A linked file in the pack: a linked design, a linked STEP file or a drawing's source.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PackedDesign {
     /// The file it was copied from.
@@ -21,12 +22,13 @@ pub struct PackedDesign {
     pub entry: String,
 }
 
-/// A link a linked design makes, left out of the pack: packs go one level deep.
+/// A file a linked design names, left out of the pack: packs go one level deep.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DeeperLink {
-    /// The linked design that makes it, by its name in the pack.
+    /// The linked design that names it, by its name in the pack.
     pub design: String,
-    /// The link's path as that design keeps it.
+    /// The file's whole path, as that design's link or drawing source finds it from the file
+    /// the design was copied from.
     pub path: String,
 }
 
@@ -39,9 +41,9 @@ pub struct PackResult {
     pub bytes: usize,
     /// The design's name in the pack, at the top level.
     pub design: String,
-    /// Each design its links name, once each, in link order.
+    /// Each file its links and its drawings' sources name, once each, in the order first named.
     pub designs: Vec<PackedDesign>,
-    /// The links those designs make, not followed.
+    /// The files those designs name, not followed.
     pub deeper: Vec<DeeperLink>,
     /// In the warn parameter-check mode: what the call's parameters got wrong.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

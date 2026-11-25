@@ -1,5 +1,5 @@
-//! A design and the designs it links, packed into one `.zip` to hand on (#3890 K12): the design
-//! at the top level and each linked design under [`PACK_DESIGNS`]. The pack is built in memory,
+//! A design and the files it links, packed into one `.zip` to hand on (#3890 K12): the design
+//! at the top level and each linked file under [`PACK_DESIGNS`]. The pack is built in memory,
 //! one file added at a time, within [`MAX_PACK_BYTES`] and [`MAX_PACK_ENTRIES`].
 //!
 //! Entry names are made here from file names, never taken whole from a link: a control
@@ -19,8 +19,8 @@ pub const PACK_EXT: &str = "zip";
 pub const PACK_DESIGNS: &str = "designs";
 /// The most a pack holds in all: it is built in memory, and read back the same way.
 pub const MAX_PACK_BYTES: u64 = 1 << 30;
-/// The most other designs a pack carries: the files a design's links name and, once drawings
-/// name files of their own, its drawings' sources, counted together.
+/// The most other files a pack carries: the files a design's links and its drawings' sources
+/// name, counted together.
 pub const MAX_PACK_DESIGNS: usize = 256;
 /// The most files a pack holds: the design and the designs it names.
 pub const MAX_PACK_ENTRIES: usize = 1 + MAX_PACK_DESIGNS;

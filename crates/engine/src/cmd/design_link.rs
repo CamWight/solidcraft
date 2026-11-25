@@ -224,8 +224,8 @@ pub(crate) fn map_paths(design: &mut Cow<'_, Document>, map: impl Fn(&str) -> St
 }
 
 /// Each whole file a link path of `doc`, a design saved at `from`, names, once, in the order first
-/// named: its component links', then its drawings' sources'. The read-only side of [`map_paths`].
-#[cfg_attr(not(test), expect(dead_code, reason = "a design pack (#9857) lists the files it packs here"))]
+/// named: its component links', then its drawings' sources'. The read-only side of [`map_paths`]:
+/// a design pack (`file.pack`) packs these files.
 pub(crate) fn linked_files(doc: &Document, from: Option<&str>) -> Vec<PathBuf> {
     // A link to a design that came from the session names no file: it is not a file to pack.
     let links = doc.links.values().map(|link| link.path.as_str()).filter(|path| !path.is_empty());

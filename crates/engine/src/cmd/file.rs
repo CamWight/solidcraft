@@ -2224,27 +2224,9 @@ fn write_bytes(
             notes.push(format!("Saved without a signature, because it could not be signed: {why}"));
         }
     }
-    let bytes = if let Some(bytes) = signed_bytes {
-        bytes
-    } else if !chain.records.is_empty() {
-        // A save without a key keeps the history it opened with, so the newest record is reported
-        // as covering an earlier version instead of the chain being destroyed.
-        if format != "container" {
-            match format {
-                "json" => solidcraft_io::write_design(&s.design_saved(Some(path))).map_err(|e| EngineError::Other(format!("{path}: {e}")))?,
-                _ => return Err(bad("file.save", "format must be container or json")),
-            }
-        } else {
-            let save =
-                solidcraft_io::ProvenanceSave { source: None, chain: &chain, author: None, tool: Some("SolidCraft"), note: None, created: None };
-            s.design_container_signed(Some(path), compression, preview, cache, &save).map_err(|e| EngineError::Other(format!("{path}: {e}")))?
-        }
-    } else {
-        match format {
-            "container" => s.container_bytes(Some(path), compression, preview, cache, None, true)?,
-            "json" => solidcraft_io::write_design(&s.design_saved(Some(path))).map_err(|e| EngineError::Other(format!("{path}: {e}")))?,
-            _ => return Err(bad("file.save", "format must be container or json")),
-        }
+    let bytes = match signed_bytes {
+        Some(bytes) => bytes,
+        None => s.unsigned_bytes(&s.design_saved(Some(path)), path, format, compression, preview, cache)?,
     };
     // The linked bodies were deliberately left out with their cache.
     let cache = cache && (s.linked_bodies || s.doc.links.is_empty());
@@ -2661,15 +2643,54 @@ impl Session {
         saving: bool,
     ) -> solidcraft_io::Result<Vec<u8>> {
         let design = if saving { self.design_saved(path) } else { self.design_at(path) };
+        self.container_of(&design, compression, preview, cache, provenance)
+    }
+
+    /// The bytes `file.save` writes for `design`, this session's design as a file keeps it
+    /// ([`Self::design_saved`]), when the save is not signed: plain JSON, or a container that
+    /// keeps the provenance history the design opened with, so its newest record is reported as
+    /// covering an earlier version instead of the chain being destroyed. `file.pack` writes the
+    /// design it packs here too, with its link paths made the pack's entry names.
+    pub(super) fn unsigned_bytes(
+        &self,
+        design: &Document,
+        path: &str,
+        format: &str,
+        compression: solidcraft_io::DesignCompression,
+        preview: bool,
+        cache: bool,
+    ) -> Result<Vec<u8>> {
+        let failed = |e: solidcraft_io::IoError| EngineError::Other(format!("{path}: {e}"));
+        let chain = self.provenance_chain.as_ref().filter(|chain| !chain.records.is_empty());
+        match (format, chain) {
+            ("json", _) => solidcraft_io::write_design(design).map_err(failed),
+            ("container", Some(chain)) => {
+                let save = solidcraft_io::ProvenanceSave { source: None, chain, author: None, tool: Some("SolidCraft"), note: None, created: None };
+                self.container_of(design, compression, preview, cache, Some(&save)).map_err(failed)
+            }
+            ("container", None) => Ok(self.container_of(design, compression, preview, cache, None)?),
+            _ => Err(bad("file.save", "format must be container or json")),
+        }
+    }
+
+    /// `design` in a container, with the saved model, the preview and the thumbnail asked for.
+    fn container_of(
+        &self,
+        design: &Document,
+        compression: solidcraft_io::DesignCompression,
+        preview: bool,
+        cache: bool,
+        provenance: Option<&solidcraft_io::ProvenanceSave<'_>>,
+    ) -> solidcraft_io::Result<Vec<u8>> {
         // The saved model and the thumbnail hold the linked bodies too: a file saved without
         // them has neither, and evaluates when it opens.
         let cache = cache && !(design.linked_bodies_left_out && !design.links.is_empty());
-        let geometry = cache.then(|| saved_geometry(self, &design)).flatten();
+        let geometry = cache.then(|| saved_geometry(self, design)).flatten();
         let preview = preview.then(|| saved_preview(self)).flatten();
         let thumbnail = cache.then(|| thumbnail::saved(self)).flatten();
         match provenance {
             Some(save) => solidcraft_io::write_design_container_with_provenance(
-                &design,
+                design,
                 compression,
                 preview.as_ref(),
                 geometry.as_ref(),
@@ -2682,7 +2703,7 @@ impl Session {
             // this save writes, so the file reads back the same either way.
             None => match self.reuse_container().as_deref() {
                 Some(bytes) => solidcraft_io::write_design_container_reusing(
-                    &design,
+                    design,
                     compression,
                     preview.as_ref(),
                     geometry.as_ref(),
@@ -2690,7 +2711,7 @@ impl Session {
                     bytes,
                 ),
                 None => solidcraft_io::write_design_container_with_thumbnail(
-                    &design,
+                    design,
                     compression,
                     preview.as_ref(),
                     geometry.as_ref(),
