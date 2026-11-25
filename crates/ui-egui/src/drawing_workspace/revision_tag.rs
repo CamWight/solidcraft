@@ -1,7 +1,8 @@
 //! The Revision Tag tool (#19033). Each click on the sheet places a tag for the drawing's newest
-//! revision where it was clicked, until Esc or Finish. A double-click on a tag, or its Browser
-//! row, opens the same panel to change its size or text. Every change is one
-//! `drawing.revision.tag.*` command; the record checks what is typed.
+//! revision where it was clicked, until Esc or Finish, and the tag is drawn under the pointer as it
+//! will be placed. A selected tag (a click on it, a double-click or its Browser row) shows the same
+//! panel, to change its size or text. Every change is one `drawing.revision.tag.*` command; the
+//! record checks what is typed.
 use serde_json::{Map, Value, json};
 use solidcore_record::Vec2;
 use solidcraft_engine::doc::ids;
@@ -10,6 +11,7 @@ use solidcraft_theme::Tokens;
 use super::close_panel;
 use crate::{
     SolveApp,
+    drawing_sheet_page::{Marks, OnScreen},
     ui_kit::{self, Button},
 };
 
@@ -19,7 +21,21 @@ pub(super) struct Draft {
     tag: Option<u64>,
     size: String,
     text: String,
+    /// The preview last worked out while placing. A pointer move only shifts it.
+    shown: Option<Shown>,
 }
+
+/// A preview of the tag about to be placed, as the sheet will draw it, set at paper point `at`.
+struct Shown {
+    /// What it was worked out for: the row, the sheet, the size and text typed, and the design's
+    /// revision (an undo or a change to the row's revision makes it out of date).
+    key: (u64, u64, String, String, u64),
+    at: Vec2,
+    marks: Option<Marks>,
+}
+
+/// How finely a preview's letters are flattened, on paper, as the Note tool's are.
+const PREVIEW_TOLERANCE_MM: f64 = 0.01;
 
 fn tr(key: &'static str) -> &'static str {
     solidcraft_ui_text::tr(key)
@@ -31,6 +47,20 @@ fn size_value(typed: &str) -> Value {
     typed.parse::<f64>().ok().filter(|size| size.is_finite()).map_or_else(|| Value::String(typed.into()), Value::from)
 }
 
+/// What `drawing.revision.tag.add` takes for a tag bound to `row` at `point` on `sheet`, with the
+/// size and text typed when there are any (else the record's size, and the row's revision).
+fn add_params(draft: &Draft, row: u64, sheet: u64, point: Vec2) -> Value {
+    let mut params = json!({"row": ids::encode(row), "sheet": ids::encode(sheet), "at": [point.x, point.y]});
+    let size = draft.size.trim();
+    if !size.is_empty() {
+        params["size_mm"] = size_value(size);
+    }
+    if !draft.text.is_empty() {
+        params["text"] = draft.text.clone().into();
+    }
+    params
+}
+
 fn field(ui: &mut egui::Ui, label: &str, name: &str, value: &mut String, hint: &str) {
     let response = ui_kit::row(ui, label, |ui| ui_kit::text_field_reserving(ui, value, hint, 0.0).1);
     crate::scenario::publish_rect(&format!("drawing:revision_tag:{name}"), response.rect);
@@ -38,13 +68,18 @@ fn field(ui: &mut egui::Ui, label: &str, name: &str, value: &mut String, hint: &
 
 pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64>) {
     let Ok(drawing) = app.session.drawing("drawing.inspect").cloned() else { return };
-    let tag = selected.and_then(|id| drawing.revisions.tags().iter().find(|tag| tag.id == id).cloned());
+    let tag = selected.and_then(|id| drawing.revision_tag(id).cloned());
     if selected.is_some() && tag.is_none() {
         close_panel(app);
         return;
     }
     if app.drawing_workspace.revision_tag.as_ref().is_none_or(|draft| draft.tag != selected) {
-        let draft = tag.as_ref().map(|tag| Draft { tag: selected, size: tag.size_mm.to_string(), text: tag.text.clone().unwrap_or_default() });
+        let draft = tag.as_ref().map(|tag| Draft {
+            tag: selected,
+            size: tag.size_mm.to_string(),
+            text: tag.text.clone().unwrap_or_default(),
+            ..Draft::default()
+        });
         app.drawing_workspace.revision_tag = Some(draft.unwrap_or_default());
     }
     let revision = |row: u64| drawing.revisions.rows().iter().find(|r| r.id == row).map_or("", |r| r.revision.as_str());
@@ -65,6 +100,7 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64>
             field(ui, tr("ui.drawing_panel.text"), "text", &mut draft.text, "");
             ui_kit::text(ui, tr("ui.drawing_revision_tag.text_hint"), ui_kit::Text::Note("drawing_revision_tag_text_hint"));
         }
+        // A placing tool ends with Finish; a placed tag's options with Cancel and OK, as a note's do.
         if tag.is_none() {
             return (super::panels::finish_placement(ui), false);
         }
@@ -101,30 +137,28 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64>
     }
 }
 
-/// While placing: a crosshair at the pointer with what the tag will show, and a click places it.
-pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, screen: egui::Pos2, point: Vec2, sheet: u64, clicked: bool) {
-    let Some(row) = app.session.drawing("drawing.inspect").ok().and_then(|drawing| drawing.revisions.newest(None).cloned()) else { return };
-    let draft = app.drawing_workspace.revision_tag.as_ref();
-    let size = draft.map(|draft| draft.size.trim()).filter(|size| !size.is_empty()).map(size_value);
-    let text = draft.map(|draft| draft.text.clone()).filter(|text| !text.is_empty());
-    let t = Tokens::get();
-    let arm = t.space_6;
-    for axis in [egui::vec2(arm, 0.0), egui::vec2(0.0, arm)] {
-        painter.line_segment([screen - axis, screen + axis], egui::Stroke::new(1.0, t.accent));
-    }
-    let shown = text.as_deref().unwrap_or(&row.revision);
-    painter.text(screen + egui::vec2(arm, -arm), egui::Align2::LEFT_BOTTOM, shown, egui::FontId::proportional(t.font_small), t.accent);
-    if !clicked {
+/// While placing: the tag at the pointer as the sheet will draw it, in the accent colour as every
+/// preview on the sheet is, and a click places it. Nothing is placed without a revision row.
+pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen, point: Vec2, sheet: u64, clicked: bool) {
+    let Some(row) = app.session.drawing("drawing.inspect").ok().and_then(|drawing| drawing.revisions.newest(None).map(|row| row.id)) else {
         return;
+    };
+    let mut draft = app.drawing_workspace.revision_tag.take().unwrap_or_default();
+    let params = add_params(&draft, row, sheet, point);
+    // Worked out once for what is typed, on a copy of the session, and then only moved with the
+    // pointer: a tag's drawing doesn't depend on where it sits.
+    let key = (row, sheet, draft.size.trim().to_owned(), draft.text.clone(), app.session.revision);
+    if draft.shown.as_ref().is_none_or(|shown| shown.key != key) {
+        let marks = solidcraft_engine::drawing_scene::revision_tag_preview_scene(&app.session, &params)
+            .ok()
+            .map(|scene| Marks::of(&scene, 0, PREVIEW_TOLERANCE_MM));
+        draft.shown = Some(Shown { key, at: point, marks });
     }
-    let mut params = json!({"row": ids::encode(row.id), "sheet": ids::encode(sheet), "at": [point.x, point.y]});
-    if let Some(size) = size {
-        params["size_mm"] = size;
+    if let Some(Shown { at: drawn_at, marks: Some(marks), .. }) = &draft.shown {
+        at.paint_preview(painter, marks, point - *drawn_at, Tokens::get().accent);
     }
-    if let Some(text) = text {
-        params["text"] = text.into();
-    }
-    if let Err(error) = app.run("drawing.revision.tag.add", params) {
+    app.drawing_workspace.revision_tag = Some(draft);
+    if clicked && let Err(error) = app.run("drawing.revision.tag.add", params) {
         app.set_status(error, true);
     }
 }
