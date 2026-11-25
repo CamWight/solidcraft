@@ -268,8 +268,6 @@ impl Drag {
 pub(crate) enum NotDragged {
     /// What it measures has no place on its view.
     NoPlace,
-    /// A chain's or a set's texts each sit on their own member.
-    MemberTexts,
     /// Between the ends of two silhouettes or faces: a line across them runs beyond one of them.
     BetweenEnds,
     /// Between a set's outermost points on its two sides: its lines stand outside what it measures.
@@ -282,7 +280,8 @@ pub(crate) enum NotDragged {
 /// read as `resolved` on the view through `frame`, its text in the drawing's `lettering`: its text's
 /// centre at a [`Drag::Text`] point, its line through a [`Drag::Line`] one. A line drag keeps the
 /// text's place, but a radial one's text turns with its leader; an angle's offset keeps its sign. A
-/// chain's or a set's texts sit on their members, so only its line is dragged.
+/// chain's or a set's texts sit on their members, so a text drag moves its line through the point, as
+/// a sketch dimension's line follows its dragged text.
 pub(crate) fn dragged(
     dimension: &Dimension,
     resolved: &Resolved,
@@ -306,18 +305,16 @@ pub(crate) fn dragged(
         (DimensionKind::Silhouettes { direction, .. } | DimensionKind::Faces { direction, .. }, &[a0, a1, b0, b1], _) => {
             across_dragged([a0, a1], [b0, b1], *direction, place, drag, &half)
         }
-        (DimensionKind::Chain { .. } | DimensionKind::Baseline { .. } | DimensionKind::Ordinate { .. }, _, Drag::Text(_)) => {
-            Err(NotDragged::MemberTexts)
-        }
-        // Its members share the line `offset` from the middle of its two ends.
-        (DimensionKind::Chain { direction, .. }, points, Drag::Line(p)) => {
+        // Its members share the line `offset` from the middle of its two ends. Its texts sit on their members,
+        // so a text drag moves the line too.
+        (DimensionKind::Chain { direction, .. }, points, Drag::Text(p) | Drag::Line(p)) => {
             let coords = ends_coords(points, *direction).ok_or(NotDragged::NoPlace)?;
             let (Some(first), Some(last)) = (points.first(), points.last()) else { return Err(NotDragged::NoPlace) };
             Ok((encode_text(&DimFrame::Linear { p0: *first, p1: *last, dir: coords.unit }, p).y, place))
         }
         // Its nearest line (a baseline's first member's, an ordinate's leaders' end) is the offset past
         // the outermost point on the offset's side: on the side whose outermost point gives that sign.
-        (DimensionKind::Baseline { direction, .. } | DimensionKind::Ordinate { direction, .. }, points, Drag::Line(p)) => {
+        (DimensionKind::Baseline { direction, .. } | DimensionKind::Ordinate { direction, .. }, points, Drag::Text(p) | Drag::Line(p)) => {
             let coords = ends_coords(points, *direction).ok_or(NotDragged::NoPlace)?;
             let past = |side| {
                 let offset = coords.across(p) - coords.reach(points, side);

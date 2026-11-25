@@ -3015,7 +3015,7 @@ fn a_drag_lands_where_an_exploded_view_draws_it() {
 }
 
 /// A drag with no place to put the dimension is refused, in words that say why, and the drawing and its
-/// undo steps are as they were: a chain's or a set's text (each sits on its member); a line between the
+/// undo steps are as they were: a line between the
 /// side faces' ends, or between the highest and lowest points a set measures (no offset draws it there);
 /// a drag with the fields it sets, or two drags; a point that puts the
 /// text or the line off the paper; a dimension whose view the sheet can't draw (shaded with lines); and
@@ -3040,8 +3040,6 @@ fn a_drag_that_cant_place_is_refused_and_changes_nothing() {
     refuses(
         &mut s,
         &[
-            (&chain, json!({"text_to_mm": [200, 190]}), "a chain's or a set's texts sit on their members"),
-            (&set, json!({"text_to_mm": [200, 190]}), "a chain's or a set's texts sit on their members"),
             (&faces, json!({"line_through_mm": [200, 150]}), "runs beyond their ends"),
             (&set, json!({"line_through_mm": [200, 150]}), "outside what it measures"),
             (&length, json!({"text_to_mm": [200, 190], "text": "centred"}), "a drag sets `offset_mm` and `text` itself"),
@@ -3051,6 +3049,18 @@ fn a_drag_that_cant_place_is_refused_and_changes_nothing() {
             (&length, json!({"line_through_mm": [0, 1e8]}), "on paper"),
         ],
     );
+    // A chain's or a set's text dragged moves its line through the point, as a line drag does: their texts sit
+    // on their members, and the sheet's shared drag sends `text_to_mm` (#18869).
+    for id in [&chain, &set] {
+        let offset = |s: &mut Session, set: Value| {
+            run(s, EDIT, json!({"dimension": id, "set": set}));
+            run(s, INSPECT, json!({"dimension": id}))["record"]["offset_mm"].as_f64().unwrap()
+        };
+        let by_line = offset(&mut s, json!({"line_through_mm": [200, 195]}));
+        offset(&mut s, json!({"offset_mm": 10}));
+        let by_text = offset(&mut s, json!({"text_to_mm": [200, 195]}));
+        assert!((by_text - by_line).abs() < 1e-9 && (by_line - 10.0).abs() > 1e-6, "{id}: {by_line} {by_text}");
+    }
     // A set added with a drag goes through the edit's drag rule: its line lands where an edit puts it.
     let baseline = json!({"baseline": {"origin": [0, 0, 0], "targets": [[80, 0, 0], [80, 0, 30]], "direction": "horizontal"}});
     let placed = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": baseline, "line_through_mm": [200, 120]}));

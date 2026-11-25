@@ -506,7 +506,8 @@ pub struct DimensionSet {
     #[schemars(with = "bool")]
     pub diameter: Option<bool>,
     /// A drag: where the text's centre goes, in paper mm from the sheet's lower-left corner. It sets
-    /// `offset_mm` and `text`.
+    /// `offset_mm` and `text`. A chain's or a set's texts sit on their members, so its line passes
+    /// through the point instead, as `line_through_mm`.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Point2")]
     pub text_to_mm: Option<Point2>,

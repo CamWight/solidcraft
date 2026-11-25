@@ -944,7 +944,8 @@ fn a_dragged_dimension_lays_out_where_it_was_dragged() {
     let whole = Resolved { label: Some(LabelKind::SphericalDiameter), ..read(&[[0.0, 0.0], [10.0, 0.0], [-10.0, 0.0], [10.0, 0.0]], "SØ20.00") };
     assert!(box_centre(&after(&ball, &whole, Drag::Text(p))).dist(p) < 1e-9);
 
-    // A chain's members share one line, through the point; their numbers sit on it.
+    // A chain's members share one line, through the point; their numbers sit on it, so a text drag moves the
+    // line the same way.
     let chain = dimension(DimensionKind::Chain { points: Vec::new(), direction: LinearDirection::Horizontal }, 10.0, TextPlace::Centred);
     let member = |text: &str| Member { measured: Measured { value: 1.0, foreshortened: false }, text: text.into() };
     let mut holes = read(&[[0.0, 0.0], [10.0, 5.0], [30.0, 0.0], [60.0, 8.0]], "60");
@@ -953,7 +954,7 @@ fn a_dragged_dimension_lays_out_where_it_was_dragged() {
     let p = at(25.0, -12.0);
     let moved = after(&chain, &holes, Drag::Line(p));
     assert!(moved.arrows.len() == 6 && moved.arrows.iter().all(|(tip, _)| close(tip.y, p.y)), "{moved:?}");
-    assert_eq!(dragged(&chain, &holes, &frame, &fonts, Drag::Text(p)), Err(NotDragged::MemberTexts));
+    assert_eq!(dragged(&chain, &holes, &frame, &fonts, Drag::Text(p)), dragged(&chain, &holes, &frame, &fonts, Drag::Line(p)));
 }
 
 /// A drag keeps the first side, positive then negative, whose offset is on it ([`side_of`]: -0.0 is on
@@ -969,8 +970,8 @@ fn a_drag_keeps_the_first_side_its_offset_is_on() {
 
 /// A set's line dragged through a point ([`dragged`]) runs through it past what it measures: a
 /// baseline's nearest member's line, above the holes or below them, and every ordinate leader's end.
-/// A point between the highest hole and the lowest is refused, as is a text drag, whose numbers sit
-/// on their members.
+/// A point between the highest hole and the lowest is refused. A text drag, whose numbers sit on their
+/// members, moves the line the same way.
 #[test]
 fn a_sets_line_is_dragged_past_its_outermost_point() {
     let (frame, fonts) = (view_at("1:1"), PaperFonts::new("", "en", true));
@@ -998,7 +999,9 @@ fn a_sets_line_is_dragged_past_its_outermost_point() {
     for kind in [baseline, ordinate] {
         let d = dimension(kind, 10.0, TextPlace::Centred);
         assert_eq!(dragged(&d, &holes, &frame, &fonts, Drag::Line(at(25.0, 4.0))), Err(NotDragged::WithinSet));
-        assert_eq!(dragged(&d, &holes, &frame, &fonts, Drag::Text(at(25.0, 20.0))), Err(NotDragged::MemberTexts));
+        for p in [at(25.0, 20.0), at(25.0, 4.0)] {
+            assert_eq!(dragged(&d, &holes, &frame, &fonts, Drag::Text(p)), dragged(&d, &holes, &frame, &fonts, Drag::Line(p)), "{p:?}");
+        }
     }
 }
 
