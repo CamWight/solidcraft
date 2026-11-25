@@ -1056,6 +1056,102 @@ fn plane_at_angle_far_numeric_axis_origin_of_an_older_design_rebuilds() {
     assert_eq!(s.doc.to_json(), before);
 }
 
+/// A sketch on XY with the line `l` from (0, 0) to (30, 0), and `r` drawn the other way, from
+/// (30, 10) to (0, 10): the sketch's id.
+fn sketch_with_two_lines(s: &mut Session) -> u64 {
+    let sketch = run(s, "sketch.create", json!({"plane": "XY", "name": "S"}))["sketch"].as_u64().unwrap();
+    run(s, "sketch.line", json!({"points": [[0, 0], [30, 0]], "ids": ["l"]}));
+    run(s, "sketch.line", json!({"points": [[30, 10], [0, 10]], "ids": ["r"]}));
+    run(s, "sketch.finish", json!({}));
+    sketch
+}
+
+/// #17274: Plane at Angle from one sketch line, with no base: through the line, square to its
+/// sketch at 0 degrees, turned about the line by the angle (right hand about the line's axis,
+/// which points the same way however the line was drawn).
+#[test]
+fn plane_at_angle_from_one_sketch_line_is_square_to_its_sketch_and_turns_about_it() {
+    let mut s = Session::default();
+    let sketch = sketch_with_two_lines(&mut s);
+    let l = json!({"sketch": sketch, "curve": "l"});
+    run(&mut s, "construct.plane.at_angle", json!({"axis": l, "angle": 0, "name": "Square"}));
+    run(&mut s, "construct.plane.at_angle", json!({"axis": l, "angle": "30 deg", "name": "Turned"}));
+    run(&mut s, "construct.plane.at_angle", json!({"base": null, "axis": {"sketch": "S", "curve": "r"}, "angle": "30 deg", "name": "Back"}));
+    let square = plane(&s, "Square");
+    assert!(parallel(square.normal(), Vec3::Y), "square to XY through the line: {square:?}");
+    // The square plane's normal, ±Y, turned 30 degrees about +X.
+    let (c, n) = (30_f64.to_radians().cos(), 30_f64.to_radians().sin());
+    let turned = plane(&s, "Turned");
+    assert!(parallel(turned.normal(), Vec3::new(0.0, c, n)), "{turned:?}");
+    for p in [Vec3::ZERO, Vec3::X * 30.0] {
+        assert!(square.height(p).abs() < 1e-9 && turned.height(p).abs() < 1e-9, "the line lies on both: {p:?}");
+    }
+    // Drawn the other way, the line turns the plane the same way.
+    let back = plane(&s, "Back");
+    assert!(parallel(back.normal(), Vec3::new(0.0, c, n)), "{back:?}");
+    assert!(back.height(Vec3::new(0.0, 10.0, 0.0)).abs() < 1e-9 && back.height(Vec3::new(30.0, 10.0, 0.0)).abs() < 1e-9, "{back:?}");
+    // Saved: a perpendicular plane through the line, square to the sketch's plane, turned about the line.
+    let f = s.doc.find_feature("Turned").unwrap();
+    let solidcraft_doc::FeatureKind::ConstructionPlane { plane: solidcraft_doc::PlaneRef::AtAngle { base, line, .. } } = &f.kind else {
+        panic!("{:?}", f.kind)
+    };
+    use solidcraft_doc::construct::GeoRef;
+    let curve = GeoRef::SketchCurve { sketch, curve: "l".into() };
+    assert_eq!(line.as_deref(), Some(&curve));
+    assert!(
+        matches!(base.as_ref(), solidcraft_doc::PlaneRef::Perpendicular { plane, line } if **plane == GeoRef::SketchPlane { sketch } && **line == curve),
+        "{base:?}"
+    );
+}
+
+/// #17274: a plane from one sketch line follows the line when it is moved, and the sketch when it
+/// goes onto another plane; undo, redo, save and open keep it on the line.
+#[test]
+fn plane_at_angle_from_one_sketch_line_follows_the_line_its_sketch_undo_and_reopen() {
+    let mut s = Session::default();
+    let sketch = sketch_with_two_lines(&mut s);
+    run(&mut s, "construct.plane.at_angle", json!({"axis": {"sketch": sketch, "curve": "l"}, "angle": 0, "name": "P"}));
+    // The line turned to (30, 30) in its sketch: the plane holds it and the sketch's normal, Z.
+    run(&mut s, "sketch.edit", json!({"sketch": "S"}));
+    run(&mut s, "sketch.move_point", json!({"point": "l.end", "to": [30, 30]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let p = plane(&s, "P");
+    assert!(parallel(p.normal(), Vec3::new(1.0, -1.0, 0.0)) && on_plane(&p, Vec3::new(30.0, 30.0, 0.0)), "{p:?}");
+    // The sketch moved onto XZ (its y runs down Z): the line runs from the origin to (30, 0, -30),
+    // and the plane holds it and the sketch's normal, Y.
+    run(&mut s, "sketch.redefine", json!({"sketch": "S", "plane": "XZ"}));
+    let on_xz = |s: &Session| {
+        let p = plane(s, "P");
+        assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
+        assert!(parallel(p.normal(), Vec3::new(1.0, 0.0, 1.0)) && on_plane(&p, Vec3::new(30.0, 0.0, -30.0)) && on_plane(&p, Vec3::ZERO), "{p:?}");
+    };
+    on_xz(&s);
+    run(&mut s, "edit.undo", json!({}));
+    assert!(parallel(plane(&s, "P").normal(), Vec3::new(1.0, -1.0, 0.0)), "{:?}", plane(&s, "P"));
+    run(&mut s, "edit.redo", json!({}));
+    on_xz(&s);
+    let mut cold = Session::new(solidcraft_doc::format::read(&s.doc.to_json()).unwrap());
+    cold.refresh();
+    on_xz(&cold);
+}
+
+/// #17274: a plane from one sketch line at a half turn is the square plane seen from its other
+/// side, and at a whole turn the square plane itself; both hold the line.
+#[test]
+fn plane_at_angle_from_one_sketch_line_at_a_half_and_a_whole_turn_is_square_to_its_sketch() {
+    let mut s = Session::default();
+    let sketch = sketch_with_two_lines(&mut s);
+    for (angle, name) in [("0 deg", "Square"), ("180 deg", "Half"), ("360 deg", "Whole")] {
+        run(&mut s, "construct.plane.at_angle", json!({"axis": {"sketch": sketch, "curve": "l"}, "angle": angle, "name": name}));
+    }
+    let (square, half, whole) = (plane(&s, "Square"), plane(&s, "Half"), plane(&s, "Whole"));
+    assert!(square.normal().dist(-half.normal()) < 1e-9, "a half turn reverses the normal: {square:?} {half:?}");
+    assert!(square.normal().dist(whole.normal()) < 1e-9 && near(square.origin, whole.origin), "a whole turn is no turn: {square:?} {whole:?}");
+    for p in [Vec3::ZERO, Vec3::X * 30.0] {
+        assert!(on_plane(&half, p) && on_plane(&whole, p), "the line lies on both: {p:?}");
+    }
+}
+
 /// A construction plane named like an origin plane, as an older saved design can hold.
 fn legacy_plane_name(s: &mut Session, id: u64, name: &str) {
     s.doc_mut().feature_mut(id).unwrap().name = name.to_string();
@@ -1356,6 +1452,27 @@ fn plane_axis_and_point_build_with_the_first_method_that_takes_the_references() 
     let features = s.doc.features.len();
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(s.doc.features.len(), features - 1);
+}
+
+/// #17274: Plane with one line and an angle builds a Plane at Angle through the line, square to
+/// its sketch (or the flat face it bounds) at 0 degrees.
+#[test]
+fn plane_at_angle_from_one_pick_builds_through_construct_plane_with_an_angle() {
+    let mut s = part();
+    let sketch = sketch_with_two_lines(&mut s);
+    let made = run(&mut s, "construct.plane", json!({"refs": [{"sketch": sketch, "curve": "l"}], "with": {"angle": "90 deg", "name": "Flat"}}));
+    assert_eq!(made["method"], "construct.plane.at_angle", "{made}");
+    // A quarter turn from square to the sketch: the sketch's own plane.
+    let flat = plane(&s, "Flat");
+    assert!(parallel(flat.normal(), Vec3::Z) && on_plane(&flat, Vec3::new(7.0, 3.0, 0.0)), "{flat:?}");
+    // The box's top front edge, square to the top face at 0 degrees.
+    let made = run(&mut s, "construct.plane", json!({"refs": [{"edge": [20, 0, 20]}], "with": {"angle": 0, "name": "Fore"}}));
+    assert_eq!(made["method"], "construct.plane.at_angle", "{made}");
+    let front = plane(&s, "Fore");
+    assert!(parallel(front.normal(), Vec3::Y) && on_plane(&front, Vec3::new(5.0, 0.0, 20.0)), "{front:?}");
+    // Without an angle, one line is still a plane along the path.
+    let made = run(&mut s, "construct.plane", json!({"refs": [{"sketch": sketch, "curve": "l"}], "with": {"name": "Along"}}));
+    assert_eq!(made["method"], "construct.plane.along_path", "{made}");
 }
 
 /// References no method builds from, and a `with` key no method takes, are refused and leave the
