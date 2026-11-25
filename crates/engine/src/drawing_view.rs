@@ -18,7 +18,7 @@ use solidcore_record::{Plane, Vec2};
 use solidcraft_doc::config::RowKey;
 use solidcraft_doc::drawing::cutting_line::SectionKind;
 use solidcraft_doc::drawing::dimension::{Dimension, DimensionKind};
-use solidcraft_doc::drawing::view::{Cut, ResolvedView, SetBy, View, ViewKind};
+use solidcraft_doc::drawing::view::{Cut, ResolvedView, SetBy};
 use solidcraft_doc::drawing::{Drawing, Sheet};
 use solidcraft_doc::drawing_view::{Exploded, HiddenBody, Pose, StudyStep, ViewConfiguration};
 use solidcraft_doc::{MAX_PLACEMENT_DEPTH, MAX_PLACEMENTS, ModelBody, ModelState, ids};
@@ -597,7 +597,7 @@ pub fn unsupported_centre_view(d: &Drawing, id: u64) -> Option<&'static str> {
     let view = d.resolve_view(id).ok()?;
     if d.own_source() != Some(view.source) {
         Some("a view of another design")
-    } else if d.view(id).and_then(no_model_edges).is_some() {
+    } else if d.view(id).and_then(|view| view.kind.no_model_edges()).is_some() {
         Some("a flat pattern view")
     } else if view.exploded.value != Exploded::Assembled {
         Some("an exploded view")
@@ -676,14 +676,6 @@ pub fn not_drawable_flat(view: &ResolvedView) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-/// Why nothing on saved view `view` can point at the model, if nothing can (#13030): a flat pattern
-/// view draws its body's flat, whose edges aren't the model's, so no dimension, balloon or note
-/// leader has a place on it. A note on it that points at nothing is drawn.
-pub fn no_model_edges(view: &View) -> Option<&'static str> {
-    let why = "a flat pattern view draws its body's flat, not the model's edges: nothing on it points at the model";
-    matches!(view.kind, ViewKind::Flat { .. }).then_some(why)
 }
 
 /// What saved view `view` shows of `shown`, with its extents on its plane, or why there's nothing to
@@ -854,8 +846,8 @@ pub(crate) struct ViewOnSheet {
 /// an occurrence move not captured yet is left out). A full section can place distances between
 /// named model faces. Edges made by the cut have no model references yet (#13046).
 /// A missing or unsupported view, or one with nothing to measure, returns
-/// [`crate::drawing_scene::NOT_DRAWN`]. A view that draws no model edges, a flat
-/// pattern view ([`no_model_edges`]), has no place for what points at the model
+/// [`crate::drawing_scene::NOT_DRAWN`]. A view that draws no model edges, a flat pattern view
+/// ([`solidcraft_doc::drawing::view::ViewKind::no_model_edges`]), has no place for what points at the model
 /// ([`crate::drawing_scene::NO_PLACE`]).
 pub(crate) fn dimension_view_on_sheet(s: &Session, d: &Drawing, dimension: &Dimension, cmd: &str) -> std::result::Result<ViewOnSheet, &'static str> {
     use crate::drawing_scene::{NO_PLACE, NOT_DRAWN, designed};
@@ -863,7 +855,7 @@ pub(crate) fn dimension_view_on_sheet(s: &Session, d: &Drawing, dimension: &Dime
     let copy = (!s.pending_moves.is_empty()).then(|| designed(s));
     let s = copy.as_ref().unwrap_or(s);
     let view = d.resolve_view(id).map_err(|_| NOT_DRAWN)?;
-    if d.view(id).and_then(no_model_edges).is_some() {
+    if d.view(id).and_then(|view| view.kind.no_model_edges()).is_some() {
         return Err(NO_PLACE);
     }
     if not_drawable_apart(&view).is_some()

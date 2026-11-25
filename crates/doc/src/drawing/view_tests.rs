@@ -1410,6 +1410,30 @@ fn a_flat_view_keeps_its_rules() {
     }
 }
 
+/// Each view kind says whether it draws the model's edges ([`ViewKind::no_model_edges`]): a flat
+/// pattern view draws its body's flat and says why nothing on it points at the model; every view of
+/// the model, a detail view too, draws them and says nothing.
+#[test]
+fn each_view_kind_says_whether_it_draws_the_models_edges() {
+    let (d, _, base) = front();
+    let source = d.sources[0].id;
+    let flat = ViewKind::Flat { source, body: "Plate".into(), turn: QuarterTurn::None };
+    let why = flat.no_model_edges().unwrap();
+    assert!(why.starts_with("a flat pattern view draws its body's flat, not the model's edges"), "{why}");
+    let detail = ViewKind::Detail { parent: base, boundary: DetailBoundary::Circle { centre: [0.0, 0.0], radius: 10.0 } };
+    let drawn = [
+        ViewKind::Base { source, view: ViewDirection::Named(NamedView::Front) },
+        projected(base, ProjectedSide::Right),
+        section(base),
+        pictorial(base, Diagonal::AboveRight),
+        auxiliary(base, [1.0, 0.0]),
+        detail,
+    ];
+    for kind in drawn {
+        assert_eq!(kind.no_model_edges(), None, "{}", kind.name());
+    }
+}
+
 /// A flat pattern turned in quarter turns maps its points exactly: the corner (100, 0) of a flat
 /// lands at (100, 0), (0, 100), (-100, 0) and (0, -100), turned anticlockwise on paper, with no
 /// rounding, and each basis is orthonormal.

@@ -541,11 +541,11 @@ fn measurements(s: &Session, request: &SnapshotParams, basis: &Plane, scale: Sca
 
 /// Refused when saved view `view` of `record` doesn't draw a body one of `references` points at: an
 /// annotation attaches only to what its view draws. With any reference, refused too on a view that
-/// draws none of the model's edges ([`crate::drawing_view::no_model_edges`]).
+/// draws none of the model's edges ([`ViewKind::no_model_edges`]).
 pub(super) fn check_drawn<'a>(record: &Drawing, view: u64, references: impl IntoIterator<Item = Reference<'a>>, cmd: &str) -> Result<()> {
     let mut references = references.into_iter().peekable();
     if references.peek().is_some()
-        && let Some(why) = record.view(view).and_then(crate::drawing_view::no_model_edges)
+        && let Some(why) = record.view(view).and_then(|view| view.kind.no_model_edges())
     {
         return Err(bad(cmd, why));
     }

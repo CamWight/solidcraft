@@ -1161,7 +1161,7 @@ fn draw_dimensions(
     let one = |at: usize, record: &Arc<Dimension>| match read.as_ref().map(|all| all.get(at)) {
         Ok(Some(resolved)) => {
             // On a view that draws none of the model's edges, it has no place to draw.
-            let placed = !d.view(record.view).is_some_and(|view| crate::drawing_view::no_model_edges(view).is_some());
+            let placed = !d.view(record.view).is_some_and(|view| view.kind.no_model_edges().is_some());
             let paper = frame(record.view)
                 .filter(|_| placed)
                 .and_then(|(frame, lines)| crate::drawing_dimension_paper::paper_group(record, resolved, &frame, lines, &lettering));
@@ -1263,7 +1263,7 @@ fn drawn_notes(
             layout: Default::default(),
         };
         // A leader on a view that draws none of the model's edges has no place to end.
-        if note.paths().next().is_some() && d.view(view).and_then(crate::drawing_view::no_model_edges).is_some() {
+        if note.paths().next().is_some() && d.view(view).and_then(|view| view.kind.no_model_edges()).is_some() {
             return DrawnDimension { why: Some(NO_PLACE.to_string()), ..base };
         }
         let (Some(resolved), Some((frame, group))) = (resolved, frame(view)) else { return base };
@@ -1317,7 +1317,7 @@ fn drawn_balloons(
             layout: Default::default(),
         };
         // Its leader ends on the model, which a view that draws none of its edges has no place for.
-        if d.view(view).and_then(crate::drawing_view::no_model_edges).is_some() {
+        if d.view(view).and_then(|view| view.kind.no_model_edges()).is_some() {
             return DrawnDimension { row: Some(row), why: Some(NO_PLACE.to_string()), ..base };
         }
         let (Some(resolved), Some((frame, group))) = (resolved, frame(view)) else { return DrawnDimension { row: Some(row), ..base } };
@@ -2562,7 +2562,7 @@ impl Cache {
         let logos = crate::drawing_pictures::logo_items(d, record.id);
         let views = on.iter().map(|(id, _, centre)| (*id, serial(id), *centre)).collect();
         let centre_foreign_views = on.iter().filter_map(|(id, _, _)| crate::drawing_view::centre_on_another_design(d, *id).then_some(*id)).collect();
-        let centre_flat_views = on.iter().filter_map(|(id, _, _)| d.view(*id).and_then(crate::drawing_view::no_model_edges).map(|_| *id)).collect();
+        let centre_flat_views = on.iter().filter_map(|(id, _, _)| d.view(*id).and_then(|view| view.kind.no_model_edges()).map(|_| *id)).collect();
         let read = dimensions_on(d, on.iter().map(|(id, ..)| *id));
         let dimensions = read.iter().filter_map(|record| self.dimensions.get(&record.id()).map(|e| (record.id(), e.serial))).collect();
         let sketches = sketches_on(d, record.id).iter().map(|record| (record.id, self.sketches.get(&record.id).map_or(0, |e| e.serial))).collect();
@@ -3003,7 +3003,7 @@ fn provider_marks(
     for group in &mut groups {
         let why = if crate::drawing_view::centre_on_another_design(d, group.view) {
             Some("centre annotations on a view of another design are not supported yet")
-        } else if d.view(group.view).and_then(crate::drawing_view::no_model_edges).is_some() {
+        } else if d.view(group.view).and_then(|view| view.kind.no_model_edges()).is_some() {
             Some("centre annotations on a flat pattern view are not supported yet")
         } else {
             None

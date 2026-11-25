@@ -314,6 +314,21 @@ impl ViewKind {
             | ViewKind::Detail { .. } => None,
         }
     }
+
+    /// Why a view of this kind draws no model edges, so nothing on it can point at the model: no
+    /// dimension, balloon or note leader (#13030). None when it draws them. Every kind says, so a new
+    /// kind chooses too: a detail view draws its parent's edges again.
+    pub fn no_model_edges(&self) -> Option<&'static str> {
+        match self {
+            ViewKind::Flat { .. } => Some("a flat pattern view draws its body's flat, not the model's edges: nothing on it points at the model"),
+            ViewKind::Base { .. }
+            | ViewKind::Projected { .. }
+            | ViewKind::Section { .. }
+            | ViewKind::Pictorial { .. }
+            | ViewKind::Auxiliary { .. }
+            | ViewKind::Detail { .. } => None,
+        }
+    }
 }
 
 /// The diagonal of its parent a pictorial view sits on.
