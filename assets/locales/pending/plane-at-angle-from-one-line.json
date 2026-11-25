@@ -1,0 +1,27 @@
+{
+  "en": {
+    "dialog.angle_plane_base_tip": "The plane or planar face to turn from: click here, then click it in the view. Left empty, the plane goes through the straight edge or sketch line picked as the axis. At 0° it is perpendicular to that line's sketch, or to the flat face beside the edge that faces up most."
+  },
+  "de": {
+    "dialog.angle_plane_base_tip": "Die Ebene oder ebene Fläche, von der aus gedreht wird: hier klicken, dann in der Ansicht anklicken. Bleibt das Feld leer, geht die Ebene durch die als Achse gewählte gerade Kante oder Skizzenlinie. Bei 0° steht sie senkrecht zur Skizze dieser Linie oder zur ebenen Fläche neben der Kante, die am meisten nach oben zeigt."
+  },
+  "ja": {
+    "dialog.angle_plane_base_tip": "回転の基準となる平面または平らな面: ここをクリックしてから、ビューでクリックします。空のままにすると、軸として選んだ直線エッジまたはスケッチ線を通る平面になります。0° では、その線のスケッチ、またはエッジの隣で最も上を向く平らな面に垂直です。"
+  },
+  "zh": {
+    "dialog.angle_plane_base_tip": "旋转所依据的平面或平整面：单击此处，然后在视图中单击它。留空时，平面穿过选作轴的直边或草图直线。在 0° 时，它垂直于该直线所在的草图，或垂直于边旁最朝上的平整面。"
+  },
+  "ko": {
+    "help.construct.plane.at_angle": "평면 또는 면을 축 또는 모서리를 중심으로 각도만큼 돌린 구성 평면을 만듭니다. 평면을 선택하지 않으면 직선 모서리 또는 스케치 직선 하나로 충분합니다. 평면은 그 선을 지나고, 0°에서는 그 선의 스케치, 또는 모서리 옆에서 가장 위를 향하는 평평한 면에 수직입니다. 축 방향만 사용을 켜면 축을 기준 평면에 투영하고 그 평면 위의 점(선택하지 않으면 기준 평면의 원점)을 중심으로 회전합니다. 경사진 브래킷처럼 기울어진 스케치에 사용합니다.",
+    "dialog.angle_plane_base_tip":"회전의 기준이 되는 평면 또는 평평한 면: 여기를 클릭한 다음 뷰에서 클릭하십시오. 비워 두면 축으로 선택한 직선 모서리 또는 스케치 선을 지나는 평면이 됩니다. 0°에서는 그 선의 스케치, 또는 모서리 옆에서 가장 위를 향하는 평평한 면에 수직입니다."
+  },
+  "vi": {
+    "dialog.angle_plane_base_tip": "Mặt phẳng hoặc bề mặt phẳng để xoay từ đó: nhấp vào đây, sau đó nhấp vào nó trong khung nhìn. Để trống thì mặt phẳng đi qua cạnh thẳng hoặc đường phác thảo được chọn làm trục. Ở 0°, nó vuông góc với bản phác thảo của đường đó, hoặc với bề mặt phẳng kề cạnh đó hướng lên trên nhiều nhất."
+  },
+  "ar": {
+    "dialog.angle_plane_base_tip": "المستوى أو الوجه المستوي الذي يُدار منه: انقر هنا، ثم انقره في العرض. إذا تُرك فارغًا، يمر المستوى عبر الحافة المستقيمة أو خط الرسم المختار محورًا. عند 0° يكون عموديًا على رسم ذلك الخط، أو على الوجه المستوي المجاور للحافة الأكثر اتجاهًا إلى الأعلى."
+  },
+  "he": {
+    "dialog.angle_plane_base_tip": "המישור או הפאה המישורית שממנה מסובבים: לחצו כאן ואז לחצו עליו בתצוגה. אם נשאר ריק, המישור עובר דרך המקצוע הישר או קו הסקיצה שנבחר כציר. ב־0° הוא ניצב לסקיצה של הקו, או לפאה המישורית שליד המקצוע הפונה הכי למעלה."
+  }
+}

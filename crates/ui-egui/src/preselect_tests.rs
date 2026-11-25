@@ -3722,6 +3722,126 @@ fn offset_plane_picks_a_3d_spline_interior_point_and_keeps_its_reference() {
     check_offset_plane_wire_point(1, Vec3::new(30., 25., 10.));
 }
 
+/// Plane at Angle from one line (#17274): with Plane left empty, a straight edge alone builds the
+/// plane through it, upright at 0 degrees on the face beside it that faces up most, and Edit
+/// Feature reopens with the edge in Axis and Plane still empty.
+#[test]
+fn plane_at_angle_from_one_edge_applies_and_reopens_with_the_edge() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length":40,"width":30,"height":20,"body_name":"Box"})).unwrap();
+    h.app.start("construct.plane.at_angle");
+    h.frames(2);
+    let top_front = crate::dialogs::edge_sel(&h.app.session, Vec3::new(20.0, 0.0, 20.0)).expect("the top front edge");
+    let d = h.app.dialog.as_mut().unwrap();
+    assert_eq!(d.inputs[0].tip, Some("dialog.angle_plane_base_tip"), "Plane's tip says it may stay empty");
+    d.inputs[1].items = vec![top_front];
+    let commands = apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).unwrap();
+    let sent = json!({"axis": {"edge": [20.0, 0.0, 20.0]}, "angle": "45 deg", "direction_only": false});
+    assert_eq!(commands.first().map(|c| (c.0.as_str(), c.1.clone())), Some(("construct.plane.at_angle", sent)));
+    h.step(&json!({"key":"Enter"})).unwrap();
+    assert!(h.app.dialog.is_none(), "{:?}", h.app.dialog.as_ref().and_then(|d| d.error.clone()));
+    h.frames(3);
+    let (id, _, pl) = solidcraft_engine::view::construction_planes(&h.app.session).into_iter().next().expect("the plane");
+    // Through the edge (along X at y 0, z 20), turned 45 degrees from upright about it.
+    let n = pl.normal();
+    assert!(n.x.abs() < 1e-6 && (n.y.abs() - n.z.abs()).abs() < 1e-6, "{pl:?}");
+    assert!((Vec3::new(0.0, 0.0, 20.0) - pl.origin).dot(n).abs() < 1e-6, "{pl:?}");
+    let reopened = crate::dialogs::for_feature(&h.app, id, None).unwrap();
+    assert!(reopened.inputs[0].items.is_empty(), "no plane was picked: {:?}", reopened.inputs[0].items);
+    assert!(matches!(reopened.inputs[1].items.as_slice(), [Sel::Edge { body, .. }] if body == "Box"), "{:?}", reopened.inputs[1].items);
+    let again = apply_commands(&h.app, &reopened).unwrap();
+    assert!(again.iter().any(|(_, p)| p.to_string().contains(r#""edge":[20.0,0.0,20.0]"#)), "OK keeps the edge: {again:?}");
+}
+
+/// Plane at Angle from one sketch line (#17274): a quarter turn from upright lays the plane on the
+/// line's sketch, and Edit Feature reopens with the line in Axis.
+#[test]
+fn plane_at_angle_from_one_sketch_line_applies_and_reopens_with_the_line() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    let sketch = h.app.run("sketch.create", json!({"plane":"XY"})).unwrap()["sketch"].as_u64().unwrap();
+    h.app.run("sketch.line", json!({"points":[[0,0],[30,0]],"ids":["hinge"]})).unwrap();
+    h.app.run("sketch.finish", json!({})).unwrap();
+    h.app.start("construct.plane.at_angle");
+    h.frames(2);
+    let line = Sel::SketchCurve { id: "hinge".into(), sketch: Some(sketch) };
+    let d = h.app.dialog.as_mut().unwrap();
+    d.inputs[1].items = vec![line.clone()];
+    if let Kind::AnglePlane { angle, .. } = &mut d.kind {
+        *angle = "90 deg".into();
+    }
+    let commands = apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).unwrap();
+    let sent = json!({"axis": {"sketch": sketch, "curve": "hinge"}, "angle": "90 deg", "direction_only": false});
+    assert_eq!(commands.first().map(|c| c.1.clone()), Some(sent));
+    h.step(&json!({"key":"Enter"})).unwrap();
+    assert!(h.app.dialog.is_none(), "{:?}", h.app.dialog.as_ref().and_then(|d| d.error.clone()));
+    h.frames(3);
+    let (id, _, pl) = solidcraft_engine::view::construction_planes(&h.app.session).into_iter().next().expect("the plane");
+    assert!(pl.normal().cross(Vec3::Z).len() < 1e-6 && pl.origin.z.abs() < 1e-6, "{pl:?}");
+    let reopened = crate::dialogs::for_feature(&h.app, id, None).unwrap();
+    assert!(reopened.inputs[0].items.is_empty(), "no plane was picked: {:?}", reopened.inputs[0].items);
+    assert_eq!(reopened.inputs[1].items, vec![line]);
+    let again = apply_commands(&h.app, &reopened).unwrap();
+    assert!(again.iter().any(|(_, p)| p.to_string().contains(r#""curve":"hinge""#)), "OK keeps the line: {again:?}");
+}
+
+/// With Plane empty, Plane at Angle asks for a plane, as guidance, when the axis has no line to go
+/// through or Use axis direction only is on (#17274). The Plane tool keeps choosing Plane Along
+/// Path for one line, as the engine's `construct.plane` does without an angle.
+#[test]
+fn plane_at_angle_with_no_plane_asks_for_one_and_the_plane_tool_keeps_along_path() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length":40,"width":30,"height":20,"body_name":"Box"})).unwrap();
+    h.app.start("construct.plane.at_angle");
+    h.frames(2);
+    let top_front = crate::dialogs::edge_sel(&h.app.session, Vec3::new(20.0, 0.0, 20.0)).expect("the top front edge");
+    let d = h.app.dialog.as_mut().unwrap();
+    d.inputs[1].items = vec![Sel::Axis { name: "Y".into() }];
+    let refusal = |h: &crate::scenario::Harness| apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).err();
+    assert_eq!(refusal(&h).as_deref(), Some("pick a plane, or a straight edge or sketch line alone"));
+    let d = h.app.dialog.as_mut().unwrap();
+    d.inputs[1].items = vec![top_front.clone()];
+    if let Kind::AnglePlane { direction_only, .. } = &mut d.kind {
+        *direction_only = true;
+    }
+    assert_eq!(refusal(&h).as_deref(), Some("pick a plane: Use axis direction only projects the axis onto it"));
+    crate::dialogs::cancel(&mut h.app);
+    h.app.session.selection = vec![top_front];
+    h.app.start("construct.plane");
+    h.frames(2);
+    let d = h.app.dialog.as_ref().unwrap();
+    assert!(matches!(d.kind, Kind::PathPlane { .. }) && d.auto.is_some(), "{d:?}");
+}
+
+/// A Plane at Angle saved from a plane and an axis never becomes a one-line plane (#17274): edited
+/// with its plane gone from the Plane box, OK asks for a plane again and the feature stays as saved.
+#[test]
+fn plane_at_angle_from_a_plane_and_an_edge_keeps_asking_for_its_plane_when_edited() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length":40,"width":30,"height":20,"body_name":"Box"})).unwrap();
+    let two_picks = json!({"base":"XY","axis":{"edge":[20,0,20]},"angle":"30 deg"});
+    let id = h.app.run("construct.plane.at_angle", two_picks).unwrap()["feature"].as_u64().unwrap();
+    let saved = format!("{:?}", h.app.session.doc.feature(id).unwrap().kind);
+    h.app.edit_feature(id);
+    h.frames(2);
+    let d = h.app.dialog.as_mut().unwrap();
+    assert!(matches!(d.kind, Kind::AnglePlane { .. }) && d.editing.is_some(), "{d:?}");
+    assert!(matches!(d.inputs[1].items.as_slice(), [Sel::Edge { .. }]), "the edge is in Axis: {:?}", d.inputs[1].items);
+    // The state a base face that is no longer in the model leaves: an empty Plane box.
+    d.inputs[0].items.clear();
+    assert_eq!(apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).err().as_deref(), Some("select a plane first"));
+    h.step(&json!({"key":"Enter"})).unwrap();
+    h.frames(2);
+    let d = h.app.dialog.as_ref().expect("the dialog stays open");
+    assert_eq!(d.error.as_deref(), Some("select a plane first"));
+    crate::dialogs::cancel(&mut h.app);
+    h.frames(2);
+    assert_eq!(format!("{:?}", h.app.session.doc.feature(id).unwrap().kind), saved, "the feature is as saved");
+}
+
 fn check_offset_plane_wire_point(index: usize, point: Vec3) {
     let mut h = crate::scenario::Harness::new();
     h.app.home.open = false;

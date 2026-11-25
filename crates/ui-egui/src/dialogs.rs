@@ -1111,6 +1111,14 @@ impl Dialog {
                 Kind::Midplane,
                 vec![SelInput::new("First plane", PLANES | PLANAR_FACES, false), SelInput::new("Second plane", PLANES | PLANAR_FACES, false)],
             ),
+            // Its Plane may stay empty: a straight edge or sketch line alone places the plane (#17274).
+            "construct.plane.at_angle" => {
+                let (kind, mut inputs) = Kind::simple_start(id)?;
+                if let Some(plane) = inputs.first_mut() {
+                    plane.tip = Some("dialog.angle_plane_base_tip");
+                }
+                Dialog::new(crate::length_input::defaults(&s.doc, kind), inputs)
+            }
             id if construct_picks(id).is_some() => {
                 let (command, title, picks) = construct_picks(id)?;
                 let inputs = picks.iter().map(|(label, accept, _, many)| SelInput::new(label, *accept, *many)).collect();
@@ -6976,6 +6984,7 @@ fn dialog_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, S
             };
             ("construct.plane.along_path", json!({"path": path, "t": t}))
         }
+        Kind::AnglePlane { direction_only, .. } if one_line_angle_plane(s, d) => angle_plane_from_line(app, d, *direction_only)?,
         Kind::TangentPlane { .. } => {
             need(0, "a curved face")?;
             let face = construct_ref(app, sels(d, 0).first().ok_or("pick a curved face")?)?;
@@ -8338,6 +8347,47 @@ fn sketch_point_at(app: &SolveApp, sketch: u64, at: Vec3) -> Option<String> {
         .map(|(_, p)| p.id.clone())
 }
 
+/// Whether a Plane at Angle dialog builds from one line (#17274): no plane is picked, so the
+/// straight edge or sketch line in Axis places the plane by itself. Only a new plane, or one saved
+/// from one line: a plane saved from a plane and an axis whose plane is gone keeps asking for a
+/// plane, so Edit Feature never turns it into another kind of plane.
+pub(crate) fn one_line_angle_plane(s: &Session, d: &Dialog) -> bool {
+    matches!(d.kind, Kind::AnglePlane { .. })
+        && sels(d, 0).is_empty()
+        && d.editing.is_none_or(|(id, _)| s.doc.feature(id).is_some_and(|f| saved_from_one_line(&f.kind)))
+}
+
+/// A Plane at Angle `construct.plane.at_angle` made from one line: its base is the plane through
+/// that same line, square to the line's reference.
+fn saved_from_one_line(kind: &FeatureKind) -> bool {
+    let FeatureKind::ConstructionPlane { plane: PlaneRef::AtAngle { base, line: Some(line), .. } } = kind else { return false };
+    matches!(base.as_ref(), PlaneRef::Perpendicular { line: through, .. } if through == line)
+}
+
+/// Plane at Angle from one line (#17274). The plane goes through the straight edge or sketch line
+/// and, at 0 degrees, is square to the line's sketch, or to the flat face beside the edge that faces
+/// up most. The command reads the exact edge, so it decides what is straight.
+fn angle_plane_from_line(app: &SolveApp, d: &Dialog, direction_only: bool) -> Result<(&'static str, Value), String> {
+    let alone = "pick a plane, or a straight edge or sketch line alone";
+    if direction_only {
+        return Err("pick a plane: Use axis direction only projects the axis onto it".into());
+    }
+    let line = match sels(d, 1).first() {
+        // A circular edge or round face has an axis but no line to go through.
+        Some(round) if round_axis(&app.session, round).is_some() => return Err(alone.into()),
+        Some(pick @ (Sel::Edge { .. } | Sel::SketchCurve { .. })) => construct_ref(app, pick)?,
+        Some(_) => return Err(alone.into()),
+        // Edit Feature keeps a saved line it can't show until a new pick replaces it.
+        None => d
+            .extra
+            .get("axis")
+            .filter(|axis| axis.get("type").and_then(Value::as_str).is_some_and(|t| t == "edge" || t == "sketch_curve"))
+            .cloned()
+            .ok_or("select a plane, or a straight edge or sketch line, first")?,
+    };
+    Ok(("construct.plane.at_angle", json!({"axis": line})))
+}
+
 /// A picked plane or planar face as `construct.plane.*` takes it.
 fn plane_arg(app: &SolveApp, sel: Option<&Sel>) -> Result<Value, String> {
     match sel {
@@ -9522,7 +9572,11 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
             let at_zero = axis_origin.iter().all(|e| e.trim().parse::<f64>().is_ok_and(|v| v.abs() < 1e-9));
             let origin: Vec<Value> =
                 axis_origin.iter().map(|e| e.trim().parse::<f64>().map_or_else(|_| json!(e.to_string()), |v| json!(v))).collect();
-            let pick = match line {
+            let pick = match line.as_deref() {
+                // A plane from one sketch line shows that line (#17274).
+                Some(solidcraft_engine::doc::construct::GeoRef::SketchCurve { sketch, curve }) => {
+                    Some(crate::selection::curve_pick(curve, *sketch, s.active_sketch))
+                }
                 Some(g) => model_axis_sel(s, g),
                 None => world_axis(*axis_dir).filter(|_| at_zero).map(|name| Sel::Axis { name }),
             };
@@ -10520,7 +10574,7 @@ mod awaiting_selection_tests {
         h.step(&serde_json::json!({"key":"Enter"})).unwrap();
         h.frames(2);
         let d = h.app.dialog.as_ref().expect("the dialog stays open");
-        assert_eq!(d.error.as_deref(), Some("select a plane first"));
+        assert_eq!(d.error.as_deref(), Some("select a plane, or a straight edge or sketch line, first"));
         assert!(crate::scenario::handle_at("dialog:create_issue").is_none(), "no Create Issue for a missing pick");
     }
 
