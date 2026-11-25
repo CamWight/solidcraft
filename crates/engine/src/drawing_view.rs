@@ -87,6 +87,8 @@ pub enum Unmeasured {
     NoFlat,
     /// It is a section view whose cutting line keeps none of its parts.
     CutAway,
+    /// It is a draft view with no sketches yet: it has no model, so only they give it a size.
+    NoSketches,
 }
 
 /// Why a choice of occurrences that draws nothing is refused.
@@ -106,6 +108,7 @@ impl Unmeasured {
             Unmeasured::NotConfigured => "not_configured",
             Unmeasured::NoFlat => "no_flat",
             Unmeasured::CutAway => "cut_away",
+            Unmeasured::NoSketches => "no_sketches",
         }
     }
 }
@@ -126,6 +129,7 @@ impl fmt::Display for Unmeasured {
             Unmeasured::NotConfigured => f.write_str("its configuration can't be applied to the design"),
             Unmeasured::NoFlat => f.write_str("the view's body has no flat pattern"),
             Unmeasured::CutAway => f.write_str("its cutting line keeps none of the parts"),
+            Unmeasured::NoSketches => f.write_str("the draft view has no sketches yet"),
         }
     }
 }
@@ -595,10 +599,12 @@ pub struct OnSheet {
 /// must omit them rather than put that geometry on a different configuration or position.
 pub fn unsupported_centre_view(d: &Drawing, id: u64) -> Option<&'static str> {
     let view = d.resolve_view(id).ok()?;
-    if d.own_source() != Some(view.source) {
+    // A view that draws no model edges, a flat pattern or draft view, by its kind's name.
+    let without_edges = d.view(id).and_then(|record| record.kind.no_model_edges().and(record.kind.unparented()));
+    if let Some(kind) = without_edges {
+        Some(kind)
+    } else if d.own_source() != view.source {
         Some("a view of another design")
-    } else if d.view(id).and_then(|view| view.kind.no_model_edges()).is_some() {
-        Some("a flat pattern view")
     } else if view.exploded.value != Exploded::Assembled {
         Some("an exploded view")
     } else if view.pose.value != Pose::Designed {
@@ -612,7 +618,7 @@ pub fn unsupported_centre_view(d: &Drawing, id: u64) -> Option<&'static str> {
 
 /// Whether a centre annotation's view names another design than the references can read.
 pub(crate) fn centre_on_another_design(d: &Drawing, id: u64) -> bool {
-    d.resolve_view(id).is_ok_and(|view| d.own_source() != Some(view.source))
+    d.resolve_view(id).is_ok_and(|view| view.source.is_some_and(|source| d.own_source() != Some(source)))
 }
 
 /// Refuses reading or editing host references as if they belonged to another design.
@@ -881,9 +887,25 @@ pub fn on_sheet_from(sessions: &mut ViewSessions, drawing: &Drawing, id: u64, cm
         return flat_on_sheet(drawing, id, &flat(sessions.placed, of, cmd), cmd);
     }
     let centre = drawing.view_centre(id).map_err(|e| bad(cmd, e.to_string()))?;
+    if view.source.is_none() {
+        let sketched = crate::drawing_scene::view_sketch_box(sessions.placed, drawing, id);
+        return draft_placed(&view, sketched, centre, cmd);
+    }
     let shown = shown_by(sessions, &view);
     let measured = measured(&shown, &view).map(|(set, e)| (e, shows(&set, &view.basis, &e, view.reference_shown_percent)));
     placed(&view, measured, centre, cmd)
+}
+
+/// Draft view `view` on its sheet (#5425), its plane's origin on `centre`: round `sketched`, the box
+/// of what its sketches draw on its plane, so they stay where they were drawn whatever they hold. It
+/// has no model to measure, so with no sketches it is the placeholder ([`placed`]).
+pub fn draft_placed(view: &ResolvedView, sketched: Aabb2, centre: Vec2, cmd: &str) -> Result<OnSheet> {
+    if sketched.is_empty() {
+        return placed(view, Err(Unmeasured::NoSketches), centre, cmd);
+    }
+    let frame = ViewFrame::new(view.basis, view.scale.value, Vec2::ZERO, centre).map_err(|e| bad(cmd, e.to_string()))?;
+    let boundary = frame.boundary(&sketched).map_err(|e| bad(cmd, e.to_string()))?;
+    Ok(OnSheet { boundary, extents: Extents { model: sketched, error_mm: 0.0, bodies: 0 }, unmeasured: None })
 }
 
 /// Flat pattern view `id` of `drawing` on its sheet, from its `flat` as already read: [`on_sheet`] for

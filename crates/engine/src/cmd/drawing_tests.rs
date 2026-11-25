@@ -5310,8 +5310,8 @@ fn a_projected_view_edge_follows_the_model_and_keeps_its_line_when_lost() {
 
 /// Project is offered in a part's sketch and in a view's sketch, and not in a sheet's own sketch,
 /// which has no model edges: there it stays faded, as before #5425. On a view whose edges a sketch
-/// can't link, a section view or a flat pattern view, it is faded too, with the reason the command
-/// refuses by (`Drawing::no_view_links`).
+/// can't link, a section view, a draft view or a flat pattern view, it is faded too, with the reason
+/// the command refuses by (`Drawing::no_view_links`).
 #[test]
 fn project_is_offered_in_a_part_sketch_and_a_views_sketch_but_not_a_sheets_own() {
     let offered = |s: &Session| find_command("sketch.project").unwrap().info(s).enabled;
@@ -5332,6 +5332,10 @@ fn project_is_offered_in_a_part_sketch_and_a_views_sketch_but_not_a_sheets_own()
         run(&mut s, "drawing.view.section", json!({"parent": ids::encode(view), "line": line, "place": {"at": [320.0, 150.0]}}))["view"].clone();
     run(&mut s, "drawing.sketch.create", json!({"owner": section}));
     faded(&s, "not supported yet: a link to a section view's edges");
+    run(&mut s, "sketch.finish", json!({}));
+    let draft = run(&mut s, "drawing.view.draft", json!({"sheet": sheet, "scale": "1:1", "position_mm": [320, 60]}))["view"].clone();
+    run(&mut s, "drawing.sketch.create", json!({"owner": draft}));
+    faded(&s, "a draft view draws no model");
     run(&mut s, "sketch.finish", json!({}));
     run(&mut s, "drawing.close", json!({}));
     run(&mut s, "sketch.create", json!({"plane": "XY"}));

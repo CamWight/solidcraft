@@ -128,7 +128,9 @@ pub(crate) fn view_pictures(
     view: &ResolvedView,
     centre: Vec2,
 ) -> Result<Vec<(u64, ViewPicture)>> {
-    if shown.is_err() || view.flat.is_some() || view.cut.is_some() || crate::drawing_view::not_drawable_apart(view).is_some() {
+    // A flat pattern view and a section view draw only lines, and a draft view no model.
+    if shown.is_err() || view.source.is_none() || view.flat.is_some() || view.cut.is_some() || crate::drawing_view::not_drawable_apart(view).is_some()
+    {
         return Ok(Vec::new());
     }
     let Ok((chosen, extents)) = crate::drawing_view::measured(shown, view) else { return Ok(Vec::new()) };

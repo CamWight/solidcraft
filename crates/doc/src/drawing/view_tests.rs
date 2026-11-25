@@ -636,7 +636,7 @@ fn a_view_resolves_through_its_chain() {
     view.settings.tangent_edges = Some(TangentEdges::Show);
     view.reference_shown_percent = 2.0;
     let resolved = d.resolve_view(top).unwrap();
-    assert_eq!(resolved.source, d.sources[0].id);
+    assert_eq!(resolved.source, Some(d.sources[0].id));
     let right_basis = projected_basis(&NamedView::Front.basis(), ProjectedSide::Right, Projection::Third).unwrap();
     assert_eq!(resolved.basis, projected_basis(&right_basis, ProjectedSide::Above, Projection::Third).unwrap());
     assert_eq!(resolved.scale, Setting { value: "1:2".parse().unwrap(), set_by: SetBy::Parent(front) });
@@ -1503,5 +1503,90 @@ fn hidden_bodies_follow_their_chain_and_keep_their_limits() {
     for (bodies, why) in cases {
         let got = with(bodies.clone());
         assert!(got.contains(why), "{bodies}: {got}");
+    }
+}
+
+/// A drawing with the front view and a draft view at 1:2 placed at (300, 120), and the draft view's id.
+fn drafted() -> (Drawing, IdSource, u64) {
+    let (mut d, mut id_source, _) = front();
+    let id = add(&mut d, &mut id_source, ViewKind::Draft, ViewPlace::At([300.0, 120.0]), scaled("1:2"));
+    d.validate().unwrap();
+    (d, id_source, id)
+}
+
+/// A draft view (#5425) saves its kind as `"draft"`, its place and its scale, and reads back as saved.
+/// It has no model: it resolves to the paper's own axes with no source, its centre is its place, and
+/// it needs no letter.
+#[test]
+fn a_draft_view_saves_its_kind_and_resolves_to_the_papers_axes_with_no_source() {
+    let (d, _, id) = drafted();
+    let v = file(&d);
+    let saved = v["views"].as_array().unwrap().iter().find(|view| view["id"] == json!(ids::encode(id))).unwrap();
+    let sheet = ids::encode(d.sheets[0].id);
+    assert_eq!(
+        *saved,
+        json!({"id": ids::encode(id), "sheet": sheet, "kind": "draft", "place": {"at": [300.0, 120.0]}, "settings": {"scale": "1:2"}})
+    );
+    assert_eq!(Drawing::from_json(&d.to_json().unwrap()).unwrap(), d);
+    let resolved = d.resolve_view(id).unwrap();
+    assert_eq!((resolved.source, resolved.flat, resolved.cut), (None, None, None));
+    assert_eq!(resolved.basis, Plane::XY);
+    assert_eq!((resolved.scale.value, resolved.scale.set_by), ("1:2".parse().unwrap(), SetBy::This));
+    assert_eq!(d.view_centre(id).unwrap(), Vec2::new(300.0, 120.0));
+    let view = d.view(id).unwrap();
+    assert_eq!((view.kind.name(), view.kind.parent(), view.kind.unparented(), view.needs_letter()), ("draft", None, Some("a draft view"), false));
+    assert_eq!(view.kind.no_model_edges(), Some("a draft view draws no model: nothing on it points at the model"));
+}
+
+/// A draft view's rules, saved or made: it has a scale and is placed at a point; it sets none of the
+/// model settings, each refused by its name (`hide_bodies`, #22181, and an automatic centre-mark rule,
+/// #16144, included), and shows no more for reference parts. No view is made from it: no projected,
+/// section, pictorial, auxiliary or detail view.
+#[test]
+fn a_draft_view_keeps_its_rules() {
+    let (d, mut id_source, id) = drafted();
+    let at = file(&d)["views"].as_array().unwrap().iter().position(|view| view["id"] == json!(ids::encode(id))).unwrap();
+    let no_model = |name: &str| format!("a draft view has no model: it sets no {name}");
+    let edits: [(fn(&mut Value), String); 14] = [
+        (|view| view["settings"] = json!({}), "a draft view has a scale".into()),
+        (|view| view["place"] = json!({"aligned": 10.0}), "a draft view is placed at a point".into()),
+        (|view| view["settings"]["visual_style"] = json!("visible"), no_model("visual_style")),
+        (|view| view["settings"]["reference_style"] = json!("visible"), no_model("reference_style")),
+        (|view| view["settings"]["reference_hides_model"] = json!(false), no_model("reference_hides_model")),
+        (|view| view["settings"]["tangent_edges"] = json!("show"), no_model("tangent_edges")),
+        (|view| view["settings"]["occurrences"] = json!([[]]), no_model("source")),
+        (|view| view["settings"]["hide"] = json!([[7]]), no_model("hide")),
+        (|view| view["settings"]["hide_bodies"] = json!([{"path": [], "body": "Body1"}]), no_model("hide_bodies")),
+        (|view| view["settings"]["exploded"] = json!("assembled"), no_model("exploded")),
+        (|view| view["settings"]["pose"] = json!("designed"), no_model("pose")),
+        (|view| view["settings"]["configuration"] = json!("active"), no_model("configuration")),
+        (|view| view["centre_marks"] = json!({}), no_model("centre_marks")),
+        (|view| view["reference_shown_percent"] = json!(10.0), "a draft view has no model: its reference_shown_percent is 0".into()),
+    ];
+    for (edit, why) in edits {
+        let error = refused(&d, |v| edit(&mut v["views"][at]));
+        assert!(error.contains(&why), "{why}: {error}");
+    }
+    let mut grouped = d.clone();
+    let record = grouped.views.iter_mut().find(|view| view.id == id).unwrap();
+    Arc::make_mut(record).settings.line_group = Some(LineGroup::Mm0_7);
+    grouped.validate().unwrap();
+
+    let refusal = "a draft view has no model to project";
+    assert_eq!(d.can_project_from(id).unwrap_err().to_string(), refusal);
+    let place = ViewPlace::At([450.0, 150.0]);
+    let detail = ViewKind::Detail { parent: id, boundary: DetailBoundary::Circle { centre: [0.0, 0.0], radius: 10.0 } };
+    let kinds = [
+        (projected(id, ProjectedSide::Right), ViewPlace::Aligned(450.0), ViewOverrides::default()),
+        (section(id), place, ViewOverrides::default()),
+        (pictorial(id, Diagonal::AboveRight), place, ViewOverrides::default()),
+        (auxiliary(id, [1.0, 0.0]), place, ViewOverrides::default()),
+        (detail, place, scaled("2:1")),
+    ];
+    for (kind, place, settings) in kinds {
+        let mut made_from = d.clone();
+        add(&mut made_from, &mut id_source, kind, place, settings);
+        let error = made_from.validate().unwrap_err().to_string();
+        assert!(error.contains(refusal), "{error}");
     }
 }

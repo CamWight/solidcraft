@@ -5612,3 +5612,88 @@ fn a_renamed_hidden_body_is_unmatched() {
     assert!(inspect_view(&mut s, view).get("unmatched").is_none());
     assert!((width(&mut s, view) - 100.0).abs() < 1e-6);
 }
+
+/// A draft view (#5425) has no model, so it takes only the settings of its own: its scale, line
+/// group, place and label. Edit refuses each model setting by its name (`hide_bodies`, #22181,
+/// included), following a parent and a direction, and automatic centre marks (#16144) aren't set on
+/// it; nothing changes. Inspect gives its kind, no source, and its placeholder's reason
+/// while it has no sketch. No view is made from it, and nothing on it points at the model. It is
+/// copied and moved to another sheet as any view is.
+#[test]
+fn a_draft_view_takes_only_the_settings_of_its_own() {
+    let (mut s, [front, ..]) = three_views();
+    let (made, id) = create(&mut s, DRAFT, json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [300, 80]}));
+    assert_box(&made, [290.0, 70.0], [310.0, 90.0]);
+    assert_eq!((&made["scale"]["text"], &made["scale"]["fitted"]), (&json!("1:2"), &json!(false)), "{made}");
+    let (record, steps) = (s.drawing("test").unwrap().clone(), s.undo.len());
+    let model = [
+        ("visual_style", json!("visible_hidden")),
+        ("reference_style", json!("visible")),
+        ("reference_hides_model", json!(true)),
+        ("tangent_edges", json!("show")),
+        ("exploded", json!("assembled")),
+        ("pose", json!("designed")),
+        ("configuration", json!("active")),
+        ("source", json!({"occurrences": [[]]})),
+        ("hide_bodies", json!([])),
+    ];
+    for (name, value) in model {
+        let e = edit_refused(&mut s, id, json!({ name: value }));
+        assert!(e.contains(&format!("a draft view has no model: it sets no {name}")), "{name}: {e}");
+    }
+    let e = s.execute("drawing.auto_center_mark.set", &json!({"view": ids::encode(id), "enabled": true})).unwrap_err().to_string();
+    assert!(e.contains("not supported yet: automatic centre marks on a draft view"), "{e}");
+    let e = edit_refused(&mut s, id, json!({"reference_shown_percent": 10}));
+    assert!(e.contains("its reference_shown_percent is 0"), "{e}");
+    let e = edit_refused(&mut s, id, json!({"linked": true}));
+    assert!(e.contains("a draft view has no parent to follow"), "{e}");
+    let e = edit_refused(&mut s, id, json!({"view": "top"}));
+    assert!(e.contains("a draft view looks straight at its sheet"), "{e}");
+    let e = edit_refused(&mut s, id, json!({"scale": null}));
+    assert!(e.contains("a draft view has no parent to follow: it keeps a scale"), "{e}");
+    assert_eq!((s.drawing("test").unwrap().clone(), s.undo.len()), (record, steps), "nothing changed");
+    assert_eq!(edit_view(&mut s, id, json!({"line_group": "0.5", "place": {"at": [310, 90]}}))["changed"], json!(["line_group", "place"]));
+
+    let inspected = inspect_view(&mut s, id);
+    assert_eq!((&inspected["kind"], inspected.get("source"), inspected.get("parent")), (&json!("draft"), None, None), "{inspected}");
+    assert_eq!((&inspected["extents"]["status"], &inspected["extents"]["provenance"]), (&json!("placeholder"), &json!("no_sketches")), "{inspected}");
+    assert_box(&inspected, [300.0, 80.0], [320.0, 100.0]);
+
+    let refusal = "a draft view has no model to project";
+    for (cmd, p) in [
+        (PROJECTED, json!({"parent": ids::encode(id), "side": "right"})),
+        (PROJECTED, json!({"parent": ids::encode(id), "side": "above_right"})),
+        ("drawing.view.section", json!({"parent": ids::encode(id), "line": {"kind": "full", "points": [[-30, 5], [30, 5]], "arrows": "right"}})),
+    ] {
+        let e = create_refused(&mut s, cmd, p);
+        assert!(e.contains(refusal), "{cmd}: {e}");
+    }
+    let d = s.drawing("test").unwrap();
+    let edge = solidcraft_doc::drawing::dimension::ModelEdge { body: "Box".into(), origin_feature: 1, name: "F1:side".into(), path: vec![3] };
+    let why = super::check_drawn(d, id, [Reference::Edge(&edge)], DRAFT).unwrap_err().to_string();
+    assert!(why.contains("a draft view draws no model: nothing on it points at the model"), "{why}");
+    assert!(super::check_drawn(d, front, std::iter::empty::<Reference>(), DRAFT).is_ok());
+
+    let other = second_sheet(&mut s);
+    let copied = to_sheet(&mut s, COPY, json!({"view": ids::encode(id), "sheet": ids::encode(other), "position_mm": [100, 100]}));
+    let copy = ids::decode(copied["view"].as_str().unwrap()).unwrap();
+    assert_eq!((saved(&s, copy).kind, saved(&s, copy).settings), (ViewKind::Draft, saved(&s, id).settings));
+    to_sheet(&mut s, MOVE, json!({"view": ids::encode(id), "sheet": ids::encode(other)}));
+    assert_eq!(saved(&s, id).sheet, other);
+}
+
+/// `drawing.view.draft` refuses a scale or a place it can't keep, and a missing scale (with no model,
+/// there is nothing to fit), and changes nothing.
+#[test]
+fn a_draft_view_refuses_a_scale_or_a_place_it_cant_keep() {
+    let mut s = block_drawing();
+    for scale in ["0:1", "1:0", "-1:2", "1e9:1", "NaN:1", ""] {
+        create_refused(&mut s, DRAFT, json!({"sheet": "Sheet 1", "scale": scale}));
+    }
+    create_refused(&mut s, DRAFT, json!({"sheet": "Sheet 1"}));
+    create_refused(&mut s, DRAFT, json!({"sheet": "Sheet 1", "scale": "1:1", "position_mm": [1e300, 0]}));
+    for at in [json!([6000, 0]), json!([0, -5001])] {
+        let e = create_refused(&mut s, DRAFT, json!({"sheet": "Sheet 1", "scale": "1:1", "position_mm": at}));
+        assert!(e.contains("its place is at most 5000 mm"), "{at}: {e}");
+    }
+}

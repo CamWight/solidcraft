@@ -523,7 +523,7 @@ impl Drawing {
         }
         match self.resolve_view(view) {
             Err(e) => Some(e.to_string()),
-            Ok(resolved) if self.own_source() != Some(resolved.source) => {
+            Ok(resolved) if self.own_source() != resolved.source => {
                 Some("not supported yet: a link to the edges of another design's file (#3890)".into())
             }
             Ok(_) => None,
