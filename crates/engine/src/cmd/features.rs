@@ -4007,7 +4007,7 @@ fn plane_angle(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("base").is_none_or(Value::is_null) {
         return plane_angle_from_line(s, p, cmd);
     }
-    if p.get("axis").is_some_and(super::construct::is_sketch_line) {
+    if p.get("axis").is_some_and(super::construct::is_sketch_curve_ref) {
         return Err(bad(cmd, "a sketch line as `axis` places the plane alone, square to its sketch: leave out `base`"));
     }
     // The plane follows the edge, face or construction axis it turns about, or the length
@@ -4062,7 +4062,7 @@ fn plane_angle_from_line(s: &mut Session, p: &Value, cmd: &str) -> Result<Value>
     let (line, axis_origin, axis_dir) = match super::construct::model_axis_param(s, axis, cmd)? {
         Some((g @ GeoRef::Edge { .. }, o, d)) => (g, o, d),
         Some(_) => return Err(not_a_line()),
-        None if axis.is_some_and(super::construct::is_sketch_line) => {
+        None if axis.is_some_and(super::construct::is_sketch_curve_ref) => {
             let g = super::construct::geo(s, axis, cmd, "axis")?;
             let (o, d) = solidcraft_doc::construct::model_axis_in(Some(&s.doc), &*s.world_state()?, &g, 0).map_err(found)?;
             (g, o, d)

@@ -82,7 +82,7 @@ pub(crate) use construct::SKETCH_PART;
 pub(crate) use construct::SketchPart;
 pub(crate) use construct::geo_form;
 pub(crate) use construct::is_model_axis;
-pub(crate) use construct::is_sketch_line;
+pub(crate) use construct::is_sketch_curve_ref;
 pub(crate) use construct::picked_plane;
 pub use construct::picked_plane_refs;
 pub use construct_auto::construct_method;

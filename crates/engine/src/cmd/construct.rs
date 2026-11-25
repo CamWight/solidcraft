@@ -184,7 +184,7 @@ pub(crate) fn is_model_axis(v: &Value) -> bool {
 
 /// Whether `v` names a sketch curve as a line to place a plane on (#17274): `{sketch, …}` or as
 /// saved (`{type: sketch_curve, …}`), and not an edge or face of the model.
-pub(crate) fn is_sketch_line(v: &Value) -> bool {
+pub(crate) fn is_sketch_curve_ref(v: &Value) -> bool {
     !is_model_axis(v) && (v.get("sketch").is_some() || v.get("type").and_then(Value::as_str) == Some("sketch_curve"))
 }
 

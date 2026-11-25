@@ -1625,7 +1625,7 @@ impl<'de> Deserialize<'de> for PlaneAxis {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         use crate::cmd::{GeoForm, SketchPart};
         let v = Value::deserialize(d)?;
-        if !crate::cmd::is_sketch_line(&v) {
+        if !crate::cmd::is_sketch_curve_ref(&v) {
             return AxisLine::deserialize(v).map(|axis| PlaneAxis(axis.0)).map_err(D::Error::custom);
         }
         let problem = geo_problem(&v).or_else(|| match crate::cmd::geo_form(&v) {
