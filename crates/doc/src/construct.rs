@@ -1491,6 +1491,23 @@ impl PointDef {
 }
 
 impl PlaneRef {
+    /// Plane at Angle from one line (#17274): the plane through `line`, turned by `angle` from the
+    /// plane through it square to `reference` (the line's sketch, or the flat face beside an edge).
+    /// `axis_origin` and `axis_dir` are the line where it was picked. [`PlaneRef::one_line`] reads
+    /// this shape back, so the command that builds it and the window that edits it agree.
+    pub fn from_one_line(reference: GeoRef, line: GeoRef, axis_origin: crate::PointExpr, axis_dir: Vec3, angle: crate::Expr) -> PlaneRef {
+        let line = Box::new(line);
+        let base = PlaneRef::Perpendicular { plane: Box::new(reference), line: line.clone() };
+        PlaneRef::AtAngle { base: Box::new(base), axis_origin, axis_dir, angle, line: Some(line), direction_only: false, pivot: None }
+    }
+
+    /// The line a [`PlaneRef::from_one_line`] plane goes through; `None` for any other plane, such as
+    /// one turned from a picked plane about a line.
+    pub fn one_line(&self) -> Option<&GeoRef> {
+        let PlaneRef::AtAngle { base, line: Some(line), direction_only: false, .. } = self else { return None };
+        matches!(base.as_ref(), PlaneRef::Perpendicular { line: through, .. } if through == line).then_some(line.as_ref())
+    }
+
     /// The references of a plane built from model geometry.
     pub fn refs_mut(&mut self) -> Vec<&mut GeoRef> {
         match self {

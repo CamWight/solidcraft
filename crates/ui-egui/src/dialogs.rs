@@ -8354,14 +8354,9 @@ fn sketch_point_at(app: &SolveApp, sketch: u64, at: Vec3) -> Option<String> {
 pub(crate) fn one_line_angle_plane(s: &Session, d: &Dialog) -> bool {
     matches!(d.kind, Kind::AnglePlane { .. })
         && sels(d, 0).is_empty()
-        && d.editing.is_none_or(|(id, _)| s.doc.feature(id).is_some_and(|f| saved_from_one_line(&f.kind)))
-}
-
-/// A Plane at Angle `construct.plane.at_angle` made from one line: its base is the plane through
-/// that same line, square to the line's reference.
-fn saved_from_one_line(kind: &FeatureKind) -> bool {
-    let FeatureKind::ConstructionPlane { plane: PlaneRef::AtAngle { base, line: Some(line), .. } } = kind else { return false };
-    matches!(base.as_ref(), PlaneRef::Perpendicular { line: through, .. } if through == line)
+        && d.editing.is_none_or(|(id, _)| {
+            s.doc.feature(id).is_some_and(|f| matches!(&f.kind, FeatureKind::ConstructionPlane { plane } if plane.one_line().is_some()))
+        })
 }
 
 /// Plane at Angle from one line (#17274). The plane goes through the straight edge or sketch line

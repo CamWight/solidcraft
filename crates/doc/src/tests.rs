@@ -2207,7 +2207,9 @@ fn a_design_saved_before_the_midplane_frame_change_keeps_its_old_frame() {
 }
 
 /// #17274: a plane through a sketch line, square to the plane its sketch lies on (`sketch_plane`),
-/// turned about the line, saves and opens as it was.
+/// turned about the line, saves and opens as it was. It is the shape `PlaneRef::from_one_line`
+/// builds, and `one_line` reads its line back; a plane turned from a picked plane about the same
+/// line, or one that uses only the line's direction, is not one.
 #[test]
 fn a_plane_square_to_a_sketch_plane_round_trips() {
     let saved = serde_json::json!({"type": "sketch_plane", "sketch": 7});
@@ -2224,6 +2226,26 @@ fn a_plane_square_to_a_sketch_plane_round_trips() {
         direction_only: false,
         pivot: None,
     };
+    let built = PlaneRef::from_one_line(
+        construct::GeoRef::SketchPlane { sketch: 7 },
+        (*line).clone(),
+        crate::point_expr(Vec3::ZERO),
+        Vec3::X,
+        "30 deg".into(),
+    );
+    assert_eq!((&built, built.one_line()), (&plane, Some(&*line)));
+    let PlaneRef::AtAngle { base, .. } = &plane else { unreachable!() };
+    let turned = |base: PlaneRef, direction_only: bool| PlaneRef::AtAngle {
+        base: Box::new(base),
+        axis_origin: crate::point_expr(Vec3::ZERO),
+        axis_dir: Vec3::X,
+        angle: "30 deg".into(),
+        line: Some(line.clone()),
+        direction_only,
+        pivot: None,
+    };
+    assert_eq!(turned(PlaneRef::Origin { name: "XY".into() }, false).one_line(), None, "turned from a picked plane");
+    assert_eq!(turned((**base).clone(), true).one_line(), None, "the line's direction only");
     let mut doc = Document::new("one line");
     doc.add_feature(FeatureKind::ConstructionPlane { plane: plane.clone() }, Some("P")).unwrap();
     let saved = doc.to_json();

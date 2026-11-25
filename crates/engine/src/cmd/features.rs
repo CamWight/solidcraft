@@ -4078,9 +4078,7 @@ fn plane_angle_from_line(s: &mut Session, p: &Value, cmd: &str) -> Result<Value>
     check_expr(s, &angle, Kind::Angle, cmd, "angle")?;
     let reference = solidcraft_doc::construct::default_line_reference(&*s.world_state()?, &line).map_err(found)?;
     let axis_origin = solidcraft_doc::point_expr(axis_origin);
-    let line = Box::new(line);
-    let base = PlaneRef::Perpendicular { plane: Box::new(reference), line: line.clone() };
-    let plane = PlaneRef::AtAngle { base: Box::new(base), axis_origin, axis_dir, angle, line: Some(line), direction_only: false, pivot: None };
+    let plane = PlaneRef::from_one_line(reference, line, axis_origin, axis_dir, angle);
     add_feature(s, p, FeatureKind::ConstructionPlane { plane })
 }
 
