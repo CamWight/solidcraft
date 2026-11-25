@@ -68,7 +68,7 @@ fn a_pack_opens_anywhere_with_every_link_found() {
     let mut s = assembly(&case, &[&plate, &plate]);
     let (before, saved, doc) = (volume(&mut s), std::fs::read(&case).unwrap(), s.doc.clone());
     let zip = folder.path("out.zip");
-    let reply = run(&mut s, CMD, json!({"path": zip}));
+    let reply = run(&mut s, CMD, json!({"path": zip, "include_outside": true}));
     let schema = output_schema_for::<PackResult>();
     assert!(conforms(schema.as_value(), schema.as_value(), &reply), "{reply}");
     assert_eq!(
@@ -164,7 +164,7 @@ fn what_cant_be_packed_is_refused_and_nothing_is_written() {
         s.doc_mut().links.get_mut(&component).unwrap().path = link.to_string();
         run(&mut s, "file.save", json!({}));
         let calls = solidcraft_io::vfs::file_calls();
-        let e = refused(&mut s, json!({"path": zip}));
+        let e = refused(&mut s, json!({"path": zip, "include_outside": true}));
         assert!(e.contains(why), "{link}: {e}");
         assert_eq!(solidcraft_io::vfs::file_calls(), calls, "{link}: nothing asked of the disk");
     }
@@ -214,7 +214,7 @@ fn a_pack_carries_at_most_its_designs() {
                 (i, link)
             })
             .collect();
-        packed_files(&s, &case).map(|files| files.len()).map_err(|e| e.to_string())
+        packed_files(&s, &case, false).map(|(files, _)| files.len()).map_err(|e| e.to_string())
     };
     assert_eq!(files(MAX_PACK_DESIGNS), Ok(MAX_PACK_DESIGNS));
     let e = files(MAX_PACK_DESIGNS + 1).unwrap_err();
@@ -240,7 +240,7 @@ fn a_pack_carries_the_files_its_drawings_draw() {
     }
     run(&mut s, "file.save", json!({}));
     let zip = folder.path("out.zip");
-    let reply = run(&mut s, CMD, json!({"path": zip}));
+    let reply = run(&mut s, CMD, json!({"path": zip, "include_outside": true}));
     let entries: Vec<&str> = reply["designs"].as_array().unwrap().iter().map(|d| d["entry"].as_str().unwrap()).collect();
     assert_eq!(entries, ["designs/plate.solidcraft", "designs/block.solidcraft"], "{reply}");
     let elsewhere = Folder::new("pack-drawings-unpacked");
@@ -341,4 +341,96 @@ fn a_pack_keeps_the_linked_bodies_choice() {
     run(&mut s, "file.save", json!({"linked_bodies": true}));
     let (_, left_out, kept, _) = packed(&mut s, "with");
     assert!(!left_out && kept == [true, true], "{kept:?}");
+}
+
+/// The entries of a pack's reply, by their names in the pack.
+fn entries(reply: &Value) -> Vec<&str> {
+    reply["designs"].as_array().unwrap().iter().map(|d| d["entry"].as_str().unwrap()).collect()
+}
+
+/// A part in `parts/` beside the design's own folder `asm/`, and a part in `asm/sub/` below it,
+/// both linked from `asm/case.solidcraft`.
+fn outside_and_inside(folder: &Folder) -> (Session, String) {
+    for dir in ["parts", "asm/sub"] {
+        std::fs::create_dir_all(folder.0.join(dir)).unwrap();
+    }
+    let (outside, inside) = (folder.path("parts/plate.solidcraft"), folder.path("asm/sub/bolt.solidcraft"));
+    save_box(&outside, 30.0);
+    save_box(&inside, 5.0);
+    (assembly(&folder.path("asm/case.solidcraft"), &[&outside, &inside]), outside)
+}
+
+/// By default a pack takes the files in the design's folder and the folders below it. A file
+/// elsewhere is listed in `left_out`, by its whole path, and the design's link to it is kept as
+/// its file keeps it.
+#[test]
+fn a_file_outside_the_designs_folder_is_listed_not_packed() {
+    let folder = Folder::new("pack-outside");
+    let (mut s, outside) = outside_and_inside(&folder);
+    let zip = folder.path("out.zip");
+    let reply = run(&mut s, CMD, json!({"path": zip}));
+    let schema = output_schema_for::<PackResult>();
+    assert!(conforms(schema.as_value(), schema.as_value(), &reply), "{reply}");
+    assert_eq!(entries(&reply), ["designs/bolt.solidcraft"], "the file inside is packed as before");
+    let whole = super::absolute(Path::new(&outside));
+    assert_eq!(reply["left_out"], json!([{"path": whole.to_string_lossy(), "reason": "outside_folder"}]));
+    let unpacked = unpack(&zip, &Folder::new("pack-outside-unpacked").0);
+    let names: Vec<&str> = unpacked.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["designs/bolt.solidcraft", "case.solidcraft"]);
+    let top = solidcraft_io::read_design(&unpacked[1].1).unwrap();
+    let mut paths: Vec<&str> = top.links.values().map(|l| l.path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["../parts/plate.solidcraft", "designs/bolt.solidcraft"]);
+}
+
+/// With `include_outside: true` the pack takes the files outside the design's folder too, and
+/// lists nothing as left out.
+#[test]
+fn include_outside_packs_the_files_outside_the_designs_folder() {
+    let folder = Folder::new("pack-include-outside");
+    let (mut s, outside) = outside_and_inside(&folder);
+    let zip = folder.path("out.zip");
+    let reply = run(&mut s, CMD, json!({"path": zip, "include_outside": true}));
+    assert_eq!(entries(&reply), ["designs/plate.solidcraft", "designs/bolt.solidcraft"], "{reply}");
+    assert_eq!(reply["left_out"], json!([]));
+    let elsewhere = Folder::new("pack-include-outside-unpacked");
+    let unpacked = unpack(&zip, &elsewhere.0);
+    assert_eq!(unpacked[0].1, std::fs::read(&outside).unwrap(), "byte for byte");
+    let mut opened = Session::default();
+    run(&mut opened, "doc.open", json!({"path": elsewhere.path("case.solidcraft")}));
+    let links = run(&mut opened, "component.links", json!({}));
+    assert!(links["links"].as_array().unwrap().iter().all(|l| l["found"] == true), "{links}");
+}
+
+/// A linked STEP file is packed only when its text starts as STEP text does (`ISO-10303-21;`,
+/// after a byte order mark or blank space, as the STEP reader takes it). Another file behind a
+/// STEP link is listed in `left_out` by its path, never by what it holds, and the rest is packed.
+#[test]
+fn a_file_behind_a_step_link_that_isnt_step_is_listed_not_packed() {
+    let folder = Folder::new("pack-not-step");
+    let plate = folder.path("plate.solidcraft");
+    save_box(&plate, 30.0);
+    let step = folder.path("block.step");
+    let mut block = Session::default();
+    run(&mut block, "solid.box", json!({"length": 10, "width": 10, "height": 10}));
+    run(&mut block, "file.export", json!({"path": step}));
+    let mut s = Session::default();
+    run(&mut s, "component.insert_design", json!({"path": plate}));
+    run(&mut s, "file.insert_step", json!({"path": step}));
+    run(&mut s, "file.save", json!({"path": folder.path("case.solidcraft")}));
+    let text = std::fs::read(&step).unwrap();
+    std::fs::write(&step, "a note that must never be copied").unwrap();
+    let zip = folder.path("out.zip");
+    let reply = run(&mut s, CMD, json!({"path": zip}));
+    assert_eq!(entries(&reply), ["designs/plate.solidcraft"], "{reply}");
+    let whole = super::absolute(Path::new(&step));
+    assert_eq!(reply["left_out"], json!([{"path": whole.to_string_lossy(), "reason": "not_step"}]));
+    assert!(!reply.to_string().contains("never be copied"), "{reply}");
+    let unpacked = unpack(&zip, &Folder::new("pack-not-step-unpacked").0);
+    assert!(unpacked.iter().all(|(name, _)| name != "designs/block.step"));
+    // The same STEP text after a byte order mark and a line break is packed.
+    std::fs::write(&step, [&b"\xEF\xBB\xBF\r\n"[..], &text].concat()).unwrap();
+    let reply = run(&mut s, CMD, json!({"path": zip}));
+    assert_eq!(entries(&reply), ["designs/plate.solidcraft", "designs/block.step"], "{reply}");
+    assert_eq!(reply["left_out"], json!([]));
 }

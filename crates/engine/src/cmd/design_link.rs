@@ -386,6 +386,14 @@ pub(super) fn read_linked_file(file: &Path, design: Option<&str>) -> Result<Vec<
     solidcraft_io::vfs::read_design_path(&shown, design, limit).map_err(|e| io_problem(&shown, &solidcraft_io::limits::explain(kind, e)))
 }
 
+/// Whether `bytes` start as STEP text does: `ISO-10303-21;`, after a UTF-8 byte order mark or
+/// blank space, as the STEP reader takes them. A design pack (`file.pack`) packs a linked STEP
+/// file only so.
+pub(super) fn is_step_text(bytes: &[u8]) -> bool {
+    let text = bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes);
+    text.trim_ascii_start().starts_with(b"ISO-10303-21;")
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

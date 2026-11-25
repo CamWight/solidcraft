@@ -11,6 +11,11 @@ use serde::{Deserialize, Serialize};
 pub struct PackParams {
     /// The .zip file to write.
     pub path: String,
+    /// Pack the linked files outside the design's folder too. Default: false, only the files in
+    /// the design's folder and the folders below it are packed, and the others are listed in
+    /// `left_out`.
+    #[serde(default)]
+    pub include_outside: bool,
 }
 
 /// A linked file in the pack: a linked design, a linked STEP file or a drawing's source.
@@ -32,6 +37,30 @@ pub struct DeeperLink {
     pub path: String,
 }
 
+/// A file the design's links or its drawings' sources name, left out of the pack. The design's
+/// link to it is kept as the design's file keeps it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LeftOut {
+    /// The file's whole path.
+    pub path: String,
+    pub reason: LeftOutReason,
+}
+
+/// Why a linked file is left out of the pack. A closed list, so a script can act on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftOutReason {
+    /// It is outside the design's folder and the folders below it; `include_outside` packs it.
+    OutsideFolder,
+    /// Its name is a STEP file's, but its text doesn't start as STEP text does (`ISO-10303-21;`).
+    NotStep,
+}
+
+impl LeftOutReason {
+    /// Every reason, in the order the schema lists them.
+    pub const ALL: [LeftOutReason; 2] = [LeftOutReason::OutsideFolder, LeftOutReason::NotStep];
+}
+
 /// What `file.pack` returns.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PackResult {
@@ -45,6 +74,8 @@ pub struct PackResult {
     pub designs: Vec<PackedDesign>,
     /// The files those designs name, not followed.
     pub deeper: Vec<DeeperLink>,
+    /// The files its links and its drawings' sources name that are not in the pack, and why.
+    pub left_out: Vec<LeftOut>,
     /// In the warn parameter-check mode: what the call's parameters got wrong.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,
