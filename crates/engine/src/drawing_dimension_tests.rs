@@ -2,20 +2,25 @@
 //! the origin (length along X, width along Y, height along Z), every value worked by hand.
 
 use std::collections::BTreeSet;
+use std::f64::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use solidcore_record::Vec3;
 use solidcraft_doc::ModelBody;
-use solidcraft_doc::drawing::dimension::{Candidate, Dimension, DimensionKind, ModelEdge, ModelPoint, Resolved, Status, TextPlace};
+use solidcraft_doc::appearance::face_index_at;
+use solidcraft_doc::drawing::dimension::{
+    Candidate, Dimension, DimensionKind, LabelKind, MAX_CANDIDATES, ModelEdge, ModelFace, ModelPoint, Resolved, Silhouette, Status, TextPlace,
+};
+use solidcraft_doc::drawing::measure::{LinearDirection, Reading, SilhouetteSide};
 use solidcraft_doc::drawing::view::{View, ViewKind, ViewPlace};
 use solidcraft_doc::drawing::{Drawing, Source, Units};
-use solidcraft_doc::drawing_view::{ViewDirection, ViewOverrides};
+use solidcraft_doc::drawing_view::{Looking, ViewDirection, ViewOverrides};
 use solidcraft_doc::ids::IdSource;
-use solidcraft_doc::naming::edge_names;
-use solidcraft_geom::Vec3;
-use solidcraft_geom::drawing_measure::{LinearDirection, Reading};
+use solidcraft_doc::naming::{edge_names, face_names};
 use solidcraft_geom::drawing_sheet::{Orientation, PaperSize, Sheet};
 use solidcraft_geom::drawing_view::{NamedView, ProjectedSide};
+use solidcraft_geom::prelude::*;
 
 use crate::Session;
 
@@ -47,21 +52,30 @@ fn boxed() -> Fixture {
     let a3 = Sheet::standard(PaperSize::A3, Orientation::Landscape);
     let mut d = Drawing::new("Box", "en", "Sheet 1", a3, None, &BTreeSet::new(), &mut ids).unwrap();
     let source = d.allocate_id(&mut ids).unwrap();
-    d.sources.push(Source { id: source });
+    d.sources.push(Source { id: source, path: None });
     let sheet = d.sheets[0].id;
     let (front, right) = (d.allocate_id(&mut ids).unwrap(), d.allocate_id(&mut ids).unwrap());
     let half = ViewOverrides { scale: Some("1:2".parse().unwrap()), ..ViewOverrides::default() };
     let base = ViewKind::Base { source, view: ViewDirection::Named(NamedView::Front) };
     let side = ViewKind::Projected { parent: front, side: ProjectedSide::Right };
     d.add_views([
-        Arc::new(View { id: front, sheet, kind: base, place: ViewPlace::At([150.0, 150.0]), settings: half, reference_margin_mm: 0.0 }),
+        Arc::new(View {
+            id: front,
+            sheet,
+            kind: base,
+            place: ViewPlace::At([150.0, 150.0]),
+            settings: half,
+            reference_shown_percent: 0.0,
+            label: None,
+        }),
         Arc::new(View {
             id: right,
             sheet,
             kind: side,
             place: ViewPlace::Aligned(300.0),
             settings: ViewOverrides::default(),
-            reference_margin_mm: 0.0,
+            reference_shown_percent: 0.0,
+            label: None,
         }),
     ]);
     d.validate().unwrap();
@@ -104,10 +118,17 @@ impl Fixture {
         ModelEdge { body: "Box".into(), origin_feature: self.feature, name, path: Vec::new() }
     }
 
+    /// The box's face at `p`, by its name.
+    fn face(&self, p: [f64; 3]) -> ModelFace {
+        let b = self.body();
+        let index = face_index_at(&b, Vec3::new(p[0], p[1], p[2])).unwrap();
+        ModelFace { body: "Box".into(), origin_feature: self.feature, name: face_names(&b)[index].clone(), path: Vec::new() }
+    }
+
     /// The box's corner at `p`, by the names of the edges that meet there.
     fn corner(&self, p: [f64; 3]) -> ModelPoint {
         let edges = self.edges_at(p).into_iter().map(|(name, ..)| name).collect();
-        ModelPoint { body: "Box".into(), origin_feature: self.feature, edges, path: Vec::new() }
+        ModelPoint { body: "Box".into(), origin_feature: self.feature, edges, centre: false, path: Vec::new() }
     }
 
     /// Adds a dimension on `view` (2 decimals, its text centred) and gives its id.
@@ -123,6 +144,7 @@ impl Fixture {
             decimals: 2,
             override_text,
             last_good: None,
+            from_model: None,
         })]);
         self.d.validate().unwrap();
         id
@@ -305,14 +327,47 @@ fn a_circle_and_an_arc_read_their_radius_and_diameter() {
     assert_reads(&f.resolve(across), 12.0, false);
     run(&mut f.s, "timeline.delete", json!({"feature": "Hole"}));
     let r = f.resolve(across);
-    assert!(matches!(&r.status, Status::Lost(why) if why.contains("no longer exists")), "{r:?}");
+    assert!(matches!(&r.status, Status::Lost(why, _) if why.contains("no longer exists")), "{r:?}");
     run(&mut f.s, "edit.undo", json!({}));
     assert_reads(&f.resolve(across), 12.0, false);
-    // A slot across the rim splits it: which piece to measure isn't one answer, and none is chosen.
+    // A slot across the rim leaves two arcs of one circle: it is still that circle, not exactly, with
+    // its arrow on what is left of it.
     run(&mut f.s, "solid.box", json!({"length": 2, "width": 5, "height": 20, "corner": [39, -1, 5], "operation": "cut", "targets": ["Box"]}));
     let r = f.resolve(across);
-    assert!(matches!(&r.status, Status::Ambiguous(pieces) if pieces.len() >= 2), "{r:?}");
-    assert_eq!(r.measured, None);
+    assert_reads(&r, 12.0, false);
+    assert!(!r.exact, "{r:?}");
+    let centre = Vec3::new(40.0, 0.0, 15.0);
+    assert!(r.points[0].dist(centre) < 1e-6, "{r:?}");
+    assert!(r.points[1..].iter().all(|p| (p.dist(centre) - 6.0).abs() < 1e-6 && (p.x - 40.0).abs() >= 1.0 - 1e-6), "{r:?}");
+    // A slot through the whole hole, along a line through its centre, leaves arcs too short to read a
+    // circle from on their own: each still lies on the circle the longer ones give.
+    run(&mut f.s, "edit.undo", json!({}));
+    run(&mut f.s, "solid.box", json!({"length": 40, "width": 42, "height": 3, "corner": [20, -1, 13.5], "operation": "cut", "targets": ["Box"]}));
+    let r = f.resolve(across);
+    assert_reads(&r, 12.0, false);
+    assert!(!r.exact, "{r:?}");
+}
+
+/// A name saved from a face that was split finds the one edge on a body with the one face: it is
+/// that edge, not exactly, for a length, a radius and a centre alike.
+#[test]
+fn one_piece_of_a_name_is_that_edge() {
+    let mut f = boxed();
+    run(&mut f.s, "solid.cylinder", json!({"radius": 6, "height": 42, "base": [40, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    // As a name reads once its second face was split by a face that has since gone.
+    let piece = |e: ModelEdge| ModelEdge { name: format!("{}#[F9:side]#1", e.name), ..e };
+    let top = piece(f.edge([0.0, 0.0, 30.0], [80.0, 0.0, 30.0]));
+    let rim = piece(f.round([40.0, 0.0, 15.0], 6.0));
+    let length = f.add(f.front, DimensionKind::Length { edge: top, direction: LinearDirection::Aligned, reading: Reading::True }, None);
+    let across = f.add(f.front, radial(&rim, true), None);
+    let centre = ModelPoint { body: rim.body, origin_feature: rim.origin_feature, edges: vec![rim.name], centre: true, path: Vec::new() };
+    let up = DimensionKind::Linear { a: f.corner([0.0, 0.0, 0.0]), b: centre, direction: LinearDirection::Vertical, reading: Reading::Projected };
+    let up = f.add(f.front, up, None);
+    for (id, value) in [(length, 80.0), (across, 12.0), (up, 15.0)] {
+        let r = f.resolve(id);
+        assert_reads(&r, value, false);
+        assert!(!r.exact, "{r:?}");
+    }
 }
 
 /// What a dimension measures is gone when its edge is filleted away, and found again on undo; a
@@ -326,7 +381,7 @@ fn lost_and_suppressed_say_so_and_never_move_to_other_geometry() {
     let length = f.add(f.front, DimensionKind::Length { edge: top.clone(), direction: LinearDirection::Aligned, reading: Reading::True }, None);
     run(&mut f.s, "solid.fillet", json!({"edges": [[40, 0, 30]], "radius": 5, "body": "Box"}));
     let r = f.resolve(length);
-    assert!(matches!(&r.status, Status::Lost(why) if why.contains("no longer exists")), "{r:?}");
+    assert!(matches!(&r.status, Status::Lost(why, _) if why.contains("no longer exists")), "{r:?}");
     assert_eq!((r.measured, r.text.as_deref(), r.points.is_empty()), (None, None, true));
     run(&mut f.s, "edit.undo", json!({}));
     assert_reads(&f.resolve(length), 80.0, false);
@@ -339,12 +394,66 @@ fn lost_and_suppressed_say_so_and_never_move_to_other_geometry() {
     // Through an occurrence that isn't there.
     let placed = ModelEdge { path: vec![999], ..top };
     let through = f.add(f.front, DimensionKind::Length { edge: placed, direction: LinearDirection::Aligned, reading: Reading::True }, None);
-    assert!(matches!(f.resolve(through).status, Status::Lost(_)));
+    assert!(matches!(f.resolve(through).status, Status::Lost(..)));
     // Deleted, and a new box made with the same body's name.
     run(&mut f.s, "timeline.delete", json!({"feature": name}));
     run(&mut f.s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
     let r = f.resolve(length);
-    assert!(matches!(&r.status, Status::Lost(why) if why.contains("another feature")), "{r:?}");
+    assert!(matches!(&r.status, Status::Lost(why, _) if why.contains("another feature")), "{r:?}");
+}
+
+/// A fillet on the top front edge takes the edge a length measures: it is lost, never measured,
+/// with leads to what took its place. First the fillet's face (its middle 45° round from the box's
+/// faces), then that face's four edges (where it meets the front and the top, and its arcs at each
+/// end), then the box's six faces: offered, never taken. The record is as it was. A corner that
+/// edge met is lost with the same face first. With the fillet suppressed it reads 80 again.
+#[test]
+fn a_filleted_edge_is_lost_with_its_blend_and_never_measured() {
+    let mut f = boxed();
+    let top = f.edge([0.0, 0.0, 30.0], [80.0, 0.0, 30.0]);
+    let length = f.add(f.front, DimensionKind::Length { edge: top, direction: LinearDirection::Aligned, reading: Reading::True }, None);
+    let corner = f.linear(f.front, [0.0, 0.0, 30.0], [0.0, 0.0, 0.0], LinearDirection::Vertical, Reading::Projected);
+    let saved = f.d.to_json().unwrap();
+    run(&mut f.s, "solid.fillet", json!({"edges": [[40, 0, 30]], "radius": 5, "body": "Box"}));
+    let r = f.resolve(length);
+    let Status::Lost(why, leads) = &r.status else { panic!("{r:?}") };
+    assert!(why.contains("no longer exists"), "{r:?}");
+    assert_eq!((r.measured, r.text.as_deref(), r.points.is_empty()), (None, None, true));
+    let b = f.body();
+    let diagonal = 5.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let blend = face_index_at(&b, Vec3::new(40.0, 5.0 - diagonal, 25.0 + diagonal)).unwrap();
+    assert_eq!(leads.first(), Some(&Candidate::Face { body: "Box".into(), index: blend }), "{leads:?}");
+    // By where each lead is, never by how many edges the kernel cuts them into.
+    let mesh = b.mesh();
+    let edge = |c: &Candidate| match c {
+        Candidate::Edge { body, index } if body == "Box" => mesh.edges.get(*index),
+        _ => None,
+    };
+    let lines: Vec<&Vec<Vec3>> = leads.iter().skip(1).map_while(edge).collect();
+    let along = |y: f64, z: f64| lines.iter().any(|l| l.iter().all(|p| (p.y - y).abs() < 1e-6 && (p.z - z).abs() < 1e-6));
+    let on_arc = |p: &Vec3| ((p.y - 5.0).hypot(p.z - 25.0) - 5.0).abs() < 1e-6;
+    let round = |x: f64| lines.iter().any(|l| l.iter().all(|p| (p.x - x).abs() < 1e-6 && on_arc(p)));
+    assert!(along(0.0, 25.0) && along(5.0, 30.0) && round(0.0) && round(80.0), "the blend's edges next: {leads:?}");
+    let faces: Vec<usize> = leads[1 + lines.len()..]
+        .iter()
+        .map(|c| match c {
+            Candidate::Face { body, index } if body == "Box" => *index,
+            _ => panic!("then the box's faces: {leads:?}"),
+        })
+        .collect();
+    let sides = [[40.0, 0.0, 15.0], [40.0, 40.0, 15.0], [40.0, 20.0, 0.0], [40.0, 20.0, 30.0], [0.0, 20.0, 15.0], [80.0, 20.0, 15.0]];
+    for p in sides {
+        let side = face_index_at(&b, Vec3::from(p)).unwrap();
+        assert!(faces.contains(&side), "the box's face at {p:?}: {leads:?}");
+    }
+    assert!(leads.len() <= MAX_CANDIDATES, "{leads:?}");
+    assert_eq!(f.d.to_json().unwrap(), saved, "the record is what it was");
+    let r = f.resolve(corner);
+    assert!(matches!(&r.status, Status::Lost(_, c) if c.first() == leads.first()), "{r:?}");
+    let fillet = f.s.doc.features.last().unwrap().name.clone();
+    run(&mut f.s, "timeline.suppress", json!({"feature": fillet, "suppressed": true}));
+    assert_reads(&f.resolve(length), 80.0, false);
+    assert_reads(&f.resolve(corner), 30.0, false);
 }
 
 /// A notch across the top front edge splits it in two: its length is no longer one number, so the
@@ -371,6 +480,291 @@ fn a_split_edge_is_ambiguous_for_its_length_and_its_ends_still_meet() {
     let r = f.resolve(square);
     assert_reads(&r, std::f64::consts::FRAC_PI_2, false);
     assert!(!r.exact, "found through its pieces");
+}
+
+/// A hole's centre is found through its rim, exactly: 40 along and 15 up from the box's bottom
+/// front left corner. A slot across the rim leaves it several arcs of one circle, so the centre is
+/// still that circle's, not exactly; with the hole suppressed its centre is lost.
+#[test]
+fn a_holes_centre_is_found_through_its_rim() {
+    let mut f = boxed();
+    run(&mut f.s, "solid.cylinder", json!({"radius": 6, "height": 42, "base": [40, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    let hole = f.s.doc.features.last().unwrap().name.clone();
+    let rim = f.round([40.0, 0.0, 15.0], 6.0);
+    let centre = ModelPoint { body: rim.body, origin_feature: rim.origin_feature, edges: vec![rim.name], centre: true, path: Vec::new() };
+    let to_centre = |f: &mut Fixture, direction| {
+        let kind = DimensionKind::Linear { a: f.corner([0.0, 0.0, 0.0]), b: centre.clone(), direction, reading: Reading::Projected };
+        f.add(f.front, kind, None)
+    };
+    let (across, up) = (to_centre(&mut f, LinearDirection::Horizontal), to_centre(&mut f, LinearDirection::Vertical));
+    let r = f.resolve(across);
+    assert_reads(&r, 40.0, false);
+    assert!(r.exact, "{r:?}");
+    assert_reads(&f.resolve(up), 15.0, false);
+    run(&mut f.s, "solid.box", json!({"length": 2, "width": 5, "height": 30, "corner": [39, -1, 0], "operation": "cut", "targets": ["Box"]}));
+    let r = f.resolve(across);
+    assert_reads(&r, 40.0, false);
+    assert!(!r.exact, "{r:?}");
+    run(&mut f.s, "timeline.suppress", json!({"feature": hole, "suppressed": true}));
+    assert_eq!(f.resolve(across).status, Status::Suppressed);
+}
+
+/// A reference to what a feature made says what became of that feature, not that it is lost: a hole
+/// suppressed or rolled back is suppressed, and a fillet put before what it rounds has failed, with
+/// why. Each reads again when its feature is back. A deleted feature's is lost.
+#[test]
+fn a_suppressed_or_failed_feature_is_not_lost() {
+    let mut f = boxed();
+    let body = f.s.doc.features.last().unwrap().name.clone();
+    run(&mut f.s, "solid.cylinder", json!({"radius": 6, "height": 42, "base": [40, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    let hole = f.s.doc.features.last().unwrap().name.clone();
+    let rim = f.round([40.0, 0.0, 15.0], 6.0);
+    let across = f.add(f.front, radial(&rim, true), None);
+    let centre =
+        ModelPoint { body: rim.body.clone(), origin_feature: rim.origin_feature, edges: vec![rim.name.clone()], centre: true, path: Vec::new() };
+    let to_centre =
+        DimensionKind::Linear { a: f.corner([0.0, 0.0, 0.0]), b: centre, direction: LinearDirection::Vertical, reading: Reading::Projected };
+    let up = f.add(f.front, to_centre, None);
+    let both = |f: &Fixture| [f.resolve(across).status, f.resolve(up).status];
+    run(&mut f.s, "timeline.suppress", json!({"feature": hole, "suppressed": true}));
+    assert_eq!(both(&f), [Status::Suppressed, Status::Suppressed]);
+    run(&mut f.s, "timeline.suppress", json!({"feature": hole, "suppressed": false}));
+    assert_eq!(both(&f), [Status::Ok, Status::Ok]);
+    run(&mut f.s, "timeline.roll_to", json!({"feature": body}));
+    assert_eq!(both(&f), [Status::Suppressed, Status::Suppressed]);
+    run(&mut f.s, "timeline.roll_to", json!({}));
+    assert_eq!(both(&f), [Status::Ok, Status::Ok]);
+
+    run(&mut f.s, "solid.fillet", json!({"edges": [[80, 20, 30]], "radius": 5, "body": "Box", "name": "Round"}));
+    let round = f.round([75.0, 0.0, 25.0], 5.0);
+    let arc = f.add(f.front, radial(&round, false), None);
+    assert_reads(&f.resolve(arc), 5.0, false);
+    run(&mut f.s, "timeline.reorder", json!({"feature": "Round", "position": 0, "allow_errors": true}));
+    let r = f.resolve(arc);
+    assert!(matches!(&r.status, Status::Failed(why) if !why.is_empty()) && r.measured.is_none(), "{r:?}");
+    run(&mut f.s, "edit.undo", json!({}));
+    assert_reads(&f.resolve(arc), 5.0, false);
+
+    run(&mut f.s, "timeline.delete", json!({"feature": hole}));
+    assert!(matches!(&f.resolve(across).status, Status::Lost(why, _) if why.contains("no longer exists")), "{:?}", f.resolve(across));
+}
+
+fn radial(edge: &ModelEdge, diameter: bool) -> DimensionKind {
+    DimensionKind::Radial { edge: edge.clone(), diameter }
+}
+
+/// The box's two ends read 80 between them, exactly, across the view or along it, and 80 over cos 45°
+/// along a diagonal; its points are each end's two ends on paper, z 0 to 30. The right view sees them
+/// face on, so it can't. A fillet takes the corners a dimension between corners needs and leaves the
+/// faces measured. A slot through an end leaves two pieces on one plane: still that face, not exactly.
+#[test]
+fn flat_faces_are_measured_when_their_corners_are_gone() {
+    let mut f = boxed();
+    let (near, far) = (f.face([0.0, 20.0, 15.0]), f.face([80.0, 20.0, 15.0]));
+    let kind = |direction| DimensionKind::Faces { a: near.clone(), b: far.clone(), direction };
+    let aligned = f.add(f.front, kind(LinearDirection::Aligned), None);
+    let r = f.resolve(aligned);
+    assert_reads(&r, 80.0, false);
+    assert!(r.exact && r.points.len() == 4, "{r:?}");
+    let spans = |p: &[Vec3], x: f64| p.iter().all(|q| (q.x - x).abs() < 1e-9) && (p[0].z - p[1].z).abs() > 30.0 - 1e-9;
+    assert!(spans(&r.points[..2], 0.0) && spans(&r.points[2..], 80.0), "{r:?}");
+    let along = f.add(f.front, kind(LinearDirection::Horizontal), None);
+    assert_reads(&f.resolve(along), 80.0, false);
+    let diagonal = f.add(f.front, kind(LinearDirection::Along(solidcore_record::Vec2::new(1.0, 1.0))), None);
+    assert!((f.resolve(diagonal).measured.unwrap().value - 80.0 * 2f64.sqrt()).abs() < 1e-9);
+    let seen = f.add(f.right, kind(LinearDirection::Aligned), None);
+    assert!(matches!(&f.resolve(seen).status, Status::Unmeasurable(why) if why.contains("edge-on")), "{:?}", f.resolve(seen));
+    let corners = f.linear(f.front, [0.0, 0.0, 30.0], [80.0, 0.0, 30.0], LinearDirection::Horizontal, Reading::Projected);
+    assert_reads(&f.resolve(corners), 80.0, false);
+
+    run(&mut f.s, "solid.fillet", json!({"edges": [[0, 20, 30], [80, 20, 30]], "radius": 5, "body": "Box"}));
+    assert!(!matches!(f.resolve(corners).status, Status::Ok), "{:?}", f.resolve(corners));
+    assert_reads(&f.resolve(aligned), 80.0, false);
+    run(&mut f.s, "edit.undo", json!({}));
+
+    run(&mut f.s, "solid.box", json!({"length": 5, "width": 4, "height": 32, "corner": [-1, 18, -1], "operation": "cut", "targets": ["Box"]}));
+    let r = f.resolve(aligned);
+    assert_reads(&r, 80.0, false);
+    assert!(!r.exact, "{r:?}");
+}
+
+/// A face split on purpose is separate faces: its pieces are listed and none is chosen, though they
+/// lie on one plane. A chamfer's face isn't parallel to the end it is measured from, and a hole's
+/// isn't flat, so neither can be read; a suppressed feature says so.
+#[test]
+fn a_flat_face_that_isnt_one_face_or_isnt_parallel_says_so() {
+    let mut f = boxed();
+    let (near, far) = (f.face([0.0, 20.0, 15.0]), f.face([80.0, 20.0, 15.0]));
+    let id = f.add(f.front, DimensionKind::Faces { a: near.clone(), b: far, direction: LinearDirection::Aligned }, None);
+    let feature = f.s.doc.features.last().unwrap().name.clone();
+    run(&mut f.s, "solid.chamfer", json!({"edges": [[80, 20, 30]], "distance": 5, "body": "Box"}));
+    let slope = f.face([77.5, 20.0, 27.5]);
+    let tilted = f.add(f.front, DimensionKind::Faces { a: near.clone(), b: slope, direction: LinearDirection::Aligned }, None);
+    assert!(matches!(&f.resolve(tilted).status, Status::Unmeasurable(why) if why.contains("parallel")), "{:?}", f.resolve(tilted));
+    run(&mut f.s, "solid.cylinder", json!({"radius": 3, "height": 42, "base": [20, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    let round = f.face([17.0, 20.0, 15.0]);
+    let not_flat = f.add(f.front, DimensionKind::Faces { a: near, b: round, direction: LinearDirection::Aligned }, None);
+    assert!(matches!(&f.resolve(not_flat).status, Status::Unmeasurable(why) if why.contains("isn't flat")), "{:?}", f.resolve(not_flat));
+    run(&mut f.s, "solid.split_face", json!({"body": "Box", "faces": [[0, 20, 15]], "plane": {"origin": [0, 20, 0], "normal": [0, 1, 0]}}));
+    let r = f.resolve(id);
+    assert!(matches!(&r.status, Status::Ambiguous(c) if c.len() >= 2) && r.measured.is_none(), "{r:?}");
+    run(&mut f.s, "timeline.suppress", json!({"feature": feature, "suppressed": true}));
+    assert_eq!(f.resolve(id).status, Status::Suppressed);
+}
+
+/// A boss of radius 5 along X on the box's right face reads Ø10 between its silhouettes in the front
+/// view, exactly, with its silhouettes 10 apart from one end of it to the other. A notch across its
+/// top leaves it the one cylindrical face, so it still reads Ø10, exactly. The right view looks along its axis, so it can't be measured there;
+/// with the boss suppressed it is lost.
+#[test]
+fn a_cylinders_diameter_is_found_through_all_its_faces() {
+    let mut f = boxed();
+    run(&mut f.s, "solid.cylinder", json!({"radius": 5, "height": 20, "base": [80, 20, 15], "axis": "X", "operation": "join", "targets": ["Box"]}));
+    let boss = f.s.doc.features.last().unwrap().name.clone();
+    let face = f.face([90.0, 22.5, 15.0 + 5.0 * 30f64.to_radians().cos()]);
+    let (front, right) =
+        (f.add(f.front, DimensionKind::Cylinder { face: face.clone() }, None), f.add(f.right, DimensionKind::Cylinder { face }, None));
+    let r = f.resolve(front);
+    assert_reads(&r, 10.0, false);
+    assert!(r.exact, "{r:?}");
+    // Each silhouette from x = 80 to 100, one at z = 20 and the other at z = 10 (either way round).
+    let [a, b, c, d] = r.points.as_slice() else { panic!("{r:?}") };
+    let ends = |p: &Vec3, q: &Vec3| (p.x - 80.0).abs() < 1e-6 && (q.x - 100.0).abs() < 1e-6 && (p.z - q.z).abs() < 1e-9 && (p.y - 20.0).abs() < 1e-9;
+    assert!(ends(a, b) && ends(c, d) && ((a.z - c.z).abs() - 10.0).abs() < 1e-9 && (a.z + c.z - 30.0).abs() < 1e-9, "{:?}", r.points);
+    let r = f.resolve(right);
+    assert!(matches!(&r.status, Status::Unmeasurable(why) if why.contains("end-on")), "{r:?}");
+    run(&mut f.s, "solid.box", json!({"length": 2, "width": 50, "height": 3, "corner": [89, -1, 18], "operation": "cut", "targets": ["Box"]}));
+    let r = f.resolve(front);
+    assert_reads(&r, 10.0, false);
+    assert!(r.exact, "the notch leaves one cylindrical face: {r:?}");
+    run(&mut f.s, "timeline.suppress", json!({"feature": boss, "suppressed": true}));
+    let r = f.resolve(front);
+    // The boss that made its face is suppressed, so the dimension says so: it isn't lost.
+    assert!(matches!(&r.status, Status::Suppressed), "{r:?}");
+}
+
+/// The point `degrees` from the top of the sphere at `centre` of `radius`, off its seams.
+fn on_sphere(centre: [f64; 3], radius: f64, degrees: f64) -> [f64; 3] {
+    let (up, out) = (degrees.to_radians().cos(), degrees.to_radians().sin() * FRAC_1_SQRT_2);
+    [centre[0] + radius * out, centre[1] - radius * out, centre[2] + radius * up]
+}
+
+/// A sphere's size reads SR on the arc of its contour that lies on its faces, unless they are the
+/// whole sphere. A ball of radius 6 on the end of a Ø10 boss along X ends where it meets the boss,
+/// x = 100 - √11: the front view reads SR6.00 on the contour past that, its arc's middle at x = 106;
+/// the right view, which looks along the boss, on its whole contour. A notch whose rims' planes
+/// cross the front contour on the ball leaves it rim to rim, and a new radius of 7 reads SR7.00.
+/// A cap of radius 12 standing 4 above the box's top reads SR12.00 in the front view on the arc
+/// above the top (its middle at z = 34) and is refused in a top view, which sees its rim, not its
+/// radius. With the cap suppressed it says so.
+#[test]
+fn a_spheres_size_reads_on_its_contour_where_its_faces_are() {
+    let mut f = boxed();
+    run(&mut f.s, "solid.cylinder", json!({"radius": 5, "height": 20, "base": [80, 20, 15], "axis": "X", "operation": "join", "targets": ["Box"]}));
+    run(&mut f.s, "solid.sphere", json!({"radius": 6, "center": [100, 20, 15], "operation": "join", "targets": ["Box"]}));
+    let ball = f.s.doc.features.last().unwrap().id;
+    run(&mut f.s, "solid.sphere", json!({"radius": 12, "center": [40, 20, 22], "operation": "join", "targets": ["Box"]}));
+    let cap_feature = f.s.doc.features.last().unwrap().id;
+    let (end, cap) = (f.face(on_sphere([100.0, 20.0, 15.0], 6.0, 60.0)), f.face(on_sphere([40.0, 20.0, 22.0], 12.0, 30.0)));
+    let sphere = |face: &ModelFace| DimensionKind::Sphere { face: face.clone() };
+    let (front, right) = (f.add(f.front, sphere(&end), None), f.add(f.right, sphere(&end), None));
+    let r = f.resolve(front);
+    assert_reads(&r, 6.0, false);
+    assert_eq!((r.text.as_deref(), r.label), (Some("SR6.00"), Some(LabelKind::SphericalRadius)), "{r:?}");
+    let rim = 100.0 - 11f64.sqrt();
+    let [centre, start, mid, stop] = r.points.as_slice() else { panic!("{r:?}") };
+    assert!(centre.dist(Vec3::new(100.0, 20.0, 15.0)) < 1e-9 && mid.dist(Vec3::new(106.0, 20.0, 15.0)) < 1e-6, "{:?}", r.points);
+    assert!((start.x - rim).abs() < 1e-6 && (stop.x - rim).abs() < 1e-6 && (start.z - stop.z).abs() > 9.0, "rim to rim: {:?}", r.points);
+    let r = f.resolve(right);
+    assert_reads(&r, 6.0, false);
+    assert!(r.points[1].dist(r.points[3]) < 1e-9, "the whole contour: {:?}", r.points);
+    // A notch behind the ball (y 22 to 30) has rims on x = 104 and z = 11 and 19, whose planes also
+    // cross the front contour where the ball goes on: it still reads rim to rim.
+    run(&mut f.s, "solid.box", json!({"length": 6, "width": 8, "height": 8, "corner": [104, 22, 11], "operation": "cut", "targets": ["Box"]}));
+    let r = f.resolve(front);
+    assert_eq!(r.text.as_deref(), Some("SR6.00"), "{r:?}");
+    let [_, start, mid, stop] = r.points.as_slice() else { panic!("{r:?}") };
+    assert!(mid.dist(Vec3::new(106.0, 20.0, 15.0)) < 1e-6, "{:?}", r.points);
+    assert!((start.x - rim).abs() < 1e-6 && (stop.x - rim).abs() < 1e-6, "rim to rim past the notch's planes: {:?}", r.points);
+    run(&mut f.s, "timeline.edit", json!({"feature": ball.to_string(), "set": {"radius": 7}}));
+    let r = f.resolve(front);
+    assert_eq!(r.text.as_deref(), Some("SR7.00"), "the ball's new radius: {r:?}");
+    assert!(r.points[2].dist(Vec3::new(107.0, 20.0, 15.0)) < 1e-6, "{:?}", r.points);
+    let on_top = f.add(f.front, sphere(&cap), None);
+    let r = f.resolve(on_top);
+    assert_eq!(r.text.as_deref(), Some("SR12.00"), "{r:?}");
+    let [_, start, mid, stop] = r.points.as_slice() else { panic!("{r:?}") };
+    assert!(mid.dist(Vec3::new(40.0, 20.0, 34.0)) < 1e-6 && (start.z - 30.0).abs() < 1e-6 && (stop.z - 30.0).abs() < 1e-6, "{:?}", r.points);
+    let top = f.d.allocate_id(&mut f.ids).unwrap();
+    let (sheet, source) = (f.d.sheets[0].id, f.d.sources[0].id);
+    let kind = ViewKind::Base { source, view: ViewDirection::Named(NamedView::Top) };
+    let place = ViewPlace::At([300.0, 230.0]);
+    let settings = ViewOverrides { scale: Some("1:2".parse().unwrap()), ..ViewOverrides::default() };
+    f.d.add_views([Arc::new(View { id: top, sheet, kind, place, settings, reference_shown_percent: 0.0, label: None })]);
+    let from_above = f.add(top, sphere(&cap), None);
+    let r = f.resolve(from_above);
+    assert!(matches!(&r.status, Status::Unmeasurable(why) if why.contains("contour in this view isn't on it")), "{r:?}");
+    run(&mut f.s, "timeline.suppress", json!({"feature": cap_feature, "suppressed": true}));
+    assert!(matches!(f.resolve(on_top).status, Status::Suppressed), "{:?}", f.resolve(on_top));
+}
+
+/// Caps of radius 12 on the box's top whose contour arcs in the front view span 11° and 12°, either
+/// side of one step of 32 round a circle, read SR12.00 on arcs that wide: their rims are circles, so
+/// the contour is cut exactly where it leaves them.
+#[test]
+fn a_spheres_narrow_cap_reads_on_an_arc_as_wide_as_it() {
+    for degrees in [11.0f64, 12.0] {
+        let mut f = boxed();
+        let half = (degrees / 2.0).to_radians();
+        let centre = [40.0, 20.0, 30.0 - 12.0 * half.cos()];
+        run(&mut f.s, "solid.sphere", json!({"radius": 12, "center": centre, "operation": "join", "targets": ["Box"]}));
+        let cap = f.face(on_sphere(centre, 12.0, degrees / 4.0));
+        let id = f.add(f.front, DimensionKind::Sphere { face: cap }, None);
+        let r = f.resolve(id);
+        assert_eq!(r.text.as_deref(), Some("SR12.00"), "{degrees}°: {r:?}");
+        let [c, start, _, stop] = r.points.as_slice() else { panic!("{r:?}") };
+        let spans = (*start - *c).normalized().unwrap().dot((*stop - *c).normalized().unwrap()).acos();
+        assert!((spans - degrees.to_radians()).abs() < 1e-6, "{degrees}°: spans {}°", spans.to_degrees());
+    }
+}
+
+/// Two bosses along X on the box's right face, radius 5 at z = 15 and radius 3 at z = 25: in the
+/// front view the big one's near silhouette (z = 20) is 8 from the small one's far one (z = 28),
+/// exactly, each silhouette from x = 80 to 100. The right view looks along their axes. A flat cut
+/// along the small boss's top takes its far silhouette away; with the small boss suppressed it is
+/// lost.
+#[test]
+fn two_cylinders_silhouettes_are_found_on_their_faces() {
+    let mut f = boxed();
+    for (radius, z) in [(5, 15), (3, 25)] {
+        run(
+            &mut f.s,
+            "solid.cylinder",
+            json!({"radius": radius, "height": 20, "base": [80, 20, z], "axis": "X", "operation": "join", "targets": ["Box"]}),
+        );
+    }
+    let small = f.s.doc.features.last().unwrap().name.clone();
+    let below = |r: f64, z: f64| [90.0, 20.0 - r * 0.5, z - r * 30f64.to_radians().cos()];
+    let a = Silhouette { face: f.face(below(5.0, 15.0)), side: SilhouetteSide::Near };
+    let b = Silhouette { face: f.face(below(3.0, 25.0)), side: SilhouetteSide::Far };
+    let kind = DimensionKind::Silhouettes { a, b, direction: LinearDirection::Aligned };
+    let (front, right) = (f.add(f.front, kind.clone(), None), f.add(f.right, kind, None));
+    let r = f.resolve(front);
+    assert_reads(&r, 8.0, false);
+    assert!(r.exact, "{r:?}");
+    let [a, b, c, d] = r.points.as_slice() else { panic!("{r:?}") };
+    // Each from one end of the faces along the axis to the other, whichever way the axis runs.
+    let at = |p: &Vec3, x: f64, z: f64| (p.x - x).abs() < 1e-6 && (p.y - 20.0).abs() < 1e-9 && (p.z - z).abs() < 1e-9;
+    let runs = |p, q, z| (at(p, 80.0, z) && at(q, 100.0, z)) || (at(p, 100.0, z) && at(q, 80.0, z));
+    assert!(runs(a, b, 20.0) && runs(c, d, 28.0), "{:?}", r.points);
+    let r = f.resolve(right);
+    assert!(matches!(&r.status, Status::Unmeasurable(why) if why.contains("end-on")), "{r:?}");
+    run(&mut f.s, "solid.box", json!({"length": 31, "width": 50, "height": 10, "corner": [79, -1, 27], "operation": "cut", "targets": ["Box"]}));
+    let r = f.resolve(front);
+    assert!(matches!(&r.status, Status::Unmeasurable(why) if why.contains("far silhouette in this view isn't on it")), "{r:?}");
+    run(&mut f.s, "timeline.suppress", json!({"feature": small, "suppressed": true}));
+    let r = f.resolve(front);
+    assert!(matches!(&r.status, Status::Lost(..) | Status::Suppressed), "{r:?}");
 }
 
 /// A slot through the front face splits it, and the top front edge with it; an angle is put on the
@@ -413,4 +807,78 @@ fn an_override_shows_its_text_and_still_reads_the_model() {
     let r = f.resolve(id);
     assert_eq!((&r.status, r.text.as_deref()), (&Status::Overridden, Some("≈80")));
     assert_reads(&r, 100.0, false);
+}
+
+/// A cone on the box's top, its base Ø20 at z = 30 and its apex 20 above, reads its included angle
+/// 2·atan(1/2) in the front view and the right one, whose planes hold its axis: between its
+/// silhouettes from the apex to its base's rim, 10 either side of the axis. An iso view reads the
+/// same angle, foreshortened; a top view, along its axis, is refused. Made 10 tall, it reads 90°.
+/// Half a cone, cut along its axis, is refused in the front view, where one silhouette is gone. With
+/// the cone suppressed it says so.
+#[test]
+fn a_cones_angle_reads_between_its_silhouettes_where_its_faces_are() {
+    let mut f = boxed();
+    run(&mut f.s, "solid.cone", json!({"radius": 10, "height": 20, "base": [40, 20, 30], "operation": "join", "targets": ["Box"]}));
+    let cone_feature = f.s.doc.features.last().unwrap().id;
+    // 10 below the apex, the cone's radius is 5: an eighth of a turn round from the front.
+    let on_cone = [40.0 + 5.0 * FRAC_1_SQRT_2, 20.0 - 5.0 * FRAC_1_SQRT_2, 40.0];
+    let face = f.face(on_cone);
+    let kind = || DimensionKind::Cone { face: face.clone() };
+    let angle = 2.0 * 0.5f64.atan();
+    // A new dimension of `kind` in `view`, read.
+    let added = |f: &mut Fixture, view: u64, kind: DimensionKind| {
+        let id = f.add(view, kind, None);
+        f.resolve(id)
+    };
+    let front = f.add(f.front, kind(), None);
+    let r = f.resolve(front);
+    assert_reads(&r, angle, false);
+    let apex = Vec3::new(40.0, 20.0, 50.0);
+    let [a0, a1, b0, b1] = r.points.as_slice() else { panic!("{r:?}") };
+    assert!(a0.dist(apex) < 1e-6 && b0.dist(apex) < 1e-6, "from the apex: {:?}", r.points);
+    for rim in [a1, b1] {
+        assert!((rim.z - 30.0).abs() < 1e-6 && (rim.y - 20.0).abs() < 1e-6 && ((rim.x - 40.0).abs() - 10.0).abs() < 1e-6, "{:?}", r.points);
+    }
+    assert!((a1.x - b1.x).abs() > 19.0, "either side of the axis: {:?}", r.points);
+    let right = f.right;
+    assert_reads(&added(&mut f, right, kind()), angle, false);
+    let iso = base_view(&mut f, ViewDirection::Named(NamedView::IsoFrontRight), [320.0, 230.0]);
+    let top = base_view(&mut f, ViewDirection::Named(NamedView::Top), [150.0, 250.0]);
+    assert_reads(&added(&mut f, iso, kind()), angle, true);
+    let r = added(&mut f, top, kind());
+    assert!(matches!(&r.status, Status::Unmeasurable(why) if why.contains("end-on")), "{r:?}");
+    run(&mut f.s, "timeline.edit", json!({"feature": cone_feature.to_string(), "set": {"height": 10}}));
+    assert_reads(&f.resolve(front), std::f64::consts::FRAC_PI_2, false);
+    run(&mut f.s, "timeline.suppress", json!({"feature": cone_feature, "suppressed": true}));
+    assert!(matches!(f.resolve(front).status, Status::Suppressed), "{:?}", f.resolve(front));
+    // Half a cone of its own: the half past x = 140 cut away.
+    run(&mut f.s, "solid.cone", json!({"radius": 10, "height": 20, "base": [140, 20, 0], "operation": "new", "body_name": "Half"}));
+    let half_feature = f.s.doc.features.last().unwrap().id;
+    run(&mut f.s, "solid.box", json!({"length": 15, "width": 30, "height": 25, "corner": [140, 5, -1], "operation": "cut", "targets": ["Half"]}));
+    let half = f.s.model.state().bodies.iter().find(|b| b.name == "Half").unwrap().clone();
+    let index = face_index_at(&half, Vec3::new(140.0 - 5.0 * FRAC_1_SQRT_2, 20.0 - 5.0 * FRAC_1_SQRT_2, 10.0)).unwrap();
+    let face = ModelFace { body: "Half".into(), origin_feature: half_feature, name: face_names(&half)[index].clone(), path: Vec::new() };
+    let not_whole = |r: &Resolved| matches!(&r.status, Status::Unmeasurable(why) if why.contains("isn't a whole cone in this view"));
+    let front_view = f.front;
+    let r = added(&mut f, front_view, DimensionKind::Cone { face: face.clone() });
+    assert!(not_whole(&r), "{r:?}");
+    // Seen tilted off its axis's plane, its silhouettes aren't opposite: looking along (2, 0, 1), they
+    // are 104.5° either way round the axis from +X, both on the kept half, so it reads, foreshortened;
+    // along (0, 2, 1), one is at 194.5° on it and the other at -14.5°, cut away.
+    let looking = |direction: [f64; 3]| ViewDirection::Looking(Looking { direction, up: [0.0, 0.0, 1.0], origin: [0.0; 3] });
+    let both = base_view(&mut f, looking([2.0, 0.0, 1.0]), [100.0, 250.0]);
+    assert_reads(&added(&mut f, both, DimensionKind::Cone { face: face.clone() }), angle, true);
+    let one = base_view(&mut f, looking([0.0, 2.0, 1.0]), [300.0, 80.0]);
+    let r = added(&mut f, one, DimensionKind::Cone { face });
+    assert!(not_whole(&r), "{r:?}");
+}
+
+/// A base view of `f`'s model along `direction` at 1:2, centred `at` on the sheet: its id.
+fn base_view(f: &mut Fixture, direction: ViewDirection, at: [f64; 2]) -> u64 {
+    let id = f.d.allocate_id(&mut f.ids).unwrap();
+    let (sheet, source) = (f.d.sheets[0].id, f.d.sources[0].id);
+    let kind = ViewKind::Base { source, view: direction };
+    let settings = ViewOverrides { scale: Some("1:2".parse().unwrap()), ..ViewOverrides::default() };
+    f.d.add_views([Arc::new(View { id, sheet, kind, place: ViewPlace::At(at), settings, reference_shown_percent: 0.0, label: None })]);
+    id
 }

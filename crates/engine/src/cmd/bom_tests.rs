@@ -202,6 +202,51 @@ fn csv_quotes_every_field_and_json_writes_the_rows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A field that a spreadsheet would run as a formula gets a `'` first, so it opens as text
+/// (#12728). A count stays a number.
+#[test]
+fn a_csv_field_a_spreadsheet_would_run_opens_as_text() {
+    let dir = scratch("formula");
+    let mut s = assembly();
+    run(&mut s, "component.metadata.set", json!({"component": "Plate", "part_number": "=1+1", "description": "-5 mm shim", "revision": "@A"}));
+    let csv = dir.join("bom.csv");
+    run(&mut s, "assembly.bom", json!({"path": csv}));
+    let text = std::fs::read_to_string(&csv).unwrap();
+    assert!(text.contains("\n\"1\",\"'=1+1\",\"'-5 mm shim\",\"'@A\",\"3\",\"Plate\",\"Default\",\"\"\n"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A configuration row that suppresses the pin's only feature switches the pin off: it leaves the
+/// rows and the CSV, `show_suppressed_parts` lists it as placed, and the other row brings it back.
+#[test]
+fn a_part_a_configuration_switches_off_leaves_the_bill_of_materials() {
+    let dir = scratch("switched-off");
+    let mut s = assembly();
+    let pin = s.doc.find_component("Pin").unwrap();
+    let cylinder = s.doc.features.iter().find(|f| f.component == pin).map(|f| f.name.clone()).unwrap();
+    run(&mut s, "config.configure", json!({"features": [cylinder]}));
+    run(&mut s, "config.row", json!({"name": "No pins", "values": {format!("suppress:{cylinder}"): true}}));
+    let plate = ("PL-100".to_string(), "Plate".to_string(), 3);
+    let pins = ("PN-040".to_string(), "Pin".to_string(), 2);
+    let csv = dir.join("bom.csv");
+    let header = "\"item\",\"part_number\",\"description\",\"revision\",\"count\",\"definition\",\"material\",\"quantity\"\n\
+                  \"1\",\"PL-100\",\"Plate, 3 mm\",\"B\",\"3\",\"Plate\",\"Default\",\"\"\n";
+    let pin_line = "\"2\",\"PN-040\",\"Pin 4 x 30\",\"\",\"2\",\"Pin\",\"Default\",\"\"\n";
+    for (row, listed) in [("No pins", false), ("Default", true)] {
+        run(&mut s, "config.activate", json!({"row": row}));
+        let r = run(&mut s, "assembly.bom", json!({"path": csv}));
+        let want = if listed { vec![plate.clone(), pins.clone()] } else { vec![plate.clone()] };
+        assert_eq!((summary(&r), &r["show_suppressed_parts"]), (want, &json!(false)), "{row}: {r}");
+        let text = std::fs::read_to_string(&csv).unwrap();
+        assert_eq!(text, if listed { format!("{header}{pin_line}") } else { header.to_string() }, "{row}");
+        let shown = run(&mut s, "assembly.bom", json!({"show_suppressed_parts": true}));
+        assert_eq!((summary(&shown), &shown["show_suppressed_parts"]), (vec![plate.clone(), pins.clone()], &json!(true)), "{row}: {shown}");
+        // The hinge places the pin, so it is a row of its own in the first level either way.
+        assert_eq!(summary(&run(&mut s, "assembly.bom", json!({"levels": "top"})))[1], (String::new(), "Hinge".into(), 2), "{row}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn standard_parts_carry_a_part_number_that_follows_a_resize() {
     let mut s = Session::default();
@@ -500,6 +545,91 @@ fn bom_types_decide_what_is_a_row_and_what_counts_inside_it() {
 }
 
 #[test]
+fn group_children_keeps_an_inseparable_parts_purchased_children_in_its_row() {
+    let mut s = Session::default();
+    for (name, parent, part_number, bom_type) in
+        [("Sub", "root", "SUB-1", "inseparable"), ("Screw", "Sub", "M2x10", "purchased"), ("Pin", "Sub", "PIN-1", "normal")]
+    {
+        run(&mut s, "component.create", json!({"name": name, "parent": parent, "activate": false}));
+        run(&mut s, "component.metadata.set", json!({"component": name, "part_number": part_number, "bom_type": bom_type}));
+    }
+    run(&mut s, "occurrence.copy", json!({"component": "Screw", "parent": "Sub"}));
+    run(&mut s, "occurrence.copy", json!({"component": "Sub"}));
+    let plain = run(&mut s, "assembly.bom", json!({}));
+    assert_eq!(typed(&plain), [row("M2x10", "purchased", 4), row("SUB-1", "inseparable", 2)]);
+    for levels in ["flat", "top"] {
+        for group in ["part_number", "definition"] {
+            let r = run(&mut s, "assembly.bom", json!({"levels": levels, "group_by": [group], "group_children": true}));
+            assert_eq!(typed(&r), [row("SUB-1", "inseparable", 2)], "{r}");
+            assert_eq!(r["total_occurrences"], plain["total_occurrences"]);
+            let children = r["rows"][0]["children"].as_array().unwrap();
+            assert_eq!(children.len(), 1, "the made Pin stays inside the inseparable part: {r}");
+            assert_eq!(children[0]["item"], "1.1");
+            assert_eq!(children[0]["part_number"], "M2x10");
+            assert_eq!(children[0]["bom_type"], "purchased");
+            assert_eq!(children[0]["each"], 2);
+            assert_eq!(children[0]["count"], 4);
+        }
+    }
+    let path = scratch("inseparable-kit").join("bom.csv");
+    run(&mut s, "assembly.bom", json!({"group_children": true, "path": path}));
+    let text = std::fs::read_to_string(path).unwrap();
+    let rows: Vec<&str> = text.lines().skip(1).collect();
+    assert_eq!(rows, ["\"1\",\"SUB-1\",\"\",\"\",\"2\",\"Sub\",\"\",\"\"", "\"1.1\",\"M2x10\",\"\",\"\",\"4\",\"Screw\",\"\",\"\""]);
+
+    // In its own context the component still lists all its parts, regardless of its type.
+    let own = run(&mut s, "assembly.bom", json!({"component": "Sub", "group_children": true}));
+    assert_eq!(typed(&own), [row("M2x10", "purchased", 2), row("PIN-1", "normal", 1)]);
+    // Only numbered parts fold; turning the option off or removing the number keeps the flat list.
+    run(&mut s, "component.metadata.set", json!({"component": "Sub", "part_number": ""}));
+    assert_eq!(run(&mut s, "assembly.bom", json!({"group_children": true}))["rows"], run(&mut s, "assembly.bom", json!({}))["rows"]);
+}
+
+#[test]
+fn an_inseparable_kit_finds_nested_purchased_parts_without_opening_purchased_or_reference_parts() {
+    let mut s = Session::default();
+    for (name, parent, bom_type) in [
+        ("Sub", "root", "inseparable"),
+        ("Carrier", "Sub", "normal"),
+        ("Nested", "Carrier", "inseparable"),
+        ("Bolt", "Nested", "purchased"),
+        ("Phantom", "Sub", "phantom"),
+        ("Reference", "Sub", "reference"),
+        ("Bought", "Sub", "purchased"),
+    ] {
+        run(&mut s, "component.create", json!({"name": name, "parent": parent, "activate": false}));
+        run(&mut s, "component.metadata.set", json!({"component": name, "part_number": name, "bom_type": bom_type}));
+    }
+    for parent in ["Phantom", "Reference", "Bought"] {
+        run(&mut s, "occurrence.copy", json!({"component": "Bolt", "parent": parent}));
+    }
+    let plain = run(&mut s, "assembly.bom", json!({}));
+    assert_eq!(typed(&plain), [row("Bolt", "purchased", 2), row("Bought", "purchased", 1), row("Sub", "inseparable", 1)]);
+    let folded = run(&mut s, "assembly.bom", json!({"group_children": true}));
+    assert_eq!(typed(&folded), [row("Sub", "inseparable", 1)]);
+    assert_eq!(folded["total_occurrences"], plain["total_occurrences"]);
+    let children = &folded["rows"][0]["children"];
+    assert_eq!(children.as_array().unwrap().len(), 2, "{folded}");
+    assert_eq!(children[0]["part_number"], "Bolt");
+    assert_eq!(children[0]["each"], 2);
+    assert_eq!(children[1]["part_number"], "Bought");
+    assert_eq!(children[1]["each"], 1);
+
+    // Two definitions with the same number but different purchased contents stay separate kits.
+    run(&mut s, "component.create", json!({"name": "Other", "activate": false}));
+    run(&mut s, "component.metadata.set", json!({"component": "Other", "part_number": "Sub", "bom_type": "inseparable"}));
+    run(&mut s, "occurrence.copy", json!({"component": "Bolt", "parent": "Other"}));
+    let different = run(&mut s, "assembly.bom", json!({"group_children": true}));
+    assert_eq!(typed(&different), [row("Sub", "inseparable", 1), row("Sub", "inseparable", 1)]);
+    assert_eq!(different["total_occurrences"], 6);
+    // Buying the whole parent makes one purchased row, with no children listed.
+    set_type(&mut s, "Sub", "purchased");
+    let bought = run(&mut s, "assembly.bom", json!({"group_children": true}));
+    let sub = bought["rows"].as_array().unwrap().iter().find(|r| r["definition"] == "Sub").unwrap();
+    assert!(sub.get("children").is_none(), "{bought}");
+}
+
+#[test]
 fn a_phantom_counts_what_it_holds_in_its_parent_merged_with_the_same_parts() {
     // A fastener set (no bodies) of two screws, placed three times, and one more screw placed directly.
     let mut s = Session::default();
@@ -735,12 +865,15 @@ fn an_occurrence_type_is_one_undo_step_is_saved_and_evaluates_nothing() {
         assert_eq!(occurrence_type(&back, "Gearbox:1"), Some(solidcraft_doc::BomType::Purchased), "{format}");
         assert_eq!(typed(&run(&mut back, "assembly.bom", json!({}))), typed(&run(&mut s, "assembly.bom", json!({}))), "{format}");
     }
-    // In the file: on that occurrence only, with the change listed as pending.
+    // In the file: on that occurrence only. The change is part of design format 59 (folded for
+    // 0.45.0-rc.1), so the file is written at 59 or later and no longer lists it as pending.
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("machine.json")).unwrap()).unwrap();
     let occurrences = saved["occurrences"].as_array().unwrap();
     let with_type: Vec<&str> = occurrences.iter().filter(|o| o.get("bom_type").is_some()).map(|o| o["name"].as_str().unwrap()).collect();
     assert_eq!(with_type, ["Gearbox:1"]);
-    assert!(saved["format_pending"].as_array().unwrap().contains(&json!("occurrence-bom-type")), "{}", saved["format_pending"]);
+    let format = saved["format"].as_str().and_then(solidcraft_doc::format::version_of);
+    assert!(format.is_some_and(|n| n >= 59), "{}", saved["format"]);
+    assert!(!saved["format_pending"].as_array().is_some_and(|names| names.contains(&json!("occurrence-bom-type"))), "{}", saved["format_pending"]);
     // A damaged word is refused as the design opens, never read as another type.
     let mut damaged = saved.clone();
     let i = occurrences.iter().position(|o| o.get("bom_type").is_some()).unwrap();
@@ -1235,8 +1368,9 @@ fn the_bill_of_materials_and_the_physical_properties_weigh_one_measurement() {
     assert_eq!(body.volume().map(f64::to_bits), body.clone().volume().map(f64::to_bits), "a clone shares the measurement");
 }
 
-/// One pin modelled two ways, as a cylinder and as a revolved rectangle: tessellated differently,
-/// measured a little apart, still one part with one mass. A pin 0.1% wider is another part.
+/// One pin modelled two ways, as a cylinder and as a revolved rectangle: one part with one mass.
+/// The kernel measures a body on its exact surfaces (`smlib::measure`), and both pins have the same
+/// cylinder and planes, so they measure exactly alike. A pin 0.1% wider is another part.
 #[test]
 fn equal_parts_modelled_apart_have_one_mass() {
     let mut s = Session::default();
@@ -1256,8 +1390,7 @@ fn equal_parts_modelled_apart_have_one_mass() {
         run(s, "component.properties", json!({"component": name}))["total"]["mass_g"].as_f64().unwrap()
     };
     let (cylinder, revolved) = (pin(&mut s, "Pin A", false, 7.0), pin(&mut s, "Pin B", true, 7.0));
-    let apart = (cylinder - revolved).abs() / cylinder;
-    assert!(apart > 0.0 && apart <= bom::MEASURE_ACCURACY, "measured {apart} apart");
+    assert_eq!(cylinder.to_bits(), revolved.to_bits(), "{cylinder} g as a cylinder, {revolved} g revolved");
     let r = run(&mut s, "assembly.bom", json!({"mass": true}));
     assert_eq!(r["rows"].as_array().map(Vec::len), Some(1), "{r}");
     assert!(r["rows"][0]["mass_g"].as_f64().is_some(), "one mass for both: {r}");
@@ -1423,6 +1556,7 @@ fn assembly_bom_presents_the_typed_rows() {
         (json!({"levels": "all", "show_purchased_contents": true}), Request { purchased_contents: true, ..all }),
         (json!({"levels": "all", "show_purchased_contents": true, "mass": true}), Request { purchased_contents: true, mass: true, ..all }),
         (json!({"levels": "all", "group_by": ["definition"]}), Request { group: Group::Definition, ..all }),
+        (json!({"levels": "all", "show_suppressed_parts": true}), Request { suppressed_parts: true, ..all }),
     ];
     let mut numbered_frame = frame();
     run(&mut numbered_frame, "component.metadata.set", json!({"component": "Frame", "part_number": "FR-1"}));

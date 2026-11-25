@@ -74,7 +74,7 @@ fn pack(s: &mut Session, p: &Value) -> Result<Value> {
         designs.push(PackedDesign { file: shown.into_owned(), entry });
     }
     let top = match super::file::default_design_format(&own) {
-        "json" => solidcraft_io::write_design(&doc),
+        "json" => solidcraft_io::write_design(&doc).map_err(|e| bad(CMD, e.to_string()))?,
         _ => solidcraft_io::write_design_container(&doc).map_err(|e| bad(CMD, e.to_string()))?,
     };
     let name = Path::new(&own).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

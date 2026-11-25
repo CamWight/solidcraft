@@ -12,8 +12,8 @@
 //! A row is named by its `RowKey`: the rows it is listed under and its lowest member (a
 //! component and the type it counts as there), however its part number or contents read. Its
 //! mass is what one of its parts weighs as the row stands for it (`Holds`), so the rows of any
-//! list add up to the assembly once. The keys, what rows stand for, their members and `row_of`
-//! stay inside this crate until balloons read them; item numbers are saved by key ([`numbers`]). Placements are rigid, so
+//! list add up to the assembly once. The keys, what rows stand for and their members stay inside
+//! this crate: a balloon reads its row's item ([`Bom::item_of`]), and item numbers are saved by key ([`numbers`]). Placements are rigid, so
 //! each definition is weighed once however often it is placed, and kept in the [`Tree`] for every list made from it. The
 //! assembly's own mass is weighed the same way, never added up from rows: a row whose definitions
 //! weigh differently has none.
@@ -29,7 +29,7 @@
 //! quantity is evaluated once for every list made from the [`Tree`].
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -120,6 +120,9 @@ pub struct Request {
     /// In all levels, what a purchased part holds is listed under it too (it is still one row,
     /// weighed whole).
     pub purchased_contents: bool,
+    /// A part a configuration switches off (no bodies, a suppressed feature of its own) is listed
+    /// as placed; by default it counts nowhere.
+    pub suppressed_parts: bool,
 }
 
 /// A component as one placement counts: its id and the bill of materials type it counts as there.
@@ -137,6 +140,15 @@ pub(crate) struct RowKey {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) parents: Vec<Member>,
     pub(crate) member: Member,
+}
+
+impl RowKey {
+    /// The key as text, for what names a row by a word (a table's overrides): each member, outermost
+    /// first.
+    pub(crate) fn text(&self) -> String {
+        let word = |member: &Member| format!("{}:{}", crate::ids::encode(member.component), member.bom_type.as_str());
+        self.parents.iter().chain(std::iter::once(&self.member)).map(word).collect::<Vec<_>>().join("/")
+    }
 }
 
 /// What one of a row's parts stands for when it is weighed, so that the rows of any list add up
@@ -203,6 +215,8 @@ pub struct Row {
     /// Another row listed with it has the same item number.
     pub duplicate: bool,
     pub bom_type: BomType,
+    /// Its first definition places others.
+    pub assembly: bool,
     /// What one of its parts stands for when weighed.
     pub(crate) stands_for: Holds,
     /// The definitions it gathers, by id (ascending), and their names, each once.
@@ -266,14 +280,14 @@ pub struct Bom {
 
 /// Why a placement is counted in no row of a list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "item numbers and balloons follow rows by them (#3874)"))]
-pub(crate) enum Unlisted {
+pub enum Unlisted {
     /// No placement below the assembly listed has that path.
     NotFound,
     /// It counts as a reference, or is inside one: no bill of materials counts it.
     Reference,
-    /// It has no row of its own and isn't inside one: a phantom without bodies, or in parts only
-    /// a subassembly listed through its parts (the assembly listed, an empty path, is none either).
+    /// It has no row of its own and isn't inside one: a phantom without bodies, a part a
+    /// configuration switches off, or in parts only a subassembly listed through its parts (the
+    /// assembly listed, an empty path, is none either).
     NoRow,
 }
 
@@ -296,10 +310,10 @@ impl Bom {
 
     /// The row a placement is counted in, by its occurrence path from the assembly listed: the row
     /// that lists it, else the row of the part it is inside (a nut inside a purchased bolt is
-    /// counted in the bolt's). `tree` is the one the list was made from, with its members
+    /// counted in the bolt's), but none for a part switched off that the list doesn't list. `tree`
+    /// is the one the list was made from, with its members
     /// (`list_with`).
-    #[cfg_attr(not(test), expect(dead_code, reason = "item numbers and balloons follow rows by them (#3874)"))]
-    pub(crate) fn row_of(&self, tree: &Tree, path: &[u64]) -> std::result::Result<&Row, Unlisted> {
+    pub(crate) fn row_of(&self, tree: &Tree, path: &[u64]) -> std::result::Result<(Vec<u32>, &Row), Unlisted> {
         if path.len() > MAX_PLACEMENT_DEPTH {
             return Err(Unlisted::NotFound);
         }
@@ -311,19 +325,35 @@ impl Bom {
             }
             component = placed.member.component;
         }
+        // A part switched off counts nowhere unless the list lists it: not in the row it is inside.
+        if tree.switched_off(component) && !self.index.contains_key(path) {
+            return Err(Unlisted::NoRow);
+        }
         // Each placement is in one row or none, so the longest member path it starts with is its row's.
         let at = (1..=path.len()).rev().find_map(|n| path.get(..n).and_then(|start| self.index.get(start)));
         at.and_then(|at| self.row_at(at)).ok_or(Unlisted::NoRow)
     }
 
-    /// The row at `at`: its position among the rows, then among each one's children.
-    fn row_at(&self, at: &[usize]) -> Option<&Row> {
+    /// The row at `at` (its position among the rows, then among each one's children), with its item
+    /// numbers from the top.
+    fn row_at(&self, at: &[usize]) -> Option<(Vec<u32>, &Row)> {
         let (first, rest) = at.split_first()?;
         let mut row = self.rows.get(*first)?;
+        let mut item = vec![row.item];
         for &i in rest {
             row = row.children.get(i)?;
+            item.push(row.item);
         }
-        Some(row)
+        Some((item, row))
+    }
+
+    /// The item ("1.2") of the row a placement is counted in, by its occurrence path from the top of
+    /// the design: a balloon's, which is cut to start below the assembly listed. A path that doesn't
+    /// run through that assembly is [`Unlisted::NotFound`]; through one of its placements, whichever,
+    /// it reads the same row. `tree` is as for `row_of`.
+    pub fn item_of(&self, tree: &Tree, path: &[u64]) -> std::result::Result<String, Unlisted> {
+        let below = tree.below(self.source, path).ok_or(Unlisted::NotFound)?;
+        self.row_of(tree, below).map(|(item, _)| item_text(&item))
     }
 
     /// Where each member's row is, for `row_of`.
@@ -359,6 +389,8 @@ pub struct Tree<'a> {
     components: HashMap<u64, &'a Component>,
     /// Each component's own bodies, in body order; a component that owns none isn't here.
     bodies: HashMap<u64, Vec<&'a ModelBody>>,
+    /// The components with a suppressed feature of their own in the timeline (before the marker).
+    suppressing: HashSet<u64>,
     /// What one of each definition weighs, by what it stands for.
     weighed: BTreeMap<(u64, Holds), Weighed>,
     /// The materials of what one of each definition stands for, each once, in body order.
@@ -383,7 +415,11 @@ impl<'a> Tree<'a> {
     /// The structure of `doc` with the bodies of `state`, its evaluated model.
     pub fn new(doc: &'a Document, state: &'a ModelState) -> Tree<'a> {
         let mut children: HashMap<u64, Vec<Placed>> = HashMap::new();
+        let inactive = doc.inactive_pattern_occurrences();
         for (o, bom_type) in doc.occurrences.iter().zip(doc.occurrence_bom_types()) {
+            if inactive.contains(&o.id) {
+                continue;
+            }
             children.entry(o.parent).or_default().push(Placed { occurrence: o.id, member: Member { component: o.component, bom_type } });
         }
         let mut components: HashMap<u64, &Component> = HashMap::new();
@@ -394,9 +430,53 @@ impl<'a> Tree<'a> {
         for (body, owner) in state.bodies.iter().zip(doc.model_body_components(state)) {
             bodies.entry(owner).or_default().push(body);
         }
+        let suppressing = doc.features.iter().take(doc.marker.unwrap_or(usize::MAX)).filter(|f| f.suppressed).map(|f| f.component).collect();
         let values = std::cell::OnceCell::new();
         let amounts = components.values().filter_map(|c| Some((c.id, quantity::amount_in(doc, &values, c.metadata.bom_quantity()?).ok()))).collect();
-        Tree { doc, children, components, bodies, weighed: BTreeMap::new(), made_of: BTreeMap::new(), amounts }
+        Tree { doc, children, components, bodies, suppressing, weighed: BTreeMap::new(), made_of: BTreeMap::new(), amounts }
+    }
+
+    /// Component `id` is a part a configuration switches off: it places nothing and has no bodies,
+    /// and a feature of its own is suppressed. Lists leave it out unless they ask for it
+    /// ([`Request::suppressed_parts`]).
+    fn switched_off(&self, id: u64) -> bool {
+        !self.children.contains_key(&id) && !self.bodies.contains_key(&id) && self.suppressing.contains(&id)
+    }
+
+    /// The row of a design that places nothing but has bodies of its own (a single part, #19883),
+    /// when `request` lists the design: the design is the part. A design that places components
+    /// lists those, as its own bodies belong to no row there.
+    fn design_row(&self, request: &Request) -> Option<Row> {
+        if request.source != 0 || !self.children.is_empty() || self.own_bodies(0).is_empty() {
+            return None;
+        }
+        let member = Member { component: 0, bom_type: BomType::Normal };
+        let metadata = &self.doc.metadata;
+        Some(Row {
+            key: RowKey { parents: Vec::new(), member },
+            item: 1,
+            provisional: true,
+            locked: false,
+            duplicate: false,
+            bom_type: member.bom_type,
+            assembly: false,
+            stands_for: Holds::All,
+            components: vec![0],
+            names: vec![self.doc.name.clone()],
+            part_number: metadata.part_number().unwrap_or_default().to_string(),
+            description: metadata.description().unwrap_or_default().to_string(),
+            revision: metadata.revision().unwrap_or_default().to_string(),
+            properties: BTreeMap::new(),
+            // Filled in by `name_materials`.
+            materials: Vec::new(),
+            statics: Vec::new(),
+            count: 1,
+            each: 1,
+            quantity: quantity::add_up(std::iter::once(self.amounts.get(&0))),
+            members: Vec::new(),
+            mass: Mass::NotAsked,
+            children: Vec::new(),
+        })
     }
 
     /// What a component places.
@@ -404,10 +484,27 @@ impl<'a> Tree<'a> {
         self.children.get(&id).map_or(&[], Vec::as_slice)
     }
 
+    /// What of `path`, from the top of the design, runs below `source`'s first placement on it.
+    fn below<'p>(&self, source: u64, path: &'p [u64]) -> Option<&'p [u64]> {
+        if source == 0 {
+            return Some(path);
+        }
+        let mut component = 0;
+        for (i, id) in path.iter().enumerate() {
+            component = self.contents(component).iter().find(|p| p.occurrence == *id)?.member.component;
+            if component == source {
+                return path.get(i + 1..);
+            }
+        }
+        None
+    }
+
     /// The components placed in `id` whose parts are part of what `id` stands for as `holds` says
-    /// (see `adds`), one for each placement, with the type each counts as there.
+    /// (see `adds`), one for each placement, with the type each counts as there. A part switched off
+    /// isn't, whatever the list shows: it weighs nothing, and its static material names nothing.
     fn adding(&self, id: u64, holds: Holds) -> Vec<Member> {
-        self.contents(id).iter().filter(|p| adds(holds, p.member.bom_type)).map(|p| p.member).collect()
+        let adds_here = |p: &&Placed| adds(holds, p.member.bom_type) && !self.switched_off(p.member.component);
+        self.contents(id).iter().filter(adds_here).map(|p| p.member).collect()
     }
 
     /// The static material typed in for a component, if any.
@@ -500,6 +597,7 @@ impl<'a> Tree<'a> {
             locked: false,
             duplicate: false,
             bom_type: member.bom_type,
+            assembly: self.children.get(&member.component).is_some_and(|placed| !placed.is_empty()),
             stands_for: first.holds,
             // Filled in by `name_materials`, which reads each definition once.
             materials: Vec::new(),
@@ -710,6 +808,9 @@ struct Shape {
     /// What it holds is listed under it if it is purchased ([`Request::purchased_contents`], all
     /// levels).
     open_purchased: bool,
+    /// It is a part a configuration switches off (`Tree::switched_off`), in a list that doesn't ask
+    /// for those ([`Request::suppressed_parts`]).
+    off: bool,
 }
 
 /// How one placement counts.
@@ -725,18 +826,21 @@ struct Step {
     holds: Holds,
 }
 
-/// How a placement counts in `view`: the one rule every list and every mass read. A reference
+/// How a placement counts in `view`: the one rule every list and every mass read. A part a
+/// configuration switches off counts nowhere, unless the list asks for it. A reference
 /// counts nowhere and nothing inside it does; a phantom's own bodies, when it has any, are a row of
 /// their own (as a subassembly's are in parts only) and what it holds counts where it is placed; a purchased part is one row with nothing inside it listed (in all levels, its
 /// contents under it when asked); an inseparable part is one row, and in parts only its purchased
 /// parts are listed beside it; a normal part is a row in the structured views, in all levels with
 /// what it holds under it, and in parts only a subassembly is listed through its parts unless it
-/// has bodies of its own. A folded part is one row holding all it holds.
+/// has bodies of its own. A folded part is one row holding all it holds, what it holds listed under
+/// it (of an inseparable one, its purchased parts).
 fn classify(view: View, walk: Walk, bom_type: BomType, shape: Shape) -> Step {
     let nothing = Step { row: false, inside: None, kit: false, holds: Holds::All };
     let row = |holds| Step { row: true, holds, ..nothing };
     let contents = |walk| shape.contents.then_some(walk);
     match (bom_type, walk) {
+        _ if shape.off => nothing,
         (BomType::Reference, _) => nothing,
         (BomType::Phantom, Walk::Listed) => Step { row: shape.bodies, inside: Some(Walk::Listed), kit: false, holds: Holds::Own },
         (BomType::Phantom, Walk::PurchasedOnly) => Step { inside: Some(walk), ..nothing },
@@ -745,6 +849,7 @@ fn classify(view: View, walk: Walk, bom_type: BomType, shape: Shape) -> Step {
         }
         (BomType::Purchased, _) => row(Holds::All),
         (_, Walk::PurchasedOnly) => Step { inside: contents(Walk::PurchasedOnly), ..nothing },
+        (BomType::Inseparable, Walk::Listed) if shape.folded => Step { inside: contents(Walk::PurchasedOnly), kit: true, ..row(Holds::All) },
         (BomType::Inseparable, Walk::Listed) => match view {
             View::PartsOnly => Step { inside: contents(Walk::PurchasedOnly), ..row(Holds::AllButPurchased) },
             View::FirstLevel | View::AllLevels => row(Holds::All),
@@ -812,6 +917,7 @@ fn walk(tree: &Tree, request: &Request, members: bool) -> Result<(Vec<Entry>, Ve
                 bodies: tree.bodies.contains_key(&component),
                 folded: folds && numbered,
                 open_purchased: request.purchased_contents,
+                off: !request.suppressed_parts && tree.switched_off(component),
             };
             let step = classify(view, frame.walk, placed.member.bom_type, shape);
             let path = if members { [frame.path.as_slice(), &[placed.occurrence]].concat() } else { Vec::new() };
@@ -829,6 +935,19 @@ fn walk(tree: &Tree, request: &Request, members: bool) -> Result<(Vec<Entry>, Ve
     Ok((entries, paths))
 }
 
+impl Tree<'_> {
+    /// Component `id` (0: the design) as a title block shows it (#3875): what one of it weighs, as
+    /// a list weighs the assembly ([`Total::mass`]: its own bodies and all it holds but references),
+    /// and what that is made of, as its row would say. Each is worked out once for the tree.
+    pub fn component(&mut self, id: u64) -> Result<(Mass, Vec<String>)> {
+        if id != 0 && !self.components.contains_key(&id) {
+            return Err(DocError::Unknown(format!("component {id}")));
+        }
+        let mass = agree(&[self.weigh(id, Holds::All, 0)?]);
+        Ok((mass, self.made_of(id, Holds::All, 0)?))
+    }
+}
+
 /// The rows `request` lists, with the assembly's total; with `request.mass`, each row and the
 /// assembly weighed.
 pub fn list(tree: &mut Tree, request: &Request) -> Result<Bom> {
@@ -837,7 +956,7 @@ pub fn list(tree: &mut Tree, request: &Request) -> Result<Bom> {
 
 /// [`list`], with each row's members when asked (what item numbers and balloons will follow rows
 /// by, and what `row_of` reads), so a list made for its rows alone copies no paths.
-pub(crate) fn list_with(tree: &mut Tree, request: &Request, members: bool) -> Result<Bom> {
+pub fn list_with(tree: &mut Tree, request: &Request, members: bool) -> Result<Bom> {
     if request.source != 0 && !tree.components.contains_key(&request.source) {
         return Err(DocError::Unknown(format!("component {}", request.source)));
     }
@@ -856,6 +975,7 @@ pub(crate) fn list_with(tree: &mut Tree, request: &Request, members: bool) -> Re
     // level as it gathers the first.
     let under = if request.view == View::AllLevels { request.group } else { Group::PartNumber };
     let mut rows = tree.level(&listing, &mut paths, &top, request.group, under, &[], 1);
+    rows.extend(tree.design_row(request));
     let numbered = numbers::apply(&mut rows, numbers::saved(tree.doc, request.source, request.view));
     let mut bom = Bom { source: request.source, rows, total: Total::default(), numbered, index: HashMap::new() };
     if members {

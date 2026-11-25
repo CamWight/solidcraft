@@ -6,9 +6,9 @@
 //! is refused when the feature is evaluated, which fails the command.
 
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::types::{ConstructionCommon, GeoRefParam, NumberExpr, PlaneCommon, Point3, feature_common, present};
+use super::types::{AngleExpr, ConstructionCommon, GeoRefParam, NumberExpr, PlaneCommon, Point3, feature_common, present};
 
 /// Add a construction axis along the axis of a cylinder, cone or torus face, or of a circular
 /// edge.
@@ -149,6 +149,19 @@ pub struct PointAlongPathParams {
     pub common: ConstructionCommon,
 }
 
+/// Add a construction point at the average (the centroid) of two or more points.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PointAverageParams {
+    /// The points, in any order: vertices, construction points, sketch points, fixed points, or
+    /// the centres of circular edges, sketch circles or arcs, or spherical or toroidal faces. The
+    /// new point stays at their average as they move.
+    #[schemars(length(min = 2, max = 1000))]
+    pub points: Vec<GeoRefParam>,
+    #[serde(flatten, deserialize_with = "feature_common")]
+    pub common: ConstructionCommon,
+}
+
 /// Add a construction plane halfway between two planes: midway between parallel ones, else
 /// through the line where they meet, halving the angle between them.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -171,6 +184,18 @@ pub struct PlaneTwoEdgesParams {
     pub a: GeoRefParam,
     /// The second line, in one plane with the first but not on the same line.
     pub b: GeoRefParam,
+    #[serde(flatten, deserialize_with = "feature_common")]
+    pub common: PlaneCommon,
+}
+
+/// Add a construction plane containing an axis and a point off that axis.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PlaneAxisPointParams {
+    /// An origin axis, construction axis, straight edge or sketch line reference.
+    pub axis: GeoRefParam,
+    /// A vertex, sketch point, construction point or fixed point, not on the axis.
+    pub point: GeoRefParam,
     #[serde(flatten, deserialize_with = "feature_common")]
     pub common: PlaneCommon,
 }
@@ -202,6 +227,14 @@ pub struct PlaneTangentParams {
     /// otherwise.
     #[serde(default)]
     pub at: Option<Point3>,
+    /// A plane or planar face to line the plane up with: it touches where the face turns
+    /// towards the reference, parallel to it, on the side of `at`.
+    #[serde(default)]
+    pub reference: Option<GeoRefParam>,
+    /// With `reference`, how far the plane is turned from it about the face's axis. Not on a
+    /// sphere. Default: 0 deg.
+    #[serde(default)]
+    pub angle: Option<AngleExpr>,
     #[serde(flatten, deserialize_with = "feature_common")]
     pub common: PlaneCommon,
 }
@@ -232,6 +265,45 @@ pub struct PlanePerpendicularParams {
     pub line: GeoRefParam,
     #[serde(flatten, deserialize_with = "feature_common")]
     pub common: PlaneCommon,
+}
+
+/// Add a construction plane that passes through a point and is square to a line.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PlaneSquareToLineParams {
+    /// The line the new plane is square to: a straight edge, a sketch line, X, Y, Z or a
+    /// construction axis (a circular edge or a cylinder, cone or torus face gives its axis).
+    pub line: GeoRefParam,
+    /// The point the new plane passes through: a vertex, sketch point, construction point or
+    /// fixed point, on the line or off it.
+    pub point: GeoRefParam,
+    #[serde(flatten, deserialize_with = "feature_common")]
+    pub common: PlaneCommon,
+}
+
+/// Add a construction plane, axis or point (`construct.plane`, `construct.axis`,
+/// `construct.point`) with the first of the family's methods (`construct.plane.*`…, in the order
+/// the commands are listed) that takes the references in its reference parameters, with `with`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ConstructAutoParams {
+    /// What to build it from, one to three references in any order.
+    #[schemars(length(min = 1, max = 3))]
+    pub refs: Vec<GeoRefParam>,
+    /// The method's other parameters (`offset`, `angle`, `t`, `name`…): only a method that takes
+    /// them all is used.
+    #[serde(default)]
+    pub with: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// What `construct.plane`, `construct.axis` and `construct.point` return: the feature, and the
+/// method they chose.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConstructAutoResult {
+    /// The id of the CONSTRUCT command whose method was used (`construct.plane.midplane`…).
+    pub method: String,
+    #[serde(flatten)]
+    pub feature: super::features::FeatureResult,
 }
 
 #[cfg(test)]

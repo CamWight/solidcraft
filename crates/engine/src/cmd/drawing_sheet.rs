@@ -2,19 +2,20 @@
 //! the drawing (none when nothing changes). A sheet is named by its id or, when only one has it,
 //! its name.
 //!
-//! A new sheet takes the paper, border and resolution of the sheet it follows, so a drawing's
-//! sheets match unless told otherwise. Changing a sheet's paper regrows its border and zones,
+//! A new sheet takes the paper, border, title block and resolution of the sheet it follows, so a
+//! drawing's sheets match unless told otherwise. Changing a sheet's paper regrows its border and zones,
 //! which nothing on it is saved against, and moves nothing (S5): the answer lists the sheet's views
 //! whose boundary the new paper leaves outside its drawing space. A sheet with anything on it is
 //! deleted only with what is on it, when asked, in the same undo step.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::Value;
-use solidcraft_doc::drawing::view::ViewKind;
 use solidcraft_doc::drawing::{Drawing, Excluded, OnSheet, Sheet, SheetComponent};
 use solidcraft_doc::ids;
 use solidcraft_geom::drawing_sheet::{Orientation, SheetSize};
+use solidcraft_geom::title_block::{self, TitleBlock};
 
 use super::CommandSpec;
 use crate::params::{bad, num, str_};
@@ -37,20 +38,24 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<SheetsResult>)
         .params(
             "after?: a sheet (id or name; default the last); name?; size?: {standard: a3} or {custom: {sides_mm: [w, h]}}; \
-             orientation?: landscape|portrait; dpi?: 25..2400 (each defaulting to the sheet it follows); documents?: {source: id, \
-             component: id (0 the design)}; excluded?: {count?, print?} (none unless given) → sheet: the new sheet's id, sheets. \
+             orientation?: landscape|portrait; title_block?: a definition, \"built-in\" or null; dpi?: 25..2400; line_group?: 0.25, 0.35, 0.5, 0.7, 1, 1.4 or 2, or null for the drawing's (each defaulting to the sheet it follows); documents?: {source: id, \
+             component: id (0 the design)}; excluded?: {count?, print?}; title_block_overrides?: {cell: text} (none of these unless given) → sheet: the new sheet's id, sheets. \
              One undo step.",
         ),
-    CommandSpec::new("drawing.sheet.set", "Sheet Settings", crate::checked!("drawing.sheet.set", set))
+    CommandSpec::new("drawing.sheet.set", "Sheet Settings", crate::checked!("drawing.sheet.set", set)).begins_edit_when(crate::edit_start::changes_editor_fields)
         .icon("settings")
         .in_drawing()
         .doc_only()
         .contract(&SET)
         .output(output_schema_for::<SheetsResult>)
         .params(
-            "sheet: id or name; name?, size?, orientation?, dpi?; documents?: {source: id, component: id (0 the design)} or null; \
-             excluded?: {count?, print?} → the drawing's sheets, and after a change of paper `outside`: the sheet's views whose \
-             boundary leaves its drawing space (none is moved). One undo step, none when nothing changes.",
+            "sheet: id or name; name?, size?, orientation?, title_block?: a definition, \"built-in\" or \"compact\" (the built-in block's older 49 mm form, without scale, type, status, language, revision and department; its general tolerances empty) or null \
+             (a new block keeps the overrides of the text cells it still has), dpi?, line_group?: the ISO 128 line group its views are drawn in \
+             (0.25, 0.35, 0.5, 0.7, 1, 1.4 or 2), or null for the drawing's; \
+             documents?: {source: id, component: id (0 the design)} or null; excluded?: {count?, print?}; title_block_overrides?: {cell: text, shown in place of \
+             its value, or null to drop it} or null to drop them all → the drawing's sheets, and after a change of paper or title block `outside`: the sheet's views whose \
+             boundary leaves its drawing space or lies over its title block (none is moved), and after a new title block `lost`: the cells whose typed text \
+             it drops. One undo step, none when nothing changes.",
         ),
     CommandSpec::new("drawing.sheet.reorder", "Reorder Sheets", crate::checked!("drawing.sheet.reorder", reorder))
         .icon("reorder")
@@ -66,16 +71,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&DELETE)
         .output(output_schema_for::<SheetsResult>)
         .params(
-            "sheet: id or name (a drawing keeps at least one); contents?: delete, to delete the views on it, their dimensions and \
-             balloons with it (without it a sheet with anything on it is refused, naming what) → the drawing's sheets. One undo step.",
+            "sheet: id or name (a drawing keeps at least one); contents?: delete, to delete the views on it, their dimensions, notes, centre marks, centre lines and \
+             balloons, and the images and sheet sketches and fills on it, with it (without it a sheet with anything on it is refused, naming what) → the drawing's sheets. One undo step.",
         ),
 ];
 
 /// The drawing's sheets, as each command answers (`sheet`: the one `drawing.sheet.add` made;
 /// `outside`: the views `drawing.sheet.set`'s paper leaves outside).
-fn answer(s: &Session, cmd: &str, sheet: Option<u64>, outside: Vec<OutsideResult>) -> Result<Value> {
+fn answer(s: &Session, cmd: &str, sheet: Option<u64>, outside: Vec<OutsideResult>, lost: Vec<String>) -> Result<Value> {
     let sheets = s.drawing(cmd)?.sheets.iter().map(|sheet| SheetName { id: ids::encode(sheet.id), name: sheet.name.clone() }).collect();
-    let reply = SheetsResult { sheet: sheet.map(ids::encode), sheets, outside, param_warnings: Vec::new() };
+    let reply = SheetsResult { sheet: sheet.map(ids::encode), sheets, outside, lost, param_warnings: Vec::new() };
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
 }
 
@@ -97,8 +102,22 @@ fn listed(on: &OnSheet) -> String {
         let s = if list.len() == 1 { "" } else { "s" };
         (!list.is_empty()).then(|| format!("{} {what}{s} ({})", list.len(), named(list)))
     };
-    let mut kinds: Vec<String> =
-        [kind("view", &on.views), kind("dimension", &on.dimensions), kind("balloon", &on.balloons)].into_iter().flatten().collect();
+    let mut kinds: Vec<String> = [
+        kind("view", &on.views),
+        kind("dimension", &on.dimensions),
+        kind("balloon", &on.balloons),
+        kind("image", &on.images),
+        kind("revision tag", &on.tags),
+        kind("table", &on.tables),
+        kind("note", &on.notes),
+        kind("centre mark", &on.centre_marks),
+        kind("centre line", &on.centre_lines),
+        kind("sheet sketch", &on.sketches),
+        kind("sheet fill", &on.fills),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let last = kinds.pop().unwrap_or_default();
     if kinds.is_empty() { last } else { format!("{} and {last}", kinds.join(", ")) }
 }
@@ -109,8 +128,9 @@ fn sheet_at(cmd: &str, d: &Drawing, p: &Value, key: &str) -> Result<usize> {
     d.sheet_index(named).map_err(|e| bad(cmd, e.to_string()))
 }
 
-/// The settings `p` gives a sheet, over the ones it has.
-fn apply(cmd: &str, sheet: &mut Sheet, p: &Value) -> Result<()> {
+/// The settings `p` gives a sheet, over the ones it has. Answers the cells whose typed text a new
+/// title block drops ([`Sheet::set_title_block`]).
+fn apply(cmd: &str, sheet: &mut Sheet, p: &Value) -> Result<Vec<String>> {
     if let Some(name) = p.get("name") {
         sheet.name = name.as_str().ok_or_else(|| bad(cmd, "`name` must be text"))?.to_string();
     }
@@ -122,18 +142,40 @@ fn apply(cmd: &str, sheet: &mut Sheet, p: &Value) -> Result<()> {
         sheet.sheet.orientation =
             serde_json::from_value::<Orientation>(orientation.clone()).map_err(|_| bad(cmd, "`orientation` is landscape or portrait"))?;
     }
+    let lost = match p.get("title_block") {
+        None => Vec::new(),
+        Some(Value::Null) => sheet.set_title_block(None),
+        Some(Value::String(name)) if name == "built-in" => sheet.set_title_block(Some(title_block::default_block())),
+        Some(Value::String(name)) if name == "compact" => sheet.set_title_block(Some(title_block::compact_block())),
+        Some(block) => {
+            let block = serde_json::from_value::<TitleBlock>(block.clone()).map_err(|e| bad(cmd, format!("`title_block`: {e}")))?;
+            sheet.set_title_block(Some(block))
+        }
+    };
+    match p.get("title_block_overrides") {
+        None => {}
+        Some(Value::Null) => sheet.title_block_overrides.clear(),
+        Some(Value::Object(cells)) => {
+            for (cell, text) in cells {
+                match text {
+                    Value::Null => sheet.title_block_overrides.remove(cell),
+                    Value::String(text) => sheet.title_block_overrides.insert(cell.clone(), text.clone()),
+                    _ => return Err(bad(cmd, format!("`title_block_overrides.{cell}` is text or null"))),
+                };
+            }
+        }
+        Some(_) => return Err(bad(cmd, "`title_block_overrides` is {cell: text or null} or null")),
+    }
     if p.get("dpi").is_some() {
         sheet.dpi = num(p, "dpi").ok_or_else(|| bad(cmd, "`dpi` must be a number"))?;
     }
-    match p.get("documents") {
+    match p.get("line_group") {
         None => {}
-        Some(Value::Null) => sheet.documents = None,
-        Some(documents) => {
-            let source = str_(documents, "source").and_then(ids::decode).ok_or_else(|| bad(cmd, "`documents.source` must be a source's id"))?;
-            let component =
-                documents.get("component").map_or(Some(0), Value::as_u64).ok_or_else(|| bad(cmd, "`documents.component` must be a component id"))?;
-            sheet.documents = Some(SheetComponent { source, component });
-        }
+        Some(Value::Null) => sheet.line_group = None,
+        Some(group) => sheet.line_group = Some(super::drawing::line_group(cmd, group)?),
+    }
+    if let Some(documents) = documents(cmd, p)? {
+        sheet.documents = documents;
     }
     if let Some(excluded) = p.get("excluded") {
         // An object of the two flags: anything else (a mistyped key) would change nothing unseen.
@@ -146,39 +188,66 @@ fn apply(cmd: &str, sheet: &mut Sheet, p: &Value) -> Result<()> {
         };
         sheet.excluded = Excluded { count: flag("count", sheet.excluded.count)?, print: flag("print", sheet.excluded.print)? };
     }
+    Ok(lost)
+}
+
+/// `p`'s `documents`: `None` when not given, else the component the sheet documents, or none.
+fn documents(cmd: &str, p: &Value) -> Result<Option<Option<SheetComponent>>> {
+    let Some(documents) = p.get("documents").filter(|documents| !documents.is_null()) else {
+        return Ok(p.get("documents").map(|_| None));
+    };
+    let source = str_(documents, "source").and_then(ids::decode).ok_or_else(|| bad(cmd, "`documents.source` must be a source's id"))?;
+    let component =
+        documents.get("component").map_or(Some(0), Value::as_u64).ok_or_else(|| bad(cmd, "`documents.component` must be a component id"))?;
+    Ok(Some(Some(SheetComponent { source, component })))
+}
+
+/// Refuses `p`'s `documents` when its design can't be read ([`Session::drawn`]): the sheet's title
+/// block would read another design's fields.
+fn check_documents(s: &Session, cmd: &str, p: &Value) -> Result<()> {
+    if let Some(Some(documents)) = documents(cmd, p)? {
+        let source = documents.source;
+        s.drawn(s.drawing(cmd)?, source).map_err(|why| bad(cmd, format!("it documents source {}: {why}", ids::encode(source))))?;
+    }
     Ok(())
 }
 
 fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "drawing.sheet.add";
+    check_documents(s, cmd, p)?;
     let record = s.drawing(cmd)?.clone();
     let id = record.allocate_id(&mut s.ids).map_err(|e| bad(cmd, e.to_string()))?;
     s.edit_drawing(cmd, |d| {
         let after = if p.get("after").is_some() { sheet_at(cmd, d, p, "after")? } else { d.sheets.len().saturating_sub(1) };
         let model = d.sheets.get(after).ok_or_else(|| bad(cmd, "the drawing has no sheet to follow"))?;
         let free = (d.sheets.len() + 1..).map(|n| format!("Sheet {n}")).find(|name| d.sheets.iter().all(|s| s.name != *name)).unwrap_or_default();
-        let mut sheet = Sheet { id, name: free, documents: None, excluded: Excluded::default(), ..(**model).clone() };
+        let mut sheet =
+            Sheet { id, name: free, documents: None, excluded: Excluded::default(), title_block_overrides: BTreeMap::new(), ..(**model).clone() };
         apply(cmd, &mut sheet, p)?;
         d.sheets.insert(after + 1, Arc::new(sheet));
         Ok(())
     })?;
-    answer(s, cmd, Some(id), Vec::new())
+    answer(s, cmd, Some(id), Vec::new(), Vec::new())
 }
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "drawing.sheet.set";
-    let (id, paper) = s.edit_drawing(cmd, |d| {
+    check_documents(s, cmd, p)?;
+    let (id, room, lost) = s.edit_drawing(cmd, |d| {
         let at = sheet_at(cmd, d, p, "sheet")?;
         let sheet = Arc::make_mut(d.sheets.get_mut(at).ok_or_else(|| bad(cmd, "no such sheet"))?);
-        let was = sheet.sheet;
-        apply(cmd, sheet, p)?;
-        Ok((sheet.id, sheet.sheet != was))
+        let was = (sheet.sheet, sheet.title_block.clone());
+        let lost = apply(cmd, sheet, p)?;
+        let changed = (sheet.id, (sheet.sheet, sheet.title_block.clone()) != was, lost);
+        // A logo goes with the block that showed it.
+        d.drop_unused_images();
+        Ok(changed)
     })?;
-    // Only a change of paper moves the drawing space; each view measured once.
+    // Only a change of paper or block changes the room views have; each view measured once.
     let d = s.drawing(cmd)?;
-    let on: Vec<u64> = if paper { d.on_sheet(id).views } else { Vec::new() };
+    let on: Vec<u64> = if room { d.on_sheet(id).views } else { Vec::new() };
     let outside = super::drawing_view::outside_results(crate::drawing_view::outside(s, d, &on, cmd)?);
-    answer(s, cmd, None, outside)
+    answer(s, cmd, None, outside, lost)
 }
 
 fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
@@ -204,16 +273,23 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
         d.sheets = sheets;
         Ok(())
     })?;
-    answer(s, cmd, None, Vec::new())
+    answer(s, cmd, None, Vec::new(), Vec::new())
+}
+
+/// Whether `p` asks for what is in the way to go too: `contents: "delete"`, refused otherwise with
+/// `what` goes.
+pub(super) fn contents_delete(cmd: &str, p: &Value, what: &str) -> Result<bool> {
+    match p.get("contents") {
+        None => Ok(false),
+        Some(v) if v.as_str() == Some("delete") => Ok(true),
+        Some(_) => Err(bad(cmd, format!("`contents` is delete: {what}"))),
+    }
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "drawing.sheet.delete";
-    let with_contents = match p.get("contents") {
-        None => false,
-        Some(v) if v.as_str() == Some("delete") => true,
-        Some(_) => return Err(bad(cmd, "`contents` is delete: the sheet goes with everything on it")),
-    };
+    let with_contents = contents_delete(cmd, p, "the sheet goes with everything on it")?;
+    let editing = s.active_sheet_sketch.clone();
     s.edit_drawing(cmd, |d| {
         let at = sheet_at(cmd, d, p, "sheet")?;
         if d.sheets.len() <= 1 {
@@ -221,29 +297,32 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let Some(sheet) = d.sheets.get(at).cloned() else { return Ok(()) };
         let on = d.on_sheet(sheet.id);
+        if editing.as_ref().is_some_and(|entry| entry.goes_with(d.id, &on)) {
+            return Err(bad(cmd, "finish or cancel the sheet sketch before deleting its sheet"));
+        }
         if !on.is_empty() && !with_contents {
             let what = listed(&on);
             return Err(bad(cmd, format!("sheet `{}` has {what} on it: give `\"contents\": \"delete\"` to delete them with it", sheet.name)));
         }
-        // Nothing on another sheet goes with it: a view there projected from one of its views would
+        // Nothing on another sheet goes with it: a view there projected or cut from one of its views would
         // be left without its parent.
         let elsewhere: Vec<u64> = d
             .views
             .iter()
-            .filter(|v| v.sheet != sheet.id && matches!(v.kind, ViewKind::Projected { parent, .. } if on.views.binary_search(&parent).is_ok()))
+            .filter(|v| v.sheet != sheet.id && v.kind.parent().is_some_and(|parent| on.views.binary_search(&parent).is_ok()))
             .map(|v| v.id)
             .collect();
         if !elsewhere.is_empty() {
             let views = named(&elsewhere);
             return Err(bad(
                 cmd,
-                format!("sheet `{}`'s views have views projected from them on other sheets ({views}): move or delete those first", sheet.name),
+                format!("sheet `{}`'s views have views projected or cut from them on other sheets ({views}): move or delete those first", sheet.name),
             ));
         }
         d.remove_sheet(sheet.id);
         Ok(())
     })?;
-    answer(s, cmd, None, Vec::new())
+    answer(s, cmd, None, Vec::new(), Vec::new())
 }
 
 #[cfg(test)]

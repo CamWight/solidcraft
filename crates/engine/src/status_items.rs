@@ -90,6 +90,14 @@ pub struct StatusItems {
     pub items: Vec<StatusItem>,
 }
 
+impl StatusItem {
+    /// Capability independent of a window's presentation preferences. `has_key` retains
+    /// the existing read-only legend contract; live details also include settings/findings.
+    pub fn has_details(&self) -> bool {
+        !matches!(self.setting, StatusSetting::Environment)
+    }
+}
+
 impl Session {
     /// Whether shading and Continuity share one slot (the default). This is session
     /// configuration, never design data; SDK clients may choose the legacy independent policy.
@@ -115,7 +123,7 @@ impl Session {
         self.single_surface_analysis = single;
         let shading = self.analysis.is_some();
         let continuity = !self.continuity.is_empty();
-        let section = self.section.is_some();
+        let section = !self.section.is_empty();
         self.status_activation.retain(|source| match source {
             StatusId::SurfaceAnalysis => shading,
             StatusId::Continuity => continuity,
@@ -131,12 +139,12 @@ impl Session {
             let active = match id {
                 StatusId::SurfaceAnalysis => self.analysis.is_some() || (single && !self.continuity.is_empty()),
                 StatusId::Continuity => !self.continuity.is_empty(),
-                StatusId::Section => self.section.is_some(),
+                StatusId::Section => !self.section.is_empty(),
             };
             self.status_slot(id, active);
         }
         if self.status_items() != before {
-            self.revision += 1;
+            self.refresh_display();
         }
     }
 
@@ -198,11 +206,11 @@ impl Session {
         let analysis = analysis.map(|(command, setting, has_key)| item(StatusId::SurfaceAnalysis, command, setting, has_key));
         let continuity = (!self.single_surface_analysis && !self.continuity.is_empty())
             .then(|| item(StatusId::Continuity, "inspect.continuity", StatusSetting::Continuity { edge_count: self.continuity.len() }, false));
-        let section = self.section.map(|(origin, normal)| {
+        let section = self.section.first().map(|plane| {
             item(
                 StatusId::Section,
                 "inspect.section",
-                StatusSetting::Section { origin_mm: origin.into(), normal: normal.into(), hatch: self.section_hatch },
+                StatusSetting::Section { origin_mm: plane.origin.into(), normal: plane.normal.into(), hatch: self.section_hatch },
                 false,
             )
         });

@@ -1,7 +1,9 @@
 use serde_json::json;
+use solidcraft_geom::paper::line::LineGroup;
 
 use super::*;
 use crate::cmd::drawing_view::tests::three_views;
+use crate::drawing_scene::tests::in_the_model;
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
     s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"))
@@ -60,6 +62,35 @@ fn a_new_sheet_takes_the_paper_of_the_sheet_it_follows() {
     let id = run(&mut s, "drawing.sheet.add", told)["sheet"].clone();
     let added = sheets(&s).into_iter().find(|sheet| json!(ids::encode(sheet.id)) == id).unwrap();
     assert!(added.documents.is_some() && added.excluded.print && !added.excluded.count);
+}
+
+/// A sheet sets a line group of its own for its views, or `null` follows the drawing's again, each
+/// one undo step; anything but a name of ISO 128's series is refused.
+#[test]
+fn a_sheet_sets_its_own_line_group_or_follows_the_drawing() {
+    let mut s = drawing_session();
+    let steps = s.undo.len();
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "line_group": "1"}));
+    assert_eq!((sheets(&s)[0].line_group, s.undo.len()), (Some(LineGroup::Mm1), steps + 1));
+    assert_eq!(run(&mut s, "drawing.inspect", json!({}))["sheets"][0]["line_group"], "1");
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "line_group": null}));
+    assert_eq!((sheets(&s)[0].line_group, s.undo.len()), (None, steps + 2));
+    for bad in [json!("0.6"), json!(1), json!("Mm1"), json!([])] {
+        let why = refused(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "line_group": bad}));
+        assert!(why.ends_with("`line_group` must be one of 0.25, 0.35, 0.5, 0.7, 1, 1.4 or 2"), "{bad}: {why}");
+    }
+}
+
+/// A new sheet takes the line group of the sheet it follows, unless told another or none.
+#[test]
+fn a_new_sheet_takes_the_line_group_of_the_sheet_it_follows() {
+    let mut s = drawing_session();
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "line_group": "0.35"}));
+    run(&mut s, "drawing.sheet.add", json!({}));
+    run(&mut s, "drawing.sheet.add", json!({"line_group": "2"}));
+    run(&mut s, "drawing.sheet.add", json!({"line_group": null}));
+    let groups: Vec<Option<LineGroup>> = sheets(&s).iter().map(|sheet| sheet.line_group).collect();
+    assert_eq!(groups, [Some(LineGroup::Mm0_35), Some(LineGroup::Mm0_35), Some(LineGroup::Mm2), None]);
 }
 
 /// A sheet's id comes from the session's id source: two sessions seeded alike and run alike give
@@ -211,4 +242,204 @@ fn a_sheet_with_views_on_it_goes_only_with_them() {
     assert_eq!(d.views.iter().map(|v| v.id).collect::<Vec<_>>(), every, "with its views");
     // An empty sheet goes without being asked twice.
     run(&mut s, "drawing.sheet.delete", json!({"sheet": second}));
+}
+
+/// A 180 x 54 mm block of two cells, as a command takes it: the title, and the projection symbol.
+fn block() -> Value {
+    json!({
+        "size_mm": [180.0, 54.0], "outline_line_mm": 0.7, "cell_line_mm": 0.35,
+        "cells": [
+            {"name": "title", "rect_mm": [-180.0, 0.0, -30.0, 54.0], "label": {"text": "Title", "cap_mm": 2.5},
+             "kind": {"text": {"content": [{"field": {"source": "component", "key": "name"}}], "cap_mm": 5.0}}},
+            {"name": "projection", "rect_mm": [-30.0, 0.0, 0.0, 54.0], "label": {"text": "Projection", "cap_mm": 2.5}, "kind": "projection_symbol"},
+        ],
+    })
+}
+
+/// A sheet's title block by command: given, listed by `drawing.inspect`, taken by a new sheet from
+/// the one it follows, taken away with `null`, and the built-in one put back by name. A block or a
+/// paper the sheet can't hold is refused, with the drawing unchanged and no undo step.
+#[test]
+fn a_sheets_title_block_by_command() {
+    let mut s = drawing_session();
+    let steps = s.undo.len();
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": block()}));
+    let given: TitleBlock = serde_json::from_value(block()).unwrap();
+    assert_eq!(sheets(&s)[0].title_block.as_ref(), Some(&given));
+    let inspected = run(&mut s, "drawing.inspect", json!({}));
+    assert_eq!(inspected["sheets"][0]["title_block"], serde_json::to_value(&given).unwrap());
+    run(&mut s, "drawing.sheet.add", json!({}));
+    assert_eq!(sheets(&s)[1].title_block.as_ref(), Some(&given), "a new sheet takes it");
+    assert_eq!(s.undo.len(), steps + 2);
+    // A5 portrait's drawing border is 128 mm wide; the block is 180.
+    let unchanged = |s: &mut Session, p: Value, why: &str| {
+        let (before, steps) = (s.drawing("test").unwrap().clone(), s.undo.len());
+        let refusal = refused(s, "drawing.sheet.set", p);
+        assert!(refusal.contains(why), "{refusal}");
+        assert_eq!((s.drawing("test").unwrap(), s.undo.len()), (&before, steps));
+    };
+    let fits = "a title block fits inside the drawing border";
+    unchanged(&mut s, json!({"sheet": "Sheet 1", "size": {"standard": "a5"}, "orientation": "portrait"}), fits);
+    let mut wide = block();
+    wide["size_mm"] = json!([400.5, 54.0]);
+    unchanged(&mut s, json!({"sheet": "Sheet 1", "title_block": wide}), fits);
+    let mut unknown = block();
+    unknown["colour"] = json!("red");
+    unchanged(&mut s, json!({"sheet": "Sheet 1", "title_block": unknown}), "unknown field `colour`");
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 2", "title_block": null}));
+    assert_eq!((sheets(&s)[0].title_block.is_some(), sheets(&s)[1].title_block.is_some()), (true, false));
+    // The built-in block comes back by name.
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 2", "title_block": "built-in"}));
+    assert_eq!(sheets(&s)[1].title_block, Some(solidcraft_geom::title_block::default_block()));
+    // So does the older, compact one (#20126).
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 2", "title_block": "compact"}));
+    assert_eq!(sheets(&s)[1].title_block, Some(solidcraft_geom::title_block::compact_block()));
+}
+
+/// A view a new block covers is listed with the ones the drawing space leaves out, and nothing
+/// moves; a block clear of every view lists none.
+#[test]
+fn a_new_block_lists_the_views_it_covers() {
+    let (mut s, [_, right, top]) = three_views();
+    let views = s.drawing("test").unwrap().views.clone();
+    let tall = |height: f64| {
+        let mut b = block();
+        b["size_mm"] = json!([180.0, height]);
+        for cell in b["cells"].as_array_mut().unwrap() {
+            cell["rect_mm"][3] = json!(height);
+        }
+        b
+    };
+    // An empty list is left out of the reply.
+    let listed = |r: &Value| r["outside"].as_array().into_iter().flatten().map(|v| v["view"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let clear = run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": tall(30.0)}));
+    assert_eq!(listed(&clear), Vec::<String>::new(), "{clear}");
+    let covered = run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": tall(250.0)}));
+    assert!(listed(&covered).contains(&ids::encode(right)) && listed(&covered).contains(&ids::encode(top)), "{covered}");
+    assert_eq!(s.drawing("test").unwrap().views, views, "nothing moves");
+    let unchanged = run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "dpi": 600}));
+    assert_eq!(listed(&unchanged), Vec::<String>::new(), "only a change of paper or block lists them");
+}
+
+/// The cells `drawing.inspect` lists for the first sheet, by name: their text, and the value an
+/// override hides.
+fn cells(s: &mut Session) -> BTreeMap<String, (String, Option<String>)> {
+    let inspected = run(s, "drawing.inspect", json!({}));
+    let text = |v: &Value| v.as_str().map(str::to_string);
+    let cells = inspected["sheets"][0]["title_block_cells"].as_array().unwrap().clone();
+    cells.iter().map(|c| (text(&c["name"]).unwrap(), (text(&c["text"]).unwrap(), text(&c["value"])))).collect()
+}
+
+/// The built-in block has ISO 7200's cells (#20121). The scale follows the sheet's base view, the language
+/// the drawing's and the revision the newest revision row; the document type is the kind of drawing,
+/// and the status and the department start empty. Each takes typed text like any cell, and typing the
+/// value it has back follows it again.
+#[test]
+fn the_title_block_has_the_iso_7200_cells() {
+    let (mut s, _) = three_views();
+    let shown = cells(&mut s);
+    let own = |name: &str| shown.get(name).unwrap_or_else(|| panic!("no cell {name}")).clone();
+    assert_eq!(own("scale"), ("1:2".into(), None));
+    assert_eq!(own("language"), ("EN".into(), None));
+    assert_eq!(own("document_type").0, solidcraft_doc::drawing::template::PART_TYPE);
+    assert_eq!((own("document_status").0.as_str(), own("department").0.as_str(), own("revision").0.as_str()), ("", "", ""));
+    run(&mut s, "drawing.revision.add", json!({"set": {"revision": "B"}}));
+    assert_eq!(cells(&mut s)["revision"].0, "B");
+    for (cell, text) in [
+        ("scale", "NTS"),
+        ("document_type", "Fabrication drawing"),
+        ("document_status", "Released"),
+        ("language", "DE"),
+        ("revision", "C"),
+        ("department", "Sheet metal"),
+    ] {
+        run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {cell: text}}));
+        assert_eq!(cells(&mut s)[cell].0, text, "{cell}");
+    }
+    assert_eq!(cells(&mut s)["scale"], ("NTS".to_string(), Some("1:2".to_string())), "the value it hides follows the views");
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": null}));
+    assert_eq!(cells(&mut s)["scale"], ("1:2".to_string(), None));
+    // Hostile text: long, empty and multi-script text is typed, never a panic.
+    for text in ["x".repeat(4000), String::new(), "\u{202e}Ünïcode 図面 \u{1f600}".to_string()] {
+        let reply = s.execute("drawing.sheet.set", &json!({"sheet": "Sheet 1", "title_block_overrides": {"department": text}}));
+        assert!(reply.is_ok() || reply.is_err());
+        run(&mut s, "drawing.inspect", json!({}));
+    }
+}
+
+/// The built-in block's cells read the model: the sheet's component, a steel block 100 x 50 x 10
+/// (50,000 mm³ at 7.85 g/cm³: 392.5 g), holding a steel gauge of 10 mm (7.85 g) that counts until
+/// it is a reference. A property taken away shows nothing. An override shows its text and the value
+/// it hides, which follows the model; a new block keeps only the overrides of its text cells, and
+/// one naming a cell that shows no text, or a field its source doesn't have, is refused.
+#[test]
+fn a_title_blocks_cells_read_the_model() {
+    let mut s = Session::default();
+    let component = run(&mut s, "component.create", json!({"name": "Block"}))["component"].clone();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 50, "height": 10, "body_name": "Block"}));
+    run(&mut s, "component.create", json!({"name": "Gauge", "parent": "Block"}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [0, 80, 0], "body_name": "Gauge"}));
+    run(&mut s, "component.activate", json!({"component": 0}));
+    for body in ["Block", "Gauge"] {
+        run(&mut s, "material.assign", json!({"bodies": [body], "material": "Steel"}));
+    }
+    let properties = json!({"component": "Block", "part_number": "BLK-1", "properties": {"finish": "Zinc plated"}});
+    run(&mut s, "component.metadata.set", properties);
+    run(&mut s, "drawing.create", json!({}));
+    let source = ids::encode(s.drawing("test").unwrap().sources[0].id);
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "documents": {"source": source, "component": component}}));
+    let shown = |s: &mut Session, names: &[&str]| {
+        let cells = cells(s);
+        names.iter().map(|name| cells[*name].0.clone()).collect::<Vec<_>>()
+    };
+    let read = ["title", "identification_number", "material", "finish", "mass", "sheet", "general_tolerances", "legal_owner"];
+    // The design places components, so its general tolerances are the assembly's note; with no number
+    // of its own, the drawing is numbered by the component's name.
+    let expected = ["Block", "Block", "Steel", "Zinc plated", "0.40 kg", "1/1", solidcraft_doc::drawing::template::ASSEMBLY_NOTE, ""];
+    assert_eq!(shown(&mut s, &read), expected);
+    in_the_model(&mut s, "component.metadata.set", json!({"component": "Gauge", "bom_type": "reference"}));
+    in_the_model(&mut s, "component.metadata.set", json!({"component": "Block", "properties": {"finish": null}}));
+    assert_eq!(shown(&mut s, &["mass", "finish"]), ["0.39 kg", ""]);
+    // An override, and the value under it moving on.
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"material": "See note 3"}}));
+    assert_eq!(cells(&mut s)["material"], ("See note 3".to_string(), Some("Steel".to_string())));
+    in_the_model(&mut s, "material.assign", json!({"bodies": ["Block"], "material": "Aluminum"}));
+    assert_eq!(cells(&mut s)["material"], ("See note 3".to_string(), Some("Aluminum".to_string())));
+    let steps = s.undo.len();
+    for (overrides, why) in [
+        (json!({"projection": "x"}), "no text cell `projection` to override"),
+        (json!({"material": 3}), "`title_block_overrides.material` is text or null"),
+        (json!("See note 3"), "`title_block_overrides` is {cell: text or null} or null"),
+    ] {
+        let refusal = refused(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": overrides}));
+        assert!(refusal.contains(why), "{refusal}");
+    }
+    let mut weight = serde_json::to_value(solidcraft_geom::title_block::default_block()).unwrap();
+    weight["cells"][8]["kind"]["text"]["content"] = json!([{"field": {"source": "component", "key": "weight"}}]);
+    let refusal = refused(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": weight}));
+    assert!(refusal.contains("cell `mass`: the component has no field `weight`"), "{refusal}");
+    assert_eq!(s.undo.len(), steps, "nothing refused changed the drawing");
+    // A new block keeps the overrides of the text cells it still has; a cell set to null drops its
+    // own, and null drops them all.
+    let overrides = |s: &Session| sheets(s)[0].title_block_overrides.clone();
+    let title = json!({"sheet": "Sheet 1", "title_block_overrides": {"title": "Bracket, left"}});
+    run(&mut s, "drawing.sheet.set", title.clone());
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": block()}));
+    assert_eq!(overrides(&s), BTreeMap::from([("title".to_string(), "Bracket, left".to_string())]));
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"title": null}}));
+    assert!(overrides(&s).is_empty());
+    run(&mut s, "drawing.sheet.set", title.clone());
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": null}));
+    assert!(overrides(&s).is_empty());
+    // A new block without that text cell drops its typed text, and the reply names the cell.
+    run(&mut s, "drawing.sheet.set", title);
+    let mut renamed = serde_json::to_value(solidcraft_geom::title_block::default_block()).unwrap();
+    for cell in renamed["cells"].as_array_mut().unwrap().iter_mut().filter(|cell| cell["name"] == "title") {
+        cell["name"] = json!("heading");
+    }
+    let reply = run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": renamed}));
+    assert_eq!(reply["lost"], json!(["title"]));
+    assert!(overrides(&s).is_empty());
+    let reply = run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": block()}));
+    assert!(reply.get("lost").is_none(), "nothing typed, nothing lost: {reply}");
 }
