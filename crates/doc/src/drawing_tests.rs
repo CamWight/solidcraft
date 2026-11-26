@@ -56,7 +56,7 @@ pub(crate) fn plate() -> Drawing {
     let (assembly, bolt_sheet) = (d.sheets[0].id, d.sheets[1].id);
     let mut add = |d: &mut Drawing, sheet, kind, place, settings, reference_shown_percent| {
         let id = d.allocate_id(&mut id_source).unwrap();
-        d.add_views([Arc::new(View { id, sheet, kind, place, settings, reference_shown_percent, label: None })]);
+        d.add_views([Arc::new(View { id, sheet, kind, place, settings, reference_shown_percent, centre_marks: None, label: None })]);
         id
     };
     let half = ViewOverrides { scale: Some("1:2".parse().unwrap()), ..ViewOverrides::default() };
@@ -1212,6 +1212,38 @@ fn a_newer_drawing_leaves_out_a_view_and_its_dependents() {
     assert_eq!(file(&read(&again).unwrap()), again);
 }
 
+/// A family table lists its source's configurations, so a newer drawing whose source this build
+/// can't read leaves the table out with it, as it does a parts list; a general table refers to no
+/// source and stays. Saving keeps both as they were.
+#[test]
+fn a_newer_drawing_leaves_out_a_family_table_with_its_source() {
+    use table::{Family, General, Kind, Place, SheetTable};
+
+    let mut drawing = plate();
+    let sheet = drawing.sheets[0].id;
+    drawing.sources.push(Source { id: 900, path: Some("parts/bolt.sc".into()) });
+    let family = Kind::Family(Family { of: SheetComponent { source: 900, component: 0 } });
+    let general = Kind::General(General::default());
+    drawing.tables.add([
+        Arc::new(SheetTable { id: 61, sheet, table: family.default_table(), place: Place::At([10.0, 20.0]), kind: family }),
+        Arc::new(SheetTable { id: 62, sheet, table: general.default_table(), place: Place::At([10.0, 60.0]), kind: general }),
+    ]);
+    let mut saved = file(&drawing);
+    assert!(read(&saved).is_ok(), "{}", refusal(&saved));
+    let bolt = json!(ids::encode(900));
+    saved["sources"].as_array_mut().unwrap().iter_mut().find(|s| s["id"] == bolt).unwrap()["future_digest"] = json!("ab");
+    saved["format"] = json!(DRAWING.format_string(DRAWING.current() + 1));
+
+    let opened = read(&saved).unwrap();
+    assert!(opened.tables.by_id(61).is_none(), "the family table goes with its source");
+    assert!(opened.tables.by_id(62).is_some(), "the general table has no source to lose");
+    let notice = &opened.newer_file.as_ref().unwrap().not_understood;
+    assert!(notice.iter().any(|entry| entry.starts_with("table")), "{notice:?}");
+    let again = file(&opened);
+    assert_eq!(again["tables"], saved["tables"]);
+    assert!(again["sources"].as_array().unwrap().iter().any(|s| s["id"] == bolt && s["future_digest"] == "ab"), "{}", again["sources"]);
+}
+
 #[test]
 fn a_newer_revision_row_and_its_tag_round_trip_with_the_readable_rows() {
     let mut saved = file(&bare());
@@ -2305,6 +2337,7 @@ fn sheet_sketch_unsupported_equations_and_centerlines_are_refused_before_solving
                 end: "1".into(),
                 tolerance: 0.01,
                 variable_unit: solidcraft_sketch::VariableUnit::Number,
+                radians_trig: false,
             });
             "equations"
         };

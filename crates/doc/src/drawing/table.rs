@@ -32,7 +32,7 @@ use super::{Drawing, SheetComponent, require};
 use crate::assembly::BomType;
 use crate::bom::{self, Bom, Group, Mass, Quantity, Request, View};
 use crate::config::Column as ConfigColumn;
-use crate::display_units::{NumberFormat, format_length, format_number};
+use crate::display_units::{NumberFormat, format_length, format_number, format_value};
 use crate::{DocError, Document, Result, expr, ids};
 
 /// The most tables a drawing may have.
@@ -188,6 +188,11 @@ impl PartsList {
                 ("count", row.count.to_string()),
             ];
             fields.extend(values.map(|(key, value)| (key.to_string(), value)));
+            // A column named `finish` (a list starts without one; the editor adds it) shows the part's
+            // finish; without one the free property of that name (already in `fields`) shows, as it always did.
+            if !row.finish.is_empty() {
+                fields.insert("finish".to_string(), row.finish.clone());
+            }
             // In one of the row it is listed under, as a list reads; `count` has them all.
             let quantity = match row.quantity {
                 Quantity::Count => Some(row.each.to_string()),
@@ -291,13 +296,18 @@ impl Family {
 }
 
 /// A parameter's value as a table prints it, with two decimals: a length in `units`, as a parts
-/// list's lengths are, an angle in degrees, a number as it is.
+/// list's lengths are, an angle in degrees, a number as it is, and a mass, an area or a volume in
+/// the unit a design in `units` shows it in ([`expr::unit_for_design`]: `kg`, `in²`, `mm³`).
 fn shown(value: expr::Value, units: &str) -> Option<String> {
     let number = |x: f64| format_number(x, 2, &NumberFormat::default()).ok().map(|shown| shown.text);
     match value.kind()? {
         expr::Kind::Length => Some(format_length(value.v, units, 2)),
         expr::Kind::Angle => number(value.v.to_degrees()).map(|n| format!("{n}°")),
         expr::Kind::Unitless => number(value.v),
+        kind @ (expr::Kind::Mass | expr::Kind::Area | expr::Kind::Volume) => {
+            let unit = expr::unit_for_design(kind, units);
+            format_value(value.v, kind, &unit, 2, &NumberFormat::default()).ok().map(|shown| format!("{} {unit}", shown.text))
+        }
     }
 }
 

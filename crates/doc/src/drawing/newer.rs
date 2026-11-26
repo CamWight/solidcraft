@@ -180,7 +180,8 @@ impl NewerDrawing {
         plan.read(value, "tables", "table", super::table::MAX_TABLES, |table: SheetTable| {
             let source = match table.kind {
                 Kind::PartsList(list) => Some(list.of.source),
-                Kind::Revision => None,
+                Kind::Family(family) => Some(family.of.source),
+                Kind::Revision | Kind::General(_) => None,
             };
             [Some(table.sheet), source]
         })?;
