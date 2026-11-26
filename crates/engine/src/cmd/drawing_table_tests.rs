@@ -718,7 +718,7 @@ fn a_family_table_lists_the_designs_configurations() {
     // The words in its cells, as the sheet sets them.
     let record = d.tables.by_id(id).unwrap();
     let placed = crate::drawing_table_paper::place(&s, &d, record, drawing, &PaperFonts::new(&d.font, &d.language, true)).ok().unwrap();
-    let cell = |row: &solidcraft_geom::table::RowLayout, at: usize| row.cells[at].lines[0].text.clone();
+    let cell = |row: &solidcraft_doc::drawing::table_layout::RowLayout, at: usize| row.cells[at].lines[0].text.clone();
     assert_eq!(cell(&placed.layout.heading, 1), "WIDTH");
     assert_eq!(
         placed.layout.rows.iter().map(|row| (cell(row, 0), cell(row, 1))).collect::<Vec<_>>(),
@@ -792,7 +792,8 @@ fn shown(s: &Session, table: u64) -> Vec<Vec<String>> {
     let d = s.drawing("test").unwrap().clone();
     let record = d.tables.by_id(table).unwrap();
     let placed = place(s, &d, record, space(s), &PaperFonts::new(&d.font, &d.language, true)).ok().unwrap();
-    let words = |cell: &solidcraft_geom::table::CellLayout| cell.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join(" ");
+    let words =
+        |cell: &solidcraft_doc::drawing::table_layout::CellLayout| cell.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join(" ");
     placed.layout.rows.iter().map(|row| row.cells.iter().map(words).collect()).collect()
 }
 
@@ -917,7 +918,7 @@ fn hostile_tables_are_refused_with_nothing_changed() {
     assert!(refused(&mut s, EDIT, json!({"table": revisions, "set": {"general": {}}})).contains("general table"));
     let general = ids::encode(id_of(&run(&mut s, ADD, json!({"sheet": sheet, "kind": "general", "set": {"general": {"rows": [{"a": "x"}]}}}))));
     let long_key: Value = Value::Object([("k".repeat(257), json!("x"))].into_iter().collect());
-    let many: Vec<Value> = (0..=solidcraft_geom::table::MAX_ROWS).map(|_| json!({})).collect();
+    let many: Vec<Value> = (0..=solidcraft_doc::drawing::table_layout::MAX_ROWS).map(|_| json!({})).collect();
     for bad in [
         json!({"rows": [{"a": ""}]}),
         json!({"rows": [{"a": "x".repeat(4097)}]}),
