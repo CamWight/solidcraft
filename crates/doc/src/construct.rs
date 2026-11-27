@@ -928,50 +928,15 @@ pub fn model_axis_in(doc: Option<&Document>, st: &ModelState, g: &GeoRef, compon
     }
 }
 
-/// What a plane through `line` alone is square to at 0 degrees (#17274): for a sketch line, the
-/// plane its sketch lies on, found again on each evaluation; for a straight body edge (a line in
-/// the body's record, the exact curve), the flat face it bounds whose outward normal faces up
-/// most: the largest z, as Chamfer's first face, then y, then x where those tie (Chamfer leaves a
-/// tie to the kernel's face order), the first of equal ones. The face is kept by its persistent
-/// name, at the picked point. A curved edge, an edge that bounds no flat face (or none with a
-/// name) and a 3D sketch line have no such plane: they ask for a plane to be picked as well.
-pub fn default_line_reference(st: &ModelState, line: &GeoRef) -> Result<GeoRef> {
-    match line {
-        GeoRef::SketchCurve { sketch, curve } => {
-            let ss = st.sketch(*sketch).ok_or_else(|| DocError::Unknown(format!("sketch {sketch}")))?;
-            if ss.sketch.wires.iter().any(|w| w.id == *curve) {
-                return Err(bad("a 3D sketch line has no sketch plane: pick a plane as well"));
-            }
-            Ok(GeoRef::SketchPlane { sketch: *sketch })
-        }
-        GeoRef::Edge { at, name } => {
-            let (b, i, _) = edge_pick(st, *at, name)?;
-            let rec = b.body.record();
-            let edge = rec.edges.get(i).filter(|e| matches!(e.curve, solidcore_record::brep::Curve::Line { .. }));
-            let edge = edge.ok_or_else(|| bad("the edge is curved: pick a plane as well"))?;
-            let flat = edge.uses.iter().filter_map(|u| match kernel::face_surface(&b.body, u.face as usize) {
-                Some(FaceSurface::Plane { normal, .. }) => Some((u.face as usize, *normal)),
-                _ => None,
-            });
-            let (fi, _) = flat
-                .fold(None, |best: Option<(usize, Vec3)>, (fi, n)| match best {
-                    Some((_, m)) if !faces_up_more(n, m) => best,
-                    _ => Some((fi, n)),
-                })
-                .ok_or_else(|| bad("the edge bounds no flat face: pick a plane as well"))?;
-            // The picked point lies on both faces of the edge, so only the name tells them apart.
-            let name = crate::naming::face_names(b).get(fi).filter(|n| !n.is_empty()).cloned();
-            let name = name.ok_or_else(|| bad("the flat face beside the edge has no name to follow: pick a plane as well"))?;
-            Ok(GeoRef::Face { at: *at, name: Some(name) })
-        }
-        _ => Err(bad("pick a straight edge or a sketch line")),
+/// What a plane through the sketch line `line` alone is square to at 0 degrees (#17274): the plane
+/// its sketch lies on, found again on each evaluation. A 3D sketch line has no such plane.
+pub fn sketch_line_plane(st: &ModelState, line: &GeoRef) -> Result<GeoRef> {
+    let GeoRef::SketchCurve { sketch, curve } = line else { return Err(bad("pick a sketch line")) };
+    let ss = st.sketch(*sketch).ok_or_else(|| DocError::Unknown(format!("sketch {sketch}")))?;
+    if ss.sketch.wires.iter().any(|w| w.id == *curve) {
+        return Err(bad("a 3D sketch line has no sketch plane: pick a plane as well"));
     }
-}
-
-/// Does `a` face up more than `b`: a larger z, then y, then x (within 1e-9, as [`canonical_dir`]
-/// compares)?
-fn faces_up_more(a: Vec3, b: Vec3) -> bool {
-    [(a.z, b.z), (a.y, b.y), (a.x, b.x)].into_iter().find(|(p, q)| (p - q).abs() > 1e-9).is_some_and(|(p, q)| p > q)
+    Ok(GeoRef::SketchPlane { sketch: *sketch })
 }
 
 /// `d` or `-d`, whichever has its largest component (the first of equal ones) positive: how
@@ -1652,8 +1617,8 @@ impl PointDef {
 }
 
 impl PlaneRef {
-    /// Plane at Angle from one line (#17274): the plane through `line`, turned by `angle` from the
-    /// plane through it square to `reference` (the line's sketch, or the flat face beside an edge).
+    /// Plane at Angle from one sketch line (#17274): the plane through `line`, turned by `angle`
+    /// from the plane through it square to `reference` (the line's sketch).
     /// `axis_origin` and `axis_dir` are the line where it was picked. [`PlaneRef::one_line`] reads
     /// this shape back, so the command that builds it and the window that edits it agree.
     pub fn from_one_line(reference: GeoRef, line: GeoRef, axis_origin: crate::PointExpr, axis_dir: Vec3, angle: crate::Expr) -> PlaneRef {

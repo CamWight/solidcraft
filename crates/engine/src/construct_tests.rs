@@ -1716,8 +1716,8 @@ fn plane_axis_and_point_build_with_the_first_method_that_takes_the_references() 
     assert_eq!(s.doc.features.len(), features - 1);
 }
 
-/// #17274: Plane with one line and an angle builds a Plane at Angle through the line, square to
-/// its sketch (or the flat face it bounds) at 0 degrees.
+/// #17274: Plane with one sketch line and an angle builds a Plane at Angle through the line, square
+/// to its sketch at 0 degrees. A body edge and an angle build one through the edge too (#20233).
 #[test]
 fn plane_at_angle_from_one_pick_builds_through_construct_plane_with_an_angle() {
     let mut s = part();
@@ -1727,11 +1727,11 @@ fn plane_at_angle_from_one_pick_builds_through_construct_plane_with_an_angle() {
     // A quarter turn from square to the sketch: the sketch's own plane.
     let flat = plane(&s, "Flat");
     assert!(parallel(flat.normal(), Vec3::Z) && on_plane(&flat, Vec3::new(7.0, 3.0, 0.0)), "{flat:?}");
-    // The box's top front edge, square to the top face at 0 degrees.
+    // The box's top front edge: the plane holds the edge.
     let made = run(&mut s, "construct.plane", json!({"refs": [{"edge": [20, 0, 20]}], "with": {"angle": 0, "name": "Fore"}}));
     assert_eq!(made["method"], "construct.plane.at_angle", "{made}");
-    let front = plane(&s, "Fore");
-    assert!(parallel(front.normal(), Vec3::Y) && on_plane(&front, Vec3::new(5.0, 0.0, 20.0)), "{front:?}");
+    let fore = plane(&s, "Fore");
+    assert!(on_plane(&fore, Vec3::new(5.0, 0.0, 20.0)) && on_plane(&fore, Vec3::new(35.0, 0.0, 20.0)), "{fore:?}");
     // Without an angle, one line is still a plane along the path.
     let made = run(&mut s, "construct.plane", json!({"refs": [{"sketch": sketch, "curve": "l"}], "with": {"name": "Along"}}));
     assert_eq!(made["method"], "construct.plane.along_path", "{made}");

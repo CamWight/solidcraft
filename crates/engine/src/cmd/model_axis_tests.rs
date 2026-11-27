@@ -289,71 +289,11 @@ fn tall_box() -> Session {
     s
 }
 
-fn named_plane(s: &Session, name: &str) -> Plane {
-    construction_planes(s).into_iter().find(|p| p.1 == name).map(|p| p.2).unwrap_or_else(|| panic!("no plane {name}"))
-}
-
-/// #17274: Plane at Angle from one straight body edge, with no base: at 0 degrees it is square to
-/// the flat face the edge bounds that faces up most, and the saved base names that face.
+/// #17274: with no base, a sketch `axis` must be a line of a flat sketch; anything else, the options
+/// that need a base, and a face or world axis alone are refused in plain words and leave the
+/// design as it was.
 #[test]
-fn plane_at_angle_from_one_box_edge_is_square_to_the_face_facing_up_most() {
-    let mut s = tall_box();
-    // The top front edge (y = 0, z = 20) bounds the top (+Z) and the front (-Y): the top wins.
-    run(&mut s, "construct.plane.at_angle", json!({"axis": {"edge": [20, 0, 20]}, "angle": 0, "name": "Upper"}));
-    let top = named_plane(&s, "Upper");
-    assert!(top.normal().cross(Vec3::Y).len() < 1e-9 && top.height(Vec3::new(3.0, 0.0, 20.0)).abs() < 1e-9, "{top:?}");
-    let top_face = solidcraft_doc::naming::face_names_at(&s.world_state().unwrap(), &[Vec3::new(20.0, 15.0, 20.0)]).remove(0);
-    let feature = s.doc.find_feature("Upper").unwrap();
-    let solidcraft_doc::FeatureKind::ConstructionPlane { plane: solidcraft_doc::PlaneRef::AtAngle { base, line, .. } } = &feature.kind else {
-        panic!("{:?}", feature.kind)
-    };
-    use solidcraft_doc::construct::GeoRef;
-    let solidcraft_doc::PlaneRef::Perpendicular { plane: face, line: through } = base.as_ref() else { panic!("{base:?}") };
-    assert!(matches!(face.as_ref(), GeoRef::Face { name: Some(n), .. } if *n == top_face), "{face:?} names {top_face}");
-    assert!(matches!(through.as_ref(), GeoRef::Edge { name: Some(_), .. }) && line.as_deref() == Some(through.as_ref()), "{through:?} {line:?}");
-    // A quarter turn lays it on the top face.
-    run(&mut s, "construct.plane.at_angle", json!({"axis": {"edge": [20, 0, 20]}, "angle": "90 deg", "name": "Lid"}));
-    let lid = named_plane(&s, "Lid");
-    assert!(lid.normal().cross(Vec3::Z).len() < 1e-9 && lid.height(Vec3::new(9.0, 9.0, 20.0)).abs() < 1e-9, "{lid:?}");
-    // The bottom front edge bounds the bottom (-Z) and the front (-Y): the front faces up more.
-    run(&mut s, "construct.plane.at_angle", json!({"axis": {"edge": [20, 0, 0]}, "angle": 0, "name": "Floor"}));
-    let floor = named_plane(&s, "Floor");
-    assert!(floor.normal().cross(Vec3::Z).len() < 1e-9 && floor.height(Vec3::new(3.0, 7.0, 0.0)).abs() < 1e-9, "{floor:?}");
-}
-
-/// #17274: a plane from one box edge follows the edge when the box gets taller, and keeps it after
-/// a save and an open. The front and back top edges run opposite ways round the top face; both
-/// turn the plane the same way (right hand about +X), whichever way each runs.
-#[test]
-fn plane_at_angle_from_one_edge_follows_the_box_and_keeps_its_turn_when_the_edge_runs_the_other_way() {
-    let mut s = tall_box();
-    run(&mut s, "construct.plane.at_angle", json!({"axis": {"edge": [20, 0, 20]}, "angle": "30 deg", "name": "Fore"}));
-    run(&mut s, "construct.plane.at_angle", json!({"axis": {"edge": [20, 30, 20]}, "angle": "30 deg", "name": "Aft"}));
-    let (c, n) = (30_f64.to_radians().cos(), 30_f64.to_radians().sin());
-    let turned = |s: &Session, z: f64| {
-        let errors: Vec<String> = s.model.results.iter().filter_map(|r| r.error.clone()).collect();
-        assert!(errors.is_empty(), "{errors:?}");
-        for (name, y) in [("Fore", 0.0), ("Aft", 30.0)] {
-            let p = named_plane(s, name);
-            assert!(p.normal().cross(Vec3::new(0.0, c, n)).len() < 1e-9, "{name}: {p:?}");
-            assert!(p.height(Vec3::new(0.0, y, z)).abs() < 1e-9 && p.height(Vec3::new(40.0, y, z)).abs() < 1e-9, "{name} through its edge: {p:?}");
-        }
-    };
-    turned(&s, 20.0);
-    run(&mut s, "parameters.change", json!({"name": "h", "expression": "50 mm"}));
-    turned(&s, 50.0);
-    let mut reopened = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
-    reopened.refresh();
-    turned(&reopened, 50.0);
-    run(&mut reopened, "parameters.change", json!({"name": "h", "expression": "35 mm"}));
-    turned(&reopened, 35.0);
-}
-
-/// #17274: with no base, `axis` must be a straight edge that bounds a flat face, or a line of a
-/// flat sketch; anything else, and the options that need a base, are refused in plain words and
-/// leave the design as it was.
-#[test]
-fn plane_at_angle_from_one_pick_refuses_seams_curves_wires_and_faces() {
+fn plane_at_angle_from_one_sketch_line_refuses_arcs_wires_faces_and_options_that_need_a_base() {
     let mut s = shaft();
     let flat = run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Flat"}))["sketch"].as_u64().unwrap();
     let arc = run(&mut s, "sketch.arc.center_point", json!({"center": [0, 0], "start": [10, 0], "end": [0, 10]}))["curves"][0]
@@ -366,18 +306,11 @@ fn plane_at_angle_from_one_pick_refuses_seams_curves_wires_and_faces() {
     run(&mut s, "sketch.options", json!({"sketch_3d": true}));
     let wire = run(&mut s, "sketch.line3d", json!({"points": [[0, 0, 0], [0, 0, 30]]}))["curves"][0].as_str().unwrap().to_string();
     run(&mut s, "sketch.finish", json!({}));
-    // The shaft's seam: a straight edge between its side and itself, with no flat face.
-    let shaft_body = s.model.state().body("Shaft").unwrap().body.clone();
-    let mesh = shaft_body.mesh(&solidcraft_kernel::MeshTolerance::chord(0.06)).unwrap();
-    let seam = mesh.edges.iter().zip(&mesh.seams).find(|(_, seam)| **seam).unwrap().0[0];
     let before = s.doc.to_json();
     for (p, says) in [
-        (json!({"axis": {"edge": [seam.x, seam.y, 5]}, "angle": 10}), "pick a plane as well"),
-        // The shaft's top rim: a curved edge.
-        (json!({"axis": {"edge": [45, 0, 10]}, "angle": 10}), "pick a plane as well"),
         // A face, a world axis, a 3D sketch line, a sketch arc and a curve that isn't there.
-        (json!({"axis": {"face": [45, 0, 5]}, "angle": 10}), "straight edge or a sketch line"),
-        (json!({"axis": "X", "angle": 10}), "straight edge or a sketch line"),
+        (json!({"axis": {"face": [45, 0, 5]}, "angle": 10}), "`base` is required"),
+        (json!({"axis": "X", "angle": 10}), "`base` is required"),
         (json!({"axis": {"sketch": wire_sketch, "curve": wire}, "angle": 10}), "3D sketch line"),
         (json!({"axis": {"sketch": flat, "curve": arc}, "angle": 10}), "not a line"),
         (json!({"axis": {"sketch": flat, "curve": "nope"}, "angle": 10}), "nope"),

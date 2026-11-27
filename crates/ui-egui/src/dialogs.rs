@@ -9406,38 +9406,42 @@ fn sketch_point_at(app: &SolveApp, sketch: u64, at: Vec3) -> Option<String> {
         .map(|(_, p)| p.id.clone())
 }
 
-/// Whether a Plane at Angle dialog builds from one line (#17274): no plane is picked, so the
-/// straight edge or sketch line in Axis places the plane by itself. Only a new plane, or one saved
-/// from one line: a plane saved from a plane and an axis whose plane is gone keeps asking for a
-/// plane, so Edit Feature never turns it into another kind of plane.
-pub(crate) fn one_line_angle_plane(s: &Session, d: &Dialog) -> bool {
+/// Whether a Plane at Angle dialog builds from one sketch line (#17274): no plane is picked, so
+/// the sketch line in Axis places the plane by itself. (A body edge alone is the AnglePlane arm's
+/// own `edge_only` form, #20233.) Only a new plane, or one saved from one sketch line: a plane
+/// saved from a plane and an axis whose plane is gone never turns into this kind of plane.
+fn one_line_angle_plane(s: &Session, d: &Dialog) -> bool {
+    let saved_from_one_line =
+        |id: u64| s.doc.feature(id).is_some_and(|f| matches!(&f.kind, FeatureKind::ConstructionPlane { plane } if plane.one_line().is_some()));
     matches!(d.kind, Kind::AnglePlane { .. })
         && sels(d, 0).is_empty()
-        && d.editing.is_none_or(|(id, _)| {
-            s.doc.feature(id).is_some_and(|f| matches!(&f.kind, FeatureKind::ConstructionPlane { plane } if plane.one_line().is_some()))
-        })
+        && match (sels(d, 1).first(), d.editing) {
+            (Some(Sel::SketchCurve { .. }), None) => true,
+            // Edit Feature: a new sketch line, or the saved one it can't show, only for a plane
+            // saved from one sketch line.
+            (Some(Sel::SketchCurve { .. }) | None, Some((id, _))) => saved_from_one_line(id),
+            _ => false,
+        }
 }
 
-/// Plane at Angle from one line (#17274). The plane goes through the straight edge or sketch line
-/// and, at 0 degrees, is square to the line's sketch, or to the flat face beside the edge that faces
-/// up most. The command reads the exact edge, so it decides what is straight.
+/// Plane at Angle from one sketch line (#17274). The plane goes through the line and, at 0
+/// degrees, is square to the line's sketch. The command reads the line, so it decides what is
+/// straight.
 fn angle_plane_from_line(app: &SolveApp, d: &Dialog, direction_only: bool) -> Result<(&'static str, Value), String> {
-    let alone = "pick a plane, or a straight edge or sketch line alone";
     if direction_only {
         return Err("pick a plane: Use axis direction only projects the axis onto it".into());
     }
     let line = match sels(d, 1).first() {
-        // A circular edge or round face has an axis but no line to go through.
-        Some(round) if round_axis(&app.session, round).is_some() => return Err(alone.into()),
-        Some(pick @ (Sel::Edge { .. } | Sel::SketchCurve { .. })) => construct_ref(app, pick)?,
-        Some(_) => return Err(alone.into()),
+        // A sketch circle or arc has an axis but no line to go through.
+        Some(round) if round_axis(&app.session, round).is_some() => return Err("pick a plane, or a sketch line alone".into()),
+        Some(pick) => construct_ref(app, pick)?,
         // Edit Feature keeps a saved line it can't show until a new pick replaces it.
         None => d
             .extra
             .get("axis")
-            .filter(|axis| axis.get("type").and_then(Value::as_str).is_some_and(|t| t == "edge" || t == "sketch_curve"))
+            .filter(|axis| axis.get("type").and_then(Value::as_str) == Some("sketch_curve"))
             .cloned()
-            .ok_or("select a plane, or a straight edge or sketch line, first")?,
+            .ok_or("select a plane, or a sketch line, first")?,
     };
     Ok(("construct.plane.at_angle", json!({"axis": line})))
 }
@@ -11861,7 +11865,7 @@ mod awaiting_selection_tests {
         h.step(&serde_json::json!({"key":"Enter"})).unwrap();
         h.frames(2);
         let d = h.app.dialog.as_ref().expect("the dialog stays open");
-        assert_eq!(d.error.as_deref(), Some("select a plane, or a straight edge or sketch line, first"));
+        assert_eq!(d.error.as_deref(), Some("select a plane first"));
         assert!(crate::scenario::handle_at("dialog:create_issue").is_none(), "no Create Issue for a missing pick");
     }
 

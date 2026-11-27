@@ -4564,10 +4564,11 @@ fn plane_offset(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn plane_angle(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "construct.plane.at_angle";
-    if p.get("base").is_none_or(Value::is_null) {
-        return plane_angle_from_line(s, p, cmd);
-    }
+    // A sketch line places the plane alone (#17274); a body edge alone is read below (#20233).
     if p.get("axis").is_some_and(super::construct::is_sketch_curve_ref) {
+        if p.get("base").is_none_or(Value::is_null) {
+            return plane_angle_from_line(s, p, cmd);
+        }
         return Err(bad(cmd, "a sketch line as `axis` places the plane alone, square to its sketch: leave out `base`"));
     }
     // The plane follows the edge, face or construction axis it turns about, or the length
@@ -4627,27 +4628,14 @@ fn plane_angle(s: &mut Session, p: &Value) -> Result<Value> {
     add_feature(s, p, FeatureKind::ConstructionPlane { plane: at_angle(base) })
 }
 
-/// Plane at Angle from one line, with no `base` (#17274): through `axis`, a straight edge or a
-/// sketch line, square at 0 degrees to the plane `default_line_reference` gives it (the line's
-/// sketch, or the flat face the edge bounds that faces up most), turned about the line by
-/// `angle`. Saved as a perpendicular plane through the line, turned about the line, so both
-/// follow it.
+/// Plane at Angle from one sketch line, with no `base` (#17274): through the line, square at 0
+/// degrees to the line's sketch (`sketch_line_plane`), turned about the line by `angle`. Saved as
+/// a perpendicular plane through the line, turned about the line, so both follow it.
 fn plane_angle_from_line(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
-    use solidcraft_doc::{PlaneRef, construct::GeoRef};
-    let not_a_line = || bad(cmd, "with no `base`, `axis` must be a straight edge or a sketch line: the plane goes through it");
     let found = |e: solidcraft_doc::DocError| bad(cmd, format!("`axis`: {e}"));
-    let axis = p.get("axis");
-    // An edge is read as every model axis is (`model_axis_param`); a sketch line as it is drawn now.
-    let (line, axis_origin, axis_dir) = match super::construct::model_axis_param(s, axis, cmd)? {
-        Some((g @ GeoRef::Edge { .. }, o, d)) => (g, o, d),
-        Some(_) => return Err(not_a_line()),
-        None if axis.is_some_and(super::construct::is_sketch_curve_ref) => {
-            let g = super::construct::geo(s, axis, cmd, "axis")?;
-            let (o, d) = solidcraft_doc::construct::model_axis_in(Some(&s.doc), &*s.world_state()?, &g, 0).map_err(found)?;
-            (g, o, d)
-        }
-        None => return Err(not_a_line()),
-    };
+    // The line as it is drawn now.
+    let line = super::construct::geo(s, p.get("axis"), cmd, "axis")?;
+    let (axis_origin, axis_dir) = solidcraft_doc::construct::model_axis_in(Some(&s.doc), &*s.world_state()?, &line, 0).map_err(found)?;
     for key in ["direction_only", "pivot"] {
         if p.get(key).is_some_and(|v| !v.is_null() && v != &Value::Bool(false)) {
             return Err(bad(cmd, format!("`{key}` needs `base`: a plane from one line turns about the line itself")));
@@ -4655,9 +4643,9 @@ fn plane_angle_from_line(s: &mut Session, p: &Value, cmd: &str) -> Result<Value>
     }
     let angle = req_expr(cmd, p, "angle")?;
     check_expr(s, &angle, Kind::Angle, cmd, "angle")?;
-    let reference = solidcraft_doc::construct::default_line_reference(&*s.world_state()?, &line).map_err(found)?;
+    let reference = solidcraft_doc::construct::sketch_line_plane(&*s.world_state()?, &line).map_err(found)?;
     let axis_origin = solidcraft_doc::point_expr(axis_origin);
-    let plane = PlaneRef::from_one_line(reference, line, axis_origin, axis_dir, angle);
+    let plane = solidcraft_doc::PlaneRef::from_one_line(reference, line, axis_origin, axis_dir, angle);
     add_feature(s, p, FeatureKind::ConstructionPlane { plane })
 }
 
