@@ -9410,7 +9410,7 @@ fn sketch_point_at(app: &SolveApp, sketch: u64, at: Vec3) -> Option<String> {
 /// the sketch line in Axis places the plane by itself. (A body edge alone is the AnglePlane arm's
 /// own `edge_only` form, #20233.) Only a new plane, or one saved from one sketch line: a plane
 /// saved from a plane and an axis whose plane is gone never turns into this kind of plane.
-fn one_line_angle_plane(s: &Session, d: &Dialog) -> bool {
+pub(crate) fn one_line_angle_plane(s: &Session, d: &Dialog) -> bool {
     let saved_from_one_line =
         |id: u64| s.doc.feature(id).is_some_and(|f| matches!(&f.kind, FeatureKind::ConstructionPlane { plane } if plane.one_line().is_some()));
     matches!(d.kind, Kind::AnglePlane { .. })

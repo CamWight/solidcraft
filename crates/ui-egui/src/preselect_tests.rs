@@ -4050,31 +4050,30 @@ fn plane_at_angle_from_one_sketch_line_applies_and_reopens_with_the_line() {
 
 /// With Plane empty, Plane at Angle asks for a plane, as guidance, when the axis is no sketch line or
 /// body edge, or when Use axis direction only is on with a sketch line (#17274). The Plane tool
-/// keeps choosing Plane Along Path for one edge, as the engine's `construct.plane` does without an
-/// angle.
+/// keeps choosing Plane Along Path for one sketch line, as the engine's `construct.plane` does
+/// without an angle.
 #[test]
 fn plane_at_angle_with_no_plane_asks_for_one_and_the_plane_tool_keeps_along_path() {
     let mut h = crate::scenario::Harness::new();
     h.app.home.open = false;
-    h.app.run("solid.box", json!({"length":40,"width":30,"height":20,"body_name":"Box"})).unwrap();
     let sketch = h.app.run("sketch.create", json!({"plane":"XY"})).unwrap()["sketch"].as_u64().unwrap();
     h.app.run("sketch.line", json!({"points":[[0,40],[30,40]],"ids":["hinge"]})).unwrap();
     h.app.run("sketch.finish", json!({})).unwrap();
     h.app.start("construct.plane.at_angle");
     h.frames(2);
-    let top_front = crate::dialogs::edge_sel(&h.app.session, Vec3::new(20.0, 0.0, 20.0)).expect("the top front edge");
+    let hinge = Sel::SketchCurve { id: "hinge".into(), sketch: Some(sketch) };
     let d = h.app.dialog.as_mut().unwrap();
     d.inputs[1].items = vec![Sel::Axis { name: "Y".into() }];
     let refusal = |h: &crate::scenario::Harness| apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).err();
     assert_eq!(refusal(&h).as_deref(), Some("select a plane first"));
     let d = h.app.dialog.as_mut().unwrap();
-    d.inputs[1].items = vec![Sel::SketchCurve { id: "hinge".into(), sketch: Some(sketch) }];
+    d.inputs[1].items = vec![hinge.clone()];
     if let Kind::AnglePlane { direction_only, .. } = &mut d.kind {
         *direction_only = true;
     }
     assert_eq!(refusal(&h).as_deref(), Some("pick a plane: Use axis direction only projects the axis onto it"));
     crate::dialogs::cancel(&mut h.app);
-    h.app.session.selection = vec![top_front];
+    h.app.session.selection = vec![hinge];
     h.app.start("construct.plane");
     h.frames(2);
     let d = h.app.dialog.as_ref().unwrap();
