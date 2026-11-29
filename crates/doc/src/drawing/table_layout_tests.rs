@@ -597,7 +597,7 @@ fn a_split_table_at_the_bottom_on_the_right_and_short() {
     let long = split(20, 3.0, Side::Left).layout(&rows(), Vec2::new(400.0, 280.0), &fixed).unwrap();
     let plain = table().layout(&rows(), Vec2::new(400.0, 280.0), &fixed).unwrap();
     assert_eq!((long.parts.len(), long.outline, &long.rows), (1, plain.outline, &plain.rows));
-    let none = Table { filter: Filter { only: Some(Only::Assemblies), text: vec![] }, ..split(1, 0.0, Side::Left) };
+    let none = Table { filter: Filter { only: Some(Only::Assemblies), ballooned: None, text: vec![] }, ..split(1, 0.0, Side::Left) };
     let alone = none.layout(&rows()[..2], Vec2::new(400.0, 280.0), &fixed).unwrap();
     assert_eq!((alone.parts.len(), alone.parts[0].rows.clone(), alone.rows.len()), (1, 0..0, 0));
 }
@@ -802,7 +802,7 @@ fn a_parts_list_sorts_within_each_level() {
     for row in assemblies.iter_mut().filter(|r| r.level == 0) {
         row.kind = RowKind::Assembly;
     }
-    let parts = Table { filter: Filter { only: Some(Only::Parts), text: vec![] }, ..by_name };
+    let parts = Table { filter: Filter { only: Some(Only::Parts), ballooned: None, text: vec![] }, ..by_name };
     assert_eq!(order_of(&parts, &assemblies), ["B.1", "A.2", "A.1", "C.2", "C.1.1"]);
 }
 

@@ -97,7 +97,8 @@ pub struct Family {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PartsList {
-    /// The component listed (0: the design).
+    /// The component listed (0: the design). Absent in a template, until its design is chosen.
+    #[serde(default = "unbound", skip_serializing_if = "is_unbound")]
     pub of: SheetComponent,
     #[serde(default, rename = "levels")]
     pub view: View,
@@ -109,6 +110,14 @@ pub struct PartsList {
     pub purchased_contents: bool,
     #[serde(default)]
     pub mass: MassFormat,
+}
+
+fn unbound() -> SheetComponent {
+    SheetComponent::UNBOUND
+}
+
+fn is_unbound(of: &SheetComponent) -> bool {
+    *of == SheetComponent::UNBOUND
 }
 
 /// How a parts list shows a mass.
@@ -485,7 +494,9 @@ impl Drawing {
         t.table.validate().map_err(|e| DocError::Invalid(e.to_string()))?;
         if let Some(of) = t.kind.of() {
             let named = || format!("it lists source {}, which the drawing doesn't have", ids::encode(of.source));
-            require(self.sources.iter().any(|s| s.id == of.source), named)?;
+            // A list placed before the drawing has a source waits unbound until one is added.
+            let unbound = self.sources.is_empty() && is_unbound(&of);
+            require(unbound || self.sources.iter().any(|s| s.id == of.source), named)?;
         }
         match &t.kind {
             Kind::PartsList(list) => {

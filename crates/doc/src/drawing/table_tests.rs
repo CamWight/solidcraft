@@ -420,10 +420,17 @@ fn configured() -> Document {
         ConfigColumn::Material("Body 1".into()),
         ConfigColumn::Suppress(99),
     ];
-    let row =
-        |name: &str, width: &str, hole: &str| ConfigRow { name: name.into(), cells: vec![width.into(), hole.into(), "Steel".into(), "false".into()] };
-    doc.configs.rows =
-        vec![row("Default", "20 mm", "5 mm"), row("Small", "10 mm", "3 mm"), row("Large", "9 mm", "8 mm"), row("Medium", "w * 2", "6 mm")];
+    let row = |id: u64, name: &str, width: &str, hole: &str| ConfigRow {
+        id,
+        name: name.into(),
+        cells: vec![width.into(), hole.into(), "Steel".into(), "false".into()],
+    };
+    doc.configs.rows = vec![
+        row(1, "Default", "20 mm", "5 mm"),
+        row(2, "Small", "10 mm", "3 mm"),
+        row(3, "Large", "9 mm", "8 mm"),
+        row(4, "Medium", "w * 2", "6 mm"),
+    ];
     doc.configs.active = Some("Large".into());
     doc
 }
@@ -476,14 +483,14 @@ fn a_family_tables_parameter_cells_read_their_values() {
     doc.set_param("w", "15 mm", None, None).unwrap();
     doc.set_param("width", "20 mm", None, None).unwrap();
     doc.configs.columns = vec![ConfigColumn::Param("width".into()), ConfigColumn::Material("Body".into())];
-    let row = |name: &str, width: &str| ConfigRow { name: name.into(), cells: vec![width.into(), "Steel".into()] };
+    let row = |id: u64, name: &str, width: &str| ConfigRow { id, name: name.into(), cells: vec![width.into(), "Steel".into()] };
     doc.configs.rows = vec![
-        row("Twice", "w * 2"),
-        row("Inch", "1 in"),
-        row("Ten", "10 mm"),
-        row("Nine", "9 mm"),
-        row("Loop", "width + 1"),
-        row("Unknown", "nope * 2"),
+        row(1, "Twice", "w * 2"),
+        row(2, "Inch", "1 in"),
+        row(3, "Ten", "10 mm"),
+        row(4, "Nine", "9 mm"),
+        row(5, "Loop", "width + 1"),
+        row(6, "Unknown", "nope * 2"),
     ];
     let rows = Family::rows(&doc, "mm");
     let width = |at: usize| (rows[at].fields["param:width"].clone(), rows[at].numbers.get("param:width").copied());
@@ -520,8 +527,8 @@ fn a_family_tables_parameter_cells_read_their_values() {
     doc.set_param("w", "3 mm", None, None).unwrap();
     doc.set_param("width", "20 mm", None, None).unwrap();
     doc.configs.columns = vec![ConfigColumn::Param("tilt".into()), ConfigColumn::Param("width".into())];
-    let row = |name: &str, tilt: &str, width: &str| ConfigRow { name: name.into(), cells: vec![tilt.into(), width.into()] };
-    doc.configs.rows = vec![row("Rad", "1 rad", "w * w"), row("Twice", "a * 2", "20 mm")];
+    let row = |id: u64, name: &str, tilt: &str, width: &str| ConfigRow { id, name: name.into(), cells: vec![tilt.into(), width.into()] };
+    doc.configs.rows = vec![row(1, "Rad", "1 rad", "w * w"), row(2, "Twice", "a * 2", "20 mm")];
     let rows = Family::rows(&doc, "mm");
     assert_eq!(rows[1].fields["param:tilt"], "30.00°");
     assert!((rows[1].numbers["param:tilt"] - 30f64.to_radians()).abs() < 1e-12, "{:?}", rows[1].numbers);
@@ -547,7 +554,7 @@ fn a_family_tables_mass_area_and_volume_cells_print_in_their_units() {
     doc.set_param("face", "w * w", Some("mm²"), None).unwrap();
     doc.set_param("block", "w * w * w", Some("mm³"), None).unwrap();
     doc.configs.columns = ["weight", "face", "block"].map(|n| ConfigColumn::Param(n.into())).into();
-    doc.configs.rows = vec![ConfigRow { name: "Twice".into(), cells: vec!["part * 2".into(), "w * w * 2".into(), "w * w * w * 2".into()] }];
+    doc.configs.rows = vec![ConfigRow { id: 1, name: "Twice".into(), cells: vec!["part * 2".into(), "w * w * 2".into(), "w * w * w * 2".into()] }];
     let rows = Family::rows(&doc, "mm");
     let cell = |key: &str| (rows[0].fields[key].clone(), rows[0].numbers.get(key).copied());
     assert_eq!(cell("param:weight"), ("0.10 kg".to_string(), Some(100.0)), "a mass in kilograms, its number in grams");
