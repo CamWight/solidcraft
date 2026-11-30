@@ -4617,6 +4617,29 @@ mod importers {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Pack Design carries the file an importer read as it is, under its own name, though it is
+    /// neither a design nor a STEP file: nothing in it is read as a design or followed, and the packed
+    /// design's link names that entry.
+    #[test]
+    fn a_pack_carries_an_importers_file_as_it_is() {
+        let (mut s, root) = installed("pack-linked", &[("smp", &["smp"], false)]);
+        let file = put(&root, "bracket.smp", &design());
+        s.execute("component.insert_design", &json!({"path": file, "name": "Bracket"})).unwrap();
+        // What the plugin reads next time, which no design reader takes.
+        let bytes = b"an smp file only its plugin reads".to_vec();
+        std::fs::write(&file, &bytes).unwrap();
+        s.execute("file.save", &json!({"path": root.join("files").join("case.solidcraft")})).unwrap();
+        let zip = root.join("files").join("out.zip");
+        let reply = s.execute("file.pack", &json!({"path": zip})).unwrap();
+        assert_eq!(reply["designs"][0]["entry"], "designs/bracket.smp", "{reply}");
+        assert_eq!((reply["designs"].as_array().map(Vec::len), &reply["deeper"], &reply["left_out"]), (Some(1), &json!([]), &json!([])), "{reply}");
+        let mut packed = Vec::new();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+        std::io::Read::read_to_end(&mut archive.by_name("designs/bracket.smp").unwrap(), &mut packed).unwrap();
+        assert_eq!(packed, bytes, "byte for byte");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// A batch goes on past a link whose plugin is turned off: that one is named in `failed` with
     /// what it needs and keeps its bodies, and the others are updated.
     #[test]
