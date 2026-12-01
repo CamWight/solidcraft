@@ -695,8 +695,9 @@ pub fn state_reason(s: &Session, view: &ResolvedView, failing: &[String]) -> Opt
 /// moves from where `own`, what the view itself shows ([`measured`]), places them ([`moved`]), or why
 /// it can't be drawn. Each is the view's own choice in another position ([`Choice::with_pose`]), so
 /// views drawing the same position share its copy, and an overlay of the view's own position moves
-/// nothing.
-pub fn overlays(sessions: &mut ViewSessions, view: &ResolvedView, own: &ShownSet) -> Vec<(Choice, std::result::Result<ShownSet, Unmeasured>)> {
+/// nothing. An overlay shows what its view shows ([`ShownSet::of_view`]), so a view that shows only
+/// what the design shows leaves the bodies the design hides out of its overlays too.
+pub fn overlays(sessions: &mut ViewSessions, view: &DrawnView, own: &ShownSet) -> Vec<(Choice, std::result::Result<ShownSet, Unmeasured>)> {
     let base = sessions.choice(view);
     let mut out = Vec::with_capacity(view.overlays.value.len());
     for pose in view.overlays.value.iter() {
