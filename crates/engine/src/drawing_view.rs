@@ -19,7 +19,6 @@ use std::sync::Arc;
 use solidcore_record::{Plane, Vec2};
 use solidcraft_doc::config::RowKey;
 use solidcraft_doc::drawing::cutting_line::SectionKind;
-use solidcraft_doc::drawing::dimension::Dimension;
 use solidcraft_doc::drawing::view::{Cut, ResolvedView, SetBy, View, ViewKind};
 use solidcraft_doc::drawing::{Drawing, Sheet};
 use solidcraft_doc::drawing_view::{Exploded, HiddenBody, Pose, Shows, StudyStep, ViewConfiguration};
@@ -1057,7 +1056,7 @@ pub fn on_sheet(s: &Session, drawing: &Drawing, id: u64, cmd: &str) -> Result<On
     on_sheet_from(&mut ViewSessions::new(s), drawing, id, cmd)
 }
 
-/// Where a saved view puts what it draws on its sheet ([`dimension_view_on_sheet`]).
+/// Where a saved view puts what it draws on its sheet ([`view_on_sheet`]).
 pub(crate) struct ViewOnSheet {
     /// The frame its records are laid out through, centred on the view.
     pub frame: ViewFrame,
@@ -1069,7 +1068,7 @@ pub(crate) struct ViewOnSheet {
     pub line_group: LineGroup,
 }
 
-/// Where the view of `dimension` puts what it draws on its sheet, as the sheet draws it: its frame,
+/// Where saved view `id` of `d` puts what it draws on its sheet, as the sheet draws it: its frame,
 /// centre, sheet size and line group, measured from where the design places its parts ([`on_sheet`];
 /// an occurrence move not captured yet is left out). A full section places what points at the model
 /// as any view does; the edges its cut makes have no model references (#13046).
@@ -1077,9 +1076,9 @@ pub(crate) struct ViewOnSheet {
 /// [`crate::drawing_scene::NOT_DRAWN`]. A view that draws no model edges, a flat
 /// pattern view ([`no_model_edges`]), has no place for what points at the model
 /// ([`crate::drawing_scene::NO_PLACE`]).
-pub(crate) fn dimension_view_on_sheet(s: &Session, d: &Drawing, dimension: &Dimension, cmd: &str) -> std::result::Result<ViewOnSheet, &'static str> {
+/// What a dimension, a note or anything else placed through a view's frame reads.
+pub(crate) fn view_on_sheet(s: &Session, d: &Drawing, id: u64, cmd: &str) -> std::result::Result<ViewOnSheet, &'static str> {
     use crate::drawing_scene::{NO_PLACE, NOT_DRAWN, designed};
-    let id = dimension.view;
     let copy = (!s.pending_moves.is_empty()).then(|| designed(s));
     let s = copy.as_ref().unwrap_or(s);
     let view = d.resolve_view(id).map_err(|_| NOT_DRAWN)?;

@@ -4542,7 +4542,7 @@ fn nothing_on_a_flat_pattern_view_points_at_the_model() {
         Ok(())
     })
     .unwrap();
-    // Inspect and a drag place it through the view's one rule (`on_its_sheet`): no place there either.
+    // Inspect and a drag place it through the view's one rule (`view_on_sheet`): no place there either.
     let on_flat = json!({"dimension": ids::encode(dimension)});
     let read = run(&mut s, "drawing.dimension.inspect", on_flat.clone());
     assert_eq!((read.get("layout"), &read["layout_why"]), (None, &json!(crate::drawing_scene::NO_PLACE)), "{read}");
