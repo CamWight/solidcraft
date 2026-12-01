@@ -954,7 +954,8 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
         MenuRow::Sheet(sheet_id) => {
             let Some(sheet) = drawing.sheets.iter().find(|sheet| sheet.id == sheet_id) else { return };
             let [up, down] = SHEET_MOVES.map(|(id, label, end, step)| {
-                Item::action(id, app.tr_by_id(label), "reorder").off_because(step_order(&drawing, sheet_id, step).is_none().then(|| app.tr_by_id(end).into()))
+                Item::action(id, app.tr_by_id(label), "reorder")
+                    .off_because(step_order(&drawing, sheet_id, step).is_none().then(|| app.tr_by_id(end).into()))
             });
             vec![
                 Item::heading(&sheet.name),
