@@ -49,6 +49,7 @@ use solidcraft_engine::geom::paper::{Clip, Dashes, Item, ObjectKind, Scene};
 use solidcraft_engine::geom::pixel_grid::{GridWindow, PixelGrid};
 use solidcraft_engine::geom::prelude::*;
 use solidcraft_engine::geom::{Aabb2, Region2Geom, Seg2Geom};
+use solidcraft_kernel::planar::StrokeRun;
 use solidcraft_viewport::Camera;
 
 use crate::SolveApp;
@@ -1161,12 +1162,16 @@ pub(crate) enum Mark {
         closed: bool,
         width_mm: f64,
         bounds: Aabb2,
+        /// The line cut at its sharp turns, once, in paper millimetres.
+        runs: Vec<StrokeRun>,
     },
     /// Triangles, and the outlines they fill, stroked a hair wide so their edges are smooth.
     Fill {
         triangles: Vec<[Vec2; 3]>,
         outlines: Vec<Vec<Vec2>>,
         bounds: Aabb2,
+        /// Each outline cut at its sharp turns, once.
+        outline_runs: Vec<Vec<StrokeRun>>,
     },
     /// A picture: its pixels from [`PictureTextures`] over `rect` at `opacity`, else its frame. Only
     /// what lies `within` (the sheet, inside its object's clip's box) is drawn, and inside `clip`'s
@@ -1273,15 +1278,14 @@ impl Marks {
                 continue;
             }
             match mark {
-                Mark::Line { points, closed, width_mm, bounds } => {
+                Mark::Line { width_mm, bounds, runs, .. } => {
                     if !bounds.inflated(*width_mm).meets(&visible) {
                         continue;
                     }
                     let width = ((width_mm * at.scale) as f32).max(hair);
-                    let points: Vec<Pos2> = points.iter().map(|p| at.screen(*p)).collect();
-                    round_line(painter, &points, *closed, Stroke::new(width, ink));
+                    paint_runs(painter, at, runs, Stroke::new(width, ink));
                 }
-                Mark::Fill { triangles, outlines, bounds } => {
+                Mark::Fill { triangles, bounds, outline_runs, .. } => {
                     if !bounds.meets(&visible) {
                         continue;
                     }
@@ -1292,9 +1296,8 @@ impl Marks {
                         }
                         mesh.add_triangle(base, base + 1, base + 2);
                     }
-                    for outline in outlines {
-                        let points: Vec<Pos2> = outline.iter().map(|p| at.screen(*p)).collect();
-                        round_line(painter, &points, true, Stroke::new(hair * 0.5, ink));
+                    for runs in outline_runs {
+                        paint_runs(painter, at, runs, Stroke::new(hair * 0.5, ink));
                     }
                 }
                 Mark::Picture { source, rect, opacity, clip, within } => {
@@ -1360,6 +1363,29 @@ fn round_line(painter: &egui::Painter, points: &[Pos2], closed: bool, stroke: St
     let r = stroke.width / 2.0;
     let on_screen = |p: &[f64; 2]| pos2(p[0] as f32, p[1] as f32);
     for run in &runs {
+        let piece: Vec<Pos2> = run.points.iter().map(on_screen).collect();
+        if run.closed {
+            painter.add(egui::Shape::closed_line(piece, stroke));
+            continue;
+        }
+        if let Some(start) = piece.first() {
+            painter.circle_filled(*start, r, stroke.color);
+        }
+        if piece.len() > 1 {
+            painter.add(egui::Shape::line(piece, stroke));
+        }
+    }
+    if let Some(end) = runs.last().filter(|run| !run.closed && run.points.len() > 1).and_then(|run| run.points.last()) {
+        painter.circle_filled(on_screen(end), r, stroke.color);
+    }
+}
+
+/// [`round_line`] for runs cut ahead of time, in paper millimetres.
+fn paint_runs(painter: &egui::Painter, at: &OnScreen, runs: &[StrokeRun], stroke: Stroke) {
+    PROBE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let r = stroke.width / 2.0;
+    let on_screen = |p: &[f64; 2]| at.screen(Vec2::new(p[0], p[1]));
+    for run in runs {
         let piece: Vec<Pos2> = run.points.iter().map(on_screen).collect();
         if run.closed {
             painter.add(egui::Shape::closed_line(piece, stroke));
@@ -1655,7 +1681,17 @@ fn bounds_of(points: &[Vec2]) -> Aabb2 {
 
 fn line(points: Vec<Vec2>, closed: bool, width_mm: f64) -> Mark {
     let bounds = bounds_of(&points);
-    Mark::Line { points, closed, width_mm, bounds }
+    let runs = runs_of(&points, closed);
+    Mark::Line { points, closed, width_mm, bounds, runs }
+}
+
+/// Points of a line closer than this are one point, in paper millimetres.
+const SAME_POINT_MM: f64 = 1e-6;
+
+/// `points` cut into the runs [`round_line`] strokes, in paper millimetres.
+fn runs_of(points: &[Vec2], closed: bool) -> Vec<StrokeRun> {
+    let points: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
+    solidcraft_kernel::planar::stroke_runs(&points, closed, SAME_POINT_MM, SMOOTH_TURN_COS)
 }
 
 /// `path`'s pieces as one polyline within `tol`, its points taken from `budget`.
@@ -1739,7 +1775,8 @@ fn fill(loops: &[Loop2], tol: f64, budget: &mut usize) -> Result<Option<Mark>, F
     for outline in &outlines {
         bounds = bounds.union(&bounds_of(outline));
     }
-    Ok(Some(Mark::Fill { triangles, outlines, bounds }))
+    let outline_runs = outlines.iter().map(|o| runs_of(o, true)).collect();
+    Ok(Some(Mark::Fill { triangles, outlines, bounds, outline_runs }))
 }
 
 #[cfg(test)]
