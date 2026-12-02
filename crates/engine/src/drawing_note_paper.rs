@@ -43,8 +43,10 @@ pub fn note_group(note: &Note, text: &str, tips: &[Vec2], line_mm: f64, letterin
             continue;
         };
         let points = leader_points(*tip, &drawn);
-        // Its arrowhead points at its tip from the next point, as the arrowhead is placed.
-        layout.arrows.extend(points.get(1).and_then(|next| (*tip - *next).normalized()).map(|dir| (*tip, dir)));
+        // Its arrowhead points at its tip from the next point, as the arrowhead is placed: the kernel's
+        // unit direction between the two.
+        let dir = points.get(1).and_then(|next| solidcraft_kernel::planar::unit_between((*next).into(), (*tip).into()));
+        layout.arrows.extend(dir.map(|dir| (*tip, Vec2::from(dir))));
         layout.lines.push((LineRole::Leader, points));
         items.extend(drawn);
     }

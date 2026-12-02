@@ -4558,6 +4558,9 @@ fn nothing_on_a_flat_pattern_view_points_at_the_model() {
     let note = |id: u64| built.notes.iter().find(|one| one.note == id).unwrap();
     assert_eq!((note(noted).view, note(noted).drawn, note(noted).why.as_deref()), (Some(flat), false, Some(crate::drawing_scene::NO_PLACE)));
     assert_eq!((note(plain).drawn, note(plain).why.as_deref()), (true, None));
+    // Inspect answers as the sheet draws: the note with no leader has its layout on the flat view.
+    let read = run(&mut s, "drawing.note.inspect", json!({"note": ids::encode(plain)}));
+    assert!(read.get("layout_why").is_none() && read["layout"]["text_box"].is_array(), "{read}");
     let [balloon] = built.balloons.as_slice() else { panic!("one balloon: {:?}", built.balloons) };
     assert_eq!((balloon.view, balloon.drawn, balloon.why.as_deref()), (flat, false, Some(crate::drawing_scene::NO_PLACE)));
 }
