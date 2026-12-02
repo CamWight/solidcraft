@@ -32,6 +32,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+// PROBE (drawing-lag repro, local): round_line calls and the sheet paint's time in the last frame.
+static PROBE_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PROBE_LAST_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PROBE_LAST_PAINT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 use egui::{Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
 use solidcore_record::{Loop2, Region2, Seg2, Vec2};
@@ -707,7 +712,11 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let visible = at.visible(canvas);
     let page = &app.drawing_workspace.page;
     if let Some(marks) = &page.marks {
+        let probe_start = std::time::Instant::now();
+        PROBE_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
         marks.paint(&painter, &at, visible, ink, ppp as f32, &page.pictures);
+        PROBE_LAST_CALLS.store(PROBE_CALLS.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
+        PROBE_LAST_PAINT_US.store(probe_start.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
     }
     crate::scenario::publish_rect("sheet:paper", sheet_rect);
     if app.drawing_workspace.page_view != 0 {
@@ -864,6 +873,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         "paper": hex(paper),
         "ink": hex(ink),
         "generation": view.generation,
+        "probe": json!({"round_line_calls": PROBE_LAST_CALLS.load(std::sync::atomic::Ordering::Relaxed), "paint_us": PROBE_LAST_PAINT_US.load(std::sync::atomic::Ordering::Relaxed)}),
         "views": states,
         "waiting_views": first_lines.iter().copied().map(encode).collect::<Vec<_>>(),
         "pictures": app.drawing_workspace.page.pictures.inspect(),
@@ -1335,6 +1345,7 @@ const SAME_POINT_PX: f64 = 1e-3;
 /// drawn in the runs the kernel cuts it into at each sharper turn, with a disc one width across at
 /// the ends of every run. A line that closes without a sharp turn is one loop with no ends.
 fn round_line(painter: &egui::Painter, points: &[Pos2], closed: bool, stroke: Stroke) {
+    PROBE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let points: Vec<[f64; 2]> = points.iter().map(|p| [f64::from(p.x), f64::from(p.y)]).collect();
     let runs = solidcraft_kernel::planar::stroke_runs(&points, closed, SAME_POINT_PX, SMOOTH_TURN_COS);
     let r = stroke.width / 2.0;
