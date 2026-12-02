@@ -902,6 +902,22 @@ pub fn preview_scene(s: &Session, params: &Value) -> Result<Scene> {
     alone_on_sheet(&copy, &d, dimension, &r).map(|(.., scene)| scene).map_err(|why| bad(ADD, why.unwrap_or_else(|| NO_PLACE.to_string())))
 }
 
+/// The dimension a `drawing.dimension.edit` would leave, alone on its sheet, with nothing changed:
+/// a text drag's preview, laid out as the edit on release places it (the add's is [`preview_scene`]).
+pub fn edit_preview_scene(s: &Session, params: &Value) -> Result<Scene> {
+    let request: EditParams = crate::schema::read(EDIT, params)?;
+    let id = request.dimension.0;
+    let mut copy = s.scratch();
+    edit(&mut copy, params)?;
+    let d = copy.drawing(EDIT)?.clone();
+    let dimension = d.dimension(id).ok_or_else(|| no_dimension(EDIT, id))?;
+    let resolved = crate::drawing_view::ViewSessions::new(&copy)
+        .read_on(&d, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions)
+        .map_err(|e| bad(EDIT, e.to_string()))?;
+    let r = resolved.into_iter().next().ok_or_else(|| bad(EDIT, "the dimension wasn't read"))?;
+    alone_on_sheet(&copy, &d, dimension, &r).map(|(.., scene)| scene).map_err(|why| bad(EDIT, why.unwrap_or_else(|| NO_PLACE.to_string())))
+}
+
 /// How a command's answer says where a reference stands with the model: the status's word, why
 /// it failed, is lost or can't be measured, and the candidates when several things match or the
 /// leads when it is lost. Balloons say it the same way.

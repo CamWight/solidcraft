@@ -1026,6 +1026,8 @@ struct Drag {
     items: Vec<(Dragged, Vec2)>,
     depth: usize,
     press: Vec2,
+    /// Where the pointer last was: a drawing dimension's text goes there on release.
+    last: Option<Vec2>,
 }
 
 /// Start dragging the text of the dimension under `press` (true: a dimension took the drag).
@@ -1053,7 +1055,7 @@ pub(crate) fn begin_group_drag(app: &SolveApp, items: Vec<(Dragged, Vec2)>, pres
     if items.is_empty() {
         return;
     }
-    DRAG.with(|g| *g.borrow_mut() = Some(Drag { items, depth: app.session.undo.len(), press }));
+    DRAG.with(|g| *g.borrow_mut() = Some(Drag { items, depth: app.session.undo.len(), press, last: None }));
 }
 
 /// Is a dimension text being dragged?
@@ -1075,9 +1077,19 @@ pub(crate) static PROBE_EXEC_STEPS: std::sync::atomic::AtomicU64 = std::sync::at
 pub fn drag_to(app: &mut SolveApp, to: Vec2) {
     let probe_start = std::time::Instant::now();
     let Some(drag) = DRAG.with(|g| g.borrow().clone()) else { return };
+    DRAG.with(|g| {
+        if let Some(d) = g.borrow_mut().as_mut() {
+            d.last = Some(to);
+        }
+    });
     let by = to - drag.press;
     let encode = solidcraft_engine::doc::ids::encode;
     for (item, from) in &drag.items {
+        // A drawing dimension's text is previewed while it moves and placed once, on release
+        // ([`drag_commit`]): each edit lays the whole sheet out again.
+        if matches!(item, Dragged::Drawing(_)) {
+            continue;
+        }
         let at = *from + by;
         let (command, params) = match item {
             Dragged::Sketch(id) => ("sketch.dimension_text", json!({"dimension": id, "at": [at.x, at.y]})),
@@ -1094,6 +1106,26 @@ pub fn drag_to(app: &mut SolveApp, to: Vec2) {
     app.session.undo.truncate(drag.depth + 1);
     PROBE_EXEC_US.store(probe_start.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
     PROBE_EXEC_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Where each drawing dimension being dragged would go now: its id and its text's place on paper.
+pub(crate) fn deferred() -> Vec<(u64, Vec2)> {
+    DRAG.with(|g| {
+        let g = g.borrow();
+        let Some(d) = g.as_ref() else { return Vec::new() };
+        let Some(last) = d.last else { return Vec::new() };
+        d.items.iter().filter_map(|(item, from)| if let Dragged::Drawing(id) = item { Some((*id, *from + (last - d.press))) } else { None }).collect()
+    })
+}
+
+/// The release: each drawing dimension dragged goes where its preview is, in the drag's one undo step.
+pub(crate) fn drag_commit(app: &mut SolveApp) {
+    let Some(drag) = DRAG.with(|g| g.borrow().clone()) else { return };
+    let encode = solidcraft_engine::doc::ids::encode;
+    for (id, at) in deferred() {
+        let _ = app.session.execute("drawing.dimension.edit", &json!({"dimension": encode(id), "set": {"text_to_mm": [at.x, at.y]}}));
+    }
+    app.session.undo.truncate(drag.depth + 1);
 }
 
 pub fn drag_end() {

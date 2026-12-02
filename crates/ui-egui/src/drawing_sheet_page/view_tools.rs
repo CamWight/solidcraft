@@ -20,7 +20,9 @@ pub(super) struct State {
     drag: Option<Drag>,
     /// The box round a dimension's text on paper, as of a revision: looked up once while the
     /// pointer stays over that dimension with the Dimension tool in hand ([`over_text`]).
-    text_box: Option<(u64, u64, Vec<Aabb2>)>,
+    text_box: (u64, std::collections::HashMap<u64, Vec<Aabb2>>),
+    /// A dragged drawing dimension's preview: where the pointer was when it was laid out, and it.
+    preview: Option<(Vec2, Vec<crate::drawing_sheet_page::Marks>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -63,9 +65,10 @@ pub(super) fn owns_drag(app: &SolveApp, response: &egui::Response, at: OnScreen,
 /// what drags there: a note, or the dimension's text as the pointer's hover last found it
 /// ([`over_text`] keeps it). Elsewhere on a dimension the press is the tool's, or navigation's.
 fn in_tool(app: &SolveApp, id: u64, point: Vec2, band: f64) -> bool {
-    let texts = app.drawing_workspace.page.view_tools.text_box.as_ref().filter(|(of, at, _)| *of == id && *at == app.session.revision);
+    let (at, boxes) = &app.drawing_workspace.page.view_tools.text_box;
+    let texts = boxes.get(&id).filter(|_| *at == app.session.revision);
     app.session.drawing(drawing_scene::CMD).is_ok_and(|drawing| drawing.notes.by_id(id).is_some())
-        || texts.is_some_and(|(.., texts)| texts.iter().any(|text| text.inflated(band).contains(point)))
+        || texts.is_some_and(|texts| texts.iter().any(|text| text.inflated(band).contains(point)))
 }
 
 /// Whether something on the sheet is being dragged by the drag sketch dimensions use: a
@@ -104,8 +107,11 @@ fn dimension_origin(app: &SolveApp, response: &egui::Response, at: OnScreen, obj
 /// edge it measures between them) stays the tool's to pick.
 pub(super) fn over_text(app: &mut SolveApp, id: u64, point: Vec2, band: f64) -> bool {
     let revision = app.session.revision;
-    let kept = app.drawing_workspace.page.view_tools.text_box.take().filter(|(of, at, _)| *of == id && *at == revision);
-    let (.., texts) = kept.unwrap_or_else(|| {
+    if app.drawing_workspace.page.view_tools.text_box.0 != revision {
+        app.drawing_workspace.page.view_tools.text_box = (revision, std::collections::HashMap::new());
+    }
+    let kept = app.drawing_workspace.page.view_tools.text_box.1.get(&id).cloned();
+    let texts = kept.unwrap_or_else(|| {
         // Each of its texts' boxes: a chain has one for each member.
         let read = app.run("drawing.dimension.inspect", json!({"dimension": encode(id)})).ok();
         let boxes = read.as_ref().and_then(|read| read["layout"]["text_boxes"].as_array()).into_iter().flatten();
@@ -115,11 +121,10 @@ pub(super) fn over_text(app: &mut SolveApp, id: u64, point: Vec2, band: f64) -> 
                     corners.as_array()?.iter().filter_map(|p| serde_json::from_value::<[f64; 2]>(p.clone()).ok().map(Vec2::from)).collect();
                 (corners.len() == 4).then(|| corners.iter().fold(Aabb2::EMPTY, |all, p| all.union(&Aabb2 { min: *p, max: *p })))
             })
-            .collect();
-        (id, revision, texts)
+            .collect::<Vec<Aabb2>>()
     });
     let over = texts.iter().any(|text| text.inflated(band).contains(point));
-    app.drawing_workspace.page.view_tools.text_box = Some((id, revision, texts));
+    app.drawing_workspace.page.view_tools.text_box.1.insert(id, texts);
     over
 }
 
@@ -304,7 +309,11 @@ impl Canvas<'_> {
                 crate::dim_view::drag_to(app, self.at.paper(pointer));
             }
             if self.response.drag_stopped() || !ui.input(|input| input.pointer.primary_down()) {
+                crate::dim_view::drag_commit(app);
                 crate::dim_view::drag_end();
+                state.preview = None;
+            } else {
+                self.preview_dimensions(app, &mut state);
             }
         } else if let Some(drag) = state.drag {
             if drag.revision != app.session.revision || !selected(app, self.drawing.id).contains(&drag.view) {
@@ -387,6 +396,32 @@ impl Canvas<'_> {
             }
         }
         Vec2::new(target[0], target[1])
+    }
+
+    /// Each dragged drawing dimension where it goes, in the accent colour, laid out again only once
+    /// the pointer has moved a pixel.
+    fn preview_dimensions(&self, app: &mut SolveApp, state: &mut State) {
+        let moving = crate::dim_view::deferred();
+        let Some(&(_, at)) = moving.first() else { return };
+        let stale = state.preview.as_ref().is_none_or(|(was, _)| was.dist(at) * self.at.scale > 1.0);
+        if stale {
+            let encode = solidcraft_engine::doc::ids::encode;
+            let marks = moving
+                .iter()
+                .filter_map(|(id, to)| {
+                    let params = json!({"dimension": encode(*id), "set": {"text_to_mm": [to.x, to.y]}});
+                    solidcraft_engine::cmd::drawing_dimension_edit_preview(&app.session, &params).ok()
+                })
+                .map(|scene| crate::drawing_sheet_page::Marks::of(&scene, 0, 0.01))
+                .collect();
+            state.preview = Some((at, marks));
+        }
+        if let Some((_, marks)) = &state.preview {
+            for marks in marks {
+                self.at.paint_preview(self.painter, marks, Vec2::ZERO, Tokens::get().accent);
+            }
+        }
+        self.painter.ctx().request_repaint();
     }
 
     fn preview(&self, app: &SolveApp, drag: Drag, to: Vec2, cursor: Vec2) {
