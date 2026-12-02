@@ -699,10 +699,23 @@ pub fn state_reason(s: &Session, view: &ResolvedView, failing: &[String]) -> Opt
 /// what the design shows leaves the bodies the design hides out of its overlays too.
 pub fn overlays(sessions: &mut ViewSessions, view: &DrawnView, own: &ShownSet) -> Vec<(Choice, std::result::Result<ShownSet, Unmeasured>)> {
     let base = sessions.choice(view);
+    let placed: &Session = sessions.placed;
+    let assembly = &placed.doc.assembly;
+    // Its copy leaves out a joint the design no longer has and draws with the rest, as a view's own
+    // position does ([`position_reason`] says so). With none of its joints left, or its study gone, it
+    // poses nothing: drawn, it would show the parts where the design places them, not a position.
+    let posed = |choice: &Choice| match choice.study {
+        Some(at) => at.drawn(&assembly.studies).is_some(),
+        None => choice.pose.is_empty() || choice.pose.iter().any(|(joint, _)| assembly.joints.iter().any(|j| j.id == *joint)),
+    };
     let mut out = Vec::with_capacity(view.overlays.value.len());
     for pose in view.overlays.value.iter() {
         let choice = base.with_pose(pose);
-        let set = sessions.drawing(&choice).and_then(|(from, _)| shown(from)).map(|all| moved(own, all.of_view(view).into_owned()));
+        let set = if posed(&choice) {
+            sessions.drawing(&choice).and_then(|(from, _)| shown(from)).map(|all| moved(own, all.of_view(view).into_owned()))
+        } else {
+            Err(Unmeasured::NotPosed)
+        };
         out.push((choice, set));
     }
     out

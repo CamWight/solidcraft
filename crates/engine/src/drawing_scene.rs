@@ -1040,6 +1040,13 @@ impl Lettering {
     }
 }
 
+/// What a view says of each of its overlays that can't be drawn, in their order (`None` for one drawn):
+/// "its overlay N: why". The one wording a new drawing ([`draw`]) and lines kept for a new world state
+/// ([`keep_what_shows_the_same`]) use.
+fn overlays_left_out<'a>(overlays: impl IntoIterator<Item = Option<&'a Unmeasured>>) -> impl Iterator<Item = String> {
+    overlays.into_iter().enumerate().filter_map(|(at, why)| why.map(|why| format!("its overlay {}: {why}", at + 1)))
+}
+
 /// One of a view's overlays as [`draw`] draws it (#13048): the session its position draws from and
 /// the parts that position moves ([`crate::drawing_view::overlays`]), or why it can't be drawn.
 type Overlay<'a> = std::result::Result<(&'a Session, ShownSet), Unmeasured>;
@@ -1090,7 +1097,7 @@ fn draw(
         (Some(closed), Some(uncut)) => Some(format!("{closed}; {uncut}")),
         (closed, uncut) => closed.or(uncut),
     };
-    let left_out = overlays.iter().enumerate().filter_map(|(at, overlay)| overlay.as_ref().err().map(|why| format!("its overlay {}: {why}", at + 1)));
+    let left_out = overlays_left_out(overlays.iter().map(|overlay| overlay.as_ref().err()));
     let said: Vec<String> = crate::drawing_view::state_reason(s, view, failing).into_iter().chain(uncut).chain(left_out).collect();
     let why = (!said.is_empty()).then(|| said.join("; "));
     let none = |status| Drawn { group: None, status, stats: None, boundary, frame: None, owners: None, why: why.clone(), hatches: Vec::new() };
@@ -3816,6 +3823,10 @@ fn keep_what_shows_the_same(s: &mut Session, on: impl Iterator<Item = u64> + Clo
                 Ok(set) => crate::drawing_view::overlays(&mut sessions, &view, &set.of_view(&view)),
                 Err(_) => Vec::new(),
             };
+            // What it says now, with its overlays that can't be drawn, as its job says it ([`draw`]).
+            let left_out = overlays_left_out(overlays.iter().map(|(_, set)| set.as_ref().err()));
+            let said: Vec<String> = why.into_iter().chain(left_out).collect();
+            let why = (!said.is_empty()).then(|| said.join("; "));
             let overlays = overlays.iter().map(|(_, set)| set.as_ref().map_err(|why| *why));
             keys.push((id, SourceKey::of(shown, overlays), why));
         }

@@ -1714,8 +1714,8 @@ fn an_overlay_that_moves_alone_draws_its_view_again() {
     assert_eq!(bytes(&settled(&mut s, sheet).scene), bytes(&built(&s, sheet).scene));
 }
 
-/// An overlay naming a joint the design no longer has draws without it, here the design's own
-/// placement, so it moves nothing and draws nothing; the sheet's entry for the view says so.
+/// An overlay naming only a joint the design no longer has poses nothing, so it isn't drawn; the
+/// sheet's entry for the view says so, and that it can't be placed.
 #[test]
 fn an_overlay_naming_a_gone_joint_says_so() {
     let (mut s, sheet, view) = overlaid_hinge();
@@ -1726,7 +1726,58 @@ fn an_overlay_naming_a_gone_joint_says_so() {
     let built = built(&s, sheet);
     assert!(strokes_of(&built.scene, view).iter().all(|(.., dashes)| dashes.is_none()));
     let state = built.views.iter().find(|v| v.view == view).unwrap();
-    assert_eq!(state.why.as_deref(), Some("its overlay 1 names 1 joint the design no longer has"));
+    assert_eq!(state.why.as_deref(), Some("its overlay 1 names 1 joint the design no longer has; its overlay 1: its position can't be placed"));
+}
+
+/// An overlay whose motion study is gone poses nothing. On a view in a position of its own, drawn, it
+/// would show the leaf where the design places it, which no position of the view's has: it isn't
+/// drawn, and the sheet says why.
+#[test]
+fn an_overlay_whose_study_is_gone_draws_nothing_on_a_posed_view() {
+    let (mut s, view, _) = hinge_pair();
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let drawing = json!({"drawing": ids::encode(s.open_drawing.unwrap())});
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "motion.study", json!({"name": "Open", "steps": 10, "keys": [{"joint": "Hinge", "points": [[0, 0], [10, 90]]}]}));
+    run(&mut s, "drawing.open", drawing.clone());
+    let set = json!({"pose": [{"joint": "Hinge", "values": [45]}], "overlays": [{"study": "Open", "step": 10}]});
+    run(&mut s, "drawing.view.edit", json!({"view": ids::encode(view), "set": set}));
+    assert!(strokes_of(&built(&s, sheet).scene, view).iter().any(|(.., dashes)| dashes.is_some()), "drawn while its study is there");
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "motion.delete", json!({"study": "Open"}));
+    run(&mut s, "drawing.open", drawing);
+    let built = built(&s, sheet);
+    assert!(strokes_of(&built.scene, view).iter().all(|(.., dashes)| dashes.is_none()), "no leaf where the design places it");
+    let state = built.views.iter().find(|v| v.view == view).unwrap();
+    let why = "its overlay 1 names a motion study the design no longer has; its overlay 1: its position can't be placed";
+    assert_eq!(state.why.as_deref(), Some(why));
+    // Its lines, kept for a new world state that shows the same (a sketch adds no body), still say it.
+    settled(&mut s, sheet);
+    in_the_model(&mut s, "sketch.create", json!({"plane": "XY", "name": "Note"}));
+    in_the_model(&mut s, "sketch.finish", json!({}));
+    settled(&mut s, sheet);
+    let kept = s.drawing_scenes.views.get(&view).unwrap();
+    assert_eq!(kept.drawn.why.as_deref(), Some(why), "kept lines keep the overlay's notice");
+}
+
+/// A new view's fitted scale holds what its overlays draw, as the sheet places it: the leaf turned up
+/// stands 20 mm over the plate in a front view, so near the sheet's top the view fits at a smaller
+/// scale than the flat pair alone.
+#[test]
+fn a_new_views_fitted_scale_holds_its_overlays() {
+    let (mut s, _, _) = hinge_pair();
+    let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    let mut fitted = |overlays: Value| {
+        let mut p = json!({"sheet": sheet, "view": "front", "position_mm": [150, 260]});
+        if !overlays.is_null() {
+            p["overlays"] = overlays;
+        }
+        let id = ids::decode(run(&mut s, "drawing.view.base", p)["view"].as_str().unwrap()).unwrap();
+        s.drawing("test").unwrap().resolve_view(id).unwrap().scale.value.factor()
+    };
+    let alone = fitted(Value::Null);
+    let turned_up = fitted(json!([[{"joint": "Hinge", "values": [90]}]]));
+    assert!(turned_up < alone, "{turned_up} < {alone}");
 }
 
 /// Views share the copy an overlay draws from: the overlay's key is its view's own choice in the
