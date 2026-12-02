@@ -36,6 +36,9 @@ use std::time::Duration;
 static PROBE_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static PROBE_LAST_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static PROBE_LAST_PAINT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PROBE_SCENE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PROBE_MARKS_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PROBE_MARKS_BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 use egui::{Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
@@ -626,7 +629,10 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     app.viewport.rect = Some(canvas);
     crate::viewport::refresh_layout(app, ui.ctx());
     let response = ui.allocate_rect(canvas, Sense::click_and_drag());
-    let (view, working) = match scene_for_frame(app, sheet) {
+    let probe_scene = std::time::Instant::now();
+    let probe_read = scene_for_frame(app, sheet);
+    PROBE_SCENE_US.store(probe_scene.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    let (view, working) = match probe_read {
         Ok(view) => view,
         Err(e) => {
             message(ui, canvas, &e.to_string(), t.error);
@@ -693,11 +699,14 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let tolerance = 2f64.powi(wanted.log2().floor() as i32);
     let detail = canvas.width() >= 160.0;
     if page.marks.as_ref().is_none_or(|m| m.generation != view.generation || m.tolerance != tolerance || m.detail != detail) {
+        let probe_marks = std::time::Instant::now();
         page.marks = Some(if detail {
             Marks::of(&view.scene, view.generation, tolerance)
         } else {
             Marks::of_detail(&view.scene, view.generation, tolerance, false)
         });
+        PROBE_MARKS_US.store(probe_marks.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        PROBE_MARKS_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let max_side = ui.ctx().input(|i| i.max_texture_side);
     page.pictures.sync(ui.ctx(), &view.pictures, max_side);
@@ -873,7 +882,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         "paper": hex(paper),
         "ink": hex(ink),
         "generation": view.generation,
-        "probe": json!({"round_line_calls": PROBE_LAST_CALLS.load(std::sync::atomic::Ordering::Relaxed), "paint_us": PROBE_LAST_PAINT_US.load(std::sync::atomic::Ordering::Relaxed)}),
+        "probe": json!({"scene_us": PROBE_SCENE_US.load(std::sync::atomic::Ordering::Relaxed), "marks_us": PROBE_MARKS_US.load(std::sync::atomic::Ordering::Relaxed), "marks_builds": PROBE_MARKS_BUILDS.load(std::sync::atomic::Ordering::Relaxed), "drag_exec_us": crate::dim_view::PROBE_EXEC_US.load(std::sync::atomic::Ordering::Relaxed), "drag_steps": crate::dim_view::PROBE_EXEC_STEPS.load(std::sync::atomic::Ordering::Relaxed), "round_line_calls": PROBE_LAST_CALLS.load(std::sync::atomic::Ordering::Relaxed), "paint_us": PROBE_LAST_PAINT_US.load(std::sync::atomic::Ordering::Relaxed)}),
         "views": states,
         "waiting_views": first_lines.iter().copied().map(encode).collect::<Vec<_>>(),
         "pictures": app.drawing_workspace.page.pictures.inspect(),

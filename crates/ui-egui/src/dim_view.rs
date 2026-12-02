@@ -1068,7 +1068,12 @@ pub(crate) fn dragged() -> Option<Dragged> {
 
 /// Move the dragged text so it follows the pointer (at `to`, sketch coordinates); one undo
 /// step for the whole drag.
+// PROBE (drawing-lag repro, local): the last drag step's command time, and the steps so far.
+pub(crate) static PROBE_EXEC_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static PROBE_EXEC_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn drag_to(app: &mut SolveApp, to: Vec2) {
+    let probe_start = std::time::Instant::now();
     let Some(drag) = DRAG.with(|g| g.borrow().clone()) else { return };
     let by = to - drag.press;
     let encode = solidcraft_engine::doc::ids::encode;
@@ -1087,6 +1092,8 @@ pub fn drag_to(app: &mut SolveApp, to: Vec2) {
     }
     // Each step keeps the design as it was before it: the first, from before the drag, undoes it all.
     app.session.undo.truncate(drag.depth + 1);
+    PROBE_EXEC_US.store(probe_start.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    PROBE_EXEC_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub fn drag_end() {
