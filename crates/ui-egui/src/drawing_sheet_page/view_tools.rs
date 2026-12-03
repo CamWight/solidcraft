@@ -115,7 +115,7 @@ pub(super) fn over_text(app: &mut SolveApp, id: u64, point: Vec2, band: f64) -> 
         // Each of its texts' boxes: a chain has one for each member.
         let read = app.run("drawing.dimension.inspect", json!({"dimension": encode(id)})).ok();
         let boxes = read.as_ref().and_then(|read| read["layout"]["text_boxes"].as_array()).into_iter().flatten();
-        let texts = boxes
+        boxes
             .filter_map(|corners| {
                 let corners: Vec<Vec2> =
                     corners.as_array()?.iter().filter_map(|p| serde_json::from_value::<[f64; 2]>(p.clone()).ok().map(Vec2::from)).collect();
@@ -403,7 +403,7 @@ impl Canvas<'_> {
     fn preview_dimensions(&self, app: &mut SolveApp, state: &mut State) {
         let moving = crate::dim_view::deferred();
         let Some(&(_, at)) = moving.first() else { return };
-        let stale = state.preview.as_ref().is_none_or(|(was, _)| was.dist(at) * self.at.scale > 1.0);
+        let stale = state.preview.as_ref().is_none_or(|(was, _)| was.distance(at) * self.at.scale > 1.0);
         if stale {
             let encode = solidcraft_engine::doc::ids::encode;
             let marks = moving
