@@ -403,7 +403,7 @@ impl Canvas<'_> {
     fn preview_dimensions(&self, app: &mut SolveApp, state: &mut State) {
         let moving = crate::dim_view::deferred();
         let Some(&(_, at)) = moving.first() else { return };
-        let stale = state.preview.as_ref().is_none_or(|(was, _)| was.distance(at) * self.at.scale > 1.0);
+        let stale = state.preview.as_ref().is_none_or(|(was, _)| (was.x - at.x).hypot(was.y - at.y) * self.at.scale > 1.0);
         if stale {
             let encode = solidcraft_engine::doc::ids::encode;
             let marks = moving
