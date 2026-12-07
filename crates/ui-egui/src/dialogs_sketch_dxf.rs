@@ -2,7 +2,9 @@
 //! (every curve exact) or release 12 (lines, arcs and circles), before the file picker. The
 //! version used last is remembered for the next export (#5321).
 use crate::SolveApp;
+use crate::dialogs::tool_body::ToolBody;
 use crate::dialogs::{Dialog, Kind};
+use crate::tool_form::{Accessory, Field};
 use serde_json::json;
 
 /// Open the window for `sketch`, on the version used last. A window that is already open is
@@ -15,16 +17,14 @@ pub fn open(app: &mut SolveApp, sketch: u64) {
     app.dialog = Some(Dialog::new(Kind::SketchDxf { sketch, r12 }, Vec::new()));
 }
 
-pub fn rows(app: &SolveApp, ui: &mut egui::Ui, r12: &mut bool) {
-    crate::ui_kit::text(ui, tr!(app, "dxf.sketch_version"), crate::ui_kit::Text::Note("version"));
-    for (value, key, label) in [(false, "ac1015", tr!(app, "dxf.sketch_ac1015")), (true, "r12", tr!(app, "dxf.sketch_r12"))] {
-        let r = crate::ui_kit::list_picker(ui, key, label, *r12 == value);
-        crate::scenario::publish_handle(&format!("dialog:dxf:{key}"), r.rect.center());
-        if r.clicked() {
-            *r12 = value;
-        }
-    }
-    crate::ui_kit::text(ui, tr!(app, "dxf.sketch_version_help"), crate::ui_kit::Text::Note("version help"));
+pub fn rows(app: &SolveApp, host: &mut impl ToolBody, r12: &mut bool) {
+    let mut version = usize::from(*r12);
+    let choices = [("dxf.sketch_ac1015", "dialog:dxf:ac1015"), ("dxf.sketch_r12", "dialog:dxf:r12")];
+    host.show([
+        Field::accessory("version", Accessory::PickList { label: "dxf.sketch_version", selected: &mut version, choices: &choices }),
+        Field::hint("version_help", tr!(app, "dxf.sketch_version_help")),
+    ]);
+    *r12 = version == 1;
 }
 
 /// Remember the version, then ask where to write the file. A cancelled picker writes nothing.
