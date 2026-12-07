@@ -1094,10 +1094,10 @@ where
 /// The 64 MiB output limit and every other check stay as [`write_dxf_file`] has them.
 pub(crate) fn write_scene_dxf_file(file: &DxfFile<DxfShape>, pieces: usize) -> Result<String> {
     if let Some(budget) = file.compatibility {
-        return export_compatibility::write(file, budget, None);
+        return export_compatibility::write(file, budget, None, DxfUnits::Millimetres);
     }
     let values = pieces.saturating_mul(MAX_PIECE_VALUES).max(MAX_DXF_FILE_VALUES);
-    write_dxf_file_limited(file, crate::MAX_DRAWING_BYTES, values)
+    write_dxf_file_limited_with_text_bounds(file, crate::MAX_DRAWING_BYTES, values, no_text_bounds, DxfUnits::Millimetres)
 }
 
 // Private tightening seam lets the resource boundary be checked with tiny original cases.
