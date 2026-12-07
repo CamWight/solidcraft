@@ -2523,12 +2523,16 @@ fn every_word_a_drawing_prints_comes_from_its_language() {
                 rest = left;
             }
             // The Language cell's code, clipped by the fit rule where its cell is too narrow for it (the
-            // pseudo-language's long one on the A2 assembly template).
+            // pseudo-language's long one on the A2 assembly template): printed, so its entry is used.
             let clipped = |word: &str| {
                 word.strip_suffix(crate::title_block_text::ELLIPSIS).is_some_and(|kept| !kept.is_empty() && LANGUAGE_CELL.starts_with(kept))
             };
-            for word in rest.split_whitespace().filter(|word| !symbol(word) && !clipped(word)) {
-                stray.entry(format!("{}: {word}", group.kind.layer())).or_insert_with(|| at.to_string());
+            for word in rest.split_whitespace().filter(|word| !symbol(word)) {
+                if clipped(word) {
+                    found.insert(LANGUAGE_CELL);
+                } else {
+                    stray.entry(format!("{}: {word}", group.kind.layer())).or_insert_with(|| at.to_string());
+                }
             }
         }
     };
