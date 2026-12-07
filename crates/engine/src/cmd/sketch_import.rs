@@ -864,6 +864,13 @@ fn export_dxf(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(layers)) if layers.eq_ignore_ascii_case("roles") => true,
         Some(_) => return Err(bad(cmd, "`layers` must be \"single\" or \"roles\"")),
     };
+    // DXF layer names ignore case, so with role layers a `layer` that names a role, in any case,
+    // is that role's layer, not a second spelling that collides with it.
+    let base_layer = match base_layer {
+        name if roles && name.eq_ignore_ascii_case("CUT") => "CUT",
+        name if roles && name.eq_ignore_ascii_case("OUTLINE") => "OUTLINE",
+        name => name,
+    };
     let join = match p.get("join").filter(|v| !v.is_null()) {
         None => false,
         Some(Value::Bool(b)) => *b,
@@ -2474,6 +2481,27 @@ EOF
         assert!(dxf_joined.contains("AcDbPolyline"));
         assert!(dxf_joined.contains("\n  8\nOUTLINE\n") || dxf_joined.contains("\n8\nOUTLINE\n"));
         assert!(dxf_joined.contains("\n  8\nCUT\n") || dxf_joined.contains("\n8\nCUT\n"));
+    }
+
+    /// With role layers, a `layer` that names a role in another case is that role's layer, so an
+    /// open line and a hole share CUT. A layer name the writer can't hold, such as a non-ASCII
+    /// one, is refused by name, not written under another name.
+    #[test]
+    fn export_dxf_refuses_a_layer_name_it_cannot_write_by_name() {
+        let mut s = Session::default();
+        s.execute("sketch.create", &json!({"plane": "XY"})).unwrap();
+        s.execute("sketch.rectangle.two_point", &json!({"p0": [0, 0], "p1": [50, 50]})).unwrap();
+        s.execute("sketch.circle.center", &json!({"center": [25, 25], "radius": 10})).unwrap();
+        s.execute("sketch.line", &json!({"points": [[60, 0], [80, 0]]})).unwrap();
+
+        let out = s.execute("sketch.export_dxf", &json!({"layer": "cut", "layers": "roles"})).unwrap();
+        let file = solidcraft_io::read_dxf_file(out["dxf"].as_str().unwrap()).unwrap();
+        let names: std::collections::BTreeSet<String> =
+            file.entities().iter().map(|e| file.layer(e.layer()).unwrap().name().to_string()).collect();
+        assert_eq!(names, ["CUT", "OUTLINE"].map(String::from).into(), "the open line joins the hole on CUT");
+
+        let refused = s.execute("sketch.export_dxf", &json!({"layer": "Schnitt-\u{e4}"})).unwrap_err().to_string();
+        assert!(refused.contains("non-ASCII DXF layer names"), "{refused}");
     }
 
     #[test]

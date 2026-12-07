@@ -87,10 +87,16 @@ body's colour and each face's own colour, but without the bodies' names, and IGE
 named and in its colour, as cadmpeg's IGES writer writes no assemblies. The reply's warnings say what
 the file leaves out.
 
-To export a [sketch](sketching.md) with real circles, arcs, and lines, right-click the sketch
-in the **Browser** and choose **Export DXF…** (`sketch.export_dxf`). These become DXF
-`CIRCLE`, `ARC`, and `LINE` entities; a rectangle is four `LINE` entities. Other curves, such as
-splines, are written as short straight `LINE` segments, and construction curves are left out.
+To export a [sketch](sketching.md) with its curves exact, right-click the sketch in the
+**Browser** and choose **Export DXF…** (`sketch.export_dxf`). A small window asks which DXF
+version to write and remembers the one you used last. **AutoCAD 2000**, chosen first, keeps
+every curve exact: lines, arcs and circles become `LINE`, `ARC` and `CIRCLE` entities, ellipses
+become `ELLIPSE` and splines become `SPLINE`; a rectangle is four `LINE` entities. **Release 12**
+is for programs that read only older files: it writes `LINE`, `ARC` and `CIRCLE`, and other
+curves, such as ellipses and splines, as short straight `LINE` segments. A weighted spline above
+degree 2 is written as short lines in either version. Construction curves are left out. From a
+script, pass `version: "r12"` for release 12 and `units` (`mm`, `cm`, `m`, `in`, `ft` or
+`design`) for the file's length unit.
 **File → Export Current View as DXF…** instead writes a projected drawing made of straight
 segments, so circles and arcs become segmented curves. See
 [view DXF export](https://github.com/tangency-labs/solidcraft/blob/main/docs/view-dxf.md)

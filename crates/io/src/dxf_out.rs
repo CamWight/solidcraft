@@ -1040,8 +1040,9 @@ pub struct DxfOutput<'a> {
 /// the linetype patterns are in the same unit. [`write_dxf_file`] is the default.
 ///
 /// The kind of file says how it is scaled, never the unit. A file with a producer plan is checked
-/// by its plan in every unit, so its shapes are only scaled. Any other file is copied through the
-/// writer's shape checks. Millimetres need no copy.
+/// by its plan in every unit, so its shapes are only scaled; release 12 has no plan checks, so it
+/// refuses such a file. Any other file is copied through the writer's shape checks. Millimetres
+/// need no copy.
 pub fn write_dxf_file_as(file: &DxfFile<DxfShape>, output: DxfOutput) -> Result<String> {
     if output.profile.is_some() && file.compatibility.is_none() {
         return Err(IoError::Invalid("a DXF profile styles the flat pattern's roles only".into()));
@@ -1061,7 +1062,8 @@ pub fn write_dxf_file_as(file: &DxfFile<DxfShape>, output: DxfOutput) -> Result<
     };
     match (output.version, file.compatibility) {
         (DxfVersion::R12, _) if output.profile.is_some() => Err(IoError::Invalid("not supported yet: a DXF profile in release 12".into())),
-        (DxfVersion::R12, _) => write_r12(file, output.units),
+        (DxfVersion::R12, Some(_)) => Err(IoError::Invalid("not supported yet: a flat pattern or view file in release 12".into())),
+        (DxfVersion::R12, None) => write_r12(file, output.units),
         (DxfVersion::Ac1015, Some(budget)) => export_compatibility::write(file, budget, output.profile, output.units),
         (DxfVersion::Ac1015, None) => {
             write_dxf_file_limited_with_text_bounds(file, crate::MAX_DRAWING_BYTES, MAX_DXF_FILE_VALUES, no_text_bounds, output.units)
@@ -3959,6 +3961,19 @@ mod tests {
         let output = DxfOutput { version: DxfVersion::R12, profile: Some(&neutral), ..DxfOutput::default() };
         let refused = write_dxf_file_as(&flat_with_every_role(), output).unwrap_err().to_string();
         assert!(refused.contains("a DXF profile in release 12"), "{refused}");
+    }
+
+    /// Release 12 has no producer plan checks, so a planned file (a flat pattern or a view) is
+    /// refused by name in release 12, not written past its plan.
+    #[test]
+    fn a_planned_file_in_release_12_is_refused_by_name() {
+        let mut file = DxfFile::for_flat_pattern_export(1, 0, 0).unwrap();
+        let cut = file.declare_layer("CUT", 4, DxfLinetype::Continuous, None).unwrap();
+        file.push(cut, DxfShape::Line(Vec2::ZERO, Vec2::new(10.0, 0.0)), None).unwrap();
+        assert!(write_dxf_file(&file).is_ok(), "the file is good in AutoCAD 2000");
+        let output = DxfOutput { version: DxfVersion::R12, ..DxfOutput::default() };
+        let refused = write_dxf_file_as(&file, output).unwrap_err().to_string();
+        assert!(refused.contains("a flat pattern or view file in release 12"), "{refused}");
     }
 
     /// A file with a producer plan is checked by its plan in every unit, as in millimetres. An
