@@ -652,9 +652,15 @@ fn a_pitch_circle_draws_one_chain_circle_and_a_radial_line_per_hole() {
             _ => None,
         })
         .collect();
+    // The circle is two chain-dashed half turns, as a bolt circle is, the second starting where the
+    // first ends, so a long dash sits on the first hole and one opposite it.
     let round: Vec<_> = paths.iter().flatten().filter(|seg| matches!(seg, Seg2::Arc { .. })).collect();
+    let half = std::f64::consts::PI;
     assert!(
-        matches!(round.as_slice(), [Seg2::Arc { radius, sweep, .. }] if (radius - 30.0).abs() < 1e-9 && (sweep - std::f64::consts::TAU).abs() < 1e-12),
+        matches!(round.as_slice(), [Seg2::Arc { radius: r0, start: a0, sweep: s0, .. }, Seg2::Arc { radius: r1, start: a1, sweep: s1, .. }]
+            if [r0, r1].iter().all(|r| (*r - 30.0).abs() < 1e-9)
+                && [s0, s1].iter().all(|s| (*s - half).abs() < 1e-12)
+                && (a1 - a0 - half).abs() < 1e-12),
         "{round:?}"
     );
     let Seg2::Arc { center, .. } = round[0] else { panic!("{round:?}") };
