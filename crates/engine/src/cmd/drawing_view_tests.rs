@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use cad_values::Vec3;
 use solidcraft_derive::json;
-use solidcraft_doc::MAX_PLACEMENT_DEPTH;
-use solidcraft_doc::drawing::DEFAULT_DPI;
 use solidcraft_doc::drawing::fold::Axonometry;
 use solidcraft_doc::drawing::view::{Diagonal, QuarterTurn};
+use solidcraft_doc::drawing::DEFAULT_DPI;
+use solidcraft_doc::MAX_PLACEMENT_DEPTH;
 use solidcraft_geom::cell::Projection;
 use solidcraft_geom::drawing_view::ProjectedSide;
 use solidcraft_geom::paper::line::{LineGroup, LineKind};
@@ -4012,9 +4012,9 @@ fn posed_views_refuse_and_report_centre_annotations() {
     let (mut s, view, _) = hinge_pair();
     let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
     let (_, other) = create(&mut s, BASE, json!({"sheet": sheet, "view": "top", "scale": "1:1", "position_mm": [250, 150]}));
-    let line =
-        run(&mut s, "drawing.center_line.add", json!({"view": ids::encode(view), "a": [0, 0, 0], "b": [40, 0, 0], "overshoot_mm": 2.0}))["line"]
-            .clone();
+    let line = run(&mut s, "drawing.center_line.add", json!({"view": ids::encode(view), "a": [0, 0, 0], "b": [40, 0, 0], "overshoot_mm": 2.0}))
+        ["line"]
+        .clone();
     let pose = json!({"pose": [{"joint": "Hinge", "values": [90]}]});
     let before = s.drawing("test").unwrap().clone();
     let error = edit_refused(&mut s, view, pose.clone());
@@ -4380,7 +4380,7 @@ fn a_section_view_inspects_copies_and_draws() {
 /// Saved view `id` as its sheet draws it: what it shows, its extents and its lines at its scale,
 /// hidden lines too, on paper round its model's middle.
 fn drawn_lines(s: &Session, id: u64) -> (ShownSet, Extents, crate::drawing_view::Lines) {
-    use crate::drawing_view::{CHORD_MM, LineRequest, PreparedBodies};
+    use crate::drawing_view::{LineRequest, PreparedBodies, CHORD_MM};
     let view = crate::drawing_view::drawn_view(s, s.drawing("test").unwrap(), id).unwrap();
     let shown = crate::drawing_view::shown(s);
     let (set, extents) = crate::drawing_view::measured(&shown, &view).unwrap();
@@ -5651,52 +5651,50 @@ fn a_section_line_drawn_on_the_sheet_is_the_same_cut() {
     }
 }
 
-/// Seeded random cutting lines drawn on the sheet (`line_mm`), from a pool of hostile and good
-/// points, kinds and arrow sides: none panics, not even inside the command; a refusal says why and
-/// changes nothing; a section that is made leaves a valid drawing, in one undo step that takes it
-/// away again.
+/// Seeded random cutting lines drawn on the sheet (`line_mm`). Each value is good seven times in
+/// eight (points across the front view, a full cut, a real side) and hostile otherwise, so calls
+/// reach both the command and its refusals: none panics, not even inside the command; a refusal
+/// says why and changes nothing; a section that is made leaves a valid drawing, in one undo step
+/// that takes it away again.
 #[test]
 fn fuzz_section_lines_drawn_on_the_sheet_never_panic() {
+    /// The next number below `n` from the xorshift state `seed`.
+    fn next(seed: &mut u64, n: usize) -> usize {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed % n as u64) as usize
+    }
+    /// A good value seven times in eight, a hostile one otherwise.
+    fn pick(seed: &mut u64, good: &[Value], hostile: &[Value]) -> Value {
+        let pool = if next(seed, 8) > 0 { good } else { hostile };
+        pool[next(seed, pool.len())].clone()
+    }
     let mut s = block_drawing();
     let (_, front) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "scale": "1:2"}));
     let parent = json!(ids::encode(front));
-    let numbers = [
-        json!(148.5),
-        json!(180.0),
-        json!(240.0),
-        json!(210.0),
-        json!(0.0),
-        json!(-1.0),
-        json!(1e-12),
-        json!(1e12),
-        json!(1e308),
-        json!(-1e308),
-        json!(185.000_000_000_1),
-        json!("180"),
-        json!(null),
-        json!("🙂"),
-    ];
-    let kinds = [json!("full"), json!("full"), json!("half"), json!("offset"), json!(""), json!("🙂"), json!(1)];
-    let arrows = [json!("left"), json!("right"), json!("up"), json!(""), json!(null)];
-    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
-    let mut next = |n: usize| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        (seed % n as u64) as usize
-    };
-    for _ in 0..300 {
-        let points: Vec<Value> = (0..next(5)).map(|_| json!([numbers[next(numbers.len())], numbers[next(numbers.len())]])).collect();
-        let line = json!({"kind": kinds[next(kinds.len())], "points": points, "arrows": arrows[next(arrows.len())]});
+    // The front view spans about x 180 to 240 on the paper, around y 148.5.
+    let xs = [json!(180.0), json!(200.0), json!(210.0), json!(240.0), json!(185.000_000_000_1)];
+    let ys = [json!(140.0), json!(148.5), json!(155.0)];
+    let hostile = [json!(0.0), json!(-1.0), json!(1e-12), json!(1e12), json!(1e308), json!(-1e308), json!("180"), json!(null), json!("🙂")];
+    let kinds = (&[json!("full")][..], &[json!("half"), json!("offset"), json!(""), json!("🙂"), json!(1)][..]);
+    let arrows = (&[json!("left"), json!("right")][..], &[json!("up"), json!(""), json!(null)][..]);
+    let (mut seed, mut made, mut refused) = (0x9e37_79b9_7f4a_7c15_u64, 0, 0);
+    for _ in 0..200 {
+        let count = if next(&mut seed, 4) > 0 { 2 } else { next(&mut seed, 6) };
+        let points: Vec<Value> = (0..count).map(|_| json!([pick(&mut seed, &xs, &hostile), pick(&mut seed, &ys, &hostile)])).collect();
+        let line = json!({"kind": pick(&mut seed, kinds.0, kinds.1), "points": points, "arrows": pick(&mut seed, arrows.0, arrows.1)});
         let p = json!({"parent": parent, "line_mm": line});
         let (record, steps) = (s.drawing("test").unwrap().clone(), s.undo.len());
         match s.execute(SECTION, &p) {
             Err(e) => {
+                refused += 1;
                 assert!(!matches!(e, crate::EngineError::Internal(..)), "{p}: it panicked inside: {e}");
                 assert!(!e.to_string().trim().is_empty(), "{p}: a refusal says why");
                 assert_eq!((s.drawing("test").unwrap().clone(), s.undo.len()), (record, steps), "{p}: refused, nothing changed");
             }
             Ok(_) => {
+                made += 1;
                 s.drawing("test").unwrap().validate().unwrap_or_else(|e| panic!("{p}: {e}"));
                 assert_eq!(s.undo.len(), steps + 1, "{p}: one undo step");
                 s.execute("edit.undo", &json!({})).unwrap();
@@ -5704,6 +5702,8 @@ fn fuzz_section_lines_drawn_on_the_sheet_never_panic() {
             }
         }
     }
+    println!("fuzz: {made} made, {refused} refused");
+    assert!(made >= 20 && refused >= 20, "the pools reach both paths: {made} made, {refused} refused");
 }
 
 /// A drawing of `s` in `projection` with its standard views at their own fitted scale: on ANSI B
@@ -6220,7 +6220,11 @@ fn thread_segs(v: &Value, stroke: &str, visibility: &str) -> Vec<Value> {
 /// A line segment's ends, top first.
 fn top_first(seg: &Value) -> (Vec2, Vec2) {
     let (a, b) = (point(&seg["a"]), point(&seg["b"]));
-    if a.y >= b.y { (a, b) } else { (b, a) }
+    if a.y >= b.y {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 /// From above, the M8 tapped hole draws its root as a thin three-quarter arc of radius 4.0 round
