@@ -15,7 +15,13 @@ src = (here / "centre-line-shots.py").read_text(encoding="utf-8")
 exec(compile(src[: src.index("\ntry:\n")], str(here / "centre-line-shots.py"), "exec"))
 
 checks = []
-KEYS = ("centre", "center", "balloon", "revision", "image", "picture")
+# The sheet's object kinds these tools add (drawing.scene groups; GMHW26's 8 Dec reading: centre records are scene
+# objects, not drawing.inspect lists).
+KINDS = ("centre_mark", "centre_line", "balloon", "revision_tag", "sheet_image")
+# Which ribbon tab each tool's button is on.
+TABS = {"drawing.centre_line": "DRAWING ANNOTATE", "drawing.centre_mark": "DRAWING ANNOTATE", "drawing.balloon": "DRAWING PARTS",
+        "drawing.revision.tag.add.planned": "DRAWING REVIEW"}
+timings = {}
 
 
 def check(part, name, ok, detail=""):
@@ -25,26 +31,48 @@ def check(part, name, ok, detail=""):
     checks.append({"part": part, "name": name, "verdict": verdict, "detail": str(detail)[:300]})
 
 
+def scene_objects():
+    """The open sheet's objects (drawing.scene `objects`: encoded id and kind)."""
+    drawing = run("drawing.inspect", {}) or {}
+    sheet = next((s.get("id") for s in drawing.get("sheets", []) if isinstance(s, dict)), None)
+    scene = (run("drawing.scene", {"sheet": sheet}) or {}) if sheet else {}
+    return [o for o in scene.get("objects", []) if isinstance(o, dict)]
+
+
 def count():
-    """Records drawing.inspect lists, by key, wherever they sit."""
+    """The open sheet's objects of the tools' kinds."""
     counts = {}
-
-    def walk(value):
-        if isinstance(value, dict):
-            for k, v in value.items():
-                if any(s in k for s in KEYS) and isinstance(v, list):
-                    counts[k] = counts.get(k, 0) + len(v)
-                walk(v)
-        elif isinstance(value, list):
-            for v in value:
-                walk(v)
-
-    walk(run("drawing.inspect", {}) or {})
+    for o in scene_objects():
+        if o.get("kind") in KINDS:
+            counts[o["kind"]] = counts.get(o["kind"], 0) + 1
     return counts
 
 
+def centre_record(obj):
+    """A centre object's record, from whichever of drawing.center_{line,mark,circle}.inspect takes its id."""
+    for command, param in (("drawing.center_line.inspect", "line"), ("drawing.center_mark.inspect", "mark"), ("drawing.center_circle.inspect", "circle")):
+        reply = call("engine.execute", {"command": command, "params": {param: obj["object"]}})
+        if isinstance(reply, dict) and reply.get("record") is not None:
+            return command, reply["record"]
+    return None, None
+
+
 def dialog():
-    return (call("ui.inspect") or {}).get("dialog")
+    """The drawing tool panel when one is open: the panel host publishes `drawing:settings`."""
+    hits = [h.get("name") for h in call("ui.handles", {"prefix": "drawing:settings"}) or []]
+    return hits[0] if hits else None
+
+
+def timed_until(what, test, seconds=10.0):
+    """Milliseconds until `test()` is true (polled through the control channel, so each poll is a frame), or None."""
+    t0 = time.perf_counter()
+    while time.perf_counter() - t0 < seconds:
+        if test():
+            ms = round((time.perf_counter() - t0) * 1000)
+            timings.setdefault(what, []).append(ms)
+            return ms
+        time.sleep(0.02)
+    return None
 
 
 def key(k, **mods):
@@ -61,15 +89,25 @@ def redo():
     key("Y", ctrl=True)
 
 
-def button(command):
+def button(command, time_it=False):
+    tab = wait_handle(f"tab:{TABS.get(command, 'DRAWING ANNOTATE')}", 5)
+    if tab:
+        call("ui.click", {"x": tab["x"], "y": tab["y"]})
+        time.sleep(0.6)
     h = wait_handle(f"button:{command}", 5)
     if h:
         call("ui.click", {"x": h["x"], "y": h["y"]})
+        if time_it:
+            timed_until("click -> panel", lambda: dialog() is not None)
         time.sleep(1.2)
     return bool(h)
 
 
 def step(part, name, fn):
+    # A label ending "-timings" runs only parts 1 and 2, where click -> panel and OK/Enter -> drawn are timed
+    # (8 Dec: GMHW26 re-runs the rest; this PC adds the RTX timings).
+    if label.endswith("-timings") and not part.startswith(("1 ", "2 ")):
+        return
     try:
         fn()
     except Exception as e:  # a failed step is a fail line, and the run goes on
@@ -117,9 +155,12 @@ try:
 
     # 1. Ways in.
     def ways_in():
-        ok = button("drawing.centre_line")
+        ok = button("drawing.centre_line", time_it=True)
         check("1 ways in", "Center Line ribbon button opens the tool", ok and dialog() is not None, f"dialog {dialog()}")
         key("Escape"); key("Escape")
+        for _ in range(4):
+            button("drawing.centre_line", time_it=True)
+            key("Escape"); key("Escape")
         call("ui.start", {"command": "drawing.centre_line"})
         time.sleep(1)
         check("1 ways in", "Center Line from the command palette (ui.start)", dialog() is not None, f"dialog {dialog()}")
@@ -128,10 +169,18 @@ try:
         call("ui.click", {"x": sx, "y": sy, "button": "right"})
         time.sleep(1)
         menu = [h.get("name") for h in call("ui.handles", {"prefix": "menu"}) or []]
-        has = [m for m in menu if "cent" in m.lower()]
         shot("h1-view-right-click")
-        check("1 ways in", "right-click on a view lists a centre tool", bool(has) or None, f"menu items with 'cent': {has[:6]} of {len(menu)}")
-        key("Escape")
+        for tool in ("Center Mark", "Center Line"):
+            has = [m for m in menu if tool.lower() in m.lower()]
+            check("1 ways in", f"right-click on a view lists {tool}", bool(has), f"{has[:3]} of {len(menu)} menu handles")
+        line = next((h for h in call("ui.handles", {"prefix": "menu"}) or [] if "center line" in str(h.get("name", "")).lower()), None)
+        if line:
+            call("ui.click", {"x": line["x"], "y": line["y"]})
+            time.sleep(1)
+            check("1 ways in", "the menu's Center Line opens the tool", dialog() is not None, f"dialog {dialog()}")
+            key("Escape"); key("Escape")
+        else:
+            key("Escape")
     step("1 ways in", "ways in", ways_in)
 
     # 2. Life: create, undo, redo, Enter, Esc, select, hover, delete, save, reopen.
@@ -140,7 +189,14 @@ try:
         button("drawing.centre_line")
         for hole in PAIR:
             click_paper(*rim(hole))
-        how = press_ok()
+        ok_button = [h for h in call("ui.handles", {}) or [] if str(h.get("name", "")).lower().endswith(("button::ok", "button:ok"))]
+        if ok_button:
+            call("ui.click", {"x": ok_button[0]["x"], "y": ok_button[0]["y"]})
+            ms = timed_until("OK -> drawn", lambda: count() != before)
+            how = f"clicked OK, drawn after {ms} ms"
+            settle()
+        else:
+            how = press_ok()
         after = count()
         check("2 life", "two holes + OK add a centre line and two marks", after != before, f"{before} -> {after} ({how})")
         undo()
@@ -150,9 +206,12 @@ try:
         button("drawing.centre_line")
         for hole in BOLT:
             click_paper(*rim(hole))
-        key("Enter")
+        # Enter with the sheet taking keys (the last click was on the sheet), not the Overshoot field.
+        call("ui.key", {"key": "Enter"})
+        ms = timed_until("Enter -> drawn", lambda: count() != after)
+        settle(10)
         circle = count()
-        check("2 life", "four holes + Enter commit a pitch circle", circle != after, f"{after} -> {circle}")
+        check("2 life", "four holes + Enter on the sheet commit a pitch circle", circle != after, f"{after} -> {circle}, drawn after {ms} ms")
         shot("h2-pitch-circle")
         undo()
         check("2 life", "undo removes the pitch circle", count() == after, f"{count()}")
@@ -182,7 +241,7 @@ try:
         check("2 life", "undo brings it back", count() == circle, f"{count()}")
         path = out / f"{label}-check.solidcraft"
         saved = run("file.save", {"path": str(path)})
-        reopened = call("doc.open", {"path": str(path), "new_tab": True})
+        reopened = run("doc.open", {"path": str(path), "new_tab": True})
         settle(30)
         again = count()
         check("2 life", "save, reopen: the centre records are still there", again == circle, f"save {json.dumps(saved)[:80]} open {json.dumps(reopened)[:80]} -> {again}")
@@ -266,28 +325,18 @@ try:
             return value
 
         def centre_records():
-            found = {}
-
-            def walk(value):
-                if isinstance(value, dict):
-                    for k, v in value.items():
-                        if ("centre" in k or "center" in k) and isinstance(v, list):
-                            found.setdefault(k, []).extend(v)
-                        walk(v)
-                elif isinstance(value, list):
-                    for v in value:
-                        walk(v)
-
-            walk(run("drawing.inspect", {}) or {})
-            return found
+            """Each centre object on the sheet, by id: its inspect command and record."""
+            return {o["object"]: centre_record(o) for o in scene_objects() if o.get("kind") in ("centre_mark", "centre_line")}
 
         start = centre_records()
         button("drawing.centre_line")
         for hole in PAIR:
             click_paper(*rim(hole))
         press_ok()
-        by_hand = centre_records()
-        new = {k: [r for r in v if r not in start.get(k, [])] for k, v in by_hand.items()}
+        by_hand_all = centre_records()
+        new = {k: v for k, v in by_hand_all.items() if k not in start}
+        by_hand = sorted((json.dumps(strip(v), sort_keys=True) for v in new.values()))
+        saw(f"by hand: {len(new)} new centre objects")
         picks, view = [], None
 
         def hunt(value):
@@ -312,8 +361,8 @@ try:
             check("8 agents", "the command route makes the same records", None, f"hole picks not readable from drawing.inspect (found {picks[:3]}, view {view})")
             return
         reply = run("drawing.center_marks.from_holes", {"view": view, "holes": picks[:2], "overshoot_mm": 2.0})
-        by_command = centre_records()
-        same = strip(by_command) == strip(by_hand)
+        by_command = sorted(json.dumps(strip(v), sort_keys=True) for k, v in centre_records().items() if k not in start)
+        same = by_command == by_hand and len(by_hand) > 0
         check("8 agents", "the command route makes the same records", same, f"reply {json.dumps(reply)[:120]}")
         check("8 agents", "no dialog opened by the command", dialog() is None, f"dialog {dialog()}")
         path_cmd = out / f"{label}-by-command.solidcraft"
@@ -351,7 +400,7 @@ try:
     def neighbours():
         button("drawing.centre_line")
         first = dialog()
-        switched = button("drawing.center_mark") or button("drawing.centre_mark")
+        switched = button("drawing.centre_mark")
         check("5 neighbours", "Center Mark replaces an open Center Line", switched and dialog() != first, f"{first} -> {dialog()}")
         key("Escape"); key("Escape")
         button("drawing.centre_line")
@@ -375,7 +424,21 @@ try:
     # #25431's buttons: each opens its tool, places one thing, Finish closes it, undo/redo.
     def ribbon_25431():
         run("drawing.revision.add", {})
-        for command, target in [("drawing.center_mark", rim(PAIR[1])), ("drawing.balloon", hole_centre(PAIR[1])), ("drawing.revision_tag", (VIEW_AT[0] + 80, VIEW_AT[1] + 30))]:
+        # The Balloon tool in this plain-part drawing (no components): the first click is refused in plain words,
+        # nothing is picked or placed, and no undo step is added (GMHW26's fail 2).
+        if button("drawing.balloon"):
+            before, steps = count(), len((call("ui.inspect") or {}).get("undo") or [])
+            click_paper(*rim(PAIR[1]))
+            status = (call("ui.inspect") or {}).get("status") or {}
+            click_paper(VIEW_AT[0] + 60, VIEW_AT[1] + 40)
+            said = json.dumps(status)
+            check("25431", "Balloon in a plain part: refused at the first click in plain words, nothing placed",
+                  "component" in said and "invalid parameters" not in said and count() == before, f"status {said[:160]}, {before} -> {count()}")
+            undo_now = (call("ui.inspect") or {}).get("undo")
+            check("25431", "Balloon in a plain part: no undo step added", None if undo_now is None else len(undo_now) == steps, f"undo {steps} -> {None if undo_now is None else len(undo_now)}")
+            shot("h5-balloon-refused")
+            key("Escape"); key("Escape")
+        for command, target in [("drawing.centre_mark", rim(PAIR[1])), ("drawing.revision.tag.add.planned", (VIEW_AT[0] + 80, VIEW_AT[1] + 30))]:
             before = count()
             if not button(command):
                 check("25431", f"{command} button", None, "no such handle (name differs?)")
@@ -397,7 +460,9 @@ try:
         check("25431", "drawing.image (Insert Image)", None, "needs the system file picker: not driven here; unit test insert_image_places_a_chosen_picture_at_its_size_where_clicked covers it")
     step("25431", "ribbon", ribbon_25431)
 finally:
-    (out / f"{label}-checks.json").write_text(json.dumps({"checks": checks, "saw": summary["saw"], "errors": summary["errors"]}, indent=1, ensure_ascii=False), encoding="utf-8")
+    for what, values in timings.items():
+        print("TIMING", what, "ms", values, flush=True)
+    (out / f"{label}-checks.json").write_text(json.dumps({"checks": checks, "timings": timings, "saw": summary["saw"], "errors": summary["errors"]}, indent=1, ensure_ascii=False), encoding="utf-8")
     try:
         sock.close()
     except Exception:
