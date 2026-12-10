@@ -20,6 +20,7 @@
 use solidcraft_doc::point_cloud::{Column, Complex, Floats, MAX_POINTS, On};
 
 use crate::ply_complex::PlyCloud;
+use crate::xml_tree::{self, Node};
 use crate::{IoError, Result};
 
 const SIGNATURE: &[u8] = b"ASTM-E57";
@@ -131,25 +132,8 @@ fn to_logical(physical: u64, page: usize) -> Result<usize> {
     usize::try_from(n * (page - CHECKSUM as u64) + at).map_err(|_| early())
 }
 
-/// An element of the XML part: its name (without a namespace prefix), its attributes, its text and
-/// the elements in it.
-#[derive(Debug, Default)]
-struct Node {
-    name: String,
-    attrs: Vec<(String, String)>,
-    text: String,
-    children: Vec<Node>,
-}
-
+/// The XML part's numbers, as E57 writes them.
 impl Node {
-    fn child(&self, name: &str) -> Option<&Node> {
-        self.children.iter().find(|c| c.name == name)
-    }
-
-    fn attr(&self, key: &str) -> Option<&str> {
-        self.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
-    }
-
     /// The element's number: its text, 0 when it has none (as the format says).
     fn number(&self) -> Result<f64> {
         let t = self.text.trim();
@@ -180,67 +164,9 @@ fn short(text: &str) -> String {
     text.chars().take(32).collect()
 }
 
-fn element(e: &quick_xml::events::BytesStart) -> Node {
-    let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
-    let attrs = e
-        .attributes()
-        .flatten()
-        .map(|a| {
-            let k = String::from_utf8_lossy(a.key.local_name().as_ref()).to_string();
-            let v = a
-                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .map(|v| v.to_string())
-                .unwrap_or_else(|_| String::from_utf8_lossy(&a.value).to_string());
-            (k, v)
-        })
-        .collect();
-    Node { name, attrs, ..Node::default() }
-}
-
 /// Read the XML part into its elements.
 fn parse_xml(text: &str) -> Result<Node> {
-    use quick_xml::events::Event;
-    let mut reader = quick_xml::Reader::from_str(text);
-    let mut stack: Vec<Node> = vec![Node::default()];
-    let mut count = 0usize;
-    loop {
-        let event = reader.read_event().map_err(|e| invalid(format!("the XML part cannot be read: {e}")))?;
-        match event {
-            Event::Start(e) | Event::Empty(e) if count >= MAX_ELEMENTS || stack.len() > MAX_DEPTH => {
-                let _ = e;
-                return Err(invalid("the XML part has too many elements or nests them too deeply"));
-            }
-            Event::Start(e) => {
-                count += 1;
-                stack.push(element(&e));
-            }
-            Event::Empty(e) => {
-                count += 1;
-                let node = element(&e);
-                stack.last_mut().ok_or_else(early)?.children.push(node);
-            }
-            Event::End(_) => {
-                let node = stack.pop().ok_or_else(early)?;
-                stack.last_mut().ok_or_else(|| invalid("the XML part closes an element it never opened"))?.children.push(node);
-            }
-            Event::Text(t) => {
-                if let Some(n) = stack.last_mut() {
-                    n.text.push_str(&String::from_utf8_lossy(&t));
-                }
-            }
-            Event::CData(t) => {
-                if let Some(n) = stack.last_mut() {
-                    n.text.push_str(&String::from_utf8_lossy(&t));
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    let mut document = match (stack.pop(), stack.is_empty()) {
-        (Some(d), true) => d,
-        _ => return Err(invalid("the XML part ends inside an element")),
-    };
+    let mut document = xml_tree::parse(text, MAX_ELEMENTS, MAX_DEPTH).map_err(|e| invalid(format!("the XML part {e}")))?;
     let root = document.children.drain(..).find(|c| c.name == "e57Root").ok_or_else(|| invalid("the XML part has no `e57Root`"))?;
     Ok(root)
 }

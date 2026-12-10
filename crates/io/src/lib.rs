@@ -100,6 +100,7 @@ pub use threemf::{
 pub use urdf::{UrdfOptions, UrdfPackage, urdf};
 mod vrml_in;
 pub use vrml_in::{MAX_VRML_BYTES, VrmlMesh, is_vrml_path, read_vrml};
+mod xml_tree;
 
 use solidcore_record::Vec3;
 use solidcraft_doc::{Document, Metadata, ModelState};
