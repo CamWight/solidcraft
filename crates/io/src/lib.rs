@@ -36,6 +36,7 @@ mod legacy_dir;
 pub mod library;
 pub mod library_files;
 pub mod limits;
+pub mod material_import;
 #[cfg(test)]
 mod mutate;
 mod native_cad;
