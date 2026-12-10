@@ -231,7 +231,14 @@ Assistant asks before a change.
 {"command":"library.entry.edit","params":{"entry":"user.shop/material-steel","revision":"<the listed revision>","definition":{"kind":"material","value":{"name":"Steel","density_g_cm3":7.9}}}}
 {"command":"library.entry.copy","params":{"entry":"solidcraft.builtin/material-steel","to":"user.shop"}}
 {"command":"library.entry.remove","params":{"entry":"user.shop/material-steel","revision":"<the listed revision>"}}
+{"command":"library.entry.import","params":{"library":"user.shop","format":"csv","text":"<the file's text>"}}
 ```
+
+`library.entry.import` adds the material cards a spreadsheet's CSV or a MatML file holds, each as a
+new entry, in one write: every check passes before the first file is written, and the library is
+read again once. A card goes in only with exactly one density; every card and value left out is
+listed with why. The caller reads the file and passes its text (`format`: `csv` or `matml`;
+`file_name` names MatML's source).
 
 `library.create` makes a library in a listed place: in a folder place, a new subfolder named after
 it; in a library place, that folder itself, which must be empty. The kind folders are made first and

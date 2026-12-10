@@ -1286,6 +1286,65 @@ fn writes_refuse_read_only_places_the_built_in_library_and_files_changed_since_t
     assert!(libraries.add_entry("user.many", steel(7.85), Provenance::default()).unwrap_err().contains("holds the most entries"));
 }
 
+/// Several entries go in one write: two with one name get ids and files of their own, in order, and
+/// the next command sees them all. A batch with one entry that can't be written writes none of it.
+#[test]
+fn a_batch_of_entries_is_checked_whole_then_written_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    shop(dir.path(), ID);
+    let libraries = libraries_of(vec![row(Place::Library(path(dir.path())))]);
+    let named = |name: &str, density: f64| match steel(density) {
+        Definition::Material(m) => Definition::Material(LibraryMaterial { name: name.into(), ..m }),
+        other => other,
+    };
+    let batch = vec![(steel(7.85), Provenance::default()), (steel(7.9), Provenance::default()), (named("Brass", 8.5), Provenance::default())];
+    let (libraries, added) = libraries.add_entries(ID, batch).unwrap();
+    assert_eq!(added.stopped, None);
+    let got: Vec<(Option<&str>, &str)> = added.written.iter().map(|w| (w.entry.as_deref(), w.file.as_str())).collect();
+    assert_eq!(
+        got,
+        [
+            (Some("user.shop/material-steel"), "materials/Steel.json"),
+            (Some("user.shop/material-steel-2"), "materials/Steel (2).json"),
+            (Some("user.shop/material-brass"), "materials/Brass.json"),
+        ]
+    );
+    for written in &added.written {
+        let id = written.entry.as_deref().unwrap();
+        assert_eq!(libraries.set().get(id).map(|e| &e.revision), written.revision.as_ref(), "{id}: the next command sees it");
+    }
+
+    // A bad density in the second refuses the batch before the first is written.
+    let err = libraries.add_entries(ID, vec![(named("Copper", 8.9), Provenance::default()), (steel(-1.0), Provenance::default())]).unwrap_err();
+    assert!(!err.is_empty());
+    assert!(!dir.path().join("materials/Copper.json").exists(), "nothing written");
+}
+
+/// A card becomes a library material only with exactly one density: none or several at different
+/// conditions are refused, never guessed.
+#[test]
+fn a_library_material_takes_a_cards_one_density() {
+    use solidcraft_doc::physical_material::ValidatedCard;
+    let library = built_in_library();
+    let (_, material, card) = curated_cards(&library)[0];
+    let one = ValidatedCard::from_value(&serde_json::to_value(card).unwrap()).unwrap();
+    let made = LibraryMaterial::from_card(one, None).unwrap();
+    assert_eq!((made.name.as_str(), made.density_g_cm3), (card.designation.as_str(), material.density_g_cm3));
+
+    let mut value = serde_json::to_value(card).unwrap();
+    let properties = value["properties"].as_array_mut().unwrap();
+    let at = properties.iter().position(|p| p["data"]["kind"] == "density" || p["kind"] == "density").unwrap_or_else(|| panic!("{card:?}"));
+    let mut second = properties[at].clone();
+    second["conditions"]["temperature_k"] = serde_json::json!(373.15);
+    properties.push(second);
+    let several = ValidatedCard::from_value(&value).unwrap();
+    assert_eq!(several.one_density(), None);
+    assert!(LibraryMaterial::from_card(several, None).unwrap_err().to_string().contains("exactly one density"));
+    let properties = value["properties"].as_array_mut().unwrap();
+    properties.retain(|p| p["data"]["kind"] != "density" && p["kind"] != "density");
+    let none = ValidatedCard::from_value(&value).unwrap();
+    assert!(LibraryMaterial::from_card(none, None).is_err());
+}
 /// A library place on a network location takes no write either, and nothing is asked of the network.
 #[test]
 fn a_library_cannot_be_made_on_a_network_location() {

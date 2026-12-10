@@ -5,10 +5,7 @@ use crate::schema::render_library::{PhysicalPlan, PhysicalPrepareParams, Planned
 use crate::{Result, Session, params::bad};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use solidcraft_doc::{
-    physical_material::{PropertyData, ValidatedCard},
-    render_resources::HdrId,
-};
+use solidcraft_doc::{physical_material::ValidatedCard, render_resources::HdrId};
 use std::{collections::BTreeSet, sync::OnceLock};
 const PROFILES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/render/physical/profiles.json"));
 const BINDINGS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/render/physical/bindings.json"));
@@ -184,16 +181,11 @@ pub(super) fn prepare(_s: &mut Session, params: &Value) -> Result<Value> {
     }
     let description = describe(&input.id)?;
     let card = ValidatedCard::from_value(&description["native_projection"]["card"]).map_err(|e| bad(command, e.to_string()))?;
-    let mut density = None;
-    for property in &card.card().properties {
-        if let PropertyData::Density { kg_m3 } = &property.data
-            && density.replace(*kg_m3).is_some()
-        {
-            return Err(bad(command, "multiple density conditions require an explicit selection; no default is inferred"));
-        }
-    }
-    let density =
-        density.ok_or_else(|| bad(command, "profile lacks one supported point density; ranges and unknowns cannot be replaced by a midpoint"))?;
+    // One density rule for every card (`ValidatedCard::one_density`): none, a range or an unknown, and several at
+    // different conditions are all refused, never replaced by a choice.
+    let density = card.one_density().ok_or_else(|| {
+        bad(command, "profile needs exactly one point density; ranges, unknowns and several conditions are not replaced by a choice")
+    })?;
     let plan = PhysicalPlan {
         status: "plan_only_not_executed".into(),
         profile_id: input.id,

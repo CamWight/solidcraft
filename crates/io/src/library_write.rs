@@ -16,6 +16,26 @@ use std::sync::Arc;
 /// The library's own bin for removed entries; a scan reads only the kind folders, never this.
 pub const BIN: &str = ".removed";
 
+/// What [`Libraries::add_entries`] wrote, in order, and why it stopped before the end, when it did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Added {
+    pub written: Vec<Written>,
+    pub stopped: Option<String>,
+}
+
+/// The lowercase file names in the kind folder `dir` (none when it isn't there yet), or why it can't take another entry.
+fn files_taken(dir: &str) -> Result<Vec<String>, String> {
+    let files = match checked::files_in(dir, LIMITS.entries_per_kind) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            return Err(format!("{dir} holds the most entries a library reads ({})", LIMITS.entries_per_kind));
+        }
+        Err(e) => return Err(format!("{dir}: {e}")),
+    };
+    Ok(files.iter().map(|f| super::file_label(f).to_lowercase()).collect())
+}
+
 /// What a write made or changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Written {
@@ -187,14 +207,72 @@ impl Libraries {
         Ok((self.read_again(scan, None), written))
     }
 
-    /// A new entry in the library `library`, under a new id made from its name.
+    /// A new entry in the library `library`, under a new id made from its name: [`Self::add_entries`] with one.
     pub fn add_entry(&self, library: &str, definition: Definition, provenance: Provenance) -> Result<(Libraries, Written), String> {
+        let (libraries, added) = self.add_entries(library, vec![(definition, provenance)])?;
+        match (added.stopped, added.written.into_iter().next()) {
+            (None, Some(written)) => Ok((libraries, written)),
+            (Some(why), _) => Err(why),
+            (None, None) => Err(format!("nothing was written to {library}")),
+        }
+    }
+
+    /// New entries in the library `library`, each under a new id made from its name, in one go: the
+    /// kind folders are listed once and the library read again once, so an import of many costs as
+    /// much as one write each. Every check (each entry, its id and file name against the library and
+    /// the entries before it, the entry count and the library's cap for them all) passes before the
+    /// first file is written. Only the disk can stop it half-way: the entries written stay, each a
+    /// whole new file, and [`Added::stopped`] says why the rest weren't.
+    pub fn add_entries(&self, library: &str, entries: Vec<(Definition, Provenance)>) -> Result<(Libraries, Added), String> {
         let (scan, target, folder) = self.writable(library)?;
-        let local = new_entry_id(target, &definition);
-        let entry = Entry::with_id(library, &local, definition, provenance).map_err(|e| e.to_string())?;
-        let file = self.write_new(target, folder, &entry)?;
-        let written = Written { library: library.into(), entry: Some(entry.id), revision: Some(entry.revision), file };
-        Ok((self.read_again(scan, Some(folder)), written))
+        let mut ids: Vec<String> = Vec::with_capacity(entries.len());
+        // Each kind folder's file names (lower case), listed once, with the batch's added as they are chosen.
+        let mut taken: Vec<(Kind, Vec<String>)> = Vec::new();
+        let mut total = 0u64;
+        let mut planned = Vec::with_capacity(entries.len());
+        for (definition, provenance) in entries {
+            let local = new_entry_id(target, &definition, &ids);
+            let entry = Entry::with_id(library, &local, definition, provenance).map_err(|e| e.to_string())?;
+            ids.push(local);
+            let kind = Kind::of(&entry.definition);
+            let dir = join(folder, kind.folder());
+            let at = match taken.iter().position(|(k, _)| *k == kind) {
+                Some(at) => at,
+                None => {
+                    taken.push((kind, files_taken(&dir)?));
+                    taken.len() - 1
+                }
+            };
+            let names = &mut taken[at].1;
+            if names.len() >= LIMITS.entries_per_kind {
+                return Err(format!("{dir} holds the most entries a library reads ({})", LIMITS.entries_per_kind));
+            }
+            let name =
+                file_name(entry.definition.name(), |n| names.iter().any(|t| t == n)).ok_or_else(|| format!("{dir}: every file name is taken"))?;
+            names.push(name.to_lowercase());
+            let bytes = encode(&entry)?;
+            total = total.saturating_add(bytes.len() as u64);
+            within_library_cap(target, 0, total)?;
+            planned.push((kind, dir, name, bytes, entry));
+        }
+        let mut added = Added::default();
+        for (kind, dir, name, bytes, entry) in planned {
+            let path = join(&dir, &name);
+            let wrote = checked_write::make_dirs(&dir)
+                .map_err(|e| format!("{dir}: {e}"))
+                .and_then(|()| checked_write::create(&path, &bytes).map_err(|e| format!("{path}: {e}")));
+            if let Err(why) = wrote {
+                added.stopped = Some(why);
+                break;
+            }
+            added.written.push(Written {
+                library: library.into(),
+                entry: Some(entry.id),
+                revision: Some(entry.revision),
+                file: super::entry_file(kind, &name),
+            });
+        }
+        Ok((self.read_again(scan, Some(folder)), added))
     }
 
     /// A copy of the entry `id` (from any library, the built-in one included) in the library `to`,
@@ -241,31 +319,6 @@ impl Libraries {
         let to = to_bin(&path, folder, listed.kind(), listed.label())?;
         let written = Written { library: library_id, entry: Some(id.into()), revision: Some(revision.into()), file: to };
         Ok((self.read_again(scan, Some(folder)), written))
-    }
-
-    /// Write `entry` to a new file in its kind folder, named after it, never over another file.
-    fn write_new(&self, library: &Library, folder: &str, entry: &Entry) -> Result<String, String> {
-        let kind = Kind::of(&entry.definition);
-        let dir = join(folder, kind.folder());
-        let files = match checked::files_in(&dir, LIMITS.entries_per_kind) {
-            Ok(files) => files,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                return Err(format!("{dir} holds the most entries a library reads ({})", LIMITS.entries_per_kind));
-            }
-            Err(e) => return Err(format!("{dir}: {e}")),
-        };
-        if files.len() >= LIMITS.entries_per_kind {
-            return Err(format!("{dir} holds the most entries a library reads ({})", LIMITS.entries_per_kind));
-        }
-        let taken: Vec<String> = files.iter().map(|f| super::file_label(f).to_lowercase()).collect();
-        let name = file_name(entry.definition.name(), |n| taken.iter().any(|t| t == n)).ok_or_else(|| format!("{dir}: every file name is taken"))?;
-        let bytes = encode(entry)?;
-        within_library_cap(library, 0, bytes.len() as u64)?;
-        checked_write::make_dirs(&dir).map_err(|e| format!("{dir}: {e}"))?;
-        let path = join(&dir, &name);
-        checked_write::create(&path, &bytes).map_err(|e| format!("{path}: {e}"))?;
-        Ok(super::entry_file(kind, &name))
     }
 }
 
@@ -341,8 +394,12 @@ fn new_library_id(libraries: &Libraries, name: &str) -> String {
 
 /// A new entry id in `library` from the entry's kind and name: `material-<slug>`, then `-2`, `-3`,
 /// against every id the library lists, refused entries' included, as the built-in ids are made.
-fn new_entry_id(library: &Library, definition: &Definition) -> String {
-    let taken = |local: &str| library.entries.iter().any(|l| l.entry().is_ok_and(|e| e.id.split_once('/').is_some_and(|(_, id)| id == local)));
+/// `batch` holds the local ids already given to entries written with this one.
+fn new_entry_id(library: &Library, definition: &Definition, batch: &[String]) -> String {
+    let taken = |local: &str| {
+        batch.iter().any(|id| id == local)
+            || library.entries.iter().any(|l| l.entry().is_ok_and(|e| e.id.split_once('/').is_some_and(|(_, id)| id == local)))
+    };
     unique_id(&format!("{}-", definition.kind()), &super::slug(definition.name()), "entry", taken)
 }
 

@@ -614,6 +614,42 @@ fn with_scanned(rows: Vec<solidcraft_io::library::PlaceRow>) -> Session {
     Session { libraries: Arc::new(Libraries::new(Arc::new(scan(&Place::BuiltIn)), None, rows, &scans, &[])), ..Default::default() }
 }
 
+/// A spreadsheet's cards go into a library in one import: each card with one density is added (two
+/// with one designation get ids of their own), the rest are listed with why, and the next command
+/// sees them. A library that can't be written, or a format not read, is refused.
+#[test]
+fn an_import_adds_each_card_with_one_density_and_lists_the_rest() {
+    use solidcraft_io::library::{Place, PlaceRow};
+    let folder = local_folder("sc-library-import");
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut s = with_scanned(vec![PlaceRow { place: Place::Folder(folder.clone()), read_only: false }]);
+    s.execute("library.create", &json!({"place": folder, "name": "Shop"})).unwrap();
+    let text = "Designation,Family,Source,Density [g/cm3],Tensile strength [MPa]\r\n\
+                PA12,polymer,Maker sheet,1.01,48\r\n\
+                PA12,polymer,Maker sheet,1.02,50\r\n\
+                POM,polymer,Maker sheet,,60\r\n";
+    let out = s.execute("library.entry.import", &json!({"library": "user.shop", "format": "csv", "text": text})).unwrap();
+    let added: Vec<(&str, &str)> =
+        out["added"].as_array().unwrap().iter().map(|a| (a["entry"].as_str().unwrap(), a["name"].as_str().unwrap())).collect();
+    assert_eq!(added, [("user.shop/material-pa12", "PA12"), ("user.shop/material-pa12-2", "PA12")], "{out}");
+    assert!(out["skipped"].as_array().unwrap().iter().any(|k| k["at"] == "POM" && k["why"].as_str().unwrap().contains("density")), "{out}");
+    assert_eq!(out.get("stopped"), None);
+    let listed = s.execute("library.entry.list", &json!({"library": "user.shop"})).unwrap();
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 2, "{listed}");
+
+    for (p, why) in [
+        (json!({"library": "solidcraft.builtin", "format": "csv", "text": text}), "built-in library"),
+        (json!({"library": "user.nobody", "format": "csv", "text": text}), "no library"),
+        (json!({"library": "user.shop", "format": "xlsx", "text": text}), "xlsx"),
+        (json!({"library": "user.shop", "format": "matml", "text": "not xml"}), ""),
+    ] {
+        let err = s.execute("library.entry.import", &p).unwrap_err().to_string();
+        assert!(err.contains(why), "{p}: {err}");
+    }
+    let listed = s.execute("library.entry.list", &json!({"library": "user.shop"})).unwrap();
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 2, "a refused import adds nothing");
+    let _ = std::fs::remove_dir_all(&folder);
+}
 /// The write commands: a library made in a place, an entry added, listed, changed from the revision
 /// read, copied from the built-in library and removed, each one seen by the next command. A refusal
 /// says why.

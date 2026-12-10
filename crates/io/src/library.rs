@@ -857,22 +857,13 @@ struct Curated {
 }
 
 /// The entry a curated file makes. Each value is written once, in the card: the entry's name is the
-/// card's designation and its density the card's density. Its look is a built-in appearance's.
+/// card's designation and its density the card's one density ([`LibraryMaterial::from_card`]). Its look is a
+/// built-in appearance's.
 fn curated_entry(file: &str, json: &str, built_in: &[Listed], provenance: Provenance) -> Listed {
-    use solidcraft_doc::physical_material::PropertyData;
     let state = serde_json::from_str::<Curated>(json).map_err(|e| Reason::Invalid(e.to_string())).and_then(|curated| {
-        let card = curated.card.card();
-        let name = card.designation.clone();
-        let density = card
-            .properties
-            .iter()
-            .find_map(|p| match p.data {
-                PropertyData::Density { kg_m3 } => Some(kg_m3 / 1000.0),
-                _ => None,
-            })
-            .ok_or_else(|| Reason::Invalid("a curated card needs a density".into()))?;
         let appearance = curated.look.as_deref().map(|look| built_in_look(built_in, look)).transpose()?;
-        let definition = Definition::Material(LibraryMaterial { name, density_g_cm3: density, appearance, physical_card: Some(curated.card) });
+        let material = LibraryMaterial::from_card(curated.card, appearance).map_err(|e| Reason::Invalid(e.to_string()))?;
+        let definition = Definition::Material(material);
         Entry::with_id(BUILT_IN_ID, &curated.id, definition, provenance).map_err(|e| Reason::Invalid(e.to_string()))
     });
     Listed { label: file.to_string(), kind: Kind::Material, state }

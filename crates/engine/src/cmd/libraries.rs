@@ -6,15 +6,15 @@
 use super::CommandSpec;
 use crate::schema::libraries::{
     LibraryApplied, LibraryApplyParams, LibraryCreateParams, LibraryEntriesListed, LibraryEntryAddParams, LibraryEntryCopyParams,
-    LibraryEntryEditParams, LibraryEntryListParams, LibraryEntryRemoveParams, LibraryExportParams, LibraryExported, LibraryInspectParams,
-    LibraryInspected, LibraryPlaceChange, LibraryPlacesAddParams, LibraryPlacesListParams, LibraryPlacesListed, LibraryPlacesRefreshParams,
-    LibraryPlacesRefreshed, LibraryPlacesRemoveParams, LibraryPlacesSetParams, LibraryTargets, LibraryWritten, ListedEntry, ListedLibrary,
-    ListedPlace,
+    LibraryEntryEditParams, LibraryEntryImportParams, LibraryEntryListParams, LibraryEntryRemoveParams, LibraryExportParams, LibraryExported,
+    LibraryImported, LibraryInspectParams, LibraryInspected, LibraryPlaceChange, LibraryPlacesAddParams, LibraryPlacesListParams,
+    LibraryPlacesListed, LibraryPlacesRefreshParams, LibraryPlacesRefreshed, LibraryPlacesRemoveParams, LibraryPlacesSetParams, LibraryTargets,
+    LibraryWritten, ListedEntry, ListedLibrary, ListedPlace,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session, params::bad};
 use serde_json::{Value, json};
-use solidcraft_io::catalog::{Catalog, Definition};
+use solidcraft_io::catalog::{Catalog, Definition, LibraryMaterial};
 use solidcraft_io::library::{self, Libraries, Library, Place, PlaceEdit, PlaceRow, RowState, Scanned, Status};
 use solidcraft_io::vfs::{self, Remote};
 
@@ -32,6 +32,7 @@ const ENTRY_ADD_CONTRACT: TypedContract<LibraryEntryAddParams> = TypedContract::
 const ENTRY_EDIT_CONTRACT: TypedContract<LibraryEntryEditParams> = TypedContract::new();
 const ENTRY_REMOVE_CONTRACT: TypedContract<LibraryEntryRemoveParams> = TypedContract::new();
 const ENTRY_COPY_CONTRACT: TypedContract<LibraryEntryCopyParams> = TypedContract::new();
+const ENTRY_IMPORT_CONTRACT: TypedContract<LibraryEntryImportParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("library.inspect", "Inspect Local Library", crate::checked!("library.inspect", inspect)).icon("inspect").noundo().doc_only()
@@ -90,6 +91,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&ENTRY_COPY_CONTRACT)
         .output(output_schema_for::<LibraryWritten>)
         .params("entry: id (any library, the built-in one too), to: a library id; a new entry there under a new id, with the same values and provenance"),
+    CommandSpec::new("library.entry.import", "Import Library Entries", crate::checked!("library.entry.import", entry_import)).icon("import").noundo().doc_only()
+        .contract(&ENTRY_IMPORT_CONTRACT)
+        .output(output_schema_for::<LibraryImported>)
+        .params("library: id, format: csv | matml, text: the file's text (at most 32 MiB), file_name?, provenance?; each card read becomes a new material entry; what isn't added is listed with why"),
 ];
 
 impl LibraryTargets {
@@ -443,6 +448,52 @@ fn entry_remove(s: &mut Session, p: &Value) -> Result<Value> {
     revision(cmd, &request.revision)?;
     let result = s.libraries.remove_entry(&request.entry, &request.revision);
     written(s, cmd, result)
+}
+
+/// The cards a CSV or MatML text holds, each added as a new material entry in one batch
+/// ([`Libraries::add_entries`]). A card goes in only with exactly one density
+/// ([`LibraryMaterial::from_card`]); every card and value left out is listed with why.
+fn entry_import(s: &mut Session, p: &Value) -> Result<Value> {
+    use crate::schema::libraries::{ImportFormat, ImportSkip, ImportedEntry};
+    use solidcraft_io::material_import::{read_csv, read_matml};
+    let cmd = "library.entry.import";
+    let request: LibraryEntryImportParams = parse(cmd, p)?;
+    let read = match request.format {
+        ImportFormat::Csv => read_csv(&request.text),
+        ImportFormat::Matml => read_matml(&request.text, request.file_name.as_deref().unwrap_or_default()),
+    }
+    .map_err(|e| bad(cmd, e.to_string()))?;
+    let mut skipped: Vec<ImportSkip> = read.skipped.into_iter().map(|skip| ImportSkip { at: skip.at, what: skip.what, why: skip.why }).collect();
+    let mut names = Vec::with_capacity(read.cards.len());
+    let mut entries = Vec::with_capacity(read.cards.len());
+    for card in read.cards {
+        let at = card.designation.clone();
+        let material = serde_json::to_value(&card)
+            .map_err(|e| e.to_string())
+            .and_then(|value| solidcraft_doc::physical_material::ValidatedCard::from_value(&value).map_err(|e| e.to_string()))
+            .and_then(|card| LibraryMaterial::from_card(card, None).map_err(|e| e.to_string()));
+        match material {
+            Ok(material) => {
+                names.push(material.name.clone());
+                entries.push((Definition::Material(material), request.provenance.clone()));
+            }
+            Err(why) => skipped.push(ImportSkip { at, what: "the material".into(), why }),
+        }
+    }
+    let (libraries, added) = s.libraries.add_entries(&request.library, entries).map_err(|e| bad(cmd, e))?;
+    s.libraries = std::sync::Arc::new(libraries);
+    let added_entries = added
+        .written
+        .into_iter()
+        .zip(names)
+        .map(|(written, name)| ImportedEntry {
+            entry: written.entry.unwrap_or_default(),
+            revision: written.revision.unwrap_or_default(),
+            name,
+            file: written.file,
+        })
+        .collect();
+    reply(cmd, LibraryImported { library: request.library, added: added_entries, skipped, stopped: added.stopped, param_warnings: Vec::new() })
 }
 
 fn entry_copy(s: &mut Session, p: &Value) -> Result<Value> {

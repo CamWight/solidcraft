@@ -476,6 +476,7 @@ mod tests {
             ("library.entry.edit", json!({"entry": "user.shop/material-steel", "revision": "0", "definition": {}})),
             ("library.entry.remove", json!({"entry": "user.shop/material-steel", "revision": "0"})),
             ("library.entry.copy", json!({"entry": "solidcraft.builtin/material-steel", "to": "user.shop"})),
+            ("library.entry.import", json!({"library": "user.shop", "format": "csv", "text": ""})),
         ] {
             assert!(matches!(exec(id, p.clone()), Verdict::Ask(_)), "{id} {p}");
         }

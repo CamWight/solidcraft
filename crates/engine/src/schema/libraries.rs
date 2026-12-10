@@ -493,6 +493,77 @@ pub struct LibraryEntryCopyParams {
     pub to: String,
 }
 
+/// Add the material cards a spreadsheet (CSV) or MatML file holds to a library, each as a new
+/// entry. The caller reads the file; no path is read here.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryEntryImportParams {
+    /// The library's id.
+    pub library: String,
+    /// What the text is.
+    pub format: ImportFormat,
+    /// The file's text, at most 32 MiB.
+    pub text: String,
+    /// The file's name, which a MatML card names as its source. Default: none.
+    #[serde(default)]
+    pub file_name: Option<String>,
+    /// Where the entries come from. Default: user-provided.
+    #[serde(default)]
+    #[schemars(schema_with = "provenance_schema")]
+    pub provenance: Provenance,
+}
+
+/// The kinds of file `library.entry.import` reads.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportFormat {
+    /// A spreadsheet's CSV: one card a row, with a header row of the value names.
+    Csv,
+    /// MatML 3.1 XML: one card a material.
+    Matml,
+}
+
+/// What `library.entry.import` returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LibraryImported {
+    /// The library's id.
+    pub library: String,
+    /// The entries written, in the file's order.
+    pub added: Vec<ImportedEntry>,
+    /// What wasn't added, and why: a row or material, or one of its values.
+    pub skipped: Vec<ImportSkip>,
+    /// Why the writes stopped before the end, when the disk stopped them; the entries in `added` stay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+    /// In the warn parameter-check mode: what the call's parameters got wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_warnings: Vec<String>,
+}
+
+/// An entry `library.entry.import` wrote.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ImportedEntry {
+    /// The entry's id.
+    pub entry: String,
+    /// Its revision.
+    pub revision: String,
+    /// Its name: the card's designation.
+    pub name: String,
+    /// The file written, from the library's folder.
+    pub file: String,
+}
+
+/// Something `library.entry.import` left out.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ImportSkip {
+    /// Where: a row, or a material's name.
+    pub at: String,
+    /// What: the whole card, or one value.
+    pub what: String,
+    /// Why it was left out.
+    pub why: String,
+}
+
 /// What `library.create` and the `library.entry.*` writes return.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LibraryWritten {
