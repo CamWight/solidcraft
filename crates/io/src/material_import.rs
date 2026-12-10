@@ -1,9 +1,9 @@
-//! Material cards read from a spreadsheet (CSV) file (#12982). Every card goes through the card's
+//! Material cards read from a spreadsheet (CSV) file or a MatML file ([`read_matml`]) (#12982). Every card goes through the card's
 //! own admission and checks ([`ValidatedCard`]); anything the reader doesn't take in is a [`Skip`]
 //! that names where and why, never dropped silently. No value is guessed: a column without its unit,
 //! a unit the reader doesn't know or a value that isn't a finite number is skipped, not converted.
 //!
-//! The layout: a header row, then one card per row. Columns match whatever their case and spacing:
+//! The CSV layout: a header row, then one card per row. Columns match whatever their case and spacing:
 //! - `designation` and `family` (wood, polymer, glass, metal, other) are required;
 //! - `description`, `designations` and `similar_to` (both separated by `;`);
 //! - `source` (the source's title, required when the row has a value), `source_kind` (default
@@ -66,6 +66,10 @@ pub enum ImportError {
     TooManyRows,
     #[error("line {0}: a quote is left open or stands inside a value")]
     BadQuote(usize),
+    #[error("the file's XML {0}")]
+    NotXml(String),
+    #[error("the file has no MatML_Doc element")]
+    NotMatml,
 }
 
 /// What a value column measures, so the units it may carry.
@@ -301,8 +305,8 @@ pub fn read_csv(text: &str) -> Result<Imported, ImportError> {
 /// One row's card, or why it makes none. Cells a card can't take are skipped one by one.
 fn card(columns: &[(Column, String)], cells: &[String], at: &str, skipped: &mut Vec<Skip>) -> Result<MaterialCard, String> {
     let mut texts: BTreeMap<&str, &str> = BTreeMap::new();
-    let mut values: BTreeMap<&str, f64> = BTreeMap::new();
-    let mut bases: BTreeMap<&str, Basis> = BTreeMap::new();
+    let mut values: BTreeMap<&'static str, f64> = BTreeMap::new();
+    let mut bases: BTreeMap<&'static str, Basis> = BTreeMap::new();
     let mut conditions = Conditions::default();
     for ((column, _), cell) in columns.iter().zip(cells) {
         let cell = cell.trim();
@@ -336,7 +340,13 @@ fn card(columns: &[(Column, String)], cells: &[String], at: &str, skipped: &mut 
     }
     let designation = texts.get("designation").ok_or("no designation")?.to_string();
     let family: Family = enum_text(texts.get("family").ok_or("no family")?).ok_or("family is not one of wood, polymer, glass, metal, other")?;
-    let properties = properties(&mut values, &bases, &conditions, at, skipped);
+    for name in bases.keys().filter(|b| !values.contains_key(*b)) {
+        skipped.push(Skip { at: at.to_string(), what: format!("{name} basis"), why: format!("a basis without its {name} value") });
+    }
+    let reading = |(name, value): (&'static str, f64)| {
+        (name, Reading { value, source_id: SOURCE_ID.into(), conditions: conditions.clone(), basis: bases.get(name).copied() })
+    };
+    let properties = properties(values.into_iter().map(reading).collect(), at, skipped);
     let sources = match texts.get("source") {
         Some(title) => {
             let kind: SourceKind = match texts.get("source_kind") {
@@ -351,7 +361,7 @@ fn card(columns: &[(Column, String)], cells: &[String], at: &str, skipped: &mut 
     };
     let list =
         |key: &str| texts.get(key).map_or_else(Vec::new, |t| t.split(';').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect());
-    let mut card = MaterialCard {
+    admitted(MaterialCard {
         schema_version: 1,
         designation,
         family,
@@ -360,38 +370,49 @@ fn card(columns: &[(Column, String)], cells: &[String], at: &str, skipped: &mut 
         similar_to: list("similar_to"),
         sources,
         properties,
-    };
+    })
+}
+
+/// The card at the oldest schema that holds it, once the card's own admission and checks pass: a
+/// card that fails them is not made at all.
+fn admitted(mut card: MaterialCard) -> Result<MaterialCard, String> {
     card.schema_version = card.needed_version();
-    // The card's own admission and checks: a row that fails them gives no card at all.
     let value: Value = serde_json::to_value(&card).map_err(|e| e.to_string())?;
     ValidatedCard::from_value(&value).map_err(|e| e.to_string())?;
     Ok(card)
 }
 
-/// The row's values as properties, each with the row's conditions and its own basis.
-fn properties(
-    values: &mut BTreeMap<&str, f64>,
-    bases: &BTreeMap<&str, Basis>,
-    conditions: &Conditions,
-    at: &str,
-    skipped: &mut Vec<Skip>,
-) -> Vec<Property> {
-    let load = values.remove("heat_deflection_load");
-    let elasticity = match (values.remove("young_modulus"), values.remove("poisson_ratio")) {
-        (Some(e), Some(nu)) => Some(PropertyData::Elasticity { model: Elasticity::Isotropic { young_modulus_pa: e, poisson_ratio: nu } }),
-        (Some(_), None) | (None, Some(_)) => {
-            let why = "an elasticity needs both young_modulus and poisson_ratio; put a modulus alone in tensile_modulus".into();
-            skipped.push(Skip { at: at.to_string(), what: "young_modulus, poisson_ratio".into(), why });
-            None
-        }
-        (None, None) => None,
-    };
-    let mut made: Vec<(&str, PropertyData)> = elasticity.into_iter().map(|d| ("young_modulus", d)).collect();
-    if load.is_some() && !values.contains_key("heat_deflection") {
-        skipped.push(Skip { at: at.to_string(), what: "heat_deflection_load".into(), why: "a test load without its heat_deflection".into() });
+/// One value read from a file, in SI, with its source and what it holds under.
+struct Reading {
+    value: f64,
+    source_id: String,
+    conditions: Conditions,
+    basis: Option<Basis>,
+}
+
+/// One card's values as its properties. A Young's modulus and a Poisson's ratio make one elasticity,
+/// so the two must come from one source, under the same conditions and basis.
+fn properties(mut readings: BTreeMap<&'static str, Reading>, at: &str, skipped: &mut Vec<Skip>) -> Vec<Property> {
+    let mut skip = |what: &str, why: &str| skipped.push(Skip { at: at.to_string(), what: what.to_string(), why: why.to_string() });
+    let load = readings.remove("heat_deflection_load").map(|r| r.value);
+    if load.is_some() && !readings.contains_key("heat_deflection") {
+        skip("heat_deflection_load", "a test load without its heat_deflection");
     }
-    for (&name, &v) in values.iter() {
-        let iso = |v: f64| [v, v, v];
+    let mut properties = Vec::new();
+    match (readings.remove("young_modulus"), readings.remove("poisson_ratio")) {
+        (Some(e), Some(nu)) if (&e.source_id, &e.conditions, e.basis) == (&nu.source_id, &nu.conditions, nu.basis) => {
+            let model = Elasticity::Isotropic { young_modulus_pa: e.value, poisson_ratio: nu.value };
+            properties.push(Property { data: PropertyData::Elasticity { model }, source_id: e.source_id, conditions: e.conditions, basis: e.basis });
+        }
+        (Some(_), Some(_)) => skip("young_modulus, poisson_ratio", "an elasticity needs both from one source, under the same conditions and basis"),
+        (Some(_), None) | (None, Some(_)) => {
+            skip("young_modulus, poisson_ratio", "an elasticity needs both young_modulus and poisson_ratio; put a modulus alone in tensile_modulus")
+        }
+        (None, None) => {}
+    }
+    for (name, reading) in readings {
+        let v = reading.value;
+        let iso = [v, v, v];
         let data = match name {
             "density" => PropertyData::Density { kg_m3: v },
             "tensile_modulus" => PropertyData::TensileModulus { pa: v },
@@ -402,8 +423,8 @@ fn properties(
             "proof_stress" => PropertyData::ProofStress { pa: v },
             "flexural_strength" => PropertyData::FlexuralStrength { pa: v },
             "flexural_modulus" => PropertyData::FlexuralModulus { pa: v },
-            "thermal_conductivity" => PropertyData::ThermalConductivity { w_m_k: iso(v), axes: MaterialAxes::Material123 },
-            "thermal_expansion" => PropertyData::ThermalExpansion { per_k: iso(v), axes: MaterialAxes::Material123 },
+            "thermal_conductivity" => PropertyData::ThermalConductivity { w_m_k: iso, axes: MaterialAxes::Material123 },
+            "thermal_expansion" => PropertyData::ThermalExpansion { per_k: iso, axes: MaterialAxes::Material123 },
             "specific_heat" => PropertyData::SpecificHeat { j_kg_k: v },
             "elongation_break" => PropertyData::ElongationBreak { ratio: v },
             "heat_deflection" => PropertyData::HeatDeflection { k: v, load_pa: load },
@@ -420,16 +441,9 @@ fn properties(
                 PropertyData::Hardness { scale, value: v }
             }
         };
-        made.push((name, data));
+        properties.push(Property { data, source_id: reading.source_id, conditions: reading.conditions, basis: reading.basis });
     }
-    // An elasticity takes the basis written beside its young_modulus.
-    let basis_of = |name: &str| bases.get(name).copied();
-    for name in bases.keys().filter(|b| !made.iter().any(|(n, _)| n == *b)) {
-        skipped.push(Skip { at: at.to_string(), what: format!("{name} basis"), why: format!("a basis without its {name} value") });
-    }
-    made.into_iter()
-        .map(|(name, data)| Property { data, source_id: SOURCE_ID.into(), conditions: conditions.clone(), basis: basis_of(name) })
-        .collect()
+    properties
 }
 
 /// A finite number, as Rust reads one; `inf` and `NaN` aren't finite.
@@ -443,6 +457,9 @@ fn enum_text<T: serde::de::DeserializeOwned>(cell: &str) -> Option<T> {
     let id: String = cell.trim().to_lowercase().chars().map(|c| if c == ' ' || c == '-' { '_' } else { c }).collect();
     serde_json::from_value(Value::String(id)).ok()
 }
+
+mod matml;
+pub use matml::read_matml;
 
 #[cfg(test)]
 #[path = "material_import_tests.rs"]
