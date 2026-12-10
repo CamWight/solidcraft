@@ -534,7 +534,7 @@ impl Document {
                 })
                 .collect::<Result<_>>()?
         } else {
-            let mut records = split_csv(text.strip_prefix('\u{feff}').unwrap_or(text), '\n');
+            let mut records = crate::csv::records(text.strip_prefix('\u{feff}').unwrap_or(text));
             let header = csv_fields(records.next().unwrap_or_default())?;
             let col = |n: &str| header.iter().position(|h| h.trim().eq_ignore_ascii_case(n));
             let (Some(ni), Some(ei)) = (col("name"), col("expression").or(col("value"))) else {
@@ -1206,33 +1206,8 @@ impl Document {
     }
 }
 
-/// Split records or fields only outside quotes. A doubled quote toggles twice
-/// before the next separator, leaving it inside the same field.
-fn split_csv(text: &str, separator: char) -> impl Iterator<Item = &str> {
-    let mut quoted = false;
-    text.split(move |c| {
-        if c == '"' {
-            quoted = !quoted;
-        }
-        c == separator && !quoted
-    })
-}
-
 fn csv_fields(record: &str) -> Result<Vec<String>> {
-    split_csv(record, ',')
-        .map(|raw| {
-            // `unguard` takes off the `'` an export put before a value a spreadsheet would run.
-            let field = raw.trim();
-            if !field.contains('"') {
-                return Ok(crate::csv::unguard(field).to_string());
-            }
-            let inner = field.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
-            match inner {
-                Some(s) if s.split("\"\"").all(|part| !part.contains('"')) => Ok(crate::csv::unguard(&s.replace("\"\"", "\"")).to_string()),
-                _ => Err(DocError::Invalid("invalid quoting in parameter CSV".into())),
-            }
-        })
-        .collect()
+    crate::csv::fields(record).ok_or_else(|| DocError::Invalid("invalid quoting in parameter CSV".into()))
 }
 
 /// Whether `query` spells the starts of some words of `name`, in order, ignoring case: for

@@ -502,36 +502,12 @@ fn finish(pack: RulePack, version: u64, skipped: Skipped) -> Result<ReadPack, Pa
     Ok(ReadPack { pack, version, skipped: skipped.0.into_iter().collect() })
 }
 
-/// Split `text` at `separator` outside quotes. A doubled quote toggles twice, so it stays inside.
-fn split_outside_quotes(text: &str, separator: char) -> impl Iterator<Item = &str> {
-    let mut quoted = false;
-    text.split(move |c| {
-        if c == '"' {
-            quoted = !quoted;
-        }
-        c == separator && !quoted
-    })
-}
-
 fn csv_fields(record: &str, line: usize) -> Result<Vec<String>, PackError> {
-    split_outside_quotes(record.trim_end_matches('\r'), ',')
-        .map(|raw| {
-            let field = raw.trim();
-            if !field.contains('"') {
-                return Ok(crate::csv::unguard(field).to_string());
-            }
-            match field.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-                Some(inner) if inner.split("\"\"").all(|part| !part.contains('"')) => {
-                    Ok(crate::csv::unguard(&inner.replace("\"\"", "\"")).to_string())
-                }
-                _ => Err(PackError::BadCsv { line }),
-            }
-        })
-        .collect()
+    crate::csv::fields(record).ok_or(PackError::BadCsv { line })
 }
 
 fn read_csv(text: &str) -> Result<ReadPack, PackError> {
-    let mut records = split_outside_quotes(text, '\n').enumerate().filter(|(_, r)| !r.trim().is_empty());
+    let mut records = crate::csv::records(text).enumerate().filter(|(_, r)| !r.trim().is_empty());
     let Some((line, header)) = records.next() else { return Err(PackError::Empty) };
     let header = csv_fields(header, line + 1)?;
     for column in REQUIRED {

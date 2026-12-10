@@ -1,4 +1,4 @@
-use super::{FORMULA_STARTS, NEEDS_QUOTES, field, quoted, unguard};
+use super::{FORMULA_STARTS, NEEDS_QUOTES, field, fields, quoted, records, unguard};
 
 #[test]
 fn a_field_a_spreadsheet_would_run_gets_an_apostrophe() {
@@ -86,4 +86,35 @@ fn fuzz_every_field_reads_back_and_never_starts_a_formula() {
         assert!(!text.contains(NEEDS_QUOTES) || written.starts_with('"'), "{text:?} written as {written:?}");
         assert_eq!(quoted(&text), format!("\"{}\"", inner.replace('"', "\"\"")), "{text:?}");
     }
+}
+
+/// A record splits at commas outside quotes. Each field is trimmed, its quotes come off (a doubled
+/// quote is one quote) and so does the apostrophe an export put first. A line break inside quotes
+/// stays in its field, and a carriage return before the next record goes.
+#[test]
+fn a_record_reads_back_into_its_fields() {
+    let text = "name, \"a, \"\"b\"\"\" ,'=1+1\r\n\"two\nlines\",-5,\r\n";
+    let records: Vec<&str> = records(text).collect();
+    assert_eq!(records.len(), 3, "{records:?}");
+    assert_eq!(fields(records[0]), Some(vec!["name".into(), "a, \"b\"".into(), "=1+1".into()]));
+    assert_eq!(fields(records[1]), Some(vec!["two\nlines".into(), "-5".into(), String::new()]));
+    assert_eq!(fields(records[2]), Some(vec![String::new()]), "the empty record after the last line break");
+}
+
+/// A quote left open, a quote inside an unquoted field or a lone quote mark is refused: `None`,
+/// never a guessed split.
+#[test]
+fn a_broken_quote_is_refused() {
+    for record in ["\"open", "a\"b", "\"", "x,\"y\"z\"", "\"a\"\"\"\"b\"c"] {
+        assert_eq!(fields(record), None, "{record:?}");
+    }
+}
+
+/// Every field [`field`] writes, joined into a record, reads back as written.
+#[test]
+fn written_fields_read_back() {
+    let texts = ["plain", "a, b", "say \"hi\"", "=SUM(1)", "-5", "", " spaced ", "two\nlines"];
+    let record = texts.iter().map(|t| field(t)).collect::<Vec<_>>().join(",");
+    let trimmed: Vec<String> = texts.iter().map(|t| t.trim().to_string()).collect();
+    assert_eq!(fields(&record), Some(trimmed), "{record:?}");
 }

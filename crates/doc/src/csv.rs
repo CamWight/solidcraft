@@ -1,4 +1,5 @@
-//! CSV text fields, as every SolidCraft export writes them and the parameter import reads them.
+//! CSV text fields, as every SolidCraft export writes them and every SolidCraft import reads them
+//! ([`records`], [`fields`]).
 //!
 //! A spreadsheet reads a field that starts with `=`, `+`, `-` or `@` as a formula, so a part
 //! numbered `=1+1` would show `2`. A field like that is written with a `'` first, which
@@ -33,6 +34,39 @@ pub fn unguard(text: &str) -> &str {
         Some(rest) if starts_a_formula(rest) => rest,
         _ => text,
     }
+}
+
+/// The records of CSV `text`: it splits at line breaks outside quotes, so a quoted field can hold
+/// one. Blank records are kept; a reader skips them where its format allows.
+pub fn records(text: &str) -> impl Iterator<Item = &str> {
+    split_outside_quotes(text, '\n')
+}
+
+/// The fields of one record, each trimmed, with its quotes taken off (a doubled quote is one
+/// quote) and then [`unguard`]ed. `None` when a quote is left open or stands inside an unquoted
+/// field: the reader reports the record rather than guess where it splits.
+pub fn fields(record: &str) -> Option<Vec<String>> {
+    split_outside_quotes(record, ',')
+        .map(|raw| {
+            let field = raw.trim();
+            if !field.contains('"') {
+                return Some(unguard(field).to_string());
+            }
+            let inner = field.strip_prefix('"')?.strip_suffix('"')?;
+            inner.split("\"\"").all(|part| !part.contains('"')).then(|| unguard(&inner.replace("\"\"", "\"")).to_string())
+        })
+        .collect()
+}
+
+/// `text` split at `separator` outside quotes. A doubled quote toggles twice, so it stays inside.
+fn split_outside_quotes(text: &str, separator: char) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    text.split(move |c| {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        c == separator && !quoted
+    })
 }
 
 /// `text` with a `'` first when a spreadsheet would read it as a formula. A field that already
