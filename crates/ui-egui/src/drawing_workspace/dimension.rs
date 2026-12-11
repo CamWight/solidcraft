@@ -95,9 +95,10 @@ impl Draft {
 
     /// Whether the picks are one outline of part of a cylinder (a fillet's quarter round), which
     /// has no size alone: past its ends it waits for a second line to measure to (#27328). Beside
-    /// it, where it shows its own length (#23177), a preview shows instead.
+    /// it, where it shows its own length (#23177), a preview shows instead. One outline of a face
+    /// on no cylinder, cone or sphere waits the same way (#30711).
     fn waits_for_second(&self) -> bool {
-        !self.overall && self.preview.is_none() && matches!(self.picks.as_slice(), [one] if one.is_part_of_cylinder())
+        !self.overall && self.preview.is_none() && matches!(self.picks.as_slice(), [one] if one.is_part_of_cylinder() || one.reaches_only())
     }
 
     /// Asks for the body's overall size (or the edge's own length) when [`Draft::offers_overall`].
@@ -340,6 +341,13 @@ impl Picked {
         self.outline.is_some_and(|outline| !outline.whole())
     }
 
+    /// Whether it is the outline of a face on no cylinder, cone or sphere (a spline's, a fillet's
+    /// along one, a torus's): it has no size alone, and measures to a second line where it reaches
+    /// ([`reach_across`], #30711).
+    fn reaches_only(&self) -> bool {
+        self.is_outline() && self.round == Some(RoundFace::Other)
+    }
+
     /// Whether `other` is this pick again: the same edge, or the same outline line (a cylinder's two
     /// outline lines share their face, so their strokes tell them apart).
     fn same(&self, other: &Picked) -> bool {
@@ -418,8 +426,8 @@ pub(crate) fn kind_for(app: &SolveApp, picks: &[Picked], at: Vec2) -> Option<Val
 /// ([`Picked::ends`]), a cylinder's height or a rounded corner's length. A cone's line gives its
 /// angle there too: between its rims' centres runs its axis, not the slanted line. Otherwise one outline of only part of a
 /// cylinder (a fillet's quarter round) has no Ø and measures nothing until a second line is
-/// picked (#27328); an outline of any other surface (a torus) is never picked (`no_size` in
-/// [`on_sheet`]). Two
+/// picked (#27328), and nor does an outline of any other surface (a spline's, a torus's), which
+/// measures where it reaches ([`reach_across`], #30711). Two
 /// outlines of different cylinders, parallel on paper, are the distance across them, each by the
 /// silhouette it is ([`DrawingOutline::sides`]). An outline with an edge measures nothing.
 fn outline_kind(picks: &[Picked], at: Vec2) -> Option<Value> {
@@ -444,7 +452,14 @@ fn outline_kind(picks: &[Picked], at: Vec2) -> Option<Value> {
             _ => of_face(one, true),
         },
         // Two outlines of one face: its size, or for part of a cylinder the engine's reason why not.
-        [a, b] if a.body == b.body && a.of == b.of && a.path == b.path => of_face(a, false),
+        [a, b] if a.body == b.body && a.of == b.of && a.path == b.path => {
+            if a.reaches_only() {
+                reach_across(a, b)
+            } else {
+                of_face(a, false)
+            }
+        }
+        [a, b] if a.reaches_only() || b.reaches_only() => reach_across(a, b),
         [a, b] => {
             let (Shape::Straight(on_a), Shape::Straight(on_b)) = (a.shape, b.shape) else { return None };
             // Lines that meet at an angle ([`smaller_angle`]) aren't parallel: no distance across.
@@ -459,6 +474,22 @@ fn outline_kind(picks: &[Picked], at: Vec2) -> Option<Value> {
         }
         _ => None,
     }
+}
+
+/// Two outlines, at least one of a face on no cylinder, cone or sphere ([`Picked::reaches_only`]),
+/// straight and parallel on the view: the distance across them, to where each face reaches square
+/// to them (a `faces` dimension; one face picked twice reaches across itself). Any other pair, or
+/// an edge, measures nothing.
+fn reach_across(a: &Picked, b: &Picked) -> Option<Value> {
+    if !(a.is_outline() && b.is_outline()) {
+        return None;
+    }
+    let (Shape::Straight(on_a), Shape::Straight(on_b)) = (a.on_view(), b.on_view()) else { return None };
+    if smaller_angle(on_a, on_b).is_some() {
+        return None;
+    }
+    // `across` reads the way of the line, not its length.
+    Some(json!({"faces": {"a": a.edge(), "b": b.edge(), "direction": across(on_a[1] - on_a[0])}}))
 }
 
 pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -709,15 +740,7 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
             hit => hit,
         };
         let hit = hit.map(|(view, picked)| (view, with_outline(app, view, picked)));
-        // An outline of a face on a surface the tool reads no size off (a torus) has none of its own
-        // and pairs with no second line: the click ends there, the picks stay, nothing is placed, and
-        // the status bar says why.
-        let no_size = hit.as_ref().is_some_and(|(_, picked)| picked.is_outline() && picked.round == Some(RoundFace::Other));
-        if no_size {
-            app.set_status(tr!("ui.drawing_dimension_tool.outline_no_size"), true);
-        }
         match (&mut draft, hit) {
-            _ if no_size => {}
             // A first pick, or another edge of the same view as the first.
             (None, Some((view, picked))) => draft = Some(Draft { sheet, revision, view, picks: vec![picked], overall: false, preview: None }),
             (Some(d), Some((view, picked))) if view == d.view && !d.picks.iter().any(|p| p.same(&picked)) => {

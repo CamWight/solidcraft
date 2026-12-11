@@ -1392,42 +1392,35 @@ fn block_and_torus() -> (Harness, (f32, f32), (f32, f32), (f32, f32)) {
     (h, top, corner, ring_top)
 }
 
-/// One outline of a torus has no size a drawing dimension reads off it, and no second line pairs
-/// with it: a click on it ends there, with the reason in the status bar, rather than refuse it as no
-/// cylinder (#24658), wait for a second line that can never make a dimension, or place what was
-/// picked before. With an edge picked first, the edge stays picked and the next click places its
-/// length; with a rounded corner's outline first, the reason shows, not the wait for a second line.
+/// An outline of a torus has no size of its own, but it is a line to measure to (#30711): a click
+/// picks it and waits for a second line, with no error. Its top and bottom outlines, 8 above and
+/// below its middle, then place the distance across it where it reaches, 16. A rounded corner's
+/// outline upright beside it is no parallel line, so it measures nothing with it.
 #[test]
-fn dimension_tool_refuses_a_torus_outline_saying_why() {
+fn dimension_tool_measures_across_a_torus_outline() {
     use crate::drawing_workspace::dimension::picked_shapes;
-    let no_size = || Some(tr!("ui.drawing_dimension_tool.outline_no_size").to_owned());
-    let dims = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().dimensions.len();
-    // Alone.
+    let silhouette = |s: &Value| s["kind"] == "silhouette";
+    // Alone, then its bottom outline: 16 across, placed by the next click.
     let (mut h, _, _, ring_top) = block_and_torus();
     click_paper(&mut h, ring_top.0, ring_top.1);
-    assert!(picked_shapes(&h.app).is_empty(), "the outline isn't picked");
-    assert_eq!(h.app.status.as_ref().map(|s| s.0.clone()), no_size());
-    // After an edge.
-    let (mut h, top, _, ring_top) = block_and_torus();
-    let before = dims(&h);
-    click_paper(&mut h, top.0, top.1);
-    click_paper(&mut h, ring_top.0, ring_top.1);
-    assert_eq!(picked_shapes(&h.app).len(), 1, "the edge stays picked");
-    assert_eq!(dims(&h), before, "the torus click places nothing");
-    assert_eq!(h.app.status.as_ref().map(|s| s.0.clone()), no_size());
+    assert_eq!(picked_shapes(&h.app).len(), 1, "the outline is picked");
+    assert!(h.app.status.as_ref().is_none_or(|s| !s.2), "no error: {:?}", h.app.status);
+    let ring_bottom = first_line(&mut h, (f64::from(ring_top.0), f64::from(ring_top.1) - 2.0), (0.0, -0.05), 200, silhouette);
+    assert!((ring_top.1 - ring_bottom.1 - 8.0).abs() < 0.1, "16 apart at 1:2: {ring_top:?} {ring_bottom:?}");
     let ids: Vec<u64> = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect();
-    click_paper(&mut h, top.0, top.1 + 12.0);
+    click_paper(&mut h, ring_bottom.0, ring_bottom.1);
+    assert_eq!(picked_shapes(&h.app).len(), 2);
+    click_paper(&mut h, ring_top.0 + 30.0, (ring_top.1 + ring_bottom.1) / 2.0);
     let read = added_dimension(&mut h, &ids);
-    assert!(read["record"]["kind"]["length"].is_object(), "the next click places the edge's length: {read}");
-    // After a rounded corner's outline.
+    assert!(read["record"]["kind"]["faces"].is_object(), "{read}");
+    assert!((number(&read["value"]) - 16.0).abs() < 1e-6, "{read}");
+    // After a rounded corner's upright outline: not parallel, so nothing to place.
     let (mut h, _, corner, ring_top) = block_and_torus();
-    let before = dims(&h);
+    let before = h.app.session.drawing("drawing.inspect").unwrap().dimensions.len();
     click_paper(&mut h, corner.0, corner.1);
-    assert_eq!(picked_shapes(&h.app).len(), 1, "the corner's outline is picked");
     click_paper(&mut h, ring_top.0, ring_top.1);
-    assert_eq!(picked_shapes(&h.app).len(), 1);
-    assert_eq!(dims(&h), before);
-    assert_eq!(h.app.status.as_ref().map(|s| s.0.clone()), no_size());
+    assert_eq!(picked_shapes(&h.app).len(), 1, "the second pick makes no dimension with the first");
+    assert_eq!(h.app.session.drawing("drawing.inspect").unwrap().dimensions.len(), before);
 }
 
 /// A cone's or a sphere's outline picked after an edge makes no dimension with it: the second pick
