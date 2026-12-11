@@ -451,7 +451,7 @@ fn entry_remove(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The cards a CSV or MatML text holds, each added as a new material entry in one batch
-/// ([`Libraries::add_entries`]). A card goes in only with exactly one density
+/// ([`Libraries::add_entries`]). A card goes in only with its density
 /// ([`LibraryMaterial::from_card`]); every card and value left out is listed with why.
 fn entry_import(s: &mut Session, p: &Value) -> Result<Value> {
     use crate::schema::libraries::{ImportFormat, ImportSkip, ImportedEntry};

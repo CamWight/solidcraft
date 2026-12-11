@@ -90,7 +90,7 @@ enum Measure {
 /// The value columns: their name in the header, what they measure, and the property they make.
 /// `young_modulus` and `poisson_ratio` make one elasticity together; `heat_deflection_load` is
 /// the test stress of `heat_deflection`.
-const VALUES: [(&str, Measure); 23] = [
+const VALUES: &[(&str, Measure)] = &[
     ("density", Measure::Density),
     ("young_modulus", Measure::Stress),
     ("poisson_ratio", Measure::Number),

@@ -31,7 +31,7 @@ const ROOM_TOLERANCE_K: f64 = 1.0;
 const FILE_SOURCE: &str = "(file)";
 
 /// Common names for the card's values, as words joined by `_` (see [`words`]).
-const SYNONYMS: [(&str, &str); 19] = [
+const SYNONYMS: &[(&str, &str)] = &[
     ("mass_density", "density"),
     ("modulus_of_elasticity", "young_modulus"),
     ("youngs_modulus", "young_modulus"),

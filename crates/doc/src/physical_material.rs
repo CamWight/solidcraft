@@ -46,17 +46,13 @@ impl ValidatedCard {
         &self.0
     }
 
-    /// The card's density in kg/m³ when it gives exactly one. `None` when it gives none, or several (at different
-    /// conditions): no density is chosen for the caller, as a wrong one is worse than none.
+    /// The card's density in kg/m³, `None` when it gives none. A validated card holds at most one: a second
+    /// density, at any conditions, is refused when the card is read (a `single` kind).
     pub fn one_density(&self) -> Option<f64> {
-        let mut densities = self.0.properties.iter().filter_map(|p| match &p.data {
+        self.0.properties.iter().find_map(|p| match &p.data {
             PropertyData::Density { kg_m3 } => Some(*kg_m3),
             _ => None,
-        });
-        match (densities.next(), densities.next()) {
-            (Some(kg_m3), None) => Some(kg_m3),
-            _ => None,
-        }
+        })
     }
 }
 

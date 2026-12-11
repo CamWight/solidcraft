@@ -1320,8 +1320,9 @@ fn a_batch_of_entries_is_checked_whole_then_written_in_order() {
     assert!(!dir.path().join("materials/Copper.json").exists(), "nothing written");
 }
 
-/// A card becomes a library material only with exactly one density: none or several at different
-/// conditions are refused, never guessed.
+/// A card becomes a library material only with its one density. A second density, even at other
+/// conditions, is refused when the card is read, and a card with none is refused as a material:
+/// a density is never guessed.
 #[test]
 fn a_library_material_takes_a_cards_one_density() {
     use solidcraft_doc::physical_material::ValidatedCard;
@@ -1337,9 +1338,8 @@ fn a_library_material_takes_a_cards_one_density() {
     let mut second = properties[at].clone();
     second["conditions"]["temperature_k"] = serde_json::json!(373.15);
     properties.push(second);
-    let several = ValidatedCard::from_value(&value).unwrap();
-    assert_eq!(several.one_density(), None);
-    assert!(LibraryMaterial::from_card(several, None).unwrap_err().to_string().contains("exactly one density"));
+    let several = ValidatedCard::from_value(&value).unwrap_err().to_string();
+    assert!(several.contains("a card holds one"), "{several}");
     let properties = value["properties"].as_array_mut().unwrap();
     properties.retain(|p| p["data"]["kind"] != "density" && p["kind"] != "density");
     let none = ValidatedCard::from_value(&value).unwrap();

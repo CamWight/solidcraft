@@ -96,7 +96,7 @@ impl LibraryMaterial {
     ///
     /// [`ValidatedCard::one_density`]: solidcraft_doc::physical_material::ValidatedCard::one_density
     pub fn from_card(card: solidcraft_doc::physical_material::ValidatedCard, appearance: Option<LibraryLook>) -> Result<Self> {
-        let density = card.one_density().ok_or_else(|| invalid("the card needs exactly one density (none, or several at different conditions)"))?;
+        let density = card.one_density().ok_or_else(|| invalid("the card needs a density"))?;
         let out = Self { name: card.card().designation.clone(), density_g_cm3: density / 1000.0, appearance, physical_card: Some(card) };
         out.validate()?;
         Ok(out)
