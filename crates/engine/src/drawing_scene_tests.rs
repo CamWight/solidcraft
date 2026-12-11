@@ -1269,8 +1269,8 @@ fn a_title_blocks_text_follows_its_sheet_and_the_model() {
 
 /// A drag on the sheet is a drawing edit a frame, and a title block cell typed over is another:
 /// neither reads the design again (#30731). The title block weighs the part it documents and the
-/// parts list lists it once for the design as it is, and the sheet still shows what a fresh read
-/// shows. A change to the design is read again.
+/// parts list lists it once for the design as it is. After each kind of change the sheet shows what
+/// a fresh read shows, and a change to the design is read again.
 #[test]
 fn moving_a_table_or_typing_over_a_cell_reads_the_design_once() {
     use solidcraft_geom::cell::{Content, Format, Part, Source};
@@ -1290,6 +1290,12 @@ fn moving_a_table_or_typing_over_a_cell_reads_the_design_once() {
     let parts = run(&mut s, "drawing.table.add", json!({"sheet": ids::encode(sheet), "kind": "parts_list"}))["table"].clone();
     let reads = |s: &Session| s.design_reads.lock().unwrap().reads;
     let mass = |s: &Session| s.drawing_scenes.last.as_ref().unwrap().cells.iter().find(|cell| cell.name == named).unwrap().text.clone();
+    // What the sheet shows, against the sheet read afresh, with nothing kept of the design.
+    let fresh = |s: &mut Session, why: &str| {
+        let shown = settled(s, sheet);
+        *s.design_reads.lock().unwrap() = Default::default();
+        assert_eq!(bytes(&shown.scene), bytes(&built(s, sheet).scene), "{why}");
+    };
     settled(&mut s, sheet);
     let (first, light) = (reads(&s), mass(&s));
     assert!(first > 0, "the title block weighs the part and the parts list lists it");
@@ -1302,20 +1308,26 @@ fn moving_a_table_or_typing_over_a_cell_reads_the_design_once() {
             extract(&mut s, sheet).unwrap();
         }
     }
+    settled(&mut s, sheet);
+    assert_eq!(reads(&s), first, "a drag reads nothing of the design again");
+    fresh(&mut s, "after the drags");
+    let first = reads(&s);
     run(&mut s, "drawing.sheet.set", json!({"sheet": ids::encode(sheet), "title_block_overrides": {"title": "Moved"}}));
-    let shown = settled(&mut s, sheet);
-    assert_eq!(reads(&s), first, "a drawing edit reads nothing of the design again");
-    *s.design_reads.lock().unwrap() = Default::default();
-    assert_eq!(bytes(&shown.scene), bytes(&built(&s, sheet).scene), "as a sheet read afresh shows it");
+    settled(&mut s, sheet);
+    assert_eq!(reads(&s), first, "a cell typed over reads nothing of the design again");
+    fresh(&mut s, "after the cell typed over");
 
+    let first = reads(&s);
     let drawing = ids::encode(s.open_drawing.unwrap());
     run(&mut s, "drawing.close", json!({}));
     run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 40, "corner": [60, 0, 0], "body_name": "Tower", "operation": "new_body"}));
     run(&mut s, "drawing.open", json!({"drawing": drawing}));
     settled(&mut s, sheet);
-    assert!(reads(&s) > 0, "the changed design is read again");
+    assert!(reads(&s) > first, "the changed design is read again");
     assert_ne!(mass(&s), light, "the mass read from the design as it is");
+    fresh(&mut s, "after the design changed");
 }
+
 #[test]
 fn a_title_block_reads_name_split_properties_through_rename_undo_and_reopen() {
     use solidcraft_geom::cell::{Content, Format, Part, Source};
