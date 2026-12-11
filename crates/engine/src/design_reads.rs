@@ -41,6 +41,13 @@ pub(crate) struct ListKey {
 }
 
 impl DesignReads {
+    /// How many reads it holds: they are all of one state of the design, so a long session of edits never
+    /// grows it.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.weighed.len() + self.lists.len()
+    }
+
     /// Ready to answer for `doc` and `state`: what was read of another design is forgotten.
     fn of(&mut self, doc: &Arc<Document>, state: &Arc<ModelState>) {
         let same = self.from.as_ref().is_some_and(|(was, read)| Arc::ptr_eq(was, doc) && std::ptr::eq(read.as_ptr(), Arc::as_ptr(state)));

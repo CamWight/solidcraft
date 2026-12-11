@@ -1270,7 +1270,8 @@ fn a_title_blocks_text_follows_its_sheet_and_the_model() {
 /// A drag on the sheet is a drawing edit a frame, and a title block cell typed over is another:
 /// neither reads the design again (#30731). The title block weighs the part it documents and the
 /// parts list lists it once for the design as it is. After each kind of change the sheet shows what
-/// a fresh read shows, and a change to the design is read again.
+/// a fresh read shows, and a change to the design is read again. What is kept is of the design as it
+/// is only: after several changes it holds one weighed part and one list.
 #[test]
 fn moving_a_table_or_typing_over_a_cell_reads_the_design_once() {
     use solidcraft_geom::cell::{Content, Format, Part, Source};
@@ -1326,6 +1327,15 @@ fn moving_a_table_or_typing_over_a_cell_reads_the_design_once() {
     assert!(reads(&s) > first, "the changed design is read again");
     assert_ne!(mass(&s), light, "the mass read from the design as it is");
     fresh(&mut s, "after the design changed");
+
+    for at in [100, 140, 180] {
+        run(&mut s, "drawing.close", json!({}));
+        run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [at, 0, 0], "operation": "new_body"}));
+        run(&mut s, "drawing.open", json!({"drawing": drawing}));
+        settled(&mut s, sheet);
+    }
+    assert_eq!(s.design_reads.lock().unwrap().held(), 2, "one weighed part and one list, of the design as it is");
+    fresh(&mut s, "after several design changes");
 }
 
 #[test]
