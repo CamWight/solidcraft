@@ -163,6 +163,17 @@ fn array(v: Vec3) -> [f64; 3] {
     [v.x, v.y, v.z]
 }
 
+/// An exact box's least and greatest corners; [`Error::Status`] `SM_ERR_INVALID_INPUT` for no
+/// box (not finite, or its corners out of order).
+fn exact_corners(x: Extent3d) -> Result<([f64; 3], [f64; 3])> {
+    let (lo, hi) = (array(x.min()), array(x.max()));
+    let finite = lo.iter().chain(&hi).all(|v| v.is_finite());
+    if !finite || lo.iter().zip(&hi).any(|(a, b)| a > b) {
+        return Err(Error::Status(crate::error::INVALID_INPUT));
+    }
+    Ok((lo, hi))
+}
+
 fn point(p: [f64; 3]) -> Result<Point3> {
     if !p.iter().all(|x| x.is_finite()) {
         return Err(Error::Argument);
@@ -1046,13 +1057,35 @@ impl Body {
     /// The kernel's error; [`Error::Status`] `SM_ERR_INVALID_INPUT` for no box (not finite, or
     /// its corners out of order).
     pub fn bounds(&self) -> Result<([f64; 3], [f64; 3])> {
-        let x = read_body("bounds", self, |k, b| brep_bounding_box(k, b, true))?;
-        let (lo, hi) = (array(x.min()), array(x.max()));
-        let finite = lo.iter().chain(&hi).all(|v| v.is_finite());
-        if !finite || lo.iter().zip(&hi).any(|(a, b)| a > b) {
-            return Err(Error::Status(crate::error::INVALID_INPUT));
-        }
-        Ok((lo, hi))
+        exact_corners(read_body("bounds", self, |k, b| {
+            brep_bounding_box(k, b, true)
+        })?)
+    }
+
+    /// Record face `face`'s exact axis-aligned box, least corner then greatest
+    /// (`SmFace::CalculateTightBoundingBox`): the extrema of its edges and of its surface inside
+    /// its trim, never grown by a tolerance as [`Body::face_boxes`]' are. Where a face reaches,
+    /// for a measure to its extreme (a drawing's dimension to a curved face's outline).
+    ///
+    /// # Errors
+    /// [`Error::Argument`] for an index past the faces; as [`Body::bounds`] otherwise.
+    pub fn face_bounds(&self, order: &Order, face: usize) -> Result<([f64; 3], [f64; 3])> {
+        let f = order::face(order, face)?;
+        exact_corners(read_body("face_bounds", self, |k, b| {
+            q::face_bounding_box(k, b, f, true)
+        })?)
+    }
+
+    /// Record edge `edge`'s exact axis-aligned box, least corner then greatest
+    /// (`SmEdge::CalculateTightBoundingBox`): the extrema of its exact curve between its ends.
+    ///
+    /// # Errors
+    /// [`Error::Argument`] for an index past the edges; as [`Body::bounds`] otherwise.
+    pub fn edge_bounds(&self, order: &Order, edge: usize) -> Result<([f64; 3], [f64; 3])> {
+        let e = order::edge(order, edge)?;
+        exact_corners(read_body("edge_bounds", self, |k, b| {
+            q::edge_bounding_box(k, b, e, true)
+        })?)
     }
 
     /// A box around the whole body, not tight (`SmBrep::CalculateBoundingBox`): the union of its
@@ -4969,6 +5002,65 @@ pub(crate) mod tests {
             }
         }
         assert!(walls > 0);
+    }
+
+    /// A face's and an edge's bounds are their exact boxes, never grown as [`Body::face_boxes`]'
+    /// are: a cylinder of radius 2 from z -1 to 2 has curved faces reaching x and y ±2 and z -1 to
+    /// 2, and rims at one height; an index past the faces or edges is refused.
+    #[test]
+    fn face_and_edge_bounds_are_their_exact_boxes() {
+        all_fixes();
+        let body = crate::make_cylinder([0.0, 0.0, -1.0], 2.0, 3.0).unwrap();
+        let order = kernel_order(&body);
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() <= 1e-9);
+        let union = |boxes: &[([f64; 3], [f64; 3])]| {
+            boxes.iter().fold(
+                ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
+                |(lo, hi), (a, b)| {
+                    (
+                        std::array::from_fn(|i| lo[i].min(a[i])),
+                        std::array::from_fn(|i| hi[i].max(b[i])),
+                    )
+                },
+            )
+        };
+        let curved: Vec<usize> = (0..order.faces.len())
+            .filter(|&f| body.face_plane_normal(&order, f).unwrap().is_none())
+            .collect();
+        assert!(!curved.is_empty());
+        let walls: Vec<_> = curved
+            .iter()
+            .map(|&f| body.face_bounds(&order, f).unwrap())
+            .collect();
+        let (lo, hi) = union(&walls);
+        assert!(
+            near(lo, [-2.0, -2.0, -1.0]) && near(hi, [2.0, 2.0, 2.0]),
+            "{lo:?} {hi:?}"
+        );
+        let loose = body.face_boxes(&order).unwrap()[curved[0]];
+        assert!(
+            loose[0][2] < walls[0].0[2],
+            "the reach box is grown, the bounds aren't: {loose:?}"
+        );
+        let edges: Vec<_> = (0..order.edges.len())
+            .map(|e| body.edge_bounds(&order, e).unwrap())
+            .collect();
+        let (lo, hi) = union(&edges);
+        assert!(
+            near(lo, [-2.0, -2.0, -1.0]) && near(hi, [2.0, 2.0, 2.0]),
+            "{lo:?} {hi:?}"
+        );
+        assert!(edges.iter().any(|(a, b)| (a[2] - 2.0).abs() <= 1e-9
+            && (b[2] - 2.0).abs() <= 1e-9
+            && (b[0] - a[0]) > 1.0));
+        assert!(matches!(
+            body.face_bounds(&order, order.faces.len()),
+            Err(Error::Argument)
+        ));
+        assert!(matches!(
+            body.edge_bounds(&order, order.edges.len()),
+            Err(Error::Argument)
+        ));
     }
 
     #[test]

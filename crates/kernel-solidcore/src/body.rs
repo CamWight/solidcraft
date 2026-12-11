@@ -2366,6 +2366,25 @@ impl Body {
         Some(boxes.into_iter().map(|[lo, hi]| Aabb3 { min: v3(lo), max: v3(hi) }).collect())
     }
 
+    /// Face `face`'s exact box ([`solidcore_ops::Body::face_bounds`]): where the face itself
+    /// reaches, not grown as [`Body::face_boxes`]' are. `None` for a mesh body, an index past the
+    /// faces, or a face the kernel can't box.
+    pub fn face_bounds(&self, face: usize) -> Option<Aabb3> {
+        let form = self.ops_body()?;
+        let (ops, order) = &*form;
+        let (lo, hi) = ops.face_bounds(order, face).ok()?;
+        Some(Aabb3 { min: v3(lo), max: v3(hi) })
+    }
+
+    /// Edge `edge`'s exact box ([`solidcore_ops::Body::edge_bounds`]). `None` for a mesh body,
+    /// an index past the edges, or an edge the kernel can't box.
+    pub fn edge_bounds(&self, edge: usize) -> Option<Aabb3> {
+        let form = self.ops_body()?;
+        let (ops, order) = &*form;
+        let (lo, hi) = ops.edge_bounds(order, edge).ok()?;
+        Some(Aabb3 { min: v3(lo), max: v3(hi) })
+    }
+
     /// The face holding `p` within the body's modelling tolerance. Distances are to the exact
     /// trimmed faces, including their circular rims, never to display triangles. At a shared
     /// edge the nearest face wins, with record order breaking an exact tie. A point away from

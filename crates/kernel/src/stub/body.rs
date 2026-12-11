@@ -710,6 +710,18 @@ impl Body {
         unanswered("Body::face_boxes", None)
     }
 
+    /// A face's exact box: none in the stub build.
+    #[must_use]
+    pub fn face_bounds(&self, _face: usize) -> Option<cad_geom::Aabb3> {
+        unanswered("Body::face_bounds", None)
+    }
+
+    /// An edge's exact box: none in the stub build.
+    #[must_use]
+    pub fn edge_bounds(&self, _edge: usize) -> Option<cad_geom::Aabb3> {
+        unanswered("Body::edge_bounds", None)
+    }
+
     /// The face within `tol` of `p`: none in the stub build.
     #[must_use]
     pub fn face_at(&self, _p: Vec3, _tol: f64) -> Option<usize> {
