@@ -72,6 +72,8 @@ pub static COMMANDS: &[CommandSpec] = &[
              are on it, read as its included angle, foreshortened unless the view's plane holds its axis}}, {silhouettes: {a, b: {face, side: near or far, the silhouette nearer the other cylinder or farther}, \
              direction?: as a linear one's, aligned being square to them}: two of one cylinder make its cylinder dimension}, \
              {faces: {a, b: flat, parallel faces the view sees edge-on, or an outside cylinder or sphere, read at its tangent square to the direction, \
+             or a face on any other surface (a spline's, a fillet's along one, a torus's), read where it reaches on the side away from the other \
+             (the same face twice reaches across itself), \
              direction?: as a linear one's, aligned being square to a flat one (two curved faces take a direction)}}, \
              {overall: {body: a body's name, path?, direction?: horizontal (its width, default) or vertical (its height): its size in the view with rounded corners included, \
              between the two flat faces that bound it, or to the tangent of a cylinder or sphere where it bounds the body, saved as a faces dimension. \

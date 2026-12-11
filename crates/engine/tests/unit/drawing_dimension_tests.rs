@@ -757,6 +757,85 @@ fn a_cylinders_diameter_is_found_through_all_its_faces() {
     assert!(matches!(&r.status, Status::Suppressed), "{r:?}");
 }
 
+/// A round on a hole's rim lies on a torus: no plane, cylinder or sphere bounds a faces dimension to
+/// it, so it is read where it reaches, on the side away from the other face (#30711). A hole of
+/// radius 6 down the box at (40, 20), its top rim rounded by 3: the round reaches 9 from the hole's
+/// axis and up to the top. In the front view, from the left end across to it 40 + 9 = 49, from the
+/// bottom up to it 30. Given twice, it reaches across itself: 18 wide and 3 high.
+#[test]
+fn a_round_on_no_cylinder_or_sphere_is_measured_where_it_reaches() {
+    let mut f = boxed();
+    run(&mut f.s, "solid.cylinder", json!({"radius": 6, "height": 32, "base": [40, 20, -1], "axis": "Z", "operation": "cut", "targets": ["Box"]}));
+    run(&mut f.s, "solid.fillet", json!({"edges": [[46, 20, 30]], "radius": 3, "body": "Box"}));
+    let (tube, around) = (9.0 - 3.0 * 45f64.to_radians().det_cos(), 30f64.to_radians());
+    let round = f.face([40.0 + tube * around.det_cos(), 20.0 + tube * around.det_sin(), 27.0 + 3.0 * 45f64.to_radians().det_sin()]);
+    let (left, bottom) = (f.face([0.0, 20.0, 15.0]), f.face([10.0, 10.0, 0.0]));
+    let faces = |a: &ModelFace, b: &ModelFace, direction| DimensionKind::Faces { a: a.clone(), b: b.clone(), direction };
+    let reads = |r: &Resolved, value: f64| {
+        assert!(matches!(r.status, Status::Ok) && r.measured.is_some_and(|m| (m.value - value).abs() < 1e-6), "{value}: {r:?}");
+    };
+    let across = f.add(f.front, faces(&left, &round, LinearDirection::Horizontal), None);
+    reads(&f.resolve(across), 49.0);
+    let aligned = f.add(f.front, faces(&round, &left, LinearDirection::Aligned), None);
+    reads(&f.resolve(aligned), 49.0);
+    let up = f.add(f.front, faces(&bottom, &round, LinearDirection::Vertical), None);
+    reads(&f.resolve(up), 30.0);
+    let wide = f.add(f.front, faces(&round, &round, LinearDirection::Horizontal), None);
+    reads(&f.resolve(wide), 18.0);
+    let high = f.add(f.front, faces(&round, &round, LinearDirection::Vertical), None);
+    reads(&f.resolve(high), 3.0);
+}
+
+/// The part from #30711: two splines and two lines, extruded 10, the splines' edges rounded by 2.
+/// Seen from the front, its top and bottom lines are the rounds' outlines (where they meet the flat
+/// ends): between them 10. The edge a round leaves on the top end is a flat spline the front view
+/// sees edge-on, drawn straight from x 0 to 60, so its length reads 60 there.
+#[test]
+fn a_rounded_spline_parts_outlines_and_flat_edges_are_measured() {
+    let mut f = boxed();
+    let wave = |dy: f64| json!([[0, dy], [15, 8.0 + dy], [30, dy], [45, -8.0 + dy], [60, dy]]);
+    for (command, params) in [
+        ("sketch.create", json!({"plane": "XY", "offset": 100, "name": "Wave"})),
+        ("sketch.spline.fit_point", json!({"points": wave(0.0)})),
+        ("sketch.spline.fit_point", json!({"points": wave(20.0)})),
+        ("sketch.line", json!({"points": [[0, 0], [0, 20]]})),
+        ("sketch.line", json!({"points": [[60, 0], [60, 20]]})),
+        ("sketch.finish", json!({})),
+        ("solid.extrude", json!({"sketch": "Wave", "distance": 10, "body_name": "Wave"})),
+    ] {
+        run(&mut f.s, command, params);
+    }
+    let made = f.s.doc.features.last().unwrap().id;
+    run(&mut f.s, "solid.fillet", json!({"edges": [[30, 0, 100], [30, 0, 110], [30, 20, 100], [30, 20, 110]], "radius": 2, "body": "Wave"}));
+    let state = f.s.model.state();
+    let b = state.bodies.iter().find(|b| b.name == "Wave").unwrap().clone();
+    let named = |name: String| ModelFace { body: "Wave".into(), origin_feature: made, name, path: Vec::new() };
+    // A round of the spline at y 0: its face whose box reaches the top end, and the one the bottom.
+    let round = |top: bool| {
+        let names = face_names(&b);
+        let at = (0..names.len()).find(|&i| {
+            let x = b.body.face_bounds(i).unwrap();
+            names[i].contains("blend") && x.min.y < 1.0 && if top { (x.max.z - 110.0).abs() < 1e-6 } else { (x.min.z - 100.0).abs() < 1e-6 }
+        });
+        named(names[at.unwrap()].clone())
+    };
+    let between = f.add(f.front, DimensionKind::Faces { a: round(true), b: round(false), direction: LinearDirection::Vertical }, None);
+    let r = f.resolve(between);
+    assert!(matches!(r.status, Status::Ok) && r.measured.is_some_and(|m| (m.value - 10.0).abs() < 1e-6), "{r:?}");
+    // The top end's edge with the round at y 0: on z = 110, its middle near (30, 2).
+    let names = edge_names(&b);
+    let lines = b.mesh().edges.clone();
+    let (_, name) = lines
+        .iter()
+        .zip(names)
+        .find(|(line, _)| line.iter().all(|p| (p.z - 110.0).abs() < 1e-6) && line.iter().any(|p| (p.x - 30.0).abs() < 1.0 && p.y > 0.5 && p.y < 4.0))
+        .unwrap();
+    let edge = ModelEdge { body: "Wave".into(), origin_feature: made, name, path: Vec::new() };
+    let long = f.add(f.front, DimensionKind::Length { edge, direction: LinearDirection::Horizontal, reading: Reading::Projected }, None);
+    let r = f.resolve(long);
+    assert!(matches!(r.status, Status::Ok) && r.measured.is_some_and(|m| (m.value - 60.0).abs() < 1e-6), "{r:?}");
+}
+
 /// The point `degrees` from the top of the sphere at `centre` of `radius`, off its seams.
 fn on_sphere(centre: [f64; 3], radius: f64, degrees: f64) -> [f64; 3] {
     let (up, out) = (degrees.to_radians().det_cos(), degrees.to_radians().det_sin() * FRAC_1_SQRT_2);

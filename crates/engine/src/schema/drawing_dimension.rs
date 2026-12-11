@@ -426,7 +426,8 @@ pub enum KindParam {
         direction: Option<LinearDirection>,
     },
     /// The distance between two flat, parallel faces seen edge-on, or to the tangent of an outside
-    /// cylinder or sphere.
+    /// cylinder or sphere, or to where a face on any other surface reaches (one face given twice
+    /// reaches across itself).
     Faces {
         a: FaceParam,
         b: FaceParam,

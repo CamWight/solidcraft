@@ -1486,6 +1486,9 @@ enum Bound {
     Flat(OnPlane),
     Round(OnCylinder),
     Sphere(OnSurface, Sphere),
+    /// A face on any other surface (a spline's, a fillet's along a spline, a torus's, a cone's):
+    /// bounded where it reaches along the direction measured (#30711).
+    Reach(OnReach),
 }
 
 impl Bound {
@@ -1494,16 +1497,18 @@ impl Bound {
             Bound::Flat(flat) => flat.exact,
             Bound::Round(round) => round.exact,
             Bound::Sphere(on, _) => on.exact,
+            Bound::Reach(on) => on.exact,
         }
     }
 
     /// A reference point for choosing the opposite face's tangent: on a plane, on a cylinder's
-    /// axis or at a sphere's centre.
+    /// axis, at a sphere's centre or at the middle of a face's box.
     fn origin(&self) -> Vec3 {
         match self {
             Bound::Flat(flat) => flat.origin,
             Bound::Round(round) => round.cylinder.origin,
             Bound::Sphere(on, sphere) => apply_point(&on.frame, sphere.center),
+            Bound::Reach(on) => on.middle,
         }
     }
 
@@ -1551,8 +1556,103 @@ impl Bound {
                 };
                 Ok((side, [side.0; 2]))
             }
+            Bound::Reach(on) => {
+                let [low, high] = on.reaches(along, face, basis, state)?;
+                // As a sphere's: the side away from the other face, so a size reads to the outside.
+                let gap = solidcraft_kernel::affine::distance_along(self.origin().into(), along.into(), other.origin().into());
+                let side = if gap > on.tol {
+                    low
+                } else if gap < -on.tol {
+                    high
+                } else {
+                    return Err(Status::Unmeasurable(format!("face `{}` is level with the other face along the direction in this view", face.name)));
+                };
+                Ok((side, [side.0; 2]))
+            }
         }
     }
+}
+
+/// A face that bounds a `faces` dimension where it reaches ([`Bound::Reach`]): every face its name
+/// finds now, on its body placed by `frame`.
+struct OnReach {
+    body: usize,
+    frame: Mat,
+    faces: Vec<usize>,
+    /// The middle of their box, in the design's frame: which side of it another face lies on.
+    middle: Vec3,
+    /// The body's tolerance: another face closer to level than this is on neither side.
+    tol: f64,
+    exact: bool,
+}
+
+impl OnReach {
+    /// Where the faces reach along the unit `along` on the view through `basis`, the least then the
+    /// greatest: each the plane it bounds a dimension with (a point of it and the way out), the
+    /// point in the middle of the faces across the view, where a witness line starts. Exact, from
+    /// solidcore's boxes ([`box_in`]).
+    fn reaches(&self, along: Vec3, face: &ModelFace, basis: &Plane, state: &ModelState) -> std::result::Result<[(Vec3, Vec3); 2], Status> {
+        let b = state.bodies.get(self.body).ok_or_else(|| Status::lost("its body no longer exists"))?;
+        let rows = rows_along(along, basis.normal()).ok_or_else(|| Status::Unmeasurable("the direction measured has no way".into()))?;
+        let seen = box_in(b, &self.frame, rows, |body| self.faces.iter().map(|&f| body.face_bounds(f)).collect())
+            .ok_or_else(|| Status::Unmeasurable(format!("face `{}` has no exact box to measure to", face.name)))?;
+        let (middle, back) =
+            (seen.center(), mat_inverse(&turn_to(rows)).ok_or_else(|| Status::Unmeasurable("the view's axes don't turn back".into()))?);
+        let at = |reach: f64| apply_point(&back, Vec3::new(reach, middle.y, middle.z));
+        Ok([(at(seen.min.x), -rows[0]), (at(seen.max.x), rows[0])])
+    }
+}
+
+/// The axes of a view whose normal is `normal`, turned so its first runs along `along`'s part on
+/// the view, the second across it on the view and the third along the normal (a turn, not a
+/// mirror): the kernel's [`solidcraft_kernel::affine::frame_axes`]. None when `along` runs along
+/// the normal or has no length.
+fn rows_along(along: Vec3, normal: Vec3) -> Option<[Vec3; 3]> {
+    // frame_axes gives x = y × normal: so (y, -x, normal) turns the design's axes rather than mirror them.
+    let [across, on] = solidcraft_kernel::affine::frame_axes(normal.into(), along.into()).ok()?;
+    let normal = solidcraft_kernel::affine::directed_unit(normal.into())?;
+    Some([Vec3::from(on), -Vec3::from(across), Vec3::from(normal)])
+}
+
+/// The turn that takes the design's frame to the frame whose axes are `rows` (orthonormal).
+fn turn_to(rows: [Vec3; 3]) -> Mat {
+    let column = |c: usize| {
+        let at = |v: Vec3| [v.x, v.y, v.z][c];
+        [at(rows[0]), at(rows[1]), at(rows[2]), 0.0]
+    };
+    [column(0), column(1), column(2), [0.0, 0.0, 0.0, 1.0]]
+}
+
+/// The box of what `boxes` gives for body `b`, placed by `frame`, in the frame whose axes are the
+/// orthonormal `rows`: exact along each, from solidcore's exact boxes ([`solidcraft_kernel::Body::face_bounds`],
+/// `edge_bounds`), which are tight along the body's own axes. When `rows` aren't its own axes, the
+/// body is first turned so that they are, as [`body_extent_in_view`] does. None when one isn't boxed.
+fn box_in(
+    b: &ModelBody,
+    frame: &Mat,
+    rows: [Vec3; 3],
+    boxes: impl Fn(&solidcraft_kernel::Body) -> Option<Vec<cad_geom::Aabb3>>,
+) -> Option<cad_geom::Aabb3> {
+    let turn = crate::mat_mul(&turn_to(rows), frame);
+    let own = |axis: Vec3| solidcraft_kernel::affine::along_own_axes(frame, axis.into()).unwrap_or(false);
+    let (found, moved) = if own(rows[0]) && own(rows[1]) {
+        // Along its own axes the body's boxes turn whole: their corners' least and greatest are exact.
+        (boxes(&b.body)?, Some(turn))
+    } else {
+        (boxes(&solidcraft_kernel::transform_matrix(&b.body, turn).ok()?)?, None)
+    };
+    let mut seen = cad_geom::Aabb3::EMPTY;
+    for x in found {
+        for i in 0..8 {
+            let corner = Vec3::new(
+                if i & 1 == 0 { x.min.x } else { x.max.x },
+                if i & 2 == 0 { x.min.y } else { x.max.y },
+                if i & 4 == 0 { x.min.z } else { x.max.z },
+            );
+            seen.add(moved.as_ref().map_or(corner, |m| apply_point(m, corner)));
+        }
+    }
+    (!seen.is_empty() && seen.diagonal().is_finite()).then_some(seen)
 }
 
 /// What a dimension measures, found and measured: a chain's overall, and its members.
@@ -1959,12 +2059,12 @@ impl<'a> Lookup<'a> {
     /// that line in the view's plane, in the design's frame. They are read from the circle the
     /// edge lies on ([`edge_circle`], exact), never from its mesh: a whole circle's line is its
     /// diameter, and an arc's runs between its ends or out to the side of the circle it reaches.
-    /// `None` for an edge on no circle, pieces on several circles, or one the view sees at a slant
-    /// (an ellipse) or face on.
+    /// An edge on no circle is read as any flat edge seen edge-on ([`Lookup::flat_edge_on`]).
+    /// `None` for pieces on several circles, one the view sees at a slant (an ellipse) or face on.
     fn edge_on(&self, found: &Edges, basis: &Plane) -> Option<[Vec3; 2]> {
         let (first, rest) = found.pieces.split_first()?;
         let body = self.state.bodies.get(found.body)?;
-        let circle = edge_circle(&body.body, first.0)?;
+        let Some(circle) = edge_circle(&body.body, first.0) else { return self.flat_edge_on(found, basis) };
         let tol = surface_tolerance(body);
         let axis = Vec3::from(circle.axis);
         let mut circles = vec![circle];
@@ -2007,6 +2107,28 @@ impl<'a> Lookup<'a> {
         }
         let end = |t: f64| apply_point(&found.frame, circle.center + along * t);
         Some([end(lo), end(hi)])
+    }
+
+    /// The line the view through `basis` draws for the one edge `found` when the edge lies in a plane
+    /// the view sees edge-on, such as a flat spline seen from its side (#30711): its two ends along
+    /// that line, read off the edge's exact box in the view's own axes ([`box_in`]), never its mesh.
+    /// The line runs through the edge's ends as the view shows them. `None` when they meet on paper,
+    /// or the edge strays from that line by more than the body's tolerance.
+    fn flat_edge_on(&self, found: &Edges, basis: &Plane) -> Option<[Vec3; 2]> {
+        let [(edge, _)] = found.pieces.as_slice() else { return None };
+        let b = self.state.bodies.get(found.body)?;
+        let ends = b.body.topology().edge_vertices(*edge)?;
+        let vertex = |v: u32| usize::try_from(v).ok().and_then(|v| b.body.vertex_point(v)).map(|p| apply_point(&found.frame, p));
+        let [Some(start), Some(end)] = ends.map(vertex) else { return None };
+        let rows = rows_along(end - start, basis.normal())?;
+        let seen = box_in(b, &found.frame, rows, |body| body.edge_bounds(*edge).map(|x| vec![x]))?;
+        if seen.size().y > surface_tolerance(b) {
+            return None;
+        }
+        // The ends on the line through `start` along the view's first axis.
+        let from = solidcraft_kernel::affine::distance_along([0.0; 3], rows[0].into(), start.into());
+        let at = |reach: f64| start + rows[0] * (reach - from);
+        Some([at(seen.min.x), at(seen.max.x)])
     }
 
     /// The point `point` names, in the design's frame: a body corner/centre, or the virtual sharp
@@ -2292,6 +2414,20 @@ impl<'a> Lookup<'a> {
         Ok(OnPlane { origin: apply_point(&frame, plane.origin), normal, corners: face_corners(b, &frame, &found), exact })
     }
 
+    /// Every face `face` names now, bounding a dimension where they reach ([`Bound::Reach`]).
+    fn on_reach(&mut self, face: &ModelFace) -> std::result::Result<OnReach, Status> {
+        let (i, frame) = self.body(&face.body, face.origin_feature, &face.path)?;
+        let state = Arc::clone(&self.state);
+        let b = state.bodies.get(i).ok_or_else(|| Status::lost("its body no longer exists"))?;
+        let (found, exact) = faces_named(b, &face.name);
+        if found.is_empty() {
+            return Err(self.lost_face(i, &face.name));
+        }
+        let own = box_in(b, &frame, [Vec3::X, Vec3::Y, Vec3::Z], |body| found.iter().map(|&f| body.face_bounds(f)).collect())
+            .ok_or_else(|| Status::Unmeasurable(format!("face `{}` has no exact box to measure to", face.name)))?;
+        Ok(OnReach { body: i, frame, faces: found, middle: own.center(), tol: surface_tolerance(b), exact })
+    }
+
     /// The distance between faces `a` and `b` on the view through `basis`. A round bounds it at a
     /// tangent square to the direction measured. Measured aligned, that direction is a flat face's
     /// normal. Its points are each face's ends on the view, `a`'s first. A sphere contributes the
@@ -2310,14 +2446,23 @@ impl<'a> Lookup<'a> {
                 basis.x * on_view.x + basis.y * on_view.y
             }
         };
+        // One face given twice reaches across itself: a ring's thickness, a bulge's height (#30711).
+        if a == b
+            && let Bound::Reach(on) = &on_a
+        {
+            let [low, high] = on.reaches(along, a, basis, &self.state)?;
+            let measured = measure::between_faces(basis, low, high, direction).map_err(|e| Status::Unmeasurable(e.0.to_string()))?;
+            return Ok(Found::new(measured, vec![low.0, low.0, high.0, high.0], on.exact));
+        }
         let (a_side, a_points) = on_a.side(&on_b, along, a, basis, &self.state)?;
         let (b_side, b_points) = on_b.side(&on_a, along, b, basis, &self.state)?;
         let measured = measure::between_faces(basis, a_side, b_side, direction).map_err(|e| Status::Unmeasurable(e.0.to_string()))?;
         Ok(Found::new(measured, [a_points, b_points].concat(), on_a.exact() && on_b.exact()))
     }
 
-    /// The flat face `face` names, or its outside round surface. Every face of the body on that
-    /// surface must face out, so the tangent cannot come from a cavity.
+    /// The flat face `face` names, or its outside round surface, or else where it reaches
+    /// ([`Bound::Reach`]). Every face of the body on a cylinder or sphere must face out, so the
+    /// tangent cannot come from a cavity.
     fn bound(&mut self, face: &ModelFace) -> std::result::Result<Bound, Status> {
         let isnt = || Status::Unmeasurable(format!("face `{}` isn't flat or on the outside of a cylinder or sphere", face.name));
         match self.on_plane(face) {
@@ -2327,12 +2472,11 @@ impl<'a> Lookup<'a> {
         }
         let bound = match self.on_cylinder(face) {
             Ok(round) => Bound::Round(round),
-            Err(Status::Unmeasurable(_)) => {
-                let (on, sphere) = self
-                    .on_surface(face, "sphere", |c| if let Curved::Sphere(s) = c { Some(*s) } else { None })
-                    .map_err(|e| if matches!(e, Status::Unmeasurable(_)) { isnt() } else { e })?;
-                Bound::Sphere(on, sphere)
-            }
+            Err(Status::Unmeasurable(_)) => match self.on_surface(face, "sphere", |c| if let Curved::Sphere(s) = c { Some(*s) } else { None }) {
+                Ok((on, sphere)) => Bound::Sphere(on, sphere),
+                Err(Status::Unmeasurable(_)) => return self.on_reach(face).map(Bound::Reach),
+                Err(other) => return Err(other),
+            },
             Err(other) => return Err(other),
         };
         let (body, faces) = match &bound {
@@ -2366,12 +2510,7 @@ fn body_extent_in_view(b: &ModelBody, frame: &Mat, basis: &Plane, vertical: bool
         return body_extent(b, frame, axis);
     }
     // Rows: the view's width, height and normal, so the turn takes the design's frame to the view's.
-    let rows = [basis.x, basis.y, basis.normal()];
-    let column = |c: usize| {
-        let at = |v: Vec3| [v.x, v.y, v.z][c];
-        [at(rows[0]), at(rows[1]), at(rows[2]), 0.0]
-    };
-    let turn: Mat = [column(0), column(1), column(2), [0.0, 0.0, 0.0, 1.0]];
+    let turn = turn_to([basis.x, basis.y, basis.normal()]);
     let turned = solidcraft_kernel::transform_matrix(&b.body, crate::mat_mul(&turn, frame)).map_err(|e| DocError::Invalid(e.to_string()))?;
     let bounds = turned.exact_bounds().map_err(|e| DocError::Invalid(e.to_string()))?;
     let extent = if vertical { bounds.max.y - bounds.min.y } else { bounds.max.x - bounds.min.x };
