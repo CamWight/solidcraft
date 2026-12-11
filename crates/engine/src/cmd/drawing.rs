@@ -551,14 +551,14 @@ fn inspect(s: &mut Session, _p: &Value) -> Result<Value> {
     let cmd = "drawing.inspect";
     let d = s.drawing(cmd)?;
     let state = s.model.state();
-    // One tree for the drawing: each component it documents is weighed once.
+    // One tree for the drawing's parts lists: each is listed once.
     let mut tree = Tree::new(&s.doc, &state);
     let mut sheets = Vec::with_capacity(d.sheets.len());
     // The title blocks' text, labels too, for which font set each script the drawing's font lacks.
     let mut texts: Vec<String> = Vec::new();
     for (at, sheet) in d.sheets.iter().enumerate() {
         let size = sheet.sheet.size_mm().map_err(|e| bad(cmd, e.to_string()))?;
-        let cells = title_block_cells(s, &mut tree, d, at)?;
+        let cells = title_block_cells(s, d, at)?;
         texts.extend(cells.iter().filter_map(|cell| cell["text"].as_str()).map(str::to_string));
         texts.extend(sheet.title_block.iter().flat_map(|block| &block.cells).filter_map(|cell| cell.label.as_ref()).map(|label| label.text.clone()));
         let mut listed = json!({
@@ -650,8 +650,8 @@ pub(super) fn ballooned(s: &Session, d: &Drawing, tree: &mut Tree<'_>) -> Vec<(u
 
 /// The text cells of sheet `at`'s title block as the sheet shows them (`drawing.inspect`), each
 /// with what doesn't fit on paper or why its text is off the sheet.
-fn title_block_cells(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize) -> Result<Vec<Value>> {
-    let shown = title_block_text::shown(s, tree, d, at);
+fn title_block_cells(s: &Session, d: &Drawing, at: usize) -> Result<Vec<Value>> {
+    let shown = title_block_text::shown(s, d, at);
     // Laid out for its notes only: nothing is placed on a sheet here.
     // `Drawing::validate` checks the layout, so an error here is a drawing that skipped it.
     let block = match d.sheets.get(at) {

@@ -16,7 +16,7 @@
 
 use cad_values::Vec2;
 use solidcraft_doc::Document;
-use solidcraft_doc::bom::{Mass, Tree};
+use solidcraft_doc::bom::Mass;
 use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::fields::{Component, Documented, SHEET_METAL, SheetBody, SheetMetal, Values};
 use solidcraft_geom::cell::{Content, HAlign, Part, Source, Warning, place_lines};
@@ -77,15 +77,15 @@ impl Set {
 /// The text cells of sheet `at`'s title block as the sheet shows them, in the block's order: each
 /// the text typed over it, or its content as [`read`] reads it. A cell that shows a logo shows no
 /// text (`TextCell::image`).
-pub fn shown(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize) -> Vec<CellText> {
+pub fn shown(s: &Session, d: &Drawing, at: usize) -> Vec<CellText> {
     let mut out = Vec::new();
-    shown_with(s, tree, d, at, |cell, _, _| out.push(cell));
+    shown_with(s, d, at, |cell, _, _| out.push(cell));
     out
 }
 
 /// [`shown`], each cell given to `each` with its own content and the values its fields read, for a
 /// caller that reads more of them than the sheet shows (`drawing.check`'s empty fields).
-pub fn shown_with(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize, mut each: impl FnMut(CellText, &Content, &Values)) {
+pub fn shown_with(s: &Session, d: &Drawing, at: usize, mut each: impl FnMut(CellText, &Content, &Values)) {
     let Some(sheet) = d.sheets.get(at) else { return };
     let Some(block) = &sheet.title_block else { return };
     let texts: Vec<(&String, &Content, MassUnit)> = block
@@ -96,7 +96,7 @@ pub fn shown_with(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize, mut 
             _ => None,
         })
         .collect();
-    let resolved = SheetValues::new(s, tree, d, at, texts.iter().map(|(_, content, _)| *content));
+    let resolved = SheetValues::new(s, d, at, texts.iter().map(|(_, content, _)| *content));
     for &(name, content, mass_unit) in &texts {
         resolved.with(mass_unit, |values| {
             let value = values.text(content);
@@ -110,32 +110,26 @@ pub fn shown_with(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize, mut 
 }
 
 /// `contents` as sheet `at` of `d` shows them, in their order: text as written, each field read
-/// ([`Values::text`]). The component the sheet documents is weighed in `tree` only when a field reads
-/// its material or mass. A title block's cells and a note's text read their fields by this one rule.
-pub fn read<'c>(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize, contents: impl Iterator<Item = &'c Content> + Clone) -> Vec<String> {
-    with_values(s, tree, d, at, contents.clone(), |values| contents.map(|content| values.text(content)).collect())
+/// ([`Values::text`]). The component the sheet documents is weighed only when a field reads its
+/// material or mass ([`Session::weighed_component`]). A title block's cells and a note's text read
+/// their fields by this one rule.
+pub fn read<'c>(s: &Session, d: &Drawing, at: usize, contents: impl Iterator<Item = &'c Content> + Clone) -> Vec<String> {
+    with_values(s, d, at, contents.clone(), |values| contents.map(|content| values.text(content)).collect())
 }
 
 /// `answer` given what sheet `at` of `d` reads its fields from ([`Values`]), for `contents`: the
 /// component the sheet documents, in the design its source names ([`Session::drawn`]; one that
-/// can't be read has nothing to show), weighed in `tree`, the tree of `s`'s design, only when one of
-/// them reads its material or mass, and its sheet metal bodies read ([`sheet_metal`]) only when one
+/// can't be read has nothing to show), weighed ([`Session::weighed_component`]) only when one of them
+/// reads its material or mass, and its sheet metal bodies read ([`sheet_metal`]) only when one
 /// reads a sheet metal field. [`read`] and a note's inspect read through this one rule; a placed
 /// symbol's answers its prompts as well ([`Values::answers`]).
-pub fn with_values<'c, R>(
-    s: &Session,
-    tree: &mut Tree<'_>,
-    d: &Drawing,
-    at: usize,
-    contents: impl Iterator<Item = &'c Content>,
-    answer: impl FnOnce(&Values) -> R,
-) -> R {
-    SheetValues::new(s, tree, d, at, contents).with(MassUnit::default(), answer)
+pub fn with_values<'c, R>(s: &Session, d: &Drawing, at: usize, contents: impl Iterator<Item = &'c Content>, answer: impl FnOnce(&Values) -> R) -> R {
+    SheetValues::new(s, d, at, contents).with(MassUnit::default(), answer)
 }
 
 /// The documented component of sheet `at` weighed and measured at most once across all cells on the
-/// sheet, so each cell formats `component.mass` in its own [`MassUnit`] without re-evaluating the
-/// tree or sheet metal bodies.
+/// sheet, so each cell formats `component.mass` in its own [`MassUnit`] without weighing it or reading
+/// its sheet metal bodies again.
 struct SheetValues<'a> {
     drawing: &'a Drawing,
     at: usize,
@@ -148,7 +142,7 @@ struct SheetValues<'a> {
 }
 
 impl<'a> SheetValues<'a> {
-    fn new<'c>(s: &'a Session, tree: &mut Tree<'_>, d: &'a Drawing, at: usize, contents: impl Iterator<Item = &'c Content>) -> Self {
+    fn new<'c>(s: &'a Session, d: &'a Drawing, at: usize, contents: impl Iterator<Item = &'c Content>) -> Self {
         let component_keys: Vec<&str> = contents
             .flat_map(|content| &content.0)
             .filter_map(|part| match part {
@@ -164,7 +158,7 @@ impl<'a> SheetValues<'a> {
         let design = documents.map(|documents| s.drawn(d, documents.source).ok());
         let id = documents.map(|documents| documents.component);
         let weighed = id.filter(|_| weighs && matches!(design, Some(Some(design)) if std::ptr::eq(design, s)));
-        let (mass, materials) = weighed.and_then(|id| tree.component(id).ok()).unzip();
+        let (mass, materials) = weighed.and_then(|id| s.weighed_component(id)).unzip();
         let grams = mass.and_then(|mass| if let Mass::Grams(grams) = mass { Some(grams) } else { None });
         let material = materials.filter(|m| !m.is_empty()).map(|m| m.join("; "));
         let sheet = match (design, id) {

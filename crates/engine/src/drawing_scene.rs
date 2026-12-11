@@ -82,7 +82,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_doc::bom::{Tree, Unlisted};
+use solidcraft_doc::bom::Unlisted;
 use solidcraft_doc::drawing::balloon::{Balloon, RowRead, balloon_rows};
 use solidcraft_doc::drawing::cutting_line::CuttingLine;
 use solidcraft_doc::drawing::dimension::{self, Dimension, DimensionKind};
@@ -2188,9 +2188,7 @@ fn drawn_notes(
     }
     let on: Vec<(u64, u64)> = notes.iter().map(|note| (note.id, note.anchor.view().unwrap_or_default())).collect();
     let read = read_with(s, sessions, d, &on, solidcraft_doc::Document::resolve_notes);
-    let state = s.model.state();
-    let mut tree = Tree::new(&s.doc, &state);
-    let one = |at: usize, note: &Arc<Note>, tree: &mut Tree<'_>| {
+    let one = |at: usize, note: &Arc<Note>| {
         let view = note.anchor.view().unwrap_or_default();
         let unread = || dimension::Status::Unmeasurable(format!("note {} can't be read", ids::encode(note.id)));
         let resolved = read.as_ref().ok().and_then(|all| all.get(at));
@@ -2214,20 +2212,20 @@ fn drawn_notes(
             return DrawnDimension { why: Some(NO_PLACE.to_string()), ..base };
         }
         let (Some(resolved), Some((frame, group))) = (resolved, frame(view)) else { return base };
-        let text = note_text(s, d, note, tree);
+        let text = note_text(s, d, note);
         let tips = crate::drawing_note_paper::note_tips(s, d, note, resolved, &frame, "drawing.scene");
         // Centred on the view, as its frame is: the scene moves it to the view's centre.
         let paper = crate::drawing_note_paper::note_group(note, &text, &tips, LineKind::Thin.width_mm(group), lettering);
         DrawnDimension { group: Some(Arc::new(paper.group)), fonts: paper.fonts, why: paper.why, pending: paper.pending, ..base }
     };
-    notes.iter().enumerate().map(|(at, note)| one(at, note, &mut tree)).collect()
+    notes.iter().enumerate().map(|(at, note)| one(at, note)).collect()
 }
 
 /// What `note` of `d` says on its sheet now, as the sheet sets it: a hardware callout what its hole's
 /// record says now (lost, the text it had); any other note its content, its fields read for its sheet.
-fn note_text(s: &Session, d: &Drawing, note: &Note, tree: &mut Tree<'_>) -> String {
+fn note_text(s: &Session, d: &Drawing, note: &Note) -> String {
     crate::drawing_hardware_callout::text(s, d, note).unwrap_or_else(|| {
-        d.sheet_of(&note.anchor).and_then(|at| title_block_text::read(s, tree, d, at, std::iter::once(&note.content)).pop()).unwrap_or_default()
+        d.sheet_of(&note.anchor).and_then(|at| title_block_text::read(s, d, at, std::iter::once(&note.content)).pop()).unwrap_or_default()
     })
 }
 
@@ -2341,8 +2339,7 @@ pub fn note_preview_scene(s: &Session, params: &serde_json::Value) -> Result<Sce
     // Read as the sheet reads a note on a view ([`drawn_notes`]), on the copy it was added to.
     let read = ViewSessions::new(&copy).read_on(&d, &[(id, view)], Document::resolve_notes).map_err(|e| bad(ADD, e.to_string()))?;
     let resolved = read.into_iter().next().ok_or_else(|| bad(ADD, "the note wasn't read"))?;
-    let state = copy.model.state();
-    let text = note_text(&copy, &d, note, &mut Tree::new(&copy.doc, &state));
+    let text = note_text(&copy, &d, note);
     crate::cmd::note_alone_on_view(&copy, &d, note, &resolved, &text, view).map(|(.., scene)| scene).map_err(|why| bad(ADD, why))
 }
 
@@ -2379,14 +2376,12 @@ fn sheet_texts(s: &Session, d: &Drawing, sheet: u64, lettering: &Lettering, wait
     };
     let mut texts = Vec::with_capacity(on.len() + tags.len() + lettered.len());
     if !on.is_empty() {
-        let state = s.model.state();
-        let read = title_block_text::read(s, &mut Tree::new(&s.doc, &state), d, at, on.iter().map(|note| &note.content));
+        let read = title_block_text::read(s, d, at, on.iter().map(|note| &note.content));
         texts.extend(on.iter().zip(read).map(|(note, text)| set(note.id, crate::drawing_note_paper::note_group(note, &text, &[], line_mm, &fonts))));
     }
     // Each placement's texts read the sheet's fields as a note's do and its prompts from its own answers.
     for mark in &lettered {
-        let state = s.model.state();
-        let read = title_block_text::with_values(s, &mut Tree::new(&s.doc, &state), d, at, mark.symbol.texts(), |values| {
+        let read = title_block_text::with_values(s, d, at, mark.symbol.texts(), |values| {
             let values = solidcraft_doc::drawing::fields::Values { answers: Some(&mark.placed.answers), ..*values };
             mark.symbol.texts().map(|content| values.text(content)).collect::<Vec<String>>()
         });
@@ -3323,8 +3318,7 @@ fn refused_line(drawn: &Drawn, centre: Vec2) -> Option<String> {
 /// The text cells of sheet `sheet` of `d` as `s`'s design shows them ([`title_block_text::shown`]).
 fn cell_texts(s: &Session, d: &Drawing, sheet: u64) -> Vec<CellText> {
     let Some(at) = d.sheets.iter().position(|x| x.id == sheet && x.title_block.is_some()) else { return Vec::new() };
-    let state = s.model.state();
-    title_block_text::shown(s, &mut Tree::new(&s.doc, &state), d, at)
+    title_block_text::shown(s, d, at)
 }
 
 /// Sheet `record`'s title block text, its cells as `cells` gives them, set on paper in `lettering`'s

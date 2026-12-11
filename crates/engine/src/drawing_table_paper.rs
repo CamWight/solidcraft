@@ -13,15 +13,16 @@
 //!   ([`balloons_by_row`]), so the editor's column and `drawing.inspect` read one count.
 //! - A table that can't be read or laid out says why, and the rest of the sheet still draws.
 //!
-//! **Cost:** a weighed list costs about 135 ms on a bolted bracket, unweighed 0.2 ms. The sheet scene
-//! reads its tables only when what its text reads changes ([`crate::drawing_scene`]'s
-//! `Assembled::reads`), never per frame.
+//! **Cost:** a weighed list costs about 135 ms on a bolted bracket, unweighed 0.2 ms. Its rows are
+//! read once for each state of the design and what the drawing asks of them ([`Session::listed_rows`]):
+//! a drawing edit, such as each step of a drag on the sheet, lays the table out again without reading
+//! the design.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 use cad_values::Vec2;
-use solidcraft_doc::bom::{self, Tree};
+use solidcraft_doc::bom;
 use solidcraft_doc::drawing::balloon::balloons_by_row;
 use solidcraft_doc::drawing::table::{Corner, Kind, Place, SheetTable};
 use solidcraft_doc::drawing::{Drawing, Sheet};
@@ -33,6 +34,7 @@ use solidcraft_geom::table::{BALLOONED, Heading, Row, Table, TableLayout};
 use solidcraft_sketch::{Outcome, PaperFonts, PaperLines, TextStyle};
 
 use crate::Session;
+use crate::design_reads::ListKey;
 
 /// A table laid out and placed, with the rows it read before its filter.
 pub(crate) struct Placed {
@@ -212,20 +214,28 @@ fn rows_of(s: &Session, d: &Drawing, record: &SheetTable) -> std::result::Result
     };
     // The design it lists, asked as every reader of a source asks: a linked design is refused, never read as this one.
     let s = s.drawn(d, list.of.source).map_err(|why| why.to_string())?;
-    let state = s.model.state();
-    let mut tree = Tree::new(&s.doc, &state);
-    let request = bom::Request { mass: shows_mass(&record.table), ..list.request() };
-    // With its members, so each balloon finds its row.
-    let listed = bom::list_with(&mut tree, &request, true).map_err(|e| e.to_string())?;
     let reading = d.balloons_by_list();
-    let counts: HashMap<String, usize> = balloons_by_row(reading.get(&record.id).map_or(&[], Vec::as_slice), &listed, &tree).into_iter().collect();
-    let hardware = if list.hardware { tree.press_in_hardware(&listed) } else { Vec::new() };
-    let mut rows = list.rows_with(&listed, s.doc.drawing_units(d), &hardware);
-    for row in &mut rows {
-        let count = row.fields.get("item").and_then(|item| counts.get(item)).copied().unwrap_or(0);
-        row.fields.insert(BALLOONED.to_string(), count.to_string());
-    }
-    Ok(rows)
+    let balloons = reading.get(&record.id).map_or(&[][..], Vec::as_slice);
+    let units = s.doc.drawing_units(d);
+    let key = ListKey {
+        list: *list,
+        mass: shows_mass(&record.table),
+        balloons: balloons.iter().map(|b| b.occurrence().to_vec()).collect(),
+        units: units.to_string(),
+    };
+    let request = bom::Request { mass: key.mass, ..list.request() };
+    s.listed_rows(record.id, key, |tree| {
+        // With its members, so each balloon finds its row.
+        let listed = bom::list_with(tree, &request, true).map_err(|e| e.to_string())?;
+        let counts: HashMap<String, usize> = balloons_by_row(balloons, &listed, tree).into_iter().collect();
+        let hardware = if list.hardware { tree.press_in_hardware(&listed) } else { Vec::new() };
+        let mut rows = list.rows_with(&listed, units, &hardware);
+        for row in &mut rows {
+            let count = row.fields.get("item").and_then(|item| counts.get(item)).copied().unwrap_or(0);
+            row.fields.insert(BALLOONED.to_string(), count.to_string());
+        }
+        Ok(rows)
+    })
 }
 
 /// Whether a column shows a row's mass, which is what makes a list weigh its parts.

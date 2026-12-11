@@ -7,7 +7,6 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use solidcraft_doc::bom::Tree;
 use solidcraft_doc::drawing::dimension::{ModelPoint, Reference, Status};
 use solidcraft_doc::drawing::fields::{FieldState, Values, no_field};
 use solidcraft_doc::drawing::note::{Anchor, Branch, End, Note, Resolved, leaders_refused};
@@ -293,10 +292,9 @@ pub(super) fn answer(s: &Session, cmd: &str, id: u64) -> Result<Value> {
         .read_on(d, &[(id, note.anchor.view().unwrap_or_default())], solidcraft_doc::Document::resolve_notes)
         .map_err(|e| bad(cmd, e.to_string()))?;
     let r = resolved.into_iter().next().ok_or_else(|| bad(cmd, format!("note {} wasn't read", ids::encode(id))))?;
-    let state = s.model.state();
     let read = |values: &Values| (values.text(&note.content), fields(values, &note.content));
     let at = d.sheet_of(&note.anchor).ok_or_else(|| bad(cmd, format!("note {} is on no sheet", ids::encode(id))))?;
-    let (text, fields) = crate::title_block_text::with_values(s, &mut Tree::new(&s.doc, &state), d, at, std::iter::once(&note.content), read);
+    let (text, fields) = crate::title_block_text::with_values(s, d, at, std::iter::once(&note.content), read);
     // A hardware callout says what its hole's record says now.
     let text = crate::drawing_hardware_callout::text(s, d, note).unwrap_or(text);
     // Before `status_words` takes the status: the layout reads the whole reading.

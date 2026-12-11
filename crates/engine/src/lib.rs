@@ -23,6 +23,7 @@ pub mod crash;
 pub mod crash_share;
 #[cfg(not(target_arch = "wasm32"))]
 mod crash_symbols;
+mod design_reads;
 pub mod drawing_balloon_paper;
 pub mod drawing_dimension_paper;
 pub mod drawing_hardware_callout;
@@ -1538,6 +1539,8 @@ pub struct Session {
     opacity_base: Arc<solidcraft_doc::display_opacity::DisplayOpacity>,
     /// The bodies of disabled placements ([`Session::body_disabled`]).
     disabled_cache: std::sync::Mutex<Option<occurrences::DisabledCache>>,
+    /// What drawings read of the design, kept while only drawings change ([design_reads]).
+    design_reads: std::sync::Mutex<design_reads::DesignReads>,
     /// [`Session::design_hidden`]'s last answer (#22107).
     design_hidden_cache: std::sync::Mutex<Option<occurrences::DesignHiddenCache>>,
     /// The hidden joints, folders and bodies of the view, as sets: the browser asks about every
@@ -2476,6 +2479,7 @@ impl Session {
             opacity_cache: Default::default(),
             opacity_base: Default::default(),
             disabled_cache: Default::default(),
+            design_reads: Default::default(),
             design_hidden_cache: Default::default(),
             visibility_index_cache: Default::default(),
             consumed_sketches_cache: Default::default(),
@@ -3117,7 +3121,10 @@ impl Session {
         }
         d.validate().map_err(|e| params::bad(cmd, e.to_string()))?;
         if d != **open {
+            let before = self.doc.clone();
             self.doc_mut().put_drawing(Arc::new(d));
+            // Only the drawing changed: what was read of the design still holds.
+            self.carry_design_reads(&before, &self.doc);
         }
         Ok(out)
     }
@@ -5952,6 +5959,7 @@ impl Session {
             opacity_cache: Default::default(),
             opacity_base: self.visibility.opacity.clone(),
             disabled_cache: Default::default(),
+            design_reads: Default::default(),
             design_hidden_cache: Default::default(),
             visibility_index_cache: Default::default(),
             consumed_sketches_cache: Default::default(),
@@ -6188,6 +6196,7 @@ impl Session {
             opacity_cache: Default::default(),
             opacity_base: Default::default(),
             disabled_cache: Default::default(),
+            design_reads: Default::default(),
             design_hidden_cache: Default::default(),
             visibility_index_cache: Default::default(),
             consumed_sketches_cache: Default::default(),

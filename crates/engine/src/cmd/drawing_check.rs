@@ -374,13 +374,13 @@ fn gdt(s: &Session, d: &Drawing, sheets: &[u64]) -> Vec<Finding> {
 
 /// The title block fields on `sheets` with no value, the cells whose typed text hides one, the
 /// placed symbols' fields with no value, and the rows of their parts lists that no balloon points
-/// at: one tree for the drawing, so each component is weighed and listed once.
+/// at: one tree for the drawing, so each list is listed once.
 fn fields_and_rows(s: &Session, d: &Drawing, sheets: &[u64]) -> Vec<Finding> {
     let state = s.model.state();
     let mut tree = Tree::new(&s.doc, &state);
     let mut out = Vec::new();
     for (at, sheet) in d.sheets.iter().enumerate().filter(|(_, sheet)| sheets.contains(&sheet.id)) {
-        title_block_text::shown_with(s, &mut tree, d, at, |cell, content, values| {
+        title_block_text::shown_with(s, d, at, |cell, content, values| {
             let block = object(CheckedKind::TitleBlock, sheet.id);
             match cell.replaced {
                 // Typed text over an empty value fills the cell: nothing is hidden.
@@ -403,7 +403,7 @@ fn fields_and_rows(s: &Session, d: &Drawing, sheets: &[u64]) -> Vec<Finding> {
         let Some(at) = d.sheet_of(&placed.anchor) else { continue };
         let Some(sheet) = d.sheets.get(at).map(|sheet| sheet.id).filter(|sheet| sheets.contains(sheet)) else { continue };
         let Some(symbol) = d.symbols.by_id(placed.symbol) else { continue };
-        let empty = title_block_text::with_values(s, &mut tree, d, at, symbol.texts(), |values| {
+        let empty = title_block_text::with_values(s, d, at, symbol.texts(), |values| {
             let values = Values { answers: Some(&placed.answers), ..*values };
             symbol.texts().flat_map(|content| values.empty_fields(content)).collect::<BTreeSet<_>>()
         });

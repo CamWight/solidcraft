@@ -9,7 +9,6 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use solidcraft_doc::bom::Tree;
 use solidcraft_doc::drawing::OnSheet;
 use solidcraft_doc::drawing::fields::Values;
 use solidcraft_doc::drawing::symbol::{PlacedSymbol, Symbol};
@@ -259,8 +258,7 @@ fn placed_inspect(s: &mut Session, p: &Value) -> Result<Value> {
         let values = Values { answers: Some(&placed.answers), ..*values };
         (symbol.texts().map(|content| values.text(content)).collect(), symbol.texts().flat_map(|content| fields(&values, content)).collect())
     };
-    let state = s.model.state();
-    let (texts, fields) = title_block_text::with_values(s, &mut Tree::new(&s.doc, &state), d, at, symbol.texts(), read);
+    let (texts, fields) = title_block_text::with_values(s, d, at, symbol.texts(), read);
     let reply = PlacedInspectResult {
         placement: ids::encode(id),
         record: serde_json::to_value(placed).map_err(|e| EngineError::Other(e.to_string()))?,
