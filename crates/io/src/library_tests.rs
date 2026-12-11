@@ -8,11 +8,12 @@ fn header(id: &str) -> Value {
     json!({"format": FORMAT, "id": id, "name": "Shop", "provenance": {"license": "CC0-1.0"}})
 }
 fn material(id: &str, local: &str, name: &str, density: f64) -> Entry {
-    let definition = Definition::Material(LibraryMaterial { name: name.into(), density_g_cm3: density, appearance: None, physical_card: None });
+    let definition =
+        Definition::Material(LibraryMaterial { name: name.into(), density_g_cm3: density, appearance: None, physical_card: None, category: None });
     Entry::with_id(id, local, definition, Provenance::default()).unwrap()
 }
 fn look(id: &str, local: &str, name: &str) -> Entry {
-    let definition = Definition::Appearance(LibraryLook { name: name.into(), color: [10, 20, 30], opacity: 1.0, pbr: None });
+    let definition = Definition::Appearance(LibraryLook { name: name.into(), color: [10, 20, 30], opacity: 1.0, pbr: None, category: None });
     Entry::with_id(id, local, definition, Provenance::default()).unwrap()
 }
 fn put(path: &Path, bytes: impl AsRef<[u8]>) {
@@ -179,7 +180,13 @@ fn an_unknown_field_inside_a_material_card_reads_as_newer() {
             "symmetry":"isotropic","young_modulus_pa":12.25e9,"poisson_ratio":0.25}}}]}),
     )
     .unwrap();
-    let definition = Definition::Material(LibraryMaterial { name: "Carded".into(), density_g_cm3: 2.0, appearance: None, physical_card: Some(card) });
+    let definition = Definition::Material(LibraryMaterial {
+        name: "Carded".into(),
+        density_g_cm3: 2.0,
+        appearance: None,
+        physical_card: Some(card),
+        category: None,
+    });
     let mut entry = serde_json::to_value(Entry::with_id(ID, "carded", definition, Provenance::default()).unwrap()).unwrap();
     let file = dir.path().join("materials/carded.json");
     put_json(&file, &entry);
@@ -201,7 +208,13 @@ fn a_version_2_card_reads_and_an_unknown_hardness_scale_reads_as_newer() {
         "properties":[{"source_id":"fixture","basis":"typical","data":{"kind":"hardness","scale":"shore_a","value":70.0}}]}),
     )
     .unwrap();
-    let definition = Definition::Material(LibraryMaterial { name: "Rubber".into(), density_g_cm3: 1.1, appearance: None, physical_card: Some(card) });
+    let definition = Definition::Material(LibraryMaterial {
+        name: "Rubber".into(),
+        density_g_cm3: 1.1,
+        appearance: None,
+        physical_card: Some(card),
+        category: None,
+    });
     let entry = Entry::with_id(ID, "rubber", definition, Provenance::default()).unwrap();
     let file = dir.path().join("materials/rubber.json");
     put_json(&file, &entry);
@@ -1112,7 +1125,13 @@ fn hostile_place_lists_and_library_files_are_refused_with_a_reason() {
     shop(&writes, ID);
     let mut libraries = libraries_of(vec![row(Place::Library(path(&writes)))]);
     for name in names.iter().chain(["CON", "..", "a/b", "\u{202e}gpj.exe", "~1", "Steel", "steel"].iter()) {
-        let definition = Definition::Material(LibraryMaterial { name: name.to_string(), density_g_cm3: 1.0, appearance: None, physical_card: None });
+        let definition = Definition::Material(LibraryMaterial {
+            name: name.to_string(),
+            density_g_cm3: 1.0,
+            appearance: None,
+            physical_card: None,
+            category: None,
+        });
         match libraries.add_entry(ID, definition.clone(), Provenance::default()) {
             Err(why) => assert!(!why.is_empty(), "{name:?}"),
             Ok((next, written)) => {
@@ -1133,7 +1152,7 @@ fn library_in<'a>(libraries: &'a Libraries, id: &str) -> Option<&'a Library> {
     libraries.set().libraries().find(|(l, _)| l.id() == Some(id)).map(|(l, _)| l)
 }
 fn steel(density: f64) -> Definition {
-    Definition::Material(LibraryMaterial { name: "Steel".into(), density_g_cm3: density, appearance: None, physical_card: None })
+    Definition::Material(LibraryMaterial { name: "Steel".into(), density_g_cm3: density, appearance: None, physical_card: None, category: None })
 }
 
 /// A new library gets a folder of its own in a folder place, or takes an empty library place, and
@@ -1514,4 +1533,62 @@ fn a_write_leaves_its_place_current_for_the_check() {
     assert_eq!(rescan_if_changed(written), None, "an added entry");
     let (libraries, _) = libraries.create_library(&path(&folder), "Bench", Provenance::default()).unwrap();
     assert_eq!(rescan_if_changed(libraries.set().places().get(1).unwrap()), None, "a new library");
+}
+
+/// An entry's category saves and reads back; one without keeps the revision it had (#12982).
+#[test]
+fn a_category_saves_reads_back_and_is_checked_part_by_part() {
+    let dir = tempfile::tempdir().unwrap();
+    shop(dir.path(), ID);
+    let categorised = |category: &str| {
+        let definition = Definition::Material(LibraryMaterial {
+            name: "S355".into(),
+            density_g_cm3: 7.85,
+            appearance: None,
+            physical_card: None,
+            category: Some(category.into()),
+        });
+        Entry::with_id(ID, "s355", definition, Provenance::default())
+    };
+    let steel = categorised("Metals/Steel/Structural").unwrap();
+    put_json(&dir.path().join("materials/S355.json"), &steel);
+    let set = Set::new(vec![scan(&Place::Library(path(dir.path())))]);
+    assert_eq!(set.get("user.shop/s355").and_then(|e| e.definition.category()), Some("Metals/Steel/Structural"));
+    // An entry without a category is written as before, so its revision doesn't move.
+    let plain = material(ID, "pla", "PLA", 1.24);
+    assert!(!serde_json::to_string(&plain).unwrap().contains("category"));
+    assert_eq!(set.get("user.shop/pla"), Some(&plain));
+
+    let nine = ["a"; 9].join("/");
+    let long = format!("Metals/{}", "x".repeat(65));
+    for bad in [nine.as_str(), long.as_str(), "", "Metals//Steel", "Metals/ Steel", "Metals/Steel/", "Metals/\u{7}"] {
+        assert!(categorised(bad).is_err(), "{bad:?}");
+    }
+    assert!(categorised(&["a"; 8].join("/")).is_ok() && categorised(&format!("M/{}", "x".repeat(64))).is_ok());
+    // A material's own appearance is part of it, not an entry: it takes no category.
+    let mut look = LibraryLook { name: "Grey".into(), color: [1, 2, 3], opacity: 1.0, pbr: None, category: Some("Metals".into()) };
+    let with_look = |look: LibraryLook| {
+        Definition::Material(LibraryMaterial {
+            name: "Painted".into(),
+            density_g_cm3: 7.85,
+            appearance: Some(look),
+            physical_card: None,
+            category: None,
+        })
+    };
+    assert!(Entry::with_id(ID, "painted", with_look(look.clone()), Provenance::default()).is_err());
+    look.category = None;
+    assert!(Entry::with_id(ID, "painted", with_look(look), Provenance::default()).is_ok());
+}
+
+/// A category filter takes whole parts, whatever their case (#12982).
+#[test]
+fn a_category_is_within_its_parents_whole_part_by_whole_part() {
+    let structural = "Metals/Steel/Structural";
+    for filter in ["Metals", "metals/steel", "METALS/STEEL/STRUCTURAL"] {
+        assert!(crate::catalog::category_within(structural, filter), "{filter}");
+    }
+    for filter in ["Metals/Steelwork", "Metal", "Steel", "Metals/Steel/Structural/Plate"] {
+        assert!(!crate::catalog::category_within(structural, filter), "{filter}");
+    }
 }

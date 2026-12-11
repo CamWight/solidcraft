@@ -246,7 +246,14 @@ the manifest last, so a write stopped part way leaves a folder a scan skips, nev
 A new library's id is `user.<name>`, made unique among the libraries listed.
 
 `library.entry.list` gives every entry file of one library, refused ones with why, and each entry's
-id and revision. Like `library.places.list` it reads no files.
+id, revision and category. Like `library.places.list` it reads no files.
+
+An entry can sit in a category: a path of 1-8 parts joined by `/`, such as `Metals/Steel/Structural`,
+set as `category` in its definition. `library.entry.list` with `category` gives only the entries in that
+category or under it, compared part by part and whatever the case: `metals/steel` takes
+`Metals/Steel/Structural` but not `Metals/Steelwork`. A refused entry has no category, so a filtered list
+leaves it out. A category organises a library; a material applied to a design doesn't keep it. A library
+file (`library.export`) can't carry categories yet, and one that has them is refused.
 
 `add` and `copy` write a new file under a new id, `<kind>-<name>` made unique in the library, and
 never replace a file. The file's name is only a label, made to work on every system. `copy` takes an

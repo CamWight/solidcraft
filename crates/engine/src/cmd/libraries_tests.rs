@@ -34,7 +34,13 @@ fn catalog() -> Catalog {
         entries: vec![
             Entry::new(
                 "user.test",
-                Definition::Appearance(LibraryLook { name: "Warm oak colour".into(), color: [180, 120, 70], opacity: 0.8, pbr: None }),
+                Definition::Appearance(LibraryLook {
+                    name: "Warm oak colour".into(),
+                    color: [180, 120, 70],
+                    opacity: 0.8,
+                    pbr: None,
+                    category: None,
+                }),
                 Provenance::default(),
             )
             .unwrap(),
@@ -44,7 +50,8 @@ fn catalog() -> Catalog {
                     name: "Timber density".into(),
                     density_g_cm3: 0.7,
                     physical_card: None,
-                    appearance: Some(LibraryLook { name: "Timber tint".into(), color: [180, 120, 70], opacity: 1.0, pbr: None }),
+                    appearance: Some(LibraryLook { name: "Timber tint".into(), color: [180, 120, 70], opacity: 1.0, pbr: None, category: None }),
+                    category: None,
                 }),
                 Provenance::default(),
             )
@@ -650,6 +657,37 @@ fn an_import_adds_each_card_with_one_density_and_lists_the_rest() {
     assert_eq!(listed["entries"].as_array().unwrap().len(), 2, "a refused import adds nothing");
     let _ = std::fs::remove_dir_all(&folder);
 }
+/// `library.entry.list` with a category lists that category and everything under it, part by part
+/// and whatever the case; an entry's category comes back with it (#12982).
+#[test]
+fn a_category_lists_the_entries_in_it_and_under_it() {
+    use solidcraft_io::library::{Place, PlaceRow};
+    let folder = local_folder("sc-library-categories");
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut s = with_scanned(vec![PlaceRow { place: Place::Folder(folder.clone()), read_only: false }]);
+    s.execute("library.create", &json!({"place": folder, "name": "Shop"})).unwrap();
+    for (name, category) in [("S355", "Metals/Steel/Structural"), ("6082", "Metals/Aluminium"), ("Grille", "Metalwork"), ("PLA", "Plastics")] {
+        let definition = json!({"kind": "material", "value": {"name": name, "density_g_cm3": 2.0, "category": category}});
+        s.execute("library.entry.add", &json!({"library": "user.shop", "definition": definition})).unwrap();
+    }
+    let names = |s: &mut Session, category: &str| -> Vec<String> {
+        let listed = s.execute("library.entry.list", &json!({"library": "user.shop", "category": category})).unwrap();
+        let mut names: Vec<String> = listed["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&mut s, "metals"), ["6082", "S355"]);
+    assert_eq!(names(&mut s, "METALS/steel"), ["S355"]);
+    assert!(names(&mut s, "Metals/Steel/Structural/Plate").is_empty());
+    let all = s.execute("library.entry.list", &json!({"library": "user.shop"})).unwrap();
+    let s355 = all["entries"].as_array().unwrap().iter().find(|e| e["name"] == "S355").cloned().unwrap_or_default();
+    assert_eq!(s355["category"], json!("Metals/Steel/Structural"));
+    for bad in ["", "Metals//Steel", " Metals"] {
+        let err = s.execute("library.entry.list", &json!({"library": "user.shop", "category": bad})).unwrap_err().to_string();
+        assert!(err.contains("1-8 parts"), "{bad:?}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
 /// The write commands: a library made in a place, an entry added, listed, changed from the revision
 /// read, copied from the built-in library and removed, each one seen by the next command. A refusal
 /// says why.
@@ -669,7 +707,7 @@ fn the_library_write_commands_change_files_and_the_next_command_sees_them() {
     let added = run(&mut s, "library.entry.add", json!({"library": "user.shop", "definition": steel}));
     assert_eq!((&added["entry"], &added["file"]), (&json!("user.shop/material-steel"), &json!("materials/Steel.json")), "{added}");
     let listed = run(&mut s, "library.entry.list", json!({"library": "user.shop"}));
-    let entry = json!({"id": "user.shop/material-steel", "revision": added["revision"], "kind": "material", "name": "Steel", "file": "materials/Steel.json", "why": null});
+    let entry = json!({"id": "user.shop/material-steel", "revision": added["revision"], "kind": "material", "name": "Steel", "category": null, "file": "materials/Steel.json", "why": null});
     assert_eq!(listed, json!({"library": "user.shop", "available": true, "why": null, "entries": [entry]}));
 
     let firmer = json!({"kind": "material", "value": {"name": "Steel", "density_g_cm3": 7.9}});

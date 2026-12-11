@@ -65,6 +65,11 @@ impl Catalog {
             if self.format == V1_FORMAT && entry.definition.requires_v2() {
                 return Err(invalid("catalog v1 cannot preserve PBR or engineering cards; export refused"));
             }
+            // Categories organise library folders. A library file gains them with its own format
+            // number, once a library folder can be exported to one; until then one is refused, not dropped.
+            if entry.definition.category().is_some() {
+                return Err(invalid("a library file can't carry categories yet: they stay in library folders"));
+            }
             entry.validate(&self.id)?;
             if !ids.insert(&entry.id) {
                 return Err(invalid("duplicate library entry identity"));

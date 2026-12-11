@@ -37,7 +37,7 @@ fn schemas_and_the_key_check_agree() {
     assert_keys(input_schema_for::<LibraryPlacesSetParams>(), &["at", "path", "read_only"]);
     assert_keys(input_schema_for::<LibraryPlacesRefreshParams>(), &["changed_only", "path"]);
     assert_keys(input_schema_for::<LibraryCreateParams>(), &["name", "place", "provenance"]);
-    assert_keys(input_schema_for::<LibraryEntryListParams>(), &["library"]);
+    assert_keys(input_schema_for::<LibraryEntryListParams>(), &["library", "category"]);
     assert_keys(input_schema_for::<LibraryEntryAddParams>(), &["definition", "library", "provenance"]);
     assert_keys(input_schema_for::<LibraryEntryEditParams>(), &["definition", "entry", "provenance", "revision"]);
     assert_keys(input_schema_for::<LibraryEntryRemoveParams>(), &["entry", "revision"]);

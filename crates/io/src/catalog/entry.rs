@@ -11,6 +11,23 @@ pub(crate) fn invalid(message: impl Into<String>) -> IoError {
 pub(crate) fn text(value: &str, max: usize) -> bool {
     !value.is_empty() && value == value.trim() && value.len() <= max && !value.chars().any(char::is_control)
 }
+/// A category: 1-8 parts joined by `/`, each 1-64 bytes with no spaces at its ends and no control
+/// characters, such as `Metals/Steel/Structural`. It organises a library; a design never holds it.
+pub fn valid_category(category: &str) -> bool {
+    (1..=8).contains(&category.split('/').count()) && category.split('/').all(|part| text(part, 64))
+}
+/// Whether `category` is `filter` or under it, part by part and case-insensitively:
+/// `metals/steel` takes `Metals/Steel/Structural` but not `Metals/Steelwork`.
+pub fn category_within(category: &str, filter: &str) -> bool {
+    let mut parts = category.split('/');
+    filter.split('/').all(|wanted| parts.next().is_some_and(|part| part.to_lowercase() == wanted.to_lowercase()))
+}
+fn check_category(category: Option<&String>) -> Result<()> {
+    if category.is_some_and(|c| !valid_category(c)) {
+        return Err(invalid("a category is 1-8 parts joined by `/`, each 1-64 bytes with no spaces at its ends"));
+    }
+    Ok(())
+}
 pub(crate) fn identifier(value: &str) -> bool {
     value.len() <= 64
         && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
@@ -52,10 +69,13 @@ pub struct LibraryLook {
     pub opacity: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pbr: Option<solidcraft_doc::pbr_appearance::PbrParameters>,
+    /// Where the entry sits in its library ([`valid_category`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
 }
 impl LibraryLook {
     pub fn from_look(look: &Look) -> Result<Self> {
-        let out = Self { name: look.name.clone(), color: look.color, opacity: look.opacity, pbr: look.pbr };
+        let out = Self { name: look.name.clone(), color: look.color, opacity: look.opacity, pbr: look.pbr, category: None };
         out.validate()?;
         Ok(out)
     }
@@ -64,10 +84,10 @@ impl LibraryLook {
     }
     fn validate(&self) -> Result<()> {
         if !text(&self.name, 128) || !self.opacity.is_finite() || !(0.0..=1.0).contains(&self.opacity) {
-            return Err(invalid("library appearance needs a 1–128 byte name and finite opacity 0–1"));
+            return Err(invalid("library appearance needs a 1â€“128 byte name and finite opacity 0â€“1"));
         }
         self.to_look().opaque_surface().map_err(|e| invalid(e.to_string()))?;
-        Ok(())
+        check_category(self.category.as_ref())
     }
 }
 
@@ -80,6 +100,9 @@ pub struct LibraryMaterial {
     pub appearance: Option<LibraryLook>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physical_card: Option<solidcraft_doc::physical_material::ValidatedCard>,
+    /// Where the entry sits in its library ([`valid_category`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
 }
 impl LibraryMaterial {
     pub fn from_material(material: &UserMaterial) -> Result<Self> {
@@ -88,6 +111,7 @@ impl LibraryMaterial {
             density_g_cm3: material.density,
             appearance: material.appearance.as_ref().map(LibraryLook::from_look).transpose()?,
             physical_card: material.physical_card.clone(),
+            category: None,
         })
     }
     /// A library material from a material card: its name is the card's designation and its density
@@ -97,7 +121,8 @@ impl LibraryMaterial {
     /// [`ValidatedCard::one_density`]: solidcraft_doc::physical_material::ValidatedCard::one_density
     pub fn from_card(card: solidcraft_doc::physical_material::ValidatedCard, appearance: Option<LibraryLook>) -> Result<Self> {
         let density = card.one_density().ok_or_else(|| invalid("the card needs a density"))?;
-        let out = Self { name: card.card().designation.clone(), density_g_cm3: density / 1000.0, appearance, physical_card: Some(card) };
+        let out =
+            Self { name: card.card().designation.clone(), density_g_cm3: density / 1000.0, appearance, physical_card: Some(card), category: None };
         out.validate()?;
         Ok(out)
     }
@@ -115,8 +140,11 @@ impl LibraryMaterial {
         }
         if let Some(look) = &self.appearance {
             look.validate()?;
+            if look.category.is_some() {
+                return Err(invalid("a material's own appearance takes no category: the material has it"));
+            }
         }
-        Ok(())
+        check_category(self.category.as_ref())
     }
 }
 
@@ -131,6 +159,12 @@ impl Definition {
         match self {
             Self::Appearance(look) => look.pbr.is_some(),
             Self::Material(material) => material.physical_card.is_some() || material.appearance.as_ref().is_some_and(|l| l.pbr.is_some()),
+        }
+    }
+    pub fn category(&self) -> Option<&str> {
+        match self {
+            Self::Appearance(l) => l.category.as_deref(),
+            Self::Material(m) => m.category.as_deref(),
         }
     }
     pub fn name(&self) -> &str {

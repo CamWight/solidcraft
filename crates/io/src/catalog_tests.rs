@@ -5,7 +5,7 @@ use solidcraft_doc::{UserMaterial, appearance::Look, pbr_appearance::PbrParamete
 fn catalog() -> Catalog {
     let entry = Entry::new(
         "user.test",
-        Definition::Appearance(LibraryLook { name: "Warm oak colour".into(), color: [180, 120, 70], opacity: 0.8, pbr: None }),
+        Definition::Appearance(LibraryLook { name: "Warm oak colour".into(), color: [180, 120, 70], opacity: 0.8, pbr: None, category: None }),
         Provenance::default(),
     )
     .unwrap();
@@ -97,7 +97,13 @@ fn scalar_validation_refuses_nonfinite_density_opacity_counts_strings_and_oversi
         assert!(
             Entry::new(
                 "user.test",
-                Definition::Material(LibraryMaterial { name: "Timber".into(), density_g_cm3: density, appearance: None, physical_card: None }),
+                Definition::Material(LibraryMaterial {
+                    name: "Timber".into(),
+                    density_g_cm3: density,
+                    appearance: None,
+                    physical_card: None,
+                    category: None
+                }),
                 Provenance::default()
             )
             .is_err()
@@ -105,8 +111,12 @@ fn scalar_validation_refuses_nonfinite_density_opacity_counts_strings_and_oversi
     }
     for name in ["".into(), "x".repeat(129), "bad\nname".into(), " leading".into()] {
         assert!(
-            Entry::new("user.test", Definition::Appearance(LibraryLook { name, color: [1, 2, 3], opacity: 1.0, pbr: None }), Provenance::default())
-                .is_err()
+            Entry::new(
+                "user.test",
+                Definition::Appearance(LibraryLook { name, color: [1, 2, 3], opacity: 1.0, pbr: None, category: None }),
+                Provenance::default()
+            )
+            .is_err()
         );
     }
     assert!(Catalog::decode(&vec![b' '; MAX_BYTES + 1]).is_err());
@@ -116,7 +126,7 @@ fn scalar_validation_refuses_nonfinite_density_opacity_counts_strings_and_oversi
 #[test]
 fn design_export_deduplicates_exact_looks_and_keeps_physical_properties_distinct() {
     let mut doc = Document::default();
-    let look = LibraryLook { name: "Warm oak colour".into(), color: [180, 120, 70], opacity: 0.8, pbr: None }.to_look();
+    let look = LibraryLook { name: "Warm oak colour".into(), color: [180, 120, 70], opacity: 0.8, pbr: None, category: None }.to_look();
     doc.appearances.bodies.insert("Body1".into(), look.clone());
     doc.appearances.bodies.insert("Body2".into(), look.clone());
     doc.user_materials.push(UserMaterial { name: "Timber density".into(), density: 0.7, appearance: Some(look), physical_card: None });
@@ -131,7 +141,7 @@ fn design_export_deduplicates_exact_looks_and_keeps_physical_properties_distinct
 #[test]
 fn scalar_export_refuses_pbr_in_every_design_owned_appearance_location() {
     use solidcraft_doc::{appearance::FaceLook, pbr_appearance::PbrParameters};
-    let mut look = LibraryLook { name: "Original PBR specimen".into(), color: [180, 120, 70], opacity: 1.0, pbr: None }.to_look();
+    let mut look = LibraryLook { name: "Original PBR specimen".into(), color: [180, 120, 70], opacity: 1.0, pbr: None, category: None }.to_look();
     look.pbr = Some(PbrParameters::new(1.0, 0.3, 1.5).unwrap());
     for location in 0..4 {
         let mut doc = Document::default();
@@ -248,8 +258,9 @@ fn pinned_v1_bytes_revisions_and_scalar_material_canonical_fields_are_preserved(
     let material = LibraryMaterial {
         name: "Original scalar material".into(),
         density_g_cm3: 0.7,
-        appearance: Some(LibraryLook { name: "Original scalar material".into(), color: [180, 120, 70], opacity: 1.0, pbr: None }),
+        appearance: Some(LibraryLook { name: "Original scalar material".into(), color: [180, 120, 70], opacity: 1.0, pbr: None, category: None }),
         physical_card: None,
+        category: None,
     };
     let provenance = Provenance {
         license: "MIT OR Apache-2.0".into(),
@@ -294,8 +305,9 @@ fn wire_versions_unknown_fields_invalid_optics_and_hostile_cards_refuse() {
     let scalar_material = LibraryMaterial {
         name: "Scalar candidate".into(),
         density_g_cm3: 0.8,
-        appearance: Some(LibraryLook { name: "Scalar default".into(), color: [1, 2, 3], opacity: 1.0, pbr: None }),
+        appearance: Some(LibraryLook { name: "Scalar default".into(), color: [1, 2, 3], opacity: 1.0, pbr: None, category: None }),
         physical_card: None,
+        category: None,
     };
     let mut legacy_material = catalog().in_format(V1_FORMAT).unwrap();
     legacy_material.entries = vec![Entry::new("user.test", Definition::Material(scalar_material), Default::default()).unwrap()];

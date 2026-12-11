@@ -74,7 +74,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("library.entry.list", "List Library Entries", crate::checked!("library.entry.list", entry_list)).icon("list").noundo().doc_only()
         .contract(&ENTRY_LIST_CONTRACT)
         .output(output_schema_for::<LibraryEntriesListed>)
-        .params("library: id → entries: [{id, revision, kind, name, file, why}], refused ones with why; reads no files"),
+        .params("library: id, category?: path such as Metals/Steel (that category and under it) → entries: [{id, revision, kind, name, category, file, why}], refused ones with why; reads no files"),
     CommandSpec::new("library.entry.add", "Add Library Entry", crate::checked!("library.entry.add", entry_add)).icon("add").noundo().doc_only()
         .contract(&ENTRY_ADD_CONTRACT)
         .output(output_schema_for::<LibraryWritten>)
@@ -402,15 +402,23 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
 fn entry_list(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "library.entry.list";
     let request: LibraryEntryListParams = parse(cmd, p)?;
+    if request.category.as_deref().is_some_and(|c| !solidcraft_io::catalog::valid_category(c)) {
+        return Err(bad(cmd, "`category` is 1-8 parts joined by `/`, each 1-64 bytes with no spaces at its ends"));
+    }
     let (library, status) = s
         .libraries
         .set()
         .libraries()
         .find(|(l, _)| l.id() == Some(request.library.as_str()))
         .ok_or_else(|| bad(cmd, format!("no library {} is listed", request.library)))?;
+    let wanted = |listed: &&solidcraft_io::library::Listed| match request.category.as_deref() {
+        None => true,
+        Some(filter) => listed.entry().ok().and_then(|e| e.definition.category()).is_some_and(|c| solidcraft_io::catalog::category_within(c, filter)),
+    };
     let entries = library
         .entries()
         .iter()
+        .filter(wanted)
         .map(|listed| {
             let entry = listed.entry().ok();
             ListedEntry {
@@ -418,6 +426,7 @@ fn entry_list(s: &mut Session, p: &Value) -> Result<Value> {
                 revision: entry.map(|e| e.revision.clone()),
                 kind: listed.kind().name().into(),
                 name: entry.map(|e| e.definition.name().to_string()),
+                category: entry.and_then(|e| e.definition.category()).map(str::to_string),
                 file: listed.file(),
                 why: listed.entry().err().map(ToString::to_string),
             }

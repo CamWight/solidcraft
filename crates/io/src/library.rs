@@ -804,7 +804,13 @@ fn built_in() -> Library {
         .iter()
         .map(|&(name, density, _)| {
             let definition = appearance::material_look(name).as_ref().map(LibraryLook::from_look).transpose().map(|appearance| {
-                Definition::Material(LibraryMaterial { name: name.to_string(), density_g_cm3: density, appearance, physical_card: None })
+                Definition::Material(LibraryMaterial {
+                    name: name.to_string(),
+                    density_g_cm3: density,
+                    appearance,
+                    physical_card: None,
+                    category: None,
+                })
             });
             listed(name, Kind::Material, format!("material-{}", slug(name)), definition, from("assets/materials/library.rs"))
         })

@@ -438,6 +438,10 @@ pub struct LibraryCreateParams {
 pub struct LibraryEntryListParams {
     /// The library's id, as `library.places.list` gives it.
     pub library: String,
+    /// Only the entries in this category or under it, such as `Metals/Steel`, compared part by part
+    /// and case-insensitively. An entry that can't be used has no category, so it is left out.
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 /// Add an entry to a library, under a new id made from its name.
@@ -609,6 +613,8 @@ pub struct ListedEntry {
     /// `material` or `appearance`: the folder it is in.
     pub kind: String,
     pub name: Option<String>,
+    /// Where it sits in its library, such as `Metals/Steel/Structural`.
+    pub category: Option<String>,
     /// Its file, from the library's folder.
     pub file: String,
     /// Why it can't be used.

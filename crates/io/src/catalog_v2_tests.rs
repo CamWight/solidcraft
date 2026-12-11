@@ -58,8 +58,9 @@ fn pinned_v1_bytes_revisions_and_scalar_material_canonical_fields_are_preserved(
     let material = LibraryMaterial {
         name: "Original scalar material".into(),
         density_g_cm3: 0.7,
-        appearance: Some(LibraryLook { name: "Original scalar material".into(), color: [180, 120, 70], opacity: 1.0, pbr: None }),
+        appearance: Some(LibraryLook { name: "Original scalar material".into(), color: [180, 120, 70], opacity: 1.0, pbr: None, category: None }),
         physical_card: None,
+        category: None,
     };
     let provenance = Provenance {
         license: "MIT OR Apache-2.0".into(),
@@ -159,4 +160,17 @@ fn rich_export_bounds_retained_definitions_before_whole_catalog_encoding() {
         doc.user_materials.push(UserMaterial { name: format!("Candidate {i}"), density: 0.8, appearance: None, physical_card: Some(record.clone()) });
     }
     assert!(Catalog::from_document(&doc, "user.test", "Original large fixture", Default::default()).unwrap_err().to_string().contains("4 MiB"));
+}
+
+/// A library file can't carry categories yet: one is refused by name, never dropped (#12982).
+#[test]
+fn a_library_file_refuses_an_entry_with_a_category() {
+    let look = LibraryLook { name: "Blue".into(), color: [10, 20, 30], opacity: 1.0, pbr: None, category: Some("Paints".into()) };
+    let entry = Entry::new("user.test", Definition::Appearance(look), Provenance::default()).unwrap();
+    let catalog = Catalog { format: FORMAT.into(), id: "user.test".into(), name: "Test".into(), entries: vec![entry] };
+    let refused = catalog.validate().unwrap_err().to_string();
+    assert!(refused.contains("can't carry categories"), "{refused}");
+    let mut raw = serde_json::to_value(&catalog).unwrap();
+    raw["entries"][0]["definition"]["value"]["category"] = json!("Paints");
+    assert!(Catalog::decode(&serde_json::to_vec(&raw).unwrap()).unwrap_err().to_string().contains("can't carry categories"));
 }
