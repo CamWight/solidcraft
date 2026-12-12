@@ -8253,7 +8253,7 @@ fn sheet_sketches_and_fills_are_listed_where_drawn_and_a_click_reaches_the_view_
     assert!(near(disc_box, Vec2::new(30.0, 15.0), Vec2::new(40.0, 25.0)), "{disc_box:?}");
     // The view's sketch starts at its plane's origin where the view puts it: 50 mm at 1:2 is 25 mm.
     let d = s.drawing("test").unwrap().clone();
-    let centre = views_on(&d, sheet).unwrap().into_iter().find(|(view, ..)| *view == front).unwrap().2;
+    let centre = views_on(&s, &d, sheet).unwrap().into_iter().find(|(view, ..)| *view == front).unwrap().2;
     let origin = s.drawing_scenes.views[&front].drawn.frame.unwrap().paper_map().apply(Vec2::ZERO) + centre;
     let line = object(on_view, ObjectKind::Sketch).bounds_mm;
     let (lo, hi, _) = reach(cached_sketch_group(&shown.scene, on_view));
