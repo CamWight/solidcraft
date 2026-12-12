@@ -609,6 +609,11 @@ pub struct HostGeometryPolicy {
     pub scroll: Point,
     pub measure: Option<std::sync::Arc<dyn HostContentMetrics>>,
     pub identity_reservations: HostIdentityReservations,
+    /// The view's axis navigator where it sits with no panel in the way. Side
+    /// columns start below it, and a float only covers it when let go on it.
+    pub keep_clear: Option<LogicalRect>,
+    /// The navigator's own place inside `keep_clear`: only a float let go on it covers it.
+    pub navigator: Option<LogicalRect>,
 }
 
 impl PartialEq for HostGeometryPolicy {
@@ -627,6 +632,8 @@ impl PartialEq for HostGeometryPolicy {
             && self.content == other.content
             && self.content_revision == other.content_revision
             && self.scroll == other.scroll
+            && self.keep_clear == other.keep_clear
+            && self.navigator == other.navigator
             && match (&self.measure, &other.measure) {
                 (None, None) => true,
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) && a.revision() == b.revision(),
@@ -653,6 +660,8 @@ impl Default for HostGeometryPolicy {
             scroll: Point { x: 0.0, y: 0.0 },
             measure: None,
             identity_reservations: HostIdentityReservations::default(),
+            keep_clear: None,
+            navigator: None,
         }
     }
 }
@@ -1022,6 +1031,8 @@ fn allocation_environment(
             .collect(),
         content: policy.content.clone(),
         content_revision: policy.content_revision,
+        keep_clear: policy.keep_clear,
+        navigator: policy.navigator,
     };
     env.validate()?;
     if policy.measure.as_ref().is_some_and(|provider| provider.revision() != env.content_revision) {
@@ -1304,6 +1315,11 @@ fn append_section(
     // A one-row header with actions at its right end keeps the collapse button's place empty, so
     // they line up with those of a taller header that takes its place (the 1D and 2D History).
     let hold_collapse = !collapsible && visible_actions.clone().any(|action| trailing(&action));
+    // The last trailing action (the timeline's chevron) takes that held place, furthest right like every panel's collapse button.
+    let slot_id =
+        if hold_collapse && !side_strip { visible_actions.clone().rfind(|action| trailing(action)).map(|action| action.id.clone()) } else { None };
+    let action_count = action_count - usize::from(slot_id.is_some());
+    let not_slot = |action: &&HeaderActionSpec| slot_id.as_ref() != Some(&action.id);
     let primary_count = 1 + usize::from(collapsible || hold_collapse) + usize::from(spec.features.hot_closable);
     let control_count = action_count + primary_count;
     let split = !side_strip
@@ -1336,9 +1352,7 @@ fn append_section(
     };
     let close = spec.features.hot_closable.then(|| take(&mut cursor, header, primary_extent));
     let collapse = collapsible.then(|| take(&mut cursor, header, primary_extent));
-    if hold_collapse {
-        take(&mut cursor, header, primary_extent);
-    }
+    let held = hold_collapse.then(|| take(&mut cursor, header, primary_extent));
     let menu = take(&mut cursor, header, primary_extent);
     let mut actions = Vec::new();
     let mut strip_bottom = bottom(header);
@@ -1369,7 +1383,7 @@ fn append_section(
             actions.push((action.id.clone(), rect(x, header.origin.y + (header.size.height - extent) / 2.0, extent, extent)));
             leading += if out.direction == Direction::Ltr { extent } else { -extent };
         }
-        for action in visible_actions.clone().filter(|action| trailing(action)).collect::<Vec<_>>().into_iter().rev() {
+        for action in visible_actions.clone().filter(|action| trailing(action) && not_slot(action)).collect::<Vec<_>>().into_iter().rev() {
             actions.push((action.id.clone(), take(&mut cursor, header, extent)));
         }
         let content = if out.direction == Direction::Ltr {
@@ -1383,14 +1397,14 @@ fn append_section(
             let margin = edge_margin.min(row.size.width / 2.0);
             let extent = metrics.control_extent.min(row.size.height).min((row.size.width - margin) / action_count as f32);
             let mut action_cursor = if out.direction == Direction::Ltr { right(row) - margin } else { row.origin.x + margin };
-            for action in visible_actions.rev() {
+            for action in visible_actions.filter(not_slot).rev() {
                 actions.push((action.id.clone(), take(&mut action_cursor, row, extent)));
             }
         } else if !split {
             let remaining = if out.direction == Direction::Ltr { cursor - header.origin.x } else { right(header) - cursor };
             let extent = extent.min(header.size.height).min(remaining / action_count.max(1) as f32);
             if extent > 0.0 {
-                for action in visible_actions.rev() {
+                for action in visible_actions.filter(not_slot).rev() {
                     actions.push((action.id.clone(), take(&mut cursor, header, extent)));
                 }
             }
@@ -1406,6 +1420,9 @@ fn append_section(
             None,
         )
     };
+    if let (Some(id), Some(slot)) = (slot_id.clone(), held) {
+        actions.push((id, slot));
+    }
     // A group replaces the single title with one grip and text-only tabs in
     // that same slot. Collapsing never removes access to individual tabs.
     // A lone panel may put its own content there instead (a search field), folded or not.
