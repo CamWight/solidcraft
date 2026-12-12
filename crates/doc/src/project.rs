@@ -3545,16 +3545,14 @@ pub(crate) fn refresh_sketch_links_with(
                         let back = m.inverse();
                         geom = geom.iter().map(|g| back.geom(g)).collect();
                     }
-                    let geom = saved_spline_copies(sk, &l.id, geom);
-                    let (geom, edge_names, pieces) = saved_spline_pieces(sk, &l.id, geom, &r.edge_names);
                     // Match a face by its saved model-edge names while retaining the occurrence
                     // motion and the exact list of constraints a rebuild removed.
                     if renew {
+                        let geom = saved_spline_copies(sk, &l.id, geom);
+                        let (geom, edge_names, _) = saved_spline_pieces(sk, &l.id, geom, &r.edge_names);
                         sk.renew_unheld_link(&l.id, &geom, &edge_names)
-                    } else if matches!(l.kind, LinkKind::Project | LinkKind::Intersect) {
-                        sk.update_link_named_pieces(&l.id, &geom, &edge_names, &pieces)
                     } else {
-                        sk.update_link_detail(&l.id, &geom)
+                        link_curves_into(sk, l, geom, &r.edge_names)
                     }
                 };
                 // An attached face whose fresh outline cannot be matched to the link's (#9001's checks
@@ -3597,39 +3595,21 @@ pub(crate) fn refresh_sketch_links_with(
                 {
                     link.edge_name = Some(name);
                 }
-                match updated {
-                    Ok(update) => {
-                        if let Some(m) = &motion {
-                            for i in sk.link_points(&l.id) {
-                                if let Some(p) = sk.points.get_mut(i) {
-                                    p.pos = m.point(p.pos);
-                                }
+                if updated.is_ok() {
+                    if let Some(m) = &motion {
+                        for i in sk.link_points(&l.id) {
+                            if let Some(p) = sk.points.get_mut(i) {
+                                p.pos = m.point(p.pos);
                             }
                         }
-                        if let (Some(now), Some(link)) = (relative, sk.links.iter_mut().find(|link| link.id == l.id))
-                            && let Some(placement) = link.placement.as_mut()
-                        {
-                            placement.seen = Some(now);
-                        }
-                        if update.rebuilt && !update.dropped.is_empty() {
-                            warn.push(format!(
-                                "projected {} changed shape; removed {} on geometry that is gone ({})",
-                                l.source.describe_with(&|id| doc.feature_label(id)),
-                                if update.dropped.len() == 1 { "1 constraint".to_string() } else { format!("{} constraints", update.dropped.len()) },
-                                update.dropped.join(", ")
-                            ));
-                        } else if r.moved {
-                            warn.push(format!(
-                                "projected {} was re-found on the nearest geometry",
-                                l.source.describe_with(&|id| doc.feature_label(id))
-                            ));
-                        }
                     }
-                    Err(e) => {
-                        sk.set_link_lost(&l.id, true);
-                        warn.push(format!("projected {}: {e}", l.source.describe_with(&|id| doc.feature_label(id))));
+                    if let (Some(now), Some(link)) = (relative, sk.links.iter_mut().find(|link| link.id == l.id))
+                        && let Some(placement) = link.placement.as_mut()
+                    {
+                        placement.seen = Some(now);
                     }
                 }
+                said_link_update(sk, l, updated, || l.source.describe_with(&|id| doc.feature_label(id)), r.moved, &mut warn);
             }
             // The outline of the face the sketch is attached to that can't be read again fails the
             // sketch, as a projection lost by its name does: kept at its last geometry, it would
@@ -3656,30 +3636,56 @@ pub(crate) fn refresh_sketch_links_with(
     Ok(warn)
 }
 
-/// Give link `l` of `sk` the curves `geom` it reads now (`names`: the persistent name of the edge each
-/// piece is projected from, where known): a projection's are matched to its curves by those names,
-/// any other link's by their shape. What that took from the user's work, the constraints on curves
-/// it took away, is said in `warn`. A link whose curves can't be updated is marked lost, keeps them,
-/// and says why. A drawing view sketch's link follow gives a link its new curves by it: `Some` when it
-/// was updated, with whether it removed constraints, and `None` when it was lost.
-pub(crate) fn update_link_curves(sk: &mut Sketch, l: &Link, geom: &[LinkGeom], names: &[String], warn: &mut Vec<String>) -> Option<bool> {
-    let updated = if l.kind == LinkKind::Project { sk.update_link_named_detail(&l.id, geom, names) } else { sk.update_link_detail(&l.id, geom) };
+/// Give link `l` of `sk` the curves `geom` it reads now: a saved spline keeps its copies and the
+/// pieces it holds one edge in, a projection's or intersection's curves are matched by the names of
+/// the model edges they come from (`edge_names`, where known), any other link's by their shape.
+/// Every link refresh gives a link its curves here: a model sketch's ([`refresh_links`]) and a
+/// drawing view sketch's link follow.
+pub(crate) fn link_curves_into(
+    sk: &mut Sketch,
+    l: &Link,
+    geom: Vec<LinkGeom>,
+    edge_names: &[String],
+) -> std::result::Result<solidcraft_sketch::LinkUpdate, solidcraft_sketch::SketchError> {
+    let geom = saved_spline_copies(sk, &l.id, geom);
+    let (geom, edge_names, pieces) = saved_spline_pieces(sk, &l.id, geom, edge_names);
+    if matches!(l.kind, LinkKind::Project | LinkKind::Intersect) {
+        sk.update_link_named_pieces(&l.id, &geom, &edge_names, &pieces)
+    } else {
+        sk.update_link_detail(&l.id, &geom)
+    }
+}
+
+/// Say in `warn` what giving link `l` its curves did (`label` names the link's source; `moved`: it
+/// was re-found on the nearest geometry): the constraints a rebuild took away, or why it couldn't,
+/// and then the link is marked lost and keeps its curves. `Some` when it was updated, with whether
+/// it removed constraints; `None` when it was lost.
+pub(crate) fn said_link_update(
+    sk: &mut Sketch,
+    l: &Link,
+    updated: std::result::Result<solidcraft_sketch::LinkUpdate, solidcraft_sketch::SketchError>,
+    label: impl Fn() -> String,
+    moved: bool,
+    warn: &mut Vec<String>,
+) -> Option<bool> {
     match updated {
         Ok(update) => {
             let removed = update.rebuilt && !update.dropped.is_empty();
             if removed {
                 warn.push(format!(
                     "projected {} changed shape; removed {} on geometry that is gone ({})",
-                    l.source.describe(),
+                    label(),
                     if update.dropped.len() == 1 { "1 constraint".to_string() } else { format!("{} constraints", update.dropped.len()) },
                     update.dropped.join(", ")
                 ));
+            } else if moved {
+                warn.push(format!("projected {} was re-found on the nearest geometry", label()));
             }
             Some(removed)
         }
         Err(e) => {
             sk.set_link_lost(&l.id, true);
-            warn.push(format!("projected {}: {e}", l.source.describe()));
+            warn.push(format!("projected {}: {e}", label()));
             None
         }
     }

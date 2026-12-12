@@ -1340,7 +1340,7 @@ pub fn draft_placed(view: &ResolvedView, sketched: Aabb2, centre: Vec2, cmd: &st
     if sketched.is_empty() {
         return placed(view, Err(Unmeasured::NoSketches), centre, cmd);
     }
-    let frame = ViewFrame::new(view.basis, view.scale.value, Vec2::ZERO, centre).map_err(|e| bad(cmd, e.to_string()))?;
+    let frame = ViewFrame::new(view.drawn(), view.scale.value, Vec2::ZERO, centre).map_err(|e| bad(cmd, e.to_string()))?;
     let boundary = frame.boundary(&sketched).map_err(|e| bad(cmd, e.to_string()))?;
     Ok(OnSheet { boundary, extents: Extents { model: sketched, error_mm: 0.0, bodies: 0 }, unmeasured: None })
 }

@@ -593,7 +593,7 @@ fn view_basis(drawing: &Drawing, view: u64) -> std::result::Result<cad_values::P
 }
 
 /// Each link of `sketch`, a sketch of view `view` of `drawing`, followed to its edge through `lookup`:
-/// its curves given by Sketch Project's update step ([`crate::project::update_link_curves`]), or, when
+/// its curves given by Sketch Project's update step ([`crate::project::link_curves_into`]), or, when
 /// its edge can't be read, marked lost with its curves kept.
 fn follow_links(lookup: &mut Lookup<'_>, drawing: &Drawing, view: u64, sketch: &mut Sketch) -> Vec<ViewLinkState> {
     let basis = view_basis(drawing, view);
@@ -609,7 +609,8 @@ fn follow_links(lookup: &mut Lookup<'_>, drawing: &Drawing, view: u64, sketch: &
             let status = match read {
                 Ok(geom) => {
                     let mut warn = Vec::new();
-                    match crate::project::update_link_curves(sketch, link, &geom, &[], &mut warn) {
+                    let updated = crate::project::link_curves_into(sketch, link, geom, &[]);
+                    match crate::project::said_link_update(sketch, link, updated, || link.source.describe(), false, &mut warn) {
                         Some(_) => Status::Ok,
                         None => Status::lost(warn.pop().unwrap_or_default()),
                     }

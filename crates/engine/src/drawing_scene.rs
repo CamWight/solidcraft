@@ -2056,7 +2056,7 @@ fn draw_draft(id: u64, view: &ResolvedView) -> Drawn {
         chord_mm: None,
         fonts: Vec::new(),
     };
-    let frame = match ViewFrame::new(view.basis, view.scale.value, Vec2::ZERO, Vec2::ZERO) {
+    let frame = match ViewFrame::new(view.drawn(), view.scale.value, Vec2::ZERO, Vec2::ZERO) {
         Ok(frame) => frame,
         Err(e) => return none(Status::Failed(e.to_string())),
     };
