@@ -2030,6 +2030,85 @@ fn a_rounds_tangent_edges_are_left_out_when_the_view_hides_them() {
     }
 }
 
+/// The issue's plate: 100 x 60 x 25 mm with four 10 mm through holes, their top rims rounded R1.5.
+fn rounded_rims() -> Session {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 60, "height": 25, "body_name": "Plate"}));
+    let holes = [[20.0, 15.0], [80.0, 15.0], [20.0, 45.0], [80.0, 45.0]];
+    for [x, y] in holes {
+        run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 27, "base": [x, y, -1], "operation": "cut", "targets": ["Plate"]}));
+    }
+    let rims: Vec<[f64; 3]> = holes.iter().map(|[x, y]| [x + 5.0, *y, 25.0]).collect();
+    run(&mut s, "solid.fillet", json!({"edges": rims, "radius": 1.5, "tangent_chain": false}));
+    s
+}
+
+/// The ends of `v`'s visible pieces on the sheet that are open: no other visible piece reaches them,
+/// and they don't meet the piece's own other end.
+fn open_ends(v: &Value) -> Vec<Vec2> {
+    let end = |seg: &Value, last: bool| -> Vec2 {
+        match seg["type"].as_str() {
+            Some("arc") => {
+                let (c, r) = (point(&seg["center"]), seg["radius"].as_f64().unwrap());
+                let a = seg["start"].as_f64().unwrap() + if last { seg["sweep"].as_f64().unwrap() } else { 0.0 };
+                Vec2::new(c.x + r * a.cos(), c.y + r * a.sin())
+            }
+            Some("cubic") => point(&seg[if last { "p3" } else { "p0" }]),
+            _ => point(&seg[if last { "b" } else { "a" }]),
+        }
+    };
+    // Each visible piece: its segments (a line as its chord, a curve by its ends) and the deviation
+    // its accuracy states, 0 for an analytic piece.
+    let pieces: Vec<(Vec<(Vec2, Vec2)>, f64)> = v["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|l| l["pieces"].as_array().into_iter().flatten())
+        .filter(|p| p["visibility"] == "visible")
+        .filter_map(|p| {
+            let path = p["path"].as_array().filter(|path| !path.is_empty())?;
+            let accuracy = &p["accuracy"];
+            let bound = accuracy["max_deviation_mm"].as_f64().or(accuracy["max_sample_deviation_mm"].as_f64()).unwrap_or(0.0);
+            Some((path.iter().map(|seg| (end(seg, false), end(seg, true))).collect(), bound))
+        })
+        .collect();
+    let off = |q: Vec2, (a, b): (Vec2, Vec2)| {
+        let t = if a.dist(b) == 0.0 { 0.0 } else { ((q - a).dot(b - a) / (b - a).len2()).clamp(0.0, 1.0) };
+        q.dist(a + (b - a) * t)
+    };
+    // An end is closed where another visible piece passes within both pieces' stated deviations: at
+    // its end, or through it (a silhouette ending on an edge's middle).
+    let mut open = Vec::new();
+    for (i, (segs, bound)) in pieces.iter().enumerate() {
+        let (Some(first), Some(last)) = (segs.first(), segs.last()) else { continue };
+        if first.0.dist(last.1) <= 1e-6 {
+            continue;
+        }
+        for q in [first.0, last.1] {
+            let closed = pieces.iter().enumerate().any(|(j, (other, by))| j != i && other.iter().any(|seg| off(q, *seg) <= bound + by + 1e-6));
+            if !closed {
+                open.push(q);
+            }
+        }
+    }
+    open
+}
+
+/// Seen in iso with tangent edges hidden, each rounded rim is outlined all round: the round's
+/// silhouette on the near side, closed by the visible far part of the tangent edge it ends on, so
+/// no visible line ends in the open. The tangent edges that close nothing stay out: seen from
+/// above, where the rims' silhouettes are whole circles, no tangent edge is drawn (#26614).
+#[test]
+fn a_rounded_rim_is_outlined_all_round_with_tangent_edges_hidden() {
+    let mut s = rounded_rims();
+    let tangent = |v: &Value| v["lines"].as_array().unwrap().iter().filter(|l| l["source"]["tangent"] == true).count();
+    let iso = snap(&mut s, json!({"view": "iso", "scale": "1:2", "tangent_edges": "hide"}));
+    assert_eq!(open_ends(&iso), Vec::<Vec2>::new(), "{iso}");
+    assert_eq!(tangent(&iso), 4, "one closing part of a tangent edge for each hole: {iso}");
+    let top = snap(&mut s, json!({"view": "top", "scale": "1:2", "tangent_edges": "hide"}));
+    assert_eq!(tangent(&top), 0, "{top}");
+}
+
 /// Seen from above, the hole's rim is drawn as its exact circle: radius 5 round the sheet's
 /// centre, analytic, all the way round. Its two rims lie one over the other, so one is covered;
 /// the plate's outline is still its four straight sides.

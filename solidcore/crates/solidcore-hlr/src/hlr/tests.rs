@@ -8540,3 +8540,198 @@ fn a_hidden_edge_under_a_visible_edge_is_hidden() {
     }
     assert_eq!(upright, 4);
 }
+
+/// A washer standing on the XY plane: outer radius `outer`, a hole of radius `hole`, height `h`,
+/// and the hole's top rim rounded with radius `f` (a quarter torus between the top face and the
+/// hole's wall). Edges: 0 and 1 the outer circles (z = 0, h); 2 the top face's inner circle
+/// (radius hole + f) and 3 the hole wall's top circle (z = h - f), the round's two tangent edges;
+/// 4 the hole's bottom circle; 5, 6 and 7 the seams of the outer wall, hole wall and round.
+fn filleted_washer(outer: f64, hole: f64, h: f64, f: f64) -> Brep {
+    let (tau, pi) = (std::f64::consts::TAU, std::f64::consts::PI);
+    let line = |v: [u32; 2], start: [f64; 3], end: [f64; 3]| Edge {
+        vertices: v,
+        curve: Curve::Line { start, end },
+    };
+    let edges = vec![
+        circle([0.; 3], outer, 0),
+        circle([0., 0., h], outer, 1),
+        circle([0., 0., h], hole + f, 2),
+        circle([0., 0., h - f], hole, 3),
+        circle([0.; 3], hole, 4),
+        line([0, 1], [outer, 0., 0.], [outer, 0., h]),
+        line([4, 3], [hole, 0., 0.], [hole, 0., h - f]),
+        Edge {
+            vertices: [2, 3],
+            curve: Curve::CircleArc {
+                frame: k::Frame {
+                    origin: [hole + f, 0., h - f],
+                    x_axis: [1., 0., 0.],
+                    y_axis: [0., 0., 1.],
+                },
+                radius: f,
+                angle: [pi / 2., pi],
+            },
+        },
+    ];
+    let faces = vec![
+        Face {
+            loops: vec![vec![
+                uses(0, true),
+                uses(5, true),
+                uses(1, false),
+                uses(5, false),
+            ]],
+            surface: Surface::Cylinder {
+                frame: frame_at([0.; 3]),
+                radius: outer,
+                angle: [0., tau],
+                height: [0., h],
+            },
+            forward: true,
+        },
+        Face {
+            loops: vec![vec![uses(0, false)], vec![uses(4, true)]],
+            surface: Surface::Plane {
+                origin: [0.; 3],
+                u_axis: [1., 0., 0.],
+                v_axis: [0., -1., 0.],
+            },
+            forward: true,
+        },
+        Face {
+            loops: vec![vec![uses(1, true)], vec![uses(2, false)]],
+            surface: Surface::Plane {
+                origin: [0., 0., h],
+                u_axis: [1., 0., 0.],
+                v_axis: [0., 1., 0.],
+            },
+            forward: true,
+        },
+        Face {
+            loops: vec![vec![
+                uses(2, true),
+                uses(7, true),
+                uses(3, false),
+                uses(7, false),
+            ]],
+            surface: Surface::Torus {
+                frame: frame_at([0., 0., h - f]),
+                major_radius: hole + f,
+                minor_radius: f,
+                longitude: [0., tau],
+                meridian: [pi / 2., pi],
+            },
+            forward: true,
+        },
+        Face {
+            loops: vec![vec![
+                uses(4, false),
+                uses(6, true),
+                uses(3, true),
+                uses(6, false),
+            ]],
+            surface: Surface::Cylinder {
+                frame: frame_at([0.; 3]),
+                radius: hole,
+                angle: [0., tau],
+                height: [0., h - f],
+            },
+            forward: false,
+        },
+    ];
+    Brep {
+        shells: vec![Shell {
+            vertices: vec![
+                [outer, 0., 0.],
+                [outer, 0., h],
+                [hole + f, 0., h],
+                [hole, 0., h - f],
+                [hole, 0., 0.],
+            ],
+            edges,
+            faces,
+        }],
+    }
+}
+
+/// The ends of the visible, uncovered pieces that no other such piece passes within `tol` (plus
+/// its sag): neither continued nor met along the way. A piece whose ends meet has none.
+fn open_ends(d: &Drawing, tol: f64) -> Vec<[f64; 2]> {
+    let drawn: Vec<((usize, usize), &Piece)> = d
+        .lines
+        .iter()
+        .enumerate()
+        .flat_map(|(li, l)| {
+            l.pieces
+                .iter()
+                .enumerate()
+                .map(move |(pi, p)| ((li, pi), p))
+        })
+        .filter(|(_, p)| p.visibility == Visibility::Visible && !p.covered)
+        .collect();
+    let on = |q: [f64; 2], p: &Piece| {
+        p.points
+            .windows(2)
+            .any(|w| point_segment(q, w[0], w[1]) <= tol + p.sag)
+    };
+    let mut open = Vec::new();
+    for (key, p) in &drawn {
+        let (Some(&first), Some(&last)) = (p.points.first(), p.points.last()) else {
+            continue;
+        };
+        if det::hypot(first[0] - last[0], first[1] - last[1]) <= tol {
+            continue;
+        }
+        for q in [first, last] {
+            if !drawn.iter().any(|(other, o)| other != key && on(q, o)) {
+                open.push(q);
+            }
+        }
+    }
+    open
+}
+
+/// Seen from above at an angle, a hole with a rounded rim is outlined by the round's silhouette on
+/// the near side only: it ends on the hole wall's top circle, a tangent edge. Marked as
+/// continuations, the tangent edges close that outline with the far, visible half of that circle,
+/// so the opening has no open end. The top face's inner circle closes nothing and stays out, and
+/// the silhouette itself is still drawn, uncovered (#26614, #24560).
+#[test]
+fn a_rounded_rim_closes_with_the_visible_part_of_its_tangent_edge() {
+    let view = View::new(Vec3::new(-1., -1., -1.), Vec3::new(0., 0., 1.)).unwrap();
+    let mut def = prepare(&filleted_washer(12., 5., 6., 1.5), &Options::default()).unwrap();
+    def.continuation_edges([2, 3]);
+    let d = hidden_lines(
+        &[def],
+        &[identity(0, [0.; 3])],
+        &view,
+        &Options::default(),
+        &never,
+    )
+    .unwrap();
+    let shown = |l: &Line| {
+        l.pieces
+            .iter()
+            .any(|p| p.visibility == Visibility::Visible && !p.covered)
+    };
+    let kept: Vec<usize> = d
+        .lines
+        .iter()
+        .filter(|l| shown(l))
+        .filter_map(|l| match l.source {
+            Source::Edge { edge, .. } if edge == 2 || edge == 3 => Some(edge),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        d.lines
+            .iter()
+            .any(|l| matches!(l.source, Source::Silhouette { .. }) && shown(l)),
+        "the round's silhouette is drawn: {d:#?}"
+    );
+    assert_eq!(open_ends(&d, 1e-6), Vec::<[f64; 2]>::new(), "{d:#?}");
+    assert!(
+        !kept.is_empty() && kept.iter().all(|e| *e == 3),
+        "kept {kept:?}: {d:#?}"
+    );
+}

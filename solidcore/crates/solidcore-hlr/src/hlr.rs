@@ -170,6 +170,8 @@ struct EdgeData {
     kind: EdgeKind,
     /// The part of the curve to draw, when limited. Empty means fully omitted.
     ranges: Option<Vec<[f64; 2]>>,
+    /// Drawn only where it closes the outline ([`Prepared::continuation_edges`]).
+    continuation: bool,
 }
 
 struct FaceData {
@@ -247,6 +249,19 @@ impl Prepared {
         for i in edges {
             if let Some(edge) = self.edges.get_mut(i) {
                 edge.ranges = Some(Vec::new());
+            }
+        }
+    }
+
+    /// Draw the named record edges only where they close the outline: each is traced and
+    /// classified, its pieces never cover another line, and of its visible pieces only those that
+    /// join two open ends of visible silhouettes are kept. A caller hiding tangent edges marks them
+    /// so, and a filleted opening still draws closed (#26614). An edge also left out by
+    /// [`Prepared::omit_edges`] stays out.
+    pub fn continuation_edges(&mut self, edges: impl IntoIterator<Item = usize>) {
+        for i in edges {
+            if let Some(edge) = self.edges.get_mut(i) {
+                edge.continuation = true;
             }
         }
     }
@@ -578,6 +593,7 @@ fn prepare_until(
             faces: list,
             kind,
             ranges: None,
+            continuation: false,
         });
     }
     // Faces on one quadric or torus. Only surfaces of one kind whose size (radius, half angle,
@@ -1002,6 +1018,18 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// Whether `line` draws a continuation edge ([`Prepared::continuation_edges`]).
+    fn continuation(&self, line: &Line) -> bool {
+        let Source::Edge { edge, .. } = line.source else {
+            return false;
+        };
+        self.scene
+            .get(line.placement)
+            .and_then(|p| self.defs.get(p.body))
+            .and_then(|d| d.edges.get(edge))
+            .is_some_and(|e| e.continuation)
+    }
+
     /// Cancelled by the caller, or stopped because another worker failed.
     fn cancelled(&self) -> bool {
         self.stop.load(Ordering::Relaxed) || (self.cancel)()
@@ -1450,12 +1478,17 @@ pub fn hidden_lines_on(
     stats.phase_ms[2] = clock.lap();
     // Coverage is checked every 1e-4 of the scene (5 um to 0.5 mm): a gap narrower than that
     // in a coincident line is not seen.
+    // Continuation edges (a hidden tangent edge) cover nothing, and draw only where they close
+    // the outline.
+    let quiet: Vec<bool> = lines.iter().map(|l| ctx.continuation(l)).collect();
     cover(
         &mut lines,
+        &quiet,
         1e-7 + 1e-9 * scale,
         (1e-4 * scale).clamp(0.005, 0.5),
         &ctx,
     )?;
+    keep_continuations(&mut lines, &quiet, 1e-7 + 1e-9 * scale, &ctx)?;
     stats.phase_ms[3] = clock.lap();
     for p in lines.iter().flat_map(|l| l.pieces.iter()) {
         stats.covered_pieces += usize::from(p.covered);
@@ -3703,13 +3736,24 @@ fn refine(tracks: &[Track], ctx: &Ctx, ta: usize, sa: f64, tb: usize, sb: f64) -
     }
 }
 
-/// Marks hidden and uncertain pieces lying within `tol` of a visible piece of another line.
-fn cover(lines: &mut [Line], tol: f64, step: f64, ctx: &Ctx) -> Result<(), HlrError> {
+/// Marks hidden and uncertain pieces lying within `tol` of a visible piece of another line. The
+/// pieces of `quiet` lines (continuation edges) cover nothing, though they may be covered.
+fn cover(
+    lines: &mut [Line],
+    quiet: &[bool],
+    tol: f64,
+    step: f64,
+    ctx: &Ctx,
+) -> Result<(), HlrError> {
     // Chords of visible and hidden pieces, keyed by (line, piece) so a piece never covers
     // itself; another piece of the same line may (a circle seen edge-on folds over itself).
     // `tol` is the base; each chord adds its own sag, each query point the sag of its chord.
-    let mut segs: Vec<((usize, usize), Visibility, [f64; 2], [f64; 2], f64)> = Vec::new();
-    for (li, l) in lines.iter().enumerate() {
+    let mut segs: Vec<(((usize, usize), Visibility), [f64; 2], [f64; 2], f64)> = Vec::new();
+    for (li, l) in lines
+        .iter()
+        .enumerate()
+        .filter(|(li, _)| quiet.get(*li) != Some(&true))
+    {
         for (pi, p) in l
             .pieces
             .iter()
@@ -3717,42 +3761,16 @@ fn cover(lines: &mut [Line], tol: f64, step: f64, ctx: &Ctx) -> Result<(), HlrEr
             .filter(|(_, p)| p.visibility != Visibility::Uncertain)
         {
             segs.extend(
-                p.points
-                    .windows(2)
-                    .filter_map(|w| Some(((li, pi), p.visibility, *w.first()?, *w.get(1)?, p.sag))),
+                p.points.windows(2).filter_map(|w| {
+                    Some((((li, pi), p.visibility), *w.first()?, *w.get(1)?, p.sag))
+                }),
             );
         }
     }
-    let reach = segs.iter().map(|s| s.4).fold(0., f64::max) * 2. + tol;
     if segs.is_empty() {
         return Ok(());
     }
-    // Bucket the chords on a grid of cells at least `tol` wide.
-    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-    for (_, _, a, b, _) in &segs {
-        for p in [a, b] {
-            lo = [lo[0].min(p[0]), lo[1].min(p[1])];
-            hi = [hi[0].max(p[0]), hi[1].max(p[1])];
-        }
-    }
-    let n = ((segs.len() as f64).sqrt().ceil() as usize).clamp(1, 1024);
-    let cell = [
-        ((hi[0] - lo[0]) / n as f64).max(reach),
-        ((hi[1] - lo[1]) / n as f64).max(reach),
-    ];
-    let at = |x: f64, k: usize| {
-        (((x - vec::at(lo, k)) / vec::at(cell, k)).floor().max(0.) as usize).min(n - 1)
-    };
-    let mut grid: Vec<Vec<usize>> = vec![Vec::new(); n * n];
-    for (i, (_, _, a, b, _)) in segs.iter().enumerate() {
-        for y in at(a[1].min(b[1]) - reach, 1)..=at(a[1].max(b[1]) + reach, 1) {
-            for x in at(a[0].min(b[0]) - reach, 0)..=at(a[0].max(b[0]) + reach, 0) {
-                if let Some(c) = grid.get_mut(y * n + x) {
-                    c.push(i);
-                }
-            }
-        }
-    }
+    let grid = ChordGrid::new(segs, tol);
     // Which coincident pieces hide a piece: visible ones hide hidden and uncertain pieces;
     // a duplicate of a visible or hidden piece on an earlier line is dropped, and so is one of
     // an earlier hidden piece of the same line (the way back of a circle seen edge-on).
@@ -3768,15 +3786,9 @@ fn cover(lines: &mut [Line], tol: f64, step: f64, ctx: &Ctx) -> Result<(), HlrEr
     let near =
         |key: (usize, usize), own: Visibility, q: [f64; 2], slack: f64, checks: &mut usize| {
             *checks += 1;
-            let Some(bucket) = grid.get(at(q[1], 1) * n + at(q[0], 0)) else {
-                return false;
-            };
-            bucket
-                .iter()
-                .filter_map(|i| segs.get(*i))
-                .any(|(k, state, a, b, sag)| {
-                    hides(key, own, *k, *state) && point_segment(q, *a, *b) <= tol + sag + slack
-                })
+            grid.bucket(q).any(|((k, state), a, b, sag)| {
+                hides(key, own, *k, *state) && point_segment(q, *a, *b) <= tol + sag + slack
+            })
         };
     // Lines in parallel: a piece's flag depends on the chords alone, never on other flags.
     // `total` counts the checks over all lines, whichever thread made them.
@@ -3847,6 +3859,206 @@ fn cover(lines: &mut [Line], tol: f64, step: f64, ctx: &Ctx) -> Result<(), HlrEr
         for (p, covered) in l.pieces.iter_mut().zip(flags) {
             p.covered = covered;
         }
+    }
+    Ok(())
+}
+
+/// Screen chords, each with a key and the sag of its piece, bucketed on a grid of cells at least
+/// the reach wide (twice the largest sag plus `tol`): every chord within that reach of a point is
+/// in the point's own cell.
+struct ChordGrid<K> {
+    segs: Vec<(K, [f64; 2], [f64; 2], f64)>,
+    lo: [f64; 2],
+    cell: [f64; 2],
+    n: usize,
+    grid: Vec<Vec<usize>>,
+}
+
+impl<K> ChordGrid<K> {
+    fn new(segs: Vec<(K, [f64; 2], [f64; 2], f64)>, tol: f64) -> Self {
+        let reach = segs.iter().map(|s| s.3).fold(0., f64::max) * 2. + tol;
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for (_, a, b, _) in &segs {
+            for p in [a, b] {
+                lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+                hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+            }
+        }
+        let n = ((segs.len() as f64).sqrt().ceil() as usize).clamp(1, 1024);
+        let cell = [
+            ((hi[0] - lo[0]) / n as f64).max(reach),
+            ((hi[1] - lo[1]) / n as f64).max(reach),
+        ];
+        let mut grid = Self {
+            segs: Vec::new(),
+            lo,
+            cell,
+            n,
+            grid: vec![Vec::new(); n * n],
+        };
+        for (i, (_, a, b, _)) in segs.iter().enumerate() {
+            for y in grid.at(a[1].min(b[1]) - reach, 1)..=grid.at(a[1].max(b[1]) + reach, 1) {
+                for x in grid.at(a[0].min(b[0]) - reach, 0)..=grid.at(a[0].max(b[0]) + reach, 0) {
+                    if let Some(c) = grid.grid.get_mut(y * n + x) {
+                        c.push(i);
+                    }
+                }
+            }
+        }
+        grid.segs = segs;
+        grid
+    }
+
+    fn at(&self, x: f64, k: usize) -> usize {
+        (((x - vec::at(self.lo, k)) / vec::at(self.cell, k))
+            .floor()
+            .max(0.) as usize)
+            .min(self.n - 1)
+    }
+
+    /// The chords in `q`'s cell: every one within the reach of `q`, and maybe others.
+    fn bucket(&self, q: [f64; 2]) -> impl Iterator<Item = &(K, [f64; 2], [f64; 2], f64)> {
+        self.grid
+            .get(self.at(q[1], 1) * self.n + self.at(q[0], 0))
+            .into_iter()
+            .flatten()
+            .filter_map(|i| self.segs.get(*i))
+    }
+}
+
+/// Of the pieces of `quiet` lines (continuation edges), keeps only the drawn ones that close the
+/// outline: a run of them joined end to end that touches two or more open ends of drawn
+/// silhouette pieces. A silhouette end is open where no other drawn piece passes within `tol`
+/// (plus its sag); a run touches it where one of its pieces does. The rest of those lines'
+/// pieces are dropped, hidden and covered ones too, as an omitted edge draws nothing (#26614).
+fn keep_continuations(
+    lines: &mut [Line],
+    quiet: &[bool],
+    tol: f64,
+    ctx: &Ctx,
+) -> Result<(), HlrError> {
+    use std::collections::{BTreeMap, BTreeSet};
+    if !quiet.contains(&true) {
+        return Ok(());
+    }
+    let drawn = |p: &Piece| p.visibility != Visibility::Hidden && !p.covered;
+    let is_quiet = |li: usize| quiet.get(li) == Some(&true);
+    let chords = |p: &Piece| -> Vec<([f64; 2], [f64; 2])> {
+        let mut out: Vec<_> = p
+            .points
+            .windows(2)
+            .filter_map(|w| Some((*w.first()?, *w.get(1)?)))
+            .collect();
+        if let [q] = p.points.as_slice() {
+            out.push((*q, *q));
+        }
+        out
+    };
+    let mut others = Vec::new();
+    let mut runs = Vec::new();
+    let mut run_keys: Vec<(usize, usize)> = Vec::new();
+    for (li, l) in lines.iter().enumerate() {
+        if li % 16 == 0 && ctx.cancelled() {
+            return Err(HlrError::Cancelled);
+        }
+        for (pi, p) in l.pieces.iter().enumerate().filter(|(_, p)| drawn(p)) {
+            if is_quiet(li) {
+                let r = run_keys.len();
+                run_keys.push((li, pi));
+                runs.extend(chords(p).into_iter().map(|(a, b)| (r, a, b, p.sag)));
+            } else {
+                others.extend(chords(p).into_iter().map(|(a, b)| ((li, pi), a, b, p.sag)));
+            }
+        }
+    }
+    if run_keys.is_empty() {
+        return Ok(());
+    }
+    let others = ChordGrid::new(others, tol);
+    let runs = ChordGrid::new(runs, tol);
+    let near =
+        |q: [f64; 2], a: [f64; 2], b: [f64; 2], sag: f64| point_segment(q, a, b) <= tol + sag;
+    // The open ends of drawn silhouette pieces. A piece whose ends meet (a whole circle) has none.
+    let mut open: Vec<[f64; 2]> = Vec::new();
+    for (li, l) in lines.iter().enumerate() {
+        if !matches!(l.source, Source::Silhouette { .. }) {
+            continue;
+        }
+        for (pi, p) in l.pieces.iter().enumerate().filter(|(_, p)| drawn(p)) {
+            let (Some(first), Some(last)) = (p.points.first(), p.points.last()) else {
+                continue;
+            };
+            if near(*first, *last, *last, p.sag) {
+                continue;
+            }
+            for q in [*first, *last] {
+                let closed = others
+                    .bucket(q)
+                    .any(|(key, a, b, sag)| *key != (li, pi) && near(q, *a, *b, *sag));
+                if !closed && q[0].is_finite() && q[1].is_finite() {
+                    open.push(q);
+                }
+            }
+        }
+    }
+    // The runs: drawn continuation pieces joined where one ends within `tol` of another's end.
+    let mut parent: Vec<usize> = (0..run_keys.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while let Some(&up) = parent.get(i).filter(|up| **up != i) {
+            let grand = parent.get(up).copied().unwrap_or(up);
+            if let Some(slot) = parent.get_mut(i) {
+                *slot = grand;
+            }
+            i = up;
+        }
+        i
+    }
+    for (r, &(li, pi)) in run_keys.iter().enumerate() {
+        let Some(p) = lines.get(li).and_then(|l| l.pieces.get(pi)) else {
+            continue;
+        };
+        for q in [p.points.first(), p.points.last()].into_iter().flatten() {
+            let joined: Vec<usize> = runs
+                .bucket(*q)
+                .filter(|(other, a, b, _)| {
+                    *other != r && (near(*q, *a, *a, 0.) || near(*q, *b, *b, 0.))
+                })
+                .map(|(other, _, _, _)| *other)
+                .collect();
+            for other in joined {
+                let (a, b) = (root(&mut parent, r), root(&mut parent, other));
+                if let Some(slot) = parent.get_mut(a.max(b)) {
+                    *slot = a.min(b);
+                }
+            }
+        }
+    }
+    // The open ends each run touches; a run touching two or more closes a gap.
+    let mut touched: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for (k, q) in open.iter().enumerate() {
+        let hit: BTreeSet<usize> = runs
+            .bucket(*q)
+            .filter(|(_, a, b, sag)| near(*q, *a, *b, *sag))
+            .map(|(r, _, _, _)| *r)
+            .collect();
+        for r in hit {
+            let top = root(&mut parent, r);
+            touched.entry(top).or_default().insert(k);
+        }
+    }
+    let mut keep: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (r, key) in run_keys.iter().enumerate() {
+        let top = root(&mut parent, r);
+        if touched.get(&top).is_some_and(|t| t.len() >= 2) {
+            keep.insert(*key);
+        }
+    }
+    for (li, l) in lines.iter_mut().enumerate().filter(|(li, _)| is_quiet(*li)) {
+        let mut pi = 0;
+        l.pieces.retain(|_| {
+            pi += 1;
+            keep.contains(&(li, pi - 1))
+        });
     }
     Ok(())
 }

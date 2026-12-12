@@ -608,6 +608,10 @@ impl Calls<'_> {
             let Some(g) = self.group(i) else { continue };
             let source = match line.source {
                 Source::Edge { edge, .. } if g.drawn.get(edge) == Some(&true) => Source::Edge { edge, tangent: g.tangent.get(edge) == Some(&true) },
+                // A tangent edge left out comes back only where it closes the outline (#26614).
+                Source::Edge { edge, .. } if !self.request.tangent_edges && g.tangent.get(edge) == Some(&true) => {
+                    Source::Edge { edge, tangent: true }
+                }
                 Source::Edge { .. } => continue,
                 silhouette @ Source::Silhouette { .. } => silhouette,
             };
@@ -754,9 +758,10 @@ enum GroupInput {
 
 /// Per placement group, its first body as `prepared` holds it, prepared for `hlr` with `opts` when no
 /// earlier view that `hides` tangent edges alike has, or why it can't be drawn exact; with the
-/// `edges` this view draws of it. When it `hides` them, the tangent edges it leaves out are left out
-/// of the prepared body too, so none covers a line it lies on (a round's silhouette seen along the
-/// flat face the round meets, #24560). Each body is known by its index among the shown set's
+/// `edges` this view draws of it. When it `hides` them, the tangent edges it leaves out are marked
+/// in the prepared body as continuations: none covers a line it lies on (a round's silhouette seen
+/// along the flat face the round meets, #24560), and each is drawn only where it closes the
+/// outline (a rounded rim seen at an angle, #26614). Each body is known by its index among the shown set's
 /// state's bodies. The bodies still to prepare are prepared side by side, on the meshes' own worker
 /// cap, because each takes milliseconds and a frame of a thousand tubes has a thousand of them
 /// (#20484); `done` is called as each finishes. `None` when cancelled, keeping only the bodies
@@ -887,7 +892,7 @@ enum Made {
 
 /// `record` (`None` for a mesh body) prepared for `hlr` with `opts`. `None` when cancelled.
 ///  `omit` is the section's edges that draw differently ([`SectionEdges`]), `left_out` the tangent
-/// edges a view hiding them leaves out.
+/// edges a view hiding them leaves out, drawn only where they close the outline.
 fn prepare_body(
     record: Option<&Brep>,
     opts: &hlr::Options,
@@ -902,7 +907,7 @@ fn prepare_body(
         Ok(None) => Made::Fallback(Fallback::Unsupported),
         Ok(Some(def)) if !(def.report.freeform_faces.is_empty() && def.report.unsupported_trims.is_empty()) => Made::Fallback(Fallback::Unsupported),
         Ok(Some(mut def)) => {
-            def.omit_edges(left_out.iter().copied());
+            def.continuation_edges(left_out.iter().copied());
             if let Some(omit) = omit {
                 def.omit_edges(omit.omitted.iter().copied());
                 hlr::clip_silhouettes(&mut def, &omit.silhouettes);
