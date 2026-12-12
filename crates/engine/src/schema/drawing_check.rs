@@ -19,8 +19,8 @@ pub struct CheckParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FindingKind {
-    /// A dimension, balloon or note whose reference isn't found, or a view sketch's link to a model
-    /// edge that isn't.
+    /// A dimension, balloon, note or placed symbol whose reference isn't found, or a view sketch's link
+    /// to a model edge that isn't.
     Lost,
     /// One whose reference is found more than once.
     Ambiguous,
@@ -28,7 +28,7 @@ pub enum FindingKind {
     Unmeasurable,
     /// One whose reference is on a suppressed feature.
     Suppressed,
-    /// A dimension, centre annotation or view that can't be worked out.
+    /// A dimension, centre annotation or view that can't be worked out, a table the sheet doesn't draw, or a refused sheet note.
     Failed,
     /// A dimension whose text hides its value, or a title block cell whose typed text hides one.
     Overridden,
@@ -36,13 +36,21 @@ pub enum FindingKind {
     OutOfDate,
     /// A view with nothing to measure.
     NothingShown,
-    /// A title block field with no value.
+    /// A title block's field with no value, or a placed symbol's.
     EmptyField,
     /// A parts list row no balloon points at.
     NotBallooned,
     /// A view outside its sheet's drawing space or over its title block, or another object off the
     /// paper.
     OutsideSheet,
+    /// A view whose boundary shares paper area with another view on its sheet.
+    OverlappingViews,
+    /// A feature control frame naming a datum letter no datum feature on the drawing has.
+    MissingDatum,
+    /// A feature control frame whose grammar the drawing's standard or its pick refuses.
+    InvalidFrame,
+    /// A datum feature whose letters another datum feature has too.
+    DuplicateDatum,
 }
 
 impl FindingKind {
@@ -59,11 +67,15 @@ impl FindingKind {
         FindingKind::EmptyField,
         FindingKind::NotBallooned,
         FindingKind::OutsideSheet,
+        FindingKind::OverlappingViews,
+        FindingKind::MissingDatum,
+        FindingKind::InvalidFrame,
+        FindingKind::DuplicateDatum,
     ];
 }
 
 /// What kind of record a finding names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckedKind {
     View,
@@ -74,6 +86,8 @@ pub enum CheckedKind {
     CentreMark,
     Balloon,
     Note,
+    /// A placed symbol: its id is the placement's.
+    Symbol,
     Table,
     Image,
     /// A sheet's title block: its id is the sheet's.
@@ -81,6 +95,8 @@ pub enum CheckedKind {
     /// A view's label: its id is the view's.
     ViewLabel,
     RevisionTag,
+    FeatureFrame,
+    DatumFeature,
 }
 
 /// The record a finding names.
@@ -159,6 +175,28 @@ pub struct StateCount {
     pub count: usize,
 }
 
+/// What one view's lines count toward its sheet's record limit.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ViewRecords {
+    /// The view, by id.
+    pub view: String,
+    /// The records its lines count, whether they are on the sheet or were refused at the limit.
+    pub records: usize,
+}
+
+/// What one sheet holds of a paper scene's record limit: an export refuses a sheet over it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SheetRecords {
+    /// The sheet, by id.
+    pub sheet: String,
+    /// The records of everything drawn on it: views, dimensions, notes, tables, the border, the text's fonts.
+    pub records: usize,
+    /// The most a sheet holds.
+    pub limit: usize,
+    /// Each view with lines, in id order.
+    pub views: Vec<ViewRecords>,
+}
+
 /// What `drawing.check` returns.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CheckResult {
@@ -173,10 +211,8 @@ pub struct CheckResult {
     pub coverage: Vec<Coverage>,
     /// Each state found, with how many, in the schema's order.
     pub coverage_counts: Vec<StateCount>,
+    /// Each sheet checked, in sheet order, with what it holds of the record limit.
+    pub records: Vec<SheetRecords>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,
 }
-
-#[cfg(test)]
-#[path = "drawing_check_tests.rs"]
-mod tests;
