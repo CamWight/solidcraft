@@ -824,6 +824,11 @@ fn a_rounded_spline_parts_outlines_and_flat_edges_are_measured() {
     let between = f.add(f.front, DimensionKind::Faces { a: round(true), b: round(false), direction: LinearDirection::Vertical }, None);
     let r = f.resolve(between);
     assert!(matches!(r.status, Status::Ok) && r.measured.is_some_and(|m| (m.value - 10.0).abs() < 1e-6), "{r:?}");
+    // Its extension lines start where each round reaches, away from the other: the top one's at z 110,
+    // the bottom one's at z 100, both across the part's width.
+    let (top, bottom) = r.points.split_at(2.min(r.points.len()));
+    let reaches = |points: &[Vec3], z: f64| points.len() == 2 && points.iter().all(|p| (p.z - z).abs() < 1e-6 && p.x > 0.0 && p.x < 60.0);
+    assert!(reaches(top, 110.0) && reaches(bottom, 100.0), "{:?}", r.points);
     // The top end's edge with the round at y 0: on z = 110, its middle near (30, 2).
     let names = edge_names(&b);
     let lines = b.mesh().edges.clone();
