@@ -368,7 +368,7 @@ fn a_project_dialog_closes_when_a_plugin_run_opens_another_sketch() {
     h.app.session.execute("sketch.create", &json!({"plane":"XZ"})).unwrap();
     assert!(h.app.session.active_sketch.is_some_and(|open| open != first), "another sketch is open");
     assert!(solidcraft_engine::find_command("sketch.project").unwrap().disabled_refusal(&h.app.session).is_none(), "Project runs in it");
-    h.app.sketch_closed(Some(first));
+    h.app.sketch_closed(Some(first), true);
     assert!(h.app.dialog.is_none(), "the Project dialog closed with the sketch its picks are in");
 }
 
