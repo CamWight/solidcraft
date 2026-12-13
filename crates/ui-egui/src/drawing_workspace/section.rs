@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(lines.len(), 1, "one section of the front view");
         let (id, line) = &lines[0];
         assert_eq!((line.kind(), line.arrows()), (SectionKind::Half, ArrowSide::Right));
-        let [a, b, c] = line.points() else { panic!("three points: {line:?}") };
+        let &[a, b, c] = line.points() else { panic!("three points: {line:?}") };
         assert!((b - a).dot(c - b).abs() < 1e-9, "square at the corner: {line:?}");
         assert_eq!(h.app.session.undo.len(), undo + 1, "in one undo step");
         assert!(d.view_centre(*id).unwrap().y > 150.0, "above the front view");
