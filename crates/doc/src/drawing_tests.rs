@@ -2741,9 +2741,11 @@ fn a_view_sketch_keeps_its_view_edges_to_the_edge_references_rules() {
     }
     let long = |n: usize| "e".repeat(n);
     assert_eq!(why(&source(|name, _, _| *name = long(1))), "kept");
-    assert_eq!(why(&source(|name, _, _| *name = long(512))), "kept");
-    assert!(why(&source(|name, _, _| *name = long(513))).contains("1 to 512 bytes"));
-    assert!(why(&source(|name, _, _| name.clear())).contains("1 to 512 bytes"));
+    // An edge's name in a reference: 1 to `MAX_NAME_LEN` bytes, as every edge name a model gives (#24361).
+    let rule = format!("1 to {} bytes", crate::persistent_name::MAX_NAME_LEN);
+    assert_eq!(why(&source(|name, _, _| *name = long(crate::persistent_name::MAX_NAME_LEN))), "kept");
+    assert!(why(&source(|name, _, _| *name = long(crate::persistent_name::MAX_NAME_LEN + 1))).contains(&rule));
+    assert!(why(&source(|name, _, _| name.clear())).contains(&rule));
     assert!(why(&source(|_, feature, _| *feature = 0)).contains("names the feature that made its body"));
     assert_eq!(why(&source(|_, _, path| *path = vec![7; crate::MAX_PLACEMENT_DEPTH])), "kept");
     assert!(why(&source(|_, _, path| *path = vec![7; crate::MAX_PLACEMENT_DEPTH + 1])).contains("occurrence path"));

@@ -906,7 +906,7 @@ fn built_sheet(
     // The sheet's sketches, drawn first: a draft view's place on the sheet is round its own.
     let records = sketches_on(drawing, sheet);
     let sketched: Vec<(u64, DrawnSketch)> = records.iter().map(|record| (record.id, draw_sketch(s, drawing, record))).collect();
-    let boxes = sketch_boxes(sketched.iter().map(|(_, drawn)| drawn));
+    let boxes = sketch_boxes(sketched.iter().map(|(_, drawn)| drawn), |view| view_turn(drawing, view));
     let mut drawn = Vec::with_capacity(on.len());
     for (id, view, centre) in &on {
         if view.source.is_none() {
@@ -2064,14 +2064,19 @@ fn draw_draft(id: u64, view: &ResolvedView) -> Drawn {
     Drawn { group: Some(Arc::new(group)), frame: Some(frame), ..none(status) }
 }
 
-/// The box round what each view's sketches of `sketches` draw, on its plane, by view.
-fn sketch_boxes<K: Borrow<DrawnSketch>>(sketches: impl Iterator<Item = K>) -> BTreeMap<u64, Aabb2> {
+/// The box round what each view's sketches of `sketches` draw, on its plane, by view, each turned as
+/// its view turns it on the sheet (`turn` of the view's id, in degrees: [`sketch::turned`]), so a
+/// turned draft view's box is round its turned sketch. A sketch that can't be turned isn't drawn, so
+/// it adds nothing.
+fn sketch_boxes<K: Borrow<DrawnSketch>>(sketches: impl Iterator<Item = K>, turn: impl Fn(u64) -> f64) -> BTreeMap<u64, Aabb2> {
     let mut boxes = BTreeMap::new();
     for drawn in sketches {
         let drawn = drawn.borrow();
-        if let (Some(group), Some(view)) = (&drawn.group, drawn.view) {
+        if let (Some(group), Some(view)) = (&drawn.group, drawn.view)
+            && let Ok(turned) = sketch::turned(group, turn(view))
+        {
             let all: &mut Aabb2 = boxes.entry(view).or_insert(Aabb2::EMPTY);
-            *all = all.union(&group_bounds(group, &[]));
+            *all = all.union(&group_bounds(&turned, &[]));
         }
     }
     boxes
@@ -2095,7 +2100,7 @@ fn round_sketches<'a>(view: &ResolvedView, drawn: Cow<'a, Drawn>, sketched: Opti
 /// a command places it by, as the sheet does ([`round_sketches`]). Empty with none.
 pub(crate) fn view_sketch_box(s: &Session, d: &Drawing, view: u64) -> Aabb2 {
     let own = d.sketches.iter().filter(|record| record.owner.view() == Some(view));
-    sketch_boxes(own.map(|record| draw_sketch(s, d, record))).remove(&view).unwrap_or(Aabb2::EMPTY)
+    sketch_boxes(own.map(|record| draw_sketch(s, d, record)), |view| view_turn(d, view)).remove(&view).unwrap_or(Aabb2::EMPTY)
 }
 
 /// Why a sheet leaves out a dimension or a note whose view it doesn't draw.
@@ -4446,7 +4451,8 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
                 cache.views.retain(|id, _| kept.contains(id));
                 cache.dimensions.retain(|id, _| d.dimension(*id).is_some() || d.notes.by_id(*id).is_some() || d.balloons.by_id(*id).is_some());
                 // A draft view is placed round its sketches as last drawn.
-                let boxes = sketch_boxes(sketches.iter().filter_map(|record| cache.sketches.get(&record.id).map(|e| &e.drawn)));
+                let drawn = sketches.iter().filter_map(|record| cache.sketches.get(&record.id).map(|e| &e.drawn));
+                let boxes = sketch_boxes(drawn, |view| view_turn(&d, view));
                 let drawn = on.iter().filter_map(|(id, view, centre)| {
                     cache.views.get(id).map(|e| (*id, *centre, round_sketches(view, Cow::Borrowed(&e.drawn), boxes.get(id))))
                 });

@@ -80,16 +80,26 @@ pub fn paper_group(solved: &SolvedSheetSketch, width_mm: f64) -> Result<Group> {
 /// A view's sketch strokes ([`paper_group`]'s, in the view plane's own coordinates) on paper through
 /// the view's `frame`: its scale and where it puts the plane, centred on the view as the view's lines
 /// are. A view turned `rotation` degrees on its sheet (#13044) draws through its turned basis, so the
-/// strokes are turned with it first: a sketch keeps to the model it was drawn over. Widths are paper
-/// widths already, so they stay. [`paper_group`] makes strokes only: any other kind of item is
-/// refused, so none reaches paper in the plane's coordinates.
+/// strokes are turned with it first ([`turned`]): a sketch keeps to the model it was drawn over.
+/// Widths are paper widths already, so they stay. [`paper_group`] makes strokes only: any other kind
+/// of item is refused, so none reaches paper in the plane's coordinates.
 pub fn through(group: &Group, frame: &ViewFrame, rotation: f64) -> std::result::Result<Group, String> {
-    let map = frame.paper_map();
-    let turned = Similarity2::new(map.scale(), map.angle() + rotation.to_radians(), map.apply(Vec2::ZERO))
-        .ok_or_else(|| "a view's turn is a finite number of degrees".to_string())?;
+    mapped(&turned(group, rotation)?, &frame.paper_map())
+}
+
+/// A view's sketch strokes turned `rotation` degrees about the plane's origin, as a view turned on
+/// its sheet turns them, still in the plane's units: what [`through`] puts on paper, and the box a
+/// turned draft view is placed round.
+pub fn turned(group: &Group, rotation: f64) -> std::result::Result<Group, String> {
+    let turn = Similarity2::new(1.0, rotation.to_radians(), Vec2::ZERO).ok_or_else(|| "a view's turn is a finite number of degrees".to_string())?;
+    mapped(group, &turn)
+}
+
+/// `group`'s strokes through `map`; any other kind of item is refused.
+fn mapped(group: &Group, map: &Similarity2) -> std::result::Result<Group, String> {
     let item = |item: &Item| match item {
         Item::Stroke { path, closed, width_mm, pattern } => Ok(Item::Stroke {
-            path: path.iter().map(|seg| seg.similar(&turned)).collect(),
+            path: path.iter().map(|seg| seg.similar(map)).collect(),
             closed: *closed,
             width_mm: *width_mm,
             pattern: pattern.clone(),
