@@ -6230,17 +6230,13 @@ fn a_bad_cutting_line_is_refused() {
 fn unsupported_section_views_are_refused_and_keep_the_sheet_exportable() {
     let mut s = block_drawing();
     let (_, front) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "scale": "1:2"}));
-    for (kind, points, expected) in [
-        ("aligned", json!([[-10.0, 10.0], [50.0, 10.0], [80.0, 30.0]]), "not supported yet: an aligned section"),
-    ] {
-        let params = json!({
-            "parent": ids::encode(front),
-            "line": {"kind": kind, "points": points, "arrows": "right"},
-            "place": {"at": [300.0, 60.0]},
-        });
-        let why = create_refused(&mut s, SECTION, params);
-        assert!(why.contains(SECTION) && why.contains(expected), "{kind}: {why}");
-    }
+    let params = json!({
+        "parent": ids::encode(front),
+        "line": {"kind": "aligned", "points": [[-10.0, 10.0], [50.0, 10.0], [80.0, 30.0]], "arrows": "right"},
+        "place": {"at": [300.0, 60.0]},
+    });
+    let why = create_refused(&mut s, SECTION, params);
+    assert!(why.contains(SECTION) && why.contains("not supported yet: an aligned section"), "{why}");
     let exported = run(&mut s, "drawing.export", json!({"sheet": "Sheet 1"}));
     assert_eq!(exported["views"].as_array().map(Vec::len), Some(1), "{exported}");
     assert_eq!(exported["views"][0]["status"], json!("drawn"), "{exported}");
