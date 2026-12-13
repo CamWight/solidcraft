@@ -88,9 +88,11 @@ fn arrows_for(a: Vec2, b: Vec2, point: Vec2, projection: Projection) -> &'static
 }
 
 /// A half line's end for the pointer at `point`: held square to its first part `a`-`b` at the turn `b`.
+/// That is a three-point rectangle's far corner from `b` (the sketch tool's rule); a pointer on the
+/// first part gives the turn itself, a last part of no length.
 fn square_end(a: Vec2, b: Vec2, point: Vec2) -> Vec2 {
-    let across = (b - a).perp().normalized().unwrap_or(Vec2::ZERO);
-    b + across * across.dot(point - b)
+    solidcraft_engine::kernel::affine::rectangle_three_point([a.x, a.y], [b.x, b.y], [point.x, point.y], false)
+        .map_or(b, |corners| Vec2::new(corners[2][0], corners[2][1]))
 }
 
 /// A half line's arrows, walked from `a`: on the side it doesn't turn to at `b` (the line's own rule,
