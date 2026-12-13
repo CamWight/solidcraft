@@ -7708,6 +7708,30 @@ fn a_draft_view_draws_its_sketch_at_its_scale_and_reads_no_model() {
     assert_eq!((s.drawing_scenes.sketch_solves, s.drawing_scenes.projections), (solves, 0), "a new scale solves nothing again");
 }
 
+/// A turned draft view (#13044) turns its sketch and the box it is picked by together, about its
+/// place, as every other view does: its frame is drawn through the view's turned axes.
+#[test]
+fn a_turned_draft_views_box_turns_with_its_sketch() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 50, "height": 20}));
+    run(&mut s, "drawing.create", json!({}));
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let made = run(&mut s, "drawing.view.draft", json!({"sheet": ids::encode(sheet), "scale": "1:2", "position_mm": [100, 80]}));
+    let view = ids::decode(made["view"].as_str().unwrap()).unwrap();
+    let sketch = run(&mut s, "drawing.sketch.create", json!({"owner": ids::encode(view)}));
+    let sketch = ids::decode(sketch["sketch"].as_str().unwrap()).unwrap();
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0": [0, 0], "p1": [40, 20]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "drawing.view.edit", json!({"view": ids::encode(view), "set": {"rotation": 90}}));
+    let shown = settled(&mut s, sheet);
+    let paths = cached_sketch_group(&shown.scene, sketch).items.iter().flat_map(|item| stroke_path(item).0.to_vec());
+    let strokes = paths.fold(Aabb2::EMPTY, |all, seg| all.union(&seg.bounds()));
+    // 40 x 20 at 1:2 from the view's place, turned a quarter left: its x goes up the sheet, its y to the left.
+    let near = |a: Vec2, b: Vec2| a.dist(b) < 1e-9;
+    assert!(near(strokes.min, Vec2::new(90.0, 80.0)) && near(strokes.max, Vec2::new(100.0, 100.0)), "{strokes:?}");
+    let object = shown.objects.iter().find(|o| o.object == view && o.kind == ObjectKind::View).unwrap();
+    assert_eq!((object.bounds_mm, object.boundary_mm), (strokes, Some(strokes)), "picked round its turned sketch");
+}
 /// A view turned on its sheet (#13044) turns its sketch with it, about the view's plane origin as its
 /// lines turn, so the sketch keeps to the model it was drawn over: 50 mm along the plane's x at 1:2
 /// runs 25 mm up the sheet at 90°, and at 30° along 30°. Turned back, the sketch is drawn as it was.
