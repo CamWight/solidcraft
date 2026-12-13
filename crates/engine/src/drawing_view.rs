@@ -877,17 +877,16 @@ pub fn check_centre_view(d: &Drawing, view: u64, what: &str, cmd: &str) -> Resul
     }
 }
 
-/// Why a cutting line of `kind` can't be cut yet, if it can't (#13046): only full and offset
+/// Why a cutting line of `kind` can't be cut yet, if it can't (#13046): full, half and offset
 /// sections are cut so far.
 pub fn not_cut_yet_kind(kind: SectionKind) -> Option<&'static str> {
     match kind {
-        SectionKind::Full | SectionKind::Offset => None,
-        SectionKind::Half => Some("not supported yet: a half section"),
+        SectionKind::Full | SectionKind::Half | SectionKind::Offset => None,
         SectionKind::Aligned => Some("not supported yet: an aligned section"),
     }
 }
 
-/// Why section view `view` can't be drawn yet, if it can't (#13046): only full and offset sections'
+/// Why section view `view` can't be drawn yet, if it can't (#13046): full, half and offset sections'
 /// lines are cut so far, and a shaded part's picture isn't. The sheet scene refuses it; its settings stay
 /// editable. Pictures leave out every section view for now.
 pub fn not_cut_yet(view: &ResolvedView) -> Option<&'static str> {
@@ -1019,7 +1018,7 @@ pub(crate) fn measured_with_section<'a>(
         return Err(Unmeasured::NothingChosen);
     }
     let set = match &view.cut {
-        Some(cut) if matches!(cut.line.kind(), SectionKind::Full | SectionKind::Offset) => match section {
+        Some(cut) if not_cut_yet_kind(cut.line.kind()).is_none() => match section {
             Some(kept) => retained_section(&set, cut, kept)?,
             None => Cow::Owned(sectioned(&set, cut)?),
         },
@@ -1076,7 +1075,7 @@ fn warm_mesh_in_place(bodies: &[&ModelBody]) {
 }
 
 /// What a section view along `cut` shows of `set`: each model body cut along the line (by its plane
-/// for a full section, by its kept region for an offset one; [`ModelBody::section`] and
+/// for a full section, by its kept region for a half or offset one; [`ModelBody::section`] and
 /// [`ModelBody::offset_section`] remember it), the side its arrows point to kept, and a body with nothing
 /// on that side left out. Reference parts show whole around the cut, as context. Mesh bodies have no
 /// faces to cut, so they show whole, and so does a body whose cut fails: [`ShownSet::uncut`] says
@@ -1088,7 +1087,7 @@ fn sectioned(set: &ShownSet, cut: &Cut) -> std::result::Result<ShownSet, Unmeasu
 /// [`sectioned`], taking the cut of a body `earlier` holds unchanged ([`EarlierCut::of`]) instead of
 /// cutting it again; with what each body's cut came to now, for the next.
 fn sectioned_reusing(set: &ShownSet, cut: &Cut, earlier: &[EarlierCut]) -> std::result::Result<(ShownSet, Vec<EarlierCut>), Unmeasured> {
-    let offset = cut.line.kind() == SectionKind::Offset;
+    let offset = cut.line.kind().cuts_by_region();
     let planes = cut.line.planes(&cut.parent).map_err(|e| e.to_string());
     let mut state = ModelState::clone(&set.state);
     let (mut bodies, mut meshes, mut failed, mut why_failed) = (Vec::new(), 0usize, 0usize, None);
