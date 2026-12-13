@@ -282,6 +282,43 @@ mod tests {
         assert_eq!(h.app.session.undo.len(), undo + 1, "in one undo step");
     }
 
+    /// With Half chosen, three clicks make a half section (#13046): from left of the front view to
+    /// its middle, then up. The third click is held square to the first part, and the line's turn
+    /// gives the arrows (away from the turn, below the line), so the section goes above in third
+    /// angle, in one undo step. Choosing Half keeps it when the sheet starts the tool again.
+    #[test]
+    fn three_clicks_with_half_chosen_make_a_half_section() {
+        let (mut h, sheet, front, objects) = front_view();
+        assert!(crate::drawing_workspace::start_section(&mut h.app, front));
+        follow_sheet(&mut h.app, sheet);
+        h.app.drawing_workspace.section = h.app.drawing_workspace.section.map(|d| Draft { half: true, ..d });
+        follow_sheet(&mut h.app, sheet + 1);
+        follow_sheet(&mut h.app, sheet);
+        assert!(h.app.drawing_workspace.section.is_some_and(|d| d.half), "kept when the tool starts again");
+        let painter = egui::Painter::new(egui::Context::default(), egui::LayerId::background(), egui::Rect::EVERYTHING);
+        let at = OnScreen::for_test();
+        let undo = h.app.session.undo.len();
+        on_sheet(&mut h.app, &painter, at, &objects, sheet, Vec2::new(110.0, 150.0), true);
+        on_sheet(&mut h.app, &painter, at, &objects, sheet, Vec2::new(150.0, 150.0), true);
+        on_sheet(&mut h.app, &painter, at, &objects, sheet, Vec2::new(156.0, 200.0), true);
+        let d = h.app.session.drawing("drawing.inspect").unwrap().clone();
+        let lines: Vec<_> = d
+            .views
+            .iter()
+            .filter_map(|v| match &v.kind {
+                ViewKind::Section { parent, line } if *parent == front => Some((v.id, line.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines.len(), 1, "one section of the front view");
+        let (id, line) = &lines[0];
+        assert_eq!((line.kind(), line.arrows()), (SectionKind::Half, ArrowSide::Right));
+        let [a, b, c] = line.points() else { panic!("three points: {line:?}") };
+        assert!((b - a).dot(c - b).abs() < 1e-9, "square at the corner: {line:?}");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "in one undo step");
+        assert!(d.view_centre(*id).unwrap().y > 150.0, "above the front view");
+    }
+
     /// The line starts only on or near a view; a second click on the first point ends nothing; and
     /// a line begun on one sheet starts again on another.
     #[test]

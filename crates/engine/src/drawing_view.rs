@@ -1629,6 +1629,31 @@ mod tests {
         assert!(result.uncut.as_deref().is_some_and(|why| why.contains("cancelled")), "{:?}", result.uncut);
     }
 
+    /// A half section keeps three quarters (#13046). On the front view (paper x is model X, paper y
+    /// is model Z) the line runs along Z = 10 to X = 20, then turns up, away from its arrows below
+    /// it: the 40 x 20 x 20 box loses its upper left quarter (X < 20, Z > 10), 4 000 of 16 000 mm³.
+    /// Only the first part cuts, so the box's one cut face is hatched, and the whole half still
+    /// reaches the box's far end.
+    #[test]
+    fn a_half_section_keeps_three_quarters() {
+        use solidcraft_doc::drawing::cutting_line::{ArrowSide, CuttingLine};
+        use solidcraft_geom::drawing_view::NamedView;
+
+        let mut s = Session::default();
+        s.execute("solid.box", &serde_json::json!({"length": 40, "width": 20, "height": 20})).unwrap();
+        let set = shown(&s).unwrap();
+        let points = vec![Vec2::new(-10.0, 10.0), Vec2::new(20.0, 10.0), Vec2::new(20.0, 30.0)];
+        let cut = Cut { parent: NamedView::Front.basis(), line: CuttingLine::new(SectionKind::Half, points, ArrowSide::Right).unwrap() };
+        assert_eq!(not_cut_yet_kind(SectionKind::Half), None);
+
+        let half = sectioned(&set, &cut).unwrap();
+        assert_eq!((half.bodies.len(), half.cut.len(), half.uncut.as_deref()), (1, 1, None));
+        let kept = half.body(&half.bodies[0]).unwrap();
+        assert!((kept.volume().unwrap() - 12_000.0).abs() < 1e-6, "{:?}", kept.volume());
+        let bounds = kept.body.exact_bounds().unwrap();
+        assert!((bounds.max.x - 40.0).abs() < 1e-9 && (bounds.max.z - 20.0).abs() < 1e-9, "{bounds:?}");
+    }
+
     #[test]
     fn copy_for_config_only_study_applies_model_keys_and_evaluates() {
         let mut s = Session::default();
