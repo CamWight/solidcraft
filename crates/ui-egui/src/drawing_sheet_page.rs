@@ -504,13 +504,32 @@ fn with_sheet_camera(app: &mut SolveApp, navigate: impl FnOnce(&mut SolveApp)) {
 
 /// Whether a sketch tool that works on paper is in hand on a sheet sketch, a sheet's own or a
 /// drawing view's, edited in this Sheet view: a drawing tool (Line, Rectangle, Circle…), a
-/// constraint that picks the sketch's points and curves (Coincident, Parallel, Horizontal…), or
-/// Trim (#19046). Dimension waits: its value box edits a model parameter, and a sheet dimension
-/// has none.
+/// constraint that picks the sketch's points and curves (Coincident, Parallel, Horizontal…),
+/// Dimension, whose value box keeps a sheet dimension's own expression, or Trim (#19046).
 fn sketch_tool_here(app: &SolveApp) -> bool {
     use crate::tools::Kind;
-    app.tool.as_ref().is_some_and(|tool| matches!(tool.kind, Kind::Draw(_) | Kind::Pick(_) | Kind::HorizontalVertical) || tool.cmd == "sketch.trim")
-        && crate::sketch_view::on_paper_here(app)
+    app.tool.as_ref().is_some_and(|tool| {
+        matches!(tool.kind, Kind::Draw(_) | Kind::Pick(_) | Kind::HorizontalVertical | Kind::Dimension) || tool.cmd == "sketch.trim"
+    }) && crate::sketch_view::on_paper_here(app)
+}
+
+/// The page camera as the sketch tools and dimensions see it: paper millimetres on the plane
+/// z = 0, on `canvas`.
+fn paper_proj(cam: Camera, canvas: Rect, size: Vec2) -> crate::viewport::Proj {
+    let aspect = f64::from(canvas.width()) / f64::from(canvas.height().max(1.0));
+    // Depth only matters for what the projection clips: the paper, at z = 0, is well inside a
+    // radius as long as its two sides.
+    let radius = (size.x.abs() + size.y.abs()).max(1.0);
+    crate::viewport::Proj { cam, vp: cam.view_proj(aspect, radius), rect: canvas, bounds: None }
+}
+
+/// The sheet sketch's dimensions on the paper, drawn and picked as a model sketch's are, with the
+/// value box of the one being placed or changed (#19046).
+fn sketch_dimensions(app: &mut SolveApp, ui: &egui::Ui, painter: &egui::Painter, canvas: Rect, size: Vec2) {
+    with_sheet_camera(app, |app| {
+        let proj = paper_proj(app.cam, canvas, size);
+        crate::dim_view::show(app, ui, painter, &proj);
+    });
 }
 
 /// Runs the sketch tool in hand as the model view runs it (hover, click, preview, inference
@@ -529,12 +548,7 @@ fn sketch_tool(app: &mut SolveApp, ui: &egui::Ui, painter: &egui::Painter, canva
         return;
     }
     with_sheet_camera(app, |app| {
-        let cam = app.cam;
-        let aspect = f64::from(canvas.width()) / f64::from(canvas.height().max(1.0));
-        // Depth only matters for what the projection clips: the paper, at z = 0, is well inside a
-        // radius as long as its two sides.
-        let radius = (size.x.abs() + size.y.abs()).max(1.0);
-        let proj = crate::viewport::Proj { cam, vp: cam.view_proj(aspect, radius), rect: canvas, bounds: None };
+        let proj = paper_proj(app.cam, canvas, size);
         if let Some(at) = hover {
             crate::tools::on_hover(app, &proj, at, shift);
         }
@@ -882,6 +896,10 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let sketching = owns_tools && sketch_tool_here(app);
     if sketching {
         sketch_tool(app, ui, &painter, canvas, &response, hover_screen, size);
+    }
+    // Its dimensions and their value box, while no drawing text has the box (below).
+    if owns_tools && crate::dim_view::sheet_editing().is_none() && crate::sketch_view::sheet_edited_here(app).is_some() {
+        sketch_dimensions(app, ui, &painter, canvas, size);
     }
     let placing = placing
         || placing_break

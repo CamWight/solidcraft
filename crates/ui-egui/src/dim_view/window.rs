@@ -47,9 +47,11 @@ pub(super) fn on(app: &SolveApp) -> bool {
 /// it, with nothing said; the window's rows change the parameter everywhere, in one undo step,
 /// and its value field still takes anything the box takes, so breaking a link on purpose stays
 /// possible. A new dimension's value names no parameter yet (`draft`), and a drawing's text is
-/// no expression (`sheet`); both keep the preference's choice.
+/// no expression (`sheet`); both keep the preference's choice. A sheet sketch's dimension edits in the
+/// box: its value is its own, which no parameter row or model preview here speaks for (#19046).
 pub(super) fn shows_window(app: &SolveApp, e: &Edit) -> bool {
-    on(app) || (e.draft.is_none() && e.sheet.is_none() && !parameter_rows(&app.session.doc, &e.param, &e.expr).is_empty())
+    e.values == Values::Parameters
+        && (on(app) || (e.draft.is_none() && e.sheet.is_none() && !parameter_rows(&app.session.doc, &e.param, &e.expr).is_empty()))
 }
 
 /// What a step adds to a length (millimetres) and to an angle (degrees). A saved value outside

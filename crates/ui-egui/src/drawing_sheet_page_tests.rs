@@ -5769,3 +5769,105 @@ fn balloon_tip_respects_drawn_flag_and_group_drag() {
         "Reset Arrow Tip clears manual tip from balloon circle right-click"
     );
 }
+
+/// The value box open on the sheet's own sketch (#19046): what it is keyed by, its text and the
+/// refusal it shows, after checking it keeps its value on the sketch's constraints, not in the
+/// design's parameters.
+fn sheet_value_box(h: &Harness) -> (String, String, Option<String>) {
+    let (key, values, expr, refused) = crate::dim_view::open_box().expect("a value box is open");
+    let drawing = h.app.session.active_sheet_sketch.as_ref().unwrap().drawing;
+    assert_eq!(values, crate::dim_view::Values::OnConstraints { drawing });
+    (key, expr, refused)
+}
+
+/// Types `value` into the open value box and presses Enter.
+fn enter_value(h: &mut Harness, value: &str) {
+    h.step(&json!({"text": value})).unwrap();
+    h.frames(2);
+    h.step(&json!({"key": "Enter"})).unwrap();
+    h.frames(2);
+}
+
+/// A click on the drawn text of the sheet sketch's dimension `id`.
+fn click_dimension_text(h: &mut Harness, id: &str) {
+    h.frames(2);
+    let at = crate::dim_view::drawn().into_iter().find(|(drawn, _)| drawn == id).map(|(_, at)| at);
+    let at = at.unwrap_or_else(|| panic!("dimension {id} is drawn on the paper: {:?}", crate::dim_view::drawn()));
+    h.step(&json!({"click": [at.x, at.y]})).unwrap();
+    h.frames(2);
+}
+
+/// The Dimension tool sizes the sheet's own sketch on the paper, as it sizes a model sketch
+/// (#19046). A click on a line opens the value box keyed by the new dimension's constraint, and
+/// Enter on a paper length adds the dimension through `sketch.dimension`: the line takes that
+/// length, in one undo step, and the constraint keeps what was typed as its own expression. A
+/// click on that dimension's text opens the box on its expression, and Enter changes it through
+/// `sketch.dimension_value`, again in one undo step.
+#[test]
+fn the_dimension_tool_sizes_a_sheet_sketch_line_and_changes_its_value() {
+    crate::dim_view::cancel();
+    let mut h = sheet_sketch_lines_with_tool(&[[[100.0, 120.0], [160.0, 120.0]]], "sketch.dimension");
+    let undo = h.app.session.undo.len();
+    click_paper(&mut h, 120.0, 120.0);
+    let (key, _, refused) = sheet_value_box(&h);
+    assert_eq!(refused, None);
+    assert!(sheet_sketch(&h).constraints.iter().all(|c| c.id != key), "a draft until Enter: {key}");
+    enter_value(&mut h, "55 mm");
+    assert!(!crate::dim_view::editing(), "{:?}", h.app.status);
+    let sketch = sheet_sketch(&h);
+    let (a, b) = line_ends(&sketch, 0);
+    assert!((a.dist(b) - 55.0).abs() < 1e-6, "the line is 55 mm long: {a:?} {b:?}");
+    let dimension = sketch.constraints.iter().find(|c| c.id == key).expect("the dimension the box was keyed by");
+    assert_eq!(dimension.param.as_deref(), Some("55 mm"));
+    assert_eq!(h.app.session.undo.len(), undo + 1, "in one undo step");
+
+    click_dimension_text(&mut h, &key);
+    let (open, expr, _) = sheet_value_box(&h);
+    assert_eq!((open.as_str(), expr.as_str()), (key.as_str(), "55 mm"), "the box opens on its own expression");
+    enter_value(&mut h, "70 mm");
+    assert!(!crate::dim_view::editing(), "{:?}", h.app.status);
+    let sketch = sheet_sketch(&h);
+    let (a, b) = line_ends(&sketch, 0);
+    assert!((a.dist(b) - 70.0).abs() < 1e-6, "the line is 70 mm long: {a:?} {b:?}");
+    assert_eq!(sketch.constraints.iter().find(|c| c.id == key).and_then(|c| c.param.as_deref()), Some("70 mm"));
+    assert_eq!(h.app.session.undo.len(), undo + 2, "in one more undo step");
+    crate::dim_view::cancel();
+}
+
+/// A sheet sketch dimension's value the engine refuses shows as the value box's message, and
+/// changes nothing (#19046): a paper length past the largest a sheet takes, typed for a placed
+/// dimension, and a negative one typed for a new dimension. The box stays open on what was typed.
+#[test]
+fn a_sheet_sketch_dimension_value_the_engine_refuses_shows_in_its_box_and_changes_nothing() {
+    crate::dim_view::cancel();
+    let mut h = sheet_sketch_lines_with_tool(&[[[100.0, 120.0], [160.0, 120.0]]], "sketch.dimension");
+    let line = sheet_sketch(&h).curves[0].id.clone();
+    let placed = h.app.run("sketch.dimension", json!({"entities": [line], "value": "40 mm"})).unwrap();
+    let key = placed["created"]["dimensions"][0].as_str().expect("the sheet dimension's id").to_string();
+    let (doc, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    let refusal = "a sheet dimension takes a length from 0 to";
+
+    click_dimension_text(&mut h, &key);
+    enter_value(&mut h, "10000000000 mm");
+    assert!(crate::dim_view::editing(), "the box stays open on the refused value");
+    let (open, expr, refused) = sheet_value_box(&h);
+    assert_eq!((open.as_str(), expr.as_str()), (key.as_str(), "10000000000 mm"));
+    assert!(refused.as_deref().is_some_and(|refused| refused.contains(refusal)), "{refused:?}");
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (doc.clone(), undo), "nothing changed");
+
+    crate::dim_view::cancel();
+    if let Some(tool) = h.app.tool.as_mut() {
+        tool.picks.clear();
+        tool.point_picks.clear();
+    }
+    click_paper(&mut h, 120.0, 120.0);
+    let (draft, _, _) = sheet_value_box(&h);
+    assert_ne!(draft, key, "a new dimension's box");
+    enter_value(&mut h, "-5 mm");
+    assert!(crate::dim_view::editing(), "the box stays open on the refused value");
+    let (_, expr, refused) = sheet_value_box(&h);
+    assert_eq!(expr, "-5 mm");
+    assert!(refused.as_deref().is_some_and(|refused| refused.contains(refusal)), "{refused:?}");
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (doc, undo), "nothing changed");
+    crate::dim_view::cancel();
+}

@@ -770,16 +770,16 @@ fn click(app: &mut SolveApp, proj: &Proj, pos: Pos2, shift: bool) {
                             })
                     })
             });
+            // The edited sketch's own points and curves: a model sketch's, or a sheet sketch's on the paper (#19046).
+            let active = crate::sketch_view::edited_id(app);
             let hit = midpoint
                 .as_deref()
                 .and_then(|id| id.strip_prefix("mid:"))
                 .map(|id| (id.to_string(), true, true))
                 .or_else(|| {
                     hits.iter().find_map(|h| match h {
-                        Hit::SketchPoint { sketch, id, .. } if Some(*sketch) == app.session.active_sketch => Some((id.clone(), false, true)),
-                        Hit::SketchCurve { sketch, id, straight, .. } if Some(*sketch) == app.session.active_sketch => {
-                            Some((id.clone(), true, *straight))
-                        }
+                        Hit::SketchPoint { sketch, id, .. } if Some(*sketch) == active => Some((id.clone(), false, true)),
+                        Hit::SketchCurve { sketch, id, straight, .. } if Some(*sketch) == active => Some((id.clone(), true, *straight)),
                         Hit::Axis { name, .. } => sketch_axis_of(app, name).map(|a| (a.to_string(), true, true)),
                         _ => None,
                     })
