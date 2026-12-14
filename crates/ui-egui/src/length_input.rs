@@ -87,6 +87,15 @@ pub(crate) fn no_definition(text: &str, label: &str) -> Result<(), String> {
     }
 }
 
+/// A length on paper typed into a field, in millimetres: a number (millimetres when it names no
+/// unit, whatever the design's unit), a parameter of the design or a formula (`=pitch / 2`), worked
+/// out once. A `name = value`, which such a field can't keep, is refused with the way to name it.
+/// `label` names the field in what is refused.
+pub(crate) fn paper_mm(doc: &Document, text: &str, label: &str) -> Result<f64, String> {
+    no_definition(text, label)?;
+    doc.eval(text, Kind::Length).map_err(|error| format!("{label}: {error}"))
+}
+
 pub(crate) fn eval(doc: &Document, text: &str, kind: Kind) -> solidcraft_engine::doc::Result<f64> {
     doc.eval(&expression(doc, text, kind), kind)
 }

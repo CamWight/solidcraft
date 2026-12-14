@@ -15847,6 +15847,134 @@ mod tests {
         }
     }
 
+    /// Type `text` over what the field `handle` on the open Preferences page holds, as a person
+    /// selects it all, deletes it and types. The field keeps the keys until Enter, Esc or a click
+    /// elsewhere.
+    fn type_on_page(h: &mut crate::scenario::Harness, handle: &str, text: &str) {
+        click_on_page(h, handle);
+        h.step(&json!({"key": "A", "cmd": true})).unwrap();
+        h.step(&json!({"key": "Backspace"})).unwrap();
+        if !text.is_empty() {
+            h.step(&json!({"text": text})).unwrap();
+        }
+        h.frames(2);
+    }
+
+    /// Press `key` and let the page answer it.
+    fn press(h: &mut crate::scenario::Harness, key: &str) {
+        h.step(&json!({"key": key})).unwrap();
+        h.frames(3);
+    }
+
+    /// #32424: the This drawing column shows the open drawing's centre style, today's on a new
+    /// drawing. Each length typed is one `drawing.center_style.set` and one undo step, by Enter or
+    /// by leaving the field, and a formula is worked out; the length it has already runs nothing.
+    /// The breaks and the switch are one step a click. The column follows undo and redo, and the
+    /// preferences stay as they were.
+    #[test]
+    fn the_this_drawing_column_sets_each_part_of_the_centre_style_one_undo_step_each() {
+        use solidcraft_engine::doc::drawing::centre_mark::{CentreBreaks, CentreStyle};
+        let mut h = drawing_with_preferences(json!({}));
+        let (prefs, steps) = (h.app.preferences.clone(), h.app.session.undo.len());
+        assert_eq!(open_drawing(&h).centre_style, None, "a new drawing has today's style");
+        for (shown, row) in [("2 mm", "Extension"), ("0 mm", "Gap"), ("3 mm", "Mark size"), ("1 mm", "Break width")] {
+            assert!(h.widget_near(shown, row).is_some(), "{row} shows {shown}");
+        }
+        type_on_page(&mut h, "prefs:this_drawing:extension_mm", "4");
+        press(&mut h, "Enter");
+        assert_eq!((open_drawing(&h).centre_style().extension_mm, h.app.session.undo.len()), (4.0, steps + 1), "Enter runs it once");
+        type_on_page(&mut h, "prefs:this_drawing:gap_mm", "=3 / 2");
+        press(&mut h, "Enter");
+        type_on_page(&mut h, "prefs:this_drawing:mark_mm", "2 mm");
+        // Leaving the field for Text only gives the mark size, and the click is a step of its own.
+        click_on_page(&mut h, "prefs:this_drawing:breaks:text");
+        type_on_page(&mut h, "prefs:this_drawing:break_mm", "3");
+        press(&mut h, "Enter");
+        click_on_page(&mut h, "prefs:this_drawing:break_at_text:on");
+        let set = CentreStyle { extension_mm: 4.0, gap_mm: 1.5, mark_mm: 2.0, break_mm: 3.0, breaks: CentreBreaks::Text, break_at_text: true };
+        assert_eq!(open_drawing(&h).centre_style(), set);
+        assert_eq!(h.app.session.undo.len(), steps + 6, "one step each");
+        type_on_page(&mut h, "prefs:this_drawing:extension_mm", "4 mm");
+        press(&mut h, "Enter");
+        click_on_page(&mut h, "prefs:this_drawing:breaks:text");
+        assert_eq!(h.app.session.undo.len(), steps + 6, "the length or choice it has already runs nothing");
+        assert!(h.app.prefs_window.shell.open, "Enter in a field leaves Preferences open");
+        assert_eq!(h.app.preferences, prefs, "the preferences are untouched");
+
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        let undone = open_drawing(&h).centre_style();
+        assert_eq!((undone.break_mm, undone.break_at_text), (1.0, false));
+        assert!(h.widget_near("1 mm", "Break width").is_some(), "the column shows the undone style");
+        h.app.run("edit.redo", json!({})).unwrap();
+        h.frames(2);
+        assert!(h.widget_near("3 mm", "Break width").is_some(), "and the redone");
+    }
+
+    /// #32424: a centre style length takes a parameter of the design, in one step. Text that is no
+    /// length, a `name = value`, an empty field and a length the style can't hold each run nothing
+    /// and say why under the row. Esc puts the length back and leaves Preferences open.
+    #[test]
+    fn the_centre_style_lengths_take_parameters_refuse_what_is_no_length_and_esc_puts_them_back() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": 1600, "height": 1200}));
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+        h.app.run("parameters.add", json!({"name": "pitch", "expression": "8 mm"})).unwrap();
+        crate::workspace::enter(&mut h.app, "drawing").unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        h.frames(6);
+        h.call("ui.prefs", json!({"language": "en", "open": "Drawing"}));
+        h.frames(4);
+        let steps = h.app.session.undo.len();
+        type_on_page(&mut h, "prefs:this_drawing:extension_mm", "pitch / 2");
+        press(&mut h, "Enter");
+        assert_eq!((open_drawing(&h).centre_style().extension_mm, h.app.session.undo.len()), (4.0, steps + 1), "a parameter, in one step");
+        let refusal = || crate::scenario::rect_of("dialog:report:drawing_refused").is_some();
+        for bad in ["wide", "gap = 2", "", "-1", "6000"] {
+            type_on_page(&mut h, "prefs:this_drawing:gap_mm", bad);
+            press(&mut h, "Enter");
+            assert!(refusal(), "{bad:?} says why");
+            assert_eq!((open_drawing(&h).centre_style().gap_mm, h.app.session.undo.len()), (0.0, steps + 1), "{bad:?} runs nothing");
+        }
+        type_on_page(&mut h, "prefs:this_drawing:gap_mm", "1");
+        press(&mut h, "Escape");
+        assert!(h.app.prefs_window.shell.open, "Esc in a field leaves Preferences open");
+        assert_eq!((open_drawing(&h).centre_style().gap_mm, h.app.session.undo.len()), (0.0, steps + 1), "Esc runs nothing");
+        assert!(h.widget_near("0 mm", "Gap").is_some(), "and puts the length back");
+        type_on_page(&mut h, "prefs:this_drawing:gap_mm", "1");
+        press(&mut h, "Enter");
+        assert_eq!(open_drawing(&h).centre_style().gap_mm, 1.0);
+        assert!(!refusal(), "a length given clears what was refused");
+    }
+
+    /// #32424: a centre style set on the page is the drawing's own: it is kept when the design is
+    /// saved and opened again, and the column shows it.
+    #[test]
+    fn the_centre_style_set_on_the_page_is_kept_when_the_design_is_saved_and_opened_again() {
+        use solidcraft_engine::doc::drawing::centre_mark::CentreBreaks;
+        let dir = std::env::temp_dir().join(format!("solidcraft-centre-style-page-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plate.solidcraft").to_string_lossy().into_owned();
+        let mut h = drawing_with_preferences(json!({}));
+        type_on_page(&mut h, "prefs:this_drawing:gap_mm", "1");
+        press(&mut h, "Enter");
+        click_on_page(&mut h, "prefs:this_drawing:breaks:text");
+        h.call("ui.prefs", json!({"button": "ok"}));
+        h.frames(2);
+        h.app.run("file.save", json!({"path": path})).unwrap();
+        h.app.run("doc.open", json!({"path": path})).unwrap();
+        crate::workspace::enter(&mut h.app, "drawing").unwrap();
+        h.frames(6);
+        let style = open_drawing(&h).centre_style();
+        assert_eq!((style.gap_mm, style.breaks), (1.0, CentreBreaks::Text));
+        h.call("ui.prefs", json!({"language": "en", "open": "Drawing"}));
+        h.frames(4);
+        assert!(h.widget_near("1 mm", "Gap").is_some(), "the column shows the saved style");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #6474, #2742: Maya moves the camera with Alt and any button, HFSS with Alt or Shift+Alt and
     /// the left button. A plain left drag still selects, and HFSS leaves Ctrl+left to the drag
     /// from empty space every preset has, so a Ctrl+click on geometry still adds to the selection.

@@ -9,8 +9,14 @@
 //! beside New drawings. A change there runs `drawing.set` with that one setting at once, one drawing
 //! undo step; OK and Cancel keep or put back only the preferences. The column reads the drawing every
 //! frame, so an undo or redo shows at once. `ui.start` of `drawing.set` opens Preferences here.
+//!
+//! The centre style's rows (#32487's `drawing.center_style.set`) follow in their own group, built
+//! the same way: one command a change, one undo step. Their lengths are typed, as a number, a
+//! parameter or a formula, and run on Enter or on leaving the field; Esc puts the length back.
 use super::*;
 use crate::ui_kit::BackingTooltipExt as _;
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::drawing::centre_mark::{CentreBreaks, CentreStyle};
 use solidcraft_engine::doc::drawing::length_format::{DENOMINATORS, LengthFormat};
 use solidcraft_engine::doc::drawing::{Drawing, Units, Updates};
 use solidcraft_engine::doc::drawing_view::TangentEdges;
@@ -19,6 +25,9 @@ use solidcraft_engine::geom::revision::Numbering;
 
 /// The command the This drawing column runs, one setting at a time.
 const SET: &str = "drawing.set";
+
+/// The command the This drawing column runs for the centre style, one part at a time.
+const STYLE: &str = "drawing.center_style.set";
 
 /// The units entry that gives each view its design's unit, as `drawing.set` names it.
 const FOLLOW_MODEL: &str = "follow_model";
@@ -47,6 +56,18 @@ const REVISION_STARTS: [(u8, &str, &str); 2] = [(0, "ui.drawing_settings.revisio
 const VIEW_LETTERS: [(bool, &str, &str); 2] =
     [(true, "ui.drawing_settings.view_letters_reuse", "reuse"), (false, "ui.drawing_settings.view_letters_never", "never")];
 
+/// What of a dimension breaks a centre mark or line, each with its text's message id and its
+/// handle's last part, which is also its `drawing.center_style.set` name.
+const BREAKS: [(CentreBreaks, &str, &str); 2] = [
+    (CentreBreaks::TextAndLines, "ui.drawing_settings.breaks_text_and_lines", "text_and_lines"),
+    (CentreBreaks::Text, "ui.drawing_settings.breaks_text", "text"),
+];
+
+/// Whether other annotations' text breaks centre marks and lines too, each with its text's message
+/// id and its handle's last part.
+const BREAK_AT_TEXT: [(bool, &str, &str); 2] =
+    [(false, "ui.drawing_settings.break_at_text_off", "off"), (true, "ui.drawing_settings.break_at_text_on", "on")];
+
 /// The page's own state while Preferences is open.
 #[derive(Default)]
 pub(crate) struct State {
@@ -56,6 +77,13 @@ pub(crate) struct State {
     /// The engine's note on why the open drawing's text is set in the built-in font, with the font
     /// it was made for: made again only when the drawing's font changes (a pick, an undo, a redo).
     font_note: Option<(String, Note)>,
+    /// Each length being typed, by its field's handle, with the text so far and the frame it was
+    /// last drawn in: from the moment the field takes the keys until Enter, Esc or leaving it. Kept
+    /// per field, so a click from one field into another still gives the first one's length.
+    typing: std::collections::BTreeMap<String, (String, u64)>,
+    /// Why the last value given in a row (by its field's handle) was refused: shown under the row
+    /// until a value is given again.
+    refused: Option<(String, String)>,
 }
 
 /// A font's note, or the lookup still making it. The lookup reads the font folders: cold, a few
@@ -130,7 +158,14 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     let label_width = t.space_24 * 7.0 + t.space_2;
     ui_kit::settings_page(ui, |ui| {
         ui_kit::settings_heading(ui, tr!(app, "ui.drawing"), tr!(app, "prefs.drawing_note"));
-        ui_kit::settings_section(ui, "drawing_settings", tr!(app, "prefs.drawing.settings"), |ui| drawing_settings(app, ui, label_width));
+        ui_kit::settings_section(ui, "drawing_settings", tr!(app, "prefs.drawing.settings"), |ui| {
+            drawing_settings(app, ui, label_width, Setting::ALL);
+        });
+        ui_kit::settings_section(ui, "centre_style", tr!(app, "prefs.drawing.centre_style"), |ui| {
+            if drawing_settings(app, ui, label_width, Setting::CENTRE) {
+                ui_kit::text(ui, solidcraft_ui_text::tr_by_id("ui.drawing_settings.drawing_immediate"), ui_kit::Text::Note("drawing_immediate"));
+            }
+        });
         ui_kit::settings_section(ui, "templates", tr!(app, "prefs.drawing.templates"), |ui| {
             ui_kit::settings_form(ui, label_width, |ui| templates(app, ui));
         });
@@ -163,6 +198,12 @@ enum Setting {
     TangentEdges,
     RevisionNumbering,
     ViewLetters,
+    CentreExtension,
+    CentreGap,
+    CentreMark,
+    CentreBreak,
+    CentreBreaks,
+    CentreBreakAtText,
 }
 
 impl Setting {
@@ -181,7 +222,37 @@ impl Setting {
         Self::ViewLetters,
     ];
 
-    /// Its `drawing.set` key, which also names its handles.
+    /// The centre style's parts, in the page's order: a group of their own, set through
+    /// `drawing.center_style.set`.
+    const CENTRE: &'static [Setting] =
+        &[Self::CentreExtension, Self::CentreGap, Self::CentreMark, Self::CentreBreak, Self::CentreBreaks, Self::CentreBreakAtText];
+
+    /// The command a This drawing change runs.
+    fn command(self) -> &'static str {
+        match self {
+            Self::CentreExtension | Self::CentreGap | Self::CentreMark | Self::CentreBreak | Self::CentreBreaks | Self::CentreBreakAtText => STYLE,
+            _ => SET,
+        }
+    }
+
+    /// Its handles: the New drawings cell's and the This drawing cell's.
+    fn handles(self) -> (String, String) {
+        (format!("prefs:drawing_{}", self.key()), format!("prefs:this_drawing:{}", self.key()))
+    }
+
+    /// Its length in `style`, for a centre style length.
+    fn centre_length(self, style: &CentreStyle) -> Option<f64> {
+        match self {
+            Self::CentreExtension => Some(style.extension_mm),
+            Self::CentreGap => Some(style.gap_mm),
+            Self::CentreMark => Some(style.mark_mm),
+            Self::CentreBreak => Some(style.break_mm),
+            _ => None,
+        }
+    }
+
+    /// Its command's key, `drawing.set`'s or `drawing.center_style.set`'s, which also names its
+    /// handles.
     fn key(self) -> &'static str {
         match self {
             Self::Projection => "projection",
@@ -195,6 +266,12 @@ impl Setting {
             Self::TangentEdges => "tangent_edges",
             Self::RevisionNumbering => "revision_numbering",
             Self::ViewLetters => "view_letters_reuse",
+            Self::CentreExtension => "extension_mm",
+            Self::CentreGap => "gap_mm",
+            Self::CentreMark => "mark_mm",
+            Self::CentreBreak => "break_mm",
+            Self::CentreBreaks => "breaks",
+            Self::CentreBreakAtText => "break_at_text",
         }
     }
 
@@ -212,6 +289,12 @@ impl Setting {
             Self::TangentEdges => "ui.drawing_panel.tangent",
             Self::RevisionNumbering => "ui.drawing_settings.revision_numbering",
             Self::ViewLetters => "ui.drawing_settings.view_letters",
+            Self::CentreExtension => "ui.drawing_settings.centre_extension",
+            Self::CentreGap => "ui.drawing_settings.centre_gap",
+            Self::CentreMark => "ui.drawing_settings.centre_mark",
+            Self::CentreBreak => "ui.drawing_settings.centre_break",
+            Self::CentreBreaks => "ui.drawing_settings.centre_breaks",
+            Self::CentreBreakAtText => "ui.drawing_settings.centre_break_at_text",
         }
     }
 
@@ -221,11 +304,19 @@ impl Setting {
     }
 }
 
-/// The drawing the This drawing column changes, and the engine's own reason `drawing.set` can't
-/// run now (a sheet sketch open), if it can't.
+/// The drawing the This drawing column changes, and the engine's own reason `drawing.set` or
+/// `drawing.center_style.set` can't run now (a sheet sketch open), if it can't.
 struct Open {
     drawing: std::sync::Arc<Drawing>,
     refused: Option<String>,
+    style_refused: Option<String>,
+}
+
+impl Open {
+    /// Why the command `setting` runs can't run now.
+    fn refused(&self, setting: Setting) -> Option<&String> {
+        if setting.command() == STYLE { self.style_refused.as_ref() } else { self.refused.as_ref() }
+    }
 }
 
 /// The drawing open in Drawing now; none outside Drawing or without one.
@@ -234,14 +325,16 @@ fn open_drawing(app: &SolveApp) -> Option<Open> {
         return None;
     }
     let drawing = app.session.drawing(SET).ok()?.clone();
-    let refused = solidcraft_engine::find_command(SET).and_then(|spec| spec.allowed(&app.session).err()).map(|why| crate::i18n::tr_diagnostic(&why));
-    Some(Open { drawing, refused })
+    let refused =
+        |id: &str| solidcraft_engine::find_command(id).and_then(|spec| spec.allowed(&app.session).err()).map(|why| crate::i18n::tr_diagnostic(&why));
+    Some(Open { drawing, refused: refused(SET), style_refused: refused(STYLE) })
 }
 
-/// The settings a drawing carries, in the New drawings column, and in This drawing beside it while
-/// a drawing is open. Too narrow for two columns of dropdowns, This drawing's rows follow under
-/// their own heading instead. A This drawing change runs once the form is drawn.
-fn drawing_settings(app: &mut SolveApp, ui: &mut egui::Ui, label_width: f32) {
+/// `settings`, of those a drawing carries, in the New drawings column, and in This drawing beside it
+/// while a drawing is open. Too narrow for two columns of dropdowns, This drawing's rows follow under
+/// their own heading instead. A This drawing change runs once the form is drawn. Whether it showed
+/// This drawing.
+fn drawing_settings(app: &mut SolveApp, ui: &mut egui::Ui, label_width: f32, settings: &[Setting]) -> bool {
     let t = Tokens::get();
     let open = open_drawing(app);
     let new_head = solidcraft_ui_text::tr_by_id("prefs.drawing.new_drawings");
@@ -255,47 +348,48 @@ fn drawing_settings(app: &mut SolveApp, ui: &mut egui::Ui, label_width: f32) {
     // Each cell at least as wide as a dropdown that shows a font's name.
     let side_by_side = ui.available_width() >= label_width + t.space_16 + 2.0 * t.space_24 * 7.0;
     let both = open.as_ref().zip(this_head.as_deref()).filter(|_| side_by_side);
-    let (p, state) = (&mut app.preferences, &mut app.prefs_window.drawing);
-    let mut change = None;
+    let (p, state, doc) = (&mut app.preferences, &mut app.prefs_window.drawing, &app.session.doc);
+    // A field left for another control gives its length in the frame the control is clicked: both run.
+    let mut changes = Vec::new();
     ui_kit::settings_form(ui, label_width, |ui| {
         if let Some((_, head)) = both {
             heads(ui, new_head, head);
         }
-        for &setting in Setting::ALL {
+        for &setting in settings {
             ui_kit::row(ui, setting.text(), |ui| match both {
                 Some((open, head)) => ui.columns(2, |cells| {
                     if let [new, this] = cells {
                         new_cell(new, p, &mut state.new_font_filter, setting, new_head);
-                        if let Some(asked) = this_cell(this, &mut state.this_font_filter, setting, open, head) {
-                            change = Some(asked);
+                        if let Some(asked) = this_cell(this, state, doc, setting, open, head) {
+                            changes.push((setting, asked));
                         }
                     }
                 }),
                 None => new_cell(ui, p, &mut state.new_font_filter, setting, new_head),
             });
             help_under(ui, setting, deferred);
+            refused_under(ui, setting, state, true, both.is_some());
             if both.is_some() {
                 font_note_under(ui, setting, note.as_deref());
             }
         }
         if let (Some(open), Some(head), None) = (&open, &this_head, both) {
             ui_kit::text(ui, head, ui_kit::Text::Heading("drawing_this_drawing"));
-            for &setting in Setting::ALL {
+            for &setting in settings {
                 ui_kit::row(ui, setting.text(), |ui| {
-                    if let Some(asked) = this_cell(ui, &mut state.this_font_filter, setting, open, head) {
-                        change = Some(asked);
+                    if let Some(asked) = this_cell(ui, state, doc, setting, open, head) {
+                        changes.push((setting, asked));
                     }
                 });
+                refused_under(ui, setting, state, false, true);
                 font_note_under(ui, setting, note.as_deref());
             }
         }
     });
-    if open.is_some() {
-        ui_kit::text(ui, solidcraft_ui_text::tr_by_id("ui.drawing_settings.drawing_immediate"), ui_kit::Text::Note("drawing_immediate"));
+    for (setting, params) in changes {
+        apply(app, setting, params);
     }
-    if let Some(params) = change {
-        apply(app, params);
-    }
+    open.is_some()
 }
 
 /// The columns' heads over the first row: New drawings, and This drawing with the drawing's name.
@@ -314,7 +408,7 @@ fn heads(ui: &mut egui::Ui, new: &str, this: &str) {
 /// Cancel. Its handles are `prefs:drawing_{key}` (the projection's `prefs:default_projection`).
 fn new_cell(ui: &mut egui::Ui, p: &mut Prefs, filter: &mut String, setting: Setting, head: &str) {
     let name = format!("{} ({head})", setting.text());
-    let (id, handle) = (format!("pref_drawing_{}", setting.key()), format!("prefs:drawing_{}", setting.key()));
+    let (id, (handle, _)) = (format!("pref_drawing_{}", setting.key()), setting.handles());
     let template = solidcraft_ui_text::tr_by_id("prefs.drawing.from_template");
     ui_kit::named_control(ui, &name, |ui| match setting {
         Setting::Projection => {
@@ -354,7 +448,7 @@ fn new_cell(ui: &mut egui::Ui, p: &mut Prefs, filter: &mut String, setting: Sett
             }
         }
         Setting::TextHeight => {
-            let shown = p.drawing_text_height.map_or_else(|| template.to_string(), text_height_text);
+            let shown = p.drawing_text_height.map_or_else(|| template.to_string(), mm_text);
             if let Some(height) = choose(ui, &id, &handle, &shown, &p.drawing_text_height, || or_template(text_height_choices())) {
                 p.drawing_text_height = height;
             }
@@ -383,24 +477,34 @@ fn new_cell(ui: &mut egui::Ui, p: &mut Prefs, filter: &mut String, setting: Sett
                 p.drawing_view_letters_reuse = reuse;
             }
         }
+        // New drawings take their template's centre style.
+        Setting::CentreExtension
+        | Setting::CentreGap
+        | Setting::CentreMark
+        | Setting::CentreBreak
+        | Setting::CentreBreaks
+        | Setting::CentreBreakAtText => {
+            ui_kit::text(ui, template, ui_kit::Text::Note(&id));
+        }
     });
 }
 
-/// The This drawing cell of `setting`: the change it asks for, as `drawing.set`'s params (its key,
-/// and for a length format the fraction with it). Off, saying why, while the engine refuses
-/// `drawing.set`. Its handles are `prefs:this_drawing:{key}`.
-fn this_cell(ui: &mut egui::Ui, filter: &mut String, setting: Setting, open: &Open, head: &str) -> Option<Value> {
+/// The This drawing cell of `setting`: the change it asks for, as its command's params (its key,
+/// and for a length format the fraction with it). Off, saying why, while the engine refuses that
+/// command. Its handles are `prefs:this_drawing:{key}`.
+fn this_cell(ui: &mut egui::Ui, state: &mut State, doc: &Document, setting: Setting, open: &Open, head: &str) -> Option<Value> {
     let d = &open.drawing;
     let key = setting.key();
     let name = format!("{} ({head})", setting.text());
-    let (id, handle) = (format!("this_drawing_{key}"), format!("prefs:this_drawing:{key}"));
-    let cell = ui.add_enabled_ui(open.refused.is_none(), |ui| {
+    let (id, (_, handle)) = (format!("this_drawing_{key}"), setting.handles());
+    let refused = open.refused(setting);
+    let cell = ui.add_enabled_ui(refused.is_none(), |ui| {
         ui_kit::named_control(ui, &name, |ui| match setting {
             Setting::Projection => segments(ui, &handle, d.projection, &PROJECTIONS).map(|projection| json!({key: projection})),
             Setting::LineGroup => {
                 choose(ui, &id, &handle, &line_group_text(d.line_group), &d.line_group, line_group_choices).map(|group| json!({key: group}))
             }
-            Setting::Font => font_choice(ui, &id, &name, &handle, &d.font, filter, None).map(|font| json!({key: font})),
+            Setting::Font => font_choice(ui, &id, &name, &handle, &d.font, &mut state.this_font_filter, None).map(|font| json!({key: font})),
             Setting::Language => choose(ui, &id, &handle, &language_text(&d.language), &d.language, language_choices).map(|tag| json!({key: tag})),
             Setting::Updates => choose(ui, &id, &handle, updates_text(d.updates), &d.updates, updates_choices).map(|updates| json!({key: updates})),
             Setting::Units => {
@@ -408,7 +512,7 @@ fn this_cell(ui: &mut egui::Ui, filter: &mut String, setting: Setting, open: &Op
                 choose(ui, &id, &handle, &units_text(&units), &units, units_choices).map(|units| json!({key: units}))
             }
             Setting::TextHeight => {
-                choose(ui, &id, &handle, &text_height_text(d.text_height), &d.text_height, text_height_choices).map(|height| json!({key: height}))
+                choose(ui, &id, &handle, &mm_text(d.text_height), &d.text_height, text_height_choices).map(|height| json!({key: height}))
             }
             Setting::LengthFormat => {
                 choose(ui, &id, &handle, &length_format_text(d.length_format), &d.length_format, length_format_choices).map(length_format_params)
@@ -424,25 +528,97 @@ fn this_cell(ui: &mut egui::Ui, filter: &mut String, setting: Setting, open: &Op
                 let reuse = d.view_letters.reuse;
                 choose(ui, &id, &handle, view_letters_text(reuse), &reuse, view_letters_choices).map(|reuse| json!({key: reuse}))
             }
+            Setting::CentreExtension | Setting::CentreGap | Setting::CentreMark | Setting::CentreBreak => {
+                let current = setting.centre_length(&d.centre_style()).unwrap_or_default();
+                length_field(ui, state, doc, &handle, setting.text(), current).map(|mm| json!({key: mm}))
+            }
+            Setting::CentreBreaks => segments(ui, &handle, d.centre_style().breaks, &BREAKS).map(|breaks| json!({key: breaks})),
+            Setting::CentreBreakAtText => segments(ui, &handle, d.centre_style().break_at_text, &BREAK_AT_TEXT).map(|on| json!({key: on})),
         })
     });
-    if let Some(why) = &open.refused {
+    if let Some(why) = refused {
         cell.response.backing_on_disabled_hover_text(why.as_str());
     }
     cell.inner
 }
 
-/// Run `drawing.set` with one setting's `params`: one drawing undo step. Its reply carries the
-/// font's note, so a font pick needs no second look at the font folders. A refusal goes to the
-/// status line.
-fn apply(app: &mut SolveApp, params: Value) {
-    match app.run(SET, params) {
+/// Run `setting`'s command with its `params`: one drawing undo step. A `drawing.set` reply carries
+/// the font's note, so a font pick needs no second look at the font folders. A refusal goes to the
+/// status line and under the row.
+fn apply(app: &mut SolveApp, setting: Setting, params: Value) {
+    match app.run(setting.command(), params) {
         Ok(reply) => {
             if let Some(font) = reply["font"].as_str() {
                 app.prefs_window.drawing.font_note = Some((font.to_string(), Note::Ready(reply["font_note"].as_str().map(str::to_string))));
             }
         }
-        Err(error) => app.set_status(error, true),
+        Err(error) => {
+            app.prefs_window.drawing.refused = Some((setting.handles().1, error.clone()));
+            app.set_status(error, true);
+        }
+    }
+}
+
+/// A length on paper typed into the field `handle`, `current` shown until it is typed in: a number
+/// in millimetres, a parameter of the design or a formula (`=pitch / 2`), worked out once
+/// ([`crate::length_input::paper_mm`]). Enter or leaving the field gives the length typed; Esc puts
+/// `current` back and leaves Preferences open. The length it has already gives nothing, and text
+/// that is no length gives nothing and says why under the row. `label` names the row.
+fn length_field(ui: &mut egui::Ui, state: &mut State, doc: &Document, handle: &str, label: &str, current: f64) -> Option<f64> {
+    let shown = mm_text(current);
+    // Text left typing when the page last went (Preferences closed) is not given later.
+    let frame = ui.ctx().cumulative_frame_nr();
+    if state.typing.get(handle).is_some_and(|(_, seen)| seen + 1 < frame) {
+        state.typing.remove(handle);
+    }
+    let typing = state.typing.get(handle).map(|(text, _)| text.clone());
+    let mut text = typing.clone().unwrap_or_else(|| shown.clone());
+    let flagged = state.refused.as_ref().is_some_and(|(field, _)| field == handle);
+    let (enter, response) = ui_kit::checked_field(ui, &mut text, "", flagged);
+    crate::scenario::publish_target(handle, response.rect);
+    if typing.is_none() && !response.has_focus() {
+        return None;
+    }
+    // Esc and Enter are the field's own: neither closes Preferences.
+    if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        state.typing.remove(handle);
+        response.surrender_focus();
+        return None;
+    }
+    if response.has_focus() && !enter {
+        state.typing.insert(handle.to_string(), (text, frame));
+        return None;
+    }
+    if enter {
+        ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    }
+    state.typing.remove(handle);
+    if text.trim() == shown {
+        return None;
+    }
+    match crate::length_input::paper_mm(doc, &text, label) {
+        Ok(mm) => {
+            if flagged {
+                state.refused = None;
+            }
+            (mm != current).then_some(mm)
+        }
+        Err(why) => {
+            state.refused = Some((handle.to_string(), why));
+            None
+        }
+    }
+}
+
+/// Under `setting`'s row, why the last value given in its New drawings cell (`new`) or its This
+/// drawing cell (`this`) was refused.
+fn refused_under(ui: &mut egui::Ui, setting: Setting, state: &State, new: bool, this: bool) {
+    let Some((handle, why)) = &state.refused else { return };
+    let (new_handle, this_handle) = setting.handles();
+    if (new && *handle == new_handle) || (this && *handle == this_handle) {
+        ui_kit::below_row_control(ui, setting.text(), ui.available_width(), |ui| {
+            ui_kit::text(ui, why, ui_kit::Text::Error("drawing_refused"));
+        });
     }
 }
 
@@ -532,6 +708,8 @@ fn help_under(ui: &mut egui::Ui, setting: Setting, deferred: bool) {
         Setting::LengthFormat => "ui.drawing_settings.length_format_help",
         Setting::TangentEdges => "ui.drawing_settings.tangent_edges_help",
         Setting::RevisionNumbering => "ui.drawing_settings.revision_numbering_help",
+        Setting::CentreExtension => "ui.drawing_settings.centre_lengths_help",
+        Setting::CentreBreakAtText => "ui.drawing_settings.centre_break_at_text_help",
         _ => return,
     };
     note_under(ui, setting.text(), solidcraft_ui_text::tr_by_id(help), help);
@@ -606,11 +784,12 @@ fn units_text(units: &str) -> String {
 
 /// The text heights of ISO 3098's series, each with its handle key (`3.5`) and its text.
 fn text_height_choices() -> Vec<(f64, String, String)> {
-    TEXT_HEIGHTS.iter().map(|&height| (height, height.to_string(), text_height_text(height))).collect()
+    TEXT_HEIGHTS.iter().map(|&height| (height, height.to_string(), mm_text(height))).collect()
 }
 
-fn text_height_text(height: f64) -> String {
-    format!("{height} mm")
+/// A length on paper as the lists and fields show it: `3.5 mm`.
+fn mm_text(mm: f64) -> String {
+    format!("{mm} mm")
 }
 
 /// The length formats the lists offer: Decimal, then fractional inches rounded to each fraction a

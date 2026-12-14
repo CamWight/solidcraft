@@ -19,7 +19,7 @@
 //! axis at once: the centre line from one rim's centre to the other's ([`place_axis`]).
 use serde_json::{Map, Value, json};
 use solidcraft_engine::doc::drawing::centre_circle::HoleFit;
-use solidcraft_engine::doc::{Document, expr::Kind, ids};
+use solidcraft_engine::doc::{Document, ids};
 use solidcraft_engine::drawing_scene::SheetObject;
 use solidcraft_kernel::api::record::Vec2;
 use solidcraft_ui_text::tr;
@@ -384,9 +384,7 @@ pub(crate) fn apply_by_enter(app: &mut SolveApp) -> bool {
 
 /// The overshoot field's length on paper in millimetres: a number, a parameter or a formula.
 fn overshoot_mm(doc: &Document, text: &str) -> Result<f64, String> {
-    let label = tr(OVERSHOOT);
-    crate::length_input::no_definition(text, label)?;
-    doc.eval(text, Kind::Length).map_err(|error| format!("{label}: {error}"))
+    crate::length_input::paper_mm(doc, text, tr(OVERSHOOT))
 }
 
 /// What the set is on the sheet, or why its last change was refused.
