@@ -14918,6 +14918,272 @@ mod tests {
         assert_eq!((family.2, file.2), (none.2, none.2), "the font is no undo step of its own");
     }
 
+    /// #32424: a new drawing takes the Drawing page's font, line group, language and updates when
+    /// they are chosen, and what it took before when not (the interface font's family, the
+    /// template's others). They are no undo step of their own, and a template named keeps its own.
+    #[test]
+    fn new_drawings_take_the_preferred_font_line_group_language_and_updates() {
+        use solidcraft_engine::doc::drawing::Updates;
+        use solidcraft_engine::geom::paper::line::LineGroup;
+        let drawn = |prefs: Value, params: Value| {
+            let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+            app.preferences.ui_font = "IBM Plex Mono".into();
+            set(&mut app, &prefs).unwrap();
+            app.run("solid.box", json!({"length": 40, "width": 30, "height": 10})).unwrap();
+            let steps = app.session.undo.len();
+            app.run("drawing.create", params).unwrap();
+            let d = app.session.drawing("test").unwrap();
+            (d.font.clone(), d.line_group, d.language.clone(), d.updates, app.session.undo.len() - steps)
+        };
+        let before = ("IBM Plex Mono".to_string(), LineGroup::Mm0_5, "en".to_string(), Updates::Automatic, 1);
+        assert_eq!(drawn(json!({}), json!({})), before, "nothing chosen: as before");
+        let chosen = json!({"drawing_font": "", "drawing_line_group": "0.7", "drawing_language": "de", "drawing_updates": "deferred"});
+        assert_eq!(drawn(chosen.clone(), json!({})), (String::new(), LineGroup::Mm0_7, "de".to_string(), Updates::Deferred, 1));
+        assert_eq!(drawn(json!({"drawing_font": "DejaVu Sans"}), json!({})).0, "DejaVu Sans");
+        let named = drawn(chosen, json!({"template": "iso-a4-part"}));
+        assert_eq!(named, (String::new(), LineGroup::Mm0_5, "en".to_string(), Updates::Automatic, 1), "a template named keeps its own");
+    }
+
+    /// #32424: the Drawing page's new settings refuse what a new drawing would (a font file, a line
+    /// group ISO 128 doesn't have, a language without a catalog, updates other than automatic or
+    /// deferred). A prefs file saved before they existed loads as before, and a value a newer
+    /// version saved goes back to its default alone.
+    #[test]
+    fn drawing_preferences_refuse_what_a_new_drawing_would_and_older_files_load() {
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let kept = app.preferences.clone();
+        for (key, bad) in [
+            ("drawing_font", json!("C:/Fonts/arial.ttf")),
+            ("drawing_font", json!(7)),
+            ("drawing_line_group", json!("0.6")),
+            ("drawing_line_group", json!(0.5)),
+            ("drawing_language", json!("xx-not-a-catalog")),
+            ("drawing_language", json!("")),
+            ("drawing_updates", json!("sometimes")),
+            ("drawing_updates", json!(true)),
+        ] {
+            assert!(set(&mut app, &json!({key: bad})).is_err(), "{key} {bad}");
+        }
+        assert_eq!(app.preferences, kept, "nothing refused is kept");
+        set(&mut app, &json!({"drawing_font": "DejaVu Sans", "drawing_line_group": "1.4", "drawing_language": "ja", "drawing_updates": "automatic"}))
+            .unwrap();
+        set(&mut app, &json!({"drawing_font": null, "drawing_line_group": null})).unwrap();
+        assert_eq!((app.preferences.drawing_font.as_deref(), app.preferences.drawing_line_group), (None, None), "null is the template's again");
+        let unset = |p: &Prefs| (p.drawing_font.clone(), p.drawing_line_group, p.drawing_language.clone(), p.drawing_updates);
+        let old = lenient(&json!({"default_projection": "first", "drawing_calibration": 1.25}));
+        assert_eq!(unset(&old), (None, None, None, None), "saved before the settings existed");
+        assert_eq!((old.default_projection, old.drawing_calibration), (Projection::First, 1.25));
+        let newer = lenient(
+            &json!({"drawing_line_group": "0.18", "drawing_updates": "weekly", "drawing_language": "tlh", "drawing_font": "/fonts/a.otf", "drawing_calibration": 1.5}),
+        );
+        assert_eq!(unset(&newer), (None, None, None, None), "each value this version can't use goes back alone");
+        assert_eq!(newer.drawing_calibration, 1.5);
+    }
+
+    /// #32424: Restore Defaults on the Drawing page puts back every drawing setting, moved and new,
+    /// and nothing else; it never changes the open drawing. Design's leaves them.
+    #[test]
+    fn the_drawing_page_resets_its_own_settings_and_never_the_open_drawing() {
+        let moved = [
+            "assembly_drawing_template",
+            "default_projection",
+            "drawing_calibration",
+            "drawing_centre_line_colour",
+            "drawing_dimension_line_colour",
+            "drawing_dimension_text_colour",
+            "drawing_font",
+            "drawing_hidden_line_colour",
+            "drawing_language",
+            "drawing_line_group",
+            "drawing_sheet_backdrop",
+            "drawing_sheet_colour",
+            "drawing_sheets_visibility",
+            "drawing_updates",
+            "part_drawing_template",
+        ];
+        for field in moved {
+            assert_eq!(FIELD_PAGES.iter().find(|(name, _)| *name == field).map(|(_, page)| *page), Some(Some(PAGE_DRAWING)), "{field}");
+        }
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        app.run("solid.box", json!({"length": 40, "width": 30, "height": 10})).unwrap();
+        app.run("drawing.create", json!({})).unwrap();
+        app.run("drawing.set", json!({"line_group": "0.7"})).unwrap();
+        let (drawing, steps) = (app.session.drawing("test").unwrap().clone(), app.session.undo.len());
+        let changed = json!({"drawing_line_group": "1", "drawing_calibration": 1.5, "part_drawing_template": "iso-a4-part", "default_units": "in"});
+        set(&mut app, &changed).unwrap();
+        defaults(&mut app, PAGE_DESIGN);
+        assert_eq!((app.preferences.drawing_calibration, app.preferences.default_units.as_str()), (1.5, "mm"), "Design's leaves the drawing ones");
+        set(&mut app, &changed).unwrap();
+        defaults(&mut app, PAGE_DRAWING);
+        let d = Prefs::default();
+        assert_eq!(
+            (app.preferences.drawing_line_group, app.preferences.drawing_calibration, app.preferences.part_drawing_template.as_str()),
+            (d.drawing_line_group, d.drawing_calibration, d.part_drawing_template.as_str())
+        );
+        assert_eq!(app.preferences.default_units, "in", "Drawing's leaves the others");
+        assert!(std::sync::Arc::ptr_eq(app.session.drawing("test").unwrap(), &drawing), "the open drawing is as it was");
+        assert_eq!(app.session.undo.len(), steps);
+    }
+
+    /// The Drawing page with a drawing of a box open in Drawing, at a size that shows its columns.
+    fn drawing_with_preferences(params: Value) -> crate::scenario::Harness {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": 1600, "height": 1200}));
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+        crate::workspace::enter(&mut h.app, "drawing").unwrap();
+        h.app.run("drawing.create", params).unwrap();
+        h.frames(6);
+        h.call("ui.prefs", json!({"language": "en", "open": "Drawing"}));
+        h.frames(4);
+        h
+    }
+
+    fn open_drawing(h: &crate::scenario::Harness) -> std::sync::Arc<solidcraft_engine::doc::drawing::Drawing> {
+        h.app.session.drawing("test").unwrap().clone()
+    }
+
+    /// #32424: every drawing row lives on the Drawing page, and none on Design. Without a drawing
+    /// open there is no This drawing column.
+    #[test]
+    fn the_drawing_page_holds_every_drawing_row_and_design_none() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.app.services.pick_open = Some(Box::new(|_| Box::pin(std::future::ready(None))));
+        h.call("ui.resize", json!({"width": 1600, "height": 1200}));
+        let rows = [
+            "prefs:default_projection:third",
+            "prefs:drawing_line_group",
+            "prefs:drawing_font",
+            "prefs:drawing_language",
+            "prefs:drawing_updates",
+            "prefs:part_drawing_template",
+            "prefs:assembly_drawing_template",
+            "prefs:pref_part_drawing_template:choose_file",
+            "prefs:drawing_sheet_colour",
+            "prefs:drawing_line_colour:hidden",
+            "prefs:drawing_sheets_visibility",
+            "prefs:drawing_calibration",
+            "prefs:calibration_bar",
+        ];
+        for (page, shown) in [("Design", false), ("Drawing", true)] {
+            h.call("ui.prefs", json!({"language": "en", "open": page}));
+            h.frames(4);
+            for row in rows {
+                assert_eq!(crate::scenario::rect_of(row).is_some(), shown, "{page}: {row}");
+            }
+        }
+        assert!(crate::scenario::rect_of("prefs:this_drawing:projection:first").is_none(), "no drawing open, no column");
+    }
+
+    /// #32424: in the This drawing column each change is one `drawing.set`, one undo step, and
+    /// picking the value it has is none. The column follows an undo. The preferences stay as they
+    /// were, so Cancel puts back only them: the drawing keeps its changes.
+    #[test]
+    fn the_this_drawing_column_changes_the_open_drawing_one_undo_step_each() {
+        use solidcraft_engine::doc::drawing::Updates;
+        use solidcraft_engine::geom::paper::line::LineGroup;
+        let mut h = drawing_with_preferences(json!({}));
+        let (prefs, steps) = (h.app.preferences.clone(), h.app.session.undo.len());
+        for _ in 0..2 {
+            h.step(&json!({"click":{"handle":"prefs:this_drawing:projection:first"}})).unwrap();
+            h.frames(2);
+            assert_eq!(open_drawing(&h).projection, Projection::First);
+            assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step, and none for picking it again");
+        }
+        for (key, value) in [("line_group", "0.7"), ("updates", "deferred")] {
+            h.step(&json!({"click":{"handle":format!("prefs:this_drawing:{key}")}})).unwrap();
+            h.frames(3);
+            h.step(&json!({"click":{"handle":format!("dialog:list:this_drawing_{key}:{value}")}})).unwrap();
+            h.frames(2);
+        }
+        assert_eq!((open_drawing(&h).line_group, open_drawing(&h).updates), (LineGroup::Mm0_7, Updates::Deferred));
+        assert_eq!(h.app.session.undo.len(), steps + 3);
+        assert_eq!(h.app.preferences, prefs, "the preferences are untouched");
+
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing(&h).updates, Updates::Automatic);
+        assert!(h.widget("Automatic").is_some(), "the column shows the undone value");
+
+        h.step(&json!({"click":{"handle":"prefs:default_projection:first"}})).unwrap();
+        h.frames(2);
+        assert_eq!(h.app.preferences.default_projection, Projection::First, "the New drawings column is the preference");
+        h.call("ui.prefs", json!({"button": "cancel"}));
+        h.frames(2);
+        assert_eq!(h.app.preferences.default_projection, Projection::Third, "Cancel puts the preference back");
+        assert_eq!((open_drawing(&h).projection, open_drawing(&h).line_group), (Projection::First, LineGroup::Mm0_7), "and not the drawing");
+        assert_eq!(h.app.session.undo.len(), steps + 2);
+    }
+
+    /// #32424: a font this computer lacks is named under the This drawing font, and a language
+    /// outside the catalogs shows its own tag. Picking the built-in font and a listed language is
+    /// one undo step each, and the font's note follows an undo and a redo.
+    #[test]
+    fn the_this_drawing_column_names_a_missing_font_and_an_unlisted_language() {
+        let mut h = drawing_with_preferences(json!({"font": "No Such Family Q7", "language": "fr-CA"}));
+        let note = || crate::scenario::rect_of("dialog:note:drawing_font_note").is_some();
+        // The note is looked up on a worker (the font folders, read cold): `settle` waits for it.
+        h.settle();
+        assert!(note(), "the font's note shows");
+        assert!(h.widget("fr-CA").is_some(), "the language shows its own tag, not English");
+
+        let steps = h.app.session.undo.len();
+        h.step(&json!({"click":{"handle":"prefs:this_drawing:font"}})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"prefs:this_drawing:font:built_in"}})).unwrap();
+        h.frames(3);
+        assert_eq!(open_drawing(&h).font, "");
+        assert_eq!(h.app.session.undo.len(), steps + 1);
+        assert!(!note(), "the built-in font needs no note");
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        h.settle();
+        assert!(note(), "the note follows an undo");
+        h.app.run("edit.redo", json!({})).unwrap();
+        h.frames(2);
+        h.settle();
+        assert!(!note(), "and a redo");
+
+        h.step(&json!({"click":{"handle":"prefs:this_drawing:language"}})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"dialog:list:this_drawing_language:de"}})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing(&h).language, "de");
+        assert_eq!(h.app.session.undo.len(), steps + 2);
+        assert_eq!((h.app.preferences.drawing_font.as_deref(), h.app.preferences.drawing_language.as_deref()), (None, None));
+    }
+
+    /// #32424: the This drawing column names the drawing open now and follows `drawing.create`,
+    /// `drawing.close` and `drawing.open`. While the engine refuses `drawing.set` (a sheet sketch
+    /// open) it stays, off, and a click changes nothing.
+    #[test]
+    fn the_this_drawing_column_follows_the_open_drawing_and_the_engines_refusal() {
+        let mut h = drawing_with_preferences(json!({"name": "Bracket"}));
+        let column = || crate::scenario::rect_of("prefs:this_drawing:projection:first").is_some();
+        let bracket = open_drawing(&h);
+        assert!(column() && h.widget("This drawing: Bracket").is_some());
+        h.app.run("drawing.create", json!({"name": "Plate"})).unwrap();
+        h.frames(3);
+        assert!(h.widget("This drawing: Plate").is_some(), "the column follows the drawing open now");
+        h.app.run("drawing.close", json!({})).unwrap();
+        h.frames(3);
+        assert!(!column(), "no drawing open, no column");
+        h.app.run("drawing.open", json!({"drawing": solidcraft_engine::doc::ids::encode(bracket.id)})).unwrap();
+        h.frames(3);
+        assert!(column() && h.widget("This drawing: Bracket").is_some());
+
+        let sheet = solidcraft_engine::doc::ids::encode(bracket.sheets[0].id);
+        h.app.run("drawing.sketch.create", json!({"owner": sheet})).unwrap();
+        h.frames(3);
+        let steps = h.app.session.undo.len();
+        assert!(column(), "the column stays, off");
+        h.step(&json!({"click":{"handle":"prefs:this_drawing:projection:first"}})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing(&h).projection, Projection::Third, "a click on the column off changes nothing");
+        assert_eq!(h.app.session.undo.len(), steps);
+    }
+
     /// #6474, #2742: Maya moves the camera with Alt and any button, HFSS with Alt or Shift+Alt and
     /// the left button. A plain left drag still selects, and HFSS leaves Ctrl+left to the drag
     /// from empty space every preset has, so a Ctrl+click on geometry still adds to the selection.

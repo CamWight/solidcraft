@@ -884,6 +884,23 @@ fn a_drawings_updates_are_automatic_or_deferred() {
     }
 }
 
+/// A new drawing may start deferred (#32424: Preferences › Drawing's default): `drawing.create`
+/// takes `updates` as `drawing.set` does, in its one undo step, and refuses anything else, adding
+/// no drawing.
+#[test]
+fn a_new_drawing_takes_its_updates() {
+    let mut s = design();
+    let steps = s.undo.len();
+    assert_eq!(run(&mut s, "drawing.create", json!({"updates": "deferred"}))["updates"], "deferred");
+    assert_eq!((open_one(&s).updates, s.undo.len()), (drawing::Updates::Deferred, steps + 1));
+    assert_eq!(run(&mut s, "drawing.create", json!({"updates": "automatic"}))["updates"], "automatic");
+    let drawings = s.doc.drawings.len();
+    for bad in [json!("sometimes"), json!("Deferred"), json!(true), json!(null)] {
+        assert!(refused(&mut s, "drawing.create", json!({"updates": bad})).contains("automatic or deferred"), "{bad}");
+    }
+    assert_eq!(s.doc.drawings.len(), drawings, "nothing refused adds a drawing");
+}
+
 /// A drawing's line group is one of ISO 128's, 0.5 when nothing chooses: shown by
 /// `drawing.inspect` beside each sheet's own, chosen by `drawing.create`, changed by `drawing.set`
 /// as one undo step, saved with the design, and anything else refused.

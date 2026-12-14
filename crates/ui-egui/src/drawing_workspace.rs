@@ -4029,6 +4029,39 @@ mod tests {
         assert_eq!(h.app.session.undo.len(), steps + 2);
     }
 
+    /// `ui.start` of `drawing.set` (the palette's and agents' way in) opens Preferences at the Drawing
+    /// page, whose This drawing column holds the drawing's settings (#32424). Running the command as
+    /// a program does opens nothing.
+    #[test]
+    fn ui_start_of_drawing_set_opens_preferences_at_the_drawing_page() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.app.run("drawing.set", json!({"updates": "deferred"})).unwrap();
+        h.frames(2);
+        assert!(!h.app.prefs_window.shell.open, "a command run by a program opens nothing");
+        h.step(&json!({"start": "drawing.set"})).unwrap();
+        h.frames(3);
+        assert!(h.app.prefs_window.shell.open);
+        assert_eq!(h.app.prefs_window.shell.section, crate::prefs::PAGE_DRAWING);
+        assert!(crate::scenario::rect_of("prefs:this_drawing:projection:first").is_some(), "with the drawing's own column");
+    }
+
+    /// Drawing Settings is no window of its own any more (#32424): neither the File menu nor the
+    /// Browser's drawing row offers it.
+    #[test]
+    fn neither_the_file_menu_nor_the_drawing_row_offers_drawing_settings() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        assert!(!crate::toolbar::file_rows(&h.app).iter().any(|row| row.id == "drawing.set"), "not in the File menu");
+        let row = format!("drawing:browser:{}", solidcraft_engine::doc::ids::encode(the_drawing(&h).id));
+        h.step(&json!({"click":{"handle":row},"button":"right"})).unwrap();
+        h.frames(3);
+        assert!(h.widget("Apply Drawing Template").is_some(), "the drawing row's menu is open");
+        assert!(h.widget("Drawing Settings").is_none(), "without Drawing Settings");
+    }
+
     /// The open drawing's sheet ids, in order.
     fn sheet_ids(h: &Harness) -> Vec<u64> {
         the_drawing(h).sheets.iter().map(|sheet| sheet.id).collect()
