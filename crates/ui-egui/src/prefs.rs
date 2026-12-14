@@ -17603,6 +17603,21 @@ mod settings_search_tests {
     }
 
     #[test]
+    fn preferences_search_finds_the_projection_and_line_group_rows_on_the_drawing_page() {
+        drawing_rows_are_found_once(&["ui.drawing_settings.projection", "ui.drawing_settings.line_group"]);
+    }
+
+    #[test]
+    fn preferences_search_finds_the_font_and_language_rows_on_the_drawing_page() {
+        drawing_rows_are_found_once(&["ui.drawing_settings.font", "ui.drawing_settings.language"]);
+    }
+
+    #[test]
+    fn preferences_search_finds_the_updates_row_on_the_drawing_page() {
+        drawing_rows_are_found_once(&["ui.drawing_settings.updates"]);
+    }
+
+    #[test]
     fn sketch_short_labels_keep_the_legacy_search_terms_in_every_complete_locale() {
         crate::i18n::install();
         let cases = [
