@@ -74,6 +74,24 @@ pub struct DrawingCreateParams {
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "f64")]
     pub text_height: Option<f64>,
+    /// How a dimension writes its length: `decimal`, or `fractional_inch` (where the unit is the
+    /// inch); the template's when not given.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub length_format: Option<String>,
+    /// For `fractional_inch`: 2, 4, 8, 16, 32 or 64, the fraction a length is rounded to.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u8")]
+    pub fraction_denominator: Option<u8>,
+    /// The number its new revisions count from (the template's when not given).
+    #[serde(default, deserialize_with = "revision_numbering", skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "revision_numbering_schema")]
+    pub revision_numbering: Option<Numbering>,
+    /// Whether a deleted view's letter is given again (true) or never (false); the template's when
+    /// not given.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub view_letters_reuse: Option<bool>,
     /// Another design file to draw instead of this design, which may then be empty: a design
     /// file's path, at most 4096 bytes. A template with a parts list requires the current design.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]

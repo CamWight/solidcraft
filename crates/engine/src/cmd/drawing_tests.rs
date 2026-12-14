@@ -901,6 +901,42 @@ fn a_new_drawing_takes_its_updates() {
     assert_eq!(s.doc.drawings.len(), drawings, "nothing refused adds a drawing");
 }
 
+/// A new drawing may start with its own length format, revision numbering and view-letter reuse
+/// (#32424: Preferences › Drawing's defaults): `drawing.create` takes them as `drawing.set` does,
+/// in its one undo step, keeps the template's for what it doesn't name, and refuses what
+/// `drawing.set` refuses, adding no drawing.
+#[test]
+fn a_new_drawing_takes_its_length_format_revision_numbering_and_view_letter_reuse() {
+    let mut s = design();
+    let steps = s.undo.len();
+    let chosen =
+        json!({"length_format": "fractional_inch", "fraction_denominator": 8, "revision_numbering": {"start": 0}, "view_letters_reuse": false});
+    let made = run(&mut s, "drawing.create", chosen);
+    assert_eq!(made["length_format"], json!({"fractional_inch": {"denominator": 8}}));
+    let d = open_one(&s);
+    assert_eq!(
+        (d.length_format, d.revisions.numbering.start, d.view_letters.reuse, s.undo.len()),
+        (LengthFormat::FractionalInch { denominator: 8 }, 0, false, steps + 1)
+    );
+    let made = run(&mut s, "drawing.create", json!({"length_format": "fractional_inch"}));
+    assert_eq!(made["length_format"], json!({"fractional_inch": {"denominator": 16}}), "the default fraction");
+    let plain = open_one(&s);
+    assert_eq!((plain.revisions.numbering.start, plain.view_letters.reuse), (1, true), "what it doesn't name is the template's");
+    let drawings = s.doc.drawings.len();
+    for bad in [
+        json!({"length_format": "roman"}),
+        json!({"fraction_denominator": 8}),
+        json!({"length_format": "decimal", "fraction_denominator": 8}),
+        json!({"length_format": "fractional_inch", "fraction_denominator": 3}),
+        json!({"revision_numbering": {"start": 2}}),
+        json!({"revision_numbering": {"begin": 1}}),
+        json!({"view_letters_reuse": "yes"}),
+    ] {
+        assert!(!refused(&mut s, "drawing.create", bad.clone()).is_empty(), "{bad}");
+    }
+    assert_eq!(s.doc.drawings.len(), drawings, "nothing refused adds a drawing");
+}
+
 /// A drawing's line group is one of ISO 128's, 0.5 when nothing chooses: shown by
 /// `drawing.inspect` beside each sheet's own, chosen by `drawing.create`, changed by `drawing.set`
 /// as one undo step, saved with the design, and anything else refused.
