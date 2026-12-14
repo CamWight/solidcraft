@@ -426,11 +426,30 @@ def xy(p):
     return (p["x"], p["y"]) if isinstance(p, dict) else (p[0], p[1])
 
 
+_ID_DIGITS = b"0123456789abcdefghjkmnpqrstvwxyz"
+
+
+def id_num(v):
+    """An object id as the scene's integer: commands write ids as 13 Crockford base32 characters
+    (crates/geom/src/ids.rs), the scene's "object" fields as the u64 itself (GMHW26, 14 Dec)."""
+    if isinstance(v, int):
+        return v
+    if isinstance(v, str) and len(v) == 13:
+        n = 0
+        for b in v.encode("ascii", "replace"):
+            k = _ID_DIGITS.find(bytes([b]))
+            if k < 0:
+                return v
+            n = n * 32 + k
+        return n
+    return v
+
+
 def rims_of(view_id, sc):
     """The round strokes of view `view_id` in the scene: [{centre, radius, rim}] one per circle, the rim point at the
     middle of its longest drawn arc, each checked with drawing.scene.line (the click's own engine hit test)."""
-    box = next((o for o in sc.get("objects") or [] if o.get("object") == view_id), None)
-    group = next((g for g in (sc.get("scene") or {}).get("groups") or [] if g.get("object") == view_id and g.get("kind") == "view"), None)
+    box = next((o for o in sc.get("objects") or [] if id_num(o.get("object")) == id_num(view_id)), None)
+    group = next((g for g in (sc.get("scene") or {}).get("groups") or [] if id_num(g.get("object")) == id_num(view_id) and g.get("kind") == "view"), None)
     if not group:
         return []
     arcs = []
@@ -1072,7 +1091,7 @@ def try_tool(name, how, start, view_name, kind, finish_first=True, zoom=False):
         t.step("no two hole rims found in the scene", error=f"rims {short(RIMS.get(view_name), 600)}")
         return t.done("error: no two hole rims found to click (see holes)")
     if zoom:
-        b = next((o for o in scene().get("objects") or [] if o.get("object") == VIEW_IDS[view_name]), None)
+        b = next((o for o in scene().get("objects") or [] if id_num(o.get("object")) == id_num(VIEW_IDS[view_name])), None)
         if b:
             bb = b.get("boundary_mm") or b["bounds_mm"]
             t.rec["zoom"] = zoom_on([bb["min"][0], bb["min"][1], bb["max"][0], bb["max"][1]])
