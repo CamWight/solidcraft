@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
+use solidcore_record::{Seg2, Vec2};
 use solidcraft_geom::cell::{Content, HAlign, Part, Projection, Source as FieldSource};
 use solidcraft_geom::drawing_sheet::SheetSize;
 use solidcraft_geom::paper::line::LineKind;
 use solidcraft_geom::title_block;
-use solidcraft_kernel::api::{Seg2, Vec2};
 
 use super::*;
 use crate::drawing::Sheet;
@@ -319,7 +319,8 @@ fn a_template_gives_its_symbols_to_every_new_drawing() {
     let mut id_source = IdSource::seeded(13064);
     let symbol = template.allocate_id(&mut id_source).unwrap();
     template.symbols.add([Arc::new(mark(symbol))]);
-    place(&mut template, symbol, Anchor::Sheet(template.sheets[0].id), Some("C"), &mut id_source);
+    let sheet = template.sheets[0].id;
+    place(&mut template, symbol, Anchor::Sheet(sheet), Some("C"), &mut id_source);
     check(&template).unwrap();
     let template = read(&template.to_json().unwrap()).unwrap();
     let taken = BTreeSet::from([template.id]);
@@ -347,7 +348,8 @@ fn a_template_applied_brings_its_symbols() {
     let mut id_source = IdSource::seeded(13065);
     let symbol = d.allocate_id(&mut id_source).unwrap();
     d.symbols.add([Arc::new(mark(symbol))]);
-    let on_sheet = place(&mut d, symbol, Anchor::Sheet(d.sheets[0].id), Some("C"), &mut id_source);
+    let sheet = d.sheets[0].id;
+    let on_sheet = place(&mut d, symbol, Anchor::Sheet(sheet), Some("C"), &mut id_source);
     // The company's template: a new mark with no revision, a logo, and the mark placed on its sheet.
     let mut template = made("iso-a3-part");
     let new_mark = Symbol { pieces: mark(0).pieces[..1].to_vec(), ..mark(77) };

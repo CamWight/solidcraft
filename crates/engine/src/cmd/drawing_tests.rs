@@ -354,6 +354,76 @@ fn file_template_preserves_a_sheet_sketch_and_its_fill() {
     assert_eq!((&fill.boundary, &fill.paint, &fill.last_region), (&old.boundary, &old.paint, &old.last_region));
 }
 
+/// A template file carries the drawing's symbols (#13063). A drawing made from it gets the mark and
+/// the placement on its sheet, with ids of their own and the placement's answer; the placement on a
+/// view stays behind with the view. Applied later, with the mark changed to ask no revision and a
+/// logo added, the template replaces the mark where it stands, drops the answer the new mark no
+/// longer asks for, brings the logo in with an id of its own and no placement, in one undo step. A
+/// dry run and a second apply change nothing, and every reply matches its schema.
+#[test]
+fn a_template_file_carries_its_symbols() {
+    let (mut s, [front, ..]) = crate::cmd::drawing_view::tests::three_views();
+    let first = open_one(&s);
+    let sheet = ids::encode(first.sheets[0].id);
+    let schema = output_schema_for::<TemplateApplyResult>();
+    let apply = |s: &mut Session, p: Value| {
+        let r = run(s, "drawing.template.apply", p);
+        assert!(crate::schema::tests::conforms(schema.as_value(), schema.as_value(), &r) && r.get("param_warnings").is_none(), "{r}");
+        r
+    };
+    let line = |a: [f64; 2], b: [f64; 2]| json!({"type": "line", "a": a, "b": b});
+    let sides = [line([-5.0, -5.0], [5.0, -5.0]), line([5.0, -5.0], [5.0, 5.0]), line([5.0, 5.0], [-5.0, 5.0]), line([-5.0, 5.0], [-5.0, -5.0])];
+    let square = json!({"stroke": {"path": sides, "closed": true, "line": "visible"}});
+    let rev = json!({"text": {"at": [-4, -8], "content": [{"text": "Rev "}, {"field": {"source": "prompt", "key": "rev"}}]}});
+    let mark = run(&mut s, "drawing.symbol.define", json!({"name": "Mark", "pieces": [square.clone(), rev.clone()]}))["symbol"].clone();
+    let answered = json!({"symbol": mark, "anchor": {"sheet": sheet}, "at": [380, 20], "answers": {"rev": "C"}});
+    let on_sheet = run(&mut s, "drawing.symbol.place", answered)["placement"].clone();
+    run(&mut s, "drawing.symbol.place", json!({"symbol": mark, "anchor": {"view": ids::encode(front)}, "at": [0, 30]}));
+    let folder = Folder::new("drawing-template-symbols");
+    let saved = run(&mut s, "drawing.template.save", json!({"path": folder.path("marked.scdwg")}));
+    let path = saved["path"].as_str().unwrap().to_string();
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "drawing.create", json!({"name": "From the template", "template": path}));
+    let made = open_one(&s);
+    let symbol = made.symbols[0].clone();
+    assert_eq!((made.symbols.len(), made.placed_symbols.len(), symbol.name.as_str()), (1, 1, "Mark"), "the view's placement stayed behind");
+    let placed = &made.placed_symbols[0];
+    let own_sheet = solidcraft_doc::drawing::note::Anchor::Sheet(made.sheets[0].id);
+    assert_eq!((placed.symbol, &placed.anchor, placed.answers.get("rev").map(String::as_str)), (symbol.id, &own_sheet, Some("C")));
+    assert!([symbol.id, placed.id].iter().all(|id| !first.object_ids().any(|old| old == *id)), "ids of their own");
+
+    // The company's mark no longer asks for a revision, and it has a logo: the template is saved again.
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "drawing.open", the(first.id));
+    run(&mut s, "drawing.symbol.placed.delete", json!({"placement": on_sheet}));
+    run(&mut s, "drawing.symbol.edit", json!({"symbol": mark, "set": {"pieces": [square.clone()]}}));
+    run(&mut s, "drawing.symbol.define", json!({"name": "Logo", "pieces": [square, rev]}));
+    run(&mut s, "drawing.symbol.place", json!({"symbol": mark, "anchor": {"sheet": sheet}, "at": [20, 20]}));
+    run(&mut s, "drawing.template.save", json!({"path": path}));
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "drawing.open", the(made.id));
+    let steps = s.undo.len();
+    let brought =
+        |r: &Value, name: &str| r["symbols"].as_array().unwrap().iter().find(|b| b["name"] == name).cloned().unwrap_or_else(|| panic!("{r}"));
+    let mark_brought = json!({"symbol": ids::encode(symbol.id), "name": "Mark", "replaced": true, "lost": ["rev"]});
+    let dry = apply(&mut s, json!({"template": path, "dry_run": true}));
+    assert_eq!((&dry["changed"], dry["symbols"].as_array().map(Vec::len), brought(&dry, "Mark")), (&json!([]), Some(2), mark_brought.clone()));
+    assert_eq!((open_one(&s), s.undo.len()), (made.clone(), steps), "a dry run changes nothing");
+    let applied = apply(&mut s, json!({"template": path}));
+    let after = open_one(&s);
+    let logo = after.symbols.iter().find(|defined| defined.name == "Logo").unwrap().id;
+    assert_eq!(brought(&applied, "Logo"), json!({"symbol": ids::encode(logo), "name": "Logo", "replaced": false, "lost": []}));
+    assert_eq!((brought(&applied, "Mark"), &applied["changed"], s.undo.len()), (mark_brought, &json!([]), steps + 1), "symbols alone are one step");
+    assert_eq!(after.symbols.by_id(symbol.id).map(|mark| mark.pieces.len()), Some(1), "the mark is replaced where it stands");
+    assert!(!made.object_ids().any(|id| id == logo), "the logo has an id of its own");
+    let kept = after.placed_symbols.iter().map(|p| (p.id, p.symbol, p.answers.is_empty())).collect::<Vec<_>>();
+    assert_eq!(kept, [(placed.id, symbol.id, true)], "no placement comes, and the answer to `rev` is dropped");
+    let again = apply(&mut s, json!({"template": path}));
+    assert_eq!((&again["changed"], &again["symbols"], s.undo.len()), (&json!([]), &json!([]), steps + 1), "the same symbols change nothing");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(open_one(&s), made, "undo brings back the old mark and its answer");
+}
+
 /// The drawing open, as the design holds it.
 fn open_one(s: &Session) -> Arc<Drawing> {
     s.drawing("test").unwrap().clone()

@@ -279,8 +279,8 @@ pub struct Restyled {
 /// `drawing` in `template`'s sheet formats: each sheet takes the paper, drawing border and title
 /// block of the template's sheet in its place (its last for the sheets past its own), and keeps the
 /// text typed over a cell while the new block has a text cell of that name. The template's symbols
-/// come in ([`symbols_in`]). Nothing on a sheet moves, and no placement comes. Answers the drawing,
-/// what changed on each sheet that did, and each symbol brought.
+/// come in (`symbols_in`, [`Brought`]). Nothing on a sheet moves, and no placement comes. Answers
+/// the drawing, what changed on each sheet that did, and each symbol brought.
 pub fn apply(drawing: &Drawing, template: &Drawing, id_source: &mut IdSource) -> Result<(Drawing, Vec<Restyled>, Vec<Brought>)> {
     check(template)?;
     let mut d = drawing.clone();
