@@ -100,6 +100,36 @@ impl Similarity2 {
             self.sin * p.x + self.cos * p.y,
         ) + self.shift
     }
+
+    /// This similarity, then `next`, as one similarity: its image of a point is `next`'s image of
+    /// this one's. `None` where the product's scale is 0 or either number is not finite, as
+    /// [`Similarity2::new`] refuses them.
+    #[must_use]
+    pub fn then(&self, next: &Similarity2) -> Option<Similarity2> {
+        Similarity2::new(
+            self.scale * next.scale,
+            self.angle + next.angle,
+            next.apply(self.shift),
+        )
+    }
+
+    /// The similarity undone, in closed form: `q = s R(a) p + t` gives
+    /// `p = R(-a) q / s - R(-a) t / s`, so scale `1 / s`, turn `-a` and shift `-R(-a) t / s`, the
+    /// turn undone first as `Rigid2::inverse` does it. Built by [`Similarity2::new`], so it is a
+    /// similarity like any other.
+    ///
+    /// `None` unless the scale and its reciprocal are both normal numbers and the shift undone is
+    /// finite: a subnormal scale keeps too few digits for the map to be undone.
+    #[must_use]
+    pub fn inverse(&self) -> Option<Similarity2> {
+        let scale = 1.0 / self.scale;
+        if !(self.scale.is_normal() && scale.is_normal()) {
+            return None;
+        }
+        let back = Similarity2::new(scale, -self.angle, Vec2::ZERO)?;
+        let shift = -back.apply(self.shift);
+        shift.is_finite().then_some(Similarity2 { shift, ..back })
+    }
 }
 
 /// A Bézier segment over `pts` (2…[`MAX_BEZIER_CTRL`] points): a line, a cubic or a higher-degree
@@ -1496,6 +1526,118 @@ mod tests {
         assert!(close(ring.inradius(1e-4), 2.0), "{}", ring.inradius(1e-4));
         assert!(close(ring.holes[0].inradius(1e-4), 6.0));
         assert_eq!(Region2::default().inradius(1e-3), 0.0);
+    }
+
+    /// A similarity's inverse is its closed form: scale 1/s, turn -θ, shift -R(-θ)t/s. It is exact
+    /// where the numbers are (a power-of-two scale and no turn), and right to rounding elsewhere.
+    #[test]
+    fn a_similaritys_inverse_is_its_closed_form() {
+        let m = Similarity2::new(2.0, 0.0, Vec2::new(4.0, -6.0)).unwrap();
+        let back = m.inverse().unwrap();
+        assert_eq!((back.scale(), back.angle()), (0.5, 0.0));
+        assert_eq!(back.apply(Vec2::ZERO), Vec2::new(-2.0, 3.0));
+        assert_eq!(
+            back.apply(m.apply(Vec2::new(-5.0, 8.0))),
+            Vec2::new(-5.0, 8.0)
+        );
+
+        let (s, angle, t) = (2.5, 0.7, Vec2::new(-3.0, 11.0));
+        let back = Similarity2::new(s, angle, t).unwrap().inverse().unwrap();
+        let (sin, cos) = det::sin_cos(angle);
+        let shift = Vec2::new(cos * t.x + sin * t.y, cos * t.y - sin * t.x) * (-1.0 / s);
+        assert_eq!((back.scale(), back.angle()), (1.0 / s, -angle));
+        assert!(
+            back.apply(Vec2::ZERO).dist(shift) < 1e-14,
+            "{back:?} {shift:?}"
+        );
+        // A quarter turn's inverse turns the other way: up goes to the right.
+        let quarter = Similarity2::new(1.0, FRAC_PI_2, Vec2::ZERO).unwrap();
+        let up = Vec2::new(0.0, 1.0);
+        assert!(
+            quarter
+                .inverse()
+                .unwrap()
+                .apply(up)
+                .dist(Vec2::new(1.0, 0.0))
+                < 1e-15
+        );
+    }
+
+    /// A point mapped and mapped back comes back within 32 ε (|p| + |t| / s), the rounding of a few
+    /// operations each way at the sizes they work at, over hostile values: tiny and huge scales,
+    /// negative angles, whole turns, far shifts and points. A similarity then its inverse is the
+    /// identity, either way round: its turn exactly 0, its scale 1 to a rounding, and, this way
+    /// round, its shift exactly 0.
+    #[test]
+    fn a_similarity_then_its_inverse_comes_back_over_hostile_values() {
+        let scales = [1e-9, 1e-3, 0.5, 1.0, 7.0, 1e6, 1e9];
+        let angles = [-PI, -7.5, 0.0, 0.3, TAU, 3.0 * TAU + 0.3, 1e4];
+        let shifts = [
+            Vec2::ZERO,
+            Vec2::new(-3.0, 11.0),
+            Vec2::new(1e6, -2e6),
+            Vec2::new(1e-12, 0.0),
+        ];
+        let points = [
+            Vec2::ZERO,
+            Vec2::new(1.0, -2.0),
+            Vec2::new(-1e6, 3e5),
+            Vec2::new(1e-9, 1e-9),
+        ];
+        for s in scales {
+            for angle in angles {
+                for t in shifts {
+                    let m = Similarity2::new(s, angle, t).unwrap();
+                    let back = m.inverse().unwrap();
+                    let (there, here) = (m.then(&back).unwrap(), back.then(&m).unwrap());
+                    for both in [there, here] {
+                        assert_eq!(both.angle(), 0.0, "{m:?}");
+                        assert!((both.scale() - 1.0).abs() <= 2.0 * f64::EPSILON, "{m:?}");
+                    }
+                    assert_eq!(there.apply(Vec2::ZERO), Vec2::ZERO, "{m:?}");
+                    for p in points {
+                        let round = back.apply(m.apply(p));
+                        let tol = 32.0 * f64::EPSILON * (p.len() + t.len() / s);
+                        assert!(round.dist(p) <= tol, "{m:?} {p:?}: {round:?}");
+                        assert!(there.apply(p).dist(p) <= tol, "{m:?} {p:?}");
+                        // The other way round undoes the shift at its own size.
+                        let tol = 32.0 * f64::EPSILON * (p.len() + t.len());
+                        assert!(here.apply(p).dist(p) <= tol, "{m:?} {p:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A similarity's scale is a finite number above 0 (`new` refuses 0, a negative, NaN and
+    /// infinity). Left to refuse is a scale with too few digits to undo: `inverse` refuses a
+    /// subnormal scale, one whose reciprocal is subnormal, and a shift past f64 once undone; `then`
+    /// refuses a scale that underflows to 0 or overflows. None of them panics.
+    #[test]
+    fn a_degenerate_scale_has_no_inverse_and_a_product_past_f64_is_refused() {
+        for scale in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                Similarity2::new(scale, 0.3, Vec2::ZERO).is_none(),
+                "{scale}"
+            );
+        }
+        let undone =
+            |scale: f64, shift: Vec2| Similarity2::new(scale, 0.3, shift).unwrap().inverse();
+        let subnormal = [f64::from_bits(1), 1e-310, f64::MIN_POSITIVE / 2.0];
+        // 1e308 and f64::MAX are normal, but their reciprocals are subnormal.
+        for scale in subnormal.into_iter().chain([1e308, f64::MAX]) {
+            assert!(undone(scale, Vec2::ZERO).is_none(), "{scale:e}");
+        }
+        assert!(undone(f64::MIN_POSITIVE, Vec2::ZERO).is_some());
+        assert!(undone(1e300, Vec2::new(1e300, -1e300)).is_some());
+        // Normal both ways, but the shift undone, 1e10 / 1e-300, is past f64.
+        assert!(undone(1e-300, Vec2::new(1e10, 0.0)).is_none());
+
+        let tiny = Similarity2::new(1e-200, 0.0, Vec2::ZERO).unwrap();
+        let huge = Similarity2::new(1e200, 0.0, Vec2::new(1e200, 0.0)).unwrap();
+        assert!(tiny.then(&tiny).is_none(), "1e-400 underflows to 0");
+        assert!(huge.then(&huge).is_none(), "1e400 overflows");
+        assert!(tiny.then(&huge).is_some());
     }
 
     #[test]
