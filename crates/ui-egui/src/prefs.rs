@@ -14895,7 +14895,7 @@ mod tests {
         let file = h.dir.join("Shop A3.scdwgt").to_string_lossy().into_owned();
         let built_in = h.app.preferences.part_drawing_template.clone();
         for close in [Some("cancel"), Some("ok"), None] {
-            h.call("ui.prefs", json!({"open": "Design"}));
+            h.call("ui.prefs", json!({"open": "Drawing"}));
             h.frames(3);
             h.step(&json!({"widget": "Choose File…"})).unwrap();
             h.frames(2);

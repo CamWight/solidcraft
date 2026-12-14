@@ -1217,9 +1217,6 @@ pub(super) fn sheet_settings(app: &mut SolveApp, ui: &mut egui::Ui) {
             length_format_fields(app, ui, &drawing);
             tangent_edges_field(app, ui, &drawing);
             title_block_design_field(app, ui, &drawing, sheet);
-
-            next_sheet_section(ui, "ui.drawing_panel.screen");
-            ui_kit::row(ui, tr!("ui.sheet_page.colour"), |ui| crate::drawing_sheet_page::colour_choice(app, ui));
         });
         ui.add_space(t.space_8);
         ui.separator();
