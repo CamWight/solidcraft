@@ -2,6 +2,5 @@
 //! alike the Hole feature's hole it measures is, its own and the copies later Patterns and Mirrors
 //! make, counted as its hole callout counts them, so a text such as `{qty}× {value} THRU` follows
 //! the model. Only a text that holds it changes; an older drawing's text can't hold it (its braces
-//! were doubled when templates came in), so nothing in it is rewritten. The last release does not
-//! know the name, and it checks a dimension's text as it opens a drawing, after setting aside what it
-//! can't parse: it refuses the whole drawing, saying to update.
+//! were doubled when templates came in), so nothing in it is rewritten. A drawing using `{qty}` in a
+//! dimension's text needs this release or newer: older releases refuse the drawing, saying to update.
