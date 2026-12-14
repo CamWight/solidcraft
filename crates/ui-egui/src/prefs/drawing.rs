@@ -1,7 +1,9 @@
 //! The Drawing page (#32424): what new drawings start from, and how drawings show on screen. Every
 //! drawing setting has its one home here; the templates, sheet and line colours, the Sheets section
 //! and the calibration were on the Design page, the font, line group, language and updates were in
-//! the Drawing Settings window, and the length format and tangent edges were in Sheet Settings.
+//! the Drawing Settings window, the length format and tangent edges were in Sheet Settings, and the
+//! units, text height, revision numbering and view-letter reuse were set only by `drawing.set` and
+//! templates.
 //!
 //! While a drawing is open in Drawing, the settings a drawing carries get a This drawing column
 //! beside New drawings. A change there runs `drawing.set` with that one setting at once, one drawing
@@ -13,6 +15,7 @@ use solidcraft_engine::doc::drawing::length_format::{DENOMINATORS, LengthFormat}
 use solidcraft_engine::doc::drawing::{Drawing, Units, Updates};
 use solidcraft_engine::doc::drawing_view::TangentEdges;
 use solidcraft_engine::geom::paper::line::LineGroup;
+use solidcraft_engine::geom::revision::Numbering;
 
 /// The command the This drawing column runs, one setting at a time.
 const SET: &str = "drawing.set";
@@ -35,6 +38,14 @@ const PROJECTIONS: [(Projection, &str, &str); 2] = [(Projection::First, "ui.firs
 /// also its `drawing.set` name.
 const TANGENT_EDGES: [(TangentEdges, &str, &str); 2] =
     [(TangentEdges::Hide, "ui.drawing_panel.hide", "hide"), (TangentEdges::Show, "ui.drawing_panel.show", "show")];
+
+/// The numbers revisions may count from, each with its text's message id and its handle key. The
+/// revision record takes no other start.
+const REVISION_STARTS: [(u8, &str, &str); 2] = [(0, "ui.drawing_settings.revision_from_0", "0"), (1, "ui.drawing_settings.revision_from_1", "1")];
+
+/// Whether a deleted view's letter is given again, each with its text's message id and its handle key.
+const VIEW_LETTERS: [(bool, &str, &str); 2] =
+    [(true, "ui.drawing_settings.view_letters_reuse", "reuse"), (false, "ui.drawing_settings.view_letters_never", "never")];
 
 /// The page's own state while Preferences is open.
 #[derive(Default)]
@@ -150,6 +161,8 @@ enum Setting {
     TextHeight,
     LengthFormat,
     TangentEdges,
+    RevisionNumbering,
+    ViewLetters,
 }
 
 impl Setting {
@@ -164,6 +177,8 @@ impl Setting {
         Self::TextHeight,
         Self::LengthFormat,
         Self::TangentEdges,
+        Self::RevisionNumbering,
+        Self::ViewLetters,
     ];
 
     /// Its `drawing.set` key, which also names its handles.
@@ -178,6 +193,8 @@ impl Setting {
             Self::TextHeight => "text_height",
             Self::LengthFormat => "length_format",
             Self::TangentEdges => "tangent_edges",
+            Self::RevisionNumbering => "revision_numbering",
+            Self::ViewLetters => "view_letters_reuse",
         }
     }
 
@@ -193,6 +210,8 @@ impl Setting {
             Self::TextHeight => "ui.drawing_settings.text_height",
             Self::LengthFormat => "ui.drawing_panel.length_format",
             Self::TangentEdges => "ui.drawing_panel.tangent",
+            Self::RevisionNumbering => "ui.drawing_settings.revision_numbering",
+            Self::ViewLetters => "ui.drawing_settings.view_letters",
         }
     }
 
@@ -352,6 +371,18 @@ fn new_cell(ui: &mut egui::Ui, p: &mut Prefs, filter: &mut String, setting: Sett
                 p.drawing_tangent_edges = edges;
             }
         }
+        Setting::RevisionNumbering => {
+            let shown = p.drawing_revision_numbering.map_or_else(|| template.to_string(), revision_numbering_text);
+            if let Some(numbering) = choose(ui, &id, &handle, &shown, &p.drawing_revision_numbering, || or_template(revision_numbering_choices())) {
+                p.drawing_revision_numbering = numbering;
+            }
+        }
+        Setting::ViewLetters => {
+            let shown = p.drawing_view_letters_reuse.map_or(template, view_letters_text);
+            if let Some(reuse) = choose(ui, &id, &handle, shown, &p.drawing_view_letters_reuse, || or_template(view_letters_choices())) {
+                p.drawing_view_letters_reuse = reuse;
+            }
+        }
     });
 }
 
@@ -384,6 +415,15 @@ fn this_cell(ui: &mut egui::Ui, filter: &mut String, setting: Setting, open: &Op
             }
             // A drawing that hasn't chosen draws them as hidden, so Hide shows as picked.
             Setting::TangentEdges => segments(ui, &handle, d.tangent_edges.unwrap_or_default(), &TANGENT_EDGES).map(|edges| json!({key: edges})),
+            Setting::RevisionNumbering => {
+                let numbering = d.revisions.numbering;
+                choose(ui, &id, &handle, &revision_numbering_text(numbering), &numbering, revision_numbering_choices)
+                    .map(|numbering| json!({key: numbering}))
+            }
+            Setting::ViewLetters => {
+                let reuse = d.view_letters.reuse;
+                choose(ui, &id, &handle, view_letters_text(reuse), &reuse, view_letters_choices).map(|reuse| json!({key: reuse}))
+            }
         })
     });
     if let Some(why) = &open.refused {
@@ -491,6 +531,7 @@ fn help_under(ui: &mut egui::Ui, setting: Setting, deferred: bool) {
         Setting::TextHeight => "ui.drawing_settings.text_height_help",
         Setting::LengthFormat => "ui.drawing_settings.length_format_help",
         Setting::TangentEdges => "ui.drawing_settings.tangent_edges_help",
+        Setting::RevisionNumbering => "ui.drawing_settings.revision_numbering_help",
         _ => return,
     };
     note_under(ui, setting.text(), solidcraft_ui_text::tr_by_id(help), help);
@@ -614,6 +655,28 @@ fn tangent_edges_choices() -> Vec<(TangentEdges, String, String)> {
 
 fn tangent_edges_text(edges: TangentEdges) -> &'static str {
     TANGENT_EDGES.iter().find(|(value, _, _)| *value == edges).map_or("", |(_, id, _)| solidcraft_ui_text::tr_by_id(id))
+}
+
+/// From 0 and From 1, each with its handle key (`0`) and its text.
+fn revision_numbering_choices() -> Vec<(Numbering, String, String)> {
+    REVISION_STARTS.iter().map(|&(start, id, key)| (Numbering { start }, key.to_string(), solidcraft_ui_text::tr_by_id(id).to_string())).collect()
+}
+
+/// From 0 or From 1; a start the list doesn't have, which no drawing may hold, as its number.
+fn revision_numbering_text(numbering: Numbering) -> String {
+    REVISION_STARTS
+        .iter()
+        .find(|(start, _, _)| *start == numbering.start)
+        .map_or_else(|| numbering.start.to_string(), |(_, id, _)| solidcraft_ui_text::tr_by_id(id).to_string())
+}
+
+/// Give a deleted view's letter again, and Never give a letter twice, each with its handle key.
+fn view_letters_choices() -> Vec<(bool, String, String)> {
+    VIEW_LETTERS.iter().map(|&(reuse, id, key)| (reuse, key.to_string(), solidcraft_ui_text::tr_by_id(id).to_string())).collect()
+}
+
+fn view_letters_text(reuse: bool) -> &'static str {
+    VIEW_LETTERS.iter().find(|(value, _, _)| *value == reuse).map_or("", |(_, id, _)| solidcraft_ui_text::tr_by_id(id))
 }
 
 /// `choices` as a preference's: From the template (left unset) first, then each one set.

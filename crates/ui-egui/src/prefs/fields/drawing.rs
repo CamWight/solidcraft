@@ -42,6 +42,9 @@ macro_rules! drawing_preferences {
             /// The ISO 128 line group new drawings are drawn in, or `None` for the template's (0.5 for the
             /// built-ins).
             drawing_line_group: Option<solidcraft_engine::geom::paper::line::LineGroup> = None, PAGE_DRAWING;
+            /// The number new drawings count revisions from, `{"start": 0}` or `{"start": 1}`, or `None`
+            /// for the template's (1 for the built-ins).
+            drawing_revision_numbering: Option<solidcraft_engine::geom::revision::Numbering> = None, PAGE_DRAWING;
             /// The on-screen drawing canvas pattern: datum_cloud, grid or none (default none, a plain background).
             drawing_sheet_backdrop: String = "none".into(), PAGE_DRAWING;
             /// The drawing sheet's colour on screen: `auto` (follows the theme: White in a light theme, the
@@ -64,6 +67,9 @@ macro_rules! drawing_preferences {
             /// Whether new drawings' views follow a changed model at once (`automatic`) or only on
             /// `drawing.update` (`deferred`), or `None` for the template's (automatic for the built-ins).
             drawing_updates: Option<solidcraft_engine::doc::drawing::Updates> = None, PAGE_DRAWING;
+            /// Whether new drawings give a deleted view's letter again (`true`) or never (`false`), or
+            /// `None` for the template's (again, for the built-ins).
+            drawing_view_letters_reuse: Option<bool> = None, PAGE_DRAWING;
             /// The template new drawings of a part start from: a part's built-in, by name (ISO A3 when not set,
             /// or set to one this version doesn't have for a part), or a template file's path (#22120).
             part_drawing_template: String = template::default_for(false).into(), PAGE_DRAWING;

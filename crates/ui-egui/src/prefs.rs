@@ -2687,9 +2687,9 @@ pub(crate) fn apply_new_design_to_session(session: &mut solidcraft_engine::Sessi
 /// template for a drawing of a part or of an assembly, as the design is one
 /// ([`template::is_assembly`]), in the preferred projection, font (else the interface font when
 /// that is a family: drawings name fonts by family, never a file), line group, language,
-/// updates, units, text height, length format and tangent edges, unless it names them (a length
-/// format or its fraction named keeps the call's). A setting left to the template is not sent. A
-/// template it names keeps its own settings.
+/// updates, units, text height, length format, tangent edges, revision numbering and view-letter
+/// reuse, unless it names them (a length format or its fraction named keeps the call's). A setting
+/// left to the template is not sent. A template it names keeps its own settings.
 pub fn new_drawing_params(app: &SolveApp, params: Value) -> Value {
     new_drawing_params_for(&app.session.doc, &app.preferences, params)
 }
@@ -2729,6 +2729,12 @@ pub(crate) fn new_drawing_params_for(doc: &solidcraft_engine::doc::Document, p: 
         }
         if let Some(edges) = p.drawing_tangent_edges {
             given.entry("tangent_edges").or_insert_with(|| json!(edges));
+        }
+        if let Some(numbering) = p.drawing_revision_numbering {
+            given.entry("revision_numbering").or_insert_with(|| json!(numbering));
+        }
+        if let Some(reuse) = p.drawing_view_letters_reuse {
+            given.entry("view_letters_reuse").or_insert_with(|| json!(reuse));
         }
     }
     params
@@ -4975,6 +4981,10 @@ pub fn migrate(mut p: Prefs) -> Prefs {
         log::warn!("preferences: new drawings can't take that length format ({why}); using the template's");
         p.drawing_length_format = None;
     }
+    if let Some(numbering) = p.drawing_revision_numbering.filter(|numbering| !is_drawing_revision_numbering(*numbering)) {
+        log::warn!("preferences: new drawings can't count revisions from {}; using the template's", numbering.start);
+        p.drawing_revision_numbering = None;
+    }
     p.space_mouse_calibrations.retain(|device, calibration| {
         let usable = calibration.is_usable();
         if !usable {
@@ -5113,6 +5123,14 @@ fn is_drawing_units(units: &str) -> bool {
 /// `drawing.create` allows.
 fn is_drawing_text_height(height: f64) -> bool {
     solidcraft_engine::doc::drawing::TEXT_HEIGHT_MM.contains(&height)
+}
+
+/// Whether new drawings may count revisions as `numbering` says: the revision record's own rule,
+/// which `drawing.create` checks.
+fn is_drawing_revision_numbering(numbering: solidcraft_engine::geom::revision::Numbering) -> bool {
+    let mut record = solidcraft_engine::geom::revision::RevisionRecord::default();
+    record.numbering = numbering;
+    record.validate().is_ok()
 }
 
 /// Preferences create future windows; a missing ribbon value here uses the new default.
@@ -5312,6 +5330,19 @@ fn prepare_preferences(
     {
         let fractions = solidcraft_engine::doc::drawing::length_format::DENOMINATORS.map(|d| d.to_string()).join(", ");
         return Err(format!("`drawing_length_format` must be null, \"decimal\" or {{\"fractional_inch\": {{\"denominator\": one of {fractions}}}}}"));
+    }
+    if let Some(v) = p.get("drawing_revision_numbering").filter(|v| !v.is_null())
+        && serde_json::from_value::<solidcraft_engine::geom::revision::Numbering>(v.clone())
+            .ok()
+            .is_none_or(|numbering| !is_drawing_revision_numbering(numbering))
+    {
+        return Err("`drawing_revision_numbering` must be null, {\"start\": 0} or {\"start\": 1}".into());
+    }
+    if let Some(v) = p.get("drawing_view_letters_reuse")
+        && !v.is_null()
+        && !v.is_boolean()
+    {
+        return Err("`drawing_view_letters_reuse` must be null, true or false".into());
     }
     let mut new: Prefs = serde_json::from_value(cur).map_err(|e| e.to_string())?;
     if let Some(rows) = asked_places {
@@ -15566,6 +15597,127 @@ mod tests {
         assert_eq!(kept, (Some(LengthFormat::FractionalInch { denominator: 4 }), Some(TangentEdges::Show)));
     }
 
+    /// #32424: a new drawing takes the Drawing page's revision numbering and view-letter reuse when
+    /// they are chosen, and its template's when not, in no undo step of their own. A template named
+    /// keeps its own, and a drawing made before keeps its settings.
+    #[test]
+    fn new_drawings_take_the_preferred_revision_numbering_and_view_letter_reuse() {
+        use solidcraft_engine::doc::drawing::Drawing;
+        use solidcraft_engine::geom::revision::Numbering;
+        let read = |d: &Drawing| (d.revisions.numbering, d.view_letters.reuse);
+        let chosen = json!({"drawing_revision_numbering": {"start": 0}, "drawing_view_letters_reuse": false});
+        assert_eq!(drawn_with(chosen.clone(), json!({}), read), ((Numbering { start: 0 }, false), 1));
+        let from_one = json!({"drawing_revision_numbering": {"start": 1}, "drawing_view_letters_reuse": true});
+        assert_eq!(drawn_with(from_one, json!({}), read).0, (Numbering { start: 1 }, true));
+        let part = json!({"template": template::default_for(false)});
+        assert_eq!(drawn_with(json!({}), json!({}), read), drawn_with(json!({}), part, read), "nothing chosen: the template's");
+        let iso_a4 = json!({"template": "iso-a4-part"});
+        assert_eq!(drawn_with(chosen.clone(), iso_a4.clone(), read), drawn_with(json!({}), iso_a4, read), "a template named keeps its own");
+        an_existing_drawing_is_unchanged_by(chosen);
+    }
+
+    /// #32424: the revision numbering and view-letter reuse for new drawings refuse what
+    /// `drawing.create` would, and reset on the Drawing page. A prefs file saved before they existed
+    /// loads as before, and a value this version can't use goes back to the template's alone.
+    #[test]
+    fn revision_numbering_and_view_letter_preferences_refuse_what_a_new_drawing_would_and_older_files_load() {
+        use solidcraft_engine::geom::revision::Numbering;
+        for field in ["drawing_revision_numbering", "drawing_view_letters_reuse"] {
+            assert_eq!(FIELD_PAGES.iter().find(|(name, _)| *name == field).map(|(_, page)| *page), Some(Some(PAGE_DRAWING)), "{field}");
+        }
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let kept = app.preferences.clone();
+        for (key, bad) in [
+            ("drawing_revision_numbering", json!({"start": 2})),
+            ("drawing_revision_numbering", json!({"start": 255})),
+            ("drawing_revision_numbering", json!({"start": -1})),
+            ("drawing_revision_numbering", json!({"start": 0, "step": 1})),
+            ("drawing_revision_numbering", json!({})),
+            ("drawing_revision_numbering", json!(0)),
+            ("drawing_view_letters_reuse", json!("never")),
+            ("drawing_view_letters_reuse", json!(0)),
+        ] {
+            assert!(set(&mut app, &json!({key: bad})).is_err(), "{key} {bad}");
+        }
+        assert_eq!(app.preferences, kept, "nothing refused is kept");
+        set(&mut app, &json!({"drawing_revision_numbering": {"start": 0}, "drawing_view_letters_reuse": false})).unwrap();
+        let chosen = (app.preferences.drawing_revision_numbering, app.preferences.drawing_view_letters_reuse);
+        assert_eq!(chosen, (Some(Numbering { start: 0 }), Some(false)));
+        defaults(&mut app, PAGE_DRAWING);
+        let reset = (app.preferences.drawing_revision_numbering, app.preferences.drawing_view_letters_reuse);
+        assert_eq!(reset, (None, None), "Drawing's Restore Defaults");
+        set(&mut app, &json!({"drawing_revision_numbering": {"start": 1}, "drawing_view_letters_reuse": true})).unwrap();
+        set(&mut app, &json!({"drawing_revision_numbering": null, "drawing_view_letters_reuse": null})).unwrap();
+        let unset = (app.preferences.drawing_revision_numbering, app.preferences.drawing_view_letters_reuse);
+        assert_eq!(unset, (None, None), "null is the template's again");
+        let unset = |p: &Prefs| (p.drawing_revision_numbering, p.drawing_view_letters_reuse, p.drawing_calibration);
+        assert_eq!(unset(&lenient(&json!({"drawing_calibration": 1.25}))), (None, None, 1.25), "saved before the settings existed");
+        let newer =
+            lenient(&json!({"drawing_revision_numbering": {"start": 5}, "drawing_view_letters_reuse": "sometimes", "drawing_calibration": 1.5}));
+        assert_eq!(unset(&newer), (None, None, 1.5), "each value this version can't use goes back alone");
+        let typed = lenient(&json!({"drawing_revision_numbering": "A", "drawing_view_letters_reuse": 1, "drawing_calibration": 1.5}));
+        assert_eq!(unset(&typed), (None, None, 1.5), "and so does a value of another type");
+    }
+
+    /// #32424: in the This drawing column the revision numbering and the view-letter reuse are one
+    /// `drawing.set` and one undo step each, picking the value it has is none, and the column follows
+    /// an undo. The New drawings cells are the preferences, and no undo step.
+    #[test]
+    fn the_this_drawing_column_sets_revision_numbering_and_view_letter_reuse_one_undo_step_each() {
+        use solidcraft_engine::geom::revision::Numbering;
+        let mut h = drawing_with_preferences(json!({}));
+        let (prefs, steps) = (h.app.preferences.clone(), h.app.session.undo.len());
+        assert_eq!((open_drawing(&h).revisions.numbering, open_drawing(&h).view_letters.reuse), (Numbering { start: 1 }, true));
+        pick_on_page(&mut h, "prefs:this_drawing:revision_numbering", "dialog:list:this_drawing_revision_numbering:0");
+        assert_eq!(open_drawing(&h).revisions.numbering, Numbering { start: 0 });
+        pick_on_page(&mut h, "prefs:this_drawing:revision_numbering", "dialog:list:this_drawing_revision_numbering:0");
+        assert_eq!(h.app.session.undo.len(), steps + 1, "one step, and none for picking it again");
+        pick_on_page(&mut h, "prefs:this_drawing:view_letters_reuse", "dialog:list:this_drawing_view_letters_reuse:never");
+        assert!(!open_drawing(&h).view_letters.reuse);
+        assert_eq!(h.app.session.undo.len(), steps + 2);
+        assert_eq!(h.app.preferences, prefs, "the preferences are untouched");
+
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        assert!(open_drawing(&h).view_letters.reuse);
+        assert!(h.widget("Give a deleted view's letter again").is_some(), "the column shows the undone choice");
+
+        pick_on_page(&mut h, "prefs:drawing_revision_numbering", "dialog:list:pref_drawing_revision_numbering:0");
+        pick_on_page(&mut h, "prefs:drawing_view_letters_reuse", "dialog:list:pref_drawing_view_letters_reuse:never");
+        let chosen = (h.app.preferences.drawing_revision_numbering, h.app.preferences.drawing_view_letters_reuse);
+        assert_eq!(chosen, (Some(Numbering { start: 0 }), Some(false)));
+        pick_on_page(&mut h, "prefs:drawing_view_letters_reuse", "dialog:list:pref_drawing_view_letters_reuse:template");
+        assert_eq!(h.app.preferences.drawing_view_letters_reuse, None, "From the template leaves it unset");
+        assert_eq!(h.app.session.undo.len(), steps + 1, "a preference is no undo step");
+        assert_eq!(open_drawing(&h).revisions.numbering, Numbering { start: 0 }, "and not the drawing's");
+    }
+
+    /// #32424: every New drawings preference on the Drawing page, all eleven, is kept between runs as
+    /// it was chosen.
+    #[test]
+    fn every_new_drawings_preference_is_kept_across_a_restart() {
+        let chosen = json!({
+            "default_projection": "first",
+            "drawing_font": "",
+            "drawing_language": "de",
+            "drawing_length_format": {"fractional_inch": {"denominator": 8}},
+            "drawing_line_group": "0.7",
+            "drawing_revision_numbering": {"start": 0},
+            "drawing_tangent_edges": "show",
+            "drawing_text_height": 7.0,
+            "drawing_units": "in",
+            "drawing_updates": "deferred",
+            "drawing_view_letters_reuse": false,
+        });
+        let mut h = crate::scenario::Harness::new();
+        h.call("ui.prefs", chosen.clone());
+        h.step(&json!({"restart": "close"})).unwrap();
+        let saved = serde_json::to_value(&h.app.preferences).unwrap();
+        for (key, value) in chosen.as_object().unwrap() {
+            assert_eq!(&saved[key], value, "{key}");
+        }
+    }
+
     /// #6474, #2742: Maya moves the camera with Alt and any button, HFSS with Alt or Shift+Alt and
     /// the left button. A plain left drag still selects, and HFSS leaves Ctrl+left to the drag
     /// from empty space every preset has, so a Ctrl+click on geometry still adds to the selection.
@@ -17066,6 +17218,11 @@ mod settings_search_tests {
     #[test]
     fn preferences_search_finds_the_length_format_and_tangent_edges_rows_on_the_drawing_page() {
         drawing_rows_are_found_once(&["ui.drawing_panel.length_format", "ui.drawing_panel.tangent"]);
+    }
+
+    #[test]
+    fn preferences_search_finds_the_revision_numbering_and_view_letters_rows_on_the_drawing_page() {
+        drawing_rows_are_found_once(&["ui.drawing_settings.revision_numbering", "ui.drawing_settings.view_letters"]);
     }
 
     #[test]
