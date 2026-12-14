@@ -565,9 +565,16 @@ pub fn curve_sample(app: &SolveApp, sketch: u64, index: usize, plane: &Plane, pr
         Ok(mut cache) => cache.curve(state, sketch, index, plane, proj, ppp),
         Err(_) => Arc::new(state.sketch(sketch).map_or_else(
             || SampledPath { parts: Vec::new(), quality: SamplingQuality::Invalid, vertex_count: 0 },
-            |ss| curve_with_budget(&ss.sketch, index, plane, proj, ppp, &mut SamplingBudget::new(4096, 65_536)),
+            |ss| sampled_once(&ss.sketch, index, plane, proj, ppp),
         )),
     }
+}
+
+/// Curve `index` of `sketch` sampled for the screen without the cache: [`curve_sample`]'s answer
+/// when the cache can't be had, and a drawing sheet's own sketch's (#19046), which no model world
+/// holds for the cache to key its samples by.
+pub(crate) fn sampled_once(sketch: &Sketch, index: usize, plane: &Plane, proj: &Proj, ppp: f32) -> SampledPath {
+    curve_with_budget(sketch, index, plane, proj, ppp, &mut SamplingBudget::new(4096, 65_536))
 }
 
 #[cfg(test)]

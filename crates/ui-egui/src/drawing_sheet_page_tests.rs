@@ -4113,6 +4113,98 @@ fn a_sheet_sketch_tool_snaps_to_the_sheet_sketch_only() {
     }
 }
 
+/// A sheet with its own sketch being edited in the Sheet view, holding the straight lines `lines`
+/// (paper millimetres, in curve order), and the sketch tool `tool` in hand.
+fn sheet_sketch_lines_with_tool(lines: &[[[f64; 2]; 2]], tool: &str) -> Harness {
+    let mut h = sheet_sketch_with_line_tool();
+    for line in lines {
+        h.app.run("sketch.line", json!({"points": line, "infer": false, "connect": false})).unwrap();
+    }
+    h.app.start(tool);
+    h.frames(2);
+    assert_eq!(h.app.tool.as_ref().map(|tool| tool.cmd), Some(tool));
+    assert_eq!(sheet_sketch(&h).curves.len(), lines.len());
+    h
+}
+
+/// A constraint tool picks the sheet's own sketch's curves on the paper, as it picks a model
+/// sketch's (#19046): a click on each of two lines makes them parallel, in one undo step, through
+/// the sheet sketch's own command, and the tool stays in hand for the next pair.
+#[test]
+fn a_constraint_between_two_sheet_sketch_lines_is_picked_on_the_paper() {
+    let lines = [[[100.0, 120.0], [160.0, 126.0]], [[100.0, 160.0], [160.0, 150.0]]];
+    let mut h = sheet_sketch_lines_with_tool(&lines, "sketch.constraint.parallel");
+    let undo = h.app.session.undo.len();
+    click_paper(&mut h, 130.0, 123.0);
+    assert_eq!(h.app.tool.as_ref().map(|tool| tool.picks.clone()), Some(vec![sheet_sketch(&h).curves[0].id.clone()]), "{:?}", h.app.status);
+    click_paper(&mut h, 130.0, 155.0);
+    let sketch = sheet_sketch(&h);
+    let parallel = sketch
+        .constraints
+        .iter()
+        .any(|c| matches!(c.kind, solidcraft_engine::sketch::ConstraintKind::Parallel { a, b } if (a.min(b), a.max(b)) == (0, 1)));
+    assert!(parallel, "{:?} {:?}", sketch.constraints, h.app.status);
+    let ((a0, a1), (b0, b1)) = (line_ends(&sketch, 0), line_ends(&sketch, 1));
+    let cross = (a1.x - a0.x) * (b1.y - b0.y) - (a1.y - a0.y) * (b1.x - b0.x);
+    assert!(cross.abs() < 1e-6 * a0.dist(a1) * b0.dist(b1), "the lines are parallel: {a0:?} {a1:?} {b0:?} {b1:?}");
+    assert_eq!(h.app.session.undo.len(), undo + 1, "in one undo step");
+    let tool = h.app.tool.as_ref().unwrap();
+    assert!(tool.cmd == "sketch.constraint.parallel" && tool.picks.is_empty(), "the tool waits for the next pair: {:?}", tool.picks);
+}
+
+/// Trim cuts the piece of a sheet sketch's curve that is clicked on the paper (#19046), as in a
+/// model sketch: of a line another crosses, the piece past the crossing goes, in one undo step.
+#[test]
+fn trim_cuts_a_sheet_sketch_line_at_its_crossing() {
+    let lines = [[[100.0, 120.0], [160.0, 120.0]], [[130.0, 100.0], [130.0, 140.0]]];
+    let mut h = sheet_sketch_lines_with_tool(&lines, "sketch.trim");
+    let undo = h.app.session.undo.len();
+    click_paper(&mut h, 150.0, 120.0);
+    let sketch = sheet_sketch(&h);
+    let along: Vec<(Vec2, Vec2)> = (0..sketch.curves.len())
+        .filter_map(|i| match sketch.shape(i) {
+            Some(solidcraft_engine::sketch::Shape::Line { a, b }) if (a.y - 120.0).abs() < 1e-3 && (b.y - 120.0).abs() < 1e-3 => Some((a, b)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(along.len(), 1, "{:?} {:?}", sketch.curves, h.app.status);
+    let (a, b) = along[0];
+    assert!((a.x.min(b.x) - 100.0).abs() < 1e-3 && (a.x.max(b.x) - 130.0).abs() < 1e-3, "the piece past the crossing is gone: {a:?} {b:?}");
+    assert_eq!(h.app.session.undo.len(), undo + 1, "in one undo step");
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(2);
+    let (a, b) = line_ends(&sheet_sketch(&h), 0);
+    assert!(near(a, Vec2::new(100.0, 120.0)) && near(b, Vec2::new(160.0, 120.0)), "Undo brings it back: {a:?} {b:?}");
+}
+
+/// A pick on the sheet's own sketch finds only that sketch (#19046): not the model the paper
+/// lies over, and not the drawing view the click is inside, which a click with no tool selects.
+#[test]
+fn a_pick_on_the_sheet_sketch_takes_neither_the_model_nor_a_view() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    // A plate as large as the paper, so the model lies under the click wherever the page puts it.
+    h.app.run("solid.box", json!({"length": 400, "width": 280, "height": 3})).unwrap();
+    let drawing = h.app.run("drawing.create", json!({})).unwrap();
+    let sheet = drawing["sheets"][0]["id"].clone();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    h.frames(2);
+    h.app.run("drawing.view.base", json!({"sheet": sheet, "position_mm": [130, 120], "scale": "1:5"})).unwrap();
+    settle(&mut h);
+    h.app.run("drawing.sketch.create", json!({"owner": sheet})).unwrap();
+    h.app.run("sketch.line", json!({"points": [[100, 120], [160, 120]], "infer": false})).unwrap();
+    h.frames(2);
+    h.app.start("sketch.constraint.coincident");
+    h.frames(2);
+    let selected = h.app.session.selection.clone();
+    let line = sheet_sketch(&h).curves[0].id.clone();
+    click_paper(&mut h, 115.0, 120.0);
+    let tool = h.app.tool.as_ref().unwrap();
+    assert_eq!(tool.picks, vec![line], "the sheet sketch's line, by its own id: {:?}", h.app.status);
+    assert_eq!(h.app.session.selection, selected, "nothing on the sheet is selected");
+    assert!(h.app.drawing_workspace.page.hover.is_none(), "nor shown as under the pointer");
+}
+
 /// A view's state is in words beside it: one whose settings changed says it needs an update until it
 /// is drawn again, and one with nothing to show says why.
 #[test]

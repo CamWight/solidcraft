@@ -2105,6 +2105,53 @@ fn sketch_tools_find_the_sheet_sketch_only_in_its_sheet_view() {
     assert!(crate::sketch_view::sheet_sketch_here(&app).is_none());
 }
 
+/// The pick tools tell the edited sketch's own curves and points by the id the picker's hits
+/// carry (#19046). In a model sketch that is its feature id, as before, and a click on each of two
+/// lines still makes them parallel. A sheet's own sketch is told by its own id, only while its
+/// Sheet view is painted, and a model sketch's hit is not one of its own.
+#[test]
+fn pick_tools_keep_to_the_edited_sketch_by_its_id() {
+    use crate::sketch_pick_scope::inside;
+    use crate::sketch_view::{edited_id, edited_id_here, sheet_edited_here};
+    use serde_json::json;
+    let hit =
+        |sketch: u64| crate::viewport::Hit::SketchCurve { sketch, id: "l1".into(), straight: true, point: cad_values::Vec3::ZERO, ink_frame: None };
+
+    let mut h = crate::scenario::Harness::new();
+    h.app.run("sketch.create", json!({"plane": "XY"})).unwrap();
+    h.app.run("sketch.line", json!({"points": [[0, 0], [40, 4]], "infer": false})).unwrap();
+    h.app.run("sketch.line", json!({"points": [[0, 20], [40, 30]], "infer": false, "connect": false})).unwrap();
+    h.call("ui.view", json!({"view": "top"}));
+    h.app.cam.distance = 160.0;
+    h.settle();
+    let model = h.app.session.active_sketch.unwrap();
+    assert_eq!(edited_id(&h.app), Some(model));
+    assert_eq!(edited_id_here(&h.app), crate::sketch_view::active_sketch(&h.app));
+    assert!(sheet_edited_here(&h.app).is_none());
+    assert!(inside(&h.app, &hit(model)) && !inside(&h.app, &hit(model.wrapping_add(1))));
+    let parallel = |h: &crate::scenario::Harness| {
+        let sketch = h.app.session.doc.sketch(model).unwrap();
+        sketch.constraints.iter().filter(|c| matches!(c.kind, solidcraft_engine::sketch::ConstraintKind::Parallel { .. })).count()
+    };
+    h.app.start("sketch.constraint.parallel");
+    for at in [[20.0, 2.0], [20.0, 25.0]] {
+        let screen = h.call("ui.at", json!({"sketch": at}))["result"].clone();
+        h.step(&json!({"click": screen})).unwrap();
+    }
+    assert_eq!(parallel(&h), 1, "{:?}", h.app.status);
+
+    let (mut app, _, sheet, tile) = sheet_sketch_app();
+    let made = app.run("drawing.sketch.create", json!({"owner": solidcraft_engine::doc::ids::encode(sheet)})).unwrap();
+    let sketch = solidcraft_engine::doc::ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    app.viewport.compass_view = Some(tile);
+    assert_eq!((edited_id(&app), edited_id_here(&app)), (Some(sketch), Some(sketch)));
+    assert_eq!(sheet_edited_here(&app).map(|edited| edited.id), Some(sketch));
+    assert!(inside(&app, &hit(sketch)) && !inside(&app, &hit(model)), "a model sketch's hit is not the sheet sketch's");
+    app.viewport.compass_view = Some(tile.wrapping_add(1));
+    assert_eq!((edited_id(&app), edited_id_here(&app)), (None, None), "not in another view");
+    assert!(sheet_edited_here(&app).is_none() && !inside(&app, &hit(sketch)));
+}
+
 #[test]
 fn starting_a_drawing_annotation_editor_finishes_the_sheet_sketch_before_its_form_opens() {
     use serde_json::json;

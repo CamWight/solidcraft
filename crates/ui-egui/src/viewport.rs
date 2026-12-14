@@ -6808,7 +6808,18 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
         }
         Some(moved)
     };
-    let sketches = if through { st.sketches.iter().map(|s| s.feature).collect() } else { visible_sketches(app) };
+    // A sheet's own sketch edited here is the one sketch on the paper the page shows (#19046): its
+    // points and curves are picked below as a model sketch's are, and nothing of the model is.
+    let paper = crate::sketch_view::sheet_edited_here(app);
+    let sketches = if paper.is_some() {
+        Vec::new()
+    } else if through {
+        st.sketches.iter().map(|s| s.feature).collect()
+    } else {
+        visible_sketches(app)
+    };
+    // The id the edited sketch's hits carry: the model sketch's, or the sheet's own sketch's.
+    let edited_sketch = crate::sketch_view::edited_id_here(app);
     let mut hits = Vec::new();
     let (o, d) = proj.ray(pos);
     // MID is an idle sketch selection target. Tools and dialogs keep their existing picks.
@@ -6878,11 +6889,11 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
             }
         }
     }
-    for ss in point_sketches.iter().filter_map(|sid| st.sketch(*sid)) {
+    for ss in point_sketches.iter().filter_map(|sid| st.sketch(*sid)).map(crate::sketch_view::Edited::model_sketch).chain(paper.clone()) {
         if move_points && ss.sketch.view.hide_points {
             continue;
         }
-        let sid = ss.feature;
+        let sid = ss.id;
         let shown = snapping.then(|| crate::dialogs::SnapPoints::of(&ss.sketch));
         let visible = solidcraft_engine::view::SketchPointVisibility::new(&ss.sketch);
         if dialog_accepts_3d_curve_points(app) && !ss.sketch.view.hide_points {
@@ -6890,7 +6901,7 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
                 if wire_nodes || (move_points && wire.fit.len() == 1) {
                     for (index, at) in wire.fit.iter().enumerate() {
                         if let Some(sp) = proj.to_screen(*at) {
-                            let dd = sp.distance(pos) - if crate::sketch_view::active_sketch(app) == Some(sid) { 2.0 } else { 0.0 };
+                            let dd = sp.distance(pos) - if edited_sketch == Some(sid) { 2.0 } else { 0.0 };
                             let rank = (dd, false);
                             if dd < 8.0 && best.wants(rank) {
                                 best.offer(rank, Hit::SketchPoint3d { sketch: sid, id: format!("{}:{index}", wire.id), at: *at });
@@ -6905,7 +6916,7 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
                     && let Some(&at) = wire.pts.first()
                     && let Some(sp) = proj.to_screen(at)
                 {
-                    let dd = sp.distance(pos) - if crate::sketch_view::active_sketch(app) == Some(sid) { 2.0 } else { 0.0 };
+                    let dd = sp.distance(pos) - if edited_sketch == Some(sid) { 2.0 } else { 0.0 };
                     let rank = (dd, false);
                     if dd < 8.0 && best.wants(rank) {
                         best.offer(rank, Hit::SketchPoint3d { sketch: sid, id: format!("{}:0", wire.id), at });
@@ -6913,7 +6924,7 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
                 }
             }
         }
-        let active = crate::sketch_view::active_sketch(app) == Some(sid);
+        let active = edited_sketch == Some(sid);
         let (_, selected_handles) =
             if active { shown_spline_handles(active_tool, &ss.sketch, &s.selection) } else { selected_spline_handles(&ss.sketch, &s.selection) };
         let locked_points = ss.sketch.locked_points();
@@ -6926,7 +6937,7 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
                 continue;
             }
             if let Some(sp) = proj.to_screen(ss.plane.to_world(p.pos)) {
-                let dd = sp.distance(pos) - if crate::sketch_view::active_sketch(app) == Some(sid) { 2.0 } else { 0.0 };
+                let dd = sp.distance(pos) - if edited_sketch == Some(sid) { 2.0 } else { 0.0 };
                 // On a distance tie, grab a movable point before the origin or a linked point.
                 let rank = (dd, prefer_free && locked);
                 let woken = app.viewport.woken_centre.as_ref().is_some_and(|(k, id)| *k == sid && *id == p.id);
@@ -6946,7 +6957,7 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
                 continue;
             }
             if let Some(sp) = proj.to_screen(ss.plane.to_world(mirror)) {
-                let dd = sp.distance(pos) - if crate::sketch_view::active_sketch(app) == Some(sid) { 2.0 } else { 0.0 };
+                let dd = sp.distance(pos) - if edited_sketch == Some(sid) { 2.0 } else { 0.0 };
                 let rank = (dd, prefer_free && locked_points.get(index).copied().unwrap_or(false));
                 if dd < 8.0 && best.wants(rank) {
                     best.offer(rank, Hit::SketchPoint { sketch: sid, id: point.id.clone(), at: mirror });
@@ -6991,8 +7002,9 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
             .collect(),
         _ => Vec::new(),
     };
-    let construction =
-        construction_points_in(&shown_session).into_iter().map(|(name, feature, point)| (Hit::ConstructionPoint { name, feature }, point, 8.0));
+    // The model's construction points aren't on the paper.
+    let construction = if paper.is_some() { Vec::new() } else { construction_points_in(&shown_session) };
+    let construction = construction.into_iter().map(|(name, feature, point)| (Hit::ConstructionPoint { name, feature }, point, 8.0));
     for (hit, point, reach) in construction.chain(rings) {
         if let Some(sp) = proj.to_screen(point) {
             let dd = sp.distance(pos);
@@ -7018,9 +7030,10 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
     let mut best_straight = Near::new(false).keeping(scope);
     // The nearest curve whatever its tier: a woken point wins only over a curve further off.
     let mut curve_near = f32::INFINITY;
-    for sid in sketches.clone().into_iter().filter(|_| !crate::render_workspace::active(app)) {
-        let Some(ss) = st.sketch(sid) else { continue };
-        let active = crate::sketch_view::active_sketch(app) == Some(sid);
+    let curve_sketches = sketches.iter().filter_map(|sid| st.sketch(*sid)).map(crate::sketch_view::Edited::model_sketch).chain(paper.clone());
+    for ss in curve_sketches.filter(|_| !crate::render_workspace::active(app)) {
+        let sid = ss.id;
+        let active = edited_sketch == Some(sid);
         let bonus = if active { 2.0 } else { 0.0 };
         let tier = |own: bool| u8::from(!(active && own));
         // Trim / Extend / Break edit free curves; projected edges under the same click should
@@ -7058,6 +7071,9 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
                 solidcraft_engine::view::spline_handle_display_line(&ss.sketch, i)
                     .map(|(a, b)| vec![vec![ss.plane.to_world(a), ss.plane.to_world(b)]])
                     .unwrap_or_default()
+            } else if let crate::sketch_view::Solved::Sheet(record) = &ss.sketch {
+                // No model world holds a sheet's own sketch for the display cache to key by.
+                crate::sketch_display::sampled_once(&record.sketch, i, &ss.plane, proj, app.viewport.pixels_per_point()).parts
             } else {
                 crate::sketch_display::curve_sample(app, sid, i, &ss.plane, proj).parts.clone()
             };
@@ -7123,6 +7139,10 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
         && !hits.iter().any(|h| matches!(h, Hit::SketchPoint { .. }))
     {
         hits.push(far);
+    }
+    // The paper has nothing of the model on it to pick: no ink, vertex, edge, axis, face or plane.
+    if paper.is_some() {
+        return Some(hits);
     }
     // A section hides the material on the side any plane's normal points at: nothing there is
     // picked, and where the cut crosses a body its cap hides what lies behind it (#6328), as

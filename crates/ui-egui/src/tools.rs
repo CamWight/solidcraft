@@ -337,12 +337,11 @@ const LINE_MIDDLE_PX: f32 = 8.0;
 /// The middle of the straight line among `hits` whose middle is within `radius` (screen pixels)
 /// of the cursor.
 fn midpoint_of(app: &SolveApp, proj: &Proj, hits: &[Hit], pos: Pos2, radius: f32) -> Option<(Vec2, String)> {
-    let sid = app.session.active_sketch?;
     let state = crate::open_meshing::session_world(&app.session);
-    let ss = state.sketch(sid)?;
+    let ss = crate::sketch_view::edited(app, &state)?;
     hits.iter().find_map(|hit| {
         let Hit::SketchCurve { sketch, id, straight: true, .. } = hit else { return None };
-        if *sketch != sid {
+        if *sketch != ss.id {
             return None;
         }
         let l = ss.sketch.curve_index(id)?;
@@ -353,10 +352,11 @@ fn midpoint_of(app: &SolveApp, proj: &Proj, hits: &[Hit], pos: Pos2, radius: f32
     })
 }
 
-/// The active sketch's closest point or curve under the cursor.
+/// The edited sketch's closest point or curve under the cursor.
 fn active_hit<'a>(hits: &'a [Hit], app: &SolveApp) -> Option<&'a Hit> {
+    let active = crate::sketch_view::edited_id(app);
     hits.iter().find(|hit| match hit {
-        Hit::SketchPoint { sketch, .. } | Hit::SketchCurve { sketch, .. } => Some(*sketch) == app.session.active_sketch,
+        Hit::SketchPoint { sketch, .. } | Hit::SketchCurve { sketch, .. } => Some(*sketch) == active,
         _ => false,
     })
 }
@@ -629,15 +629,13 @@ fn click(app: &mut SolveApp, proj: &Proj, pos: Pos2, shift: bool) {
                         // Horizontal and Vertical on their own say which way: no `mode` is sent.
                         Some(point) if axis_of_tool(tool.cmd).is_some() => {
                             let state = crate::open_meshing::session_world(&app.session);
-                            app.session
-                                .active_sketch
-                                .and_then(|sid| state.sketch(sid))
+                            crate::sketch_view::edited(app, &state)
                                 .and_then(|ss| point_line_points(&ss.sketch, &point, &id))
                                 .map(|points| json!({"points": points}))
                         }
                         Some(point) => {
                             let state = crate::open_meshing::session_world(&app.session);
-                            app.session.active_sketch.and_then(|sid| state.sketch(sid)).and_then(|ss| point_line_alignment(&ss.sketch, &point, &id))
+                            crate::sketch_view::edited(app, &state).and_then(|ss| point_line_alignment(&ss.sketch, &point, &id))
                         }
                     };
                     if let Some(params) = params
@@ -662,7 +660,7 @@ fn click(app: &mut SolveApp, proj: &Proj, pos: Pos2, shift: bool) {
             let mut hits = curve_operands(tool.cmd, crate::viewport::pick_with_tool(app, Some(&tool), proj, pos));
             // Another sketch's point is not one of this sketch's, whatever its id: it is
             // projected here when nothing of this sketch is picked (#25579).
-            let active = app.session.active_sketch;
+            let active = crate::sketch_view::edited_id(app);
             let foreign = |h: &Hit| matches!(h, Hit::SketchPoint { sketch, .. } if Some(*sketch) != active);
             let foreign_point = hits.iter().find(|h| foreign(h)).cloned();
             hits.retain(|h| !foreign(h));
@@ -1445,7 +1443,7 @@ pub(crate) fn pick_axis_from_browser(app: &mut SolveApp, name: &str) -> bool {
 /// The active sketch's point (`false`) or curve (`true`) under the cursor. Other sketches'
 /// entities are not this sketch's: they are projected first ([`project_pick`]).
 fn active_entity(app: &SolveApp, hits: &[Hit], cmd: &str) -> Option<(String, bool)> {
-    let active = app.session.active_sketch?;
+    let active = crate::sketch_view::edited_id(app)?;
     hits.iter().find_map(|h| match h {
         // A node of a drawn 3D curve of this sketch is one of its points (#29210). The viewport
         // names it `{wire}:{index}`; the commands read `{wire}.{index}`. Only a tool that takes
@@ -1579,12 +1577,13 @@ fn run_pick(app: &mut SolveApp, t: &Tool) -> bool {
             let params = {
                 let state = crate::open_meshing::session_world(&app.session);
                 let active = app.session.active_sketch;
+                let edited = crate::sketch_view::edited(app, &state);
                 let normal = |id: u64| state.sketch(id).map(|ss| ss.plane.normal());
                 // Another sketch's curve went in as its reference: its kind chooses the roles too,
                 // when the sketch lies parallel to this one. Seen at an angle its projection may be
                 // of another kind (a line square to this sketch projects to a point), so the pick
-                // then fits any role, as before.
-                solidcraft_engine::sketch_selection::symmetry_args_with(&k, active.and_then(|id| state.sketch(id)).map(|ss| &ss.sketch), &|id| {
+                // then fits any role, as before. A sheet's own sketch takes no other sketch's.
+                solidcraft_engine::sketch_selection::symmetry_args_with(&k, edited.as_ref().map(|ss| &*ss.sketch), &|id| {
                     let (n, m) = (normal(active?)?, normal(id)?);
                     let parallel = solidcraft_kernel::directions_aligned(n.into(), m.into(), 1.0 - 1e-12, true);
                     state.sketch(id).filter(|_| parallel).map(|ss| &ss.sketch)

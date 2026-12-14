@@ -2166,7 +2166,8 @@ pub fn on_click(app: &mut SolveApp, tool: &mut Tool, proj: &Proj, pos: Pos2) {
             }
         }
         Mode::CurveAt => {
-            let curve = active_sketch(app).and_then(|active| {
+            // The edited sketch's curve: a model sketch's or a sheet's own (#19046).
+            let curve = crate::sketch_view::edited_id(app).and_then(|active| {
                 hits.iter().find_map(|hit| match hit {
                     Hit::SketchCurve { sketch, id, point, .. } if *sketch == active => Some((active, id.clone(), *point)),
                     _ => None,

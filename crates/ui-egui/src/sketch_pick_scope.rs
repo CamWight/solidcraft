@@ -44,9 +44,10 @@ pub(crate) fn applies(app: &SolveApp, tool: Option<&crate::tools::Tool>) -> bool
 }
 
 /// Whether `hit` belongs to the sketch edited in this view: its own curves, points and profiles
-/// (projected ones included), or an origin axis that is its own x or y axis.
+/// (projected ones included), or an origin axis that is its own x or y axis. A sheet's own sketch
+/// is told by its own id, which its hits carry (#19046).
 pub(crate) fn inside(app: &SolveApp, hit: &Hit) -> bool {
-    let active = crate::sketch_view::active_sketch(app);
+    let active = crate::sketch_view::edited_id_here(app);
     match hit {
         Hit::SketchPoint { sketch, .. }
         | Hit::SketchPoint3d { sketch, .. }

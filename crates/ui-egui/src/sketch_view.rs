@@ -16,6 +16,7 @@ pub(crate) fn active_sketch(app: &SolveApp) -> Option<u64> {
 /// a model sketch as a world solved it, or a sheet's own sketch. One seam for both, so a tool
 /// works on whichever is open without knowing which. Its fields are named as a model sketch's
 /// solve names them.
+#[derive(Clone)]
 pub(crate) struct Edited<'w> {
     /// The plane the sketch's coordinates are on. A sheet's own sketch is in paper millimetres,
     /// the plane the page camera looks down on.
@@ -23,11 +24,15 @@ pub(crate) struct Edited<'w> {
     pub(crate) sketch: Solved<'w>,
     /// The model sketch's feature id, which the view's sketch hits carry; None for a sheet's own.
     pub(crate) model: Option<u64>,
+    /// The id the picker's hits on this sketch carry (`Hit::SketchCurve { sketch, .. }`): the model
+    /// sketch's feature id, or the sheet's own sketch's id.
+    pub(crate) id: u64,
 }
 
 /// A solved sketch: a model sketch's as its world holds it, or a sheet's own as its drawing stores
 /// it (every edit of a sheet sketch writes back its solve, `edit_sheet_sketch`, so a frame never
 /// solves it again).
+#[derive(Clone)]
 pub(crate) enum Solved<'w> {
     Model(&'w solidcraft_engine::sketch::Sketch),
     Sheet(std::sync::Arc<solidcraft_engine::doc::drawing::SheetSketch>),
@@ -45,12 +50,13 @@ impl std::ops::Deref for Solved<'_> {
 }
 
 impl<'w> Edited<'w> {
-    fn model_sketch(solved: &'w solidcraft_engine::doc::SolvedSketch) -> Self {
-        Edited { plane: solved.plane, sketch: Solved::Model(&solved.sketch), model: Some(solved.feature) }
+    pub(crate) fn model_sketch(solved: &'w solidcraft_engine::doc::SolvedSketch) -> Self {
+        Edited { plane: solved.plane, sketch: Solved::Model(&solved.sketch), model: Some(solved.feature), id: solved.feature }
     }
 
     fn sheet(record: std::sync::Arc<solidcraft_engine::doc::drawing::SheetSketch>) -> Self {
-        Edited { plane: cad_values::Plane::XY, sketch: Solved::Sheet(record), model: None }
+        let id = record.id;
+        Edited { plane: cad_values::Plane::XY, sketch: Solved::Sheet(record), model: None, id }
     }
 }
 
@@ -69,6 +75,34 @@ pub(crate) fn edited_here<'w>(app: &SolveApp, world: &'w solidcraft_engine::doc:
     match app.session.active_sketch {
         Some(_) => active_sketch(app).and_then(|sketch| world.sketch(sketch)).map(Edited::model_sketch),
         None => sheet_sketch_here(app).map(Edited::sheet),
+    }
+}
+
+/// The sheet's own sketch, when it is the sketch [`edited_here`] answers with: no model sketch is
+/// edited and the Sheet view that edits it is painted. The picker takes its points and curves
+/// from it, as from a model sketch's solve (#19046).
+pub(crate) fn sheet_edited_here(app: &SolveApp) -> Option<Edited<'static>> {
+    if app.session.active_sketch.is_some() {
+        return None;
+    }
+    sheet_sketch_here(app).map(Edited::sheet)
+}
+
+/// The id the picker's hits carry for the sketch [`edited`] finds: the model sketch's feature id,
+/// or the sheet's own sketch's id while its Sheet view is painted. The pick tools tell the edited
+/// sketch's own curves and points from anything else's by it.
+pub(crate) fn edited_id(app: &SolveApp) -> Option<u64> {
+    match app.session.active_sketch {
+        Some(sketch) => Some(sketch),
+        None => sheet_sketch_here(app).map(|record| record.id),
+    }
+}
+
+/// [`edited_id`], with a model sketch only in the view that edits it ([`active_sketch`]).
+pub(crate) fn edited_id_here(app: &SolveApp) -> Option<u64> {
+    match app.session.active_sketch {
+        Some(_) => active_sketch(app),
+        None => sheet_sketch_here(app).map(|record| record.id),
     }
 }
 

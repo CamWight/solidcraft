@@ -502,11 +502,14 @@ fn with_sheet_camera(app: &mut SolveApp, navigate: impl FnOnce(&mut SolveApp)) {
     app.drawing_workspace.page.cam = cam;
 }
 
-/// Whether a drawing tool (Line, Rectangle, Circle…) is in hand on the sheet's own sketch, edited
-/// in this Sheet view. The picking tools (constraints, Dimension, Trim) wait for the sheet sketch's
-/// own picks, a later part of #19046.
+/// Whether a sketch tool that works on paper is in hand on the sheet's own sketch, edited in this
+/// Sheet view: a drawing tool (Line, Rectangle, Circle…), a constraint that picks the sketch's
+/// points and curves (Coincident, Parallel, Horizontal…), or Trim (#19046). Dimension waits: its
+/// value box edits a model parameter, and a sheet dimension has none.
 fn sketch_tool_here(app: &SolveApp) -> bool {
-    app.tool.as_ref().is_some_and(|tool| matches!(tool.kind, crate::tools::Kind::Draw(_))) && crate::sketch_view::sheet_sketch_here(app).is_some()
+    use crate::tools::Kind;
+    app.tool.as_ref().is_some_and(|tool| matches!(tool.kind, Kind::Draw(_) | Kind::Pick(_) | Kind::HorizontalVertical) || tool.cmd == "sketch.trim")
+        && crate::sketch_view::sheet_sketch_here(app).is_some()
 }
 
 /// Runs the sketch tool in hand as the model view runs it (hover, click, preview, inference
@@ -865,7 +868,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     {
         crate::drawing_workspace::edit_in_place(app, hit.object, pointer);
     }
-    // A drawing tool of the sheet's own sketch draws here, as it draws in the model (#19046).
+    // A sketch tool of the sheet's own sketch draws and picks here, as it does in the model (#19046).
     let sketching = owns_tools && sketch_tool_here(app);
     if sketching {
         sketch_tool(app, ui, &painter, canvas, &response, hover_screen, size);
