@@ -220,10 +220,10 @@ reused when switching sheets.
 Each sketch drawn is also one of the scene's objects, beside the scene: its box
 is round its strokes where the sheet draws them, a view's through its view, and it
 is listed in its owner's paint band. So `drawing.scene` lists it and `drawing.check` says
-when it lies off the paper. `drawing.scene.hit` passes it over until the sheet page acts on
-a sketch, so a click on one still finds the view under it. Nathan's
-canvas/pointer host remains the integration seam that acts on a hit. This provider
-work does not accept a native or browser paper editor.
+when it lies off the paper. `drawing.scene.hit` and the sheet page find it only where one
+of its strokes passes within the band: there it wins over every box it lies in, and beside
+its strokes a click finds the view under it. A click selects it, and a double-click, the
+menu's Edit Sheet Sketch or its Browser row under its sheet opens it for editing.
 
 The record tests live in the existing `crates/doc/src/drawing_tests.rs`. Original
 fixtures cover a paper rectangle and stored expressions; deterministic ordering;

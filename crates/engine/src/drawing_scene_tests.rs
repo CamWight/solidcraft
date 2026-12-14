@@ -11883,3 +11883,114 @@ mod dropped_view_jobs {
         println!("| 41 bodies, front and top | {old} | {new} | {} | {} |", prepared[1], prepared[0]);
     }
 }
+
+/// [`hit_drawn`] on a scene made by hand (#19046): a sketch is under the point on its strokes, within
+/// the band, and there wins over the view and the fill whose boxes hold it; inside its box but off its
+/// strokes the view under it is. A solid fill is under the point inside its region, a hatch on its lines,
+/// never in a gap between them. A sketch or fill with no group in the scene, a point or band that isn't
+/// a finite number, and a band below 0 hit nothing of theirs.
+#[test]
+fn a_sheet_sketch_is_hit_on_its_strokes_and_a_fill_where_it_paints() {
+    let line = |a: [f64; 2], b: [f64; 2]| Seg2::Line { a: Vec2::from(a), b: Vec2::from(b) };
+    let stroke = |seg: Seg2| Item::Stroke { path: vec![seg], closed: false, width_mm: 0.25, pattern: None };
+    let square =
+        [line([60.0, 10.0], [90.0, 10.0]), line([90.0, 10.0], [90.0, 30.0]), line([90.0, 30.0], [60.0, 30.0]), line([60.0, 30.0], [60.0, 10.0])];
+    let groups = vec![
+        Group { object: 3, kind: ObjectKind::Fill, items: vec![stroke(line([10.0, 15.0], [30.0, 15.0])), stroke(line([10.0, 25.0], [30.0, 25.0]))] },
+        Group {
+            object: 4,
+            kind: ObjectKind::Fill,
+            items: vec![Item::Fill { region: Region2 { outer: Loop2 { segs: square.to_vec() }, holes: Vec::new() } }],
+        },
+        Group { object: 2, kind: ObjectKind::Sketch, items: vec![stroke(line([20.0, 40.0], [80.0, 60.0]))] },
+        Group { object: 5, kind: ObjectKind::Sketch, items: vec![stroke(line([60.0, 20.0], [90.0, 20.0]))] },
+        // A frame round more than the view: its box is the bigger, its line under the point the smaller.
+        Group {
+            object: 6,
+            kind: ObjectKind::Sketch,
+            items: vec![stroke(line([-50.0, 5.0], [150.0, 5.0])), stroke(line([150.0, 5.0], [150.0, 150.0]))],
+        },
+    ];
+    let scene = Scene::new(Vec2::new(420.0, 297.0), groups);
+    let objects = [
+        object_at(1, ObjectKind::View, [0.0, 0.0], [100.0, 100.0]),
+        object_at(3, ObjectKind::Fill, [10.0, 15.0], [30.0, 25.0]),
+        object_at(4, ObjectKind::Fill, [60.0, 10.0], [90.0, 30.0]),
+        object_at(2, ObjectKind::Sketch, [20.0, 40.0], [80.0, 60.0]),
+        object_at(5, ObjectKind::Sketch, [60.0, 20.0], [90.0, 20.0]),
+        object_at(6, ObjectKind::Sketch, [-50.0, 5.0], [150.0, 150.0]),
+    ];
+    let at = |x: f64, y: f64| Vec2::new(x, y);
+    let id = |scene: &Scene, p: Vec2, band: f64| hit_drawn(scene, &objects, p, band).map(|h| (h.object, h.kind));
+
+    assert_eq!(id(&scene, at(50.0, 50.0), 0.5), Some((2, ObjectKind::Sketch)), "on the line over the view");
+    assert_eq!(id(&scene, at(50.0, 50.4), 0.5), Some((2, ObjectKind::Sketch)), "within the band of it");
+    assert_eq!(id(&scene, at(50.0, 51.0), 0.5), Some((1, ObjectKind::View)), "past the band: the view under it");
+    assert_eq!(id(&scene, at(70.0, 45.0), 0.5), Some((1, ObjectKind::View)), "inside the sketch's box, off its line");
+    assert_eq!(id(&scene, at(75.0, 25.0), 0.5), Some((4, ObjectKind::Fill)), "inside the solid fill");
+    assert_eq!(id(&scene, at(75.0, 20.2), 0.5), Some((5, ObjectKind::Sketch)), "a line on the fill is the sketch's");
+    assert_eq!(id(&scene, at(40.0, 5.0), 0.5), Some((6, ObjectKind::Sketch)), "on a line of a sketch bigger than the view");
+    assert_eq!(id(&scene, at(40.0, 8.0), 0.5), Some((1, ObjectKind::View)), "beside it, inside both boxes");
+    assert_eq!(id(&scene, at(20.0, 15.3), 0.5), Some((3, ObjectKind::Fill)), "on a hatch line");
+    assert_eq!(id(&scene, at(20.0, 20.0), 0.5), Some((1, ObjectKind::View)), "a hatch's gap: the view under it");
+    assert_eq!(id(&scene, at(200.0, 200.0), 0.5), None);
+    // The box rule alone passes both over, as before.
+    assert_eq!(hit(&objects, at(50.0, 50.0), 0.5).map(|h| h.object), Some(1));
+    assert_eq!(hit(&objects, at(75.0, 25.0), 0.5).map(|h| h.object), Some(1));
+
+    let undrawn = Scene::new(Vec2::new(420.0, 297.0), Vec::new());
+    assert_eq!(id(&undrawn, at(50.0, 50.0), 0.5), Some((1, ObjectKind::View)), "a sketch not in the scene");
+    assert_eq!(id(&undrawn, at(75.0, 25.0), 0.5), Some((1, ObjectKind::View)), "nor a fill");
+    for (p, band) in [
+        (at(f64::NAN, 50.0), 0.5),
+        (at(50.0, f64::INFINITY), 0.5),
+        (at(f64::NEG_INFINITY, f64::NAN), 0.5),
+        (at(50.0, 50.0), f64::NAN),
+        (at(50.0, 50.0), f64::INFINITY),
+        (at(50.0, 50.0), -0.5),
+        (at(1e308, -1e308), 0.5),
+    ] {
+        assert_eq!(id(&scene, p, band), None, "{p:?} {band}");
+    }
+    assert_eq!(hit_drawn(&scene, &[], at(50.0, 50.0), 0.5), None);
+}
+
+/// A sheet sketch drawn over a view, on a real sheet (#19046): a click on its stroke picks the sketch,
+/// in the provider's scene and through `drawing.scene.hit`; inside its box but off its stroke, the view
+/// under it. A solid fill on the sheet is picked inside it, and its sketch's edge on it is the sketch's.
+#[test]
+fn a_click_on_a_sheet_sketchs_stroke_picks_it_and_beside_its_strokes_the_view_under_it() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let view_box = settled(&mut s, sheet).objects.iter().find(|o| o.object == front).unwrap().boundary_mm.unwrap();
+    let (a, c) = (view_box.min + Vec2::new(5.0, 2.0), view_box.max - Vec2::new(5.0, 2.0));
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(sheet)}));
+    let over = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    run(&mut s, "sketch.line", json!({"points":[[a.x,a.y],[c.x,c.y]],"infer":false}));
+    run(&mut s, "sketch.finish", json!({}));
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(sheet)}));
+    let edged = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0":[15,10],"p1":[55,30]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let boundary = run(&mut s, "drawing.fill.profiles", json!({"sketch":ids::encode(edged)}))["fill_profiles"]["boundaries"][0].clone();
+    let fill = w38d_create_fill(&mut s, edged, &boundary, json!({"kind":"solid"}));
+    let shown = settled(&mut s, sheet);
+    let band = 0.5;
+    let on_line = (a + c) * 0.5;
+    let off_line = Vec2::new(c.x - 5.0, a.y + 1.0);
+    let sketch_box = shown.objects.iter().find(|o| o.object == over).unwrap().bounds_mm;
+    assert!(sketch_box.contains(off_line) && view_box.contains(off_line), "{off_line:?} in {sketch_box:?} and {view_box:?}");
+    assert!(nearest_stroke(&cached_sketch_group(&shown.scene, over).items, off_line, band).is_none(), "off the stroke");
+    let kind = |k: ObjectKind| serde_json::to_value(k).unwrap();
+    for (p, object, k) in [
+        (on_line, over, ObjectKind::Sketch),
+        (off_line, front, ObjectKind::View),
+        (Vec2::new(35.0, 20.0), fill, ObjectKind::Fill),
+        (Vec2::new(15.2, 20.0), edged, ObjectKind::Sketch),
+    ] {
+        assert_eq!(hit_drawn(&shown.scene, &shown.objects, p, band).map(|h| (h.object, h.kind)), Some((object, k)), "{p:?}");
+        let asked = run(&mut s, "drawing.scene.hit", json!({"sheet":ids::encode(sheet),"point_mm":[p.x,p.y],"band_mm":band}));
+        assert_eq!((&asked["hit"]["object"], &asked["hit"]["kind"]), (&json!(ids::encode(object)), &kind(k)), "{p:?}: {asked}");
+    }
+    let nothing = run(&mut s, "drawing.scene.hit", json!({"sheet":ids::encode(sheet),"point_mm":[5.0,5.0],"band_mm":band}));
+    assert_eq!(nothing["hit"], Value::Null);
+}

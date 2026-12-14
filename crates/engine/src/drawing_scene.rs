@@ -58,8 +58,9 @@
 //! way, in view-local paper coordinates, until its next accepted frame; an inspect command reads
 //! the model as it is now instead (`drawing.auto_center_mark.inspect`'s `reason`).
 //!
-//! [`hit`] says which of a scene's objects is under a point of the sheet, the one rule for picking
-//! there: the sheet page's hover and `drawing.scene.hit`. [`fill_profile_at`] says which profile of a
+//! [`hit_drawn`] says which of a scene's objects is under a point of the sheet, the one rule for
+//! picking there: the sheet page's hover and `drawing.scene.hit`; [`hit`] is its boxes alone, for a
+//! drag that grabs a view or a dimension. [`fill_profile_at`] says which profile of a
 //! sheet sketch a fill picked at a point takes, from the sketch's profiles searched once.
 //!
 //! The provider's work comes in one order (`Next`): a view out of date, then dimensions, then the
@@ -521,24 +522,55 @@ pub struct Hit {
 
 /// The object of `objects`, in paint order, under `point_mm` on paper: of those whose box holds the
 /// point within `band_mm`, the smallest, then the topmost. A view's box is its boundary, so one that
-/// can't be drawn is still there; a dimension's is round its lines, a sketch's round its strokes and
-/// a fill's round its paint, where the sheet draws them. The sheet's border is never hit, and nor yet is a
-/// sketch or a fill: they are listed, but the sheet page doesn't act on a hit on one yet (#19046), so a
-/// hit there would hide the view under it from a click.
+/// can't be drawn is still there; a dimension's is round its lines. The sheet's border is never hit,
+/// and nor is a sketch or a fill: a box round a sketch's strokes would hide the view under it from
+/// every click inside it, so they are hit where they draw ([`hit_drawn`], the sheet page's rule).
 /// A point or a band that isn't a finite number, or a band below 0, hits nothing. One pass over the
 /// objects, cheap enough for every hover.
 pub fn hit(objects: &[SheetObject], point_mm: Vec2, band_mm: f64) -> Option<Hit> {
+    under(objects, point_mm, band_mm, |object, area| (!matches!(object.kind, ObjectKind::Sketch | ObjectKind::Fill)).then_some(area))
+}
+
+/// [`hit`] as the sheet page picks, and `drawing.scene.hit` answers: a sheet sketch and a fill are
+/// among what can be under the point too, where `scene` draws them. A sketch is under it where one of
+/// its strokes passes within `band_mm` ([`nearest_stroke`]'s exact distance), never just inside its
+/// box. A stroke under the point is the smallest thing there: it wins over every box it lies in, so a
+/// sketch drawn over a view takes a click on its lines and the view every click beside them, and of
+/// two strokes the one painted later wins (D17). A fill is under it inside what it paints: a solid
+/// fill's region, or within the band of a hatch's lines or inside its dots (the scene keeps a hatch's
+/// marks, not its region), and ranks by its box, as a region does. A sketch or fill whose group isn't
+/// in `scene` is under nothing.
+pub fn hit_drawn(scene: &Scene, objects: &[SheetObject], point_mm: Vec2, band_mm: f64) -> Option<Hit> {
+    let drawn = |object: &SheetObject| scene.groups.iter().find(|group| group.object == object.object && group.kind == object.kind);
+    under(objects, point_mm, band_mm, |object, area| match object.kind {
+        ObjectKind::Sketch => drawn(object).and_then(|group| nearest_stroke(&group.items, point_mm, band_mm)).map(|_| 0.0),
+        ObjectKind::Fill => drawn(object).filter(|group| paints_at(group, point_mm, band_mm)).map(|_| area),
+        _ => Some(area),
+    })
+}
+
+/// Whether fill `group` paints at `point_mm`: inside one of its regions (a solid fill's, a hatch's
+/// dots), or within `band_mm` of one of its strokes (a hatch's lines).
+fn paints_at(group: &Group, point_mm: Vec2, band_mm: f64) -> bool {
+    group.items.iter().any(|item| matches!(item, Item::Fill { region } if region.contains(point_mm)))
+        || nearest_stroke(&group.items, point_mm, band_mm).is_some()
+}
+
+/// The one pass [`hit`] and [`hit_drawn`] make: of the objects whose box holds `point_mm` within
+/// `band_mm`, those `size` says are under the point, with the size each ranks by (given its box's
+/// area), the smallest, then the topmost. The drawing border is never under it.
+fn under(objects: &[SheetObject], point_mm: Vec2, band_mm: f64, size: impl Fn(&SheetObject, f64) -> Option<f64>) -> Option<Hit> {
     if !point_mm.is_finite() || !band_mm.is_finite() || band_mm < 0.0 {
         return None;
     }
     let mut found: Option<(f64, Hit)> = None;
-    for object in objects.iter().filter(|o| !matches!(o.kind, ObjectKind::DrawingBorder | ObjectKind::Sketch | ObjectKind::Fill)) {
+    for object in objects.iter().filter(|o| o.kind != ObjectKind::DrawingBorder) {
         let b = object.boundary_mm.unwrap_or(object.bounds_mm);
         if !b.inflated(band_mm).contains(point_mm) {
             continue;
         }
-        let size = b.size();
-        let area = size.x * size.y;
+        let extent = b.size();
+        let Some(area) = size(object, extent.x * extent.y) else { continue };
         // `<=`: of two the same size, the one painted later is on top.
         if found.as_ref().is_none_or(|(smallest, _)| area <= *smallest) {
             let to_edge = [point_mm.x - b.min.x, b.max.x - point_mm.x, point_mm.y - b.min.y, b.max.y - point_mm.y];
@@ -2944,7 +2976,7 @@ impl Assembly {
     }
 
     /// Adds physical fill paint before sketch strokes, through the same whole-sheet admission. Each
-    /// fill drawn is a sheet object round its paint, so [`hit`] finds it (a fill is the sheet's:
+    /// fill drawn is a sheet object round its paint, so [`hit_drawn`] finds it (a fill is the sheet's:
     /// one on a view's sketch is refused).
     fn add_fills<F: Borrow<DrawnFill>>(&mut self, fills: impl Iterator<Item = (u64, F)>) {
         for (fill, drawn) in fills {
@@ -2968,7 +3000,7 @@ impl Assembly {
     /// they are, a view's through its view's frame and to its centre, as the view's dimensions go.
     /// A view's sketch whose view isn't in the scene is left out and says so. A view's sketch turns with
     /// its view, by `turn` of the view's id in degrees ([sketch::through]). Each sketch drawn is a sheet
-    /// object round its strokes where the sheet draws them, in its owner's band, so [`hit`] finds it.
+    /// object round its strokes where the sheet draws them, in its owner's band, so [`hit_drawn`] finds it.
     fn add_sketches<K: Borrow<DrawnSketch>>(&mut self, sketches: impl Iterator<Item = (u64, K)>, turn: impl Fn(u64) -> f64) {
         for (sketch, drawn) in sketches {
             let drawn = drawn.borrow();

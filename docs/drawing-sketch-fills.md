@@ -128,7 +128,7 @@ identities and retained regions survive reopen. Deleting a sheet with explicit
 
 The scene paints borders, views, fills and then sketch strokes. Each fill keeps
 its own object ID and `FILL` layer, and is one of the scene's objects, round its
-paint. `drawing.scene.hit` passes it over until the sheet page acts on a fill. Its `fills` status list is separate from the
+paint. `drawing.scene.hit` and the sheet page find it where it paints (inside a solid fill, on a hatch's lines or dots), and a double-click on it opens its sketch. Its `fills` status list is separate from the
 view and sketch lists. The provider shares region resolution for fills of the
 same sketch and expands one stale fill per step.
 
