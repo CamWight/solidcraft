@@ -104,6 +104,11 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
                 crate::drawing_workspace::start_projected(app, parent);
             }
         }
+        "drawing.sketch.edit" if item.params.is_some() => {
+            if let Some(sketch) = p.get("sketch").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
+                crate::sketch_view::edit_sheet_sketch(app, sketch, None);
+            }
+        }
         "ui.finishSketch" => app.finish_sketch(),
         "ui.cancelSketch" => app.cancel_sketch(),
         "ui.pasteInPlace" => drop(crate::edit_clipboard::paste_sketch(app, None, crate::edit_clipboard::SketchPaste::InPlace)),

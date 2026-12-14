@@ -3,48 +3,56 @@
     "help.drawing.sheet_sketch": "Start a sketch on the sheet shown, or on the drawing view selected on it. Draw lines and shapes that belong to the drawing, not to the model.",
     "sketch_sheet.dimension_value": "Sheet dimension",
     "sketch_sheet.dimension_value_hint": "In paper millimetres (degrees for an angle), whatever the design's units. It may use the design's parameters but never defines one.",
-    "sketch_sheet.view_not_drawn": "The drawing view this sketch is on isn't drawn yet. Its sketch tools work once the view is drawn."
+    "sketch_sheet.view_not_drawn": "The drawing view this sketch is on isn't drawn yet. Its sketch tools work once the view is drawn.",
+    "ui.drawing_browser_sketch": "Sketch {number}"
   },
   "ar": {
     "help.drawing.sheet_sketch": "ابدأ رسمًا على الورقة المعروضة، أو على مسقط الرسم المحدد عليها. ارسم خطوطًا وأشكالًا تخص الرسم، لا النموذج.",
     "sketch_sheet.dimension_value": "بُعد على الورقة",
     "sketch_sheet.dimension_value_hint": "بالمليمترات على الورق (وبالدرجات للزاوية)، أيًّا كانت وحدات التصميم. يمكن أن يستخدم معاملات التصميم، لكنه لا يعرّف معاملًا أبدًا.",
-    "sketch_sheet.view_not_drawn": "لم يُرسم بعدُ مسقط الرسم الذي يحمل هذا الرسم. تعمل أدوات الرسم عليه بعد رسم المسقط."
+    "sketch_sheet.view_not_drawn": "لم يُرسم بعدُ مسقط الرسم الذي يحمل هذا الرسم. تعمل أدوات الرسم عليه بعد رسم المسقط.",
+    "ui.drawing_browser_sketch": "رسم {number}"
   },
   "de": {
     "help.drawing.sheet_sketch": "Eine Skizze auf dem angezeigten Blatt oder auf der dort ausgewählten Zeichnungsansicht beginnen. Linien und Formen zeichnen, die zur Zeichnung gehören, nicht zum Modell.",
     "sketch_sheet.dimension_value": "Blattbemaßung",
     "sketch_sheet.dimension_value_hint": "In Papiermillimetern (Grad bei einem Winkel), unabhängig von den Einheiten der Konstruktion. Sie kann Parameter der Konstruktion verwenden, definiert aber nie einen.",
-    "sketch_sheet.view_not_drawn": "Die Zeichnungsansicht dieser Skizze ist noch nicht gezeichnet. Die Skizzenwerkzeuge funktionieren, sobald die Ansicht gezeichnet ist."
+    "sketch_sheet.view_not_drawn": "Die Zeichnungsansicht dieser Skizze ist noch nicht gezeichnet. Die Skizzenwerkzeuge funktionieren, sobald die Ansicht gezeichnet ist.",
+    "ui.drawing_browser_sketch": "Skizze {number}"
   },
   "he": {
     "help.drawing.sheet_sketch": "התחלת סקיצה בגיליון המוצג, או בתצוגת השרטוט שנבחרה בו. ציור קווים וצורות השייכים לשרטוט, לא למודל.",
     "sketch_sheet.dimension_value": "מידה בגיליון",
     "sketch_sheet.dimension_value_hint": "במילימטרים על הנייר (מעלות לזווית), ללא קשר ליחידות התכן. היא יכולה להשתמש בפרמטרים של התכן, אך לעולם אינה מגדירה פרמטר.",
-    "sketch_sheet.view_not_drawn": "תצוגת השרטוט של סקיצה זו עדיין לא צוירה. כלי הסקיצה יפעלו לאחר שהתצוגה תצויר."
+    "sketch_sheet.view_not_drawn": "תצוגת השרטוט של סקיצה זו עדיין לא צוירה. כלי הסקיצה יפעלו לאחר שהתצוגה תצויר.",
+    "ui.drawing_browser_sketch": "סקיצה {number}"
   },
   "ja": {
     "help.drawing.sheet_sketch": "表示中のシート、またはその上で選択した図面ビューでスケッチを開始します。モデルではなく図面に属する線や形状を描きます。",
     "sketch_sheet.dimension_value": "シート寸法",
     "sketch_sheet.dimension_value_hint": "設計の単位に関係なく、用紙上のミリメートル（角度は度）で指定します。設計のパラメータを使えますが、パラメータを定義することはありません。",
-    "sketch_sheet.view_not_drawn": "このスケッチがある図面ビューはまだ描画されていません。ビューが描画されると、スケッチツールが使えます。"
+    "sketch_sheet.view_not_drawn": "このスケッチがある図面ビューはまだ描画されていません。ビューが描画されると、スケッチツールが使えます。",
+    "ui.drawing_browser_sketch": "スケッチ {number}"
   },
   "ko": {
     "help.drawing.sheet_sketch": "표시된 시트 또는 그 위에서 선택한 도면 뷰에서 스케치를 시작합니다. 모델이 아닌 도면에 속하는 선과 도형을 그립니다.",
     "sketch_sheet.dimension_value": "시트 치수",
     "sketch_sheet.dimension_value_hint": "설계 단위와 관계없이 용지 밀리미터(각도는 도) 단위입니다. 설계의 매개변수를 사용할 수 있지만 매개변수를 정의하지는 않습니다.",
-    "sketch_sheet.view_not_drawn": "이 스케치가 있는 도면 뷰가 아직 그려지지 않았습니다. 뷰가 그려지면 스케치 도구를 사용할 수 있습니다."
+    "sketch_sheet.view_not_drawn": "이 스케치가 있는 도면 뷰가 아직 그려지지 않았습니다. 뷰가 그려지면 스케치 도구를 사용할 수 있습니다.",
+    "ui.drawing_browser_sketch": "스케치 {number}"
   },
   "vi": {
     "help.drawing.sheet_sketch": "Bắt đầu phác thảo trên tờ đang hiển thị, hoặc trên hình chiếu được chọn trên tờ đó. Vẽ các đường và hình thuộc về bản vẽ, không thuộc về mô hình.",
     "sketch_sheet.dimension_value": "Kích thước trên tờ",
     "sketch_sheet.dimension_value_hint": "Tính bằng milimét trên giấy (độ đối với góc), bất kể đơn vị của thiết kế. Có thể dùng các tham số của thiết kế nhưng không bao giờ định nghĩa tham số.",
-    "sketch_sheet.view_not_drawn": "Hình chiếu chứa phác thảo này chưa được vẽ. Các công cụ phác thảo sẽ hoạt động khi hình chiếu đã được vẽ."
+    "sketch_sheet.view_not_drawn": "Hình chiếu chứa phác thảo này chưa được vẽ. Các công cụ phác thảo sẽ hoạt động khi hình chiếu đã được vẽ.",
+    "ui.drawing_browser_sketch": "Phác thảo {number}"
   },
   "zh": {
     "help.drawing.sheet_sketch": "在显示的图纸上，或在其上选定的图纸视图上开始草图。绘制属于图纸而非模型的线条和形状。",
     "sketch_sheet.dimension_value": "图纸尺寸",
     "sketch_sheet.dimension_value_hint": "以图纸毫米（角度以度）为单位，与设计的单位无关。可以使用设计的参数，但不会定义参数。",
-    "sketch_sheet.view_not_drawn": "此草图所在的图纸视图尚未绘制。视图绘制完成后即可使用草图工具。"
+    "sketch_sheet.view_not_drawn": "此草图所在的图纸视图尚未绘制。视图绘制完成后即可使用草图工具。",
+    "ui.drawing_browser_sketch": "草图 {number}"
   }
 }

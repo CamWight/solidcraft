@@ -304,6 +304,8 @@ fn show_objects(app: &mut SolveApp, rows: &mut Rows<'_>, drawing: &Drawing, shee
 
     show_views(app, rows, drawing, sheet.id, key, eyes);
     let objects = drawing.on_sheet(sheet.id);
+    // A sketch of the sheet's format is locked with it, as its title block is: no row of its own.
+    let sketches = objects.sketches.into_iter().filter(|id| drawing.sheet_sketch(*id).is_some_and(|sketch| !sketch.format)).collect();
     for (kind, icon, ids) in [
         ("table", "drawing_edit_table", objects.tables),
         ("dimension", "dimension", objects.dimensions),
@@ -311,6 +313,7 @@ fn show_objects(app: &mut SolveApp, rows: &mut Rows<'_>, drawing: &Drawing, shee
         ("note", "", objects.notes),
         ("image", "", objects.images),
         ("revision_tag", "", objects.tags),
+        ("sketch", "sketch", sketches),
     ] {
         for (index, object) in ids.into_iter().enumerate() {
             let table_kind = (kind == "table").then(|| drawing.tables.by_id(object)).flatten().map(|table| &table.kind);
@@ -335,6 +338,10 @@ fn show_objects(app: &mut SolveApp, rows: &mut Rows<'_>, drawing: &Drawing, shee
             {
                 select_sheet(app, sheet.id);
                 edit_object(app, editor, object);
+            }
+            // A sketch's row opens it for editing, as its double-click on the sheet does.
+            if kind == "sketch" && hit.events.iter().any(|event| matches!(event, Event::Open(_))) {
+                crate::sketch_view::edit_sheet_sketch(app, object, None);
             }
         }
     }

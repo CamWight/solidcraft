@@ -5883,3 +5883,102 @@ fn the_dimension_key_in_a_sheet_sketch_starts_the_sketchs_dimension_tool() {
     assert_eq!(h.app.tool.as_ref().map(|tool| tool.cmd), Some("sketch.dimension"), "{:?}", h.app.status);
     crate::dim_view::cancel();
 }
+
+/// A plate's view at 1:5 round (130, 120) on the A3 sheet, 80 x 56 mm, and a closed sheet sketch of
+/// one line across it, from (100, 110) to (160, 130), every view drawn: the harness, the drawing's,
+/// the sketch's and the view's ids.
+fn sheet_sketch_over_a_view() -> (Harness, u64, u64, u64) {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 400, "width": 280, "height": 3})).unwrap();
+    let drawing = h.app.run("drawing.create", json!({})).unwrap();
+    let sheet = drawing["sheets"][0]["id"].clone();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    h.frames(2);
+    let made = h.app.run("drawing.view.base", json!({"sheet": sheet, "position_mm": [130, 120], "scale": "1:5"})).unwrap();
+    let view = solidcraft_engine::doc::ids::decode(made["view"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    let made = h.app.run("drawing.sketch.create", json!({"owner": sheet})).unwrap();
+    let sketch = solidcraft_engine::doc::ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    h.app.run("sketch.line", json!({"points": [[100, 110], [160, 130]], "infer": false})).unwrap();
+    h.app.run("sketch.finish", json!({})).unwrap();
+    settle(&mut h);
+    assert!(h.app.session.active_sheet_sketch.is_none(), "the sketch is closed");
+    let drawing = h.app.session.open_drawing.unwrap();
+    (h, drawing, sketch, view)
+}
+
+/// The sheet sketch open for editing, if one is.
+fn sketch_open(h: &Harness) -> Option<u64> {
+    h.app.session.active_sheet_sketch.as_ref().map(|entry| entry.sketch)
+}
+
+/// A double-click on a closed sheet sketch's line opens it for editing (#19046), with no notice to
+/// reopen it from; a double-click inside a fill opens the fill's sketch.
+#[test]
+fn a_double_click_on_a_closed_sheet_sketchs_line_opens_it_for_editing() {
+    let (mut h, _, sketch, _) = sheet_sketch_over_a_view();
+    h.step(&json!({"click": on_screen(130.0, 120.0), "double": true})).unwrap();
+    h.frames(3);
+    assert_eq!(sketch_open(&h), Some(sketch), "{:?}", h.app.status);
+    h.app.run("sketch.finish", json!({})).unwrap();
+
+    // A second sheet sketch on empty paper, a square filled solid.
+    let sheet = solidcraft_engine::doc::ids::encode(h.app.session.drawing("drawing.inspect").unwrap().sheets[0].id);
+    let made = h.app.run("drawing.sketch.create", json!({"owner": sheet})).unwrap();
+    h.app.run("sketch.rectangle.two_point", json!({"p0": [250, 200], "p1": [290, 230]})).unwrap();
+    h.app.run("sketch.finish", json!({})).unwrap();
+    let profiles = h.app.run("drawing.fill.profiles", json!({"sketch": made["sketch"]})).unwrap();
+    let boundary = profiles["fill_profiles"]["boundaries"][0].clone();
+    h.app.run("drawing.sketch.fill", json!({"sketch": made["sketch"], "boundary": boundary, "paint": {"kind": "solid"}})).unwrap();
+    settle(&mut h);
+    h.step(&json!({"click": on_screen(270.0, 215.0), "double": true})).unwrap();
+    h.frames(3);
+    let square = solidcraft_engine::doc::ids::decode(made["sketch"].as_str().unwrap());
+    assert_eq!(sketch_open(&h), square, "inside the fill: {:?}", h.app.status);
+}
+
+/// The right-click menu on a closed sheet sketch's line offers Edit Sheet Sketch, not the view's
+/// entries, and it opens the sketch for editing (#19046).
+#[test]
+fn the_menu_on_a_sheet_sketchs_line_edits_the_sketch() {
+    let (mut h, _, sketch, _) = sheet_sketch_over_a_view();
+    h.step(&json!({"click": on_screen(130.0, 120.0), "button": "right"})).unwrap();
+    h.frames(3);
+    let rows = menu_labels(&h);
+    assert_eq!(rows.first().map(String::as_str), Some("Edit Sheet Sketch"), "{rows:?}");
+    assert!(!rows.iter().any(|row| row == "Edit View"), "{rows:?}");
+    crate::context_menu::pick(&mut h.app, "Edit Sheet Sketch").unwrap();
+    h.frames(3);
+    assert_eq!(sketch_open(&h), Some(sketch), "{:?}", h.app.status);
+}
+
+/// A click on a sheet sketch's line selects the sketch; a click beside the line, inside the sketch's
+/// box and on the view under it, selects the view (#19046, D17).
+#[test]
+fn a_click_on_a_sheet_sketchs_line_selects_it_and_beside_it_the_view() {
+    let (mut h, drawing, sketch, view) = sheet_sketch_over_a_view();
+    h.step(&json!({"click": on_screen(130.0, 120.0)})).unwrap();
+    h.frames(2);
+    assert_eq!(h.app.session.selection, [Sel::Drawing { drawing, object: sketch }], "{:?}", h.app.status);
+    h.step(&json!({"click": on_screen(155.0, 113.0)})).unwrap();
+    h.frames(2);
+    assert_eq!(h.app.session.selection, [Sel::Drawing { drawing, object: view }]);
+    assert_eq!(sketch_open(&h), None, "a click opens nothing");
+}
+
+/// The sheet lists its sketch in the Browser (#19046): a click on the row selects it and a
+/// double-click opens it for editing.
+#[test]
+fn a_sheet_sketchs_browser_row_selects_and_opens_it() {
+    let (mut h, drawing, sketch, _) = sheet_sketch_over_a_view();
+    let id = solidcraft_engine::doc::ids::encode(sketch);
+    let row = crate::scenario::handles("drawing:browser:").into_iter().find(|(name, _)| name.ends_with(&format!(":sketch:{id}")));
+    let (_, at) = row.expect("the sketch's Browser row");
+    h.step(&json!({"click": [at.x, at.y]})).unwrap();
+    h.frames(3);
+    assert_eq!(h.app.session.selection, [Sel::Drawing { drawing, object: sketch }]);
+    h.step(&json!({"click": [at.x, at.y], "double": true})).unwrap();
+    h.frames(4);
+    assert_eq!(sketch_open(&h), Some(sketch), "{:?}", h.app.status);
+}

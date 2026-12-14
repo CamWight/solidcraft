@@ -8,7 +8,10 @@ use solidcraft_engine::{
     Sel,
     doc::{drawing::Drawing, ids::encode},
     drawing_scene::{self, BalloonState, SheetObject},
-    geom::{Aabb2, paper::ObjectKind},
+    geom::{
+        Aabb2,
+        paper::{ObjectKind, Scene},
+    },
 };
 use solidcraft_theme::Tokens;
 
@@ -281,7 +284,9 @@ pub(super) fn box_select(
             crate::tool_modifiers::selection_click(crate::tool_modifiers::Held::from_modifiers(mods), app.preferences.selection_shift_add_only);
         let items: Vec<Sel> = objects
             .iter()
-            .filter(|object| drawing.has_object(object.object))
+            // A sheet sketch and a fill are picked where they draw, not by a box round them, and Delete
+            // takes neither yet: a box leaves them out.
+            .filter(|object| drawing.has_object(object.object) && !matches!(object.kind, ObjectKind::Sketch | ObjectKind::Fill))
             .filter(|object| {
                 let r = at.rect(&object.boundary_mm.unwrap_or(object.bounds_mm));
                 bx.takes(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()])
@@ -303,6 +308,8 @@ pub(super) struct Canvas<'a> {
     pub response: &'a egui::Response,
     pub drawing: &'a Drawing,
     pub sheet: u64,
+    /// The sheet as drawn, where a click finds a sheet sketch's strokes and a fill's paint.
+    pub scene: &'a Scene,
     pub objects: &'a [SheetObject],
     /// The views drawn out of date ([`drawing_scene::SheetView::stale`]).
     pub stale: &'a [u64],
@@ -410,9 +417,9 @@ impl Canvas<'_> {
             let only = sole_selected_balloon(app, self.drawing);
             let hit = hover
                 .and_then(|point| {
-                    balloon_tip_at(self.balloons, only, point, self.at)
-                        .map(|(id, _)| id)
-                        .or_else(|| drawing_scene::hit(self.objects, self.at.paper(point), HOVER_BAND / self.at.scale).map(|hit| hit.object))
+                    balloon_tip_at(self.balloons, only, point, self.at).map(|(id, _)| id).or_else(|| {
+                        drawing_scene::hit_drawn(self.scene, self.objects, self.at.paper(point), HOVER_BAND / self.at.scale).map(|hit| hit.object)
+                    })
                 })
                 .filter(|object| self.drawing.has_object(*object));
             crate::viewport::select(app, hit.map(|object| pick(self.drawing.id, object)), add, toggle);

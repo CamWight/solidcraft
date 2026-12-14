@@ -1230,6 +1230,9 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
             v.push(act("ui.drawingEdit", "Edit Text", "edit").with(object));
         } else if drawing.notes.by_id(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit Note", "edit").with(object));
+        } else if let Some(sketch) = crate::sketch_view::sketch_opened_by(drawing, *one) {
+            // A sheet sketch, or a fill, opens its sketch, as its double-click does.
+            v.push(cmd(app, "drawing.sketch.edit", "Edit Sheet Sketch").with(json!({"sketch": encode(sketch)})));
         } else if drawing.balloons.by_id(*one).is_some_and(|b| b.tip.is_some()) {
             let mut item = cmd(app, "drawing.balloon.edit", tr!(app, "ui.drawing_balloon.reset_arrow_tip"))
                 .with(json!({"balloon": encode(*one), "set": {"tip": null}}));

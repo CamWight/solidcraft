@@ -478,6 +478,23 @@ pub(crate) fn reopen_finished(app: &mut SolveApp, event: solidcraft_engine::Sket
     }
 }
 
+/// The sheet sketch a pick of `object` on a sheet opens: a sketch itself, or a fill its sketch. A
+/// sketch of the sheet's format opens nothing: it is locked with the format.
+pub(crate) fn sketch_opened_by(drawing: &solidcraft_engine::doc::drawing::Drawing, object: u64) -> Option<u64> {
+    let sketch = drawing.sheet_fill(object).map_or(object, |fill| fill.sketch);
+    drawing.sheet_sketch(sketch).filter(|record| !record.format).map(|record| record.id)
+}
+
+/// Opens sheet sketch `sketch` for editing from the sheet (its double-click, menu entry and Browser
+/// row), in Sheet view `view` when one hosts the page, else as `drawing.sketch.edit` chooses one.
+/// A refusal is shown on the status line.
+pub(crate) fn edit_sheet_sketch(app: &mut SolveApp, sketch: u64, view: Option<u64>) {
+    let params = serde_json::json!({"sketch": solidcraft_engine::doc::ids::encode(sketch), "view": view});
+    if let Err(error) = app.run("drawing.sketch.edit", params) {
+        app.set_status(error, true);
+    }
+}
+
 /// Cache-only work has no command authorization or editor/history side effects.
 pub(crate) struct ModelRefresh {
     pub(crate) started: f64,
