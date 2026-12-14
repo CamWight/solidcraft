@@ -908,8 +908,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         || placing_dimension
         || gdt_clicks
         || (owns_tools && crate::drawing_workspace::placing_detail(app));
-    // With a sketch tool in hand a click draws: nothing on the sheet is picked, dragged or opened.
-    // The right-click stays the sheet's (below) until its behaviour with a sketch tool is agreed.
+    // With a sketch tool in hand a click draws: nothing on the sheet is picked, dragged or opened,
+    // and a right-click works as in a model sketch (below).
     let tool_in_hand = placing || sketching;
     view_tools::Canvas {
         interactive: owns_tools,
@@ -940,8 +940,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     app.drawing_workspace.page.hover =
         hovered_object.filter(|object| drawing.has_object(*object)).map(|object| solidcraft_engine::Sel::Drawing { drawing: drawing.id, object });
     app.drawing_workspace.page.drawn_at = Some((sheet, at));
-    // A right-click, as in the model and a sketch: it finishes the tool in hand, or else opens the
-    // menu on what is under the pointer.
+    // A right-click, as in the model and a sketch: it finishes the tool in hand (a sketch tool's as
+    // the model's sketch does, Cam's choice on #19047), or else opens the menu on what is under the
+    // pointer.
     if owns_tools
         && response.secondary_clicked()
         && !crate::mouse_gesture::took_press(app)
@@ -949,6 +950,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     {
         if placing {
             crate::drawing_workspace::close_panel(app);
+        } else if sketching && crate::tools::right_click(app) {
+            // The chain ended, or the tool was put down: no menu while a sketch tool is in hand.
         } else {
             let held = crate::tool_modifiers::Held::from_modifiers(ui.input(|input| input.modifiers));
             crate::context_menu::open(app, point, held);

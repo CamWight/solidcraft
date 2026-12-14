@@ -1643,6 +1643,20 @@ pub(crate) fn placing_radial_switch(app: &SolveApp) -> Option<bool> {
     crate::dim_view::placing_radial(app).or_else(|| app.tool.as_ref().and_then(crate::sketch_dims::radial_box))
 }
 
+/// A right-click with a sketch tool in hand, on every canvas that draws a sketch (the model's and a
+/// sheet's, #19046): it ends the chain, and the next puts the tool down ([`finish`]), unless the tool
+/// keeps it ([`crate::sketch_tools::keep_on_right_click`]). False with no tool in hand, when the
+/// canvas's own menu is the caller's.
+pub(crate) fn right_click(app: &mut SolveApp) -> bool {
+    if app.tool.is_none() {
+        return false;
+    }
+    if !crate::sketch_tools::keep_on_right_click(app) {
+        finish(app);
+    }
+    true
+}
+
 /// Right click / Esc: end the current chain (line) or cancel the tool.
 pub fn finish(app: &mut SolveApp) {
     crate::dim_view::cancel();

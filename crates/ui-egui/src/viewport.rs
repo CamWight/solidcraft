@@ -12716,10 +12716,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
                 // menu, with Switch to Radius / Diameter at its top (`context_menu::viewport_items`);
                 // the tool and the shape stay.
                 crate::context_menu::open(app, p, held_mods);
-            } else if app.tool.is_some() {
-                if !crate::sketch_tools::keep_on_right_click(app) {
-                    crate::tools::finish(app);
-                }
+            } else if crate::tools::right_click(app) {
+                // A tool in hand: its chain ends, or it is put down.
             } else if app.dialog.is_none() {
                 if crate::sketch_tools::detach_simulated_at(app, p) {
                     // Right-clicking a simulated break-off glyph detaches the curve endpoint immediately.

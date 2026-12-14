@@ -6004,3 +6004,31 @@ fn a_click_on_a_format_line_over_a_view_selects_the_view() {
     h.frames(3);
     assert_eq!(sketch_open(&h), None, "the format's sketch doesn't open");
 }
+
+/// On a sheet, with a sketch tool in hand, a right-click works as in a model sketch (#19046, Cam's
+/// choice on #19047): the first ends the line chain and keeps the tool, the next puts the tool down,
+/// and the sheet's menu never opens while the tool is in hand.
+#[test]
+fn a_right_click_with_a_sheet_sketch_tool_ends_the_chain_then_puts_the_tool_down() {
+    let mut h = sheet_sketch_lines_with_tool(&[], "sketch.line");
+    let right_click = |h: &mut Harness| {
+        h.step(&json!({"click": on_screen(200.0, 150.0), "button": "right"})).unwrap();
+        h.frames(2);
+    };
+    click_paper(&mut h, 100.0, 120.0);
+    click_paper(&mut h, 160.0, 120.0);
+    assert_eq!(sheet_sketch(&h).curves.len(), 1, "{:?}", h.app.status);
+    assert!(h.app.tool.as_ref().is_some_and(|tool| !tool.pts.is_empty()), "a chain under way");
+
+    right_click(&mut h);
+    assert_eq!(h.app.tool.as_ref().map(|tool| (tool.cmd, tool.pts.is_empty())), Some(("sketch.line", true)), "the chain ends");
+    assert!(menu_labels(&h).is_empty(), "no sheet menu: {:?}", menu_labels(&h));
+    click_paper(&mut h, 220.0, 180.0);
+    assert_eq!(sheet_sketch(&h).curves.len(), 1, "a click after it starts a new chain, joined to nothing");
+
+    right_click(&mut h);
+    right_click(&mut h);
+    assert_eq!(h.app.tool.as_ref().map(|tool| tool.cmd), None, "the tool is put down");
+    assert!(menu_labels(&h).is_empty(), "the right-click that put it down opens no menu: {:?}", menu_labels(&h));
+    assert_eq!(sheet_sketch(&h).curves.len(), 1, "the line drawn stays");
+}
