@@ -616,6 +616,24 @@ saving/reopening, drawing-local undo/redo, and atomic invalid/foreign
 refusals. This is a command/store increment; it does **not** claim an
 interactive desktop/browser sheet editor or full repository CI.
 
+### #19046: changing a placed sheet dimension's value
+
+`sketch.dimension_value {dimension, value}` changes a driving sheet dimension
+placed earlier. `dimension` is its constraint id, as `sketch.dimension` reports
+it in `created.dimensions`. The new value is read as placing reads it: paper
+millimetres or degrees, an expression that may read the design source's
+parameters but never defines one. It replaces the dimension's own expression,
+and the sheet sketch is solved again from where it was. The dimension keeps its
+id and its text place. One command is one drawing undo step, and nothing in the
+model changes.
+
+Placing and changing read a sheet value through one rule. A non-finite value, a
+negative length, a length over 5e9 mm or an angle past one full turn is refused
+before the solver: a sheet dimension is never flipped to the other side. A
+reference (driven) dimension has no value and is refused, and so is a value the
+sketch cannot reach. In a model sketch a dimension's value is its parameter, so
+the command refuses and names the parameter for `parameters.change`.
+
 
 ### W38a R17: shared 2D command coverage on a paper-owned sketch
 

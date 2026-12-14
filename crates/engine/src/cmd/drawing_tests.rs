@@ -4325,6 +4325,165 @@ fn sheet_reviewer_driving_dimension_rejects_invalid_inputs_without_publication()
     }
 }
 
+/// The length of sheet line `id` in drawing `drawing`'s sketch `sketch`, in paper mm.
+fn sheet_line_length(s: &Session, drawing: u64, sketch: u64, id: &str) -> f64 {
+    let sk = &s.doc.drawing(drawing).unwrap().sheet_sketch(sketch).unwrap().sketch;
+    let solidcraft_sketch::CurveKind::Line { a, b } = sk.curves.get(sk.curve_index(id).unwrap()).unwrap().kind else {
+        panic!("`{id}` is not a line")
+    };
+    sk.point(a).unwrap().dist(sk.point(b).unwrap())
+}
+
+/// #19046: a driving dimension on a sheet's own sketch drives its line, and the Dimension tool's
+/// value box changes it later with `sketch.dimension_value`: the same constraint, its own new
+/// expression, the sheet sketch solved again, in one drawing undo step and with no model change.
+#[test]
+fn a_sheet_dimension_drives_its_line_and_a_new_value_solves_again_in_one_undo_step() {
+    let (mut s, drawing, sketch, made) = sheet_editor();
+    s.doc_mut().set_param("Inset", "1", Some("in"), None).unwrap();
+    run(&mut s, "sketch.line", json!({"points": [[10, 20], [50, 20]], "ids": ["sized_line"]}));
+    let placed = run(&mut s, "sketch.dimension", json!({"entities": ["sized_line"], "value": 30}));
+    assert!((sheet_line_length(&s, drawing, sketch, "sized_line") - 30.0).abs() < 1e-6, "placing drives the line: {placed}");
+    let id = placed["created"]["dimensions"][0].as_str().unwrap().to_string();
+    let placed_sketch = s.doc.drawing(drawing).unwrap().sheet_sketch(sketch).unwrap().sketch.clone();
+    let source = s.doc.clone();
+    let model = s.model.state();
+    let (steps, evals) = (s.undo.len(), s.evaluations);
+
+    let changed = run(&mut s, "sketch.dimension_value", json!({"sketch": made["sketch"], "dimension": id, "value": "45 mm"}));
+    assert_eq!(changed["dimension"], id);
+    assert_eq!(changed["expression"], "45 mm");
+    assert_eq!(changed["unit"], "mm");
+    assert!((changed["measured"].as_f64().unwrap() - 45.0).abs() < 1e-5, "{changed}");
+    assert!((sheet_line_length(&s, drawing, sketch, "sized_line") - 45.0).abs() < 1e-6, "the sheet sketch is solved again");
+    let after = s.doc.drawing(drawing).unwrap().sheet_sketch(sketch).unwrap().sketch.clone();
+    assert_eq!(after.constraints.len(), placed_sketch.constraints.len(), "the same dimension, not a second one");
+    let dimension = after.constraints.iter().find(|c| c.id == id).unwrap();
+    assert!(!dimension.driven);
+    assert_eq!(dimension.param.as_deref(), Some("45 mm"), "the dimension keeps its own expression");
+    assert_eq!((s.undo.len(), s.undo.last().unwrap().part), (steps + 1, Some(drawing)));
+    assert_eq!((&s.doc.features, &s.doc.params), (&source.features, &source.params));
+    assert!(Arc::ptr_eq(&s.model.state(), &model));
+    assert_eq!(s.evaluations, evals);
+
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc.drawing(drawing).unwrap().sheet_sketch(sketch).unwrap().sketch, placed_sketch);
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(s.doc.drawing(drawing).unwrap().sheet_sketch(sketch).unwrap().sketch, after);
+    let reopened = solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap();
+    assert_eq!(reopened.drawing(drawing).unwrap().sheet_sketch(sketch).unwrap().sketch, after);
+
+    // A new value may read the design source's parameters, as placing does: 1 in + 5 mm.
+    let read = run(&mut s, "sketch.dimension_value", json!({"dimension": id, "value": "Inset + 5"}));
+    assert!((read["measured"].as_f64().unwrap() - 30.4).abs() < 1e-5, "{read}");
+    assert!((sheet_line_length(&s, drawing, sketch, "sized_line") - 30.4).abs() < 1e-6);
+    assert_eq!((&s.doc.features, &s.doc.params), (&source.features, &source.params));
+    assert_eq!(s.undo.len(), steps + 2);
+}
+
+/// #19046: what `sketch.dimension_value` can't use is refused with its reason, never a panic,
+/// and changes nothing: the design, the model, the edit and the history stay as they were.
+#[test]
+fn a_sheet_dimension_value_refuses_hostile_values_references_and_foreign_targets_atomically() {
+    let (mut s, drawing, sketch, made) = sheet_editor();
+    s.doc_mut().set_param("Turn", "90", Some("deg"), None).unwrap();
+    run(&mut s, "sketch.line", json!({"points": [[10, 20], [50, 20]], "ids": ["sized_line"], "connect": false}));
+    run(&mut s, "sketch.line", json!({"points": [[10, 60], [70, 60]], "ids": ["measured_line"], "connect": false}));
+    let driving = run(&mut s, "sketch.dimension", json!({"entities": ["sized_line"], "value": 30}))["created"]["dimensions"][0].clone();
+    let reference = run(&mut s, "sketch.dimension", json!({"entities": ["measured_line"], "driven": true}))["created"]["dimensions"][0].clone();
+    assert!(driving.is_string() && reference.is_string());
+    let before = s.doc.clone();
+    let model = s.model.state();
+    let entry = s.active_sheet_sketch.clone();
+    let history = (s.undo.len(), s.redo.len(), s.evaluations);
+    let bell = "5\u{7}".to_string();
+    let unchanged = |s: &Session, why: &str| {
+        assert!(Arc::ptr_eq(&s.doc, &before), "changed the design on {why}");
+        assert!(Arc::ptr_eq(&s.model.state(), &model), "evaluated the model on {why}");
+        assert_eq!(s.active_sheet_sketch, entry, "{why}");
+        assert_eq!((s.undo.len(), s.redo.len(), s.evaluations), history, "{why}");
+        assert_eq!(s.open_drawing, Some(drawing), "{why}");
+    };
+    for (args, says) in [
+        // Not a finite, unflipped size the sheet sketch can hold.
+        (json!({"dimension": driving, "value": -5}), "sheet dimension takes"),
+        (json!({"dimension": driving, "value": "-5 mm"}), "sheet dimension takes"),
+        (json!({"dimension": driving, "value": "10000000000"}), "sheet dimension takes"),
+        (json!({"dimension": driving, "value": "1e400"}), ""),
+        (json!({"dimension": driving, "value": "0 / 0"}), ""),
+        (json!({"dimension": driving, "value": "NaN"}), ""),
+        (json!({"dimension": driving, "value": 1e300}), ""),
+        // Not a paper value at all.
+        (json!({"dimension": driving, "value": "Width = 20"}), "cannot define"),
+        (json!({"dimension": driving, "value": "Missing + 2"}), ""),
+        (json!({"dimension": driving, "value": "Turn"}), ""),
+        (json!({"dimension": driving, "value": bell}), "no controls"),
+        (json!({"dimension": driving, "value": "1".repeat(4097)}), ""),
+        (json!({"dimension": driving, "value": "  "}), ""),
+        (json!({"dimension": driving, "value": true}), ""),
+        (json!({"dimension": driving, "value": null}), ""),
+        (json!({"dimension": driving, "value": ["30"]}), ""),
+        (json!({"dimension": driving}), ""),
+        // Not a dimension with a value to change.
+        (json!({"dimension": reference, "value": 20}), "reference"),
+        (json!({"dimension": "sized_line", "value": 20}), "no dimension"),
+        (json!({"dimension": "missing", "value": 20}), "no dimension"),
+        (json!({"dimension": 7, "value": 20}), ""),
+        (json!({"value": 20}), ""),
+        // Not the sheet sketch being edited.
+        (json!({"sketch": ids::encode(drawing), "dimension": driving, "value": 20}), ""),
+        (json!({"sketch": -1, "dimension": driving, "value": 20}), ""),
+        (json!({"sketch": made["drawing"], "dimension": driving, "value": 20}), ""),
+    ] {
+        let e = refused(&mut s, "sketch.dimension_value", args.clone());
+        assert!(e.contains(says), "{args}: {e}");
+        unchanged(&s, &args.to_string());
+    }
+    // Every hostile value on every key, and as the whole parameter object: no panic, and the
+    // drawing keeps its rules whether the call was refused or (for a value it can take) ran.
+    let mut internal = Vec::new();
+    for value in crate::tests::hostile_values() {
+        let keyed = ["dimension", "value", "sketch"].iter().map(|key| json!({ *key: value.clone() }));
+        for p in keyed.chain([json!({"dimension": driving, "value": value.clone()}), json!({"dimension": value.clone(), "value": 20}), value.clone()])
+        {
+            let mut copy = s.scratch();
+            if let Err(crate::EngineError::Internal(_, msg)) = copy.execute("sketch.dimension_value", &p) {
+                internal.push(format!("{p}: {msg}"));
+            }
+            copy.doc.drawings.iter().for_each(|d| d.validate().unwrap());
+        }
+    }
+    assert!(internal.is_empty(), "sketch.dimension_value panicked:\n{}", internal.join("\n"));
+    let spec = find_command("sketch.dimension_value").unwrap();
+    assert!(spec.contract.is_some() && spec.output.is_some());
+    assert_eq!(s.doc.drawing(drawing).unwrap().sheet_sketch(sketch).unwrap().sketch.constraints.len(), 2);
+}
+
+/// #19046: a model sketch's dimension is its parameter. `sketch.dimension_value` refuses it,
+/// naming the parameter, and changes nothing; `parameters.change` still sizes it as before.
+#[test]
+fn a_model_sketch_dimension_keeps_its_parameter_and_the_sheet_command_refuses_it() {
+    let mut s = Session::default();
+    run(&mut s, "sketch.create", json!({"plane": "XY"}));
+    let sketch = s.active_sketch.unwrap();
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [40, 0]], "ids": ["l1"]}));
+    let placed = run(&mut s, "sketch.dimension", json!({"entities": ["l1"], "value": 20}));
+    let param = placed["param"].as_str().unwrap().to_string();
+    let id = placed["created"]["dimensions"][0].as_str().unwrap().to_string();
+    let before = s.doc.clone();
+    let history = (s.undo.len(), s.redo.len());
+    let e = refused(&mut s, "sketch.dimension_value", json!({"dimension": id, "value": 30}));
+    assert!(e.contains(&format!("`{param}`")) && e.contains("parameters.change"), "{e}");
+    assert!(Arc::ptr_eq(&s.doc, &before), "a refused model call changes nothing");
+    assert_eq!((s.undo.len(), s.redo.len()), history);
+
+    run(&mut s, "parameters.change", json!({"name": param, "expression": "30 mm"}));
+    let sk = crate::cmd::sketch_store::read(&s.doc, sketch).unwrap();
+    let c = sk.constraints.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(c.param.as_deref(), Some(param.as_str()), "the model dimension still names its parameter");
+    assert!((solidcraft_sketch::measure_dimension(sk, &c.kind).unwrap() - 30.0).abs() < 1e-6);
+}
+
 /// W38a R17: the existing 2D edit commands are paper-owned transactions, not model edits.
 #[test]
 fn sheet_batch_move_scale_break_trim_and_drag_publish_only_the_selected_drawing() {

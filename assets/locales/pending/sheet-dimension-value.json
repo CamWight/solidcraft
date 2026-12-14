@@ -1,0 +1,26 @@
+{
+  "en": {
+    "cmd.sketch.dimension_value": "Change Dimension Value"
+  },
+  "ar": {
+    "cmd.sketch.dimension_value": "تغيير قيمة البُعد"
+  },
+  "de": {
+    "cmd.sketch.dimension_value": "Maßwert ändern"
+  },
+  "he": {
+    "cmd.sketch.dimension_value": "שינוי ערך מידה"
+  },
+  "ja": {
+    "cmd.sketch.dimension_value": "寸法値を変更"
+  },
+  "ko": {
+    "cmd.sketch.dimension_value": "치수 값 변경"
+  },
+  "vi": {
+    "cmd.sketch.dimension_value": "Thay đổi giá trị kích thước"
+  },
+  "zh": {
+    "cmd.sketch.dimension_value": "更改尺寸值"
+  }
+}
