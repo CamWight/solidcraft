@@ -10,6 +10,7 @@ use crate::{IoError, Result};
 
 mod dxf;
 mod flatten;
+mod joins;
 mod pdf;
 mod png;
 mod svg;
