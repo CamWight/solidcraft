@@ -870,9 +870,8 @@ impl Drawing {
         by_id::named_index(&self.sheets, named, "sheet", |sheet| sheet.id, |sheet| &sheet.name)
     }
 
-    /// Whether `id` names an object a sheet shows and a click can pick. A sketch of a sheet's format
-    /// is locked with the format, as its title block is (D17); its other sketches and their fills
-    /// are picked where they draw.
+    /// Whether `id` names an object a sheet shows and a click can pick: sheet sketches and fills as
+    /// [`Drawing::picks_sketch`] says.
     pub fn has_object(&self, id: u64) -> bool {
         self.view(id).is_some()
             || self.dimension(id).is_some()
@@ -885,8 +884,15 @@ impl Drawing {
             || self.feature_frames.by_id(id).is_some()
             || self.datum_features.by_id(id).is_some()
             || self.tables.by_id(id).is_some()
-            || self.sheet_sketch(id).is_some_and(|sketch| !sketch.format)
-            || self.sheet_fill(id).is_some_and(|fill| self.sheet_sketch(fill.sketch).is_some_and(|sketch| !sketch.format))
+            || self.picks_sketch(id)
+    }
+
+    /// Whether a click can take sheet sketch or fill `id`. A sketch of a sheet's format is locked with
+    /// the format, as its title block is (D17), and so are its fills: a click on a border or title
+    /// block line reaches what is under it. The sheet's other sketches and their fills are picked.
+    pub fn picks_sketch(&self, id: u64) -> bool {
+        let open = |sketch: u64| self.sheet_sketch(sketch).is_some_and(|sketch| !sketch.format);
+        open(id) || self.sheet_fill(id).is_some_and(|fill| open(fill.sketch))
     }
 
     /// What is on sheet `id`: its views and their annotations, and its images, sketches and fills.

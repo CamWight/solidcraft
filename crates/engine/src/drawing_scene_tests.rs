@@ -11921,7 +11921,7 @@ fn a_sheet_sketch_is_hit_on_its_strokes_and_a_fill_where_it_paints() {
         object_at(6, ObjectKind::Sketch, [-50.0, 5.0], [150.0, 150.0]),
     ];
     let at = |x: f64, y: f64| Vec2::new(x, y);
-    let id = |scene: &Scene, p: Vec2, band: f64| hit_drawn(scene, &objects, p, band).map(|h| (h.object, h.kind));
+    let id = |scene: &Scene, p: Vec2, band: f64| drawn_under(scene, &objects, p, band, |_| true).map(|h| (h.object, h.kind));
 
     assert_eq!(id(&scene, at(50.0, 50.0), 0.5), Some((2, ObjectKind::Sketch)), "on the line over the view");
     assert_eq!(id(&scene, at(50.0, 50.4), 0.5), Some((2, ObjectKind::Sketch)), "within the band of it");
@@ -11952,7 +11952,7 @@ fn a_sheet_sketch_is_hit_on_its_strokes_and_a_fill_where_it_paints() {
     ] {
         assert_eq!(id(&scene, p, band), None, "{p:?} {band}");
     }
-    assert_eq!(hit_drawn(&scene, &[], at(50.0, 50.0), 0.5), None);
+    assert_eq!(drawn_under(&scene, &[], at(50.0, 50.0), 0.5, |_| true), None);
 }
 
 /// A sheet sketch drawn over a view, on a real sheet (#19046): a click on its stroke picks the sketch,
@@ -11987,10 +11987,41 @@ fn a_click_on_a_sheet_sketchs_stroke_picks_it_and_beside_its_strokes_the_view_un
         (Vec2::new(35.0, 20.0), fill, ObjectKind::Fill),
         (Vec2::new(15.2, 20.0), edged, ObjectKind::Sketch),
     ] {
-        assert_eq!(hit_drawn(&shown.scene, &shown.objects, p, band).map(|h| (h.object, h.kind)), Some((object, k)), "{p:?}");
+        let d = s.drawing("test").unwrap().clone();
         let asked = run(&mut s, "drawing.scene.hit", json!({"sheet":ids::encode(sheet),"point_mm":[p.x,p.y],"band_mm":band}));
         assert_eq!((&asked["hit"]["object"], &asked["hit"]["kind"]), (&json!(ids::encode(object)), &kind(k)), "{p:?}: {asked}");
     }
     let nothing = run(&mut s, "drawing.scene.hit", json!({"sheet":ids::encode(sheet),"point_mm":[5.0,5.0],"band_mm":band}));
     assert_eq!(nothing["hit"], Value::Null);
+}
+
+/// A sketch of the sheet's format is locked with it, as its title block is (D17): drawn exactly over a
+/// view, its line never takes a click from the view, in the sheet page's rule and through
+/// `drawing.scene.hit`. The same line as an ordinary sheet sketch is the sketch's.
+#[test]
+fn a_format_sketchs_line_over_a_view_leaves_the_click_to_the_view() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let view_box = settled(&mut s, sheet).objects.iter().find(|o| o.object == front).unwrap().boundary_mm.unwrap();
+    let (a, c) = (view_box.min + Vec2::new(5.0, 2.0), view_box.max - Vec2::new(5.0, 2.0));
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(sheet)}));
+    let border = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    run(&mut s, "sketch.line", json!({"points":[[a.x,a.y],[c.x,c.y]],"infer":false}));
+    run(&mut s, "sketch.finish", json!({}));
+    let on_line = (a + c) * 0.5;
+    let picked = |s: &mut Session| {
+        let shown = settled(s, sheet);
+        let d = s.drawing("test").unwrap().clone();
+        let found = hit_drawn(&d, &shown.scene, &shown.objects, on_line, 0.5).map(|h| (h.object, h.kind));
+        let asked = run(s, "drawing.scene.hit", json!({"sheet":ids::encode(sheet),"point_mm":[on_line.x,on_line.y],"band_mm":0.5}));
+        (found, asked["hit"]["object"].clone())
+    };
+    assert_eq!(picked(&mut s), (Some((border, ObjectKind::Sketch)), json!(ids::encode(border))), "an ordinary sheet sketch");
+    s.edit_drawing("test", |d| {
+        let record = d.sketches.iter_mut().find(|record| record.id == border).unwrap();
+        Arc::make_mut(record).format = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!s.drawing("test").unwrap().has_object(border), "a format sketch isn't picked");
+    assert_eq!(picked(&mut s), (Some((front, ObjectKind::View)), json!(ids::encode(front))), "the format's line over the view");
 }

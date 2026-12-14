@@ -932,8 +932,10 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let hovered_balloon_tip =
         hover_screen.filter(|_| !tool_in_hand).and_then(|p| view_tools::balloon_tip_at(&view.balloons, selected_balloon, p, at));
     // A sheet sketch is under the pointer on its strokes, a fill inside its paint: beside them, the view under them.
-    let hit =
-        hover.filter(|_| !tool_in_hand).and_then(|p| drawing_scene::hit_drawn(&view.scene, &view.objects, p, HOVER_BAND / at.scale)).or(annotation);
+    let hit = hover
+        .filter(|_| !tool_in_hand)
+        .and_then(|p| drawing_scene::hit_drawn(&drawing, &view.scene, &view.objects, p, HOVER_BAND / at.scale))
+        .or(annotation);
     let hovered_object = hovered_balloon_tip.map(|(id, _)| id).or_else(|| hit.map(|hit| hit.object));
     app.drawing_workspace.page.hover =
         hovered_object.filter(|object| drawing.has_object(*object)).map(|object| solidcraft_engine::Sel::Drawing { drawing: drawing.id, object });

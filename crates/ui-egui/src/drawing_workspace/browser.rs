@@ -305,7 +305,7 @@ fn show_objects(app: &mut SolveApp, rows: &mut Rows<'_>, drawing: &Drawing, shee
     show_views(app, rows, drawing, sheet.id, key, eyes);
     let objects = drawing.on_sheet(sheet.id);
     // A sketch of the sheet's format is locked with it, as its title block is: no row of its own.
-    let sketches = objects.sketches.into_iter().filter(|id| drawing.sheet_sketch(*id).is_some_and(|sketch| !sketch.format)).collect();
+    let sketches = objects.sketches.into_iter().filter(|id| drawing.picks_sketch(*id)).collect();
     for (kind, icon, ids) in [
         ("table", "drawing_edit_table", objects.tables),
         ("dimension", "dimension", objects.dimensions),

@@ -5982,3 +5982,25 @@ fn a_sheet_sketchs_browser_row_selects_and_opens_it() {
     h.frames(4);
     assert_eq!(sketch_open(&h), Some(sketch), "{:?}", h.app.status);
 }
+
+/// A click on a line of the sheet's format, drawn exactly over a view, selects the view (#19046, D17):
+/// the format is locked, so its lines never take a click from what is under them.
+#[test]
+fn a_click_on_a_format_line_over_a_view_selects_the_view() {
+    let (mut h, drawing, sketch, view) = sheet_sketch_over_a_view();
+    h.app
+        .session
+        .edit_drawing("test", |d| {
+            let record = d.sketches.iter_mut().find(|record| record.id == sketch).unwrap();
+            std::sync::Arc::make_mut(record).format = true;
+            Ok(())
+        })
+        .unwrap();
+    h.frames(2);
+    h.step(&json!({"click": on_screen(130.0, 120.0)})).unwrap();
+    h.frames(2);
+    assert_eq!(h.app.session.selection, [Sel::Drawing { drawing, object: view }], "{:?}", h.app.status);
+    h.step(&json!({"click": on_screen(130.0, 120.0), "double": true})).unwrap();
+    h.frames(3);
+    assert_eq!(sketch_open(&h), None, "the format's sketch doesn't open");
+}

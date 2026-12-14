@@ -539,10 +539,18 @@ pub fn hit(objects: &[SheetObject], point_mm: Vec2, band_mm: f64) -> Option<Hit>
 /// two strokes the one painted later wins (D17). A fill is under it inside what it paints: a solid
 /// fill's region, or within the band of a hatch's lines or inside its dots (the scene keeps a hatch's
 /// marks, not its region), and ranks by its box, as a region does. A sketch or fill whose group isn't
-/// in `scene` is under nothing.
-pub fn hit_drawn(scene: &Scene, objects: &[SheetObject], point_mm: Vec2, band_mm: f64) -> Option<Hit> {
+/// in `scene` is under nothing, and so is one a click can't take in `drawing`: a sketch of the sheet's
+/// format and its fills are locked ([`Drawing::picks_sketch`]), so a border or title block line never
+/// hides what is under it.
+pub fn hit_drawn(drawing: &Drawing, scene: &Scene, objects: &[SheetObject], point_mm: Vec2, band_mm: f64) -> Option<Hit> {
+    drawn_under(scene, objects, point_mm, band_mm, |object| drawing.picks_sketch(object))
+}
+
+/// [`hit_drawn`]'s pass, with `picks` saying which sketches and fills a click can take.
+fn drawn_under(scene: &Scene, objects: &[SheetObject], point_mm: Vec2, band_mm: f64, picks: impl Fn(u64) -> bool) -> Option<Hit> {
     let drawn = |object: &SheetObject| scene.groups.iter().find(|group| group.object == object.object && group.kind == object.kind);
     under(objects, point_mm, band_mm, |object, area| match object.kind {
+        ObjectKind::Sketch | ObjectKind::Fill if !picks(object.object) => None,
         ObjectKind::Sketch => drawn(object).and_then(|group| nearest_stroke(&group.items, point_mm, band_mm)).map(|_| 0.0),
         ObjectKind::Fill => drawn(object).filter(|group| paints_at(group, point_mm, band_mm)).map(|_| area),
         _ => Some(area),

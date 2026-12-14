@@ -418,7 +418,8 @@ impl Canvas<'_> {
             let hit = hover
                 .and_then(|point| {
                     balloon_tip_at(self.balloons, only, point, self.at).map(|(id, _)| id).or_else(|| {
-                        drawing_scene::hit_drawn(self.scene, self.objects, self.at.paper(point), HOVER_BAND / self.at.scale).map(|hit| hit.object)
+                        drawing_scene::hit_drawn(self.drawing, self.scene, self.objects, self.at.paper(point), HOVER_BAND / self.at.scale)
+                            .map(|hit| hit.object)
                     })
                 })
                 .filter(|object| self.drawing.has_object(*object));

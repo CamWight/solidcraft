@@ -479,10 +479,10 @@ pub(crate) fn reopen_finished(app: &mut SolveApp, event: solidcraft_engine::Sket
 }
 
 /// The sheet sketch a pick of `object` on a sheet opens: a sketch itself, or a fill its sketch. A
-/// sketch of the sheet's format opens nothing: it is locked with the format.
+/// sketch of the sheet's format opens nothing: it is locked with the format
+/// ([`solidcraft_engine::doc::drawing::Drawing::picks_sketch`]).
 pub(crate) fn sketch_opened_by(drawing: &solidcraft_engine::doc::drawing::Drawing, object: u64) -> Option<u64> {
-    let sketch = drawing.sheet_fill(object).map_or(object, |fill| fill.sketch);
-    drawing.sheet_sketch(sketch).filter(|record| !record.format).map(|record| record.id)
+    drawing.picks_sketch(object).then(|| drawing.sheet_fill(object).map_or(object, |fill| fill.sketch))
 }
 
 /// Opens sheet sketch `sketch` for editing from the sheet (its double-click, menu entry and Browser
