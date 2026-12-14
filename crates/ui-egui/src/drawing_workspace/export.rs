@@ -517,7 +517,7 @@ pub(super) mod tests {
         assert_eq!(outside_count(&json!([])), 0);
     }
 
-    /// The line colours you chose (Preferences › Design › Drawings) go to an export by kind of line,
+    /// The line colours you chose (Preferences › Drawing › On screen) go to an export by kind of line,
     /// only the kinds you chose; none chosen, or a black file, leaves the parameters as they were (#18991).
     #[test]
     fn your_line_colours_go_into_the_export() {

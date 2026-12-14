@@ -28,18 +28,23 @@ fn schemas_and_the_key_check_agree() {
         "first_sheet_name",
         "first_sheet_paper",
         "font",
+        "fraction_denominator",
         "language",
+        "length_format",
         "line_group",
         "name",
         "omit_first_sheet_title_block",
         "projection",
         "reply",
+        "revision_numbering",
         "source",
         "standard_views",
         "tangent_edges",
         "template",
         "text_height",
         "units",
+        "updates",
+        "view_letters_reuse",
     ];
     assert_keys(input_schema_for::<DrawingCreateParams>(), &create);
     assert_keys(input_schema_for::<DrawingOpenParams>(), &["drawing", "reply"]);
@@ -125,20 +130,6 @@ fn strict_keeps_todays_errors() {
     }
 }
 
-/// `updates` belongs to `drawing.set`: a new drawing takes its template's, so `drawing.create` refuses
-/// the key at every check level, adding no drawing and no undo step.
-#[test]
-fn create_refuses_the_set_only_updates_key() {
-    for level in [ParamCheck::Off, ParamCheck::Strict] {
-        let (mut s, _) = drawing_session(level);
-        let (drawings, steps) = (s.doc.drawings.len(), s.undo.len());
-        let e = s.execute("drawing.create", &json!({"updates": "deferred"})).unwrap_err().to_string();
-        // Strict's contract check speaks first ("unknown key"), the schema reader otherwise ("unknown field").
-        assert!(e.contains("unknown") && e.contains("`updates`"), "{level:?}: {e}");
-        assert_eq!((s.doc.drawings.len(), s.undo.len()), (drawings, steps), "{level:?}: nothing changed");
-    }
-}
-
 /// Every key `drawing.create` and `drawing.set` take, in one call each: no warnings in warn mode, so
 /// the contracts take what the commands do.
 #[test]
@@ -147,7 +138,7 @@ fn the_drawing_settings_contracts_take_every_key() {
     let set = json!({"name": "Plate 2", "language": "en-GB", "units": "in", "projection": "first", "updates": "deferred", "line_group": "0.7", "font": "", "revision_numbering": {"start": 0}});
     assert!(s.execute("drawing.set", &set).unwrap().get("param_warnings").is_none());
     s.execute("drawing.close", &json!({})).unwrap();
-    let create = json!({"name": "Plate 3", "template": "iso-a4-part", "language": "de", "units": "follow_model", "projection": "third", "line_group": "1", "font": ""});
+    let create = json!({"name": "Plate 3", "template": "iso-a4-part", "language": "de", "units": "follow_model", "projection": "third", "updates": "deferred", "line_group": "1", "font": "", "length_format": "fractional_inch", "fraction_denominator": 8, "revision_numbering": {"start": 0}, "view_letters_reuse": false});
     assert!(s.execute("drawing.create", &create).unwrap().get("param_warnings").is_none());
 }
 

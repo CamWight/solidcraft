@@ -27,6 +27,7 @@ pub fn stored(get: impl Fn(&str) -> Option<String>) -> Option<String> {
 #[path = "prefs_button_job_lists_tests.rs"]
 mod button_job_lists_tests;
 mod design;
+pub(crate) mod drawing;
 #[macro_use]
 mod fields;
 pub(crate) mod figures;
@@ -649,6 +650,7 @@ pub const PAGES: &[&str] = &[
     "Layout",
     "Graphics",
     "Design",
+    "Drawing",
     "Security",
     "Sketch",
     "Tools",
@@ -665,16 +667,17 @@ pub const PAGE_APPEARANCE: usize = 1;
 pub const PAGE_LAYOUT: usize = 2;
 pub const PAGE_GRAPHICS: usize = 3;
 pub const PAGE_DESIGN: usize = 4;
-pub const PAGE_SECURITY: usize = 5;
-pub const PAGE_SKETCH: usize = 6;
-pub const PAGE_TOOLS: usize = 7;
-pub const PAGE_NAVIGATION: usize = 8;
-pub const PAGE_MOUSE3D: usize = 9;
-pub const PAGE_PEN: usize = 10;
-pub const PAGE_SHORTCUTS: usize = 11;
-pub const PAGE_ASSISTANT: usize = 12;
-pub const PAGE_PLUGINS: usize = 13;
-pub const PAGE_PRIVACY: usize = 14;
+pub const PAGE_DRAWING: usize = 5;
+pub const PAGE_SECURITY: usize = 6;
+pub const PAGE_SKETCH: usize = 7;
+pub const PAGE_TOOLS: usize = 8;
+pub const PAGE_NAVIGATION: usize = 9;
+pub const PAGE_MOUSE3D: usize = 10;
+pub const PAGE_PEN: usize = 11;
+pub const PAGE_SHORTCUTS: usize = 12;
+pub const PAGE_ASSISTANT: usize = 13;
+pub const PAGE_PLUGINS: usize = 14;
+pub const PAGE_PRIVACY: usize = 15;
 /// What Preferences accepts for `parameter_list_rows`: `parameters.complete` answers at most 200.
 pub const PARAMETER_LIST_ROWS: std::ops::RangeInclusive<u16> = 5..=200;
 const WINDOW_PAGES: &[prefs_window::Page<SolveApp>] = &[
@@ -722,6 +725,16 @@ const WINDOW_PAGES: &[prefs_window::Page<SolveApp>] = &[
         scroll: true,
         draw: page_draw::<PAGE_DESIGN>,
         defaults: page_defaults::<PAGE_DESIGN>,
+    }),
+    prefs_window::Page::Host(prefs_window::HostPage {
+        icon: ui_kit::Icon::Kit("sheet"),
+        label: "ui.drawing",
+        // In Work, after Design: a group here would draw a second "Work" heading.
+        group: None,
+        handle: "prefs:page:Drawing",
+        scroll: true,
+        draw: page_draw::<PAGE_DRAWING>,
+        defaults: page_defaults::<PAGE_DRAWING>,
     }),
     prefs_window::Page::Host(prefs_window::HostPage {
         icon: ui_kit::Icon::Kit("shield"),
@@ -1855,6 +1868,8 @@ pub struct PrefsWindow {
     drawn_fov: f64,
     /// The search text of the interface font list.
     font_filter: String,
+    /// The Drawing page's font lists and the open drawing's font note.
+    drawing: drawing::State,
     /// Search text on the Plugins page.
     pub(crate) plugin_query: String,
     pub(crate) plugin_limit_inputs: Option<crate::plugins::LimitInputs>,
@@ -2670,9 +2685,11 @@ pub(crate) fn apply_new_design_to_session(session: &mut solidcraft_engine::Sessi
 
 /// What `drawing.create` run from the app starts from when it names no template: the preferred
 /// template for a drawing of a part or of an assembly, as the design is one
-/// ([`template::is_assembly`]), in the preferred projection and the interface font when that is a
-/// family (drawings name fonts by family, never a file), unless it names them. A template it names
-/// keeps its own projection and font.
+/// ([`template::is_assembly`]), in the preferred projection, font (else the interface font when
+/// that is a family: drawings name fonts by family, never a file), line group, language,
+/// updates, units, text height, length format, tangent edges, revision numbering and view-letter
+/// reuse, unless it names them (a length format or its fraction named keeps the call's). A setting
+/// left to the template is not sent. A template it names keeps its own settings.
 pub fn new_drawing_params(app: &SolveApp, params: Value) -> Value {
     new_drawing_params_for(&app.session.doc, &app.preferences, params)
 }
@@ -2683,9 +2700,41 @@ pub(crate) fn new_drawing_params_for(doc: &solidcraft_engine::doc::Document, p: 
         let chosen = if template::is_assembly(doc) { &p.assembly_drawing_template } else { &p.part_drawing_template };
         given.insert("template".into(), json!(chosen));
         given.entry("projection").or_insert_with(|| json!(p.default_projection));
-        let font = p.ui_font.trim();
+        let font = p.drawing_font.as_deref().unwrap_or(&p.ui_font).trim();
         if solidcraft_engine::sketch::check_family(font).is_ok() {
             given.entry("font").or_insert_with(|| json!(font));
+        }
+        if let Some(group) = p.drawing_line_group {
+            given.entry("line_group").or_insert_with(|| json!(group));
+        }
+        if let Some(language) = &p.drawing_language {
+            given.entry("language").or_insert_with(|| json!(language));
+        }
+        if let Some(updates) = p.drawing_updates {
+            given.entry("updates").or_insert_with(|| json!(updates));
+        }
+        if let Some(units) = &p.drawing_units {
+            given.entry("units").or_insert_with(|| json!(units));
+        }
+        if let Some(height) = p.drawing_text_height {
+            given.entry("text_height").or_insert_with(|| json!(height));
+        }
+        // The format and its fraction go together: a call that names either keeps its own.
+        if let Some(format) = p.drawing_length_format
+            && !given.contains_key("length_format")
+            && !given.contains_key("fraction_denominator")
+            && let Value::Object(sent) = drawing::length_format_params(format)
+        {
+            given.extend(sent);
+        }
+        if let Some(edges) = p.drawing_tangent_edges {
+            given.entry("tangent_edges").or_insert_with(|| json!(edges));
+        }
+        if let Some(numbering) = p.drawing_revision_numbering {
+            given.entry("revision_numbering").or_insert_with(|| json!(numbering));
+        }
+        if let Some(reuse) = p.drawing_view_letters_reuse {
+            given.entry("view_letters_reuse").or_insert_with(|| json!(reuse));
         }
     }
     params
@@ -3392,6 +3441,7 @@ fn draw_page(app: &mut SolveApp, ui: &mut egui::Ui, index: usize, t: &Tokens) {
         }
         PAGE_PEN => pen::show(app, ui),
         PAGE_DESIGN => design::show(app, ui),
+        PAGE_DRAWING => drawing::show(app, ui),
         PAGE_SECURITY => security::show(app, ui),
         PAGE_PRIVACY => privacy::show(app, ui),
         PAGE_NAVIGATION => navigation::show(app, ui, t),
@@ -4924,6 +4974,31 @@ pub fn migrate(mut p: Prefs) -> Prefs {
             *chosen = default.into();
         }
     }
+    // A font or language new drawings can't take (a hand edit, a newer version's): as before.
+    if let Some(font) = p.drawing_font.as_deref().filter(|font| solidcraft_engine::sketch::check_family(font).is_err()) {
+        log::warn!("preferences: new drawings can't be set in `{font}`, a file or not one name; using the interface font");
+        p.drawing_font = None;
+    }
+    if let Some(language) = p.drawing_language.as_deref().filter(|tag| !is_drawing_language(tag)) {
+        log::warn!("preferences: there is no catalog for the drawing language `{language}`; using the template's");
+        p.drawing_language = None;
+    }
+    if let Some(units) = p.drawing_units.as_deref().filter(|units| !is_drawing_units(units)) {
+        log::warn!("preferences: new drawings can't be given in `{units}`, not follow_model or a length unit; using the template's");
+        p.drawing_units = None;
+    }
+    if let Some(height) = p.drawing_text_height.filter(|height| !is_drawing_text_height(*height)) {
+        log::warn!("preferences: new drawings can't set their text {height} mm high; using the template's");
+        p.drawing_text_height = None;
+    }
+    if let Some(why) = p.drawing_length_format.and_then(|format| format.validate().err()) {
+        log::warn!("preferences: new drawings can't take that length format ({why}); using the template's");
+        p.drawing_length_format = None;
+    }
+    if let Some(numbering) = p.drawing_revision_numbering.filter(|numbering| !is_drawing_revision_numbering(*numbering)) {
+        log::warn!("preferences: new drawings can't count revisions from {}; using the template's", numbering.start);
+        p.drawing_revision_numbering = None;
+    }
     p.space_mouse_calibrations.retain(|device, calibration| {
         let usable = calibration.is_usable();
         if !usable {
@@ -5043,6 +5118,33 @@ pub(crate) fn is_template_file(name: &str) -> bool {
 /// built-ins, or a template file.
 pub(crate) fn is_new_drawing_template(name: &str, assembly: bool) -> bool {
     is_template_for(name, assembly) || is_template_file(name)
+}
+
+/// Whether new drawings may take the content language `tag`: one of the interface's catalogs, the
+/// list the Drawing page offers. `drawing.create` takes any BCP 47 tag; a preference keeps to the
+/// languages SolidCraft has text for.
+fn is_drawing_language(tag: &str) -> bool {
+    crate::i18n::LOCALES.iter().any(|locale| locale.id == tag)
+}
+
+/// Whether new drawings may be given in `units`: `follow_model`, or a length unit as
+/// `drawing.create` takes it.
+fn is_drawing_units(units: &str) -> bool {
+    units == "follow_model" || solidcraft_engine::doc::drawing::is_length_unit(units)
+}
+
+/// Whether new drawings may set their dimension texts `height` millimetres high, as
+/// `drawing.create` allows.
+fn is_drawing_text_height(height: f64) -> bool {
+    solidcraft_engine::doc::drawing::TEXT_HEIGHT_MM.contains(&height)
+}
+
+/// Whether new drawings may count revisions as `numbering` says: the revision record's own rule,
+/// which `drawing.create` checks.
+fn is_drawing_revision_numbering(numbering: solidcraft_engine::geom::revision::Numbering) -> bool {
+    let mut record = solidcraft_engine::geom::revision::RevisionRecord::default();
+    record.numbering = numbering;
+    record.validate().is_ok()
 }
 
 /// Preferences create future windows; a missing ribbon value here uses the new default.
@@ -5259,6 +5361,44 @@ fn prepare_preferences(
             return Err(format!("`{key}` must be null or three numbers 0…255"));
         }
     }
+    if let Some(v) = p.get("drawing_line_group").filter(|v| !v.is_null())
+        && serde_json::from_value::<solidcraft_engine::geom::paper::line::LineGroup>(v.clone()).is_err()
+    {
+        let names = solidcraft_engine::geom::paper::line::LineGroup::NAMES;
+        return Err(format!("`drawing_line_group` must be null or one of {}", names.join(", ")));
+    }
+    if let Some(v) = p.get("drawing_updates").filter(|v| !v.is_null())
+        && serde_json::from_value::<solidcraft_engine::doc::drawing::Updates>(v.clone()).is_err()
+    {
+        return Err("`drawing_updates` must be null, automatic or deferred".into());
+    }
+    if let Some(v) = p.get("drawing_tangent_edges").filter(|v| !v.is_null())
+        && serde_json::from_value::<solidcraft_engine::doc::drawing_view::TangentEdges>(v.clone()).is_err()
+    {
+        return Err("`drawing_tangent_edges` must be null, hide or show".into());
+    }
+    // What drawing.create would refuse, before `migrate` would put a fraction it doesn't take back.
+    if let Some(v) = p.get("drawing_length_format").filter(|v| !v.is_null())
+        && serde_json::from_value::<solidcraft_engine::doc::drawing::length_format::LengthFormat>(v.clone())
+            .ok()
+            .is_none_or(|format| format.validate().is_err())
+    {
+        let fractions = solidcraft_engine::doc::drawing::length_format::DENOMINATORS.map(|d| d.to_string()).join(", ");
+        return Err(format!("`drawing_length_format` must be null, \"decimal\" or {{\"fractional_inch\": {{\"denominator\": one of {fractions}}}}}"));
+    }
+    if let Some(v) = p.get("drawing_revision_numbering").filter(|v| !v.is_null())
+        && serde_json::from_value::<solidcraft_engine::geom::revision::Numbering>(v.clone())
+            .ok()
+            .is_none_or(|numbering| !is_drawing_revision_numbering(numbering))
+    {
+        return Err("`drawing_revision_numbering` must be null, {\"start\": 0} or {\"start\": 1}".into());
+    }
+    if let Some(v) = p.get("drawing_view_letters_reuse")
+        && !v.is_null()
+        && !v.is_boolean()
+    {
+        return Err("`drawing_view_letters_reuse` must be null, true or false".into());
+    }
     let mut new: Prefs = serde_json::from_value(cur).map_err(|e| e.to_string())?;
     if let Some(rows) = asked_places {
         new.library_places = rows;
@@ -5284,6 +5424,21 @@ fn prepare_preferences(
         if !is_new_drawing_template(chosen, assembly) {
             return Err(format!("`{key}` must be one of {}, or a .scdwgt, .scdwg or .json template file", templates_for(assembly).join(", ")));
         }
+    }
+    // What drawing.create would refuse, before `migrate` would put it back.
+    if let Some(Err(why)) = new.drawing_font.as_deref().map(solidcraft_engine::sketch::check_family) {
+        return Err(format!("`drawing_font` must be null or a font family's name: {why}"));
+    }
+    if new.drawing_language.as_deref().is_some_and(|tag| !is_drawing_language(tag)) {
+        let ids: Vec<&str> = crate::i18n::LOCALES.iter().map(|locale| locale.id).collect();
+        return Err(format!("`drawing_language` must be null or one of {}", ids.join(", ")));
+    }
+    if new.drawing_units.as_deref().is_some_and(|units| !is_drawing_units(units)) {
+        return Err(format!("`drawing_units` must be null, follow_model or a length unit such as {}", UNITS.join(", ")));
+    }
+    if new.drawing_text_height.is_some_and(|height| !is_drawing_text_height(height)) {
+        let range = solidcraft_engine::doc::drawing::TEXT_HEIGHT_MM;
+        return Err(format!("`drawing_text_height` must be null or {} to {} mm", range.start(), range.end()));
     }
     if !accepted::home_fit_size(&new) {
         return Err("`home_fit_size` must be 0.1…1".into());
@@ -8567,7 +8722,7 @@ mod tests {
         use super::*;
         let fields = [
             ("default_units", json!("ft"), PAGE_DESIGN),
-            ("default_projection", json!("first"), PAGE_DESIGN),
+            ("default_projection", json!("first"), PAGE_DRAWING),
             ("length_decimals", json!(5), PAGE_DESIGN),
             ("angle_decimals", json!(4), PAGE_DESIGN),
             ("parameter_list_rows", json!(75), PAGE_DESIGN),
@@ -8855,6 +9010,7 @@ mod tests {
                 "Layout",
                 "Graphics",
                 "Design",
+                "Drawing",
                 "Security",
                 "Sketch",
                 "Tools",
@@ -15009,7 +15165,7 @@ mod tests {
         let file = h.dir.join("Shop A3.scdwgt").to_string_lossy().into_owned();
         let built_in = h.app.preferences.part_drawing_template.clone();
         for close in [Some("cancel"), Some("ok"), None] {
-            h.call("ui.prefs", json!({"open": "Design"}));
+            h.call("ui.prefs", json!({"open": "Drawing"}));
             h.frames(3);
             h.step(&json!({"widget": "Choose File…"})).unwrap();
             h.frames(2);
@@ -15045,6 +15201,650 @@ mod tests {
         let first = solidcraft_engine::geom::cell::Projection::First;
         assert_eq!((family.1, file.1, none.1), (first, first, first), "a font file doesn't cost the projection");
         assert_eq!((family.2, file.2), (none.2, none.2), "the font is no undo step of its own");
+    }
+
+    /// #32424: a new drawing takes the Drawing page's font, line group, language and updates when
+    /// they are chosen, and what it took before when not (the interface font's family, the
+    /// template's others). They are no undo step of their own, and a template named keeps its own.
+    #[test]
+    fn new_drawings_take_the_preferred_font_line_group_language_and_updates() {
+        use solidcraft_engine::doc::drawing::Updates;
+        use solidcraft_engine::geom::paper::line::LineGroup;
+        let drawn = |prefs: Value, params: Value| {
+            let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+            app.preferences.ui_font = "IBM Plex Mono".into();
+            set(&mut app, &prefs).unwrap();
+            app.run("solid.box", json!({"length": 40, "width": 30, "height": 10})).unwrap();
+            let steps = app.session.undo.len();
+            app.run("drawing.create", params).unwrap();
+            let d = app.session.drawing("test").unwrap();
+            (d.font.clone(), d.line_group, d.language.clone(), d.updates, app.session.undo.len() - steps)
+        };
+        let before = ("IBM Plex Mono".to_string(), LineGroup::Mm0_5, "en".to_string(), Updates::Automatic, 1);
+        assert_eq!(drawn(json!({}), json!({})), before, "nothing chosen: as before");
+        let chosen = json!({"drawing_font": "", "drawing_line_group": "0.7", "drawing_language": "de", "drawing_updates": "deferred"});
+        assert_eq!(drawn(chosen.clone(), json!({})), (String::new(), LineGroup::Mm0_7, "de".to_string(), Updates::Deferred, 1));
+        assert_eq!(drawn(json!({"drawing_font": "DejaVu Sans"}), json!({})).0, "DejaVu Sans");
+        let named = drawn(chosen, json!({"template": "iso-a4-part"}));
+        assert_eq!(named, (String::new(), LineGroup::Mm0_5, "en".to_string(), Updates::Automatic, 1), "a template named keeps its own");
+    }
+
+    /// #32424: the Drawing page's new settings refuse what a new drawing would (a font file, a line
+    /// group ISO 128 doesn't have, a language without a catalog, updates other than automatic or
+    /// deferred). A prefs file saved before they existed loads as before, and a value a newer
+    /// version saved goes back to its default alone.
+    #[test]
+    fn drawing_preferences_refuse_what_a_new_drawing_would_and_older_files_load() {
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let kept = app.preferences.clone();
+        for (key, bad) in [
+            ("drawing_font", json!("C:/Fonts/arial.ttf")),
+            ("drawing_font", json!(7)),
+            ("drawing_line_group", json!("0.6")),
+            ("drawing_line_group", json!(0.5)),
+            ("drawing_language", json!("xx-not-a-catalog")),
+            ("drawing_language", json!("")),
+            ("drawing_updates", json!("sometimes")),
+            ("drawing_updates", json!(true)),
+        ] {
+            assert!(set(&mut app, &json!({key: bad})).is_err(), "{key} {bad}");
+        }
+        assert_eq!(app.preferences, kept, "nothing refused is kept");
+        set(&mut app, &json!({"drawing_font": "DejaVu Sans", "drawing_line_group": "1.4", "drawing_language": "ja", "drawing_updates": "automatic"}))
+            .unwrap();
+        set(&mut app, &json!({"drawing_font": null, "drawing_line_group": null})).unwrap();
+        assert_eq!((app.preferences.drawing_font.as_deref(), app.preferences.drawing_line_group), (None, None), "null is the template's again");
+        let unset = |p: &Prefs| (p.drawing_font.clone(), p.drawing_line_group, p.drawing_language.clone(), p.drawing_updates);
+        let old = lenient(&json!({"default_projection": "first", "drawing_calibration": 1.25}));
+        assert_eq!(unset(&old), (None, None, None, None), "saved before the settings existed");
+        assert_eq!((old.default_projection, old.drawing_calibration), (Projection::First, 1.25));
+        let newer = lenient(
+            &json!({"drawing_line_group": "0.18", "drawing_updates": "weekly", "drawing_language": "tlh", "drawing_font": "/fonts/a.otf", "drawing_calibration": 1.5}),
+        );
+        assert_eq!(unset(&newer), (None, None, None, None), "each value this version can't use goes back alone");
+        assert_eq!(newer.drawing_calibration, 1.5);
+    }
+
+    /// #32424: Restore Defaults on the Drawing page puts back every drawing setting, moved and new,
+    /// and nothing else; it never changes the open drawing. Design's leaves them.
+    #[test]
+    fn the_drawing_page_resets_its_own_settings_and_never_the_open_drawing() {
+        let moved = [
+            "assembly_drawing_template",
+            "default_projection",
+            "drawing_calibration",
+            "drawing_centre_line_colour",
+            "drawing_dimension_line_colour",
+            "drawing_dimension_text_colour",
+            "drawing_font",
+            "drawing_hidden_line_colour",
+            "drawing_language",
+            "drawing_line_group",
+            "drawing_sheet_backdrop",
+            "drawing_sheet_colour",
+            "drawing_sheets_visibility",
+            "drawing_updates",
+            "part_drawing_template",
+        ];
+        for field in moved {
+            assert_eq!(FIELD_PAGES.iter().find(|(name, _)| *name == field).map(|(_, page)| *page), Some(Some(PAGE_DRAWING)), "{field}");
+        }
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        app.run("solid.box", json!({"length": 40, "width": 30, "height": 10})).unwrap();
+        app.run("drawing.create", json!({})).unwrap();
+        app.run("drawing.set", json!({"line_group": "0.7"})).unwrap();
+        let (drawing, steps) = (app.session.drawing("test").unwrap().clone(), app.session.undo.len());
+        let changed = json!({"drawing_line_group": "1", "drawing_calibration": 1.5, "part_drawing_template": "iso-a4-part", "default_units": "in"});
+        set(&mut app, &changed).unwrap();
+        defaults(&mut app, PAGE_DESIGN);
+        assert_eq!((app.preferences.drawing_calibration, app.preferences.default_units.as_str()), (1.5, "mm"), "Design's leaves the drawing ones");
+        set(&mut app, &changed).unwrap();
+        defaults(&mut app, PAGE_DRAWING);
+        let d = Prefs::default();
+        assert_eq!(
+            (app.preferences.drawing_line_group, app.preferences.drawing_calibration, app.preferences.part_drawing_template.as_str()),
+            (d.drawing_line_group, d.drawing_calibration, d.part_drawing_template.as_str())
+        );
+        assert_eq!(app.preferences.default_units, "in", "Drawing's leaves the others");
+        assert!(std::sync::Arc::ptr_eq(app.session.drawing("test").unwrap(), &drawing), "the open drawing is as it was");
+        assert_eq!(app.session.undo.len(), steps);
+    }
+
+    /// The Drawing page with a drawing of a box open in Drawing, at a size that shows its columns.
+    fn drawing_with_preferences(params: Value) -> crate::scenario::Harness {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": 1600, "height": 1200}));
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+        crate::workspace::enter(&mut h.app, "drawing").unwrap();
+        h.app.run("drawing.create", params).unwrap();
+        h.frames(6);
+        h.call("ui.prefs", json!({"language": "en", "open": "Drawing"}));
+        h.frames(4);
+        h
+    }
+
+    fn open_drawing(h: &crate::scenario::Harness) -> std::sync::Arc<solidcraft_engine::doc::drawing::Drawing> {
+        h.app.session.drawing("test").unwrap().clone()
+    }
+
+    /// #32424: every drawing row lives on the Drawing page, and none on Design. Without a drawing
+    /// open there is no This drawing column.
+    #[test]
+    fn the_drawing_page_holds_every_drawing_row_and_design_none() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.app.services.pick_open = Some(Box::new(|_| Box::pin(std::future::ready(None))));
+        h.call("ui.resize", json!({"width": 1600, "height": 1200}));
+        let rows = [
+            "prefs:default_projection:third",
+            "prefs:drawing_line_group",
+            "prefs:drawing_font",
+            "prefs:drawing_language",
+            "prefs:drawing_updates",
+            "prefs:part_drawing_template",
+            "prefs:assembly_drawing_template",
+            "prefs:pref_part_drawing_template:choose_file",
+            "prefs:drawing_sheet_colour",
+            "prefs:drawing_line_colour:hidden",
+            "prefs:drawing_sheets_visibility",
+            "prefs:drawing_calibration",
+            "prefs:calibration_bar",
+        ];
+        for (page, shown) in [("Design", false), ("Drawing", true)] {
+            h.call("ui.prefs", json!({"language": "en", "open": page}));
+            h.frames(4);
+            for row in rows {
+                assert_eq!(crate::scenario::rect_of(row).is_some(), shown, "{page}: {row}");
+            }
+        }
+        assert!(crate::scenario::rect_of("prefs:this_drawing:projection:first").is_none(), "no drawing open, no column");
+    }
+
+    /// #32424: in the This drawing column each change is one `drawing.set`, one undo step, and
+    /// picking the value it has is none. The column follows an undo. The preferences stay as they
+    /// were, so Cancel puts back only them: the drawing keeps its changes.
+    #[test]
+    fn the_this_drawing_column_changes_the_open_drawing_one_undo_step_each() {
+        use solidcraft_engine::doc::drawing::Updates;
+        use solidcraft_engine::geom::paper::line::LineGroup;
+        let mut h = drawing_with_preferences(json!({}));
+        let (prefs, steps) = (h.app.preferences.clone(), h.app.session.undo.len());
+        for _ in 0..2 {
+            h.step(&json!({"click":{"handle":"prefs:this_drawing:projection:first"}})).unwrap();
+            h.frames(2);
+            assert_eq!(open_drawing(&h).projection, Projection::First);
+            assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step, and none for picking it again");
+        }
+        for (key, value) in [("line_group", "0.7"), ("updates", "deferred")] {
+            h.step(&json!({"click":{"handle":format!("prefs:this_drawing:{key}")}})).unwrap();
+            h.frames(3);
+            h.step(&json!({"click":{"handle":format!("dialog:list:this_drawing_{key}:{value}")}})).unwrap();
+            h.frames(2);
+        }
+        assert_eq!((open_drawing(&h).line_group, open_drawing(&h).updates), (LineGroup::Mm0_7, Updates::Deferred));
+        assert_eq!(h.app.session.undo.len(), steps + 3);
+        assert_eq!(h.app.preferences, prefs, "the preferences are untouched");
+
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing(&h).updates, Updates::Automatic);
+        assert!(h.widget("Automatic").is_some(), "the column shows the undone value");
+
+        h.step(&json!({"click":{"handle":"prefs:default_projection:first"}})).unwrap();
+        h.frames(2);
+        assert_eq!(h.app.preferences.default_projection, Projection::First, "the New drawings column is the preference");
+        h.call("ui.prefs", json!({"button": "cancel"}));
+        h.frames(2);
+        assert_eq!(h.app.preferences.default_projection, Projection::Third, "Cancel puts the preference back");
+        assert_eq!((open_drawing(&h).projection, open_drawing(&h).line_group), (Projection::First, LineGroup::Mm0_7), "and not the drawing");
+        assert_eq!(h.app.session.undo.len(), steps + 2);
+    }
+
+    /// #32424: a font this computer lacks is named under the This drawing font, and a language
+    /// outside the catalogs shows its own tag. Picking the built-in font and a listed language is
+    /// one undo step each, and the font's note follows an undo and a redo.
+    #[test]
+    fn the_this_drawing_column_names_a_missing_font_and_an_unlisted_language() {
+        let mut h = drawing_with_preferences(json!({"font": "No Such Family Q7", "language": "fr-CA"}));
+        let note = || crate::scenario::rect_of("dialog:note:drawing_font_note").is_some();
+        // The note is looked up on a worker (the font folders, read cold): `settle` waits for it.
+        h.settle();
+        assert!(note(), "the font's note shows");
+        assert!(h.widget("fr-CA").is_some(), "the language shows its own tag, not English");
+
+        let steps = h.app.session.undo.len();
+        h.step(&json!({"click":{"handle":"prefs:this_drawing:font"}})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"prefs:this_drawing:font:built_in"}})).unwrap();
+        h.frames(3);
+        assert_eq!(open_drawing(&h).font, "");
+        assert_eq!(h.app.session.undo.len(), steps + 1);
+        assert!(!note(), "the built-in font needs no note");
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        h.settle();
+        assert!(note(), "the note follows an undo");
+        h.app.run("edit.redo", json!({})).unwrap();
+        h.frames(2);
+        h.settle();
+        assert!(!note(), "and a redo");
+
+        h.step(&json!({"click":{"handle":"prefs:this_drawing:language"}})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"dialog:list:this_drawing_language:de"}})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing(&h).language, "de");
+        assert_eq!(h.app.session.undo.len(), steps + 2);
+        assert_eq!((h.app.preferences.drawing_font.as_deref(), h.app.preferences.drawing_language.as_deref()), (None, None));
+    }
+
+    /// #32424: the This drawing column names the drawing open now and follows `drawing.create`,
+    /// `drawing.close` and `drawing.open`. While the engine refuses `drawing.set` (a sheet sketch
+    /// open) it stays, off, and a click changes nothing.
+    #[test]
+    fn the_this_drawing_column_follows_the_open_drawing_and_the_engines_refusal() {
+        let mut h = drawing_with_preferences(json!({"name": "Bracket"}));
+        let column = || crate::scenario::rect_of("prefs:this_drawing:projection:first").is_some();
+        let bracket = open_drawing(&h);
+        assert!(column() && h.widget("This drawing: Bracket").is_some());
+        h.app.run("drawing.create", json!({"name": "Plate"})).unwrap();
+        h.frames(3);
+        assert!(h.widget("This drawing: Plate").is_some(), "the column follows the drawing open now");
+        h.app.run("drawing.close", json!({})).unwrap();
+        h.frames(3);
+        assert!(!column(), "no drawing open, no column");
+        h.app.run("drawing.open", json!({"drawing": solidcraft_engine::doc::ids::encode(bracket.id)})).unwrap();
+        h.frames(3);
+        assert!(column() && h.widget("This drawing: Bracket").is_some());
+
+        let sheet = solidcraft_engine::doc::ids::encode(bracket.sheets[0].id);
+        h.app.run("drawing.sketch.create", json!({"owner": sheet})).unwrap();
+        h.frames(3);
+        let steps = h.app.session.undo.len();
+        assert!(column(), "the column stays, off");
+        h.step(&json!({"click":{"handle":"prefs:this_drawing:projection:first"}})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing(&h).projection, Projection::Third, "a click on the column off changes nothing");
+        assert_eq!(h.app.session.undo.len(), steps);
+    }
+
+    /// Click `handle` on the open Preferences page, scrolled into the page first, as a person
+    /// scrolls to a row below what the page shows.
+    fn click_on_page(h: &mut crate::scenario::Harness, handle: &str) {
+        for _ in 0..32 {
+            let (Some(target), Some(page)) = (crate::scenario::rect_of(handle), crate::scenario::rect_of("prefs:page_body")) else { break };
+            if page.contains(target.center()) {
+                break;
+            }
+            let distance = (target.center().y - page.center().y).abs().max(100.0);
+            let delta = if target.center().y < page.top() { distance } else { -distance };
+            h.call("ui.scroll", json!({"x": page.center().x, "y": page.center().y, "delta": delta}));
+            h.frames(20);
+        }
+        h.step(&json!({"click":{"handle":handle}})).unwrap();
+        h.frames(3);
+    }
+
+    /// Pick the entry `entry` from the dropdown `handle` on the open Preferences page.
+    fn pick_on_page(h: &mut crate::scenario::Harness, handle: &str, entry: &str) {
+        click_on_page(h, handle);
+        h.step(&json!({"click":{"handle":entry}})).unwrap();
+        h.frames(2);
+    }
+
+    /// What `read` reads of the drawing `drawing.create` makes with `params` once `prefs` are set,
+    /// with the undo steps making it took.
+    fn drawn_with<T>(prefs: Value, params: Value, read: impl Fn(&solidcraft_engine::doc::drawing::Drawing) -> T) -> (T, usize) {
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        set(&mut app, &prefs).unwrap();
+        app.run("solid.box", json!({"length": 40, "width": 30, "height": 10})).unwrap();
+        let steps = app.session.undo.len();
+        app.run("drawing.create", params).unwrap();
+        let made = read(&**app.session.drawing("test").unwrap());
+        (made, app.session.undo.len() - steps)
+    }
+
+    /// A drawing made before `prefs` were chosen is the same drawing after: preferences reach only
+    /// new drawings, and choosing them is no undo step.
+    fn an_existing_drawing_is_unchanged_by(prefs: Value) {
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        app.run("solid.box", json!({"length": 40, "width": 30, "height": 10})).unwrap();
+        app.run("drawing.create", json!({})).unwrap();
+        let (drawing, steps) = (app.session.drawing("test").unwrap().clone(), app.session.undo.len());
+        set(&mut app, &prefs).unwrap();
+        assert!(std::sync::Arc::ptr_eq(app.session.drawing("test").unwrap(), &drawing), "{prefs}");
+        assert_eq!(app.session.undo.len(), steps, "{prefs}");
+    }
+
+    /// #32424: a new drawing takes the Drawing page's units and text height when they are chosen,
+    /// and its template's when not, in no undo step of their own. A template named keeps its own,
+    /// and a drawing made before keeps its settings.
+    #[test]
+    fn new_drawings_take_the_preferred_units_and_text_height() {
+        use solidcraft_engine::doc::drawing::{Drawing, Units};
+        let read = |d: &Drawing| (d.units.clone(), d.text_height);
+        let chosen = json!({"drawing_units": "in", "drawing_text_height": 5.0});
+        assert_eq!(drawn_with(chosen.clone(), json!({}), read), ((Units::Fixed { unit: "in".into() }, 5.0), 1));
+        assert_eq!(drawn_with(json!({"drawing_units": "follow_model"}), json!({}), read).0.0, Units::FollowModel);
+        let part = json!({"template": template::default_for(false)});
+        assert_eq!(drawn_with(json!({}), json!({}), read), drawn_with(json!({}), part, read), "nothing chosen: the template's");
+        let named = json!({"template": "iso-a4-part"});
+        assert_eq!(drawn_with(chosen.clone(), named.clone(), read), drawn_with(json!({}), named, read), "a template named keeps its own");
+        an_existing_drawing_is_unchanged_by(chosen);
+    }
+
+    /// #32424: the units and text height for new drawings refuse what `drawing.create` would. A
+    /// prefs file saved before they existed loads as before, and a value this version can't use
+    /// goes back to the template's alone.
+    #[test]
+    fn units_and_text_height_preferences_refuse_what_a_new_drawing_would_and_older_files_load() {
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let kept = app.preferences.clone();
+        for (key, bad) in [
+            ("drawing_units", json!("parsec")),
+            ("drawing_units", json!(" mm")),
+            ("drawing_units", json!("degree")),
+            ("drawing_units", json!(7)),
+            ("drawing_text_height", json!(0.5)),
+            ("drawing_text_height", json!(51)),
+            ("drawing_text_height", json!("3.5")),
+        ] {
+            assert!(set(&mut app, &json!({key: bad})).is_err(), "{key} {bad}");
+        }
+        assert_eq!(app.preferences, kept, "nothing refused is kept");
+        set(&mut app, &json!({"drawing_units": "ft", "drawing_text_height": 50})).unwrap();
+        assert_eq!((app.preferences.drawing_units.as_deref(), app.preferences.drawing_text_height), (Some("ft"), Some(50.0)));
+        set(&mut app, &json!({"drawing_units": null, "drawing_text_height": null})).unwrap();
+        assert_eq!((app.preferences.drawing_units.as_deref(), app.preferences.drawing_text_height), (None, None), "null is the template's again");
+        let unset = |p: &Prefs| (p.drawing_units.clone(), p.drawing_text_height, p.drawing_calibration);
+        assert_eq!(unset(&lenient(&json!({"drawing_calibration": 1.25}))), (None, None, 1.25), "saved before the settings existed");
+        let newer = lenient(&json!({"drawing_units": "parsec", "drawing_text_height": 99.0, "drawing_calibration": 1.5}));
+        assert_eq!(unset(&newer), (None, None, 1.5), "each value this version can't use goes back alone");
+        let typed = lenient(&json!({"drawing_units": 7, "drawing_text_height": "high", "drawing_calibration": 1.5}));
+        assert_eq!(unset(&typed), (None, None, 1.5), "and so does a value of another type");
+    }
+
+    /// #32424: in the This drawing column the units and the text height are one `drawing.set` and
+    /// one undo step each, picking the value it has is none, and the column follows an undo. The New
+    /// drawings cells are the preferences, and no undo step.
+    #[test]
+    fn the_this_drawing_column_sets_units_and_text_height_one_undo_step_each() {
+        use solidcraft_engine::doc::drawing::Units;
+        let mut h = drawing_with_preferences(json!({}));
+        let (prefs, steps, height) = (h.app.preferences.clone(), h.app.session.undo.len(), open_drawing(&h).text_height);
+        pick_on_page(&mut h, "prefs:this_drawing:units", "dialog:list:this_drawing_units:in");
+        pick_on_page(&mut h, "prefs:this_drawing:text_height", "dialog:list:this_drawing_text_height:5");
+        assert_eq!((open_drawing(&h).units.clone(), open_drawing(&h).text_height), (Units::Fixed { unit: "in".into() }, 5.0));
+        assert_eq!(h.app.session.undo.len(), steps + 2);
+        pick_on_page(&mut h, "prefs:this_drawing:text_height", "dialog:list:this_drawing_text_height:5");
+        assert_eq!(h.app.session.undo.len(), steps + 2, "picking the height it has is no step");
+        assert_eq!(h.app.preferences, prefs, "the preferences are untouched");
+
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing(&h).text_height, height);
+        assert!(h.widget(&format!("{height} mm")).is_some(), "the column shows the undone height");
+
+        pick_on_page(&mut h, "prefs:drawing_units", "dialog:list:pref_drawing_units:mm");
+        pick_on_page(&mut h, "prefs:drawing_text_height", "dialog:list:pref_drawing_text_height:2.5");
+        assert_eq!((h.app.preferences.drawing_units.as_deref(), h.app.preferences.drawing_text_height), (Some("mm"), Some(2.5)));
+        pick_on_page(&mut h, "prefs:drawing_units", "dialog:list:pref_drawing_units:template");
+        assert_eq!(h.app.preferences.drawing_units, None, "From the template leaves it unset");
+        assert_eq!(h.app.session.undo.len(), steps + 1, "a preference is no undo step");
+        assert_eq!(open_drawing(&h).units, Units::Fixed { unit: "in".into() }, "and not the drawing's");
+    }
+
+    /// #32424: the units and text height chosen for new drawings are kept between runs.
+    #[test]
+    fn the_units_and_text_height_for_new_drawings_are_kept_across_a_restart() {
+        let mut h = crate::scenario::Harness::new();
+        h.call("ui.prefs", json!({"drawing_units": "in", "drawing_text_height": 7}));
+        h.step(&json!({"restart": "close"})).unwrap();
+        assert_eq!((h.app.preferences.drawing_units.as_deref(), h.app.preferences.drawing_text_height), (Some("in"), Some(7.0)));
+    }
+
+    /// #32424: a new drawing takes the Drawing page's length format and tangent edges when they are
+    /// chosen, and its template's when not, in no undo step of their own. A call that names a length
+    /// format keeps its own, fraction and all; a template named keeps its own, and a drawing made
+    /// before keeps its settings.
+    #[test]
+    fn new_drawings_take_the_preferred_length_format_and_tangent_edges() {
+        use solidcraft_engine::doc::drawing::Drawing;
+        use solidcraft_engine::doc::drawing::length_format::LengthFormat;
+        use solidcraft_engine::doc::drawing_view::TangentEdges;
+        let read = |d: &Drawing| (d.length_format, d.tangent_edges);
+        let eighths = LengthFormat::FractionalInch { denominator: 8 };
+        let chosen = json!({"drawing_length_format": {"fractional_inch": {"denominator": 8}}, "drawing_tangent_edges": "show"});
+        assert_eq!(drawn_with(chosen.clone(), json!({}), read), ((eighths, Some(TangentEdges::Show)), 1));
+        let decimal = json!({"drawing_length_format": "decimal", "drawing_tangent_edges": "hide"});
+        assert_eq!(drawn_with(decimal, json!({}), read).0, (LengthFormat::Decimal, Some(TangentEdges::Hide)));
+        let sixteenths = LengthFormat::FractionalInch { denominator: 16 };
+        let named = drawn_with(chosen.clone(), json!({"length_format": "fractional_inch"}), read).0.0;
+        assert_eq!(named, sixteenths, "a format the call names keeps its own fraction, not the preferred one");
+        assert_eq!(drawn_with(chosen.clone(), json!({"length_format": "decimal"}), read).0.0, LengthFormat::Decimal);
+        let part = json!({"template": template::default_for(false)});
+        assert_eq!(drawn_with(json!({}), json!({}), read), drawn_with(json!({}), part, read), "nothing chosen: the template's");
+        let iso_a4 = json!({"template": "iso-a4-part"});
+        assert_eq!(drawn_with(chosen.clone(), iso_a4.clone(), read), drawn_with(json!({}), iso_a4, read), "a template named keeps its own");
+        an_existing_drawing_is_unchanged_by(chosen);
+    }
+
+    /// #32424: the length format and tangent edges for new drawings refuse what `drawing.create`
+    /// would, and reset on the Drawing page. A prefs file saved before they existed loads as before,
+    /// and a value this version can't use goes back to the template's alone.
+    #[test]
+    fn length_format_and_tangent_edges_preferences_refuse_what_a_new_drawing_would_and_older_files_load() {
+        use solidcraft_engine::doc::drawing::length_format::LengthFormat;
+        use solidcraft_engine::doc::drawing_view::TangentEdges;
+        for field in ["drawing_length_format", "drawing_tangent_edges"] {
+            assert_eq!(FIELD_PAGES.iter().find(|(name, _)| *name == field).map(|(_, page)| *page), Some(Some(PAGE_DRAWING)), "{field}");
+        }
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let kept = app.preferences.clone();
+        for (key, bad) in [
+            ("drawing_length_format", json!({"fractional_inch": {"denominator": 3}})),
+            ("drawing_length_format", json!({"fractional_inch": {"denominator": 128}})),
+            ("drawing_length_format", json!({"fractional_inch": {"denominator": 16, "round": "up"}})),
+            ("drawing_length_format", json!("fractional_inch")),
+            ("drawing_length_format", json!("decimals")),
+            ("drawing_length_format", json!(16)),
+            ("drawing_tangent_edges", json!("smooth")),
+            ("drawing_tangent_edges", json!(true)),
+        ] {
+            assert!(set(&mut app, &json!({key: bad})).is_err(), "{key} {bad}");
+        }
+        assert_eq!(app.preferences, kept, "nothing refused is kept");
+        set(&mut app, &json!({"drawing_length_format": {"fractional_inch": {"denominator": 64}}, "drawing_tangent_edges": "hide"})).unwrap();
+        let chosen = (app.preferences.drawing_length_format, app.preferences.drawing_tangent_edges);
+        assert_eq!(chosen, (Some(LengthFormat::FractionalInch { denominator: 64 }), Some(TangentEdges::Hide)));
+        defaults(&mut app, PAGE_DRAWING);
+        assert_eq!((app.preferences.drawing_length_format, app.preferences.drawing_tangent_edges), (None, None), "Drawing's Restore Defaults");
+        set(&mut app, &json!({"drawing_length_format": "decimal", "drawing_tangent_edges": "show"})).unwrap();
+        set(&mut app, &json!({"drawing_length_format": null, "drawing_tangent_edges": null})).unwrap();
+        assert_eq!((app.preferences.drawing_length_format, app.preferences.drawing_tangent_edges), (None, None), "null is the template's again");
+        let unset = |p: &Prefs| (p.drawing_length_format, p.drawing_tangent_edges, p.drawing_calibration);
+        assert_eq!(unset(&lenient(&json!({"drawing_calibration": 1.25}))), (None, None, 1.25), "saved before the settings existed");
+        let newer = lenient(
+            &json!({"drawing_length_format": {"fractional_inch": {"denominator": 128}}, "drawing_tangent_edges": "smooth", "drawing_calibration": 1.5}),
+        );
+        assert_eq!(unset(&newer), (None, None, 1.5), "each value this version can't use goes back alone");
+        let typed = lenient(&json!({"drawing_length_format": 16, "drawing_tangent_edges": [], "drawing_calibration": 1.5}));
+        assert_eq!(unset(&typed), (None, None, 1.5), "and so does a value of another type");
+    }
+
+    /// #32424: in the This drawing column the length format, with its fraction, and the tangent edges
+    /// are one `drawing.set` and one undo step each, picking the value it has is none, and the column
+    /// follows an undo. The New drawings cells are the preferences, and no undo step.
+    #[test]
+    fn the_this_drawing_column_sets_the_length_format_and_tangent_edges_one_undo_step_each() {
+        use solidcraft_engine::doc::drawing::length_format::LengthFormat;
+        use solidcraft_engine::doc::drawing_view::TangentEdges;
+        let mut h = drawing_with_preferences(json!({}));
+        let (prefs, steps) = (h.app.preferences.clone(), h.app.session.undo.len());
+        assert_eq!((open_drawing(&h).length_format, open_drawing(&h).tangent_edges), (LengthFormat::Decimal, None));
+        pick_on_page(&mut h, "prefs:this_drawing:length_format", "dialog:list:this_drawing_length_format:fractional_inch_8");
+        assert_eq!(open_drawing(&h).length_format, LengthFormat::FractionalInch { denominator: 8 });
+        assert_eq!(h.app.session.undo.len(), steps + 1, "the format and its fraction are one step");
+        pick_on_page(&mut h, "prefs:this_drawing:length_format", "dialog:list:this_drawing_length_format:fractional_inch_8");
+        assert_eq!(h.app.session.undo.len(), steps + 1, "picking the format it has is no step");
+        pick_on_page(&mut h, "prefs:this_drawing:length_format", "dialog:list:this_drawing_length_format:fractional_inch_32");
+        assert_eq!(open_drawing(&h).length_format, LengthFormat::FractionalInch { denominator: 32 });
+        click_on_page(&mut h, "prefs:this_drawing:tangent_edges:show");
+        assert_eq!(open_drawing(&h).tangent_edges, Some(TangentEdges::Show));
+        click_on_page(&mut h, "prefs:this_drawing:tangent_edges:show");
+        assert_eq!(h.app.session.undo.len(), steps + 3, "one step each, and none for Show again");
+        assert_eq!(h.app.preferences, prefs, "the preferences are untouched");
+
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        assert_eq!((open_drawing(&h).length_format, open_drawing(&h).tangent_edges), (LengthFormat::FractionalInch { denominator: 8 }, None));
+        assert!(h.widget("Fractional inches 1/8").is_some(), "the column shows the undone format");
+
+        pick_on_page(&mut h, "prefs:drawing_length_format", "dialog:list:pref_drawing_length_format:decimal");
+        pick_on_page(&mut h, "prefs:drawing_tangent_edges", "dialog:list:pref_drawing_tangent_edges:show");
+        assert_eq!(
+            (h.app.preferences.drawing_length_format, h.app.preferences.drawing_tangent_edges),
+            (Some(LengthFormat::Decimal), Some(TangentEdges::Show))
+        );
+        pick_on_page(&mut h, "prefs:drawing_tangent_edges", "dialog:list:pref_drawing_tangent_edges:template");
+        assert_eq!(h.app.preferences.drawing_tangent_edges, None, "From the template leaves it unset");
+        assert_eq!(h.app.session.undo.len(), steps + 1, "a preference is no undo step");
+        assert_eq!(open_drawing(&h).length_format, LengthFormat::FractionalInch { denominator: 8 }, "and not the drawing's");
+    }
+
+    /// #32424: the length format and tangent edges chosen for new drawings are kept between runs.
+    #[test]
+    fn the_length_format_and_tangent_edges_for_new_drawings_are_kept_across_a_restart() {
+        use solidcraft_engine::doc::drawing::length_format::LengthFormat;
+        use solidcraft_engine::doc::drawing_view::TangentEdges;
+        let mut h = crate::scenario::Harness::new();
+        h.call("ui.prefs", json!({"drawing_length_format": {"fractional_inch": {"denominator": 4}}, "drawing_tangent_edges": "show"}));
+        h.step(&json!({"restart": "close"})).unwrap();
+        let kept = (h.app.preferences.drawing_length_format, h.app.preferences.drawing_tangent_edges);
+        assert_eq!(kept, (Some(LengthFormat::FractionalInch { denominator: 4 }), Some(TangentEdges::Show)));
+    }
+
+    /// #32424: a new drawing takes the Drawing page's revision numbering and view-letter reuse when
+    /// they are chosen, and its template's when not, in no undo step of their own. A template named
+    /// keeps its own, and a drawing made before keeps its settings.
+    #[test]
+    fn new_drawings_take_the_preferred_revision_numbering_and_view_letter_reuse() {
+        use solidcraft_engine::doc::drawing::Drawing;
+        use solidcraft_engine::geom::revision::Numbering;
+        let read = |d: &Drawing| (d.revisions.numbering, d.view_letters.reuse);
+        let chosen = json!({"drawing_revision_numbering": {"start": 0}, "drawing_view_letters_reuse": false});
+        assert_eq!(drawn_with(chosen.clone(), json!({}), read), ((Numbering { start: 0 }, false), 1));
+        let from_one = json!({"drawing_revision_numbering": {"start": 1}, "drawing_view_letters_reuse": true});
+        assert_eq!(drawn_with(from_one, json!({}), read).0, (Numbering { start: 1 }, true));
+        let part = json!({"template": template::default_for(false)});
+        assert_eq!(drawn_with(json!({}), json!({}), read), drawn_with(json!({}), part, read), "nothing chosen: the template's");
+        let iso_a4 = json!({"template": "iso-a4-part"});
+        assert_eq!(drawn_with(chosen.clone(), iso_a4.clone(), read), drawn_with(json!({}), iso_a4, read), "a template named keeps its own");
+        an_existing_drawing_is_unchanged_by(chosen);
+    }
+
+    /// #32424: the revision numbering and view-letter reuse for new drawings refuse what
+    /// `drawing.create` would, and reset on the Drawing page. A prefs file saved before they existed
+    /// loads as before, and a value this version can't use goes back to the template's alone.
+    #[test]
+    fn revision_numbering_and_view_letter_preferences_refuse_what_a_new_drawing_would_and_older_files_load() {
+        use solidcraft_engine::geom::revision::Numbering;
+        for field in ["drawing_revision_numbering", "drawing_view_letters_reuse"] {
+            assert_eq!(FIELD_PAGES.iter().find(|(name, _)| *name == field).map(|(_, page)| *page), Some(Some(PAGE_DRAWING)), "{field}");
+        }
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let kept = app.preferences.clone();
+        for (key, bad) in [
+            ("drawing_revision_numbering", json!({"start": 2})),
+            ("drawing_revision_numbering", json!({"start": 255})),
+            ("drawing_revision_numbering", json!({"start": -1})),
+            ("drawing_revision_numbering", json!({"start": 0, "step": 1})),
+            ("drawing_revision_numbering", json!({})),
+            ("drawing_revision_numbering", json!(0)),
+            ("drawing_view_letters_reuse", json!("never")),
+            ("drawing_view_letters_reuse", json!(0)),
+        ] {
+            assert!(set(&mut app, &json!({key: bad})).is_err(), "{key} {bad}");
+        }
+        assert_eq!(app.preferences, kept, "nothing refused is kept");
+        set(&mut app, &json!({"drawing_revision_numbering": {"start": 0}, "drawing_view_letters_reuse": false})).unwrap();
+        let chosen = (app.preferences.drawing_revision_numbering, app.preferences.drawing_view_letters_reuse);
+        assert_eq!(chosen, (Some(Numbering { start: 0 }), Some(false)));
+        defaults(&mut app, PAGE_DRAWING);
+        let reset = (app.preferences.drawing_revision_numbering, app.preferences.drawing_view_letters_reuse);
+        assert_eq!(reset, (None, None), "Drawing's Restore Defaults");
+        set(&mut app, &json!({"drawing_revision_numbering": {"start": 1}, "drawing_view_letters_reuse": true})).unwrap();
+        set(&mut app, &json!({"drawing_revision_numbering": null, "drawing_view_letters_reuse": null})).unwrap();
+        let unset = (app.preferences.drawing_revision_numbering, app.preferences.drawing_view_letters_reuse);
+        assert_eq!(unset, (None, None), "null is the template's again");
+        let unset = |p: &Prefs| (p.drawing_revision_numbering, p.drawing_view_letters_reuse, p.drawing_calibration);
+        assert_eq!(unset(&lenient(&json!({"drawing_calibration": 1.25}))), (None, None, 1.25), "saved before the settings existed");
+        let newer =
+            lenient(&json!({"drawing_revision_numbering": {"start": 5}, "drawing_view_letters_reuse": "sometimes", "drawing_calibration": 1.5}));
+        assert_eq!(unset(&newer), (None, None, 1.5), "each value this version can't use goes back alone");
+        let typed = lenient(&json!({"drawing_revision_numbering": "A", "drawing_view_letters_reuse": 1, "drawing_calibration": 1.5}));
+        assert_eq!(unset(&typed), (None, None, 1.5), "and so does a value of another type");
+    }
+
+    /// #32424: in the This drawing column the revision numbering and the view-letter reuse are one
+    /// `drawing.set` and one undo step each, picking the value it has is none, and the column follows
+    /// an undo. The New drawings cells are the preferences, and no undo step.
+    #[test]
+    fn the_this_drawing_column_sets_revision_numbering_and_view_letter_reuse_one_undo_step_each() {
+        use solidcraft_engine::geom::revision::Numbering;
+        let mut h = drawing_with_preferences(json!({}));
+        let (prefs, steps) = (h.app.preferences.clone(), h.app.session.undo.len());
+        assert_eq!((open_drawing(&h).revisions.numbering, open_drawing(&h).view_letters.reuse), (Numbering { start: 1 }, true));
+        pick_on_page(&mut h, "prefs:this_drawing:revision_numbering", "dialog:list:this_drawing_revision_numbering:0");
+        assert_eq!(open_drawing(&h).revisions.numbering, Numbering { start: 0 });
+        pick_on_page(&mut h, "prefs:this_drawing:revision_numbering", "dialog:list:this_drawing_revision_numbering:0");
+        assert_eq!(h.app.session.undo.len(), steps + 1, "one step, and none for picking it again");
+        pick_on_page(&mut h, "prefs:this_drawing:view_letters_reuse", "dialog:list:this_drawing_view_letters_reuse:never");
+        assert!(!open_drawing(&h).view_letters.reuse);
+        assert_eq!(h.app.session.undo.len(), steps + 2);
+        assert_eq!(h.app.preferences, prefs, "the preferences are untouched");
+
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        assert!(open_drawing(&h).view_letters.reuse);
+        assert!(h.widget("Give a deleted view's letter again").is_some(), "the column shows the undone choice");
+
+        pick_on_page(&mut h, "prefs:drawing_revision_numbering", "dialog:list:pref_drawing_revision_numbering:0");
+        pick_on_page(&mut h, "prefs:drawing_view_letters_reuse", "dialog:list:pref_drawing_view_letters_reuse:never");
+        let chosen = (h.app.preferences.drawing_revision_numbering, h.app.preferences.drawing_view_letters_reuse);
+        assert_eq!(chosen, (Some(Numbering { start: 0 }), Some(false)));
+        pick_on_page(&mut h, "prefs:drawing_view_letters_reuse", "dialog:list:pref_drawing_view_letters_reuse:template");
+        assert_eq!(h.app.preferences.drawing_view_letters_reuse, None, "From the template leaves it unset");
+        assert_eq!(h.app.session.undo.len(), steps + 1, "a preference is no undo step");
+        assert_eq!(open_drawing(&h).revisions.numbering, Numbering { start: 0 }, "and not the drawing's");
+    }
+
+    /// #32424: every New drawings preference on the Drawing page, all eleven, is kept between runs as
+    /// it was chosen.
+    #[test]
+    fn every_new_drawings_preference_is_kept_across_a_restart() {
+        let chosen = json!({
+            "default_projection": "first",
+            "drawing_font": "",
+            "drawing_language": "de",
+            "drawing_length_format": {"fractional_inch": {"denominator": 8}},
+            "drawing_line_group": "0.7",
+            "drawing_revision_numbering": {"start": 0},
+            "drawing_tangent_edges": "show",
+            "drawing_text_height": 7.0,
+            "drawing_units": "in",
+            "drawing_updates": "deferred",
+            "drawing_view_letters_reuse": false,
+        });
+        let mut h = crate::scenario::Harness::new();
+        h.call("ui.prefs", chosen.clone());
+        h.step(&json!({"restart": "close"})).unwrap();
+        let saved = serde_json::to_value(&h.app.preferences).unwrap();
+        for (key, value) in chosen.as_object().unwrap() {
+            assert_eq!(&saved[key], value, "{key}");
+        }
     }
 
     /// #6474, #2742: Maya moves the camera with Alt and any button, HFSS with Alt or Shift+Alt and
@@ -16522,6 +17322,44 @@ mod settings_search_tests {
             let text = solidcraft_ui_text::tr_by_id(id).to_lowercase();
             assert!(text.contains(&name), "`{text}` should name the window `{name}`");
         }
+    }
+
+    /// Each row labelled by one of `rows` (message ids) is found once on Preferences › Drawing by
+    /// its label, in English and in German (#32424).
+    fn drawing_rows_are_found_once(rows: &[&str]) {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", serde_json::json!({"width": 1600, "height": 1200}));
+        for language in ["en", "de"] {
+            h.call("ui.prefs", serde_json::json!({"language": language, "open": "Drawing"}));
+            h.frames(4);
+            let _language = solidcraft_ui_text::scope(language);
+            for id in rows {
+                let label = solidcraft_ui_text::tr_by_id(id);
+                h.app.prefs_window.shell.filter = label.to_owned();
+                h.frames(5);
+                let (_, _, hits) = nav(&h.ctx);
+                let found = hits.iter().filter(|hit| hit.page == crate::prefs::PAGE_DRAWING && hit.label == label).count();
+                let all: Vec<_> = hits.iter().map(|hit| (&hit.label, hit.page)).collect();
+                assert_eq!(found, 1, "{language}: `{label}` ({id}) is one Drawing result: {all:?}");
+            }
+            h.app.prefs_window.shell.filter.clear();
+        }
+    }
+
+    #[test]
+    fn preferences_search_finds_the_units_and_text_height_rows_on_the_drawing_page() {
+        drawing_rows_are_found_once(&["ui.drawing_settings.units", "ui.drawing_settings.text_height"]);
+    }
+
+    #[test]
+    fn preferences_search_finds_the_length_format_and_tangent_edges_rows_on_the_drawing_page() {
+        drawing_rows_are_found_once(&["ui.drawing_panel.length_format", "ui.drawing_panel.tangent"]);
+    }
+
+    #[test]
+    fn preferences_search_finds_the_revision_numbering_and_view_letters_rows_on_the_drawing_page() {
+        drawing_rows_are_found_once(&["ui.drawing_settings.revision_numbering", "ui.drawing_settings.view_letters"]);
     }
 
     #[test]

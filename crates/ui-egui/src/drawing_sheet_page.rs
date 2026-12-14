@@ -67,7 +67,7 @@ const HOVER_BAND: f64 = 6.0;
 /// The paper's corner radius on screen, in points: very slight (D29).
 const PAPER_CORNER: u8 = 4;
 
-/// The sheet's colour on screen (Preferences › Design › Drawings › Sheet colour). White unless
+/// The sheet's colour on screen (Preferences › Drawing › On screen › Sheet colour). White unless
 /// another is chosen: paper is white, whatever the theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SheetColour {
@@ -193,7 +193,7 @@ pub fn sheet_colours(app: &SolveApp) -> (Color32, Color32, [Color32; 5]) {
     (stage, paper, [ink, hidden, centre, line, text])
 }
 
-/// The colours you chose for each kind of line (Preferences › Design › Drawings), as exports and
+/// The colours you chose for each kind of line (Preferences › Drawing › On screen), as exports and
 /// Print take them.
 pub fn chosen_line_colours(prefs: &crate::prefs::Prefs) -> LineColours {
     LineColours {
@@ -1312,31 +1312,85 @@ pub(crate) fn line_colour_rows(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
 }
 
-/// A 100 mm bar at true size, with a tick each 10 mm, to set the calibration against a ruler.
+/// A 100 mm bar at true size, with a tick each 10 mm, to set the calibration against a ruler. The
+/// end ticks stand above the rest, "0" sits under the first and "100 mm" under the last
+/// ([`ruler_layout`]). Each label and the 0, 50 and 100 mm ticks publish `prefs:calibration_bar:*`.
 pub(crate) fn calibration_bar(app: &SolveApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     let per_mm = true_size_now(app, ui.ctx()) as f32;
-    let length = 100.0 * per_mm;
-    let height = t.space_24 + t.space_8;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(length + t.space_8), height), Sense::hover());
+    let font = egui::FontId::proportional(t.font_label);
+    let zero = ui.painter().layout_no_wrap(tr!(app, "ui.sheet_page.calibration_zero").to_owned(), font.clone(), t.text_dim);
+    let label = ui.painter().layout_no_wrap(tr!(app, "ui.sheet_page.calibration_bar").to_owned(), font, t.text_dim);
+    let inset = t.space_4.max(zero.size().x / 2.0);
+    let width = ui.available_width().max(inset + 100.0 * per_mm + t.space_8);
+    // The bar, the end ticks, then a line of text under them.
+    let (rect, _) = ui.allocate_exact_size(vec2(width, t.space_24 + t.space_16 + t.space_4), Sense::hover());
     crate::scenario::publish_rect("prefs:calibration_bar", rect);
+    let ruler = ruler_layout(rect.left(), rect.right(), per_mm, t.space_4, zero.size().x, label.size().x);
     let painter = ui.painter_at(rect);
-    let left = rect.left() + t.space_4;
     let y = rect.top() + t.space_8;
     let stroke = Stroke::new(1.0, t.text);
-    painter.line_segment([pos2(left, y), pos2(left + length, y)], stroke);
-    for tick in 0..=10u8 {
-        let x = left + f32::from(tick) * 10.0 * per_mm;
-        let long = if tick % 5 == 0 { t.space_8 } else { t.space_4 };
+    painter.line_segment([pos2(ruler.ticks[0], y), pos2(ruler.ticks[10], y)], stroke);
+    for (tick, x) in ruler.ticks.into_iter().enumerate() {
+        let long = tick_length(tick, &t);
         painter.line_segment([pos2(x, y), pos2(x, y + long)], stroke);
+        if matches!(tick, 0 | 5 | 10) {
+            let line = egui::Rect::from_min_max(pos2(x - 0.5, y), pos2(x + 0.5, y + long));
+            crate::scenario::publish_rect(&format!("prefs:calibration_bar:tick:{}", tick * 10), line);
+        }
     }
-    painter.text(
-        pos2(left + length, y + t.space_8),
-        egui::Align2::RIGHT_TOP,
-        tr!(app, "ui.sheet_page.calibration_bar"),
-        egui::FontId::proportional(t.font_label),
-        t.text_dim,
-    );
+    let top = y + t.space_12 + t.space_2;
+    let zero_at = pos2(ruler.ticks[0] - zero.size().x / 2.0, top);
+    crate::scenario::publish_rect("prefs:calibration_bar:zero", egui::Rect::from_min_size(zero_at, zero.size()));
+    painter.galley(zero_at, zero, t.text_dim);
+    let left = match ruler.label {
+        RulerLabel::Centred(x) => x - label.size().x / 2.0,
+        RulerLabel::EndAligned(x) => {
+            // The last tick runs on down to the label that hangs from it.
+            painter.line_segment([pos2(x, y + t.space_12), pos2(x, top + label.size().y / 2.0)], stroke);
+            x - label.size().x
+        }
+    };
+    let label_at = pos2(left, top);
+    crate::scenario::publish_rect("prefs:calibration_bar:label", egui::Rect::from_min_size(label_at, label.size()));
+    painter.galley(label_at, label, t.text_dim);
+}
+
+/// The calibration ruler laid out across `left..right`: its 11 ticks, 10 mm apart at `per_mm`
+/// pixels a millimetre, and where "100 mm" goes.
+#[derive(Debug, PartialEq)]
+struct Ruler {
+    ticks: [f32; 11],
+    label: RulerLabel,
+}
+
+/// Where the "100 mm" label goes: centred on the last tick's x, or ending there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RulerLabel {
+    Centred(f32),
+    EndAligned(f32),
+}
+
+/// The ruler for a row from `left` to `right`, `zero_width` and `label_width` wide labels under the
+/// first and last ticks. The first tick sits `inset` in, or half the "0" in when that is more, so
+/// the "0" centred under it stays in the row. "100 mm" is centred under the last tick while its
+/// right half fits before `right`; otherwise its right end is at the tick.
+fn ruler_layout(left: f32, right: f32, per_mm: f32, inset: f32, zero_width: f32, label_width: f32) -> Ruler {
+    let start = left + inset.max(zero_width / 2.0);
+    let ticks = std::array::from_fn(|tick| start + tick as f32 * 10.0 * per_mm);
+    let end = ticks[10];
+    let label = if end + label_width / 2.0 <= right { RulerLabel::Centred(end) } else { RulerLabel::EndAligned(end) };
+    Ruler { ticks, label }
+}
+
+/// How far the tick for `tick` tens of millimetres reaches down: the ends furthest, then the
+/// middle, then the others.
+fn tick_length(tick: usize, t: &Tokens) -> f32 {
+    match tick {
+        0 | 10 => t.space_12,
+        5 => t.space_8,
+        _ => t.space_4,
+    }
 }
 
 /// A sheet's marks, flattened and triangulated for one zoom octave.
