@@ -2132,7 +2132,7 @@ fn strokes(v: &Value) -> Vec<(Vec<cad_values::Seg2>, bool, f64)> {
 
 /// The block's front view at 1:2 as a paper scene of the A3 sheet: one group of the view's kind,
 /// object 0, its strokes open and 0.5 mm wide along the 120 mm outline, and the SVG writer takes
-/// it as one group with a path per stroke. Without `scene` the reply has none.
+/// it as one group, its strokes one path mitred at the corners (#32545). Without `scene` the reply has none.
 #[test]
 fn a_views_scene_is_its_visible_lines_as_strokes() {
     let mut s = block();
@@ -2150,8 +2150,8 @@ fn a_views_scene_is_its_visible_lines_as_strokes() {
     let scene: solidcraft_geom::paper::Scene = serde_json::from_value(v["scene"].clone()).unwrap();
     let (svg, _) = solidcraft_io::paper::paper_svg(&scene.prepare().unwrap(), &NoPictures, DEFAULT_DPI).unwrap();
     let svg = String::from_utf8(svg).unwrap();
-    let counts = (svg.matches("<g data-object=\"0\" data-kind=\"view\">").count(), svg.matches("<path").count());
-    assert_eq!(counts, (1, strokes.len()), "{svg}");
+    let counts = (svg.matches("<g data-object=\"0\" data-kind=\"view\">").count(), svg.matches("<path stroke-linejoin=\"miter\"").count());
+    assert_eq!((counts, svg.matches("<path").count()), ((1, 1), 1), "{svg}");
 }
 
 /// The pocket behind the front face as a paper scene at 1:1: its four hidden edges are dashed 0.25 mm

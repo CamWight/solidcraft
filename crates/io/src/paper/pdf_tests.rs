@@ -1393,3 +1393,36 @@ fn a_font_that_may_not_be_embedded_keeps_outlines_and_hides_its_text() {
         assert!(!text(&bytes).contains(" 700 d1") && !text(&bytes).contains(" c\n"), "none of the face's outline is in a font");
     }
 }
+
+/// Strokes that meet at corners are one subpath with mitred joins (#32545): `0 j`, with the limit
+/// `4 M` the first time, before it, and `1 j` before the next stroke that isn't joined. A page with
+/// no joined strokes sets neither and keeps the round joins of its preamble, every byte as before
+/// (`flat_pdf_reproduces_the_original_p1_a3_sample_bytes`).
+#[test]
+fn strokes_that_meet_at_corners_are_one_mitred_subpath() {
+    let edge = |a: Vec2, b: Vec2| stroke(vec![Seg2::Line { a, b }], false, 0.5, None);
+    let lone = || edge(p(100.0, 10.0), p(140.0, 10.0));
+    let (a, b, c) = (p(10.0, 10.0), p(50.0, 10.0), p(50.0, 30.0));
+    let (d, e, f) = (p(10.0, 50.0), p(50.0, 50.0), p(50.0, 70.0));
+    let page = content(&pdf(&scene(p(210.0, 297.0), vec![edge(a, b), edge(b, c), lone(), edge(d, e), edge(e, f)]), &NONE));
+    let ops = ops(&page);
+    let set: Vec<(&str, &[f64])> =
+        ops.iter().filter(|(op, _)| ["j", "M", "m", "S"].contains(&op.as_str())).map(|(op, n)| (op.as_str(), n.as_slice())).collect();
+    let expected: [(&str, &[f64]); 11] = [
+        ("j", &[1.0]),
+        ("M", &[4.0]),
+        ("j", &[0.0]),
+        ("m", &[10.0, 10.0]),
+        ("S", &[]),
+        ("j", &[1.0]),
+        ("m", &[100.0, 10.0]),
+        ("S", &[]),
+        ("j", &[0.0]),
+        ("m", &[10.0, 50.0]),
+        ("S", &[]),
+    ];
+    assert_eq!(set, expected, "{page}");
+    assert_eq!(ops.iter().filter(|(op, _)| op == "l").count(), 5, "two lines in each joined path, one alone: {page}");
+    let alone = content(&pdf(&scene(p(210.0, 297.0), vec![lone()]), &NONE));
+    assert_eq!((alone.matches(" j\n").count(), alone.matches(" M\n").count()), (1, 0), "{alone}");
+}

@@ -871,3 +871,20 @@ fn svg_and_png_share_the_paper_origin_on_a_fractional_pixel_sheet() {
     assert_eq!(image.at(150, 17), [255]);
     assert_eq!(image.at(150, 82), [255]);
 }
+
+/// Two lines meeting at a right angle are one line mitred there (#32545): the corner's outer point
+/// is ink, where a round join leaves paper. Its free ends keep their round caps: a quarter width
+/// past an end is ink, and the corner a square cap would add there is paper. 10 px a millimetre.
+#[test]
+fn a_joined_corner_is_mitred_and_its_free_ends_stay_round() {
+    let edge = |a, b| Item::Stroke { path: vec![line(a, b)], closed: false, width_mm: 2.0, pattern: None };
+    let sheet = scene(p(20.0, 20.0), vec![edge(p(5.0, 5.0), p(15.0, 5.0)), edge(p(15.0, 5.0), p(15.0, 15.0))]);
+    let image = read(&bytes(&sheet, PngOptions { dpi: 254.0, colour: PngColour::Grey }).0);
+    // Column 158 and row 158 are x 15.8 to 15.9 mm and y 4.2 down to 4.1 mm: inside the mitre's
+    // corner at (16, 4), and over 1.1 mm (more than a half width) from the corner at (15, 5).
+    assert_eq!(image.at(158, 158), [0], "the mitre's outer corner");
+    // Row 150 is y 5 down to 4.9 mm; column 45 is x 4.5 to 4.6 mm, half a millimetre past the end.
+    assert_eq!(image.at(45, 150), [0], "a quarter width past the free end at (5, 5)");
+    // Column 41 is x 4.1 to 4.2 mm: over 1.1 mm from the end, inside a square cap's corner.
+    assert_eq!(image.at(41, 158), [255], "outside the round cap");
+}

@@ -16,7 +16,9 @@
 //!   their rounding onto the grid included.
 //! - **Paint:** strokes at their width `w` (the walk never gives 0, which 8.4.3.2 says is a device
 //!   pixel and shouldn't be used), round caps and round joins, dashed by `d`;
-//!   fills black, even-odd (`f*`). Black on no background, as SVG.
+//!   fills black, even-odd (`f*`). Black on no background, as SVG. Strokes that meet at corners
+//!   ([`super::joins`]) are one path with mitred joins (`0 j`, the limit `4 M` set once), and the
+//!   next stroke puts round joins back (`1 j`): a page with none is the bytes it was (#32545).
 //! - **Text** is real text by default ([`PdfText::Text`], `text.rs`): each run is set with `Tj` in an
 //!   embedded Type 3 font made of its glyph outlines, with a `ToUnicode` map, so it looks the same,
 //!   never reflows, and a viewer selects, searches and extracts it. With [`PdfText::Outlines`] it is
@@ -44,19 +46,23 @@ use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
 use std::io::Write as _;
 
+use cad_geom::stroke_joins::MITRE_LIMIT;
 use cad_values::{Seg2, Vec2};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use pdf_writer::{Date, Filter, Name, Pdf, Rect, Ref, TextStr};
 use solidcraft_geom::Aabb2;
+#[cfg(test)]
+use solidcraft_geom::paper::GridGroup;
 use solidcraft_geom::paper::{
-    Clip, Grid, GridDashes, GridGroup, GridItem, GridPath, GridPoint, GridReport, Group, Item, ObjectKind, Picture, Pictures, Piece, Prepared,
+    Clip, Grid, GridDashes, GridItem, GridPath, GridPoint, GridReport, Group, Item, ObjectKind, Picture, Pictures, Piece, Prepared,
 };
 use solidcraft_geom::pixel_grid::{GridWindow, PixelGrid};
 use solidcraft_geom::prelude::*;
 
 use self::text::{PageFonts, RunText, TextBook};
 use super::flatten::{seg, vec};
+use super::joins::{Drawn, Mark, drawn_groups};
 use super::png::{BAND_BYTES, PICTURE_DPI, ask};
 use super::{Lines, TEN_NANOMETRES, line_role, push_mm};
 use crate::{IoError, MAX_DRAWING_BYTES, Result};
@@ -275,7 +281,8 @@ pub fn paper_pdf_pages_with_metadata(
         if on.groups.len() != scene.groups().len() {
             return Err(IoError::Invalid("the sheet PDF: a page's groups changed on the grid".into()));
         }
-        let groups = scene.groups().iter().zip(&on.groups).filter(|(group, _)| painted(group, draws_pictures)).map(|(_, on)| on);
+        let (drawn, _) = drawn_groups(scene, &on);
+        let groups = scene.groups().iter().zip(drawn).filter(|(group, _)| painted(group, draws_pictures)).map(|(_, drawn)| drawn);
         let source = pictures.and_then(|p| p.pages.get(index).map(|page| (*page, p.dpi)));
         let mut page_fonts = PageFonts::new();
         let mut runs = BTreeMap::new();
@@ -475,11 +482,12 @@ fn content_with_limit_and_layers<'a>(groups: impl IntoIterator<Item = &'a GridGr
     Ok(page_content(groups, layers, None, None, None, &mut Refs(6), max_bytes)?.0)
 }
 
-/// The content of a page's painted groups ([`painted`]), in paint order, each kind of line in its
-/// colour from `lines` ([`super::LineRole::colour`]) or all black, and the pictures it draws from
-/// `pictures`, numbered from `refs`. Without `pictures` a picture is passed over.
-fn page_content<'a>(
-    groups: impl IntoIterator<Item = &'a GridGroup>,
+/// The content of a page's painted groups ([`painted`]) as they are drawn ([`Drawn`]), in paint
+/// order, each kind of line in its colour from `lines` ([`super::LineRole::colour`]) or all black,
+/// and the pictures it draws from `pictures`, numbered from `refs`. Without `pictures` a picture is
+/// passed over. A grid group is drawn as it is.
+fn page_content<'a, G: Into<Drawn<'a>>>(
+    groups: impl IntoIterator<Item = G>,
     layers: Option<&[Layer]>,
     lines: Option<[[u8; 3]; 4]>,
     pictures: Option<(&dyn Pictures, f64)>,
@@ -492,6 +500,7 @@ fn page_content<'a>(
     w.append(&format!("q {PT_PER_MM:.9} 0 0 {PT_PER_MM:.9} 0 0 cm 1 J 1 j\n"))?;
     let mut active_kind = None;
     for (gi, group) in groups.into_iter().enumerate() {
+        let group: Drawn<'a> = group.into();
         if let Some(layers) = layers {
             let layer = layers.iter().find(|layer| layer.kind == group.kind).ok_or_else(|| IoError::Invalid("missing paper PDF layer".into()))?;
             if active_kind != Some(group.kind) {
@@ -504,25 +513,12 @@ fn page_content<'a>(
                 active_kind = Some(group.kind);
             }
         }
-        for item in &group.items {
-            let colour = lines.map_or(BLACK, |lines| line_role(group.kind, item.into()).colour(BLACK, lines));
-            match item {
-                GridItem::Stroke { width, path, dashes } => {
-                    w.colour(colour, Paint::Stroke)?;
-                    if w.width != Some(*width) {
-                        w.number(*width)?;
-                        w.append(" w\n")?;
-                        w.width = Some(*width);
-                    }
-                    if w.dashes.as_ref() != dashes.as_ref() {
-                        w.dashes(dashes.as_ref())?;
-                        w.dashes.clone_from(dashes);
-                    }
-                    w.path(path)?;
-                    // A closed path's closing line, then the stroke: `s`.
-                    w.append(if path.closed { "s\n" } else { "S\n" })?;
-                }
-                GridItem::Fill { loops } => {
+        for mark in &group.marks {
+            let colour = lines.map_or(BLACK, |lines| line_role(group.kind, mark.into()).colour(BLACK, lines));
+            match mark {
+                Mark::Joined { width, path } => w.stroke(colour, *width, path, None, true)?,
+                Mark::Item(GridItem::Stroke { width, path, dashes }) => w.stroke(colour, *width, path, dashes.as_ref(), false)?,
+                Mark::Item(GridItem::Fill { loops }) => {
                     w.colour(colour, Paint::Fill)?;
                     for l in loops {
                         w.path(l)?;
@@ -530,7 +526,7 @@ fn page_content<'a>(
                     }
                     w.append("f*\n")?;
                 }
-                GridItem::Text { item, loops } => {
+                Mark::Item(GridItem::Text { item, loops }) => {
                     // Outlines and real text alike fill in the current colour.
                     w.colour(colour, Paint::Fill)?;
                     let set = runs.and_then(|runs| runs.get(&(gi, *item)));
@@ -545,7 +541,7 @@ fn page_content<'a>(
                         w.append(&set.content)?;
                     }
                 }
-                GridItem::Picture { picture, clip, visible } => {
+                Mark::Item(GridItem::Picture { picture, clip, visible }) => {
                     let Some((source, dpi)) = pictures else { continue };
                     let room = w.max_bytes.saturating_sub(w.out.len()).saturating_sub(images.iter().map(Image::bytes).sum());
                     if let Some(image) = w.picture(picture, clip.as_ref(), *visible, dpi, source, images.len(), refs, room)? {
@@ -634,6 +630,11 @@ struct Content {
     /// The stroke width and dash pattern last set, so each is written only when it changes.
     width: Option<i64>,
     dashes: Option<GridDashes>,
+    /// Whether the joins last set are mitred (`0 j`), not the page's round ones (`1 j`), and
+    /// whether the mitre limit has been set: each is written only when needed, so a page with no
+    /// joined strokes is the bytes it was.
+    mitred: bool,
+    limit_set: bool,
     /// The stroke and fill colours last set, black at the start as PDF's own (ISO 32000-1, 8.4.1).
     colours: [[u8; 3]; 2],
 }
@@ -652,11 +653,47 @@ impl Content {
     fn new(max_bytes: usize) -> Result<Self> {
         let mut number_text = String::new();
         number_text.try_reserve_exact(32).map_err(|_| IoError::Invalid("the sheet PDF: cannot allocate its number buffer".into()))?;
-        Ok(Self { out: String::new(), max_bytes: max_bytes.min(MAX_DRAWING_BYTES), number_text, width: None, dashes: None, colours: [BLACK; 2] })
+        Ok(Self {
+            out: String::new(),
+            max_bytes: max_bytes.min(MAX_DRAWING_BYTES),
+            number_text,
+            width: None,
+            dashes: None,
+            mitred: false,
+            limit_set: false,
+            colours: [BLACK; 2],
+        })
     }
 
     fn append(&mut self, text: &str) -> Result<()> {
         append_bounded(&mut self.out, text, self.max_bytes)
+    }
+
+    /// A stroke `width` steps wide along `path` in `colour`, dashed by `dashes`: each set only when
+    /// it changes, then the path and `S`, or `s` for a closed one (its closing line, then the
+    /// stroke). A `mitred` one (joined strokes) has mitred joins, limit [`MITRE_LIMIT`] (set the
+    /// first time); the next stroke that isn't puts the page's round joins back.
+    fn stroke(&mut self, colour: [u8; 3], width: i64, path: &GridPath, dashes: Option<&GridDashes>, mitred: bool) -> Result<()> {
+        self.colour(colour, Paint::Stroke)?;
+        if self.width != Some(width) {
+            self.number(width)?;
+            self.append(" w\n")?;
+            self.width = Some(width);
+        }
+        if self.dashes.as_ref() != dashes {
+            self.dashes(dashes)?;
+            self.dashes = dashes.cloned();
+        }
+        if self.mitred != mitred {
+            if mitred && !self.limit_set {
+                self.append(&format!("{MITRE_LIMIT} M\n"))?;
+                self.limit_set = true;
+            }
+            self.append(if mitred { "0 j\n" } else { "1 j\n" })?;
+            self.mitred = mitred;
+        }
+        self.path(path)?;
+        self.append(if path.closed { "s\n" } else { "S\n" })
     }
 
     /// `colour` as the stroke (`RG`) or fill (`rg`) colour, written only when it changes: each

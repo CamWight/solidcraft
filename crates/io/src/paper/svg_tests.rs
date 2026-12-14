@@ -615,3 +615,26 @@ fn weld_identification_keeps_the_shared_svg_dash_pattern() {
     assert!(text.contains("stroke-dashoffset=\"0.6\""), "{text}");
     assert!(text.contains("M0 295L7 295"), "{text}");
 }
+
+/// A box's four sides, meeting at its corners, are one path mitred there to limit 4 (#32545); the
+/// root keeps its round caps and joins, and a line that meets nothing, or meets a hidden line, is
+/// written as before.
+#[test]
+fn strokes_that_meet_at_corners_are_one_mitred_path() {
+    let (a, b, c, d) = (p(10.0, 10.0), p(50.0, 10.0), p(50.0, 30.0), p(10.0, 30.0));
+    let edge = |from, to| stroke(vec![line(from, to)], false, 0.5);
+    let (text, _) = svg(&sheet(vec![edge(a, b), edge(c, b), edge(c, d), edge(a, d), edge(p(100.0, 10.0), p(140.0, 10.0))]));
+    assert!(text.contains(" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n"), "{text}");
+    let paths: Vec<&str> = text.lines().filter(|l| l.starts_with("<path")).collect();
+    assert_eq!(
+        paths,
+        [
+            "<path stroke-linejoin=\"miter\" stroke-miterlimit=\"4\" stroke-width=\"0.5\" d=\"M10 287L50 287L50 267L10 267Z\"/>",
+            "<path stroke-width=\"0.5\" d=\"M100 287L140 287\"/>",
+        ]
+    );
+    let hidden =
+        Item::Stroke { path: vec![line(b, c)], closed: false, width_mm: 0.5, pattern: Some(Dashes { lengths_mm: vec![3.0, 1.5], phase_mm: 0.0 }) };
+    let (text, _) = svg(&sheet(vec![edge(a, b), hidden]));
+    assert_eq!((text.matches("<path ").count(), text.matches("miter").count()), (2, 0), "{text}");
+}

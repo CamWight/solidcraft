@@ -20,7 +20,6 @@
 //!   stroke for each edge.
 
 use cad_geom::stroke_joins::{self, Chain, StrokeEnds};
-use cad_values::Seg2;
 use solidcraft_geom::EPS;
 use solidcraft_geom::paper::{GridGroup, GridItem, GridPath, GridPoint, Group, Item, ObjectKind, OnGrid, Piece, Prepared};
 use solidcraft_geom::prelude::*;
@@ -94,21 +93,6 @@ pub(super) fn places(items: usize, chains: &[Chain], kept: impl Fn(&Chain) -> bo
         }
     }
     places
-}
-
-/// The pieces of `chain`'s strokes in `group` end to end, each run the way the chain goes: what a
-/// writer of the scene's own curves (DXF) draws as one path. `None` unless each is a stroke there.
-pub(super) fn joined_path(group: &Group, chain: &Chain) -> Option<Vec<Seg2>> {
-    let mut segs = Vec::new();
-    for &(at, reversed) in &chain.strokes {
-        let Some(Item::Stroke { path, .. }) = group.items.get(at) else { return None };
-        if reversed {
-            segs.extend(path.iter().rev().map(Seg2Geom::reversed));
-        } else {
-            segs.extend_from_slice(path);
-        }
-    }
-    Some(segs)
 }
 
 /// What a writer draws for one item of a group on its grid.

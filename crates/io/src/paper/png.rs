@@ -4,9 +4,9 @@
 //!   both draw the same joints, closures and merges. Curves are flattened within 1/8 px
 //!   ([`flatten`]) and tiny-skia is given lines only: its own flattening stops at 64 lines a
 //!   curve, more than a pixel off on a large arc at a high dpi.
-//! - **Paint** as the scene says: black or a coloured paper's ink, strokes with round caps and round joins, fills
-//!   even-odd, text as its glyphs' outlines (the scene's, as SVG draws them) filled nonzero. Each
-//!   line is stroked once, then filled band by band; a line under a pixel wide is drawn as
+//! - **Paint** as the scene says: black or a coloured paper's ink, strokes with round caps and round joins
+//!   (mitred where strokes meet at corners, [`super::joins`], #32545), fills even-odd, text as its
+//!   glyphs' outlines (the scene's, as SVG draws them) filled nonzero. Each line is stroked once, then filled band by band; a line under a pixel wide is drawn as
 //!   tiny-skia's hairline instead, its coverage scaled by its width, so it never vanishes.
 //! - **Dashes:** a dashed line is cut into its dashes along the flattened line (tiny-skia's
 //!   dashing, the pattern scaled to pixels), then stroked like any line; the dashes' points count
@@ -30,6 +30,7 @@
 use std::io::Write;
 use std::ops::RangeInclusive;
 
+use cad_geom::stroke_joins::MITRE_LIMIT;
 use cad_values::Vec2;
 use solidcraft_geom::paper::{Clip, GridDashes, GridItem, GridPath, GridReport, Picture, Pictures, Prepared};
 use solidcraft_geom::pixel_grid::{GridWindow, MAX_SIDE_PX, PixelGrid, PixelGridError};
@@ -38,6 +39,7 @@ use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pi
 use solidcraft_doc::drawing::{DEFAULT_DPI, MAX_DPI, MIN_DPI};
 
 use super::flatten::flatten;
+use super::joins::{Mark, drawn_groups};
 use super::{Lines, NANOMETRES, PaperColour, line_role};
 use crate::{IoError, Result};
 
@@ -123,36 +125,20 @@ fn write(scene: &Prepared, options: PngOptions, lines: Lines, pictures: &dyn Pic
     let tints = lines.on_white().filter(|_| matches!(colour, PngColour::Rgb | PngColour::Transparent)).map(|all| all.map(solid));
     // Each shape with the colour it is painted in.
     let mut shapes: Vec<(Shape, Color)> = Vec::new();
-    for group in &on.groups {
-        for item in &group.items {
-            let made = match item {
-                GridItem::Stroke { width, path, dashes } => {
-                    let mut builder = PathBuilder::new();
-                    sheet.trace(&mut builder, path)?;
-                    let Some(mut line) = builder.finish() else { continue };
-                    if let Some(dashes) = dashes {
-                        let Some(dashed) = sheet.dash(&line, dashes)? else { continue };
-                        line = dashed;
-                    }
-                    let width = (*width as f64 * px) as f32;
-                    let stroke = Stroke {
-                        width: if colour == PngColour::BlackWhite { width.max(1.0) } else { width },
-                        miter_limit: 4.0,
-                        line_cap: LineCap::Round,
-                        line_join: LineJoin::Round,
-                        dash: None,
-                    };
-                    // A line under a pixel wide is drawn as tiny-skia's hairline, its coverage scaled by its
-                    // width: its outline would fall between the rows the rasteriser samples and vanish.
-                    let thin = colour != PngColour::BlackWhite && width < 1.0;
-                    if thin { Some(Shape::Thin(line, stroke)) } else { line.stroke(&stroke, 1.0).map(Shape::Fill) }
-                }
-                GridItem::Fill { loops } => sheet.traced(loops)?.map(Shape::EvenOdd),
+    let (drawn, _) = drawn_groups(scene, &on);
+    for group in &drawn {
+        for mark in &group.marks {
+            let made = match mark {
+                Mark::Joined { width, path } => sheet.stroke(path, *width, None, true, colour)?,
+                Mark::Item(GridItem::Stroke { width, path, dashes }) => sheet.stroke(path, *width, dashes.as_ref(), false, colour)?,
+                Mark::Item(GridItem::Fill { loops }) => sheet.traced(loops)?.map(Shape::EvenOdd),
                 // Glyphs' contours may overlap, so they fill nonzero, as SVG fills them.
-                GridItem::Text { loops, .. } => sheet.traced(loops)?.map(Shape::Fill),
-                GridItem::Picture { picture, clip, visible } => grid.window(*visible).map(|window| Shape::Picture(*picture, window, *clip)),
+                Mark::Item(GridItem::Text { loops, .. }) => sheet.traced(loops)?.map(Shape::Fill),
+                Mark::Item(GridItem::Picture { picture, clip, visible }) => {
+                    grid.window(*visible).map(|window| Shape::Picture(*picture, window, *clip))
+                }
             };
-            let tint = tints.map_or(ink, |tints| line_role(group.kind, item.into()).colour(ink, tints));
+            let tint = tints.map_or(ink, |tints| line_role(group.kind, mark.into()).colour(ink, tints));
             shapes.extend(made.map(|shape| (shape, tint)));
         }
     }
@@ -459,6 +445,31 @@ impl Sheet {
             builder.close();
         }
         Ok(())
+    }
+
+    /// A line `width` nanometres wide along `path`, dashed by `dashes`, as the shape drawn in a PNG
+    /// of `colour`, or `None` when nothing of it shows. Its caps are round, and its joins too but
+    /// for a `mitred` one (joined strokes), mitred within [`MITRE_LIMIT`].
+    fn stroke(&mut self, path: &GridPath, width: i64, dashes: Option<&GridDashes>, mitred: bool, colour: PngColour) -> Result<Option<Shape>> {
+        let mut builder = PathBuilder::new();
+        self.trace(&mut builder, path)?;
+        let Some(mut line) = builder.finish() else { return Ok(None) };
+        if let Some(dashes) = dashes {
+            let Some(dashed) = self.dash(&line, dashes)? else { return Ok(None) };
+            line = dashed;
+        }
+        let width = (width as f64 * self.px) as f32;
+        let stroke = Stroke {
+            width: if colour == PngColour::BlackWhite { width.max(1.0) } else { width },
+            miter_limit: MITRE_LIMIT as f32,
+            line_cap: LineCap::Round,
+            line_join: if mitred { LineJoin::Miter } else { LineJoin::Round },
+            dash: None,
+        };
+        // A line under a pixel wide is drawn as tiny-skia's hairline, its coverage scaled by its
+        // width: its outline would fall between the rows the rasteriser samples and vanish.
+        let thin = colour != PngColour::BlackWhite && width < 1.0;
+        Ok(if thin { Some(Shape::Thin(line, stroke)) } else { line.stroke(&stroke, 1.0).map(Shape::Fill) })
     }
 
     /// `line` cut into its dashes, the pattern scaled to pixels, or `None` when all of it falls in

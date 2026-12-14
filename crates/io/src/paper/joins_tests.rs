@@ -219,18 +219,3 @@ fn a_reversed_path_runs_backwards_piece_by_piece() {
     );
     assert_eq!(reversed(&back), path);
 }
-
-/// What DXF writes for a chain: the strokes' own pieces end to end, a stroke the chain runs
-/// against reversed piece by piece.
-#[test]
-fn a_joined_path_reverses_the_strokes_it_runs_against() {
-    let l = view(vec![edge(p(0.0, 0.0), p(10.0, 0.0)), stroke(vec![line(p(10.0, 20.0), p(10.0, 10.0)), line(p(10.0, 10.0), p(10.0, 0.0))], 0.5)]);
-    let chains = group_chains(&l);
-    assert_eq!(chains, [Chain { strokes: vec![(0, false), (1, true)], closed: false }]);
-    assert_eq!(
-        joined_path(&l, &chains[0]),
-        Some(vec![line(p(0.0, 0.0), p(10.0, 0.0)), line(p(10.0, 0.0), p(10.0, 10.0)), line(p(10.0, 10.0), p(10.0, 20.0))])
-    );
-    let missing = Chain { strokes: vec![(0, false), (7, false)], closed: false };
-    assert_eq!(joined_path(&l, &missing), None);
-}

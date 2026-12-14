@@ -11,7 +11,9 @@
 //!   turn's centre is ill-conditioned once its ends are rounded), cubics `C`, parabolas `Q`.
 //! - **Paint:** strokes `stroke-width`, with round caps and round joins on the root; fills black,
 //!   even-odd, or in a coloured paper's ink. Text is its glyph outlines, one `<path>` a run, filled in the same ink nonzero (SVG's default), so it looks the same without the
-//!   font and never reflows. One `<path>` per item, so each stays one object in an editor.
+//!   font and never reflows. One `<path>` per item, so each stays one object in an editor, but
+//!   for strokes that meet at corners ([`super::joins`]): those are one `<path>` with
+//!   `stroke-linejoin="miter"` and `stroke-miterlimit="4"` of its own (#32545).
 //! - **Dashes** are the stroke's own `stroke-dasharray`, and `stroke-dashoffset` when its phase
 //!   isn't 0, in millimetres: SVG runs the pattern along the whole path and round a closed one.
 //!   A dot (a dash 0 long on the grid) is written one step long, a nanometre: Qt's SVG renderer
@@ -27,10 +29,12 @@
 
 use std::fmt::Write;
 
+use cad_geom::stroke_joins::MITRE_LIMIT;
 use cad_values::Vec2;
 use solidcraft_geom::Aabb2;
 use solidcraft_geom::paper::{Clip, FillRule, GridDashes, GridItem, GridPath, GridPoint, GridReport, Picture, Pictures, Piece, Prepared};
 
+use super::joins::{Mark, drawn_groups};
 use super::png::{PICTURE_DPI, picture_png};
 use super::{LineRole, Lines, NANOMETRES, PaperColour, line_role};
 use crate::{IoError, MAX_DRAWING_BYTES, Result};
@@ -71,31 +75,21 @@ pub fn paper_svg_on(
     if let Some(paper) = paper {
         let _ = writeln!(w.out, "<rect width=\"{width}\" height=\"{height}\" fill=\"{}\" stroke=\"none\"/>", hex(paper.rgb()));
     }
-    for group in &on.groups {
+    let (drawn, _) = drawn_groups(scene, &on);
+    for (group, drawn) in on.groups.iter().zip(&drawn) {
         let kind = serde_json::to_value(group.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
         let _ = writeln!(w.out, "<g data-object=\"{}\" data-kind=\"{kind}\">", group.object);
-        for item in &group.items {
-            let colour = colours.as_ref().and_then(|c| match line_role(group.kind, item.into()) {
+        for mark in &drawn.marks {
+            let colour = colours.as_ref().and_then(|c| match line_role(group.kind, mark.into()) {
                 LineRole::Ink => None,
                 role => Some(role.colour("", c.each_ref().map(String::as_str))),
             });
-            match item {
-                GridItem::Stroke { width, path, dashes } => {
-                    w.out.push_str("<path ");
-                    if let Some(colour) = colour {
-                        let _ = write!(w.out, "stroke=\"{colour}\" ");
-                    }
-                    w.out.push_str("stroke-width=\"");
-                    push_number(&mut w.out, *width);
-                    if let Some(dashes) = dashes {
-                        w.dashes(dashes);
-                    }
-                    w.out.push_str("\" d=\"");
-                    w.path(path);
-                }
-                GridItem::Fill { loops } => w.fill(loops, FillRule::EvenOdd, colour),
-                GridItem::Text { loops, .. } => w.fill(loops, FillRule::NonZero, colour),
-                GridItem::Picture { picture, clip, visible } => {
+            match mark {
+                Mark::Joined { width, path } => w.stroke(colour, *width, path, None, true),
+                Mark::Item(GridItem::Stroke { width, path, dashes }) => w.stroke(colour, *width, path, dashes.as_ref(), false),
+                Mark::Item(GridItem::Fill { loops }) => w.fill(loops, FillRule::EvenOdd, colour),
+                Mark::Item(GridItem::Text { loops, .. }) => w.fill(loops, FillRule::NonZero, colour),
+                Mark::Item(GridItem::Picture { picture, clip, visible }) => {
                     if !w.picture(picture, clip.as_ref(), *visible, picture_dpi, pictures)? {
                         continue;
                     }
@@ -145,6 +139,26 @@ fn on_lines(p: Vec2) -> Result<GridPoint> {
 }
 
 impl Writer {
+    /// A stroke `width` steps wide along `path` as one `<path>` in `colour`, else the ink, up to its
+    /// `d`, dashed by `dashes`. A `mitred` one (joined strokes) has mitred joins, limit
+    /// [`MITRE_LIMIT`]; the rest keep the root's round joins.
+    fn stroke(&mut self, colour: Option<&str>, width: i64, path: &GridPath, dashes: Option<&GridDashes>, mitred: bool) {
+        self.out.push_str("<path ");
+        if mitred {
+            let _ = write!(self.out, "stroke-linejoin=\"miter\" stroke-miterlimit=\"{MITRE_LIMIT}\" ");
+        }
+        if let Some(colour) = colour {
+            let _ = write!(self.out, "stroke=\"{colour}\" ");
+        }
+        self.out.push_str("stroke-width=\"");
+        push_number(&mut self.out, width);
+        if let Some(dashes) = dashes {
+            self.dashes(dashes);
+        }
+        self.out.push_str("\" d=\"");
+        self.path(path);
+    }
+
     /// Closed `loops` as one `<path>` in `colour`, else the ink, up to its `d`, filled by `rule`
     /// (nonzero is SVG's default).
     fn fill(&mut self, loops: &[GridPath], rule: FillRule, colour: Option<&str>) {
