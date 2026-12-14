@@ -115,7 +115,7 @@ fn the_drawing_settings_contracts_take_every_key() {
     let set = json!({"name": "Plate 2", "language": "en-GB", "units": "in", "projection": "first", "updates": "deferred", "line_group": "0.7", "font": "", "revision_numbering": {"start": 0}});
     assert!(s.execute("drawing.set", &set).unwrap().get("param_warnings").is_none());
     s.execute("drawing.close", &json!({})).unwrap();
-    let create = json!({"name": "Plate 3", "template": "iso-a4-part", "language": "de", "units": "follow_model", "projection": "third", "line_group": "1", "font": ""});
+    let create = json!({"name": "Plate 3", "template": "iso-a4-part", "language": "de", "units": "follow_model", "projection": "third", "updates": "deferred", "line_group": "1", "font": ""});
     assert!(s.execute("drawing.create", &create).unwrap().get("param_warnings").is_none());
 }
 
