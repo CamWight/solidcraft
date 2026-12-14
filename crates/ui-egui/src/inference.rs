@@ -269,7 +269,8 @@ pub fn commit_arc(app: &mut SolveApp, arc: &str, start: Vec2, end: Vec2, through
     }
     let curves: Vec<String> = {
         let st = crate::open_meshing::session_world(&app.session);
-        let Some(sk) = app.session.active_sketch.and_then(|s| st.sketch(s)).map(|s| &s.sketch) else { return };
+        let Some(ss) = crate::sketch_view::edited(app, &st) else { return };
+        let sk: &Sketch = &ss.sketch;
         let Some(i) = sk.curve_index(arc) else { return };
         let (Some(centre), Some(r)) = (sk.center(i), sk.radius(i)) else { return };
         let mut ids: Vec<String> = Vec::new();
@@ -419,7 +420,7 @@ pub fn show(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         return;
     }
     let st = crate::open_meshing::session_world(&app.session);
-    let Some(ss) = app.session.active_sketch.and_then(|s| st.sketch(s)) else { return };
+    let Some(ss) = crate::sketch_view::edited(app, &st) else { return };
     let to = |p: Vec2| proj.to_screen(ss.plane.to_world(p));
     let tk = Tokens::get();
     let mut display_budget = solidcraft_engine::render::SamplingBudget::new(32_768, 65_536);

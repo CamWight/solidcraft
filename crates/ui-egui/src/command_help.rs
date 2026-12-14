@@ -77,6 +77,7 @@ pub const DOCUMENTED: &[&str] = &[
     "document.units",
     "drawing.export",
     "drawing.print",
+    "drawing.sheet_sketch",
     "drawing.sketch.create",
     "drawing.table.edit",
     "drawing.view.break",

@@ -1,0 +1,26 @@
+{
+  "en": {
+    "help.drawing.sheet_sketch": "Start a sketch on the sheet shown, or on the drawing view selected on it. Draw lines and shapes that belong to the drawing, not to the model."
+  },
+  "ar": {
+    "help.drawing.sheet_sketch": "ابدأ رسمًا على الورقة المعروضة، أو على مسقط الرسم المحدد عليها. ارسم خطوطًا وأشكالًا تخص الرسم، لا النموذج."
+  },
+  "de": {
+    "help.drawing.sheet_sketch": "Eine Skizze auf dem angezeigten Blatt oder auf der dort ausgewählten Zeichnungsansicht beginnen. Linien und Formen zeichnen, die zur Zeichnung gehören, nicht zum Modell."
+  },
+  "he": {
+    "help.drawing.sheet_sketch": "התחלת סקיצה בגיליון המוצג, או בתצוגת השרטוט שנבחרה בו. ציור קווים וצורות השייכים לשרטוט, לא למודל."
+  },
+  "ja": {
+    "help.drawing.sheet_sketch": "表示中のシート、またはその上で選択した図面ビューでスケッチを開始します。モデルではなく図面に属する線や形状を描きます。"
+  },
+  "ko": {
+    "help.drawing.sheet_sketch": "표시된 시트 또는 그 위에서 선택한 도면 뷰에서 스케치를 시작합니다. 모델이 아닌 도면에 속하는 선과 도형을 그립니다."
+  },
+  "vi": {
+    "help.drawing.sheet_sketch": "Bắt đầu phác thảo trên tờ đang hiển thị, hoặc trên hình chiếu được chọn trên tờ đó. Vẽ các đường và hình thuộc về bản vẽ, không thuộc về mô hình."
+  },
+  "zh": {
+    "help.drawing.sheet_sketch": "在显示的图纸上，或在其上选定的图纸视图上开始草图。绘制属于图纸而非模型的线条和形状。"
+  }
+}

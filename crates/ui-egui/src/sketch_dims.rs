@@ -396,7 +396,8 @@ fn on_curve_axis(app: &SolveApp, t: &Tool, p: &(Vec2, Option<String>)) -> Option
         return None;
     }
     let st = crate::open_meshing::session_world(&app.session);
-    let sk = &st.sketch(app.session.active_sketch?)?.sketch;
+    let ss = crate::sketch_view::edited(app, &st)?;
+    let sk: &solidcraft_engine::sketch::Sketch = &ss.sketch;
     let shape = sk.shape(sk.curve_index(curve)?)?;
     let dir = Vec2::from_angle(ang);
     let horizontal = dir.y.abs() < dir.x.abs();

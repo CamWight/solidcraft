@@ -502,6 +502,39 @@ fn with_sheet_camera(app: &mut SolveApp, navigate: impl FnOnce(&mut SolveApp)) {
     app.drawing_workspace.page.cam = cam;
 }
 
+/// Whether a drawing tool (Line, Rectangle, Circle…) is in hand on the sheet's own sketch, edited
+/// in this Sheet view. The picking tools (constraints, Dimension, Trim) wait for the sheet sketch's
+/// own picks, a later part of #19046.
+fn sketch_tool_here(app: &SolveApp) -> bool {
+    app.tool.as_ref().is_some_and(|tool| matches!(tool.kind, crate::tools::Kind::Draw(_))) && crate::sketch_view::sheet_sketch_here(app).is_some()
+}
+
+/// Runs the sketch tool in hand as the model view runs it (hover, click, preview, inference
+/// guides), through the page camera: its paper millimetres are the sheet sketch's plane
+/// (`sketch_view::edited`), and in it the tool's grid and snap distances follow the page's zoom.
+fn sketch_tool(app: &mut SolveApp, ui: &egui::Ui, painter: &egui::Painter, canvas: Rect, response: &egui::Response, hover: Option<Pos2>, size: Vec2) {
+    let shift = ui.input(|input| input.modifiers.shift);
+    let click = response.interact_pointer_pos().filter(|at| response.clicked() && !crate::shell::covered(app, *at));
+    with_sheet_camera(app, |app| {
+        let cam = app.cam;
+        let aspect = f64::from(canvas.width()) / f64::from(canvas.height().max(1.0));
+        // Depth only matters for what the projection clips: the paper, at z = 0, is well inside a
+        // radius as long as its two sides.
+        let radius = (size.x.abs() + size.y.abs()).max(1.0);
+        let proj = crate::viewport::Proj { cam, vp: cam.view_proj(aspect, radius), rect: canvas, bounds: None };
+        if let Some(at) = hover {
+            crate::tools::on_hover(app, &proj, at, shift);
+        }
+        if let Some(at) = click {
+            crate::tools::on_click(app, &proj, at, shift);
+        }
+        if let Some(tool) = app.tool.as_ref() {
+            crate::tools::preview(app, tool, painter, &proj);
+        }
+        crate::inference::show(app, painter, &proj);
+    });
+}
+
 /// Where paper millimetres land on the canvas, and back.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OnScreen {
@@ -832,6 +865,11 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     {
         crate::drawing_workspace::edit_in_place(app, hit.object, pointer);
     }
+    // A drawing tool of the sheet's own sketch draws here, as it draws in the model (#19046).
+    let sketching = owns_tools && sketch_tool_here(app);
+    if sketching {
+        sketch_tool(app, ui, &painter, canvas, &response, hover_screen, size);
+    }
     let placing = placing
         || placing_break
         || placing_note
@@ -839,6 +877,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         || placing_dimension
         || gdt_clicks
         || (owns_tools && crate::drawing_workspace::placing_detail(app));
+    // With a sketch tool in hand a click draws: nothing on the sheet is picked, dragged or opened.
+    // The right-click stays the sheet's (below) until its behaviour with a sketch tool is agreed.
+    let tool_in_hand = placing || sketching;
     view_tools::Canvas {
         interactive: owns_tools,
         at,
@@ -851,13 +892,14 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         balloons: &view.balloons,
         free: free_area(app, canvas),
     }
-    .show(app, ui, placing);
+    .show(app, ui, tool_in_hand);
     if owns_tools {
-        view_tools::box_select(app, ui, &painter, &response, at, &drawing, &view.objects, &view.balloons, canvas, box_free && !placing);
+        view_tools::box_select(app, ui, &painter, &response, at, &drawing, &view.objects, &view.balloons, canvas, box_free && !tool_in_hand);
     }
     let selected_balloon = view_tools::sole_selected_balloon(app, &drawing);
-    let hovered_balloon_tip = hover_screen.filter(|_| !placing).and_then(|p| view_tools::balloon_tip_at(&view.balloons, selected_balloon, p, at));
-    let hit = hover.filter(|_| !placing).and_then(|p| drawing_scene::hit(&view.objects, p, HOVER_BAND / at.scale)).or(annotation);
+    let hovered_balloon_tip =
+        hover_screen.filter(|_| !tool_in_hand).and_then(|p| view_tools::balloon_tip_at(&view.balloons, selected_balloon, p, at));
+    let hit = hover.filter(|_| !tool_in_hand).and_then(|p| drawing_scene::hit(&view.objects, p, HOVER_BAND / at.scale)).or(annotation);
     let hovered_object = hovered_balloon_tip.map(|(id, _)| id).or_else(|| hit.map(|hit| hit.object));
     app.drawing_workspace.page.hover =
         hovered_object.filter(|object| drawing.has_object(*object)).map(|object| solidcraft_engine::Sel::Drawing { drawing: drawing.id, object });
@@ -878,7 +920,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     }
     if owns_tools
         && response.double_clicked()
-        && !placing
+        && !tool_in_hand
         && let Some(hit) = hit
     {
         let opens = matches!(
@@ -903,7 +945,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     // A text cell of the title block likewise: what it shows is typed where it is.
     if owns_tools
         && response.double_clicked()
-        && !placing
+        && !tool_in_hand
         && !hit.is_some_and(|hit| drawing.has_object(hit.object) || matches!(hit.kind, ObjectKind::PartsList | ObjectKind::RevisionTable))
         && let (Some(point), Some(at)) = (on_paper, response.interact_pointer_pos())
     {

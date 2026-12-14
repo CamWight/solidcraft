@@ -2064,6 +2064,47 @@ fn sheet_sketch_drawing_view_owner_is_distinct_from_the_sheet_tile_id() {
     assert_eq!(crate::drawing_workspace::browser::name_of(&app, cut).as_deref(), Some("A-A"));
 }
 
+/// The sketch tools find the sheet's own sketch through the one "sketch being edited" seam
+/// (#19046): its solved sketch, on the XY plane of paper millimetres, only while the Sheet view
+/// that edits it is painted. A sketch on a drawing view isn't drawn on by pointer yet, and with a
+/// model sketch open the seam answers with it, as before.
+#[test]
+fn sketch_tools_find_the_sheet_sketch_only_in_its_sheet_view() {
+    use crate::sketch_view::{Solved, edited, edited_here};
+    use serde_json::json;
+    let encode = solidcraft_engine::doc::ids::encode;
+    let (mut app, _, sheet, tile) = sheet_sketch_app();
+    let world = crate::open_meshing::session_world(&app.session);
+    assert!(edited(&app, &world).is_none(), "nothing is edited yet");
+
+    app.run("drawing.sketch.create", json!({"owner": encode(sheet)})).unwrap();
+    app.run("sketch.line", json!({"points": [[10, 10], [20, 10]], "infer": false})).unwrap();
+    let world = crate::open_meshing::session_world(&app.session);
+    for found in [edited(&app, &world), edited_here(&app, &world)] {
+        let found = found.expect("the sheet's own sketch");
+        assert!(matches!(found.sketch, Solved::Sheet(_)));
+        assert_eq!(found.plane, cad_values::Plane::XY, "paper millimetres");
+        assert_eq!(found.model, None, "no model sketch's hits are its own");
+        assert_eq!(found.sketch.curves.len(), 1, "the line drawn, as stored");
+    }
+    assert!(crate::sketch_view::sheet_sketch_here(&app).is_some());
+    // Painting another view, the tools find nothing to draw on.
+    app.viewport.compass_view = Some(tile.wrapping_add(1));
+    assert!(edited(&app, &world).is_none() && edited_here(&app, &world).is_none(), "not in another view");
+    app.viewport.compass_view = Some(tile);
+    assert!(edited(&app, &world).is_some(), "in its own Sheet view while it is painted");
+    app.viewport.compass_view = None;
+    app.run("sketch.finish", json!({})).unwrap();
+
+    // A sketch on a drawing view: the seam has no paper map for it yet.
+    let made = app.run("drawing.view.base", json!({"sheet": encode(sheet), "position_mm": [100, 100], "scale": "1:2"})).unwrap();
+    app.run("drawing.sketch.create", json!({"owner": made["view"]})).unwrap();
+    let world = crate::open_meshing::session_world(&app.session);
+    assert_eq!(app.session.active_sheet_sketch.as_ref().and_then(|entry| entry.view), Some(tile));
+    assert!(edited(&app, &world).is_none(), "a drawing view's sketch waits for its paper map");
+    assert!(crate::sketch_view::sheet_sketch_here(&app).is_none());
+}
+
 #[test]
 fn starting_a_drawing_annotation_editor_finishes_the_sheet_sketch_before_its_form_opens() {
     use serde_json::json;

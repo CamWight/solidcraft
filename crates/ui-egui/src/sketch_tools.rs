@@ -150,7 +150,7 @@ const TRIM_STEP_PX: f32 = 4.0;
 /// The sketch-plane position under screen position `pos`.
 fn on_sketch_plane(app: &SolveApp, proj: &Proj, pos: Pos2) -> Option<Vec2> {
     let st = crate::open_meshing::session_world(&app.session);
-    let ss = st.sketch(active_sketch(app)?)?;
+    let ss = crate::sketch_view::edited(app, &st)?;
     let (o, d) = proj.ray(pos);
     ss.plane.intersect_ray(o, d).map(|w| ss.plane.to_local(w))
 }
@@ -662,7 +662,7 @@ pub(crate) fn lined_at(at: Vec2) -> Vec<Lined> {
 /// The active sketch's point ids, to tell the points a command makes from those it had.
 pub(crate) fn point_ids(app: &SolveApp) -> Vec<String> {
     let st = crate::open_meshing::session_world(&app.session);
-    app.session.active_sketch.and_then(|id| st.sketch(id)).map(|ss| ss.sketch.points.iter().map(|p| p.id.clone()).collect()).unwrap_or_default()
+    crate::sketch_view::edited(app, &st).map(|ss| ss.sketch.points.iter().map(|p| p.id.clone()).collect()).unwrap_or_default()
 }
 
 /// Once a shape is made (#7828): each new point that was placed lined up with a sketch point
@@ -672,7 +672,7 @@ pub(crate) fn constrain_lined(app: &mut SolveApp, tool: &mut Tool, placed: &[Vec
     let lined = std::mem::take(&mut tool.lined);
     let new: Vec<(String, Vec2)> = {
         let st = crate::open_meshing::session_world(&app.session);
-        let Some(ss) = app.session.active_sketch.and_then(|id| st.sketch(id)) else { return };
+        let Some(ss) = crate::sketch_view::edited(app, &st) else { return };
         ss.sketch.points.iter().filter(|p| !before.contains(&p.id)).map(|p| (p.id.clone(), p.pos)).collect()
     };
     let history = std::mem::take(&mut app.session.undo);
@@ -2409,7 +2409,7 @@ pub(crate) fn place_point(app: &mut SolveApp, tool: &mut Tool, p: (Vec2, Option<
 fn tangent_start(app: &SolveApp, p: &(Vec2, Option<String>)) -> bool {
     let Some(id) = &p.1 else { return false };
     let state = crate::open_meshing::session_world(&app.session);
-    app.session.active_sketch.and_then(|sid| state.sketch(sid)).is_some_and(|ss| solidcraft_engine::cmd::tangent_arc_starts_at(&ss.sketch, id))
+    crate::sketch_view::edited(app, &state).is_some_and(|ss| solidcraft_engine::cmd::tangent_arc_starts_at(&ss.sketch, id))
 }
 
 fn run_points(app: &mut SolveApp, t: &Tool) -> bool {

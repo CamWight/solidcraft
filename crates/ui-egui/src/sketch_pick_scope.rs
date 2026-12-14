@@ -3,7 +3,7 @@
 //! axis that is its own x or y axis. Model faces, edges, vertices, planes, other axes,
 //! construction points, point clouds and other sketches can't be picked or snapped to. One rule
 //! for every pick ([`crate::viewport`]'s `scoped_hits`): a click, a tool's pick, a snap, the hover
-//! and Select Other.
+//! and Select Other. A sheet's own sketch always keeps its picks to itself (#19046).
 
 use crate::SolveApp;
 use crate::viewport::Hit;
@@ -31,13 +31,14 @@ impl Drop for Held {
     }
 }
 
-/// Whether picks keep to the edited sketch now: the option is on, a sketch is edited in this view,
-/// no dialog other than one of the sketch's own takes the pick, and the running tool (`tool`, or
-/// the one a click is handled for) is none or a sketch tool that doesn't pick in the model.
+/// Whether picks keep to the edited sketch now: the option is on and a sketch is edited in this
+/// view, or a sheet's own sketch is (the model isn't on the sheet, whatever the option says); no
+/// dialog other than one of the sketch's own takes the pick; and the running tool (`tool`, or the
+/// one a click is handled for) is none or a sketch tool that doesn't pick in the model.
 pub(crate) fn applies(app: &SolveApp, tool: Option<&crate::tools::Tool>) -> bool {
     let cmd = tool.map(|t| t.cmd).or_else(|| HELD.with(std::cell::Cell::get));
-    app.preferences.sketch_picks_inside_only
-        && crate::sketch_view::active_sketch(app).is_some()
+    ((app.preferences.sketch_picks_inside_only && crate::sketch_view::active_sketch(app).is_some())
+        || crate::sketch_view::sheet_sketch_here(app).is_some())
         && app.dialog.as_ref().is_none_or(|d| matches!(d.kind, crate::dialogs::Kind::SketchModify(_)))
         && cmd.is_none_or(|cmd| cmd.starts_with("sketch.") && !MODEL_TOOLS.contains(&cmd))
 }

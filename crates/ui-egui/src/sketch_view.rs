@@ -3,14 +3,89 @@ use crate::SolveApp;
 use solidcraft_engine::{ViewContext, ViewDescriptor};
 use solidcraft_views::{SketchSession, ViewKind};
 
+/// The view being painted now: a Sheet tile while its page draws, otherwise the active view.
+fn painted(app: &SolveApp) -> u64 {
+    app.viewport.compass_view.unwrap_or_else(|| app.docs.views.active().id)
+}
+
 pub(crate) fn active_sketch(app: &SolveApp) -> Option<u64> {
-    let painted = app.viewport.compass_view.unwrap_or_else(|| app.docs.views.active().id);
-    (app.session.sketching_view == Some(painted)).then_some(app.session.active_sketch).flatten()
+    (app.session.sketching_view == Some(painted(app))).then_some(app.session.active_sketch).flatten()
+}
+
+/// The sketch being edited, as the sketch tools draw on it, snap to it and read it back (#19046):
+/// a model sketch as a world solved it, or a sheet's own sketch. One seam for both, so a tool
+/// works on whichever is open without knowing which. Its fields are named as a model sketch's
+/// solve names them.
+pub(crate) struct Edited<'w> {
+    /// The plane the sketch's coordinates are on. A sheet's own sketch is in paper millimetres,
+    /// the plane the page camera looks down on.
+    pub(crate) plane: cad_values::Plane,
+    pub(crate) sketch: Solved<'w>,
+    /// The model sketch's feature id, which the view's sketch hits carry; None for a sheet's own.
+    pub(crate) model: Option<u64>,
+}
+
+/// A solved sketch: a model sketch's as its world holds it, or a sheet's own as its drawing stores
+/// it (every edit of a sheet sketch writes back its solve, `edit_sheet_sketch`, so a frame never
+/// solves it again).
+pub(crate) enum Solved<'w> {
+    Model(&'w solidcraft_engine::sketch::Sketch),
+    Sheet(std::sync::Arc<solidcraft_engine::doc::drawing::SheetSketch>),
+}
+
+impl std::ops::Deref for Solved<'_> {
+    type Target = solidcraft_engine::sketch::Sketch;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Solved::Model(sketch) => sketch,
+            Solved::Sheet(record) => &record.sketch,
+        }
+    }
+}
+
+impl<'w> Edited<'w> {
+    fn model_sketch(solved: &'w solidcraft_engine::doc::SolvedSketch) -> Self {
+        Edited { plane: solved.plane, sketch: Solved::Model(&solved.sketch), model: Some(solved.feature) }
+    }
+
+    fn sheet(record: std::sync::Arc<solidcraft_engine::doc::drawing::SheetSketch>) -> Self {
+        Edited { plane: cad_values::Plane::XY, sketch: Solved::Sheet(record), model: None }
+    }
+}
+
+/// The sketch being edited: the model sketch as `world` solved it, or the sheet's own sketch while
+/// the Sheet view that edits it is painted. A sketch on a drawing view is None until its paper map
+/// reaches the tools (a later part of #19046).
+pub(crate) fn edited<'w>(app: &SolveApp, world: &'w solidcraft_engine::doc::ModelState) -> Option<Edited<'w>> {
+    match app.session.active_sketch {
+        Some(sketch) => world.sketch(sketch).map(Edited::model_sketch),
+        None => sheet_sketch_here(app).map(Edited::sheet),
+    }
+}
+
+/// [`edited`], with a model sketch only in the view that edits it ([`active_sketch`]).
+pub(crate) fn edited_here<'w>(app: &SolveApp, world: &'w solidcraft_engine::doc::ModelState) -> Option<Edited<'w>> {
+    match app.session.active_sketch {
+        Some(_) => active_sketch(app).and_then(|sketch| world.sketch(sketch)).map(Edited::model_sketch),
+        None => sheet_sketch_here(app).map(Edited::sheet),
+    }
+}
+
+/// The sheet's own sketch edited in the view being painted.
+pub(crate) fn sheet_sketch_here(app: &SolveApp) -> Option<std::sync::Arc<solidcraft_engine::doc::drawing::SheetSketch>> {
+    sheet_record(app, painted(app)).filter(|record| matches!(record.owner, solidcraft_engine::doc::drawing::Owner::Sheet(_)))
+}
+
+/// The sheet sketch edited in the Sheet view `view`.
+fn sheet_record(app: &SolveApp, view: u64) -> Option<std::sync::Arc<solidcraft_engine::doc::drawing::SheetSketch>> {
+    let entry = app.session.active_sheet_sketch.as_ref().filter(|entry| entry.view == Some(view))?;
+    app.session.doc.drawing(entry.drawing)?.sheet_sketch(entry.sketch).cloned()
 }
 
 pub(crate) fn name(app: &SolveApp, view: u64) -> Option<String> {
-    if let Some(entry) = app.session.active_sheet_sketch.as_ref().filter(|entry| entry.view == Some(view)) {
-        return app.session.doc.drawing(entry.drawing)?.sheet_sketch(entry.sketch).map(|sketch| sketch.name.clone());
+    if app.session.active_sheet_sketch.as_ref().is_some_and(|entry| entry.view == Some(view)) {
+        return sheet_record(app, view).map(|record| record.name.clone());
     }
     (app.session.sketching_view == Some(view))
         .then_some(app.session.active_sketch)

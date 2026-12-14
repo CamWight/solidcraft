@@ -283,9 +283,9 @@ fn xy(p: &(Vec2, Option<String>)) -> Value {
 /// A clicked point that is held where it snapped: a midpoint, on-curve, crossing or body-vertex
 /// snap goes as itself, so the command keeps the point there. A snap to an existing point goes as
 /// its place, where the command's `connect` joins the two with a Coincident the sketch shows.
-/// So does every snap in a drawing sheet's sketch, where the commands take no snap yet. A snap
-/// whose curve the Undo button took away does not reach this function as a snap: `run_shape`
-/// passes every stored click through `standing` first, which turns it into the place clicked.
+/// A snap whose curve the Undo button took away, or any snap in a drawing sheet's sketch, does
+/// not reach this function as a snap: `run_shape` passes every stored click through `standing`
+/// and [`on_paper`] first, which turn it into the place clicked.
 fn held(app: &SolveApp, p: &(Vec2, Option<String>)) -> Value {
     match &p.1 {
         Some(id) if solidcraft_engine::cmd::SNAP_PREFIXES.iter().any(|k| id.starts_with(k)) && snap_stands(app, id, p.0) == Some(true) => json!(id),
@@ -294,13 +294,10 @@ fn held(app: &SolveApp, p: &(Vec2, Option<String>)) -> Value {
 }
 
 /// Whether the snap `id` of a click at `at` still names a point, curve or crossing of the sketch
-/// being edited. None when there is no such sketch to look in, as in a drawing sheet's sketch.
+/// being edited, a model sketch or a sheet's own. None when there is no such sketch to look in.
 fn snap_stands(app: &SolveApp, id: &str, at: Vec2) -> Option<bool> {
-    if app.session.sheet_sketching() {
-        return None;
-    }
     let st = crate::open_meshing::session_world(&app.session);
-    let ss = app.session.active_sketch.and_then(|sid| st.sketch(sid))?;
+    let ss = crate::sketch_view::edited(app, &st)?;
     Some(crate::sketch_line_arc::chain_point(&ss.sketch, id, at).is_some())
 }
 
@@ -313,6 +310,16 @@ fn snap_stands(app: &SolveApp, id: &str, at: Vec2) -> Option<bool> {
 pub(crate) fn standing(app: &SolveApp, p: &(Vec2, Option<String>)) -> (Vec2, Option<String>) {
     match &p.1 {
         Some(id) if snap_stands(app, id, p.0) == Some(false) => (p.0, None),
+        _ => p.clone(),
+    }
+}
+
+/// A click as a drawing tool sends it to a drawing sheet's sketch, which takes no snap yet (the
+/// engine's `snap_points` refuses one there): a snapped click goes as its place. Elsewhere, and a
+/// click on an existing point, it goes as it was made.
+fn on_paper(app: &SolveApp, p: &(Vec2, Option<String>)) -> (Vec2, Option<String>) {
+    match &p.1 {
+        Some(id) if app.session.sheet_sketching() && solidcraft_engine::cmd::SNAP_PREFIXES.iter().any(|k| id.starts_with(k)) => (p.0, None),
         _ => p.clone(),
     }
 }
@@ -941,7 +948,7 @@ pub fn place(app: &mut SolveApp, p: (Vec2, Option<String>)) {
             let (a, b) = (tool.pts[tool.pts.len() - 2].clone(), tool.pts[tool.pts.len() - 1].clone());
             let angled = crate::sketch_dims::has_locked(&tool, "Angle");
             let dimensioned = tool.dims.iter().any(crate::sketch_dims::is_typed);
-            if let Ok(v) = draw(app, &tool, json!({"points": [arg(&a), arg(&b)], "infer": !angled})) {
+            if let Ok(v) = draw(app, &tool, json!({"points": [arg(&on_paper(app, &a)), arg(&on_paper(app, &b))], "infer": !angled})) {
                 let curves: Vec<String> = v["curves"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_string)).collect();
                 // Chain: the next segment starts at this one's end point.
                 if let Some(id) = curves.first() {
@@ -1037,7 +1044,7 @@ pub(crate) fn draw(app: &mut SolveApp, t: &Tool, mut params: Value) -> Result<Va
 }
 
 fn run_shape(app: &mut SolveApp, t: &Tool) -> Result<Vec<String>, String> {
-    let pts: Vec<_> = t.pts.iter().map(|p| standing(app, p)).collect();
+    let pts: Vec<_> = t.pts.iter().map(|p| on_paper(app, &standing(app, p))).collect();
     let p = &pts;
     let d = |a: usize, b: usize| p[a].0.dist(p[b].0);
     let sides = crate::sketch_dims::locked_value(app, t, "Sides").map_or(6, |v| v as usize);
@@ -2051,9 +2058,8 @@ pub fn preview(app: &SolveApp, t: &Tool, painter: &egui::Painter, proj: &Proj) {
     if t.kind == Kind::Ext {
         return crate::sketch_tools::preview(app, t, painter, proj);
     }
-    let Some(sid) = app.session.active_sketch else { return };
     let st = crate::open_meshing::session_world(&app.session);
-    let Some(ss) = st.sketch(sid) else { return };
+    let Some(ss) = crate::sketch_view::edited(app, &st) else { return };
     let to = |p: Vec2| proj.to_screen(ss.plane.to_world(p));
     // Drawn straight onto the view: its side's colours (#4146).
     let tk = solidcraft_theme::Tokens::view();

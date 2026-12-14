@@ -4021,6 +4021,98 @@ fn a_single_sheet_sketch_is_painted_when_its_last_step_finishes() {
     assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (doc, undo));
 }
 
+/// A sheet with its own sketch being edited in the Sheet view and the Line tool in hand.
+fn sheet_sketch_with_line_tool() -> Harness {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+    let drawing = h.app.run("drawing.create", json!({})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    h.frames(2);
+    h.app.run("drawing.sketch.create", json!({"owner": drawing["sheets"][0]["id"]})).unwrap();
+    h.frames(2);
+    h.app.start("sketch.line");
+    h.frames(2);
+    assert_eq!(h.app.tool.as_ref().map(|tool| tool.cmd), Some("sketch.line"));
+    h
+}
+
+/// The sheet's own sketch, as stored.
+fn sheet_sketch(h: &Harness) -> solidcraft_engine::sketch::Sketch {
+    let entry = h.app.session.active_sheet_sketch.clone().unwrap();
+    h.app.session.doc.drawing(entry.drawing).unwrap().sheet_sketch(entry.sketch).unwrap().sketch.clone()
+}
+
+/// The ends of the sketch's straight line `index`.
+fn line_ends(sketch: &solidcraft_engine::sketch::Sketch, index: usize) -> (Vec2, Vec2) {
+    match sketch.shape(index) {
+        Some(solidcraft_engine::sketch::Shape::Line { a, b }) => (a, b),
+        _ => panic!("curve {index} is not a line"),
+    }
+}
+
+fn near(a: Vec2, b: Vec2) -> bool {
+    a.dist(b) < 1e-3
+}
+
+/// The Line tool draws on the sheet's own sketch through the page camera (#19046): two clicks on
+/// the paper draw one line between those paper points, in one undo step, and the line chains on
+/// from its end. When Undo takes the line away, the chain goes back to where it began, as it does
+/// in a model sketch: the tool reads the sheet sketch through the one seam.
+#[test]
+fn a_sheet_sketch_line_is_drawn_through_the_page_camera() {
+    let mut h = sheet_sketch_with_line_tool();
+    assert!(sheet_sketch(&h).curves.is_empty());
+    click_paper(&mut h, 100.0, 120.0);
+    click_paper(&mut h, 160.0, 120.0);
+    let sketch = sheet_sketch(&h);
+    assert_eq!(sketch.curves.len(), 1, "one line");
+    let (a, b) = line_ends(&sketch, 0);
+    assert!(near(a, Vec2::new(100.0, 120.0)) && near(b, Vec2::new(160.0, 120.0)), "at the paper points: {a:?} {b:?}");
+    let tool = h.app.tool.as_ref().unwrap();
+    assert_eq!(tool.pts.len(), 1, "the chain goes on from the line's end");
+    assert!(near(tool.pts[0].0, b) && tool.pts[0].1.as_deref().is_some_and(|id| id.ends_with(".end")), "{:?}", tool.pts);
+
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(2);
+    assert!(sheet_sketch(&h).curves.is_empty(), "in one undo step");
+    let tool = h.app.tool.as_ref().unwrap();
+    assert_eq!(tool.pts.len(), 1, "{:?}", tool.pts);
+    assert!(near(tool.pts[0].0, a) && tool.pts[0].1.is_none(), "back to where the chain began: {:?}", tool.pts);
+}
+
+/// Drawing on the sheet's own sketch snaps to that sketch, never to the model behind the page
+/// (#19046): the pointer near a line's middle takes the middle, as in a model sketch, and picks
+/// keep to the sheet sketch whatever the Sketch Palette's "pick only in this sketch" says.
+#[test]
+fn a_sheet_sketch_tool_snaps_to_the_sheet_sketch_only() {
+    let mut h = sheet_sketch_with_line_tool();
+    click_paper(&mut h, 100.0, 120.0);
+    click_paper(&mut h, 160.0, 120.0);
+    crate::tools::finish(&mut h.app);
+    assert!(h.app.tool.as_ref().is_some_and(|tool| tool.pts.is_empty()), "the chain is ended, the tool still in hand");
+    let id = sheet_sketch(&h).curves[0].id.clone();
+    let (at, _) = paper_point(&mut h, Vec2::new(130.5, 121.0));
+    h.step(&json!({"move": at})).unwrap();
+    h.frames(2);
+    let hover = h.app.tool.as_ref().and_then(|tool| tool.hover.clone()).expect("the tool follows the pointer on the sheet");
+    assert!(near(hover.0, Vec2::new(130.0, 120.0)), "the line's middle: {hover:?}");
+    assert_eq!(hover.1, Some(format!("mid:{id}")));
+    // A click there draws from the middle. The sheet sketch takes no snap yet, so the snapped
+    // click goes to the command as its place rather than being refused.
+    h.step(&json!({"click": at})).unwrap();
+    h.frames(2);
+    click_paper(&mut h, 130.0, 200.0);
+    let sketch = sheet_sketch(&h);
+    assert_eq!(sketch.curves.len(), 2, "a second line: {:?}", h.app.status);
+    let (start, end) = line_ends(&sketch, 1);
+    assert!(near(start, Vec2::new(130.0, 120.0)) && near(end, Vec2::new(130.0, 200.0)), "{start:?} {end:?}");
+    for inside_only in [true, false] {
+        h.app.preferences.sketch_picks_inside_only = inside_only;
+        assert!(crate::sketch_pick_scope::applies(&h.app, h.app.tool.as_ref()), "inside only: {inside_only}");
+    }
+}
+
 /// A view's state is in words beside it: one whose settings changed says it needs an update until it
 /// is drawn again, and one with nothing to show says why.
 #[test]
