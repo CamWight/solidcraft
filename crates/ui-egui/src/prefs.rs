@@ -2683,9 +2683,10 @@ pub(crate) fn apply_new_design_to_session(session: &mut solidcraft_engine::Sessi
 
 /// What `drawing.create` run from the app starts from when it names no template: the preferred
 /// template for a drawing of a part or of an assembly, as the design is one
-/// ([`template::is_assembly`]), in the preferred projection and the interface font when that is a
-/// family (drawings name fonts by family, never a file), unless it names them. A template it names
-/// keeps its own projection and font.
+/// ([`template::is_assembly`]), in the preferred projection, font (else the interface font when
+/// that is a family: drawings name fonts by family, never a file), line group, language and
+/// updates, unless it names them. A setting left to the template is not sent. A template it names
+/// keeps its own settings.
 pub fn new_drawing_params(app: &SolveApp, params: Value) -> Value {
     new_drawing_params_for(&app.session.doc, &app.preferences, params)
 }
@@ -2696,9 +2697,18 @@ pub(crate) fn new_drawing_params_for(doc: &solidcraft_engine::doc::Document, p: 
         let chosen = if template::is_assembly(doc) { &p.assembly_drawing_template } else { &p.part_drawing_template };
         given.insert("template".into(), json!(chosen));
         given.entry("projection").or_insert_with(|| json!(p.default_projection));
-        let font = p.ui_font.trim();
+        let font = p.drawing_font.as_deref().unwrap_or(&p.ui_font).trim();
         if solidcraft_engine::sketch::check_family(font).is_ok() {
             given.entry("font").or_insert_with(|| json!(font));
+        }
+        if let Some(group) = p.drawing_line_group {
+            given.entry("line_group").or_insert_with(|| json!(group));
+        }
+        if let Some(language) = &p.drawing_language {
+            given.entry("language").or_insert_with(|| json!(language));
+        }
+        if let Some(updates) = p.drawing_updates {
+            given.entry("updates").or_insert_with(|| json!(updates));
         }
     }
     params
@@ -4924,6 +4934,15 @@ pub fn migrate(mut p: Prefs) -> Prefs {
             *chosen = default.into();
         }
     }
+    // A font or language new drawings can't take (a hand edit, a newer version's): as before.
+    if let Some(font) = p.drawing_font.as_deref().filter(|font| solidcraft_engine::sketch::check_family(font).is_err()) {
+        log::warn!("preferences: new drawings can't be set in `{font}`, a file or not one name; using the interface font");
+        p.drawing_font = None;
+    }
+    if let Some(language) = p.drawing_language.as_deref().filter(|tag| !is_drawing_language(tag)) {
+        log::warn!("preferences: there is no catalog for the drawing language `{language}`; using the template's");
+        p.drawing_language = None;
+    }
     p.space_mouse_calibrations.retain(|device, calibration| {
         let usable = calibration.is_usable();
         if !usable {
@@ -5043,6 +5062,13 @@ pub(crate) fn is_template_file(name: &str) -> bool {
 /// built-ins, or a template file.
 pub(crate) fn is_new_drawing_template(name: &str, assembly: bool) -> bool {
     is_template_for(name, assembly) || is_template_file(name)
+}
+
+/// Whether new drawings may take the content language `tag`: one of the interface's catalogs, the
+/// list the Drawing page offers. `drawing.create` takes any BCP 47 tag; a preference keeps to the
+/// languages SolidCraft has text for.
+fn is_drawing_language(tag: &str) -> bool {
+    crate::i18n::LOCALES.iter().any(|locale| locale.id == tag)
 }
 
 /// Preferences create future windows; a missing ribbon value here uses the new default.
@@ -5218,6 +5244,17 @@ fn prepare_preferences(
             return Err(format!("`{key}` must be null or three numbers 0…255"));
         }
     }
+    if let Some(v) = p.get("drawing_line_group").filter(|v| !v.is_null())
+        && serde_json::from_value::<solidcraft_engine::geom::paper::line::LineGroup>(v.clone()).is_err()
+    {
+        let names = solidcraft_engine::geom::paper::line::LineGroup::NAMES;
+        return Err(format!("`drawing_line_group` must be null or one of {}", names.join(", ")));
+    }
+    if let Some(v) = p.get("drawing_updates").filter(|v| !v.is_null())
+        && serde_json::from_value::<solidcraft_engine::doc::drawing::Updates>(v.clone()).is_err()
+    {
+        return Err("`drawing_updates` must be null, automatic or deferred".into());
+    }
     let mut new: Prefs = serde_json::from_value(cur).map_err(|e| e.to_string())?;
     if let Some(rows) = asked_places {
         new.library_places = rows;
@@ -5243,6 +5280,14 @@ fn prepare_preferences(
         if !is_new_drawing_template(chosen, assembly) {
             return Err(format!("`{key}` must be one of {}, or a .scdwgt, .scdwg or .json template file", templates_for(assembly).join(", ")));
         }
+    }
+    // What drawing.create would refuse, before `migrate` would put it back.
+    if let Some(Err(why)) = new.drawing_font.as_deref().map(solidcraft_engine::sketch::check_family) {
+        return Err(format!("`drawing_font` must be null or a font family's name: {why}"));
+    }
+    if new.drawing_language.as_deref().is_some_and(|tag| !is_drawing_language(tag)) {
+        let ids: Vec<&str> = crate::i18n::LOCALES.iter().map(|locale| locale.id).collect();
+        return Err(format!("`drawing_language` must be null or one of {}", ids.join(", ")));
     }
     if !accepted::home_fit_size(&new) {
         return Err("`home_fit_size` must be 0.1…1".into());

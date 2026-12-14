@@ -22,6 +22,7 @@ fn schemas_and_the_key_check_agree() {
         "template",
         "text_height",
         "units",
+        "updates",
     ];
     assert_keys(input_schema_for::<DrawingCreateParams>(), &create);
     assert_keys(input_schema_for::<DrawingOpenParams>(), &["drawing", "reply"]);
@@ -103,20 +104,6 @@ fn strict_keeps_todays_errors() {
         let off = error(ParamCheck::Off);
         assert!(off.is_some(), "{id} {p} should fail today");
         assert_eq!(error(ParamCheck::Strict), off, "{id} {p}");
-    }
-}
-
-/// `updates` belongs to `drawing.set`: a new drawing takes its template's, so `drawing.create` refuses
-/// the key at every check level, adding no drawing and no undo step.
-#[test]
-fn create_refuses_the_set_only_updates_key() {
-    for level in [ParamCheck::Off, ParamCheck::Strict] {
-        let (mut s, _) = drawing_session(level);
-        let (drawings, steps) = (s.doc.drawings.len(), s.undo.len());
-        let e = s.execute("drawing.create", &json!({"updates": "deferred"})).unwrap_err().to_string();
-        // Strict's contract check speaks first ("unknown key"), the schema reader otherwise ("unknown field").
-        assert!(e.contains("unknown") && e.contains("`updates`"), "{level:?}: {e}");
-        assert_eq!((s.doc.drawings.len(), s.undo.len()), (drawings, steps), "{level:?}: nothing changed");
     }
 }
 

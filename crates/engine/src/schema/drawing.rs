@@ -52,6 +52,11 @@ pub struct DrawingCreateParams {
     #[serde(default, deserialize_with = "projection", skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "projection_schema")]
     pub projection: Option<Projection>,
+    /// Whether its views follow a changed model at once (automatic) or only on `drawing.update`
+    /// (deferred); the template's when not given.
+    #[serde(default, deserialize_with = "updates", skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "updates_schema")]
+    pub updates: Option<Updates>,
     /// The ISO 128 line group its lines are drawn in (the template's when not given).
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "LineGroupParam")]

@@ -26,8 +26,18 @@ macro_rules! drawing_preferences {
             drawing_dimension_line_colour: Option<[u8; 3]> = None, PAGE_DRAWING;
             /// Your colour for the words of a drawing's dimensions and notes, or `None` for the theme's.
             drawing_dimension_text_colour: Option<[u8; 3]> = None, PAGE_DRAWING;
+            /// The font family new drawings are set in, by name, never a file: `Some("")` the built-in
+            /// font, `None` the interface font when that is a family (else the template's), as before
+            /// (`new_drawing_params_for`).
+            drawing_font: Option<String> = None, PAGE_DRAWING;
             /// Your colour for a drawing's hidden lines, or `None` for the theme's.
             drawing_hidden_line_colour: Option<[u8; 3]> = None, PAGE_DRAWING;
+            /// The content language new drawings take, one of the interface's catalogs (`i18n::LOCALES`),
+            /// or `None` for the template's (English for the built-ins).
+            drawing_language: Option<String> = None, PAGE_DRAWING;
+            /// The ISO 128 line group new drawings are drawn in, or `None` for the template's (0.5 for the
+            /// built-ins).
+            drawing_line_group: Option<solidcraft_engine::geom::paper::line::LineGroup> = None, PAGE_DRAWING;
             /// The on-screen drawing canvas pattern: datum_cloud, grid or none (default none, a plain background).
             drawing_sheet_backdrop: String = "none".into(), PAGE_DRAWING;
             /// The drawing sheet's colour on screen: `auto` (follows the theme: White in a light theme, the
@@ -37,6 +47,9 @@ macro_rules! drawing_preferences {
             drawing_sheet_colour: String = "white".into(), PAGE_DRAWING;
             /// Where the Drawing workspace shows its sheet chooser.
             drawing_sheets_visibility: String = "multiple".into(), PAGE_DRAWING;
+            /// Whether new drawings' views follow a changed model at once (`automatic`) or only on
+            /// `drawing.update` (`deferred`), or `None` for the template's (automatic for the built-ins).
+            drawing_updates: Option<solidcraft_engine::doc::drawing::Updates> = None, PAGE_DRAWING;
             /// The template new drawings of a part start from: a part's built-in, by name (ISO A3 when not set,
             /// or set to one this version doesn't have for a part), or a template file's path (#22120).
             part_drawing_template: String = template::default_for(false).into(), PAGE_DRAWING;
