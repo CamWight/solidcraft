@@ -1331,8 +1331,9 @@ fn check_name(name: &str, whose: &str) -> Result<()> {
 }
 
 /// Whether `unit` is a length unit of the expression unit table, written as the table writes it:
-/// what a drawing may fix its unit to, and what a hole callout's text takes.
-pub(crate) fn is_length_unit(unit: &str) -> bool {
+/// what a drawing may fix its unit to, and what a hole callout's text takes (and Preferences ›
+/// Drawing's unit for new drawings).
+pub fn is_length_unit(unit: &str) -> bool {
     unit.trim() == unit && expr::unit_info(unit).is_some_and(|(kind, _)| kind == expr::Kind::Length)
 }
 

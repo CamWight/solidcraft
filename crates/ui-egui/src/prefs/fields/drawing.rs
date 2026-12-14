@@ -47,6 +47,13 @@ macro_rules! drawing_preferences {
             drawing_sheet_colour: String = "white".into(), PAGE_DRAWING;
             /// Where the Drawing workspace shows its sheet chooser.
             drawing_sheets_visibility: String = "multiple".into(), PAGE_DRAWING;
+            /// The height new drawings set their dimension texts at, in millimetres, 1 to 50
+            /// (`solidcraft_engine::doc::drawing::TEXT_HEIGHT_MM`), or `None` for the template's (3.5 for
+            /// the built-ins).
+            drawing_text_height: Option<f64> = None, PAGE_DRAWING;
+            /// The unit new drawings give their measurements in: `follow_model` (each view's design's) or
+            /// one length unit (`mm`, `in`), or `None` for the template's.
+            drawing_units: Option<String> = None, PAGE_DRAWING;
             /// Whether new drawings' views follow a changed model at once (`automatic`) or only on
             /// `drawing.update` (`deferred`), or `None` for the template's (automatic for the built-ins).
             drawing_updates: Option<solidcraft_engine::doc::drawing::Updates> = None, PAGE_DRAWING;

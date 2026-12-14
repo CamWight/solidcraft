@@ -2686,9 +2686,9 @@ pub(crate) fn apply_new_design_to_session(session: &mut solidcraft_engine::Sessi
 /// What `drawing.create` run from the app starts from when it names no template: the preferred
 /// template for a drawing of a part or of an assembly, as the design is one
 /// ([`template::is_assembly`]), in the preferred projection, font (else the interface font when
-/// that is a family: drawings name fonts by family, never a file), line group, language and
-/// updates, unless it names them. A setting left to the template is not sent. A template it names
-/// keeps its own settings.
+/// that is a family: drawings name fonts by family, never a file), line group, language,
+/// updates, units and text height, unless it names them. A setting left to the template is not
+/// sent. A template it names keeps its own settings.
 pub fn new_drawing_params(app: &SolveApp, params: Value) -> Value {
     new_drawing_params_for(&app.session.doc, &app.preferences, params)
 }
@@ -2711,6 +2711,12 @@ pub(crate) fn new_drawing_params_for(doc: &solidcraft_engine::doc::Document, p: 
         }
         if let Some(updates) = p.drawing_updates {
             given.entry("updates").or_insert_with(|| json!(updates));
+        }
+        if let Some(units) = &p.drawing_units {
+            given.entry("units").or_insert_with(|| json!(units));
+        }
+        if let Some(height) = p.drawing_text_height {
+            given.entry("text_height").or_insert_with(|| json!(height));
         }
     }
     params
@@ -4945,6 +4951,14 @@ pub fn migrate(mut p: Prefs) -> Prefs {
         log::warn!("preferences: there is no catalog for the drawing language `{language}`; using the template's");
         p.drawing_language = None;
     }
+    if let Some(units) = p.drawing_units.as_deref().filter(|units| !is_drawing_units(units)) {
+        log::warn!("preferences: new drawings can't be given in `{units}`, not follow_model or a length unit; using the template's");
+        p.drawing_units = None;
+    }
+    if let Some(height) = p.drawing_text_height.filter(|height| !is_drawing_text_height(*height)) {
+        log::warn!("preferences: new drawings can't set their text {height} mm high; using the template's");
+        p.drawing_text_height = None;
+    }
     p.space_mouse_calibrations.retain(|device, calibration| {
         let usable = calibration.is_usable();
         if !usable {
@@ -5071,6 +5085,18 @@ pub(crate) fn is_new_drawing_template(name: &str, assembly: bool) -> bool {
 /// languages SolidCraft has text for.
 fn is_drawing_language(tag: &str) -> bool {
     crate::i18n::LOCALES.iter().any(|locale| locale.id == tag)
+}
+
+/// Whether new drawings may be given in `units`: `follow_model`, or a length unit as
+/// `drawing.create` takes it.
+fn is_drawing_units(units: &str) -> bool {
+    units == "follow_model" || solidcraft_engine::doc::drawing::is_length_unit(units)
+}
+
+/// Whether new drawings may set their dimension texts `height` millimetres high, as
+/// `drawing.create` allows.
+fn is_drawing_text_height(height: f64) -> bool {
+    solidcraft_engine::doc::drawing::TEXT_HEIGHT_MM.contains(&height)
 }
 
 /// Preferences create future windows; a missing ribbon value here uses the new default.
@@ -5290,6 +5316,13 @@ fn prepare_preferences(
     if new.drawing_language.as_deref().is_some_and(|tag| !is_drawing_language(tag)) {
         let ids: Vec<&str> = crate::i18n::LOCALES.iter().map(|locale| locale.id).collect();
         return Err(format!("`drawing_language` must be null or one of {}", ids.join(", ")));
+    }
+    if new.drawing_units.as_deref().is_some_and(|units| !is_drawing_units(units)) {
+        return Err(format!("`drawing_units` must be null, follow_model or a length unit such as {}", UNITS.join(", ")));
+    }
+    if new.drawing_text_height.is_some_and(|height| !is_drawing_text_height(height)) {
+        let range = solidcraft_engine::doc::drawing::TEXT_HEIGHT_MM;
+        return Err(format!("`drawing_text_height` must be null or {} to {} mm", range.start(), range.end()));
     }
     if !accepted::home_fit_size(&new) {
         return Err("`home_fit_size` must be 0.1…1".into());
@@ -15246,6 +15279,141 @@ mod tests {
         assert_eq!(h.app.session.undo.len(), steps);
     }
 
+    /// Click `handle` on the open Preferences page, scrolled into the page first, as a person
+    /// scrolls to a row below what the page shows.
+    fn click_on_page(h: &mut crate::scenario::Harness, handle: &str) {
+        for _ in 0..32 {
+            let (Some(target), Some(page)) = (crate::scenario::rect_of(handle), crate::scenario::rect_of("prefs:page_body")) else { break };
+            if page.contains(target.center()) {
+                break;
+            }
+            let distance = (target.center().y - page.center().y).abs().max(100.0);
+            let delta = if target.center().y < page.top() { distance } else { -distance };
+            h.call("ui.scroll", json!({"x": page.center().x, "y": page.center().y, "delta": delta}));
+            h.frames(20);
+        }
+        h.step(&json!({"click":{"handle":handle}})).unwrap();
+        h.frames(3);
+    }
+
+    /// Pick the entry `entry` from the dropdown `handle` on the open Preferences page.
+    fn pick_on_page(h: &mut crate::scenario::Harness, handle: &str, entry: &str) {
+        click_on_page(h, handle);
+        h.step(&json!({"click":{"handle":entry}})).unwrap();
+        h.frames(2);
+    }
+
+    /// What `read` reads of the drawing `drawing.create` makes with `params` once `prefs` are set,
+    /// with the undo steps making it took.
+    fn drawn_with<T>(prefs: Value, params: Value, read: impl Fn(&solidcraft_engine::doc::drawing::Drawing) -> T) -> (T, usize) {
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        set(&mut app, &prefs).unwrap();
+        app.run("solid.box", json!({"length": 40, "width": 30, "height": 10})).unwrap();
+        let steps = app.session.undo.len();
+        app.run("drawing.create", params).unwrap();
+        let made = read(&**app.session.drawing("test").unwrap());
+        (made, app.session.undo.len() - steps)
+    }
+
+    /// A drawing made before `prefs` were chosen is the same drawing after: preferences reach only
+    /// new drawings, and choosing them is no undo step.
+    fn an_existing_drawing_is_unchanged_by(prefs: Value) {
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        app.run("solid.box", json!({"length": 40, "width": 30, "height": 10})).unwrap();
+        app.run("drawing.create", json!({})).unwrap();
+        let (drawing, steps) = (app.session.drawing("test").unwrap().clone(), app.session.undo.len());
+        set(&mut app, &prefs).unwrap();
+        assert!(std::sync::Arc::ptr_eq(app.session.drawing("test").unwrap(), &drawing), "{prefs}");
+        assert_eq!(app.session.undo.len(), steps, "{prefs}");
+    }
+
+    /// #32424: a new drawing takes the Drawing page's units and text height when they are chosen,
+    /// and its template's when not, in no undo step of their own. A template named keeps its own,
+    /// and a drawing made before keeps its settings.
+    #[test]
+    fn new_drawings_take_the_preferred_units_and_text_height() {
+        use solidcraft_engine::doc::drawing::{Drawing, Units};
+        let read = |d: &Drawing| (d.units.clone(), d.text_height);
+        let chosen = json!({"drawing_units": "in", "drawing_text_height": 5.0});
+        assert_eq!(drawn_with(chosen.clone(), json!({}), read), ((Units::Fixed { unit: "in".into() }, 5.0), 1));
+        assert_eq!(drawn_with(json!({"drawing_units": "follow_model"}), json!({}), read).0.0, Units::FollowModel);
+        let part = json!({"template": template::default_for(false)});
+        assert_eq!(drawn_with(json!({}), json!({}), read), drawn_with(json!({}), part, read), "nothing chosen: the template's");
+        let named = json!({"template": "iso-a4-part"});
+        assert_eq!(drawn_with(chosen.clone(), named.clone(), read), drawn_with(json!({}), named, read), "a template named keeps its own");
+        an_existing_drawing_is_unchanged_by(chosen);
+    }
+
+    /// #32424: the units and text height for new drawings refuse what `drawing.create` would. A
+    /// prefs file saved before they existed loads as before, and a value this version can't use
+    /// goes back to the template's alone.
+    #[test]
+    fn units_and_text_height_preferences_refuse_what_a_new_drawing_would_and_older_files_load() {
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let kept = app.preferences.clone();
+        for (key, bad) in [
+            ("drawing_units", json!("parsec")),
+            ("drawing_units", json!(" mm")),
+            ("drawing_units", json!("degree")),
+            ("drawing_units", json!(7)),
+            ("drawing_text_height", json!(0.5)),
+            ("drawing_text_height", json!(51)),
+            ("drawing_text_height", json!("3.5")),
+        ] {
+            assert!(set(&mut app, &json!({key: bad})).is_err(), "{key} {bad}");
+        }
+        assert_eq!(app.preferences, kept, "nothing refused is kept");
+        set(&mut app, &json!({"drawing_units": "ft", "drawing_text_height": 50})).unwrap();
+        assert_eq!((app.preferences.drawing_units.as_deref(), app.preferences.drawing_text_height), (Some("ft"), Some(50.0)));
+        set(&mut app, &json!({"drawing_units": null, "drawing_text_height": null})).unwrap();
+        assert_eq!((app.preferences.drawing_units.as_deref(), app.preferences.drawing_text_height), (None, None), "null is the template's again");
+        let unset = |p: &Prefs| (p.drawing_units.clone(), p.drawing_text_height, p.drawing_calibration);
+        assert_eq!(unset(&lenient(&json!({"drawing_calibration": 1.25}))), (None, None, 1.25), "saved before the settings existed");
+        let newer = lenient(&json!({"drawing_units": "parsec", "drawing_text_height": 99.0, "drawing_calibration": 1.5}));
+        assert_eq!(unset(&newer), (None, None, 1.5), "each value this version can't use goes back alone");
+        let typed = lenient(&json!({"drawing_units": 7, "drawing_text_height": "high", "drawing_calibration": 1.5}));
+        assert_eq!(unset(&typed), (None, None, 1.5), "and so does a value of another type");
+    }
+
+    /// #32424: in the This drawing column the units and the text height are one `drawing.set` and
+    /// one undo step each, picking the value it has is none, and the column follows an undo. The New
+    /// drawings cells are the preferences, and no undo step.
+    #[test]
+    fn the_this_drawing_column_sets_units_and_text_height_one_undo_step_each() {
+        use solidcraft_engine::doc::drawing::Units;
+        let mut h = drawing_with_preferences(json!({}));
+        let (prefs, steps, height) = (h.app.preferences.clone(), h.app.session.undo.len(), open_drawing(&h).text_height);
+        pick_on_page(&mut h, "prefs:this_drawing:units", "dialog:list:this_drawing_units:in");
+        pick_on_page(&mut h, "prefs:this_drawing:text_height", "dialog:list:this_drawing_text_height:5");
+        assert_eq!((open_drawing(&h).units.clone(), open_drawing(&h).text_height), (Units::Fixed { unit: "in".into() }, 5.0));
+        assert_eq!(h.app.session.undo.len(), steps + 2);
+        pick_on_page(&mut h, "prefs:this_drawing:text_height", "dialog:list:this_drawing_text_height:5");
+        assert_eq!(h.app.session.undo.len(), steps + 2, "picking the height it has is no step");
+        assert_eq!(h.app.preferences, prefs, "the preferences are untouched");
+
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing(&h).text_height, height);
+        assert!(h.widget(&format!("{height} mm")).is_some(), "the column shows the undone height");
+
+        pick_on_page(&mut h, "prefs:drawing_units", "dialog:list:pref_drawing_units:mm");
+        pick_on_page(&mut h, "prefs:drawing_text_height", "dialog:list:pref_drawing_text_height:2.5");
+        assert_eq!((h.app.preferences.drawing_units.as_deref(), h.app.preferences.drawing_text_height), (Some("mm"), Some(2.5)));
+        pick_on_page(&mut h, "prefs:drawing_units", "dialog:list:pref_drawing_units:template");
+        assert_eq!(h.app.preferences.drawing_units, None, "From the template leaves it unset");
+        assert_eq!(h.app.session.undo.len(), steps + 1, "a preference is no undo step");
+        assert_eq!(open_drawing(&h).units, Units::Fixed { unit: "in".into() }, "and not the drawing's");
+    }
+
+    /// #32424: the units and text height chosen for new drawings are kept between runs.
+    #[test]
+    fn the_units_and_text_height_for_new_drawings_are_kept_across_a_restart() {
+        let mut h = crate::scenario::Harness::new();
+        h.call("ui.prefs", json!({"drawing_units": "in", "drawing_text_height": 7}));
+        h.step(&json!({"restart": "close"})).unwrap();
+        assert_eq!((h.app.preferences.drawing_units.as_deref(), h.app.preferences.drawing_text_height), (Some("in"), Some(7.0)));
+    }
+
     /// #6474, #2742: Maya moves the camera with Alt and any button, HFSS with Alt or Shift+Alt and
     /// the left button. A plain left drag still selects, and HFSS leaves Ctrl+left to the drag
     /// from empty space every preset has, so a Ctrl+click on geometry still adds to the selection.
@@ -16713,6 +16881,34 @@ mod settings_search_tests {
             let text = solidcraft_ui_text::tr_by_id(id).to_lowercase();
             assert!(text.contains(&name), "`{text}` should name the window `{name}`");
         }
+    }
+
+    /// Each row labelled by one of `rows` (message ids) is found once on Preferences › Drawing by
+    /// its label, in English and in German (#32424).
+    fn drawing_rows_are_found_once(rows: &[&str]) {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", serde_json::json!({"width": 1600, "height": 1200}));
+        for language in ["en", "de"] {
+            h.call("ui.prefs", serde_json::json!({"language": language, "open": "Drawing"}));
+            h.frames(4);
+            let _language = solidcraft_ui_text::scope(language);
+            for id in rows {
+                let label = solidcraft_ui_text::tr_by_id(id);
+                h.app.prefs_window.shell.filter = label.to_owned();
+                h.frames(5);
+                let (_, _, hits) = nav(&h.ctx);
+                let found = hits.iter().filter(|hit| hit.page == crate::prefs::PAGE_DRAWING && hit.label == label).count();
+                let all: Vec<_> = hits.iter().map(|hit| (&hit.label, hit.page)).collect();
+                assert_eq!(found, 1, "{language}: `{label}` ({id}) is one Drawing result: {all:?}");
+            }
+            h.app.prefs_window.shell.filter.clear();
+        }
+    }
+
+    #[test]
+    fn preferences_search_finds_the_units_and_text_height_rows_on_the_drawing_page() {
+        drawing_rows_are_found_once(&["ui.drawing_settings.units", "ui.drawing_settings.text_height"]);
     }
 
     #[test]

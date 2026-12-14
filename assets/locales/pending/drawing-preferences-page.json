@@ -7,6 +7,11 @@
     "prefs.drawing.templates": "Templates",
     "prefs.drawing.this_drawing": "This drawing: {name}",
     "prefs.drawing_note": "What new drawings start with, and how drawings show on screen.",
+    "ui.drawing_settings.follow_model": "Follow model",
+    "ui.drawing_settings.text_height": "Text height",
+    "ui.drawing_settings.text_height_help": "The height of dimension text on paper. A dimension can set its own.",
+    "ui.drawing_settings.units": "Units",
+    "ui.drawing_settings.units_help": "The unit the drawing's dimensions are given in. Follow model gives each view its design's unit.",
     "ui.sheet_page.calibration_zero": "0"
   },
   "ar": {
@@ -17,6 +22,11 @@
     "prefs.drawing.templates": "القوالب",
     "prefs.drawing.this_drawing": "هذه اللوحة: {name}",
     "prefs.drawing_note": "ما تبدأ به اللوحات الجديدة، وكيف تظهر اللوحات على الشاشة.",
+    "ui.drawing_settings.follow_model": "اتباع النموذج",
+    "ui.drawing_settings.text_height": "ارتفاع النص",
+    "ui.drawing_settings.text_height_help": "ارتفاع نص الأبعاد على الورق. يمكن للبُعد أن يحدد ارتفاعه الخاص.",
+    "ui.drawing_settings.units": "الوحدات",
+    "ui.drawing_settings.units_help": "الوحدة التي تُعطى بها أبعاد اللوحة. «اتباع النموذج» يعطي كل منظر وحدة تصميمه.",
     "ui.sheet_page.calibration_zero": "0"
   },
   "de": {
@@ -27,6 +37,11 @@
     "prefs.drawing.templates": "Vorlagen",
     "prefs.drawing.this_drawing": "Diese Zeichnung: {name}",
     "prefs.drawing_note": "Womit neue Zeichnungen beginnen und wie Zeichnungen auf dem Bildschirm erscheinen.",
+    "ui.drawing_settings.follow_model": "Wie Modell",
+    "ui.drawing_settings.text_height": "Schrifthöhe",
+    "ui.drawing_settings.text_height_help": "Die Höhe der Maßtexte auf dem Papier. Ein Maß kann eine eigene setzen.",
+    "ui.drawing_settings.units": "Einheiten",
+    "ui.drawing_settings.units_help": "Die Einheit, in der die Maße der Zeichnung stehen. „Wie Modell“ gibt jeder Ansicht die Einheit ihrer Konstruktion.",
     "ui.sheet_page.calibration_zero": "0"
   },
   "he": {
@@ -37,6 +52,11 @@
     "prefs.drawing.templates": "תבניות",
     "prefs.drawing.this_drawing": "שרטוט זה: {name}",
     "prefs.drawing_note": "במה מתחילים שרטוטים חדשים, ואיך שרטוטים מוצגים על המסך.",
+    "ui.drawing_settings.follow_model": "לפי המודל",
+    "ui.drawing_settings.text_height": "גובה טקסט",
+    "ui.drawing_settings.text_height_help": "גובה טקסט המידות על הנייר. מידה יכולה לקבוע גובה משלה.",
+    "ui.drawing_settings.units": "יחידות",
+    "ui.drawing_settings.units_help": "היחידה שבה ניתנות מידות השרטוט. „לפי המודל” נותן לכל מבט את יחידת התכן שלו.",
     "ui.sheet_page.calibration_zero": "0"
   },
   "ja": {
@@ -47,6 +67,11 @@
     "prefs.drawing.templates": "テンプレート",
     "prefs.drawing.this_drawing": "この図面: {name}",
     "prefs.drawing_note": "新規図面の初期設定と、画面上での図面の表示。",
+    "ui.drawing_settings.follow_model": "モデルに従う",
+    "ui.drawing_settings.text_height": "文字高さ",
+    "ui.drawing_settings.text_height_help": "用紙上の寸法文字の高さ。寸法ごとに個別に設定することもできます。",
+    "ui.drawing_settings.units": "単位",
+    "ui.drawing_settings.units_help": "図面の寸法の単位。「モデルに従う」では、各ビューがそのデザインの単位を使います。",
     "ui.sheet_page.calibration_zero": "0"
   },
   "ko": {
@@ -57,6 +82,11 @@
     "prefs.drawing.templates": "템플릿",
     "prefs.drawing.this_drawing": "이 도면: {name}",
     "prefs.drawing_note": "새 도면의 시작 설정과 화면에서 도면이 보이는 방식입니다.",
+    "ui.drawing_settings.follow_model": "모델 따르기",
+    "ui.drawing_settings.text_height": "문자 높이",
+    "ui.drawing_settings.text_height_help": "용지에서 치수 문자의 높이입니다. 치수마다 따로 정할 수 있습니다.",
+    "ui.drawing_settings.units": "단위",
+    "ui.drawing_settings.units_help": "도면 치수에 쓰는 단위입니다. '모델 따르기'는 각 뷰에 해당 디자인의 단위를 씁니다.",
     "ui.sheet_page.calibration_zero": "0"
   },
   "vi": {
@@ -67,6 +97,11 @@
     "prefs.drawing.templates": "Mẫu",
     "prefs.drawing.this_drawing": "Bản vẽ này: {name}",
     "prefs.drawing_note": "Thiết lập ban đầu cho bản vẽ mới và cách bản vẽ hiển thị trên màn hình.",
+    "ui.drawing_settings.follow_model": "Theo mô hình",
+    "ui.drawing_settings.text_height": "Chiều cao chữ",
+    "ui.drawing_settings.text_height_help": "Chiều cao chữ kích thước trên giấy. Mỗi kích thước có thể đặt riêng.",
+    "ui.drawing_settings.units": "Đơn vị",
+    "ui.drawing_settings.units_help": "Đơn vị dùng cho kích thước của bản vẽ. “Theo mô hình” dùng đơn vị của thiết kế cho từng hình chiếu.",
     "ui.sheet_page.calibration_zero": "0"
   },
   "zh": {
@@ -77,6 +112,11 @@
     "prefs.drawing.templates": "模板",
     "prefs.drawing.this_drawing": "此绘图：{name}",
     "prefs.drawing_note": "新绘图的初始设置，以及绘图在屏幕上的显示方式。",
+    "ui.drawing_settings.follow_model": "跟随模型",
+    "ui.drawing_settings.text_height": "文字高度",
+    "ui.drawing_settings.text_height_help": "纸面上尺寸文字的高度。单个尺寸可以设置自己的高度。",
+    "ui.drawing_settings.units": "单位",
+    "ui.drawing_settings.units_help": "绘图尺寸使用的单位。“跟随模型”让每个视图使用其设计的单位。",
     "ui.sheet_page.calibration_zero": "0"
   }
 }

@@ -9,11 +9,18 @@
 //! frame, so an undo or redo shows at once. `ui.start` of `drawing.set` opens Preferences here.
 use super::*;
 use crate::ui_kit::BackingTooltipExt as _;
-use solidcraft_engine::doc::drawing::{Drawing, Updates};
+use solidcraft_engine::doc::drawing::{Drawing, Units, Updates};
 use solidcraft_engine::geom::paper::line::LineGroup;
 
-/// The command the This drawing column runs, one key at a time.
+/// The command the This drawing column runs, one setting at a time.
 const SET: &str = "drawing.set";
+
+/// The units entry that gives each view its design's unit, as `drawing.set` names it.
+const FOLLOW_MODEL: &str = "follow_model";
+
+/// The text heights the lists offer, in millimetres: ISO 3098's series. A drawing set to another
+/// height (`drawing.set` takes 1 to 50 mm) shows it as it is.
+const TEXT_HEIGHTS: &[f64] = &[1.8, 2.5, 3.5, 5.0, 7.0, 10.0, 14.0, 20.0];
 
 /// The New drawings font list's entry for the interface font, the preference left unset: it starts
 /// with a control character, so it is never a family's name.
@@ -132,10 +139,13 @@ enum Setting {
     Font,
     Language,
     Updates,
+    Units,
+    TextHeight,
 }
 
 impl Setting {
-    const ALL: [Setting; 5] = [Self::Projection, Self::LineGroup, Self::Font, Self::Language, Self::Updates];
+    /// In the page's order: the rows the Drawing Settings window had first, then the others.
+    const ALL: &'static [Setting] = &[Self::Projection, Self::LineGroup, Self::Font, Self::Language, Self::Updates, Self::Units, Self::TextHeight];
 
     /// Its `drawing.set` key, which also names its handles.
     fn key(self) -> &'static str {
@@ -145,18 +155,27 @@ impl Setting {
             Self::Font => "font",
             Self::Language => "language",
             Self::Updates => "updates",
+            Self::Units => "units",
+            Self::TextHeight => "text_height",
         }
     }
 
-    /// Its row's label.
-    fn text(self) -> &'static str {
-        solidcraft_ui_text::tr_by_id(match self {
+    /// Its row's label's message id.
+    fn label_id(self) -> &'static str {
+        match self {
             Self::Projection => "ui.drawing_settings.projection",
             Self::LineGroup => "ui.drawing_settings.line_group",
             Self::Font => "ui.drawing_settings.font",
             Self::Language => "ui.drawing_settings.language",
             Self::Updates => "ui.drawing_settings.updates",
-        })
+            Self::Units => "ui.drawing_settings.units",
+            Self::TextHeight => "ui.drawing_settings.text_height",
+        }
+    }
+
+    /// Its row's label.
+    fn text(self) -> &'static str {
+        solidcraft_ui_text::tr_by_id(self.label_id())
     }
 }
 
@@ -200,7 +219,7 @@ fn drawing_settings(app: &mut SolveApp, ui: &mut egui::Ui, label_width: f32) {
         if let Some((_, head)) = both {
             heads(ui, new_head, head);
         }
-        for setting in Setting::ALL {
+        for &setting in Setting::ALL {
             ui_kit::row(ui, setting.text(), |ui| match both {
                 Some((open, head)) => ui.columns(2, |cells| {
                     if let [new, this] = cells {
@@ -219,7 +238,7 @@ fn drawing_settings(app: &mut SolveApp, ui: &mut egui::Ui, label_width: f32) {
         }
         if let (Some(open), Some(head), None) = (&open, &this_head, both) {
             ui_kit::text(ui, head, ui_kit::Text::Heading("drawing_this_drawing"));
-            for setting in Setting::ALL {
+            for &setting in Setting::ALL {
                 ui_kit::row(ui, setting.text(), |ui| {
                     if let Some(asked) = this_cell(ui, &mut state.this_font_filter, setting, open, head) {
                         change = Some(asked);
@@ -232,8 +251,8 @@ fn drawing_settings(app: &mut SolveApp, ui: &mut egui::Ui, label_width: f32) {
     if open.is_some() {
         ui_kit::text(ui, solidcraft_ui_text::tr_by_id("ui.drawing_settings.drawing_immediate"), ui_kit::Text::Note("drawing_immediate"));
     }
-    if let Some((key, value)) = change {
-        apply(app, key, value);
+    if let Some(params) = change {
+        apply(app, params);
     }
 }
 
@@ -286,38 +305,57 @@ fn new_cell(ui: &mut egui::Ui, p: &mut Prefs, filter: &mut String, setting: Sett
                 p.drawing_updates = updates;
             }
         }
+        Setting::Units => {
+            let shown = p.drawing_units.as_deref().map_or_else(|| template.to_string(), units_text);
+            if let Some(units) = choose(ui, &id, &handle, &shown, &p.drawing_units, || or_template(units_choices())) {
+                p.drawing_units = units;
+            }
+        }
+        Setting::TextHeight => {
+            let shown = p.drawing_text_height.map_or_else(|| template.to_string(), text_height_text);
+            if let Some(height) = choose(ui, &id, &handle, &shown, &p.drawing_text_height, || or_template(text_height_choices())) {
+                p.drawing_text_height = height;
+            }
+        }
     });
 }
 
-/// The This drawing cell of `setting`: the change it asks for, as `drawing.set`'s key and value.
-/// Off, saying why, while the engine refuses `drawing.set`. Its handles are
-/// `prefs:this_drawing:{key}`.
-fn this_cell(ui: &mut egui::Ui, filter: &mut String, setting: Setting, open: &Open, head: &str) -> Option<(&'static str, Value)> {
+/// The This drawing cell of `setting`: the change it asks for, as `drawing.set`'s params (its key,
+/// and for a length format the fraction with it). Off, saying why, while the engine refuses
+/// `drawing.set`. Its handles are `prefs:this_drawing:{key}`.
+fn this_cell(ui: &mut egui::Ui, filter: &mut String, setting: Setting, open: &Open, head: &str) -> Option<Value> {
     let d = &open.drawing;
+    let key = setting.key();
     let name = format!("{} ({head})", setting.text());
-    let (id, handle) = (format!("this_drawing_{}", setting.key()), format!("prefs:this_drawing:{}", setting.key()));
+    let (id, handle) = (format!("this_drawing_{key}"), format!("prefs:this_drawing:{key}"));
     let cell = ui.add_enabled_ui(open.refused.is_none(), |ui| {
         ui_kit::named_control(ui, &name, |ui| match setting {
-            Setting::Projection => segments(ui, &handle, d.projection, &PROJECTIONS).map(|projection| json!(projection)),
+            Setting::Projection => segments(ui, &handle, d.projection, &PROJECTIONS).map(|projection| json!({key: projection})),
             Setting::LineGroup => {
-                choose(ui, &id, &handle, &line_group_text(d.line_group), &d.line_group, line_group_choices).map(|group| json!(group))
+                choose(ui, &id, &handle, &line_group_text(d.line_group), &d.line_group, line_group_choices).map(|group| json!({key: group}))
             }
-            Setting::Font => font_choice(ui, &id, &name, &handle, &d.font, filter, None).map(|font| json!(font)),
-            Setting::Language => choose(ui, &id, &handle, &language_text(&d.language), &d.language, language_choices).map(|tag| json!(tag)),
-            Setting::Updates => choose(ui, &id, &handle, updates_text(d.updates), &d.updates, updates_choices).map(|updates| json!(updates)),
+            Setting::Font => font_choice(ui, &id, &name, &handle, &d.font, filter, None).map(|font| json!({key: font})),
+            Setting::Language => choose(ui, &id, &handle, &language_text(&d.language), &d.language, language_choices).map(|tag| json!({key: tag})),
+            Setting::Updates => choose(ui, &id, &handle, updates_text(d.updates), &d.updates, updates_choices).map(|updates| json!({key: updates})),
+            Setting::Units => {
+                let units = units_key(&d.units);
+                choose(ui, &id, &handle, &units_text(&units), &units, units_choices).map(|units| json!({key: units}))
+            }
+            Setting::TextHeight => {
+                choose(ui, &id, &handle, &text_height_text(d.text_height), &d.text_height, text_height_choices).map(|height| json!({key: height}))
+            }
         })
     });
     if let Some(why) = &open.refused {
         cell.response.backing_on_disabled_hover_text(why.as_str());
     }
-    cell.inner.map(|value| (setting.key(), value))
+    cell.inner
 }
 
-/// Run `drawing.set` with one key: one drawing undo step. Its reply carries the font's note, so a
-/// font pick needs no second look at the font folders. A refusal goes to the status line.
-fn apply(app: &mut SolveApp, key: &str, value: Value) {
-    let mut params = json!({});
-    params[key] = value;
+/// Run `drawing.set` with one setting's `params`: one drawing undo step. Its reply carries the
+/// font's note, so a font pick needs no second look at the font folders. A refusal goes to the
+/// status line.
+fn apply(app: &mut SolveApp, params: Value) {
     match app.run(SET, params) {
         Ok(reply) => {
             if let Some(font) = reply["font"].as_str() {
@@ -409,6 +447,8 @@ fn help_under(ui: &mut egui::Ui, setting: Setting, deferred: bool) {
         Setting::LineGroup => "ui.drawing_settings.line_group_help",
         Setting::Language => "ui.drawing_settings.language_help",
         Setting::Updates if deferred => "ui.drawing_settings.deferred_help",
+        Setting::Units => "ui.drawing_settings.units_help",
+        Setting::TextHeight => "ui.drawing_settings.text_height_help",
         _ => return,
     };
     note_under(ui, setting.text(), solidcraft_ui_text::tr_by_id(help), help);
@@ -460,6 +500,34 @@ fn updates_text(updates: Updates) -> &'static str {
         Updates::Automatic => "ui.drawing_panel.auto",
         Updates::Deferred => "ui.drawing_settings.deferred",
     })
+}
+
+/// The units a drawing may be given in, as the lists offer them: Follow model, then the units of
+/// new designs; each with its handle key, which is its `drawing.set` name, and its text.
+fn units_choices() -> Vec<(String, String, String)> {
+    std::iter::once(FOLLOW_MODEL).chain(UNITS.iter().copied()).map(|units| (units.to_string(), units.to_string(), units_text(units))).collect()
+}
+
+/// A drawing's units as `drawing.set` names them.
+fn units_key(units: &Units) -> String {
+    match units {
+        Units::FollowModel => FOLLOW_MODEL.to_string(),
+        Units::Fixed { unit } => unit.clone(),
+    }
+}
+
+/// Units by `drawing.set`'s name: Follow model in words, a unit as it is written (`mm`).
+fn units_text(units: &str) -> String {
+    if units == FOLLOW_MODEL { solidcraft_ui_text::tr_by_id("ui.drawing_settings.follow_model").to_string() } else { units.to_string() }
+}
+
+/// The text heights of ISO 3098's series, each with its handle key (`3.5`) and its text.
+fn text_height_choices() -> Vec<(f64, String, String)> {
+    TEXT_HEIGHTS.iter().map(|&height| (height, height.to_string(), text_height_text(height))).collect()
+}
+
+fn text_height_text(height: f64) -> String {
+    format!("{height} mm")
 }
 
 /// `choices` as a preference's: From the template (left unset) first, then each one set.
