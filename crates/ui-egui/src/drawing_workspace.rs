@@ -401,7 +401,7 @@ pub fn can_open_options(id: &str) -> bool {
 /// Planned ribbon ids whose click runs a working command on the open drawing (#18985). The ids
 /// stay planned, so a script calls the real commands; the click passes what the page knows.
 fn runs_for_the_sheet(id: &str) -> bool {
-    matches!(id, "drawing.update.planned" | "drawing.check.planned" | "drawing.revision_table")
+    matches!(id, "drawing.update.planned" | "drawing.check.planned" | "drawing.revision_table" | "drawing.sheet_sketch")
 }
 
 /// Runs `id`'s command on the open drawing; a refusal or Check Drawing's answer goes on the
@@ -412,6 +412,9 @@ fn run_for_the_sheet(app: &mut SolveApp, id: &str) {
         return;
     };
     let reply = match id {
+        // Sheet Sketch: `drawing.sketch.create` on the focused Sheet view (`SolveApp::start` sends
+        // the ribbon click there before it reaches this list).
+        "drawing.sheet_sketch" => crate::sketch_view::start_sheet(app).map(|()| serde_json::Value::Null),
         "drawing.update.planned" => app.run("drawing.update", serde_json::json!({})),
         "drawing.check.planned" => app.run("drawing.check", serde_json::json!({})),
         _ => app.run("drawing.table.add", serde_json::json!({"sheet": solidcraft_engine::doc::ids::encode(sheet), "kind": "revision"})),
@@ -3445,6 +3448,39 @@ mod tests {
         for id in buttons {
             assert!(h.app.run(id, json!({})).is_err(), "{id}");
         }
+    }
+
+    /// The Insert panel's Sheet Sketch button is a working tool on an open sheet (#19046): drawn
+    /// as working, not faded, and its click starts one sketch on the sheet shown, edited in that
+    /// Sheet view. Scripts call `drawing.sketch.create`: the ribbon id stays planned and refuses.
+    #[test]
+    fn the_sheet_sketch_button_starts_a_sketch_on_the_sheet_shown() {
+        use serde_json::json;
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length":40,"width":20,"height":3})).unwrap();
+        crate::workspace::enter(&mut h.app, "drawing").unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        h.app.ui.tab = "DRAWING LAYOUT".into();
+        h.frames(3);
+        let id = "drawing.sheet_sketch";
+        assert!(can_open_options(id));
+        let spec = solidcraft_engine::find_command(id).unwrap();
+        assert!(!crate::toolbar::coming_soon(&h.app, spec), "drawn as a working tool, not faded");
+        let drawing = h.app.session.open_drawing.unwrap();
+        let record = |h: &Harness| h.app.session.doc.drawing(drawing).unwrap().clone();
+        let sheet = record(&h).sheets[0].id;
+        let tile = h.app.docs.views.active().id;
+        assert!(record(&h).sketches.is_empty());
+
+        crate::test_support::click(&mut h, "button:drawing.sheet_sketch");
+        let entry = h.app.session.active_sheet_sketch.clone().expect("the click starts a sheet sketch");
+        assert_eq!(entry.drawing, drawing);
+        assert_eq!(entry.owner, solidcraft_engine::doc::drawing::Owner::Sheet(sheet), "on the sheet shown");
+        assert_eq!(entry.view, Some(tile), "edited in the Sheet view it was started from");
+        assert_eq!(record(&h).sketches.len(), 1, "one sketch");
+        assert!(h.app.status.as_ref().is_none_or(|(_, _, error)| !error), "{:?}", h.app.status);
+        assert!(h.app.run(id, json!({})).is_err(), "the ribbon id stays planned");
     }
 
     fn app_width(h: &Harness) -> f32 {
