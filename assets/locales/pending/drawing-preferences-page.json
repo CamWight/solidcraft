@@ -1,50 +1,74 @@
 {
   "en": {
+    "prefs.drawing.from_template": "From the template",
+    "prefs.drawing.new_drawings": "New drawings",
     "prefs.drawing.on_screen": "On screen",
     "prefs.drawing.settings": "Drawing settings",
     "prefs.drawing.templates": "Templates",
+    "prefs.drawing.this_drawing": "This drawing: {name}",
     "prefs.drawing_note": "What new drawings start with, and how drawings show on screen."
   },
   "ar": {
+    "prefs.drawing.from_template": "من القالب",
+    "prefs.drawing.new_drawings": "اللوحات الجديدة",
     "prefs.drawing.on_screen": "على الشاشة",
     "prefs.drawing.settings": "إعدادات اللوحة",
     "prefs.drawing.templates": "القوالب",
+    "prefs.drawing.this_drawing": "هذه اللوحة: {name}",
     "prefs.drawing_note": "ما تبدأ به اللوحات الجديدة، وكيف تظهر اللوحات على الشاشة."
   },
   "de": {
+    "prefs.drawing.from_template": "Aus der Vorlage",
+    "prefs.drawing.new_drawings": "Neue Zeichnungen",
     "prefs.drawing.on_screen": "Auf dem Bildschirm",
     "prefs.drawing.settings": "Zeichnungseinstellungen",
     "prefs.drawing.templates": "Vorlagen",
+    "prefs.drawing.this_drawing": "Diese Zeichnung: {name}",
     "prefs.drawing_note": "Womit neue Zeichnungen beginnen und wie Zeichnungen auf dem Bildschirm erscheinen."
   },
   "he": {
+    "prefs.drawing.from_template": "מהתבנית",
+    "prefs.drawing.new_drawings": "שרטוטים חדשים",
     "prefs.drawing.on_screen": "על המסך",
     "prefs.drawing.settings": "הגדרות שרטוט",
     "prefs.drawing.templates": "תבניות",
+    "prefs.drawing.this_drawing": "שרטוט זה: {name}",
     "prefs.drawing_note": "במה מתחילים שרטוטים חדשים, ואיך שרטוטים מוצגים על המסך."
   },
   "ja": {
+    "prefs.drawing.from_template": "テンプレートから",
+    "prefs.drawing.new_drawings": "新規図面",
     "prefs.drawing.on_screen": "画面表示",
     "prefs.drawing.settings": "図面の設定",
     "prefs.drawing.templates": "テンプレート",
+    "prefs.drawing.this_drawing": "この図面: {name}",
     "prefs.drawing_note": "新規図面の初期設定と、画面上での図面の表示。"
   },
   "ko": {
+    "prefs.drawing.from_template": "템플릿에서",
+    "prefs.drawing.new_drawings": "새 도면",
     "prefs.drawing.on_screen": "화면 표시",
     "prefs.drawing.settings": "도면 설정",
     "prefs.drawing.templates": "템플릿",
+    "prefs.drawing.this_drawing": "이 도면: {name}",
     "prefs.drawing_note": "새 도면의 시작 설정과 화면에서 도면이 보이는 방식입니다."
   },
   "vi": {
+    "prefs.drawing.from_template": "Theo mẫu",
+    "prefs.drawing.new_drawings": "Bản vẽ mới",
     "prefs.drawing.on_screen": "Trên màn hình",
     "prefs.drawing.settings": "Thiết lập bản vẽ",
     "prefs.drawing.templates": "Mẫu",
+    "prefs.drawing.this_drawing": "Bản vẽ này: {name}",
     "prefs.drawing_note": "Thiết lập ban đầu cho bản vẽ mới và cách bản vẽ hiển thị trên màn hình."
   },
   "zh": {
+    "prefs.drawing.from_template": "来自模板",
+    "prefs.drawing.new_drawings": "新绘图",
     "prefs.drawing.on_screen": "屏幕显示",
     "prefs.drawing.settings": "绘图设置",
     "prefs.drawing.templates": "模板",
+    "prefs.drawing.this_drawing": "此绘图：{name}",
     "prefs.drawing_note": "新绘图的初始设置，以及绘图在屏幕上的显示方式。"
   }
 }

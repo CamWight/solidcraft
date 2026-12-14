@@ -1,7 +1,103 @@
 //! The Drawing page (#32424): what new drawings start from, and how drawings show on screen. Every
 //! drawing setting has its one home here; the templates, sheet and line colours, the Sheets section
-//! and the calibration were on the Design page.
+//! and the calibration were on the Design page, and the font, line group, language and updates were
+//! in the Drawing Settings window.
+//!
+//! While a drawing is open in Drawing, the settings a drawing carries get a This drawing column
+//! beside New drawings. A change there runs `drawing.set` with its one key at once, one drawing undo
+//! step; OK and Cancel keep or put back only the preferences. The column reads the drawing every
+//! frame, so an undo or redo shows at once. `ui.start` of `drawing.set` opens Preferences here.
 use super::*;
+use crate::ui_kit::BackingTooltipExt as _;
+use solidcraft_engine::doc::drawing::{Drawing, Updates};
+use solidcraft_engine::geom::paper::line::LineGroup;
+
+/// The command the This drawing column runs, one key at a time.
+const SET: &str = "drawing.set";
+
+/// The New drawings font list's entry for the interface font, the preference left unset: it starts
+/// with a control character, so it is never a family's name.
+const INTERFACE_FONT: &str = "\u{1}interface";
+
+/// The projections, each with its label's message id and its handle's last part.
+const PROJECTIONS: [(Projection, &str, &str); 2] = [(Projection::First, "ui.first_angle", "first"), (Projection::Third, "ui.third_angle", "third")];
+
+/// The page's own state while Preferences is open.
+#[derive(Default)]
+pub(crate) struct State {
+    /// What is typed in each column's font list search field.
+    new_font_filter: String,
+    this_font_filter: String,
+    /// The engine's note on why the open drawing's text is set in the built-in font, with the font
+    /// it was made for: made again only when the drawing's font changes (a pick, an undo, a redo).
+    font_note: Option<(String, Note)>,
+}
+
+/// A font's note, or the lookup still making it. The lookup reads the font folders: cold, a few
+/// hundred milliseconds for a font that isn't installed, so it runs on a worker, not in a frame.
+enum Note {
+    Ready(Option<String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Looking(crate::starting::Worker<Option<String>>),
+}
+
+impl Note {
+    /// Start the lookup for `font`; made at once where no thread can run it (and on the web, which
+    /// has no threads or font folders).
+    fn look_up(ctx: &egui::Context, font: &str) -> Self {
+        let make = |font: &str| solidcraft_engine::sketch::paper_font_note(&solidcraft_engine::sketch::font_dirs(), font);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let owned = font.to_owned();
+            if let Ok(worker) = crate::starting::Worker::spawn("font note", ctx.clone(), move || make(&owned)) {
+                return Note::Looking(worker);
+            }
+        }
+        let _ = ctx;
+        Note::Ready(make(font))
+    }
+
+    /// The note once it is made; none while the lookup runs. Never waits.
+    fn poll(&mut self) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Note::Looking(worker) = self {
+            *self = match worker.poll() {
+                crate::starting::Poll::Running => return None,
+                crate::starting::Poll::Done(note) => Note::Ready(note),
+                crate::starting::Poll::Failed => Note::Ready(None),
+            };
+        }
+        match self {
+            Note::Ready(note) => note.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Note::Looking(_) => None,
+        }
+    }
+
+    fn looking(&self) -> bool {
+        match self {
+            Note::Ready(_) => false,
+            #[cfg(not(target_arch = "wasm32"))]
+            Note::Looking(_) => true,
+        }
+    }
+}
+
+impl State {
+    /// The note on `font`, looked up once per font.
+    fn note(&mut self, ctx: &egui::Context, font: &str) -> Option<String> {
+        if self.font_note.as_ref().is_none_or(|(made_for, _)| made_for != font) {
+            self.font_note = Some((font.to_string(), Note::look_up(ctx, font)));
+        }
+        self.font_note.as_mut().and_then(|(_, note)| note.poll())
+    }
+}
+
+/// Whether the open page is still looking up the drawing's font note: background work that
+/// `Harness::settle` waits for, as it waits for a file loading.
+pub(crate) fn looking(app: &SolveApp) -> bool {
+    app.prefs_window.shell.open && app.prefs_window.drawing.font_note.as_ref().is_some_and(|(_, note)| note.looking())
+}
 
 pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
@@ -9,11 +105,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     let label_width = t.space_24 * 7.0 + t.space_2;
     ui_kit::settings_page(ui, |ui| {
         ui_kit::settings_heading(ui, tr!(app, "ui.drawing"), tr!(app, "prefs.drawing_note"));
-        ui_kit::settings_section(ui, "drawing_settings", tr!(app, "prefs.drawing.settings"), |ui| {
-            ui_kit::settings_form(ui, label_width, |ui| {
-                ui_kit::row(ui, tr!(app, "ui.drawing_settings.projection"), |ui| projection(app, ui));
-            });
-        });
+        ui_kit::settings_section(ui, "drawing_settings", tr!(app, "prefs.drawing.settings"), |ui| drawing_settings(app, ui, label_width));
         ui_kit::settings_section(ui, "templates", tr!(app, "prefs.drawing.templates"), |ui| {
             ui_kit::settings_form(ui, label_width, |ui| templates(app, ui));
         });
@@ -32,16 +124,348 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     });
 }
 
-/// First or third angle for new drawings.
-fn projection(app: &mut SolveApp, ui: &mut egui::Ui) {
-    let projections = [Projection::First, Projection::Third];
-    let labels = [tr!(app, "ui.first_angle"), tr!(app, "ui.third_angle")];
-    let mut selected = projections.iter().position(|p| *p == app.preferences.default_projection).unwrap_or(1);
-    let targets = ["prefs:default_projection:first", "prefs:default_projection:third"];
-    ui_kit::segmented(ui, &mut selected, &labels, ui_kit::Segments { intrinsic: true, targets: &targets, ..Default::default() });
-    if let Some(projection) = projections.get(selected) {
-        app.preferences.default_projection = *projection;
+/// A setting a drawing carries: a preference for new drawings, and the open drawing's own.
+#[derive(Clone, Copy)]
+enum Setting {
+    Projection,
+    LineGroup,
+    Font,
+    Language,
+    Updates,
+}
+
+impl Setting {
+    const ALL: [Setting; 5] = [Self::Projection, Self::LineGroup, Self::Font, Self::Language, Self::Updates];
+
+    /// Its `drawing.set` key, which also names its handles.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Projection => "projection",
+            Self::LineGroup => "line_group",
+            Self::Font => "font",
+            Self::Language => "language",
+            Self::Updates => "updates",
+        }
     }
+
+    /// Its row's label.
+    fn text(self) -> &'static str {
+        solidcraft_ui_text::tr_by_id(match self {
+            Self::Projection => "ui.drawing_settings.projection",
+            Self::LineGroup => "ui.drawing_settings.line_group",
+            Self::Font => "ui.drawing_settings.font",
+            Self::Language => "ui.drawing_settings.language",
+            Self::Updates => "ui.drawing_settings.updates",
+        })
+    }
+}
+
+/// The drawing the This drawing column changes, and the engine's own reason `drawing.set` can't
+/// run now (a sheet sketch open), if it can't.
+struct Open {
+    drawing: std::sync::Arc<Drawing>,
+    refused: Option<String>,
+}
+
+/// The drawing open in Drawing now; none outside Drawing or without one.
+fn open_drawing(app: &SolveApp) -> Option<Open> {
+    if !crate::drawing_workspace::active(app) {
+        return None;
+    }
+    let drawing = app.session.drawing(SET).ok()?.clone();
+    let refused = solidcraft_engine::find_command(SET).and_then(|spec| spec.allowed(&app.session).err()).map(|why| crate::i18n::tr_diagnostic(&why));
+    Some(Open { drawing, refused })
+}
+
+/// The settings a drawing carries, in the New drawings column, and in This drawing beside it while
+/// a drawing is open. Too narrow for two columns of dropdowns, This drawing's rows follow under
+/// their own heading instead. A This drawing change runs once the form is drawn.
+fn drawing_settings(app: &mut SolveApp, ui: &mut egui::Ui, label_width: f32) {
+    let t = Tokens::get();
+    let open = open_drawing(app);
+    let new_head = solidcraft_ui_text::tr_by_id("prefs.drawing.new_drawings");
+    let this_head = open.as_ref().map(|open| tr!("prefs.drawing.this_drawing", name = &open.drawing.name));
+    let note = match &open {
+        Some(open) => app.prefs_window.drawing.note(ui.ctx(), &open.drawing.font).map(|note| crate::i18n::tr_diagnostic(&note)),
+        None => None,
+    };
+    let deferred =
+        app.preferences.drawing_updates == Some(Updates::Deferred) || open.as_ref().is_some_and(|open| open.drawing.updates == Updates::Deferred);
+    // Each cell at least as wide as a dropdown that shows a font's name.
+    let side_by_side = ui.available_width() >= label_width + t.space_16 + 2.0 * t.space_24 * 7.0;
+    let both = open.as_ref().zip(this_head.as_deref()).filter(|_| side_by_side);
+    let (p, state) = (&mut app.preferences, &mut app.prefs_window.drawing);
+    let mut change = None;
+    ui_kit::settings_form(ui, label_width, |ui| {
+        if let Some((_, head)) = both {
+            heads(ui, new_head, head);
+        }
+        for setting in Setting::ALL {
+            ui_kit::row(ui, setting.text(), |ui| match both {
+                Some((open, head)) => ui.columns(2, |cells| {
+                    if let [new, this] = cells {
+                        new_cell(new, p, &mut state.new_font_filter, setting, new_head);
+                        if let Some(asked) = this_cell(this, &mut state.this_font_filter, setting, open, head) {
+                            change = Some(asked);
+                        }
+                    }
+                }),
+                None => new_cell(ui, p, &mut state.new_font_filter, setting, new_head),
+            });
+            help_under(ui, setting, deferred);
+            if both.is_some() {
+                font_note_under(ui, setting, note.as_deref());
+            }
+        }
+        if let (Some(open), Some(head), None) = (&open, &this_head, both) {
+            ui_kit::text(ui, head, ui_kit::Text::Heading("drawing_this_drawing"));
+            for setting in Setting::ALL {
+                ui_kit::row(ui, setting.text(), |ui| {
+                    if let Some(asked) = this_cell(ui, &mut state.this_font_filter, setting, open, head) {
+                        change = Some(asked);
+                    }
+                });
+                font_note_under(ui, setting, note.as_deref());
+            }
+        }
+    });
+    if open.is_some() {
+        ui_kit::text(ui, solidcraft_ui_text::tr_by_id("ui.drawing_settings.drawing_immediate"), ui_kit::Text::Note("drawing_immediate"));
+    }
+    if let Some((key, value)) = change {
+        apply(app, key, value);
+    }
+}
+
+/// The columns' heads over the first row: New drawings, and This drawing with the drawing's name.
+fn heads(ui: &mut egui::Ui, new: &str, this: &str) {
+    ui_kit::below_row_control(ui, "", ui.available_width(), |ui| {
+        ui.columns(2, |cells| {
+            if let [left, right] = cells {
+                ui_kit::text(left, new, ui_kit::Text::Note("drawing_new_drawings"));
+                ui_kit::text(right, this, ui_kit::Text::Note("drawing_this_drawing"));
+            }
+        });
+    });
+}
+
+/// The New drawings cell of `setting`: a preference, kept or put back with the others by OK and
+/// Cancel. Its handles are `prefs:drawing_{key}` (the projection's `prefs:default_projection`).
+fn new_cell(ui: &mut egui::Ui, p: &mut Prefs, filter: &mut String, setting: Setting, head: &str) {
+    let name = format!("{} ({head})", setting.text());
+    let (id, handle) = (format!("pref_drawing_{}", setting.key()), format!("prefs:drawing_{}", setting.key()));
+    let template = solidcraft_ui_text::tr_by_id("prefs.drawing.from_template");
+    ui_kit::named_control(ui, &name, |ui| match setting {
+        Setting::Projection => {
+            if let Some(projection) = segments(ui, "prefs:default_projection", p.default_projection, &PROJECTIONS) {
+                p.default_projection = projection;
+            }
+        }
+        Setting::LineGroup => {
+            let shown = p.drawing_line_group.map_or_else(|| template.to_string(), line_group_text);
+            if let Some(group) = choose(ui, &id, &handle, &shown, &p.drawing_line_group, || or_template(line_group_choices())) {
+                p.drawing_line_group = group;
+            }
+        }
+        Setting::Font => {
+            let current = p.drawing_font.as_deref().unwrap_or(INTERFACE_FONT);
+            let interface = solidcraft_ui_text::tr_label("Interface font");
+            if let Some(font) = font_choice(ui, &id, &name, &handle, current, filter, Some(interface)) {
+                p.drawing_font = (font != INTERFACE_FONT).then_some(font);
+            }
+        }
+        Setting::Language => {
+            let shown = p.drawing_language.as_deref().map_or_else(|| template.to_string(), language_text);
+            if let Some(language) = choose(ui, &id, &handle, &shown, &p.drawing_language, || or_template(language_choices())) {
+                p.drawing_language = language;
+            }
+        }
+        Setting::Updates => {
+            let shown = p.drawing_updates.map_or(template, updates_text);
+            if let Some(updates) = choose(ui, &id, &handle, shown, &p.drawing_updates, || or_template(updates_choices())) {
+                p.drawing_updates = updates;
+            }
+        }
+    });
+}
+
+/// The This drawing cell of `setting`: the change it asks for, as `drawing.set`'s key and value.
+/// Off, saying why, while the engine refuses `drawing.set`. Its handles are
+/// `prefs:this_drawing:{key}`.
+fn this_cell(ui: &mut egui::Ui, filter: &mut String, setting: Setting, open: &Open, head: &str) -> Option<(&'static str, Value)> {
+    let d = &open.drawing;
+    let name = format!("{} ({head})", setting.text());
+    let (id, handle) = (format!("this_drawing_{}", setting.key()), format!("prefs:this_drawing:{}", setting.key()));
+    let cell = ui.add_enabled_ui(open.refused.is_none(), |ui| {
+        ui_kit::named_control(ui, &name, |ui| match setting {
+            Setting::Projection => segments(ui, &handle, d.projection, &PROJECTIONS).map(|projection| json!(projection)),
+            Setting::LineGroup => {
+                choose(ui, &id, &handle, &line_group_text(d.line_group), &d.line_group, line_group_choices).map(|group| json!(group))
+            }
+            Setting::Font => font_choice(ui, &id, &name, &handle, &d.font, filter, None).map(|font| json!(font)),
+            Setting::Language => choose(ui, &id, &handle, &language_text(&d.language), &d.language, language_choices).map(|tag| json!(tag)),
+            Setting::Updates => choose(ui, &id, &handle, updates_text(d.updates), &d.updates, updates_choices).map(|updates| json!(updates)),
+        })
+    });
+    if let Some(why) = &open.refused {
+        cell.response.backing_on_disabled_hover_text(why.as_str());
+    }
+    cell.inner.map(|value| (setting.key(), value))
+}
+
+/// Run `drawing.set` with one key: one drawing undo step. Its reply carries the font's note, so a
+/// font pick needs no second look at the font folders. A refusal goes to the status line.
+fn apply(app: &mut SolveApp, key: &str, value: Value) {
+    let mut params = json!({});
+    params[key] = value;
+    match app.run(SET, params) {
+        Ok(reply) => {
+            if let Some(font) = reply["font"].as_str() {
+                app.prefs_window.drawing.font_note = Some((font.to_string(), Note::Ready(reply["font_note"].as_str().map(str::to_string))));
+            }
+        }
+        Err(error) => app.set_status(error, true),
+    }
+}
+
+/// Segments over `choices` (value, message id, handle suffix): the value clicked, when it isn't
+/// `current` already. Each segment's handle is `{handle}:{suffix}`.
+fn segments<T: Copy + PartialEq>(ui: &mut egui::Ui, handle: &str, current: T, choices: &[(T, &str, &str)]) -> Option<T> {
+    let mut selected = choices.iter().position(|(value, _, _)| *value == current).unwrap_or(choices.len());
+    let labels: Vec<&str> = choices.iter().map(|(_, id, _)| solidcraft_ui_text::tr_by_id(id)).collect();
+    let targets: Vec<String> = choices.iter().map(|(_, _, suffix)| format!("{handle}:{suffix}")).collect();
+    let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+    let clicked = ui_kit::segmented(ui, &mut selected, &labels, ui_kit::Segments { intrinsic: true, targets: &targets, ..Default::default() });
+    choices.get(selected).map(|(value, _, _)| *value).filter(|value| clicked && *value != current)
+}
+
+/// A dropdown showing `shown`; its list, `choices` (value, handle key, text), is built only while it
+/// is open. The value picked, when it isn't `current` already. The dropdown's handle is `handle`,
+/// each entry's `dialog:list:{id}:{key}`.
+fn choose<T: PartialEq>(
+    ui: &mut egui::Ui,
+    id: &str,
+    handle: &str,
+    shown: &str,
+    current: &T,
+    choices: impl FnOnce() -> Vec<(T, String, String)>,
+) -> Option<T> {
+    let mut picked = None;
+    let response = ui_kit::dropdown_menu(ui, id, shown, |ui| {
+        for (value, key, text) in choices() {
+            let selected = value == *current;
+            if ui_kit::list_picker(ui, &format!("{id}:{key}"), &text, selected).clicked() {
+                picked = (!selected).then_some(value);
+                ui.close();
+            }
+        }
+    });
+    crate::scenario::publish_target(handle, response.rect);
+    picked
+}
+
+/// A font list: the interface font first when `interface` names it (the preference left unset),
+/// then the built-in font, then the installed families (listed once in the background, none on the
+/// web), never a font file, since drawings name fonts by family. The value picked, when it isn't
+/// `current` already. `name` is the list's accessible name; its handle is `handle`, and its first
+/// entries' `{handle}:interface` and `{handle}:built_in`.
+fn font_choice(ui: &mut egui::Ui, id: &str, name: &str, handle: &str, current: &str, filter: &mut String, interface: Option<&str>) -> Option<String> {
+    let builtin = tr!("sketch_text.builtin_font", family = solidcraft_engine::sketch::DEFAULT_FONT_FAMILY);
+    let shown = match interface {
+        Some(text) if current == INTERFACE_FONT => text.to_string(),
+        _ if current.trim().is_empty() => builtin.clone(),
+        _ => current.to_string(),
+    };
+    let (interface_handle, builtin_handle) = (format!("{handle}:interface"), format!("{handle}:built_in"));
+    let families = crate::sketch_text::families(ui.ctx());
+    let mut options = Vec::new();
+    if let Some(text) = interface {
+        options.push(ui_kit::SearchOption { value: INTERFACE_FONT, label: text, handle: Some(interface_handle.as_str()) });
+    }
+    options.push(ui_kit::SearchOption { value: "", label: &builtin, handle: Some(builtin_handle.as_str()) });
+    if let Some(list) = &families {
+        options.extend(list.iter().map(|family| ui_kit::SearchOption { value: family, label: family, handle: None }));
+    }
+    let loading = families.is_none().then(|| tr!("sketch_text.loading_fonts"));
+    let chosen = ui_kit::searchable_dropdown(ui, id, &shown, filter, &options, None, loading);
+    if let Some(rect) = crate::scenario::rect_of(&format!("dialog:widget:{name}")) {
+        crate::scenario::publish_target(handle, rect);
+    }
+    let chosen = chosen.filter(|font| font != current)?;
+    filter.clear();
+    Some(chosen)
+}
+
+/// A dim line under the row labelled `label`.
+fn note_under(ui: &mut egui::Ui, label: &str, text: &str, key: &str) {
+    ui_kit::below_row_control(ui, label, ui.available_width(), |ui| {
+        ui_kit::text(ui, text, ui_kit::Text::Note(key));
+    });
+}
+
+/// The help under `setting`'s row; Deferred's only while one of its columns is deferred.
+fn help_under(ui: &mut egui::Ui, setting: Setting, deferred: bool) {
+    let help = match setting {
+        Setting::LineGroup => "ui.drawing_settings.line_group_help",
+        Setting::Language => "ui.drawing_settings.language_help",
+        Setting::Updates if deferred => "ui.drawing_settings.deferred_help",
+        _ => return,
+    };
+    note_under(ui, setting.text(), solidcraft_ui_text::tr_by_id(help), help);
+}
+
+/// Under the Font row, why the open drawing's text is set in the built-in font, when it is.
+fn font_note_under(ui: &mut egui::Ui, setting: Setting, note: Option<&str>) {
+    if let (Setting::Font, Some(note)) = (setting, note) {
+        note_under(ui, setting.text(), note, "drawing_font_note");
+    }
+}
+
+/// ISO 128's line groups: each with its name, which is its handle key, and its text.
+fn line_group_choices() -> Vec<(LineGroup, String, String)> {
+    LineGroup::NAMES.iter().filter_map(|name| Some((serde_json::from_value(json!(name)).ok()?, name.to_string(), format!("{name} mm")))).collect()
+}
+
+fn line_group_text(group: LineGroup) -> String {
+    serde_json::to_value(group).ok().and_then(|name| name.as_str().map(|name| format!("{name} mm"))).unwrap_or_default()
+}
+
+/// The interface's catalogs as drawing languages: each tag, its handle key, and its own name.
+fn language_choices() -> Vec<(String, String, String)> {
+    crate::i18n::LOCALES.iter().map(|locale| (locale.id.to_string(), locale.id.to_string(), locale.display_name().into_owned())).collect()
+}
+
+/// A language by its catalog's own name; a tag outside the catalogs as itself (`Locale::for_language`
+/// would say English).
+fn language_text(tag: &str) -> String {
+    crate::i18n::LOCALES.iter().find(|locale| locale.id == tag).map_or_else(|| tag.to_string(), |locale| locale.display_name().into_owned())
+}
+
+fn updates_choices() -> Vec<(Updates, String, String)> {
+    [Updates::Automatic, Updates::Deferred]
+        .into_iter()
+        .map(|updates| (updates, updates_key(updates).to_string(), updates_text(updates).to_string()))
+        .collect()
+}
+
+fn updates_key(updates: Updates) -> &'static str {
+    match updates {
+        Updates::Automatic => "automatic",
+        Updates::Deferred => "deferred",
+    }
+}
+
+fn updates_text(updates: Updates) -> &'static str {
+    solidcraft_ui_text::tr_by_id(match updates {
+        Updates::Automatic => "ui.drawing_panel.auto",
+        Updates::Deferred => "ui.drawing_settings.deferred",
+    })
+}
+
+/// `choices` as a preference's: From the template (left unset) first, then each one set.
+fn or_template<T>(choices: Vec<(T, String, String)>) -> Vec<(Option<T>, String, String)> {
+    let template = (None, "template".to_string(), solidcraft_ui_text::tr_by_id("prefs.drawing.from_template").to_string());
+    std::iter::once(template).chain(choices.into_iter().map(|(value, key, text)| (Some(value), key, text))).collect()
 }
 
 /// The templates new drawings of a part and of an assembly start from. Each kind's built-ins, by

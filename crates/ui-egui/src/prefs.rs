@@ -1868,6 +1868,8 @@ pub struct PrefsWindow {
     drawn_fov: f64,
     /// The search text of the interface font list.
     font_filter: String,
+    /// The Drawing page's font lists and the open drawing's font note.
+    drawing: drawing::State,
     /// Search text on the Plugins page.
     pub(crate) plugin_query: String,
     pub(crate) plugin_limit_inputs: Option<crate::plugins::LimitInputs>,
