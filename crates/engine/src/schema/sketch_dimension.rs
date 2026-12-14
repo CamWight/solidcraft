@@ -1,4 +1,5 @@
-//! Contract and result type for the command in `cmd/sketch.rs`: `sketch.dimension`.
+//! Contract and result type for the command in `cmd/sketch.rs`: `sketch.dimension` (and its
+//! siblings `sketch.dimension_tolerance` and `sketch.dimension_value`, at the end).
 //!
 //! The handler reads its parameters from the raw JSON, so each key here reads as the handler reads
 //! it and fails with the handler's message. What only the design can tell (a sketch, curve or point
@@ -27,6 +28,7 @@ use serde_json::{Map, Value};
 
 use super::check::whole;
 use super::drawing_dimension::ToleranceParam;
+use super::frame::SketchSolve;
 use super::motion::require;
 use super::sketch_ends::SketchTarget;
 use super::types::{LengthExpr, Point2, Point3};
@@ -388,4 +390,40 @@ pub struct DimensionToleranceResult {
     pub count: Option<u32>,
     /// Whether anything changed.
     pub changed: bool,
+}
+
+/// Change a placed sheet sketch dimension's value: its own expression, in paper mm (degrees for an
+/// angle), which may read the design source's parameters. A model sketch dimension's value is its
+/// parameter (`parameters.change`). One undo step.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct DimensionValueParams {
+    /// The sketch (default: the one being edited).
+    #[serde(default)]
+    #[schemars(with = "SketchTarget")]
+    pub sketch: Option<SketchTarget>,
+    /// The dimension's constraint id (`sketch.dimension`'s `created.dimensions`).
+    pub dimension: String,
+    /// The new value: a number, in paper mm (degrees for an angle) whatever the design's units, or
+    /// an expression such as `"45 mm"` or `"Inset + 5"`; never `name = expression`.
+    pub value: LengthExpr,
+}
+
+/// What `sketch.dimension_value` returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DimensionValueResult {
+    /// The dimension's constraint id.
+    pub dimension: String,
+    /// The expression the dimension now keeps, as given.
+    pub expression: String,
+    /// What the dimension measures on the solved sketch, in `unit`.
+    pub measured: f64,
+    /// `mm` for a length or `deg` for an angle.
+    pub unit: String,
+    /// The sketch's solve: `{solved, dof}`.
+    pub sketch: Option<SketchSolve>,
+    /// In the warn parameter-check mode: what the call's parameters got wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_warnings: Vec<String>,
 }

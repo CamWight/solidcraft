@@ -20,7 +20,9 @@ use crate::schema::sketch::{
     EditParams, EditResult, EqualMade, EqualParams, EqualResult, ExitParams, FixOutcome, FixParams, FixResult, HorizontalVerticalParams,
     MidpointParams, ParallelParams, PerpendicularParams, SymmetryMode, SymmetryParams, SymmetryResult, TangentMade, TangentParams, TangentResult,
 };
-use crate::schema::sketch_dimension::{DimensionResult, DimensionToleranceParams, DimensionToleranceResult, RoleParam, SketchDimensionParams};
+use crate::schema::sketch_dimension::{
+    DimensionResult, DimensionToleranceParams, DimensionToleranceResult, DimensionValueParams, DimensionValueResult, RoleParam, SketchDimensionParams,
+};
 use crate::schema::sketch_dimensioned::{DrawDimensionedParams, DrawDimensionedResult};
 use crate::schema::sketch_session::{
     Activated, Attachment, BrokenLink, ChainParams, ChainResult, ConstructionParams, ConstructionResult, CreateParams, CreateResult, CurveGroupKind,
@@ -74,6 +76,7 @@ const DRAG_CONTRACT: TypedContract<DragParams> = TypedContract::new();
 const DRAG_END_CONTRACT: TypedContract<DragEndParams> = TypedContract::new();
 const DIMENSION_TEXT_CONTRACT: TypedContract<DimensionTextParams> = TypedContract::new();
 const DIMENSION_TOLERANCE_CONTRACT: TypedContract<DimensionToleranceParams> = TypedContract::new();
+const DIMENSION_VALUE_CONTRACT: TypedContract<DimensionValueParams> = TypedContract::new();
 const OPTIONS_CONTRACT: TypedContract<OptionsParams> = TypedContract::new();
 const SET_COLOR_CONTRACT: TypedContract<SetColorParams> = TypedContract::new();
 const CHAIN_CONTRACT: TypedContract<ChainParams> = TypedContract::new();
@@ -475,6 +478,17 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&DIMENSION_TOLERANCE_CONTRACT)
         .output(output_schema_for::<DimensionToleranceResult>)
         .params("sketch?: id|name (default active); dimension: constraint id or parameter name; tolerance?: {plus, minus} | {upper, lower} (design units, degrees for an angle) | {fit: \"H7\"} | null (none); role?: normal|auxiliary|exact; count?: 2..10000 | null → the tolerance as saved (mm or radians), role, count, changed. Sets a dimension's tolerance without typing its value again (RFC 0025). One undo step"),
+    CommandSpec::new("sketch.dimension_value", "Change Dimension Value", crate::checked!("sketch.dimension_value", dimension_value))
+        .in_sketch_part()
+        .icon("edit")
+        .enabled(in_sketch)
+        .doc_only()
+        .contract(&DIMENSION_VALUE_CONTRACT)
+        .output(output_schema_for::<DimensionValueResult>)
+        .params(concat!(
+        "dimension: a sheet sketch dimension's constraint id (sketch.dimension's `created.dimensions`); value: number or expression, in paper mm (degrees for an angle) whatever the design's units, as sketch.dimension takes on a sheet: it may read the design source's parameters, never define one. Keeps it as the dimension's own expression and solves the sheet sketch again. Refused: a reference (driven) dimension, which has no value; a value that is not a finite length from 0 to 5e9 mm or an angle within one full turn (a sheet dimension is never flipped to the other side); one the sketch cannot reach. In a model sketch a dimension's value is its parameter: refused, naming it, for parameters.change. One undo step. Returns dimension, expression, measured (on the solved sketch) and unit (mm or deg)",
+        sketch_target_doc!(),
+    )),
     CommandSpec::new("sketch.options", "Sketch Palette Options", crate::checked!("sketch.options", sketch_options))
         .in_sketch_part()
         .icon("sketch")
@@ -5390,6 +5404,91 @@ fn dimension_tolerance(s: &mut Session, p: &Value) -> Result<Value> {
     reply(cmd, result)
 }
 
+/// Why a sheet dimension's value can't be `name = expression` (W38a R16).
+const SHEET_DEFINES: &str = "a sheet dimension cannot define source parameters; use a paper expression or a read-only source parameter";
+
+/// `sketch.dimension_value`: a placed sheet sketch dimension's value, typed again (#19046). A sheet
+/// dimension keeps its authored expression on its own constraint, not in a model parameter, so it
+/// changes here; a model sketch's dimension is its parameter, which `parameters.change` changes.
+fn dimension_value(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "sketch.dimension_value";
+    let request: DimensionValueParams = crate::schema::read(cmd, p)?;
+    let key = request.dimension;
+    if !s.sheet_sketching() {
+        let sk = sketch_store::read_for_command(s, p, cmd)?;
+        let param = sk.constraints.iter().find(|c| c.id == key && c.kind.is_dimension()).and_then(|c| c.param.clone());
+        return Err(bad(
+            cmd,
+            match param {
+                Some(name) => format!("a model sketch dimension's value is its parameter `{name}`: change it with parameters.change"),
+                None => "only a sheet sketch dimension's value changes here; a model sketch dimension's is its parameter (parameters.change)".into(),
+            },
+        ));
+    }
+    let authored = request.value.0.as_str().to_string();
+    let (id, info) = edit_solve(s, p, cmd, false, |sk, doc| {
+        let c = sk
+            .constraints
+            .iter_mut()
+            .find(|c| c.id == key && c.kind.is_dimension())
+            .ok_or_else(|| bad(cmd, format!("no dimension `{key}` in this sketch")))?;
+        if c.driven {
+            return Err(bad(cmd, format!("`{key}` is a reference (driven) dimension: it measures the sketch and has no value to change")));
+        }
+        let wanted = sheet_value(cmd, doc, &authored, c.kind.is_angle())?;
+        c.kind.set_value(wanted);
+        // The solve applies the value its stored expression gives (`solve_record`), so both change.
+        c.param = Some(authored.clone());
+        Ok(c.id.clone())
+    })?;
+    let (measured, unit) = sheet_measured(s, p, cmd, &id)?;
+    reply(
+        cmd,
+        DimensionValueResult { dimension: id, expression: authored, measured, unit: unit.to_string(), sketch: info, param_warnings: Vec::new() },
+    )
+}
+
+/// What a sheet dimension's authored expression asks for, in paper mm or radians, whatever the
+/// design's units (W38a R16): the one reading `sketch.dimension` and `sketch.dimension_value` share.
+/// It may read the design source's parameters, never define one. A size the sheet sketch cannot
+/// hold never reaches the solver: no NaN, no negative length (a sheet dimension is never flipped to
+/// the other side), nothing longer than [`MAX_SHEET_LENGTH`], no angle past a full turn.
+fn sheet_value(cmd: &str, doc: &solidcraft_doc::Document, authored: &str, is_angle: bool) -> Result<f64> {
+    if authored.len() > 4096 || authored.trim().is_empty() || authored.chars().any(char::is_control) {
+        return Err(bad(cmd, "sheet dimension expression must be nonempty, at most 4096 bytes and contain no controls"));
+    }
+    if solidcraft_doc::expr::definition(authored).is_some() {
+        return Err(bad(cmd, SHEET_DEFINES));
+    }
+    let wanted = doc.eval(authored, if is_angle { Kind::Angle } else { Kind::Length }).map_err(|e| bad(cmd, format!("value: {e}")))?;
+    let fits = if is_angle { wanted.abs() <= std::f64::consts::TAU } else { (0.0..=MAX_SHEET_LENGTH).contains(&wanted) };
+    if !fits {
+        return Err(bad(
+            cmd,
+            format!(
+                "value: `{authored}` comes to {wanted}; a sheet dimension takes a length from 0 to {MAX_SHEET_LENGTH} mm or an angle within one full turn"
+            ),
+        ));
+    }
+    Ok(wanted)
+}
+
+/// No length a sheet sketch can measure is longer: its points stay within ±[`solidcraft_sketch::MAX_COORD`],
+/// so a distance across that square is under 2√2 of it, and a slot's overall length across it,
+/// with two radii under it each, under 2√2 + 2 of it.
+const MAX_SHEET_LENGTH: f64 = 5.0 * solidcraft_sketch::MAX_COORD;
+
+/// What sheet dimension `id` measures on the stored, solved sheet sketch, as reported. The
+/// model-only lookup ([`solved_measure`]) cannot read a drawing's sketch.
+fn sheet_measured(s: &Session, p: &Value, cmd: &str, id: &str) -> Result<(f64, &'static str)> {
+    let entry = sketch_store::sheet_target(s, p, cmd)?;
+    let owner = s.drawing(cmd)?;
+    let sk = &owner.sheet_sketch(entry.sketch).ok_or_else(|| bad(cmd, "the edited sheet sketch no longer exists"))?.sketch;
+    let c = sk.constraints.iter().find(|c| c.id == id).ok_or_else(|| bad(cmd, "the sheet dimension was not stored"))?;
+    let value = solidcraft_sketch::measure_dimension(sk, &c.kind).ok_or_else(|| bad(cmd, "could not measure the sheet dimension"))?;
+    Ok(measured(c.kind.is_angle(), value))
+}
+
 /// [`dimension`]'s reply, as the typed value the output schema describes.
 fn dimension_result(s: &mut Session, p: &Value) -> Result<DimensionResult> {
     let cmd = "sketch.dimension";
@@ -5441,7 +5540,7 @@ fn dimension_result(s: &mut Session, p: &Value) -> Result<DimensionResult> {
         return Err(bad(cmd, "scaling a sheet sketch through a dimension is not supported"));
     }
     if on_sheet && value.as_ref().is_some_and(|v| solidcraft_doc::expr::definition(v.as_str()).is_some()) {
-        return Err(bad(cmd, "a sheet dimension cannot define source parameters; use a paper expression or a read-only source parameter"));
+        return Err(bad(cmd, SHEET_DEFINES));
     }
     if on_sheet && !driven && str_(p, "if_redundant").is_some() {
         return Err(bad(cmd, "sheet sketch driving dimensions do not support automatic reference fallback"));
@@ -5878,13 +5977,9 @@ fn dimension_result(s: &mut Session, p: &Value) -> Result<DimensionResult> {
         let kind = if is_angle { Kind::Angle } else { Kind::Length };
         if on_sheet {
             let authored = value.as_ref().map(|v| v.as_str().to_string()).unwrap_or(default_expr);
-            if authored.len() > 4096 || authored.trim().is_empty() || authored.chars().any(char::is_control) {
-                return Err(bad(cmd, "sheet dimension expression must be nonempty, at most 4096 bytes and contain no controls"));
-            }
-            // eval uses paper-mm / degree defaults, not the model's display units.
-            // Source names are read-only; the same authored expression is persisted
-            // on the sheet dimension and re-resolved whenever the drawing is read.
-            let wanted = doc.eval(&authored, kind).map_err(|e| bad(cmd, format!("value: {e}")))?;
+            // The same authored expression is persisted on the sheet dimension and
+            // re-resolved whenever the drawing is read.
+            let wanted = sheet_value(cmd, doc, &authored, is_angle)?;
             if let Some((alternate, alternate_value)) = alt
                 && (wanted - alternate_value).abs() < (wanted - cur).abs()
             {
@@ -5893,6 +5988,7 @@ fn dimension_result(s: &mut Session, p: &Value) -> Result<DimensionResult> {
             k.set_value(wanted);
             let name = k.name();
             let id = sk.add_constraint(k, Some(authored.clone()))?;
+            new_id = id.clone();
             place_text(sk, &id, text_at);
             return Ok((authored, name, measured(is_angle, cur)));
         }
@@ -5976,17 +6072,7 @@ fn dimension_result(s: &mut Session, p: &Value) -> Result<DimensionResult> {
         Ok((pname, name, measured(is_angle, cur)))
     })?;
     // Report what the dimension measures once the sketch is solved, not the geometry before.
-    // The model-only lookup cannot inspect the drawing-owned sketch.
-    let current = if on_sheet {
-        let entry = sketch_store::sheet_target(s, p, cmd)?;
-        let owner = s.drawing(cmd)?;
-        let sk = &owner.sheet_sketch(entry.sketch).ok_or_else(|| bad(cmd, "the edited sheet sketch no longer exists"))?.sketch;
-        let latest = sk.constraints.last().ok_or_else(|| bad(cmd, "the sheet dimension was not stored"))?;
-        let value = solidcraft_sketch::measure_dimension(sk, &latest.kind).ok_or_else(|| bad(cmd, "could not measure the sheet dimension"))?;
-        measured(latest.kind.is_angle(), value)
-    } else {
-        solved_measure(s, p, cmd, &new_id).unwrap_or(current)
-    };
+    let current = if on_sheet { sheet_measured(s, p, cmd, &new_id)? } else { solved_measure(s, p, cmd, &new_id).unwrap_or(current) };
     if driven {
         return Ok(DimensionResult {
             constraint: None,
