@@ -4,6 +4,9 @@
 //! come from the drawing's read-only solve boundary. The public resolved type can also be built
 //! by callers, so geometry sizes, references and auxiliary families are checked before using
 //! the shared geometry helpers. These checks are not a substitute for drawing validation.
+//!
+//! [`paper_map`] says how a sketch's own coordinates and its sheet's paper map to each other, by
+//! the map its strokes are drawn with, so a pointer on the sheet can draw in the sketch.
 
 use std::collections::BTreeSet;
 
@@ -16,8 +19,8 @@ use solidcraft_geom::prelude::*;
 use solidcraft_geom::{EPS, Similarity2};
 use solidcraft_sketch::{Curve, CurveKind, MAX_CONSTRAINTS, MAX_COORD, MAX_CURVES, MAX_POINTS, MAX_SPLINE_POINTS, Sketch};
 
-use crate::Result;
 use crate::params::bad;
+use crate::{Result, Session};
 
 /// Printable curves in authored order, in physical paper millimetres. Construction geometry
 /// (including infinite construction lines) is excluded independently of editor visibility.
@@ -83,9 +86,7 @@ pub fn paper_group(solved: &SolvedSheetSketch, width_mm: f64) -> Result<Group> {
 /// widths already, so they stay. [`paper_group`] makes strokes only: any other kind of item is
 /// refused, so none reaches paper in the plane's coordinates.
 pub fn through(group: &Group, frame: &ViewFrame, rotation: f64) -> std::result::Result<Group, String> {
-    let map = frame.paper_map();
-    let turned = Similarity2::new(map.scale(), map.angle() + rotation.to_radians(), map.apply(Vec2::ZERO))
-        .ok_or_else(|| "a view's turn is a finite number of degrees".to_string())?;
+    let turned = view_map(frame, rotation)?;
     let item = |item: &Item| match item {
         Item::Stroke { path, closed, width_mm, pattern } => Ok(Item::Stroke {
             path: path.iter().map(|seg| seg.similar(&turned)).collect(),
@@ -97,6 +98,54 @@ pub fn through(group: &Group, frame: &ViewFrame, rotation: f64) -> std::result::
     };
     let items = group.items.iter().map(item).collect::<std::result::Result<_, _>>()?;
     Ok(Group { items, ..*group })
+}
+
+/// The map [`through`] draws a view's sketch by: from the view plane's own coordinates to paper
+/// through the view's `frame`, turned `rotation` degrees with the view, centred on the view as the
+/// view's lines are. The one place this map is made.
+pub fn view_map(frame: &ViewFrame, rotation: f64) -> std::result::Result<Similarity2, String> {
+    let map = frame.paper_map();
+    Similarity2::new(map.scale(), map.angle() + rotation.to_radians(), map.apply(Vec2::ZERO))
+        .ok_or_else(|| "a view's turn is a finite number of degrees".to_string())
+}
+
+/// How a sheet sketch's own coordinates and its sheet's paper map to each other ([`paper_map`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaperMap {
+    /// A point of the sketch to paper millimetres on its sheet.
+    pub to_paper: Similarity2,
+    /// A point on the sheet, in paper millimetres, to the sketch's own coordinates.
+    pub to_sketch: Similarity2,
+}
+
+/// Sketch `sketch` of drawing `drawing`, the one open in `s`, to and from paper, as its sheet last
+/// drew it. A sheet's own sketch is in paper millimetres already: both maps are the identity. A
+/// view's is drawn through the frame the sheet last drew its view with, turned with the view
+/// ([`view_map`]), then moved to the view's centre, as the sheet draws its strokes ([`through`],
+/// then the move to the centre). Refused, saying why, for a drawing that isn't open, a sketch it
+/// doesn't have, a view the sheet hasn't drawn through a frame, or a map that can't be undone.
+pub fn paper_map(s: &Session, drawing: u64, sketch: u64) -> Result<PaperMap> {
+    let fail = |why: String| bad(super::CMD, format!("sketch {}: {why}", ids::encode(sketch)));
+    let d = s.drawing(super::CMD)?;
+    if d.id != drawing {
+        return Err(fail(format!("drawing {} isn't the one open", ids::encode(drawing))));
+    }
+    let record = d.sheet_sketch(sketch).ok_or_else(|| fail("the drawing has no such sketch".to_string()))?;
+    let to_paper = match record.owner.view() {
+        None => Similarity2::new(1.0, 0.0, Vec2::ZERO),
+        Some(view) => {
+            // The frame the sheet last drew the view's lines through, as `Assembly::placed` holds it.
+            let cache = &s.drawing_scenes;
+            let drawn = cache.views.get(&view).filter(|_| cache.drawing == Some(drawing)).map(|entry| &entry.drawn);
+            let frame = drawn.and_then(|drawn| drawn.group.as_ref().and(drawn.frame)).ok_or_else(|| fail(super::NOT_DRAWN.to_string()))?;
+            let centre = d.view_centre(view).map_err(|e| fail(e.to_string()))?;
+            let turned = view_map(&frame, super::view_turn(d, view)).map_err(fail)?;
+            Similarity2::new(1.0, 0.0, centre).and_then(|to_centre| turned.then(&to_centre))
+        }
+    };
+    let to_paper = to_paper.ok_or_else(|| fail("its map to paper isn't finite".to_string()))?;
+    let to_sketch = to_paper.inverse().ok_or_else(|| fail("its map to paper can't be undone".to_string()))?;
+    Ok(PaperMap { to_paper, to_sketch })
 }
 
 /// Refuse the tiny nonzero sweep that the shared analytic helper widens to a full turn.

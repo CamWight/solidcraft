@@ -7679,6 +7679,48 @@ fn a_turned_views_sketch_turns_with_it() {
     assert_eq!(sketch_of(&mut s), unturned, "turned back, as it was");
 }
 
+/// A view's sketch maps to paper where its view draws it, and back (#19046): a point drawn in the
+/// sketch of a view at 1:2 turned 30 degrees is where [`sketch::paper_map`]'s `to_paper` puts it, and
+/// `to_sketch` takes that paper point back. A sheet's own sketch is on paper already: both maps keep a
+/// point where it is. A sketch the drawing doesn't have, a drawing that isn't open and a view with no
+/// frame to draw through are refused, saying why.
+#[test]
+fn a_views_sketch_maps_to_paper_where_its_view_draws_it_and_back() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(front)}));
+    let id = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    let (a, b) = (Vec2::new(10.0, 5.0), Vec2::new(50.0, -20.0));
+    run(&mut s, "sketch.line", json!({"points":[[a.x, a.y],[b.x, b.y]],"infer":false}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "drawing.view.edit", json!({"view":ids::encode(front),"set":{"rotation":30}}));
+    let shown = settled(&mut s, sheet);
+    let drawing = s.drawing("test").unwrap().id;
+    let map = sketch::paper_map(&s, drawing, id).unwrap();
+    let (path, _, _) = stroke_path(&cached_sketch_group(&shown.scene, id).items[0]);
+    let (start, end) = (path[0].start(), path[0].end());
+    assert!(start.dist(map.to_paper.apply(a)) < 1e-9 && end.dist(map.to_paper.apply(b)) < 1e-9, "{start:?} {end:?} {map:?}");
+    assert!(map.to_sketch.apply(start).dist(a) < 1e-9 && map.to_sketch.apply(end).dist(b) < 1e-9, "{map:?}");
+    // At 1:2 and turned 30 degrees: the line drawn is half as long and turned with its view.
+    let (sin, cos) = 30.0_f64.to_radians().det_sin_cos();
+    let along = b - a;
+    assert!((end - start).dist(Vec2::new(cos * along.x - sin * along.y, sin * along.x + cos * along.y) * 0.5) < 1e-9, "{:?}", end - start);
+    assert!((map.to_paper.scale() - 0.5).abs() < 1e-12, "{map:?}");
+
+    // A sheet's own sketch, while it is being drawn.
+    let own = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(sheet)}));
+    let own = ids::decode(own["sketch"].as_str().unwrap()).unwrap();
+    let same = sketch::paper_map(&s, drawing, own).unwrap();
+    let p = Vec2::new(123.25, -4.5);
+    assert_eq!((same.to_paper.apply(p), same.to_sketch.apply(p)), (p, p));
+
+    // Refused with why, never a panic.
+    assert!(sketch::paper_map(&s, drawing, 0xdead_beef).is_err(), "a sketch the drawing doesn't have");
+    assert!(sketch::paper_map(&s, drawing ^ 1, id).is_err(), "a drawing that isn't open");
+    s.drawing_scenes.views.get_mut(&front).unwrap().drawn.frame = None;
+    let why = sketch::paper_map(&s, drawing, id).unwrap_err().to_string();
+    assert!(why.contains(NOT_DRAWN), "{why}");
+}
+
 /// A view's sketch whose view isn't drawn on the sheet says so; the sheet's own sketch still draws.
 #[test]
 fn a_views_sketch_whose_view_isnt_drawn_says_so_and_the_sheets_own_still_draws() {
