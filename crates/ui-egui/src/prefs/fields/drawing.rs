@@ -35,6 +35,10 @@ macro_rules! drawing_preferences {
             /// The content language new drawings take, one of the interface's catalogs (`i18n::LOCALES`),
             /// or `None` for the template's (English for the built-ins).
             drawing_language: Option<String> = None, PAGE_DRAWING;
+            /// How new drawings write a length: `decimal`, or `{"fractional_inch": {"denominator": 16}}`
+            /// rounded to one of `length_format::DENOMINATORS`, or `None` for the template's (decimal for
+            /// the built-ins).
+            drawing_length_format: Option<solidcraft_engine::doc::drawing::length_format::LengthFormat> = None, PAGE_DRAWING;
             /// The ISO 128 line group new drawings are drawn in, or `None` for the template's (0.5 for the
             /// built-ins).
             drawing_line_group: Option<solidcraft_engine::geom::paper::line::LineGroup> = None, PAGE_DRAWING;
@@ -47,6 +51,9 @@ macro_rules! drawing_preferences {
             drawing_sheet_colour: String = "white".into(), PAGE_DRAWING;
             /// Where the Drawing workspace shows its sheet chooser.
             drawing_sheets_visibility: String = "multiple".into(), PAGE_DRAWING;
+            /// Whether new drawings' views draw tangent edges unless a view chooses (`hide` or `show`), or
+            /// `None` for the template's (hide for the built-ins).
+            drawing_tangent_edges: Option<solidcraft_engine::doc::drawing_view::TangentEdges> = None, PAGE_DRAWING;
             /// The height new drawings set their dimension texts at, in millimetres, 1 to 50
             /// (`solidcraft_engine::doc::drawing::TEXT_HEIGHT_MM`), or `None` for the template's (3.5 for
             /// the built-ins).

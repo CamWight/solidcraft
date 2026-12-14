@@ -1,15 +1,17 @@
 //! The Drawing page (#32424): what new drawings start from, and how drawings show on screen. Every
 //! drawing setting has its one home here; the templates, sheet and line colours, the Sheets section
-//! and the calibration were on the Design page, and the font, line group, language and updates were
-//! in the Drawing Settings window.
+//! and the calibration were on the Design page, the font, line group, language and updates were in
+//! the Drawing Settings window, and the length format and tangent edges were in Sheet Settings.
 //!
 //! While a drawing is open in Drawing, the settings a drawing carries get a This drawing column
-//! beside New drawings. A change there runs `drawing.set` with its one key at once, one drawing undo
-//! step; OK and Cancel keep or put back only the preferences. The column reads the drawing every
+//! beside New drawings. A change there runs `drawing.set` with that one setting at once, one drawing
+//! undo step; OK and Cancel keep or put back only the preferences. The column reads the drawing every
 //! frame, so an undo or redo shows at once. `ui.start` of `drawing.set` opens Preferences here.
 use super::*;
 use crate::ui_kit::BackingTooltipExt as _;
+use solidcraft_engine::doc::drawing::length_format::{DENOMINATORS, LengthFormat};
 use solidcraft_engine::doc::drawing::{Drawing, Units, Updates};
+use solidcraft_engine::doc::drawing_view::TangentEdges;
 use solidcraft_engine::geom::paper::line::LineGroup;
 
 /// The command the This drawing column runs, one setting at a time.
@@ -28,6 +30,11 @@ const INTERFACE_FONT: &str = "\u{1}interface";
 
 /// The projections, each with its label's message id and its handle's last part.
 const PROJECTIONS: [(Projection, &str, &str); 2] = [(Projection::First, "ui.first_angle", "first"), (Projection::Third, "ui.third_angle", "third")];
+
+/// The tangent edges choices, each with its label's message id and its handle's last part, which is
+/// also its `drawing.set` name.
+const TANGENT_EDGES: [(TangentEdges, &str, &str); 2] =
+    [(TangentEdges::Hide, "ui.drawing_panel.hide", "hide"), (TangentEdges::Show, "ui.drawing_panel.show", "show")];
 
 /// The page's own state while Preferences is open.
 #[derive(Default)]
@@ -141,11 +148,23 @@ enum Setting {
     Updates,
     Units,
     TextHeight,
+    LengthFormat,
+    TangentEdges,
 }
 
 impl Setting {
     /// In the page's order: the rows the Drawing Settings window had first, then the others.
-    const ALL: &'static [Setting] = &[Self::Projection, Self::LineGroup, Self::Font, Self::Language, Self::Updates, Self::Units, Self::TextHeight];
+    const ALL: &'static [Setting] = &[
+        Self::Projection,
+        Self::LineGroup,
+        Self::Font,
+        Self::Language,
+        Self::Updates,
+        Self::Units,
+        Self::TextHeight,
+        Self::LengthFormat,
+        Self::TangentEdges,
+    ];
 
     /// Its `drawing.set` key, which also names its handles.
     fn key(self) -> &'static str {
@@ -157,6 +176,8 @@ impl Setting {
             Self::Updates => "updates",
             Self::Units => "units",
             Self::TextHeight => "text_height",
+            Self::LengthFormat => "length_format",
+            Self::TangentEdges => "tangent_edges",
         }
     }
 
@@ -170,6 +191,8 @@ impl Setting {
             Self::Updates => "ui.drawing_settings.updates",
             Self::Units => "ui.drawing_settings.units",
             Self::TextHeight => "ui.drawing_settings.text_height",
+            Self::LengthFormat => "ui.drawing_panel.length_format",
+            Self::TangentEdges => "ui.drawing_panel.tangent",
         }
     }
 
@@ -317,6 +340,18 @@ fn new_cell(ui: &mut egui::Ui, p: &mut Prefs, filter: &mut String, setting: Sett
                 p.drawing_text_height = height;
             }
         }
+        Setting::LengthFormat => {
+            let shown = p.drawing_length_format.map_or_else(|| template.to_string(), length_format_text);
+            if let Some(format) = choose(ui, &id, &handle, &shown, &p.drawing_length_format, || or_template(length_format_choices())) {
+                p.drawing_length_format = format;
+            }
+        }
+        Setting::TangentEdges => {
+            let shown = p.drawing_tangent_edges.map_or(template, tangent_edges_text);
+            if let Some(edges) = choose(ui, &id, &handle, shown, &p.drawing_tangent_edges, || or_template(tangent_edges_choices())) {
+                p.drawing_tangent_edges = edges;
+            }
+        }
     });
 }
 
@@ -344,6 +379,11 @@ fn this_cell(ui: &mut egui::Ui, filter: &mut String, setting: Setting, open: &Op
             Setting::TextHeight => {
                 choose(ui, &id, &handle, &text_height_text(d.text_height), &d.text_height, text_height_choices).map(|height| json!({key: height}))
             }
+            Setting::LengthFormat => {
+                choose(ui, &id, &handle, &length_format_text(d.length_format), &d.length_format, length_format_choices).map(length_format_params)
+            }
+            // A drawing that hasn't chosen draws them as hidden, so Hide shows as picked.
+            Setting::TangentEdges => segments(ui, &handle, d.tangent_edges.unwrap_or_default(), &TANGENT_EDGES).map(|edges| json!({key: edges})),
         })
     });
     if let Some(why) = &open.refused {
@@ -449,6 +489,8 @@ fn help_under(ui: &mut egui::Ui, setting: Setting, deferred: bool) {
         Setting::Updates if deferred => "ui.drawing_settings.deferred_help",
         Setting::Units => "ui.drawing_settings.units_help",
         Setting::TextHeight => "ui.drawing_settings.text_height_help",
+        Setting::LengthFormat => "ui.drawing_settings.length_format_help",
+        Setting::TangentEdges => "ui.drawing_settings.tangent_edges_help",
         _ => return,
     };
     note_under(ui, setting.text(), solidcraft_ui_text::tr_by_id(help), help);
@@ -528,6 +570,50 @@ fn text_height_choices() -> Vec<(f64, String, String)> {
 
 fn text_height_text(height: f64) -> String {
     format!("{height} mm")
+}
+
+/// The length formats the lists offer: Decimal, then fractional inches rounded to each fraction a
+/// drawing takes; each with its handle key (`decimal`, `fractional_inch_16`) and its text.
+fn length_format_choices() -> Vec<(LengthFormat, String, String)> {
+    std::iter::once(LengthFormat::Decimal)
+        .chain(DENOMINATORS.iter().map(|&denominator| LengthFormat::FractionalInch { denominator }))
+        .map(|format| (format, length_format_key(format), length_format_text(format)))
+        .collect()
+}
+
+fn length_format_key(format: LengthFormat) -> String {
+    match format {
+        LengthFormat::Decimal => "decimal".to_string(),
+        LengthFormat::FractionalInch { denominator } => format!("fractional_inch_{denominator}"),
+    }
+}
+
+/// Decimal, or fractional inches with the fraction they round to (`Fractional inches 1/16`).
+fn length_format_text(format: LengthFormat) -> String {
+    match format {
+        LengthFormat::Decimal => solidcraft_ui_text::tr_by_id("ui.drawing_panel.length_decimal").to_string(),
+        LengthFormat::FractionalInch { denominator } => {
+            format!("{} 1/{denominator}", solidcraft_ui_text::tr_by_id("ui.drawing_panel.length_fraction"))
+        }
+    }
+}
+
+/// `format` as `drawing.set` and `drawing.create` take it: the format, with its fraction when it has
+/// one, in one params object, so a pick is one call and one undo step.
+pub(super) fn length_format_params(format: LengthFormat) -> Value {
+    match format {
+        LengthFormat::Decimal => json!({"length_format": "decimal"}),
+        LengthFormat::FractionalInch { denominator } => json!({"length_format": "fractional_inch", "fraction_denominator": denominator}),
+    }
+}
+
+/// Hide and Show, each with its handle key, which is its `drawing.set` name, and its text.
+fn tangent_edges_choices() -> Vec<(TangentEdges, String, String)> {
+    TANGENT_EDGES.iter().map(|&(edges, id, key)| (edges, key.to_string(), solidcraft_ui_text::tr_by_id(id).to_string())).collect()
+}
+
+fn tangent_edges_text(edges: TangentEdges) -> &'static str {
+    TANGENT_EDGES.iter().find(|(value, _, _)| *value == edges).map_or("", |(_, id, _)| solidcraft_ui_text::tr_by_id(id))
 }
 
 /// `choices` as a preference's: From the template (left unset) first, then each one set.

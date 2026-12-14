@@ -3784,8 +3784,9 @@ mod tests {
         }
     }
 
-    /// The drawing settings panel's Tangent edges row shows the drawing's choice, and Show sets it for
-    /// every view that doesn't choose, as one undo step.
+    /// Preferences › Drawing's This drawing column shows the drawing's Tangent edges, and Show sets
+    /// them for every view that doesn't choose, as one undo step (#32424: the row was in Sheet
+    /// Settings). Show and Hide are found beside their row's label, scrolled to as a person scrolls.
     #[test]
     fn the_settings_panel_sets_the_drawings_tangent_edges() {
         use serde_json::json;
@@ -3796,18 +3797,37 @@ mod tests {
         h.app.run("solid.box", json!({"length": 60, "width": 35, "height": 12})).unwrap();
         enter(&mut h.app, true).unwrap();
         h.app.run("drawing.create", json!({})).unwrap();
-        h.app.drawing_workspace.settings_open = true;
+        h.call("ui.prefs", json!({"language": "en", "open": "Drawing"}));
         h.frames(4);
         let edges = |h: &Harness| h.app.session.drawing("test").map(|d| d.tangent_edges).ok().flatten();
         assert_eq!(edges(&h), None, "a new drawing from a built-in hasn't chosen");
         let steps = h.app.session.undo.len();
-        h.step(&json!({"click": {"handle": "drawing:settings:tangent:show"}})).unwrap();
+        h.step(&json!({"widget": "Show", "near": "Tangent edges"})).unwrap();
         h.frames(2);
         assert_eq!(edges(&h), Some(TangentEdges::Show));
         assert_eq!(h.app.session.undo.len(), steps + 1);
-        h.step(&json!({"click": {"handle": "drawing:settings:tangent:hide"}})).unwrap();
+        h.step(&json!({"widget": "Hide", "near": "Tangent edges"})).unwrap();
         h.frames(2);
         assert_eq!(edges(&h), Some(TangentEdges::Hide));
+    }
+
+    /// #32424: Sheet Settings no longer shows the drawing's length format or tangent edges: their one
+    /// home is Preferences › Drawing.
+    #[test]
+    fn sheet_settings_leaves_the_length_format_and_tangent_edges_to_preferences() {
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", serde_json::json!({"width": 1280, "height": 1600}));
+        h.app.run("solid.box", serde_json::json!({"length": 60, "width": 35, "height": 12})).unwrap();
+        enter(&mut h.app, true).unwrap();
+        h.app.run("drawing.create", serde_json::json!({})).unwrap();
+        h.app.drawing_workspace.settings_open = true;
+        h.frames(4);
+        assert!(crate::scenario::rect_of("drawing:settings:title_reads_design").is_some(), "Sheet Settings is open");
+        for gone in ["ui.drawing_panel.length_format", "ui.drawing_panel.tangent"] {
+            assert!(h.widget(h.app.tr(gone)).is_none(), "{gone}");
+        }
+        assert!(crate::scenario::rect_of("drawing:settings:tangent:show").is_none());
     }
 
     /// A template asked for as .json, or under a .scdwg drawing name, goes beside it as .scdwgt, and

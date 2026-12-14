@@ -2687,8 +2687,9 @@ pub(crate) fn apply_new_design_to_session(session: &mut solidcraft_engine::Sessi
 /// template for a drawing of a part or of an assembly, as the design is one
 /// ([`template::is_assembly`]), in the preferred projection, font (else the interface font when
 /// that is a family: drawings name fonts by family, never a file), line group, language,
-/// updates, units and text height, unless it names them. A setting left to the template is not
-/// sent. A template it names keeps its own settings.
+/// updates, units, text height, length format and tangent edges, unless it names them (a length
+/// format or its fraction named keeps the call's). A setting left to the template is not sent. A
+/// template it names keeps its own settings.
 pub fn new_drawing_params(app: &SolveApp, params: Value) -> Value {
     new_drawing_params_for(&app.session.doc, &app.preferences, params)
 }
@@ -2717,6 +2718,17 @@ pub(crate) fn new_drawing_params_for(doc: &solidcraft_engine::doc::Document, p: 
         }
         if let Some(height) = p.drawing_text_height {
             given.entry("text_height").or_insert_with(|| json!(height));
+        }
+        // The format and its fraction go together: a call that names either keeps its own.
+        if let Some(format) = p.drawing_length_format
+            && !given.contains_key("length_format")
+            && !given.contains_key("fraction_denominator")
+            && let Value::Object(sent) = drawing::length_format_params(format)
+        {
+            given.extend(sent);
+        }
+        if let Some(edges) = p.drawing_tangent_edges {
+            given.entry("tangent_edges").or_insert_with(|| json!(edges));
         }
     }
     params
@@ -4959,6 +4971,10 @@ pub fn migrate(mut p: Prefs) -> Prefs {
         log::warn!("preferences: new drawings can't set their text {height} mm high; using the template's");
         p.drawing_text_height = None;
     }
+    if let Some(why) = p.drawing_length_format.and_then(|format| format.validate().err()) {
+        log::warn!("preferences: new drawings can't take that length format ({why}); using the template's");
+        p.drawing_length_format = None;
+    }
     p.space_mouse_calibrations.retain(|device, calibration| {
         let usable = calibration.is_usable();
         if !usable {
@@ -5282,6 +5298,20 @@ fn prepare_preferences(
         && serde_json::from_value::<solidcraft_engine::doc::drawing::Updates>(v.clone()).is_err()
     {
         return Err("`drawing_updates` must be null, automatic or deferred".into());
+    }
+    if let Some(v) = p.get("drawing_tangent_edges").filter(|v| !v.is_null())
+        && serde_json::from_value::<solidcraft_engine::doc::drawing_view::TangentEdges>(v.clone()).is_err()
+    {
+        return Err("`drawing_tangent_edges` must be null, hide or show".into());
+    }
+    // What drawing.create would refuse, before `migrate` would put a fraction it doesn't take back.
+    if let Some(v) = p.get("drawing_length_format").filter(|v| !v.is_null())
+        && serde_json::from_value::<solidcraft_engine::doc::drawing::length_format::LengthFormat>(v.clone())
+            .ok()
+            .is_none_or(|format| format.validate().is_err())
+    {
+        let fractions = solidcraft_engine::doc::drawing::length_format::DENOMINATORS.map(|d| d.to_string()).join(", ");
+        return Err(format!("`drawing_length_format` must be null, \"decimal\" or {{\"fractional_inch\": {{\"denominator\": one of {fractions}}}}}"));
     }
     let mut new: Prefs = serde_json::from_value(cur).map_err(|e| e.to_string())?;
     if let Some(rows) = asked_places {
@@ -15414,6 +15444,128 @@ mod tests {
         assert_eq!((h.app.preferences.drawing_units.as_deref(), h.app.preferences.drawing_text_height), (Some("in"), Some(7.0)));
     }
 
+    /// #32424: a new drawing takes the Drawing page's length format and tangent edges when they are
+    /// chosen, and its template's when not, in no undo step of their own. A call that names a length
+    /// format keeps its own, fraction and all; a template named keeps its own, and a drawing made
+    /// before keeps its settings.
+    #[test]
+    fn new_drawings_take_the_preferred_length_format_and_tangent_edges() {
+        use solidcraft_engine::doc::drawing::Drawing;
+        use solidcraft_engine::doc::drawing::length_format::LengthFormat;
+        use solidcraft_engine::doc::drawing_view::TangentEdges;
+        let read = |d: &Drawing| (d.length_format, d.tangent_edges);
+        let eighths = LengthFormat::FractionalInch { denominator: 8 };
+        let chosen = json!({"drawing_length_format": {"fractional_inch": {"denominator": 8}}, "drawing_tangent_edges": "show"});
+        assert_eq!(drawn_with(chosen.clone(), json!({}), read), ((eighths, Some(TangentEdges::Show)), 1));
+        let decimal = json!({"drawing_length_format": "decimal", "drawing_tangent_edges": "hide"});
+        assert_eq!(drawn_with(decimal, json!({}), read).0, (LengthFormat::Decimal, Some(TangentEdges::Hide)));
+        let sixteenths = LengthFormat::FractionalInch { denominator: 16 };
+        let named = drawn_with(chosen.clone(), json!({"length_format": "fractional_inch"}), read).0.0;
+        assert_eq!(named, sixteenths, "a format the call names keeps its own fraction, not the preferred one");
+        assert_eq!(drawn_with(chosen.clone(), json!({"length_format": "decimal"}), read).0.0, LengthFormat::Decimal);
+        let part = json!({"template": template::default_for(false)});
+        assert_eq!(drawn_with(json!({}), json!({}), read), drawn_with(json!({}), part, read), "nothing chosen: the template's");
+        let iso_a4 = json!({"template": "iso-a4-part"});
+        assert_eq!(drawn_with(chosen.clone(), iso_a4.clone(), read), drawn_with(json!({}), iso_a4, read), "a template named keeps its own");
+        an_existing_drawing_is_unchanged_by(chosen);
+    }
+
+    /// #32424: the length format and tangent edges for new drawings refuse what `drawing.create`
+    /// would, and reset on the Drawing page. A prefs file saved before they existed loads as before,
+    /// and a value this version can't use goes back to the template's alone.
+    #[test]
+    fn length_format_and_tangent_edges_preferences_refuse_what_a_new_drawing_would_and_older_files_load() {
+        use solidcraft_engine::doc::drawing::length_format::LengthFormat;
+        use solidcraft_engine::doc::drawing_view::TangentEdges;
+        for field in ["drawing_length_format", "drawing_tangent_edges"] {
+            assert_eq!(FIELD_PAGES.iter().find(|(name, _)| *name == field).map(|(_, page)| *page), Some(Some(PAGE_DRAWING)), "{field}");
+        }
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let kept = app.preferences.clone();
+        for (key, bad) in [
+            ("drawing_length_format", json!({"fractional_inch": {"denominator": 3}})),
+            ("drawing_length_format", json!({"fractional_inch": {"denominator": 128}})),
+            ("drawing_length_format", json!({"fractional_inch": {"denominator": 16, "round": "up"}})),
+            ("drawing_length_format", json!("fractional_inch")),
+            ("drawing_length_format", json!("decimals")),
+            ("drawing_length_format", json!(16)),
+            ("drawing_tangent_edges", json!("smooth")),
+            ("drawing_tangent_edges", json!(true)),
+        ] {
+            assert!(set(&mut app, &json!({key: bad})).is_err(), "{key} {bad}");
+        }
+        assert_eq!(app.preferences, kept, "nothing refused is kept");
+        set(&mut app, &json!({"drawing_length_format": {"fractional_inch": {"denominator": 64}}, "drawing_tangent_edges": "hide"})).unwrap();
+        let chosen = (app.preferences.drawing_length_format, app.preferences.drawing_tangent_edges);
+        assert_eq!(chosen, (Some(LengthFormat::FractionalInch { denominator: 64 }), Some(TangentEdges::Hide)));
+        defaults(&mut app, PAGE_DRAWING);
+        assert_eq!((app.preferences.drawing_length_format, app.preferences.drawing_tangent_edges), (None, None), "Drawing's Restore Defaults");
+        set(&mut app, &json!({"drawing_length_format": "decimal", "drawing_tangent_edges": "show"})).unwrap();
+        set(&mut app, &json!({"drawing_length_format": null, "drawing_tangent_edges": null})).unwrap();
+        assert_eq!((app.preferences.drawing_length_format, app.preferences.drawing_tangent_edges), (None, None), "null is the template's again");
+        let unset = |p: &Prefs| (p.drawing_length_format, p.drawing_tangent_edges, p.drawing_calibration);
+        assert_eq!(unset(&lenient(&json!({"drawing_calibration": 1.25}))), (None, None, 1.25), "saved before the settings existed");
+        let newer = lenient(
+            &json!({"drawing_length_format": {"fractional_inch": {"denominator": 128}}, "drawing_tangent_edges": "smooth", "drawing_calibration": 1.5}),
+        );
+        assert_eq!(unset(&newer), (None, None, 1.5), "each value this version can't use goes back alone");
+        let typed = lenient(&json!({"drawing_length_format": 16, "drawing_tangent_edges": [], "drawing_calibration": 1.5}));
+        assert_eq!(unset(&typed), (None, None, 1.5), "and so does a value of another type");
+    }
+
+    /// #32424: in the This drawing column the length format, with its fraction, and the tangent edges
+    /// are one `drawing.set` and one undo step each, picking the value it has is none, and the column
+    /// follows an undo. The New drawings cells are the preferences, and no undo step.
+    #[test]
+    fn the_this_drawing_column_sets_the_length_format_and_tangent_edges_one_undo_step_each() {
+        use solidcraft_engine::doc::drawing::length_format::LengthFormat;
+        use solidcraft_engine::doc::drawing_view::TangentEdges;
+        let mut h = drawing_with_preferences(json!({}));
+        let (prefs, steps) = (h.app.preferences.clone(), h.app.session.undo.len());
+        assert_eq!((open_drawing(&h).length_format, open_drawing(&h).tangent_edges), (LengthFormat::Decimal, None));
+        pick_on_page(&mut h, "prefs:this_drawing:length_format", "dialog:list:this_drawing_length_format:fractional_inch_8");
+        assert_eq!(open_drawing(&h).length_format, LengthFormat::FractionalInch { denominator: 8 });
+        assert_eq!(h.app.session.undo.len(), steps + 1, "the format and its fraction are one step");
+        pick_on_page(&mut h, "prefs:this_drawing:length_format", "dialog:list:this_drawing_length_format:fractional_inch_8");
+        assert_eq!(h.app.session.undo.len(), steps + 1, "picking the format it has is no step");
+        pick_on_page(&mut h, "prefs:this_drawing:length_format", "dialog:list:this_drawing_length_format:fractional_inch_32");
+        assert_eq!(open_drawing(&h).length_format, LengthFormat::FractionalInch { denominator: 32 });
+        click_on_page(&mut h, "prefs:this_drawing:tangent_edges:show");
+        assert_eq!(open_drawing(&h).tangent_edges, Some(TangentEdges::Show));
+        click_on_page(&mut h, "prefs:this_drawing:tangent_edges:show");
+        assert_eq!(h.app.session.undo.len(), steps + 3, "one step each, and none for Show again");
+        assert_eq!(h.app.preferences, prefs, "the preferences are untouched");
+
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        assert_eq!((open_drawing(&h).length_format, open_drawing(&h).tangent_edges), (LengthFormat::FractionalInch { denominator: 8 }, None));
+        assert!(h.widget("Fractional inches 1/8").is_some(), "the column shows the undone format");
+
+        pick_on_page(&mut h, "prefs:drawing_length_format", "dialog:list:pref_drawing_length_format:decimal");
+        pick_on_page(&mut h, "prefs:drawing_tangent_edges", "dialog:list:pref_drawing_tangent_edges:show");
+        assert_eq!(
+            (h.app.preferences.drawing_length_format, h.app.preferences.drawing_tangent_edges),
+            (Some(LengthFormat::Decimal), Some(TangentEdges::Show))
+        );
+        pick_on_page(&mut h, "prefs:drawing_tangent_edges", "dialog:list:pref_drawing_tangent_edges:template");
+        assert_eq!(h.app.preferences.drawing_tangent_edges, None, "From the template leaves it unset");
+        assert_eq!(h.app.session.undo.len(), steps + 1, "a preference is no undo step");
+        assert_eq!(open_drawing(&h).length_format, LengthFormat::FractionalInch { denominator: 8 }, "and not the drawing's");
+    }
+
+    /// #32424: the length format and tangent edges chosen for new drawings are kept between runs.
+    #[test]
+    fn the_length_format_and_tangent_edges_for_new_drawings_are_kept_across_a_restart() {
+        use solidcraft_engine::doc::drawing::length_format::LengthFormat;
+        use solidcraft_engine::doc::drawing_view::TangentEdges;
+        let mut h = crate::scenario::Harness::new();
+        h.call("ui.prefs", json!({"drawing_length_format": {"fractional_inch": {"denominator": 4}}, "drawing_tangent_edges": "show"}));
+        h.step(&json!({"restart": "close"})).unwrap();
+        let kept = (h.app.preferences.drawing_length_format, h.app.preferences.drawing_tangent_edges);
+        assert_eq!(kept, (Some(LengthFormat::FractionalInch { denominator: 4 }), Some(TangentEdges::Show)));
+    }
+
     /// #6474, #2742: Maya moves the camera with Alt and any button, HFSS with Alt or Shift+Alt and
     /// the left button. A plain left drag still selects, and HFSS leaves Ctrl+left to the drag
     /// from empty space every preset has, so a Ctrl+click on geometry still adds to the selection.
@@ -16909,6 +17061,11 @@ mod settings_search_tests {
     #[test]
     fn preferences_search_finds_the_units_and_text_height_rows_on_the_drawing_page() {
         drawing_rows_are_found_once(&["ui.drawing_settings.units", "ui.drawing_settings.text_height"]);
+    }
+
+    #[test]
+    fn preferences_search_finds_the_length_format_and_tangent_edges_rows_on_the_drawing_page() {
+        drawing_rows_are_found_once(&["ui.drawing_panel.length_format", "ui.drawing_panel.tangent"]);
     }
 
     #[test]
