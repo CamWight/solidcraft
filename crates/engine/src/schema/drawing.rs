@@ -92,6 +92,11 @@ pub struct DrawingCreateParams {
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub view_letters_reuse: Option<bool>,
+    /// Its centre style over the template's, as `drawing.center_style.set` takes it: each length on
+    /// paper in millimetres, the breaks and the switch it names; the template's for the rest.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "super::drawing_centre_mark::StyleParams")]
+    pub centre_style: Option<super::drawing_centre_mark::StyleParams>,
     /// Another design file to draw instead of this design, which may then be empty: a design
     /// file's path, at most 4096 bytes. A template with a parts list requires the current design.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]

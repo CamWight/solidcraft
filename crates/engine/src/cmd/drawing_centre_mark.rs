@@ -12,7 +12,7 @@ use crate::{EngineError, Result, Session};
 use serde_json::Value;
 use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::centre_circle::DEFAULT_PITCH_TEXT;
-use solidcraft_doc::drawing::centre_mark::{CentreMark, CentreStyle, MAX_CENTRE_MARKS};
+use solidcraft_doc::drawing::centre_mark::{CentreMark, CentreStyle, CentreStyleParts, MAX_CENTRE_MARKS};
 use solidcraft_doc::drawing::dimension::{ModelEdge, Reference, Status};
 use solidcraft_doc::ids;
 use std::collections::BTreeSet;
@@ -182,20 +182,8 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
 fn style(s: &mut Session, p: &Value) -> Result<Value> {
     let request: StyleParams = crate::schema::read(STYLE, p)?;
     let record = s.drawing(STYLE)?;
-    let before = record.centre_style();
-    let after = CentreStyle {
-        extension_mm: request.extension_mm.unwrap_or(before.extension_mm),
-        gap_mm: request.gap_mm.unwrap_or(before.gap_mm),
-        mark_mm: request.mark_mm.unwrap_or(before.mark_mm),
-        break_mm: request.break_mm.unwrap_or(before.break_mm),
-        breaks: request.breaks.unwrap_or(before.breaks),
-        break_at_text: request.break_at_text.unwrap_or(before.break_at_text),
-    };
-    let text_before = record.pitch_text().to_owned();
-    let text_after = match &request.pitch_text {
-        None => text_before.clone(),
-        Some(text) => text.as_deref().unwrap_or(DEFAULT_PITCH_TEXT).to_owned(),
-    };
+    let (before, text_before) = (record.centre_style(), record.pitch_text().to_owned());
+    let (after, text_after) = restyled(before, &text_before, &request);
     s.edit_drawing(STYLE, |d| {
         d.set_centre_style(after);
         d.set_pitch_text(&text_after);
@@ -223,6 +211,24 @@ fn style(s: &mut Session, p: &Value) -> Result<Value> {
         fields.insert("pitch_text".into(), Value::String(text_after));
     }
     serde_json::to_value(StyleResult { style, own, changed, param_warnings: Vec::new() }).map_err(EngineError::from)
+}
+
+/// The centre style and pitch text `request` asks for over `style` and `text`: what it names
+/// replaces, the rest stay. `drawing.center_style.set` and `drawing.create` read it the same way.
+pub(super) fn restyled(style: CentreStyle, text: &str, request: &StyleParams) -> (CentreStyle, String) {
+    let parts = CentreStyleParts {
+        extension_mm: request.extension_mm,
+        gap_mm: request.gap_mm,
+        mark_mm: request.mark_mm,
+        break_mm: request.break_mm,
+        breaks: request.breaks,
+        break_at_text: request.break_at_text,
+    };
+    let text = match &request.pitch_text {
+        None => text.to_owned(),
+        Some(text) => text.as_deref().unwrap_or(DEFAULT_PITCH_TEXT).to_owned(),
+    };
+    (style.with(&parts), text)
 }
 
 /// The saved fields an edit of a centre mark's or line's overshoots changed, in the record's order.

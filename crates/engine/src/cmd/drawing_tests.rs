@@ -1052,6 +1052,28 @@ fn a_new_drawing_takes_its_length_format_revision_numbering_and_view_letter_reus
     assert_eq!(s.doc.drawings.len(), drawings, "nothing refused adds a drawing");
 }
 
+/// A new drawing may start with its own centre style (#32424: Preferences › Drawing's default):
+/// `drawing.create` reads `centre_style` as `drawing.center_style.set` does, over the template's
+/// style, in its one undo step. An empty one keeps the template's, saved as before, and a length
+/// the style can't hold is refused, adding no drawing.
+#[test]
+fn a_new_drawing_takes_its_centre_style_over_the_templates() {
+    use solidcraft_doc::drawing::centre_mark::{CentreBreaks, CentreStyle};
+    let mut s = design();
+    let steps = s.undo.len();
+    run(&mut s, "drawing.create", json!({"centre_style": {"gap_mm": 1.0, "breaks": "text"}}));
+    let made = open_one(&s);
+    assert_eq!(made.centre_style(), CentreStyle { gap_mm: 1.0, breaks: CentreBreaks::Text, ..CentreStyle::DEFAULT }, "the rest is the template's");
+    assert_eq!(s.undo.len(), steps + 1);
+    run(&mut s, "drawing.create", json!({"centre_style": {}}));
+    assert_eq!(open_one(&s).centre_style, None, "an empty style is the template's, saved as before");
+    let drawings = s.doc.drawings.len();
+    for bad in [json!({"gap_mm": -1}), json!({"extension_mm": 5001}), json!({"breaks": "lines"}), json!({"gap": 1}), json!(2)] {
+        assert!(!refused(&mut s, "drawing.create", json!({"centre_style": bad})).is_empty(), "{bad}");
+    }
+    assert_eq!(s.doc.drawings.len(), drawings, "nothing refused adds a drawing");
+}
+
 /// A drawing's line group is one of ISO 128's, 0.5 when nothing chooses: shown by
 /// `drawing.inspect` beside each sheet's own, chosen by `drawing.create`, changed by `drawing.set`
 /// as one undo step, saved with the design, and anything else refused.

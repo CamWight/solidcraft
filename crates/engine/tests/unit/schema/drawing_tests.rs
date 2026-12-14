@@ -25,6 +25,7 @@ fn profile_settings_accept_ids_or_complete_validated_copies() {
 #[test]
 fn schemas_and_the_key_check_agree() {
     let create = [
+        "centre_style",
         "first_sheet_name",
         "first_sheet_paper",
         "font",
@@ -140,6 +141,21 @@ fn the_drawing_settings_contracts_take_every_key() {
     s.execute("drawing.close", &json!({})).unwrap();
     let create = json!({"name": "Plate 3", "template": "iso-a4-part", "language": "de", "units": "follow_model", "projection": "third", "updates": "deferred", "line_group": "1", "font": "", "length_format": "fractional_inch", "fraction_denominator": 8, "revision_numbering": {"start": 0}, "view_letters_reuse": false});
     assert!(s.execute("drawing.create", &create).unwrap().get("param_warnings").is_none());
+}
+
+/// `drawing.create`'s contract takes a centre style with every key `drawing.center_style.set`
+/// takes (#32424), with no warnings in warn mode, and strict refuses one it doesn't, as the command does.
+#[test]
+fn the_drawing_create_contract_takes_a_centre_style() {
+    let (mut s, _) = drawing_session(ParamCheck::Warn);
+    s.execute("drawing.close", &json!({})).unwrap();
+    let style = json!({"extension_mm": 4, "gap_mm": 1, "mark_mm": 2, "break_mm": 0.5, "breaks": "text", "break_at_text": true, "pitch_text": null});
+    assert!(s.execute("drawing.create", &json!({"centre_style": style})).unwrap().get("param_warnings").is_none());
+    let unknown = json!({"centre_style": {"gap": 1}});
+    let error = |level| drawing_session(level).0.execute("drawing.create", &unknown).err().map(|e| e.to_string());
+    let off = error(ParamCheck::Off);
+    assert!(off.is_some(), "an unknown centre style key is refused");
+    assert_eq!(error(ParamCheck::Strict), off);
 }
 
 /// Applying a template, as a dry run and for real, matches the output schema with no warnings in

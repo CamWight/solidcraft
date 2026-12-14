@@ -11,6 +11,7 @@ use egui::{Modifiers, Pos2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub use solidcraft_engine::doc::display_units::{format_length, format_mass, length_number, length_precision, unit_scale};
+use solidcraft_engine::doc::drawing::centre_mark::CentreStyleParts;
 use solidcraft_engine::doc::drawing::template;
 use solidcraft_engine::geom::cell::Projection;
 use solidcraft_viewport::Camera;
@@ -2687,8 +2688,8 @@ pub(crate) fn apply_new_design_to_session(session: &mut solidcraft_engine::Sessi
 /// template for a drawing of a part or of an assembly, as the design is one
 /// ([`template::is_assembly`]), in the preferred projection, font (else the interface font when
 /// that is a family: drawings name fonts by family, never a file), line group, language,
-/// updates, units, text height, length format, tangent edges, revision numbering and view-letter
-/// reuse, unless it names them (a length format or its fraction named keeps the call's). A setting
+/// updates, units, text height, length format, tangent edges, revision numbering, view-letter
+/// reuse and centre style, unless it names them (a length format or its fraction named keeps the call's). A setting
 /// left to the template is not sent. A template it names keeps its own settings.
 pub fn new_drawing_params(app: &SolveApp, params: Value) -> Value {
     new_drawing_params_for(&app.session.doc, &app.preferences, params)
@@ -2735,6 +2736,9 @@ pub(crate) fn new_drawing_params_for(doc: &solidcraft_engine::doc::Document, p: 
         }
         if let Some(reuse) = p.drawing_view_letters_reuse {
             given.entry("view_letters_reuse").or_insert_with(|| json!(reuse));
+        }
+        if p.drawing_centre_style != CentreStyleParts::default() {
+            given.entry("centre_style").or_insert_with(|| json!(p.drawing_centre_style));
         }
     }
     params
@@ -4999,6 +5003,10 @@ pub fn migrate(mut p: Prefs) -> Prefs {
         log::warn!("preferences: new drawings can't count revisions from {}; using the template's", numbering.start);
         p.drawing_revision_numbering = None;
     }
+    if !is_drawing_centre_style(&p.drawing_centre_style) {
+        log::warn!("preferences: new drawings can't take that centre style, a length past what a drawing holds; using the template's");
+        p.drawing_centre_style = CentreStyleParts::default();
+    }
     p.space_mouse_calibrations.retain(|device, calibration| {
         let usable = calibration.is_usable();
         if !usable {
@@ -5145,6 +5153,12 @@ fn is_drawing_revision_numbering(numbering: solidcraft_engine::geom::revision::N
     let mut record = solidcraft_engine::geom::revision::RevisionRecord::default();
     record.numbering = numbering;
     record.validate().is_ok()
+}
+
+/// Whether new drawings may take the centre style `parts` over their template's: the style's own
+/// rule, which `drawing.create` checks.
+fn is_drawing_centre_style(parts: &CentreStyleParts) -> bool {
+    solidcraft_engine::doc::drawing::centre_mark::CentreStyle::DEFAULT.with(parts).check().is_ok()
 }
 
 /// Preferences create future windows; a missing ribbon value here uses the new default.
@@ -5398,6 +5412,15 @@ fn prepare_preferences(
         && !v.is_boolean()
     {
         return Err("`drawing_view_letters_reuse` must be null, true or false".into());
+    }
+    // What drawing.create would refuse, before `migrate` would put it back.
+    if let Some(v) = p.get("drawing_centre_style")
+        && serde_json::from_value::<CentreStyleParts>(v.clone()).ok().is_none_or(|parts| !is_drawing_centre_style(&parts))
+    {
+        let most = solidcraft_engine::geom::paper::MAX_SIDE_MM;
+        return Err(format!(
+            "`drawing_centre_style` must be an object of any of extension_mm, gap_mm, mark_mm and break_mm (0 to {most} mm), breaks (text_and_lines or text) and break_at_text (true or false); {{}} for the template's"
+        ));
     }
     let mut new: Prefs = serde_json::from_value(cur).map_err(|e| e.to_string())?;
     if let Some(rows) = asked_places {
@@ -15973,6 +15996,95 @@ mod tests {
         h.frames(4);
         assert!(h.widget_near("1 mm", "Gap").is_some(), "the column shows the saved style");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #32424: a new drawing takes the Drawing page's centre style over its template's, part by
+    /// part, in no undo step of its own. Nothing chosen is the template's, a template named keeps
+    /// its own, and a drawing made before keeps its style.
+    #[test]
+    fn new_drawings_take_the_preferred_centre_style_over_the_templates() {
+        use solidcraft_engine::doc::drawing::Drawing;
+        use solidcraft_engine::doc::drawing::centre_mark::{CentreBreaks, CentreStyle};
+        let read = |d: &Drawing| d.centre_style();
+        let chosen = json!({"drawing_centre_style": {"gap_mm": 1.0, "breaks": "text"}});
+        let set = CentreStyle { gap_mm: 1.0, breaks: CentreBreaks::Text, ..CentreStyle::DEFAULT };
+        assert_eq!(drawn_with(chosen.clone(), json!({}), read), (set, 1));
+        assert_eq!(drawn_with(json!({}), json!({}), |d: &Drawing| d.centre_style), (None, 1), "nothing chosen: the template's");
+        let named = json!({"template": "iso-a4-part"});
+        assert_eq!(drawn_with(chosen.clone(), named.clone(), read), drawn_with(json!({}), named, read), "a template named keeps its own");
+        an_existing_drawing_is_unchanged_by(chosen);
+    }
+
+    /// #32424: the centre style for new drawings refuses what `drawing.create` would. A prefs file
+    /// saved before it existed loads as before, a style this version can't use goes back to the
+    /// template's alone, and the page's Defaults puts the template's back.
+    #[test]
+    fn the_centre_style_preference_refuses_what_a_new_drawing_would_and_older_files_load() {
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let kept = app.preferences.clone();
+        for bad in [json!({"gap_mm": -1}), json!({"extension_mm": 5001}), json!({"breaks": "lines"}), json!({"gap": 1}), json!(7), json!(null)] {
+            assert!(set(&mut app, &json!({"drawing_centre_style": bad})).is_err(), "{bad}");
+        }
+        assert_eq!(app.preferences, kept, "nothing refused is kept");
+        set(&mut app, &json!({"drawing_centre_style": {"mark_mm": 5000, "break_at_text": true}})).unwrap();
+        let chosen = CentreStyleParts { mark_mm: Some(5000.0), break_at_text: Some(true), ..Default::default() };
+        assert_eq!(app.preferences.drawing_centre_style, chosen);
+        reset_preferences(&mut app.preferences, PAGE_DRAWING);
+        assert_eq!(app.preferences.drawing_centre_style, CentreStyleParts::default(), "Defaults: the template's");
+        let style = |p: Prefs| (p.drawing_centre_style, p.drawing_calibration);
+        assert_eq!(style(lenient(&json!({"drawing_calibration": 1.25}))), (CentreStyleParts::default(), 1.25), "saved before it existed");
+        for newer in [json!({"gap_mm": 9000.0}), json!({"gap": 1}), json!("wide")] {
+            let read = lenient(&json!({"drawing_centre_style": newer, "drawing_calibration": 1.5}));
+            assert_eq!(style(read), (CentreStyleParts::default(), 1.5), "{newer} goes back alone");
+        }
+    }
+
+    /// #32424: the New drawings cells of the centre style are the preference, and no undo step: a
+    /// length typed, as a number or a formula, by Enter or by leaving the field; an emptied field
+    /// and From the template leave a part to the template. What is no length is refused under the
+    /// row and Esc puts the length back. The open drawing keeps its style.
+    #[test]
+    fn the_new_drawings_centre_style_cells_set_the_preference_and_no_undo_step() {
+        use solidcraft_engine::doc::drawing::centre_mark::CentreBreaks;
+        let mut h = drawing_with_preferences(json!({}));
+        let steps = h.app.session.undo.len();
+        let parts = |h: &crate::scenario::Harness| h.app.preferences.drawing_centre_style;
+        type_on_page(&mut h, "prefs:drawing_gap_mm", "1");
+        press(&mut h, "Enter");
+        type_on_page(&mut h, "prefs:drawing_extension_mm", "=5 / 2");
+        click_on_page(&mut h, "prefs:drawing_breaks");
+        h.step(&json!({"click": {"handle": "dialog:list:pref_drawing_breaks:text"}})).unwrap();
+        h.frames(2);
+        pick_on_page(&mut h, "prefs:drawing_break_at_text", "dialog:list:pref_drawing_break_at_text:on");
+        let chosen = parts(&h);
+        assert_eq!((chosen.gap_mm, chosen.extension_mm), (Some(1.0), Some(2.5)), "Enter, and leaving the field");
+        assert_eq!((chosen.breaks, chosen.break_at_text), (Some(CentreBreaks::Text), Some(true)));
+        assert!(h.widget_near("1 mm", "Gap").is_some(), "the cell shows the length");
+
+        type_on_page(&mut h, "prefs:drawing_gap_mm", "wide");
+        press(&mut h, "Enter");
+        assert!(crate::scenario::rect_of("dialog:report:drawing_refused").is_some(), "what is no length says why");
+        type_on_page(&mut h, "prefs:drawing_gap_mm", "3");
+        press(&mut h, "Escape");
+        assert!(h.app.prefs_window.shell.open, "Esc in a field leaves Preferences open");
+        assert_eq!(parts(&h).gap_mm, Some(1.0), "neither is kept");
+        type_on_page(&mut h, "prefs:drawing_gap_mm", "");
+        press(&mut h, "Enter");
+        pick_on_page(&mut h, "prefs:drawing_breaks", "dialog:list:pref_drawing_breaks:template");
+        assert_eq!((parts(&h).gap_mm, parts(&h).breaks), (None, None), "the template's again");
+        assert_eq!(h.app.session.undo.len(), steps, "a preference is no undo step");
+        assert_eq!(open_drawing(&h).centre_style, None, "and not the drawing's");
+    }
+
+    /// #32424: the centre style for new drawings is kept between runs as it was chosen.
+    #[test]
+    fn the_centre_style_preference_is_kept_across_a_restart() {
+        let chosen = json!({"drawing_centre_style": {"extension_mm": 4.0, "breaks": "text", "break_at_text": true}});
+        let mut h = crate::scenario::Harness::new();
+        h.call("ui.prefs", chosen.clone());
+        h.step(&json!({"restart": "close"})).unwrap();
+        let saved = serde_json::to_value(&h.app.preferences).unwrap();
+        assert_eq!(saved["drawing_centre_style"], chosen["drawing_centre_style"]);
     }
 
     /// #6474, #2742: Maya moves the camera with Alt and any button, HFSS with Alt or Shift+Alt and

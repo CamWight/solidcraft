@@ -16,7 +16,7 @@
 use super::*;
 use crate::ui_kit::BackingTooltipExt as _;
 use solidcraft_engine::doc::Document;
-use solidcraft_engine::doc::drawing::centre_mark::{CentreBreaks, CentreStyle};
+use solidcraft_engine::doc::drawing::centre_mark::{CentreBreaks, CentreStyle, CentreStyleParts};
 use solidcraft_engine::doc::drawing::length_format::{DENOMINATORS, LengthFormat};
 use solidcraft_engine::doc::drawing::{Drawing, Units, Updates};
 use solidcraft_engine::doc::drawing_view::TangentEdges;
@@ -240,6 +240,17 @@ impl Setting {
         (format!("prefs:drawing_{}", self.key()), format!("prefs:this_drawing:{}", self.key()))
     }
 
+    /// Its part of new drawings' centre style `parts`, for a centre style length.
+    fn centre_part(self, parts: &mut CentreStyleParts) -> Option<&mut Option<f64>> {
+        match self {
+            Self::CentreExtension => Some(&mut parts.extension_mm),
+            Self::CentreGap => Some(&mut parts.gap_mm),
+            Self::CentreMark => Some(&mut parts.mark_mm),
+            Self::CentreBreak => Some(&mut parts.break_mm),
+            _ => None,
+        }
+    }
+
     /// Its length in `style`, for a centre style length.
     fn centre_length(self, style: &CentreStyle) -> Option<f64> {
         match self {
@@ -359,13 +370,13 @@ fn drawing_settings(app: &mut SolveApp, ui: &mut egui::Ui, label_width: f32, set
             ui_kit::row(ui, setting.text(), |ui| match both {
                 Some((open, head)) => ui.columns(2, |cells| {
                     if let [new, this] = cells {
-                        new_cell(new, p, &mut state.new_font_filter, setting, new_head);
+                        new_cell(new, p, state, doc, setting, new_head);
                         if let Some(asked) = this_cell(this, state, doc, setting, open, head) {
                             changes.push((setting, asked));
                         }
                     }
                 }),
-                None => new_cell(ui, p, &mut state.new_font_filter, setting, new_head),
+                None => new_cell(ui, p, state, doc, setting, new_head),
             });
             help_under(ui, setting, deferred);
             refused_under(ui, setting, state, true, both.is_some());
@@ -406,7 +417,7 @@ fn heads(ui: &mut egui::Ui, new: &str, this: &str) {
 
 /// The New drawings cell of `setting`: a preference, kept or put back with the others by OK and
 /// Cancel. Its handles are `prefs:drawing_{key}` (the projection's `prefs:default_projection`).
-fn new_cell(ui: &mut egui::Ui, p: &mut Prefs, filter: &mut String, setting: Setting, head: &str) {
+fn new_cell(ui: &mut egui::Ui, p: &mut Prefs, state: &mut State, doc: &Document, setting: Setting, head: &str) {
     let name = format!("{} ({head})", setting.text());
     let (id, (handle, _)) = (format!("pref_drawing_{}", setting.key()), setting.handles());
     let template = solidcraft_ui_text::tr_by_id("prefs.drawing.from_template");
@@ -425,7 +436,7 @@ fn new_cell(ui: &mut egui::Ui, p: &mut Prefs, filter: &mut String, setting: Sett
         Setting::Font => {
             let current = p.drawing_font.as_deref().unwrap_or(INTERFACE_FONT);
             let interface = solidcraft_ui_text::tr_label("Interface font");
-            if let Some(font) = font_choice(ui, &id, &name, &handle, current, filter, Some(interface)) {
+            if let Some(font) = font_choice(ui, &id, &name, &handle, current, &mut state.new_font_filter, Some(interface)) {
                 p.drawing_font = (font != INTERFACE_FONT).then_some(font);
             }
         }
@@ -477,14 +488,27 @@ fn new_cell(ui: &mut egui::Ui, p: &mut Prefs, filter: &mut String, setting: Sett
                 p.drawing_view_letters_reuse = reuse;
             }
         }
-        // New drawings take their template's centre style.
-        Setting::CentreExtension
-        | Setting::CentreGap
-        | Setting::CentreMark
-        | Setting::CentreBreak
-        | Setting::CentreBreaks
-        | Setting::CentreBreakAtText => {
-            ui_kit::text(ui, template, ui_kit::Text::Note(&id));
+        // An empty field is the template's length.
+        Setting::CentreExtension | Setting::CentreGap | Setting::CentreMark | Setting::CentreBreak => {
+            if let Some(part) = setting.centre_part(&mut p.drawing_centre_style)
+                && let Some(mm) = length_field(ui, state, doc, &handle, setting.text(), *part, Some(template))
+            {
+                *part = mm;
+            }
+        }
+        Setting::CentreBreaks => {
+            let current = p.drawing_centre_style.breaks;
+            let shown = current.map_or(template, |breaks| listed_text(&BREAKS, breaks));
+            if let Some(breaks) = choose(ui, &id, &handle, shown, &current, || or_template(listed(&BREAKS))) {
+                p.drawing_centre_style.breaks = breaks;
+            }
+        }
+        Setting::CentreBreakAtText => {
+            let current = p.drawing_centre_style.break_at_text;
+            let shown = current.map_or(template, |on| listed_text(&BREAK_AT_TEXT, on));
+            if let Some(on) = choose(ui, &id, &handle, shown, &current, || or_template(listed(&BREAK_AT_TEXT))) {
+                p.drawing_centre_style.break_at_text = on;
+            }
         }
     });
 }
@@ -530,7 +554,7 @@ fn this_cell(ui: &mut egui::Ui, state: &mut State, doc: &Document, setting: Sett
             }
             Setting::CentreExtension | Setting::CentreGap | Setting::CentreMark | Setting::CentreBreak => {
                 let current = setting.centre_length(&d.centre_style()).unwrap_or_default();
-                length_field(ui, state, doc, &handle, setting.text(), current).map(|mm| json!({key: mm}))
+                length_field(ui, state, doc, &handle, setting.text(), Some(current), None).flatten().map(|mm| json!({key: mm}))
             }
             Setting::CentreBreaks => segments(ui, &handle, d.centre_style().breaks, &BREAKS).map(|breaks| json!({key: breaks})),
             Setting::CentreBreakAtText => segments(ui, &handle, d.centre_style().break_at_text, &BREAK_AT_TEXT).map(|on| json!({key: on})),
@@ -563,9 +587,18 @@ fn apply(app: &mut SolveApp, setting: Setting, params: Value) {
 /// in millimetres, a parameter of the design or a formula (`=pitch / 2`), worked out once
 /// ([`crate::length_input::paper_mm`]). Enter or leaving the field gives the length typed; Esc puts
 /// `current` back and leaves Preferences open. The length it has already gives nothing, and text
-/// that is no length gives nothing and says why under the row. `label` names the row.
-fn length_field(ui: &mut egui::Ui, state: &mut State, doc: &Document, handle: &str, label: &str, current: f64) -> Option<f64> {
-    let shown = mm_text(current);
+/// that is no length gives nothing and says why under the row. `label` names the row. With
+/// `unset`, the hint an empty field shows, an emptied field gives no length (`Some(None)`).
+fn length_field(
+    ui: &mut egui::Ui,
+    state: &mut State,
+    doc: &Document,
+    handle: &str,
+    label: &str,
+    current: Option<f64>,
+    unset: Option<&str>,
+) -> Option<Option<f64>> {
+    let shown = current.map(mm_text).unwrap_or_default();
     // Text left typing when the page last went (Preferences closed) is not given later.
     let frame = ui.ctx().cumulative_frame_nr();
     if state.typing.get(handle).is_some_and(|(_, seen)| seen + 1 < frame) {
@@ -574,7 +607,7 @@ fn length_field(ui: &mut egui::Ui, state: &mut State, doc: &Document, handle: &s
     let typing = state.typing.get(handle).map(|(text, _)| text.clone());
     let mut text = typing.clone().unwrap_or_else(|| shown.clone());
     let flagged = state.refused.as_ref().is_some_and(|(field, _)| field == handle);
-    let (enter, response) = ui_kit::checked_field(ui, &mut text, "", flagged);
+    let (enter, response) = ui_kit::checked_field(ui, &mut text, unset.unwrap_or_default(), flagged);
     crate::scenario::publish_target(handle, response.rect);
     if typing.is_none() && !response.has_focus() {
         return None;
@@ -596,7 +629,11 @@ fn length_field(ui: &mut egui::Ui, state: &mut State, doc: &Document, handle: &s
     if text.trim() == shown {
         return None;
     }
-    match crate::length_input::paper_mm(doc, &text, label) {
+    let given = match (text.trim().is_empty(), unset) {
+        (true, Some(_)) => Ok(None),
+        _ => crate::length_input::paper_mm(doc, &text, label).map(Some),
+    };
+    match given {
         Ok(mm) => {
             if flagged {
                 state.refused = None;
@@ -851,11 +888,21 @@ fn revision_numbering_text(numbering: Numbering) -> String {
 
 /// Give a deleted view's letter again, and Never give a letter twice, each with its handle key.
 fn view_letters_choices() -> Vec<(bool, String, String)> {
-    VIEW_LETTERS.iter().map(|&(reuse, id, key)| (reuse, key.to_string(), solidcraft_ui_text::tr_by_id(id).to_string())).collect()
+    listed(&VIEW_LETTERS)
 }
 
 fn view_letters_text(reuse: bool) -> &'static str {
-    VIEW_LETTERS.iter().find(|(value, _, _)| *value == reuse).map_or("", |(_, id, _)| solidcraft_ui_text::tr_by_id(id))
+    listed_text(&VIEW_LETTERS, reuse)
+}
+
+/// A fixed list's entries (value, text's message id, handle key) as a dropdown's choices.
+fn listed<T: Copy>(entries: &[(T, &str, &str)]) -> Vec<(T, String, String)> {
+    entries.iter().map(|&(value, id, key)| (value, key.to_string(), solidcraft_ui_text::tr_by_id(id).to_string())).collect()
+}
+
+/// The text of `value`'s entry in a fixed list.
+fn listed_text<T: PartialEq>(entries: &[(T, &'static str, &str)], value: T) -> &'static str {
+    entries.iter().find(|(entry, _, _)| *entry == value).map_or("", |(_, id, _)| solidcraft_ui_text::tr_by_id(id))
 }
 
 /// `choices` as a preference's: From the template (left unset) first, then each one set.

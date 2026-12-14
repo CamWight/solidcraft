@@ -22,6 +22,10 @@ macro_rules! drawing_preferences {
             /// `paper_lines`, else SolidCraft's red), on screen and in exports (#18991,
             /// `crate::drawing_sheet_page::line_colours`).
             drawing_centre_line_colour: Option<[u8; 3]> = None, PAGE_DRAWING;
+            /// The centre style new drawings take over their template's: each part set, or left to
+            /// the template's (`{}` for all of it; 2 mm extension, no gap, 3 mm mark, 1 mm breaks at
+            /// a dimension's text and lines and at no other text, for the built-ins).
+            drawing_centre_style: solidcraft_engine::doc::drawing::centre_mark::CentreStyleParts = Default::default(), PAGE_DRAWING;
             /// Your colour for a drawing's dimension, extension and leader lines, or `None` for the theme's.
             drawing_dimension_line_colour: Option<[u8; 3]> = None, PAGE_DRAWING;
             /// Your colour for the words of a drawing's dimensions and notes, or `None` for the theme's.

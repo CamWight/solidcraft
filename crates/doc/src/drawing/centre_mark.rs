@@ -100,6 +100,43 @@ impl CentreStyle {
     fn lengths(&self) -> [f64; 4] {
         [self.extension_mm, self.gap_mm, self.mark_mm, self.break_mm]
     }
+
+    /// This style with what `parts` sets in place of its own.
+    pub fn with(self, parts: &CentreStyleParts) -> Self {
+        Self {
+            extension_mm: parts.extension_mm.unwrap_or(self.extension_mm),
+            gap_mm: parts.gap_mm.unwrap_or(self.gap_mm),
+            mark_mm: parts.mark_mm.unwrap_or(self.mark_mm),
+            break_mm: parts.break_mm.unwrap_or(self.break_mm),
+            breaks: parts.breaks.unwrap_or(self.breaks),
+            break_at_text: parts.break_at_text.unwrap_or(self.break_at_text),
+        }
+    }
+
+    /// Whether a drawing may hold it: each length finite and from 0 to [`MAX_SIDE_MM`] on paper.
+    pub fn check(&self) -> Result<()> {
+        require(ends_on_paper(&self.lengths()), || format!("each length of the drawing's centre style is 0 to {MAX_SIDE_MM} mm"))
+    }
+}
+
+/// Some parts of a centre style, each set or left to another style's ([`CentreStyle::with`]): the
+/// centre style Preferences › Drawing gives new drawings over their template's. Saved only with
+/// what is set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CentreStyleParts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub break_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaks: Option<CentreBreaks>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub break_at_text: Option<bool>,
 }
 
 impl CentreMark {
@@ -212,8 +249,7 @@ impl Drawing {
     }
 
     pub(super) fn check_centre_style(&self) -> Result<()> {
-        let Some(style) = &self.centre_style else { return Ok(()) };
-        require(ends_on_paper(&style.lengths()), || format!("each length of the drawing's centre style is 0 to {MAX_SIDE_MM} mm"))
+        self.centre_style.as_ref().map_or(Ok(()), CentreStyle::check)
     }
 
     pub(super) fn check_centre_marks(&self) -> Result<()> {
