@@ -18,7 +18,6 @@ pub(crate) mod centre_line;
 pub(crate) mod centre_mark;
 pub(crate) mod detail;
 pub(crate) mod dimension;
-pub(crate) mod drawing_settings;
 pub(crate) mod edge_pick;
 pub(crate) mod export;
 mod first_sheet;
@@ -72,7 +71,6 @@ pub struct State {
     shown_for: Option<u64>,
     selection_seen: Option<u64>,
     add_sheet: Option<panels::AddSheet>,
-    drawing_settings: Option<drawing_settings::Settings>,
     apply_template: Option<templates::ApplyTemplate>,
     rename_sheet: Option<u64>,
     /// The view whose Edit View opens with its Name field ready to type in (#24734).
@@ -151,7 +149,6 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.shown_for = None;
         app.drawing_workspace.selection_seen = None;
         app.drawing_workspace.add_sheet = None;
-        app.drawing_workspace.drawing_settings = None;
         app.drawing_workspace.apply_template = None;
         app.drawing_workspace.rename_sheet = None;
         app.drawing_workspace.rename_view = None;
@@ -531,9 +528,9 @@ pub(crate) fn selected_objects(app: &SolveApp) -> Vec<u64> {
         .collect()
 }
 
-/// Dismiss the current Drawing inspector without touching source or drawing data. The Drawing
-/// Settings and Apply Drawing Template windows are not the inspector: they stay beside it and
-/// beside each other, and each closes itself when Drawing, its tab or its drawing goes.
+/// Dismiss the current Drawing inspector without touching source or drawing data. The Apply
+/// Drawing Template window is not the inspector: it stays beside it, and closes itself when
+/// Drawing, its tab or its drawing goes.
 pub fn close_panel(app: &mut SolveApp) -> bool {
     let open = app.drawing_workspace.settings_open
         || app.drawing_workspace.options.is_some()
@@ -572,7 +569,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
 /// Esc with the panel open: a tool's or a double-click's panel closes (true), and the selection
 /// stays for the next Esc. The panel that shows the selected object's options is not a step of its
 /// own: Esc clears the selection, as in a sketch, and the panel goes with it. With no panel open,
-/// Esc closes a window: Apply Drawing Template first, then Drawing Settings.
+/// Esc closes the Apply Drawing Template window.
 pub(crate) fn escape_panel(app: &mut SolveApp) -> bool {
     if placing_break(app) && app.drawing_workspace.breaks.as_mut().is_some_and(|draft| draft.first.take().is_some()) {
         return true;
@@ -581,7 +578,7 @@ pub(crate) fn escape_panel(app: &mut SolveApp) -> bool {
     if state.shown_for.is_some() && state.options.and_then(Tool::object) == state.shown_for {
         return false;
     }
-    close_panel(app) || app.drawing_workspace.apply_template.take().is_some() || app.drawing_workspace.drawing_settings.take().is_some()
+    close_panel(app) || app.drawing_workspace.apply_template.take().is_some()
 }
 
 /// The one view, dimension, note, balloon or revision tag selected shows its options in the right panel, where a tool
@@ -666,6 +663,11 @@ pub fn start_from(app: &mut SolveApp, id: &str, opener: Option<Rect>) -> bool {
         templates::save(app);
         return true;
     }
+    if id == "drawing.set" {
+        // The open drawing's settings are Preferences › Drawing's This drawing column (#32424).
+        crate::prefs::open_at(app, crate::prefs::PAGE_DRAWING);
+        return true;
+    }
     if let Some(copy) = to_sheet(id) {
         if crate::drawing_sheet_page::selected_drawing_view(app).is_some() {
             app.open_choice_menu(opener, crate::context_menu::Target::ViewToSheet { copy });
@@ -696,7 +698,6 @@ pub fn start_from(app: &mut SolveApp, id: &str, opener: Option<Rect>) -> bool {
     match id {
         "drawing.sheet.add" => open_add_sheet(app),
         "drawing.sheet.set" => app.drawing_workspace.settings_open = true,
-        drawing_settings::COMMAND => app.drawing_workspace.drawing_settings = drawing_settings::open(app),
         templates::APPLY => app.drawing_workspace.apply_template = templates::ApplyTemplate::open(app),
         "drawing.view.base" | "drawing.view.base.planned" => {
             app.drawing_workspace.placement = placement::Placement::new(app);
@@ -1248,7 +1249,6 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
             };
             vec![
                 Item::heading(&drawing.name),
-                Item::action(drawing_settings::COMMAND, tr!(app, "cmd.drawing_set"), "settings"),
                 Item::action(templates::APPLY, tr!(app, "cmd.drawing_template_apply"), "import").off_because(refusal(templates::APPLY)),
                 Item::action(templates::SAVE, tr!(app, "cmd.drawing_template_save"), "save").off_because(refusal(templates::SAVE)),
                 Item::sep(),
@@ -1286,7 +1286,7 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
             return;
         }
         let MenuRow::Sheet(sheet_id) = menu.row else {
-            if matches!(action.id.as_str(), drawing_settings::COMMAND | templates::APPLY | templates::SAVE) {
+            if matches!(action.id.as_str(), templates::APPLY | templates::SAVE) {
                 start(app, &action.id);
             }
             return;
@@ -1566,7 +1566,6 @@ pub(crate) fn show_add_sheet(app: &mut SolveApp, ctx: &egui::Context) {
     show_sheet_menu(app, ctx);
     show_delete_sheet(app, ctx);
     table_window::show(app, ctx);
-    drawing_settings::show(app, ctx);
     templates::show(app, ctx);
     if app
         .drawing_workspace
@@ -3844,189 +3843,8 @@ mod tests {
         h
     }
 
-    fn open_drawing_settings(h: &Harness) -> Option<(u64, u64)> {
-        h.app.drawing_workspace.drawing_settings.as_ref().map(|settings| settings.owner)
-    }
-
     fn the_drawing(h: &Harness) -> std::sync::Arc<solidcraft_engine::doc::drawing::Drawing> {
         h.app.session.drawing("drawing.inspect").unwrap().clone()
-    }
-
-    /// File › Drawing Settings… opens the window; each row it changes is one undo step, picking the
-    /// value already set is none, and the window follows an undo. Running `drawing.set` opens nothing.
-    #[test]
-    fn file_menu_drawing_settings_opens_the_window_and_each_change_is_one_undo_step() {
-        use serde_json::json;
-        use solidcraft_engine::geom::{cell::Projection, paper::line::LineGroup};
-
-        let mut h = drawing_open(json!({}));
-        h.app.run("drawing.set", json!({"updates":"deferred"})).unwrap();
-        h.frames(2);
-        assert_eq!(open_drawing_settings(&h), None, "a command run by a program opens no window");
-
-        // The row's own action, as the other File-row tests run it: the menu scrolls once its rows
-        // outgrow the window, so a click by its text can land on a row scrolled out of view.
-        crate::toolbar::run_file_row(&mut h.app, "drawing.set");
-        h.frames(3);
-        assert_eq!(open_drawing_settings(&h), Some((h.app.session.uid, the_drawing(&h).id)));
-
-        let steps = h.app.session.undo.len();
-        for _ in 0..2 {
-            h.step(&json!({"click":{"handle":"drawing:drawing_settings:projection:first"}})).unwrap();
-            h.frames(2);
-            assert_eq!(the_drawing(&h).projection, Projection::First);
-            assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step, and none for picking it again");
-        }
-        h.step(&json!({"click":{"handle":"dialog:Line group"}})).unwrap();
-        h.frames(3);
-        h.step(&json!({"click":{"handle":"dialog:list:drawing_settings_line_group:0.7"}})).unwrap();
-        h.frames(2);
-        assert_eq!(the_drawing(&h).line_group, LineGroup::Mm0_7);
-        assert_eq!(h.app.session.undo.len(), steps + 2);
-
-        h.app.run("edit.undo", json!({})).unwrap();
-        h.frames(2);
-        assert_eq!(the_drawing(&h).line_group, LineGroup::Mm0_5);
-        assert_eq!(the_drawing(&h).projection, Projection::First);
-        assert!(open_drawing_settings(&h).is_some(), "the window stays open through an undo");
-    }
-
-    /// The Browser's drawing row has a menu whose Drawing Settings opens the window on that drawing.
-    #[test]
-    fn browser_drawing_row_menu_opens_drawing_settings() {
-        use serde_json::json;
-
-        let mut h = drawing_open(json!({}));
-        let drawing = the_drawing(&h).id;
-        let row = format!("drawing:browser:{}", solidcraft_engine::doc::ids::encode(drawing));
-        h.step(&json!({"click":{"handle":row},"button":"right"})).unwrap();
-        h.frames(3);
-        // The drawing row opens the same popup as the sheet rows below it.
-        h.step(&json!({"widget":"Drawing Settings"})).unwrap();
-        h.frames(3);
-        assert_eq!(open_drawing_settings(&h), Some((h.app.session.uid, drawing)));
-    }
-
-    /// Drawing Settings is a window of its own, not the right panel: picking one object and then
-    /// another shows each one's options in the panel, and the window stays open beside them.
-    #[test]
-    fn selecting_objects_keeps_drawing_settings_open_beside_their_options() {
-        use serde_json::json;
-
-        let mut h = drawing_open(json!({}));
-        let drawing = the_drawing(&h).id;
-        let note = |h: &mut Harness, at: [f64; 2]| {
-            let added = h.app.run("drawing.note.add", json!({"anchor":{"sheet":"Sheet 1"},"at":at,"content":"Deburr"})).unwrap();
-            solidcraft_engine::doc::ids::decode(added["note"].as_str().unwrap()).unwrap()
-        };
-        let (first, second) = (note(&mut h, [50.0, 50.0]), note(&mut h, [120.0, 80.0]));
-        h.step(&json!({"start":"drawing.set"})).unwrap();
-        h.frames(2);
-        for object in [first, second] {
-            h.app.session.selection = vec![solidcraft_engine::Sel::Drawing { drawing, object }];
-            h.frames(3);
-            assert_eq!(h.app.drawing_workspace.options.and_then(Tool::object), Some(object), "the panel shows the picked note's options");
-            assert_eq!(open_drawing_settings(&h), Some((h.app.session.uid, drawing)), "the window stays open");
-        }
-        // Esc clears the selection and its options first, then closes the window.
-        h.step(&json!({"key": "Escape"})).unwrap();
-        h.frames(2);
-        assert!(h.app.session.selection.is_empty() && h.app.drawing_workspace.options.is_none());
-        assert!(open_drawing_settings(&h).is_some());
-        h.step(&json!({"key": "Escape"})).unwrap();
-        h.frames(2);
-        assert_eq!(open_drawing_settings(&h), None, "a second Esc closes the window");
-    }
-
-    /// Apply Drawing Template is a window of its own too: opening it leaves Drawing Settings open,
-    /// and opening Drawing Settings leaves it open, in either order.
-    #[test]
-    fn drawing_settings_and_apply_drawing_template_stay_open_together() {
-        let mut h = drawing_open(serde_json::json!({}));
-        let drawing = Some((h.app.session.uid, the_drawing(&h).id));
-        for order in [["Drawing Settings", "Apply Drawing Template"], ["Apply Drawing Template", "Drawing Settings"]] {
-            for item in order {
-                drawing_menu(&mut h, item);
-            }
-            assert_eq!(open_drawing_settings(&h), drawing, "Drawing Settings stays open, opened {order:?}");
-            assert!(h.app.drawing_workspace.apply_template.is_some(), "Apply Drawing Template stays open, opened {order:?}");
-            // Leaving Drawing closes both.
-            enter(&mut h.app, false).unwrap();
-            enter(&mut h.app, true).unwrap();
-            h.frames(3);
-            assert_eq!(open_drawing_settings(&h), None);
-            assert!(h.app.drawing_workspace.apply_template.is_none());
-        }
-    }
-
-    /// `ui.start` of `drawing.set` (the palette's and agents' way) opens the window. It belongs to the
-    /// drawing it opened on: it closes when another drawing opens, and when its own drawing closes.
-    #[test]
-    fn drawing_settings_closes_with_its_drawing_and_opens_from_ui_start() {
-        use serde_json::json;
-
-        let mut h = drawing_open(json!({}));
-        let first = the_drawing(&h).id;
-        h.step(&json!({"start":"drawing.set"})).unwrap();
-        h.frames(2);
-        assert_eq!(open_drawing_settings(&h), Some((h.app.session.uid, first)));
-
-        h.app.run("drawing.create", json!({"name":"Second"})).unwrap();
-        h.frames(2);
-        assert_ne!(the_drawing(&h).id, first);
-        assert_eq!(open_drawing_settings(&h), None, "another drawing open closes the window");
-
-        h.app.run("drawing.open", json!({"drawing": solidcraft_engine::doc::ids::encode(first)})).unwrap();
-        h.step(&json!({"start":"drawing.set"})).unwrap();
-        h.frames(2);
-        assert_eq!(open_drawing_settings(&h), Some((h.app.session.uid, first)));
-        h.app.run("drawing.close", json!({})).unwrap();
-        h.frames(2);
-        assert_eq!(open_drawing_settings(&h), None, "its drawing closed closes the window");
-        h.app.run("drawing.open", json!({"drawing": solidcraft_engine::doc::ids::encode(first)})).unwrap();
-        h.frames(2);
-        assert_eq!(open_drawing_settings(&h), None, "reopening the drawing does not bring the window back");
-    }
-
-    /// A font this computer lacks is named under the Font row, and a language outside the catalogs
-    /// shows its own tag. Picking the built-in font and a listed language is one undo step each.
-    #[test]
-    fn drawing_settings_font_and_language_rows_show_values_outside_their_lists() {
-        use serde_json::json;
-
-        let mut h = drawing_open(json!({"font":"No Such Family Q7","language":"fr-CA"}));
-        assert!(start(&mut h.app, "drawing.set"));
-        // The note is looked up on a worker (the font folders, read cold) that the window starts in
-        // its first frame, inside `settle`'s last frames: `settle` alone still waits for it.
-        h.settle();
-        assert!(crate::scenario::rect_of("dialog:note:drawing_settings_font_note").is_some(), "the font's note shows");
-        assert!(h.widget("fr-CA").is_some(), "the language shows its own tag, not English");
-
-        let steps = h.app.session.undo.len();
-        h.step(&json!({"click":{"handle":"dialog:Font"}})).unwrap();
-        h.frames(3);
-        h.step(&json!({"click":{"handle":"drawing:drawing_settings:font:built_in"}})).unwrap();
-        h.frames(3);
-        assert_eq!(the_drawing(&h).font, "");
-        assert_eq!(h.app.session.undo.len(), steps + 1);
-        assert!(crate::scenario::rect_of("dialog:note:drawing_settings_font_note").is_none(), "the built-in font needs no note");
-        // An undo brings the font back without a reply to read the note from: it is looked up again.
-        h.app.run("edit.undo", json!({})).unwrap();
-        h.frames(2);
-        h.settle();
-        assert!(crate::scenario::rect_of("dialog:note:drawing_settings_font_note").is_some(), "the note follows an undo");
-        h.app.run("edit.redo", json!({})).unwrap();
-        h.frames(2);
-        h.settle();
-        assert!(crate::scenario::rect_of("dialog:note:drawing_settings_font_note").is_none(), "and a redo");
-        assert_eq!(h.app.session.undo.len(), steps + 1);
-
-        h.step(&json!({"click":{"handle":"dialog:Language"}})).unwrap();
-        h.frames(3);
-        h.step(&json!({"click":{"handle":"dialog:list:drawing_settings_language:de"}})).unwrap();
-        h.frames(2);
-        assert_eq!(the_drawing(&h).language, "de");
-        assert_eq!(h.app.session.undo.len(), steps + 2);
     }
 
     /// `ui.start` of `drawing.set` (the palette's and agents' way in) opens Preferences at the Drawing
@@ -4158,22 +3976,6 @@ mod tests {
         assert_eq!(h.app.session.undo.len(), steps + 2);
     }
 
-    /// The File menu offers Drawing Settings… only in Drawing with a drawing open.
-    #[test]
-    fn file_menu_offers_drawing_settings_only_with_a_drawing_open() {
-        let offered = |h: &Harness| crate::toolbar::file_rows(&h.app).iter().any(|row| row.id == "drawing.set");
-        let mut h = Harness::new();
-        h.app.home.open = false;
-        h.app.run("solid.box", serde_json::json!({"length":40,"width":20,"height":3})).unwrap();
-        assert!(!offered(&h), "not in Design");
-        enter(&mut h.app, true).unwrap();
-        assert!(!offered(&h), "not in Drawing without a drawing");
-        h.app.run("drawing.create", serde_json::json!({})).unwrap();
-        assert!(offered(&h), "in Drawing with a drawing open");
-        enter(&mut h.app, false).unwrap();
-        assert!(!offered(&h), "not once Drawing is left");
-    }
-
     /// Right-clicks the Browser's drawing row and picks Delete Drawing, so its Confirm shows.
     fn ask_to_delete_the_drawing(h: &mut Harness, drawing: u64) {
         let row = format!("drawing:browser:{}", solidcraft_engine::doc::ids::encode(drawing));
@@ -4238,30 +4040,26 @@ mod tests {
     }
 
     /// A Delete Drawing the engine refuses (a sheet sketch started while the Confirm is up, as over
-    /// the control channel) keeps the drawing and its open panels, and the status line says why.
-    /// Both kinds are open: the Drawing Settings window, and the sheet's settings in the right
-    /// panel, which a delete that goes through closes (`close_panel`).
+    /// the control channel) keeps the drawing and its open panel, and the status line says why. The
+    /// sheet's settings are open in the right panel, which a delete that goes through closes
+    /// (`close_panel`).
     #[test]
     fn a_refused_delete_drawing_keeps_the_drawing_and_its_panels() {
         use serde_json::json;
 
         let mut h = drawing_open(json!({"name":"Bracket"}));
         let drawing = the_drawing(&h);
-        assert!(start(&mut h.app, "drawing.set"));
         assert!(start(&mut h.app, "drawing.sheet.set"));
         h.frames(2);
         ask_to_delete_the_drawing(&mut h, drawing.id);
         let sheet = solidcraft_engine::doc::ids::encode(drawing.sheets[0].id);
         h.app.run("drawing.sketch.create", json!({"owner": sheet})).unwrap();
-        let open = Some((h.app.session.uid, drawing.id));
-        assert_eq!(open_drawing_settings(&h), open, "Drawing Settings is open when the delete is confirmed");
-        assert!(h.app.drawing_workspace.settings_open, "and so is the sheet's settings panel");
+        assert!(h.app.drawing_workspace.settings_open, "the sheet's settings panel is open when the delete is confirmed");
 
         h.step(&json!({"click":{"handle":"dialog:ok"}})).unwrap();
         h.frames(3);
         assert_eq!(h.app.session.doc.drawings.len(), 1, "the engine refused the delete");
         assert_eq!(h.app.session.open_drawing, Some(drawing.id));
-        assert_eq!(open_drawing_settings(&h), open, "a refused delete closes none of the drawing's panels");
         assert!(h.app.drawing_workspace.settings_open, "the sheet's settings panel stays open too");
         let (text, _, error) = h.app.status.clone().unwrap();
         assert!(error && text.contains("sheet sketch"), "{text}");

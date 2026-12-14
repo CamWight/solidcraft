@@ -404,8 +404,8 @@ impl Harness {
     /// Background work `settle` waits for, as a person would: a file opening, recovering or saving
     /// in the background, the offer to stand it up being worked out (its estimate can end frames
     /// after the meshing), a view being drawn on a worker, a window checking what its material
-    /// does, a picked drawing being read before its placement window opens, or Drawing Settings
-    /// looking up its font's note.
+    /// does, a picked drawing being read before its placement window opens, or Preferences ›
+    /// Drawing looking up the open drawing's font note.
     fn busy(&self) -> bool {
         !self.app.file_load.idle()
             || self.app.saving.is_some()
@@ -415,7 +415,6 @@ impl Harness {
             || self.app.op_check.busy()
             || crate::pattern_skip::busy(&self.app)
             || !crate::drawing_jobs::idle(&self.app)
-            || crate::drawing_workspace::drawing_settings::looking(&self.app)
             || crate::prefs::drawing::looking(&self.app)
             // The Form's source curves: their "Updating preview…" line moves the panel's rows.
             || crate::forms_prototype::source_curves_busy(&self.app)
