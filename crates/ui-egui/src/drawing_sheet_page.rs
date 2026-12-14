@@ -65,7 +65,7 @@ const HOVER_BAND: f64 = 6.0;
 /// The paper's corner radius on screen, in points: very slight (D29).
 const PAPER_CORNER: u8 = 4;
 
-/// The sheet's colour on screen (Preferences › Design › Drawings › Sheet colour). White unless
+/// The sheet's colour on screen (Preferences › Drawing › On screen › Sheet colour). White unless
 /// another is chosen: paper is white, whatever the theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SheetColour {
@@ -191,7 +191,7 @@ pub fn sheet_colours(app: &SolveApp) -> (Color32, Color32, [Color32; 5]) {
     (stage, paper, [ink, hidden, centre, line, text])
 }
 
-/// The colours you chose for each kind of line (Preferences › Design › Drawings), as exports and
+/// The colours you chose for each kind of line (Preferences › Drawing › On screen), as exports and
 /// Print take them.
 pub fn chosen_line_colours(prefs: &crate::prefs::Prefs) -> LineColours {
     LineColours {

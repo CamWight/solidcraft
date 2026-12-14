@@ -638,7 +638,7 @@ as wide (ISO 128). A drawing has one, and a sheet or a view may choose another.
 
 - **In SolidCraft:** `line_group` of `drawing.create`, `drawing.set`, `drawing.sheet.add`,
   `drawing.sheet.set` and `drawing.view.edit`, one of `0.25`, `0.35`, `0.5`, `0.7`, `1`, `1.4` or
-  `2`; the Drawing Settings window's Line group row.
+  `2`; the Line group row of Preferences › Drawing, for new drawings and the open drawing.
 - **Don't use:** line weight, pen, line thickness.
 - **Elsewhere:** line group, line width group.
 - **For translators:** a set of widths named by one number; not a group of lines on the sheet.
