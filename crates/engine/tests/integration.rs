@@ -78,3 +78,5 @@ fn every_test_file_is_built() {
     }
     assert!(missing.is_empty(), "add these to tests/integration.rs (or a [[test]] in Cargo.toml): {missing:?}");
 }
+#[path = "probe_32090.rs"]
+mod probe_32090;
