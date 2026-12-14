@@ -4296,6 +4296,54 @@ fn sheet_backdrop_is_a_screen_only_preference() {
     assert_eq!(h.app.preferences.drawing_sheet_backdrop, "none");
 }
 
+/// The calibration ruler (#32424): "0" is centred under the first tick, which sits in by half the
+/// "0" when that is more than the inset. "100 mm" is centred under the last tick while it fits in
+/// the row, the exact fit included; a pixel short, it ends at the tick. The ticks are 10 mm apart at
+/// any calibration, and the end ticks reach furthest.
+#[test]
+fn the_ruler_centres_its_labels_under_their_ticks_or_ends_the_last_at_its_tick() {
+    let (per_mm, zero, label) = (3.78, 8.0, 46.0);
+    let wide = ruler_layout(0.0, 1000.0, per_mm, 4.0, zero, label);
+    assert_eq!(wide.ticks[0], 4.0);
+    assert_eq!(wide.label, RulerLabel::Centred(wide.ticks[10]));
+    let fits = wide.ticks[10] + label / 2.0;
+    assert_eq!(ruler_layout(0.0, fits, per_mm, 4.0, zero, label).label, RulerLabel::Centred(wide.ticks[10]), "the exact fit");
+    assert_eq!(ruler_layout(0.0, fits - 1.0, per_mm, 4.0, zero, label).label, RulerLabel::EndAligned(wide.ticks[10]), "a pixel short");
+    assert_eq!(ruler_layout(0.0, 1000.0, per_mm, 4.0, 20.0, label).ticks[0], 10.0, "a wide 0 stays in the row");
+    for calibrated in [per_mm * 0.5, per_mm * 2.0] {
+        let ruler = ruler_layout(0.0, 2000.0, calibrated, 4.0, zero, label);
+        assert!((ruler.ticks[10] - ruler.ticks[0] - 100.0 * calibrated).abs() < 1e-3, "{calibrated}");
+        assert!(ruler.ticks.windows(2).all(|pair| (pair[1] - pair[0] - 10.0 * calibrated).abs() < 1e-3), "{calibrated}");
+    }
+    let t = Tokens::get();
+    assert!(tick_length(0, &t) == tick_length(10, &t) && tick_length(10, &t) > tick_length(5, &t) && tick_length(5, &t) > tick_length(3, &t));
+}
+
+/// In Preferences › Drawing the ruler's labels sit on their ticks, inside the row, at 1280 x 720
+/// and in a small window, at calibration 1 and 2: "0" centred on the first tick, "100 mm" centred
+/// on the last or ending at it (#32424).
+#[test]
+fn the_calibration_rulers_labels_sit_on_their_ticks_in_preferences() {
+    for (width, height, calibration) in [(1280, 720, 1.0), (1280, 720, 2.0), (640, 480, 1.0), (640, 480, 2.0)] {
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": width, "height": height}));
+        assert_eq!(h.call("ui.prefs", json!({"language": "en", "open": "Drawing", "drawing_calibration": calibration}))["ok"], true);
+        h.frames(4);
+        let case = format!("{width} x {height} at {calibration}");
+        let rect = |name: &str| crate::scenario::rect_of(name).unwrap_or_else(|| panic!("{case}: {name}"));
+        let (bar, zero, label) = (rect("prefs:calibration_bar"), rect("prefs:calibration_bar:zero"), rect("prefs:calibration_bar:label"));
+        let (first, middle, last) =
+            (rect("prefs:calibration_bar:tick:0"), rect("prefs:calibration_bar:tick:50"), rect("prefs:calibration_bar:tick:100"));
+        assert!((zero.center().x - first.center().x).abs() <= 0.5, "{case}: 0 is centred on its tick");
+        let centred = (label.center().x - last.center().x).abs() <= 0.5;
+        let ends = (label.right() - last.center().x).abs() <= 0.5;
+        assert!(centred || ends, "{case}: 100 mm is centred on its tick or ends at it: {label:?} {last:?}");
+        assert!(bar.contains_rect(zero) && bar.contains_rect(label), "{case}: both labels stay in the row");
+        assert!(last.height() > middle.height() && first.height() == last.height(), "{case}: the end ticks reach furthest");
+    }
+}
+
 /// The sheet as SVG and as a 150 dpi PNG, each written to a file by `drawing.export` sent over the
 /// control channel (which carries the window's context, as an agent's export does), read back:
 /// `tag` names the files.
