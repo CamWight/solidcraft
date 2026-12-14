@@ -9,18 +9,11 @@ macro_rules! design_preferences {
     ($next:ident $(, $rest:ident)* ; $($fields:tt)*) => {
         $next! { $($rest),* ; $($fields)*
             angle_decimals: u8 = 1, PAGE_DESIGN;
-            /// The template new drawings of an assembly start from: an assembly's built-in, by name (ISO A2
-            /// when not set, or set to one this version doesn't have for an assembly), or a template
-            /// file's path (#22120).
-            assembly_drawing_template: String = template::default_for(true).into(), PAGE_DESIGN;
             /// Hovering an Origin plane, axis or point row in the Browser shows that item in the view,
             /// for the design's Origin and each part's, also while it is hidden (#15658): a hidden item
             /// shows only during the hover, its eye and saved visibility unchanged. Off: a hover lights
             /// only an origin plane that is already drawn, as before.
             browser_hover_shows_origin: bool = true, PAGE_DESIGN => check_id("prefs.browser_hover_shows_origin");
-            /// First or third angle for new drawings (third when not set, or set to one this version
-            /// doesn't know).
-            default_projection: Projection = Projection::Third, PAGE_DESIGN;
             /// Units of new designs.
             default_units: String = "mm".into(), PAGE_DESIGN;
             /// The folder Save and Save As open in for a design that has never been saved (#5522). Empty:
@@ -31,28 +24,6 @@ macro_rules! design_preferences {
             /// a double-click in the browser activates every component and one in the view does nothing,
             /// as before.
             double_click_components: bool = true, PAGE_DESIGN => check_id("settings.double_click_components");
-            /// Scales true size on the drawing sheet so 100 % measures 1 mm as 1 mm on this screen, against
-            /// a ruler held to the 100 mm bar in Preferences.
-            drawing_calibration: f32 = 1.0, PAGE_DESIGN, accept(0.5..=2.0) => slider("ui.sheet_page.calibration", 0.5..=2.0, 0.005, |v| format!("{v:.3}×"), "prefs:drawing_calibration");
-            /// Your colour for a drawing's centre lines, or `None` for the theme's (a theme file's
-            /// `paper_lines`, else SolidCraft's red), on screen and in exports (#18991,
-            /// `crate::drawing_sheet_page::line_colours`).
-            drawing_centre_line_colour: Option<[u8; 3]> = None, PAGE_DESIGN;
-            /// Your colour for a drawing's dimension, extension and leader lines, or `None` for the theme's.
-            drawing_dimension_line_colour: Option<[u8; 3]> = None, PAGE_DESIGN;
-            /// Your colour for the words of a drawing's dimensions and notes, or `None` for the theme's.
-            drawing_dimension_text_colour: Option<[u8; 3]> = None, PAGE_DESIGN;
-            /// Your colour for a drawing's hidden lines, or `None` for the theme's.
-            drawing_hidden_line_colour: Option<[u8; 3]> = None, PAGE_DESIGN;
-            /// The on-screen drawing canvas pattern: datum_cloud, grid or none (default none, a plain background).
-            drawing_sheet_backdrop: String = "none".into(), PAGE_DESIGN;
-            /// The drawing sheet's colour on screen: `auto` (follows the theme: White in a light theme, the
-            /// theme's dark sheet in a dark one), `white`, `blueprint` or `prussian_blue`
-            /// (`crate::drawing_sheet_page::SheetColour`). Screen only: printed
-            /// and exported sheets are always white, and nothing reaches the design or undo.
-            drawing_sheet_colour: String = "white".into(), PAGE_DESIGN;
-            /// Where the Drawing workspace shows its sheet chooser.
-            drawing_sheets_visibility: String = "multiple".into(), PAGE_DESIGN;
             /// The file name File › Export and Save As Mesh offer: `{design}` and `{body}` stand for the
             /// design's and the exported body's names (`export_name`). `{component}` names an explicitly
             /// exported component (otherwise the usual export name). Empty: the design name for the
@@ -124,9 +95,6 @@ macro_rules! design_preferences {
             /// The most parameters Down arrow lists in an empty expression box (#9246): fewer keeps the
             /// list light in a large design.
             parameter_list_rows: u16 = 50, PAGE_DESIGN;
-            /// The template new drawings of a part start from: a part's built-in, by name (ISO A3 when not set,
-            /// or set to one this version doesn't have for a part), or a template file's path (#22120).
-            part_drawing_template: String = template::default_for(false).into(), PAGE_DESIGN;
             /// Components pasted from another design (tab) go to the origin of the component they are
             /// pasted into, the first one's origin on it and the others kept where they are from it,
             /// each one's contents where they are from its own origin; a whole design copied and pasted

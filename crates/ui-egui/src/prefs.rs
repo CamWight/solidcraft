@@ -27,6 +27,7 @@ pub fn stored(get: impl Fn(&str) -> Option<String>) -> Option<String> {
 #[path = "prefs_button_job_lists_tests.rs"]
 mod button_job_lists_tests;
 mod design;
+pub(crate) mod drawing;
 #[macro_use]
 mod fields;
 pub(crate) mod figures;
@@ -649,6 +650,7 @@ pub const PAGES: &[&str] = &[
     "Layout",
     "Graphics",
     "Design",
+    "Drawing",
     "Security",
     "Sketch",
     "Tools",
@@ -665,16 +667,17 @@ pub const PAGE_APPEARANCE: usize = 1;
 pub const PAGE_LAYOUT: usize = 2;
 pub const PAGE_GRAPHICS: usize = 3;
 pub const PAGE_DESIGN: usize = 4;
-pub const PAGE_SECURITY: usize = 5;
-pub const PAGE_SKETCH: usize = 6;
-pub const PAGE_TOOLS: usize = 7;
-pub const PAGE_NAVIGATION: usize = 8;
-pub const PAGE_MOUSE3D: usize = 9;
-pub const PAGE_PEN: usize = 10;
-pub const PAGE_SHORTCUTS: usize = 11;
-pub const PAGE_ASSISTANT: usize = 12;
-pub const PAGE_PLUGINS: usize = 13;
-pub const PAGE_PRIVACY: usize = 14;
+pub const PAGE_DRAWING: usize = 5;
+pub const PAGE_SECURITY: usize = 6;
+pub const PAGE_SKETCH: usize = 7;
+pub const PAGE_TOOLS: usize = 8;
+pub const PAGE_NAVIGATION: usize = 9;
+pub const PAGE_MOUSE3D: usize = 10;
+pub const PAGE_PEN: usize = 11;
+pub const PAGE_SHORTCUTS: usize = 12;
+pub const PAGE_ASSISTANT: usize = 13;
+pub const PAGE_PLUGINS: usize = 14;
+pub const PAGE_PRIVACY: usize = 15;
 /// What Preferences accepts for `parameter_list_rows`: `parameters.complete` answers at most 200.
 pub const PARAMETER_LIST_ROWS: std::ops::RangeInclusive<u16> = 5..=200;
 const WINDOW_PAGES: &[prefs_window::Page<SolveApp>] = &[
@@ -722,6 +725,16 @@ const WINDOW_PAGES: &[prefs_window::Page<SolveApp>] = &[
         scroll: true,
         draw: page_draw::<PAGE_DESIGN>,
         defaults: page_defaults::<PAGE_DESIGN>,
+    }),
+    prefs_window::Page::Host(prefs_window::HostPage {
+        icon: ui_kit::Icon::Kit("sheet"),
+        label: "ui.drawing",
+        // In Work, after Design: a group here would draw a second "Work" heading.
+        group: None,
+        handle: "prefs:page:Drawing",
+        scroll: true,
+        draw: page_draw::<PAGE_DRAWING>,
+        defaults: page_defaults::<PAGE_DRAWING>,
     }),
     prefs_window::Page::Host(prefs_window::HostPage {
         icon: ui_kit::Icon::Kit("shield"),
@@ -3386,6 +3399,7 @@ fn draw_page(app: &mut SolveApp, ui: &mut egui::Ui, index: usize, t: &Tokens) {
         }
         PAGE_PEN => pen::show(app, ui),
         PAGE_DESIGN => design::show(app, ui),
+        PAGE_DRAWING => drawing::show(app, ui),
         PAGE_SECURITY => security::show(app, ui),
         PAGE_PRIVACY => privacy::show(app, ui),
         PAGE_NAVIGATION => navigation::show(app, ui, t),
@@ -8491,7 +8505,7 @@ mod tests {
         use super::*;
         let fields = [
             ("default_units", json!("ft"), PAGE_DESIGN),
-            ("default_projection", json!("first"), PAGE_DESIGN),
+            ("default_projection", json!("first"), PAGE_DRAWING),
             ("length_decimals", json!(5), PAGE_DESIGN),
             ("angle_decimals", json!(4), PAGE_DESIGN),
             ("parameter_list_rows", json!(75), PAGE_DESIGN),
@@ -8779,6 +8793,7 @@ mod tests {
                 "Layout",
                 "Graphics",
                 "Design",
+                "Drawing",
                 "Security",
                 "Sketch",
                 "Tools",

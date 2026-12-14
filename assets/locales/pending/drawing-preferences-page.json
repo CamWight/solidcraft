@@ -1,0 +1,26 @@
+{
+  "en": {
+    "prefs.drawing_note": "What new drawings start with, and how drawings show on screen."
+  },
+  "ar": {
+    "prefs.drawing_note": "ما تبدأ به اللوحات الجديدة، وكيف تظهر اللوحات على الشاشة."
+  },
+  "de": {
+    "prefs.drawing_note": "Womit neue Zeichnungen beginnen und wie Zeichnungen auf dem Bildschirm erscheinen."
+  },
+  "he": {
+    "prefs.drawing_note": "במה מתחילים שרטוטים חדשים, ואיך שרטוטים מוצגים על המסך."
+  },
+  "ja": {
+    "prefs.drawing_note": "新規図面の初期設定と、画面上での図面の表示。"
+  },
+  "ko": {
+    "prefs.drawing_note": "새 도면의 시작 설정과 화면에서 도면이 보이는 방식입니다."
+  },
+  "vi": {
+    "prefs.drawing_note": "Thiết lập ban đầu cho bản vẽ mới và cách bản vẽ hiển thị trên màn hình."
+  },
+  "zh": {
+    "prefs.drawing_note": "新绘图的初始设置，以及绘图在屏幕上的显示方式。"
+  }
+}
