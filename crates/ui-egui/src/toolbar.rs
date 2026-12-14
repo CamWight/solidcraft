@@ -1042,7 +1042,7 @@ pub(crate) fn run_file_row(app: &mut SolveApp, id: &str) {
 /// the sketch tool bound to the key does in a sketch. None while a sheet sketch is being edited,
 /// where the key is the sketch's own.
 fn sheet_tool(app: &SolveApp, on_sheet: bool, key: &str) -> Option<&'static str> {
-    if !on_sheet || app.session.active_sketch.is_some() {
+    if !on_sheet || app.session.active_sketch.is_some() || app.session.sheet_sketching() {
         return None;
     }
     crate::keymap::commands_for(app, key).into_iter().find_map(crate::drawing_workspace::counterpart)

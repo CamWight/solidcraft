@@ -5871,3 +5871,15 @@ fn a_sheet_sketch_dimension_value_the_engine_refuses_shows_in_its_box_and_change
     assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (doc, undo), "nothing changed");
     crate::dim_view::cancel();
 }
+
+/// In a sheet sketch the Dimension key is the sketch's own (#19046): it starts the sketch's
+/// Dimension tool, which sizes the sheet sketch, never the drawing's Dimension that annotates views.
+#[test]
+fn the_dimension_key_in_a_sheet_sketch_starts_the_sketchs_dimension_tool() {
+    crate::dim_view::cancel();
+    let mut h = sheet_sketch_lines_with_tool(&[[[100.0, 120.0], [160.0, 120.0]]], "sketch.line");
+    h.step(&json!({"key": "D"})).unwrap();
+    h.frames(2);
+    assert_eq!(h.app.tool.as_ref().map(|tool| tool.cmd), Some("sketch.dimension"), "{:?}", h.app.status);
+    crate::dim_view::cancel();
+}
