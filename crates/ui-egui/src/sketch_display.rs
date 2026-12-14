@@ -565,16 +565,24 @@ pub fn curve_sample(app: &SolveApp, sketch: u64, index: usize, plane: &Plane, pr
         Ok(mut cache) => cache.curve(state, sketch, index, plane, proj, ppp),
         Err(_) => Arc::new(state.sketch(sketch).map_or_else(
             || SampledPath { parts: Vec::new(), quality: SamplingQuality::Invalid, vertex_count: 0 },
-            |ss| sampled_once(&ss.sketch, index, plane, proj, ppp),
+            |ss| sampled_once(&ss.sketch, index, plane, proj, ppp, None),
         )),
     }
 }
 
-/// Curve `index` of `sketch` sampled for the screen without the cache: [`curve_sample`]'s answer
-/// when the cache can't be had, and a drawing sheet's own sketch's (#19046), which no model world
-/// holds for the cache to key its samples by.
-pub(crate) fn sampled_once(sketch: &Sketch, index: usize, plane: &Plane, proj: &Proj, ppp: f32) -> SampledPath {
-    curve_with_budget(sketch, index, plane, proj, ppp, &mut SamplingBudget::new(4096, 65_536))
+/// Curve `index` of `sketch` sampled for the screen without the cache, each piece moved by
+/// `placed` first ([`curve_with_budget_placed`]): [`curve_sample`]'s answer when the cache can't be
+/// had, and a drawing sheet's sketch's (#19046), which no model world holds for the cache to key
+/// its samples by; a drawing view's is placed where its view draws it on the paper.
+pub(crate) fn sampled_once(
+    sketch: &Sketch,
+    index: usize,
+    plane: &Plane,
+    proj: &Proj,
+    ppp: f32,
+    placed: Option<&dyn Fn(cad_values::Seg2) -> cad_values::Seg2>,
+) -> SampledPath {
+    curve_with_budget_placed(sketch, index, plane, proj, ppp, &mut SamplingBudget::new(4096, 65_536), placed)
 }
 
 #[cfg(test)]

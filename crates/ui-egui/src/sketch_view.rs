@@ -1,5 +1,8 @@
 //! Runtime projection of the design's sketch editor onto its owning view.
 use crate::SolveApp;
+use cad_values::{Plane, Seg2, Vec2, Vec3};
+use solidcraft_engine::drawing_scene::sketch::PaperMap;
+use solidcraft_engine::geom::prelude::*;
 use solidcraft_engine::{ViewContext, ViewDescriptor};
 use solidcraft_views::{SketchSession, ViewKind};
 
@@ -19,8 +22,9 @@ pub(crate) fn active_sketch(app: &SolveApp) -> Option<u64> {
 #[derive(Clone)]
 pub(crate) struct Edited<'w> {
     /// The plane the sketch's coordinates are on. A sheet's own sketch is in paper millimetres,
-    /// the plane the page camera looks down on.
-    pub(crate) plane: cad_values::Plane,
+    /// the plane the page camera looks down on; a drawing view's sketch is on that paper through
+    /// its view's map.
+    pub(crate) plane: SketchPlane,
     pub(crate) sketch: Solved<'w>,
     /// The model sketch's feature id, which the view's sketch hits carry; None for a sheet's own.
     pub(crate) model: Option<u64>,
@@ -51,22 +55,100 @@ impl std::ops::Deref for Solved<'_> {
 
 impl<'w> Edited<'w> {
     pub(crate) fn model_sketch(solved: &'w solidcraft_engine::doc::SolvedSketch) -> Self {
-        Edited { plane: solved.plane, sketch: Solved::Model(&solved.sketch), model: Some(solved.feature), id: solved.feature }
+        Edited { plane: SketchPlane::on(solved.plane), sketch: Solved::Model(&solved.sketch), model: Some(solved.feature), id: solved.feature }
     }
 
-    fn sheet(record: std::sync::Arc<solidcraft_engine::doc::drawing::SheetSketch>) -> Self {
+    /// A sheet sketch on the paper: a sheet's own (`paper` None, it is in paper millimetres), or a
+    /// drawing view's through the map `paper` its view is drawn with.
+    fn sheet(record: std::sync::Arc<solidcraft_engine::doc::drawing::SheetSketch>, paper: Option<PaperMap>) -> Self {
         let id = record.id;
-        Edited { plane: cad_values::Plane::XY, sketch: Solved::Sheet(record), model: None, id }
+        Edited { plane: SketchPlane { plane: Plane::XY, paper }, sketch: Solved::Sheet(record), model: None, id }
     }
 }
 
-/// The sketch being edited: the model sketch as `world` solved it, or the sheet's own sketch while
-/// the Sheet view that edits it is painted. A sketch on a drawing view is None until its paper map
-/// reaches the tools (a later part of #19046).
+/// The plane the sketch being edited is drawn on, as the sketch tools see it (#19046): a model
+/// sketch's plane, the paper for a sheet's own sketch, or the paper through the map a drawing
+/// view's sketch is drawn with (the engine's `drawing_scene::sketch::paper_map`). It maps points
+/// as a plane does, through that map when there is one, so a tool that reads and draws through it
+/// works in the sketch's own coordinates whoever owns the sketch. It applies the map it is given
+/// and works out none of its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SketchPlane {
+    /// The plane the camera sees the sketch on: the model sketch's, or the paper's.
+    pub(crate) plane: Plane,
+    /// A drawing view's sketch: its own coordinates to paper and back.
+    paper: Option<PaperMap>,
+}
+
+impl SketchPlane {
+    fn on(plane: Plane) -> Self {
+        SketchPlane { plane, paper: None }
+    }
+
+    /// The point in space at sketch point `p`.
+    pub(crate) fn to_world(&self, p: Vec2) -> Vec3 {
+        self.plane.to_world(self.paper.map_or(p, |map| map.to_paper.apply(p)))
+    }
+
+    /// The sketch point under `p`, projected along the plane's normal.
+    pub(crate) fn to_local(&self, p: Vec3) -> Vec2 {
+        self.to_sketch(self.plane.to_local(p))
+    }
+
+    /// The sketch point at `on_plane`, a point in the plane's own coordinates.
+    pub(crate) fn to_sketch(&self, on_plane: Vec2) -> Vec2 {
+        self.paper.map_or(on_plane, |map| map.to_sketch.apply(on_plane))
+    }
+
+    /// Where the ray `o + t·dir` meets the plane, in space.
+    pub(crate) fn intersect_ray(&self, o: Vec3, dir: Vec3) -> Option<Vec3> {
+        self.plane.intersect_ray(o, dir)
+    }
+
+    /// The sketch's piece `piece` (in its own coordinates) where it lies on the plane.
+    pub(crate) fn placed(&self, piece: Seg2) -> Seg2 {
+        self.paper.map_or(piece, |map| piece.similar(&map.to_paper))
+    }
+
+    /// A length on the plane, as long in the sketch's own millimetres.
+    pub(crate) fn sketch_length(&self, length: f64) -> f64 {
+        self.paper.map_or(length, |map| length * map.to_sketch.scale())
+    }
+
+    /// The plane, when the sketch's coordinates are the plane's own (no view's map between them):
+    /// for what only a plane answers, such as where a point cloud's sample projects onto it.
+    pub(crate) fn unmapped(&self) -> Option<&Plane> {
+        self.paper.is_none().then_some(&self.plane)
+    }
+}
+
+/// A model sketch's plane, or any plane a sketch's coordinates are the plane's own on.
+impl From<&Plane> for SketchPlane {
+    fn from(plane: &Plane) -> Self {
+        SketchPlane::on(*plane)
+    }
+}
+
+impl From<&SketchPlane> for SketchPlane {
+    fn from(plane: &SketchPlane) -> Self {
+        *plane
+    }
+}
+
+/// The sketch is drawn on exactly `plane`, through no view's map.
+impl PartialEq<Plane> for SketchPlane {
+    fn eq(&self, plane: &Plane) -> bool {
+        self.paper.is_none() && self.plane == *plane
+    }
+}
+
+/// The sketch being edited: the model sketch as `world` solved it, or the sheet sketch edited in
+/// the Sheet view being painted ([`sheet_edited_here`]). A drawing view's sketch is None while its
+/// view has no frame for its map to paper.
 pub(crate) fn edited<'w>(app: &SolveApp, world: &'w solidcraft_engine::doc::ModelState) -> Option<Edited<'w>> {
     match app.session.active_sketch {
         Some(sketch) => world.sketch(sketch).map(Edited::model_sketch),
-        None => sheet_sketch_here(app).map(Edited::sheet),
+        None => sheet_edited_here(app),
     }
 }
 
@@ -74,27 +156,36 @@ pub(crate) fn edited<'w>(app: &SolveApp, world: &'w solidcraft_engine::doc::Mode
 pub(crate) fn edited_here<'w>(app: &SolveApp, world: &'w solidcraft_engine::doc::ModelState) -> Option<Edited<'w>> {
     match app.session.active_sketch {
         Some(_) => active_sketch(app).and_then(|sketch| world.sketch(sketch)).map(Edited::model_sketch),
-        None => sheet_sketch_here(app).map(Edited::sheet),
+        None => sheet_edited_here(app),
     }
 }
 
-/// The sheet's own sketch, when it is the sketch [`edited_here`] answers with: no model sketch is
-/// edited and the Sheet view that edits it is painted. The picker takes its points and curves
-/// from it, as from a model sketch's solve (#19046).
+/// The sheet sketch edited in the view being painted, when no model sketch is, as the tools work
+/// on it (#19046): a sheet's own sketch on the paper, or a drawing view's through the map its view
+/// is drawn with. None for a view's sketch while its view has no frame to map it through
+/// ([`on_paper_here`] still says it is edited here). The picker takes its points and curves from
+/// it, as from a model sketch's solve.
 pub(crate) fn sheet_edited_here(app: &SolveApp) -> Option<Edited<'static>> {
     if app.session.active_sketch.is_some() {
         return None;
     }
-    sheet_sketch_here(app).map(Edited::sheet)
+    // A sheet's own sketch is in paper millimetres already: the identity `paper_map` gives it.
+    if let Some(own) = sheet_sketch_here(app) {
+        return Some(Edited::sheet(own, None));
+    }
+    let record = sheet_record(app, painted(app))?;
+    let drawing = app.session.active_sheet_sketch.as_ref()?.drawing;
+    let map = solidcraft_engine::drawing_scene::sketch::paper_map(&app.session, drawing, record.id).ok()?;
+    Some(Edited::sheet(record, Some(map)))
 }
 
 /// The id the picker's hits carry for the sketch [`edited`] finds: the model sketch's feature id,
-/// or the sheet's own sketch's id while its Sheet view is painted. The pick tools tell the edited
+/// or the sheet sketch's id while its Sheet view is painted. The pick tools tell the edited
 /// sketch's own curves and points from anything else's by it.
 pub(crate) fn edited_id(app: &SolveApp) -> Option<u64> {
     match app.session.active_sketch {
         Some(sketch) => Some(sketch),
-        None => sheet_sketch_here(app).map(|record| record.id),
+        None => sheet_edited_here(app).map(|edited| edited.id),
     }
 }
 
@@ -102,13 +193,19 @@ pub(crate) fn edited_id(app: &SolveApp) -> Option<u64> {
 pub(crate) fn edited_id_here(app: &SolveApp) -> Option<u64> {
     match app.session.active_sketch {
         Some(_) => active_sketch(app),
-        None => sheet_sketch_here(app).map(|record| record.id),
+        None => sheet_edited_here(app).map(|edited| edited.id),
     }
 }
 
 /// The sheet's own sketch edited in the view being painted.
 pub(crate) fn sheet_sketch_here(app: &SolveApp) -> Option<std::sync::Arc<solidcraft_engine::doc::drawing::SheetSketch>> {
     sheet_record(app, painted(app)).filter(|record| matches!(record.owner, solidcraft_engine::doc::drawing::Owner::Sheet(_)))
+}
+
+/// Whether a sheet sketch, a sheet's own or a drawing view's, is edited in the view being painted:
+/// the paper is what the tools work on there, whether or not a view's sketch can be mapped yet.
+pub(crate) fn on_paper_here(app: &SolveApp) -> bool {
+    sheet_record(app, painted(app)).is_some()
 }
 
 /// The sheet sketch edited in the Sheet view `view`.

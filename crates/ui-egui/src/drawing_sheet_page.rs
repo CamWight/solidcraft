@@ -502,22 +502,32 @@ fn with_sheet_camera(app: &mut SolveApp, navigate: impl FnOnce(&mut SolveApp)) {
     app.drawing_workspace.page.cam = cam;
 }
 
-/// Whether a sketch tool that works on paper is in hand on the sheet's own sketch, edited in this
-/// Sheet view: a drawing tool (Line, Rectangle, Circle…), a constraint that picks the sketch's
-/// points and curves (Coincident, Parallel, Horizontal…), or Trim (#19046). Dimension waits: its
-/// value box edits a model parameter, and a sheet dimension has none.
+/// Whether a sketch tool that works on paper is in hand on a sheet sketch, a sheet's own or a
+/// drawing view's, edited in this Sheet view: a drawing tool (Line, Rectangle, Circle…), a
+/// constraint that picks the sketch's points and curves (Coincident, Parallel, Horizontal…), or
+/// Trim (#19046). Dimension waits: its value box edits a model parameter, and a sheet dimension
+/// has none.
 fn sketch_tool_here(app: &SolveApp) -> bool {
     use crate::tools::Kind;
     app.tool.as_ref().is_some_and(|tool| matches!(tool.kind, Kind::Draw(_) | Kind::Pick(_) | Kind::HorizontalVertical) || tool.cmd == "sketch.trim")
-        && crate::sketch_view::sheet_sketch_here(app).is_some()
+        && crate::sketch_view::on_paper_here(app)
 }
 
 /// Runs the sketch tool in hand as the model view runs it (hover, click, preview, inference
 /// guides), through the page camera: its paper millimetres are the sheet sketch's plane
 /// (`sketch_view::edited`), and in it the tool's grid and snap distances follow the page's zoom.
+/// A drawing view's sketch is worked on through the map its view is drawn with. Until the view
+/// has been drawn there is none: a click says so and does nothing.
 fn sketch_tool(app: &mut SolveApp, ui: &egui::Ui, painter: &egui::Painter, canvas: Rect, response: &egui::Response, hover: Option<Pos2>, size: Vec2) {
     let shift = ui.input(|input| input.modifiers.shift);
     let click = response.interact_pointer_pos().filter(|at| response.clicked() && !crate::shell::covered(app, *at));
+    if crate::sketch_view::sheet_edited_here(app).is_none() {
+        let why = tr!(app, "sketch_sheet.view_not_drawn").to_string();
+        if click.is_some() && app.status.as_ref().is_none_or(|(said, ..)| *said != why) {
+            app.set_tool_hint(why);
+        }
+        return;
+    }
     with_sheet_camera(app, |app| {
         let cam = app.cam;
         let aspect = f64::from(canvas.width()) / f64::from(canvas.height().max(1.0));

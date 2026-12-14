@@ -2152,6 +2152,49 @@ fn pick_tools_keep_to_the_edited_sketch_by_its_id() {
     assert!(sheet_edited_here(&app).is_none() && !inside(&app, &hit(sketch)));
 }
 
+/// A drawing view's sketch is worked on through its view's map to paper (#19046). Before the
+/// sheet has drawn the view there is no map: the sketch is still the one on the paper here, so
+/// picks keep off the model, but no tool finds a sketch to draw on, and the engine says why. A
+/// sheet's own sketch keeps the paper's coordinates: its plane maps exactly as the plane does.
+#[test]
+fn a_views_sketch_with_no_frame_is_on_the_paper_but_no_tool_draws_on_it() {
+    use crate::sketch_view::{edited, edited_id, edited_id_here, on_paper_here, sheet_edited_here, sheet_sketch_here};
+    use cad_values::{Plane, Vec2};
+    use serde_json::json;
+    use solidcraft_engine::geom::prelude::*;
+    let encode = solidcraft_engine::doc::ids::encode;
+    let (mut app, drawing, sheet, tile) = sheet_sketch_app();
+    app.viewport.compass_view = Some(tile);
+
+    // The sheet's own sketch: on the paper's plane through no map, bit for bit.
+    app.run("drawing.sketch.create", json!({"owner": encode(sheet)})).unwrap();
+    let own = sheet_edited_here(&app).expect("the sheet's own sketch");
+    assert_eq!(own.plane, Plane::XY);
+    assert_eq!(own.plane.unmapped(), Some(&Plane::XY));
+    for p in [Vec2::new(12.5, -7.25), Vec2::new(1e6, 3e-9), Vec2::new(-0.1, 297.0)] {
+        assert_eq!(own.plane.to_world(p), Plane::XY.to_world(p));
+        assert_eq!(own.plane.to_local(Plane::XY.to_world(p)), Plane::XY.to_local(Plane::XY.to_world(p)));
+        assert_eq!(own.plane.to_sketch(p), p);
+    }
+    assert_eq!(own.plane.sketch_length(37.5), 37.5);
+    app.run("sketch.finish", json!({})).unwrap();
+
+    // A drawing view's sketch, its view not drawn on the sheet yet.
+    let made = app.run("drawing.view.base", json!({"sheet": encode(sheet), "position_mm": [100, 100], "scale": "1:2"})).unwrap();
+    app.run("drawing.sketch.create", json!({"owner": made["view"]})).unwrap();
+    let sketch = app.session.active_sheet_sketch.as_ref().unwrap().sketch;
+    let world = crate::open_meshing::session_world(&app.session);
+    assert!(on_paper_here(&app), "the paper is what the tools work on here");
+    assert!(sheet_sketch_here(&app).is_none(), "not a sheet's own sketch");
+    assert!(sheet_edited_here(&app).is_none() && edited(&app, &world).is_none(), "no map to draw through yet");
+    assert_eq!((edited_id(&app), edited_id_here(&app)), (None, None));
+    assert!(crate::sketch_pick_scope::applies(&app, None), "picks keep off the model all the same");
+    let why = solidcraft_engine::drawing_scene::sketch::paper_map(&app.session, drawing, sketch).unwrap_err().to_string();
+    assert!(why.contains("isn't drawn"), "{why}");
+    app.viewport.compass_view = Some(tile.wrapping_add(1));
+    assert!(!on_paper_here(&app), "not in another view");
+}
+
 #[test]
 fn starting_a_drawing_annotation_editor_finishes_the_sheet_sketch_before_its_form_opens() {
     use serde_json::json;

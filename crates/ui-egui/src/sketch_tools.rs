@@ -629,7 +629,12 @@ pub struct Lined {
 
 /// The points the cursor can line up with: the sketch's visible points on screen (line ends,
 /// centres, standalone points, the origin) and the shape's own points so far.
-fn align_targets(proj: &Proj, sk: &solidcraft_engine::sketch::Sketch, plane: &cad_values::Plane, own: &[Vec2]) -> Vec<(Option<String>, Vec2)> {
+fn align_targets(
+    proj: &Proj,
+    sk: &solidcraft_engine::sketch::Sketch,
+    plane: &crate::sketch_view::SketchPlane,
+    own: &[Vec2],
+) -> Vec<(Option<String>, Vec2)> {
     let visible = solidcraft_engine::view::SketchPointVisibility::new(sk);
     let on_screen = |p: Vec2| proj.to_screen(plane.to_world(p)).is_some_and(|q| proj.rect.contains(q));
     let mut out: Vec<(Option<String>, Vec2)> =
@@ -901,12 +906,13 @@ pub(crate) fn with_clicked_tool<R>(app: &mut SolveApp, f: impl FnOnce(&mut Solve
 
 /// Snap a cursor point on the sketch plane to what is inferred while drawing: a crossing of
 /// two curves, a line's midpoint, or alignment (horizontal/vertical) with the previous point
-/// of the tool. None: nothing near, use the grid.
-pub fn refine_snap(
+/// of the tool. None: nothing near, use the grid. `plane` is the edited sketch's, so a drawing
+/// view's sketch is measured on screen through its view's map (#19046).
+pub(crate) fn refine_snap(
     app: &SolveApp,
     proj: &Proj,
     sk: &solidcraft_engine::sketch::Sketch,
-    plane: &cad_values::Plane,
+    plane: &crate::sketch_view::SketchPlane,
     lp: Vec2,
 ) -> Option<(Vec2, Option<String>)> {
     crate::inference::clear();
@@ -1012,7 +1018,9 @@ pub fn refine_snap(
         && !NO_CLOUD_SNAP.with(Cell::get)
         && !app.tool.as_ref().is_some_and(|t| t.kind == Kind::Dimension)
         && let Some(projection) = hits.iter().find_map(|h| match h {
-            Hit::PointCloudPoint { point, .. } => solidcraft_engine::point_cloud_pick::project_onto_sketch(*point, plane),
+            Hit::PointCloudPoint { point, .. } => {
+                plane.unmapped().and_then(|plane| solidcraft_engine::point_cloud_pick::project_onto_sketch(*point, plane))
+            }
             _ => None,
         })
     {
@@ -1023,11 +1031,12 @@ pub fn refine_snap(
     // preferences ask for it. One reference stays a visual guide. Shift skips this. With
     // `sketch_align_points` on, the point lines up with both references below, as it would
     // without this snap (#20859); otherwise it is a free coordinate and adds no constraint.
+    // Tracking keeps to a model sketch's plane: none on a drawing view's sketch.
     let mut crossing = None;
     if locked.is_none()
         && !mid_only
         && app.preferences.sketch_recent_snap
-        && let Some(meeting) = app.viewport.tracking.meeting_of(sk, plane, proj, a)
+        && let Some(meeting) = plane.unmapped().and_then(|plane| app.viewport.tracking.meeting_of(sk, plane, proj, a))
     {
         locked = Some((meeting.at, "+", None, Vec::new(), None));
         crossing = Some(meeting);
@@ -1131,7 +1140,7 @@ pub fn refine_snap(
     // 2. Non-locked candidates: curve "On", Line-tool H/V or directional inference, and point alignment.
     // The free coordinate still follows the grid: on a crossing of the drawn grid's lines when
     // the point can be on one, and on the finer lattice between the crossings otherwise (#7114).
-    let (minor, fine) = solidcraft_engine::view::sketch_grid_step(app.cam.half_height());
+    let (minor, fine) = solidcraft_engine::view::sketch_grid_step(plane.sketch_length(app.cam.half_height()));
     // `fixed` is the coordinate the point lines up with, on the other axis: the crossing has to
     // run through it. With Snap off (Sketch Palette) the grid holds the point as before.
     let g = |free: f64, fixed: f64| {
@@ -1390,7 +1399,7 @@ pub fn refine_snap(
     // free coordinate follows the grid as above. Shift and Snap off leave the cursor where it is.
     if !mid_only
         && !sk.view.no_snap
-        && app.viewport.tracking.meeting(sk, plane, proj, a).is_none()
+        && plane.unmapped().is_none_or(|plane| app.viewport.tracking.meeting(sk, plane, proj, a).is_none())
         && let Some((from, horizontal)) = app.viewport.tracking.single_guide(sk, proj, lp, a, &|p: Vec2| proj.to_screen(plane.to_world(p)))
     {
         let at = if horizontal { Vec2::new(g(lp.x, from.y), from.y) } else { Vec2::new(from.x, g(lp.y, from.x)) };

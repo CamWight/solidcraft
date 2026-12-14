@@ -4205,6 +4205,139 @@ fn a_pick_on_the_sheet_sketch_takes_neither_the_model_nor_a_view() {
     assert!(h.app.drawing_workspace.page.hover.is_none(), "nor shown as under the pointer");
 }
 
+/// A drawing view of a plate at 1:2, turned 30 degrees, with the view's own sketch holding the
+/// straight lines `lines` (the sketch's own millimetres, in curve order), edited in the Sheet view
+/// with the sketch tool `tool` in hand, every view drawn. Returns the harness, the open drawing's
+/// id and the sketch's.
+fn turned_view_sketch_with_tool(lines: &[[[f64; 2]; 2]], tool: &str) -> (Harness, u64, u64) {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+    let made = h.app.run("drawing.create", json!({})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    h.frames(2);
+    let placed = json!({"sheet": made["sheets"][0]["id"], "position_mm": [200, 150], "scale": "1:2"});
+    let view = h.app.run("drawing.view.base", placed).unwrap()["view"].clone();
+    h.app.run("drawing.view.edit", json!({"view": view, "set": {"rotation": 30}})).unwrap();
+    settle(&mut h);
+    let sketch = h.app.run("drawing.sketch.create", json!({"owner": view})).unwrap()["sketch"].clone();
+    let sketch = solidcraft_engine::doc::ids::decode(sketch.as_str().unwrap()).unwrap();
+    for line in lines {
+        h.app.run("sketch.line", json!({"points": line, "infer": false, "connect": false})).unwrap();
+    }
+    settle(&mut h);
+    h.app.start(tool);
+    h.frames(2);
+    assert_eq!(h.app.tool.as_ref().map(|tool| tool.cmd), Some(tool));
+    assert_eq!(sheet_sketch(&h).curves.len(), lines.len());
+    let drawing = h.app.session.open_drawing.unwrap();
+    (h, drawing, sketch)
+}
+
+/// The Line tool draws in a drawing view's sketch through the view's map to paper (#19046): in a
+/// view at 1:2 turned 30 degrees, the pointer is followed in the sketch's own millimetres, and two
+/// clicks on the paper make one line, in one undo step, saved in those millimetres: twice as long
+/// as between the clicks and turned back by the view's turn. The sheet draws it where the clicks
+/// were.
+#[test]
+fn a_line_in_a_turned_scaled_views_sketch_is_saved_in_its_coordinates_and_drawn_where_clicked() {
+    let (mut h, drawing, sketch) = turned_view_sketch_with_tool(&[], "sketch.line");
+    let map = solidcraft_engine::drawing_scene::sketch::paper_map(&h.app.session, drawing, sketch).unwrap();
+    // Two points of the sketch, in its own millimetres, and where the view draws them on the paper.
+    let (a, b) = (Vec2::new(100.0, 100.0), Vec2::new(200.0, -100.0));
+    let (pa, pb) = (map.to_paper.apply(a), map.to_paper.apply(b));
+    let undo = h.app.session.undo.len();
+    click_paper(&mut h, pa.x as f32, pa.y as f32);
+    let (at, _) = paper_point(&mut h, pb);
+    h.step(&json!({"move": at})).unwrap();
+    h.frames(2);
+    let hover = h.app.tool.as_ref().and_then(|tool| tool.hover.clone()).expect("the tool follows the pointer on the view's sketch");
+    assert!(hover.0.dist(b) < 1e-2, "the pointer in the sketch's own millimetres: {hover:?}");
+    click_paper(&mut h, pb.x as f32, pb.y as f32);
+    let stored = sheet_sketch(&h);
+    assert_eq!(stored.curves.len(), 1, "one line: {:?}", h.app.status);
+    let (sa, sb) = line_ends(&stored, 0);
+    assert!(sa.dist(a) < 1e-2 && sb.dist(b) < 1e-2, "saved in the sketch's own millimetres: {sa:?} {sb:?}");
+    // The view's map is at 1:2 and turned 30 degrees, so between the clicks is half the line.
+    let x = map.to_paper.apply(Vec2::X) - map.to_paper.apply(Vec2::ZERO);
+    let turn = x.y.atan2(x.x).abs();
+    assert!((map.to_paper.scale() - 0.5).abs() < 1e-9 && (turn - 30.0_f64.to_radians()).abs() < 1e-9, "{map:?}");
+    assert!((pa.dist(pb) * 2.0 - sa.dist(sb)).abs() < 1e-2, "twice as long as between the clicks: {sa:?} {sb:?}");
+    assert!(((sb - sa).x - (pb - pa).x * 2.0).abs() > 1.0, "turned back by the view's turn: {sa:?} {sb:?}");
+    assert_eq!(h.app.session.undo.len(), undo + 1, "in one undo step");
+
+    h.app.run("sketch.finish", json!({})).unwrap();
+    settle(&mut h);
+    let at_clicks = |points: &[Vec2]| {
+        points.first().zip(points.last()).is_some_and(|(p, q)| (p.dist(pa) < 1e-2 && q.dist(pb) < 1e-2) || (p.dist(pb) < 1e-2 && q.dist(pa) < 1e-2))
+    };
+    let marks = h.app.drawing_workspace.page.marks.as_ref().unwrap();
+    assert!(
+        marks.iter().any(|mark| matches!(mark, Mark::Line { points, .. } if at_clicks(points))),
+        "the sheet draws the line where the clicks were"
+    );
+}
+
+/// A constraint tool picks a drawing view's sketch's curves where the view draws them on the paper
+/// (#19046): in a view at 1:2 turned 30 degrees, a click on each of two lines makes them parallel,
+/// in one undo step, through the sketch's own command.
+#[test]
+fn a_constraint_between_two_lines_of_a_views_sketch_is_picked_where_the_view_draws_them() {
+    let lines = [[[40.0, 100.0], [200.0, 116.0]], [[40.0, 200.0], [200.0, 180.0]]];
+    let (mut h, drawing, sketch) = turned_view_sketch_with_tool(&lines, "sketch.constraint.parallel");
+    let map = solidcraft_engine::drawing_scene::sketch::paper_map(&h.app.session, drawing, sketch).unwrap();
+    let undo = h.app.session.undo.len();
+    // A quarter of the way along each line, where the view draws it.
+    let first = map.to_paper.apply(Vec2::new(80.0, 104.0));
+    click_paper(&mut h, first.x as f32, first.y as f32);
+    assert_eq!(h.app.tool.as_ref().map(|tool| tool.picks.clone()), Some(vec![sheet_sketch(&h).curves[0].id.clone()]), "{:?}", h.app.status);
+    let second = map.to_paper.apply(Vec2::new(80.0, 195.0));
+    click_paper(&mut h, second.x as f32, second.y as f32);
+    let stored = sheet_sketch(&h);
+    let parallel = stored
+        .constraints
+        .iter()
+        .any(|c| matches!(c.kind, solidcraft_engine::sketch::ConstraintKind::Parallel { a, b } if (a.min(b), a.max(b)) == (0, 1)));
+    assert!(parallel, "{:?} {:?}", stored.constraints, h.app.status);
+    let ((a0, a1), (b0, b1)) = (line_ends(&stored, 0), line_ends(&stored, 1));
+    let cross = (a1.x - a0.x) * (b1.y - b0.y) - (a1.y - a0.y) * (b1.x - b0.x);
+    assert!(cross.abs() < 1e-6 * a0.dist(a1) * b0.dist(b1), "the lines are parallel: {a0:?} {a1:?} {b0:?} {b1:?}");
+    assert_eq!(h.app.session.undo.len(), undo + 1, "in one undo step");
+}
+
+/// A drawing view's sketch whose view has no frame to draw it through (the design was left with
+/// nothing to draw) is still edited on the paper, but a sketch tool there says why it can't draw
+/// and changes nothing (#19046): no curve, no undo step, nothing on the sheet selected.
+#[test]
+fn a_views_sketch_with_no_frame_says_why_and_changes_nothing() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    let block = h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap()["feature"].clone();
+    let made = h.app.run("drawing.create", json!({})).unwrap();
+    let placed = json!({"sheet": made["sheets"][0]["id"], "position_mm": [200, 150], "scale": "1:2"});
+    let view = h.app.run("drawing.view.base", placed).unwrap()["view"].clone();
+    let drawing = solidcraft_engine::doc::ids::encode(h.app.session.open_drawing.unwrap());
+    h.app.run("drawing.close", json!({})).unwrap();
+    h.app.run("timeline.suppress", json!({"feature": block, "suppressed": true})).unwrap();
+    h.app.run("drawing.open", json!({"drawing": drawing})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    h.app.run("drawing.sketch.create", json!({"owner": view})).unwrap();
+    h.frames(2);
+    h.app.start("sketch.line");
+    h.frames(2);
+    assert_eq!(h.app.tool.as_ref().map(|tool| tool.cmd), Some("sketch.line"));
+    let (doc, undo, selected) = (h.app.session.doc.to_json(), h.app.session.undo.len(), h.app.session.selection.clone());
+    click_paper(&mut h, 200.0, 150.0);
+    click_paper(&mut h, 250.0, 170.0);
+    let said = h.app.status.as_ref().map(|status| status.0.clone());
+    assert_eq!(said.as_deref(), Some(tr!(h.app, "sketch_sheet.view_not_drawn")), "the tool says why");
+    assert!(sheet_sketch(&h).curves.is_empty(), "nothing is drawn");
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (doc, undo), "nothing changes");
+    assert_eq!(h.app.session.selection, selected, "nothing on the sheet is selected");
+    assert!(h.app.tool.as_ref().is_some_and(|tool| tool.cmd == "sketch.line" && tool.pts.is_empty()), "the tool stays in hand, with no point");
+}
+
 /// A view's state is in words beside it: one whose settings changed says it needs an update until it
 /// is drawn again, and one with nothing to show says why.
 #[test]

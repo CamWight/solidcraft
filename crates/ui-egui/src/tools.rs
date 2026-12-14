@@ -1678,7 +1678,7 @@ pub fn finish(app: &mut SolveApp) {
 /// Rubber-band preview of the shape being drawn.
 pub(crate) fn paint_preview_curve(
     mut sketch: solidcraft_engine::sketch::Sketch,
-    plane: &cad_values::Plane,
+    plane: impl Into<crate::sketch_view::SketchPlane>,
     painter: &egui::Painter,
     proj: &Proj,
     stroke: Stroke,
@@ -1691,8 +1691,11 @@ pub(crate) fn paint_preview_curve(
         curve.construction |= mode != 0 && !curve.centerline;
     }
     let mut budget = solidcraft_engine::render::SamplingBudget::new(4096, 65_536);
+    // A drawing view's sketch is drawn where its view draws it on the paper (#19046).
+    let plane = plane.into();
+    let placed = |piece: cad_values::Seg2| plane.placed(piece);
     for index in 0..sketch.curves.len() {
-        paint_curve(&sketch, index, plane, painter, proj, stroke, &mut budget);
+        paint_curve_placed(&sketch, index, &plane.plane, painter, proj, stroke, &mut budget, Some(&placed));
     }
     crate::scenario::publish_count("tool_preview_curves", sketch.curves.len() as f64);
 }
@@ -1980,13 +1983,16 @@ pub(crate) fn pointer_ring_shown(t: &Tool, at: Pos2) -> bool {
 pub(crate) fn highlight_curve(
     sk: &solidcraft_engine::sketch::Sketch,
     ci: usize,
-    plane: &cad_values::Plane,
+    plane: impl Into<crate::sketch_view::SketchPlane>,
     painter: &egui::Painter,
     proj: &Proj,
     budget: &mut solidcraft_engine::render::SamplingBudget,
 ) {
     let tk = solidcraft_theme::Tokens::view();
-    paint_curve(sk, ci, plane, painter, proj, Stroke::new(3.5, tk.sel_edge), budget);
+    // A drawing view's sketch is drawn where its view draws it on the paper (#19046).
+    let plane = plane.into();
+    let placed = |piece: cad_values::Seg2| plane.placed(piece);
+    paint_curve_placed(sk, ci, &plane.plane, painter, proj, Stroke::new(3.5, tk.sel_edge), budget, Some(&placed));
 }
 
 /// Highlight an affected sketch point or center with the viewport's normal selection style.
@@ -2039,7 +2045,7 @@ pub(crate) fn axis_guide_ends(anchor: Vec2, horizontal: bool, to: impl Fn(Vec2) 
 }
 
 /// The thin dashed guide the Horizontal and Vertical tools show along their direction.
-fn paint_axis_guide(anchor: Vec2, horizontal: bool, plane: &cad_values::Plane, painter: &egui::Painter, proj: &Proj, stroke: Stroke) {
+fn paint_axis_guide(anchor: Vec2, horizontal: bool, plane: &crate::sketch_view::SketchPlane, painter: &egui::Painter, proj: &Proj, stroke: Stroke) {
     let Some(ends) = axis_guide_ends(anchor, horizontal, |p| proj.to_screen(plane.to_world(p)), proj.rect) else { return };
     painter.extend(crate::ui_kit::dashed_line(&ends, painter.clip_rect(), stroke, 6.0, 4.0));
     // Where it crosses the view, for checks: flat for a horizontal guide in a top view.

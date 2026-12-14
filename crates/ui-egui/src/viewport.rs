@@ -6808,7 +6808,8 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
         }
         Some(moved)
     };
-    // A sheet's own sketch edited here is the one sketch on the paper the page shows (#19046): its
+    // A sheet sketch edited here, a sheet's own or a drawing view's, is the one sketch on the paper
+    // the page shows (#19046): its
     // points and curves are picked below as a model sketch's are, and nothing of the model is.
     let paper = crate::sketch_view::sheet_edited_here(app);
     let sketches = if paper.is_some() {
@@ -7072,10 +7073,12 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
                     .map(|(a, b)| vec![vec![ss.plane.to_world(a), ss.plane.to_world(b)]])
                     .unwrap_or_default()
             } else if let crate::sketch_view::Solved::Sheet(record) = &ss.sketch {
-                // No model world holds a sheet's own sketch for the display cache to key by.
-                crate::sketch_display::sampled_once(&record.sketch, i, &ss.plane, proj, app.viewport.pixels_per_point()).parts
+                // No model world holds a sheet sketch for the display cache to key by. A drawing
+                // view's sketch is sampled where its view draws it on the paper.
+                let placed = |piece: cad_values::Seg2| ss.plane.placed(piece);
+                crate::sketch_display::sampled_once(&record.sketch, i, &ss.plane.plane, proj, app.viewport.pixels_per_point(), Some(&placed)).parts
             } else {
-                crate::sketch_display::curve_sample(app, sid, i, &ss.plane, proj).parts.clone()
+                crate::sketch_display::curve_sample(app, sid, i, &ss.plane.plane, proj).parts.clone()
             };
             for part in &parts {
                 let pts: Vec<(Pos2, Vec3)> = part.iter().filter_map(|q| proj.to_screen(*q).map(|sp| (sp, *q))).collect();
@@ -11327,7 +11330,7 @@ pub(crate) fn sketch_plane_cursor(app: &SolveApp, proj: &Proj, pos: Pos2) -> Opt
     let st = crate::open_meshing::shown_world(app);
     let ss = crate::sketch_view::edited(app, &st)?;
     let (o, d) = proj.ray(pos);
-    crate::sketch_cursor_readout::plane_point(&ss.plane, o, d)
+    crate::sketch_cursor_readout::plane_point(&ss.plane.plane, o, d).map(|p| ss.plane.to_sketch(p))
 }
 
 /// Point on the active sketch plane under the cursor (sketch coordinates), snapped to sketch
@@ -11351,7 +11354,8 @@ pub fn sketch_point_at(app: &SolveApp, proj: &Proj, pos: Pos2) -> Option<(Vec2, 
     if crate::drag_snap::suppressed() {
         return Some((lp, None));
     }
-    let (minor, fine) = solidcraft_engine::view::sketch_grid_step(app.cam.half_height());
+    // The grid of the view's zoom, in the sketch's own millimetres (a drawing view's are scaled on paper).
+    let (minor, fine) = solidcraft_engine::view::sketch_grid_step(ss.plane.sketch_length(app.cam.half_height()));
     if let Some(p) = crate::sketch_tools::refine_snap(app, proj, &ss.sketch, &ss.plane, lp) {
         return Some(p);
     }
