@@ -2028,7 +2028,7 @@ mod tests {
                 assert!(contrast_ratio(t.paper_ink, warm) >= contrast_ratio(t.paper_ink, white).max(4.5), "the ink");
                 for kind in PaperLine::ALL {
                     let colour = t.paper_lines[kind.index()];
-                    let (ratio, least) = (contrast_ratio(colour, warm), if kind.is_text() { 4.5 } else { 3.0 });
+                    let (ratio, least) = (contrast_ratio(colour, warm), if kind.is_text() { 4.5_f64 } else { 3.0 });
                     let on_white = contrast_ratio(colour, white);
                     assert!(ratio >= least.max(on_white), "dark {dark}, {mode:?}: {kind:?} {ratio:.2} < {least} or White's {on_white:.2}");
                 }
