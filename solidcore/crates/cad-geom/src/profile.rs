@@ -106,14 +106,29 @@ impl Similarity2 {
     /// [`Similarity2::new`] refuses them.
     #[must_use]
     pub fn then(&self, next: &Similarity2) -> Option<Similarity2> {
-        let _ = next;
-        None
+        Similarity2::new(
+            self.scale * next.scale,
+            self.angle + next.angle,
+            next.apply(self.shift),
+        )
     }
 
-    /// The similarity undone. `None` for now.
+    /// The similarity undone, in closed form: `q = s R(a) p + t` gives
+    /// `p = R(-a) q / s - R(-a) t / s`, so scale `1 / s`, turn `-a` and shift `-R(-a) t / s`, the
+    /// turn undone first as `Rigid2::inverse` does it. Built by [`Similarity2::new`], so it is a
+    /// similarity like any other.
+    ///
+    /// `None` unless the scale and its reciprocal are both normal numbers and the shift undone is
+    /// finite: a subnormal scale keeps too few digits for the map to be undone.
     #[must_use]
     pub fn inverse(&self) -> Option<Similarity2> {
-        None
+        let scale = 1.0 / self.scale;
+        if !(self.scale.is_normal() && scale.is_normal()) {
+            return None;
+        }
+        let back = Similarity2::new(scale, -self.angle, Vec2::ZERO)?;
+        let shift = -back.apply(self.shift);
+        shift.is_finite().then_some(Similarity2 { shift, ..back })
     }
 }
 
