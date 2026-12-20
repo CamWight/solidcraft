@@ -67,6 +67,19 @@ def call(method, params=None):
     while True:
         reply = json.loads(reader.readline())
         if reply.get("id") == next_id[0]:
+            # A request over the channel's 60 s keeps running: wait for its own reply (control.pending).
+            while reply.get("running"):
+                time.sleep(2)
+                next_id[0] += 1
+                sock.sendall((json.dumps({"id": next_id[0], "method": "control.pending", "params": {}}) + "\n").encode())
+                while True:
+                    p = json.loads(reader.readline())
+                    if p.get("id") == next_id[0]:
+                        break
+                pend = p.get("result") or {}
+                if pend.get("done"):
+                    reply = pend.get("reply") or {}
+                    print("WAITED", method, "past the 60 s timeout", flush=True)
             if "error" in reply:
                 print("ERROR", method, json.dumps(params)[:200], reply["error"], flush=True)
             return reply.get("result")

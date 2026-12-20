@@ -115,7 +115,7 @@ pub mod probe16 {
             set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("probe16"), ty: wgpu::QueryType::Timestamp, count: 2 * RING }),
             resolve: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("probe16 resolve"),
-                size: 16 * u64::from(RING),
+                size: 256 * u64::from(RING),
                 usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),
@@ -148,8 +148,8 @@ pub mod probe16 {
         let Some(stamps) = guard.as_ref() else { return };
         let Some(slot) = stamps.slots.get(i as usize) else { return };
         encoder.write_timestamp(&stamps.set, 2 * i + 1);
-        encoder.resolve_query_set(&stamps.set, 2 * i..2 * i + 2, &stamps.resolve, 16 * u64::from(i));
-        encoder.copy_buffer_to_buffer(&stamps.resolve, 16 * u64::from(i), &slot.buf, 0, 16);
+        encoder.resolve_query_set(&stamps.set, 2 * i..2 * i + 2, &stamps.resolve, 256 * u64::from(i)); // QUERY_RESOLVE_BUFFER_ALIGNMENT
+        encoder.copy_buffer_to_buffer(&stamps.resolve, 256 * u64::from(i), &slot.buf, 0, 16);
     }
 
     /// After the submit that carries them: every copied slot starts mapping.
