@@ -754,6 +754,7 @@ pub fn sheet_id(drawing: &Drawing, named: &str, cmd: &str) -> Result<u64> {
 /// them ([`last_box`]). What a dimension laid
 /// out alone keeps clear of, as on its sheet ([`ViewShape`]). None when it can't be read.
 pub(crate) fn view_shape_now(s: &Session, d: &Drawing, id: u64) -> Option<ShapeNow> {
+    let _measure = solidcraft_profile::span("measure", "view_shape_now");
     let (boundary, lines, centre_strokes) = drawn_now(s, d, id)?;
     let sheet = d.view(id)?.sheet;
     let boxes: Vec<(u64, Vec2, Option<Aabb2>)> = resolved_on(d, sheet)
@@ -5382,6 +5383,7 @@ pub(crate) fn designed(s: &Session) -> Session {
 /// Reads the dimensions and notes of `stale` (`Next::Dimensions`) on the first view that has any,
 /// through its frame.
 fn step_dimensions(s: &mut Session, d: &Drawing, on: &[(u64, DrawnView, Vec2)], state: &Arc<ModelState>, stale: Vec<Annotation>) {
+    let _measure = solidcraft_profile::span("measure", "step_dimensions");
     let (lettering, revision) = (Lettering::of(s, d), s.revision);
     let Some(view) = stale.first().map(Annotation::view) else { return };
     // Its copy evaluates the design, which only its job does: its job reads them again with its lines.

@@ -3485,6 +3485,7 @@ impl Session {
     /// when it changed (one undo step of the drawing, through `execute`; the design's other
     /// drawings shared).
     pub fn edit_drawing<T>(&mut self, cmd: &str, change: impl FnOnce(&mut solidcraft_doc::drawing::Drawing) -> Result<T>) -> Result<T> {
+        let _measure = solidcraft_profile::span("measure", "edit_drawing");
         let open = self.drawing(cmd)?;
         let mut d = (**open).clone();
         let out = change(&mut d)?;

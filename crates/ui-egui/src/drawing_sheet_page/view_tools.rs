@@ -251,6 +251,7 @@ pub(super) fn live_dimensions(drawing: &Drawing, items: &[(crate::dim_view::Drag
 /// Keeps `live` to the dimensions of `items` that `drawing`'s sheet drag by `way` lays out alone, each
 /// made ready once, and again once the session changes under the drag.
 fn sync_live(app: &SolveApp, drawing: &Drawing, live: &mut Vec<Live>, items: &[(crate::dim_view::Dragged, Vec2)], way: Vec2) {
+    let _measure = solidcraft_profile::span("measure", "sync_live");
     let revision = app.session.revision;
     let ids = live_dimensions(drawing, items, way);
     live.retain(|one| ids.contains(&one.id));

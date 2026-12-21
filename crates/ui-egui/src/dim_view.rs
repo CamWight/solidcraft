@@ -2000,6 +2000,7 @@ pub(crate) fn drag_finish(app: &mut SolveApp) {
 /// step, that step is no longer on top: this move is a step of its own, and the other command's
 /// stays.
 fn move_sheet_items(app: &mut SolveApp, drag: &mut Drag, to: Vec2, report: bool) -> bool {
+    let _measure = solidcraft_profile::span("measure", "move_sheet_items");
     // Where this move's steps fold to, keeping one step for the drag.
     let before = undo_top(app);
     let (design, keep) = drag.fold_point(app);

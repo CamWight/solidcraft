@@ -625,6 +625,7 @@ impl<'a> ViewSessions<'a> {
         records: &[(u64, u64)],
         read: impl Fn(&solidcraft_doc::Document, &solidcraft_doc::Model, &Drawing, &[u64]) -> solidcraft_doc::Result<Vec<T>>,
     ) -> solidcraft_doc::Result<Vec<T>> {
+        let _measure = solidcraft_profile::span("measure", "read_on");
         let mut states: BTreeMap<Choice, Vec<usize>> = BTreeMap::new();
         for (at, (_, view)) in records.iter().enumerate() {
             let choice = d.resolve_view(*view).map(|view| self.choice(&view)).unwrap_or_default();
@@ -803,6 +804,7 @@ pub fn shown_by(sessions: &mut ViewSessions, view: &ResolvedView) -> std::result
 /// Every body the design places, or why there's nothing to show: the assembly places more than a
 /// view walks, or it has no bodies.
 pub fn shown(s: &Session) -> std::result::Result<ShownSet, Unmeasured> {
+    let _measure = solidcraft_profile::span("measure", "shown");
     if !s.doc.placements_complete() {
         return Err(Unmeasured::PastWalkLimit);
     }
@@ -1318,6 +1320,7 @@ pub(crate) struct ViewOnSheet {
 /// ([`crate::drawing_scene::NO_PLACE`]). `points_at_model` says whether what asks does, as the
 /// sheet's rule reads it: a dimension always, a note when it has leaders.
 pub(crate) fn view_on_sheet(s: &Session, d: &Drawing, id: u64, points_at_model: bool, cmd: &str) -> std::result::Result<ViewOnSheet, &'static str> {
+    let _measure = solidcraft_profile::span("measure", "view_on_sheet");
     use crate::drawing_scene::{NO_PLACE, NOT_DRAWN, designed};
     let copy = (!s.pending_moves.is_empty()).then(|| designed(s));
     let s = copy.as_ref().unwrap_or(s);
@@ -1355,6 +1358,7 @@ pub fn on_sheet_from(sessions: &mut ViewSessions, drawing: &Drawing, id: u64, cm
 /// measured ([`measured`]), to, grown by its overlays' [`reach`], each made from `sessions`. What a
 /// view is placed by, and fitted to when it is made without a scale.
 pub fn drawn_box(sessions: &mut ViewSessions, view: &DrawnView, set: &ShownSet, extents: &Extents) -> Aabb2 {
+    let _measure = solidcraft_profile::span("measure", "drawn_box");
     let turned = view.drawn();
     let around = shows(set, &turned, extents, view.reference_shown_percent);
     let overlays = overlays(sessions, view, set);

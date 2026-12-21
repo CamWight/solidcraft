@@ -1116,6 +1116,7 @@ impl Ready {
     /// Dimension `id` of `d` read and placed, refused as `cmd` in the sheet's words when it isn't read
     /// or its view isn't drawn.
     fn of(s: &Session, d: &Drawing, id: u64, cmd: &'static str) -> Result<Ready> {
+        let _measure = solidcraft_profile::span("measure", "drag_ready");
         #[cfg(test)]
         drag_reads::count();
         let dimension = d.dimension(id).ok_or_else(|| no_dimension(cmd, id))?;
@@ -1439,6 +1440,7 @@ impl DimensionDrag {
 
     /// Dimension `id` of `d` (the drawing open, or a staged copy of it) made ready to drag, refused as `cmd`.
     pub(super) fn of(s: &Session, d: &Drawing, id: u64, cmd: &'static str) -> Result<DimensionDrag> {
+        let _measure = solidcraft_profile::span("measure", "drag_of");
         let ready = Ready::of(s, d, id, cmd)?;
         let (cap_mm, lettering) = (ready.text_height_mm, &ready.lettering);
         let text = set_dimension_text(&ready.read, ready.dimension.role, lettering, cap_mm);
@@ -1647,6 +1649,7 @@ struct OnSheet {
 /// ([`paper_group`]), all read in one pass and each view placed once. None when it isn't laid out
 /// (its view isn't drawn, it has no place, or its text waits for a font).
 fn snaps_on_sheet(s: &Session, d: &Drawing, dimension: &Dimension) -> Result<Option<OnSheet>> {
+    let _measure = solidcraft_profile::span("measure", "snaps_on_sheet");
     let sheet = d.view(dimension.view).map(|v| v.sheet);
     // A chain's and a baseline set's lines stand beside it too; an ordinate set's leaders run across.
     let lined =

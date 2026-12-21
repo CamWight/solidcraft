@@ -2635,6 +2635,7 @@ impl SolveApp {
     }
 
     fn command_completed_with_params(&mut self, id: &str, params: Option<&Value>, r: Result<Value, String>) -> Result<Value, String> {
+        let _measure = solidcraft_profile::span("measure", "command_completed");
         if id == "material.create"
             && let Some(name) = r.as_ref().ok().and_then(|v| v.get("name")).and_then(Value::as_str)
             && let Some(material) = self.session.doc.user_material(name).cloned()
