@@ -738,6 +738,7 @@ fn scene_for_frame(app: &mut SolveApp, sheet: u64) -> solidcraft_engine::Result<
 /// Draws the sheet of the drawing open, and says whether there was one to draw: without a drawing
 /// open the workspace shows its own message.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
+    let _measure = solidcraft_profile::span("measure", "sheet_page");
     app.drawing_workspace.page.shown = None;
     let Ok(drawing) = app.session.drawing(drawing_scene::CMD).cloned() else {
         if crate::drawing_workspace::placing_view(app) || crate::drawing_workspace::placing_break(app) {
@@ -843,6 +844,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let pen_scale = line_width_scale(page.line_width_scale);
     set_ideal_pen(ideal.then(|| true_size_now(app, ui.ctx()) * pen_scale));
     if let Some(marks) = &page.marks {
+        let _paint = solidcraft_profile::span("measure", "marks_paint");
         marks.paint(&painter, &at, visible, colours, ppp as f32, &page.pictures);
     }
     crate::scenario::publish_rect("sheet:paper", sheet_rect);
@@ -1739,6 +1741,7 @@ impl Marks {
     }
 
     fn for_sheet(scene: &Arc<Scene>, generation: u64, tolerance: f64, detail: bool, previous: Option<Self>) -> Self {
+        let _measure = solidcraft_profile::span("measure", "marks_for_sheet");
         let mut marks = Self::build(scene, generation, tolerance, detail, previous);
         marks.source = Some(Arc::clone(scene));
         marks
@@ -2479,6 +2482,7 @@ impl PictureTextures {
     /// Brings the textures up to `pictures`, the sheet's answer this frame: textures at most
     /// `max_side` pixels a side.
     fn sync(&mut self, ctx: &egui::Context, pictures: &[SheetPicture], max_side: usize) {
+        let _measure = solidcraft_profile::span("measure", "pictures_sync");
         self.pictures.retain(|source, _| pictures.iter().any(|p| p.source == *source));
         for p in pictures {
             if let Some(u) = self.pictures.get_mut(&p.source)

@@ -4560,6 +4560,7 @@ pub fn standing(s: &mut Session, d: &Drawing) -> Standing {
 /// Sheet `sheet` of the drawing open, as the provider last drew it: at once, as nothing is drawn
 /// here. The first call for a sheet gives its border, with every view out of date.
 pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
+    let _measure = solidcraft_profile::span("measure", "scene_extract");
     forget_closed(s);
     let d = s.drawing(CMD)?.clone();
     let state = s.world_state()?;
@@ -4859,6 +4860,7 @@ const PICTURE_STEP: std::time::Duration = std::time::Duration::from_millis(8);
 /// Text that waits for its font is no work for it: [`extract`] sets it, and its answer says so
 /// ([`SheetView::waiting_for_fonts`]).
 pub fn step(s: &mut Session) -> bool {
+    let _measure = solidcraft_profile::span("measure", "scene_step");
     let started = web_time::Instant::now();
     step_within(s, &mut || started.elapsed() >= PICTURE_STEP)
 }
@@ -5230,6 +5232,7 @@ pub(crate) mod copy_panics {
 /// drawing holds. One request per drawing: asking for that drawing again replaces its earlier
 /// request, without cancelling another visible drawing's work.
 pub fn begin(s: &mut Session) -> Option<Job> {
+    let _measure = solidcraft_profile::span("measure", "scene_begin");
     let (d, on, state) = drawable(s)?;
     match next(s, &d, &on, &state)? {
         Next::View(id, view) => {
@@ -5285,6 +5288,7 @@ fn job_for(s: &mut Session, d: &Arc<Drawing>, id: u64, view: DrawnView, state: A
 /// has changed since. Otherwise it is dropped and nothing changes, but for the bodies a view's job
 /// prepared, kept for the next view (`Cache::take_back`). Says whether it was taken.
 pub fn finish(s: &mut Session, done: Done) -> bool {
+    let _measure = solidcraft_profile::span("measure", "scene_finish");
     forget_closed(s);
     let drawing = match &done.0 {
         Worked::View(done) => done.ticket.drawing,
