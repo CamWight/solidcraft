@@ -103,6 +103,8 @@ sysinfo = { workspace = true }
 trash = "5.2.9"
 
 [dev-dependencies]
+# Random inputs for the property tests (kernel-solidcore takes it the same way).
+proptest = { version = "1", default-features = false, features = ["std"] }
 solidcraft-sketch = { workspace = true }
 solidcraft-testkit = { workspace = true }
 # Provenance tests sign with a software OpenPGP key, so they need no GnuPG or smartcard.

@@ -373,3 +373,42 @@ fn hostile_rich_text_is_set_or_refused() {
         }
     }
 }
+
+mod random {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn styled_run() -> impl Strategy<Value = Run<String>> {
+        let size = prop_oneof![Just(None), (1.0f64..12.0).prop_map(Some)];
+        let baseline = prop_oneof![3 => Just(Baseline::Normal), 1 => Just(Baseline::Super), 1 => Just(Baseline::Sub)];
+        ("[a-z ]{0,14}", any::<[bool; 3]>(), size, baseline).prop_map(|(text, [italic, underline, red], size_mm, baseline)| {
+            run(&text, RunStyle { italic, underline, baseline, size_mm, colour: red.then_some(RED), ..RunStyle::default() })
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
+
+        /// However it is styled, a wrapped text has no line past its width but one that is a single
+        /// word, keeps every letter in order, and stands at finite places, each run in its colour.
+        #[test]
+        fn a_wrapped_text_keeps_to_its_width(runs in proptest::collection::vec(styled_run(), 1..6), wrap in 4.0f64..120.0) {
+            let rich = Rich { paragraphs: vec![paragraph(runs)] };
+            let lines = rich_lines(&rich, None, Some(wrap), &TextStyle::default());
+            for (text, width) in &lines.lines {
+                prop_assert!(width.is_finite() && *width >= 0.0);
+                prop_assert!(*width <= wrap + 1e-6 || !text.trim().contains(' '), "{:?} is {} wide in {}", text, width, wrap);
+            }
+            let letters = |text: &str| text.chars().filter(|c| *c != ' ').collect::<String>();
+            prop_assert_eq!(lines.lines.iter().map(|(text, _)| letters(text)).collect::<String>(), letters(&rich.text()));
+            if let Some(set) = lines.set(AT, ANGLE).unwrap() {
+                prop_assert!(set.runs.iter().all(|r| r.origin.is_finite() && r.scale > 0.0 && (r.ink.is_none() || r.ink == Some(RED))));
+                prop_assert!(set.strokes.iter().all(|s| s.a.is_finite() && s.b.is_finite() && s.width > 0.0));
+                let red = |rich: &Rich<String>| rich.paragraphs[0].runs.iter().filter(|r| r.style.colour.is_some()).map(|r| letters(&r.content)).collect::<String>();
+                let drawn: String = set.runs.iter().filter(|r| r.ink.is_some()).map(|r| letters(&r.text)).collect();
+                prop_assert_eq!(drawn, red(&rich));
+            }
+        }
+    }
+}

@@ -98,7 +98,7 @@ mod tests {
     }
 
     /// Every colour of the palette comes back as itself; pure colours, black and the greys by their
-    /// short index; and a colour between is no farther from its index than from any other.
+    /// short index.
     #[test]
     fn a_colour_takes_its_nearest_index() {
         for index in 1..=LAST {
@@ -108,15 +108,19 @@ mod tests {
         let short = [[255, 0, 0], [255, 255, 0], [0, 255, 0], [0, 255, 255], [0, 0, 255], [255, 0, 255], [0, 0, 0], [128; 3], [192; 3]];
         assert_eq!(short.map(nearest_index), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!([[200, 16, 16], [254, 1, 0], [255, 255, 255], [10, 10, 10]].map(nearest_index), [12, 1, 9, 7]);
-        let far = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).map(|(a, b)| (i32::from(*a) - i32::from(b)).pow(2)).sum::<i32>();
-        for r in (0..=255).step_by(51) {
-            for g in (0..=255).step_by(51) {
-                for b in (0..=255).step_by(51) {
-                    let rgb = [r, g, b];
-                    let at = far(rgb, index_rgb(nearest_index(rgb)).unwrap());
-                    assert!((1..=LAST).all(|index| far(rgb, index_rgb(index).unwrap()) >= at), "{rgb:?}");
-                }
-            }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { failure_persistence: None, ..Default::default() })]
+
+        /// Any colour gets an index a DXF may hold, and none of the palette is nearer to it.
+        #[test]
+        fn no_other_index_is_nearer(rgb in proptest::prelude::any::<[u8; 3]>()) {
+            let far = |to: [u8; 3]| rgb.iter().zip(to).map(|(a, b)| (i32::from(*a) - i32::from(b)).pow(2)).sum::<i32>();
+            let index = nearest_index(rgb);
+            proptest::prop_assert!((1..=LAST).contains(&index));
+            let at = far(index_rgb(index).unwrap());
+            proptest::prop_assert!((1..=LAST).filter_map(index_rgb).all(|to| far(to) >= at), "{:?} went to {}", rgb, index);
         }
     }
 }

@@ -139,3 +139,90 @@ fn a_broken_content_is_refused() {
     let deep = r#"[{"runs":[{"content":{"text":"a"}}],"indent":9}]"#;
     assert_eq!(read(deep).unwrap(), Err("a paragraph is indented at most 8 steps".to_string()));
 }
+
+mod random {
+    use proptest::prelude::*;
+    use solidcraft_sketch::TextAlign;
+
+    use super::*;
+
+    fn part() -> impl Strategy<Value = Part> {
+        prop_oneof![
+            4 => "[ -~\u{e9}\u{5e9}\u{30c6}\u{1f600}\\t]{0,12}".prop_map(Part::Text),
+            1 => "[a-z_]{1,8}".prop_map(|key| Part::Field { source: Source::Sheet, key, format: Format::default() }),
+        ]
+    }
+
+    fn style() -> impl Strategy<Value = RunStyle> {
+        let baseline = prop_oneof![Just(Baseline::Normal), Just(Baseline::Super), Just(Baseline::Sub)];
+        let size = proptest::option::of(0.5f64..50.0);
+        (any::<[bool; 4]>(), baseline, proptest::option::of(any::<[u8; 3]>()), size).prop_map(
+            |([bold, italic, underline, strike], baseline, rgb, size_mm)| RunStyle {
+                bold,
+                italic,
+                underline,
+                strike,
+                baseline,
+                colour: rgb.map(Rgb),
+                size_mm,
+            },
+        )
+    }
+
+    fn paragraph() -> impl Strategy<Value = Paragraph<Part>> {
+        let align = proptest::option::of(prop_oneof![Just(TextAlign::Left), Just(TextAlign::Center), Just(TextAlign::Right)]);
+        let list = prop_oneof![Just(List::None), Just(List::Bullet), Just(List::Number), Just(List::Letter)];
+        // Half of them as nobody styled them, so unstyled and half-styled texts come up too.
+        let shape = prop_oneof![Just((None, List::None, 0u8, 1.0f64)), (align, list, 0u8..=8, 0.05f64..100.0)];
+        let run = (part(), prop_oneof![Just(RunStyle::default()), style()]).prop_map(|(content, style)| Run { content, style });
+        (proptest::collection::vec(run, 0..5), shape).prop_map(|(runs, (align, list, indent, line_spacing))| Paragraph {
+            runs,
+            align,
+            list,
+            indent,
+            line_spacing,
+        })
+    }
+
+    fn cases(cases: u32) -> ProptestConfig {
+        ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() }
+    }
+
+    proptest! {
+        #![proptest_config(cases(256))]
+
+        /// Any styled text within the rules is read back as it was saved, and saves the same again.
+        #[test]
+        fn what_is_saved_is_what_is_read(paragraphs in proptest::collection::vec(paragraph(), 0..5)) {
+            let made = RichContent::new(Rich { paragraphs });
+            prop_assert_eq!(made.check(), Ok(()));
+            let saved = serde_json::to_string(&made).unwrap();
+            let read: RichContent = serde_json::from_str(&saved).unwrap();
+            prop_assert_eq!(&read, &made, "{}", saved);
+            prop_assert_eq!(serde_json::to_string(&read).unwrap(), saved);
+        }
+
+        /// Plain content with breaks anywhere keeps its parts and its bytes.
+        #[test]
+        fn plain_content_keeps_its_bytes(parts in proptest::collection::vec(prop_oneof![part(), "[a\n ]{0,6}".prop_map(Part::Text)], 0..6)) {
+            let content = Content(parts);
+            let made = RichContent::plain(&content);
+            prop_assert_eq!(made.parts(), content.clone());
+            prop_assert_eq!(serde_json::to_string(&made).unwrap(), serde_json::to_string(&content).unwrap());
+        }
+
+        /// Whatever a file holds in a note's place is read or refused in words, never a panic.
+        #[test]
+        fn any_saved_text_is_read_or_refused(
+            text in "[\\[\\]{}\":,a-z0-9#. -]{0,60}",
+            key in "(runs|content|style|colour|size_mm|baseline|text|field|list|indent)",
+            value in "(null|true|-1|1e400|\"#12345\"|\"#\u{e9}\u{e9}\u{e9}\"|\\[\\]|\\{\\})",
+        ) {
+            for saved in [text.clone(), format!("[{{\"runs\":[{{\"content\":{{\"text\":\"a\"}},\"style\":{{\"{key}\":{value}}}}}]}}]"), format!("[{{\"{key}\":{value}}}]")] {
+                if let Ok(read) = serde_json::from_str::<RichContent>(&saved) {
+                    let _ = read.check();
+                }
+            }
+        }
+    }
+}
