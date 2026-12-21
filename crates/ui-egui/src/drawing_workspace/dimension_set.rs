@@ -684,7 +684,7 @@ mod tests {
     }
 
     /// Fuzz (#33833): any run of picks, some repeated and some past the cap, on a view turned any way:
-    /// a pick is taken unless it is already in the set or the set is full, a refused one changes
+    /// a pick is taken unless the set has a point at its place or is full, a refused one changes
     /// nothing, and the set never holds more than its origin and MAX_SET_TARGETS targets. The set's
     /// parameters, once it has enough targets for its kind, name every target and measure the way
     /// [`set_axis`] says on the view's own axes; with too few they say so.
@@ -708,9 +708,9 @@ mod tests {
             };
             let r = [1, 1_000, 1_000_000][rng.pick(3)];
             for _ in 0..rng.pick(MAX_SET_TARGETS + 8) {
-                let corner = json!({"probe": rng.pick(100)});
+                let corner = json!({"probe": draft.points.len()});
                 let at = Vec2::new(rng.whole(r), rng.whole(r));
-                let (before, twice) = (draft.points.len(), draft.points.iter().any(|p| p.corner == corner));
+                let (before, twice) = (draft.points.len(), draft.points.iter().any(|p| p.at == at));
                 match draft.add(Point { corner, at, tilted: None }) {
                     Ok(()) => assert!(!twice && before <= MAX_SET_TARGETS && draft.points.len() == before + 1, "case {case}: taken"),
                     Err(_) => assert!((twice || before > MAX_SET_TARGETS) && draft.points.len() == before, "case {case}: refused"),
