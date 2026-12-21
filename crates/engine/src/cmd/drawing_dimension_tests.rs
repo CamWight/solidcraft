@@ -1221,6 +1221,45 @@ fn a_sets_origin_is_made_from_a_target_or_moved_onto_a_corner() {
     assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
 }
 
+/// A click on a straight edge picks its end nearer the click (#33833), by the edges that meet at that
+/// end and no others, whichever end the body lists first: a set's origin and target picked near the
+/// two ends of one edge measure its whole length. A hole's rim has no ends to pick.
+#[test]
+fn a_click_on_an_edge_picks_the_corner_at_its_nearer_end() {
+    let (mut s, view) = front_view();
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 42, "base": [30, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    run(&mut s, "drawing.open", drawing);
+    // The box's middle (40, 15) is at (200, 150) on the sheet.
+    let on_sheet = |x: f64, z: f64| Vec2::new(160.0 + x, 135.0 + z);
+    let bottom = edge_index(&s, [0.0, 0.0, 0.0], [80.0, 0.0, 0.0]);
+    let side = edge_index(&s, [0.0, 0.0, 0.0], [0.0, 0.0, 30.0]);
+    let picked = |s: &Session, edge: usize, x: f64, z: f64| picked_corner(s, view, "Box", edge, &[], on_sheet(x, z)).unwrap();
+    let edges = |corner: &Value| corner["edges"].as_array().unwrap().iter().map(|e| e["index"].as_u64().unwrap()).collect::<BTreeSet<_>>();
+    // The three edges of the box that meet at the corner `at`.
+    let meeting = |s: &Session, at: [f64; 3]| {
+        let far = [[80.0 - at[0], at[1], at[2]], [at[0], 40.0 - at[1], at[2]], [at[0], at[1], 30.0 - at[2]]];
+        far.map(|end| edge_index(s, at, end) as u64).into_iter().collect::<BTreeSet<_>>()
+    };
+    // Each end, from beside it and from just its side of the edge's middle.
+    for (edge, x, z, corner) in [
+        (bottom, 2.0, 0.0, [0.0, 0.0, 0.0]),
+        (bottom, 39.0, 0.5, [0.0, 0.0, 0.0]),
+        (bottom, 41.0, 0.5, [80.0, 0.0, 0.0]),
+        (bottom, 78.0, 0.0, [80.0, 0.0, 0.0]),
+        (side, 0.0, 14.0, [0.0, 0.0, 0.0]),
+        (side, 0.0, 16.0, [0.0, 0.0, 30.0]),
+    ] {
+        assert_eq!(edges(&picked(&s, edge, x, z)), meeting(&s, corner), "clicked at ({x}, {z})");
+    }
+    let (left, right) = (picked(&s, bottom, 2.0, 0.0), picked(&s, bottom, 78.0, 0.0));
+    let set = add(&mut s, view, json!({"ordinate": {"origin": left, "targets": [right], "direction": "horizontal"}}));
+    assert_eq!(set["members"][0]["text"], "80.00", "{set}");
+
+    let rim = round_index(&s, [30.0, 0.0, 15.0], 3.0);
+    assert_eq!(picked_corner(&s, view, "Box", rim, &[], on_sheet(33.0, 15.0)), None, "a rim has no ends");
+}
 /// A corner 30 mm above the origin has a zero horizontal ordinate. On paper the origin's
 /// leader and 0 cover that distance, and the corner 80 mm along still gets its own leader.
 #[test]
