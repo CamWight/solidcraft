@@ -272,6 +272,7 @@ impl egui_wgpu::CallbackTrait for Draw {
         _egui_encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        let _measure = solidcraft_profile::span("measure", "gpu_picture_prepare");
         if resources.get::<Offscreen>().is_none() {
             let mut renderer = egui_wgpu::Renderer::new(device, FORMAT, self.options);
             let white = egui::ImageData::Color(Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::WHITE)));

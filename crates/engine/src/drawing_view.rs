@@ -1067,6 +1067,7 @@ enum SectionCut {
 /// many-body assemblies does not tessellate serially on one thread. Rigid placements of one
 /// definition share one lazy source mesh, so each definition is warmed once.
 fn warm_mesh_in_place(bodies: &[&ModelBody]) {
+    let _measure = solidcraft_profile::span("measure", "warm_mesh");
     let mut seen = HashSet::new();
     let cold: Vec<&ModelBody> = bodies
         .iter()
@@ -1090,6 +1091,7 @@ fn warm_mesh_in_place(bodies: &[&ModelBody]) {
 /// faces to cut, so they show whole, and so does a body whose cut fails: [`ShownSet::uncut`] says
 /// which. Each body keeps its place among the state's bodies, so picking a line still finds its part.
 fn sectioned(set: &ShownSet, cut: &Cut) -> std::result::Result<ShownSet, Unmeasured> {
+    let _measure = solidcraft_profile::span("measure", "sectioned");
     sectioned_reusing(set, cut, &[]).map(|(set, _)| set)
 }
 
@@ -1236,6 +1238,7 @@ fn sectioned_reusing(set: &ShownSet, cut: &Cut, earlier: &[EarlierCut]) -> std::
 /// of its model parts when it has any, as a reference part only shows around them, else of its
 /// reference parts.
 pub fn measure(shown: &ShownSet, basis: &Plane) -> std::result::Result<Extents, Unmeasured> {
+    let _measure = solidcraft_profile::span("measure", "measure");
     let has_model = shown.bodies.iter().any(|b| !b.reference);
     let bodies: Vec<&ModelBody> = shown.bodies.iter().filter(|b| !(has_model && b.reference)).filter_map(|b| shown.body(b)).collect();
     warm_mesh_in_place(&bodies);
@@ -1430,6 +1433,7 @@ pub(crate) fn unbroken_placement(view: &ResolvedView, measured: Measure, centre:
 /// space ([`Sheet::drawing_space`]), sides included, or lies over its title block, with where it
 /// sits: what a change of paper or block, or a move to another sheet, leaves outside. Nothing is moved.
 pub fn outside(s: &Session, drawing: &Drawing, views: &[u64], cmd: &str) -> Result<Vec<(u64, OnSheet)>> {
+    let _measure = solidcraft_profile::span("measure", "outside");
     let (mut out, mut sessions) = (Vec::new(), ViewSessions::new(s));
     for &id in views {
         let record = drawing.view(id).ok_or_else(|| bad(cmd, format!("no view {}", ids::encode(id))))?;

@@ -3798,9 +3798,17 @@ impl SectionCaches {
     }
 
     fn keep(&mut self, id: u64, mut section: SectionPrepared) {
-        let _ = self.remove(id);
-        section.prepared.rest();
+        {
+            let _free = solidcraft_profile::span("measure", "keep_free_same_view");
+            drop(self.remove(id));
+        }
+        {
+            let _rest = solidcraft_profile::span("measure", "keep_rest");
+            section.prepared.rest();
+        }
+        let count = solidcraft_profile::span("measure", "keep_count");
         let (bytes, lines) = section.prepared.retained_hlr();
+        drop(count);
         if bytes > PreparedBodies::KEPT_BYTES || lines > PreparedBodies::KEPT_LINES {
             return;
         }
@@ -3818,6 +3826,7 @@ impl SectionCaches {
                 bytes <= PreparedBodies::KEPT_BYTES && lines <= PreparedBodies::KEPT_LINES
             })
             .count();
+        let _free = solidcraft_profile::span("measure", "keep_free_old_sections").arg("from", self.recent.len()).arg("to", count);
         self.recent.truncate(count);
     }
 
@@ -4224,7 +4233,13 @@ impl Cache {
             stores.push(prepared);
         }
         let sources = self.views.values().map(|entry| entry.drawn.break_source_bytes()).fold(0usize, usize::saturating_add);
-        let held = stores.iter().flat_map(|store| KeptKind::ALL.map(|kind| store.kept_bytes(kind))).fold(sources, usize::saturating_add);
+        let kept_bytes = |store: &PreparedBodies, kind: KeptKind| {
+            let count = solidcraft_profile::span("measure", "within_count").arg("kind", format!("{kind:?}"));
+            let bytes = store.kept_bytes(kind);
+            let _count = count.arg("bytes", bytes);
+            bytes
+        };
+        let held = stores.iter().flat_map(|store| KeptKind::ALL.map(|kind| kept_bytes(store, kind))).fold(sources, usize::saturating_add);
         let mut over = held.saturating_sub(most);
         if over > 0 && sources > 0 {
             let mut views: Vec<_> = self.views.values_mut().collect();
@@ -4242,11 +4257,15 @@ impl Cache {
                 if over == 0 {
                     break;
                 }
-                let before = store.kept_bytes(kind);
+                let before = kept_bytes(store, kind);
+                let free =
+                    solidcraft_profile::span("measure", "within_shrink").arg("kind", format!("{kind:?}")).arg("before", before).arg("over", over);
                 store.shrink(kind, before.saturating_sub(over));
-                over = over.saturating_sub(before.saturating_sub(store.kept_bytes(kind)));
+                drop(free);
+                over = over.saturating_sub(before.saturating_sub(kept_bytes(store, kind)));
             }
         }
+        let _recount = solidcraft_profile::span("measure", "within_recount");
         self.section_prepared.recount();
     }
 
@@ -4580,6 +4599,7 @@ pub fn standing(s: &mut Session, d: &Drawing) -> Standing {
 /// Sheet `sheet` of the drawing open, as the provider last drew it: at once, as nothing is drawn
 /// here. The first call for a sheet gives its border, with every view out of date.
 pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
+    let _measure = solidcraft_profile::span("measure", "scene_extract");
     forget_closed(s);
     let d = s.drawing(CMD)?.clone();
     let state = s.world_state()?;
@@ -4879,6 +4899,7 @@ const PICTURE_STEP: std::time::Duration = std::time::Duration::from_millis(8);
 /// Text that waits for its font is no work for it: [`extract`] sets it, and its answer says so
 /// ([`SheetView::waiting_for_fonts`]).
 pub fn step(s: &mut Session) -> bool {
+    let _measure = solidcraft_profile::span("measure", "scene_step");
     let started = web_time::Instant::now();
     step_within(s, &mut || started.elapsed() >= PICTURE_STEP)
 }
@@ -5250,6 +5271,7 @@ pub(crate) mod copy_panics {
 /// drawing holds. One request per drawing: asking for that drawing again replaces its earlier
 /// request, without cancelling another visible drawing's work.
 pub fn begin(s: &mut Session) -> Option<Job> {
+    let _measure = solidcraft_profile::span("measure", "scene_begin");
     let (d, on, state) = drawable(s)?;
     match next(s, &d, &on, &state)? {
         Next::View(id, view) => {
@@ -5305,6 +5327,7 @@ fn job_for(s: &mut Session, d: &Arc<Drawing>, id: u64, view: DrawnView, state: A
 /// has changed since. Otherwise it is dropped and nothing changes, but for the bodies a view's job
 /// prepared, kept for the next view (`Cache::take_back`). Says whether it was taken.
 pub fn finish(s: &mut Session, done: Done) -> bool {
+    let _measure = solidcraft_profile::span("measure", "scene_finish");
     forget_closed(s);
     let drawing = match &done.0 {
         Worked::View(done) => done.ticket.drawing,
@@ -5335,6 +5358,7 @@ pub fn finish(s: &mut Session, done: Done) -> bool {
 /// and the view as it resolves.
 fn finish_view(s: &mut Session, done: ViewDone) -> bool {
     let ViewDone { ticket, drawn, shows, dimensions, lines, marks, shown, prepared, section_prepared } = done;
+    let check = solidcraft_profile::span("measure", "finish_check").arg("view", ticket.view);
     if s.drawing_scenes.requested != Some(ticket.request) {
         s.drawing_scenes.take_back(ticket.view, prepared, section_prepared);
         return false;
@@ -5354,30 +5378,42 @@ fn finish_view(s: &mut Session, done: ViewDone) -> bool {
         return false;
     };
     let centre_key = ViewCentreKey::of(&d, ticket.view);
+    drop(check);
     let cache = &mut s.drawing_scenes;
     if shown.is_some() {
+        let _free = solidcraft_profile::span("measure", "finish_free_shown");
         cache.shown = shown;
     }
     if prepared.is_some() {
+        let _free = solidcraft_profile::span("measure", "finish_free_prepared");
         cache.prepared = prepared;
     }
     if let Some(sp) = section_prepared {
+        let _keep = solidcraft_profile::span("measure", "finish_keep_section");
         cache.section_prepared.keep(ticket.view, *sp);
     }
     cache.serial = cache.serial.wrapping_add(1);
     let serial = cache.serial;
     // Its last pictures show, stale, until they are drawn again.
+    let free = solidcraft_profile::span("measure", "finish_free_entry");
     let pixels = cache.views.remove(&ticket.view).map(|e| e.pixels).unwrap_or_default();
+    drop(free);
     let entry = Entry { state: ticket.state.clone(), shows, view: ticket.resolved, drawn, marks, centre_key, serial, pixels, retold: false };
     cache.views.insert(ticket.view, entry);
+    let keep = solidcraft_profile::span("measure", "finish_keep_dimensions");
     cache.keep_dimensions(dimensions, lines, &ticket.state, serial, &ticket.lettering, ticket.revision, &d);
+    drop(keep);
+    let within = solidcraft_profile::span("measure", "finish_keep_within");
     // Include the new view's optional original strokes, also when it was the last view to draw
     // (a sheet with none waiting asks [`next`] nothing more).
     cache.keep_within(SHEET_KEPT_BYTES);
+    drop(within);
     #[cfg(test)]
     {
         cache.projections += 1;
     }
+    let _free = solidcraft_profile::span("measure", "finish_free_ticket");
+    drop((ticket.state, d));
     true
 }
 

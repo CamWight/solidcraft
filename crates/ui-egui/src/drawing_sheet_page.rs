@@ -739,6 +739,7 @@ fn scene_for_frame(app: &mut SolveApp, sheet: u64) -> solidcraft_engine::Result<
 /// Draws the sheet of the drawing open, and says whether there was one to draw: without a drawing
 /// open the workspace shows its own message.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
+    let _measure = solidcraft_profile::span("measure", "sheet_page");
     app.drawing_workspace.page.shown = None;
     let Ok(drawing) = app.session.drawing(drawing_scene::CMD).cloned() else {
         if crate::drawing_workspace::placing_view(app) || crate::drawing_workspace::placing_break(app) {
@@ -846,6 +847,13 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let pen_scale = line_width_scale(page.line_width_scale);
     set_ideal_pen(ideal.then(|| true_size_now(app, ui.ctx()) * pen_scale));
     if let Some(marks) = &page.marks {
+        let _paint = solidcraft_profile::span("measure", "marks_paint")
+            .arg("canvas", format!("{:?}", painter.clip_rect().size()))
+            .arg("ppp", ppp)
+            .arg("scale", at.scale)
+            .arg("live", live.len())
+            .arg("generation", marks.generation)
+            .arg("gpu", app.mesh_pictures.is_some());
         marks.paint_with(&painter, &at, visible, colours, ppp as f32, &page.pictures, &live, app.mesh_pictures.as_ref());
     }
     crate::scenario::publish_rect("sheet:paper", sheet_rect);
@@ -1489,6 +1497,23 @@ struct InkKey {
 const PHASE_STEPS: f32 = 1024.0;
 
 impl InkKey {
+    /// Which of its parts differ from `other`'s, for the timers: "same" when none does.
+    fn differs(&self, other: &InkKey) -> String {
+        let parts = [
+            ("only", self.only != other.only),
+            ("except", self.except != other.except),
+            ("scale", self.scale != other.scale),
+            ("colours", self.colours != other.colours),
+            ("ppp", self.ppp != other.ppp),
+            ("options", self.options != other.options),
+            ("tessellated", self.tessellated != other.tessellated),
+            ("phase", self.phase != other.phase),
+            ("pen", self.pen != other.pen),
+        ];
+        let names: Vec<&str> = parts.iter().filter(|(_, differ)| *differ).map(|(name, _)| *name).collect();
+        if names.is_empty() { "same".to_owned() } else { names.join(" ") }
+    }
+
     /// The key of the marks `only` picks less those of `except`, painted by `painter` at `at`'s scale
     /// in `colours`, kept as `kept_as` says.
     fn new(painter: &egui::Painter, at: &OnScreen, colours: [Color32; 5], ppp: f32, only: Option<Only<'_>>, except: &[u64], kept_as: KeptAs) -> Self {
@@ -1799,6 +1824,7 @@ impl Marks {
     }
 
     fn for_sheet(scene: &Arc<Scene>, generation: u64, tolerance: f64, detail: bool, previous: Option<Self>) -> Self {
+        let _measure = solidcraft_profile::span("measure", "marks_for_sheet");
         let mut marks = Self::build(scene, generation, tolerance, detail, previous);
         marks.source = Some(Arc::clone(scene));
         marks
@@ -1808,6 +1834,10 @@ impl Marks {
         let previous = previous.filter(|marks| marks.tolerance == tolerance && marks.detail == detail && marks.error.is_none());
         // Which groups draw what they drew before, and the sheet's ink kept for them then.
         let same = previous.as_ref().map(|marks| unchanged(marks, scene)).unwrap_or_default();
+        let _build = solidcraft_profile::span("measure", "marks_build")
+            .arg("groups", scene.groups.len())
+            .arg("had_marks", previous.is_some())
+            .arg("same", same.iter().filter(|same| **same).count());
         let (mut reuse, ink) = match previous {
             Some(marks) => (Some(marks.groups), marks.ink.into_inner().ok().flatten()),
             None => (None, None),
@@ -1835,6 +1865,7 @@ impl Marks {
                     // The runs of unchanged groups keep their meshes: an edit makes again only the runs it
                     // changed, not the whole sheet.
                     if tol == tolerance && same.contains(&true) {
+                        let _over = solidcraft_profile::span("measure", "marks_ink_over").arg("had_ink", ink.is_some());
                         let drew_the_same = |g: usize| same.get(g) == Some(&true);
                         marks.ink = std::sync::Mutex::new(ink.as_ref().and_then(|ink| marks.ink_over(ink, &ink.key, drew_the_same)));
                     }
@@ -1896,6 +1927,11 @@ impl Marks {
         // Ink that has only moved within a pixel is left to `paint_kept`: a GPU picture of it stays
         // while the sheet pans.
         let key = InkKey::new(painter, at, colours, ppp, None, except, KeptAs::Meshes);
+        let _find = solidcraft_profile::span("measure", "paint_find_ink")
+            .arg("ink", kept.as_ref().map_or_else(|| "none".to_owned(), |ink| ink.key.differs(&key)))
+            .arg("runs", kept.as_ref().map_or(0, |ink| ink.runs.len()))
+            .arg("runs_made", kept.as_ref().map_or(0, |ink| ink.runs.iter().filter(|run| run.made.is_some()).count()))
+            .arg("picture", kept.as_ref().is_some_and(|ink| ink.picture.is_some()));
         let only_moved = kept.as_ref().is_some_and(|ink| ink.key.moved_from(&key));
         if !only_moved && let Ok(mut before) = self.ink_before.lock() {
             reuse_kept(&mut kept, &mut before, &key);
@@ -1903,6 +1939,7 @@ impl Marks {
                 *kept = before.iter().rev().find_map(|ink| self.ink_over(ink, &key, |_| true));
             }
         }
+        drop(_find);
         self.paint_kept(&mut kept, painter, at, visible, colours, ppp, None, except, false, KeptAs::Meshes, gpu);
     }
 
@@ -1985,11 +2022,15 @@ impl Marks {
         if moving {
             painter.ctx().request_repaint_after(std::time::Duration::from_secs_f64(PHASE_REST));
         } else if kept.as_ref().is_none_or(|ink| ink.key != key) {
+            let _runs = solidcraft_profile::span("measure", "paint_new_runs");
             let runs = self.ink_runs(Vec::new(), at, ppp, only, except, skip_callouts);
             *kept = Some(KeptInk { runs, key, made_at: *at, meshes: Vec::new(), picture: None, moved: (origin, now), refused: false });
         }
         let Some(ink) = kept.as_mut() else { return };
-        compact(ink);
+        {
+            let _compact = solidcraft_profile::span("measure", "paint_compact");
+            compact(ink);
+        }
         // Whole physical pixels, so lines the tessellator put on pixels stay on them.
         let by = ((at.screen(Vec2::ZERO) - ink.made_at.screen(Vec2::ZERO)) * ppp).round() / ppp;
         let clip = painter.clip_rect().translate(-by);
@@ -2001,6 +2042,7 @@ impl Marks {
             ink.picture = None;
         }
         let shown = self.made_runs(ink, at.rect(&visible).translate(-by), clip, colours, ppp, options);
+        let _send = solidcraft_profile::span("measure", "paint_send_meshes");
         let painted = in_order(&ink.meshes, &shown);
         if by == egui::Vec2::ZERO {
             painter.extend(painted.cloned());
@@ -2030,6 +2072,21 @@ impl Marks {
         // One budget for every run this paint strokes, as `paint_some` has one for the whole sheet.
         let mut dash_budget = MAX_POINTS;
         let mut shown = Vec::new();
+        let is_kept = |run: &InkRun| run.made.as_ref().is_some_and(|made| made.clip == clip || made.clip.contains_rect(run.area));
+        let mut _made = solidcraft_profile::span("measure", "paint_made_runs");
+        if ink.runs.iter().any(|run| run.area.intersects(area) && !is_kept(run)) {
+            // By owner: marks kept, marks made again since they had no meshes, and since the clip changed.
+            let mut by_owner = std::collections::BTreeMap::<u64, [usize; 3]>::new();
+            for run in ink.runs.iter().filter(|run| run.area.intersects(area)) {
+                let as_what = if is_kept(run) { 0 } else { 1 + usize::from(run.made.is_some()) };
+                for (g, _) in &run.marks {
+                    if let Some(count) = self.groups.get(*g).and_then(|group| by_owner.entry(group.owner).or_default().get_mut(as_what)) {
+                        *count += 1;
+                    }
+                }
+            }
+            _made = _made.arg("owner_kept_new_reclipped", format!("{by_owner:?}")).arg("clip", format!("{clip:?}"));
+        }
         for run in &mut ink.runs {
             if !run.area.intersects(area) {
                 continue;
@@ -2037,9 +2094,13 @@ impl Marks {
             let made = match &run.made {
                 Some(made) if made.clip == clip || made.clip.contains_rect(run.area) => made.clone(),
                 _ => {
+                    let owner = run.marks.first().and_then(|(g, _)| self.groups.get(*g)).map_or(0, |group| group.owner);
+                    let stroke = solidcraft_profile::span("measure", "paint_stroke").arg("owner", owner).arg("marks", run.marks.len());
                     let (shapes, mesh) = self.shapes_of(&run.marks, &ink.made_at, ALL_PAPER, colours, hair, &mut dash_budget);
+                    drop(stroke);
                     let first = ink.meshes.len();
                     if tessellate {
+                        let _tessellate = solidcraft_profile::span("measure", "paint_tessellate").arg("owner", owner).arg("shapes", shapes.len());
                         ink.meshes.extend(tessellated(shapes, clip, ppp, options));
                     } else {
                         ink.meshes.extend(shapes);
@@ -2103,12 +2164,17 @@ impl Marks {
                         PictureTexture::Cpu(_) => None,
                     });
                     // The draw goes before the picture's mesh: the window prepares it first.
+                    let ask = solidcraft_profile::span("measure", "paint_gpu_picture")
+                        .arg("pixels", format!("{pixels:?}"))
+                        .arg("had_texture", slot.is_some());
                     let Some(draw) = maker.draw(&mut slot, meshes, origin, pixels, ppp) else { return false };
+                    drop(ask);
                     painter.add(draw);
                     let Some(picture) = slot else { return false };
                     PictureTexture::Gpu(picture)
                 }
                 None => {
+                    let _cpu = solidcraft_profile::span("measure", "paint_cpu_picture");
                     let image = egui::ColorImage::new(size, picture_of(meshes, origin, size, ppp));
                     PictureTexture::Cpu(painter.ctx().load_texture("sheet-drag-picture", image, egui::TextureOptions::NEAREST))
                 }
@@ -2743,6 +2809,7 @@ impl PictureTextures {
     /// Brings the textures up to `pictures`, the sheet's answer this frame: textures at most
     /// `max_side` pixels a side.
     fn sync(&mut self, ctx: &egui::Context, pictures: &[SheetPicture], max_side: usize) {
+        let _measure = solidcraft_profile::span("measure", "pictures_sync");
         self.pictures.retain(|source, _| pictures.iter().any(|p| p.source == *source));
         for p in pictures {
             if let Some(u) = self.pictures.get_mut(&p.source)

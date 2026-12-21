@@ -211,8 +211,15 @@ impl PreparedBodies {
 
     /// [`PreparedBodies::rest`], keeping the prepared bodies while they hold at most `most` bytes.
     fn rest_within(&mut self, most: usize) {
-        self.meshes = None;
-        if self.retained_body_bytes() > most {
+        {
+            let _free = solidcraft_profile::span("measure", "rest_free_meshes");
+            self.meshes = None;
+        }
+        let count = solidcraft_profile::span("measure", "rest_count");
+        let held = self.retained_body_bytes();
+        drop(count.arg("bytes", held).arg("bodies", self.defs.len()));
+        if held > most {
+            let _free = solidcraft_profile::span("measure", "rest_free_bodies");
             self.defs = Vec::new();
             // Edge flags can serve projections that outlive their expensive trim data.
             let mut left = most;
