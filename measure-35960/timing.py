@@ -300,6 +300,22 @@ try:
         shot(f"2-after-edit-{round_}")
         run("edit.undo", {})
         settle(120)
+    # A plain move of the section view on its sheet (the view's own drag sends a place change): its line is
+    # unchanged, so the scene's box for it is current, and any cut here is a re-measure the scene could answer.
+    insp = run("drawing.view.inspect", {"view": section}) or {}
+    centre = insp.get("centre_mm") or insp.get("place") or insp.get("at")
+    print("section inspect", json.dumps(insp)[:400], flush=True)
+    if isinstance(centre, list) and len(centre) >= 2:
+        run("diagnostics.profile", {"enabled": True, "reset": True})
+        t_move = time.perf_counter()
+        r = run("drawing.view.edit", {"view": section, "set": {"place": {"at": [centre[0] + 10.0, centre[1]]}}})
+        print(f"MOVEVIEW place edit in {time.perf_counter() - t_move:.3f} s; reply {json.dumps(r)[:200]}", flush=True)
+        trace = (out / f"{tag}-trace-moveview.json").resolve()
+        rep = run("diagnostics.profile", {"enabled": False, "top": 30, "trace": str(trace)}) or {}
+        for row in rep.get("rows") or rep.get("spans") or []:
+            print("  MOVEVIEW SPAN", json.dumps(row)[:260], flush=True)
+    else:
+        print("MOVEVIEW skipped: no centre in the inspect reply", flush=True)
     print("RESULT DONE", flush=True)
 finally:
     try:
