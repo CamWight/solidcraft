@@ -132,7 +132,7 @@ impl Draft {
 
     /// Takes `point` into the set, or says why not.
     fn add(&mut self, point: Point) -> Result<(), String> {
-        if self.points.iter().any(|p| p.corner == point.corner) {
+        if already_in(self.points.iter().map(|p| p.at), point.at) {
             return Err(tr!("ui.drawing_set_tool.twice").to_owned());
         }
         // The origin and MAX_SET_TARGETS targets are in: one more is past the engine's cap.
@@ -241,8 +241,7 @@ pub(crate) fn drop_last(app: &mut SolveApp) -> bool {
 /// and the picks stay. Whether it was added.
 fn place(app: &mut SolveApp, draft: &Draft, at: Option<Vec2>) -> bool {
     match draft.params(at) {
-        // `run` puts a refusal's reason in the status bar itself.
-        Ok(params) => app.run(COMMAND, params).is_ok(),
+        Ok(params) => run_or_say_why(app, COMMAND, params),
         Err(why) => {
             app.set_status(why, true);
             false
@@ -364,8 +363,12 @@ fn mark(painter: &egui::Painter, at: OnScreen, points: impl Iterator<Item = Vec2
     }
 }
 
-/// Two points of a set drawn nearer than this on paper read the same distance: the second adds nothing.
-const SAME_POINT_MM: f64 = 1e-6;
+/// Whether a set with `points` on the sheet already has the one drawn at `new`: two drawn at one place
+/// read the same distance, so the second adds nothing.
+fn already_in(mut points: impl Iterator<Item = Vec2>, new: Vec2) -> bool {
+    const SAME_PLACE_MM: f64 = 1e-6;
+    points.any(|p| p.dist(new) < SAME_PLACE_MM)
+}
 
 /// The placed set whose options are open, its points read as of one revision of the design.
 pub(super) struct Placed {
@@ -390,7 +393,8 @@ pub(super) fn placed(app: &mut SolveApp, id: u64) -> Option<Placed> {
     }
     let view = app.session.drawing("drawing.inspect").ok()?.dimension(id).filter(|d| d.kind.set().is_some())?.view;
     let points = drawing_set_points(&app.session, id)?;
-    let read = app.run("drawing.dimension.inspect", json!({"dimension": ids::encode(id)})).unwrap_or_default();
+    // Past `run`, which refuses every command while a file is being saved: this one only reads.
+    let read = app.session.execute("drawing.dimension.inspect", &json!({"dimension": ids::encode(id)})).unwrap_or_default();
     let numbers = read["members"].as_array().into_iter().flatten().map(|m| m["text"].as_str().unwrap_or_default().to_owned()).collect();
     Some(Placed { dimension: id, revision: app.session.revision, view, points, numbers, adding: was.is_some_and(|set| set.adding) })
 }
@@ -439,10 +443,22 @@ impl Placed {
     }
 }
 
-/// Changes set `id`'s points as `set` says, in one undo step; `run` puts a refusal's reason in the
-/// status bar itself.
+/// Changes set `id`'s points as `set` says, in one undo step, or says why not.
 pub(super) fn change(app: &mut SolveApp, id: u64, set: Value) {
-    drop(app.run("drawing.dimension.edit", json!({"dimension": ids::encode(id), "set": set})));
+    run_or_say_why(app, "drawing.dimension.edit", json!({"dimension": ids::encode(id), "set": set}));
+}
+
+/// Runs `command` and says whether it ran. `run` puts the engine's refusal in the status bar itself; one
+/// it makes before the command runs, as while a file is being saved, is put there here.
+fn run_or_say_why(app: &mut SolveApp, command: &str, params: Value) -> bool {
+    let said = app.notice_frame.status_revision;
+    let ran = app.run(command, params);
+    if let Err(why) = &ran
+        && app.notice_frame.status_revision == said
+    {
+        app.set_status(why.as_str(), true);
+    }
+    ran.is_ok()
 }
 
 /// The placed set that clicks on the sheet add points to: its options are open, with Add Points on.
@@ -451,9 +467,11 @@ pub(crate) fn adding(app: &SolveApp) -> Option<u64> {
     (app.drawing_workspace.options == Some(Tool::Dimension(Some(set.dimension)))).then_some(set.dimension)
 }
 
-/// Opens set `id`'s options with Add Points on: the right-click menu's Add Points.
+/// Opens set `id`'s options with Add Points on: the right-click menu's Add Points. They close, and Add
+/// Points ends, when the set is no longer selected, as the options its selection opens do.
 pub(crate) fn start_adding(app: &mut SolveApp, id: u64) {
     super::edit_object(app, "dimension", id);
+    app.drawing_workspace.shown_for = Some(id);
     app.drawing_workspace.placed_set = placed(app, id).map(|set| Placed { adding: true, ..set });
 }
 
@@ -482,7 +500,7 @@ pub(crate) fn add_on_sheet(
     // Another sheet than the set's has none of its lines.
     if objects.iter().any(|o| o.kind == ObjectKind::View && o.object == set.view) {
         match clicked.then(|| clicked_point(app, sheet, point, band, Some(set.view))).flatten() {
-            Some(Ok((.., new))) if set.points.iter().filter_map(|p| p.at).any(|p| p.dist(new.at) < SAME_POINT_MM) => {
+            Some(Ok((.., new))) if already_in(set.points.iter().filter_map(|p| p.at), new.at) => {
                 app.set_status(tr!("ui.drawing_set_tool.twice"), true);
             }
             Some(Ok((.., new))) => change(app, set.dimension, json!({"targets": {"add": [new.corner]}})),
@@ -502,6 +520,12 @@ pub(crate) fn add_on_sheet(
 #[cfg(test)]
 pub(crate) fn counts(app: &SolveApp) -> (usize, usize) {
     app.drawing_workspace.dimension_set.as_ref().map_or((0, 0), |d| (d.points.len(), d.laid_out))
+}
+
+/// Which points of the set whose options are open are still there, its origin first, for tests.
+#[cfg(test)]
+pub(crate) fn found(app: &SolveApp) -> Vec<bool> {
+    app.drawing_workspace.placed_set.as_ref().map_or_else(Vec::new, |set| set.points.iter().map(|p| p.found).collect())
 }
 
 #[cfg(test)]
@@ -593,6 +617,7 @@ mod tests {
         for i in 0..=MAX_SET_TARGETS {
             assert_eq!(draft.add(point(i)), Ok(()), "pick {i}");
         }
+        assert_eq!(draft.add(point(3)), Err(tr!("ui.drawing_set_tool.twice").to_owned()), "a point drawn where one is");
         let why = draft.add(point(MAX_SET_TARGETS + 1)).unwrap_err();
         assert!(why.contains(&MAX_SET_TARGETS.to_string()), "{why}");
         assert_eq!(draft.points.len(), MAX_SET_TARGETS + 1, "the set keeps its origin and {MAX_SET_TARGETS} targets");

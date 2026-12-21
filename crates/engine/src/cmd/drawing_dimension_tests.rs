@@ -1299,6 +1299,128 @@ fn a_set_that_cant_be_measured_is_mended_a_target_at_a_time() {
     }
 }
 
+/// A set that is lost and, without the lost point, can't be measured either is still mended a target at
+/// a time (#33833): a lost target with another moved before the origin, and a lost origin another
+/// target has taken the place of. Its fewest targets stay, with the reason.
+#[test]
+fn a_lost_target_is_removed_from_a_set_that_cant_be_measured_without_it() {
+    let (mut s, view) = front_view();
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    run(&mut s, "drawing.close", json!({}));
+    for x in [20, 30, 45, 60, 70] {
+        let cut =
+            json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": format!("H{x}")});
+        run(&mut s, "solid.cylinder", cut);
+    }
+    run(&mut s, "drawing.open", drawing.clone());
+    let hole = |x: f64| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, 15.0], 3.0)}});
+    let baseline = |origin: f64, targets: &[f64]| {
+        let targets: Vec<Value> = targets.iter().map(|x| hole(*x)).collect();
+        json!({"baseline": {"origin": hole(origin), "targets": targets, "direction": "horizontal"}})
+    };
+    let (moved, lost_origin) = (baseline(20.0, &[30.0, 45.0, 60.0, 70.0]), baseline(30.0, &[45.0, 60.0, 70.0]));
+    let moved = add(&mut s, view, moved)["dimension"].clone();
+    let lost_origin = add(&mut s, view, lost_origin)["dimension"].clone();
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "timeline.delete", json!({"feature": "H30"}));
+    run(&mut s, "timeline.edit", json!({"feature": "H45", "set": {"base": [10, -1, 15]}}));
+    run(&mut s, "drawing.open", drawing);
+    let status = |s: &mut Session, id: &Value| run(s, INSPECT, json!({"dimension": id}))["status"].clone();
+    assert_eq!((status(&mut s, &moved), status(&mut s, &lost_origin)), (json!("lost"), json!("lost")));
+
+    // The hole that is gone, then the one now before the origin.
+    for left in ["unmeasurable", "ok"] {
+        edit(&mut s, &moved, json!({"targets": {"remove": [0]}}));
+        assert_eq!(status(&mut s, &moved), left);
+    }
+    let e = s.execute(EDIT, &json!({"dimension": moved, "set": {"targets": {"remove": [0]}}})).err().map(|e| e.to_string()).unwrap();
+    assert!(e.contains("2 to 64 targets"), "{e}");
+
+    // The hole at 60 made the origin: the lost one takes its place among the targets, and goes.
+    edit(&mut s, &lost_origin, json!({"origin": {"target": 1}}));
+    assert_eq!(status(&mut s, &lost_origin), "lost");
+    edit(&mut s, &lost_origin, json!({"targets": {"remove": [1]}}));
+    assert_eq!(status(&mut s, &lost_origin), "unmeasurable", "the holes at 10 and 70 are either side of it");
+}
+
+/// An ordinate set along a tilted direction keeps which way its numbers grow through every edit of its
+/// points (#33833), as a horizontal one does: a point before the origin reads negative and the others
+/// keep their signs. With every point on one side they all read positive.
+#[test]
+fn a_tilted_ordinate_sets_numbers_keep_their_signs_when_it_is_edited() {
+    let (mut s, view) = front_view();
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    run(&mut s, "drawing.close", json!({}));
+    for x in [10, 30, 60] {
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    }
+    run(&mut s, "drawing.open", drawing);
+    let hole = |x: f64| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, 15.0], 3.0)}});
+    let (h10, h30, h60) = (hole(10.0), hole(30.0), hole(60.0));
+    // Along (3, 4): a hole d further along the box reads 0.6 d.
+    let kind = json!({"ordinate": {"origin": h30, "targets": [h60], "direction": {"along": [3, 4]}}});
+    let id = add(&mut s, view, kind)["dimension"].clone();
+    let number = ids::decode(id.as_str().unwrap()).unwrap();
+    let read = |s: &mut Session| {
+        let reply = run(s, INSPECT, json!({"dimension": id}));
+        let mut listed: Vec<f64> = reply["members"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().parse().unwrap()).collect();
+        listed.sort_by(f64::total_cmp);
+        listed
+    };
+    // The number of the first target drawn `x` along the box, whose left end is at 160 on the sheet.
+    let target_at = |s: &Session, x: f64| {
+        set_points(s, number).unwrap().iter().skip(1).position(|p| p.at.is_some_and(|at| (at.x - 160.0 - x).abs() < 1e-6)).unwrap()
+    };
+    assert_eq!(read(&mut s), [18.0]);
+    let steps = s.undo.len();
+    edit(&mut s, &id, json!({"targets": {"add": [h10]}}));
+    assert_eq!(read(&mut s), [-12.0, 18.0], "the hole at 10 is before the origin");
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    // The origin moved onto the hole at 10, then the one at 30 made the origin again.
+    edit(&mut s, &id, json!({"targets": {"add": [h30]}}));
+    edit(&mut s, &id, json!({"origin": h10}));
+    assert_eq!(read(&mut s), [0.0, 12.0, 30.0]);
+    let at_30 = target_at(&s, 30.0);
+    edit(&mut s, &id, json!({"origin": {"target": at_30}}));
+    assert_eq!(read(&mut s), [-12.0, -12.0, 18.0]);
+    let at_60 = target_at(&s, 60.0);
+    edit(&mut s, &id, json!({"targets": {"remove": [at_60]}}));
+    assert_eq!(read(&mut s), [12.0, 12.0], "every point on one side: a positive set");
+}
+
+/// Two targets of a set on a broken view that a model edit moved into the removed span are taken out one
+/// at a time (#33833), the first while the second is still in it. Adding one there is refused.
+#[test]
+fn a_sets_targets_in_a_removed_break_span_are_removed_one_at_a_time() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 200, "width": 40, "height": 30, "body_name": "Box"}));
+    for (name, x) in [("A", 20), ("B", 40), ("C", 180)] {
+        let cut = json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": name});
+        run(&mut s, "solid.cylinder", cut);
+    }
+    let (mut s, view) = drawn_from_the_front(s);
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    let hole = |s: &Session, x: f64| json!({"centre": {"body": "Box", "index": round_index(s, [x, 0.0, 15.0], 3.0)}});
+    let targets = [hole(&s, 20.0), hole(&s, 40.0), hole(&s, 180.0)];
+    let kind = json!({"ordinate": {"origin": [0, 0, 0], "targets": targets, "direction": "horizontal"}});
+    let id = add(&mut s, view, kind)["dimension"].clone();
+    let angle = -std::f64::consts::FRAC_PI_2;
+    let cut = json!({"view": ids::encode(view), "angle_rad": angle, "breaks": [{"start": 60.0, "end": 140.0, "gap_mm": 5.0}]});
+    run(&mut s, "drawing.view.break", cut);
+    run(&mut s, "drawing.close", json!({}));
+    for (name, x) in [("A", 80), ("B", 100)] {
+        run(&mut s, "timeline.edit", json!({"feature": name, "set": {"base": [x, -1, 15]}}));
+    }
+    run(&mut s, "drawing.open", drawing);
+    for left in [2, 1] {
+        edit(&mut s, &id, json!({"targets": {"remove": [0]}}));
+        assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["members"].as_array().unwrap().len(), left);
+    }
+    let back = json!({"dimension": id, "set": {"targets": {"add": [hole(&s, 80.0)]}}});
+    let e = s.execute(EDIT, &back).err().map(|e| e.to_string()).unwrap();
+    assert!(e.contains("anchor inside a removed break span"), "{e}");
+}
+
 /// A click on a straight edge picks its end nearer the click (#33833), by the edges that meet at that
 /// end and no others, whichever end the body lists first: a set's origin and target picked near the
 /// two ends of one edge measure its whole length. Each pick is marked on its corner. A hole's rim gives

@@ -742,7 +742,8 @@ pub struct DimensionSet {
     #[schemars(with = "Point2")]
     pub line_through_mm: Option<Point2>,
     /// A set's targets: some taken out by number, then some added after the rest. It stays the
-    /// one dimension.
+    /// one dimension. An ordinate set along a direction keeps the way its numbers grow, here and with
+    /// `origin`: one of its targets goes last when that takes it.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     pub targets: Option<TargetsSet>,
     /// A set's origin: one of its targets, whose place the old origin takes, or a corner it moves

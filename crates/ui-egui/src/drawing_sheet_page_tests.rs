@@ -2138,12 +2138,13 @@ fn a_placed_sets_points_are_added_removed_and_its_origin_changed_in_its_options(
     let scene = h.app.run("drawing.scene", json!({"sheet": "Sheet 1"})).unwrap();
     let view = scene["objects"].as_array().unwrap().iter().find(|o| o["object"] == right).unwrap()["bounds_mm"].clone();
     let middle = (view["min"][0].as_f64().unwrap() + view["max"][0].as_f64().unwrap()) as f32 / 2.0;
-    for (x, y, what) in [(157.0, 180.0, "the same hole"), (middle, 175.0, "another view")] {
+    for (x, y, why) in [(157.0, 180.0, tr!("ui.drawing_set_tool.twice")), (middle, 175.0, tr!("ui.drawing_set_tool.other_view"))] {
         h.app.status = None;
         click_paper(&mut h, x, y);
         h.frames(2);
-        assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| *error && !text.is_empty()), "{what}: it says why");
-        assert_eq!((h.app.session.undo.len(), adding(&h.app)), (steps + 1, Some(set)), "{what}: nothing changed");
+        let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+        assert_eq!(status, Some((why.to_owned(), true)));
+        assert_eq!((h.app.session.undo.len(), adding(&h.app)), (steps + 1, Some(set)), "{why}: nothing changed");
     }
     h.step(&json!({"key": "Escape"})).unwrap();
     h.frames(2);
@@ -2168,8 +2169,20 @@ fn a_placed_sets_points_are_added_removed_and_its_origin_changed_in_its_options(
     h.app.status = None;
     h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
     h.frames(3);
-    assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| *error && !text.is_empty()), "the last target: it says why");
+    let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+    assert!(status.as_ref().is_some_and(|(text, error)| *error && text.contains("1 to 64 targets")), "the last target: {status:?}");
     assert_eq!((set_reads(&mut h, set), h.app.session.undo.len()), (vec!["30.00".to_owned()], steps), "and stays");
+    let told: u32 = h.app.messages.iter().filter(|m| m.text.contains("1 to 64 targets")).map(|m| m.count).sum();
+    assert_eq!(told, 1, "said once");
+
+    // While a file dialog is open every command waits: the bin says so, not nothing.
+    h.app.services.pick_open = Some(Box::new(|_| Box::pin(std::future::pending())));
+    h.app.pick_open(|_, _| {});
+    h.app.status = None;
+    h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
+    h.frames(3);
+    let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+    assert!(status.as_ref().is_some_and(|(text, error)| *error && text.contains("a file operation is in progress")), "{status:?}");
 }
 
 /// While Add Points is on (#33833), Esc, a right-click and Backspace leave the drawing as it was, and
@@ -2197,6 +2210,48 @@ fn leaving_add_points_changes_nothing() {
     }
 }
 
+/// A set's point whose hole is gone says so in its row (#33833): it can't be made the origin, and its bin
+/// takes it out, after which the rest read again.
+#[test]
+fn a_sets_lost_point_says_so_and_is_removed_by_its_bin() {
+    use crate::drawing_workspace::dimension_set::found;
+    let (mut h, set) = placed_set();
+    h.app.run("select.clear", json!({})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.app.run("timeline.delete", json!({"feature": "H50"})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    let drawing = h.app.session.open_drawing.unwrap();
+    h.app.run("select.set", json!({"items": [solidcraft_engine::Sel::Drawing { drawing, object: set }]})).unwrap();
+    h.frames(4);
+    assert_eq!(found(&h.app), [true, true, false], "the hole at 50 is gone");
+    let steps = h.app.session.undo.len();
+    h.step(&json!({"click": {"handle": "drawing:set:make_origin:2"}})).unwrap();
+    h.frames(3);
+    assert_eq!(h.app.session.undo.len(), steps, "a lost point is no origin");
+    h.step(&json!({"click": {"handle": "drawing:set:remove:2"}})).unwrap();
+    h.frames(3);
+    assert_eq!((found(&h.app), set_reads(&mut h, set)), (vec![true, true], vec!["20.00".to_owned()]));
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+}
+
+/// Add Points turned on from the right-click menu (#33833) ends when another sheet is opened, as the
+/// options do: clicks there select as they always do.
+#[test]
+fn add_points_from_the_menu_ends_on_another_sheet() {
+    use crate::drawing_workspace::dimension_set::{adding, start_adding};
+    let (mut h, set) = placed_set();
+    start_adding(&mut h.app, set);
+    h.frames(3);
+    assert_eq!(adding(&h.app), Some(set));
+    let drawing = h.app.session.open_drawing.unwrap();
+    let added = h.app.run("drawing.sheet.add", json!({"name": "Other sheet"})).unwrap();
+    let other = solidcraft_engine::doc::ids::decode(added["sheet"].as_str().unwrap()).unwrap();
+    crate::sheet_views::open_in(&mut h.app, drawing, other, false).unwrap();
+    h.frames(4);
+    assert_eq!((active_sheet(&h.app), adding(&h.app)), (Some(other), None));
+}
+
 /// A set's right-click menu opens its options and Add Points (#33833): it has no text to edit.
 #[test]
 fn a_sets_menu_edits_it_and_adds_points() {
@@ -2211,6 +2266,13 @@ fn a_sets_menu_edits_it_and_adds_points() {
     let menu = crate::context_menu::describe(&h.app);
     let labels: Vec<&str> = menu["items"].as_array().into_iter().flatten().filter_map(|item| item["label"].as_str()).take(3).collect();
     assert_eq!(labels, ["Edit Dimension", "Add Points", "Delete"]);
+    crate::drawing_workspace::close_panel(&mut h.app);
+    crate::context_menu::pick(&mut h.app, "Edit Dimension").unwrap();
+    h.frames(3);
+    assert!(!crate::drawing_workspace::dimension_set::found(&h.app).is_empty(), "Edit Dimension opens its options");
+    assert!(crate::drawing_workspace::dimension_set::adding(&h.app).is_none());
+    h.step(&json!({"click": at, "button": "right"})).unwrap();
+    h.frames(3);
     crate::context_menu::pick(&mut h.app, "Add Points").unwrap();
     h.frames(3);
     assert_eq!(crate::drawing_workspace::dimension_set::adding(&h.app), Some(set));

@@ -18,7 +18,7 @@ use solidcraft_doc::drawing::dimension::{
 use solidcraft_doc::drawing::flat_ref::{FlatFeatures, FlatKind, FlatRef};
 use solidcraft_doc::drawing::length_format::LengthFormat;
 use solidcraft_doc::drawing::line_maths::LineCoords;
-use solidcraft_doc::drawing::measure::{LinearDirection, Reading, SilhouetteSide};
+use solidcraft_doc::drawing::measure::{LinearDirection, Reading, SilhouetteSide, last_to_keep_way};
 use solidcraft_doc::drawing::{ByNumber, Drawing, kept_by_number};
 use solidcraft_doc::ids;
 use solidcraft_geom::Aabb2;
@@ -750,7 +750,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     // A set's origin (#33833) is its own edit, so a target's number is its number in the set as it is.
-    let (origin, targets) = match &set.origin {
+    let (origin, mut targets) = match &set.origin {
         None => (None, targets),
         Some(_) if set.targets.is_some() => return Err(bad(EDIT, "`origin` and `targets` are separate edits")),
         Some(given) => {
@@ -766,32 +766,51 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let view = drawing.dimension(id).ok_or_else(|| no_dimension(EDIT, id))?.view;
     let broken = drawing.view(view).is_some_and(|view| view.breaks.is_some());
     let members = targets.is_some() || origin.is_some();
+    // Taking targets out of a set that is lost, can't be measured or has a point in a removed break span
+    // mends it a target at a time: what is wrong with those that stay doesn't hold it up (#33833).
+    let mut mends = false;
     if members || drag.is_some() || broken {
         let mut staged = Drawing::clone(s.drawing(EDIT)?);
         change(&mut staged, id, set, Members { origin: origin.clone(), targets: targets.clone() }, None, tolerance.clone())?;
         if members {
-            // Taking targets out attaches the set to nothing new, and one that can't be measured now is
-            // mended a target at a time: what is wrong with those that stay doesn't hold it up (#33833).
             let only_fewer = origin.is_none() && set.targets.as_ref().is_some_and(|targets| targets.add.is_empty());
             let dimension = staged.dimension(id).ok_or_else(|| no_dimension(EDIT, id))?;
+            // Taking targets out attaches the set to nothing new.
             if !only_fewer {
                 check_drawn(s, &staged, dimension.view, dimension.kind.references(), EDIT)?;
             }
-            let unmeasurable = |d: &Drawing| -> Result<Option<String>> {
+            let read = |d: &Drawing| -> Result<Resolved> {
                 let read = crate::drawing_view::ViewSessions::new(s)
                     .read_on(d, &[(id, view)], solidcraft_doc::Document::resolve_dimensions)
                     .map_err(|e| bad(EDIT, e.to_string()))?;
-                Ok(read.into_iter().next().and_then(|r| if let Status::Unmeasurable(why) = r.status { Some(why) } else { None }))
+                read.into_iter().next().ok_or_else(|| no_dimension(EDIT, id))
             };
-            if let Some(why) = unmeasurable(&staged)?
-                && !(only_fewer && unmeasurable(s.drawing(EDIT)?)?.is_some())
+            let drawing = s.drawing(EDIT)?;
+            let (was, now) = (read(drawing)?, read(&staged)?);
+            mends = only_fewer
+                && (was.status != Status::Ok
+                    || drawing.dimension(id).is_some_and(|d| super::drawing_break::check_dimension_anchors(drawing, d, &was, EDIT).is_err()));
+            if let Status::Unmeasurable(why) = &now.status
+                && !mends
             {
-                return Err(bad(EDIT, why));
+                return Err(bad(EDIT, why.clone()));
+            }
+            // The numbers of an ordinate set along a direction keep their signs: one of its targets may
+            // go last for it.
+            if let DimensionKind::Ordinate { direction, targets: kept, .. } = &dimension.kind
+                && let Some(last) = staged.resolve_view(view).ok().and_then(|v| last_to_keep_way(&v.basis, &was.points, &now.points, *direction))
+            {
+                let mut kept = kept.clone();
+                if let Some(turned) = kept.get_mut(last..) {
+                    turned.rotate_left(1);
+                }
+                targets = Some(kept);
+                change(&mut staged, id, set, Members { origin: origin.clone(), targets: targets.clone() }, None, tolerance.clone())?;
             }
         }
         // Baseline/ordinate targets are unsupported on broken views. Keep their existing
         // validation separate from the exact anchor check for a broken linear dimension.
-        if broken {
+        if broken && !mends {
             let dimension = staged.dimension(id).ok_or_else(|| no_dimension(EDIT, id))?;
             let read = crate::drawing_view::ViewSessions::new(s)
                 .read_on(&staged, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions)
@@ -1557,14 +1576,12 @@ pub fn set_points(s: &Session, id: u64) -> Option<Vec<SetPoint>> {
     let resolved = d.resolve_view(dimension.view).ok();
     let mut sessions = crate::drawing_view::ViewSessions::new(s);
     let from = sessions.of_view(d, dimension.view);
-    let read = |point: &ModelPoint| SetPoint {
-        found: from.doc.finds_one_point_on(&from.model, point, resolved.as_ref()),
-        at: on.as_ref().and_then(|on| {
-            let place = from.doc.point_place(&from.model, point)?;
-            Some(on.centre + point_on_view(place, &on.frame, Turn::default(), on.breaks.as_ref())?)
-        }),
+    let read = from.doc.points_on(&from.model, std::iter::once(origin).chain(targets_of(&dimension.kind)), resolved.as_ref());
+    let on_sheet = |place: Vec3| {
+        let on = on.as_ref()?;
+        Some(on.centre + point_on_view(place, &on.frame, Turn::default(), on.breaks.as_ref())?)
     };
-    Some(std::iter::once(origin).chain(targets_of(&dimension.kind)).map(read).collect())
+    Some(read.into_iter().map(|(found, place)| SetPoint { found, at: place.and_then(on_sheet) }).collect())
 }
 
 /// The outline of the cylinder `face` lies on, read on `from`, that the view through `basis`, placed
