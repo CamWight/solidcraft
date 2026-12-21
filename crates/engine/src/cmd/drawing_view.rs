@@ -2726,6 +2726,7 @@ fn section_beside(
     line: &[Vec2],
     ours: Aabb2,
 ) -> Result<Vec2> {
+    let _measure = solidcraft_profile::span("measure", "section_beside");
     let parent_on = crate::drawing_view::on_sheet_from(sessions, staged, parent, SECTION)?;
     let parent_centre = staged.view_centre(parent).map_err(|e| bad(SECTION, e.to_string()))?;
     let resolved = staged.resolve_view(parent).map_err(|e| bad(SECTION, e.to_string()))?;

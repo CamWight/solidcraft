@@ -908,6 +908,7 @@ pub fn not_cut_yet(view: &ResolvedView) -> Option<&'static str> {
 /// with nothing to measure for another reason, or with a part it can't cut (a mesh, a failed cut),
 /// is not judged here.
 pub fn cuts_nothing(s: &Session, drawing: &Drawing, id: u64) -> Option<&'static str> {
+    let _measure = solidcraft_profile::span("measure", "cuts_nothing");
     let view = drawn_view(s, drawing, id).ok()?;
     let shown = shown_by(&mut ViewSessions::new(s), &view);
     cut_miss_reason(&measured(&shown, &view))
@@ -1091,7 +1092,6 @@ fn warm_mesh_in_place(bodies: &[&ModelBody]) {
 /// faces to cut, so they show whole, and so does a body whose cut fails: [`ShownSet::uncut`] says
 /// which. Each body keeps its place among the state's bodies, so picking a line still finds its part.
 fn sectioned(set: &ShownSet, cut: &Cut) -> std::result::Result<ShownSet, Unmeasured> {
-    let _measure = solidcraft_profile::span("measure", "sectioned");
     sectioned_reusing(set, cut, &[]).map(|(set, _)| set)
 }
 
@@ -1104,6 +1104,7 @@ thread_local! {
 /// [`sectioned`], taking the cut of a body `earlier` holds unchanged ([`EarlierCut::of`]) instead of
 /// cutting it again; with what each body's cut came to now, for the next.
 fn sectioned_reusing(set: &ShownSet, cut: &Cut, earlier: &[EarlierCut]) -> std::result::Result<(ShownSet, Vec<EarlierCut>), Unmeasured> {
+    let _measure = solidcraft_profile::span("measure", "sectioned").arg("earlier", earlier.len());
     #[cfg(test)]
     SECTION_RUNS.set(SECTION_RUNS.get() + 1);
     let offset = cut.line.kind().cuts_by_region();
@@ -1459,6 +1460,7 @@ pub fn outside(s: &Session, drawing: &Drawing, views: &[u64], cmd: &str) -> Resu
 /// kept it is the placeholder's. False when either leaves the room, or when that isn't what places the
 /// view (a detail, breaks, overlays, reference parts shown further): the cut then tells.
 fn room_for_any_cut(sessions: &mut ViewSessions, view: &DrawnView, centre: Vec2, room: &Room, cmd: &str) -> bool {
+    let _measure = solidcraft_profile::span("measure", "room_for_any_cut");
     let cuts = view.cut.as_ref().is_some_and(|cut| not_cut_yet_kind(cut.line.kind()).is_none());
     let grows = view.reference_shown_percent > 0.0 || !view.overlays.value.is_empty();
     if !cuts || grows || view.detail.is_some() || view.breaks.is_some() {
