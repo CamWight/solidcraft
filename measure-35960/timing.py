@@ -224,7 +224,14 @@ try:
     tries += [{"kind": "full", "points": [[-3000.0, y], [3000.0, y]], "arrows": "left"} for y in (200.0, 400.0, 100.0, 600.0, 0.0)]
     sec = {}
     for line in tries:
+        run("diagnostics.profile", {"enabled": True, "reset": True})
+        t_place = time.perf_counter()
         sec = run("drawing.view.section", {"parent": base, "line": line}) or {}
+        print(f"PLACE section command in {time.perf_counter() - t_place:.3f} s", flush=True)
+        trace = (out / f"{tag}-trace-place.json").resolve()
+        rep = run("diagnostics.profile", {"enabled": False, "top": 30, "trace": str(trace)}) or {}
+        for row in rep.get("rows") or rep.get("spans") or []:
+            print("  PLACE SPAN", json.dumps(row)[:260], flush=True)
         if sec.get("view"):
             print("section line", json.dumps(line["points"]), flush=True)
             break

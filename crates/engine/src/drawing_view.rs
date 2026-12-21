@@ -904,6 +904,7 @@ pub fn not_cut_yet(view: &ResolvedView) -> Option<&'static str> {
 /// with nothing to measure for another reason, or with a part it can't cut (a mesh, a failed cut),
 /// is not judged here.
 pub fn cuts_nothing(s: &Session, drawing: &Drawing, id: u64) -> Option<&'static str> {
+    let _measure = solidcraft_profile::span("measure", "cuts_nothing");
     let view = drawn_view(s, drawing, id).ok()?;
     let shown = shown_by(&mut ViewSessions::new(s), &view);
     let misses = match measured(&shown, &view) {
