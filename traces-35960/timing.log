@@ -1,0 +1,125 @@
+app pid 14452
+LONG doc.open: 91 s more
+open {"errors": 1, "features": 5484, "name": "SolidCraft - scientific rover / solar and hydraulic showcase", "path": "C:\\sc\
+drawing {"font": "", "font_fallbacks": [], "font_note": null, "id": "1q25x08e6jpz4", "language": "en", "length_format": "decimal", "line_group": "0.5", "name": "SolidCr
+views {"iso": "6dqabxte2a2y3", "right": "bexhmnny6jyyj", "scale": {"factor": 0.1, "fitted": true, "text": "1:10"}, "sheet": "8xdk1sqaw21xk", "top": "0y98y3fjy5c7g", "view": "2jhbsynw2js6j"}
+settled 18.579547700006515
+base inspect {"balloons": [], "bodies": [{"body": "Structural electronics tub", "drawn": true, "path": [1930]}, {"body": "Lid mounting boss (-99, -49)", "drawn": true, "path": [1930]}, {"body": "Lid mounting boss (-99, 49)", "drawn": true, "path": [1930]}, {"body": "Lid mounting boss (99, -49)", "drawn": true, "path": [1930]}, {"body": "Lid mounting boss (99, 49)", "drawn": true, "path": [1930]}, {"body": "Lid mounting boss (-50, -55)", "drawn": true, "path": [1930]}, {"body": "Lid mounting boss (-50, 55)", "drawn": true, "path": [1930]}, {"body": "Lid mounting boss (50, -55)", "drawn": true, "path": [1930]}, {"body": "Lid mounting boss (50, 55)", "drawn": true, "path": [1930]}, {"body": "Lid mounting bo
+PLACE section command in 2.286 s
+  PLACE SPAN {"category": "kernel", "count": 717, "max_ms": 227.371, "name": "mesh_plan", "self_ms": 10299.831, "total_ms": 10299.831}
+  PLACE SPAN {"category": "solidcore", "count": 6348, "max_ms": 6.852, "name": "smlib_extrude", "self_ms": 6584.837, "total_ms": 6584.837}
+  PLACE SPAN {"category": "kernel", "count": 717, "max_ms": 228.896, "name": "mesh", "self_ms": 1433.302, "total_ms": 11733.248}
+  PLACE SPAN {"category": "measure", "count": 3, "max_ms": 1405.494, "name": "sectioned", "self_ms": 1433.01, "total_ms": 1433.01}
+  PLACE SPAN {"category": "solidcore", "count": 75, "max_ms": 86.211, "name": "SmApiBoolean", "self_ms": 1173.014, "total_ms": 1173.014}
+  PLACE SPAN {"category": "solidcore", "count": 2116, "max_ms": 2.071, "name": "BrepFromFlat", "self_ms": 917.757, "total_ms": 917.757}
+  PLACE SPAN {"category": "kernel", "count": 2116, "max_ms": 9.575, "name": "extrude", "self_ms": 757.761, "total_ms": 8997.907}
+  PLACE SPAN {"category": "kernel", "count": 2191, "max_ms": 29.341, "name": "smlib_to_native_ordered", "self_ms": 497.523, "total_ms": 801.088}
+  PLACE SPAN {"category": "solidcore", "count": 2191, "max_ms": 12.977, "name": "FlatFromBrep", "self_ms": 299.004, "total_ms": 299.004}
+  PLACE SPAN {"category": "solidcore", "count": 600, "max_ms": 20.763, "name": "smlib_history_tag", "self_ms": 126.826, "total_ms": 126.826}
+  PLACE SPAN {"category": "kernel", "count": 75, "max_ms": 141.054, "name": "boolean", "self_ms": 43.067, "total_ms": 1435.398}
+  PLACE SPAN {"category": "measure", "count": 1, "max_ms": 75.655, "name": "section_beside", "self_ms": 32.553, "total_ms": 75.655}
+  PLACE SPAN {"category": "measure", "count": 8, "max_ms": 750.825, "name": "measure", "self_ms": 30.361, "total_ms": 781.973}
+  PLACE SPAN {"category": "command", "count": 1, "max_ms": 2284.395, "name": "drawing.view.section", "self_ms": 28.574, "total_ms": 2284.395}
+  PLACE SPAN {"category": "measure", "count": 8, "max_ms": 749.177, "name": "warm_mesh", "self_ms": 26.311, "total_ms": 751.612}
+  PLACE SPAN {"category": "kernel", "count": 2191, "max_ms": 0.188, "name": "body_from_smlib_record", "self_ms": 22.628, "total_ms": 22.628}
+  PLACE SPAN {"category": "kernel", "count": 2116, "max_ms": 144.568, "name": "half_space", "self_ms": 10.912, "total_ms": 10445.273}
+  PLACE SPAN {"category": "measure", "count": 1, "max_ms": 2164.602, "name": "cuts_nothing", "self_ms": 8.284, "total_ms": 2164.602}
+  PLACE SPAN {"category": "solidcore", "count": 225, "max_ms": 0.494, "name": "smlib_history_read", "self_ms": 2.793, "total_ms": 2.793}
+  PLACE SPAN {"category": "solidcore", "count": 2191, "max_ms": 0.638, "name": "sweep_definition::definitions", "self_ms": 2.508, "total_ms": 2.508}
+  PLACE SPAN {"category": "measure", "count": 1, "max_ms": 2286.583, "name": "frame_logic", "self_ms": 2.187, "total_ms": 2286.583}
+  PLACE SPAN {"category": "solidcore", "count": 2191, "max_ms": 0.011, "name": "blend_definition::definitions", "self_ms": 2.053, "total_ms": 2.053}
+  PLACE SPAN {"category": "kernel", "count": 2191, "max_ms": 29.53, "name": "body_from_smlib_ordered", "self_ms": 1.8, "total_ms": 825.515}
+  PLACE SPAN {"category": "kernel", "count": 2116, "max_ms": 1.04, "name": "body_from_smlib", "self_ms": 1.532, "total_ms": 737.554}
+  PLACE SPAN {"category": "kernel", "count": 8499, "max_ms": 0.018, "name": "exact_bounds", "self_ms": 1.426, "total_ms": 1.426}
+  PLACE SPAN {"category": "solidcore", "count": 150, "max_ms": 0.002, "name": "counts", "self_ms": 0.149, "total_ms": 0.149}
+  PLACE SPAN {"category": "kernel", "count": 717, "max_ms": 0.001, "name": "brep_record", "self_ms": 0.115, "total_ms": 0.115}
+  PLACE SPAN {"category": "kernel", "count": 150, "max_ms": 0.003, "name": "smlib_body", "self_ms": 0.056, "total_ms": 0.205}
+  PLACE SPAN {"category": "doc", "count": 2, "max_ms": 0.002, "name": "release", "self_ms": 0.004, "total_ms": 0.004}
+section line [[0.0, -3000.0], [0.0, 3000.0]]
+section {"boundary_mm": {"max": [308.2544358180568, 156.53013840477894], "min": [259.20532111245245, 130.03013840477894]}, "letter": "A", "scale": {"factor": 0.1, "fitted": false, "text": "1:10"}, "sheet": "8xdk1sqaw21xk", "view": "e29c2fbgj5qb8"}
+settled 0.5362459999741986
+shot C:\sc\plans\35960\out2\m35960-1-sheet.png
+FLOOR round 1: median 7.6 max 14.6 (n 60)
+RELEASE round 1: edit reply in 2.164 s; frame_ms median 5.9 p95 9.2 max 619.0 (n 250); frames over 50 ms [399, 619]; generation 8 -> 10
+reply {"id":1,"ok":true,"result":{"changed":["line"],"followers":[],"view":"e29c2fbgj5qb8"}}
+
+PROFILE round 1: trace C:\sc\plans\35960\out2\m35960-trace-round1.json
+  SPAN {"category": "kernel", "count": 3800, "max_ms": 142.542, "name": "mesh_plan", "self_ms": 22872.205, "total_ms": 22872.205}
+  SPAN {"category": "solidcore", "count": 6348, "max_ms": 4.794, "name": "smlib_extrude", "self_ms": 5641.369, "total_ms": 5641.369}
+  SPAN {"category": "kernel", "count": 3800, "max_ms": 150.332, "name": "mesh", "self_ms": 3733.423, "total_ms": 26606.286}
+  SPAN {"category": "measure", "count": 1, "max_ms": 1046.157, "name": "sectioned", "self_ms": 1046.157, "total_ms": 1046.157}
+  SPAN {"category": "measure", "count": 516, "max_ms": 2159.001, "name": "frame_logic", "self_ms": 923.324, "total_ms": 3074.878}
+  SPAN {"category": "solidcore", "count": 2121, "max_ms": 1.873, "name": "BrepFromFlat", "self_ms": 698.785, "total_ms": 698.785}
+  SPAN {"category": "kernel", "count": 2116, "max_ms": 8.774, "name": "extrude", "self_ms": 549.438, "total_ms": 7673.674}
+  SPAN {"category": "kernel", "count": 2121, "max_ms": 5.018, "name": "smlib_to_native_ordered", "self_ms": 504.694, "total_ms": 763.358}
+  SPAN {"category": "measure", "count": 1, "max_ms": 498.503, "name": "scene_finish", "self_ms": 498.503, "total_ms": 498.503}
+  SPAN {"category": "measure", "count": 264, "max_ms": 296.628, "name": "marks_paint", "self_ms": 404.046, "total_ms": 404.046}
+  SPAN {"category": "solidcore", "count": 2121, "max_ms": 0.46, "name": "FlatFromBrep", "self_ms": 254.931, "total_ms": 254.931}
+  SPAN {"category": "measure", "count": 264, "max_ms": 615.229, "name": "sheet_page", "self_ms": 134.698, "total_ms": 1362.385}
+  SPAN {"category": "measure", "count": 32, "max_ms": 36.892, "name": "scene_begin", "self_ms": 116.283, "total_ms": 116.283}
+  SPAN {"category": "measure", "count": 528, "max_ms": 33.375, "name": "scene_extract", "self_ms": 103.419, "total_ms": 103.75}
+  SPAN {"category": "measure", "count": 31, "max_ms": 5.016, "name": "scene_step", "self_ms": 73.852, "total_ms": 73.852}
+  SPAN {"category": "solidcore", "count": 5, "max_ms": 10.815, "name": "SmApiBoolean", "self_ms": 37.696, "total_ms": 37.696}
+  SPAN {"category": "measure", "count": 2, "max_ms": 15.76, "name": "marks_for_sheet", "self_ms": 30.818, "total_ms": 30.818}
+  SPAN {"category": "kernel", "count": 2121, "max_ms": 0.039, "name": "body_from_smlib_record", "self_ms": 20.929, "total_ms": 20.929}
+  SPAN {"category": "kernel", "count": 2116, "max_ms": 15.448, "name": "half_space", "self_ms": 18.374, "total_ms": 7741.349}
+  SPAN {"category": "measure", "count": 1, "max_ms": 2141.561, "name": "outside", "self_ms": 17.782, "total_ms": 2141.561}
+  SPAN {"category": "command", "count": 1, "max_ms": 2151.554, "name": "drawing.view.edit", "self_ms": 9.991, "total_ms": 2151.554}
+  SPAN {"category": "measure", "count": 2, "max_ms": 1077.622, "name": "measure", "self_ms": 7.803, "total_ms": 1081.754}
+  SPAN {"category": "solidcore", "count": 40, "max_ms": 1.125, "name": "smlib_history_tag", "self_ms": 5.96, "total_ms": 5.96}
+  SPAN {"category": "measure", "count": 2, "max_ms": 1073.72, "name": "warm_mesh", "self_ms": 3.635, "total_ms": 1073.951}
+  SPAN {"category": "kernel", "count": 2121, "max_ms": 5.029, "name": "body_from_smlib_ordered", "self_ms": 2.672, "total_ms": 786.959}
+  SPAN {"category": "kernel", "count": 12048, "max_ms": 1.17, "name": "exact_bounds", "self_ms": 2.471, "total_ms": 5.275}
+  SPAN {"category": "solidcore", "count": 2121, "max_ms": 0.012, "name": "blend_definition::definitions", "self_ms": 1.98, "total_ms": 1.98}
+  SPAN {"category": "kernel", "count": 2116, "max_ms": 5.029, "name": "body_from_smlib", "self_ms": 1.856, "total_ms": 785.876}
+  SPAN {"category": "solidcore", "count": 2121, "max_ms": 0.016, "name": "sweep_definition::definitions", "self_ms": 1.753, "total_ms": 1.753}
+  SPAN {"category": "kernel", "count": 5, "max_ms": 11.987, "name": "boolean", "self_ms": 1.579, "total_ms": 48.311}
+  SPAN {"category": "kernel", "count": 7600, "max_ms": 0.002, "name": "brep_record", "self_ms": 1.52, "total_ms": 1.52}
+  SPAN {"category": "solidcore", "count": 5, "max_ms": 0.791, "name": "bounds", "self_ms": 1.011, "total_ms": 1.011}
+  SPAN {"category": "measure", "count": 264, "max_ms": 502.585, "name": "jobs_tick", "self_ms": 0.387, "total_ms": 689.024}
+  SPAN {"category": "kernel", "count": 4232, "max_ms": 0.001, "name": "same_shape", "self_ms": 0.331, "total_ms": 0.331}
+  SPAN {"category": "solidcore", "count": 15, "max_ms": 0.02, "name": "smlib_history_read", "self_ms": 0.12, "total_ms": 0.12}
+  SPAN {"category": "measure", "count": 264, "max_ms": 0.001, "name": "pictures_sync", "self_ms": 0.048, "total_ms": 0.048}
+  SPAN {"category": "solidcore", "count": 10, "max_ms": 0.003, "name": "counts", "self_ms": 0.013, "total_ms": 0.013}
+  SPAN {"category": "kernel", "count": 10, "max_ms": 0.004, "name": "smlib_body", "self_ms": 0.005, "total_ms": 0.017}
+  SPAN {"category": "doc", "count": 2, "max_ms": 0.002, "name": "release", "self_ms": 0.003, "total_ms": 0.003}
+shot C:\sc\plans\35960\out2\m35960-2-after-edit-1.png
+FLOOR round 2: median 7.6 max 15.9 (n 60)
+RELEASE round 2: edit reply in 0.092 s; frame_ms median 5.8 p95 9.7 max 670.6 (n 251); frames over 50 ms [671, 638]; generation 12 -> 14
+reply {"id":1,"ok":true,"result":{"changed":["line"],"followers":[],"view":"e29c2fbgj5qb8"}}
+
+PROFILE round 2: trace C:\sc\plans\35960\out2\m35960-trace-round2.json
+  SPAN {"category": "kernel", "count": 1900, "max_ms": 107.95, "name": "mesh_plan", "self_ms": 7669.845, "total_ms": 7669.845}
+  SPAN {"category": "kernel", "count": 1900, "max_ms": 123.097, "name": "mesh", "self_ms": 1428.226, "total_ms": 9098.419}
+  SPAN {"category": "measure", "count": 518, "max_ms": 56.681, "name": "frame_logic", "self_ms": 930.748, "total_ms": 980.067}
+  SPAN {"category": "measure", "count": 265, "max_ms": 522.116, "name": "marks_paint", "self_ms": 645.693, "total_ms": 645.693}
+  SPAN {"category": "measure", "count": 1, "max_ms": 496.891, "name": "scene_finish", "self_ms": 496.891, "total_ms": 496.891}
+  SPAN {"category": "measure", "count": 31, "max_ms": 63.803, "name": "scene_begin", "self_ms": 139.057, "total_ms": 139.057}
+  SPAN {"category": "measure", "count": 265, "max_ms": 649.44, "name": "sheet_page", "self_ms": 134.392, "total_ms": 1640.254}
+  SPAN {"category": "measure", "count": 530, "max_ms": 43.34, "name": "scene_extract", "self_ms": 116.838, "total_ms": 117.154}
+  SPAN {"category": "measure", "count": 30, "max_ms": 4.495, "name": "scene_step", "self_ms": 69.725, "total_ms": 69.725}
+  SPAN {"category": "measure", "count": 2, "max_ms": 18.668, "name": "marks_for_sheet", "self_ms": 36.911, "total_ms": 36.911}
+  SPAN {"category": "measure", "count": 1, "max_ms": 16.814, "name": "sectioned", "self_ms": 16.814, "total_ms": 16.814}
+  SPAN {"category": "measure", "count": 1, "max_ms": 35.751, "name": "outside", "self_ms": 15.029, "total_ms": 35.751}
+  SPAN {"category": "command", "count": 1, "max_ms": 49.319, "name": "drawing.view.edit", "self_ms": 13.566, "total_ms": 49.319}
+  SPAN {"category": "measure", "count": 2, "max_ms": 4.046, "name": "measure", "self_ms": 7.464, "total_ms": 7.954}
+  SPAN {"category": "kernel", "count": 5700, "max_ms": 0.002, "name": "brep_record", "self_ms": 1.218, "total_ms": 1.218}
+  SPAN {"category": "kernel", "count": 5700, "max_ms": 0.009, "name": "exact_bounds", "self_ms": 1.102, "total_ms": 1.102}
+  SPAN {"category": "measure", "count": 2, "max_ms": 0.258, "name": "warm_mesh", "self_ms": 0.489, "total_ms": 0.489}
+  SPAN {"category": "measure", "count": 265, "max_ms": 501.247, "name": "jobs_tick", "self_ms": 0.382, "total_ms": 706.055}
+  SPAN {"category": "kernel", "count": 4232, "max_ms": 0.001, "name": "same_shape", "self_ms": 0.316, "total_ms": 0.316}
+  SPAN {"category": "measure", "count": 265, "max_ms": 0.001, "name": "pictures_sync", "self_ms": 0.048, "total_ms": 0.048}
+  SPAN {"category": "doc", "count": 2, "max_ms": 0.004, "name": "release", "self_ms": 0.006, "total_ms": 0.006}
+shot C:\sc\plans\35960\out2\m35960-2-after-edit-2.png
+section keys ['balloons', 'bodies', 'boundary_mm', 'choices', 'dimensions', 'direction', 'extents', 'kind', 'label', 'linked', 'parent', 'place', 'reference_shown_percent', 'rotation', 'settings', 'sheet', 'source', 'view'] box {"max": [308.2544358180568, 156.53013840477894], "min": [259.20532111245245, 130.03013840477894]}
+section inspect {"balloons": [], "bodies": [{"body": "Structural electronics tub", "drawn": true, "path": [1930]}, {"body": "Lid mounting boss (-99, -49)", "drawn": true, "path": [1930]}, {"body": "Lid mounting boss (-99, 49)", "drawn": true, "path": [1930]}, {"body": "Lid mounting boss (99, -49)", "drawn": true, "path": [1930]}, {"body": "Lid mounting boss (99, 49)", "drawn": true, "path": [1930]}, {"body": "Lid
+MOVEVIEW place edit in 0.047 s; reply {"changed": ["place"], "followers": [], "view": "e29c2fbgj5qb8"}
+  MOVEVIEW SPAN {"category": "command", "count": 1, "max_ms": 45.688, "name": "drawing.view.edit", "self_ms": 16.782, "total_ms": 45.688}
+  MOVEVIEW SPAN {"category": "measure", "count": 1, "max_ms": 28.904, "name": "outside", "self_ms": 16.102, "total_ms": 28.904}
+  MOVEVIEW SPAN {"category": "measure", "count": 1, "max_ms": 11.061, "name": "sectioned", "self_ms": 11.061, "total_ms": 11.061}
+  MOVEVIEW SPAN {"category": "measure", "count": 1, "max_ms": 47.569, "name": "frame_logic", "self_ms": 1.881, "total_ms": 47.569}
+  MOVEVIEW SPAN {"category": "measure", "count": 1, "max_ms": 1.741, "name": "measure", "self_ms": 1.647, "total_ms": 1.741}
+  MOVEVIEW SPAN {"category": "kernel", "count": 717, "max_ms": 0.001, "name": "exact_bounds", "self_ms": 0.11, "total_ms": 0.11}
+  MOVEVIEW SPAN {"category": "measure", "count": 1, "max_ms": 0.095, "name": "warm_mesh", "self_ms": 0.095, "total_ms": 0.095}
+  MOVEVIEW SPAN {"category": "doc", "count": 2, "max_ms": 0.002, "name": "release", "self_ms": 0.004, "total_ms": 0.004}
+RESULT DONE
