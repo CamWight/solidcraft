@@ -1398,6 +1398,12 @@ impl Document {
         Lookup::new(self, model).finds_one(reference)
     }
 
+    /// Where `point` is on `model` (this design's), in the design's frame, as a dimension on a view of
+    /// `model` finds it. None when it is lost or not one point, or is read only on a section's cut.
+    pub fn point_place(&self, model: &Model, point: &ModelPoint) -> Option<Vec3> {
+        Lookup::new(self, model).point(point, None, None).ok().map(|found| found.at)
+    }
+
     /// Whether every reference `point` depends on still finds the one thing it names on `model`.
     pub fn finds_one_point(&self, model: &Model, point: &ModelPoint) -> bool {
         let mut lookup = Lookup::new(self, model);

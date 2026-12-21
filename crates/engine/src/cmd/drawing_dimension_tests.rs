@@ -895,8 +895,8 @@ fn a_baseline_set_reads_each_hole_from_its_origin() {
     let before = s.drawing("test").unwrap().to_json().unwrap();
     let nowhere = json!([1e6, 1e6, 1e6]);
     for (set, why) in [
-        (json!({"reading": "true"}), "a set has only `direction` and `targets`"),
-        (json!({"other_side": true}), "a set has only `direction` and `targets`"),
+        (json!({"reading": "true"}), "a set has only `direction`, `origin` and `targets`"),
+        (json!({"other_side": true}), "a set has only `direction`, `origin` and `targets`"),
         (json!({"diameter": true}), "`diameter` is a radial dimension's"),
         (json!({"override_text": "60"}), "a set shows each target's number, never a text instead"),
         (json!({"targets": {"remove": [1, 1]}}), "`targets.remove` names each target once"),
@@ -1132,7 +1132,7 @@ fn an_ordinate_set_reads_each_hole_and_follows_a_model_edit() {
     let before = s.drawing("test").unwrap().to_json().unwrap();
     for (set, why) in [
         (json!({"targets": {"remove": [0, 1]}}), "an ordinate set has 1 to 64 targets"),
-        (json!({"reading": "true"}), "a set has only `direction` and `targets`"),
+        (json!({"reading": "true"}), "a set has only `direction`, `origin` and `targets`"),
         (json!({"override_text": "60"}), "a set shows each target's number, never a text instead"),
     ] {
         let p = json!({"dimension": id, "set": set});
@@ -1223,7 +1223,8 @@ fn a_sets_origin_is_made_from_a_target_or_moved_onto_a_corner() {
 
 /// A click on a straight edge picks its end nearer the click (#33833), by the edges that meet at that
 /// end and no others, whichever end the body lists first: a set's origin and target picked near the
-/// two ends of one edge measure its whole length. A hole's rim has no ends to pick.
+/// two ends of one edge measure its whole length. Each pick is marked on its corner. A hole's rim gives
+/// its centre, from a view that shows it as a circle and from one that sees it edge-on.
 #[test]
 fn a_click_on_an_edge_picks_the_corner_at_its_nearer_end() {
     let (mut s, view) = front_view();
@@ -1235,7 +1236,8 @@ fn a_click_on_an_edge_picks_the_corner_at_its_nearer_end() {
     let on_sheet = |x: f64, z: f64| Vec2::new(160.0 + x, 135.0 + z);
     let bottom = edge_index(&s, [0.0, 0.0, 0.0], [80.0, 0.0, 0.0]);
     let side = edge_index(&s, [0.0, 0.0, 0.0], [0.0, 0.0, 30.0]);
-    let picked = |s: &Session, edge: usize, x: f64, z: f64| picked_corner(s, view, "Box", edge, &[], on_sheet(x, z)).unwrap();
+    let marked = |s: &Session, edge: usize, x: f64, z: f64| picked_corner(s, view, "Box", edge, &[], on_sheet(x, z)).unwrap();
+    let picked = |s: &Session, edge: usize, x: f64, z: f64| marked(s, edge, x, z).0;
     let edges = |corner: &Value| corner["edges"].as_array().unwrap().iter().map(|e| e["index"].as_u64().unwrap()).collect::<BTreeSet<_>>();
     // The three edges of the box that meet at the corner `at`.
     let meeting = |s: &Session, at: [f64; 3]| {
@@ -1251,15 +1253,69 @@ fn a_click_on_an_edge_picks_the_corner_at_its_nearer_end() {
         (side, 0.0, 14.0, [0.0, 0.0, 0.0]),
         (side, 0.0, 16.0, [0.0, 0.0, 30.0]),
     ] {
-        assert_eq!(edges(&picked(&s, edge, x, z)), meeting(&s, corner), "clicked at ({x}, {z})");
+        let (named, at) = marked(&s, edge, x, z);
+        assert_eq!(edges(&named), meeting(&s, corner), "clicked at ({x}, {z})");
+        assert!(at.dist(on_sheet(corner[0], corner[2])) < 1e-9, "clicked at ({x}, {z}), marked at {at:?}");
     }
     let (left, right) = (picked(&s, bottom, 2.0, 0.0), picked(&s, bottom, 78.0, 0.0));
     let set = add(&mut s, view, json!({"ordinate": {"origin": left, "targets": [right], "direction": "horizontal"}}));
     assert_eq!(set["members"][0]["text"], "80.00", "{set}");
 
     let rim = round_index(&s, [30.0, 0.0, 15.0], 3.0);
-    assert_eq!(picked_corner(&s, view, "Box", rim, &[], on_sheet(33.0, 15.0)), None, "a rim has no ends");
+    let (centre, at) = marked(&s, rim, 33.0, 15.0);
+    assert_eq!(centre, json!({"centre": {"body": "Box", "index": rim}, "path": []}));
+    assert!(at.dist(on_sheet(30.0, 15.0)) < 1e-6, "marked at {at:?}");
+
+    // From above, the rim is a straight line along the box's front: its centre is on that line.
+    let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    let top = run(&mut s, "drawing.view.base", json!({"sheet": sheet, "view": "top", "scale": "1:1", "position_mm": [200, 60]}));
+    let top = ids::decode(top["view"].as_str().unwrap()).unwrap();
+    let (centre, at) = picked_corner(&s, top, "Box", rim, &[], Vec2::new(192.0, 40.0)).unwrap();
+    assert_eq!(centre["centre"]["index"], json!(rim), "{centre}");
+    assert!(at.dist(Vec2::new(190.0, 40.0)) < 1e-6, "marked at {at:?}");
+    let corner = picked_corner(&s, top, "Box", bottom, &[], Vec2::new(162.0, 40.0)).unwrap().0;
+    let set = add(&mut s, top, json!({"ordinate": {"origin": corner, "targets": [centre], "direction": "horizontal"}}));
+    assert_eq!(set["members"][0]["text"], "30.00", "{set}");
 }
+
+/// On a view with a break, a click picks the end drawn nearer it (#33833): the 80 mm edge is drawn
+/// from 160 to 205 on the sheet, 35 mm of it taken out, so 198 is by its right end, though the edge's
+/// middle on the design is at 200. Each pick is marked where its end is drawn.
+#[test]
+fn a_click_on_a_broken_view_picks_the_end_drawn_nearer() {
+    let (mut s, view) = front_view();
+    let edge = edge_index(&s, [0.0, 0.0, 0.0], [80.0, 0.0, 0.0]);
+    let break_at = json!({"view": ids::encode(view), "angle_rad": -std::f64::consts::FRAC_PI_2, "breaks": [{"start": 20, "end": 60, "gap_mm": 5}]});
+    run(&mut s, "drawing.view.break", break_at);
+    let picked = |s: &Session, x: f64| picked_corner(s, view, "Box", edge, &[], Vec2::new(x, 135.0)).unwrap();
+    let (left, right) = (picked(&s, 0.0), picked(&s, 400.0));
+    assert!((right.1.x - left.1.x - 45.0).abs() < 1e-9, "the ends are marked at {:?} and {:?}", left.1, right.1);
+    assert_eq!(picked(&s, right.1.x - 7.0), right, "by its right end");
+    assert_eq!(picked(&s, left.1.x + 7.0), left, "by its left end");
+    let set = add(&mut s, view, json!({"ordinate": {"origin": left.0, "targets": [right.0], "direction": "horizontal"}}));
+    assert_eq!(set["members"][0]["text"], "80.00", "{set}");
+}
+
+/// On an exploded view, a click picks the end of an edge nearer it where the view draws the part
+/// (#33833): the bolt's 10 mm edge, moved 50 mm up, is picked at its lower end by a click just above
+/// that end, and marked there.
+#[test]
+fn a_click_on_an_exploded_view_picks_the_end_where_the_part_is_drawn() {
+    let (s, [assembled, exploded], bolt) = bolt_apart();
+    let state = s.model.state();
+    let upright = |line: &Vec<Vec3>| {
+        let (a, b) = (line[0], line[line.len() - 1]);
+        a.x.abs() < 1e-9 && b.x.abs() < 1e-9 && a.y.abs() < 1e-9 && b.y.abs() < 1e-9
+    };
+    let edge = state.body("Cube").unwrap().mesh().edges.iter().position(upright).unwrap();
+    let picked = |view: u64, y: f64| picked_corner(&s, view, "Cube", edge, &[bolt], Vec2::new(300.0, y)).unwrap();
+    let (low, high) = (picked(exploded, -500.0), picked(exploded, 500.0));
+    assert!((high.1.y - low.1.y - 10.0).abs() < 1e-9 && low.0 != high.0, "marked at {:?} and {:?}", low.1, high.1);
+    assert_eq!(picked(exploded, low.1.y + 1.0), low, "just above its lower end");
+    assert_eq!(picked(exploded, high.1.y - 1.0), high, "just below its upper end");
+    assert_eq!(picked(assembled, -500.0).0, low.0, "the same end, named the same, on the assembled view");
+}
+
 /// A corner 30 mm above the origin has a zero horizontal ordinate. On paper the origin's
 /// leader and 0 cover that distance, and the corner 80 mm along still gets its own leader.
 #[test]

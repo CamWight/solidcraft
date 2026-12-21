@@ -1832,7 +1832,6 @@ fn the_new_drawing_tools_open_as_tool_cards() {
     assert!(in_a_card(&h), "a selected balloon's options: a tool card");
 }
 
-/// A click at paper millimetres (`x`, `y`) of the A3 sheet, a frame drawn after it.
 /// The plate's sheet with three holes 8 across through it in a row along its middle: in the front view
 /// (1:2, centred at 140, 180) their rims are circles of radius 2 about (125, 180), (140, 180) and
 /// (155, 180), and the plate's bottom edge runs from (115, 175) to (165, 175). Tool `command` is on.
@@ -1964,6 +1963,131 @@ fn esc_while_placing_a_set_changes_nothing_and_the_next_set_places() {
     assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["20.00".to_owned(), "50.00".into()]), "{read}");
     assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
 }
+
+/// The picks go with the tool (#33833): once its panel is cancelled, or Drawing is left and entered
+/// again, Enter places nothing, and the tool started again has no picks.
+#[test]
+fn a_cancelled_set_leaves_no_picks_behind() {
+    use crate::drawing_workspace::{close_panel, dimension_set, enter, start};
+    let cancel: fn(&mut Harness) = |h| {
+        close_panel(&mut h.app);
+    };
+    let leave: fn(&mut Harness) = |h| {
+        enter(&mut h.app, false).unwrap();
+        enter(&mut h.app, true).unwrap();
+        settle(h);
+    };
+    for (how, end) in [("cancelled", cancel), ("Drawing left", leave)] {
+        let mut h = holes_in_a_row("drawing.dimension.ordinate");
+        let (before, steps) = (dimension_ids(&h), h.app.session.undo.len());
+        click_paper(&mut h, 118.0, 175.0);
+        click_paper(&mut h, 127.0, 180.0);
+        move_on_paper(&mut h, 140.0, 160.0);
+        assert_eq!(dimension_set::counts(&h.app).0, 2, "{how}: the origin and a hole");
+        end(&mut h);
+        assert!(!dimension_set::has_picks(&h.app), "{how}: no picks are left");
+        h.step(&json!({"key": "Enter"})).unwrap();
+        h.frames(2);
+        assert_eq!((dimension_ids(&h), h.app.session.undo.len()), (before, steps), "{how}: Enter places nothing");
+        assert!(start(&mut h.app, "drawing.dimension.ordinate"));
+        h.frames(2);
+        assert_eq!(dimension_set::counts(&h.app).0, 0, "{how}: the tool starts afresh");
+    }
+}
+
+/// With only the origin picked, Enter and a right-click place nothing and say why, and the tool keeps
+/// its pick (#33833). Backspace is the tool's while it is in hand, picks or none.
+#[test]
+fn a_set_with_too_few_points_says_why_and_keeps_its_picks() {
+    use crate::drawing_workspace::dimension_set::{counts, drop_last};
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 118.0, 175.0);
+    move_on_paper(&mut h, 140.0, 160.0);
+    let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+    let at = [paper.left() + paper.width() * 140.0 / 420.0, paper.bottom() - paper.height() * 160.0 / 297.0];
+    for finish in [json!({"key": "Enter"}), json!({"click": at, "button": "right"})] {
+        h.app.status = None;
+        h.step(&finish).unwrap();
+        h.frames(2);
+        let status = h.app.status.as_ref().map(|(text, _, error)| (text.is_empty(), *error));
+        assert_eq!(status, Some((false, true)), "{finish}: the status bar says why");
+        assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 1), "{finish}: nothing placed, the origin kept");
+        assert!(crate::drawing_workspace::placing_dimension_set(&h.app).is_some(), "{finish}: the tool stays");
+    }
+    assert!(drop_last(&mut h.app) && counts(&h.app).0 == 0, "the origin dropped");
+    assert!(drop_last(&mut h.app), "with no picks Backspace is still the tool's");
+    crate::drawing_workspace::close_panel(&mut h.app);
+    assert!(!drop_last(&mut h.app), "without the tool it isn't");
+}
+
+/// A set is on one view (#33833): a click on another view's line neither joins it nor places it, and
+/// the status bar says so. Once Backspace has dropped the origin, a set can start on the other view.
+#[test]
+fn a_set_keeps_to_its_view_until_its_origin_is_dropped() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    // The same front view again, 100 mm below: its bottom edge is at 75 and its holes at 80.
+    h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 80]})).unwrap();
+    settle(&mut h);
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 118.0, 175.0);
+    click_paper(&mut h, 127.0, 180.0);
+    h.app.status = None;
+    click_paper(&mut h, 142.0, 80.0);
+    assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 2), "the other view's hole is not taken, nothing is placed");
+    let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+    assert_eq!(status, Some((tr!("ui.drawing_set_tool.other_view").to_owned(), true)));
+    for _ in 0..2 {
+        h.step(&json!({"key": "Backspace"})).unwrap();
+        h.frames(2);
+    }
+    click_paper(&mut h, 118.0, 75.0);
+    click_paper(&mut h, 142.0, 80.0);
+    assert_eq!(counts(&h.app).0, 2, "an origin and a hole of the other view");
+    click_paper(&mut h, 140.0, 60.0);
+    assert_eq!(member_texts(&added_dimension(&mut h, &before)), ["50.00"]);
+}
+
+/// Anywhere below the part a set measures along it (#33833): with the corner and the first hole picked,
+/// 10 mm apart, a click 10 mm below the part and 35 mm past that hole still places a horizontal set.
+#[test]
+fn a_set_placed_below_the_part_measures_along_it() {
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 118.0, 175.0);
+    click_paper(&mut h, 127.0, 180.0);
+    click_paper(&mut h, 160.0, 165.0);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!(read["record"]["kind"]["ordinate"]["direction"], "horizontal", "{read}");
+    assert_eq!(member_texts(&read), ["20.00"], "{read}");
+}
+
+/// A round edge seen edge-on gives its centre (#33833), as the Dimension tool takes it (#25581): the
+/// two rims of a pin 40 high, straight lines in its front view, measure its height.
+#[test]
+fn a_set_measures_from_rims_seen_edge_on() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 900}));
+    h.app.run("solid.cylinder", json!({"radius": 20, "height": 40, "base": [0, 0, 0], "axis": "Z"})).unwrap();
+    h.app.run("drawing.create", json!({})).unwrap();
+    // At 1:2 the pin is drawn from 130 to 150 across and from 170 to 190 up.
+    h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 180]})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 136.0, 170.0);
+    click_paper(&mut h, 136.0, 190.0);
+    assert_eq!(counts(&h.app).0, 2, "both rims are picked");
+    click_paper(&mut h, 110.0, 180.0);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["40.00".to_owned()]), "{read}");
+}
+
 /// Placing a set lays its preview out again only once the pointer moves past the relayout distance
 /// (#33833): twenty moves of a thousandth of a millimetre lay it out no more, one of 10 mm once.
 #[test]
@@ -2003,6 +2127,7 @@ fn a_right_click_places_the_set_and_puts_the_tool_down() {
     assert_eq!(counts(&h.app).0, 0, "the picks went with it");
     assert!(crate::drawing_workspace::placing_dimension_set(&h.app).is_none(), "the tool is put down");
 }
+
 /// Placing a set does its work only when it is placed (#33833): while the pointer moves, no command
 /// runs, nothing is added and the sheet isn't made again, and only moves past the relayout distance
 /// lay the preview out. The click that places it is one command, one undo step and one new sheet.
@@ -2040,6 +2165,8 @@ fn placing_a_set_runs_nothing_and_makes_no_sheet_until_it_is_placed() {
     assert_ne!(generation(&h), sheet, "the sheet is made again once, with the set on it");
     assert_eq!(counts(&h.app).0, 0, "the picks went with it");
 }
+
+/// A click at paper millimetres (`x`, `y`) of the A3 sheet, a frame drawn after it.
 fn click_paper(h: &mut Harness, x: f32, y: f32) {
     let paper = crate::scenario::rect_of("sheet:paper").unwrap();
     let at = [paper.left() + paper.width() * x / 420.0, paper.bottom() - paper.height() * y / 297.0];

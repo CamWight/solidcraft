@@ -30,7 +30,7 @@ use solidcraft_sketch::PaperFonts;
 
 use super::CommandSpec;
 use super::drawing_view::{check_drawn, drawn_warning};
-use crate::drawing_dimension_paper::{Drag, LineRole, NotDragged, SET_STEP_MM, TextDirection, dragged, paper_group};
+use crate::drawing_dimension_paper::{Drag, LineRole, NotDragged, SET_STEP_MM, TextDirection, Turn, dragged, paper_group, point_on_view};
 use crate::drawing_scene::{NO_PLACE, moved};
 use crate::drawing_view::Room;
 use crate::params::bad;
@@ -1069,7 +1069,7 @@ fn change(
         }
         DimensionKind::Baseline { origin, targets, direction } | DimensionKind::Ordinate { origin, targets, direction } => {
             if set.reading.is_some() || set.other_side.is_some() {
-                return Err(bad(EDIT, "a set has only `direction` and `targets`: it reads as the view shows it"));
+                return Err(bad(EDIT, "a set has only `direction`, `origin` and `targets`: it reads as the view shows it"));
             }
             *direction = set.direction.unwrap_or(*direction);
             if let Some(new) = members.origin {
@@ -1489,25 +1489,42 @@ pub fn picked_outline(s: &Session, view: u64, body: &str, face: usize, path: &[u
     Some(PickedOutline { round, outline, ends })
 }
 
-/// The end of straight edge `edge` (its index among body `body`'s edges, placed through `path`) that
-/// view `view` draws nearest `at_mm`, a point of the sheet in paper mm from its lower-left corner, as
-/// `drawing.dimension.add` takes a corner: by the edges of its body that meet there only (#25108), else
-/// by its point. The Ordinate and Baseline tools' pick (#33833): an edge along a set's direction
-/// measures from the end clicked. None for an edge with no two ends, or a view that can't be placed.
-pub fn picked_corner(s: &Session, view: u64, body: &str, edge: usize, path: &[u64], at_mm: Vec2) -> Option<Value> {
+/// The point a click at `at_mm` on edge `edge` (its index among body `body`'s edges, placed through
+/// `path`) picks on view `view`, `at_mm` being a point of the sheet in paper mm from its lower-left
+/// corner: as `drawing.dimension.add` takes a corner, and where the view draws it on the sheet. A
+/// straight edge gives its end drawn nearer the click, by the edges of its body that meet there only
+/// (#25108), else by its point; a round edge its centre, also when it is seen edge-on (#25581). The
+/// Ordinate and Baseline tools' pick (#33833): an edge along a set's direction measures from the end
+/// clicked. The point is placed as a dimension on the view places it: on the parts where the view
+/// shows them (exploded, posed), past its breaks. None for an edge with neither ends nor a centre, a
+/// point a break takes away, or a view that can't be placed.
+pub fn picked_corner(s: &Session, view: u64, body: &str, edge: usize, path: &[u64], at_mm: Vec2) -> Option<(Value, Vec2)> {
     let d = s.drawing(ADD).ok()?;
     let on = crate::drawing_view::view_on_sheet(s, d, view, true, ADD).ok()?;
-    let pick = EdgePick::Index { body: body.to_owned(), index: edge };
-    let ends = s.doc.edge_line(&s.model, &pick, path).ok()?;
-    let far = |p: Vec3| (on.centre + on.frame.to_paper(p)).dist(at_mm);
-    let end = usize::from(far(ends[1]) < far(ends[0]));
-    Some(match s.doc.edge_end_corner_edges(&s.model, &pick, path, end) {
-        Ok(edges) => json!({"edges": edges.iter().map(|index| json!({"body": body, "index": index})).collect::<Vec<_>>(), "path": path}),
-        Err(_) => {
-            let p = if end == 0 { ends[0] } else { ends[1] };
-            json!({"point": [p.x, p.y, p.z], "path": path})
-        }
-    })
+    let mut sessions = crate::drawing_view::ViewSessions::new(s);
+    let from = sessions.of_view(d, view);
+    // `known` is the point on the design, for a corner that can't be named: adding the set says why.
+    let placed = |corner: &CornerPick, known: Option<Vec3>| {
+        let named = s.doc.corner_reference(&s.model, corner, path).ok();
+        let at = named.and_then(|point| from.doc.point_place(&from.model, &point)).or(known)?;
+        Some(on.centre + point_on_view(at, &on.frame, Turn::default(), on.breaks.as_ref())?)
+    };
+    let index = |index: usize| EdgePick::Index { body: body.to_owned(), index };
+    let Ok([start, end]) = s.doc.edge_line(&s.model, &index(edge), path) else {
+        let centre = CornerPick::Centre(index(edge));
+        return placed(&centre, None).map(|at| (json!({"centre": {"body": body, "index": edge}, "path": path}), at));
+    };
+    let ends = [start, end].into_iter().enumerate().filter_map(|(n, p)| {
+        let (corner, value) = match s.doc.edge_end_corner_edges(&s.model, &index(edge), path, n) {
+            Ok(edges) => {
+                let value = json!({"edges": edges.iter().map(|index| json!({"body": body, "index": index})).collect::<Vec<_>>(), "path": path});
+                (CornerPick::Edges(edges.into_iter().map(index).collect()), value)
+            }
+            Err(_) => (CornerPick::Point(p), json!({"point": [p.x, p.y, p.z], "path": path})),
+        };
+        Some((value, placed(&corner, Some(p))?))
+    });
+    ends.min_by(|(_, a), (_, b)| a.dist(at_mm).total_cmp(&b.dist(at_mm)))
 }
 
 /// The outline of the cylinder `face` lies on, read on `from`, that the view through `basis`, placed

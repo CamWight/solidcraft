@@ -923,7 +923,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     {
         // One pick for a double-click, not a pick and a place.
         let clicked = response.clicked() && !response.double_clicked();
-        crate::drawing_workspace::dimension_set::on_sheet(app, &placement_painter, at, sheet, point, band, clicked, kind);
+        crate::drawing_workspace::dimension_set::on_sheet(app, &placement_painter, at, sheet, point, band, clicked, kind, &view.objects);
     }
     let placing_balloon = owns_tools && crate::drawing_workspace::placing_balloon(app);
     if placing_balloon && let Some(point) = on_paper {
@@ -1006,8 +1006,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         && let Some(point) = response.interact_pointer_pos().filter(|point| !crate::shell::covered(app, *point))
     {
         if placing {
-            // A set being placed goes where its preview is first, as Enter places it (#33833); refused, the
-            // tool stays with its picks and the status bar says why.
+            // A set being placed goes where its preview is first, as Enter places it (#33833); refused, or
+            // with too few points picked, the tool stays with its picks and the status bar says why.
             let refused = placing_set.is_some()
                 && crate::drawing_workspace::dimension_set::place_preview(app)
                 && crate::drawing_workspace::dimension_set::has_picks(app);
