@@ -40,6 +40,7 @@ pub fn idle(app: &SolveApp) -> bool {
 /// and says whether any work is still waiting. In the browser, or when no thread can start, it does
 /// that work here.
 pub fn tick(app: &mut SolveApp) -> bool {
+    let _measure = solidcraft_profile::span("measure", "jobs_tick");
     if let Some(drawing) = &app.drawing_job {
         match drawing.done.try_recv() {
             Ok((done, worked)) => {
