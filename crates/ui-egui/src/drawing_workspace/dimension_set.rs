@@ -281,4 +281,93 @@ mod tests {
         assert!(why.contains(&MAX_SET_TARGETS.to_string()), "{why}");
         assert_eq!(draft.points.len(), MAX_SET_TARGETS + 1, "the set keeps its origin and {MAX_SET_TARGETS} targets");
     }
+
+    /// A fixed-seed xorshift, so a failure replays.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        /// A whole number in `-r..=r`, so moved and mirrored points stay exact.
+        fn whole(&mut self, r: u64) -> f64 {
+            let span = 2 * r + 1;
+            (self.next() % span) as f64 - r as f64
+        }
+
+        fn pick(&mut self, n: usize) -> usize {
+            usize::try_from(self.next() % n as u64).unwrap_or(0)
+        }
+    }
+
+    /// Fuzz (#33833): for any points and pointer, from a millimetre to a kilometre apart, which way a
+    /// set measures is the same when everything moves together or is mirrored either way; and a
+    /// pointer past the points on one axis only, within their span on the other, measures across that
+    /// pull: past them sideways, along the view's height ("vertical"); above or below, along its width.
+    #[test]
+    fn which_way_a_set_measures_holds_for_any_points() {
+        let mut rng = Rng(0x3383_3001);
+        for case in 0..4000 {
+            let r = [1, 100, 10_000, 1_000_000][rng.pick(4)];
+            let points: Vec<Vec2> = (0..1 + rng.pick(8)).map(|_| Vec2::new(rng.whole(r), rng.whole(r))).collect();
+            let at = Vec2::new(rng.whole(2 * r), rng.whole(2 * r));
+            let way = set_axis(&points, at);
+            let by = Vec2::new(rng.whole(r), rng.whole(r));
+            let moved: Vec<Vec2> = points.iter().map(|p| *p + by).collect();
+            assert_eq!(set_axis(&moved, at + by), way, "case {case}: moved");
+            let mirror = |p: &Vec2, x: f64, y: f64| Vec2::new(p.x * x, p.y * y);
+            for (x, y) in [(-1.0, 1.0), (1.0, -1.0)] {
+                let mirrored: Vec<Vec2> = points.iter().map(|p| mirror(p, x, y)).collect();
+                assert_eq!(set_axis(&mirrored, mirror(&at, x, y)), way, "case {case}: mirrored");
+            }
+            let (lo, hi) = points.iter().fold((Vec2::new(f64::MAX, f64::MAX), Vec2::new(f64::MIN, f64::MIN)), |(lo, hi), p| {
+                (Vec2::new(lo.x.min(p.x), lo.y.min(p.y)), Vec2::new(hi.x.max(p.x), hi.y.max(p.y)))
+            });
+            let middle = (lo + hi) * 0.5;
+            assert_eq!(set_axis(&points, Vec2::new(hi.x + 1.0, middle.y)), "vertical", "case {case}: past them sideways");
+            assert_eq!(set_axis(&points, Vec2::new(middle.x, lo.y - 1.0)), "horizontal", "case {case}: below them");
+        }
+    }
+
+    /// Fuzz (#33833): any run of picks, some repeated and some past the cap, on a view turned any way:
+    /// a pick is taken unless it is already in the set or the set is full, a refused one changes
+    /// nothing, and the set never holds more than its origin and MAX_SET_TARGETS targets. The set's
+    /// parameters, once it has enough targets for its kind, name every target and measure the way
+    /// [`set_axis`] says on the view's own axes; with too few they say so.
+    #[test]
+    fn a_set_tools_picks_and_parameters_hold_for_any_run_of_picks() {
+        let mut rng = Rng(0x3383_3002);
+        for case in 0..2000 {
+            let kind = if rng.pick(2) == 0 { SetKind::Ordinate } else { SetKind::Baseline };
+            let turn = Turn::of(rng.whole(720));
+            let mut draft = Draft { sheet: 1, revision: 0, view: 1, kind, turn, points: Vec::new(), preview: None, laid_out: 0 };
+            let r = [1, 1_000, 1_000_000][rng.pick(3)];
+            for _ in 0..rng.pick(MAX_SET_TARGETS + 8) {
+                let corner = json!({"probe": rng.pick(100)});
+                let at = Vec2::new(rng.whole(r), rng.whole(r));
+                let (before, twice) = (draft.points.len(), draft.points.iter().any(|p| p.corner == corner));
+                match draft.add(Point { corner, at }) {
+                    Ok(()) => assert!(!twice && before <= MAX_SET_TARGETS && draft.points.len() == before + 1, "case {case}: taken"),
+                    Err(_) => assert!((twice || before > MAX_SET_TARGETS) && draft.points.len() == before, "case {case}: refused"),
+                }
+            }
+            assert!(draft.points.len() <= MAX_SET_TARGETS + 1, "case {case}: past the cap");
+            let at = Vec2::new(rng.whole(2 * r), rng.whole(2 * r));
+            let targets = draft.points.len().saturating_sub(1);
+            match draft.params(at) {
+                Ok(params) => {
+                    assert!(check_set_targets(kind, targets).is_ok(), "case {case}: {targets} targets taken");
+                    let set = &params["kind"][kind_name(kind)];
+                    assert_eq!(set["targets"].as_array().map(Vec::len), Some(targets), "case {case}");
+                    let on_view: Vec<Vec2> = draft.points.iter().map(|p| turn.back(p.at)).collect();
+                    assert_eq!(set["direction"], json!(set_axis(&on_view, turn.back(at))), "case {case}");
+                }
+                Err(_) => assert!(draft.points.is_empty() || check_set_targets(kind, targets).is_err(), "case {case}: refused"),
+            }
+        }
+    }
 }
