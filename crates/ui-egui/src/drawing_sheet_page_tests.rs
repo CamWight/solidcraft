@@ -2063,6 +2063,67 @@ fn a_set_placed_below_the_part_measures_along_it() {
     assert_eq!(member_texts(&read), ["20.00"], "{read}");
 }
 
+/// The panel's Finish button (#33833) places the set beside the part in one undo step and puts the tool
+/// down. With only an origin it says why and keeps it; with nothing picked it puts the tool down.
+#[test]
+fn finish_places_the_set_beside_the_part() {
+    use crate::drawing_workspace::{dimension_set::counts, placing_dimension_set};
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let (before, steps) = (dimension_ids(&h), h.app.session.undo.len());
+    let finish = |h: &mut Harness| {
+        h.step(&json!({"widget": tr!("ui.drawing_panel.finish")})).unwrap();
+        h.frames(2);
+    };
+    click_paper(&mut h, 118.0, 175.0);
+    h.app.status = None;
+    finish(&mut h);
+    assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| *error && !text.is_empty()), "it says why");
+    assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 1), "nothing placed, the origin kept");
+    click_paper(&mut h, 127.0, 180.0);
+    click_paper(&mut h, 142.0, 180.0);
+    finish(&mut h);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["20.00".to_owned(), "50.00".into()]), "{read}");
+    assert_eq!(read["record"]["kind"]["ordinate"]["direction"], "horizontal", "{read}");
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    assert!(placing_dimension_set(&h.app).is_none(), "the tool is put down");
+
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    finish(&mut h);
+    assert!(placing_dimension_set(&h.app).is_none(), "nothing picked: the tool is put down");
+    assert_eq!(h.app.session.undo.len(), steps + 1, "and nothing added");
+}
+
+/// On a tilted edge a set measures along the edge from beside it (#33833), as the Dimension tool
+/// measures the edge: a 15 mm chamfer's two ends are 21.21 apart along it, and 15 up the view from the
+/// right of the part.
+#[test]
+fn a_set_on_a_tilted_edge_measures_along_it() {
+    for (at, reads, along) in [((168.0, 188.5), "21.21", true), ((190.0, 180.0), "15.00", false)] {
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": 1400, "height": 900}));
+        h.app.run("solid.box", json!({"length": 100, "width": 80, "height": 20, "body_name": "Plate"})).unwrap();
+        h.app.run("solid.chamfer", json!({"body": "Plate", "edges": [[100, 40, 20]], "distance": 15})).unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        // At 1:2 the chamfer is drawn from (157.5, 185) down to (165, 177.5).
+        h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 180]})).unwrap();
+        crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+        settle(&mut h);
+        assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+        h.frames(4);
+        let before = dimension_ids(&h);
+        // The lower end first: a set up the view reads upward from its origin.
+        click_paper(&mut h, 163.0, 179.5);
+        click_paper(&mut h, 159.5, 183.0);
+        click_paper(&mut h, at.0, at.1);
+        let read = added_dimension(&mut h, &before);
+        assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec![reads.to_owned()]), "at {at:?}: {read}");
+        assert_eq!(read["record"]["kind"]["ordinate"]["direction"]["along"].is_array(), along, "at {at:?}: {read}");
+    }
+}
+
 /// A round edge seen edge-on gives its centre (#33833), as the Dimension tool takes it (#25581): the
 /// two rims of a pin 40 high, straight lines in its front view, measure its height.
 #[test]

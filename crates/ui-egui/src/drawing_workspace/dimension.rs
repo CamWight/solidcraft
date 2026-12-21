@@ -152,7 +152,7 @@ fn stroke_centre(stroke: &[Seg2]) -> Option<Vec2> {
 
 /// A linear dimension's direction as `drawing.dimension.add` takes it, square to a line running
 /// along `dir`: horizontal or vertical when that is one, else along it.
-fn across(dir: Vec2) -> Value {
+pub(super) fn across(dir: Vec2) -> Value {
     let n = dir.perp();
     if n.y.abs() <= PARALLEL * n.len() {
         json!("horizontal")

@@ -165,10 +165,17 @@ fn caption(ui: &mut egui::Ui, id: &'static str) {
 }
 
 pub(super) fn finish_placement(ui: &mut egui::Ui) -> bool {
+    finish_row(ui, false).0
+}
+
+/// A placing tool's last row: Finish and, with `cancel`, Cancel beside it for a tool that has picks to
+/// drop. Whether each was pressed.
+pub(super) fn finish_row(ui: &mut egui::Ui, cancel: bool) -> (bool, bool) {
     ui.separator();
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui_kit::button(ui, tr!("ui.drawing_panel.finish"), Button::Normal).clicked()
+            let finish = ui_kit::button(ui, tr!("ui.drawing_panel.finish"), Button::Normal).clicked();
+            (finish, cancel && ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked())
         })
         .inner
     })

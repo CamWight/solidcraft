@@ -6,8 +6,9 @@
 //!
 //! From the first target on, the set follows the pointer as the placed one will be, laid out by
 //! `drawing.dimension.add` itself (the Dimension tool's [`laid_out`]): its line passes through the
-//! pointer, and it measures across the way the pointer is pulled off the view ([`set_axis`]). A
-//! click on the paper away from the views' lines, or Enter, places it, or says what is missing;
+//! pointer, and it measures across the way the pointer is pulled off the view, or along a tilted edge
+//! picked while the pointer is beside it ([`Draft::direction`]). A click on the paper away from the
+//! views' lines, Enter, or the panel's Finish button places it, or says what is missing;
 //! Backspace drops the last pick, and Esc drops them all, through the workspace's own Esc. The picks go
 //! with the tool: closing its panel, taking another tool or leaving Drawing drops them.
 use cad_values::Vec2;
@@ -18,16 +19,13 @@ use solidcraft_engine::doc::ids;
 use solidcraft_engine::drawing_dimension_paper::Turn;
 use solidcraft_engine::drawing_scene::{self, SheetObject};
 use solidcraft_engine::geom::{Vec2Geom, paper::ObjectKind};
+use solidcraft_engine::sketch::{LinearAxis, linear_axis};
 use solidcraft_theme::Tokens;
 
 use super::close_panel;
-use super::dimension::{COMMAND, Preview, laid_out};
+use super::dimension::{COMMAND, Preview, across, laid_out};
 use super::edge_pick::{Of, Picked, RELAYOUT_PX, Shape, at_scale, hovered, paint_pick, pick};
-use crate::{
-    SolveApp,
-    drawing_sheet_page::OnScreen,
-    ui_kit::{self, Button},
-};
+use crate::{SolveApp, drawing_sheet_page::OnScreen, ui_kit};
 
 /// A set's picks and its preview, on one sheet as of one revision of the design.
 pub(super) struct Draft {
@@ -53,6 +51,9 @@ pub(super) struct Draft {
 struct Point {
     corner: Value,
     at: Vec2,
+    /// The edge it was picked on, on the view's own axes, when that runs neither across nor up the view:
+    /// a way the set can measure.
+    tilted: Option<[Vec2; 2]>,
 }
 
 fn kind_name(kind: SetKind) -> &'static str {
@@ -81,17 +82,44 @@ fn set_axis(drawn: &[Vec2], points: &[Vec2], at: Vec2) -> &'static str {
 }
 
 impl Draft {
-    /// What `drawing.dimension.add` takes for the set with its line through `at`, or why not yet.
-    fn params(&self, at: Vec2) -> Result<Value, String> {
+    /// Which way the set measures, `points` being its own on the view's axes. With the pointer at `at`
+    /// it is along a tilted edge picked, the last one first, while the pointer is beside that edge: as
+    /// the Dimension tool measures the edge itself ([`linear_axis`]). Else it is as [`set_axis`] says.
+    /// With no pointer to go by, it is the way the points reach furthest: along the view's width, its
+    /// height, or such an edge.
+    fn direction(&self, points: &[Vec2], at: Option<Vec2>) -> Value {
+        let along = |[a, b]: [Vec2; 2]| across((b - a).perp());
+        let mut tilted = self.points.iter().rev().filter_map(|p| p.tilted);
+        if let Some(at) = at {
+            let beside = tilted.find(|[a, b]| matches!(linear_axis(*a, *b, at), LinearAxis::Aligned));
+            return beside.map_or_else(|| json!(set_axis(&self.drawn, points, at)), along);
+        }
+        let reach = |way: Vec2| {
+            let (lo, hi) = points.iter().map(|p| p.dot(way)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            hi - lo
+        };
+        let level = [(Vec2::new(1.0, 0.0), json!("horizontal")), (Vec2::new(0.0, 1.0), json!("vertical"))];
+        let ways = level.into_iter().chain(tilted.filter_map(|edge| Some(((edge[1] - edge[0]).normalized()?, along(edge)))));
+        let furthest = ways.map(|(way, name)| (reach(way), name)).reduce(|best, next| if next.0 > best.0 + 1e-6 { next } else { best });
+        furthest.map_or_else(|| json!("horizontal"), |(_, name)| name)
+    }
+
+    /// What `drawing.dimension.add` takes for the set with its line through `at`, or beside the part at
+    /// the distance a new dimension takes when none is given; or why not yet.
+    fn params(&self, at: Option<Vec2>) -> Result<Value, String> {
         let [origin, targets @ ..] = self.points.as_slice() else { return Err(String::new()) };
         check_set_targets(self.kind, targets.len()).map_err(|why| crate::i18n::tr_diagnostic(&why.to_string()))?;
         let on_view: Vec<Vec2> = self.points.iter().map(|p| self.turn.back(p.at)).collect();
         let set = json!({
             "origin": origin.corner,
             "targets": targets.iter().map(|p| &p.corner).collect::<Vec<_>>(),
-            "direction": set_axis(&self.drawn, &on_view, self.turn.back(at)),
+            "direction": self.direction(&on_view, at.map(|at| self.turn.back(at))),
         });
-        Ok(json!({"view": ids::encode(self.view), "kind": {kind_name(self.kind): set}, "line_through_mm": [at.x, at.y]}))
+        let mut params = json!({"view": ids::encode(self.view), "kind": {kind_name(self.kind): set}});
+        if let Some(at) = at {
+            params["line_through_mm"] = json!([at.x, at.y]);
+        }
+        Ok(params)
     }
 
     /// Takes `point` into the set, or says why not.
@@ -116,7 +144,11 @@ impl Draft {
 fn point_of(app: &SolveApp, view: u64, picked: &Picked, at: Vec2) -> Option<Point> {
     let (Shape::Round(_) | Shape::Straight(_), Of::Edge(edge)) = (picked.shape, &picked.of) else { return None };
     let (corner, at) = drawing_picked_corner(&app.session, view, &picked.body, *edge, &picked.path, at)?;
-    Some(Point { corner, at })
+    let tilted = match picked.on_view() {
+        Shape::Straight([a, b]) => Some([a, b]).filter(|[a, b]| across((*b - *a).perp()).is_object()),
+        _ => None,
+    };
+    Some(Point { corner, at, tilted })
 }
 
 /// The corners of the box round what `view` draws, among a sheet's `objects`, on the view's own axes.
@@ -137,14 +169,34 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) {
         Some(reason) if key == "ui.drawing_dimension_tool.refused" => solidcraft_ui_text::format(key, &[("reason", reason)]),
         _ => solidcraft_ui_text::tr_by_id(key).to_owned(),
     };
-    let close = super::inset(ui, |ui| {
+    let (finished, cancelled) = super::inset(ui, |ui| {
         ui_kit::text(ui, &text, ui_kit::Text::Note(key));
-        ui.separator();
-        ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked()
+        super::panels::finish_row(ui, true)
     });
-    if close {
+    if cancelled || finished && finish(app) {
         close_panel(app);
     }
+}
+
+/// The panel's Finish button: places the set beside the part, the pointer being on the button and not
+/// on the sheet. Whether the tool is done with: also with nothing picked, but not while the set can't
+/// be placed, when the status bar says why and the picks stay.
+fn finish(app: &mut SolveApp) -> bool {
+    let Some(draft) = take_current(app) else { return true };
+    let placed = place(app, &draft, None);
+    if !placed {
+        app.drawing_workspace.dimension_set = Some(draft);
+    }
+    placed
+}
+
+/// Takes the tool's picks out, when they stand: made with the tool in hand, on the drawing's open
+/// sheet, as of this revision. Others are dropped.
+fn take_current(app: &mut SolveApp) -> Option<Draft> {
+    let (kind, revision) = (super::placing_dimension_set(app), app.session.revision);
+    let sheet = crate::drawing_sheet_page::active_sheet(app);
+    let draft = app.drawing_workspace.dimension_set.take()?;
+    (Some(draft.kind) == kind && Some(draft.sheet) == sheet && draft.revision == revision).then_some(draft)
 }
 
 /// Whether the tool has picked something for the set it is making.
@@ -172,9 +224,9 @@ pub(crate) fn drop_last(app: &mut SolveApp) -> bool {
     true
 }
 
-/// Adds the set with its line through `at`, as one dimension; on a refusal the status bar says why
+/// Adds the set as [`Draft::params`] places it, as one dimension; on a refusal the status bar says why
 /// and the picks stay. Whether it was added.
-fn place(app: &mut SolveApp, draft: &Draft, at: Vec2) -> bool {
+fn place(app: &mut SolveApp, draft: &Draft, at: Option<Vec2>) -> bool {
     match draft.params(at) {
         // `run` puts a refusal's reason in the status bar itself.
         Ok(params) => app.run(COMMAND, params).is_ok(),
@@ -189,12 +241,9 @@ fn place(app: &mut SolveApp, draft: &Draft, at: Vec2) -> bool {
 /// too few points picked. Whether the tool took the key: only while it has picks on the drawing's open
 /// sheet, as of this revision.
 pub(crate) fn place_preview(app: &mut SolveApp) -> bool {
-    let (kind, revision) = (super::placing_dimension_set(app), app.session.revision);
-    let sheet = crate::drawing_sheet_page::active_sheet(app);
-    let draft = app.drawing_workspace.dimension_set.take();
-    let Some(draft) = draft.filter(|d| Some(d.kind) == kind && Some(d.sheet) == sheet && d.revision == revision) else { return false };
+    let Some(draft) = take_current(app) else { return false };
     let at = draft.preview.as_ref().map_or(draft.at, |p| p.at);
-    if !place(app, &draft, at) {
+    if !place(app, &draft, Some(at)) {
         app.drawing_workspace.dimension_set = Some(draft);
     }
     true
@@ -209,7 +258,7 @@ fn click(app: &mut SolveApp, draft: &mut Option<Draft>, sheet: u64, point: Vec2,
         Ok(None) => {
             if drawing_scene::on_view_line(&mut app.session, sheet, point, band).unwrap_or(false) {
                 app.set_status(tr!("ui.drawing_set_tool.no_point"), true);
-            } else if draft.as_ref().is_some_and(|d| place(app, d, point)) {
+            } else if draft.as_ref().is_some_and(|d| place(app, d, Some(point))) {
                 *draft = None;
             }
             return;
@@ -264,7 +313,7 @@ pub(crate) fn on_sheet(
         d.at = point;
         let stale = d.preview.as_ref().is_none_or(|p| p.at.dist(point) * at_scale(at) > RELAYOUT_PX);
         if stale && d.points.len() > 1 {
-            d.preview = d.params(point).ok().map(|params| laid_out(app, &params, point));
+            d.preview = d.params(Some(point)).ok().map(|params| laid_out(app, &params, point));
             #[cfg(test)]
             {
                 d.laid_out += 1;
@@ -319,11 +368,49 @@ mod tests {
         assert_eq!(set_axis(&part, &points, Vec2::new(40.0, 5.0)), "vertical", "within it, beside the points");
     }
 
+    /// A set with a point on a tilted edge measures along that edge while the pointer is beside it, and
+    /// as any other set past its ends. With no pointer it measures the way its points reach furthest,
+    /// so a hole far along the part from a chamfer still gives a level set.
+    #[test]
+    fn a_set_measures_along_a_tilted_edge_from_beside_it() {
+        let edge = [Vec2::new(0.0, 0.0), Vec2::new(30.0, 40.0)];
+        let point = |at: Vec2, tilted| Point { corner: json!([at.x, at.y]), at, tilted };
+        let mut draft = Draft {
+            sheet: 1,
+            revision: 0,
+            view: 1,
+            kind: SetKind::Ordinate,
+            turn: Turn::default(),
+            drawn: vec![Vec2::new(0.0, 0.0), Vec2::new(200.0, 40.0)],
+            points: vec![point(edge[0], Some(edge)), point(edge[1], Some(edge))],
+            at: Vec2::ZERO,
+            preview: None,
+            laid_out: 0,
+        };
+        let way = |draft: &Draft, at: Option<Vec2>| {
+            let points: Vec<Vec2> = draft.points.iter().map(|p| p.at).collect();
+            draft.direction(&points, at)
+        };
+        // Along (3, 4), either way round.
+        let runs_along = |way: &Value| {
+            let (x, y) = (way["along"][0].as_f64().unwrap_or(0.0), way["along"][1].as_f64().unwrap_or(0.0));
+            (x, y) != (0.0, 0.0) && (4.0 * x - 3.0 * y).abs() < 1e-9
+        };
+        let beside = way(&draft, Some(Vec2::new(-25.0, 50.0)));
+        assert!(runs_along(&beside), "{beside}");
+        assert_eq!(way(&draft, Some(Vec2::new(60.0, -90.0))), "horizontal", "past its end, below the part");
+        assert_eq!(way(&draft, Some(Vec2::new(300.0, 30.0))), "vertical", "past its end, beside the part");
+        let furthest = way(&draft, None);
+        assert!(runs_along(&furthest), "no pointer: {furthest}");
+        draft.points.push(point(Vec2::new(150.0, 20.0), None));
+        assert_eq!(way(&draft, None), "horizontal", "no pointer, a hole 150 along the part");
+    }
+
     /// A set takes its origin and MAX_SET_TARGETS targets. The next pick is refused with the engine's
     /// reason, which the tool puts in the status bar, and the set keeps what it had.
     #[test]
     fn a_target_past_the_cap_is_refused_and_says_why() {
-        let point = |i: usize| Point { corner: json!({"probe": i}), at: Vec2::new(i as f64, 0.0) };
+        let point = |i: usize| Point { corner: json!({"probe": i}), at: Vec2::new(i as f64, 0.0), tilted: None };
         let mut draft = Draft {
             sheet: 1,
             revision: 0,
@@ -432,7 +519,7 @@ mod tests {
                 let corner = json!({"probe": rng.pick(100)});
                 let at = Vec2::new(rng.whole(r), rng.whole(r));
                 let (before, twice) = (draft.points.len(), draft.points.iter().any(|p| p.corner == corner));
-                match draft.add(Point { corner, at }) {
+                match draft.add(Point { corner, at, tilted: None }) {
                     Ok(()) => assert!(!twice && before <= MAX_SET_TARGETS && draft.points.len() == before + 1, "case {case}: taken"),
                     Err(_) => assert!((twice || before > MAX_SET_TARGETS) && draft.points.len() == before, "case {case}: refused"),
                 }
@@ -440,7 +527,7 @@ mod tests {
             assert!(draft.points.len() <= MAX_SET_TARGETS + 1, "case {case}: past the cap");
             let at = Vec2::new(rng.whole(2 * r), rng.whole(2 * r));
             let targets = draft.points.len().saturating_sub(1);
-            match draft.params(at) {
+            match draft.params(Some(at)) {
                 Ok(params) => {
                     assert!(check_set_targets(kind, targets).is_ok(), "case {case}: {targets} targets taken");
                     let set = &params["kind"][kind_name(kind)];
