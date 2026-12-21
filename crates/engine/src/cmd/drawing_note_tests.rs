@@ -1208,3 +1208,23 @@ fn add_and_edit_take_styled_content() {
     refused(&mut s, ADD, json!({"anchor": {"sheet": "Sheet 1"}, "at": [120, 60], "content": unknown}));
     assert_eq!(saved(&s), before);
 }
+
+/// A styled note deleted and brought back by one undo is the note it was, colours and list and all, in
+/// the file and as inspected.
+#[test]
+fn a_styled_note_deleted_comes_back_whole_in_one_undo() {
+    let (mut s, _, _, _) = placed();
+    let styled = json!([{"runs": [
+        {"content": {"text": "DO NOT COAT"}, "style": {"underline": true, "colour": "#c81010", "size_mm": 5.0}},
+        {"content": {"text": " the holes"}}
+    ], "list": "number"}]);
+    let reply = run(&mut s, ADD, json!({"anchor": {"sheet": "Sheet 1"}, "at": [120, 60], "wrap_mm": 60, "content": styled}));
+    let note = reply["note"].as_str().unwrap().to_string();
+    let (file, before, steps) = (saved(&s), run(&mut s, INSPECT, json!({"note": note})), s.undo.len());
+    run(&mut s, "drawing.note.delete", json!({"note": note}));
+    assert!(!saved(&s).contains("DO NOT COAT"));
+    assert_eq!(s.undo.len(), steps + 1, "one step");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(saved(&s), file);
+    assert_eq!(run(&mut s, INSPECT, json!({"note": note})), before);
+}
