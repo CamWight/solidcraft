@@ -1938,6 +1938,32 @@ fn set_tool_backspace_drops_the_last_pick_and_esc_adds_nothing() {
     assert!(crate::drawing_workspace::placing_dimension_set(&h.app).is_some(), "the first Esc keeps the tool");
 }
 
+/// Esc with a set's preview under the pointer leaves the document and the undo list as they were, and
+/// the next set places as usual, in one undo step (#33833).
+#[test]
+fn esc_while_placing_a_set_changes_nothing_and_the_next_set_places() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let (before, steps, document) = (dimension_ids(&h), h.app.session.undo.len(), h.app.session.doc.to_json());
+    let pick = |h: &mut Harness| {
+        click_paper(h, 118.0, 175.0);
+        click_paper(h, 127.0, 180.0);
+        click_paper(h, 142.0, 180.0);
+        assert_eq!(counts(&h.app).0, 3, "the origin and two holes");
+        move_on_paper(h, 140.0, 160.0);
+    };
+    pick(&mut h);
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert_eq!(counts(&h.app).0, 0, "Esc drops the picks");
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (document, steps), "nothing changed, no undo step");
+
+    pick(&mut h);
+    click_paper(&mut h, 140.0, 160.0);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["20.00".to_owned(), "50.00".into()]), "{read}");
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+}
 /// Placing a set lays its preview out again only once the pointer moves past the relayout distance
 /// (#33833): twenty moves of a thousandth of a millimetre lay it out no more, one of 10 mm once.
 #[test]
