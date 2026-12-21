@@ -770,13 +770,23 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         let mut staged = Drawing::clone(s.drawing(EDIT)?);
         change(&mut staged, id, set, Members { origin: origin.clone(), targets: targets.clone() }, None, tolerance.clone())?;
         if members {
+            // Taking targets out attaches the set to nothing new, and one that can't be measured now is
+            // mended a target at a time: what is wrong with those that stay doesn't hold it up (#33833).
+            let only_fewer = origin.is_none() && set.targets.as_ref().is_some_and(|targets| targets.add.is_empty());
             let dimension = staged.dimension(id).ok_or_else(|| no_dimension(EDIT, id))?;
-            check_drawn(s, &staged, dimension.view, dimension.kind.references(), EDIT)?;
-            let read = crate::drawing_view::ViewSessions::new(s)
-                .read_on(&staged, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions)
-                .map_err(|e| bad(EDIT, e.to_string()))?;
-            if let Some(Status::Unmeasurable(why)) = read.first().map(|r| &r.status) {
-                return Err(bad(EDIT, why.clone()));
+            if !only_fewer {
+                check_drawn(s, &staged, dimension.view, dimension.kind.references(), EDIT)?;
+            }
+            let unmeasurable = |d: &Drawing| -> Result<Option<String>> {
+                let read = crate::drawing_view::ViewSessions::new(s)
+                    .read_on(d, &[(id, view)], solidcraft_doc::Document::resolve_dimensions)
+                    .map_err(|e| bad(EDIT, e.to_string()))?;
+                Ok(read.into_iter().next().and_then(|r| if let Status::Unmeasurable(why) = r.status { Some(why) } else { None }))
+            };
+            if let Some(why) = unmeasurable(&staged)?
+                && !(only_fewer && unmeasurable(s.drawing(EDIT)?)?.is_some())
+            {
+                return Err(bad(EDIT, why));
             }
         }
         // Baseline/ordinate targets are unsupported on broken views. Keep their existing
@@ -1525,6 +1535,36 @@ pub fn picked_corner(s: &Session, view: u64, body: &str, edge: usize, path: &[u6
         Some((value, placed(&corner, Some(p))?))
     });
     ends.min_by(|(_, a), (_, b)| a.dist(at_mm).total_cmp(&b.dist(at_mm)))
+}
+
+/// One point of a set, as its view has it now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SetPoint {
+    /// Whether what it names is still there.
+    pub found: bool,
+    /// Where the view draws it on the sheet, in paper mm from the sheet's lower-left corner: none when
+    /// it is lost, read only on a section's cut, or taken away by a break.
+    pub at: Option<Vec2>,
+}
+
+/// The points of set `id` of the open drawing, its origin first, then its targets in their order; none
+/// when it isn't a set. Placed as [`picked_corner`] places a pick.
+pub fn set_points(s: &Session, id: u64) -> Option<Vec<SetPoint>> {
+    let d = s.drawing(EDIT).ok()?;
+    let dimension = d.dimension(id)?;
+    let origin = origin_of(&dimension.kind)?;
+    let on = crate::drawing_view::view_on_sheet(s, d, dimension.view, true, EDIT).ok();
+    let resolved = d.resolve_view(dimension.view).ok();
+    let mut sessions = crate::drawing_view::ViewSessions::new(s);
+    let from = sessions.of_view(d, dimension.view);
+    let read = |point: &ModelPoint| SetPoint {
+        found: from.doc.finds_one_point_on(&from.model, point, resolved.as_ref()),
+        at: on.as_ref().and_then(|on| {
+            let place = from.doc.point_place(&from.model, point)?;
+            Some(on.centre + point_on_view(place, &on.frame, Turn::default(), on.breaks.as_ref())?)
+        }),
+    };
+    Some(std::iter::once(origin).chain(targets_of(&dimension.kind)).map(read).collect())
 }
 
 /// The outline of the cylinder `face` lies on, read on `from`, that the view through `basis`, placed

@@ -767,6 +767,12 @@ fn ends_shown(kind: &DimensionKind) -> usize {
     }
 }
 
+/// Whether a dimension can show a text of its own instead of its number: not a chain or a set, which
+/// show their members' numbers.
+pub(crate) fn takes_text(kind: &DimensionKind) -> bool {
+    kind.set().is_none() && !matches!(kind, DimensionKind::Chain { .. })
+}
+
 /// A dimension's reading choice, where it has one: its linear and length dimensions only along
 /// the segment (`aligned`, the one direction that can read the true length), and its angles.
 fn reading_choice(kind: &DimensionKind) -> Option<usize> {
@@ -789,8 +795,9 @@ fn offset_mm(typed: &str) -> Option<f64> {
 
 /// A placed dimension's options: how far its line sits from what it measures, whether it reads
 /// the length or angle as the view shows it or as the model has it, how many decimals its number
-/// shows, and the text shown instead of the number (none: the number). Apply and OK
-/// change it through `drawing.dimension.edit`, in one undo step. Returns whether to close.
+/// shows, and the text shown instead of the number (none: the number), each where its kind takes it.
+/// Apply and OK change it through `drawing.dimension.edit`, in one undo step. A set lists its points
+/// too ([`super::dimension_set::Placed::rows`]). Returns whether to close.
 pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: u64) -> bool {
     let placed = app.session.drawing("drawing.inspect").ok().and_then(|drawing| {
         let item = drawing.dimension(selected)?;
@@ -801,9 +808,10 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         };
         let text = item.override_text.clone().unwrap_or_default();
         let ends = [item.first_end, item.second_end].map(ends_choice);
-        Some((kind, item.offset_mm, usize::from(item.decimals), reading_choice(&item.kind), text, ends, ends_shown(&item.kind)))
+        let shows = (ends_shown(&item.kind), takes_text(&item.kind));
+        Some((kind, item.offset_mm, usize::from(item.decimals), reading_choice(&item.kind), text, ends, shows))
     });
-    let Some((kind, offset, decimals, reading, text, ends, ends_shown)) = placed else {
+    let Some((kind, offset, decimals, reading, text, ends, (ends_shown, takes_text))) = placed else {
         return super::inset(ui, |ui| ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked());
     };
     let mut edit = app.drawing_workspace.dimension_edit.take().filter(|edit| edit.dimension == selected).unwrap_or_else(|| DimensionEdit {
@@ -814,15 +822,19 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         text: text.clone(),
         ends,
     });
-    let (cancel, apply, ok) = super::inset(ui, |ui| {
-        ui.add_enabled_ui(false, |ui| {
-            segments(
-                ui,
-                tr!("ui.drawing_panel.type"),
-                kind,
-                &[tr!("ui.drawing_panel.linear"), tr!("ui.drawing_panel.length"), tr!("ui.drawing_panel.angle")],
-            );
-        });
+    let mut points = super::dimension_set::placed(app, selected);
+    let (change, (cancel, apply, ok)) = super::inset(ui, |ui| {
+        // A set is none of these types.
+        if points.is_none() {
+            ui.add_enabled_ui(false, |ui| {
+                segments(
+                    ui,
+                    tr!("ui.drawing_panel.type"),
+                    kind,
+                    &[tr!("ui.drawing_panel.linear"), tr!("ui.drawing_panel.length"), tr!("ui.drawing_panel.angle")],
+                );
+            });
+        }
         ui_kit::section_heading(ui, tr!("ui.drawing_panel.layout"));
         ui_kit::text_row(ui, tr!("ui.drawing_panel.offset"), &mut edit.offset, "mm");
         if reading.is_some() {
@@ -832,7 +844,9 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         let labels = ["0", "1", "2", "3", "4", "5", "6"];
         edit.decimals = edit.decimals.min(labels.len() - 1);
         ui_kit::choice_row(ui, tr!("ui.drawing_panel.decimals"), "drawing:dimension:decimals", &mut edit.decimals, &labels);
-        ui_kit::text_row(ui, tr!("ui.drawing_panel.text"), &mut edit.text, solidcraft_engine::doc::drawing::dimension::VALUE_TOKEN);
+        if takes_text {
+            ui_kit::text_row(ui, tr!("ui.drawing_panel.text"), &mut edit.text, solidcraft_engine::doc::drawing::dimension::VALUE_TOKEN);
+        }
         let mut ends_labels = vec![tr!("ui.drawing_panel.as_sheet")];
         ends_labels.extend(end_style_labels());
         let rows = [
@@ -843,18 +857,26 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
             *picked = (*picked).min(ends_labels.len() - 1);
             ui_kit::choice_row(ui, label, id, picked, &ends_labels);
         }
+        let change = points.as_mut().and_then(|points| points.rows(ui));
         let valid = offset_mm(&edit.offset).is_some();
         ui.separator();
-        ui.horizontal(|ui| {
+        let pressed = ui.horizontal(|ui| {
             let cancel = ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked();
             let apply = ui.add_enabled_ui(valid, |ui| ui_kit::button(ui, tr!("ui.apply"), Button::Normal)).inner.clicked();
             let ok = ui.add_enabled_ui(valid, |ui| ui_kit::button(ui, tr!("ui.heading_ok"), Button::Normal)).inner.clicked();
             (cancel, apply, ok)
-        })
-        .inner
+        });
+        (change, pressed.inner)
     });
+    app.drawing_workspace.placed_set = points;
     if cancel {
         return true;
+    }
+    if let Some(change) = change {
+        // One undo step of its own; what is typed in the fields waits for Apply.
+        super::dimension_set::change(app, selected, change);
+        app.drawing_workspace.dimension_edit = Some(edit);
+        return false;
     }
     let mut set = serde_json::Map::new();
     if let Some(value) = offset_mm(&edit.offset)

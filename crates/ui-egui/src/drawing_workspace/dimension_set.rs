@@ -11,9 +11,13 @@
 //! views' lines, Enter, or the panel's Finish button places it, or says what is missing;
 //! Backspace drops the last pick, and Esc drops them all, through the workspace's own Esc. The picks go
 //! with the tool: closing its panel, taking another tool or leaving Drawing drops them.
+//!
+//! A placed set's points are changed in its options, as its other settings are ([`Placed`]): each has a
+//! row that makes it the origin or takes it out, and with Add Points on, a click on a line of the set's
+//! view adds that line's point. Each is one `drawing.dimension.edit`, one undo step.
 use cad_values::Vec2;
 use serde_json::{Value, json};
-use solidcraft_engine::cmd::drawing_picked_corner;
+use solidcraft_engine::cmd::{DrawingSetPoint, drawing_picked_corner, drawing_set_points};
 use solidcraft_engine::doc::drawing::dimension::{MAX_SET_TARGETS, SetKind, check_set_targets};
 use solidcraft_engine::doc::ids;
 use solidcraft_engine::drawing_dimension_paper::Turn;
@@ -22,10 +26,14 @@ use solidcraft_engine::geom::{Vec2Geom, paper::ObjectKind};
 use solidcraft_engine::sketch::{LinearAxis, linear_axis};
 use solidcraft_theme::Tokens;
 
-use super::close_panel;
 use super::dimension::{COMMAND, Preview, across, laid_out};
 use super::edge_pick::{Of, Picked, RELAYOUT_PX, Shape, at_scale, hovered, paint_pick, pick};
-use crate::{SolveApp, drawing_sheet_page::OnScreen, ui_kit};
+use super::{Tool, close_panel};
+use crate::{
+    SolveApp,
+    drawing_sheet_page::OnScreen,
+    ui_kit::{self, Button},
+};
 
 /// A set's picks and its preview, on one sheet as of one revision of the design.
 pub(super) struct Draft {
@@ -204,15 +212,20 @@ pub(crate) fn has_picks(app: &SolveApp) -> bool {
     app.drawing_workspace.dimension_set.as_ref().is_some_and(|draft| !draft.points.is_empty())
 }
 
-/// Drops the tool's picks, keeping the tool: the first Esc. Whether there were any.
+/// Drops the tool's picks, keeping the tool, or turns Add Points off, keeping the options open: the
+/// first Esc. Whether there was either.
 pub(crate) fn clear_picks(app: &mut SolveApp) -> bool {
-    app.drawing_workspace.dimension_set.take().is_some_and(|draft| !draft.points.is_empty())
+    app.drawing_workspace.dimension_set.take().is_some_and(|draft| !draft.points.is_empty()) || stop_adding(app)
 }
 
 /// Backspace: drops the last pick, the origin once no target is left, and with it the view the set was
 /// on. Whether the tool took the key: always while it is in hand, so one Backspace too many deletes
-/// nothing on the sheet.
+/// nothing on the sheet. While Add Points is on it does nothing: each point is already in, and the set
+/// selected is not what it should delete.
 pub(crate) fn drop_last(app: &mut SolveApp) -> bool {
+    if adding(app).is_some() {
+        return true;
+    }
     if super::placing_dimension_set(app).is_none() {
         return false;
     }
@@ -249,33 +262,43 @@ pub(crate) fn place_preview(app: &mut SolveApp) -> bool {
     true
 }
 
+/// What a click at `point` on `sheet` picks for a set on view `of` (none: on whichever it lands): the
+/// view, its turn and the point. None on empty paper; an error, in words, on a line with no point to
+/// measure or of another view.
+fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Option<u64>) -> Option<Result<(u64, Turn, Point), String>> {
+    let no_point = || tr!("ui.drawing_set_tool.no_point").to_owned();
+    let (view, picked) = match pick(app, sheet, point, band, true) {
+        Ok(Some(hit)) => hit,
+        Ok(None) => return drawing_scene::on_view_line(&mut app.session, sheet, point, band).unwrap_or(false).then(|| Err(no_point())),
+        Err(error) => return Some(Err(error)),
+    };
+    if of.is_some_and(|of| of != view) {
+        return Some(Err(tr!("ui.drawing_set_tool.other_view").to_owned()));
+    }
+    Some(point_of(app, view, &picked, point).map(|new| (view, picked.turn, new)).ok_or_else(no_point))
+}
+
 /// A click at `point` on the paper of `sheet`, whose objects are `objects`: on a line of a view, that
 /// line's point goes into the set; on empty paper the set is placed there. A line with no point to
 /// measure, or of another view than the set's, does neither and the status bar says so.
 fn click(app: &mut SolveApp, draft: &mut Option<Draft>, sheet: u64, point: Vec2, band: f64, kind: SetKind, objects: &[SheetObject]) {
-    let (view, picked) = match pick(app, sheet, point, band, true) {
-        Ok(Some(hit)) => hit,
-        Ok(None) => {
-            if drawing_scene::on_view_line(&mut app.session, sheet, point, band).unwrap_or(false) {
-                app.set_status(tr!("ui.drawing_set_tool.no_point"), true);
-            } else if draft.as_ref().is_some_and(|d| place(app, d, Some(point))) {
+    let (view, turn, new) = match clicked_point(app, sheet, point, band, draft.as_ref().map(|d| d.view)) {
+        Some(Ok(picked)) => picked,
+        Some(Err(why)) => return app.set_status(why, true),
+        None => {
+            if draft.as_ref().is_some_and(|d| place(app, d, Some(point))) {
                 *draft = None;
             }
             return;
         }
-        Err(error) => return app.set_status(error, true),
     };
-    if draft.as_ref().is_some_and(|d| d.view != view) {
-        return app.set_status(tr!("ui.drawing_set_tool.other_view"), true);
-    }
-    let Some(new) = point_of(app, view, &picked, point) else { return app.set_status(tr!("ui.drawing_set_tool.no_point"), true) };
     let d = draft.get_or_insert_with(|| Draft {
         sheet,
         revision: app.session.revision,
         view,
         kind,
-        turn: picked.turn,
-        drawn: drawn_corners(objects, view, picked.turn),
+        turn,
+        drawn: drawn_corners(objects, view, turn),
         points: Vec::new(),
         at: point,
         preview: None,
@@ -303,12 +326,7 @@ pub(crate) fn on_sheet(
     if clicked {
         click(app, &mut draft, sheet, point, band, kind, objects);
     }
-    // The line a click would pick is shaded first, as the Dimension tool's is.
-    if let Some((view, line)) = hovered(app, at, sheet, point, band, true)
-        && draft.as_ref().is_none_or(|d| d.view == view)
-    {
-        paint_pick(painter, at, line.shape, &line.stroke);
-    }
+    shade(app, painter, at, sheet, point, band, draft.as_ref().map(|d| d.view));
     if let Some(d) = &mut draft {
         d.at = point;
         let stale = d.preview.as_ref().is_none_or(|p| p.at.dist(point) * at_scale(at) > RELAYOUT_PX);
@@ -320,15 +338,164 @@ pub(crate) fn on_sheet(
             }
         }
         let accent = Tokens::get().accent;
-        for p in &d.points {
-            painter.circle_stroke(at.screen(p.at), 4.0, egui::Stroke::new(2.0, accent));
-        }
+        mark(painter, at, d.points.iter().map(|p| p.at));
         if let Some(marks) = d.preview.as_ref().and_then(|p| p.marks.as_ref()) {
             at.paint_preview(painter, marks, Vec2::ZERO, accent);
         }
         painter.ctx().request_repaint();
     }
     app.drawing_workspace.dimension_set = draft;
+}
+
+/// Shades the line a click at `point` would pick, on view `of` alone when a set is on one, as the
+/// Dimension tool does before its first click.
+fn shade(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen, sheet: u64, point: Vec2, band: f64, of: Option<u64>) {
+    if let Some((view, line)) = hovered(app, at, sheet, point, band, true)
+        && of.is_none_or(|of| of == view)
+    {
+        paint_pick(painter, at, line.shape, &line.stroke);
+    }
+}
+
+/// Rings a set's points where the sheet draws them.
+fn mark(painter: &egui::Painter, at: OnScreen, points: impl Iterator<Item = Vec2>) {
+    for point in points {
+        painter.circle_stroke(at.screen(point), 4.0, egui::Stroke::new(2.0, Tokens::get().accent));
+    }
+}
+
+/// Two points of a set drawn nearer than this on paper read the same distance: the second adds nothing.
+const SAME_POINT_MM: f64 = 1e-6;
+
+/// The placed set whose options are open, its points read as of one revision of the design.
+pub(super) struct Placed {
+    dimension: u64,
+    revision: u64,
+    view: u64,
+    /// The origin first, then the targets.
+    points: Vec<DrawingSetPoint>,
+    /// Each target's number as the set shows it; empty while the set can't be measured.
+    numbers: Vec<String>,
+    /// Whether clicks on the sheet add points: Add Points.
+    adding: bool,
+}
+
+/// Placed set `id`, taken out of the workspace and read again only when the design has changed. None for
+/// a dimension that isn't a set.
+pub(super) fn placed(app: &mut SolveApp, id: u64) -> Option<Placed> {
+    let revision = app.session.revision;
+    let was = app.drawing_workspace.placed_set.take().filter(|set| set.dimension == id);
+    if was.as_ref().is_some_and(|set| set.revision == revision) {
+        return was;
+    }
+    let view = app.session.drawing("drawing.inspect").ok()?.dimension(id).filter(|d| d.kind.set().is_some())?.view;
+    let points = drawing_set_points(&app.session, id)?;
+    let read = app.run("drawing.dimension.inspect", json!({"dimension": ids::encode(id)})).unwrap_or_default();
+    let numbers = read["members"].as_array().into_iter().flatten().map(|m| m["text"].as_str().unwrap_or_default().to_owned()).collect();
+    Some(Placed { dimension: id, revision: app.session.revision, view, points, numbers, adding: was.is_some_and(|set| set.adding) })
+}
+
+impl Placed {
+    /// The set's points in its options: a row each with its number, Make Origin and a bin, then Add
+    /// Points. What was pressed, as `drawing.dimension.edit`'s `set`.
+    pub(super) fn rows(&mut self, ui: &mut egui::Ui) -> Option<Value> {
+        let mut change = None;
+        ui_kit::section_heading(ui, tr!("ui.points"));
+        for (n, point) in self.points.iter().enumerate() {
+            let target = n.checked_sub(1);
+            let name = if target.is_some() { tr!("ui.drawing_set_tool.point", number = &n.to_string()) } else { tr!("ui.origin").to_owned() };
+            let number = target.and_then(|target| self.numbers.get(target)).map_or("", String::as_str);
+            let reading = if point.found { number } else { tr!("ui.drawing_set_tool.not_found") };
+            ui.push_id(n, |ui| {
+                ui.horizontal(|ui| {
+                    ui_kit::text(ui, &name, ui_kit::Text::Inline);
+                    ui_kit::text(ui, reading, ui_kit::Text::MonoInline);
+                    let Some(target) = target else { return };
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let remove = ui_kit::bin_button(ui, tr!("ui.drawing_set_tool.remove_point"));
+                        crate::scenario::publish_handle(&format!("drawing:set:remove:{n}"), remove.rect.center());
+                        if remove.clicked() {
+                            change = Some(json!({"targets": {"remove": [target]}}));
+                        }
+                        let make = |ui: &mut egui::Ui| ui_kit::button(ui, tr!("ui.drawing_set_tool.make_origin"), Button::Normal);
+                        let origin = ui.add_enabled_ui(point.found, make).inner;
+                        crate::scenario::publish_handle(&format!("drawing:set:make_origin:{n}"), origin.rect.center());
+                        if origin.clicked() {
+                            change = Some(json!({"origin": {"target": target}}));
+                        }
+                    });
+                });
+            });
+        }
+        if self.adding {
+            let key = "ui.drawing_set_tool.adding";
+            ui_kit::text(ui, solidcraft_ui_text::tr_by_id(key), ui_kit::Text::Note(key));
+        }
+        let label = if self.adding { tr!("ui.drawing_panel.finish") } else { tr!("ui.drawing_set_tool.add_points") };
+        if ui_kit::button(ui, label, Button::Normal).clicked() {
+            self.adding = !self.adding;
+        }
+        change
+    }
+}
+
+/// Changes set `id`'s points as `set` says, in one undo step; `run` puts a refusal's reason in the
+/// status bar itself.
+pub(super) fn change(app: &mut SolveApp, id: u64, set: Value) {
+    drop(app.run("drawing.dimension.edit", json!({"dimension": ids::encode(id), "set": set})));
+}
+
+/// The placed set that clicks on the sheet add points to: its options are open, with Add Points on.
+pub(crate) fn adding(app: &SolveApp) -> Option<u64> {
+    let set = app.drawing_workspace.placed_set.as_ref().filter(|set| set.adding)?;
+    (app.drawing_workspace.options == Some(Tool::Dimension(Some(set.dimension)))).then_some(set.dimension)
+}
+
+/// Opens set `id`'s options with Add Points on: the right-click menu's Add Points.
+pub(crate) fn start_adding(app: &mut SolveApp, id: u64) {
+    super::edit_object(app, "dimension", id);
+    app.drawing_workspace.placed_set = placed(app, id).map(|set| Placed { adding: true, ..set });
+}
+
+/// Turns Add Points off, the options staying open. Whether it was on.
+pub(crate) fn stop_adding(app: &mut SolveApp) -> bool {
+    let on = adding(app).is_some();
+    if let Some(set) = &mut app.drawing_workspace.placed_set {
+        set.adding = false;
+    }
+    on
+}
+
+/// Add Points on the paper of `sheet`, whose objects are `objects`, with the pointer at `point`: rings
+/// the set's points, shades the line under the pointer, and a click adds that line's point.
+pub(crate) fn add_on_sheet(
+    app: &mut SolveApp,
+    painter: &egui::Painter,
+    at: OnScreen,
+    sheet: u64,
+    point: Vec2,
+    band: f64,
+    clicked: bool,
+    objects: &[SheetObject],
+) {
+    let Some(set) = adding(app).and_then(|id| placed(app, id)) else { return };
+    // Another sheet than the set's has none of its lines.
+    if objects.iter().any(|o| o.kind == ObjectKind::View && o.object == set.view) {
+        match clicked.then(|| clicked_point(app, sheet, point, band, Some(set.view))).flatten() {
+            Some(Ok((.., new))) if set.points.iter().filter_map(|p| p.at).any(|p| p.dist(new.at) < SAME_POINT_MM) => {
+                app.set_status(tr!("ui.drawing_set_tool.twice"), true);
+            }
+            Some(Ok((.., new))) => change(app, set.dimension, json!({"targets": {"add": [new.corner]}})),
+            Some(Err(why)) => app.set_status(why, true),
+            None => {}
+        }
+        shade(app, painter, at, sheet, point, band, Some(set.view));
+        mark(painter, at, set.points.iter().filter_map(|p| p.at));
+        if clicked {
+            painter.ctx().request_repaint();
+        }
+    }
+    app.drawing_workspace.placed_set = Some(set);
 }
 
 /// How many points the open set tool has picked, and previews it has laid out, for tests.

@@ -2095,6 +2095,127 @@ fn finish_places_the_set_beside_the_part() {
     assert_eq!(h.app.session.undo.len(), steps + 1, "and nothing added");
 }
 
+/// The plate with an ordinate set from its bottom left corner to the holes at 20 and 50, placed and
+/// selected, its options open: the harness and the set.
+fn placed_set() -> (Harness, u64) {
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let before = dimension_ids(&h);
+    for (x, y) in [(118.0, 175.0), (127.0, 180.0), (142.0, 180.0), (140.0, 160.0)] {
+        click_paper(&mut h, x, y);
+    }
+    let set = dimension_ids(&h).into_iter().find(|id| !before.contains(id)).expect("the set");
+    crate::drawing_workspace::close_panel(&mut h.app);
+    let drawing = h.app.session.open_drawing.unwrap();
+    h.app.run("select.set", json!({"items": [solidcraft_engine::Sel::Drawing { drawing, object: set }]})).unwrap();
+    h.frames(4);
+    assert!(crate::scenario::handle_at("drawing:set:remove:1").is_some(), "its points are listed in its options");
+    (h, set)
+}
+
+fn set_reads(h: &mut Harness, set: u64) -> Vec<String> {
+    let read = h.app.run("drawing.dimension.inspect", json!({"dimension": solidcraft_engine::doc::ids::encode(set)})).unwrap();
+    member_texts(&read)
+}
+
+/// A placed set's points are changed in its options (#33833): Add Points takes a click on a line of its
+/// view, a point's row makes it the origin or takes it out, each in one undo step that Undo takes back.
+/// A point already in it, a line of another view and the last target's bin change nothing and say why.
+#[test]
+fn a_placed_sets_points_are_added_removed_and_its_origin_changed_in_its_options() {
+    use crate::drawing_workspace::dimension_set::adding;
+    let (mut h, set) = placed_set();
+    let steps = h.app.session.undo.len();
+    assert!(h.step(&json!({"widget": tr!("ui.drawing_panel.text")})).is_err(), "a set has no text of its own to type");
+    h.step(&json!({"widget": tr!("ui.drawing_set_tool.add_points")})).unwrap();
+    h.frames(2);
+    assert_eq!(adding(&h.app), Some(set));
+    click_paper(&mut h, 157.0, 180.0);
+    h.frames(2);
+    assert_eq!(set_reads(&mut h, set), ["20.00", "50.00", "80.00"]);
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    // The same hole again, then the projected view's bottom edge, level with the front view's.
+    let right = solidcraft_engine::doc::ids::encode(h.app.session.drawing("test").unwrap().views[1].id);
+    let scene = h.app.run("drawing.scene", json!({"sheet": "Sheet 1"})).unwrap();
+    let view = scene["objects"].as_array().unwrap().iter().find(|o| o["object"] == right).unwrap()["bounds_mm"].clone();
+    let middle = (view["min"][0].as_f64().unwrap() + view["max"][0].as_f64().unwrap()) as f32 / 2.0;
+    for (x, y, what) in [(157.0, 180.0, "the same hole"), (middle, 175.0, "another view")] {
+        h.app.status = None;
+        click_paper(&mut h, x, y);
+        h.frames(2);
+        assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| *error && !text.is_empty()), "{what}: it says why");
+        assert_eq!((h.app.session.undo.len(), adding(&h.app)), (steps + 1, Some(set)), "{what}: nothing changed");
+    }
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert!(adding(&h.app).is_none(), "Esc ends Add Points");
+    assert!(crate::scenario::handle_at("drawing:set:remove:3").is_some(), "with the options still open, on three targets");
+
+    h.step(&json!({"click": {"handle": "drawing:set:make_origin:2"}})).unwrap();
+    h.frames(3);
+    assert_eq!(set_reads(&mut h, set), ["-30.00", "-50.00", "30.00"], "from the hole at 50, the corner in its place");
+    h.step(&json!({"click": {"handle": "drawing:set:remove:2"}})).unwrap();
+    h.frames(3);
+    assert_eq!(set_reads(&mut h, set), ["-30.00", "30.00"]);
+    assert_eq!(h.app.session.undo.len(), steps + 3, "one undo step each");
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(3);
+    assert_eq!(set_reads(&mut h, set), ["-30.00", "-50.00", "30.00"], "Undo puts the point back");
+    for _ in 0..2 {
+        h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
+        h.frames(3);
+    }
+    let steps = h.app.session.undo.len();
+    h.app.status = None;
+    h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
+    h.frames(3);
+    assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| *error && !text.is_empty()), "the last target: it says why");
+    assert_eq!((set_reads(&mut h, set), h.app.session.undo.len()), (vec!["30.00".to_owned()], steps), "and stays");
+}
+
+/// While Add Points is on (#33833), Esc, a right-click and Backspace leave the drawing as it was, and
+/// Backspace doesn't delete the set that is selected.
+#[test]
+fn leaving_add_points_changes_nothing() {
+    use crate::drawing_workspace::dimension_set::{adding, start_adding};
+    let (mut h, set) = placed_set();
+    let (document, steps) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+    let on_hole = [paper.left() + paper.width() * 157.0 / 420.0, paper.bottom() - paper.height() * 180.0 / 297.0];
+    for (how, step, still) in [
+        ("Backspace", json!({"key": "Backspace"}), Some(set)),
+        ("Esc", json!({"key": "Escape"}), None),
+        ("a right-click", json!({"click": on_hole, "button": "right"}), None),
+    ] {
+        start_adding(&mut h.app, set);
+        h.frames(2);
+        move_on_paper(&mut h, 157.0, 180.0);
+        h.step(&step).unwrap();
+        h.frames(3);
+        assert_eq!(adding(&h.app), still, "{how}");
+        assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (document.clone(), steps), "{how}: nothing changed");
+        assert!(crate::scenario::handle_at("drawing:set:remove:1").is_some(), "{how}: its options stay open");
+    }
+}
+
+/// A set's right-click menu opens its options and Add Points (#33833): it has no text to edit.
+#[test]
+fn a_sets_menu_edits_it_and_adds_points() {
+    let (mut h, set) = placed_set();
+    let read = h.app.run("drawing.dimension.inspect", json!({"dimension": solidcraft_engine::doc::ids::encode(set)})).unwrap();
+    let corners: Vec<[f64; 2]> = serde_json::from_value(read["layout"]["text_boxes"][0].clone()).unwrap();
+    let (x, y) = corners.iter().fold((0.0, 0.0), |sum, p| (sum.0 + p[0] / 4.0, sum.1 + p[1] / 4.0));
+    let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+    let at = [paper.left() + paper.width() * x as f32 / 420.0, paper.bottom() - paper.height() * y as f32 / 297.0];
+    h.step(&json!({"click": at, "button": "right"})).unwrap();
+    h.frames(3);
+    let menu = crate::context_menu::describe(&h.app);
+    let labels: Vec<&str> = menu["items"].as_array().into_iter().flatten().filter_map(|item| item["label"].as_str()).take(3).collect();
+    assert_eq!(labels, ["Edit Dimension", "Add Points", "Delete"]);
+    crate::context_menu::pick(&mut h.app, "Add Points").unwrap();
+    h.frames(3);
+    assert_eq!(crate::drawing_workspace::dimension_set::adding(&h.app), Some(set));
+}
+
 /// On a tilted edge a set measures along the edge from beside it (#33833), as the Dimension tool
 /// measures the edge: a 15 mm chamfer's two ends are 21.21 apart along it, and 15 up the view from the
 /// right of the part.

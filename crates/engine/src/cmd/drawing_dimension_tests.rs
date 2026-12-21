@@ -1221,6 +1221,84 @@ fn a_sets_origin_is_made_from_a_target_or_moved_onto_a_corner() {
     assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
 }
 
+/// A set's targets whose holes are gone are taken out one at a time (#33833), also after the design is
+/// saved and opened again: the one still lost doesn't hold up the other. [`set_points`] says which are
+/// gone and where the rest are. The last target stays, with the reason.
+#[test]
+fn a_sets_lost_targets_are_removed_one_at_a_time() {
+    let (mut s, view) = front_view();
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    run(&mut s, "drawing.close", json!({}));
+    for x in [10, 30, 60] {
+        let cut =
+            json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": format!("H{x}")});
+        run(&mut s, "solid.cylinder", cut);
+    }
+    run(&mut s, "drawing.open", drawing.clone());
+    let hole = |x: f64| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, 15.0], 3.0)}});
+    let kind = json!({"ordinate": {"origin": [0, 0, 0], "targets": [hole(10.0), hole(30.0), hole(60.0)], "direction": "horizontal"}});
+    let id = add(&mut s, view, kind)["dimension"].clone();
+    let number = ids::decode(id.as_str().unwrap()).unwrap();
+    // The box's middle (40, 15) is at (200, 150) on the sheet.
+    let near = |at: Option<Vec2>, x: f64, y: f64| at.is_some_and(|at| at.dist(Vec2::new(x, y)) < 1e-6);
+    let points = set_points(&s, number).unwrap();
+    assert!(points.len() == 4 && points.iter().all(|p| p.found), "{points:?}");
+    assert!(near(points[0].at, 160.0, 135.0) && near(points[3].at, 220.0, 150.0), "{points:?}");
+
+    run(&mut s, "drawing.close", json!({}));
+    for lost in ["H30", "H60"] {
+        run(&mut s, "timeline.delete", json!({"feature": lost}));
+    }
+    let mut s = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
+    run(&mut s, "drawing.open", drawing);
+    assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["status"], "lost");
+    let points = set_points(&s, number).unwrap();
+    assert_eq!(points.iter().map(|p| (p.found, p.at.is_some())).collect::<Vec<_>>(), [(true, true), (true, true), (false, false), (false, false)]);
+    for left in ["lost", "ok"] {
+        let steps = s.undo.len();
+        assert_eq!(edit(&mut s, &id, json!({"targets": {"remove": [1]}}))["changed"], json!(["targets"]));
+        assert_eq!(s.undo.len(), steps + 1, "one undo step");
+        assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["status"], left);
+    }
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    let e = s.execute(EDIT, &json!({"dimension": id, "set": {"targets": {"remove": [0]}}})).err().map(|e| e.to_string()).unwrap();
+    assert!(e.contains("1 to 64 targets"), "{e}");
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+    let length = add(&mut s, view, json!({"length": {"edge": [40, 0, 30]}}))["dimension"].clone();
+    assert_eq!(set_points(&s, ids::decode(length.as_str().unwrap()).unwrap()), None, "not a set");
+}
+
+/// A baseline set two of whose targets a model edit moved before its origin can't be measured: they are
+/// taken out one at a time (#33833), the first while the second still stands in the way. An edit that
+/// adds a target to it is still refused.
+#[test]
+fn a_set_that_cant_be_measured_is_mended_a_target_at_a_time() {
+    let (mut s, view) = front_view();
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    run(&mut s, "drawing.close", json!({}));
+    for (name, x, z) in [("Origin", 25, 15), ("A", 35, 5), ("B", 45, 5), ("C", 55, 15), ("D", 70, 15)] {
+        let cut = json!({"radius": 3, "height": 42, "base": [x, -1, z], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": name});
+        run(&mut s, "solid.cylinder", cut);
+    }
+    run(&mut s, "drawing.open", drawing.clone());
+    let hole = |x: f64, z: f64| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, z], 3.0)}});
+    let targets = [hole(35.0, 5.0), hole(45.0, 5.0), hole(55.0, 15.0), hole(70.0, 15.0)];
+    let kind = json!({"baseline": {"origin": hole(25.0, 15.0), "targets": targets, "direction": "horizontal"}});
+    let id = add(&mut s, view, kind)["dimension"].clone();
+    run(&mut s, "drawing.close", json!({}));
+    for (name, x) in [("A", 5), ("B", 15)] {
+        run(&mut s, "timeline.edit", json!({"feature": name, "set": {"base": [x, -1, 5]}}));
+    }
+    run(&mut s, "drawing.open", drawing);
+    assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["status"], "unmeasurable");
+    let e = s.execute(EDIT, &json!({"dimension": id, "set": {"targets": {"add": [[80, 0, 0]]}}})).err().map(|e| e.to_string()).unwrap();
+    assert!(e.contains("a target lies before its origin along the line"), "{e}");
+    for left in ["unmeasurable", "ok"] {
+        edit(&mut s, &id, json!({"targets": {"remove": [0]}}));
+        assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["status"], left);
+    }
+}
+
 /// A click on a straight edge picks its end nearer the click (#33833), by the edges that meet at that
 /// end and no others, whichever end the body lists first: a set's origin and target picked near the
 /// two ends of one edge measure its whole length. Each pick is marked on its corner. A hole's rim gives
@@ -2874,7 +2952,8 @@ fn a_dimension_can_measure_a_reference_parts_edge() {
 /// A dimension attaches only to parts its view draws. One with a corner on a part the view's hide
 /// leaves out is refused, and so is a chain whose last point is there, a set whose origin is there
 /// and a set's edit that adds a target there, with the drawing left as it was. With the part drawn
-/// again it is added; a later hide keeps it, and inspect warns until the edit is undone.
+/// again it is added; a later hide keeps it, and inspect warns until the edit is undone. A set's targets
+/// there are still taken out one at a time (#33833).
 #[test]
 fn a_dimension_is_refused_on_a_part_its_view_leaves_out() {
     let mut s = Session::default();
@@ -2909,6 +2988,14 @@ fn a_dimension_is_refused_on_a_part_its_view_leaves_out() {
     assert_eq!(warned["warnings"], json!([format!("view {v} doesn't draw this part now: {words}")]), "{warned}");
     run(&mut s, "edit.undo", json!({}));
     assert!(run(&mut s, INSPECT, json!({"dimension": added["dimension"]}))["warnings"].is_null());
+
+    let targets = [on_block([0.0, 0.0, 0.0]), on_block([20.0, 0.0, 0.0]), json!([110, 0, 0])];
+    let id = add(&mut s, view, json!({"ordinate": {"origin": [100, 0, 0], "targets": targets, "direction": "horizontal"}}))["dimension"].clone();
+    run(&mut s, "drawing.view.edit", json!({"view": v, "set": {"hide": [[block]]}}));
+    for left in [2, 1] {
+        edit(&mut s, &id, json!({"targets": {"remove": [0]}}));
+        assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["members"].as_array().map(Vec::len), Some(left));
+    }
 }
 
 /// A box with an 80 mm dimension on its top front edge, read once, and the drawing closed: the

@@ -38,6 +38,7 @@ mod templates;
 mod view_bodies;
 
 use panels::Tool;
+pub(crate) use panels::takes_text;
 
 #[derive(Default)]
 pub struct State {
@@ -63,6 +64,8 @@ pub struct State {
     dimension: Option<dimension::Draft>,
     /// The Ordinate or Baseline tool's picks (#33833).
     dimension_set: Option<dimension_set::Draft>,
+    /// The placed set whose options are open.
+    placed_set: Option<dimension_set::Placed>,
     edge_hover: Option<edge_pick::Hover>,
     dimension_edit: Option<panels::DimensionEdit>,
     balloon: Option<balloon::Draft>,
@@ -148,6 +151,7 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.breaks = None;
         app.drawing_workspace.dimension = None;
         app.drawing_workspace.dimension_set = None;
+        app.drawing_workspace.placed_set = None;
         app.drawing_workspace.edge_hover = None;
         app.drawing_workspace.dimension_edit = None;
         app.drawing_workspace.centre_line = None;
@@ -577,6 +581,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.export = None;
     app.drawing_workspace.dimension = None;
     app.drawing_workspace.dimension_set = None;
+    app.drawing_workspace.placed_set = None;
     app.drawing_workspace.edge_hover = None;
     app.drawing_workspace.dimension_edit = None;
     app.drawing_workspace.centre_line = None;

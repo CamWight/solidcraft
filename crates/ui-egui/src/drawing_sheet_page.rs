@@ -925,6 +925,11 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         let clicked = response.clicked() && !response.double_clicked();
         crate::drawing_workspace::dimension_set::on_sheet(app, &placement_painter, at, sheet, point, band, clicked, kind, &view.objects);
     }
+    let adding_points = owns_tools && crate::drawing_workspace::dimension_set::adding(app).is_some();
+    if adding_points && let Some(point) = on_paper {
+        let clicked = response.clicked() && !response.double_clicked();
+        crate::drawing_workspace::dimension_set::add_on_sheet(app, &placement_painter, at, sheet, point, band, clicked, &view.objects);
+    }
     let placing_balloon = owns_tools && crate::drawing_workspace::placing_balloon(app);
     if placing_balloon && let Some(point) = on_paper {
         // As the Dimension tool's: the second click of a double-click is not one of the tool's.
@@ -969,6 +974,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         || placing_parts_list
         || placing_dimension
         || placing_set.is_some()
+        || adding_points
         || placing_balloon
         || placing_image
         || placing_centre_mark
@@ -1005,7 +1011,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         && !crate::mouse_gesture::took_press(app)
         && let Some(point) = response.interact_pointer_pos().filter(|point| !crate::shell::covered(app, *point))
     {
-        if placing {
+        if adding_points {
+            crate::drawing_workspace::dimension_set::stop_adding(app);
+        } else if placing {
             // A set being placed goes where its preview is first, as Enter places it (#33833); refused, or
             // with too few points picked, the tool stays with its picks and the status bar says why.
             let refused = placing_set.is_some()
