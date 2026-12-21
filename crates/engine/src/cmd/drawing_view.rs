@@ -2718,6 +2718,7 @@ fn beside_centre(beside: Beside, theirs: Aabb2, ours: Aabb2, parent_centre: Vec2
 /// parent's paper: a line drawn past the parent towards the section (a half line's last part, an
 /// offset line's steps) is kept clear of as the parent is.
 fn section_beside(s: &Session, staged: &Drawing, parent: u64, id: u64, side: ProjectedSide, line: &[Vec2]) -> Result<Vec2> {
+    let _measure = solidcraft_profile::span("measure", "section_beside");
     let mut sessions = ViewSessions::new(s);
     let parent_on = crate::drawing_view::on_sheet_from(&mut sessions, staged, parent, SECTION)?;
     let ours = crate::drawing_view::on_sheet_from(&mut sessions, staged, id, SECTION)?.boundary;
