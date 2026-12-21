@@ -205,6 +205,7 @@ fn text_is_its_outlines_filled_black_nonzero() {
         text: "A".into(),
         clusters: vec![Cluster { glyphs: 0..1, text: 0..1 }],
         rtl: false,
+        ink: None,
     };
     let outlines: Vec<Loop2> = run.outlines(&font).collect();
     let scene = Scene { fonts: vec![font], ..sheet(vec![Item::Text(run)]) };

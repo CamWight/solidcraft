@@ -3428,6 +3428,7 @@ pub(crate) fn item_bounds(item: &Item, fonts: &[Font]) -> Aabb2 {
                 run.outlines(font).for_each(|ring| add(&ring.segs));
             }
         }
+        Item::Rule { a, b, .. } => add(&[Seg2::Line { a: *a, b: *b }]),
         Item::Picture(picture) => bounds = bounds.union(&picture.rect),
     }
     bounds
@@ -3446,6 +3447,7 @@ pub(crate) fn moved(group: &Group, by: Vec2) -> Group {
             }
             Item::Fill { region } => Item::Fill { region: Region2 { outer: ring(&region.outer), holes: region.holes.iter().map(ring).collect() } },
             Item::Text(run) => Item::Text(TextRun { origin: run.origin + by, ..run.clone() }),
+            Item::Rule { a, b, width_mm, ink } => Item::Rule { a: *a + by, b: *b + by, width_mm: *width_mm, ink: *ink },
             Item::Picture(picture) => Item::Picture(Picture {
                 rect: Aabb2 { min: picture.rect.min + by, max: picture.rect.max + by },
                 clip: picture.clip.map(|clip| detail_window::moved(clip, by)),

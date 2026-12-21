@@ -43,7 +43,7 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
 use solidcraft_engine::drawing_scene::{self, SheetObject, SheetPicture, Status};
 use solidcraft_engine::geom::paper::text::TextRun;
-use solidcraft_engine::geom::paper::{Clip, Dashes, Group, Item, ObjectKind, Prepared, Scene};
+use solidcraft_engine::geom::paper::{Clip, Dashes, Group, Item, ObjectKind, Prepared, Rgb, Scene};
 use solidcraft_engine::geom::pixel_grid::{GridWindow, PixelGrid};
 use solidcraft_engine::geom::prelude::*;
 use solidcraft_engine::geom::{Aabb2, Region2Geom, Seg2Geom};
@@ -206,6 +206,18 @@ impl SheetColour {
 /// How light a colour looks, 0 to 1 (Rec. 709 weights on its sRGB values).
 fn lightness(c: Color32) -> f32 {
     (0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b())) / 255.0
+}
+
+/// The least [`lightness`] of words on a dark sheet.
+const LIGHT_ENOUGH: f32 = 0.45;
+
+/// A colour a person gave words, as a sheet of `ink` shows it: itself on light paper, as it prints; on
+/// a dark sheet, whose ink is light, moved toward that ink until it reads, so black words still show.
+fn shown_own(own: Color32, ink: Color32) -> Color32 {
+    if lightness(ink) < 0.5 {
+        return own;
+    }
+    (0..=20).map(|k: u8| own.lerp_to_gamma(ink, f32::from(k) / 20.0)).find(|c| lightness(*c) >= LIGHT_ENOUGH).unwrap_or(ink)
 }
 
 /// How far apart in [`lightness`] the paper and the backdrop must be for the sheet's edge to show.
@@ -1595,6 +1607,8 @@ struct GroupMarks {
     marks: Vec<Mark>,
     /// What each mark draws, by index, for its colour (#18989).
     roles: Vec<LineRole>,
+    /// The colour a person gave the words each mark is part of, by index.
+    own: Vec<Option<Rgb>>,
     /// Reused marks still take the same share of the sheet's point budget.
     points: usize,
 }
@@ -1605,9 +1619,15 @@ impl GroupMarks {
         self.marks.iter().enumerate().map(move |(index, mark)| (mark, self.ink_of(index, colours)))
     }
 
-    /// The colour of mark `index` of `colours`, by its role.
+    /// The colour of mark `index` of `colours`: its words' own, where a person gave them one, else by
+    /// its role. When all five are one ink (a highlight, a preview, a one-ink sheet) every mark is in it.
     fn ink_of(&self, index: usize, colours: [Color32; 5]) -> Color32 {
         let [base, hidden, centre, line, text] = colours;
+        if let Some(Rgb([r, g, b])) = self.own.get(index).copied().flatten()
+            && colours.iter().any(|colour| *colour != base)
+        {
+            return shown_own(Color32::from_rgb(r, g, b), base);
+        }
         self.roles.get(index).map_or(base, |role| role.colour(base, [hidden, centre, line, text]))
     }
 }
@@ -2676,11 +2696,11 @@ fn mark_group(
 ) -> Result<GroupMarks, Fault> {
     let before = *budget;
     let mut marks = Vec::new();
-    let mut roles = Vec::new();
+    let (mut roles, mut own) = (Vec::new(), Vec::new());
     // A detail view's callout on its parent is the one label group that strokes an outline.
     let callout = group.kind == ObjectKind::ViewLabel && group.items.iter().any(|item| matches!(item, Item::Stroke { .. }));
     if !detail && group.kind == ObjectKind::Fill {
-        return Ok(GroupMarks { owner: group.object, kind: group.kind, callout, marks, roles: Vec::new(), points: 0 });
+        return Ok(GroupMarks { owner: group.object, kind: group.kind, callout, marks, roles: Vec::new(), own: Vec::new(), points: 0 });
     }
     for item in &group.items {
         match item {
@@ -2723,9 +2743,16 @@ fn mark_group(
                         text: String::new(),
                         clusters: Vec::new(),
                         rtl: run.rtl,
+                        ink: None,
                     };
                     let loops: Vec<Loop2> = one.outlines(font).collect();
                     marks.extend(fill(&loops, tol, budget)?);
+                }
+            }
+            // As its words, it isn't drawn while the sheet is too small on screen to read.
+            Item::Rule { a, b, width_mm, .. } => {
+                if detail {
+                    marks.push(line(vec![*a, *b], false, *width_mm));
                 }
             }
             Item::Picture(picture) => {
@@ -2736,8 +2763,9 @@ fn mark_group(
             }
         }
         roles.resize(marks.len(), line_role(group.kind, item.into()));
+        own.resize(marks.len(), item.ink());
     }
-    Ok(GroupMarks { owner: group.object, kind: group.kind, callout, marks, roles, points: before - *budget })
+    Ok(GroupMarks { owner: group.object, kind: group.kind, callout, marks, roles, own, points: before - *budget })
 }
 
 fn bounds_of(points: &[Vec2]) -> Aabb2 {

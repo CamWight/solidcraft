@@ -720,7 +720,8 @@ pub(crate) fn measure(
             let slant = if style.italic && !record.metrics.flags.italic { lean } else { 0.0 };
             // Placed by `PaperLines::set`.
             let origin = Vec2::new(0.0, 0.0);
-            let run_record = TextRun { font: record.id, scale: scales[run.face], origin, angle: 0.0, slant, glyphs, text, clusters, rtl: run.rtl };
+            let run_record =
+                TextRun { font: record.id, scale: scales[run.face], origin, angle: 0.0, slant, glyphs, text, clusters, rtl: run.rtl, ink: None };
             for (range, part) in split_run(run_record)? {
                 let part_bytes = bytes.get(range).ok_or_else(|| flow_invalid("split run text is outside its measured run"))?;
                 source_spans.push(source_byte_spans(part_bytes)?);

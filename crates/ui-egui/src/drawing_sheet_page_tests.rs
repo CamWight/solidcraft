@@ -5032,6 +5032,33 @@ fn painted_colours(shapes: &[egui::epaint::ClippedShape]) -> Vec<Color32> {
     out
 }
 
+/// Words a person coloured, and the line under them, show in that colour on a white sheet; in the
+/// accent when lit, and in the one ink of a one-ink sheet. On a dark sheet black words are lightened
+/// until they read, and a colour that already reads is itself (#27222).
+#[test]
+fn coloured_words_show_in_their_own_colour() {
+    let red = Rgb([200, 16, 16]);
+    let rule = |y: f64, ink| Item::Rule { a: Vec2::new(10.0, y), b: Vec2::new(60.0, y), width_mm: 0.3, ink };
+    let items = vec![rule(20.0, Some(red)), rule(30.0, None), rule(40.0, Some(Rgb([0, 0, 0])))];
+    let scene = Scene::new(Vec2::new(100.0, 100.0), vec![Group { object: 1, kind: ObjectKind::Note, items }]);
+    let marks = Marks::of(&scene, 1, 0.01);
+    let shown = |colours: [Color32; 5]| marks.groups[0].inked(colours).map(|(_, colour)| colour).collect::<Vec<_>>();
+    let [ink, text, light, light_text] =
+        [Color32::BLACK, Color32::from_rgb(32, 63, 222), Color32::from_rgb(230, 230, 230), Color32::from_rgb(131, 173, 253)];
+    let own = Color32::from_rgb(200, 16, 16);
+    assert_eq!(shown([ink, ink, ink, ink, text]), [own, text, Color32::BLACK], "a white sheet");
+    let accent = Color32::from_rgb(255, 140, 0);
+    assert_eq!(shown([accent; 5]), [accent; 3], "lit, or a sheet of one ink");
+    let dark = shown([light, light, light, light, light_text]);
+    assert_eq!(dark[1], light_text);
+    assert!([dark[0], dark[2]].into_iter().all(|colour| lightness(colour) >= LIGHT_ENOUGH), "a dark sheet: {dark:?}");
+    assert!(dark[0].r() > dark[0].g(), "and red still looks red: {dark:?}");
+    let yellow = Color32::from_rgb(255, 220, 0);
+    assert_eq!(shown_own(yellow, light), yellow, "one that reads is itself");
+    // Too small on screen to read, neither the words nor their lines are drawn.
+    assert!(mark_groups(&scene, 0.01, false, None).unwrap().iter().all(|group| group.marks.is_empty()));
+}
+
 /// A view's hidden line, cut into dashes and by its clip, keeps its role in every piece, and a
 /// dimension's line and words theirs; each is painted in its colour, and what is lit all in the
 /// accent.

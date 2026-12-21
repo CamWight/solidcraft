@@ -41,7 +41,7 @@ fn text_strokes(on: &OnPaper) -> Vec<(Vec2, Vec2)> {
         .iter()
         .skip_while(|item| !matches!(item, Item::Text(_)))
         .filter_map(|item| match item {
-            Item::Stroke { path, .. } => Some((path[0].start(), path[path.len() - 1].end())),
+            Item::Rule { a, b, .. } => Some((*a, *b)),
             _ => None,
         })
         .collect()
@@ -113,6 +113,33 @@ fn a_styled_note_draws_its_styles() {
     let through = strokes.iter().find(|(p, q)| p.x <= s.origin.x + 1e-6 && q.x > s.origin.x).expect("a stroke along the struck run");
     assert!(under.0.y < u.origin.y, "the underline is below the baseline");
     assert!(through.0.y > s.origin.y && through.0.y < s.origin.y + 3.5, "the strikethrough crosses the letters");
+}
+
+/// Coloured words, and the lines under and through them, are drawn in their colour, and nothing else
+/// in the note is: its other words and its leader say none (#27222).
+#[test]
+fn a_runs_colour_goes_with_its_words_and_their_lines() {
+    let red = solidcraft_geom::paper::Rgb([200, 16, 16]);
+    let plain = RunStyle::default();
+    let n = note([100.0, 80.0], Some(3.5), None, None);
+    let rich = one_paragraph(vec![
+        ("Aa ", plain),
+        ("Rr ", RunStyle { colour: Some(red), underline: true, strike: true, ..plain }),
+        ("Uu", RunStyle { underline: true, ..plain }),
+    ]);
+    let on = note_group_rich(&n, &rich, &[Vec2::new(40.0, 40.0)], LINE_MM, EndStyle::default(), &fonts());
+    for run in runs(&on.group) {
+        assert_eq!(run.ink, run.text.contains('R').then_some(red), "{:?}", run.text);
+    }
+    let rules: Vec<_> = on.group.items.iter().filter(|item| matches!(item, Item::Rule { .. })).map(Item::ink).collect();
+    assert_eq!(rules.iter().filter(|ink| **ink == Some(red)).count(), 2, "{rules:?}");
+    assert_eq!(rules.iter().filter(|ink| ink.is_none()).count(), 1, "{rules:?}");
+    let scene =
+        solidcraft_geom::paper::Scene { fonts: on.fonts.clone(), ..solidcraft_geom::paper::Scene::new(Vec2::new(420.0, 297.0), vec![on.group]) };
+    scene.validate().unwrap();
+    let saved = serde_json::to_string(&scene.groups[0]).unwrap();
+    assert!(saved.contains("\"ink\":\"#c81010\""), "{saved}");
+    assert_eq!(serde_json::from_str::<Group>(&saved).unwrap(), scene.groups[0]);
 }
 
 /// N7: a bigger first line makes the note's box taller, so the text stays inside its box and a

@@ -82,11 +82,11 @@ fn group_of(note: &Note, text: Text, strokes: Vec<RichStroke>, tips: &[Vec2], li
     // Its strokes, placed as its runs are ([`placed`]): from the box's start, its first baseline
     // `cap_mm` below the box's top.
     let start = centre - Vec2::new(text.half.x, cap_mm - text.half.y);
-    items.extend(strokes.into_iter().map(|stroke| Item::Stroke {
-        path: vec![Seg2::Line { a: start + stroke.a, b: start + stroke.b }],
-        closed: false,
+    items.extend(strokes.into_iter().map(|stroke| Item::Rule {
+        a: start + stroke.a,
+        b: start + stroke.b,
         width_mm: stroke.width,
-        pattern: None,
+        ink: stroke.colour,
     }));
     OnPaper { group: Group { object: note.id, kind: ObjectKind::Note, items }, fonts: text.fonts, why, pending: text.pending, layout }
 }

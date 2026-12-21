@@ -3189,6 +3189,7 @@ fn text_moves_with_its_group() {
         text: String::new(),
         clusters: vec![],
         rtl: false,
+        ink: None,
     };
     let group = Group { object: 1, kind: ObjectKind::View, items: vec![Item::Text(run.clone())] };
     let Item::Text(placed) = &moved(&group, Vec2::new(10.0, 20.0)).items[0] else { panic!("a run") };

@@ -98,7 +98,7 @@ fn unstyled_rich_text_draws_the_same_as_plain_text() {
             let unstyled = rich_set(&Rich::plain(text), None, wrap, &style);
             assert_eq!(unstyled.runs, plain.0, "{text:?}: unstyled runs are plain text's own");
             assert_eq!(unstyled.fonts, plain.1);
-            assert!(unstyled.colours.iter().all(Option::is_none) && unstyled.strokes.is_empty());
+            assert!(unstyled.runs.iter().all(|run| run.ink.is_none()) && unstyled.strokes.is_empty());
             // One colour over every run takes the styled way, a piece a line.
             let mut red = Rich::plain(text);
             for r in red.paragraphs.iter_mut().flat_map(|p| p.runs.iter_mut()) {
@@ -106,7 +106,7 @@ fn unstyled_rich_text_draws_the_same_as_plain_text() {
             }
             let set = rich_set(&red, None, wrap, &style);
             same_on_paper(&plain, &set, text);
-            assert!(set.colours.iter().all(|c| *c == Some(RED)), "{text:?}: every run red");
+            assert!(set.runs.iter().all(|run| run.ink == Some(RED)), "{text:?}: every run red");
             let lines = rich_lines(&red, None, wrap, &style).lines;
             let plain_lines = paper_lines_in(&repo_fonts(), text, None, "", 5.0, wrap, &style).unwrap().lines;
             assert_eq!(lines.len(), plain_lines.len(), "{text:?}: the same lines");
@@ -121,7 +121,7 @@ fn unstyled_rich_text_draws_the_same_as_plain_text() {
         Rich { paragraphs: vec![paragraph(vec![run("Material ", coloured(RED)), run("stock ", coloured(BLUE)), run("code", coloured(RED))])] };
     let set = rich_set(&split, None, None, &TextStyle::default());
     same_on_paper(&plain_set(text, None, None, &TextStyle::default()), &set, "a colour change at a space");
-    assert_eq!(set.colours, [Some(RED), Some(BLUE), Some(RED)]);
+    assert_eq!(set.runs.iter().map(|run| run.ink).collect::<Vec<_>>(), [Some(RED), Some(BLUE), Some(RED)]);
 }
 
 fn every_style() -> Rich<String> {

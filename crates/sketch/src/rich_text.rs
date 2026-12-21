@@ -22,7 +22,8 @@ use std::path::PathBuf;
 
 use cad_geom::det::DetMath;
 use cad_values::Vec2;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
+pub use solidcraft_geom::paper::Rgb;
 use solidcraft_geom::paper::text::{Font, TextRun};
 
 use crate::fonts::font_dirs;
@@ -155,36 +156,6 @@ impl Baseline {
     }
 }
 
-/// A colour, saved as `"#rrggbb"`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Rgb(pub [u8; 3]);
-
-impl Serialize for Rgb {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let [r, g, b] = self.0;
-        serializer.serialize_str(&format!("#{r:02x}{g:02x}{b:02x}"))
-    }
-}
-
-impl<'de> Deserialize<'de> for Rgb {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Rgb::parse(&text).ok_or_else(|| serde::de::Error::custom(format!("a colour is \"#rrggbb\", not {text:?}")))
-    }
-}
-
-impl Rgb {
-    /// `"#rrggbb"`, six hex digits.
-    pub fn parse(text: &str) -> Option<Rgb> {
-        let hex = text.strip_prefix('#')?;
-        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let byte = |at: usize| hex.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok());
-        Some(Rgb([byte(0)?, byte(2)?, byte(4)?]))
-    }
-}
-
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -302,12 +273,11 @@ pub struct RichStroke {
     pub colour: Option<Rgb>,
 }
 
-/// A rich text set on paper: its runs, each with its colour (none: the text's own), the fonts they
-/// use (each once, in order of id, holding the glyphs its runs place), and its strokes.
+/// A rich text set on paper: its runs, each in its colour ([`TextRun::ink`]), the fonts they use
+/// (each once, in order of id, holding the glyphs its runs place), and its strokes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RichSet {
     pub runs: Vec<TextRun>,
-    pub colours: Vec<Option<Rgb>>,
     pub fonts: Vec<Font>,
     pub strokes: Vec<RichStroke>,
 }
@@ -326,7 +296,7 @@ enum Shape {
     /// No style anywhere: set as plain text is.
     Plain(PaperLines),
     Styled {
-        runs: Vec<((f64, f64), TextRun, Option<Rgb>)>,
+        runs: Vec<((f64, f64), TextRun)>,
         fonts: Vec<Font>,
         strokes: Vec<Stroke>,
     },
@@ -340,9 +310,7 @@ impl PaperRichLines {
             return Err(SketchError::Invalid("the text's place and angle must be finite".into()));
         }
         match &self.shape {
-            Shape::Plain(lines) => {
-                Ok(lines.set(at, angle)?.map(|(runs, fonts)| RichSet { colours: vec![None; runs.len()], runs, fonts, strokes: Vec::new() }))
-            }
+            Shape::Plain(lines) => Ok(lines.set(at, angle)?.map(|(runs, fonts)| RichSet { runs, fonts, strokes: Vec::new() })),
             Shape::Styled { runs, fonts, strokes } => {
                 if runs.is_empty() && strokes.is_empty() {
                     return Ok(None);
@@ -350,8 +318,7 @@ impl PaperRichLines {
                 let (sin, cos) = angle.det_sin_cos();
                 let place = |(along, down): (f64, f64)| at + Vec2::new(along * cos + down * sin, along * sin - down * cos);
                 Ok(Some(RichSet {
-                    runs: runs.iter().map(|(start, run, _)| TextRun { origin: place(*start), angle, ..run.clone() }).collect(),
-                    colours: runs.iter().map(|(_, _, colour)| *colour).collect(),
+                    runs: runs.iter().map(|(start, run)| TextRun { origin: place(*start), angle, ..run.clone() }).collect(),
                     fonts: fonts.clone(),
                     strokes: strokes.iter().map(|s| RichStroke { a: place(s.from), b: place(s.to), width: s.width, colour: s.colour }).collect(),
                 }))
@@ -456,7 +423,7 @@ fn lay(
     };
     let width_of = |m: &Measured| m.lines.first().map_or(0.0, |(_, w)| *w);
     let mut out_lines = Vec::new();
-    let mut runs: Vec<((f64, f64), TextRun, Option<Rgb>)> = Vec::new();
+    let mut runs: Vec<((f64, f64), TextRun)> = Vec::new();
     let mut strokes = Vec::new();
     let mut fonts: BTreeMap<[u8; 32], Font> = BTreeMap::new();
     let mut down: Option<f64> = None;
@@ -590,15 +557,9 @@ fn run_size(style: &RunStyle, height: f64) -> f64 {
 
 /// Puts a measured piece's runs at `start` (along, down from the first line's start), in `colour`,
 /// and its fonts' glyphs among `fonts`.
-fn place(
-    measured: &Measured,
-    start: (f64, f64),
-    colour: Option<Rgb>,
-    runs: &mut Vec<((f64, f64), TextRun, Option<Rgb>)>,
-    fonts: &mut BTreeMap<[u8; 32], Font>,
-) {
+fn place(measured: &Measured, start: (f64, f64), colour: Option<Rgb>, runs: &mut Vec<((f64, f64), TextRun)>, fonts: &mut BTreeMap<[u8; 32], Font>) {
     for ((along, down), run) in &measured.runs {
-        runs.push(((start.0 + along, start.1 + down), run.clone(), colour));
+        runs.push(((start.0 + along, start.1 + down), TextRun { ink: colour, ..run.clone() }));
     }
     for font in &measured.fonts {
         match fonts.get_mut(&font.id) {
