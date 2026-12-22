@@ -158,7 +158,8 @@ impl<'a> ValueCombo<'a> {
         let inner_width = (rect.width() - frame.total_margin().sum().x).max(0.0);
         // egui keeps the popup open from frame to frame while it is shown this way, and drops it
         // otherwise: the open state is egui's, never a flag of ours that could go stale.
-        let shown = egui::Popup::from_toggle_button_response(&arrow)
+        let shown = crate::Container::new(ui.ctx(), crate::Surface::Popup)
+            .menu(&arrow)
             .anchor(rect)
             .align(egui::RectAlign::BOTTOM_START)
             .gap(2.0)

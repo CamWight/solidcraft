@@ -201,6 +201,28 @@ fn a_field_goes_in_at_the_caret_whole() {
     }
 }
 
+/// Every row of the Symbols and Fields menus stands for its own symbol or field, a group's row for
+/// none, and no two rows share an id.
+#[test]
+fn every_menu_row_stands_for_its_own_symbol_or_field() {
+    let symbols: Vec<_> = symbol_items().iter().map(|item| symbol_of(&item.id)).collect();
+    let want: Vec<_> = super::super::text_symbols::SYMBOLS.iter().map(|(symbol, _)| Some(*symbol)).collect();
+    assert_eq!(symbols, want);
+    let groups = field_items();
+    assert_eq!(groups.len(), FIELDS.len());
+    let mut ids = std::collections::BTreeSet::new();
+    for (group, (source, name, keys)) in groups.iter().zip(FIELDS) {
+        assert_eq!(field_of(&group.id), None, "{name}: the group's own row");
+        let fields: Vec<_> = group.children.iter().map(|item| field_of(&item.id)).collect();
+        let want: Vec<_> = keys.iter().map(|key| Some(Part::Field { source, key: (*key).into(), format: Default::default() })).collect();
+        assert_eq!(fields, want, "{name}");
+        assert!(group.children.iter().all(|item| ids.insert(item.id.clone())), "{name}: an id twice");
+    }
+    for wrong in ["", "note_field:sheet:nothing", "note_field:nothing:number", "note_symbol:9999", "note_symbol:x"] {
+        assert_eq!((symbol_of(wrong), field_of(wrong)), (None, None), "{wrong}");
+    }
+}
+
 /// C5: a symbol from the palette goes in at the caret, or in place of the selection.
 #[test]
 fn a_symbol_goes_in_at_the_caret() {

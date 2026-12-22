@@ -22,7 +22,7 @@ use solidcraft_engine::sketch::{Baseline, List, MAX_INDENT, Paragraph, Rgb, Rich
 use solidcraft_theme::Tokens;
 
 use crate::rich_editor;
-use crate::ui_kit::{self, Button};
+use crate::ui_kit::{self, BackingTooltipExt as _, Button, Item};
 
 /// Text heights offered, in sheet millimetres.
 pub(super) const SIZES_MM: [f64; 8] = [1.8, 2.5, 3.5, 5.0, 7.0, 10.0, 14.0, 20.0];
@@ -236,6 +236,45 @@ pub(super) const FIELDS: [(Source, &str, &[&str]); 3] = [
     (Source::Sheet, "sheet", &solidcraft_engine::doc::drawing::fields::SHEET),
 ];
 
+const SYMBOL_ITEM: &str = "note_symbol:";
+const FIELD_ITEM: &str = "note_field:";
+
+/// The Symbols menu: every drawing symbol, with its name.
+fn symbol_items() -> Vec<Item> {
+    let item = |(i, (symbol, key)): (usize, &(&str, &str))| {
+        let label = format!("{symbol}  {}", solidcraft_ui_text::tr_by_id(key));
+        Item::action(&format!("{SYMBOL_ITEM}{i}"), &label, "").alias(&format!("drawing:note:format:symbol:{i}"))
+    };
+    super::text_symbols::SYMBOLS.iter().enumerate().map(item).collect()
+}
+
+/// The symbol a Symbols menu item stands for.
+fn symbol_of(item: &str) -> Option<&'static str> {
+    let at: usize = item.strip_prefix(SYMBOL_ITEM)?.parse().ok()?;
+    super::text_symbols::SYMBOLS.get(at).map(|(symbol, _)| *symbol)
+}
+
+/// The Fields menu: a group for the component, the drawing and the sheet, each with its fields.
+fn field_items() -> Vec<Item> {
+    let label = |key: String| solidcraft_ui_text::tr_by_id(&key).to_owned();
+    let group = |(_, name, keys): (Source, &str, &[&str])| {
+        let field = |key: &&str| {
+            Item::action(&format!("{FIELD_ITEM}{name}:{key}"), &label(format!("ui.drawing_note.format.field.{name}.{key}")), "")
+                .alias(&format!("drawing:note:format:field:{name}:{key}"))
+        };
+        Item::submenu(&format!("{FIELD_ITEM}{name}"), &label(format!("ui.drawing_note.format.field.{name}")), "", keys.iter().map(field).collect())
+            .alias(&format!("drawing:note:format:field:{name}"))
+    };
+    FIELDS.into_iter().map(group).collect()
+}
+
+/// The field a Fields menu item stands for; a group's own row stands for none.
+fn field_of(item: &str) -> Option<Part> {
+    let (group, key) = item.strip_prefix(FIELD_ITEM)?.split_once(':')?;
+    let (source, _, keys) = FIELDS.into_iter().find(|(_, name, _)| *name == group)?;
+    keys.contains(&key).then(|| Part::Field { source, key: key.into(), format: Default::default() })
+}
+
 /// How the box draws a run: its letters sized against [`BOX_TEXT_MM`], raised or lowered smaller.
 fn format(style: &RunStyle, field: bool, size: f32) -> egui::TextFormat {
     let t = Tokens::get();
@@ -309,7 +348,7 @@ pub(super) fn text_box(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled) -> 
 /// One toggle button of the bar: `mark` on it, `name` its tooltip, selected while on.
 fn toggle_button(ui: &mut egui::Ui, styled: &mut Styled, toggle: Toggle, mark: &str, name: &str, target: &str) {
     let on = styled.is_on(toggle);
-    let response = ui_kit::button(ui, mark, if on { Button::SmallSelected } else { Button::Small }).on_hover_text(name);
+    let response = ui_kit::button(ui, mark, if on { Button::SmallSelected } else { Button::Small }).backing_on_hover_text(name);
     crate::scenario::publish_rect(target, response.rect);
     if response.clicked() {
         styled.toggle(toggle);
@@ -349,7 +388,7 @@ pub(super) fn bar(ui: &mut egui::Ui, styled: &mut Styled) {
         }
         // Colour: the shared colour, black for the text's own; Default takes a set colour away.
         let mut rgb = styled.colour().flatten().map_or([0, 0, 0], |Rgb(c)| c);
-        let picked = egui::color_picker::color_edit_button_srgb(ui, &mut rgb).on_hover_text(tr!("ui.drawing_note.format.colour"));
+        let picked = egui::color_picker::color_edit_button_srgb(ui, &mut rgb).backing_on_hover_text(tr!("ui.drawing_note.format.colour"));
         crate::scenario::publish_rect("drawing:note:format:colour", picked.rect);
         if picked.changed() {
             styled.set_colour(Some(Rgb(rgb)));
@@ -360,35 +399,20 @@ pub(super) fn bar(ui: &mut egui::Ui, styled: &mut Styled) {
             styled.set_colour(None);
         }
         ui.separator();
-        let symbols = ui.menu_button(tr!("ui.drawing_note.format.symbols_mark"), |ui| {
-            for (i, (symbol, key)) in super::text_symbols::SYMBOLS.iter().enumerate() {
-                let item = ui.button(format!("{symbol}  {}", solidcraft_ui_text::tr_by_id(key)));
-                crate::scenario::publish_rect(&format!("drawing:note:format:symbol:{i}"), item.rect);
-                if item.clicked() {
-                    styled.insert(symbol);
-                    ui.close();
-                }
-            }
-        });
-        crate::scenario::publish_rect("drawing:note:format:symbols", symbols.response.rect);
-        symbols.response.on_hover_text(tr!("ui.drawing_note.format.symbols"));
-        let fields = ui.menu_button(tr!("ui.drawing_note.format.fields"), |ui| {
-            for (source, name, keys) in FIELDS {
-                let group = ui.menu_button(solidcraft_ui_text::tr_by_id(&format!("ui.drawing_note.format.field.{name}")), |ui| {
-                    for key in keys {
-                        let item = ui.button(solidcraft_ui_text::tr_by_id(&format!("ui.drawing_note.format.field.{name}.{key}")));
-                        crate::scenario::publish_rect(&format!("drawing:note:format:field:{name}:{key}"), item.rect);
-                        if item.clicked() {
-                            styled.insert_field(Part::Field { source, key: (*key).into(), format: Default::default() });
-                            ui.close();
-                        }
-                    }
-                });
-                crate::scenario::publish_rect(&format!("drawing:note:format:field:{name}"), group.response.rect);
-            }
-        });
-        crate::scenario::publish_rect("drawing:note:format:fields", fields.response.rect);
-        fields.response.on_hover_text(tr!("ui.drawing_note.format.fields_hint"));
+        // The menus' names are in the app's language already: shown as they are, never looked up again.
+        let _verbatim = solidcraft_ui_text::resolved_labels();
+        let symbols = ui_kit::button(ui, tr!("ui.drawing_note.format.symbols_mark"), Button::Small)
+            .backing_on_hover_text(tr!("ui.drawing_note.format.symbols"));
+        crate::scenario::publish_rect("drawing:note:format:symbols", symbols.rect);
+        if let Some(symbol) = ui_kit::Menu::button_items(&symbols, &symbol_items()).and_then(|item| symbol_of(&item.id)) {
+            styled.insert(symbol);
+        }
+        let fields =
+            ui_kit::button(ui, tr!("ui.drawing_note.format.fields"), Button::Small).backing_on_hover_text(tr!("ui.drawing_note.format.fields_hint"));
+        crate::scenario::publish_rect("drawing:note:format:fields", fields.rect);
+        if let Some(field) = ui_kit::Menu::button_items(&fields, &field_items()).and_then(|item| field_of(&item.id)) {
+            styled.insert_field(field);
+        }
     });
     ui.horizontal_wrapped(|ui| {
         // Lists: none, bullets, numbers, letters, for each paragraph the selection touches.
@@ -412,7 +436,8 @@ pub(super) fn bar(ui: &mut egui::Ui, styled: &mut Styled) {
             (-1, "ui.drawing_note.format.indent_less_mark", "ui.drawing_note.format.indent_less", "drawing:note:format:indent_less"),
             (1, "ui.drawing_note.format.indent_more_mark", "ui.drawing_note.format.indent_more", "drawing:note:format:indent_more"),
         ] {
-            let button = ui_kit::button(ui, solidcraft_ui_text::tr_by_id(mark), Button::Small).on_hover_text(solidcraft_ui_text::tr_by_id(name));
+            let button =
+                ui_kit::button(ui, solidcraft_ui_text::tr_by_id(mark), Button::Small).backing_on_hover_text(solidcraft_ui_text::tr_by_id(name));
             crate::scenario::publish_rect(target, button.rect);
             if button.clicked() {
                 styled.indent(steps);
