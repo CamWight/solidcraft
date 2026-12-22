@@ -255,6 +255,9 @@ pub struct TextStyle {
     /// Along the path the other way round, so the text sits on its other side.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reverse: bool,
+    /// Where its lines may break when it is wrapped, which only text on paper is: a sketch's text saves none.
+    #[serde(skip)]
+    pub breaks: crate::LineBreaks,
 }
 
 impl Default for TextStyle {
@@ -268,6 +271,7 @@ impl Default for TextStyle {
             line_spacing: 1.0,
             path: None,
             reverse: false,
+            breaks: crate::LineBreaks::AtSpaces,
         }
     }
 }

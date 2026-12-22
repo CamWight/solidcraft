@@ -58,6 +58,7 @@ fn noted() -> (Drawing, [u64; 3]) {
             branches: Vec::new(),
             hardware: None,
             format: false,
+            line_breaks: Default::default(),
         })]);
     }
     d.validate().unwrap();
@@ -272,7 +273,7 @@ fn mutated_note_files_read_or_are_refused() {
     let base = file(&d);
     let values =
         [json!(null), json!(0), json!(-1.5), json!(1e308), json!("x"), json!([]), json!({}), json!([1.0, 2.0]), json!({"sheet": "0000000000001"})];
-    let keys = ["anchor", "at", "content", "cap_mm", "wrap_mm", "id"];
+    let keys = ["anchor", "at", "content", "cap_mm", "wrap_mm", "line_breaks", "id"];
     let pick = |seed: u64, salt: u64, n: usize| (((seed ^ salt).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33) as usize) % n;
     for seed in 1..=500u64 {
         let mut v = base.clone();
@@ -332,6 +333,39 @@ fn a_notes_wrap_width_saves_and_an_older_note_has_none() {
     for hostile in [json!("60"), json!([60.0]), json!({})] {
         assert!(width(hostile.clone()).starts_with("damaged drawing: "), "{hostile}");
     }
+}
+
+/// How a note's lines break (#27221) is saved only where its lines can differ for it: it wraps, and says
+/// Japanese or Chinese or reads a value that may be. A wrapped note saved before has none, breaks at spaces
+/// and saves the same bytes again.
+#[test]
+fn a_notes_line_breaks_save_only_where_they_matter() {
+    let (mut d, [on_sheet, ..]) = noted();
+    let at = d.notes.index_of(on_sheet).unwrap();
+    let id = ids::encode(on_sheet);
+    let field = Content(vec![Part::Field { source: Source::Component, key: "material".into(), format: Default::default() }]);
+    for (content, wrap_mm, saved) in [
+        (text("すべての角を面取りすること"), Some(30.0), Some("by_script")),
+        (text("すべての角を面取りすること"), None, None),
+        (text("Break all edges"), Some(30.0), None),
+        (field, Some(30.0), Some("by_script")),
+    ] {
+        let note_now = Arc::make_mut(d.notes.get_mut(at).unwrap());
+        (note_now.content, note_now.wrap_mm) = (content.into(), wrap_mm);
+        // As it was saved before: nothing about breaks, at spaces, and the same bytes again.
+        note_now.line_breaks = LineBreaks::AtSpaces;
+        let before = d.to_json().unwrap();
+        assert!(!before.contains("line_breaks"));
+        let read = Drawing::from_json(&before).unwrap();
+        assert!(read.notes.by_id(on_sheet).unwrap().line_breaks.is_at_spaces());
+        assert_eq!(read.to_json().unwrap(), before);
+        // As it is saved now.
+        Arc::make_mut(d.notes.get_mut(at).unwrap()).set_line_breaks();
+        let mut now = file(&d);
+        assert_eq!(note(&mut now, &id).get("line_breaks").and_then(Value::as_str), saved);
+        assert_eq!(Drawing::from_json(&d.to_json().unwrap()).unwrap(), d);
+    }
+    assert!(refused(&d, |v| note(v, &id)["line_breaks"] = json!("anywhere")).starts_with("damaged drawing: "));
 }
 
 /// N1: a note saved before styles (#27221), its text with line breaks and fields, reads back what it

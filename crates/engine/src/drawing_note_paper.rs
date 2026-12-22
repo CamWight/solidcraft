@@ -119,7 +119,7 @@ fn style(note: &Note) -> TextStyle {
         Some(HAlign::Right) => TextAlign::Right,
         Some(HAlign::Left) | None => TextAlign::Left,
     };
-    TextStyle { align, ..TextStyle::default() }
+    TextStyle { align, breaks: note.line_breaks, ..TextStyle::default() }
 }
 
 /// The middle of the box a text `half` in size takes round `note`'s place by its alignment: the box

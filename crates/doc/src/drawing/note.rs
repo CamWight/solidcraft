@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use solidcraft_geom::cell::{HAlign, Part, Source};
 use solidcraft_geom::drawing_view::is_paper_coordinate;
 use solidcraft_geom::paper::MAX_SIDE_MM;
+use solidcraft_sketch::LineBreaks;
 
 use super::by_id::Record;
 use super::dimension::{Lookup, ModelEdge, ModelPoint, Reference, Status, check_edge, check_point};
@@ -178,6 +179,11 @@ pub struct Note {
     /// its text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_mm: Option<f64>,
+    /// Where its lines break when they wrap (#27221). At spaces is what every note saved before had, and
+    /// such a note keeps those lines, so its drawing prints as it did, until its text, its height or its
+    /// width is edited ([`Note::set_line_breaks`]).
+    #[serde(default, skip_serializing_if = "LineBreaks::is_at_spaces")]
+    pub line_breaks: LineBreaks,
     /// Which end of its text sits at its place, and how each line stands in the block: left starts at the
     /// place, centre centres on it, right ends at it, each line of several the same way (#20122). None
     /// is the layout every note had before alignments: the block centred on the place, its lines
@@ -200,6 +206,18 @@ pub struct Note {
 }
 
 impl Note {
+    /// Breaks its lines as a note made now does: inside Japanese and Chinese text too. Saved only on a
+    /// note whose lines can differ for it, one that wraps and says such text or may come to (a field's
+    /// value, a hardware record's), so an app that doesn't know it still reads every other note.
+    pub fn set_line_breaks(&mut self) {
+        let may_say = |part: &Part| match part {
+            Part::Text(text) => solidcraft_sketch::has_script_breaks(text),
+            Part::Field { .. } => true,
+        };
+        let differs = self.wrap_mm.is_some() && (self.hardware.is_some() || self.content.parts().0.iter().any(may_say));
+        self.line_breaks = if differs { LineBreaks::ByScript } else { LineBreaks::AtSpaces };
+    }
+
     /// The model references its leaders point at: the anchor's, then each branch's.
     pub fn references(&self) -> impl Iterator<Item = Reference<'_>> {
         self.anchor.references().into_iter().chain(self.branches.iter().flat_map(Branch::references))

@@ -22,6 +22,7 @@ fn note(at: [f64; 2], cap_mm: Option<f64>, wrap_mm: Option<f64>, align: Option<H
         branches: Vec::new(),
         hardware: None,
         format: false,
+        line_breaks: Default::default(),
     }
 }
 
