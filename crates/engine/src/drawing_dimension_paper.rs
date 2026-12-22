@@ -527,7 +527,7 @@ pub(crate) fn laid_out(
 }
 
 /// Maps one 3D point in the design's frame onto the view's own 2D axes, applying any view breaks.
-fn point_on_view(point: Vec3, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Option<Vec2> {
+pub(crate) fn point_on_view(point: Vec3, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Option<Vec2> {
     let paper = frame.to_paper(point);
     let shown = match breaks {
         Some(map) => solidcraft_feature_drawing::view_break::paper_point(frame, map, paper).ok()??,

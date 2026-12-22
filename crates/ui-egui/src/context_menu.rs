@@ -1356,8 +1356,14 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 flyout.children = to_sheet_rows(app, *one, copy);
                 v.push(flyout);
             }
-        } else if drawing.dimension(*one).is_some() {
-            v.push(act("ui.drawingEdit", "Edit Text", "edit").with(object));
+        } else if let Some(dimension) = drawing.dimension(*one) {
+            // A chain and a set have no text of their own: Edit opens their options.
+            let text = crate::drawing_workspace::takes_text(&dimension.kind);
+            let label = if text { "Edit Text" } else { tr!(app, "ui.drawing_set_tool.edit") };
+            v.push(act("ui.drawingEdit", label, "edit").with(object.clone()));
+            if dimension.kind.set().is_some() {
+                v.push(act("ui.drawingAddPoints", tr!(app, "ui.drawing_set_tool.add_points"), "drawing_dimension").with(object));
+            }
         } else if drawing.notes.by_id(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit Note", "edit").with(object));
         } else if let Some(balloon) = drawing.balloons.by_id(*one) {

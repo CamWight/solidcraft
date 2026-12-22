@@ -18,6 +18,7 @@ pub(crate) mod centre_line;
 pub(crate) mod centre_mark;
 pub(crate) mod detail;
 pub(crate) mod dimension;
+pub(crate) mod dimension_set;
 pub(crate) mod drawing_settings;
 pub(crate) mod edge_pick;
 pub(crate) mod export;
@@ -41,6 +42,7 @@ mod templates;
 mod view_bodies;
 
 use panels::Tool;
+pub(crate) use panels::takes_text;
 
 #[derive(Default)]
 pub struct State {
@@ -71,6 +73,10 @@ pub struct State {
     dimension: Option<dimension::Draft>,
     /// Which way the Dimension tool's linear dimensions measure, kept from one to the next (#32740).
     dimension_lock: dimension::Lock,
+    /// The Ordinate or Baseline tool's picks (#33833).
+    dimension_set: Option<dimension_set::Draft>,
+    /// The placed set whose options are open.
+    placed_set: Option<dimension_set::Placed>,
     edge_hover: Option<edge_pick::Hover>,
     dimension_edit: Option<panels::DimensionEdit>,
     balloon: Option<balloon::Draft>,
@@ -162,6 +168,8 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.breaks = None;
         app.drawing_workspace.dimension = None;
         dimension::stop_picking_edge(app);
+        app.drawing_workspace.dimension_set = None;
+        app.drawing_workspace.placed_set = None;
         app.drawing_workspace.edge_hover = None;
         app.drawing_workspace.dimension_edit = None;
         app.drawing_workspace.centre_line = None;
@@ -430,6 +438,16 @@ pub(crate) fn placing_dimension(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::Dimension(None))
 }
 
+/// The kind of set the Ordinate or Baseline tool places, while one is open (#33833).
+pub(crate) fn placing_dimension_set(app: &SolveApp) -> Option<solidcraft_engine::doc::drawing::dimension::SetKind> {
+    use solidcraft_engine::doc::drawing::dimension::SetKind;
+    match app.drawing_workspace.options {
+        Some(Tool::Ordinate) => Some(SetKind::Ordinate),
+        Some(Tool::Baseline) => Some(SetKind::Baseline),
+        _ => None,
+    }
+}
+
 pub(crate) fn placing_parts_list(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::PartsList(None))
 }
@@ -454,10 +472,10 @@ pub(crate) fn placing_balloon(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::Balloon(None))
 }
 
-/// Drops the picks of the tool in hand, Dimension's, Balloon's or Center Line's, and keeps the tool:
-/// the first Esc, as in a sketch. Whether there were any.
+/// Drops the picks of the tool in hand, Dimension's, Ordinate's or Baseline's, Balloon's or Center
+/// Line's, and keeps the tool: the first Esc, as in a sketch. Whether there were any.
 pub(crate) fn clear_picks(app: &mut SolveApp) -> bool {
-    dimension::clear_picks(app) || balloon::clear_picks(app) || centre_line::clear_picks(app)
+    dimension::clear_picks(app) || dimension_set::clear_picks(app) || balloon::clear_picks(app) || centre_line::clear_picks(app)
 }
 
 /// The Drawing tool that does on a sheet what the sketch tool `command` does in a sketch, if
@@ -580,6 +598,8 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.export = None;
     app.drawing_workspace.dimension = None;
     dimension::stop_picking_edge(app);
+    app.drawing_workspace.dimension_set = None;
+    app.drawing_workspace.placed_set = None;
     app.drawing_workspace.edge_hover = None;
     app.drawing_workspace.dimension_edit = None;
     app.drawing_workspace.centre_line = None;
@@ -743,7 +763,7 @@ pub fn start_from(app: &mut SolveApp, id: &str, opener: Option<Rect>) -> bool {
     let command = match id {
         "drawing.view.base.planned" | "drawing.view.pictorial" => "drawing.view.base",
         "drawing.view.projected.planned" => "drawing.view.projected",
-        "drawing.dimension" => "drawing.dimension.add",
+        "drawing.dimension" | "drawing.dimension.ordinate" | "drawing.dimension.baseline" => "drawing.dimension.add",
         "drawing.note" => "drawing.note.add",
         "drawing.gdt" => "drawing.gdt.frame.add",
         "drawing.datum" => "drawing.gdt.datum.add",
@@ -1882,6 +1902,8 @@ fn panel_fields(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
     } else if placing_dimension(app) {
         dimension::panel(app, ui);
+    } else if placing_dimension_set(app).is_some() {
+        dimension_set::panel(app, ui);
     } else if let Some(Tool::Dimension(Some(placed))) = app.drawing_workspace.options {
         if panels::dimension_editor(app, ui, placed) {
             close_panel(app);

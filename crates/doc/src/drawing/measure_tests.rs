@@ -316,6 +316,31 @@ fn an_ordinate_set_reads_targets_before_its_origin_as_negative() {
     refused(from_origin(&front(), Vec3::ZERO, &[at(10.0, 0.0)], Along(Vec2::ZERO), Ordinate), "direction to measure along");
 }
 
+/// An ordinate set along a direction grows toward its last target, so an edit that puts a point before
+/// its origin last would turn every sign (#33833): the target that keeps the way is named to go last.
+/// None when the way stays, when every target is before the origin, and for other directions.
+#[test]
+fn an_edited_ordinate_set_keeps_the_way_its_numbers_grow() {
+    let points = |xs: &[f64]| xs.iter().map(|x| Vec3::new(*x, 0.0, *x)).collect::<Vec<_>>();
+    let was = points(&[30.0, 40.0, 60.0]);
+    for along in [Along(Vec2::new(1.0, 1.0)), Along(Vec2::new(-3.0, -3.0))] {
+        let last = |was: &[Vec3], now: &[f64]| last_to_keep_way(&front(), was, &points(now), along);
+        assert_eq!(last(&was, &[30.0, 40.0, 60.0, 10.0]), Some(1), "a point added before the origin");
+        assert_eq!(last(&was, &[30.0, 10.0, 40.0, 60.0]), None, "with 60 last it keeps its way");
+        assert_eq!(last(&was, &[30.0, 60.0, 10.0, 30.0]), None, "in line with the origin, the last decides nothing");
+        assert_eq!(last(&was, &[60.0, 40.0, 30.0]), None, "every target before the origin");
+        // A set that grows leftward keeps that way too.
+        assert_eq!(last(&points(&[30.0, 10.0]), &[30.0, 10.0, 60.0]), Some(0));
+        for none in [&[][..], &[30.0], &[30.0, 30.0], &[30.0, f64::NAN]] {
+            assert_eq!(last(&was, none), None, "{none:?}");
+            assert_eq!(last(&points(none), &[30.0, 10.0]), None, "{none:?}");
+        }
+    }
+    for other in [Horizontal, Vertical, Aligned, Along(Vec2::ZERO)] {
+        assert_eq!(last_to_keep_way(&front(), &was, &points(&[30.0, 60.0, 10.0]), other), None, "{other:?}");
+    }
+}
+
 /// A cylinder along X seen from the front has its silhouettes above and below its axis, and so does
 /// one leaning back toward Y; in the isometric view every way is square to the axis and the view's
 /// normal. Seen along its axis, a cylinder has no silhouettes.

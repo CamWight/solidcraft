@@ -905,9 +905,32 @@ pub struct DimensionSet {
     #[schemars(with = "Point2")]
     pub line_through_mm: Option<Point2>,
     /// A set's targets: some taken out by number, then some added after the rest. It stays the
-    /// one dimension.
+    /// one dimension. An ordinate set along a direction keeps the way its numbers grow, here and with
+    /// `origin`: one of its targets goes last when that takes it.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     pub targets: Option<TargetsSet>,
+    /// A set's origin: one of its targets, whose place the old origin takes, or a corner it moves
+    /// onto. Not with `targets` in the same edit.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    pub origin: Option<OriginSet>,
+}
+
+/// A set's new origin, as `drawing.dimension.edit` takes it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum OriginSet {
+    /// One of its targets, by its number from 0: the old origin takes that target's place.
+    Target(TargetNumber),
+    /// A corner, as add takes one: the targets stay.
+    Corner(CornerParam),
+}
+
+/// A set's target by its number from 0.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct TargetNumber {
+    pub target: usize,
 }
 
 /// The targets a set's edit takes out and adds.

@@ -176,6 +176,9 @@ pub struct AutoMarks {
     pub exclude: Vec<ModelEdge>,
 }
 
+/// Why a dimension that a break can't lay out yet is refused on a broken view.
+const NOT_ON_A_BROKEN_VIEW: &str = "not supported yet: a radial, sphere, cone, chain, baseline or ordinate dimension on a broken view";
+
 /// The most bytes a view's name has, as a sheet's name has.
 pub const MAX_VIEW_NAME_BYTES: usize = super::MAX_NAME_BYTES;
 
@@ -1116,11 +1119,18 @@ impl Drawing {
                     | DimensionKind::Cylinder { .. }
             )
         });
-        require(mapped, || "not supported yet: a radial, sphere, cone, chain, baseline or ordinate dimension on a broken view".into())?;
+        require(mapped, || NOT_ON_A_BROKEN_VIEW.into())?;
         let mut contents = self.with_contents(broken);
         contents.views.clear();
         contents.dimensions.clear();
         require(contents.is_empty(), || "not supported yet: annotations or sketches on a broken view, other than linear and angle dimensions".into())
+    }
+
+    /// Whether an ordinate or baseline set can be placed on view `view`: not on a broken one, as
+    /// [`Self::check_broken_view_contents`] refuses it once placed, in the same words. The tools ask it
+    /// before the first point is picked.
+    pub fn check_set_view(&self, view: u64) -> Result<()> {
+        require(self.view(view).is_none_or(|view| view.breaks.is_none()), || NOT_ON_A_BROKEN_VIEW.into())
     }
 
     /// Whether a view can be made from view `parent`, the one rule a new view, a saved one and a

@@ -1038,6 +1038,17 @@ impl Document {
     /// Edges of the picked edge's body that meet uniquely at one of its ends, naming that corner
     /// on that body even when another body touches the same point (#25108).
     pub fn edge_corner_edges(&self, model: &Model, pick: &EdgePick, path: &[u64]) -> Result<Vec<usize>> {
+        self.corner_edges_at(model, pick, path, None)
+    }
+
+    /// [`Document::edge_corner_edges`] at end `end` only, 0 its start and 1 its end as
+    /// [`Document::edge_line`] lists them: the corner a click nearer that end means (#33833).
+    pub fn edge_end_corner_edges(&self, model: &Model, pick: &EdgePick, path: &[u64], end: usize) -> Result<Vec<usize>> {
+        self.corner_edges_at(model, pick, path, Some(end))
+    }
+
+    /// The edges meeting uniquely at an end of the picked edge, at `end` only when given.
+    fn corner_edges_at(&self, model: &Model, pick: &EdgePick, path: &[u64], end: Option<usize>) -> Result<Vec<usize>> {
         let mut picker = Picker::new(self, model, path);
         let (body, edge) = picker.edge(pick)?;
         let (body_name, candidates) = {
@@ -1054,8 +1065,8 @@ impl Document {
             (b.name.clone(), candidates)
         };
         let mut last_err = DocError::Invalid(format!("edge {edge} of `{body_name}` has no corner uniquely named by its edges"));
-        for incident in candidates {
-            if incident.len() < 2 {
+        for (at, incident) in candidates.into_iter().enumerate() {
+            if incident.len() < 2 || end.is_some_and(|end| end != at) {
                 continue;
             }
             if incident.len() <= MAX_VERTEX_EDGES {
@@ -1515,19 +1526,29 @@ impl Document {
         Lookup::new(self, model).finds_one(reference)
     }
 
-    /// Whether every reference `point` depends on still finds the one thing it names on `model`.
-    pub fn finds_one_point(&self, model: &Model, point: &ModelPoint) -> bool {
-        let mut lookup = Lookup::new(self, model);
-        point.references().into_iter().all(|r| lookup.finds_one(r))
+    /// Where `point` is on `model` (this design's), in the design's frame, as a dimension on a view of
+    /// `model` finds it. None when it is lost or not one point, or is read only on a section's cut.
+    pub fn point_place(&self, model: &Model, point: &ModelPoint) -> Option<Vec3> {
+        Lookup::new(self, model).point(point, None, None).ok().map(|found| found.at)
     }
 
-    /// As [`Document::finds_one_point`], read on `view`: a crossing finds its point only where its
-    /// edge still crosses the view's cut, which its edge alone doesn't say.
+    /// Whether every reference `point` depends on still finds the one thing it names on `model`, read on
+    /// `view`: a crossing finds its point only where its edge still crosses the view's cut, which its
+    /// edge alone doesn't say.
     pub fn finds_one_point_on(&self, model: &Model, point: &ModelPoint, view: Option<&ResolvedView>) -> bool {
-        match point {
-            ModelPoint::Crossing(point) => Lookup::new(self, model).crossing(&point.crossing, view.and_then(section_plane).as_ref()).is_ok(),
-            _ => self.finds_one_point(model, point),
-        }
+        Lookup::new(self, model).finds_one_point(point, view.and_then(section_plane).as_ref())
+    }
+
+    /// Each of `points` as [`Document::finds_one_point_on`] and [`Document::point_place`] read it, all
+    /// with one lookup.
+    pub fn points_on<'p>(
+        &self,
+        model: &Model,
+        points: impl Iterator<Item = &'p ModelPoint>,
+        view: Option<&ResolvedView>,
+    ) -> Vec<(bool, Option<Vec3>)> {
+        let (mut lookup, section) = (Lookup::new(self, model), view.and_then(section_plane));
+        points.map(|p| (lookup.finds_one_point(p, section.as_ref()), lookup.point(p, None, None).ok().map(|found| found.at))).collect()
     }
 
     /// The line `pick` names on `model` (this design's), as a virtual sharp intersection saves it:
@@ -2531,6 +2552,14 @@ impl<'a> Lookup<'a> {
                 let body = self.body(&face.body, face.origin_feature, &face.path).ok().and_then(|(i, _)| self.state.bodies.get(i));
                 body.is_some_and(|b| faces_named(b, &face.name).0.len() == 1)
             }
+        }
+    }
+
+    /// [`Document::finds_one_point_on`], `section` being the view's cut.
+    fn finds_one_point(&mut self, point: &ModelPoint, section: Option<&SectionPlane>) -> bool {
+        match point {
+            ModelPoint::Crossing(point) => self.crossing(&point.crossing, section).is_ok(),
+            _ => point.references().into_iter().all(|r| self.finds_one(r)),
         }
     }
 

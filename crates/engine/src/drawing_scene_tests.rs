@@ -11614,6 +11614,13 @@ fn a_saved_break_shortens_the_real_scene_and_svg_without_changing_other_views() 
         assert_eq!((endpoint.body, endpoint.source), (left.body.clone(), left.source));
     }
     assert!(line_at(&mut s, sheet, Vec2::new(142.5, 145.0), 0.1).unwrap().is_none());
+    // The break's own line names nothing of the model, yet it is a line of the view, not empty paper.
+    assert!(!on_view_line(&mut s, sheet, Vec2::new(142.5, 145.0), 0.1).unwrap(), "in the gap");
+    assert!(on_view_line(&mut s, sheet, Vec2::new(135.0, 145.0), 0.1).unwrap(), "on a model edge");
+    let mark = (0..=80)
+        .map(|i| Vec2::new(140.0, 146.0 + 0.1 * f64::from(i)))
+        .find(|p| line_at(&mut s, sheet, *p, 0.1).unwrap().is_none() && on_view_line(&mut s, sheet, *p, 0.1).unwrap());
+    assert!(mark.is_some(), "the break's line");
 }
 
 #[test]
