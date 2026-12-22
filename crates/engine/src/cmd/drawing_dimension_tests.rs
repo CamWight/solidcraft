@@ -3651,7 +3651,9 @@ fn each_slot_reaches_its_own_reference() {
                 Ok(Slot::Point(ModelPoint::Body(p))) => Some(p.edges.concat()),
                 Ok(Slot::Point(ModelPoint::Intersection(_))) => Some("intersection".into()),
                 Ok(Slot::Point(ModelPoint::Crossing(c))) => Some(c.crossing.edge.name.clone()),
+                Ok(Slot::Point(ModelPoint::Centre(_))) => Some("centre point".into()),
                 Ok(Slot::Face(f)) => Some(f.name.clone()),
+                Ok(Slot::Centre(_)) => Some("centre annotation".into()),
                 Ok(Slot::Arm(AngleArm::Edge(e))) => Some(e.name.clone()),
                 Ok(Slot::Arm(AngleArm::Axis(line))) => Some(line.axis.name.clone()),
                 Err(e) => {
@@ -3663,6 +3665,46 @@ fn each_slot_reaches_its_own_reference() {
             assert_eq!(reached, expected, "{wanted:?} of {kind:?}");
         }
     }
+}
+/// A centre kind's slots (#32487): a pitch circle's dimension's `circle`, and `a` and `b` of a
+/// dimension between centres or of an angle between centre lines. A centre annotation there is a
+/// centre slot; a model point or edge among them is the model slot a linear or angle dimension has.
+#[test]
+fn each_centre_slot_reaches_its_own_reference() {
+    use solidcraft_doc::drawing::dimension::{AngleLine, CentreEnd};
+
+    let edge = ModelEdge { body: "Box".into(), origin_feature: 1, name: "edge e".into(), path: Vec::new() };
+    let point = ModelPoint::Body(solidcraft_doc::drawing::dimension::BodyPoint {
+        body: "Box".into(),
+        origin_feature: 1,
+        edges: vec!["corner p".into()],
+        centre: false,
+        end_of_first: None,
+        extreme: None,
+        path: Vec::new(),
+    });
+    let (direction, reading) = (LinearDirection::Aligned, Reading::Projected);
+    let reached = |kind: &mut DimensionKind, wanted: SlotParam| match slot(kind, wanted) {
+        Ok(Slot::Centre(_)) => Some("centre annotation".to_string()),
+        Ok(Slot::Point(ModelPoint::Body(p))) => Some(p.edges.concat()),
+        Ok(Slot::Edge(e)) => Some(e.name.clone()),
+        Ok(_) => Some("another slot".into()),
+        Err(e) => {
+            assert!(e.to_string().contains("this dimension's slots are"), "{e}");
+            None
+        }
+    };
+    let mut pitch = DimensionKind::Pitch { circle: 7, diameter: true };
+    assert_eq!(reached(&mut pitch, SlotParam::Circle).as_deref(), Some("centre annotation"));
+    assert_eq!(reached(&mut pitch, SlotParam::A), None);
+    let mut centres = DimensionKind::Centres { a: CentreEnd::Mark(7), b: CentreEnd::Point(point), direction, reading };
+    assert_eq!(reached(&mut centres, SlotParam::A).as_deref(), Some("centre annotation"));
+    assert_eq!(reached(&mut centres, SlotParam::B).as_deref(), Some("corner p"));
+    assert_eq!(reached(&mut centres, SlotParam::Circle), None);
+    let mut angle =
+        DimensionKind::CentreAngle { a: AngleLine::Edge(edge.clone()), b: AngleLine::Radius { circle: 7, hole: edge }, reading, other_side: false };
+    assert_eq!(reached(&mut angle, SlotParam::A).as_deref(), Some("edge e"));
+    assert_eq!(reached(&mut angle, SlotParam::B).as_deref(), Some("centre annotation"), "a radius is named by its circle");
 }
 
 /// A read changes nothing in the document: no undo step, nothing to save, the same document. Only
@@ -7790,6 +7832,62 @@ fn a_section_views_lines_name_the_parts_own_faces_and_edges() {
     }
     let solidcraft_kernel::hlr::Source::Edge { edge, .. } = pick(&mut s, 302.0, 133.0) else { panic!("the flange's top isn't an edge") };
     reads(&add(&mut s, section, json!({"length": {"edge": named(edge)}})), 60.0, "60.00");
+}
+
+/// A cut straight across a round part names the part's own round edges (#33758): on a section of the
+/// bush across its shaft at z = 20, seen from either side, and on a half section, whose other half is
+/// not cut, the shaft's circle is Ø30 and the bore's Ø12 all the way round. Before, the cut circles
+/// were named as the surfaces' outlines and refused, as a cylinder seen end-on has none.
+#[test]
+fn a_cut_straight_across_a_round_part_names_its_round_edges() {
+    for (kind, points, arrows) in [
+        ("full", json!([[-40.0, 20.0], [40.0, 20.0]]), "right"),
+        ("full", json!([[-40.0, 20.0], [40.0, 20.0]]), "left"),
+        ("half", json!([[-40.0, 20.0], [0.0, 20.0], [0.0, 60.0]]), "right"),
+    ] {
+        let (mut s, _, sheet) = sectioned_bush();
+        let front =
+            run(&mut s, "drawing.view.base", json!({"sheet": ids::encode(sheet), "view": "front", "scale": "1:1", "position_mm": [100.0, 80.0]}));
+        let line = json!({"kind": kind, "points": points, "arrows": arrows});
+        let made = run(&mut s, "drawing.view.section", json!({"parent": front["view"], "line": line, "place": {"at": [280.0, 60.0]}}));
+        let section = ids::decode(made["view"].as_str().unwrap()).unwrap();
+        for (radius, text) in [(15.0, "Ø30.00"), (6.0, "Ø12.00")] {
+            for degrees in [20.0_f64, 110.0, 200.0, 290.0] {
+                let turn = degrees.to_radians();
+                let at = Vec2::new(280.0 + radius * turn.det_cos(), 60.0 + radius * turn.det_sin());
+                let hit =
+                    crate::drawing_scene::line_at(&mut s, sheet, at, 0.5).unwrap().unwrap_or_else(|| panic!("{kind} {arrows}: nothing at {at:?}"));
+                assert_eq!(hit.view, section, "{kind} {arrows}: {at:?}");
+                let solidcraft_kernel::hlr::Source::Edge { edge, .. } = hit.source else {
+                    panic!("{kind} {arrows}: {at:?} isn't a round edge: {:?}", hit.source)
+                };
+                let named = json!({"body": "Bush", "index": edge, "path": []});
+                reads(&add(&mut s, section, json!({"radial": {"edge": named, "diameter": true}})), 2.0 * radius, text);
+            }
+        }
+    }
+}
+
+/// The round edge is found on the whole part (#33758): a Ø6 port from a block's front face into its
+/// Ø20 bore has its one round edge on that face, which the cut takes away. The port's circle on the
+/// cut face is that edge still, not the port's end in the bore, which is no circle.
+#[test]
+fn a_cut_across_a_port_names_the_round_edge_the_cut_took_away() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 40, "corner": [-20, -20, 0], "body_name": "Block"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 42, "base": [-21, 0, 20], "axis": "X", "operation": "cut", "targets": ["Block"]}));
+    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 21, "base": [0, -21, 20], "axis": "Y", "operation": "cut", "targets": ["Block"]}));
+    run(&mut s, "drawing.create", json!({}));
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let top = run(&mut s, "drawing.view.base", json!({"sheet": ids::encode(sheet), "view": "top", "scale": "1:1", "position_mm": [100.0, 230.0]}));
+    let line = json!({"kind": "full", "points": [[-40.0, -15.0], [40.0, -15.0]], "arrows": "left"});
+    let made = run(&mut s, "drawing.view.section", json!({"parent": top["view"], "line": line, "place": {"at": [280.0, 145.0]}}));
+    let section = ids::decode(made["view"].as_str().unwrap()).unwrap();
+    let hit = crate::drawing_scene::line_at(&mut s, sheet, Vec2::new(283.0, 145.0), 0.5).unwrap().expect("the port's circle");
+    let solidcraft_kernel::hlr::Source::Edge { edge, .. } = hit.source else { panic!("not a round edge: {:?}", hit.source) };
+    let circle = solidcraft_kernel::edge_circle(&s.model.state().body("Block").unwrap().body, edge).expect("a circle");
+    assert!((circle.center.y + 20.0).abs() < 1e-9 && (circle.radius - 3.0).abs() < 1e-9, "the edge on the front face: {circle:?}");
+    reads(&add(&mut s, section, json!({"radial": {"edge": {"body": "Block", "index": edge, "path": []}, "diameter": true}})), 6.0, "Ø6.00");
 }
 
 /// An edge the cut leaves whole, behind it, names the part's edge whole (#33758; adapted from

@@ -559,12 +559,15 @@ impl Canvas<'_> {
         crate::dim_view::begin_preview_drag(app, items, pointer, rests);
     }
 
-    pub(super) fn show(self, app: &mut SolveApp, ui: &mut egui::Ui, placing: bool) {
+    /// Takes the page's clicks and drags, and paints what they move. Returns why the drawing would
+    /// refuse what a grip drags now, and the pointer it goes beside: the page paints it last, over the
+    /// lit lines ([`say_beside`]).
+    pub(super) fn show(self, app: &mut SolveApp, ui: &mut egui::Ui, placing: bool) -> Option<(Pos2, String)> {
         if !self.interactive {
             app.drawing_workspace.page.view_tools.drag = None;
             app.drawing_workspace.page.view_tools.grip = None;
             app.drawing_workspace.page.view_tools.live.clear();
-            return;
+            return None;
         }
         let mut state = std::mem::take(&mut app.drawing_workspace.page.view_tools);
         let gripped = state.grip.clone().filter(|live| live.drawn_alone().is_some());
@@ -665,7 +668,23 @@ impl Canvas<'_> {
                     })
                 })
                 .filter(|object| self.drawing.has_object(*object));
-            crate::viewport::select(app, hit.map(|object| pick(self.drawing.id, object)), add, toggle);
+            // A plain click on an automatic centre mark or line of a view picks that one alone, so
+            // Delete hides it (#32487): it is the view's, not an object a selection can hold.
+            let band = (HOVER_BAND / self.at.scale).min(drawing_scene::MAX_AUTO_MARK_BAND_MM);
+            let automatic = hover
+                .zip(hit)
+                .filter(|(_, object)| !add && !toggle && self.drawing.view(*object).is_some_and(|view| view.centre_marks.is_some()))
+                .and_then(|(point, view)| {
+                    let at = self.at.paper(point);
+                    let found = drawing_scene::automatic_mark_at(&mut app.session, view, at, band).ok().flatten()?;
+                    Some((found, at))
+                });
+            let picked = automatic.is_some();
+            // The ordinary selection is cleared first: `select.clear` moves the revision on, and the
+            // automatic pick is stamped with the revision it then holds, so Delete doesn't find it stale.
+            crate::viewport::select(app, hit.filter(|_| !picked).map(|object| pick(self.drawing.id, object)), add, toggle);
+            app.drawing_workspace.auto_mark =
+                automatic.map(|(hit, at)| crate::drawing_workspace::PickedAutoMark { hit, at, band_mm: band, revision: app.session.revision });
         }
 
         let mut sent = None;
@@ -684,12 +703,11 @@ impl Canvas<'_> {
                 None => gripped.paint_let_go(self.painter, self.at, false),
             }
         }
+        let mut refused = None;
         if !tool {
             let hover = self.response.hover_pos().filter(|point| !crate::shell::covered(app, *point));
-            let refused = grips::paint(app, ui, self.painter, self.at, self.sheet(), state.grip.as_ref(), hover);
-            if let (Some(words), Some(pointer)) = (refused, hover) {
-                say_beside(app, self.painter, self.free, pointer, &words);
-            }
+            let words = grips::paint(app, ui, self.painter, self.at, self.sheet(), state.grip.as_ref(), hover);
+            refused = hover.zip(words);
         }
         if dragging_dimension() {
             if crate::dim_view::preview().is_some() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -762,6 +780,7 @@ impl Canvas<'_> {
             state.live.clear();
         }
         app.drawing_workspace.page.view_tools = state;
+        refused
     }
 
     /// The selection as the shared drag moves it: each selected thing of the drawing, each moving its
@@ -927,7 +946,7 @@ const WORDS_WIDTH: f32 = 320.0;
 
 /// `words` in the error colour on a plate beside the pointer, wrapped to the room there, within `free`
 /// and clear of the panels over it (the options of what is selected are one).
-fn say_beside(app: &SolveApp, painter: &egui::Painter, free: Rect, pointer: Pos2, words: &str) {
+pub(super) fn say_beside(app: &SolveApp, painter: &egui::Painter, free: Rect, pointer: Pos2, words: &str) {
     let t = Tokens::get();
     let usable = crate::shell::host_usable_in(app, Some(free)).ok();
     let mut open = usable.iter().flat_map(|usable| &usable.free).map(|piece| crate::panel_runtime::egui_rect(*piece));
