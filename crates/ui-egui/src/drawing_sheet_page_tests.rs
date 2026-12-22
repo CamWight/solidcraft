@@ -6601,7 +6601,7 @@ fn a_sheet_moved_part_of_a_pixel_is_painted_where_it_now_is() {
 #[cfg(not(target_arch = "wasm32"))]
 mod still_sheet_on_the_gpu {
     use super::*;
-    use crate::gpu::mesh_picture::test_window::Window;
+    use crate::gpu::mesh_picture::{Fault, test_window::Window};
 
     /// A sheet whose ink is wider than the test's 400 × 300 point screen at 4 points a millimetre:
     /// a 300 mm frame, a dashed line, an arc and a filled box in view 1, a small frame in view 2.
@@ -6665,7 +6665,7 @@ mod still_sheet_on_the_gpu {
         let out = ctx.run_ui(input, |ui| paint(ui.painter()));
         window.textures(&out.textures_delta);
         let jobs = ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
-        let pixels = window.paint(&jobs, [screen.x as u32, screen.y as u32], out.pixels_per_point, true);
+        let pixels = window.paint(&jobs, [screen.x as u32, screen.y as u32], out.pixels_per_point);
         (out.shapes, pixels)
     }
 
@@ -6796,13 +6796,13 @@ mod still_sheet_on_the_gpu {
         assert_eq!(maker.asks(), 0);
     }
 
-    /// A draw the device refuses once its texture exists falls back: the next frame paints the sheet's
-    /// meshes, not the texture as wgpu left it, and the picture isn't asked for again.
+    /// A draw the device refuses once its texture exists falls back: that frame and the next ones paint
+    /// the sheet's meshes, not the texture as wgpu left it, and the picture isn't asked for again.
     #[test]
-    fn a_refused_draw_paints_the_meshes_from_the_next_frame_and_asks_no_more() {
+    fn a_refused_draw_paints_the_meshes_at_once_and_asks_no_more() {
         let Some(window) = Window::new() else { return };
         let maker = window.pictures().unwrap();
-        maker.refuse_draws();
+        maker.set_fault(Fault::Refused);
         let (marks, ctx, pictures) = (wide_sheet(), egui::Context::default(), PictureTextures::default());
         let paint = || {
             frame(&ctx, &window, SCREEN, |painter| {
@@ -6810,13 +6810,11 @@ mod still_sheet_on_the_gpu {
             })
             .0
         };
-        assert!(one_gpu_picture(&paint()), "the first frame asks for the picture");
-        assert_eq!((maker.textures_made(), maker.asks()), (1, 1), "its texture was made");
-        for n in 0..5 {
+        for n in 0..6 {
             let textures = mesh_textures(&paint());
             assert!(!textures.is_empty() && textures.iter().all(|id| *id == egui::TextureId::default()), "frame {n}: the meshes: {textures:?}");
         }
-        assert_eq!(maker.asks(), 1, "not asked again");
+        assert_eq!((maker.textures_made(), maker.asks()), (1, 1), "asked for once, its texture made");
     }
 
     /// The sheet's marks but those of `except` painted as meshes, from marks that kept nothing: what the
@@ -6885,7 +6883,7 @@ mod still_sheet_on_the_gpu {
         assert_eq!(maker.asks(), 2, "the pan keeps the picture without it as well");
     }
 
-    /// The device refusing the draw a drag's pickup asks for: from the next frame the sheet's meshes
+    /// The device refusing the draw a drag's pickup asks for: from that frame on the sheet's meshes
     /// show, without the dragged object, and with it again after the drag. Nothing is asked again.
     #[test]
     fn a_draw_refused_during_a_drag_paints_the_meshes_without_the_dragged_object() {
@@ -6898,8 +6896,7 @@ mod still_sheet_on_the_gpu {
             })
         };
         assert!(one_gpu_picture(&paint(&[]).0), "the still sheet's picture");
-        maker.refuse_draws();
-        assert!(one_gpu_picture(&paint(&[2]).0), "the pickup's frame asks for the picture without it");
+        maker.set_fault(Fault::Refused);
         let steps: [(&str, &[u64]); 2] = [("dragged", &[2]), ("after the drag", &[])];
         for (step, except) in steps {
             let want = as_meshes(&ctx, &window, &at(), except);

@@ -2016,9 +2016,7 @@ impl SolveApp {
         if built.msaa_fallback {
             self.msaa_compatibility = true;
         }
-        // Both runners make the window's renderer with egui-wgpu's default options but for its
-        // samples (own_runner.rs, eframe), which a picture doesn't take.
-        self.mesh_pictures = gpu::mesh_picture::MeshPictures::new(rs, egui_wgpu::RendererOptions::default());
+        self.mesh_pictures = gpu::mesh_picture::MeshPictures::new(rs);
         let (installed, stats, tess_ready) = solidcraft_viewport_egui::adopt(rs, built.built);
         self.viewport.gpu = Some(installed);
         self.viewport.gpu_preparing = false;

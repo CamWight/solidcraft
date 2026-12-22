@@ -1612,12 +1612,11 @@ impl PictureTexture {
     }
 
     /// Whether it is what `gpu` (a GPU maker, or none) shows: drawn on the CPU when there is none, and
-    /// else by this maker, the draw last asked for done. A picture from a lost device's maker, or one
-    /// whose frame was dropped before the window prepared it, is drawn again.
+    /// else by this maker. A picture from a lost device's maker is drawn again.
     fn shown_by(&self, gpu: Option<&crate::gpu::mesh_picture::MeshPictures>) -> bool {
         match (self, gpu) {
             (PictureTexture::Cpu(_), None) => true,
-            (PictureTexture::Gpu(picture), Some(maker)) => maker.owns(picture) && picture.landed(),
+            (PictureTexture::Gpu(picture), Some(maker)) => maker.owns(picture),
             _ => false,
         }
     }
@@ -2098,14 +2097,11 @@ impl Marks {
             let texture = match gpu {
                 Some(maker) => {
                     // The texture is kept while the picture's size stays.
-                    let mut slot = ink.picture.take().and_then(|picture| match picture.texture {
+                    let old = ink.picture.take().and_then(|picture| match picture.texture {
                         PictureTexture::Gpu(picture) => Some(picture),
                         PictureTexture::Cpu(_) => None,
                     });
-                    // The draw goes before the picture's mesh: the window prepares it first.
-                    let Some(draw) = maker.draw(&mut slot, meshes, origin, pixels, ppp) else { return false };
-                    painter.add(draw);
-                    let Some(picture) = slot else { return false };
+                    let Some(picture) = maker.draw(old, meshes, origin, pixels, ppp) else { return false };
                     PictureTexture::Gpu(picture)
                 }
                 None => {
