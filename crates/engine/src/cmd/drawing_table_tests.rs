@@ -1466,12 +1466,12 @@ fn the_open_assembly_sheet_follows_a_deleted_holder() {
             assert_eq!(info["status"], if removed { "lost" } else { "ok" });
             assert_eq!(info["row_status"], if removed { "not_found" } else { "ok" });
             assert_eq!((&word["status"], &word["row_status"], &word["drawn"]), (&info["status"], &info["row_status"], &json!(true)));
-            assert_eq!(group["kind"], "balloon");
+            assert_eq!(group["kind"], if removed { "lost" } else { "balloon" });
             let items = group["items"].as_array().unwrap();
             let text = items.iter().filter(|item| item["kind"] == "text").collect::<Vec<_>>();
             let fills = items.iter().filter(|item| item["kind"] == "fill").count();
             if removed {
-                assert!(text.is_empty() && fills == 0, "{group}");
+                assert!(text.len() == 1 && text[0]["text"] == "LOST" && fills == 0, "{group}");
                 assert!(items.iter().any(|item| item["kind"] == "stroke" && item["closed"] == true), "{group}");
             } else {
                 assert_eq!((&info["item"], &word["item"]), (&json!("2"), &json!("2")));
@@ -1555,12 +1555,12 @@ fn the_open_assembly_sheet_tracks_dimensions_in_both_update_modes() {
                 assert_eq!(info["status"], if removed { "lost" } else { "ok" });
                 assert_eq!(info["row_status"], if removed { "not_found" } else { "ok" });
                 assert_eq!((&word["status"], &word["row_status"], &word["drawn"]), (&info["status"], &info["row_status"], &json!(true)));
-                assert_eq!(group["kind"], "balloon");
+                assert_eq!(group["kind"], if removed { "lost" } else { "balloon" });
                 let items = group["items"].as_array().unwrap();
                 let text = items.iter().filter(|item| item["kind"] == "text").collect::<Vec<_>>();
                 let fills = items.iter().filter(|item| item["kind"] == "fill").count();
                 if removed {
-                    assert!(text.is_empty() && fills == 0, "{group}");
+                    assert!(text.len() == 1 && text[0]["text"] == "LOST" && fills == 0, "{group}");
                     assert!(items.iter().any(|item| item["kind"] == "stroke" && item["closed"] == true), "{group}");
                 } else {
                     assert_eq!((&info["item"], &word["item"]), (&json!("2"), &json!("2")));

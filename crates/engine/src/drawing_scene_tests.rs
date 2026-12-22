@@ -5403,6 +5403,25 @@ fn text_and_tips(group: &Group) -> (Vec<String>, Vec<Vec2>) {
     (texts, tips)
 }
 
+/// What `scene` draws of `id` as lost, in a group of its own.
+fn lost_of(scene: &Scene, id: u64) -> Option<&Group> {
+    scene.groups.iter().find(|g| g.object == id && g.kind == ObjectKind::Lost)
+}
+
+/// Whether a cross stands at `at` in `group`: two solid strokes through it.
+fn crossed(group: &Group, at: Vec2) -> bool {
+    let through = |item: &&Item| match item {
+        Item::Stroke { path, closed: false, pattern: None, .. } => ((path[0].start() + path[0].end()) * 0.5).dist(at) < 1e-6,
+        _ => false,
+    };
+    group.items.iter().filter(through).count() == 2
+}
+
+/// Whether a dashed line starts at `at` in `group`: a lost leader, from where its end was.
+fn dashed_from(group: &Group, at: Vec2) -> bool {
+    group.items.iter().any(|item| matches!(item, Item::Stroke { path, pattern: Some(_), .. } if path[0].start().dist(at) < 1e-6))
+}
+
 /// "Sheet {number} of {count}": a note's fields, read for its sheet.
 fn sheet_of_count() -> Value {
     json!([{"text": "Sheet "}, {"field": {"source": "sheet", "key": "number"}}, {"text": " of "}, {"field": {"source": "sheet", "key": "count"}}])
@@ -5563,9 +5582,10 @@ fn a_views_notes_move_with_it_and_read_their_fields_again() {
 }
 
 /// A note on a view with branches draws a leader to each, its first branch as its first leader. A
-/// branch whose edge is lost draws nothing, and the note stays drawn and ok, its other leader kept.
+/// branch whose edge is lost is dashed to where it was, in the lost group with the word, and the note stays
+/// drawn and ok, its text and its other leader as they were.
 #[test]
-fn a_notes_branches_are_drawn_and_a_lost_one_draws_nothing() {
+fn a_notes_branches_are_drawn_and_a_lost_one_is_dashed_to_where_it_was() {
     let (mut s, sheet, front, _, drawing) = holed();
     let branches = json!([{"edge": [56, 0, 10]}, {"edge": [50, 0, 0]}]);
     let added =
@@ -5579,25 +5599,39 @@ fn a_notes_branches_are_drawn_and_a_lost_one_draws_nothing() {
     let lost = settled(&mut s, sheet);
     let state = lost.notes.iter().find(|n| n.note == id).unwrap();
     assert!(state.drawn && state.status == solidcraft_doc::drawing::dimension::Status::Ok, "{state:?}");
-    let tips = text_and_tips(group_of(&lost.scene, id)).1;
+    let gone = tips[0];
+    let kept = lost.scene.groups.iter().find(|g| g.object == id && g.kind == ObjectKind::Note).unwrap();
+    let (texts, tips) = text_and_tips(kept);
+    assert_eq!(texts, ["Ream"]);
     assert!(tips.len() == 1 && tips[0].dist(Vec2::new(150.0, 145.0)) < 1e-9, "{tips:?}");
+    let branch = lost_of(&lost.scene, id).expect("the lost branch");
+    assert_eq!(text_and_tips(branch), (vec!["LOST".to_string()], Vec::new()), "the word, and no arrowhead");
+    assert!(crossed(branch, gone) && dashed_from(branch, gone), "{branch:?}");
+    assert!(!crossed(branch, tips[0]) && !dashed_from(branch, tips[0]), "not at the one still found");
     assert_eq!(bytes(&lost.scene), bytes(&built(&s, sheet).scene));
 }
 
-/// A note whose edge is lost keeps its text where it was, with no leader, drawn and listed lost;
-/// the rest of the sheet is drawn. Undone, its leader is back, the same bytes.
+/// A note whose edge is lost keeps its text where it was, its leader dashed to where it ended, all of it
+/// as lost with the word under it, drawn and listed lost; the rest of the sheet is drawn, and the drawing
+/// saves nothing of it. Undone, its leader is back, the same bytes.
 #[test]
 fn a_note_whose_edge_is_lost_keeps_its_text() {
     let (mut s, sheet, front, _, drawing) = holed();
     let id = view_note(&mut s, front, Some([56.0, 0.0, 10.0]), [60.0, 40.0], json!("Ream"));
     let before = settled(&mut s, sheet);
-    assert_eq!(text_and_tips(group_of(&before.scene, id)).1.len(), 1);
+    let was = text_and_tips(group_of(&before.scene, id)).1;
+    assert_eq!(was.len(), 1);
+    let record = s.drawing("test").unwrap().to_json().unwrap();
     delete_hole(&mut s, &drawing);
     let lost = settled(&mut s, sheet);
     let state = lost.notes.iter().find(|n| n.note == id).unwrap();
     assert!(state.drawn && matches!(state.status, solidcraft_doc::drawing::dimension::Status::Lost(..)), "{state:?}");
-    let (texts, tips) = text_and_tips(group_of(&lost.scene, id));
-    assert_eq!((texts, tips.len()), (vec!["Ream".to_string()], 0));
+    let group = lost_of(&lost.scene, id).expect("all of it is lost");
+    assert_eq!(text_and_tips(group), (vec!["Ream".to_string(), "LOST".to_string()], Vec::new()));
+    assert!(crossed(group, was[0]) && dashed_from(group, was[0]), "{group:?}");
+    assert_eq!(lost.scene.groups.iter().filter(|g| g.object == id).count(), 1);
+    assert!(lost.objects.iter().any(|o| o.object == id && o.kind == ObjectKind::Note), "a click still finds the note");
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), record, "nothing of it is saved");
     assert_eq!(bytes(&lost.scene), bytes(&built(&s, sheet).scene));
     let reply = run(&mut s, "drawing.scene", json!({"sheet": ids::encode(sheet)}));
     let listed = reply["notes"].as_array().unwrap().iter().find(|n| n["note"] == json!(ids::encode(id))).cloned().unwrap();
@@ -5607,6 +5641,71 @@ fn a_note_whose_edge_is_lost_keeps_its_text() {
     run(&mut s, "edit.undo", json!({}));
     run(&mut s, "drawing.open", json!({"drawing": drawing}));
     assert_eq!(bytes_of(group_of(&settled(&mut s, sheet).scene, id)), bytes_of(group_of(&before.scene, id)));
+}
+
+/// A feature control frame and a datum feature whose edge is lost keep their boxes, each with its leader
+/// dashed to where the edge was, a cross there and the word, as a note's is. A datum feature on a lost
+/// dimension isn't lost itself: the dimension says it, and the datum keeps its triangle on its line.
+#[test]
+fn a_frame_and_a_datum_on_a_lost_edge_are_dashed_to_where_it_was() {
+    let (mut s, sheet, front, dimension, drawing) = holed();
+    let on = |controls: Value, at: [f64; 2]| json!({"view": ids::encode(front), "controls": controls, "at": at});
+    let rim = json!({"edge": [56, 0, 10]});
+    let datum = id_in(run(&mut s, "drawing.gdt.datum.add", on(rim.clone(), [-60.0, 20.0])), "datum");
+    let mut frame = on(rim, [50.0, 20.0]);
+    (frame["characteristic"], frame["tolerance_mm"]) = (json!("flatness"), json!(0.1));
+    let frame = id_in(run(&mut s, "drawing.gdt.frame.add", frame), "frame");
+    let size = id_in(run(&mut s, "drawing.gdt.datum.add", on(json!({"dimension": ids::encode(dimension)}), [0.0, -60.0])), "datum");
+    let before = settled(&mut s, sheet);
+    // The frame's arrowhead is drawn last.
+    let tip = *text_and_tips(group_of(&before.scene, frame)).1.last().unwrap();
+    delete_hole(&mut s, &drawing);
+    let lost = settled(&mut s, sheet);
+    for (id, kind) in [(datum, ObjectKind::DatumFeature), (frame, ObjectKind::FeatureFrame)] {
+        let group = lost_of(&lost.scene, id).unwrap_or_else(|| panic!("{kind:?} is lost"));
+        assert_eq!(text_and_tips(group), (vec!["LOST".to_string()], Vec::new()), "{kind:?}: the word, and no arrowhead or triangle");
+        assert!(crossed(group, tip) && dashed_from(group, tip), "{kind:?}: {group:?}");
+        assert!(lost.objects.iter().any(|o| o.object == id && o.kind == kind), "{kind:?} is still clicked as itself");
+    }
+    let kept = group_of(&lost.scene, size);
+    assert_eq!(kept.kind, ObjectKind::DatumFeature);
+    assert_eq!(text_and_tips(kept).1.len(), 1, "its triangle");
+    assert_eq!(bytes(&lost.scene), bytes(&built(&s, sheet).scene));
+}
+
+/// A placed symbol whose edge is lost and a revision tag whose row is deleted are drawn as lost, where they
+/// were, with the word: neither has a leader, so neither has a cross. A symbol on the sheet reads no model.
+#[test]
+fn a_lost_symbol_and_a_tag_with_no_row_say_so() {
+    let (mut s, sheet, front, _, drawing) = holed();
+    let pieces = json!([{"stroke": {"path": [{"type": "line", "a": [0, 0], "b": [8, 0]}], "line": "visible"}}]);
+    let mark = run(&mut s, "drawing.symbol.define", json!({"name": "Finish", "pieces": pieces}))["symbol"].clone();
+    let on_edge = json!({"edge": {"view": ids::encode(front), "edge": [56, 0, 10]}});
+    let placed = id_in(run(&mut s, "drawing.symbol.place", json!({"symbol": mark, "anchor": on_edge, "at": [60, 40]})), "placement");
+    let on_sheet = json!({"symbol": mark, "anchor": {"sheet": ids::encode(sheet)}, "at": [20, 20]});
+    let free = id_in(run(&mut s, "drawing.symbol.place", on_sheet), "placement");
+    let row = run(&mut s, "drawing.revision.add", json!({}))["row"].clone();
+    let mut d = (**s.drawing("test").unwrap()).clone();
+    let tag = d.allocate_id(&mut s.ids).unwrap();
+    Arc::make_mut(&mut d.revisions).add_tag(ids::decode(row.as_str().unwrap()).unwrap(), tag, sheet, [30.0, 60.0]).unwrap();
+    s.doc_mut().put_drawing(Arc::new(d));
+    let before = settled(&mut s, sheet);
+    assert!([placed, free, tag].iter().all(|id| lost_of(&before.scene, *id).is_none()));
+
+    run(&mut s, "drawing.revision.delete", json!({"row": row}));
+    delete_hole(&mut s, &drawing);
+    let lost = settled(&mut s, sheet);
+    for (id, kind, texts) in [(placed, ObjectKind::PlacedSymbol, vec!["LOST"]), (tag, ObjectKind::RevisionTag, vec!["1", "LOST"])] {
+        let was = group_of(&before.scene, id);
+        let group = lost_of(&lost.scene, id).unwrap_or_else(|| panic!("{kind:?} is lost"));
+        assert_eq!(text_and_tips(group).0, texts, "{kind:?}");
+        assert_eq!(group.items[..was.items.len()], was.items[..], "{kind:?}: what it was, where it was");
+        assert_eq!(group.items.len(), was.items.len() + 1, "{kind:?}: and the word alone");
+        assert!(lost.objects.iter().any(|o| o.object == id && o.kind == kind), "{kind:?} is still clicked as itself");
+    }
+    assert_eq!(group_of(&lost.scene, free).kind, ObjectKind::PlacedSymbol);
+    assert!(lost.tags.iter().any(|t| t.tag == tag && t.drawn));
+    assert_eq!(bytes(&lost.scene), bytes(&built(&s, sheet).scene));
 }
 
 /// A held deferred drawing keeps a view's note as it keeps its dimensions: closed during a change and
@@ -6926,8 +7025,14 @@ fn centre_annotations_respect_the_cumulative_paper_budget() {
     let count = (MAX_RECORDS - assembly.records - 4) / 2;
     let filler = Group { object: front, kind: ObjectKind::View, items: vec![stroke.clone(); count] };
     assembly.add(&filler, &[], Vec2::ZERO, DrawnFor::View).unwrap_or_else(|_| panic!("filler fits"));
-    let mark =
-        |object, kind, count| Mark { object, view: front, kind, group: Some(Group { object, kind, items: vec![stroke.clone(); count] }), why: None };
+    let mark = |object, kind, count| Mark {
+        object,
+        view: front,
+        kind,
+        group: Some(Group { object, kind, items: vec![stroke.clone(); count] }),
+        why: None,
+        set: Default::default(),
+    };
     assembly.add_centre_annotations([mark(1, ObjectKind::CentreMark, 2), mark(2, ObjectKind::CentreLine, 1)]);
     assert_eq!(assembly.annotation_failures.len(), 1);
     let failure = &assembly.annotation_failures[0];

@@ -508,7 +508,7 @@ pub(crate) fn laid_out(
     if word.is_some() && on.is_empty() {
         // One lost before its file kept a last place: its last number, where it was put by hand.
         let (at, number) = (turn.on(at_of(&dimension.text)?), resolved.text.as_ref().map(|_| text().struck(word, text_height_mm))?);
-        beside = Some(at - Vec2::new(number.half.x + GAP_MM + drawing_lost::CROSS_MM * 0.5, 0.0));
+        beside = Some(drawing_lost::beside(Aabb2 { min: at - number.half, max: at + number.half }));
         drawn.turn = Turn::default();
         drawn.text(number, at, Vec2::X);
     } else if let DimensionKind::Ordinate { direction, .. } = &dimension.kind {

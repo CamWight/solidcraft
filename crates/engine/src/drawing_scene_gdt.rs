@@ -9,24 +9,30 @@
 //!   what it is, its base across the leader.
 //! - A datum feature on a size dimension has its triangle on the dimension line, at the point of it
 //!   nearest its box (#31806).
-//! - A lost reference loses only the leader: the frame or box stays where it is, and the drawing
-//!   check says why.
+//! - A lost reference loses only the leader, dashed to where it last ended ([`Lost`]): the frame or box
+//!   stays where it is, and the drawing check says why. One on a dimension that is lost keeps its own: the
+//!   dimension says it for both.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 use solidcraft_doc::display_units::unit_scale;
 use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::gdt::{Controls, DatumFeature, FeatureFrame};
 use solidcraft_feature_drawing::gdt_leader::{datum_box_point, datum_triangle, foot_on_dimension, foot_on_line};
+use solidcraft_geom::Aabb2;
 use solidcraft_geom::drawing_view::ViewFrame;
 use solidcraft_geom::gdt::{self, DatumIdentifier, Style};
 use solidcraft_geom::paper::annotate::{ArrowShape, Leader, Terminator};
+use solidcraft_geom::paper::line::LineGroup;
 use solidcraft_geom::paper::{Group, Item, ObjectKind};
 use solidcraft_kernel::api::record::Vec2;
+use solidcraft_sketch::PaperFonts;
 
-use super::marks::Mark;
+use super::marks::{Mark, Set, view_line_group};
 use crate::Session;
-use crate::drawing_dimension_paper::text_box;
+use crate::drawing_dimension_paper::{Layout, OnPaper, text_box};
+use crate::drawing_lost::{Lost, Places, beside, kept, names, points};
 
 /// The lettering height of frames and datum boxes, in millimetres of paper: the drawing's text height
 /// (D27), so a frame is 7 mm high.
@@ -70,23 +76,69 @@ fn shifted(items: Vec<Item>, by: Vec2) -> Vec<Item> {
 /// marks are: where a datum feature on a dimension puts its triangle.
 pub(super) type DimensionLines = BTreeMap<u64, Vec<Vec<Vec2>>>;
 
-/// Where the leader of `controls` ends on view `view`'s paper, view-local: on a straight edge the
-/// point of it nearest `toward` (the box's centre), so the leader drops square to it; on a curved
-/// edge its middle; an outline's saved place; on a dimension with `dimension` lines the point of
-/// them nearest `toward`; none for a dimension without them or a lost reference.
-fn leader_end(s: &Session, drawing: &Drawing, frame: &ViewFrame, controls: &Controls, toward: Vec2, dimension: Option<&[Vec<Vec2>]>) -> Option<Vec2> {
-    let point = |c: &Controls| s.doc.resolve_controls(&s.model, drawing, c).1.map(|p| frame.to_paper(p));
-    match controls {
+/// Where the leader of a frame or a datum feature ends ([`leader_end`]).
+struct LeaderEnd {
+    /// The end on its view's paper, view-local, when it has one.
+    at: Option<Vec2>,
+    /// Whether what it points at is lost: `at` is then where it was last seen.
+    lost: bool,
+    /// Where the edge it is on was found, to remember.
+    places: Places,
+}
+
+/// Where the leader of `controls`, on `object` of `drawing`, ends on view `view`'s paper, view-local: on a
+/// straight edge the point of it nearest `toward` (the box's centre), so the leader drops square to it; on a
+/// curved edge its middle; an outline's saved place; on a dimension with `dimension` lines the point of
+/// them nearest `toward`; none for a dimension without them. On a lost edge, where it was last seen, read
+/// the same way.
+fn leader_end(
+    s: &Session,
+    drawing: &Drawing,
+    object: u64,
+    frame: &ViewFrame,
+    controls: &Controls,
+    toward: Vec2,
+    dimension: Option<&[Vec<Vec2>]>,
+) -> LeaderEnd {
+    let read = |c: &Controls| s.doc.resolve_controls(&s.model, drawing, c);
+    let (status, found) = read(controls);
+    let lost = status.is_lost();
+    let mut places = Places::new();
+    let at = match controls {
         Controls::Face { end, .. } => Some(Vec2::new(end[0], end[1])),
-        Controls::Edge { edge, along: None } => {
-            let middle = point(controls)?;
-            let at = |t: f64| point(&Controls::Edge { edge: edge.clone(), along: Some(t) });
-            // Kept off the edge's very ends, where it would read as pointing at the next face.
-            Some(at(0.0).zip(at(1.0)).and_then(|(a, b)| foot_on_line(a, b, middle, toward, 0.05)).unwrap_or(middle))
+        Controls::Dimension(_) => dimension.and_then(|lines| foot_on_dimension(lines, toward)),
+        Controls::Edge { edge, along } => {
+            let name = names(controls);
+            // The place its leader ends at, then the edge's two ends when it may end anywhere along it.
+            let seen = match found {
+                Some(place) => {
+                    let end = |t: f64| read(&Controls::Edge { edge: edge.clone(), along: Some(t) }).1;
+                    let ends = along.is_none().then(|| end(0.0).zip(end(1.0))).flatten();
+                    let seen = kept(std::iter::once(place).chain(ends.into_iter().flat_map(|(a, b)| [a, b])), Vec::new());
+                    places.push((name, seen.clone()));
+                    Some(seen)
+                }
+                None => s.dimension_values.place((drawing.id, object), &name).filter(|_| lost).cloned(),
+            };
+            let on: Vec<Vec2> = seen.iter().flat_map(points).map(|p| frame.to_paper(p)).collect();
+            match on.as_slice() {
+                // Kept off the edge's very ends, where it would read as pointing at the next face.
+                &[middle, a, b] => Some(foot_on_line(a, b, middle, toward, 0.05).unwrap_or(middle)),
+                others => others.first().copied(),
+            }
         }
-        Controls::Dimension(_) => foot_on_dimension(dimension?, toward),
-        _ => point(controls),
-    }
+    };
+    LeaderEnd { at, lost, places }
+}
+
+/// `items`, a frame or a datum box in `block`, with what it draws for its lost leader: the `line` from where
+/// it last ended to the box, when that is known.
+fn lose(object: u64, items: Vec<Item>, block: Aabb2, line: Option<[Vec2; 2]>, group: LineGroup, lettering: &PaperFonts) -> OnPaper {
+    let mut on = found(object, ObjectKind::Lost, items);
+    let crosses = vec![line.map_or_else(|| beside(block), |[end, _]| end)];
+    let lines = line.into_iter().map(Vec::from).collect();
+    Lost { block, lines, crosses, group, lettering, cap_mm: TEXT_HEIGHT_MM }.draw(&mut on, true);
+    on
 }
 
 /// The point of the box `min`..`max` nearest `to`, on its outline: where a leader leaves it.
@@ -134,49 +186,74 @@ pub(super) fn text_boxes(s: &Session, drawing: &Drawing, frames: &BTreeMap<u64, 
     feature_frames.chain(datums).map(|(kind, (layout, corner))| (kind, text_box(corner + half(&layout), Vec2::X, half(&layout)))).collect()
 }
 
-/// Every frame and datum feature in the views of `frames`, by kind then id.
-pub(super) fn groups(s: &Session, drawing: &Drawing, frames: &BTreeMap<u64, (ViewFrame, Vec2)>, dimensions: &DimensionLines) -> Vec<Mark> {
+/// Every frame and datum feature in the views of `frames`, by kind then id. A lost one's word waits for a
+/// font to fall back to when `wait` is set.
+pub(super) fn groups(
+    s: &Session,
+    drawing: &Drawing,
+    frames: &BTreeMap<u64, (ViewFrame, Vec2)>,
+    dimensions: &DimensionLines,
+    wait: bool,
+) -> Vec<Mark> {
     let standard = drawing.gdt_standard_in_use();
     let units = s.doc.drawing_units(drawing);
+    let lettering = OnceCell::new();
+    let lettering = || lettering.get_or_init(|| PaperFonts::new(&drawing.font, &drawing.language, wait));
     let mut out = Vec::new();
     for f in drawing.feature_frames.iter().filter(|f| frames.contains_key(&f.view)) {
         let Some((view, at)) = frames.get(&f.view) else { continue };
-        let result = (|| -> std::result::Result<Vec<Item>, String> {
+        let result = (|| -> std::result::Result<(OnPaper, Places), String> {
             let (layout, corner) = placed_frame(f, standard, units, *at)?;
+            let block = Aabb2 { min: corner, max: corner + layout.size_mm };
             let mut items = shifted(layout.items, corner);
-            if let Some(end) = leader_end(s, drawing, view, &f.controls, corner + layout.size_mm * 0.5 - *at, None).map(|p| p + *at) {
-                let start = nearest_side(corner, corner + layout.size_mm, end);
+            let leader = leader_end(s, drawing, f.id, view, &f.controls, corner + layout.size_mm * 0.5 - *at, None);
+            let line = leader.at.map(|p| p + *at).map(|end| [end, nearest_side(block.min, block.max, end)]);
+            if leader.lost {
+                return Ok((lose(f.id, items, block, line, view_line_group(drawing, f.view), lettering()), leader.places));
+            }
+            if let Some([end, start]) = line {
                 let terminator = Terminator::Arrow { shape: ArrowShape::Filled, length_mm: ARROW_MM, angle: ARROW_ANGLE };
                 // A frame on top of what it controls takes no leader: one shorter than its arrowhead is refused.
                 if let Ok(leader) = (Leader { points: vec![end, start], landing_mm: None, terminator, width_mm: LEADER_MM }).items() {
                     items.extend(leader);
                 }
             }
-            Ok(items)
+            Ok((found(f.id, ObjectKind::FeatureFrame, items), leader.places))
         })();
         out.push(mark(f.id, f.view, ObjectKind::FeatureFrame, result));
     }
     for d in drawing.datum_features.iter().filter(|d| frames.contains_key(&d.view)) {
         let Some((view, at)) = frames.get(&d.view) else { continue };
-        let result = (|| -> std::result::Result<Vec<Item>, String> {
+        let result = (|| -> std::result::Result<(OnPaper, Places), String> {
             let (layout, corner) = placed_datum(d, standard, *at)?;
+            let block = Aabb2 { min: corner, max: corner + layout.size_mm };
             let mut items = shifted(layout.items, corner);
             let lines = d.controls.dimension().and_then(|id| dimensions.get(&id)).map(Vec::as_slice);
-            if let Some(end) = leader_end(s, drawing, view, &d.controls, corner + layout.size_mm * 0.5 - *at, lines).map(|p| p + *at) {
-                let start = datum_box_point(corner, corner + layout.size_mm, end, nearest_side(corner, corner + layout.size_mm, end), TRIANGLE_MM);
+            let leader = leader_end(s, drawing, d.id, view, &d.controls, corner + layout.size_mm * 0.5 - *at, lines);
+            let line = leader.at.map(|p| p + *at).map(|end| [end, nearest_side(block.min, block.max, end)]);
+            if leader.lost {
+                return Ok((lose(d.id, items, block, line, view_line_group(drawing, d.view), lettering()), leader.places));
+            }
+            if let Some([end, side]) = line {
+                let start = datum_box_point(block.min, block.max, end, side, TRIANGLE_MM);
                 items.extend(datum_triangle(end, start, TRIANGLE_MM, LEADER_MM).into_iter().flatten());
             }
-            Ok(items)
+            Ok((found(d.id, ObjectKind::DatumFeature, items), leader.places))
         })();
         out.push(mark(d.id, d.view, ObjectKind::DatumFeature, result));
     }
     out
 }
 
-fn mark(object: u64, view: u64, kind: ObjectKind, result: std::result::Result<Vec<Item>, String>) -> Mark {
+/// `items` of `object`, a frame or a datum feature that points at what it names.
+fn found(object: u64, kind: ObjectKind, items: Vec<Item>) -> OnPaper {
+    OnPaper { group: Group { object, kind, items }, fonts: Vec::new(), why: None, pending: false, layout: Layout::default() }
+}
+
+fn mark(object: u64, view: u64, kind: ObjectKind, result: std::result::Result<(OnPaper, Places), String>) -> Mark {
     match result {
-        Ok(items) => Mark { object, view, kind, group: Some(Group { object, kind, items }), why: None },
-        Err(why) => Mark { object, view, kind, group: None, why: Some(why) },
+        Ok((on, places)) => Mark { object, view, kind, group: Some(on.group), why: None, set: Set { fonts: on.fonts, pending: on.pending, places } },
+        Err(why) => Mark { object, view, kind, group: None, why: Some(why), set: Set::default() },
     }
 }
 

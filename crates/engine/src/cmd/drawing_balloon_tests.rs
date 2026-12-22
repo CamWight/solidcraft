@@ -807,8 +807,9 @@ fn a_balloon_draws_on_its_sheet_with_its_number_and_its_leader() {
     assert_eq!(on_sheet(&mut s, &balloon), (Value::Null, Value::Null), "gone from the sheet and its list");
 }
 
-/// A balloon whose edge is gone stays where it is, with its circle and its number and no leader, and
-/// says it is lost; put back, its leader returns.
+/// A balloon whose edge is gone stays where it is, with its circle and its number, and says it is lost on
+/// the sheet and in the reply. Nothing found where this edge was, so its cross stands beside it, with no
+/// leader; put back, its leader returns.
 #[test]
 fn a_lost_balloon_keeps_its_circle_and_number() {
     let (mut s, view, [_, occurrence]) = placed();
@@ -822,8 +823,9 @@ fn a_lost_balloon_keeps_its_circle_and_number() {
     let (group, word) = on_sheet(&mut s, &balloon);
     assert_eq!((&word["status"], &word["drawn"]), (&json!("lost"), &json!(true)), "{word}");
     assert!(items_of(&group, "fill").is_empty(), "no arrowhead: {group}");
-    assert_eq!(items_of(&group, "stroke").len(), 1, "only its circle: {group}");
-    assert_eq!(items_of(&group, "text")[0]["text"], json!("1"), "{group}");
+    assert_eq!(items_of(&group, "stroke").len(), 3, "only its circle and its cross: {group}");
+    let texts: Vec<_> = items_of(&group, "text").iter().map(|run| run["text"].clone()).collect();
+    assert_eq!((&group["kind"], texts), (&json!("lost"), vec![json!("1"), json!("LOST")]), "{group}");
     assert_eq!(circle_of(&group).0, json!([260.0, 190.0]), "where it was: {group}");
     s.doc_mut().put_drawing(Arc::new(was));
     assert_eq!(items_of(&on_sheet(&mut s, &balloon).0, "fill").len(), 1, "back");
@@ -1123,15 +1125,19 @@ fn balloons_on_the_assembly_sheet_read_their_holders_row() {
     let balloons = [put(&mut s, [50.0, 10.0, 40.0], first, [0.0, 60.0]), put(&mut s, [50.0, 50.0, 40.0], second, [40.0, 60.0])];
     let paper = |s: &mut Session, balloon: &str, item: Option<&str>, lost: bool| {
         let (group, word) = on_sheet(s, balloon);
-        assert_eq!(group["kind"], "balloon");
+        assert_eq!(group["kind"], if lost { "lost" } else { "balloon" });
         assert_eq!(word["drawn"], json!(true), "{word}");
         assert_eq!(word["status"], if lost { "lost" } else { "ok" }, "{word}");
         assert_eq!(word["row_status"], if lost { "not_found" } else { "ok" }, "{word}");
         let texts = items_of(&group, "text");
-        assert_eq!(texts.iter().map(|i| i["text"].as_str().unwrap()).collect::<Vec<_>>(), item.into_iter().collect::<Vec<_>>());
+        assert_eq!(
+            texts.iter().map(|i| i["text"].as_str().unwrap()).collect::<Vec<_>>(),
+            item.into_iter().chain(lost.then_some("LOST")).collect::<Vec<_>>()
+        );
         assert_eq!(items_of(&group, "fill").len(), if lost { 0 } else { 1 }, "{group}");
         if lost {
-            assert_eq!(items_of(&group, "stroke").len(), 1, "the lost balloon keeps its circle");
+            let circles = items_of(&group, "stroke").into_iter().filter(|item| item["closed"] == json!(true)).count();
+            assert_eq!(circles, 1, "the lost balloon keeps its circle");
         }
         circle_of(&group).0
     };

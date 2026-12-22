@@ -116,7 +116,8 @@ use solidcraft_render::{FaceAppearance, ProductScene, VisualStyle};
 use solidcraft_sketch::PaperFonts;
 use solidcraft_viewport::surface::OpaqueSurface;
 
-use crate::drawing_dimension_paper::{ViewShape, text_box};
+use crate::drawing_dimension_paper::{OnPaper, TEXT_MM, ViewShape, text_box};
+use crate::drawing_lost::{Ends, Lost, Places, names};
 use crate::drawing_picture::{PictureRows, over_budget, picture_items, view_parts, view_pictures};
 use crate::drawing_table_paper::SheetTables;
 use crate::drawing_view::{
@@ -1591,7 +1592,7 @@ fn built_sheet(
         slot.0.push(record);
         slot.1.push(lines);
     }
-    let mut marks = gdt::groups(s, drawing, &mark_frames, &datum_lines);
+    let mut marks = gdt::groups(s, drawing, &mark_frames, &datum_lines, true);
     marks.extend(centre_marks);
     for state in &assembly.states {
         if !assembly.placed.contains_key(&state.view) {
@@ -1706,6 +1707,7 @@ fn record_built(s: &mut Session, d: &Drawing, recorded: Vec<RecordedView>) {
     catch_up(s, d, recorded.iter().map(|view| view.id), &state);
     let (lettering, revision) = (Lettering::of(s, d), s.revision);
     for RecordedView { id, view, drawn, shows, marks, records, lines } in recorded {
+        remember_marks(&mut s.dimension_values, d.id, &marks);
         let cache = &mut s.drawing_scenes;
         let centre_key = ViewCentreKey::of(d, id);
         if !cache.fresh(id, &state, &view) {
@@ -2002,6 +2004,11 @@ struct DrawnDimension {
     /// A dimension's last place: the one it was read at now, or a lost one's it is drawn at
     /// ([`remember`]). None for one neither measured nor lost with a place, and for anything else.
     seen: Option<Arc<LastSeen>>,
+    /// Where each end a note or a balloon points at was found, to remember; none for a dimension.
+    places: Places,
+    /// What a note has lost while it still points at something, drawn beside its group: what it has
+    /// lost altogether is its group.
+    lost: Option<Arc<Group>>,
 }
 
 /// The dimension lines of each of `drawn` that is a dimension, by its id, as laid out in its view's
@@ -2814,6 +2821,8 @@ fn draw_dimensions<'a>(
                 layout,
                 neighbours: neighbours.clone(),
                 seen: seen.clone(),
+                places: Vec::new(),
+                lost: None,
             };
             match paper {
                 Some(paper) => drawn(Some(Arc::new(paper.group)), paper.fonts, paper.why, paper.pending, paper.layout),
@@ -2840,6 +2849,8 @@ fn draw_dimensions<'a>(
                 layout: Default::default(),
                 neighbours: Vec::new(),
                 seen: None,
+                places: Vec::new(),
+                lost: None,
             }
         }
     };
@@ -2880,14 +2891,22 @@ fn as_last_seen(
     (alone.unwrap_or(now), None)
 }
 
-/// Keeps for this session where each dimension of `records` stood as `drawn` read it at `revision`, so one
-/// that loses its reference later has a last place. Only a file saved while it is lost keeps it
-/// ([`crate::as_saved`]): a drawing drawn is no change to it.
+/// Keeps for this session where each dimension of `records` stood as `drawn` read it at `revision`, and
+/// where each note and balloon points, so one that loses its reference later has a last place. Only a file
+/// saved while a dimension is lost keeps its place ([`crate::as_saved`]): a drawing drawn is no change to it.
 fn remember(s: &mut Session, d: &Drawing, records: &[Annotation], drawn: &[DrawnDimension], revision: u64) {
     for (record, drawn) in records.iter().zip(drawn) {
         if let Annotation::Dimension(record) = record {
             s.dimension_values.saw((d.id, record.id), &record.kind, drawn.status.is_lost(), drawn.seen.clone(), revision);
         }
+        s.dimension_values.keep_places((d.id, drawn.dimension), &drawn.places);
+    }
+}
+
+/// [`remember`] for `marks` of drawing `drawing`.
+fn remember_marks(values: &mut crate::drawing_lost::DimensionValues, drawing: u64, marks: &[Mark]) {
+    for mark in marks {
+        values.keep_places((drawing, mark.object), &mark.set.places);
     }
 }
 
@@ -2968,6 +2987,8 @@ fn drawn_notes(
             layout: Default::default(),
             neighbours: Vec::new(),
             seen: None,
+            places: Vec::new(),
+            lost: None,
         };
         // A leader on a view that draws none of the model's edges has no place to end.
         if note.paths().next().is_some() && d.view(view).and_then(crate::drawing_view::no_model_edges).is_some() {
@@ -2978,8 +2999,16 @@ fn drawn_notes(
         let tips = crate::drawing_note_paper::note_tips(s, d, note, resolved, &frame, "drawing.scene");
         // Centred on the view, as its frame is: the scene moves it to the view's centre.
         let end = d.sheet_of(&note.anchor).map(|at| d.sheet_terminator(at)).unwrap_or_default();
-        let paper = crate::drawing_note_paper::note_group(note, &text, &tips, LineKind::Thin.width_mm(group), end, lettering);
+        let mut paper = crate::drawing_note_paper::note_group(note, &text, &tips, LineKind::Thin.width_mm(group), end, lettering);
+        let ends = Ends::read(&s.dimension_values, (d.id, note.id), crate::drawing_note_paper::note_ends(note, resolved));
+        let lost = if ends.lost {
+            crate::drawing_note_paper::lose(&mut paper, note, ends.last_on(&frame), tips.is_empty(), end, group, lettering)
+        } else {
+            None
+        };
         DrawnDimension {
+            places: ends.places,
+            lost: lost.map(Arc::new),
             group: Some(Arc::new(paper.group)),
             fonts: paper.fonts,
             why: paper.why,
@@ -3039,16 +3068,31 @@ fn drawn_balloons(
             layout: Default::default(),
             neighbours: Vec::new(),
             seen: None,
+            places: Vec::new(),
+            lost: None,
         };
         // Its leader ends on the model, which a view that draws none of its edges has no place for.
         if d.view(view).and_then(crate::drawing_view::no_model_edges).is_some() {
             return DrawnDimension { row: Some(row), why: Some(NO_PLACE.to_string()), ..base };
         }
         let (Some(resolved), Some((frame, group))) = (resolved, frame(view)) else { return DrawnDimension { row: Some(row), ..base } };
-        let tip = balloon.tip.map(Vec2::from).or_else(|| resolved.point.map(|p| frame.to_paper(p)));
+        let ends = Ends::read(&s.dimension_values, (d.id, balloon.id), [(names(&(&balloon.edge, balloon.along)), &resolved.status, resolved.point)]);
+        let put = balloon.tip.map(Vec2::from);
+        let tip = put.or_else(|| resolved.point.map(|p| frame.to_paper(p)));
+        let end = d.view_terminator(view);
         // Centred on the view, as its frame is: the scene moves it to the view's centre.
-        let paper =
-            crate::drawing_balloon_paper::balloon_group(balloon, row.item(), tip, LineKind::Thin.width_mm(group), d.view_terminator(view), lettering);
+        let mut paper = crate::drawing_balloon_paper::balloon_group(
+            balloon,
+            row.item(),
+            tip.filter(|_| !ends.lost),
+            LineKind::Thin.width_mm(group),
+            end,
+            lettering,
+        );
+        if ends.lost {
+            let last = put.or_else(|| ends.last_on(&frame).first().copied());
+            crate::drawing_balloon_paper::lose(&mut paper, balloon, last, end, group, lettering);
+        }
         let why = base.why.clone().or(paper.why);
         DrawnDimension {
             row: Some(row),
@@ -3058,6 +3102,7 @@ fn drawn_balloons(
             pending: paper.pending,
             tip_mm: tip,
             layout: paper.layout,
+            places: ends.places,
             ..base
         }
     };
@@ -3078,11 +3123,13 @@ pub(crate) fn row_why(row: &RowRead) -> Option<String> {
     Some(why.to_string())
 }
 
-/// A note or a revision tag on a sheet (its group's kind says which), set with the sheet's title
-/// block: it reads no model, so it is set again only when the sheet's text is ([`Assembled::reads`]).
+/// A note, a revision tag or a placed symbol's text on a sheet, set with the sheet's title block: it is set
+/// again only when the sheet's text is ([`Assembled::reads`]), which is where a symbol's lost reference is
+/// found too. Its group is [`ObjectKind::Lost`] when it is lost.
 #[derive(Clone, Debug, PartialEq)]
 struct SheetText {
     object: u64,
+    kind: ObjectKind,
     group: Group,
     fonts: Vec<Font>,
     why: Option<String>,
@@ -3149,30 +3196,39 @@ fn sheet_text_scene(s: &Session, d: &Drawing, cmd: &str, sheet: u64, object: u64
 }
 
 /// The notes on sheet `sheet` of `d`, by id, each with its fields read for that sheet, then its
-/// revision tags, in the drawing's order, all set in `lettering` in its line group's thin lines; and
-/// whether a text waits for a font to fall back to, which only the window's sheet leaves to the
-/// search's thread (`wait` false).
+/// revision tags, in the drawing's order, all set in `lettering` in its line group's thin lines, a tag whose
+/// row is gone and a placed symbol whose reference is ([`lost_symbols`]) as lost; and whether a text waits
+/// for a font to fall back to, which only the window's sheet leaves to the search's thread (`wait` false).
 fn sheet_texts(s: &Session, d: &Drawing, sheet: u64, lettering: &Lettering, wait: bool) -> (Vec<SheetText>, bool) {
     let on: Vec<&Arc<Note>> = d.notes.iter().filter(|note| note.anchor == Anchor::Sheet(sheet)).collect();
     let tags: Vec<_> = d.revisions.tags().iter().filter(|tag| tag.sheet == sheet).collect();
-    // The placed symbols with a text, each with what its texts say there.
-    let lettered: Vec<SymbolMark> = symbols_on(d, sheet).into_iter().filter(|mark| mark.symbol.texts().next().is_some()).collect();
+    // The placed symbols with a text, each with what its texts say there, and the lost ones.
+    let symbols = symbols_on(d, sheet);
+    let lost = lost_symbols(s, d, &symbols);
+    let lettered: Vec<SymbolMark> =
+        symbols.into_iter().filter(|mark| mark.symbol.texts().next().is_some() || lost.contains(&mark.placed.id)).collect();
     let Some(at) = d.sheets.iter().position(|one| one.id == sheet).filter(|_| !on.is_empty() || !tags.is_empty() || !lettered.is_empty()) else {
         return (Vec::new(), false);
     };
     let line_mm = sheet_note_line_mm(d, at);
     let fonts = PaperFonts::new(&lettering.font, &lettering.language, wait);
+    let line_group = d.sheets.get(at).and_then(|one| one.line_group).unwrap_or(d.line_group);
+    // What points at nothing any more, with the word under it: it had no leader to be seen the end of.
+    let lose = |paper: &mut OnPaper, block: Aabb2, group: LineGroup| {
+        Lost { block, lines: Vec::new(), crosses: Vec::new(), group, lettering: &fonts, cap_mm: TEXT_MM }.draw(paper, true);
+    };
     let mut pending = false;
-    let mut set = |object: u64, view: Option<u64>, paper: crate::drawing_dimension_paper::OnPaper| {
+    let mut set = |object: u64, kind: ObjectKind, view: Option<u64>, paper: OnPaper| {
         pending |= paper.pending;
-        SheetText { object, group: paper.group, fonts: paper.fonts, why: paper.why, view, boxes: paper.layout.text_boxes }
+        SheetText { object, kind, group: paper.group, fonts: paper.fonts, why: paper.why, view, boxes: paper.layout.text_boxes }
     };
     let mut texts = Vec::with_capacity(on.len() + tags.len() + lettered.len());
     if !on.is_empty() {
         let state = s.model.state();
         let read = title_block_text::read(s, &mut Tree::new(&s.doc, &state), d, at, on.iter().map(|note| &note.content));
         texts.extend(on.iter().zip(read).map(|(note, text)| {
-            set(note.id, None, crate::drawing_note_paper::note_group(note, &text, &[], line_mm, d.sheet_terminator(at), &fonts))
+            let paper = crate::drawing_note_paper::note_group(note, &text, &[], line_mm, d.sheet_terminator(at), &fonts);
+            set(note.id, ObjectKind::Note, None, paper)
         }));
     }
     // Each placement's texts read the sheet's fields as a note's do and its prompts from its own answers.
@@ -3182,13 +3238,39 @@ fn sheet_texts(s: &Session, d: &Drawing, sheet: u64, lettering: &Lettering, wait
             let values = solidcraft_doc::drawing::fields::Values { answers: Some(&mark.placed.answers), ..*values };
             mark.symbol.texts().map(|content| values.text(content)).collect::<Vec<String>>()
         });
-        texts.push(set(mark.placed.id, mark.placed.anchor.view(), symbol::text_group(&mark.placed, &mark.symbol, &read, &fonts)));
+        let mut paper = symbol::text_group(&mark.placed, &mark.symbol, &read, &fonts);
+        if lost.contains(&mark.placed.id) {
+            let strokes = symbol::paper_group(&mark.placed, &mark.symbol, mark.line_group, Vec2::ZERO);
+            let strokes = strokes.map_or(Aabb2::EMPTY, |group| group_bounds(&group, &[]));
+            let block = strokes.union(&group_bounds(&paper.group, &paper.fonts));
+            lose(&mut paper, block, mark.line_group);
+        }
+        texts.push(set(mark.placed.id, ObjectKind::PlacedSymbol, mark.placed.anchor.view(), paper));
     }
     for tag in tags {
         let shows = crate::drawing_revision_paper::shows(&d.revisions, tag);
-        texts.push(set(tag.id, None, crate::drawing_revision_paper::tag_group(tag, &shows, line_mm, &fonts)));
+        let mut paper = crate::drawing_revision_paper::tag_group(tag, &shows, line_mm, &fonts);
+        if matches!(d.revisions.tag_text(tag), solidcraft_geom::revision::TagText::Lost(_)) {
+            let block = group_bounds(&paper.group, &paper.fonts);
+            lose(&mut paper, block, line_group);
+        }
+        texts.push(set(tag.id, ObjectKind::RevisionTag, None, paper));
     }
     (texts, pending)
+}
+
+/// Those of `symbols` placed on something of the model it no longer has, by id. One on a view whose copy
+/// evaluates the design ([`Choice::evaluates`]) isn't read: the sheet's text doesn't wait for that.
+fn lost_symbols(s: &Session, d: &Drawing, symbols: &[SymbolMark]) -> BTreeSet<u64> {
+    let mut placed = symbols.iter().filter(|mark| mark.placed.anchor.on_model()).peekable();
+    if placed.peek().is_none() {
+        return BTreeSet::new();
+    }
+    let sessions = ViewSessions::new(s);
+    let here = |view: u64| d.resolve_view(view).is_ok_and(|view| !sessions.choice(&view).evaluates());
+    let ids: Vec<u64> = placed.filter(|mark| mark.placed.anchor.view().is_some_and(here)).map(|mark| mark.placed.id).collect();
+    let read = s.doc.resolve_placements(&s.model, d, &ids).unwrap_or_default();
+    ids.into_iter().zip(read).filter(|(_, end)| end.status.is_lost()).map(|(id, _)| id).collect()
 }
 
 /// How far a view's label sits above its view's boundary, on paper.
@@ -3556,6 +3638,8 @@ impl Assembly {
                 (Some(centre), Some(group)) => match self.add(group, &one.fonts, centre, DrawnFor::View) {
                     Ok(bounds_mm) => {
                         drawn = true;
+                        let lost = one.lost.as_ref().and_then(|lost| self.add(lost, &one.fonts, centre, DrawnFor::View).ok());
+                        let bounds_mm = lost.map_or(bounds_mm, |lost| bounds_mm.union(&lost));
                         self.beside.entry(one.view).or_default().push(Aabb2 { min: bounds_mm.min - centre, max: bounds_mm.max - centre });
                         let text = one.layout.text_boxes.iter().map(|corners| corners.map(|p| p + centre));
                         if one.kind == ObjectKind::Dimension {
@@ -3604,9 +3688,9 @@ impl Assembly {
     /// One that would take the scene past a paper scene's limits is left out and says why.
     fn add_sheet_texts(&mut self, texts: &[SheetText]) {
         // A placed symbol's text is drawn with the symbol ([`Assembly::add_symbols`]).
-        for one in texts.iter().filter(|one| one.group.kind != ObjectKind::PlacedSymbol) {
+        for one in texts.iter().filter(|one| one.kind != ObjectKind::PlacedSymbol) {
             let mut why = one.why.clone();
-            let kind = one.group.kind;
+            let kind = one.kind;
             let drawn = !left_blank(&one.group, why.as_deref())
                 && match self.add(&one.group, &one.fonts, Vec2::ZERO, DrawnFor::Sheet) {
                     Ok(bounds_mm) => {
@@ -3643,7 +3727,7 @@ impl Assembly {
         for text in texts {
             // A text drawn from a view that isn't placed isn't drawn.
             let Some(origin) = self.origin(text.view) else { continue };
-            found.extend(text.boxes.iter().map(|corners| (text.group.kind, corners.map(|p| p + origin))));
+            found.extend(text.boxes.iter().map(|corners| (text.kind, corners.map(|p| p + origin))));
         }
         for (state, (centre, boundary)) in self.states.iter().zip(&self.around) {
             let Some(label) = labels.iter().find(|label| label.view == state.view && !label.group.items.is_empty()) else { continue };
@@ -3705,7 +3789,7 @@ impl Assembly {
                     return;
                 }
             };
-            match self.add(&group, &[], Vec2::ZERO, DrawnFor::View) {
+            match self.add(&group, &mark.set.fonts, Vec2::ZERO, DrawnFor::View) {
                 Ok(bounds_mm) => {
                     if mark.object != mark.view {
                         self.objects.extend(SheetObject::on_paper(mark.object, mark.kind, bounds_mm, None).map(banded(DrawnFor::View)));
@@ -3933,7 +4017,10 @@ impl Assembly {
             };
             let mut group = group;
             let mut fonts = Vec::new();
-            if let Some(text) = texts.iter().find(|text| text.object == object && text.group.kind == ObjectKind::PlacedSymbol) {
+            if let Some(text) = texts.iter().find(|text| text.object == object && text.kind == ObjectKind::PlacedSymbol) {
+                if text.group.kind == ObjectKind::Lost {
+                    group.kind = ObjectKind::Lost;
+                }
                 group.items.extend(moved(&text.group, origin).items);
                 fonts.extend(text.fonts.iter().cloned());
                 if let Some(why) = &text.why {
@@ -5408,6 +5495,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
     let (stale_dimensions, stale_notes, stale_balloons) = (of(ObjectKind::Dimension), of(ObjectKind::Note), of(ObjectKind::Balloon));
     let waiting_for_fonts = pending || handed_back || !cache.waiting_dimensions(&d, &on, &state, &lettering, revision).is_empty();
     let inputs = cache.inputs(&d, record, &on);
+    let mut marks_wait = false;
     let (
         scene,
         views,
@@ -5477,7 +5565,10 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
             assembly.add_text_obstacles(s, &d, &notes, &labels);
             assembly.add_centre_annotations(mark_groups);
             let cache = &mut s.drawing_scenes;
+            // A lost one's word waits for its font as a text does.
+            marks_wait = fresh_marks.values().flatten().any(|mark| mark.set.pending);
             for (view, marks) in fresh_marks {
+                remember_marks(&mut s.dimension_values, d.id, &marks);
                 if let Some(entry) = cache.views.get_mut(&view) {
                     entry.marks = marks;
                     entry.centre_key = ViewCentreKey::of(&d, view);
@@ -5534,7 +5625,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
         stale_balloons,
         tables: table_states,
         tags,
-        waiting_for_fonts,
+        waiting_for_fonts: waiting_for_fonts || marks_wait,
         annotation_failures,
         centres,
         mark_middles,
@@ -5563,7 +5654,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
         notes,
         labels,
         tables,
-        pending,
+        pending: pending || marks_wait,
         serial,
         inputs,
         reference_statuses,
@@ -5988,7 +6079,7 @@ impl ViewJob {
         // put on it), so its records are read on it.
         let lines = draw_dimensions(from, None, &drawing, &dimensions, |_| frame, |_| drawn.shape(&neighbours, &centre_strokes), false);
         let marks = if drawn.frame.is_some() {
-            let mut all = gdt::groups(from, &drawing, &frames, &dimension_lines(lines.iter()));
+            let mut all = gdt::groups(from, &drawing, &frames, &dimension_lines(lines.iter()), false);
             all.extend(centre_marks);
             all
         } else {
@@ -6145,6 +6236,7 @@ fn finish_view(s: &mut Session, done: ViewDone) -> bool {
     };
     let centre_key = ViewCentreKey::of(&drawing, ticket.view);
     remember(s, &drawing, &dimensions, &lines, ticket.revision);
+    remember_marks(&mut s.dimension_values, drawing.id, &marks);
     let cache = &mut s.drawing_scenes;
     if shown.is_some() {
         cache.shown = shown;

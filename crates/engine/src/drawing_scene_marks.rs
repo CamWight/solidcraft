@@ -20,6 +20,7 @@ use solidcraft_geom::paper::{Dashes, Group, Item, ObjectKind};
 use solidcraft_geom::prelude::*;
 
 use super::{CMD, CentreEnd, CentreState, is_iso_a_sheet};
+use crate::drawing_lost::Places;
 use crate::drawing_view::{self, ShownSet, Unmeasured};
 use crate::params::bad;
 use crate::{Result, Session};
@@ -29,7 +30,7 @@ use crate::{Result, Session};
 /// ([`CentreStyle::DEFAULT`]). A drawing's own style may set another ([`Drawing::centre_style`]).
 pub const CENTRE_MARK_OVERSHOOT_MM: f64 = CentreStyle::DEFAULT.extension_mm;
 
-fn view_line_group(drawing: &Drawing, view: u64) -> LineGroup {
+pub(super) fn view_line_group(drawing: &Drawing, view: u64) -> LineGroup {
     drawing.resolve_view(view).map(|resolved| resolved.line_group.value).unwrap_or_else(|_| {
         drawing
             .view(view)
@@ -50,6 +51,18 @@ pub(super) struct Mark {
     pub kind: ObjectKind,
     pub group: Option<Group>,
     pub why: Option<String>,
+    pub set: Set,
+}
+
+/// What a mark's group is set with and read from, beside its strokes.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Set {
+    /// The fonts of a lost one's word: nothing else in a mark is text.
+    pub fonts: Vec<solidcraft_geom::paper::text::Font>,
+    /// Whether that word waits for a font to fall back to.
+    pub pending: bool,
+    /// Where each thing it points at was found, to remember ([`super::remember_marks`]).
+    pub places: Places,
 }
 
 fn missing(status: solidcraft_doc::drawing::dimension::Status) -> String {
@@ -154,7 +167,7 @@ pub(super) fn centre_groups(
             Ok(group) => (Some(group), None),
             Err(why) => (None, Some(why)),
         };
-        groups.push(Mark { object: mark.id, view: mark.view, kind: ObjectKind::CentreMark, group, why });
+        groups.push(Mark { object: mark.id, view: mark.view, kind: ObjectKind::CentreMark, group, why, set: Set::default() });
     }
     for (i, line) in lines.into_iter().enumerate() {
         let (apart, line_group, iso) = view_info.get(&line.view).copied().unwrap_or((None, drawing.line_group, false));
@@ -181,7 +194,7 @@ pub(super) fn centre_groups(
             Ok(group) => (Some(group), None),
             Err(why) => (None, Some(why)),
         };
-        groups.push(Mark { object: line.id, view: line.view, kind: ObjectKind::CentreLine, group, why });
+        groups.push(Mark { object: line.id, view: line.view, kind: ObjectKind::CentreLine, group, why, set: Set::default() });
     }
     let wanted_circles: Vec<_> = circles.iter().map(|circle| circle.id).collect();
     let resolved_circles = s.doc.resolve_centre_circles(&s.model, drawing, &wanted_circles);
@@ -212,7 +225,7 @@ pub(super) fn centre_groups(
             Ok(group) => (Some(group), None),
             Err(why) => (None, Some(why)),
         };
-        groups.push(Mark { object: circle.id, view: circle.view, kind: ObjectKind::CentreLine, group, why });
+        groups.push(Mark { object: circle.id, view: circle.view, kind: ObjectKind::CentreLine, group, why, set: Set::default() });
     }
     for (id, (frame, at)) in frames {
         let iso = view_info.get(id).is_some_and(|&(_, _, iso)| iso);
@@ -243,7 +256,7 @@ pub(super) fn groups(
     shown: Option<&std::result::Result<ShownSet, Unmeasured>>,
     dimensions: &super::gdt::DimensionLines,
 ) -> Vec<Mark> {
-    let mut out = super::gdt::groups(s, drawing, frames, dimensions);
+    let mut out = super::gdt::groups(s, drawing, frames, dimensions, false);
     out.extend(centre_groups(s, drawing, frames, shown));
     out
 }
@@ -469,7 +482,7 @@ fn automatic(view: u64, result: std::result::Result<Group, String>) -> Mark {
         Ok(group) => (Some(group), None),
         Err(why) => (None, Some(why)),
     };
-    Mark { object: view, view, kind: ObjectKind::CentreMark, group, why }
+    Mark { object: view, view, kind: ObjectKind::CentreMark, group, why, set: Set::default() }
 }
 
 /// Explain annotations whose view has no drawable frame.
@@ -481,7 +494,7 @@ pub(super) fn unframed(drawing: &Drawing, id: u64, status: &super::Status) -> Ve
         .centre_marks
         .iter()
         .filter(|mark| mark.view == id)
-        .map(|mark| Mark { object: mark.id, view: id, kind: ObjectKind::CentreMark, group: None, why: Some(manual_why.clone()) })
+        .map(|mark| Mark { object: mark.id, view: id, kind: ObjectKind::CentreMark, group: None, why: Some(manual_why.clone()), set: Set::default() })
         .collect();
     marks.extend(drawing.centre_lines.iter().filter(|line| line.view == id).map(|line| Mark {
         object: line.id,
@@ -489,6 +502,7 @@ pub(super) fn unframed(drawing: &Drawing, id: u64, status: &super::Status) -> Ve
         kind: ObjectKind::CentreLine,
         group: None,
         why: Some(manual_why.clone()),
+        set: Set::default(),
     }));
     marks.extend(drawing.centre_circles.iter().filter(|circle| circle.view == id).map(|circle| Mark {
         object: circle.id,
@@ -496,6 +510,7 @@ pub(super) fn unframed(drawing: &Drawing, id: u64, status: &super::Status) -> Ve
         kind: ObjectKind::CentreLine,
         group: None,
         why: Some(manual_why.clone()),
+        set: Set::default(),
     }));
     if drawing.view(id).is_some_and(|view| view.centre_marks.is_some()) {
         let reason = if let Some(apart) = apart {

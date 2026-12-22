@@ -673,7 +673,8 @@ The predominant pattern or direction of marks left on a manufactured surface.
 ### leader
 
 The line from a note to what it points at on the model. It is worked out from where that thing is
-now and is never saved: if the thing is lost, the note stays and has no leader.
+now and is never saved: if the thing is lost, the note stays and its leader is dashed to where it last
+ended.
 
 - **In SolidCraft:** `drawing.note.inspect`'s `point`, where the leader ends.
 - **Don't use:** arrow (the end of the line, on a balloon or a dimension); pointer.

@@ -6,19 +6,27 @@
 //! the drawing's own [`word`] for lost is on a line under its text, and a dimension's number, which is
 //! no longer true, has a [`strike`] through it.
 //!
-//! [`DimensionValues`] is what this session has read of each dimension, so a lost one has a last place.
+//! What stays on the sheet when it loses its reference, a note, a balloon, a frame, a datum feature, a
+//! placed symbol or a revision tag, is still true: nothing in it is struck out, and [`Lost`] draws the
+//! rest of the look for each of them.
+//!
+//! [`DimensionValues`] is what this session has read of each dimension, so a lost one has a last place,
+//! and where it last found the ends of everything else.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use cad_values::{Seg2, Vec2};
+use cad_values::{Seg2, Vec2, Vec3};
+use serde::Serialize;
 use solidcraft_doc::drawing::Drawing;
-use solidcraft_doc::drawing::dimension::{Dimension, DimensionKind, LastSeen, Resolved};
+use solidcraft_doc::drawing::dimension::{Dimension, DimensionKind, LastSeen, Resolved, Status};
+use solidcraft_geom::Aabb2;
+use solidcraft_geom::drawing_view::ViewFrame;
 use solidcraft_geom::paper::line::{LineGroup, LineKind};
-use solidcraft_geom::paper::{Dashes, Item};
+use solidcraft_geom::paper::{Dashes, Group, Item, ObjectKind};
 use solidcraft_sketch::{PaperFonts, TextStyle};
 
-use crate::drawing_dimension_paper::{Text, text_box};
+use crate::drawing_dimension_paper::{GAP_MM, OnPaper, Text, placed, text_box};
 
 /// How wide and high a cross is: an arrowhead's length, which it stands in the place of.
 pub(crate) const CROSS_MM: f64 = 3.0;
@@ -58,6 +66,134 @@ pub(crate) fn word(lettering: &PaperFonts, cap_mm: f64) -> Text {
     Text::set(Some(&format!("\n{word}")), cap_mm, lettering, &TextStyle::default())
 }
 
+/// What an annotation whose own words are still true draws for the ends it has lost: a dashed line to
+/// each from where it was last seen, its cross, and the word.
+pub(crate) struct Lost<'a> {
+    /// The box round what the word goes under.
+    pub(crate) block: Aabb2,
+    /// Each lost leader's points, from its lost end.
+    pub(crate) lines: Vec<Vec<Vec2>>,
+    /// Where the crosses stand.
+    pub(crate) crosses: Vec<Vec2>,
+    pub(crate) group: LineGroup,
+    pub(crate) lettering: &'a PaperFonts,
+    /// The height of the word's capitals: its text's.
+    pub(crate) cap_mm: f64,
+}
+
+impl Lost<'_> {
+    /// Draws them with `on`, the annotation as it stands. With `whole`, nothing it points at is found: all of
+    /// it is lost, in one group. Otherwise only these are, in the group given back, and `on` keeps
+    /// what is found.
+    pub(crate) fn draw(self, on: &mut OnPaper, whole: bool) -> Option<Group> {
+        let Lost { block, lines, crosses, group, lettering, cap_mm } = self;
+        if !(block.min.is_finite() && block.max.is_finite()) {
+            return None;
+        }
+        let mut items: Vec<Item> = lines.iter().filter_map(|line| dashed(line, group)).collect();
+        items.extend(crosses.into_iter().flat_map(|at| cross(at, group)));
+        let word = word(lettering, cap_mm);
+        if !word.runs.is_empty() {
+            let around: Vec<&Vec<Vec2>> = lines.iter().chain(on.layout.lines.iter().map(|(_, line)| line)).filter(|line| line.len() > 1).collect();
+            let (centre, stands) = word_place(block, &word, cap_mm, &around);
+            on.layout.text_boxes.push(stands);
+            items.extend(placed(word.runs, word.half, cap_mm, centre, Vec2::X));
+        }
+        on.pending |= word.pending;
+        on.why = on.why.take().or(word.why);
+        on.fonts.extend(word.fonts);
+        if whole {
+            on.group.kind = ObjectKind::Lost;
+            on.group.items.extend(items);
+            return None;
+        }
+        Some(Group { object: on.group.object, kind: ObjectKind::Lost, items })
+    }
+}
+
+/// A lost line through `points`, dashed; none for fewer than two.
+fn dashed(points: &[Vec2], group: LineGroup) -> Option<Item> {
+    let path: Vec<Seg2> = points.array_windows().map(|&[a, b]| Seg2::Line { a, b }).collect();
+    (!path.is_empty()).then(|| Item::Stroke { path, closed: false, width_mm: LineKind::Lost.width_mm(group), pattern: dashes(group) })
+}
+
+/// Where `word` goes with `block`, as [`placed`] takes it, and the box its line stands in: under the block
+/// as a second line of its text is, or over it when one of `lines` runs through that place.
+fn word_place(block: Aabb2, word: &Text, cap_mm: f64, lines: &[&Vec<Vec2>]) -> (Vec2, [Vec2; 4]) {
+    let middle = block.center();
+    // The word is set a line down in its own box: the font's pitch under a first line that is empty.
+    let pitch = word.half.y * 2.0 - cap_mm;
+    let (down, up) = (cap_mm - word.half.y, word.half.y + pitch - cap_mm);
+    let at = |y: f64| {
+        let centre = Vec2::new(middle.x, y);
+        let line = centre + Vec2::new(0.0, cap_mm * 0.5 - word.half.y);
+        (centre, text_box(line, Vec2::X, Vec2::new(word.half.x, cap_mm * 0.5)))
+    };
+    let clear = |stands: [Vec2; 4]| {
+        lines.iter().all(|line| cad_geom::vec_geom::polyline_outside_rect(line, stands, 0.0).first().is_some_and(|run| run == *line))
+    };
+    let (under, over) = (at(block.min.y + down), at(block.max.y + up));
+    if clear(under.1) || !clear(over.1) { under } else { over }
+}
+
+/// Where the cross of an annotation in `block` stands when the place of its lost end isn't known: at the
+/// left of it, as a lost dimension's with no last place does.
+pub(crate) fn beside(block: Aabb2) -> Vec2 {
+    let middle = block.center();
+    Vec2::new(block.min.x - (GAP_MM + CROSS_MM * 0.5), middle.y)
+}
+
+/// Where each end of something other than a dimension was found, by what names it ([`names`]).
+pub(crate) type Places = Vec<(String, LastSeen)>;
+
+/// What `reference` is called among an annotation's [`Places`]: itself as it is saved, so an end put onto
+/// something else has no place until it is found there.
+pub(crate) fn names(reference: &impl Serialize) -> String {
+    serde_json::to_string(reference).unwrap_or_default()
+}
+
+/// `point` as a place to keep.
+pub(crate) fn kept(points: impl IntoIterator<Item = Vec3>, values: Vec<f64>) -> LastSeen {
+    LastSeen { points: points.into_iter().map(|p| [p.x, p.y, p.z]).collect(), values }
+}
+
+/// The points of `last`, in the design's frame.
+pub(crate) fn points(last: &LastSeen) -> impl Iterator<Item = Vec3> + '_ {
+    last.points.iter().map(|&[x, y, z]| Vec3::new(x, y, z))
+}
+
+/// How the ends an annotation's leaders point at stand.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Ends {
+    /// Where each one found is, to keep.
+    pub(crate) places: Places,
+    /// Whether one is lost.
+    pub(crate) lost: bool,
+    /// Where each lost one was last seen, when this session has seen it.
+    pub(crate) last: Vec<Vec3>,
+}
+
+impl Ends {
+    /// The `ends` of object `key` (its drawing's id and its own), each by its name, as it was just read.
+    pub(crate) fn read<'a>(values: &DimensionValues, key: (u64, u64), ends: impl IntoIterator<Item = (String, &'a Status, Option<Vec3>)>) -> Ends {
+        let mut read = Ends::default();
+        for (name, status, point) in ends {
+            if let Some(point) = point {
+                read.places.push((name, kept([point], Vec::new())));
+            } else if status.is_lost() {
+                read.lost = true;
+                read.last.extend(values.place(key, &name).and_then(|last| points(last).next()));
+            }
+        }
+        read
+    }
+
+    /// Where the lost ones were last seen, through `frame`.
+    pub(crate) fn last_on(&self, frame: &ViewFrame) -> Vec<Vec2> {
+        self.last.iter().map(|p| frame.to_paper(*p)).collect()
+    }
+}
+
 /// What the drawings' dimensions last read this session, by drawing and dimension id. Only the file's
 /// copy of the document keeps any of it ([`crate::as_saved`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -66,6 +202,8 @@ pub(crate) struct DimensionValues {
     read: BTreeMap<(u64, u64), f64>,
     /// How each dimension stood when a sheet last drew it or a command last read it.
     seen: BTreeMap<(u64, u64), Seen>,
+    /// Where the ends of everything else were last found, by drawing, object and end. No file keeps them.
+    places: BTreeMap<(u64, u64, String), LastSeen>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +232,16 @@ impl DimensionValues {
     /// Each number a command read, for [`solidcraft_doc::Document::keep_last_good`].
     pub(crate) fn read(&self) -> &BTreeMap<(u64, u64), f64> {
         &self.read
+    }
+
+    /// Object `key` (its drawing's id and its own) has its ends at `places` now.
+    pub(crate) fn keep_places(&mut self, key: (u64, u64), places: &Places) {
+        self.places.extend(places.iter().map(|(name, at)| ((key.0, key.1, name.clone()), at.clone())));
+    }
+
+    /// Where end `name` of object `key` was last found this session.
+    pub(crate) fn place(&self, key: (u64, u64), name: &str) -> Option<&LastSeen> {
+        self.places.get(&(key.0, key.1, name.to_string()))
     }
 
     /// Dimension `key`, measuring `kind`, was read at `revision`: `lost` or not, and with the `last` place
