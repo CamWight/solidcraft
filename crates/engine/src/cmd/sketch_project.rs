@@ -1987,36 +1987,128 @@ fn curve_intersection_arg(v: &Value, cmd: &str) -> Result<Option<(String, String
     }
 }
 
-/// Point arguments that snap to model geometry while drawing, rewritten to sketch point ids:
-/// `{"vertex": [x,y,z]}` projects the vertex (a linked point); `{"on_edge": [x,y,z]}` projects
-/// the edge and makes a free point on it (coincident with the projection); `"mid:<line>"`
-/// makes a point held at the line's midpoint; `"x:<a>+<b>:x,y"` makes a point at the crossing of
-/// two lines, circles or arcs (and `"vertex:x,y,z"` is the vertex form). Everything else is left
-/// as it is. The links are added to the active sketch in the session's document.
-pub(super) fn snap_points(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
-    // A sheet may be open while the model retains its own active sketch. Never
-    // project into that model or reinterpret its new local ids as sheet points.
-    let sheet = s.sheet_sketching();
-    let target = if sheet { None } else { sketch_store::active(s) };
-    if !sheet && target.is_none() {
-        return Ok(p.clone());
+/// A snap to the sketch's own geometry, as a point argument's text names it.
+enum OwnSnap {
+    /// `"mid:<line>"`: the line's midpoint.
+    Mid(String),
+    /// `"on:<curve>:x,y"`: the point on the curve near x,y.
+    On(String, Vec2),
+    /// `"x:<a>+<b>:x,y"`: the crossing of two curves near x,y.
+    Crossing(String, String, Vec2),
+}
+
+impl OwnSnap {
+    fn read(v: &Value, cmd: &str) -> Result<Option<OwnSnap>> {
+        let Some(text) = v.as_str() else { return Ok(None) };
+        if let Some(line) = text.strip_prefix("mid:") {
+            return Ok(Some(OwnSnap::Mid(line.to_string())));
+        }
+        if let Some((curve, xy)) = text.strip_prefix("on:").and_then(|t| t.rsplit_once(':')) {
+            let n: Vec<f64> = xy.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            return Ok(match n.as_slice() {
+                [x, y] if x.is_finite() && y.is_finite() => Some(OwnSnap::On(curve.to_string(), Vec2::new(*x, *y))),
+                _ => None,
+            });
+        }
+        Ok(curve_intersection_arg(v, cmd)?.map(|(a, b, near)| OwnSnap::Crossing(a, b, near)))
     }
+
+    /// Adds its point to `sk`, held there by the snap's constraints; returns the point's id.
+    fn add(self, sk: &mut Sketch, cmd: &str) -> Result<String> {
+        let curve = |sk: &Sketch, id: &str| sk.curve_index(id).ok_or_else(|| bad(cmd, format!("unknown curve `{id}`")));
+        let point = match self {
+            OwnSnap::On(id, near) => {
+                let c = curve(sk, &id)?;
+                let at = sk.shape(c).map_or(near, |shape| shape.project(near));
+                let p = sk.add_point(at, None)?;
+                sk.add_constraint(ConstraintKind::PointOnCurve { p, c }, None)?;
+                p
+            }
+            OwnSnap::Crossing(a, b, near) => {
+                let (ci, cj) = (curve(sk, &a)?, curve(sk, &b)?);
+                if ci == cj {
+                    return Err(bad(cmd, "`x:` needs two distinct curves"));
+                }
+                for (id, c) in [(&a, ci), (&b, cj)] {
+                    sk.shape(c).ok_or_else(|| bad(cmd, format!("`{id}` is not a line, circle or arc")))?;
+                }
+                let at = sk.nearest_crossing(ci, cj, near).ok_or_else(|| bad(cmd, "those curves do not meet"))?;
+                let p = sk.add_point(at, None)?;
+                for c in [ci, cj] {
+                    sk.add_constraint(ConstraintKind::PointOnCurve { p, c }, None)?;
+                }
+                p
+            }
+            OwnSnap::Mid(id) => {
+                let l = curve(sk, &id)?;
+                let Some(solidcraft_sketch::Shape::Line { a, b }) = sk.shape(l) else { return Err(bad(cmd, format!("`{id}` is not a line"))) };
+                let p = sk.add_point((a + b) * 0.5, None)?;
+                sk.add_constraint(ConstraintKind::Midpoint { p, l }, None)?;
+                p
+            }
+        };
+        Ok(sk.points.get(point).map(|q| q.id.clone()).unwrap_or_default())
+    }
+}
+
+/// Runs `f` on each parameter that may be a point: every value, and every item of a list.
+fn each_point_arg(params: &mut Value, mut f: impl FnMut(&mut Value) -> Result<()>) -> Result<()> {
+    let Some(o) = params.as_object_mut() else { return Ok(()) };
+    for (_, v) in o.iter_mut() {
+        match v {
+            Value::Array(a) if a.len() <= 10_000 => a.iter_mut().try_for_each(&mut f)?,
+            Value::Object(_) | Value::String(_) => f(v)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// [`snap_points`] in a drawing's sheet or view sketch: its snaps are to its own geometry
+/// ([`OwnSnap`]). A sheet may be open while the model keeps its own active sketch, so a snap to
+/// the model is refused, a malformed one with an `at` beside it too: never projected into that
+/// sketch, nor its new ids read as this one's.
+fn sheet_snap_points(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let mut out = p.clone();
-    let mut doc: Option<(Document, Sketch)> = None;
-    let into_sketch = target.and_then(|id| world_to_sketch(s, &s.doc, id));
-    let in_sketch_frame = |p: Vec3| into_sketch.as_ref().map_or(p, |m| solidcraft_doc::apply_point(m, p));
-    let fix = |v: &mut Value, s: &Session, doc: &mut Option<(Document, Sketch)>| -> Result<()> {
-        // These spellings denote automatic projection/snap operations, not an
-        // authored 2D point. Reject even malformed values with an `at` fallback.
-        if sheet
-            && (v.get("vertex").is_some()
-                || v.get("on_edge").is_some()
-                || v.as_str().is_some_and(|text| ["vertex:", "mid:", "on:", "x:"].iter().any(|prefix| text.starts_with(prefix))))
-        {
+    let mut snaps = false;
+    each_point_arg(&mut out, |v| {
+        if v.get("vertex").is_some() || v.get("on_edge").is_some() || v.as_str().is_some_and(|text| text.starts_with("vertex:")) {
             return Err(bad(cmd, "not supported yet: automatic snap or projection in a sheet sketch; use a 2D point or exact local point id"));
         }
+        snaps |= OwnSnap::read(v, cmd)?.is_some();
+        Ok(())
+    })?;
+    if snaps {
+        sketch_store::edit_sheet(s, p, cmd, |sk, _| {
+            each_point_arg(&mut out, |v| {
+                if let Some(snap) = OwnSnap::read(v, cmd)? {
+                    *v = Value::String(snap.add(sk, cmd)?);
+                }
+                Ok(())
+            })
+        })?;
+    }
+    Ok(out)
+}
+
+/// Point arguments that snap to geometry while drawing, rewritten to sketch point ids:
+/// `{"vertex": [x,y,z]}` projects the vertex (a linked point); `{"on_edge": [x,y,z]}` projects
+/// the edge and makes a free point on it (coincident with the projection); a snap to the sketch's
+/// own geometry makes a point held there ([`OwnSnap`]; `"vertex:x,y,z"` is the vertex form).
+/// Everything else is left as it is. The links are added to the active sketch in the session's
+/// document. In a drawing's sketch, see [`sheet_snap_points`].
+pub(super) fn snap_points(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    if s.sheet_sketching() {
+        return sheet_snap_points(s, p, cmd);
+    }
+    let Some(id) = sketch_store::active(s) else { return Ok(p.clone()) };
+    let mut out = p.clone();
+    let mut doc: Option<(Document, Sketch)> = None;
+    let into_sketch = world_to_sketch(s, &s.doc, id);
+    let in_sketch_frame = |p: Vec3| into_sketch.as_ref().map_or(p, |m| solidcraft_doc::apply_point(m, p));
+    let fix = |v: &mut Value, s: &Session, doc: &mut Option<(Document, Sketch)>| -> Result<()> {
         let (vertex, edge) = (v.get("vertex").and_then(vec3), v.get("on_edge").and_then(vec3));
-        // String forms from interactive snapping: "vertex:x,y,z" and "mid:<line>".
+        // The string form from interactive snapping: "vertex:x,y,z".
         let vertex = vertex.or_else(|| {
             let t = v.as_str()?.strip_prefix("vertex:")?;
             let n: Vec<f64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -2026,21 +2118,10 @@ pub(super) fn snap_points(s: &mut Session, p: &Value, cmd: &str) -> Result<Value
             }
         });
         let edge = edge.map(in_sketch_frame);
-        let mid = v.as_str().and_then(|x| x.strip_prefix("mid:")).map(str::to_string);
-        // "on:<curve>:x,y": a point on a curve of the sketch near x,y.
-        let on = v.as_str().and_then(|x| x.strip_prefix("on:")).and_then(|t| {
-            let (c, xy) = t.rsplit_once(':')?;
-            let n: Vec<f64> = xy.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            match n[..] {
-                [x, y] if x.is_finite() && y.is_finite() => Some((c.to_string(), Vec2::new(x, y))),
-                _ => None,
-            }
-        });
-        let crossing = curve_intersection_arg(v, cmd)?;
-        if vertex.is_none() && edge.is_none() && mid.is_none() && on.is_none() && crossing.is_none() {
+        let own = OwnSnap::read(v, cmd)?;
+        if vertex.is_none() && edge.is_none() && own.is_none() {
             return Ok(());
         }
-        let id = target.ok_or_else(|| bad(cmd, "no model sketch is being edited"))?;
         if doc.is_none() {
             let d = (*s.doc).clone();
             let mut sk = sketch_store::read(&d, id)?.clone();
@@ -2049,35 +2130,8 @@ pub(super) fn snap_points(s: &mut Session, p: &Value, cmd: &str) -> Result<Value
         }
         let Some((d, sk)) = doc.as_mut() else { return Ok(()) };
         let body = str_(v, "body").unwrap_or("").to_string();
-        let pid = if let Some((curve, near)) = on {
-            let c = sk.curve_index(&curve).ok_or_else(|| bad(cmd, format!("unknown curve `{curve}`")))?;
-            let at = match sk.shape(c) {
-                Some(sh) => sh.project(near),
-                None => near,
-            };
-            let pi = sk.add_point(at, None)?;
-            sk.add_constraint(ConstraintKind::PointOnCurve { p: pi, c }, None)?;
-            sk.points.get(pi).map(|q| q.id.clone()).unwrap_or_default()
-        } else if let Some((a, b, near)) = crossing {
-            let ci = sk.curve_index(&a).ok_or_else(|| bad(cmd, format!("unknown curve `{a}`")))?;
-            let cj = sk.curve_index(&b).ok_or_else(|| bad(cmd, format!("unknown curve `{b}`")))?;
-            if ci == cj {
-                return Err(bad(cmd, "`x:` needs two distinct curves"));
-            }
-            sk.shape(ci).ok_or_else(|| bad(cmd, format!("`{a}` is not a line, circle or arc")))?;
-            sk.shape(cj).ok_or_else(|| bad(cmd, format!("`{b}` is not a line, circle or arc")))?;
-            let at = sk.nearest_crossing(ci, cj, near).ok_or_else(|| bad(cmd, "those curves do not meet"))?;
-            let pi = sk.add_point(at, None)?;
-            sk.add_constraint(ConstraintKind::PointOnCurve { p: pi, c: ci }, None)?;
-            sk.add_constraint(ConstraintKind::PointOnCurve { p: pi, c: cj }, None)?;
-            sk.points.get(pi).map(|q| q.id.clone()).unwrap_or_default()
-        } else if let Some(line) = mid {
-            // "mid:<line>": a new point at the line's midpoint, kept there.
-            let l = sk.curve_index(&line).ok_or_else(|| bad(cmd, format!("unknown curve `{line}`")))?;
-            let Some(solidcraft_sketch::Shape::Line { a, b }) = sk.shape(l) else { return Err(bad(cmd, format!("`{line}` is not a line"))) };
-            let pi = sk.add_point((a + b) * 0.5, None)?;
-            sk.add_constraint(ConstraintKind::Midpoint { p: pi, l }, None)?;
-            sk.points.get(pi).map(|q| q.id.clone()).unwrap_or_default()
+        let pid = if let Some(snap) = own {
+            snap.add(sk, cmd)?
         } else if let Some(point) = vertex {
             // A further placement's vertex follows that placement, as Project's does (#33715).
             let at = in_sketch_frame(point);
@@ -2112,21 +2166,8 @@ pub(super) fn snap_points(s: &mut Session, p: &Value, cmd: &str) -> Result<Value
         *v = Value::String(pid);
         Ok(())
     };
-    if let Some(o) = out.as_object_mut() {
-        for (_, v) in o.iter_mut() {
-            match v {
-                Value::Array(a) if a.len() <= 10_000 => {
-                    for x in a.iter_mut() {
-                        fix(x, s, &mut doc)?;
-                    }
-                }
-                Value::Object(_) | Value::String(_) => fix(v, s, &mut doc)?,
-                _ => {}
-            }
-        }
-    }
+    each_point_arg(&mut out, |v| fix(v, s, &mut doc))?;
     if let Some((mut d, sk)) = doc {
-        let id = target.ok_or_else(|| bad(cmd, "no model sketch is being edited"))?;
         sketch_store::write(&mut d, id, sk)?;
         s.set_doc(d);
     }
