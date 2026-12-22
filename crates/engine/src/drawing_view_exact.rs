@@ -31,6 +31,7 @@ use solidcraft_kernel::hlr::{self, HlrError, Source, Visibility};
 
 use super::lines::{LineRequest, Piece, ViewLine, continues, flatten_paper_arc, joined_sweep, on_arc, paper_arc_fits, within};
 use super::{SectionEdges, ShownSet};
+use crate::let_go::LetGo;
 use crate::mesh_lines::{self, Index, KeptMeshes, Placed, Scene, Stage};
 
 /// The edges the view draws of a body, in its record's order, and which of them are tangent edges.
@@ -117,6 +118,9 @@ pub struct PreparedBodies {
     /// What `hlr` drew of scenes of these bodies, the latest last ([`FoundOf`]): a view that asks
     /// for a scene again, at another scale or in another style, draws from it.
     found: Vec<(FoundOf, Arc<hlr::Drawing>)>,
+    /// Says which thread these were dropped on, for tests.
+    #[cfg(test)]
+    pub(crate) mark: Option<crate::let_go::DropMark>,
 }
 
 /// What a sheet keeps between drawings, by kind, in the order it lets go of them when it keeps too
@@ -201,19 +205,19 @@ impl PreparedBodies {
         Ok((scene, index))
     }
 
-    /// Lets go of what only a view still to draw is worth keeping for: the meshes as a scene (each
+    /// Lets go, to `gone`, of what only a view still to draw is worth keeping for: the meshes as a scene (each
     /// body's stays, [`KeptMeshes`]), and the prepared bodies when they hold more than [`Self::KEPT_BYTES`]. What stays serves the next view of this model
     /// state without preparing a body again or asking `hlr` for a scene it drew: a view whose scale
     /// or style changes, or a view added to the sheet.
-    pub fn rest(&mut self) {
-        self.rest_within(Self::KEPT_BYTES);
+    pub fn rest(&mut self, gone: &mut LetGo) {
+        self.rest_within(Self::KEPT_BYTES, gone);
     }
 
     /// [`PreparedBodies::rest`], keeping the prepared bodies while they hold at most `most` bytes.
-    fn rest_within(&mut self, most: usize) {
-        self.meshes = None;
+    fn rest_within(&mut self, most: usize, gone: &mut LetGo) {
+        gone.hold(self.meshes.take());
         if self.retained_body_bytes() > most {
-            self.defs = Vec::new();
+            gone.hold(std::mem::take(&mut self.defs));
             // Edge flags can serve projections that outlive their expensive trim data.
             let mut left = most;
             self.bodies.retain(|_, body| match body {
@@ -246,19 +250,24 @@ impl PreparedBodies {
         }
     }
 
-    /// Lets go of what is kept of `kind` until it holds at most `most` bytes: the oldest meshes,
+    /// Lets go, to `gone`, of what is kept of `kind` until it holds at most `most` bytes: the oldest meshes,
     /// indexes and scenes first, and the prepared bodies all at once (their edge flags stay while
     /// they fit, as [`PreparedBodies::rest`] keeps them).
-    pub(crate) fn shrink(&mut self, kind: KeptKind, most: usize) {
+    pub(crate) fn shrink(&mut self, kind: KeptKind, most: usize, gone: &mut LetGo) {
         match kind {
-            KeptKind::Index => self.body_meshes.index.trim(most),
-            KeptKind::Meshes => self.body_meshes.trim(most),
-            KeptKind::Prepared => self.rest_within(most),
+            KeptKind::Index => self.body_meshes.index.trim(most, gone),
+            KeptKind::Meshes => self.body_meshes.trim(most, gone),
+            KeptKind::Prepared => self.rest_within(most, gone),
             KeptKind::Found => {
                 let mut bytes = self.kept_bytes(KeptKind::Found);
-                while bytes > most && !self.found.is_empty() {
-                    bytes = bytes.saturating_sub(found_bytes(&self.found.remove(0).1));
+                let mut first = 0;
+                while bytes > most
+                    && let Some((_, old)) = self.found.get(first)
+                {
+                    bytes = bytes.saturating_sub(found_bytes(old));
+                    first += 1;
                 }
+                gone.hold(self.found.drain(..first));
             }
         }
     }
@@ -335,6 +344,12 @@ impl PreparedBodies {
             })
             .collect();
         self.state = Some(state.clone());
+    }
+
+    /// The scenes `hlr` drew that are kept, held weakly: what tells whether they are freed yet.
+    #[cfg(test)]
+    pub(crate) fn scenes(&self) -> Vec<std::sync::Weak<hlr::Drawing>> {
+        self.found.iter().map(|(_, drawing)| Arc::downgrade(drawing)).collect()
     }
 
     /// Whether the meshes of a view's mesh projection are kept.
@@ -1213,10 +1228,10 @@ mod tests {
         let mut small = prepare_once();
         let bytes = small.defs.iter().map(hlr::Prepared::heap_bytes).sum::<usize>();
         assert!(bytes > 0 && bytes < PreparedBodies::KEPT_BYTES, "{bytes}");
-        small.rest();
+        small.rest(&mut LetGo::default());
         assert_eq!((small.defs.len(), small.bodies.len()), (1, 2));
         let mut past = prepare_once();
-        past.rest_within(bytes - 1);
+        past.rest_within(bytes - 1, &mut LetGo::default());
         assert!(past.defs.is_empty());
         assert!(matches!(past.bodies.into_values().collect::<Vec<_>>().as_slice(), [Ok(Group { def: None, .. }), Err(Fallback::MeshBody)]));
     }
@@ -1250,7 +1265,7 @@ mod tests {
         let first = draw(NamedView::IsoFrontRight, "1:1", &mut prepared);
         assert_eq!((first.prepared, first.scenes), (1, 1));
         // Use a small retention budget to exercise the same eviction as a large imported body.
-        prepared.rest_within(64);
+        prepared.rest_within(64, &mut LetGo::default());
         assert!(prepared.defs.is_empty());
         let scaled = draw(NamedView::IsoFrontRight, "1:2", &mut prepared);
         assert_eq!((scaled.prepared, scaled.scenes), (0, 0), "scaling should do no HLR preparation or solve");
@@ -1262,6 +1277,40 @@ mod tests {
         let top = draw(NamedView::Top, "1:2", &mut prepared);
         assert_eq!((top.prepared, top.scenes), (1, 1));
         assert_eq!(top.drawn, draw(NamedView::Top, "1:2", &mut PreparedBodies::default()).drawn);
+    }
+
+    /// What a store lets go of is held, not freed: its meshes and prepared bodies when it rests, and
+    /// the scenes `hlr` drew when it shrinks (#35960).
+    #[test]
+    fn what_a_store_lets_go_of_is_held() {
+        let of =
+            |body: usize| FoundOf { bodies: vec![(body, body, Vec::new())], lines_of: vec![true], hides: false, axes: [0; 6], opts: String::new() };
+        let state = Arc::new(ModelState::default());
+        let mut store = PreparedBodies::default();
+        let scene = || Scene { meshes: Vec::new(), placements: Vec::new(), triangles: 0, bytes: 0, sources: true, reference_hides_model: true };
+        let index = store
+            .meshes(&state, MeshesOf { bodies: vec![0], chord: 0, tangent_edges: true }, |_| {
+                let index = mesh_lines::index(&scene(), &[]).map_err(|e| crate::EngineError::BadParams { cmd: "test".into(), msg: e.to_string() })?;
+                Ok((scene(), index))
+            })
+            .map(|(_, index)| Arc::downgrade(&index))
+            .unwrap();
+        let drawing = || Arc::new(hlr::Drawing { lines: Vec::with_capacity(4), ..hlr::Drawing::default() });
+        for body in 0..3 {
+            PreparedBodies::keep_found(&mut store.found, of(body), drawing());
+        }
+        let alive = |scenes: &[std::sync::Weak<hlr::Drawing>]| scenes.iter().map(|scene| scene.upgrade().is_some()).collect::<Vec<_>>();
+        let scenes = store.scenes();
+        let one = store.kept_bytes(KeptKind::Found) / 3;
+        let mut gone = LetGo::default();
+        store.rest(&mut gone);
+        assert!(!store.holds_meshes() && index.upgrade().is_some(), "the meshes' index is held");
+        drop(std::mem::take(&mut gone));
+        assert!(index.upgrade().is_none());
+        store.shrink(KeptKind::Found, one, &mut gone);
+        assert_eq!((store.scenes().len(), alive(&scenes)), (1, vec![true; 3]), "the two oldest are held");
+        drop(gone);
+        assert_eq!(alive(&scenes), [false, false, true]);
     }
 
     /// A view's meshes are made once for the views of one state that ask for the same ones (#25781):

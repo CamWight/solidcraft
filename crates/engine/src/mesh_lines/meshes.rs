@@ -15,6 +15,7 @@ use solidcraft_kernel::{KernelError, map_with_local_pools};
 
 use super::Refused;
 use super::progress::Stage;
+use crate::let_go::LetGo;
 use crate::params::bad;
 use crate::{Result, Session};
 
@@ -219,8 +220,8 @@ impl KeptMeshes {
         self.bytes
     }
 
-    /// Lets go of the oldest meshes until those kept hold at most `most` bytes.
-    pub(crate) fn trim(&mut self, most: usize) {
+    /// Lets the oldest meshes go to `gone` until those kept hold at most `most` bytes.
+    pub(crate) fn trim(&mut self, most: usize, gone: &mut LetGo) {
         let mut first = 0;
         while self.bytes > most
             && let Some(old) = self.kept.get(first)
@@ -228,7 +229,7 @@ impl KeptMeshes {
             self.bytes -= old.bytes;
             first += 1;
         }
-        self.kept.drain(..first);
+        gone.hold(self.kept.drain(..first));
     }
 
     /// Lets go of the meshes of bodies `state` no longer holds as they were.

@@ -120,6 +120,7 @@ use crate::drawing_view::{
     CHORD_MM, Choice, DrawnView, KeptKind, LineRequest, MIN_MODEL_CHORD_MM, Measure, MeasuredSection, PreparedBodies, Shown, ShownSet, Stats, Styles,
     Unmeasured, ViewSessions, copy_for, drawn_view, paper_lines,
 };
+use crate::let_go::LetGo;
 use crate::occurrences::DesignHidden;
 use crate::params::bad;
 use crate::title_block_text::{self, CellText, Set};
@@ -1054,9 +1055,9 @@ fn built_sheet(
                             if let Some(cut) = &view.cut {
                                 let mut scratch = PreparedBodies::default();
                                 if kept {
-                                    let mut section = lent_sections.take(*id, cut);
+                                    let mut section = lent_sections.take(*id, cut, &mut LetGo::default());
                                     let drawn = draw(from, failing, own, &overlays, &mut scratch, Some(&mut section), *id, view);
-                                    lent_sections.keep(*id, section);
+                                    lent_sections.keep(*id, section, &mut LetGo::default());
                                     drawn
                                 } else {
                                     draw(from, failing, own, &overlays, &mut scratch, None, *id, view)
@@ -1253,7 +1254,7 @@ fn record_built(s: &mut Session, d: &Drawing, recorded: Vec<RecordedView>) {
         cache.serial = cache.serial.wrapping_add(1);
         cache.keep_dimensions(records, lines, &state, view_serial, &lettering, revision, d);
     }
-    cache.keep_within(SHEET_KEPT_BYTES);
+    cache.keep_within(SHEET_KEPT_BYTES, &mut LetGo::default());
 }
 
 /// Sheet `sheet` of `d`, the drawing open, as a command reads it: drawn at once ([`build`]), or for a
@@ -1275,13 +1276,15 @@ pub fn as_shown(s: &mut Session, d: &Drawing, sheet: u64) -> Result<SheetScene> 
         }
         let result = built_sheet(s, d, sheet, true, &mut lent_prepared, &mut lent_sections);
         if reuse {
+            // A command frees what it lets go of here, before it answers.
+            let mut gone = LetGo::default();
             if let Some(mut prepared) = lent_prepared {
-                prepared.rest();
+                prepared.rest(&mut gone);
                 s.drawing_scenes.prepared = Some(prepared);
             }
-            lent_sections.prune(d);
+            lent_sections.prune(d, &mut gone);
             s.drawing_scenes.section_prepared = lent_sections;
-            s.drawing_scenes.keep_within(SHEET_KEPT_BYTES);
+            s.drawing_scenes.keep_within(SHEET_KEPT_BYTES, &mut gone);
         }
         let built = result?;
         record_built(s, d, built.recorded);
@@ -3722,7 +3725,7 @@ pub struct Cache {
     /// The drawing it is for.
     drawing: Option<u64>,
     /// Other drawings displayed by live Sheet tiles. Only this root owns the map; parked
-    /// entries have no nested caches or kept lines. The host's bounded view registry caps it.
+    /// entries have no nested caches, kept lines or [`Self::let_go`]. The host's bounded view registry caps it.
     parked: BTreeMap<u64, Box<Cache>>,
     /// The sheet last extracted: the one [`step`] brings up to date.
     sheet: Option<u64>,
@@ -3746,6 +3749,9 @@ pub struct Cache {
     prepared: Option<Box<PreparedBodies>>,
     /// Recently drawn sections' prepared cut bodies and scale-independent HLR drawings.
     section_prepared: SectionCaches,
+    /// What [`begin`] and [`finish`] let go of, for the window to have freed on a worker
+    /// ([`take_let_go`]): the one place it waits. Everything else frees what it lets go of itself.
+    let_go: LetGo,
     /// Held only between building a new section and accepting or rolling back its command.
     pub(crate) staged_section: Option<Box<StagedSection>>,
     last: Option<Assembled>,
@@ -3801,13 +3807,15 @@ struct SectionCaches {
 }
 
 impl SectionCaches {
-    fn take(&mut self, id: u64, cut: &Cut) -> SectionPrepared {
-        self.remove(id).filter(|section| section.cut == *cut).unwrap_or_else(|| SectionPrepared {
-            cut: cut.clone(),
-            measured: None,
-            prepared: Box::default(),
-            retained: (0, 0),
-        })
+    /// View `id`'s store while its cut is still `cut`; else an empty one, and the old goes to `gone`.
+    fn take(&mut self, id: u64, cut: &Cut, gone: &mut LetGo) -> SectionPrepared {
+        match self.remove(id) {
+            Some(section) if section.cut == *cut => section,
+            replaced => {
+                gone.hold(replaced);
+                SectionPrepared { cut: cut.clone(), measured: None, prepared: Box::default(), retained: (0, 0) }
+            }
+        }
     }
 
     fn remove(&mut self, id: u64) -> Option<SectionPrepared> {
@@ -3815,11 +3823,12 @@ impl SectionCaches {
         self.recent.remove(index).map(|(_, section)| section)
     }
 
-    fn keep(&mut self, id: u64, mut section: SectionPrepared) {
-        let _ = self.remove(id);
-        section.prepared.rest();
+    fn keep(&mut self, id: u64, mut section: SectionPrepared, gone: &mut LetGo) {
+        gone.hold(self.remove(id));
+        section.prepared.rest(gone);
         let (bytes, lines) = section.prepared.retained_hlr();
         if bytes > PreparedBodies::KEPT_BYTES || lines > PreparedBodies::KEPT_LINES {
+            gone.hold([section]);
             return;
         }
         section.retained = (bytes, lines);
@@ -3836,7 +3845,7 @@ impl SectionCaches {
                 bytes <= PreparedBodies::KEPT_BYTES && lines <= PreparedBodies::KEPT_LINES
             })
             .count();
-        self.recent.truncate(count);
+        gone.hold(self.recent.split_off(count));
     }
 
     /// Each section's store, the one drawn longest ago first.
@@ -3851,8 +3860,10 @@ impl SectionCaches {
         }
     }
 
-    fn prune(&mut self, drawing: &Drawing) {
-        self.recent.retain(|(id, _)| drawing.views.iter().any(|view| view.id == *id));
+    fn prune(&mut self, drawing: &Drawing, gone: &mut LetGo) {
+        while let Some(at) = self.recent.iter().position(|(id, _)| !drawing.views.iter().any(|view| view.id == *id)) {
+            gone.hold(self.recent.remove(at));
+        }
     }
 }
 
@@ -4232,11 +4243,11 @@ impl Assembled {
 const SHEET_KEPT_BYTES: usize = 512 << 20;
 
 impl Cache {
-    /// Lets go of what the sheet keeps until its stores together hold at most `most` bytes: each
+    /// Lets go, to `gone`, of what the sheet keeps until its stores together hold at most `most` bytes: each
     /// kind in turn, quickest to make again first ([`KeptKind::ALL`]), from the section drawn longest
     /// ago to the design's own store last. Optional break-edit sources go first, oldest view first;
     /// discarding them changes no drawing, and preflight can project them again when needed.
-    fn keep_within(&mut self, most: usize) {
+    fn keep_within(&mut self, most: usize, gone: &mut LetGo) {
         let mut stores: Vec<&mut PreparedBodies> = self.section_prepared.stores_oldest_first();
         if let Some(prepared) = self.prepared.as_deref_mut() {
             stores.push(prepared);
@@ -4252,7 +4263,7 @@ impl Cache {
                     break;
                 }
                 over = over.saturating_sub(entry.drawn.break_source_bytes());
-                entry.drawn.unbroken = None;
+                gone.hold(entry.drawn.unbroken.take());
             }
         }
         for kind in KeptKind::ALL {
@@ -4261,7 +4272,7 @@ impl Cache {
                     break;
                 }
                 let before = store.kept_bytes(kind);
-                store.shrink(kind, before.saturating_sub(over));
+                store.shrink(kind, before.saturating_sub(over), gone);
                 over = over.saturating_sub(before.saturating_sub(store.kept_bytes(kind)));
             }
         }
@@ -4271,17 +4282,19 @@ impl Cache {
     /// Takes back what a view's job prepared when [`finish_view`] drops its lines (cancelled, or asked
     /// from what has changed since): the next view's job carries it to its own world state
     /// ([`PreparedBodies::carry`]) instead of preparing every body again. What another view put back
-    /// meanwhile stays.
-    fn take_back(&mut self, view: u64, prepared: Option<Box<PreparedBodies>>, section: Option<Box<SectionPrepared>>) {
+    /// meanwhile stays, and the job's goes to `gone`.
+    fn take_back(&mut self, view: u64, prepared: Option<Box<PreparedBodies>>, section: Option<Box<SectionPrepared>>, gone: &mut LetGo) {
         if self.prepared.is_none() {
             self.prepared = prepared;
+        } else {
+            gone.hold(prepared);
         }
-        if let Some(section) = section
-            && !self.section_prepared.recent.iter().any(|(id, _)| *id == view)
-        {
-            self.section_prepared.keep(view, *section);
+        if self.section_prepared.recent.iter().any(|(id, _)| *id == view) {
+            gone.hold(section);
+        } else if let Some(section) = section {
+            self.section_prepared.keep(view, *section, gone);
         }
-        self.keep_within(SHEET_KEPT_BYTES);
+        self.keep_within(SHEET_KEPT_BYTES, gone);
     }
 
     /// What [`as_shown`] reads of the drawing open, for a copy of the session that exports it
@@ -4328,7 +4341,7 @@ impl Cache {
                 self.dimensions.insert(*record, DimensionEntry { view_serial, serial: view_serial, ..held.clone() });
             }
         }
-        self.keep_within(SHEET_KEPT_BYTES);
+        self.keep_within(SHEET_KEPT_BYTES, &mut LetGo::default());
     }
 
     /// Drawing `drawing`'s entries kept when it closed, back as its views' and dimensions', numbered
@@ -4929,7 +4942,9 @@ pub fn step(s: &mut Session) -> bool {
 /// [`step`], whose picture bands stop once `spent` says so: it is asked after each band.
 fn step_within(s: &mut Session, spent: &mut dyn FnMut() -> bool) -> bool {
     let Some((d, on, state)) = drawable(s) else { return false };
-    let Some(work) = next(s, &d, &on, &state) else {
+    // Drawn here, so freed here.
+    let mut gone = LetGo::default();
+    let Some(work) = next(s, &d, &on, &state, &mut gone) else {
         s.drawing_scenes.picturing = None;
         return false;
     };
@@ -4937,7 +4952,7 @@ fn step_within(s: &mut Session, spent: &mut dyn FnMut() -> bool) -> bool {
         Next::View(id, view) => {
             let near = neighbours(&d, id, &s.drawing_scenes.boxes(&on));
             let done = job_for(s, &d, id, view.clone(), state.clone(), near).run();
-            finish_view(s, done);
+            finish_view(s, done, &mut gone);
         }
         Next::Dimensions(stale) => step_dimensions(s, &d, &on, &state, stale),
         Next::Fills => step_fill(s, &d),
@@ -4953,7 +4968,7 @@ fn step_within(s: &mut Session, spent: &mut dyn FnMut() -> bool) -> bool {
         }
         Next::Bands => draw_bands(s, spent),
     }
-    next(s, &d, &on, &state).is_some()
+    next(s, &d, &on, &state, &mut gone).is_some()
 }
 
 fn fills_waiting(s: &mut Session, d: &Arc<Drawing>) -> bool {
@@ -5046,18 +5061,19 @@ enum Next<'a> {
     Bands,
 }
 
-/// What [`drawable`]'s `d`, `on` and `state` have the provider do next; None when nothing waits.
-fn next<'a>(s: &mut Session, d: &Arc<Drawing>, on: &'a [(u64, DrawnView, Vec2)], state: &Arc<ModelState>) -> Option<Next<'a>> {
+/// What [`drawable`]'s `d`, `on` and `state` have the provider do next; None when nothing waits. What
+/// the sheet needs no more goes to `gone`.
+fn next<'a>(s: &mut Session, d: &Arc<Drawing>, on: &'a [(u64, DrawnView, Vec2)], state: &Arc<ModelState>, gone: &mut LetGo) -> Option<Next<'a>> {
     if let Some((id, view, _)) = on.iter().find(|(id, view, _)| !s.drawing_scenes.fresh(*id, state, view)) {
         return Some(Next::View(*id, view));
     }
     // No view left to draw: the meshes go, and what a view drawn again can still use stays, within
     // what the sheet keeps.
     if let Some(prepared) = &mut s.drawing_scenes.prepared {
-        prepared.rest();
+        prepared.rest(gone);
     }
-    s.drawing_scenes.section_prepared.prune(d);
-    s.drawing_scenes.keep_within(SHEET_KEPT_BYTES);
+    s.drawing_scenes.section_prepared.prune(d, gone);
+    s.drawing_scenes.keep_within(SHEET_KEPT_BYTES, gone);
     let stale = s.drawing_scenes.stale_dimensions(d, on, state, &Lettering::of(s, d), s.revision);
     if !stale.is_empty() {
         return Some(Next::Dimensions(stale));
@@ -5147,6 +5163,9 @@ struct ViewJob {
     /// For a placed section view, its own cut bodies' prepared cache, kept apart from `prepared`.
     /// Boxed: a job moves between threads.
     section_prepared: Option<Box<SectionPrepared>>,
+    /// The store of the cut this one replaces, for the job to free before it cuts: a moved section's
+    /// old bodies then never add to the new ones'.
+    replaced: LetGo,
     /// The boxes of the other views on its sheet as the cache last drew them, from its centre: what its
     /// ordinate sets keep off ([`neighbours`]).
     neighbours: Vec<Aabb2>,
@@ -5185,7 +5204,13 @@ struct ViewDone {
 impl ViewJob {
     /// Works the view's lines, dimensions and notes out: the one long piece of work, on any thread.
     fn run(self) -> ViewDone {
-        let ViewJob { copy, refused, later, placed, base, drawing, ticket, shown, mut prepared, mut section_prepared, neighbours } = self;
+        let ViewJob { copy, refused, later, placed, base, drawing, ticket, shown, mut prepared, mut section_prepared, replaced, neighbours } = self;
+        drop(replaced);
+        // What was prepared of another world state serves this one as far as its bodies are the same
+        // ([`PreparedBodies::carry`]); the rest is freed here, off the window's thread.
+        if let Some(prepared) = &mut prepared {
+            prepared.carry(&ticket.state);
+        }
         // A view of another configuration: its copy, made here ([`copy_for`]). A panic while it is made
         // fails the view, as `Session::execute` fails a command, and the view is then up to date: its
         // job isn't asked for again until the design changes.
@@ -5247,7 +5272,12 @@ impl ViewJob {
         };
         let shown = placed.then_some((state, shown));
         let prepared = placed.then_some(prepared).flatten();
-        let section_prepared = placed.then_some(section_prepared).flatten();
+        let mut section_prepared = placed.then_some(section_prepared).flatten();
+        // A section's store rests once it has drawn ([`SectionCaches::keep`]): here, so that taking
+        // it up has nothing left to free.
+        if let Some(section) = &mut section_prepared {
+            section.prepared.rest(&mut LetGo::default());
+        }
         ViewDone { ticket, drawn, shows, dimensions, lines, marks, shown, prepared, section_prepared }
     }
 }
@@ -5294,7 +5324,10 @@ pub(crate) mod copy_panics {
 /// request, without cancelling another visible drawing's work.
 pub fn begin(s: &mut Session) -> Option<Job> {
     let (d, on, state) = drawable(s)?;
-    match next(s, &d, &on, &state)? {
+    let mut gone = LetGo::default();
+    let work = next(s, &d, &on, &state, &mut gone);
+    s.drawing_scenes.let_go.append(gone);
+    match work? {
         Next::View(id, view) => {
             let near = neighbours(&d, id, &s.drawing_scenes.boxes(&on));
             Some(Job(Work::View(job_for(s, &d, id, view.clone(), state, near))))
@@ -5324,24 +5357,22 @@ fn job_for(s: &mut Session, d: &Arc<Drawing>, id: u64, view: DrawnView, state: A
             Err(why) => (designed(s), Some(why), None, None, None),
         }
     };
-    // What was prepared of another world state serves this one as far as its bodies are the same
-    // ([`PreparedBodies::carry`]). A section view borrows its own per-view cache and leaves the
-    // sheet's uncut prepared bodies for other views; a view of another state of the design borrows
-    // none.
+    // The job carries what was prepared to its world state. A section view borrows its own per-view
+    // cache and leaves the sheet's uncut prepared bodies for other views; a view of another state of
+    // the design borrows none.
+    let mut replaced = LetGo::default();
     let (prepared, section_prepared) = if placed {
         if let Some(cut) = &view.cut {
-            let sp = s.drawing_scenes.section_prepared.take(id, cut);
+            let sp = s.drawing_scenes.section_prepared.take(id, cut, &mut replaced);
             (None, Some(Box::new(sp)))
         } else {
-            let mut prepared = s.drawing_scenes.prepared.take().unwrap_or_default();
-            prepared.carry(&state);
-            (Some(prepared), None)
+            (Some(s.drawing_scenes.prepared.take().unwrap_or_default()), None)
         }
     } else {
         (None, None)
     };
     let ticket = Ticket { request, drawing: d.id, view: id, resolved: view, state, revision: s.revision, lettering };
-    ViewJob { copy, refused, later, placed, base, drawing: d.clone(), ticket, shown, prepared, section_prepared, neighbours }
+    ViewJob { copy, refused, later, placed, base, drawing: d.clone(), ticket, shown, prepared, section_prepared, replaced, neighbours }
 }
 
 /// Takes a job's work into the cache when it is for its latest request and nothing it was asked from
@@ -5357,13 +5388,17 @@ pub fn finish(s: &mut Session, done: Done) -> bool {
     let previous = s.open_drawing;
     if previous != Some(drawing) {
         if !s.drawing_scenes.parked.contains_key(&drawing) {
+            if let Worked::View(done) = done.0 {
+                s.drawing_scenes.let_go.hold([done]);
+            }
             return false;
         }
         s.open_drawing = Some(drawing);
         forget_closed(s);
     }
+    let mut gone = LetGo::default();
     let accepted = match done.0 {
-        Worked::View(done) => finish_view(s, *done),
+        Worked::View(done) => finish_view(s, *done, &mut gone),
         Worked::Picture(done) => finish_picture(s, *done),
         Worked::Image(done) => images::finish(s, *done),
     };
@@ -5371,52 +5406,58 @@ pub fn finish(s: &mut Session, done: Done) -> bool {
         s.open_drawing = previous;
         forget_closed(s);
     }
+    s.drawing_scenes.let_go.append(gone);
     accepted
 }
 
+/// What [`begin`] and [`finish`] have let go of since the last ask, for the window to drop on a
+/// worker: freeing a large design's bodies would hold it.
+pub fn take_let_go(s: &mut Session) -> LetGo {
+    std::mem::take(&mut s.drawing_scenes.let_go)
+}
+
 /// [`finish`] for a view's lines: nothing they were asked from has changed, the drawing, the model
-/// and the view as it resolves.
-fn finish_view(s: &mut Session, done: ViewDone) -> bool {
+/// and the view as it resolves. What the view needs no more goes to `gone`.
+fn finish_view(s: &mut Session, done: ViewDone, gone: &mut LetGo) -> bool {
     let ViewDone { ticket, drawn, shows, dimensions, lines, marks, shown, prepared, section_prepared } = done;
-    if s.drawing_scenes.requested != Some(ticket.request) {
-        s.drawing_scenes.take_back(ticket.view, prepared, section_prepared);
-        return false;
+    let latest = s.drawing_scenes.requested == Some(ticket.request);
+    if latest {
+        s.drawing_scenes.requested = None;
     }
-    s.drawing_scenes.requested = None;
     // Any change to the document since, even one undone, moves the revision: so the drawing, its
     // dimensions' records and its lettering (units, font, language) are as they were.
-    let holds = s.revision == ticket.revision
+    let holds = latest
+        && s.revision == ticket.revision
         && s.world_state().is_ok_and(|state| Arc::ptr_eq(&state, &ticket.state))
         && s.drawing(CMD).ok().and_then(|d| drawn_view(s, d, ticket.view).ok()).is_some_and(|view| view == ticket.resolved);
-    if !holds {
-        s.drawing_scenes.take_back(ticket.view, prepared, section_prepared);
-        return false;
-    }
-    let Ok(d) = s.drawing(CMD).cloned() else {
-        s.drawing_scenes.take_back(ticket.view, prepared, section_prepared);
+    let Some(d) = s.drawing(CMD).ok().filter(|_| holds).cloned() else {
+        s.drawing_scenes.take_back(ticket.view, prepared, section_prepared, gone);
+        gone.hold([(drawn, lines, marks, shown)]);
         return false;
     };
     let centre_key = ViewCentreKey::of(&d, ticket.view);
     let cache = &mut s.drawing_scenes;
     if shown.is_some() {
-        cache.shown = shown;
+        gone.hold(std::mem::replace(&mut cache.shown, shown));
     }
     if prepared.is_some() {
-        cache.prepared = prepared;
+        gone.hold(std::mem::replace(&mut cache.prepared, prepared));
     }
     if let Some(sp) = section_prepared {
-        cache.section_prepared.keep(ticket.view, *sp);
+        cache.section_prepared.keep(ticket.view, *sp, gone);
     }
     cache.serial = cache.serial.wrapping_add(1);
     let serial = cache.serial;
     // Its last pictures show, stale, until they are drawn again.
-    let pixels = cache.views.remove(&ticket.view).map(|e| e.pixels).unwrap_or_default();
+    let mut replaced = cache.views.remove(&ticket.view);
+    let pixels = replaced.as_mut().map(|e| std::mem::take(&mut e.pixels)).unwrap_or_default();
+    gone.hold(replaced);
     let entry = Entry { state: ticket.state.clone(), shows, view: ticket.resolved, drawn, marks, centre_key, serial, pixels, retold: false };
     cache.views.insert(ticket.view, entry);
     cache.keep_dimensions(dimensions, lines, &ticket.state, serial, &ticket.lettering, ticket.revision, &d);
     // Include the new view's optional original strokes, also when it was the last view to draw
     // (a sheet with none waiting asks [`next`] nothing more).
-    cache.keep_within(SHEET_KEPT_BYTES);
+    cache.keep_within(SHEET_KEPT_BYTES, gone);
     #[cfg(test)]
     {
         cache.projections += 1;
@@ -5526,10 +5567,11 @@ pub(crate) fn finish_new_section(s: &mut Session, staged: StagedSection) {
         return;
     }
     cache.select_drawing(drawing);
-    let mut section = cache.section_prepared.take(id, &cut);
+    let mut gone = LetGo::default();
+    let mut section = cache.section_prepared.take(id, &cut, &mut gone);
     section.measured = Some(measured);
-    cache.section_prepared.keep(id, section);
-    cache.keep_within(SHEET_KEPT_BYTES);
+    cache.section_prepared.keep(id, section, &mut gone);
+    cache.keep_within(SHEET_KEPT_BYTES, &mut gone);
 }
 
 /// Sets the text of each dimension and note on `on` that waited for its font, once the search has
@@ -5923,6 +5965,7 @@ pub(crate) fn forget_closed(s: &mut Session) {
     let mut current = std::mem::take(&mut s.drawing_scenes);
     let mut parked = std::mem::take(&mut current.parked);
     let mut kept = std::mem::take(&mut current.kept);
+    let let_go = std::mem::take(&mut current.let_go);
     let retired: Vec<_> = parked.keys().copied().filter(|id| !live.contains(id) || s.doc.drawing(*id).is_none()).collect();
     for drawing in retired {
         if let Some(cache) = parked.remove(&drawing)
@@ -5948,6 +5991,7 @@ pub(crate) fn forget_closed(s: &mut Session) {
     kept.retain(|drawing| s.doc.drawings.iter().any(|record| record.id == drawing));
     current.parked = parked;
     current.kept = kept;
+    current.let_go = let_go;
     s.drawing_scenes = current;
 }
 

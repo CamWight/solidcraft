@@ -5168,14 +5168,14 @@ fn a_sheet_keeps_within_its_bytes_the_oldest_section_going_first() {
     let found = held(&s, KeptKind::Found);
     // One byte too many: the oldest section lets go of its prepared bodies, and nothing else goes.
     let before = total(&s);
-    s.drawing_scenes.keep_within(before - 1);
+    s.drawing_scenes.keep_within(before - 1, &mut LetGo::default());
     let after = held(&s, KeptKind::Prepared);
     // Its prepared bodies go; their edge flags, a few bytes, stay while they fit.
     assert!(after[0] < 64 && after[0] < prepared[0], "{after:?}");
     assert_eq!(after[1..], prepared[1..]);
     assert_eq!(held(&s, KeptKind::Found), found, "the scenes go last");
     assert!(total(&s) < before);
-    s.drawing_scenes.keep_within(0);
+    s.drawing_scenes.keep_within(0, &mut LetGo::default());
     assert_eq!(total(&s), 0);
     assert_eq!(read(&mut s), first, "a sheet read after it let go of everything is the same");
 }
@@ -5315,6 +5315,122 @@ fn a_sheet_read_bounds_retained_section_caches() {
     let kept: Vec<_> = s.drawing_scenes.section_prepared.recent.iter().map(|(id, _)| *id).collect();
     sections.sort_unstable();
     assert_eq!(kept, sections[1..].iter().rev().copied().collect::<Vec<_>>());
+}
+
+/// Moves full section `section`'s line to `x`, through the command.
+fn move_section(s: &mut Session, section: u64, x: f64) {
+    let line = json!({"kind": "full", "points": [[x, -10.0], [x, 30.0]], "arrows": "right"});
+    run(s, "drawing.view.edit", json!({"view": ids::encode(section), "set": {"line": line}}));
+}
+
+/// The views waiting on `sheet`, each drawn on a thread of its own as the window draws them.
+fn draw_beside(s: &mut Session, sheet: u64) {
+    extract(s, sheet).unwrap();
+    while let Some(job) = begin(s) {
+        let done = std::thread::spawn(move || job.run()).join().unwrap();
+        assert!(finish(s, done));
+    }
+}
+
+/// The bodies prepared for a view are never freed on the window's thread, which calls [`begin`] and
+/// [`finish`]: a moved section's old store and a changed design's old scenes go in the job, and a
+/// store no longer wanted waits to be dropped elsewhere (#35960).
+#[test]
+fn the_window_frees_no_prepared_bodies() {
+    use crate::let_go::DropMark;
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let section = add_full_section(&mut s, front, 30.0);
+    let window = std::thread::current().id();
+    let (tx, dropped) = std::sync::mpsc::channel();
+    let mark = |s: &mut Session| {
+        let (_, store) = s.drawing_scenes.section_prepared.recent.iter_mut().find(|(id, _)| *id == section).unwrap();
+        store.prepared.mark = Some(DropMark(tx.clone()));
+    };
+    let dropped = || dropped.try_iter().collect::<Vec<_>>();
+    let freed_elsewhere = |s: &mut Session| {
+        assert!(dropped().is_empty(), "held until the window has it dropped");
+        let gone = take_let_go(s);
+        std::thread::spawn(move || drop(gone)).join().unwrap();
+        assert!(matches!(dropped().as_slice(), [on] if *on != window));
+        assert!(take_let_go(s).is_empty());
+    };
+    draw_beside(&mut s, sheet);
+    // The line moved: the job frees the old cut's store.
+    mark(&mut s);
+    move_section(&mut s, section, 40.0);
+    extract(&mut s, sheet).unwrap();
+    let job = begin(&mut s).unwrap();
+    assert_eq!(job.view(), Some(section));
+    assert!(dropped().is_empty(), "begin hands it to the job");
+    let done = std::thread::spawn(move || job.run()).join().unwrap();
+    assert!(matches!(dropped().as_slice(), [on] if *on != window));
+    assert!(finish(&mut s, done));
+    // A cut that comes after a later one was drawn.
+    move_section(&mut s, section, 50.0);
+    extract(&mut s, sheet).unwrap();
+    let mut late = begin(&mut s).unwrap().run();
+    let Worked::View(view) = &mut late.0 else { panic!("expected a view's lines") };
+    view.section_prepared.as_mut().unwrap().prepared.mark = Some(DropMark(tx.clone()));
+    move_section(&mut s, section, 60.0);
+    draw_beside(&mut s, sheet);
+    drop(take_let_go(&mut s));
+    assert!(!finish(&mut s, late));
+    freed_elsewhere(&mut s);
+    // The section deleted.
+    mark(&mut s);
+    let drawing = ids::encode(s.drawing("test").unwrap().id);
+    let item = json!({"type": "drawing", "drawing": drawing, "object": ids::encode(section)});
+    run(&mut s, "selection.delete", json!({"items": [item], "contents": "delete"}));
+    draw_beside(&mut s, sheet);
+    freed_elsewhere(&mut s);
+    // The design changed: the job lets go of the scenes of the body it changed.
+    let old = s.drawing_scenes.prepared.as_ref().unwrap().scenes();
+    let freed = || old.iter().map(|scene| scene.upgrade().is_none()).collect::<Vec<_>>();
+    let notch = json!({"length": 10, "width": 10, "height": 10, "corner": [0, 0, 0], "operation": "cut", "targets": ["Block"]});
+    run(&mut s, "solid.box", notch);
+    extract(&mut s, sheet).unwrap();
+    let job = begin(&mut s).unwrap();
+    assert_eq!(freed(), [false; 2], "begin frees none of them");
+    let done = job.run();
+    assert_eq!(freed(), [true; 2]);
+    assert!(finish(&mut s, done));
+}
+
+/// The sheet keeps the same whether the window draws it, letting go to a worker, or a command reads
+/// it and frees in place: with more sections than it keeps, a line moved and put back, and a section
+/// deleted (#35960).
+#[test]
+fn the_window_keeps_what_a_command_keeps() {
+    let kept = |by_window: bool| {
+        let (mut s, sheet, [front, _]) = front_and_top();
+        let mut sections: Vec<u64> = (0..=super::MAX_CACHED_SECTIONS).map(|at| add_full_section(&mut s, front, 30.0 + at as f64)).collect();
+        sections.sort_unstable();
+        let mut seen = Vec::new();
+        let mut look = |s: &mut Session| {
+            if by_window {
+                draw_beside(s, sheet);
+            } else {
+                let d = s.drawing("test").unwrap().clone();
+                as_shown(s, &d, sheet).unwrap();
+            }
+            let cache = &s.drawing_scenes;
+            let stores = cache.section_prepared.recent.iter().map(|(id, sp)| (sections.binary_search(id).unwrap(), sp.prepared.retained_hlr()));
+            seen.push((stores.collect::<Vec<_>>(), cache.prepared.as_ref().map(|prepared| prepared.retained_hlr())));
+        };
+        look(&mut s);
+        move_section(&mut s, sections[4], 60.0);
+        look(&mut s);
+        run(&mut s, "edit.undo", json!({}));
+        look(&mut s);
+        let drawing = ids::encode(s.drawing("test").unwrap().id);
+        let item = json!({"type": "drawing", "drawing": drawing, "object": ids::encode(sections[7])});
+        run(&mut s, "selection.delete", json!({"items": [item], "contents": "delete"}));
+        look(&mut s);
+        seen
+    };
+    let seen = kept(true);
+    assert_eq!(seen.iter().map(|(stores, _)| stores.len()).collect::<Vec<_>>(), [16, 16, 16, 15]);
+    assert_eq!(seen, kept(false));
 }
 
 /// Only the latest request's lines are taken: asking again leaves the earlier result to be
@@ -12145,13 +12261,13 @@ fn a_sheet_counts_and_releases_original_break_strokes_without_changing_its_scene
     assert!(source > std::mem::size_of::<Group>());
     let prepared = |s: &Session| KeptKind::ALL.map(|kind| s.drawing_scenes.prepared.as_ref().map_or(0, |p| p.kept_bytes(kind)));
     let held = prepared(&s);
-    s.drawing_scenes.keep_within(held.iter().sum::<usize>() + source - 1);
+    s.drawing_scenes.keep_within(held.iter().sum::<usize>() + source - 1, &mut LetGo::default());
     assert!(s.drawing_scenes.views[&front].drawn.unbroken.is_none());
     assert_eq!(prepared(&s), held, "optional break-edit strokes go before prepared work");
     let drawing = s.drawing("test").unwrap().clone();
     validate_broken_view(&s, &drawing, front).unwrap();
     assert_eq!(bytes(&settled(&mut s, sheet).scene), before);
-    s.drawing_scenes.keep_within(0);
+    s.drawing_scenes.keep_within(0, &mut LetGo::default());
     assert_eq!(prepared(&s), [0; 4]);
     assert_eq!(bytes(&settled(&mut s, sheet).scene), before);
     set_scene_break(&mut s, front, Some(scene_break(35.0, 65.0)));

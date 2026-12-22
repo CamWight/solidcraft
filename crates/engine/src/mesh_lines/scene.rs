@@ -16,6 +16,7 @@ use super::Refused;
 use super::meshes::{Placement, Scene, claim, every_core, transformed_bounds};
 use super::progress::Stage;
 use super::projection::{Drawing, Line, Origin, Owner, Part, Path, View, bounds, clip, key, merge_lines, occluded, overlap, xy};
+use crate::let_go::LetGo;
 
 const MAX_LINES: usize = 1_000_000;
 const MAX_SEGMENTS: usize = 4_000_000;
@@ -557,8 +558,8 @@ impl KeptIndex {
         self.kept.iter().map(|(_, shared)| shared.heap_bytes()).fold(0, usize::saturating_add)
     }
 
-    /// Lets go of what was made of the first meshes until what is kept holds at most `most` bytes.
-    pub(crate) fn trim(&mut self, most: usize) {
+    /// Lets what was made of the first meshes go to `gone` until what is kept holds at most `most` bytes.
+    pub(crate) fn trim(&mut self, most: usize, gone: &mut LetGo) {
         let mut bytes = self.bytes();
         let mut first = 0;
         while bytes > most
@@ -567,7 +568,7 @@ impl KeptIndex {
             bytes = bytes.saturating_sub(old.heap_bytes());
             first += 1;
         }
-        self.kept.drain(..first);
+        gone.hold(self.kept.drain(..first));
     }
 
     /// What was made of a mesh the same as `mesh` at `eps`.
