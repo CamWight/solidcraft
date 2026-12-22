@@ -1348,6 +1348,12 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
             }
         } else if drawing.dimension(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit Text", "edit").with(object));
+            let styles = crate::drawing_workspace::line_end_items(drawing, *one);
+            if !styles.is_empty() {
+                let mut flyout = cmd(app, "drawing.dimension.edit", tr!(app, "ui.drawing_panel.line_ends"));
+                flyout.children = styles;
+                v.push(flyout);
+            }
         } else if drawing.notes.by_id(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit Note", "edit").with(object));
         } else if let Some(balloon) = drawing.balloons.by_id(*one) {

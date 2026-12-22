@@ -5172,6 +5172,29 @@ fn double_clicking_an_arrowhead_sets_that_ends_style_alone() {
     }
 }
 
+/// A dimension's right-click menu lists the styles of each end its lines have, between Edit Text and
+/// Delete (#32542). A pick changes that end alone, in one undo step.
+#[test]
+fn a_dimensions_menu_sets_the_style_of_either_end() {
+    use solidcraft_engine::geom::paper::annotate::EndStyle;
+    let (mut h, id, _) = plate_dimension_selected();
+    let rows = |h: &Harness| crate::context_menu::entries(&h.app, &crate::context_menu::Target::Viewport);
+    let labels: Vec<String> = rows(&h).into_iter().take(3).map(|row| row.label).collect();
+    assert_eq!(labels, ["Edit Text", "Line ends", "Delete"]);
+    for (end, after) in [(0, (Some(EndStyle::Dot), None)), (1, (Some(EndStyle::Dot), Some(EndStyle::Dot)))] {
+        let undo = h.app.session.undo.len();
+        let dots: Vec<_> = rows(&h).into_iter().filter(|row| row.label == "Dot").collect();
+        assert_eq!(dots.len(), 2, "one for each end");
+        assert_eq!(dots[end].checked, Some(false));
+        crate::context_menu::run_item(&mut h.app, &dots[end], egui::Pos2::ZERO);
+        settle(&mut h);
+        let d = h.app.session.drawing("drawing.inspect").unwrap().dimension(id).unwrap();
+        assert_eq!((d.first_end, d.second_end), after, "end {end}");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "end {end}: one undo step");
+        assert_eq!(rows(&h).into_iter().filter(|row| row.label == "Dot" && row.checked == Some(true)).count(), end + 1);
+    }
+}
+
 /// An end's drag that ends with Esc, over nothing drawn or on another view's line changes nothing (#32542).
 #[test]
 fn an_end_grip_let_go_elsewhere_changes_nothing() {
