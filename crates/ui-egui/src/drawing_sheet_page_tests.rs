@@ -7514,7 +7514,7 @@ fn a_dragged_objects_lines_are_tessellated_once_and_moved() {
     let (origin, size) = marks.dragged.lock().unwrap().as_ref().and_then(|ink| ink.picture.as_ref().map(|p| (p.origin, p.size))).unwrap();
     let uploaded = out.textures_delta.set.values().flatten().find_map(|delta| {
         let egui::ImageData::Color(image) = &delta.image;
-        (image.size == size).then(|| image.pixels.clone())
+        (image.resolution() == size).then(|| image.pixels().to_vec())
     });
     // Read, then let go, as `frame_on` does: an upload left in the output trips egui's debug check when it drops.
     out.textures_delta.clear();
@@ -8999,7 +8999,8 @@ fn table_in_the_middle(kind: &str) -> (Harness, String, solidcraft_engine::geom:
 fn title_block_of(h: &Harness) -> Option<solidcraft_engine::geom::Aabb2> {
     let sheet = active_sheet(&h.app)?;
     let drawing = h.app.session.drawing("drawing.inspect").unwrap();
-    drawing.sheets.iter().find(|record| record.id == sheet).unwrap().title_block_outline().unwrap()
+    let record = drawing.sheets.iter().find(|record| record.id == sheet).unwrap();
+    drawing.sheet_title_block_layout(record).unwrap().map(|layout| layout.outline)
 }
 
 /// A table's outline on paper, `[left, bottom, right, top]` (`drawing.table.inspect`).
@@ -9241,6 +9242,42 @@ fn placing_a_parts_list_snaps_onto_the_title_blocks_top() {
     let placed = outline_of(&mut h, &solidcraft_engine::doc::ids::encode(id));
     assert!((placed[1] - block.max.y).abs() < 1e-9, "on the block's top: {placed:?} against {block:?}");
     assert!((placed[2] - middle).abs() < per_point, "its right at the pointer: {placed:?}");
+}
+
+/// On a sheet whose zones move the drawing border in (an explicit ASME standard, #26830), a table
+/// snaps to the border and the title block as drawn, not as saved: by the lines placing and dragging
+/// share, and placed by the tool (#32740).
+#[test]
+fn tables_snap_to_an_asme_sheets_border_and_title_block_as_drawn() {
+    let mut h = assembly_sheet();
+    h.app.run("drawing.gdt.standard", json!({"standard": "asme"})).unwrap();
+    settle(&mut h);
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().clone();
+    let sheet = drawing.sheets.iter().find(|sheet| Some(sheet.id) == active_sheet(&h.app)).unwrap().clone();
+    let border = drawing.sheet_drawing_space(&sheet).unwrap();
+    let block = title_block_of(&h).expect("the sheet has a title block");
+    assert_ne!(border, sheet.drawing_space().unwrap(), "the ASME zones move the drawing border in");
+    assert_ne!(Some(block), sheet.title_block_outline().unwrap(), "and the title block with it");
+
+    // A small table 1 mm inside the drawn border's top left corner.
+    let corner = Vec2::new(border.min.x, border.max.y);
+    let table = solidcraft_engine::geom::Aabb2 { min: corner + Vec2::new(1.0, -11.0), max: corner + Vec2::new(21.0, -1.0) };
+    let snap = table_snap_lines(&drawing, sheet.id, &[], None).snap(table, Vec2::ZERO, 2.0);
+    assert_eq!(snap.lines, [Some(corner.x), Some(corner.y)], "the border's lines as drawn");
+
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.parts_list"));
+    h.frames(4);
+    let size = sheet_size(&mut h);
+    let middle = (block.min.x + block.max.x) * 0.5;
+    let (_, per_point) = paper_point(&mut h, Vec2::new(middle, block.max.y));
+    let point = on_sheet(size, middle, block.max.y + 4.0 * per_point);
+    assert!(!crate::shell::covered(&h.app, pos2(point[0], point[1])), "the point is on the open sheet");
+    h.step(&json!({"move": point})).unwrap();
+    h.step(&json!({"click": point})).unwrap();
+    h.frames(4);
+    let id = h.app.session.drawing("drawing.inspect").unwrap().tables[0].id;
+    let placed = outline_of(&mut h, &solidcraft_engine::doc::ids::encode(id));
+    assert!((placed[1] - block.max.y).abs() < 1e-9, "on the drawn block's top: {placed:?} against {block:?}");
 }
 
 /// Placing a table works out its size and the lines it snaps to once, when the tool starts on the
@@ -11304,6 +11341,36 @@ fn a_refused_cutting_line_drag_sends_nothing_and_says_why() {
     assert_eq!(said, crate::friendly_error("drawing.view.edit", "a half section's cutting line turns away from its arrows"));
 }
 
+/// An end dropped on the other end, or a hair beside it, is refused at 100% and at 150% display scale
+/// (#32741): the line stays as it was, and its end can still be taken hold of and moved.
+#[test]
+fn a_cutting_lines_end_dropped_on_the_other_is_refused_at_any_display_scale() {
+    for scale in [1.0, 1.5] {
+        let (mut h, _, section) = plate_section(full_line());
+        h.screen_scale = Some(scale);
+        h.frames(3);
+        assert_eq!(h.ctx.pixels_per_point(), scale);
+        settle(&mut h);
+        select_only(&mut h, section);
+        let (before, ..) = section_kept(&h, section);
+        let undo = h.app.session.undo.len();
+        // The other end is at (140, 170) on the sheet.
+        for beside in [0.0, 0.00002, 0.2] {
+            h.app.status = None;
+            h.frames(30);
+            h.step(&json!({"drag": [{"handle": "cut_end_1"}, on_screen(140.0 + beside, 170.0)], "steps": 6})).unwrap();
+            settle(&mut h);
+            assert_eq!(h.app.session.undo.len(), undo, "{scale}, {beside} mm beside: nothing sent");
+            assert_eq!(section_kept(&h, section).0, before, "{scale}, {beside} mm beside: the line as it was");
+            let said = h.app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+            assert!(said.contains("0.5 mm"), "{scale}, {beside} mm beside: {said:?}");
+        }
+        h.step(&json!({"drag": [{"handle": "cut_end_1"}, on_screen(145.0, 188.0)], "steps": 6})).unwrap();
+        settle(&mut h);
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{scale}: the end still moves");
+    }
+}
+
 /// Esc during a grip's drag drops it, and so does an undo: letting go then sends nothing (#32740).
 #[test]
 fn esc_or_undo_during_a_cutting_line_drag_changes_nothing() {
@@ -11431,6 +11498,72 @@ fn drop_each_way(h: &mut Harness, object: u64, handle: &str, kept: &dyn Fn(&Harn
     settle(h);
     assert_ne!(kept(h), before, "{handle}: the next drag moves it");
     assert_eq!(h.app.session.undo.len(), undo + 1, "{handle}: in one undo step");
+}
+
+/// Other input in the middle of a grip's drag (#32740). The wheel and the middle button neither zoom
+/// nor pan the sheet under it. A middle click drops the drag; after the wheel, a lost focus, or a
+/// pointer that leaves the window, letting go still moves the line once, and the grip stays there.
+#[test]
+fn a_cutting_line_drag_meets_the_wheel_the_middle_button_a_lost_focus_and_the_windows_edge() {
+    use egui::PointerButton::{Middle, Primary};
+    let button = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+    let (mut h, _, section) = plate_section(full_line());
+    for (way, sent) in [("wheel", 1), ("middle", 0), ("focus", 1), ("gone", 1), ("outside", 1)] {
+        select_only(&mut h, section);
+        let (before, ..) = section_kept(&h, section);
+        let (undo, sheet) = (h.app.session.undo.len(), [on_screen(0.0, 0.0), on_screen(420.0, 297.0)]);
+        let from = crate::scenario::handle_at("cut_end_1").expect("the end's grip");
+        let mut to = from + egui::vec2(12.0, -20.0);
+        drag_in_frames(&mut h, from, to - from, 6);
+        match way {
+            "wheel" => {
+                for _ in 0..2 {
+                    h.frame_with(vec![egui::Event::MouseWheel {
+                        source: egui::MouseWheelSource::Unknown,
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, 120.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                    }]);
+                }
+            }
+            "middle" => {
+                h.frame_with(vec![button(to, Middle, true)]);
+                to += egui::vec2(25.0, 15.0);
+                h.frame_with(vec![egui::Event::PointerMoved(to)]);
+                h.frame_with(vec![button(to, Middle, false)]);
+            }
+            "focus" => {
+                h.window_unfocused = true;
+                h.frames(2);
+                h.window_unfocused = false;
+            }
+            "gone" => {
+                h.frame_with(vec![egui::Event::PointerGone]);
+                h.frames(2);
+                h.frame_with(vec![egui::Event::PointerMoved(to)]);
+            }
+            _ => {
+                to.y = -30.0;
+                h.frame_with(vec![egui::Event::PointerMoved(to)]);
+            }
+        }
+        h.frames(2);
+        assert_eq!([on_screen(0.0, 0.0), on_screen(420.0, 297.0)], sheet, "{way}: the sheet stays put under the drag");
+        h.frame_with(vec![button(to, Primary, false)]);
+        settle(&mut h);
+        assert_eq!(h.app.session.undo.len(), undo + sent, "{way}: undo steps");
+        let after = section_kept(&h, section).0;
+        assert_eq!(after != before, sent == 1, "{way}: whether the line moved");
+        h.frame_with(vec![egui::Event::PointerMoved(from + egui::vec2(-60.0, 40.0))]);
+        h.frames(2);
+        assert_eq!((section_kept(&h, section).0, h.app.session.undo.len()), (after, undo + sent), "{way}: the grip was let go");
+        if sent == 1 {
+            h.app.run("edit.undo", json!({})).unwrap();
+            settle(&mut h);
+            assert_eq!(section_kept(&h, section).0, before, "{way}: one undo puts it back");
+        }
+    }
 }
 
 /// Every set on the shared grips (#32740), a detail's region, a cutting line, a placed symbol and a

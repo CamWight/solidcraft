@@ -740,6 +740,92 @@ fn a_sheets_frame_prints_its_zone_labels_and_size() {
     assert_eq!(frame_text(&scene), Vec::<String>::new());
 }
 
+#[test]
+fn asme_sheet_zones_have_six_millimetre_labels() {
+    for (paper, standard, expected_mm) in
+        [("a3", None, 3.5), ("ansi_b", None, 3.5), ("ansi_b", Some("asme"), 6.0), ("a3", Some("asme"), 6.0), ("ansi_b", Some("iso"), 3.5)]
+    {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 20}));
+        run(&mut s, "drawing.create", json!({"first_sheet_paper": {"size": {"standard": paper}}, "omit_first_sheet_title_block": true}));
+        if let Some(standard) = standard {
+            run(&mut s, "drawing.gdt.standard", json!({"standard": standard}));
+        }
+        let sheet = s.drawing("test").unwrap().sheets[0].id;
+        let scene = built(&s, sheet).scene;
+        scene.validate().unwrap();
+        assert_eq!(bytes(&settled(&mut s, sheet).scene), bytes(&scene));
+
+        let labels: Vec<_> = scene
+            .groups
+            .iter()
+            .filter(|group| group.kind == ObjectKind::DrawingBorder)
+            .flat_map(|group| &group.items)
+            .filter_map(|item| match item {
+                Item::Text(run) if run.text.len() == 1 => Some(run),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.iter().any(|run| run.text == "A"), "{paper}: missing zone letter A");
+        assert!(labels.iter().any(|run| run.text == "1"), "{paper}: missing zone number 1");
+        for run in labels {
+            let font = scene.fonts.iter().find(|font| font.id == run.font).unwrap();
+            let height_mm = run.scale * f64::from(font.metrics.cap_height);
+            assert!((height_mm - expected_mm).abs() < 1e-9, "{paper} zone {}: expected {expected_mm} mm, got {height_mm} mm", run.text);
+        }
+    }
+}
+
+/// `asme-zone-strip-0.69.0.sc` was saved by SolidCraft 0.69.0: an ANSI B landscape sheet
+/// (431.8 x 279.4 mm) with the built-in border and title block, set to ASME. The file's border has
+/// 10 mm margins, no filing margin and a 5 mm strip, so its drawing border is 10 mm in from the
+/// paper on every side, with 3.5 mm zone labels. Opened, it stays there. A sheet added to it, and the saved
+/// sheet once ASME is set again, get ASME's 10 mm strip and 6 mm labels: the grid border stays, so
+/// the drawing border moves in by the 5 mm the strip gains.
+#[test]
+fn an_asme_drawing_saved_by_0_69_0_keeps_its_border_until_asme_is_set_again() {
+    fn zones(s: &mut Session, sheet: u64) -> ([f64; 4], f64) {
+        let d = s.drawing("test").unwrap();
+        let record = d.sheets.iter().find(|r| r.id == sheet).unwrap();
+        let room = d.sheet_drawing_space(record).unwrap();
+        let scene = built(s, sheet).scene;
+        let mut caps =
+            scene.groups.iter().filter(|group| group.kind == ObjectKind::DrawingBorder).flat_map(|group| &group.items).filter_map(|item| {
+                let Item::Text(run) = item else { return None };
+                let font = scene.fonts.iter().find(|font| font.id == run.font)?;
+                (run.text == "A").then(|| run.scale * f64::from(font.metrics.cap_height))
+            });
+        ([room.min.x, room.min.y, room.max.x, room.max.y], caps.next().unwrap())
+    }
+    let near = |got: ([f64; 4], f64), room: [f64; 4], cap: f64, what: &str| {
+        assert!(got.0.iter().zip(room).all(|(g, w)| (g - w).abs() < 1e-9) && (got.1 - cap).abs() < 1e-9, "{what}: {got:?}");
+    };
+    let saved = [10.0, 10.0, 421.8, 269.4];
+    let wide = [15.0, 15.0, 416.8, 264.4];
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/asme-zone-strip-0.69.0.sc");
+    let mut s = Session::default();
+    run(&mut s, "doc.open", json!({"path": path}));
+    run(&mut s, "drawing.open", json!({"drawing": "Saved ASME"}));
+    let first = s.drawing("test").unwrap().sheets[0].id;
+    near(zones(&mut s, first), saved, 3.5, "opened");
+    let reopened = solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap();
+    assert!(reopened.drawings[0].sheets[0].saved_zones, "saved again, it still keeps its border");
+
+    run(&mut s, "drawing.sheet.add", json!({"size": {"standard": "ansi_b"}, "orientation": "landscape"}));
+    let added = s.drawing("test").unwrap().sheets[1].id;
+    near(zones(&mut s, added), wide, 6.0, "a new sheet");
+    near(zones(&mut s, first), saved, 3.5, "the saved sheet beside it");
+
+    let set = run(&mut s, "drawing.gdt.standard", json!({"standard": "asme"}));
+    assert_eq!(set["changed"], true, "{set}");
+    near(zones(&mut s, first), wide, 6.0, "ASME set again");
+    run(&mut s, "edit.undo", json!({}));
+    near(zones(&mut s, first), saved, 3.5, "undone");
+    run(&mut s, "drawing.set", json!({"profile": "asme_y14_5"}));
+    near(zones(&mut s, first), wide, 6.0, "the ASME profile set");
+}
+
 /// A view in `visible_hidden` is drawn as its snapshot is, its hidden lines dashed under its outline,
 /// and a sheet's provider sees the style's change as any other's: the last lines show until the view
 /// is drawn again, and it ends at the built scene. The pocket is 40 x 10 mm into the back face, so
@@ -6378,7 +6464,7 @@ fn automatic_marks_share_manual_strokes_and_refresh_the_cached_scene() {
     assert_eq!(initial.len(), 4);
     let shown = settled(&mut s, sheet);
     assert_eq!(automatic(&shown.scene), initial);
-    let middles: Vec<Vec2> = initial.iter().map(|group| reach(group)).map(|(lo, hi, _)| (lo + hi) * 0.5).collect();
+    let middles: Vec<Vec2> = initial.iter().map(reach).map(|(lo, hi, _)| (lo + hi) * 0.5).collect();
     assert_eq!(shown.mark_middles.len(), 4);
     assert!(middles.iter().all(|middle| shown.mark_middles.iter().any(|one| one.dist(*middle) < 1e-9)), "{:?}", shown.mark_middles);
     assert_eq!(built(&s, sheet).mark_middles, shown.mark_middles);
@@ -10610,6 +10696,36 @@ fn a_detail_of_a_section_view_keeps_its_hatching_cut_to_its_region() {
     assert!(items.iter().all(|item| matches!(item, Item::Stroke { width_mm, .. } if *width_mm == thin)), "only hatch lines inside the cut face");
     assert!(strokes.iter().all(|path| within(path, Vec2::new(300.0, 200.0), 12.0)), "cut to its region: {strokes:?}");
     assert!(strokes.iter().any(|path| !within(path, Vec2::new(300.0, 200.0), 11.0)), "reaching its edge: {strokes:?}");
+}
+
+/// A section flipped to look the other way (#32740) keeps its detail on the part it showed: the cut
+/// face is still hatched in it, and a second flip gives back the same region and the same picture.
+#[test]
+fn a_flipped_section_keeps_what_its_detail_shows() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let line = |arrows: &str| json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": arrows});
+    let made = run(&mut s, "drawing.view.section", json!({"parent": ids::encode(front), "line": line("right"), "place": {"at": [300.0, 60.0]}}));
+    let section = made["view"].clone();
+    let boundary = json!({"circle": {"centre": [303.0, 61.0], "radius": 3.0}});
+    let made =
+        run(&mut s, "drawing.view.detail", json!({"parent": section, "boundary_mm": boundary, "scale": "2:1", "place": {"at": [300.0, 200.0]}}));
+    let detail = ids::decode(made["view"].as_str().unwrap()).unwrap();
+    let shown = |s: &Session| {
+        let scene = built(s, sheet);
+        let state = scene.views.iter().find(|v| v.view == detail).unwrap();
+        assert_eq!(state.status, Status::Drawn, "{:?}", state.why);
+        let strokes: usize = state.hatches.iter().filter(|h| h.body == "Block").map(|h| h.strokes).sum();
+        (s.drawing("test").unwrap().view(detail).unwrap().kind.clone(), strokes, format!("{:?}", drawn_in(&scene, detail)))
+    };
+    let first = shown(&s);
+    assert!(first.1 > 2, "hatched: {}", first.2);
+    let flipped = run(&mut s, "drawing.view.edit", json!({"view": section, "set": {"line": line("left")}}));
+    assert!(flipped["followers"].as_array().unwrap().contains(&json!(ids::encode(detail))), "{flipped}");
+    let other = shown(&s);
+    assert!(other.1 > 2, "still hatched: {}", other.2);
+    assert_ne!(other.0, first.0, "its region is on the other side of the section's plane");
+    run(&mut s, "drawing.view.edit", json!({"view": section, "set": {"line": line("right")}}));
+    assert_eq!(shown(&s), first, "flipped back");
 }
 
 /// A detail of a section through a plate too thin to hatch (#30348) paints the part of its cut
