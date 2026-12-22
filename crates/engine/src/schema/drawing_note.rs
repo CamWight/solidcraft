@@ -66,7 +66,7 @@ impl JsonSchema for ContentParam {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "What a note says: plain text, a list of {text} and {field: {source: component|drawing|sheet|revision, key, format?}}, or a list of paragraphs [{runs: [{content: {text} or {field}, style?: {bold?, italic?, underline?, strike?, size_mm?, colour?: \"#rrggbb\", baseline?: super|sub}}], align?: left|center|right, list?: bullet|number|letter, indent?: 0..8 steps, line_spacing?: a multiple of a line}].",
+            "description": "What a note says: plain text, a list of {text} and {field: {source: component|drawing|sheet|revision|parameter (key: the parameter's name), key, format?}}, or a list of paragraphs [{runs: [{content: {text} or {field}, style?: {bold?, italic?, underline?, strike?, size_mm?, colour?: \"#rrggbb\", baseline?: super|sub}}], align?: left|center|right, list?: bullet|number|letter, indent?: 0..8 steps, line_spacing?: a multiple of a line}].",
             "anyOf": [{"type": "string"}, {"type": "array"}]
         })
     }

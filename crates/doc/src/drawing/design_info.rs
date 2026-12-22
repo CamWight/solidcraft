@@ -1,7 +1,7 @@
 //! Design Info's rows (#19012): every field a sheet's text can read, by group, each as the token a
 //! pick inserts (`{component.part_number}`, `{parameter.Width}`: [`field_token`]) and what it reads
-//! now. The title block's cells, notes and the dimension window offer the same rows, read by the
-//! same [`Values`] their text is, so a row never says what its field on paper doesn't.
+//! now, by the same [`Values`] a sheet's text is read, so a row never says what its field on paper
+//! doesn't. The title block's window offers them.
 //!
 //! The words here are keys, not text: the window translates each [`InfoGroup`] and shows the rows in
 //! its own list.
@@ -17,6 +17,7 @@ use solidcraft_geom::revision::Field;
 use solidcraft_geom::title_block::CellKind;
 
 use super::Drawing;
+use super::dimension::{text_reads_parameter, text_with_parameter_renamed};
 use super::fields::{COMPONENT, DRAWING, Documented, FieldState, ParamGroup, SHEET, SHEET_METAL, Values};
 pub use super::fields::{field_token, parse_field_token};
 use super::rich_content::RichContent;
@@ -141,11 +142,17 @@ impl Drawing {
         blocks.filter_map(|cell| if let CellKind::Text(text) = &cell.kind { Some(&text.content) } else { None }).any(|c| names(c, name))
             || self.sheets.iter().flat_map(|sheet| sheet.title_block_content.values()).any(|content| styled_names(content, name))
             || self.notes.iter().any(|note| styled_names(&note.content, name))
+            || self
+                .dimensions
+                .iter()
+                .filter_map(|d| d.override_text.as_deref())
+                .chain(self.pitch_text.as_deref())
+                .any(|t| text_reads_parameter(t, name))
             || self.symbols.iter().flat_map(|symbol| &symbol.pieces).any(|piece| matches!(piece, Piece::Text { content, .. } if names(content, name)))
     }
 
     /// The parameter `old` renamed `new` in the design: each of its texts that reads `old` (a title
-    /// block's cell, a note, a symbol's text) reads `new`, as each formula naming it does. How many
+    /// block's cell, a note, a dimension's text, a symbol's) reads `new`, as each formula naming it does. How many
     /// fields changed. A record that reads no such field is left as it is (it stays shared).
     pub fn rename_parameter_fields(&mut self, old: &str, new: &str) -> usize {
         let mut renamed = 0;
@@ -169,6 +176,20 @@ impl Drawing {
         }
         for note in self.notes.iter_mut().filter(|note| styled_names(&note.content, old)) {
             renamed += styled_rename(&mut Arc::make_mut(note).content, old, new);
+        }
+        let reads = |text: &Option<String>| text.as_deref().is_some_and(|text| text_reads_parameter(text, old));
+        let mut follow = |text: &mut Option<String>| {
+            if let Some(text) = text {
+                let (now, times) = text_with_parameter_renamed(text, old, new);
+                *text = now;
+                renamed += times;
+            }
+        };
+        for dimension in self.dimensions.iter_mut().filter(|dimension| reads(&dimension.override_text)) {
+            follow(&mut Arc::make_mut(dimension).override_text);
+        }
+        if reads(&self.pitch_text) {
+            follow(&mut self.pitch_text);
         }
         let reads = |piece: &Piece| matches!(piece, Piece::Text { content, .. } if names(content, old));
         for symbol in self.symbols.iter_mut().filter(|symbol| symbol.pieces.iter().any(reads)) {

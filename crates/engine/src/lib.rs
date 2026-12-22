@@ -1904,7 +1904,7 @@ pub struct Session {
     /// panel asks on every frame, and a view of the model lays out each sheet with hardware.
     hardware_holes_cache: std::sync::Mutex<Option<drawing_hardware_callout::HolesAnswer>>,
     /// The design's parameters as their drawing fields read them, with the design and the model they
-    /// were read from ([`title_block_text::design_parameters`]): Design Info asks on every frame.
+    /// were read from ([`title_block_text::design_parameters`]): each is evaluated to read it.
     design_parameters_cache: std::sync::Mutex<Option<title_block_text::ParamsAnswer>>,
     /// The bodies each feature made, by name, with the state they were read from
     /// ([`Session::pin_body_names`]).

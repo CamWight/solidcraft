@@ -243,7 +243,7 @@ impl NewerDrawing {
             cell_content::FIELD,
             "title block cell",
             super::MAX_SHEETS * solidcraft_geom::title_block::MAX_CELLS,
-            |cell: cell_content::SavedCell| [Some(cell.sheet), None],
+            |cell: cell_content::Readable| [Some(cell.0.sheet), None],
         )?;
         plan.read(
             value,

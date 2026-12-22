@@ -8955,6 +8955,33 @@ fn a_dimensions_text_shows_the_fields_of_its_sheet_and_follows_them() {
     assert!(sets_lines(&drawn, &["DWG D-3", "Ø12.00 (Plan)"]), "{drawn}");
 }
 
+/// A parameter a dimension's text reads (#19010) is followed through a rename, as a title block's cell and a
+/// note follow it, and one undo gives both back; so does the text new pitch circles start with.
+#[test]
+fn a_dimensions_text_follows_a_parameters_rename() {
+    let (mut s, view) = holed_front_view();
+    run(&mut s, "parameters.add", json!({"name": "Width", "expression": "45 mm"}));
+    let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 6.0)});
+    let added = add(&mut s, view, json!({"radial": {"edge": hole}}));
+    edit(&mut s, &added["dimension"], json!({"override_text": "{value} OF {parameter.Width}"}));
+    s.edit_drawing(EDIT, |d| {
+        d.pitch_text = Some("{value} ON {parameter.Width}".into());
+        Ok(())
+    })
+    .unwrap();
+    let text = |s: &mut Session| {
+        let read = run(s, INSPECT, json!({"dimension": added["dimension"]}));
+        (read["text"].as_str().unwrap_or_default().to_owned(), read["record"]["override_text"].as_str().unwrap_or_default().to_owned())
+    };
+    let before = text(&mut s);
+    assert_eq!(before, ("Ø12.00 OF 45 mm".to_owned(), "{value} OF {parameter.Width}".to_owned()));
+    run(&mut s, "parameters.rename", json!({"name": "Width", "new_name": "Breadth"}));
+    assert_eq!(text(&mut s), ("Ø12.00 OF 45 mm".to_owned(), "{value} OF {parameter.Breadth}".to_owned()));
+    assert_eq!(s.doc.drawings[0].pitch_text.as_deref(), Some("{value} ON {parameter.Breadth}"));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(text(&mut s), before);
+}
+
 /// A sheet already drawn follows the fields a dimension's text names, as the window and a deferred drawing's
 /// export read it: the part number changed in the drawing's properties, with no change to the dimension, its
 /// view or the model.

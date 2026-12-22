@@ -2613,6 +2613,20 @@ fn a_centre_angle_saves_its_radii_by_circle_and_hole() {
     assert_eq!(refused(&d, apart), damaged("an angle between radii is at the centre of one pitch circle"));
 }
 
+/// A parameter renamed is followed by a dimension's text wherever it reads it, and by nothing else in it: words
+/// that say the name, another parameter, the same key of another source, braces and symbols stay. A text that
+/// doesn't read it is given back as it is written.
+#[test]
+fn a_text_follows_a_parameters_rename() {
+    let text = "Width {{{parameter.Width}}} {parameter.Width2} {drawing.properties.Width}\n{value} {position} {parameter.Width}";
+    assert!(text_reads_parameter(text, "Width") && !text_reads_parameter(text, "Height"));
+    let want = "Width {{{parameter.Breadth}}} {parameter.Width2} {drawing.properties.Width}\n{value} {position} {parameter.Breadth}";
+    assert_eq!(text_with_parameter_renamed(text, "Width", "Breadth"), (want.to_owned(), 2));
+    for other in ["{value} Width", "a } on its own", ""] {
+        assert_eq!(text_with_parameter_renamed(other, "Width", "Breadth"), (other.to_owned(), 0));
+    }
+}
+
 /// An angle's line (#33251) is saved as an angle's edge always was, bare, or as `{"axis": face}`
 /// for a cylinder's or cone's axis, and reads back as it was saved. An axis with another field, and
 /// an edge wrapped as `{"edge": …}`, are not an angle's line; a face's name past a reference's

@@ -483,6 +483,28 @@ pub fn text_with_fields(text: &str, read: impl Fn(FieldSource, &str) -> String) 
     })
 }
 
+/// Whether `text` reads the design's parameter `name`.
+pub(super) fn text_reads_parameter(text: &str, name: &str) -> bool {
+    text_fields(text).0.iter().any(|part| matches!(part, Part::Field { source: FieldSource::Parameter, key, .. } if key == name))
+}
+
+/// `text` reading the parameter `new` wherever it reads `old`, and how many times it did. Any other text is
+/// given back as it is written.
+pub(super) fn text_with_parameter_renamed(text: &str, old: &str, new: &str) -> (String, usize) {
+    let mut renamed = 0;
+    let mut pieces = text_pieces(text).unwrap_or_default();
+    for piece in &mut pieces {
+        if let TextPiece::Field { source: FieldSource::Parameter, name } = piece
+            && let Some((source, key)) = name.split_once('.')
+            && key == old
+        {
+            *name = format!("{source}.{new}");
+            renamed += 1;
+        }
+    }
+    if renamed == 0 { (text.to_owned(), 0) } else { (rewritten(&pieces, |_| None), renamed) }
+}
+
 /// A field's key, from its name as a text writes it (`sheet.number`: `number`).
 fn field_key(name: &str) -> &str {
     name.split_once('.').map_or("", |(_, key)| key)

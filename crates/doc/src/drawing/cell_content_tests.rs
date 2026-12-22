@@ -192,6 +192,39 @@ fn a_cells_breaks_go_with_its_text() {
     }
 }
 
+/// A field with a key only a later release knows stops nothing: the drawing opens, whichever release says
+/// it saved it, and the cell saves as it came.
+#[test]
+fn a_cell_reading_a_field_this_version_doesnt_know_opens_and_saves_as_it_came() {
+    let unknown = RichContent::plain(&Content(vec![field(Source::Component, "weight"), text(" max")]));
+    let d = drawing(&[("material", unknown.clone()), ("title", linked())]);
+    d.validate().unwrap();
+    let same = record(&d);
+    let mut later = same.clone();
+    later["format_pending"].as_array_mut().unwrap().push(json!("a-change-nobody-knows"));
+    for saved in [same, later] {
+        let read = Drawing::from_value(saved.clone()).unwrap();
+        assert_eq!(read.sheets[0].typed("material"), Some(Typed::Content(&unknown)));
+        assert_eq!(read.sheets[0].typed("title"), Some(Typed::Content(&linked())));
+        assert_eq!(record(&read)[FIELD], saved[FIELD]);
+    }
+}
+
+/// A later release's cell that breaks a rule of this one, a word larger than it takes, is set aside and
+/// written back; the rest opens.
+#[test]
+fn a_later_releases_cell_past_this_ones_limits_is_set_aside() {
+    let d = drawing(&[("material", bold()), ("title", linked())]);
+    let mut later = record(&d);
+    later["format_pending"].as_array_mut().unwrap().push(json!("a-change-nobody-knows"));
+    later[FIELD][0]["content"][0]["runs"][1]["style"]["size_mm"] = json!(400.0);
+    let held = later[FIELD][0].clone();
+    let read = Drawing::from_value(later).unwrap();
+    assert_eq!(read.sheets[0].typed("material"), None);
+    assert_eq!(read.sheets[0].typed("title"), Some(Typed::Content(&linked())));
+    assert!(record(&read)[FIELD].as_array().unwrap().contains(&held));
+}
+
 /// Each broken rule is refused, naming the cell.
 #[test]
 fn a_styled_cell_that_breaks_a_rule_is_refused() {
@@ -202,9 +235,10 @@ fn a_styled_cell_that_breaks_a_rule_is_refused() {
     };
     assert!(refusal("projection", bold()).contains("no text cell `projection`"));
     assert!(refusal("nothing", bold()).contains("no text cell `nothing`"));
-    let unknown = RichContent::plain(&Content(vec![field(Source::Component, "weight")]));
-    let why = refusal("material", unknown);
-    assert!(why.contains("cell `material`") && why.contains("no field `weight`"), "{why}");
+    let mut huge = bold().rich().clone();
+    huge.paragraphs[0].runs[1].style.size_mm = Some(200.0);
+    let why = refusal("material", RichContent::new(huge));
+    assert!(why.contains("cell `material`") && why.contains("text height is 0.5 to 100 mm"), "{why}");
     let long = RichContent::plain(&Content(vec![field(Source::Sheet, "number"), text(&"x".repeat(5000))]));
     assert!(refusal("material", long).contains("4096 bytes"));
     let bell = RichContent::plain(&Content(vec![field(Source::Sheet, "number"), text("a\u{7}")]));

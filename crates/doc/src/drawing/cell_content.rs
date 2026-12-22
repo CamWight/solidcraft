@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use solidcraft_geom::cell::Part;
 use solidcraft_sketch::{LineBreaks, has_script_breaks};
 
+use super::note::CAP_MM;
 use super::rich_content::RichContent;
 use super::{Drawing, Sheet, fields};
 use crate::{DocError, Result};
@@ -92,7 +93,8 @@ impl Sheet {
     }
 
     /// The rules of its styled cells: each a text cell of its block that has no plain text typed over
-    /// it too, its content by the rich text's rules and a cell's own, and each field one its source has.
+    /// it too, its content by [`rules`]. A field whose key this version doesn't know is no broken rule: it
+    /// reads unknown, as a note's does, and saves as it came; the commands take none.
     pub(super) fn check_content(&self) -> Result<()> {
         for (name, content) in &self.title_block_content {
             let refused = |why: String| Err(DocError::Invalid(format!("cell `{name}`: {why}")));
@@ -102,18 +104,24 @@ impl Sheet {
             if self.title_block_overrides.contains_key(name) {
                 return refused("it has text and styled content typed over it".into());
             }
-            if let Err(why) = content.check() {
-                return refused(why);
-            }
-            let parts = content.joined();
-            if let Err(why) = parts.validate() {
-                return refused(why.to_string());
-            }
-            if let Some(why) = fields::unknown_field(&parts) {
+            if let Err(why) = rules(content) {
                 return refused(why);
             }
         }
         Ok(())
+    }
+}
+
+/// What a cell's styled content is held to: the rich text's rules, a cell's own, and each word's text
+/// height a note's ([`CAP_MM`]), in a sentence when one is broken.
+fn rules(content: &RichContent) -> std::result::Result<(), String> {
+    content.check()?;
+    content.joined().validate().map_err(|why| why.to_string())?;
+    let mut sizes = content.rich().paragraphs.iter().flat_map(|p| &p.runs).filter_map(|run| run.style.size_mm);
+    if sizes.all(|size| CAP_MM.contains(&size)) {
+        Ok(())
+    } else {
+        Err(format!("each word's text height is {} to {} mm", CAP_MM.start(), CAP_MM.end()))
     }
 }
 
@@ -133,6 +141,18 @@ pub(super) struct SavedCell {
     pub sheet: u64,
     cell: String,
     content: RichContent,
+}
+
+/// A styled cell a newer build saved, read only when it keeps this build's rules too ([`rules`]): one that
+/// doesn't is set aside whole ([`super::newer`]), and the rest of the drawing opens.
+pub(super) struct Readable(pub(super) SavedCell);
+
+impl<'de> Deserialize<'de> for Readable {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let cell = SavedCell::deserialize(deserializer)?;
+        rules(&cell.content).map_err(serde::de::Error::custom)?;
+        Ok(Readable(cell))
+    }
 }
 
 /// One cell whose plain text breaks inside Japanese and Chinese text, as a file keeps it.
