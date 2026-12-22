@@ -4510,7 +4510,7 @@ fn drawn_parts(sheet: &crate::drawing_scene::SheetScene, added: &Value) -> (Vec<
             Item::Stroke { path, .. } => strokes.push(std::iter::once(path[0].start()).chain(path.iter().map(|seg| seg.end())).collect()),
             Item::Fill { region } => tips.push(region.outer.segs[0].start()),
             Item::Text(text) => origins.push(text.origin),
-            Item::Picture(_) => {}
+            Item::Rule { .. } | Item::Picture(_) => {}
         }
     }
     (strokes, tips, origins)

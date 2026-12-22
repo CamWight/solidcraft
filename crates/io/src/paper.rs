@@ -226,15 +226,6 @@ impl Decimals {
         Grid::new(self.per_mm()).ok_or_else(|| IoError::Invalid(format!("a paper writer has no grid of {} decimals", self.0)))
     }
 
-    /// A file's one ink on white paper, and the colour a PDF starts in.
-    const BLACK: [u8; 3] = [0; 3];
-
-    /// The colour of `item`, in a group of `kind`, on white paper: the colour a person gave its words
-    /// ([`GridItem::ink`]), whatever its lines are drawn in, else its kind of line's in `lines`, else black.
-    fn mark_colour(kind: ObjectKind, item: &GridItem, lines: Option<[[u8; 3]; 4]>) -> [u8; 3] {
-        item.ink().map_or_else(|| lines.map_or(BLACK, |lines| line_role(kind, item.into()).colour(BLACK, lines)), |ink| ink.0)
-    }
-
     /// Grid steps written as millimetres onto `out` ([`push_mm`]).
     fn push(self, out: &mut String, n: i64) {
         push_mm(out, n, self.0);

@@ -2233,7 +2233,7 @@ fn strokes(v: &Value) -> Vec<(Vec<cad_values::Seg2>, bool, f64)> {
     items
         .filter_map(|item| match item {
             Item::Stroke { path, closed, width_mm, .. } => Some((path, closed, width_mm)),
-            Item::Fill { .. } | Item::Text(_) | Item::Picture(_) => None,
+            Item::Fill { .. } | Item::Text(_) | Item::Rule { .. } | Item::Picture(_) => None,
         })
         .collect()
 }
