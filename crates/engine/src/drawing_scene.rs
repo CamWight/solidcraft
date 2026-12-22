@@ -4624,6 +4624,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
     {
         return Ok(last.answer.clone());
     }
+    let read = solidcraft_profile::span("measure", "extract_read");
     // The title block's cells, the sheet's notes, its views' labels and its tables are read and set again only for another
     // sheet, drawing, design, model or lettering (a name or a mass can change them), not for each view drawn.
     let (cells, text, notes, labels, tables, pending) = match last {
@@ -4661,6 +4662,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
     let (stale_dimensions, stale_notes, stale_balloons) = (of(ObjectKind::Dimension), of(ObjectKind::Note), of(ObjectKind::Balloon));
     let waiting_for_fonts = pending || handed_back || !cache.waiting_dimensions(&d, &on, &state, &lettering, revision).is_empty();
     let inputs = cache.inputs(&d, record, &on);
+    drop(read);
     let (scene, views, objects, dimensions, notes_drawn, balloons, table_states, tags, sketches, fills, annotation_failures, centres, generation) =
         match cache.last.take() {
             // Text set while a font was looked for can differ with the same cells and faces.
@@ -4699,6 +4701,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
                 )
             }
             _ => {
+                let _assemble = solidcraft_profile::span("measure", "extract_assemble");
                 // Views and annotations no longer in the drawing are forgotten: each holds a world state.
                 let kept: BTreeSet<u64> = d.views.iter().map(|v| v.id).collect();
                 cache.views.retain(|id, _| kept.contains(id));
@@ -4749,7 +4752,9 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
                 )
             }
         };
+    let pictured = solidcraft_profile::span("measure", "extract_pictures");
     let (pictures, drawing_pictures) = sheet_pictures(s, &d, &on, &state);
+    drop(pictured);
     let answer = SheetView {
         scene,
         generation,
@@ -5029,6 +5034,7 @@ fn next<'a>(s: &mut Session, d: &Arc<Drawing>, on: &'a [(u64, DrawnView, Vec2)],
     if let Some((id, view, _)) = on.iter().find(|(id, view, _)| !s.drawing_scenes.fresh(*id, state, view)) {
         return Some(Next::View(*id, view));
     }
+    let idle = solidcraft_profile::span("measure", "begin_nothing_waiting");
     // No view left to draw: the meshes go, and what a view drawn again can still use stays, within
     // what the sheet keeps.
     if let Some(prepared) = &mut s.drawing_scenes.prepared {
@@ -5036,6 +5042,7 @@ fn next<'a>(s: &mut Session, d: &Arc<Drawing>, on: &'a [(u64, DrawnView, Vec2)],
     }
     s.drawing_scenes.section_prepared.prune(d);
     s.drawing_scenes.keep_within(SHEET_KEPT_BYTES);
+    drop(idle);
     let stale = s.drawing_scenes.stale_dimensions(d, on, state, &Lettering::of(s, d), s.revision);
     if !stale.is_empty() {
         return Some(Next::Dimensions(stale));
@@ -5272,7 +5279,9 @@ pub(crate) mod copy_panics {
 /// request, without cancelling another visible drawing's work.
 pub fn begin(s: &mut Session) -> Option<Job> {
     let _measure = solidcraft_profile::span("measure", "scene_begin");
+    let ready = solidcraft_profile::span("measure", "begin_drawable");
     let (d, on, state) = drawable(s)?;
+    drop(ready);
     match next(s, &d, &on, &state)? {
         Next::View(id, view) => {
             let near = neighbours(&d, id, &s.drawing_scenes.boxes(&on));
@@ -5292,6 +5301,7 @@ fn job_for(s: &mut Session, d: &Arc<Drawing>, id: u64, view: DrawnView, state: A
     let lettering = Lettering::of(s, d);
     let choice = ViewSessions::new(s).choice(&view);
     let placed = choice.is_placed();
+    let copying = solidcraft_profile::span("measure", "begin_copy");
     let (copy, refused, later, shown, base) = if placed {
         (designed(s), None, None, s.drawing_scenes.shown.take(), None)
     } else if choice.evaluates() {
@@ -5303,6 +5313,8 @@ fn job_for(s: &mut Session, d: &Arc<Drawing>, id: u64, view: DrawnView, state: A
             Err(why) => (designed(s), Some(why), None, None, None),
         }
     };
+    drop(copying);
+    let taking = solidcraft_profile::span("measure", "begin_take_prepared");
     // What was prepared of another world state serves this one as far as its bodies are the same
     // ([`PreparedBodies::carry`]). A section view borrows its own per-view cache and leaves the
     // sheet's uncut prepared bodies for other views; a view of another state of the design borrows
@@ -5319,6 +5331,7 @@ fn job_for(s: &mut Session, d: &Arc<Drawing>, id: u64, view: DrawnView, state: A
     } else {
         (None, None)
     };
+    drop(taking);
     let ticket = Ticket { request, drawing: d.id, view: id, resolved: view, state, revision: s.revision, lettering };
     ViewJob { copy, refused, later, placed, base, drawing: d.clone(), ticket, shown, prepared, section_prepared, neighbours }
 }
