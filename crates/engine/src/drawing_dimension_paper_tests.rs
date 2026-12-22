@@ -2022,6 +2022,9 @@ fn a_partly_lost_set_draws_the_rest_as_it_was() {
                 let middle = run_box(number).center();
                 let through = |(a, b): &(Vec2, Vec2)| ((*a + *b) * 0.5).dist(middle) < TEXT_MM * 0.25;
                 assert!(strikes.iter().any(through), "{says}: {} struck: {strikes:?}", number.text);
+                // An ordinate's stays at the end of its own leader, the word past it.
+                let stays = was.iter().any(|run| run.text == number.text && run.origin.dist(number.origin) < 1e-6);
+                assert!(stays || !matches!(kind, DimensionKind::Ordinate { .. }), "{says}: {} moved off its leader", number.text);
             }
             let on = |[x, y]: [f64; 2]| view_at("1:1").to_paper(Vec3::new(x, 0.0, y));
             let (at, want) = (crosses(gone_group), gone.iter().map(|i| on(points[*i])).collect::<Vec<_>>());
