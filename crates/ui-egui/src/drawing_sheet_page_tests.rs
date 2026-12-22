@@ -5909,6 +5909,110 @@ fn an_end_grip_let_go_elsewhere_changes_nothing() {
     }
 }
 
+/// An end picked up, moved about and let go near where it was goes back there (#32542), as does one let go over
+/// a panel lying on the sheet: a hesitant press changes nothing, not even to a line under the panel.
+#[test]
+fn an_end_let_go_where_it_was_or_over_a_panel_changes_nothing() {
+    for way in ["where it was", "over a panel"] {
+        let (mut h, _, _) = plate_dimension_selected();
+        h.frames(2);
+        let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+        let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+        let corner = egui::Pos2::from(on_screen(162.0, 175.0));
+        drag_in_frames(&mut h, from, corner - from, 20);
+        h.frames(20);
+        assert!(crate::scenario::handle_at("dimension_end_1").unwrap().distance(from) > 10.0, "{way}: on its way");
+        let to = if way == "where it was" {
+            from + vec2(3.0, 2.0)
+        } else {
+            // The dimension's own options lie over the sheet.
+            let view = h.app.viewport.rect.unwrap();
+            let grid = (1..40).flat_map(|i| (1..20).map(move |k| view.lerp_inside(vec2(i as f32 / 40.0, k as f32 / 20.0))));
+            grid.rev().find(|p| crate::shell::covered(&h.app, *p)).expect("a panel over the sheet")
+        };
+        h.frame_with(vec![egui::Event::PointerMoved(to)]);
+        h.frames(20);
+        if way == "where it was" {
+            let shown = crate::scenario::handle_at("dimension_end_1").unwrap();
+            assert!(shown.distance(from) < 1.0, "the end is back: {shown:?}, not {from:?}");
+        } else {
+            assert!(crate::shell::covered(&h.app, to), "a panel is there");
+        }
+        release(&mut h, to);
+        settle(&mut h);
+        assert_eq!((h.app.session.undo.len(), h.app.session.doc.to_json()), (undo, original), "{way}");
+    }
+}
+
+/// A lit grip of the selected dimension drags that dimension (#32542), though a smaller thing placed on the
+/// sheet lies under the press too.
+#[test]
+fn a_dimensions_line_grip_drags_it_from_under_a_note() {
+    let (mut h, id, _) = plate_dimension_selected();
+    h.frames(2);
+    let grip = crate::scenario::handle_at("dimension_line").unwrap();
+    let paper = OnScreen::of(&h.app.drawing_workspace.page.cam, h.app.viewport.rect.unwrap()).paper(grip);
+    let note = json!({"anchor": {"sheet": "Sheet 1"}, "at": [paper.x - 2.0, paper.y - 2.0], "content": "N"});
+    h.app.run("drawing.note.add", note).unwrap();
+    settle(&mut h);
+    let sheet = active_sheet(&h.app).unwrap();
+    let objects = drawing_scene::extract(&mut h.app.session, sheet).unwrap().objects;
+    let hit = drawing_scene::hit(&objects, paper, 1.0).unwrap();
+    assert_eq!(hit.kind, ObjectKind::Note, "the note is the smaller one under the grip");
+    select_only(&mut h, id);
+    drag_in_frames(&mut h, grip, vec2(0.0, -40.0), 20);
+    assert_eq!(crate::dim_view::dragged(), Some(crate::dim_view::Dragged::Drawing(id)));
+    release(&mut h, grip + vec2(0.0, -40.0));
+    assert!(matches!(h.app.session.selection.as_slice(), [Sel::Drawing { object, .. }] if *object == id), "still selected");
+}
+
+/// Esc while an end is dragged puts the end back first (#32542), with the sheet's settings open too: they stay
+/// open, and letting go then attaches nothing.
+#[test]
+fn esc_drops_a_dragged_end_before_it_closes_a_panel() {
+    let (mut h, id, _) = plate_dimension_selected();
+    h.app.drawing_workspace.settings_open = true;
+    h.frames(3);
+    select_only(&mut h, id);
+    let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+    let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    let to = egui::Pos2::from(on_screen(162.0, 175.0));
+    drag_in_frames(&mut h, from, to - from, 20);
+    h.step(&json!({"key": "Escape"})).unwrap();
+    assert!(h.app.drawing_workspace.settings_open, "the settings stay open");
+    h.frames(2);
+    assert!(crate::scenario::handle_at("dimension_end_1").unwrap().distance(from) < 1.0, "the end is put back");
+    release(&mut h, to);
+    settle(&mut h);
+    assert_eq!((h.app.session.undo.len(), h.app.session.doc.to_json()), (undo, original), "nothing attached");
+}
+
+/// The wheel still zooms the sheet with an end carried by Re-attach End (#32542), so a corner out of the window
+/// can be reached; the end stays in hand and nothing is sent.
+#[test]
+fn the_wheel_zooms_with_an_end_in_hand() {
+    let (mut h, _, _) = plate_dimension_selected();
+    h.frames(2);
+    h.step(&json!({"click": {"handle": "dimension_end_1"}, "button": "right"})).unwrap();
+    h.frames(3);
+    crate::context_menu::pick(&mut h.app, "Re-attach End").unwrap();
+    let at = egui::Pos2::from(on_screen(140.0, 120.0));
+    h.frame_with(vec![egui::Event::PointerMoved(at)]);
+    h.frames(2);
+    let (undo, before) = (h.app.session.undo.len(), h.app.drawing_workspace.page.scale);
+    h.frame_with(vec![egui::Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 120.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    }]);
+    h.frames(10);
+    assert!(h.app.drawing_workspace.page.scale > before, "{} to {}", before, h.app.drawing_workspace.page.scale);
+    assert!(view_tools::carrying(&h.app), "still in hand");
+    assert_eq!(h.app.session.undo.len(), undo, "nothing sent");
+}
+
 /// A dimension whose end a grip moved is still the same dimension (#32542): its text is edited where it is,
 /// Delete removes it, each is undone by itself, and it is there, measuring the same, after a save and a reopen.
 #[test]

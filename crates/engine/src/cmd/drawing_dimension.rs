@@ -1195,7 +1195,9 @@ fn attached(s: &mut Session, request: &AttachParams) -> Result<Value> {
     answer(s, ATTACH, request.dimension.0)
 }
 
-/// [`attached`] without its answer: the text the dimension then shows.
+/// [`attached`] without its answer: what the end moved then reads, its own number where a typed text hides it.
+/// A chain's point reads the lengths each side of it, a line each, and a set's target its own; a set's origin,
+/// which every one of them measures from, none.
 fn put_onto(s: &mut Session, request: &AttachParams) -> Result<Option<String>> {
     let id = request.dimension.0;
     let unknown = || no_dimension(ATTACH, id);
@@ -1203,7 +1205,17 @@ fn put_onto(s: &mut Session, request: &AttachParams) -> Result<Option<String>> {
     let dimension = copy.dimension(id).ok_or_else(unknown)?.clone();
     let kind = {
         let drawn = crate::drawing_view::drawn_view(s, &copy, dimension.view).ok();
-        let names = Names { s, drawn: drawn.as_ref(), cmd: ATTACH, along: None };
+        // A point where no corner is can be a circle's or an arc's outermost point (#28247), as add names it.
+        let along = match &dimension.kind {
+            DimensionKind::Linear { direction, .. }
+            | DimensionKind::Chain { direction, .. }
+            | DimensionKind::Baseline { direction, .. }
+            | DimensionKind::Ordinate { direction, .. } => {
+                copy.resolve_view(dimension.view).ok().and_then(|resolved| along_view(&resolved.basis, *direction))
+            }
+            _ => None,
+        };
+        let names = Names { s, drawn: drawn.as_ref(), cmd: ATTACH, along };
         attached_kind(s, &copy, &dimension, request.slot, &request.pick, &names)?
     };
     check_drawn(s, &copy, dimension.view, kind.references(), ATTACH)?;
@@ -1223,7 +1235,17 @@ fn put_onto(s: &mut Session, request: &AttachParams) -> Result<Option<String>> {
         *d = copy;
         Ok(())
     })?;
-    Ok(read.into_iter().next().and_then(|resolved| resolved.text))
+    let Some(resolved) = read.into_iter().next() else { return Ok(None) };
+    let of = |k: usize| resolved.members.get(k).map(|member| member.text.clone());
+    Ok(match (&dimension.kind, request.slot) {
+        (DimensionKind::Chain { .. }, SlotParam::Point(k)) => {
+            let sides: Vec<String> = [k.checked_sub(1), Some(k)].into_iter().flatten().filter_map(of).collect();
+            Some(sides.join("\n"))
+        }
+        (DimensionKind::Baseline { .. } | DimensionKind::Ordinate { .. }, SlotParam::Point(k)) => of(k),
+        _ if dimension.override_text.is_some() => resolved.number,
+        _ => resolved.text,
+    })
 }
 
 /// `dimension`'s kind with the reference `slot_param` names put onto `pick`, named as add names a
@@ -1241,6 +1263,9 @@ fn attached_kind(
     if matches!(dimension.kind, DimensionKind::Length { .. }) && matches!(slot_param, SlotParam::A | SlotParam::B) {
         let AttachPickParam::Corner(corner) = pick else { return Err(bad(ATTACH, "a length's ends `a` and `b` take {corner: …}")) };
         return length_to_linear(s, d, dimension, slot_param == SlotParam::A, corner, names);
+    }
+    if let AttachPickParam::Outline { face, at_mm } = pick {
+        return onto_outline(s, d, dimension, slot_param, face, Vec2::from(*at_mm), names);
     }
     let mut kind = dimension.kind.clone();
     match (slot_as(&mut kind, slot_param, ATTACH)?, pick) {
@@ -1266,6 +1291,9 @@ fn attached_kind(
 /// aligned, projected length along the line its view showed; any other direction and reading as they
 /// were. Refused when the length's edge isn't found, or the end it keeps isn't a corner (as a round
 /// edge's line seen edge-on ends).
+///
+/// Given the corner that end is on already, it stays a length: the same number now, but one that would go on
+/// measuring today's way after the edge turned.
 fn length_to_linear(s: &Session, d: &Drawing, dimension: &Dimension, first: bool, corner: &CornerParam, names: &Names) -> Result<DimensionKind> {
     let DimensionKind::Length { edge, direction, reading } = &dimension.kind else {
         return Err(bad(ATTACH, "only a length's ends are `a` and `b` here"));
@@ -1274,8 +1302,13 @@ fn length_to_linear(s: &Session, d: &Drawing, dimension: &Dimension, first: bool
     let read = s.doc.resolve_dimensions(&s.model, d, &[dimension.id]).map_err(|e| bad(ATTACH, e.to_string()))?;
     let ends = read.first().and_then(|r| Some([*r.points.first()?, *r.points.get(1)?]));
     let [start, end] = ends.ok_or_else(|| bad(ATTACH, "this length's edge isn't found: repair it, then move its ends"))?;
-    let kept = names.corner(&CornerParam { pick: CornerPick::Point(if first { end } else { start }), path: edge.path.clone() })?;
+    let at = |p: Vec3| names.corner(&CornerParam { pick: CornerPick::Point(p), path: edge.path.clone() });
+    let (own, other) = if first { (start, end) } else { (end, start) };
     let moved = names.corner(corner)?;
+    if at(own).is_ok_and(|own| own == moved) {
+        return Ok(dimension.kind.clone());
+    }
+    let kept = at(other)?;
     let direction = match (direction, reading) {
         (LinearDirection::Aligned, Reading::Projected) => {
             let basis = d.resolve_view(dimension.view).map_err(|why| bad(ATTACH, why.to_string()))?.basis;
@@ -1285,6 +1318,43 @@ fn length_to_linear(s: &Session, d: &Drawing, dimension: &Dimension, first: bool
     };
     let (a, b) = if first { (moved, kept) } else { (kept, moved) };
     Ok(DimensionKind::Linear { a, b, direction, reading: *reading })
+}
+
+/// A distance between silhouettes with the end `slot` names put onto the outline of `face` its view draws at
+/// `at_mm`, a point of the sheet. Near and far are each read towards the other cylinder, so both ends' sides
+/// are read again, or the end that stays would jump across its cylinder as the other one passes it.
+fn onto_outline(
+    s: &Session,
+    d: &Drawing,
+    dimension: &Dimension,
+    slot: SlotParam,
+    face: &FaceParam,
+    at_mm: Vec2,
+    names: &Names,
+) -> Result<DimensionKind> {
+    let (DimensionKind::Silhouettes { a, b, direction }, SlotParam::A | SlotParam::B) = (&dimension.kind, slot) else {
+        return Err(bad(ATTACH, "an `outline` is for the ends `a` and `b` of a distance between silhouettes"));
+    };
+    let gone = |what: &str| bad(ATTACH, format!("the outline of the end {what} isn't found in this view: repair it, then move its ends"));
+    let first = slot == SlotParam::A;
+    let basis = d.resolve_view(dimension.view).map_err(|why| bad(ATTACH, why.to_string()))?.basis;
+    let on = crate::drawing_view::view_on_sheet(s, d, dimension.view, true, ATTACH).map_err(|why| bad(ATTACH, why))?;
+    let mut sessions = crate::drawing_view::ViewSessions::new(s);
+    let read = sessions
+        .read_on(d, &[(dimension.id, dimension.view)], solidcraft_doc::Document::resolve_dimensions)
+        .map_err(|why| bad(ATTACH, why.to_string()))?;
+    // Its points are the two ends of `a`'s outline, then of `b`'s.
+    let kept_at = read.first().and_then(|r| r.points.get(if first { 2 } else { 0 })).copied().ok_or_else(|| gone("kept"))?;
+    let kept_face = if first { &b.face } else { &a.face };
+    let moved_face = names.face(face)?;
+    let from = sessions.of_view(d, dimension.view);
+    let kept = cylinder_outline(from, kept_face, &basis, &on, on.centre + on.frame.to_paper(kept_at)).ok_or_else(|| gone("kept"))?;
+    let moved = cylinder_outline(from, &moved_face, &basis, &on, at_mm).ok_or_else(|| gone("moved"))?;
+    let (at_a, at_b) = if first { (moved, kept) } else { (kept, moved) };
+    let [side_a, side_b] = at_a.sides(&at_b).ok_or_else(|| bad(ATTACH, "the two outlines are on one axis, so there is no distance between them"))?;
+    let (face_a, face_b) = if first { (moved_face, kept_face.clone()) } else { (kept_face.clone(), moved_face) };
+    let (a, b) = (Silhouette { face: face_a, side: side_a }, Silhouette { face: face_b, side: side_b });
+    s.doc.silhouettes_kind(&s.model, a, b, Some(*direction)).map_err(|why| bad(ATTACH, why.to_string()))
 }
 
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2461,6 +2531,9 @@ pub fn attach_target_on(
             whole(json!({"face": named(face.ok_or(NoAttach::FlatFace)?)}))
         }
         (Slot::Face(_), true) if flat => Err(NoAttach::FlatFace),
+        (Slot::Face(_), true) if matches!(found.kind, DimensionKind::Silhouettes { .. }) => {
+            whole(json!({"outline": {"face": named(line.index), "at_mm": [line.at_mm.x, line.at_mm.y]}}))
+        }
         (Slot::Face(_) | Slot::Arm(AngleArm::Axis(_)), true) => whole(json!({"face": named(line.index)})),
         (Slot::Face(_) | Slot::Arm(AngleArm::Axis(_)), false) => Err(NoAttach::Outline),
         (Slot::Centre(_), _) => Err(NoAttach::Gone),

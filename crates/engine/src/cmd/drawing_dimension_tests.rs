@@ -8194,6 +8194,98 @@ fn attach_turns_a_length_into_a_linear_along_its_old_direction() {
     assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["record"], length["record"], "undone, the length again");
 }
 
+/// #32542: an end of a length put back on the corner it is on leaves it a length, with nothing to undo. A
+/// linear dimension along the edge's way today would read the same now and wrong once the edge turned.
+#[test]
+fn a_length_whose_end_goes_back_on_its_own_corner_stays_a_length() {
+    let (mut s, view) = drawn_from_the_front(step());
+    let length = add(&mut s, view, json!({"length": {"edge": [60, 0, 30]}}));
+    let (id, steps) = (length["dimension"].clone(), s.undo.len());
+    for (slot, x) in [("a", 202.0), ("b", 202.0), ("a", 238.0), ("b", 238.0)] {
+        // Its ends are at x 200 and 240 on the sheet: each slot is on one of them, and refused on the other.
+        let pick = dropped(&mut s, &id, json!(slot), Vec2::new(x, 150.0)).unwrap().pick;
+        let _ = s.execute(ATTACH, &json!({"dimension": id, "slot": slot, "pick": pick}));
+        assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["record"], length["record"], "{slot} at {x}");
+        assert_eq!(s.undo.len(), steps, "{slot} at {x}: no undo step");
+    }
+}
+
+/// #32542: an end can go onto a circle's outermost point along the dimension (#28247), as add puts it there,
+/// so one on it already can be named again: 14 up to the top of the Ø8 hole round (50, 10), not 10 to its centre.
+#[test]
+fn an_end_attaches_onto_a_circles_outermost_point() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    let hole = json!({"radius": 4, "height": 42, "base": [50, -1, 10], "axis": "Y", "operation": "cut", "targets": ["Box"]});
+    run(&mut s, "solid.cylinder", hole);
+    let (mut s, view) = drawn_from_the_front(s);
+    let to = |b: Value| json!({"linear": {"a": [0, 0, 0], "b": b, "direction": "vertical"}});
+    let top = add(&mut s, view, to(json!([50, 0, 14])));
+    reads(&top, 14.0, "14.00");
+    let other = add(&mut s, view, to(json!([80, 0, 30])));
+    let moved = run(&mut s, ATTACH, json!({"dimension": other["dimension"], "slot": "b", "pick": {"corner": [50, 0, 14]}}));
+    reads(&moved, 14.0, "14.00");
+    assert_eq!(moved["record"]["kind"], top["record"]["kind"]);
+}
+
+/// #32542: an end of a distance between two shafts' outlines goes onto the outline it is dropped on, the near
+/// or the far one of that shaft, and the end that stays keeps its own outline, also when the other one passes
+/// it. Three shafts along X, one above the other: Ø6 round z 25, Ø10 round z 15 and Ø4 round z 5.
+#[test]
+fn an_end_dropped_on_a_shafts_outline_measures_to_that_outline() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    for (radius, z) in [(3, 25), (5, 15), (2, 5)] {
+        let boss = json!({"radius": radius, "height": 20, "base": [80, 20, z], "axis": "X", "operation": "join", "targets": ["Box"]});
+        run(&mut s, "solid.cylinder", boss);
+    }
+    let (mut s, view) = drawn_from_the_front(s);
+    // Each 30° round from its shaft's top, away from where its two half faces meet.
+    let on = |r: f64, z: f64| json!([90.0, 20.0 + r * 30f64.to_radians().det_sin(), z + r * 30f64.to_radians().det_cos()]);
+    let (top, middle) = (on(3.0, 25.0), on(5.0, 15.0));
+    let near = |a: &Value, b: &Value| json!({"silhouettes": {"a": {"face": a, "side": "near"}, "b": {"face": b, "side": "near"}}});
+    let sheet_at = |s: &Session, z: f64| {
+        let on = crate::drawing_view::view_on_sheet(s, s.drawing("test").unwrap(), view, true, ATTACH).unwrap();
+        on.centre + on.frame.to_paper(Vec3::new(90.0, 20.0, z))
+    };
+    // `a` stays on the top shaft's lower outline (z 22), or on the middle one's upper (z 20), which the end passes.
+    for (a, b, stays, slot) in [(&top, &middle, 22.0, "b"), (&middle, &top, 20.0, "b"), (&top, &middle, 20.0, "a")] {
+        for z in [7.0, 3.0] {
+            let added = add(&mut s, view, near(a, b));
+            reads(&added, 2.0, "2.00");
+            let id = added["dimension"].clone();
+            let at = sheet_at(&s, z);
+            let params = json!({"dimension": id, "slot": slot, "pick": dropped(&mut s, &id, json!(slot), at).unwrap().pick});
+            let shown = preview_attach(&s, &params).unwrap();
+            let moved = run(&mut s, ATTACH, params);
+            reads(&moved, stays - z, &format!("{:.2}", stays - z));
+            assert_eq!(shown["text"], moved["text"], "{slot} onto z {z}");
+        }
+    }
+    let linear = add(&mut s, view, json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 0]}}))["dimension"].clone();
+    let e = s.execute(ATTACH, &json!({"dimension": linear, "slot": "a", "pick": {"outline": {"face": top, "at_mm": [0, 0]}}}));
+    assert!(e.is_err_and(|e| e.to_string().contains("between silhouettes")), "a corner takes no outline");
+}
+
+/// #32542: what an end dragged would read is its own number: a chain's point the lengths each side of it, a
+/// set's target its own, and a dimension with a text typed over its number that number.
+#[test]
+fn a_dragged_end_reads_the_numbers_it_changes() {
+    let (mut s, view) = drawn_from_the_front(step());
+    // The middle of the base's top edge, 60 along.
+    let middle = Vec2::new(222.0, 150.0);
+    let points = json!([[0, 0, 0], [40, 0, 30], [80, 0, 0]]);
+    let chain = add(&mut s, view, json!({"chain": {"points": points, "direction": "horizontal"}}))["dimension"].clone();
+    let targets = json!([[40, 0, 30], [80, 0, 0]]);
+    let set = add(&mut s, view, json!({"baseline": {"origin": [0, 0, 0], "targets": targets, "direction": "horizontal"}}))["dimension"].clone();
+    let typed = add(&mut s, view, json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 0], "direction": "horizontal"}}))["dimension"].clone();
+    edit(&mut s, &typed, json!({"override_text": "SEE NOTE"}));
+    for (id, slot, want) in [(&chain, json!(1), "60.00\n20.00"), (&set, json!(0), "60.00"), (&typed, json!("b"), "60.00")] {
+        let pick = dropped(&mut s, id, slot.clone(), middle).unwrap().pick;
+        assert_eq!(preview_attach(&s, &json!({"dimension": id, "slot": slot, "pick": pick})).unwrap()["text"], want);
+    }
+}
+
 /// A dry run of attach answers what the attach made next answers, and changes nothing: not the
 /// drawing, its undo steps or whether it needs saving. The box's bottom corners, the right one moved to
 /// the top right corner: 85.44 aligned.

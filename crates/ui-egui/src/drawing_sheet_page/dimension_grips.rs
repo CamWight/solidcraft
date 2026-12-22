@@ -316,7 +316,18 @@ impl GripSet for Dimension {
     /// The line under the end, looked up again once the pointer moved a pixel; and what the dimension
     /// would read there, worked out once, when the pointer rests.
     fn aim(&mut self, app: &mut SolveApp, ctx: &egui::Context, at: OnScreen, before: &Dimension) {
-        let Some((end, pointer)) = self.dragged.as_ref().map(|drag| (drag.end, drag.pointer)) else { return };
+        let Some((end, was, pointer)) = self.dragged.as_ref().map(|drag| (drag.end, drag.was, drag.pointer)) else { return };
+        // Near where it was taken hold of it is back there: a hesitant press changes nothing.
+        if pointer.dist(was) * at.scale <= HOVER_BAND {
+            if let Some((_, place)) = self.ends.get_mut(end) {
+                *place = was;
+            }
+            return;
+        }
+        // Over a panel, the line hidden under it is nothing to go onto.
+        if crate::shell::covered(app, at.screen(pointer)) {
+            return;
+        }
         let Some(slot) = self.ends.get(end).map(|(slot, _)| slot.clone()) else { return };
         let Some(sheet) = super::active_sheet(app) else { return };
         let Some((view, line)) = edge_pick::hovered(app, at, sheet, pointer, HOVER_BAND / at.scale, true) else { return };
@@ -351,7 +362,7 @@ impl GripSet for Dimension {
         }
     }
 
-    /// Let go over nothing drawn, the end goes back where it was.
+    /// Let go over nothing drawn, over a panel or where it was, the end goes back.
     fn changed(&self, _: &Dimension) -> bool {
         self.dragged.as_ref().is_some_and(|drag| drag.over.is_some())
     }

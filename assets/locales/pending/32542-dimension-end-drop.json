@@ -52,9 +52,9 @@
     "ui.drawing_dimension.drop_outline": "הקצה הזה מתחבר לקו המתאר של פאה מעוגלת",
     "ui.drawing_dimension.drop_point": "הקצה הזה מתחבר לפינה, לנקודת אמצע או למרכז של מעגל",
     "ui.drawing_dimension.reattach_end": "חיבור הקצה מחדש",
-    "ui.drawing_dimension.reattach_hint": "לחצו על הפינה, הקצה או הפאה שאליהם יחובר הקצה הזה. Esc מחזיר אותו",
+    "ui.drawing_dimension.reattach_hint": "לחצו על הפינה, השפה או הפאה שאליהם יחובר הקצה הזה. Esc מחזיר אותו",
     "ui.drawing_dimension.tip_arrow": "לחצו לחיצה כפולה כדי לשנות את ראש החץ הזה",
-    "ui.drawing_dimension.tip_end": "גררו אל פינה, קצה או פאה אחרים. לחצו לחיצה ימנית כדי לעשות זאת בלחיצה",
+    "ui.drawing_dimension.tip_end": "גררו אל פינה, שפה או פאה אחרת. לחצו לחיצה ימנית כדי לעשות זאת בלחיצה",
     "ui.drawing_dimension.tip_line": "גררו כדי להזיז את קו המידה",
     "ui.drawing_dimension.tip_text": "גררו כדי להזיז את הטקסט. לחצו לחיצה כפולה כדי לערוך אותו"
   },

@@ -253,6 +253,11 @@ pub(super) fn carrying(app: &SolveApp) -> bool {
     app.drawing_workspace.page.view_tools.grip.as_ref().is_some_and(grips::Live::carried)
 }
 
+/// Puts a grip dragged, or an end carried, back where it was, with nothing sent. Whether there was one.
+pub(super) fn drop_grip(app: &mut SolveApp) -> bool {
+    app.drawing_workspace.page.view_tools.grip.take().is_some()
+}
+
 /// Puts an end carried back where it was, with nothing sent. Whether there was one.
 pub(super) fn drop_carried(app: &mut SolveApp) -> bool {
     app.drawing_workspace.page.view_tools.grip.take_if(|grip| grip.carried()).is_some()
@@ -589,6 +594,11 @@ impl Canvas<'_> {
         }
         // Inside a selected detail's region, on no handle, a note or dimension placed there is still the drag's.
         let placed_under = self.response.drag_started_by(PointerButton::Primary) && self.placed_annotation(app);
+        // A lit grip of the dimension selected drags that dimension, whatever else is placed there.
+        let own = (!tool && self.response.drag_started_by(PointerButton::Primary))
+            .then(|| ui.input(|input| input.pointer.press_origin()))
+            .flatten()
+            .and_then(|screen| grips::own_drag_at(app, self.at, self.sheet(), screen));
         // An end carried from the right-click menu: the next click is its drop, and a tool puts it down.
         let carried = state.grip.as_ref().is_some_and(grips::Live::carried);
         if placing && (!tool || carried) {
@@ -607,6 +617,7 @@ impl Canvas<'_> {
             state.grip = Some(live);
         } else if !navigating
             && !tool
+            && own.is_none()
             && self.response.drag_started_by(PointerButton::Primary)
             && let Some((hit, pointer)) = placed_origin(app, self.response, self.at, self.objects)
             && super::detail_region::is_outline(self.objects, &hit, pointer, HOVER_BAND / self.at.scale)
@@ -637,7 +648,8 @@ impl Canvas<'_> {
             self.begin_preview(app, items, pointer);
         } else if !navigating
             && self.response.drag_started_by(PointerButton::Primary)
-            && let Some((hit, pointer)) = placed_origin(app, self.response, self.at, self.objects)
+            && let Some((under, pointer)) = placed_origin(app, self.response, self.at, self.objects)
+            && let hit = own.map_or(under, |object| drawing_scene::Hit { object, kind: ObjectKind::Dimension, ..under })
             // With the tool in hand only a dimension's text is the dimension's: the rest is the tool's to pick.
             && (!tool || hit.kind != ObjectKind::Dimension || over_text(app, hit.object, pointer, HOVER_BAND / self.at.scale))
         {

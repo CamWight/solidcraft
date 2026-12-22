@@ -108,7 +108,8 @@ fn tolerance_contract_accepts_three_shapes_and_refuses_bad_ones() {
 }
 
 /// Attach takes a dimension, a slot, a pick and `dry_run`. Its pick is one of three kinds, each as
-/// add takes it with its own path; none, two kinds, another word and a bare point are refused.
+/// add takes it with its own path, or a face's outline at a point of the sheet; none, two kinds, another
+/// word, a bare point and an outline with no point are refused.
 #[test]
 fn attach_params_have_a_schema() {
     use super::{AttachParams, AttachPickParam};
@@ -117,7 +118,12 @@ fn attach_params_have_a_schema() {
     assert!(matches!(read(json!({"corner": {"point": [0, 0, 0], "path": [7]}})), Ok(AttachPickParam::Corner(c)) if c.path == [7]));
     assert!(matches!(read(json!({"edge": [1, 2, 3]})), Ok(AttachPickParam::Edge(e)) if e.path.is_empty()));
     assert!(matches!(read(json!({"face": {"body": "Box", "index": 2, "path": [3]}})), Ok(AttachPickParam::Face(f)) if f.path == [3]));
+    let outline = read(json!({"outline": {"face": {"body": "Box", "index": 2, "path": [3]}, "at_mm": [4, 5.5]}}));
+    assert!(matches!(outline, Ok(AttachPickParam::Outline { face, at_mm: [4.0, 5.5] }) if face.path == [3]));
     for v in [json!({}), json!({"edge": [0, 0, 0], "face": [0, 0, 0]}), json!({"vertex": [0, 0, 0]}), json!([0, 0, 0])] {
+        assert!(read(v.clone()).is_err_and(|e| e.contains("a pick is")), "{v}: {:?}", read(v.clone()));
+    }
+    for v in [json!({"outline": {"face": [0, 0, 0]}}), json!({"outline": {"face": [0, 0, 0], "at_mm": [1]}}), json!({"outline": [0, 0, 0]})] {
         assert!(read(v.clone()).is_err_and(|e| e.contains("a pick is")), "{v}: {:?}", read(v.clone()));
     }
 }
