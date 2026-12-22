@@ -382,15 +382,29 @@ fn a_lists_text_stands_clear_of_its_widest_marker() {
 }
 
 /// The font a note's Chinese characters take is the whole note's, whichever line or word is styled: kana
-/// anywhere makes them Japanese.
+/// anywhere makes them Japanese. With a font of each kind to choose from, under the names the search knows.
 #[test]
 fn styling_a_word_changes_no_other_lines_font() {
+    let folder = std::env::temp_dir().join(format!("solidcraft-rich-han-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let gothic = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts/biz-udp-gothic/BIZUDPGothic-Regular.ttf");
+    let mut bytes = std::fs::read(gothic).unwrap();
+    std::fs::write(folder.join("meiryo.ttc"), &bytes).unwrap();
+    bytes.extend([0; 4]); // another file, so another font on paper
+    std::fs::write(folder.join("msyh.ttc"), &bytes).unwrap();
+    let dirs = [folder.clone()];
     let (first, second) = ("\u{7a74}\u{5f84}\u{306f}", "\u{6750}\u{6599}");
+    let font = |rich: &Rich<String>| {
+        let lines = paper_rich_lines_in(&dirs, rich, None, "", 5.0, None, &TextStyle::default()).unwrap();
+        lines.set(Vec2::ZERO, 0.0).unwrap().unwrap().runs.iter().find(|r| r.text == second).unwrap().font
+    };
     let plain = Rich::plain(&format!("{first}\n{second}"));
     let mut styled = plain.clone();
     styled.paragraphs[0].runs[0].style.underline = true;
-    let font = |rich: &Rich<String>| rich_set(rich, None, None, &TextStyle::default()).runs.iter().find(|r| r.text == second).unwrap().font;
-    assert_eq!(font(&plain), font(&styled));
+    let (as_plain, as_styled, alone) = (font(&plain), font(&styled), font(&Rich::plain(second)));
+    let _ = std::fs::remove_dir_all(&folder);
+    assert_ne!(as_plain, alone, "with no kana the characters are Chinese, in the other font");
+    assert_eq!(as_plain, as_styled);
 }
 
 /// `text` with its characters in `red` coloured, which changes no letter's shape or size.
