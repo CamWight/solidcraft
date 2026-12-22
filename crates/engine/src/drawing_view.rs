@@ -1435,7 +1435,7 @@ pub fn outside(s: &Session, drawing: &Drawing, views: &[u64], cmd: &str) -> Resu
         let record = drawing.view(id).ok_or_else(|| bad(cmd, format!("no view {}", ids::encode(id))))?;
         let view = drawn_view(s, drawing, id).map_err(|e| bad(cmd, e.to_string()))?;
         let centre = drawing.view_centre(id).map_err(|e| bad(cmd, e.to_string()))?;
-        let room = Room::on(sheet(drawing, record.sheet, cmd)?, cmd)?;
+        let room = Room::on(paper(drawing, record.sheet, cmd)?.as_ref(), cmd)?;
         let measure = match crate::drawing_scene::kept_measure(s, &sessions, drawing, id, &view) {
             Some(measure) => measure,
             None if room_for_any_cut(&mut sessions, &view, centre, &room, cmd) => continue,
@@ -1489,6 +1489,11 @@ fn box_on(bounds: &Aabb3, plane: &Plane) -> Aabb2 {
 /// Sheet `id` of `drawing`.
 pub fn sheet<'a>(drawing: &'a Drawing, id: u64, cmd: &str) -> Result<&'a Sheet> {
     drawing.sheets.iter().find(|s| s.id == id).map(|s| &**s).ok_or_else(|| bad(cmd, format!("no sheet {}", ids::encode(id))))
+}
+
+/// The sheet's drawing context with its drafting border resolved for layout.
+pub(crate) fn paper<'a>(drawing: &'a Drawing, id: u64, cmd: &str) -> Result<std::borrow::Cow<'a, Sheet>> {
+    drawing.resolved_sheet(sheet(drawing, id, cmd)?).map_err(|error| bad(cmd, error.to_string()))
 }
 
 /// Where a sheet's views belong: inside `space` and off `block`. One rule for the views [`outside`]
