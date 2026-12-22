@@ -731,7 +731,7 @@ fn right_click_opens_the_shared_menu_on_what_is_under_the_pointer() {
     h.frames(3);
     assert_eq!(picked(&h), [dimension], "the right-click selects the dimension under it");
     let rows = labels(&h);
-    assert_eq!(&rows[..2], ["Edit Text", "Delete"], "{rows:?}");
+    assert_eq!(&rows[..3], ["Edit Text", "Line ends", "Delete"], "{rows:?}");
     for row in ["Base View", "Dimension", "Center Mark", "Center Line", "Note", "Undo", "Redo"] {
         assert!(rows.iter().any(|label| label == row), "{row} is offered: {rows:?}");
     }
@@ -5203,6 +5203,29 @@ fn double_clicking_an_arrowhead_sets_that_ends_style_alone() {
         h.step(&json!({"key": "Escape"})).unwrap();
         settle(&mut h);
         assert_eq!((ends(&h, id), h.app.session.undo.len()), ((None, None), undo + 2), "{arrow}: Esc");
+    }
+}
+
+/// A dimension's right-click menu lists the styles of each end its lines have, between Edit Text and
+/// Delete (#32542). A pick changes that end alone, in one undo step.
+#[test]
+fn a_dimensions_menu_sets_the_style_of_either_end() {
+    use solidcraft_engine::geom::paper::annotate::EndStyle;
+    let (mut h, id, _) = plate_dimension_selected();
+    let rows = |h: &Harness| crate::context_menu::entries(&h.app, &crate::context_menu::Target::Viewport);
+    let labels: Vec<String> = rows(&h).into_iter().take(3).map(|row| row.label).collect();
+    assert_eq!(labels, ["Edit Text", "Line ends", "Delete"]);
+    for (end, after) in [(0, (Some(EndStyle::Dot), None)), (1, (Some(EndStyle::Dot), Some(EndStyle::Dot)))] {
+        let undo = h.app.session.undo.len();
+        let dots: Vec<_> = rows(&h).into_iter().filter(|row| row.label == "Dot").collect();
+        assert_eq!(dots.len(), 2, "one for each end");
+        assert_eq!(dots[end].checked, Some(false));
+        crate::context_menu::run_item(&mut h.app, &dots[end], egui::Pos2::ZERO);
+        settle(&mut h);
+        let d = h.app.session.drawing("drawing.inspect").unwrap().dimension(id).unwrap();
+        assert_eq!((d.first_end, d.second_end), after, "end {end}");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "end {end}: one undo step");
+        assert_eq!(rows(&h).into_iter().filter(|row| row.label == "Dot" && row.checked == Some(true)).count(), end + 1);
     }
 }
 

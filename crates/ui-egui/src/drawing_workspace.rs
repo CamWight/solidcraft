@@ -1262,6 +1262,12 @@ pub(crate) fn open_end_styles(app: &mut SolveApp, dimension: u64, end: usize, at
     true
 }
 
+/// The styles of every end `dimension`'s lines have, each end under its own heading, as the sheet's
+/// right-click menu lists them. Empty for a dimension whose lines end in nothing.
+pub(crate) fn line_end_items(drawing: &solidcraft_engine::doc::drawing::Drawing, dimension: u64) -> Vec<ui_kit::Item> {
+    (0..2).flat_map(|end| panels::end_style_items(drawing, dimension, end)).collect()
+}
+
 /// The sheet menu's Move up and Move down: entry id, label, why it is off at that end, and the
 /// step to the neighbour the sheet swaps with.
 const SHEET_MOVES: [(&str, &str, &str, isize); 2] = [
