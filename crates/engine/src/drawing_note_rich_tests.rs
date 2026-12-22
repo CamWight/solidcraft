@@ -183,7 +183,7 @@ fn a_bold_run_is_drawn_whatever_the_font_has() {
     for italic in [false, true] {
         let on = of(RunStyle { bold: true, italic, ..RunStyle::default() });
         assert_eq!(on.why, None);
-        let run = |on: &NoteOnPaper| runs(&on.group).into_iter().find(|run| run.text.contains("stock")).cloned().unwrap();
+        let run = |on: &OnPaper| runs(&on.group).into_iter().find(|run| run.text.contains("stock")).cloned().unwrap();
         assert_ne!(run(&on).font, run(&plain).font, "drawn thicker, in a font of its own");
         assert_eq!(run(&on).slant > 0.0, italic);
         assert_eq!(on.layout.lines, plain.layout.lines, "its leaders stay");

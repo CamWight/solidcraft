@@ -582,7 +582,7 @@ fn drawing_canvas_places_and_moves_views_and_notes_outside_the_sheet() {
     let drawing = &read.drawings[0];
     assert!(drawing.view_centre(view).unwrap().x < -70.0);
     assert!(Vec2::from(drawing.notes.by_id(note).unwrap().at).x > 450.0);
-    assert_eq!(drawing.notes[0].content.0, [solidcraft_engine::geom::cell::Part::Text("CHECK".into())]);
+    assert_eq!(drawing.notes[0].content.joined().0, [solidcraft_engine::geom::cell::Part::Text("CHECK".into())]);
 }
 
 #[test]
