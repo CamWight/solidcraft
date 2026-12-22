@@ -2,7 +2,8 @@
 //! origin, placed in one go as one dimension. The first click picks the origin, each next one a
 //! target, on one view: the centre of a round edge, also seen edge-on, or the end of a straight edge
 //! nearest the click ([`drawing_picked_corner`]). A point picked again is refused, and so is a target
-//! past the engine's [`MAX_SET_TARGETS`], a line with no such point and a line of another view.
+//! past the engine's [`MAX_SET_TARGETS`], a line with no such point, a line of another view and any line
+//! of a view a set can't be placed on, a broken one: so the first click says why, not the last.
 //!
 //! From the first target on, the set follows the pointer as the placed one will be, laid out by
 //! `drawing.dimension.add` itself (the Dimension tool's [`laid_out`]): its line passes through the
@@ -263,7 +264,7 @@ pub(crate) fn place_preview(app: &mut SolveApp) -> bool {
 
 /// What a click at `point` on `sheet` picks for a set on view `of` (none: on whichever it lands): the
 /// view, its turn and the point. None on empty paper; an error, in words, on a line with no point to
-/// measure or of another view.
+/// measure, of another view, or of a view that can't hold a set.
 fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Option<u64>) -> Option<Result<(u64, Turn, Point), String>> {
     let no_point = || tr!("ui.drawing_set_tool.no_point").to_owned();
     let (view, picked) = match pick(app, sheet, point, band, true) {
@@ -274,12 +275,16 @@ fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Opt
     if of.is_some_and(|of| of != view) {
         return Some(Err(tr!("ui.drawing_set_tool.other_view").to_owned()));
     }
+    if let Some(Err(why)) = app.session.drawing(COMMAND).ok().map(|d| d.check_set_view(view)) {
+        return Some(Err(crate::i18n::tr_diagnostic(&why.to_string())));
+    }
     Some(point_of(app, view, &picked, point).map(|new| (view, picked.turn, new)).ok_or_else(no_point))
 }
 
 /// A click at `point` on the paper of `sheet`, whose objects are `objects`: on a line of a view, that
 /// line's point goes into the set; on empty paper the set is placed there. A line with no point to
-/// measure, or of another view than the set's, does neither and the status bar says so.
+/// measure, of another view than the set's or of one that can't hold a set does neither, and the status
+/// bar says so.
 fn click(app: &mut SolveApp, draft: &mut Option<Draft>, sheet: u64, point: Vec2, band: f64, kind: SetKind, objects: &[SheetObject]) {
     let (view, turn, new) = match clicked_point(app, sheet, point, band, draft.as_ref().map(|d| d.view)) {
         Some(Ok(picked)) => picked,

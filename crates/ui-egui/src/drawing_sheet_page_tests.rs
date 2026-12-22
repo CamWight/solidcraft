@@ -2011,6 +2011,31 @@ fn move_on_paper(h: &mut Harness, x: f32, y: f32) {
     h.frames(1);
 }
 
+/// A broken view can't hold a set (#33833): the first click on it says why and picks nothing, for both
+/// tools, and the tool stays in hand, so the same set can start on a whole view at once.
+#[test]
+fn a_set_tool_refuses_a_broken_view_at_the_first_click() {
+    use crate::drawing_workspace::dimension_set::counts;
+    for command in ["drawing.dimension.ordinate", "drawing.dimension.baseline"] {
+        let mut h = holes_in_a_row(command);
+        // The same front view again, 100 mm below, with the plate's middle taken out.
+        let made = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 80]})).unwrap();
+        let breaks = json!([{"start": 35, "end": 65, "gap_mm": 5}]);
+        h.app.run("drawing.view.break", json!({"view": made["view"], "angle_rad": -std::f64::consts::FRAC_PI_2, "breaks": breaks})).unwrap();
+        settle(&mut h);
+        let before = dimension_ids(&h);
+        h.app.status = None;
+        // Its bottom edge, left of the break.
+        click_paper(&mut h, 127.0, 75.0);
+        assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 0), "{command}: nothing is picked");
+        let (text, _, error) = h.app.status.clone().expect("the status bar says why");
+        assert!(error && text.contains("baseline or ordinate dimension on a broken view"), "{command}: {text}");
+        click_paper(&mut h, 118.0, 175.0);
+        click_paper(&mut h, 127.0, 180.0);
+        assert_eq!(counts(&h.app).0, 2, "{command}: the tool is still in hand, on the whole view");
+    }
+}
+
 /// Ordinate (#33833): the plate's bottom left corner, picked on its bottom edge nearer that end, then
 /// the three holes, then a click below the plate place one set in one undo step. It reads each hole's
 /// distance from the corner along the plate, and the picks go with it.
