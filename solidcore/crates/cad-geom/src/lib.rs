@@ -43,6 +43,7 @@ pub mod extrude;
 pub mod facing;
 pub mod forms;
 pub mod frame;
+pub mod glyph_weight;
 pub mod hash;
 pub mod helix;
 pub mod helix_mesh;
