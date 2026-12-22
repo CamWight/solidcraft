@@ -5422,6 +5422,19 @@ fn dashed_from(group: &Group, at: Vec2) -> bool {
     group.items.iter().any(|item| matches!(item, Item::Stroke { path, pattern: Some(_), .. } if path[0].start().dist(at) < 1e-6))
 }
 
+/// Checks that `lost`, a centre annotation's group, is the strokes of `was`, dashed as lost, then a cross at
+/// each of `crosses` and nowhere else, and the word.
+fn check_last_drawn(lost: &Group, was: &Group, crosses: &[Vec2]) {
+    let shape = Group { items: lost.items[..was.items.len()].to_vec(), ..lost.clone() };
+    assert!(same_within(&shape, was, 1e-6), "{shape:?} where it was, {was:?}");
+    let dashes = crate::drawing_lost::dashes(LineGroup::DEFAULT).unwrap().lengths_mm;
+    let dashed = |item: &Item| matches!(item, Item::Stroke { pattern: Some(pattern), .. } if pattern.lengths_mm == dashes);
+    assert!(shape.items.iter().all(dashed), "{shape:?}");
+    assert!(crosses.iter().all(|at| crossed(lost, *at)), "{crosses:?}: {lost:?}");
+    let solid = lost.items.iter().filter(|item| matches!(item, Item::Stroke { pattern: None, .. })).count();
+    assert_eq!((solid, text_and_tips(lost).0), (2 * crosses.len(), vec!["LOST".to_string()]), "{lost:?}");
+}
+
 /// "Sheet {number} of {count}": a note's fields, read for its sheet.
 fn sheet_of_count() -> Value {
     json!([{"text": "Sheet "}, {"field": {"source": "sheet", "key": "number"}}, {"text": " of "}, {"field": {"source": "sheet", "key": "count"}}])
@@ -5868,7 +5881,11 @@ fn manual_centre_mark_is_shared_by_one_shot_and_cached_scenes() {
     run(&mut s, "drawing.open", json!({"drawing": drawing}));
     assert_eq!(run(&mut s, "drawing.center_mark.inspect", json!({"mark": mark}))["status"], "lost");
     let lost = settled(&mut s, sheet);
+    // Drawn where it was last seen, with nothing to grip, and still listed.
+    check_last_drawn(lost_of(&lost.scene, mark_id).expect("the lost mark"), &group(&moved), &[new_centre]);
     assert!(!lost.scene.groups.iter().any(|g| g.kind == ObjectKind::CentreMark && g.object == mark_id));
+    assert!(lost.centres.iter().all(|state| state.object != mark_id));
+    assert!(lost.objects.iter().any(|o| o.object == mark_id && o.kind == ObjectKind::CentreMark), "a click still finds the mark");
     assert!(lost.annotation_failures.iter().any(|failure| failure.object == mark_id && !failure.reason.is_empty()));
     run(&mut s, "drawing.close", json!({}));
     run(&mut s, "edit.undo", json!({}));
@@ -5943,8 +5960,8 @@ fn manual_centre_line_tracks_view_scale_and_cached_scene() {
 
 /// A centre line between the sides of a window cut through the block (#32487) runs midway between
 /// them on paper, 2 mm past each end. Made wider, the window's line moves to its new middle in the
-/// next build, with no edit to the line. With the window gone its edges are lost: nothing is drawn,
-/// the sheet says why, the line is kept, and undo brings it back.
+/// next build, with no edit to the line. With the window gone its edges are lost: the line is drawn as
+/// lost where it was, a cross at both its ends, the sheet says why, the line is kept, and undo brings it back.
 #[test]
 fn a_centre_line_between_edges_follows_a_model_change() {
     let mut s = Session::default();
@@ -5974,7 +5991,7 @@ fn a_centre_line_between_edges_follows_a_model_change() {
     let (lo, hi, length) = reach(&wider);
     assert!((lo.x - 152.5).abs() < 1e-6 && (hi.x - 152.5).abs() < 1e-6, "the window's new middle: {lo:?} {hi:?}");
     assert!((length - 9.0).abs() < 1e-6, "{length}");
-    assert_eq!(group(&built(&s, sheet).scene), Some(wider), "the provider and a one-shot build agree");
+    assert_eq!(group(&built(&s, sheet).scene).as_ref(), Some(&wider), "the provider and a one-shot build agree");
 
     run(&mut s, "drawing.close", json!({}));
     run(&mut s, "timeline.delete", json!({"feature": "Window"}));
@@ -5984,12 +6001,56 @@ fn a_centre_line_between_edges_follows_a_model_change() {
     assert!(lost["why"].as_str().is_some_and(|why| why.contains("no longer exists")), "{lost}");
     let shown = settled(&mut s, sheet);
     assert_eq!(group(&shown.scene), None);
+    let ends = [lo + Vec2::new(0.0, 2.0), hi - Vec2::new(0.0, 2.0)];
+    check_last_drawn(lost_of(&shown.scene, line_id).expect("the lost line"), &wider, &ends);
     assert!(shown.annotation_failures.iter().any(|failure| failure.object == line_id && !failure.reason.is_empty()));
     assert!(s.drawing("test").unwrap().centre_line(line_id).is_some(), "the line is kept");
     run(&mut s, "drawing.close", json!({}));
     run(&mut s, "edit.undo", json!({}));
     run(&mut s, "drawing.open", json!({"drawing": drawing}));
     assert_eq!(run(&mut s, "drawing.center_line.inspect", json!({"line": line}))["status"], "ok");
+}
+
+/// A centre line and a pitch circle that lose one of their holes stand where they were, dashed, with a cross
+/// at that hole and none at those still found; in a detail view cut to its window, one whose lost hole is
+/// outside has the word and no cross. They have no grips, nothing of them is saved, and undone they are back.
+#[test]
+fn a_centre_line_and_a_pitch_circle_are_crossed_at_the_lost_hole_alone() {
+    let (mut s, sheet, [_, top], rims) = holed_plate(&[(-20.0, -12.0, 8.0), (20.0, -12.0, 12.0), (20.0, 12.0, 8.0), (-20.0, 12.0, 6.0)]);
+    let rim = |i: usize| json!({"body": "Plate", "index": rims[i]});
+    let across = |s: &mut Session, view: u64| {
+        let ends = json!({"view": ids::encode(view), "a": {"centre": rim(2)}, "b": {"centre": rim(3)}, "overshoot_mm": 2});
+        id_in(run(s, "drawing.center_line.add", ends), "line")
+    };
+    let line = across(&mut s, top);
+    let around = json!({"view": ids::encode(top), "holes": [rim(0), rim(1), rim(2), rim(3)], "overshoot_mm": 2});
+    let circle = id_in(run(&mut s, "drawing.center_circle.add", around), "circle");
+    // Round the third hole, with the fourth outside.
+    let region = json!({"rectangle": {"min": [5.0, 0.0], "max": [35.0, 25.0]}});
+    let detail = json!({"parent": ids::encode(top), "boundary": region, "place": {"at": [300.0, 100.0]}});
+    let detail = id_in(run(&mut s, "drawing.view.detail", detail), "view");
+    let cut = across(&mut s, detail);
+
+    let before = settled(&mut s, sheet);
+    let was = |id: u64| group_of(&before.scene, id).clone();
+    let drawn = was(line);
+    let Item::Stroke { path, .. } = &drawn.items[0] else { panic!("expected a stroke") };
+    let (a, b) = (path[0].start(), path[0].end());
+    let hole = b + (a - b) * (2.0 / a.dist(b));
+    let record = s.drawing("test").unwrap().to_json().unwrap();
+    let last = s.doc.features.last().unwrap().id;
+    in_the_model(&mut s, "timeline.delete", json!({"feature": last.to_string()}));
+    let lost = settled(&mut s, sheet);
+    for (id, crosses) in [(line, &[hole][..]), (circle, &[hole][..]), (cut, &[][..])] {
+        check_last_drawn(lost_of(&lost.scene, id).expect("drawn as lost"), &was(id), crosses);
+        assert_eq!(lost.scene.groups.iter().filter(|g| g.object == id).count(), 1);
+        assert!(lost.centres.iter().all(|state| state.object != id), "no grips");
+        assert!(lost.annotation_failures.iter().any(|failure| failure.object == id && !failure.reason.is_empty()));
+    }
+    assert_eq!(bytes(&lost.scene), bytes(&built(&s, sheet).scene));
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), record, "nothing of them is saved");
+    in_the_model(&mut s, "edit.undo", json!({}));
+    assert_eq!(bytes(&settled(&mut s, sheet).scene), bytes(&before.scene));
 }
 
 /// A centre mark or line with no ends of their own draws item for item as before ends could differ:

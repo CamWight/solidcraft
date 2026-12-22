@@ -12,7 +12,7 @@ use solidcraft_kernel::api::record::{Plane, Vec2, Vec3};
 use solidcraft_kernel::planar;
 
 use super::by_id::Record;
-use super::dimension::{Lookup, ModelEdge, Status, check_edge, check_text};
+use super::dimension::{Lookup, ModelEdge, Status, check_edge, check_text, lost};
 use super::{Drawing, require};
 use crate::{DocError, Document, Model, Result, ids};
 
@@ -60,6 +60,8 @@ pub struct Resolved {
     pub status: Status,
     pub circle: Option<Circle>,
     pub exact: bool,
+    /// Which of its holes a lost circle has lost, in their order; empty for one that isn't lost.
+    pub lost_holes: Vec<bool>,
 }
 
 impl Document {
@@ -74,8 +76,12 @@ impl Document {
                 let circle = drawing.centre_circle(*id).ok_or_else(|| DocError::Unknown(format!("centre circle {}", ids::encode(*id))))?;
                 let basis = drawing.resolve_view(circle.view)?.basis;
                 Ok(match resolve(&mut lookup, circle, &basis) {
-                    Ok((circle, exact)) => Resolved { status: Status::Ok, circle: Some(circle), exact },
-                    Err(status) => Resolved { status, circle: None, exact: false },
+                    Ok((circle, exact)) => Resolved { status: Status::Ok, circle: Some(circle), exact, lost_holes: Vec::new() },
+                    Err(status) => {
+                        let holes = circle.holes.iter().filter(|_| status.is_lost());
+                        let lost_holes = holes.map(|hole| lost(lookup.whole_arc(hole, &basis))).collect();
+                        Resolved { status, circle: None, exact: false, lost_holes }
+                    }
                 })
             })
             .collect()

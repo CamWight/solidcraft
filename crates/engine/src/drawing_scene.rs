@@ -1309,7 +1309,7 @@ fn drawn_now(s: &Session, d: &Drawing, id: u64) -> Option<(Option<Aabb2>, Option
     };
     let centre_strokes = drawn.frame.map_or_else(Vec::new, |frame| {
         let frames = BTreeMap::from([(id, (frame, Vec2::ZERO))]);
-        let marks = marks::centre_groups(s, d, &frames, Some(&own));
+        let marks = marks::centre_groups(s, d, &frames, Some(&own), false);
         marks::centre_strokes(&marks)
     });
     Some((drawn.boundary, drawn.group, centre_strokes))
@@ -1568,7 +1568,7 @@ fn built_sheet(
     // dimensions anchored to a hole or circle centre can start their extension lines past the end
     // of the centre mark or centreline. GD&T frames still follow dimensions (`datum_lines`).
     let mark_frames: BTreeMap<u64, (ViewFrame, Vec2)> = assembly.placed.iter().map(|(id, (frame, _))| (*id, (*frame, Vec2::ZERO))).collect();
-    let centre_marks = marks::centre_groups(s, drawing, &mark_frames, shown.get(&Choice::default()));
+    let centre_marks = marks::centre_groups(s, drawing, &mark_frames, shown.get(&Choice::default()), true);
     let mut strokes_by_view: BTreeMap<u64, Vec<(Vec2, Vec2)>> = BTreeMap::new();
     for mark in &centre_marks {
         let s = marks::centre_strokes(std::slice::from_ref(mark));
@@ -4883,7 +4883,7 @@ fn fresh_centre_marks(s: &Session, d: &Drawing, view: u64, frame: Option<ViewFra
     } else {
         None
     };
-    marks::centre_groups(s, d, &frames, shown.as_ref())
+    marks::centre_groups(s, d, &frames, shown.as_ref(), false)
 }
 
 /// View-local centre-mark and centreline strokes for `view`, reading `entry.marks` when current
@@ -6073,7 +6073,7 @@ impl ViewJob {
         let frame = drawn.frame.map(|frame| (frame, ticket.resolved.line_group.value));
         let dimensions = dimensions_on(&drawing, std::iter::once(ticket.view));
         let frames = drawn.frame.map(|frame| BTreeMap::from([(ticket.view, (frame, Vec2::ZERO))])).unwrap_or_default();
-        let centre_marks = if drawn.frame.is_some() { marks::centre_groups(from, &drawing, &frames, Some(&shown)) } else { Vec::new() };
+        let centre_marks = if drawn.frame.is_some() { marks::centre_groups(from, &drawing, &frames, Some(&shown), false) } else { Vec::new() };
         let centre_strokes = marks::centre_strokes(&centre_marks);
         // `from` is the session the view draws from (its row's copy, or the design when the row can't be
         // put on it), so its records are read on it.

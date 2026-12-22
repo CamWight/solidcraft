@@ -134,7 +134,7 @@ fn leader_end(
 /// `items`, a frame or a datum box in `block`, with what it draws for its lost leader: the `line` from where
 /// it last ended to the box, when that is known.
 fn lose(object: u64, items: Vec<Item>, block: Aabb2, line: Option<[Vec2; 2]>, group: LineGroup, lettering: &PaperFonts) -> OnPaper {
-    let mut on = found(object, ObjectKind::Lost, items);
+    let mut on = on_paper(object, ObjectKind::Lost, items);
     let crosses = vec![line.map_or_else(|| beside(block), |[end, _]| end)];
     let lines = line.into_iter().map(Vec::from).collect();
     Lost { block, lines, crosses, group, lettering, cap_mm: TEXT_HEIGHT_MM }.draw(&mut on, true);
@@ -218,7 +218,7 @@ pub(super) fn groups(
                     items.extend(leader);
                 }
             }
-            Ok((found(f.id, ObjectKind::FeatureFrame, items), leader.places))
+            Ok((on_paper(f.id, ObjectKind::FeatureFrame, items), leader.places))
         })();
         out.push(mark(f.id, f.view, ObjectKind::FeatureFrame, result));
     }
@@ -238,15 +238,15 @@ pub(super) fn groups(
                 let start = datum_box_point(block.min, block.max, end, side, TRIANGLE_MM);
                 items.extend(datum_triangle(end, start, TRIANGLE_MM, LEADER_MM).into_iter().flatten());
             }
-            Ok((found(d.id, ObjectKind::DatumFeature, items), leader.places))
+            Ok((on_paper(d.id, ObjectKind::DatumFeature, items), leader.places))
         })();
         out.push(mark(d.id, d.view, ObjectKind::DatumFeature, result));
     }
     out
 }
 
-/// `items` of `object`, a frame or a datum feature that points at what it names.
-fn found(object: u64, kind: ObjectKind, items: Vec<Item>) -> OnPaper {
+/// `items` of `object` as a group on paper, with no text set in it yet.
+pub(super) fn on_paper(object: u64, kind: ObjectKind, items: Vec<Item>) -> OnPaper {
     OnPaper { group: Group { object, kind, items }, fonts: Vec::new(), why: None, pending: false, layout: Layout::default() }
 }
 

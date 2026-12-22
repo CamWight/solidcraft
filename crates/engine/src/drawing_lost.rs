@@ -8,7 +8,8 @@
 //!
 //! What stays on the sheet when it loses its reference, a note, a balloon, a frame, a datum feature, a
 //! placed symbol or a revision tag, is still true: nothing in it is struck out, and [`Lost`] draws the
-//! rest of the look for each of them.
+//! rest of the look for each of them. A centre mark, centre line or pitch circle is drawn as it last
+//! stood ([`restroked`]), with the crosses and the word that [`Lost`] draws.
 //!
 //! [`DimensionValues`] is what this session has read of each dimension, so a lost one has a last place,
 //! and where it last found the ends of everything else.
@@ -115,6 +116,15 @@ impl Lost<'_> {
 fn dashed(points: &[Vec2], group: LineGroup) -> Option<Item> {
     let path: Vec<Seg2> = points.array_windows().map(|&[a, b]| Seg2::Line { a, b }).collect();
     (!path.is_empty()).then(|| Item::Stroke { path, closed: false, width_mm: LineKind::Lost.width_mm(group), pattern: dashes(group) })
+}
+
+/// `group`, a centre annotation's strokes, each as a lost line is drawn.
+pub(crate) fn restroked(group: Group, line: LineGroup) -> Group {
+    let items = group.items.into_iter().map(|item| match item {
+        Item::Stroke { path, closed, .. } => Item::Stroke { path, closed, width_mm: LineKind::Lost.width_mm(line), pattern: dashes(line) },
+        other => other,
+    });
+    Group { object: group.object, kind: ObjectKind::Lost, items: items.collect() }
 }
 
 /// Where `word` goes with `block`, as [`placed`] takes it, and the box its line stands in: under the block

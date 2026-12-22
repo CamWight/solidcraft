@@ -2333,6 +2333,11 @@ impl Document {
     }
 }
 
+/// Whether what was looked for is lost ([`Status::is_lost`]), rather than found or not to be read now.
+pub(super) fn lost<T>(found: std::result::Result<T, Status>) -> bool {
+    found.is_err_and(|status| status.is_lost())
+}
+
 /// One call's lookups: the model's bodies, and the edge names of each body named, worked out once.
 /// Balloons find their edges through it too ([`super::balloon`]).
 pub(super) struct Lookup<'a> {
@@ -2831,9 +2836,6 @@ impl<'a> Lookup<'a> {
     /// looked for as [`Lookup::measure`] looks for it, past the first one lost. Empty when none of them
     /// alone is what it lost, or it measures only one thing.
     fn lost_ends(&mut self, drawing: &Drawing, d: &Dimension, view: &ResolvedView) -> Vec<bool> {
-        fn lost<T>(found: std::result::Result<T, Status>) -> bool {
-            found.is_err_and(|status| status.is_lost())
-        }
         let basis = &view.basis;
         let section = section_plane(view);
         let section = section.as_ref();

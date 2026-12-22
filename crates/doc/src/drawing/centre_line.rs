@@ -11,7 +11,7 @@ use solidcraft_geom::prelude::*;
 
 use super::by_id::Record;
 use super::centre_mark::{ends_on_paper, set_end};
-use super::dimension::{Lookup, ModelEdge, ModelPoint, Reference, Status, check_edge, check_point};
+use super::dimension::{Lookup, ModelEdge, ModelPoint, Reference, Status, check_edge, check_point, lost};
 use super::{Drawing, require};
 use crate::{DocError, Document, Model, Result, ids};
 
@@ -133,6 +133,8 @@ pub struct Resolved {
     pub status: Status,
     pub points: Option<[Vec3; 2]>,
     pub exact: bool,
+    /// Which of its two ends a lost line has lost, in [`ENDS`] order.
+    pub lost_ends: [bool; 2],
 }
 
 impl Document {
@@ -154,8 +156,11 @@ impl Document {
                     }
                 });
                 Ok(match found {
-                    Ok((points, exact)) => Resolved { status: Status::Ok, points: Some(points), exact },
-                    Err(status) => Resolved { status, points: None, exact: false },
+                    Ok((points, exact)) => Resolved { status: Status::Ok, points: Some(points), exact, lost_ends: [false; 2] },
+                    Err(status) => {
+                        let lost_ends = if status.is_lost() { lost_ends(&mut lookup, &line.runs, &basis) } else { [false; 2] };
+                        Resolved { status, points: None, exact: false, lost_ends }
+                    }
                 })
             })
             .collect()
@@ -171,6 +176,15 @@ impl Document {
         let meet = |p: Vec2, q: Vec2| p.dist(q) <= solidcraft_geom::LINEAR_TOL;
         let there = |[p, q]: [Vec2; 2]| meet(a, p) && meet(b, q) || meet(a, q) && meet(b, p);
         drawing.centre_lines.iter().find(|line| line.view == view && seen(&line.runs).is_some_and(there)).map(|line| line.id)
+    }
+}
+
+/// [`Resolved::lost_ends`] of a lost line between `runs`, each end looked for as [`ends_found`] looks for it.
+/// A line between edges has both ends from both edges, so one edge lost loses both.
+fn lost_ends(lookup: &mut Lookup<'_>, runs: &LineEnds, basis: &Plane) -> [bool; 2] {
+    match runs {
+        LineEnds::Points { a, b } => [a, b].map(|end| lost(lookup.point(end, Some(basis), None, None))),
+        LineEnds::Between { .. } => [true; 2],
     }
 }
 
