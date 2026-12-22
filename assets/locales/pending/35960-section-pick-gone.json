@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.drawing_dimension_tool.line_gone": "This line is gone from the section's new cut. Pick another line."
+  },
+  "ar": {
+    "ui.drawing_dimension_tool.line_gone": "لم يعد هذا الخط موجودًا في القطع الجديد للمقطع. اختر خطًا آخر."
+  },
+  "de": {
+    "ui.drawing_dimension_tool.line_gone": "Diese Linie gibt es im neuen Schnitt nicht mehr. Wählen Sie eine andere Linie."
+  },
+  "he": {
+    "ui.drawing_dimension_tool.line_gone": "הקו הזה כבר לא קיים בחתך החדש. בחרו קו אחר."
+  },
+  "ja": {
+    "ui.drawing_dimension_tool.line_gone": "この線は新しい断面にはありません。別の線を選んでください。"
+  },
+  "ko": {
+    "ui.drawing_dimension_tool.line_gone": "이 선은 새 단면에 더 이상 없습니다. 다른 선을 선택하세요."
+  },
+  "vi": {
+    "ui.drawing_dimension_tool.line_gone": "Đường này không còn trong mặt cắt mới. Hãy chọn một đường khác."
+  },
+  "zh": {
+    "ui.drawing_dimension_tool.line_gone": "新的剖切中已没有这条线。请选择另一条线。"
+  }
+}

@@ -618,14 +618,76 @@ pub struct LineHit {
 /// can't be drawn, or isn't in the scene, has no lines. A view of another configuration evaluates a
 /// copy of the design; the design is unchanged.
 pub fn line_at(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64) -> Result<Option<LineHit>> {
-    line_in(s, sheet, point_mm, band_mm, true)
+    line_in(s, sheet, point_mm, band_mm, PickFrom::Drawn)
 }
 
 /// [`line_at`] as the sheet shows it now, drawing nothing: a view out of date has no lines until
 /// the provider has drawn it beside the window. For a pick that follows the pointer, which must
 /// not draw a view on the window's thread each time the pointer moves.
 pub fn line_shown_at(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64) -> Result<Option<LineHit>> {
-    line_in(s, sheet, point_mm, band_mm, false)
+    line_in(s, sheet, point_mm, band_mm, PickFrom::Shown)
+}
+
+/// Whether every view of sheet `sheet` out of date, as last extracted, is a section being cut again
+/// that still shows its last cut (#35960). A click can then take a line without waiting for the cut
+/// ([`line_on_last_cut`]). Any other view out of date is drawn first ([`line_at`]).
+pub fn recutting(s: &Session, sheet: u64) -> bool {
+    let Ok(d) = s.drawing(CMD) else { return false };
+    let cache = &s.drawing_scenes;
+    let Some(last) = cache.last.as_ref().filter(|last| last.sheet == sheet && Arc::ptr_eq(&last.drawing, d)) else { return false };
+    let stale = &last.answer.stale;
+    if stale.is_empty() || held(s, d) {
+        return false;
+    }
+    let Ok(on) = views_on(s, d, sheet) else { return false };
+    let sessions = ViewSessions::new(s);
+    let cut_from_the_design = |view: &DrawnView| view.cut.is_some() && sessions.choice(view).is_placed();
+    stale.iter().all(|id| {
+        let now = on.iter().any(|(view, now, _)| view == id && cut_from_the_design(now));
+        now && cache.views.get(id).is_some_and(|last| last.drawn.group.is_some() && cut_from_the_design(&last.view))
+    })
+}
+
+/// The line under `point_mm` as the sheet shows it, a section being cut again too ([`recutting`]),
+/// drawing nothing. It names its edge or face on the model it was drawn from ([`on_the_model_now`]).
+pub fn line_on_last_cut(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64) -> Result<Option<LineHit>> {
+    line_in(s, sheet, point_mm, band_mm, PickFrom::LastCut)
+}
+
+/// `hit`, a [`line_on_last_cut`], naming that edge or face on the model now, found by its persistent
+/// name; none when the part no longer has it. Only a click asks: naming a large body takes long.
+pub fn on_the_model_now(s: &Session, mut hit: LineHit) -> Result<Option<LineHit>> {
+    let state = s.world_state()?;
+    let last = s.drawing_scenes.views.get(&hit.view).map(|entry| &entry.state).filter(|last| !Arc::ptr_eq(last, &state));
+    if let Some(last) = last {
+        let Shown { index, path, body, .. } = &hit.body;
+        let was = last.bodies.get(*index);
+        let now = was.and_then(|was| match hit.source {
+            Source::Edge { edge, tangent } => s.doc.edge_since(&s.model, was, edge, body, path).map(|edge| Source::Edge { edge, tangent }),
+            Source::Silhouette { face } => s.doc.face_since(&s.model, was, face, body, path).map(|face| Source::Silhouette { face }),
+        });
+        let Some(now) = now else { return Ok(None) };
+        hit.source = now;
+    }
+    Ok(Some(hit))
+}
+
+/// How view `view`, as last drawn, places the model on paper about its centre.
+pub fn drawn_frame(s: &Session, view: u64) -> Option<ViewFrame> {
+    s.drawing_scenes.views.get(&view)?.drawn.frame
+}
+
+/// The line view `view` draws now, of those whose body and source `same` takes, nearest to where
+/// `near` was when the view was drawn through `was` ([`drawn_frame`]): a line picked on a section's
+/// last cut, on its new one. A cylinder's two outlines are told apart by where they were on the
+/// model, so not by how far the new cut moved it on paper.
+pub fn line_again(s: &Session, sheet: u64, view: u64, was: &ViewFrame, near: Vec2, same: impl Fn(&Shown, Source) -> bool) -> Result<Option<LineHit>> {
+    let d = s.drawing(CMD)?;
+    let (Some(now), Some(entry)) = (drawn_frame(s, view), s.drawing_scenes.views.get(&view)) else { return Ok(None) };
+    // Frames are laid out before the view's turn on its sheet.
+    let moved = now.to_paper(cad_values::Vec3::ZERO) - was.to_paper(cad_values::Vec3::ZERO);
+    let moved = crate::drawing_dimension_paper::Turn::of(entry.view.rotation).on(moved);
+    line_of(s, d, sheet, view, near + moved, f64::INFINITY, same)
 }
 
 /// Whether view `view`, as last drawn, has a line a click can pick ([`line_at`]): a stroke a body
@@ -639,10 +701,21 @@ pub fn has_pickable_lines(s: &Session, view: u64) -> bool {
     })
 }
 
-/// [`line_at`], drawing the sheet's views out of date first when `draw`, else leaving them out.
-fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool) -> Result<Option<LineHit>> {
+/// Which of a sheet's lines a pick takes ([`line_in`]).
+#[derive(Clone, Copy, PartialEq)]
+enum PickFrom {
+    /// Those drawn now: views out of date are drawn first.
+    Drawn,
+    /// Those shown, of views up to date.
+    Shown,
+    /// Those shown, of views out of date too.
+    LastCut,
+}
+
+/// The line under `point_mm`, of those `from` takes.
+fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, from: PickFrom) -> Result<Option<LineHit>> {
     let d = s.drawing(CMD)?.clone();
-    let answer = if draw {
+    let answer = if from == PickFrom::Drawn {
         extract(s, sheet)?;
         settle(s, &d);
         extract(s, sheet)?
@@ -654,29 +727,41 @@ fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool
     // Following the pointer, a view out of date has no lines until it is drawn beside the window.
     // A drawing held until it is updated draws nothing meanwhile: there, as for a click, the lines
     // picked are those the view shows, of the model as it was.
-    let drawing_soon = !draw && !held(s, &d) && answer.stale.contains(&view);
+    let drawing_soon = from == PickFrom::Shown && !held(s, &d) && answer.stale.contains(&view);
     if drawing_soon || !answer.views.iter().any(|v| v.view == view && v.status == Status::Drawn) {
         return Ok(None);
     }
-    let centre = views_on(s, &d, sheet)?.into_iter().find(|(id, ..)| *id == view).map(|(.., centre)| centre);
+    line_of(s, &d, sheet, view, point_mm, band_mm, |_, _| true)
+}
+
+/// The line of view `view` nearest `point_mm`, within `band_mm`, as last drawn, of those whose body
+/// and source `wanted` takes.
+fn line_of(
+    s: &Session,
+    d: &Drawing,
+    sheet: u64,
+    view: u64,
+    point_mm: Vec2,
+    band_mm: f64,
+    wanted: impl Fn(&Shown, Source) -> bool,
+) -> Result<Option<LineHit>> {
+    let centre = views_on(s, d, sheet)?.into_iter().find(|(id, ..)| *id == view).map(|(.., centre)| centre);
     let (Some(centre), Some(entry)) = (centre, s.drawing_scenes.views.get(&view)) else { return Ok(None) };
     let Drawn { group: Some(group), owners: Some(owners), .. } = &entry.drawn else { return Ok(None) };
     // The group is centred on the view, as it was drawn.
     // Break marks and section outlines can touch a genuine model edge. Only strokes with a
     // model source compete for a model pick, even when a decoration is painted over that edge.
-    let pickable = group.items.iter().enumerate().filter(|(at, _)| owners.items.get(*at).is_some_and(Option::is_some));
+    let owner = |at: usize| owners.items.get(at).copied().flatten().and_then(|(shown, source)| Some((owners.bodies.get(shown)?, source)));
+    let pickable = group.items.iter().enumerate().filter(|(at, _)| owner(*at).is_some_and(|(body, source)| wanted(body, source)));
     let Some((at, distance_mm)) = nearest_indexed_stroke(pickable, point_mm - centre, band_mm) else { return Ok(None) };
-    let Some((body, source)) = owners.items.get(at).copied().flatten().and_then(|(shown, source)| Some((owners.bodies.get(shown)?.clone(), source)))
-    else {
-        return Ok(None);
-    };
+    let Some((body, source)) = owner(at) else { return Ok(None) };
     let path = match group.items.get(at) {
         // Moved as the sheet draws it ([`moved`]).
         Some(Item::Stroke { path, .. }) => shifted(path, centre),
         _ => Vec::new(),
     };
     let turn = crate::drawing_dimension_paper::Turn::of(entry.view.rotation);
-    Ok(Some(LineHit { view, body, source, distance_mm, path, turn }))
+    Ok(Some(LineHit { view, body: body.clone(), source, distance_mm, path, turn }))
 }
 
 /// A place of a flat pattern view's flat under a point (#19754): a straight edge, a bend line or a

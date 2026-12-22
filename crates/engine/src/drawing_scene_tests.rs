@@ -12578,3 +12578,132 @@ fn centre_mark_add_edit_and_remove_invalidate_cached_linear_dimensions() {
     assert!((left_ext_y(&s) - 1.0).abs() < 1e-4, "after remove: {}", left_ext_y(&s));
     assert_eq!(bytes(&after_remove.scene), bytes(&built(&s, sheet).scene));
 }
+
+/// The middle of each line of view `view` a pick can take, on paper, as last drawn.
+fn pickable(s: &Session, sheet: u64, view: u64) -> Vec<Vec2> {
+    let d = s.drawing("test").unwrap();
+    let (.., centre) = views_on(s, d, sheet).unwrap().into_iter().find(|(id, ..)| *id == view).unwrap();
+    let drawn = &s.drawing_scenes.views[&view].drawn;
+    let (group, owners) = (drawn.group.as_ref().unwrap(), drawn.owners.as_ref().unwrap());
+    let lines = group.items.iter().zip(&owners.items).filter(|(_, owner)| owner.is_some());
+    let middle = |item: &Item| match item {
+        Item::Stroke { path, .. } => path.first().map(|seg| seg.point_at(0.5) + centre),
+        _ => None,
+    };
+    lines.filter_map(|(item, _)| middle(item)).collect()
+}
+
+/// While a moved section is cut again, its lines are picked as they still show, with no cut made and
+/// nothing drawn, and each is found in the new cut by what it is (#35960). A click that must draw
+/// first (another view out of date) isn't taken this way.
+#[test]
+fn a_line_is_picked_on_a_sections_last_cut() {
+    use crate::drawing_view::SECTION_RUNS;
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let section = add_full_section(&mut s, front, 30.0);
+    draw_beside(&mut s, sheet);
+    extract(&mut s, sheet).unwrap();
+    assert!(!recutting(&s, sheet), "nothing is out of date");
+    let points = pickable(&s, sheet, section);
+    let shown: Vec<_> = points.iter().map(|at| line_shown_at(&mut s, sheet, *at, 0.1).unwrap().unwrap()).collect();
+    assert!(!shown.is_empty() && shown.iter().all(|hit| hit.view == section));
+
+    move_section(&mut s, section, 40.0);
+    extract(&mut s, sheet).unwrap();
+    let job = begin(&mut s).unwrap();
+    assert_eq!(job.view(), Some(section));
+    assert!(recutting(&s, sheet));
+    SECTION_RUNS.set(0);
+    for (at, shown) in points.iter().zip(&shown) {
+        assert_eq!(line_shown_at(&mut s, sheet, *at, 0.1).unwrap(), None, "the other tools wait for the cut");
+        assert_eq!(line_on_last_cut(&mut s, sheet, *at, 0.1).unwrap(), Some(shown.clone()));
+        assert_eq!(on_the_model_now(&s, shown.clone()).unwrap(), Some(shown.clone()), "the model is as it was");
+    }
+    assert_eq!(SECTION_RUNS.get(), 0, "no cut here");
+    let was = drawn_frame(&s, section).unwrap();
+    let done = job.run();
+    assert!(finish(&mut s, done));
+    extract(&mut s, sheet).unwrap();
+    assert!(!recutting(&s, sheet));
+    for (at, shown) in points.iter().zip(&shown) {
+        let again = line_again(&s, sheet, section, &was, *at, |body, source| *body == shown.body && source == shown.source);
+        let again = again.unwrap().unwrap();
+        assert_eq!((again.source, &again.body), (shown.source, &shown.body));
+    }
+    assert_eq!(line_again(&s, sheet, section, &was, points[0], |_, _| false).unwrap(), None, "a line it no longer draws");
+
+    // The design changed: the front and top views are out of date too, so nothing is picked early.
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "operation": "cut", "targets": ["Block"]}));
+    extract(&mut s, sheet).unwrap();
+    assert!(!recutting(&s, sheet));
+}
+
+/// A line of a section cut before the design changed names the edge the part has now under the same
+/// persistent name, and one whose edge is gone is refused, never another edge (#35960).
+#[test]
+fn a_pick_on_a_sections_last_cut_follows_a_changed_design() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let section = add_full_section(&mut s, front, 30.0);
+    draw_beside(&mut s, sheet);
+    let points = pickable(&s, sheet, section);
+    let was = drawn_frame(&s, section).unwrap();
+    // A notch the section doesn't show, and the top cut away: the rim along the old top is gone.
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "operation": "cut", "targets": ["Block"]}));
+    let top = json!({"length": 110, "width": 60, "height": 10, "corner": [-5, -5, 15], "operation": "cut", "targets": ["Block"]});
+    run(&mut s, "solid.box", top);
+    extract(&mut s, sheet).unwrap();
+    let job = loop {
+        let job = begin(&mut s).unwrap();
+        if job.view() == Some(section) {
+            break job;
+        }
+        assert!(finish(&mut s, job.run()));
+        extract(&mut s, sheet).unwrap();
+    };
+    assert!(recutting(&s, sheet));
+    let picks: Vec<_> = points.iter().map(|at| (*at, line_on_last_cut(&mut s, sheet, *at, 0.1).unwrap().unwrap())).collect();
+    let picks: Vec<_> = picks.into_iter().map(|(at, hit)| (at, on_the_model_now(&s, hit).unwrap())).collect();
+    assert!(finish(&mut s, job.run()));
+    extract(&mut s, sheet).unwrap();
+    let (mut kept, mut gone) = (0, 0);
+    for (at, pick) in picks {
+        let Some(hit) = pick else {
+            gone += 1;
+            continue;
+        };
+        kept += 1;
+        let again = line_again(&s, sheet, section, &was, at, |body, source| *body == hit.body && source == hit.source).unwrap();
+        assert!(again.is_some(), "{hit:?} is drawn on the new cut");
+    }
+    assert!(kept > 0 && gone > 0, "{kept} kept, {gone} gone");
+}
+
+/// An edge or face of a body as the model had it is found on the model now by its persistent name:
+/// the same one, at its new number, or none when the name is gone (#35960).
+#[test]
+fn an_edge_or_face_is_found_since_by_its_name() {
+    use solidcraft_doc::naming::{edge_names, face_names};
+    let (mut s, ..) = front_and_top();
+    let was = s.model.state();
+    let was = was.body("Block").unwrap();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "operation": "cut", "targets": ["Block"]}));
+    let top = json!({"length": 110, "width": 60, "height": 10, "corner": [-5, -5, 15], "operation": "cut", "targets": ["Block"]});
+    run(&mut s, "solid.box", top);
+    let state = s.model.state();
+    let now = state.body("Block").unwrap();
+    let check = |before: &[String], after: &[String], since: &dyn Fn(usize) -> Option<usize>| {
+        let found: Vec<_> = (0..before.len()).map(since).collect();
+        for (name, found) in before.iter().zip(&found) {
+            match found {
+                Some(at) => assert_eq!(after.get(*at), Some(name)),
+                None => assert!(!after.contains(name), "{name} is still there"),
+            }
+        }
+        assert!(found.iter().any(Option::is_none), "one is gone");
+        assert!(found.iter().enumerate().any(|(at, found)| found.is_some_and(|found| found != at)), "one has a new number");
+        assert_eq!(since(before.len()), None, "no such one before");
+    };
+    check(&edge_names(was), &edge_names(now), &|edge| s.doc.edge_since(&s.model, was, edge, "Block", &[]));
+    check(&face_names(was), &face_names(now), &|face| s.doc.face_since(&s.model, was, face, "Block", &[]));
+    assert_eq!(s.doc.edge_since(&s.model, was, 0, "Other", &[]), None, "no such body now");
+}

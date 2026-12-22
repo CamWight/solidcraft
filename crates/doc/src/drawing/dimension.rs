@@ -1522,6 +1522,28 @@ impl Document {
         Lookup::new(self, model).finds_one(reference)
     }
 
+    /// Which edge of body `body`, placed through `path`, edge `edge` of `was` is on `model` (this
+    /// design's): `was` is that body as the model had it earlier. Found by its persistent name, as a
+    /// saved dimension's is; `None` when the name finds no edge now, or several.
+    pub fn edge_since(&self, model: &Model, was: &ModelBody, edge: usize, body: &str, path: &[u64]) -> Option<usize> {
+        let name = BodyEdges::new(was).name(edge).filter(|name| !name.is_empty())?.to_owned();
+        let edge = ModelEdge { body: body.to_owned(), origin_feature: was.feature, name, path: path.to_vec() };
+        let found = Lookup::new(self, model).edges(&edge).ok().filter(|found| found.whole)?;
+        found.pieces.first().map(|(index, _)| *index)
+    }
+
+    /// [`Document::edge_since`], for face `face` of `was`.
+    pub fn face_since(&self, model: &Model, was: &ModelBody, face: usize, body: &str, path: &[u64]) -> Option<usize> {
+        let name = face_names(was).get(face).filter(|name| !name.is_empty())?.clone();
+        let lookup = Lookup::new(self, model);
+        let (index, _) = lookup.body(body, was.feature, path).ok()?;
+        let (found, _) = faces_named(lookup.state.bodies.get(index)?, &name);
+        match found.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        }
+    }
+
     /// Whether every reference `point` depends on still finds the one thing it names on `model`.
     pub fn finds_one_point(&self, model: &Model, point: &ModelPoint) -> bool {
         let mut lookup = Lookup::new(self, model);

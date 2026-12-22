@@ -89,6 +89,16 @@ pub fn tick(app: &mut SolveApp) -> bool {
     drawing_scene::step(&mut app.session)
 }
 
+/// Starts the next view's work as [`tick`] does, done only when what this returns is called: a test
+/// then sees the window while that view is being drawn.
+#[cfg(test)]
+pub(crate) fn begin_held(app: &mut SolveApp) -> impl FnOnce() + use<> {
+    let job = drawing_scene::begin(&mut app.session).unwrap();
+    let (tx, done) = std::sync::mpsc::channel();
+    app.drawing_job = Some(Drawing { done, view: job.view(), asked: web_time::Instant::now() });
+    move || tx.send((job.run(), std::time::Duration::ZERO)).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

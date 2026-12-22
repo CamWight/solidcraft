@@ -9840,3 +9840,56 @@ fn a_view_wholly_in_a_dash_gap_keeps_its_empty_view_selection_fallback() {
     assert!(marks.error.is_none());
     assert!(!marks.draws(1, ObjectKind::View), "no visible dash: selection still uses the view box");
 }
+
+/// [`block_sheet`]'s 100 x 80 x 20 mm plate with a section across it, its face 40 x 10 mm on paper
+/// centred at (280, 100), and the Dimension tool open while the section, its line edited to `line`,
+/// is cut again: the cut is made when what this returns is called.
+fn dimension_tool_on_a_section_being_cut(line: Value) -> (Harness, impl FnOnce()) {
+    let (mut h, front) = block_sheet(20.0);
+    let first = json!({"kind": "full", "points": [[50, -10], [50, 30]], "arrows": "right"});
+    let made = h.app.run("drawing.view.section", json!({"parent": front, "line": first, "place": {"at": [280, 100]}})).unwrap();
+    settle(&mut h);
+    h.app.run("drawing.view.edit", json!({"view": made["view"], "set": {"line": line}})).unwrap();
+    let sheet = h.app.session.drawing("test").unwrap().sheets[0].id;
+    drawing_scene::extract(&mut h.app.session, sheet).unwrap();
+    let cut = crate::drawing_jobs::begin_held(&mut h.app);
+    assert!(drawing_scene::recutting(&h.app.session, sheet));
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    (h, cut)
+}
+
+/// While a moved section is cut again, the Dimension tool picks its lines as they still show, waits
+/// with the place clicked, and places the dimension once the new cut is drawn (#35960).
+#[test]
+fn a_dimension_picked_while_a_section_is_cut_lands_on_the_new_cut() {
+    let line = json!({"kind": "full", "points": [[60, -10], [60, 30]], "arrows": "right"});
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(line);
+    let before: Vec<u64> = h.app.session.drawing("test").unwrap().dimensions.iter().map(|d| d.id).collect();
+    click_paper(&mut h, 280.0, 105.0);
+    assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), 1, "picked at once: {:?}", status(&h));
+    click_paper(&mut h, 280.0, 118.0);
+    assert_eq!(h.app.session.drawing("test").unwrap().dimensions.len(), before.len(), "it waits for the cut");
+    assert_eq!(page(&mut h)["working"], true, "the window hasn't made the cut");
+    cut();
+    settle(&mut h);
+    assert_eq!(added_dimension(&mut h, &before)["text"], "80.00");
+    assert!(crate::drawing_workspace::dimension::picked_shapes(&h.app).is_empty());
+}
+
+/// A line picked on the last cut that the new one doesn't draw, as the section now looks the other
+/// way, is dropped with the reason, and nothing is placed (#35960).
+#[test]
+fn a_line_gone_from_a_sections_new_cut_is_refused_with_the_reason() {
+    let line = json!({"kind": "full", "points": [[50, -10], [50, 30]], "arrows": "left"});
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(line);
+    let before = h.app.session.drawing("test").unwrap().dimensions.len();
+    click_paper(&mut h, 280.0, 105.0);
+    click_paper(&mut h, 280.0, 118.0);
+    assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), 1, "{:?}", status(&h));
+    cut();
+    settle(&mut h);
+    assert_eq!(status(&h), Some(tr!("ui.drawing_dimension_tool.line_gone")));
+    assert!(crate::drawing_workspace::dimension::picked_shapes(&h.app).is_empty());
+    assert_eq!(h.app.session.drawing("test").unwrap().dimensions.len(), before);
+}

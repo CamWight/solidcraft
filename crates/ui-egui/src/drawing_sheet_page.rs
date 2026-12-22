@@ -922,6 +922,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         .filter(|(_, hit)| view_tools::placed(hit.kind))
         .filter(|(p, hit)| hit.kind != ObjectKind::Dimension || view_tools::over_text(app, hit.object, *p, band))
         .map(|(_, hit)| hit);
+    if placing_dimension {
+        crate::drawing_workspace::dimension::land(app, at, sheet);
+    }
     if placing_dimension
         && annotation.is_none()
         && !view_tools::dragging_dimension()

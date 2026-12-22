@@ -25,12 +25,15 @@ use solidcraft_engine::{
         drawing::{dimension::RoundFace, flat_ref::FlatRef},
         ids,
     },
-    geom::{Seg2Geom, Vec2Geom},
+    drawing_scene,
+    geom::{Seg2Geom, Vec2Geom, drawing_view::ViewFrame},
 };
 use solidcraft_theme::Tokens;
 
 use super::close_panel;
-use super::edge_pick::{Of, Picked, RELAYOUT_PX, Shape, at_scale, hovered_with_flat, paint_pick, pick_with_flat, with_outline};
+use super::edge_pick::{
+    Of, Picked, RELAYOUT_PX, Shape, at_scale, hovered_with_flat, paint_pick, pick_again, pick_on_last_cut, pick_with_flat, with_outline,
+};
 use crate::{
     SolveApp,
     drawing_sheet_page::{OnScreen, text_snap::TextSnap},
@@ -57,6 +60,18 @@ pub(super) struct Draft {
     /// Where the new dimension's text snaps, asked for the kind the picks made then (its direction
     /// follows the pointer): none asked yet, or the kind and its snaps if it has any.
     snap: Option<(Value, Option<TextSnap>)>,
+}
+
+/// What was picked while a section of the sheet is cut again ([`drawing_scene::recutting`], #35960):
+/// lines of its last cut, carried over once the new one is drawn ([`carry`]). Until then nothing is
+/// asked that needs the cut, as that would make it here and stop the window: not what the picks
+/// measure, nor a preview.
+pub(super) struct Recut {
+    draft: Draft,
+    /// How the last cut was drawn.
+    was: Option<ViewFrame>,
+    /// Where a click asked for the dimension to go, and whether Alt was held ([`Draft::snapped`]).
+    place: Option<(Vec2, bool)>,
 }
 
 /// What the pointer did on the sheet this frame.
@@ -320,7 +335,7 @@ fn flat_kind(picks: &[Picked], at: Vec2) -> Option<Value> {
 }
 
 pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) {
-    let picked = app.drawing_workspace.dimension.as_ref().is_some_and(|draft| !draft.picks.is_empty());
+    let picked = has_picks(app);
     let refused = refusal(app).map(str::to_owned);
     let waits = app.drawing_workspace.dimension.as_ref().is_some_and(Draft::waits_for_second);
     let key = match (picked, &refused) {
@@ -363,12 +378,16 @@ fn reason(error: &solidcraft_engine::EngineError) -> String {
 
 /// Whether the tool has picked something for the dimension it is making.
 pub(crate) fn has_picks(app: &SolveApp) -> bool {
-    app.drawing_workspace.dimension.as_ref().is_some_and(|draft| !draft.picks.is_empty())
+    let recut = app.drawing_workspace.dimension_recut.as_ref().map(|recut| &recut.draft);
+    app.drawing_workspace.dimension.as_ref().into_iter().chain(recut).any(|draft| !draft.picks.is_empty())
 }
 
 /// Drops the tool's picks, keeping the tool: the first Esc, as in the sketch. Whether there were any.
 pub(crate) fn clear_picks(app: &mut SolveApp) -> bool {
-    app.drawing_workspace.dimension.take().is_some_and(|draft| !draft.picks.is_empty())
+    let any = has_picks(app);
+    app.drawing_workspace.dimension = None;
+    app.drawing_workspace.dimension_recut = None;
+    any
 }
 
 /// The overall size of the body of a lone straight edge, when the draft asks for it: along the edge,
@@ -473,10 +492,108 @@ pub(crate) fn place_preview(app: &mut SolveApp) -> bool {
     true
 }
 
+/// `picked` with what the tool reads of it on the model its view draws, or why the tool doesn't take
+/// it. A curve that is neither a line nor a circle on paper (a tilted circle, a spline) is picked as
+/// round when the engine measures its radius all the same ([`measured_round`]). An outline of a face
+/// on a surface the tool reads no size off (a torus) has none of its own and pairs with no second line.
+fn taken(app: &SolveApp, view: u64, picked: Picked) -> Result<Picked, String> {
+    let picked = match picked.shape {
+        Shape::Other if !picked.is_outline() => {
+            let shape = measured_round(app, view, &picked).ok_or_else(|| tr!("ui.drawing_dimension_tool.curve").to_owned())?;
+            Picked { shape, ..picked }
+        }
+        _ => with_outline(app, view, picked),
+    };
+    if picked.is_outline() && picked.round == Some(RoundFace::Other) {
+        return Err(tr!("ui.drawing_dimension_tool.outline_no_size").to_owned());
+    }
+    Ok(picked)
+}
+
+/// The tool while a section of the sheet is cut again: a click takes a line as it still shows, and
+/// a click anywhere else is where the dimension will go. The line a click would take is returned.
+fn on_recut(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, clicked: bool, free: bool) -> Option<Picked> {
+    let revision = app.session.revision;
+    // Picks made before the change that has the section cut again ended with it.
+    app.drawing_workspace.dimension = None;
+    let mut recut = app.drawing_workspace.dimension_recut.take().filter(|r| r.draft.sheet == sheet && r.draft.revision == revision);
+    let more = recut.as_ref().is_none_or(|r| r.draft.picks.len() < 2);
+    let hit = if more { pick_on_last_cut(app, sheet, point, band, clicked) } else { Ok(None) };
+    let mut under = None;
+    match (hit, &mut recut) {
+        (Err(why), _) => {
+            if clicked {
+                app.set_status(why, true);
+            }
+        }
+        (Ok(Some((_, picked))), _) if !clicked => under = Some(picked),
+        (Ok(Some((view, picked))), None) => {
+            let draft = Draft { sheet, revision, view, picks: vec![picked], overall: false, preview: None, snap: None };
+            recut = Some(Recut { draft, was: drawing_scene::drawn_frame(&app.session, view), place: None });
+        }
+        (Ok(Some((view, picked))), Some(r)) if view == r.draft.view && !r.draft.picks.iter().any(|p| p.same(&picked)) => r.draft.picks.push(picked),
+        (Ok(_), Some(r)) if clicked => r.place = Some((point, free)),
+        _ => {}
+    }
+    app.drawing_workspace.dimension_recut = recut;
+    under
+}
+
+/// Carries the picks over to the section's new cut: each is the line the view draws now for the edge
+/// or face picked ([`pick_again`]), read as a click reads it. One that is gone, or that makes no
+/// dimension with the first, is dropped with the reason in the status bar, and nothing is placed.
+fn carry(app: &mut SolveApp, recut: &mut Recut) {
+    let (sheet, view) = (recut.draft.sheet, recut.draft.view);
+    let mut lost = None;
+    for picked in std::mem::take(&mut recut.draft.picks) {
+        match pick_again(app, sheet, view, recut.was.as_ref(), picked).and_then(|picked| taken(app, view, picked)) {
+            Ok(picked) => recut.draft.picks.push(picked),
+            Err(why) => lost = Some(why),
+        }
+    }
+    if recut.draft.picks.len() > 1 && kind_for(app, &recut.draft.picks, recut.place.map_or(Vec2::ZERO, |(to, _)| to)).is_none() {
+        recut.draft.picks.pop();
+        lost = Some(tr!("ui.drawing_dimension_tool.measures_nothing").to_owned());
+    }
+    if let Some(why) = lost {
+        recut.place = None;
+        app.set_status(why, true);
+    }
+}
+
+/// Once the section is cut, wherever the pointer is: what was picked on its last cut becomes the
+/// tool's picks on the new one ([`carry`]), and is placed where a click asked for it.
+pub(crate) fn land(app: &mut SolveApp, at: OnScreen, sheet: u64) {
+    if app.drawing_workspace.dimension_recut.is_none() || drawing_scene::recutting(&app.session, sheet) {
+        return;
+    }
+    let revision = app.session.revision;
+    let recut = app.drawing_workspace.dimension_recut.take().filter(|r| r.draft.sheet == sheet && r.draft.revision == revision);
+    let Some(mut recut) = recut else { return };
+    carry(app, &mut recut);
+    let Recut { mut draft, place: to, .. } = recut;
+    if let Some((to, free)) = to {
+        let to = draft.snapped(app, at, to, free);
+        if place(app, &draft, to) {
+            return;
+        }
+    }
+    app.drawing_workspace.dimension = (!draft.picks.is_empty()).then_some(draft);
+}
+
 pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen, sheet: u64, point: Vec2, band: f64, clicks: Clicks) {
     let Clicks { clicked, .. } = clicks;
     let free = painter.ctx().input(|input| input.modifiers.alt);
     let revision = app.session.revision;
+    if drawing_scene::recutting(&app.session, sheet) {
+        let under = on_recut(app, sheet, point, band, clicked, free);
+        let picks = app.drawing_workspace.dimension_recut.iter().flat_map(|recut| &recut.draft.picks);
+        for picked in picks.chain(&under) {
+            paint_pick(painter, at, picked.shape, &picked.stroke);
+        }
+        painter.ctx().request_repaint();
+        return;
+    }
     let mut draft = app.drawing_workspace.dimension.take().filter(|draft| draft.sheet == sheet && draft.revision == revision);
     // A double-click on the lone picked straight edge only offers the overall size, pointing to the
     // panel's option: placing stays what it was, the edge's own length, until the option is ticked.
@@ -502,27 +619,20 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
         } else {
             None
         };
-        // A curve that is neither a line nor a circle on paper (a tilted circle, a spline) is
-        // picked as round when the engine measures its radius all the same ([`measured_round`]);
-        // otherwise the tool says it can't be dimensioned rather than pick it.
-        let hit = match hit {
-            Some((view, picked)) if picked.shape == Shape::Other && !picked.is_outline() => match measured_round(app, view, &picked) {
-                Some(shape) => Some((view, Picked { shape, ..picked })),
-                None => {
-                    app.set_status(tr!("ui.drawing_dimension_tool.curve"), true);
+        // What the tool doesn't take ([`taken`]) is refused in the status bar. On an outline with no
+        // size of its own the click ends there: the picks stay and nothing is placed.
+        let mut no_size = false;
+        let hit = hit.and_then(|(view, picked)| {
+            let outline = picked.is_outline();
+            match taken(app, view, picked) {
+                Ok(picked) => Some((view, picked)),
+                Err(why) => {
+                    app.set_status(why, true);
+                    no_size = outline;
                     None
                 }
-            },
-            hit => hit,
-        };
-        let hit = hit.map(|(view, picked)| (view, with_outline(app, view, picked)));
-        // An outline of a face on a surface the tool reads no size off (a torus) has none of its own
-        // and pairs with no second line: the click ends there, the picks stay, nothing is placed, and
-        // the status bar says why.
-        let no_size = hit.as_ref().is_some_and(|(_, picked)| picked.is_outline() && picked.round == Some(RoundFace::Other));
-        if no_size {
-            app.set_status(tr!("ui.drawing_dimension_tool.outline_no_size"), true);
-        }
+            }
+        });
         match (&mut draft, hit) {
             _ if no_size => {}
             // A first pick, or another edge of the same view as the first.
@@ -583,7 +693,8 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
 /// The picks so far, for tests: their shapes on paper.
 #[cfg(test)]
 pub(crate) fn picked_shapes(app: &SolveApp) -> Vec<Shape> {
-    app.drawing_workspace.dimension.as_ref().map(|d| d.picks.iter().map(|p| p.shape).collect()).unwrap_or_default()
+    let recut = app.drawing_workspace.dimension_recut.as_ref().map(|recut| &recut.draft);
+    app.drawing_workspace.dimension.as_ref().or(recut).map(|d| d.picks.iter().map(|p| p.shape).collect()).unwrap_or_default()
 }
 
 #[cfg(test)]

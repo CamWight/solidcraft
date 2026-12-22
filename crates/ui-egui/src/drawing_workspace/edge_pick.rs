@@ -12,7 +12,8 @@ use solidcraft_engine::{
     },
     drawing_dimension_paper::Turn,
     drawing_scene,
-    geom::{Seg2Geom, Vec2Geom},
+    drawing_view::Shown,
+    geom::{Seg2Geom, Vec2Geom, drawing_view::ViewFrame},
 };
 use solidcraft_kernel::hlr::Source;
 use solidcraft_theme::Tokens;
@@ -76,6 +77,15 @@ pub(super) enum Of {
     Edge(usize),
     Outline(usize),
     Flat(FlatRef),
+}
+
+impl From<Source> for Of {
+    fn from(source: Source) -> Of {
+        match source {
+            Source::Edge { edge, .. } => Of::Edge(edge),
+            Source::Silhouette { face } => Of::Outline(face),
+        }
+    }
 }
 
 /// What a picked edge is on paper, read from the stroke the view draws for it.
@@ -222,25 +232,52 @@ impl Picked {
 /// thread.
 pub(super) fn pick(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draw: bool) -> Result<Option<(u64, Picked)>, String> {
     let line = if draw { drawing_scene::line_at } else { drawing_scene::line_shown_at };
-    let Some(hit) = line(&mut app.session, sheet, point, band).map_err(|error| error.to_string())? else { return Ok(None) };
-    let of = match hit.source {
-        Source::Edge { edge, .. } => Of::Edge(edge),
-        Source::Silhouette { face } => Of::Outline(face),
-    };
-    Ok(Some((
-        hit.view,
-        Picked {
-            body: hit.body.body,
-            of,
-            path: hit.body.path,
-            shape: shape_of(&hit.path),
-            stroke: hit.path,
-            turn: hit.turn,
-            outline: None,
-            round: None,
-            ends: None,
-        },
-    )))
+    let hit = line(&mut app.session, sheet, point, band).map_err(|error| error.to_string())?;
+    Ok(hit.map(|hit| (hit.view, of_line(hit))))
+}
+
+/// The pick `hit` is.
+fn of_line(hit: drawing_scene::LineHit) -> Picked {
+    Picked {
+        body: hit.body.body,
+        of: hit.source.into(),
+        path: hit.body.path,
+        shape: shape_of(&hit.path),
+        stroke: hit.path,
+        turn: hit.turn,
+        outline: None,
+        round: None,
+        ends: None,
+    }
+}
+
+/// [`pick_with_flat`] while a section of the sheet is cut again ([`drawing_scene::recutting`]): its
+/// lines are those of its last cut, and nothing is drawn. A click (`clicked`) is refused when the
+/// part no longer has what the line was; a hover shades it as it shows.
+pub(super) fn pick_on_last_cut(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, clicked: bool) -> Result<Option<(u64, Picked)>, String> {
+    let hit = drawing_scene::line_on_last_cut(&mut app.session, sheet, point, band).map_err(|error| error.to_string())?;
+    let Some(mut hit) = hit else { return flat_pick(app, sheet, point, band, false) };
+    if clicked {
+        let now = drawing_scene::on_the_model_now(&app.session, hit).map_err(|error| error.to_string())?;
+        hit = now.ok_or_else(|| tr!("ui.drawing_dimension_tool.line_gone").to_owned())?;
+    }
+    Ok(Some((hit.view, of_line(hit))))
+}
+
+/// `picked`, taken while `view` was drawn through `was`, as the view draws that edge or face now;
+/// refused when it draws it no more.
+pub(super) fn pick_again(app: &SolveApp, sheet: u64, view: u64, was: Option<&ViewFrame>, picked: Picked) -> Result<Picked, String> {
+    if matches!(picked.of, Of::Flat(_)) {
+        return Ok(picked);
+    }
+    let same = |body: &Shown, source: Source| body.body == picked.body && body.path == picked.path && Of::from(source) == picked.of;
+    let near = picked.stroke.get(picked.stroke.len() / 2).map(|seg| seg.point_at(0.5));
+    let line = was.zip(near).map(|(was, near)| drawing_scene::line_again(&app.session, sheet, view, was, near, same));
+    match line {
+        Some(Ok(Some(hit))) => Ok(of_line(hit)),
+        Some(Err(error)) => Err(error.to_string()),
+        _ => Err(tr!("ui.drawing_dimension_tool.line_gone").to_owned()),
+    }
 }
 
 /// [`pick`], and on a flat pattern view, which draws no model lines, a place of its body's flat
@@ -249,6 +286,11 @@ pub(super) fn pick_with_flat(app: &mut SolveApp, sheet: u64, point: Vec2, band: 
     if let Some(hit) = pick(app, sheet, point, band, draw)? {
         return Ok(Some(hit));
     }
+    flat_pick(app, sheet, point, band, draw)
+}
+
+/// The place of a flat pattern view's flat under `point`, picked.
+fn flat_pick(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draw: bool) -> Result<Option<(u64, Picked)>, String> {
     let flat = drawing_scene::flat_line_at(&mut app.session, sheet, point, band, draw).map_err(|error| error.to_string())?;
     Ok(flat.map(|hit| {
         let picked = Picked {

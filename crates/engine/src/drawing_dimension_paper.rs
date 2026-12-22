@@ -1104,7 +1104,7 @@ impl Turn {
     }
 
     /// A point or direction on the view's own axes, on paper.
-    fn on(self, p: Vec2) -> Vec2 {
+    pub(crate) fn on(self, p: Vec2) -> Vec2 {
         if self.sin == 0.0 && self.cos == 1.0 {
             return p;
         }
