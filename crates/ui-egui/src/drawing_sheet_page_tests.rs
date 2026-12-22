@@ -11659,6 +11659,46 @@ fn a_refused_drags_reason_stays_in_the_free_area_at_any_window_size_and_scale() 
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The reason a drag would be refused is painted over the lines of the selected section, not under
+/// them (#32741): where its plate lies across them, they are all painted before it.
+#[test]
+fn a_refused_drags_reason_is_painted_over_the_selected_lines() {
+    // Whether a triangle of `shapes` in `colour` reaches into `area`.
+    fn reaches(shapes: &[egui::epaint::ClippedShape], colour: Color32, area: Rect) -> bool {
+        shapes.iter().any(|clipped| {
+            let egui::Shape::Mesh(mesh) = &clipped.shape else { return false };
+            mesh.indices.chunks_exact(3).any(|corners| {
+                let corners = corners.iter().map(|i| &mesh.vertices[*i as usize]);
+                corners.clone().all(|v| v.color == colour) && Rect::from_points(&corners.map(|v| v.pos).collect::<Vec<_>>()).intersects(area)
+            })
+        })
+    }
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let accent = Tokens::get().accent;
+    let (mut h, _, section) = plate_section(half_line());
+    select_only(&mut h, section);
+    let from = crate::scenario::handle_at("cut_end_0").expect("the end's grip");
+    h.frame_with(vec![egui::Event::PointerMoved(from), button(from, true)]);
+    h.frame_with(vec![egui::Event::PointerMoved(from + egui::vec2(20.0, 0.0))]);
+    let mut crossed = 0;
+    // Past the line's turn, beside the line itself and over the section view, which is lit with it.
+    for (x, y) in [180.0, 120.0, 100.0, 90.0].into_iter().flat_map(|y| (0..22).map(move |n| (146.0 + 12.0 * f64::from(n), y))) {
+        let to = Pos2::from(on_screen(x, y));
+        if crate::shell::covered(&h.app, to) {
+            continue;
+        }
+        h.frame_with(vec![egui::Event::PointerMoved(to)]);
+        let Some(plate) = crate::scenario::rect_of("sheet:refused") else { continue };
+        // Not painted in this frame: nothing is refused there.
+        let painted = h.shapes.iter().position(|clipped| matches!(&clipped.shape, egui::Shape::Rect(shape) if shape.rect == plate));
+        let Some((under, over)) = painted.map(|at| h.shapes.split_at(at)) else { continue };
+        crossed += usize::from(reaches(under, accent, plate));
+        assert!(!reaches(over, accent, plate), "({x}, {y}): a selected line over the words");
+    }
+    assert!(crossed > 0, "the plate lay across a selected line somewhere");
+}
+
 /// An end dropped on the other end, or a hair beside it, is refused at 100% and at 150% display scale
 /// (#32741): the line stays as it was, and its end can still be taken hold of and moved.
 #[test]
