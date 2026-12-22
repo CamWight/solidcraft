@@ -2079,6 +2079,144 @@ fn a_flipped_section_keeps_the_sections_and_auxiliary_views_made_from_it() {
     }
 }
 
+/// What is placed on a section stays on the same part of its picture when the section is flipped (#32740),
+/// which mirrors the picture: every dimension reads the same number from the same side of the model, its
+/// text where it was beside it, and a balloon, its tip and a frame's leader end go with what they point
+/// at, on a view turned on its sheet too and on a detail of the section. On a slanted cut, whose picture
+/// isn't mirrored about an axis, a level dimension measures along a direction of its own. A second flip
+/// gives every place back. Lines, ends and places are taken at random.
+#[test]
+fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
+    use crate::drawing::balloon::Balloon;
+    use crate::drawing::dimension::{Dimension, LinearDirection, ModelFace, ModelPoint, Reading, TextPlace};
+    use crate::drawing::gdt::{Controls, DatumFeature};
+    use crate::drawing::line_maths::LineCoords;
+    let mut seed = 32740u64;
+    let mut next = |size: f64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((seed >> 33) as f64 / (1u64 << 31) as f64 * 2.0 - 1.0) * size
+    };
+    let edge = |name: &str| ModelEdge { body: "Plate".into(), origin_feature: 7, name: name.into(), path: Vec::new() };
+    let face: ModelFace = serde_json::from_value(json!({"body": "Plate", "origin_feature": 7, "name": "F1:top"})).unwrap();
+    let near = |a: Vec3, b: Vec3| (a - b).len() < 1e-6;
+    for turn in 0..60 {
+        // Level and upright cuts as well as slanted ones.
+        let (a, b) = match turn % 3 {
+            0 => ([-30.0, 5.0], [30.0, 5.0]),
+            1 => ([7.0, -30.0], [7.0, 30.0]),
+            _ => ([-30.0, next(25.0)], [30.0, next(25.0)]),
+        };
+        let line = CuttingLine::new(SectionKind::Full, vec![a.into(), b.into()], ArrowSide::Right).unwrap();
+        let (mut d, mut id_source, front) = front();
+        let cut = add(
+            &mut d,
+            &mut id_source,
+            ViewKind::Section { parent: front, line: line.clone() },
+            ViewPlace::At([320.0, 60.0]),
+            ViewOverrides::default(),
+        );
+        let boundary = DetailBoundary::Circle { centre: [12.0, 4.0], radius: 3.0 };
+        let detail =
+            add(&mut d, &mut id_source, ViewKind::Detail { parent: cut, boundary, border: false }, ViewPlace::At([60.0, 60.0]), scaled("2:1"));
+        if turn % 2 == 1 {
+            view_mut(&mut d, cut).rotation = kept_turn(next(180.0));
+        }
+        let ways = [LinearDirection::Horizontal, LinearDirection::Vertical, LinearDirection::Along(Vec2::new(next(1.0) + 1.5, next(3.0)))];
+        let mut dimensions = Vec::new();
+        for view in [cut, detail] {
+            for way in ways {
+                let id = d.allocate_id(&mut id_source).unwrap();
+                let corner: ModelPoint = serde_json::from_value(json!({"body": "Plate", "origin_feature": 7, "edges": ["F1:top"]})).unwrap();
+                let kind = DimensionKind::Linear { a: corner.clone(), b: corner, direction: way, reading: Reading::Projected };
+                let (ends, text) = ([next(40.0), next(40.0), next(40.0), next(40.0)], TextPlace::At([next(60.0), next(60.0)]));
+                d.add_dimensions([Arc::new(Dimension {
+                    id,
+                    view,
+                    kind,
+                    offset_mm: next(20.0),
+                    text,
+                    decimals: 2,
+                    override_text: None,
+                    tolerance: None,
+                    role: Default::default(),
+                    last_good: None,
+                    from_model: None,
+                    text_height: None,
+                    text_direction: None,
+                    length_format: None,
+                    first_end: None,
+                    second_end: None,
+                    extension_from_point: false,
+                })]);
+                // Its two model points, on the section's plane.
+                let basis = d.resolve_view(view).unwrap().basis;
+                let [x0, y0, x1, y1] = ends;
+                dimensions.push((id, basis.to_world(Vec2::new(x0, y0)), basis.to_world(Vec2::new(x1, y1))));
+            }
+        }
+        let [balloon, datum] = [(); 2].map(|()| d.allocate_id(&mut id_source).unwrap());
+        let mut place = || [next(60.0), next(60.0)];
+        d.balloons.add([Arc::new(Balloon {
+            id: balloon,
+            view: cut,
+            edge: edge("F1:top|F1:left"),
+            at: place(),
+            parts_list: None,
+            along: None,
+            tip: Some(place()),
+        })]);
+        let controls = Controls::Face { face: face.clone(), end: place() };
+        d.datum_features.add([Arc::new(DatumFeature { id: datum, view: cut, controls, at: place(), letters: "A".into() })]);
+        // What each says about the model: numbers, then places and directions in the design's frame.
+        let said = |d: &Drawing| -> (Vec<f64>, Vec<Vec3>) {
+            let (mut numbers, mut places) = (Vec::new(), Vec::new());
+            for (id, a, b) in &dimensions {
+                let dimension = d.dimension(*id).unwrap();
+                let basis = d.resolve_view(dimension.view).unwrap().basis;
+                let way = dimension.kind.direction().unwrap();
+                numbers.push(crate::drawing::measure::linear(&basis, *a, *b, way, Reading::Projected).unwrap().value);
+                let line = LineCoords::forward(way, basis.dir_to_local(*b - *a)).unwrap();
+                places.push(basis.dir_to_world(line.normal * dimension.offset_mm));
+                let TextPlace::At(at) = dimension.text else { panic!("a placed text") };
+                places.push(basis.dir_to_world(at.into()));
+            }
+            let drawn = d.resolve_view(cut).unwrap().drawn();
+            let (balloon, datum) = (d.balloons.by_id(balloon).unwrap(), d.datum_features.by_id(datum).unwrap());
+            let Controls::Face { end, .. } = datum.controls else { panic!("on a face") };
+            places.extend([balloon.at, balloon.tip.unwrap(), datum.at, end].map(|at| drawn.dir_to_world(at.into())));
+            (numbers, places)
+        };
+        let same = |a: &(Vec<f64>, Vec<Vec3>), b: &(Vec<f64>, Vec<Vec3>)| {
+            a.0.iter().zip(&b.0).all(|(a, b)| (a - b).abs() < 1e-6) && a.1.iter().zip(&b.1).all(|(a, b)| near(*a, *b))
+        };
+        let cut_along = |d: &mut Drawing, to: CuttingLine| {
+            d.keeping_children(cut, |d| -> Result<()> {
+                let ViewKind::Section { line, .. } = &mut view_mut(d, cut).kind else { panic!("a section") };
+                *line = to;
+                Ok(())
+            })
+            .unwrap();
+        };
+        let (before, tip) = (said(&d), d.balloons.by_id(balloon).unwrap().tip);
+        cut_along(&mut d, line.flipped().unwrap());
+        assert!(same(&said(&d), &before), "{a:?} to {b:?}: flipped: {before:?} became {:?}", said(&d));
+        assert_ne!(d.balloons.by_id(balloon).unwrap().tip, tip, "{a:?} to {b:?}: the tip moved on the sheet");
+        if turn % 3 != 2 {
+            let level = d.dimension(dimensions[0].0).unwrap().kind.direction();
+            assert_eq!(level, Some(LinearDirection::Horizontal), "{a:?} to {b:?}: a level dimension stays level");
+        }
+        cut_along(&mut d, line.clone());
+        assert!(same(&said(&d), &before), "{a:?} to {b:?}: flipped back");
+        // A line only slid shows the section the same way round: nothing on it moves.
+        let slid =
+            CuttingLine::new(SectionKind::Full, vec![Vec2::from(a) + Vec2::new(1.0, 2.0), Vec2::from(b) + Vec2::new(1.0, 2.0)], ArrowSide::Right);
+        let tip = |d: &Drawing| d.balloons.by_id(balloon).unwrap().tip;
+        let kept = tip(&d);
+        cut_along(&mut d, slid.unwrap());
+        assert!(same(&said(&d), &before) && tip(&d) == kept, "{a:?} to {b:?}: a line slid");
+    }
+}
+
 fn parallel_breaks() -> ViewBreaks {
     ViewBreaks { line_angle: -std::f64::consts::FRAC_PI_2, shortening_axis: [1.0, 0.0], bands: vec![Band { start: 40.0, end: 80.0, gap_mm: 6.0 }] }
 }

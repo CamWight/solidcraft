@@ -239,6 +239,14 @@ pub(super) fn unselected_at(sheet: Sheet, point: Vec2, band: f64) -> Option<Cut>
     Cut::of(sheet, view)
 }
 
+/// Whether a press at `point` on the sheet is on the line of a section that has no grips because the
+/// sheet draws it, or its parent, out of date. The line is still lit there, so the press is the
+/// section's, never its parent's view's.
+pub(super) fn waits_at(sheet: Sheet, point: Vec2, band: f64) -> bool {
+    solidcraft_engine::drawing_scene::cut_at(sheet.cuts, point, band)
+        .is_some_and(|view| kinds::grips(sheet.drawing, view).is_some() && Cut::of(sheet, view).is_none())
+}
+
 /// A double-click on an arrow of a section's line at `screen`: the section flips to look the other way,
 /// in one `drawing.view.edit` (one undo step), and keeps its letter and its place. False when no
 /// arrow of a line with grips is there.

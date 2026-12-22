@@ -1147,47 +1147,12 @@ fn change(d: &mut Drawing, id: u64, set: &ViewSet, found: &Found) -> Result<Vec<
     Ok(d.view(id).map(|after| changed_fields(&before, after)).unwrap_or_default())
 }
 
-/// The notes, balloons, feature control frames, datum features and placed symbols on view `id` of
-/// `d`, turned `degrees` anticlockwise about its centre with it: their places (and a face's leader
-/// end) are paper offsets from that centre, so they stay where they were on its picture. A note or a
-/// symbol on the sheet stays.
+/// What is placed on view `id` of `d`, turned `degrees` anticlockwise about its centre with it, so it
+/// stays where it was on its picture ([`Drawing::move_placed_on`]).
 fn turn_placed_on(d: &mut Drawing, id: u64, degrees: f64) {
-    if degrees == 0.0 {
-        return;
-    }
-    let (sin, cos) = turn_sin_cos(degrees);
-    let turned = |[x, y]: [f64; 2]| [x * cos - y * sin, x * sin + y * cos];
-    for note in d.notes.iter_mut().filter(|note| note.anchor.view() == Some(id)) {
-        let note = Arc::make_mut(note);
-        note.at = turned(note.at);
-    }
-    for balloon in d.balloons.iter_mut().filter(|balloon| balloon.view == id) {
-        let balloon = Arc::make_mut(balloon);
-        balloon.at = turned(balloon.at);
-        if let Some(tip) = balloon.tip {
-            balloon.tip = Some(turned(tip));
-        }
-    }
-    // A face's leader ends at a place on paper from the view's centre too.
-    let turned_end = |controls: &mut Controls| {
-        if let Controls::Face { end, .. } = controls {
-            *end = turned(*end);
-        }
-    };
-    for frame in d.feature_frames.iter_mut().filter(|frame| frame.view == id) {
-        let frame = Arc::make_mut(frame);
-        frame.at = turned(frame.at);
-        turned_end(&mut frame.controls);
-    }
-    for datum in d.datum_features.iter_mut().filter(|datum| datum.view == id) {
-        let datum = Arc::make_mut(datum);
-        datum.at = turned(datum.at);
-        turned_end(&mut datum.controls);
-    }
-    // A placed symbol's place on a view is a paper offset from its centre too; its own angle stays.
-    for placed in d.placed_symbols.iter_mut().filter(|placed| placed.anchor.view() == Some(id)) {
-        let placed = Arc::make_mut(placed);
-        placed.at = turned(placed.at);
+    if degrees != 0.0 {
+        let (sin, cos) = turn_sin_cos(degrees);
+        d.move_placed_on(id, |[x, y]| [x * cos - y * sin, x * sin + y * cos]);
     }
 }
 

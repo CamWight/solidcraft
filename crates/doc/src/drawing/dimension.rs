@@ -640,7 +640,73 @@ pub fn check_centre_angle(a: &AngleLine, b: &AngleLine) -> Result<()> {
     Ok(())
 }
 
+impl LinearDirection {
+    /// The way that measures the same way across the model, once the view it is on is seen as `to` takes
+    /// its directions: a level or upright one stays one where the view's axes only swap or turn round, and
+    /// is along a direction of its own on a section whose cutting line is slanted.
+    fn carried(self, to: impl Fn(Vec2) -> Vec2) -> LinearDirection {
+        let way = match self {
+            LinearDirection::Aligned => return self,
+            LinearDirection::Horizontal => Vec2::X,
+            LinearDirection::Vertical => Vec2::Y,
+            LinearDirection::Along(along) => return LinearDirection::Along(to(along)),
+        };
+        let way = to(way);
+        let level = |c: f64| c.abs() <= solidcraft_geom::EPS;
+        match (level(way.x), level(way.y)) {
+            (_, true) => LinearDirection::Horizontal,
+            (true, _) => LinearDirection::Vertical,
+            _ => LinearDirection::Along(way),
+        }
+    }
+}
+
+impl Dimension {
+    /// Keeps it on the same part of its view's picture, once the view is seen as `to` takes its
+    /// directions: the way it measures, so its number stays, the side its line is on and its text's place.
+    /// An `aligned` line runs as its points do, which the drawing alone doesn't know: its side is a level
+    /// line's.
+    pub(super) fn carry(&mut self, to: impl Fn(Vec2) -> Vec2) {
+        if let TextPlace::At(at) = &mut self.text {
+            *at = to((*at).into()).into();
+        }
+        let Some(direction) = self.kind.direction_mut() else { return };
+        let was = *direction;
+        *direction = was.carried(&to);
+        let line = |way: LinearDirection, seen: Vec2| LineCoords::forward(way, seen).map(|line| line.normal);
+        let sides = line(was, Vec2::X).zip(line(*direction, to(Vec2::X)));
+        if self.offset_mm != 0.0 && sides.is_some_and(|(was, now)| to(was).dot(now) < 0.0) {
+            self.offset_mm = -self.offset_mm;
+        }
+    }
+}
+
 impl DimensionKind {
+    /// The way its line runs, wherever a kind saves one.
+    fn direction_mut(&mut self) -> Option<&mut LinearDirection> {
+        match self {
+            DimensionKind::Linear { direction, .. }
+            | DimensionKind::Length { direction, .. }
+            | DimensionKind::Chain { direction, .. }
+            | DimensionKind::Baseline { direction, .. }
+            | DimensionKind::Ordinate { direction, .. }
+            | DimensionKind::Silhouettes { direction, .. }
+            | DimensionKind::Faces { direction, .. }
+            | DimensionKind::Centres { direction, .. }
+            | DimensionKind::FlatDistance { direction, .. }
+            | DimensionKind::FlatLength { direction, .. } => Some(direction),
+            DimensionKind::Radial { linear, .. } => linear.as_mut(),
+            DimensionKind::Angle { .. }
+            | DimensionKind::CentreAngle { .. }
+            | DimensionKind::Pitch { .. }
+            | DimensionKind::Cylinder { .. }
+            | DimensionKind::Sphere { .. }
+            | DimensionKind::Cone { .. }
+            | DimensionKind::Torus { .. }
+            | DimensionKind::FlatRadial { .. } => None,
+        }
+    }
+
     /// The direction it measures along, for a kind that has one.
     #[must_use]
     pub fn direction(&self) -> Option<LinearDirection> {

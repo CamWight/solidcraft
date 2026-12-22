@@ -634,6 +634,14 @@ impl Canvas<'_> {
             state.drag = None;
         } else if !navigating
             && self.response.drag_started_by(PointerButton::Primary)
+            && let Some((_, pointer)) = origin(app, self.response, self.at, self.objects)
+            && super::cut_line::waits_at(self.sheet(), pointer, HOVER_BAND / self.at.scale)
+        {
+            // The line of a section drawn out of date, lit but with no grips: the view under it stays.
+            state.drag = None;
+            app.set_status(tr!("ui.drawing_section.out_of_date"), true);
+        } else if !navigating
+            && self.response.drag_started_by(PointerButton::Primary)
             && let Some((view, pointer)) = origin(app, self.response, self.at, self.objects)
             && let Ok(from) = self.drawing.view_centre(view)
         {

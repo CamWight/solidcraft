@@ -11472,6 +11472,38 @@ fn a_drag_on_the_line_of_an_unselected_section_takes_it_and_moves_the_whole_cut(
     assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
 }
 
+/// A drag on the cutting line of a section the sheet draws out of date (a deferred drawing whose model
+/// moved on) moves nothing and says why (#32740): the line is lit, so its parent view must not go.
+#[test]
+fn a_drag_on_the_line_of_a_section_out_of_date_moves_nothing_and_says_why() {
+    let (mut h, front, section) = plate_section(full_line());
+    h.app.run("drawing.set", json!({"updates": "deferred"})).unwrap();
+    h.app.run("drawing.update", json!({})).unwrap();
+    let tower = json!({"length": 20, "width": 20, "height": 40, "corner": [40, 60, 0], "body_name": "Tower", "operation": "new"});
+    h.app.run("solid.box", tower).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    let sheet = crate::drawing_sheet_page::active_sheet(&h.app).unwrap();
+    let stale = drawing_scene::extract(&mut h.app.session, sheet).unwrap().stale;
+    assert!(stale.contains(&section), "the section is out of date: {stale:?}");
+    let place = |h: &Harness, view: u64| h.app.session.drawing("drawing.inspect").unwrap().view_centre(view).unwrap();
+    for selected in [false, true] {
+        h.app.session.selection.clear();
+        if selected {
+            select_only(&mut h, section);
+        }
+        h.app.set_status("", false);
+        let (parent, cut, undo) = (place(&h, front), section_kept(&h, section), h.app.session.undo.len());
+        h.step(&json!({"drag": [on_screen(140.0, 182.0), on_screen(150.0, 182.0)], "steps": 6})).unwrap();
+        settle(&mut h);
+        assert_eq!(place(&h, front), parent, "selected {selected}: the parent stays");
+        assert_eq!(section_kept(&h, section), cut, "selected {selected}: and so does the cut");
+        assert_eq!(h.app.session.undo.len(), undo, "selected {selected}: nothing to undo");
+        let status = h.app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+        assert_eq!(status, tr!("ui.drawing_section.out_of_date"), "selected {selected}: it says why");
+    }
+}
+
 /// A drag that starts on the cutting line of a section selected with other things moves them all
 /// together (#32740), as from anything selected: the parent under the line stays, unselected.
 #[test]

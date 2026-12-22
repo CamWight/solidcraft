@@ -55,6 +55,7 @@ use solidcraft_render::VisualStyle;
 use super::cutting_line::{CuttingLine, PARALLEL};
 use super::dimension::{DimensionKind, ModelEdge, check_edge};
 use super::fold::{Axonometry, auxiliary_basis, looking_basis, pictorial_basis};
+use super::gdt::Controls;
 use super::{Drawing, add_by_id, in_id_order, require};
 use crate::drawing_view::{
     Exploded, HiddenBodies, HiddenBody, MAX_JOINT_VALUES, MAX_OVERLAYS, MAX_POSE_JOINTS, MAX_POSE_VALUE, MAX_REFERENCE_SHOWN_PERCENT,
@@ -940,6 +941,7 @@ impl Drawing {
     /// ([`PlaneGeom::shown_turned_round`]): a section flipped to look the other way (#32740), a front view
     /// made the back view. A detail's region, a section's cutting line and an auxiliary view's side are
     /// saved on that view's plane, so left as they were they would show another part ([`ViewKind::carry`]).
+    /// What is placed on a view whose own picture turns round goes with the picture ([`Drawing::carry_placed`]).
     ///
     /// # Errors
     ///
@@ -955,6 +957,8 @@ impl Drawing {
         let mut below: Vec<u64> = self.with_projected(&BTreeSet::from([id])).into_iter().collect();
         // Each before those made from it, whose plane follows from where it was carried.
         below.sort_by_key(|view| self.chain_of(*view).map_or(0, |chain| chain.len()));
+        let own = |d: &Drawing, view: u64| d.resolve_view(view).ok().map(|v| v.basis);
+        let pictures: Vec<(u64, Plane)> = below.iter().filter_map(|view| Some((*view, own(self, *view)?))).collect();
         let before: Vec<(u64, Plane)> = below.into_iter().filter_map(|view| Some((view, plane(self, view)?))).collect();
         let made = change(self)?;
         for (child, was) in before {
@@ -963,7 +967,63 @@ impl Drawing {
                 view.kind.carry(&was, &now);
             }
         }
+        for (view, was) in pictures {
+            if let Some(now) = own(self, view).filter(|now| was.shown_turned_round(now, PARALLEL)) {
+                self.carry_placed(view, &was, &now);
+            }
+        }
         Ok(made)
+    }
+
+    /// Keeps what is placed on view `id` on the same part of its picture, once the view, seen on `was`, is
+    /// seen on `now`, parallel to it: a dimension reads the same way across the model, from the same side
+    /// of it ([`Dimension::carry`]), and what has a place on paper from the view's centre goes with the
+    /// picture ([`Drawing::move_placed_on`]), a leader's end and a balloon's tip with it.
+    fn carry_placed(&mut self, id: u64, was: &Plane, now: &Plane) {
+        let to = |p: Vec2| now.dir_to_local(was.dir_to_world(p));
+        for dimension in self.dimensions.iter_mut().filter(|dimension| dimension.view == id) {
+            Arc::make_mut(dimension).carry(to);
+        }
+        // A turned view's paper axes are its plane's, turned: back onto the plane's, across, and turned again.
+        let (sin, cos) = turn_sin_cos(self.view(id).map_or(0.0, |view| view.rotation));
+        let turn = |p: Vec2, sin: f64| Vec2::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos);
+        self.move_placed_on(id, |at| turn(to(turn(at.into(), -sin)), sin).into());
+    }
+
+    /// Moves the notes, balloons, feature control frames, datum features and placed symbols on view `id`
+    /// by `to`: their places, a balloon's tip and a face's leader end are paper offsets from the view's
+    /// centre. The one list of what has such a place, for a view turned on its sheet and one shown from
+    /// behind. A note or a symbol on the sheet stays; a symbol keeps its own angle.
+    pub fn move_placed_on(&mut self, id: u64, to: impl Fn([f64; 2]) -> [f64; 2]) {
+        for note in self.notes.iter_mut().filter(|note| note.anchor.view() == Some(id)) {
+            let note = Arc::make_mut(note);
+            note.at = to(note.at);
+        }
+        for balloon in self.balloons.iter_mut().filter(|balloon| balloon.view == id) {
+            let balloon = Arc::make_mut(balloon);
+            balloon.at = to(balloon.at);
+            balloon.tip = balloon.tip.map(&to);
+        }
+        // A face's leader ends at a place on paper from the view's centre too.
+        let move_end = |controls: &mut Controls| {
+            if let Controls::Face { end, .. } = controls {
+                *end = to(*end);
+            }
+        };
+        for frame in self.feature_frames.iter_mut().filter(|frame| frame.view == id) {
+            let frame = Arc::make_mut(frame);
+            frame.at = to(frame.at);
+            move_end(&mut frame.controls);
+        }
+        for datum in self.datum_features.iter_mut().filter(|datum| datum.view == id) {
+            let datum = Arc::make_mut(datum);
+            datum.at = to(datum.at);
+            move_end(&mut datum.controls);
+        }
+        for placed in self.placed_symbols.iter_mut().filter(|placed| placed.anchor.view() == Some(id)) {
+            let placed = Arc::make_mut(placed);
+            placed.at = to(placed.at);
+        }
     }
 
     /// Where view `id` is in [`Drawing::views`].
