@@ -17,7 +17,7 @@
 //!   run's text (a break starts the next paragraph).
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use solidcraft_geom::cell::{Content, Part};
+use solidcraft_geom::cell::{Content, Part, Source};
 use solidcraft_sketch::{List, Paragraph, Rich, Run, RunStyle, SketchError};
 
 /// A drawing text's content with its styles (the module's notes).
@@ -72,6 +72,23 @@ impl RichContent {
             }
         }
         Content(out)
+    }
+
+    /// Whether any of its fields is one `wanted`.
+    pub fn has_field(&self, wanted: impl Fn(Source, &str) -> bool) -> bool {
+        let parts = self.0.paragraphs.iter().flat_map(|p| &p.runs).map(|run| &run.content);
+        parts.into_iter().any(|part| matches!(part, Part::Field { source, key, .. } if wanted(*source, key)))
+    }
+
+    /// `change` made to each of its fields' keys: how many it changed (it says so).
+    pub fn rename_fields(&mut self, mut change: impl FnMut(Source, &mut String) -> bool) -> usize {
+        let mut changed = 0;
+        for run in self.0.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+            if let Part::Field { source, key, .. } = &mut run.content {
+                changed += usize::from(change(*source, key));
+            }
+        }
+        changed
     }
 
     /// What its fields are read from: its whole content, as few parts as say it, when it has no style;

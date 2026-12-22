@@ -16,16 +16,18 @@
 //!   without measuring again.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
 
 use cad_values::Vec2;
-use solidcraft_doc::Document;
 use solidcraft_doc::bom::{Mass, Tree};
 use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::cell_content::Typed;
+use solidcraft_doc::drawing::design_info::{InfoRow, info_rows};
 use solidcraft_doc::drawing::dimension::{text_fields, text_with_fields};
-use solidcraft_doc::drawing::fields::{Component, Documented, SHEET_METAL, SheetBody, SheetMetal, Values};
+use solidcraft_doc::drawing::fields::{Component, Documented, ParamField, SHEET_METAL, SheetBody, SheetMetal, Values};
 use solidcraft_doc::drawing::note::Anchor;
 use solidcraft_doc::drawing::rich_content::RichContent;
+use solidcraft_doc::{Document, ModelState};
 use solidcraft_geom::cell::{Content, HAlign, Part, Source, Warning, place_lines};
 use solidcraft_geom::drawing_sheet::{LabelAlign, SheetLayout};
 use solidcraft_geom::paper::text::{Font, TextRun};
@@ -188,6 +190,53 @@ pub fn dimension_texts(s: &Session, d: &Drawing, ids: &[u64]) -> BTreeMap<u64, S
     texts
 }
 
+/// Every field sheet `at` of `d` can read, as Design Info lists it ([`info_rows`]): the component
+/// it documents weighed and its sheet metal read, and the parameters of the design it documents (of
+/// `s`'s design when it documents none). Each row reads what its field on paper shows. The design's
+/// parameters are kept between calls ([`design_parameters`]).
+pub fn design_info(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize) -> Vec<InfoRow> {
+    SheetValues::reading(s, tree, d, at, Reads { weighs: true, sheets: true, parameters: true }).with(MassUnit::default(), info_rows)
+}
+
+/// What a sheet's fields need read beyond the drawing's own.
+#[derive(Clone, Copy)]
+struct Reads {
+    /// The documented component's material or mass.
+    weighs: bool,
+    /// Its sheet metal bodies.
+    sheets: bool,
+    /// The design's parameters.
+    parameters: bool,
+}
+
+/// The parameters of `design` as its drawings' fields read them ([`ParamField`]), in its parameter
+/// table's order. Kept ([`ParamsAnswer`]) until the design or its model changes: Design Info asks on
+/// every frame, and each parameter is evaluated to read it.
+pub fn design_parameters(design: &Session) -> Arc<Vec<ParamField>> {
+    let state = design.model.state();
+    let now = || -> Arc<Vec<ParamField>> {
+        let driven = state.driven_params();
+        Arc::new(design.doc.param_completion_rows_with(Some(&driven)).iter().map(ParamField::of).collect())
+    };
+    let Ok(mut answer) = design.design_parameters_cache().lock() else { return now() };
+    if let Some(kept) = answer.as_ref().filter(|a| a.doc.as_ptr() == Arc::as_ptr(&design.doc) && a.state.as_ptr() == Arc::as_ptr(&state)) {
+        return kept.parameters.clone();
+    }
+    let parameters = now();
+    *answer = Some(ParamsAnswer { doc: Arc::downgrade(&design.doc), state: Arc::downgrade(&state), parameters: parameters.clone() });
+    parameters
+}
+
+/// The parameters [`design_parameters`] last read, and the design and model they were read from, both
+/// held weakly: an edit in place moves a weakly held value to an allocation of its own, so a list is
+/// never given for a design or a model it wasn't read from. The session lets it go before it edits its
+/// design in place, so that edit stays in place.
+pub(crate) struct ParamsAnswer {
+    doc: Weak<Document>,
+    state: Weak<ModelState>,
+    parameters: Arc<Vec<ParamField>>,
+}
+
 /// The documented component of sheet `at` weighed and measured at most once across all cells on the
 /// sheet, so each cell formats `component.mass` in its own [`MassUnit`] without re-evaluating the
 /// tree or sheet metal bodies.
@@ -200,19 +249,27 @@ struct SheetValues<'a> {
     grams: Option<f64>,
     material: Option<String>,
     sheet: Option<SheetMetal>,
+    parameters: Option<Arc<Vec<ParamField>>>,
 }
 
 impl<'a> SheetValues<'a> {
     fn new<'c>(s: &'a Session, tree: &mut Tree<'_>, d: &'a Drawing, at: usize, contents: impl Iterator<Item = &'c Content>) -> Self {
-        let component_keys: Vec<&str> = contents
-            .flat_map(|content| &content.0)
-            .filter_map(|part| match part {
-                Part::Field { source: Source::Component, key, .. } => Some(key.as_str()),
-                _ => None,
-            })
-            .collect();
+        let mut component_keys: Vec<&str> = Vec::new();
+        let mut parameters = false;
+        for part in contents.flat_map(|content| &content.0) {
+            match part {
+                Part::Field { source: Source::Component, key, .. } => component_keys.push(key.as_str()),
+                Part::Field { source: Source::Parameter, .. } => parameters = true,
+                _ => {}
+            }
+        }
         let weighs = component_keys.iter().any(|key| *key == "material" || *key == "mass");
         let sheets = component_keys.iter().any(|key| SHEET_METAL.contains(key));
+        Self::reading(s, tree, d, at, Reads { weighs, sheets, parameters })
+    }
+
+    fn reading(s: &'a Session, tree: &mut Tree<'_>, d: &'a Drawing, at: usize, reads: Reads) -> Self {
+        let Reads { weighs, sheets, parameters } = reads;
         // What the model says of the component it documents: a component since deleted, or of a design
         // that can't be read, has nothing.
         let documents = d.sheets.get(at).and_then(|sheet| sheet.documents);
@@ -226,7 +283,14 @@ impl<'a> SheetValues<'a> {
             (Some(Some(design)), Some(id)) if sheets => Some(sheet_metal(design, d, id)),
             _ => None,
         };
-        Self { drawing: d, at, model_units: &s.doc.units, design, id, grams, material, sheet }
+        // The parameters of the design it documents; of this design, when it documents none.
+        let parameters = match design {
+            _ if !parameters => None,
+            Some(Some(design)) => Some(design_parameters(design)),
+            Some(None) => None,
+            None => Some(design_parameters(s)),
+        };
+        Self { drawing: d, at, model_units: &s.doc.units, design, id, grams, material, sheet, parameters }
     }
 
     fn with<R>(&self, unit: MassUnit, answer: impl FnOnce(&Values) -> R) -> R {
@@ -237,7 +301,8 @@ impl<'a> SheetValues<'a> {
             (Some(None), _) => Documented::Gone,
             _ => Documented::Nothing,
         };
-        answer(&Values { drawing: self.drawing, sheet: self.at, component, model_units: Some(self.model_units), answers: None })
+        let parameters = self.parameters.as_deref().map(Vec::as_slice);
+        answer(&Values { drawing: self.drawing, sheet: self.at, component, model_units: Some(self.model_units), answers: None, parameters })
     }
 }
 

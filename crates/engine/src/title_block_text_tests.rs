@@ -830,3 +830,82 @@ fn a_cells_content_is_held_to_its_rules() {
     assert!(s.execute("drawing.sheet.set", &unknown).unwrap_err().to_string().contains("no text cell `projection`"));
     assert_eq!(s.undo.len(), steps);
 }
+
+/// The design's own drawing with `content` in the first text cell of its sheet's block, and that
+/// cell's name.
+fn with_cell(s: &mut Session, content: solidcraft_geom::cell::Content) -> String {
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().drawings[0]);
+    let block = std::sync::Arc::make_mut(&mut d.sheets[0]).title_block.as_mut().unwrap();
+    let cell = block.cells.iter_mut().find(|cell| matches!(cell.kind, CellKind::Text(ref text) if text.image.is_none())).unwrap();
+    let CellKind::Text(text) = &mut cell.kind else { panic!("the cell is a text cell") };
+    text.content = content;
+    cell.name.clone()
+}
+
+/// What cell `name` of the design's drawing shows now.
+fn cell_text(s: &Session, name: &str) -> String {
+    let state = s.model.state();
+    let d = s.doc.drawings[0].clone();
+    shown(s, &mut Tree::new(&s.doc, &state), &d, 0).into_iter().find(|cell| cell.name == name).unwrap().text
+}
+
+fn parameter(key: &str) -> solidcraft_geom::cell::Content {
+    solidcraft_geom::cell::Content(vec![Part::Field { source: Source::Parameter, key: key.into(), format: Default::default() }])
+}
+
+/// A cell reading a parameter shows the design's value in its unit, and follows it: a new value,
+/// a rename (the field is renamed with the design's formulas), and a deletion, after which it shows
+/// missing, never the value it had.
+#[test]
+fn a_parameter_field_follows_the_designs_parameter_through_a_change_a_rename_and_a_deletion() {
+    let (mut s, _) = drawing();
+    run(&mut s, "parameters.add", json!({"name": "Width", "expression": "40 mm"}));
+    let cell = with_cell(&mut s, parameter("Width"));
+    assert_eq!(cell_text(&s, &cell), "40 mm");
+    run(&mut s, "parameters.change", json!({"name": "Width", "expression": "45 mm"}));
+    assert_eq!(cell_text(&s, &cell), "45 mm", "a new value, never the one kept");
+    run(&mut s, "parameters.rename", json!({"name": "Width", "new_name": "Breadth"}));
+    let block = s.doc.drawings[0].sheets[0].title_block.clone().unwrap();
+    let content = block
+        .cells
+        .iter()
+        .find(|c| c.name == cell)
+        .map(|c| if let CellKind::Text(text) = &c.kind { text.content.clone() } else { panic!("the cell is a text cell") });
+    assert_eq!(content, Some(parameter("Breadth")), "the field follows the rename");
+    assert_eq!(cell_text(&s, &cell), "45 mm");
+    run(&mut s, "parameters.delete", json!({"name": "Breadth"}));
+    assert_eq!(cell_text(&s, &cell), solidcraft_geom::cell::MISSING, "a deleted parameter shows missing");
+}
+
+/// Design Info's rows for the sheet: the design's fields (its name, its mass weighed), the sheet's,
+/// and its parameters by kind, each reading what the field on paper would; the parameters are read
+/// once per design change.
+#[test]
+fn design_info_lists_the_sheets_fields_and_the_designs_parameters() {
+    let (mut s, _) = drawing();
+    run(&mut s, "parameters.add", json!({"name": "Width", "expression": "40 mm"}));
+    let rows = |s: &Session| {
+        let state = s.model.state();
+        let d = s.doc.drawings[0].clone();
+        design_info(s, &mut Tree::new(&s.doc, &state), &d, 0)
+    };
+    use solidcraft_doc::drawing::design_info::InfoGroup;
+    use solidcraft_doc::drawing::fields::ParamGroup;
+    let found = rows(&s);
+    let row = |token: &str| found.iter().find(|r| r.token == token).unwrap_or_else(|| panic!("no {token} in {found:?}"));
+    assert_eq!((row("{parameter.Width}").group, row("{parameter.Width}").value.as_str()), (InfoGroup::Parameter(ParamGroup::User), "40 mm"));
+    assert_eq!(row("{sheet.number}").value, "1");
+    assert_eq!(row("{component.name}").value, s.doc.name);
+    assert!(!row("{component.mass}").value.is_empty(), "the design is weighed for its mass row");
+    assert!(
+        found.iter().any(|r| r.group == InfoGroup::Parameter(ParamGroup::Feature) && r.value == "100 mm"),
+        "the box's length is a feature input: {found:?}"
+    );
+    // Read once per design change: the same list until the design changes.
+    let first = design_parameters(&s);
+    assert!(std::sync::Arc::ptr_eq(&first, &design_parameters(&s)), "kept while nothing changes");
+    run(&mut s, "parameters.change", json!({"name": "Width", "expression": "45 mm"}));
+    let now = design_parameters(&s);
+    assert!(!std::sync::Arc::ptr_eq(&first, &now));
+    assert_eq!(now.iter().find(|p| p.name == "Width").and_then(|p| p.shown.as_deref()), Some("45 mm"));
+}

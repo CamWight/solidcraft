@@ -27,7 +27,12 @@
 //!   without any, its views) differ in scale shows none, as each view then carries its own scale label;
 //! - **revision:** the newest revision row's fields ([`Field`]);
 //! - **prompt:** any key; a placed symbol's answers fill them ([`Values::answers`]), and anywhere
-//!   else, or unanswered, a prompt shows [`MISSING`].
+//!   else, or unanswered, a prompt shows [`MISSING`];
+//! - **parameter:** any parameter's name: the value of that parameter of the design the sheet
+//!   documents, in its own unit, as the engine hands it in ([`Values::parameters`], [`ParamField`]).
+//!   A name the design doesn't have (deleted, or renamed in a design whose drawing is a file of its
+//!   own) reads unknown and shows [`MISSING`], never the value it had. A rename in a design renames the
+//!   fields of the drawings it holds, as it does its formulas.
 
 use std::collections::BTreeMap;
 
@@ -191,7 +196,68 @@ pub fn has_key(source: Source, key: &str) -> bool {
         Source::Revision => Field::ALL.iter().any(|f| f.key() == key),
         Source::Prompt => !key.is_empty(),
         Source::Row => false,
+        // Which parameters there are is the design's to say: the drawing may be a file of its own.
+        Source::Parameter => !key.is_empty() && key.trim() == key && !key.contains(['{', '}', '\n']),
     }
+}
+
+/// A parameter of the design a sheet documents, as its field reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamField {
+    pub name: String,
+    /// What its field shows: its value in its own unit with the unit (`40 mm`, `30°`), or a text
+    /// parameter's text. None when it doesn't evaluate.
+    pub shown: Option<String>,
+    pub group: ParamGroup,
+}
+
+/// What made a parameter, as Design Info groups them: in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ParamGroup {
+    /// Made by the user.
+    User,
+    /// A sketch's dimension.
+    Sketch,
+    /// A feature's input.
+    Feature,
+    /// A driven dimension: read only.
+    Driven,
+}
+
+impl ParamField {
+    /// A design's parameter row ([`crate::ParamRow`]) as its field reads it.
+    pub fn of(row: &crate::ParamRow) -> ParamField {
+        let group = match row.source {
+            "sketch" => ParamGroup::Sketch,
+            "feature" => ParamGroup::Feature,
+            "driven" => ParamGroup::Driven,
+            _ => ParamGroup::User,
+        };
+        let number = |value: f64| {
+            let value = crate::expr::round_reported(value);
+            let value = if value == 0.0 { 0.0 } else { value };
+            match row.unit.as_str() {
+                "" => format!("{value}"),
+                "deg" => format!("{value}°"),
+                unit => format!("{value} {unit}"),
+            }
+        };
+        let shown = if row.error.is_some() { None } else { row.text.clone().or(row.display_value.map(number)) };
+        ParamField { name: row.name.clone(), shown, group }
+    }
+}
+
+/// `field` of `source` as typed: `{source.key}` (`{parameter.Width}`), the form dimension text and
+/// Design Info's picks use.
+pub fn field_token(source: Source, key: &str) -> String {
+    format!("{{{}.{key}}}", source_name(source))
+}
+
+/// The field `token` names ([`field_token`]): none unless it is one, of a key its source has.
+pub fn parse_field_token(token: &str) -> Option<(Source, String)> {
+    let (source, key) = token.strip_prefix('{')?.strip_suffix('}')?.split_once('.')?;
+    let source: Source = serde_json::from_value(serde_json::Value::String(source.to_string())).ok()?;
+    has_key(source, key).then(|| (source, key.to_string()))
 }
 
 /// Why `source` can't have the field `key`, when it can't.
@@ -256,6 +322,9 @@ pub struct Values<'a> {
     pub model_units: Option<&'a str>,
     /// A placed symbol's answers to its prompts, by key: none for anything else.
     pub answers: Option<&'a BTreeMap<String, String>>,
+    /// The parameters of the design the sheet documents: none when the caller read none (no field
+    /// asked) or there is no design to read.
+    pub parameters: Option<&'a [ParamField]>,
 }
 
 impl Values<'_> {
@@ -276,9 +345,18 @@ impl Values<'_> {
         if !has_key(source, key) {
             return FieldState::Unknown;
         }
+        // A parameter the design no longer has reads unknown, never the value it had.
+        if source == Source::Parameter
+            && let Some(parameters) = self.parameters
+        {
+            return match parameters.iter().find(|p| p.name == key) {
+                None => FieldState::Unknown,
+                Some(p) => p.shown.clone().filter(|shown| !shown.is_empty()).map_or(FieldState::Empty, FieldState::Shown),
+            };
+        }
         match self.field(source, key) {
             Some(value) if !value.is_empty() => FieldState::Shown(value),
-            _ if source == Source::Component && matches!(self.component, Documented::Gone) => FieldState::Lost,
+            _ if matches!(source, Source::Component | Source::Parameter) && matches!(self.component, Documented::Gone) => FieldState::Lost,
             _ => FieldState::Empty,
         }
     }
@@ -370,7 +448,8 @@ impl Values<'_> {
                 }
             }
             Source::Prompt => self.answers?.get(key).cloned(),
-            Source::Row => None,
+            // Read in `state`, from the design's parameters.
+            Source::Row | Source::Parameter => None,
         }
     }
 }

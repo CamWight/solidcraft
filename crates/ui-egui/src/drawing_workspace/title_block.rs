@@ -88,7 +88,7 @@ pub(crate) fn sources(content: &Content) -> Vec<Msg> {
     for part in &content.0 {
         let Part::Field { source, key, .. } = part else { continue };
         let id = match source {
-            Source::Component => msg!("ui.drawing_title_block.from_model"),
+            Source::Component | Source::Parameter => msg!("ui.drawing_title_block.from_model"),
             Source::Drawing if property(key).is_some() => msg!("ui.drawing_title_block.from_properties"),
             Source::Drawing => msg!("ui.drawing_title_block.from_drawing"),
             Source::Sheet => msg!("ui.drawing_title_block.from_sheet"),
