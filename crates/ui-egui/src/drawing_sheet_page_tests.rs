@@ -1639,6 +1639,40 @@ fn the_selected_object_shows_its_options_and_a_dimensions_apply() {
     assert!(crate::drawing_workspace::placing_note(&h.app));
 }
 
+/// The Offset field shows four decimals at most, whatever a drag or a circle's radius left in the
+/// record (#32741). Apply with the text as shown keeps the record's own digits, and a decimal comma
+/// is read as one.
+#[test]
+fn a_dimensions_offset_shows_short_keeps_its_digits_and_takes_a_decimal_comma() {
+    let (mut h, _) = plate_sheet();
+    let dimension = solidcraft_engine::doc::ids::encode(h.app.session.drawing("drawing.inspect").unwrap().dimensions[0].id);
+    let read = |h: &mut Harness| h.app.run("drawing.dimension.inspect", json!({"dimension": dimension})).unwrap();
+    for (stored, shown) in [(24.999999999999986, "25 mm"), (14.38271, "14.3827 mm")] {
+        h.app.run("drawing.dimension.edit", json!({"dimension": dimension, "set": {"offset_mm": stored}})).unwrap();
+        h.frames(4);
+        let corners: Vec<[f64; 2]> = serde_json::from_value(read(&mut h)["layout"]["text_boxes"][0].clone()).unwrap();
+        let (x, y) = corners.iter().fold((0.0, 0.0), |sum, p| (sum.0 + p[0] / 4.0, sum.1 + p[1] / 4.0));
+        let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+        let on_text = [paper.left() + paper.width() * x as f32 / 420.0, paper.bottom() - paper.height() * y as f32 / 297.0];
+        h.step(&json!({"click": on_text})).unwrap();
+        h.frames(4);
+        let field = h.widget(shown).unwrap_or_else(|| panic!("the Offset field shows {shown}"));
+        let apply = h.widget("Apply").unwrap();
+        let undo = h.app.session.undo.len();
+        h.step(&json!({"click": apply})).unwrap();
+        h.frames(4);
+        assert_eq!((read(&mut h)["record"]["offset_mm"].as_f64(), h.app.session.undo.len()), (Some(stored), undo), "nothing was typed");
+        h.step(&json!({"click": field})).unwrap();
+        h.step(&json!({"key": "A", "cmd": true})).unwrap();
+        h.step(&json!({"text": "12,5"})).unwrap();
+        h.step(&json!({"click": apply})).unwrap();
+        h.frames(4);
+        assert_eq!(read(&mut h)["record"]["offset_mm"].as_f64(), Some(12.5), "a decimal comma");
+        h.step(&json!({"key": "Escape"})).unwrap();
+        h.frames(4);
+    }
+}
+
 /// The Edit View card reads a scale typed as one number or a fraction (#29971): `3` applies as 3:1
 /// and `1/4` as 1:4. Text it can't read says how to write a scale, where Apply was only greyed out.
 #[test]
@@ -11341,6 +11375,45 @@ fn a_refused_cutting_line_drag_sends_nothing_and_says_why() {
     assert_eq!(said, crate::friendly_error("drawing.view.edit", "a half section's cutting line turns away from its arrows"));
 }
 
+/// While a drag would be refused, all of the reason shows on a plate within the part of the sheet no
+/// panel covers, with the pointer as far right as it goes: windows 1280 and 900 pixels wide, at 100%
+/// and 150%, in a long language and a right-to-left one (#32741).
+#[test]
+fn a_refused_drags_reason_stays_in_the_free_area_at_any_window_size_and_scale() {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    for language in ["de", "ar"] {
+        for (width, height) in [(1280.0, 720.0), (900.0, 600.0)] {
+            for scale in [1.0_f32, 1.5] {
+                let case = format!("{language}, {width} px at {scale}");
+                let (mut h, _, section) = plate_section(half_line());
+                h.app.preferences.language = language.into();
+                h.screen_scale = Some(scale);
+                h.call("ui.resize", json!({"width": width / f64::from(scale), "height": height / f64::from(scale)}));
+                h.frames(6);
+                select_only(&mut h, section);
+                h.app.run("view.home", json!({})).unwrap();
+                settle(&mut h);
+                h.frames(4);
+                let from = crate::scenario::handle_at("cut_end_0").unwrap_or_else(|| panic!("{case}: the end's grip"));
+                // Past the line's first end, as far right on the sheet as no panel covers.
+                let to = (147..=415).rev().map(|x| Pos2::from(on_screen(f64::from(x), 180.0))).find(|p| !crate::shell::covered(&h.app, *p));
+                let to = to.unwrap_or_else(|| panic!("{case}: room on the sheet past the line's end"));
+                h.frame_with(vec![egui::Event::PointerMoved(from), button(from, true)]);
+                h.frame_with(vec![egui::Event::PointerMoved(from + egui::vec2(20.0, 0.0))]);
+                h.frame_with(vec![egui::Event::PointerMoved(to)]);
+                h.frames(2);
+                let plate = crate::scenario::rect_of("sheet:refused").unwrap_or_else(|| panic!("{case}: the reason shows"));
+                let free = free_area(&h.app, h.app.viewport.rect.unwrap());
+                assert!(free.expand(0.5).contains_rect(plate), "{case}: {plate:?} leaves the free area {free:?}");
+                for corner in [plate.left_top(), plate.right_top(), plate.left_bottom(), plate.right_bottom()] {
+                    assert!(!crate::shell::covered(&h.app, corner), "{case}: {plate:?} is under a panel at {corner:?}");
+                }
+                h.frame_with(vec![button(to, false)]);
+                settle(&mut h);
+            }
+        }
+    }
+}
 /// An end dropped on the other end, or a hair beside it, is refused at 100% and at 150% display scale
 /// (#32741): the line stays as it was, and its end can still be taken hold of and moved.
 #[test]
