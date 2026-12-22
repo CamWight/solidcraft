@@ -8277,6 +8277,72 @@ fn a_dropped_end_takes_what_it_measures() {
     }
 }
 
+/// A section straight across the shaft of `s`'s drawing at z = 20, its centre at (280, 60): its id.
+fn cut_across(s: &mut Session) -> u64 {
+    let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    let front = run(s, "drawing.view.base", json!({"sheet": sheet, "view": "front", "scale": "1:1", "position_mm": [100.0, 80.0]}));
+    let line = json!({"kind": "full", "points": [[-40.0, 20.0], [40.0, 20.0]], "arrows": "right"});
+    let made = run(s, "drawing.view.section", json!({"parent": front["view"], "line": line, "place": {"at": [280.0, 60.0]}}));
+    ids::decode(made["view"].as_str().unwrap()).unwrap()
+}
+
+/// #32542: an end dropped on a circle a cut made takes it, on the Ø30 of a shaft and on its Ø12 bore, all the
+/// way round: a corner its centre, a radius its edge.
+#[test]
+fn an_end_dropped_on_a_cut_circle_takes_it() {
+    let (mut s, ..) = sectioned_bush();
+    let view = cut_across(&mut s);
+    // From one bolt hole's centre to the other's; dropped on a circle, to the shaft's axis.
+    let hole = 22.5 * std::f64::consts::FRAC_1_SQRT_2;
+    let centre = |x: f64| json!({"centre": [x + 4.5, hole, 8.0]});
+    let linear = add(&mut s, view, json!({"linear": {"a": centre(hole), "b": centre(-hole), "direction": "horizontal"}}))["dimension"].clone();
+    let radial = add(&mut s, view, json!({"radial": {"edge": [30.0, 0.0, 8.0]}}))["dimension"].clone();
+    for radius in [15.0, 6.0] {
+        for degrees in [20.0_f64, 110.0, 200.0, 290.0] {
+            let turn = degrees.to_radians();
+            let at = Vec2::new(280.0 + radius * turn.det_cos(), 60.0 + radius * turn.det_sin());
+            let target = dropped(&mut s, &linear, json!("b"), at).unwrap();
+            assert!(target.at_mm.unwrap().dist(Vec2::new(280.0, 60.0)) < 1e-6, "{radius} at {degrees}: {target:?}");
+            let attached = run(&mut s, ATTACH, json!({"dimension": linear, "slot": "b", "pick": target.pick}));
+            assert!((attached["value"].as_f64().unwrap() - hole).abs() < 1e-6, "{radius} at {degrees}: {attached}");
+
+            let target = dropped(&mut s, &radial, json!("edge"), at).unwrap();
+            let attached = run(&mut s, ATTACH, json!({"dimension": radial, "slot": "edge", "pick": target.pick}));
+            assert!((attached["value"].as_f64().unwrap() - radius).abs() < 1e-6, "{radius} at {degrees}: {attached}");
+        }
+    }
+}
+
+/// #32542: a cut circle is named by a rim of the shaft, off the cut. A shaft slotted across both of its ends has
+/// only arcs for rims, and their ends aren't points of the whole circle the cut draws: an end dropped there
+/// takes the centre. With the slots cut right through, the arcs drawn end there, and it takes that end.
+#[test]
+fn an_end_dropped_on_a_cut_circle_takes_only_a_point_the_view_draws() {
+    let corner = 200f64.sqrt();
+    let across = [[-5.0, -20.0, -1.0, 40.0, 6.0], [-5.0, -20.0, 35.0, 40.0, 6.0]];
+    let through = [[-5.0, 10.0, -1.0, 10.0, 42.0], [-5.0, -20.0, -1.0, 10.0, 42.0]];
+    for (slots, drawn) in [(across, false), (through, true)] {
+        let mut s = Session::default();
+        run(&mut s, "solid.cylinder", json!({"radius": 15, "height": 40, "base": [0, 0, 0], "axis": "Z", "body_name": "Shaft"}));
+        for [x, y, z, width, height] in slots {
+            let slot = json!({"length": 10, "width": width, "height": height, "corner": [x, y, z], "operation": "cut", "targets": ["Shaft"]});
+            run(&mut s, "solid.box", slot);
+        }
+        run(&mut s, "drawing.create", json!({}));
+        let view = cut_across(&mut s);
+        let kind = json!({"linear": {"a": [-5.0, corner, 40.0], "b": [5.0, corner, 40.0], "direction": "horizontal"}});
+        let linear = add(&mut s, view, kind)["dimension"].clone();
+        // On the circle, half a millimetre from where a slot's side meets it.
+        let turn = 68.5_f64.to_radians();
+        for (x, y) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+            let on = |across: f64, up: f64| Vec2::new(280.0 + x * across, 60.0 + y * up);
+            let target = dropped(&mut s, &linear, json!("b"), on(15.0 * turn.det_cos(), 15.0 * turn.det_sin())).unwrap();
+            let want = if drawn { on(5.0, corner) } else { on(0.0, 0.0) };
+            assert!(target.at_mm.unwrap().dist(want) < 1e-6, "drawn {drawn}, {x} {y}: {target:?}");
+        }
+    }
+}
+
 /// A hostile value in each place of attach's parameters, at every depth (the slot, the pick's kind,
 /// its corner's edges and path, an intersection's lines, `dry_run`): never a panic, and the drawing
 /// keeps its rules.

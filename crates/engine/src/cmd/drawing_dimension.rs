@@ -2463,7 +2463,8 @@ pub fn attach_target_on(
 }
 
 /// The point of `line`, an edge, that a corner dropped on it goes onto: the nearest to the pointer of a
-/// straight edge's ends and its middle; a round edge's centre, or an end of it the pointer is on; another
+/// straight edge's ends and its middle; a round edge's centre, or an end of it the pointer is on, where the
+/// view draws one (a cut circle is named by a rim off the cut, whose ends may not show); another
 /// curve's nearer end. A corner is named by the edges that meet there, so it isn't mistaken for a touching
 /// body's ([`Document::edge_end_edges`](solidcraft_doc::Document::edge_end_edges)), else by its place.
 fn point_near(s: &Session, d: &Drawing, view: &AttachView, line: &PointedLine) -> Option<AttachTarget> {
@@ -2476,7 +2477,7 @@ fn point_near(s: &Session, d: &Drawing, view: &AttachView, line: &PointedLine) -
     // Each end, its place on the sheet and how far the pointer is from it.
     let nearest = (ends.iter().flatten().enumerate())
         .filter_map(|(end, p)| shown(*p).map(|at| (end, *p, at, at.dist(line.at_mm))))
-        .filter(|(.., away)| !round || *away <= line.near_mm)
+        .filter(|(.., at, away)| !round || (*away <= line.near_mm && crate::drawing_scene::line_ends_at(s, line.view, *at - on.centre)))
         .min_by(|a, b| a.3.total_cmp(&b.3));
     let corner = |pick: Value, at_mm: Option<Vec2>| Some(AttachTarget { pick: json!({"corner": pick}), at_mm });
     if !round && let Ok([a, b]) = s.doc.edge_line(&s.model, &edge, line.path) {

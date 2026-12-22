@@ -913,6 +913,22 @@ fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool
     Ok(Some(LineHit { view, body, source, distance_mm, path, turn }))
 }
 
+/// Whether a line of view `view`, as last drawn, ends at `at`, on paper from the view's centre. A view
+/// not drawn yet can't say otherwise.
+pub(crate) fn line_ends_at(s: &Session, view: u64, at: Vec2) -> bool {
+    /// A vertex and the end of a line drawn to it differ by rounding alone.
+    const SAME_MM: f64 = 0.01;
+    let Some(Drawn { group: Some(group), owners: Some(owners), .. }) = s.drawing_scenes.views.get(&view).map(|entry| &entry.drawn) else {
+        return true;
+    };
+    group.items.iter().zip(&owners.items).filter(|(_, owner)| owner.is_some()).any(|(item, _)| {
+        let Item::Stroke { path, .. } = item else { return false };
+        let Some((start, end)) = path.first().zip(path.last()).map(|(first, last)| (first.start(), last.end())) else { return false };
+        // A closed line has no ends.
+        start.dist(end) > SAME_MM && (start.dist(at) <= SAME_MM || end.dist(at) <= SAME_MM)
+    })
+}
+
 /// A centre annotation, by what it is and its record's id ([`CentreHit`]), or the hole centre an
 /// automatic one marks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
