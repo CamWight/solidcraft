@@ -933,16 +933,16 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let placing_set = owns_tools.then(|| crate::drawing_workspace::placing_dimension_set(app)).flatten();
     if let Some(kind) = placing_set
         && !view_tools::dragging_dimension()
-        && let Some(point) = on_paper
+        && let Some(point) = hover
     {
         // One pick for a double-click, not a pick and a place.
         let clicked = response.clicked() && !response.double_clicked();
-        crate::drawing_workspace::dimension_set::on_sheet(app, &placement_painter, at, sheet, point, band, clicked, kind, &view.objects);
+        crate::drawing_workspace::dimension_set::on_sheet(app, &painter, at, sheet, point, band, clicked, kind, &view.objects);
     }
     let adding_points = owns_tools && crate::drawing_workspace::dimension_set::adding(app).is_some();
-    if adding_points && let Some(point) = on_paper {
+    if adding_points && let Some(point) = hover {
         let clicked = response.clicked() && !response.double_clicked();
-        crate::drawing_workspace::dimension_set::add_on_sheet(app, &placement_painter, at, sheet, point, band, clicked, &view.objects);
+        crate::drawing_workspace::dimension_set::add_on_sheet(app, &painter, at, sheet, point, band, clicked, &view.objects);
     }
     let placing_balloon = owns_tools && crate::drawing_workspace::placing_balloon(app);
     if placing_balloon && let Some(point) = hover {

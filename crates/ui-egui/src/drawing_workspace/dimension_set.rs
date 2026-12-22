@@ -22,7 +22,7 @@
 use cad_geom::sketch::{farthest_way, line_direction};
 use cad_values::Vec2;
 use serde_json::{Value, json};
-use solidcraft_engine::cmd::{DrawingSetPoint, drawing_picked_corner, drawing_set_points};
+use solidcraft_engine::cmd::{DrawingNoCorner, DrawingSetPoint, drawing_picked_corner, drawing_set_points};
 use solidcraft_engine::doc::drawing::dimension::{MAX_SET_TARGETS, SetKind, check_set_targets};
 use solidcraft_engine::doc::ids;
 use solidcraft_engine::drawing_dimension_paper::Turn;
@@ -164,16 +164,17 @@ pub(super) fn drop_preview(app: &mut SolveApp) {
 }
 
 /// The point `picked` names for a set, picked at `at` on the sheet ([`drawing_picked_corner`]): a round
-/// edge's centre, or the end of a straight edge nearest `at`, marked where the set measures it. None
-/// for a line that names neither, such as an outline or a spline.
-fn point_of(app: &SolveApp, view: u64, picked: &Picked, at: Vec2) -> Option<Point> {
-    let (Shape::Round(_) | Shape::Straight(_), Of::Edge(edge)) = (picked.shape, &picked.of) else { return None };
+/// edge's centre, also where its view draws it as an ellipse, or the end of a straight edge nearest
+/// `at`, marked where the set measures it. Refused for a line that names neither, such as an outline or a
+/// spline, and for a point outside a detail.
+fn point_of(app: &SolveApp, view: u64, picked: &Picked, at: Vec2) -> Result<Point, DrawingNoCorner> {
+    let Of::Edge(edge) = &picked.of else { return Err(DrawingNoCorner::None) };
     let (corner, at) = drawing_picked_corner(&app.session, view, &picked.body, *edge, &picked.path, at)?;
     let tilted = match picked.on_view() {
         Shape::Straight([a, b]) => Some([a, b]).filter(|[a, b]| across((*b - *a).perp()).is_object()),
         _ => None,
     };
-    Some(Point { corner, at, tilted })
+    Ok(Point { corner, at, tilted })
 }
 
 /// The corners of the box round what `view` draws, among a sheet's `objects`, on the view's own axes.
@@ -300,11 +301,17 @@ fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Opt
         return Some(Err(crate::i18n::tr_diagnostic(&why.to_string())));
     }
     let new = match (centre, line) {
-        (Some(hit), _) => set_point(app, &hit, point).map(|(corner, at)| (view, hit.turn, Point { corner, at, tilted: None })),
+        (Some(hit), _) => {
+            let new = set_point(app, &hit, point).ok_or(DrawingNoCorner::None);
+            new.map(|(corner, at)| (view, hit.turn, Point { corner, at, tilted: None }))
+        }
         (None, Some((_, picked))) => point_of(app, view, &picked, point).map(|new| (view, picked.turn, new)),
-        (None, None) => None,
+        (None, None) => Err(DrawingNoCorner::None),
     };
-    Some(new.ok_or_else(no_point))
+    Some(new.map_err(|why| match why {
+        DrawingNoCorner::None => no_point(),
+        DrawingNoCorner::OutsideDetail => tr!("diagnostic.drawing_point_outside_detail").to_owned(),
+    }))
 }
 
 /// A click at `point` on the paper of `sheet`, whose objects are `objects`: on a line of a view, that
@@ -422,6 +429,10 @@ pub(super) struct Placed {
     points: Vec<DrawingSetPoint>,
     /// Each target's number as the set shows it; empty while the set can't be measured.
     numbers: Vec<String>,
+    /// Whether each target can be made the origin, as far as the numbers say ([`origins`]).
+    origins: Vec<bool>,
+    /// Why the set isn't on its sheet though all its points are there, in words.
+    why: Option<String>,
     /// Whether clicks on the sheet add points: Add Points.
     adding: bool,
 }
@@ -434,12 +445,34 @@ pub(super) fn placed(app: &mut SolveApp, id: u64) -> Option<Placed> {
     if was.as_ref().is_some_and(|set| set.revision == revision) {
         return was;
     }
-    let view = app.session.drawing("drawing.inspect").ok()?.dimension(id).filter(|d| d.kind.set().is_some())?.view;
+    let (view, kind) = app.session.drawing("drawing.inspect").ok()?.dimension(id).and_then(|d| Some((d.view, d.kind.set()?)))?;
     let points = drawing_set_points(&app.session, id)?;
     // Past `run`, which refuses every command while a file is being saved: this one only reads.
     let read = app.session.execute("drawing.dimension.inspect", &json!({"dimension": ids::encode(id)})).unwrap_or_default();
-    let numbers = read["members"].as_array().into_iter().flatten().map(|m| m["text"].as_str().unwrap_or_default().to_owned()).collect();
-    Some(Placed { dimension: id, revision: app.session.revision, view, points, numbers, adding: was.is_some_and(|set| set.adding) })
+    let members = || read["members"].as_array().into_iter().flatten();
+    let numbers = members().map(|m| m["text"].as_str().unwrap_or_default().to_owned()).collect();
+    let values: Vec<f64> = members().filter_map(|m| m["value"].as_f64()).collect();
+    // A lost point's row says what is wrong with a lost set.
+    let why = read["why"].as_str().filter(|_| read["status"] != "ok" && points.iter().all(|p| p.found)).map(crate::i18n::tr_diagnostic);
+    Some(Placed {
+        dimension: id,
+        revision: app.session.revision,
+        view,
+        points,
+        numbers,
+        origins: origins(kind, &values),
+        why,
+        adding: was.is_some_and(|set| set.adding),
+    })
+}
+
+/// Which targets of a `kind` set that reads `values` can be made its origin. An ordinate set takes any. A
+/// baseline set refuses a target before its origin and one in line with it, so only its farthest can be
+/// one, and none when two are as far.
+fn origins(kind: SetKind, values: &[f64]) -> Vec<bool> {
+    let in_line = |v: f64| values.iter().filter(|other| (**other - v).abs() <= 1e-6).count();
+    let farthest = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    values.iter().map(|v| kind == SetKind::Ordinate || *v == farthest && in_line(*v) == 1).collect()
 }
 
 impl Placed {
@@ -448,6 +481,9 @@ impl Placed {
     pub(super) fn rows(&mut self, ui: &mut egui::Ui) -> Option<Value> {
         let mut change = None;
         ui_kit::section_heading(ui, tr!("ui.points"));
+        if let Some(why) = &self.why {
+            ui_kit::text(ui, why, ui_kit::Text::Note("drawing:set:why"));
+        }
         for (n, point) in self.points.iter().enumerate() {
             let target = n.checked_sub(1);
             let name = if target.is_some() { tr!("ui.drawing_set_tool.point", number = &n.to_string()) } else { tr!("ui.origin").to_owned() };
@@ -465,7 +501,8 @@ impl Placed {
                             change = Some(json!({"targets": {"remove": [target]}}));
                         }
                         let make = |ui: &mut egui::Ui| ui_kit::button(ui, tr!("ui.drawing_set_tool.make_origin"), Button::Normal);
-                        let origin = ui.add_enabled_ui(point.found, make).inner;
+                        let can = point.found && self.origins.get(target).copied().unwrap_or(true);
+                        let origin = ui.add_enabled_ui(can, make).inner;
                         crate::scenario::publish_handle(&format!("drawing:set:make_origin:{n}"), origin.rect.center());
                         if origin.clicked() {
                             change = Some(json!({"origin": {"target": target}}));
@@ -577,9 +614,26 @@ pub(crate) fn found(app: &SolveApp) -> Vec<bool> {
     app.drawing_workspace.placed_set.as_ref().map_or_else(Vec::new, |set| set.points.iter().map(|p| p.found).collect())
 }
 
+/// What the options say of why the set isn't on its sheet, and which targets they offer as its origin, for
+/// tests.
+#[cfg(test)]
+pub(crate) fn offered(app: &SolveApp) -> (Option<String>, Vec<bool>) {
+    app.drawing_workspace.placed_set.as_ref().map_or_else(Default::default, |set| (set.why.clone(), set.origins.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Any target of an ordinate set can be made its origin; of a baseline set only the farthest, and none
+    /// when two are as far.
+    #[test]
+    fn a_baseline_set_offers_only_its_farthest_target_as_origin() {
+        assert_eq!(origins(SetKind::Ordinate, &[-5.0, 0.0, 9.0]), [true; 3]);
+        assert_eq!(origins(SetKind::Baseline, &[20.0, 80.0, 50.0]), [false, true, false]);
+        assert_eq!(origins(SetKind::Baseline, &[20.0, 50.0, 50.0]), [false; 3]);
+        assert!(origins(SetKind::Baseline, &[]).is_empty());
+    }
 
     /// Pulled up or down off its points a set measures along the view's width, sideways along its
     /// height, and inside them along its width.

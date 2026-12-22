@@ -1441,6 +1441,11 @@ fn a_lost_target_is_removed_from_a_set_that_cant_be_measured_without_it() {
     let status = |s: &mut Session, id: &Value| run(s, INSPECT, json!({"dimension": id}))["status"].clone();
     assert_eq!((status(&mut s, &moved), status(&mut s, &lost_origin)), (json!("lost"), json!("lost")));
 
+    // The hole that is gone can't be made the origin, by its number either.
+    let e = s.execute(EDIT, &json!({"dimension": moved, "set": {"origin": {"target": 0}}})).err().map(|e| e.to_string());
+    assert!(e.is_some(), "a lost point is no origin");
+    assert_eq!(status(&mut s, &moved), "lost");
+
     // The hole that is gone, then the one now before the origin.
     for left in ["unmeasurable", "ok"] {
         edit(&mut s, &moved, json!({"targets": {"remove": [0]}}));
@@ -1499,6 +1504,93 @@ fn a_tilted_ordinate_sets_numbers_keep_their_signs_when_it_is_edited() {
     let at_60 = target_at(&s, 60.0);
     edit(&mut s, &id, json!({"targets": {"remove": [at_60]}}));
     assert_eq!(read(&mut s), [12.0, 12.0], "every point on one side: a positive set");
+}
+
+/// An edit of an aligned set's points leaves its other numbers as they are (#33833): aligned runs to the
+/// last target, so the line it has is saved as its direction with the edit, in one undo step. Another
+/// edit leaves it aligned, and so does giving it that direction with the points. From the corner (0, 0)
+/// through the hole at (20, 10) to the one at (50, 10): 21.57 and 50.99, and (70, 25) reads 73.54 there.
+#[test]
+fn an_aligned_sets_numbers_stay_when_its_points_are_edited() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    for (x, z) in [(20, 10), (50, 10), (70, 25)] {
+        run(&mut s, "solid.cylinder", json!({"radius": 2, "height": 42, "base": [x, -1, z], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    }
+    let (mut s, view) = drawn_from_the_front(s);
+    let hole = |x: f64, z: f64| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, z], 2.0)}});
+    let (h20, h50, h70) = (hole(20.0, 10.0), hole(50.0, 10.0), hole(70.0, 25.0));
+    for kind in ["ordinate", "baseline"] {
+        let set = add(&mut s, view, json!({(kind): {"origin": [0, 0, 0], "targets": [h20, h50]}}));
+        let id = set["dimension"].clone();
+        let read = |s: &mut Session| {
+            let reply = run(s, INSPECT, json!({"dimension": id}));
+            let texts: Vec<String> = reply["members"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_owned()).collect();
+            (texts.join(" "), reply["record"]["kind"][kind]["direction"].clone())
+        };
+        assert_eq!(read(&mut s), ("21.57 50.99".to_owned(), json!("aligned")), "{kind}");
+        for same in [json!({"offset_mm": 25}), json!({"targets": {"remove": [], "add": []}})] {
+            let _ = s.execute(EDIT, &json!({"dimension": id, "set": same}));
+            assert_eq!(read(&mut s).1, "aligned", "{kind}: {same} changes no point");
+        }
+        let steps = s.undo.len();
+        edit(&mut s, &id, json!({"targets": {"add": [h70]}}));
+        assert_eq!(read(&mut s).0, "21.57 50.99 73.54", "{kind}: one added");
+        assert_eq!(s.undo.len(), steps + 1, "one undo step");
+        edit(&mut s, &id, json!({"targets": {"remove": [1]}}));
+        assert_eq!(read(&mut s).0, "21.57 73.54", "{kind}: the one it ran to gone");
+        edit(&mut s, &id, json!({"origin": {"target": 1}}));
+        assert_eq!(read(&mut s).0, "51.97 73.54", "{kind}: from the last one, the corner in its place");
+        // Asked for with the points, it is aligned to the new last target.
+        let again = add(&mut s, view, json!({(kind): {"origin": [0, 0, 0], "targets": [h20, h50]}}))["dimension"].clone();
+        edit(&mut s, &again, json!({"targets": {"add": [h70]}, "direction": "aligned"}));
+        let reply = run(&mut s, INSPECT, json!({"dimension": again}));
+        assert_eq!((&reply["record"]["kind"][kind]["direction"], &reply["members"][2]["text"]), (&json!("aligned"), &json!("74.33")), "{kind}");
+    }
+}
+
+/// A set on a detail view takes no point outside the detail (#33833), as a linear dimension takes none: not
+/// when it is placed, nor by an edit that adds a target or moves the origin. On the parent view the same
+/// points are fine. A set placed already stays when the detail is made smaller, and takes other edits.
+#[test]
+fn a_set_on_a_detail_takes_only_points_inside_it() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 60, "height": 30}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 12, "corner": [70, 30, 0], "operation": "cut"}));
+    run(&mut s, "drawing.create", json!({"first_sheet_paper": {"size": {"standard": "a4"}, "orientation": "landscape"}}));
+    let top = run(
+        &mut s,
+        "drawing.view.base",
+        json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1", "visual_style": "visible_hidden", "position_mm": [90, 130]}),
+    )["view"]
+        .clone();
+    let boundary = json!({"rectangle": {"min": [90, 0], "max": [100, 30]}});
+    let detail =
+        run(&mut s, "drawing.view.detail", json!({"parent": top, "boundary": boundary, "scale": "2:1", "place": {"at": [225, 110]}}))["view"].clone();
+    let (inside, corner, outside) = (json!([100, 0, 30]), json!([90, 30, 0]), json!([0, 60, 30]));
+    let set = |view: &Value, kind: &str, origin: &Value, targets: &[&Value]| json!({"view": view, "kind": {(kind): {"origin": origin, "targets": targets, "direction": "vertical"}}});
+    for request in [
+        set(&detail, "ordinate", &inside, &[&outside]),
+        set(&detail, "ordinate", &outside, &[&inside]),
+        set(&detail, "baseline", &inside, &[&corner, &outside]),
+    ] {
+        let why = refused(&mut s, request);
+        assert!(why.ends_with(OUTSIDE_DETAIL), "{why}");
+    }
+    for (view, fits) in [(&top, true), (&detail, false)] {
+        let id = run(&mut s, ADD, set(view, "ordinate", &inside, &[&corner]))["dimension"].clone();
+        for change in [json!({"targets": {"add": [outside]}}), json!({"origin": outside})] {
+            let done = s.execute(EDIT, &json!({"dimension": id, "set": change})).map_err(|e| e.to_string());
+            assert_eq!(done.is_ok(), fits, "{change}: {done:?}");
+            assert!(done.err().is_none_or(|why| why.ends_with(OUTSIDE_DETAIL)), "{change}");
+        }
+        if !fits {
+            run(&mut s, "drawing.view.edit", json!({"view": detail, "set": {"boundary": {"circle": {"centre": [98, 5], "radius": 8}}}}));
+            edit(&mut s, &id, json!({"decimals": 1}));
+            let read = run(&mut s, INSPECT, json!({"dimension": id}));
+            assert_eq!((&read["status"], &read["members"][0]["text"]), (&json!("ok"), &json!("30.0")), "{read}");
+        }
+    }
 }
 
 /// A click on a straight edge picks its end nearer the click (#33833), by the edges that meet at that

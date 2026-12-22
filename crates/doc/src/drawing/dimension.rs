@@ -2753,9 +2753,7 @@ impl<'a> Lookup<'a> {
                 let b = self.point(b_ref, Some(basis), section, along)?;
                 // A detail shows only its region of the parent's plane. Check the named points
                 // before scaling them onto paper, on every read in case the region or model moved.
-                if let Some(region) = view.detail
-                    && [a.at, b.at].into_iter().any(|point| !region.contains(basis.to_local(point)))
-                {
+                if ![a.at, b.at].into_iter().all(|point| view.in_region(point)) {
                     return Err(Status::Unmeasurable(
                         "a linear dimension point lies outside the detail view. Enlarge the detail or dimension the parent view".into(),
                     ));
