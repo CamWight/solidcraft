@@ -2276,11 +2276,16 @@ fn placed_set() -> (Harness, u64) {
     }
     let set = dimension_ids(&h).into_iter().find(|id| !before.contains(id)).expect("the set");
     crate::drawing_workspace::close_panel(&mut h.app);
+    select_set(&mut h, set);
+    assert!(crate::scenario::handle_at("drawing:set:remove:1").is_some(), "its points are listed in its options");
+    (h, set)
+}
+
+/// Selects a placed set, which opens its options.
+fn select_set(h: &mut Harness, set: u64) {
     let drawing = h.app.session.open_drawing.unwrap();
     h.app.run("select.set", json!({"items": [solidcraft_engine::Sel::Drawing { drawing, object: set }]})).unwrap();
     h.frames(4);
-    assert!(crate::scenario::handle_at("drawing:set:remove:1").is_some(), "its points are listed in its options");
-    (h, set)
 }
 
 fn set_reads(h: &mut Harness, set: u64) -> Vec<String> {
@@ -2332,6 +2337,8 @@ fn a_placed_sets_points_are_added_removed_and_its_origin_changed_in_its_options(
     h.app.run("edit.undo", json!({})).unwrap();
     h.frames(3);
     assert_eq!(set_reads(&mut h, set), ["-30.00", "-50.00", "30.00"], "Undo puts the point back");
+    // Undo clears the selection, whatever was selected, and the options go with it.
+    select_set(&mut h, set);
     for _ in 0..2 {
         h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
         h.frames(3);
@@ -2392,9 +2399,7 @@ fn a_sets_lost_point_says_so_and_is_removed_by_its_bin() {
     h.app.run("timeline.delete", json!({"feature": "H50"})).unwrap();
     crate::drawing_workspace::enter(&mut h.app, true).unwrap();
     settle(&mut h);
-    let drawing = h.app.session.open_drawing.unwrap();
-    h.app.run("select.set", json!({"items": [solidcraft_engine::Sel::Drawing { drawing, object: set }]})).unwrap();
-    h.frames(4);
+    select_set(&mut h, set);
     assert_eq!(found(&h.app), [true, true, false], "the hole at 50 is gone");
     let steps = h.app.session.undo.len();
     h.step(&json!({"click": {"handle": "drawing:set:make_origin:2"}})).unwrap();
