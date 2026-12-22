@@ -11110,6 +11110,32 @@ fn a_click_on_a_cutting_line_picks_its_section_view_before_its_parent() {
     assert_eq!(read["hit"]["object"], json!(ids::encode(section)), "{read}");
 }
 
+/// A note's text over a cutting line is on top of it (#32741), whether the note is the sheet's or the
+/// parent view's: a click there finds the note, and beside it the section. A turned text covers what is
+/// inside it, not the corners of the box round it.
+#[test]
+fn a_click_on_a_text_over_a_cutting_line_finds_the_text() {
+    let (mut s, sheet, front, section) = front_cut(json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"}));
+    // On the sheet the line runs up x 150 from 140 to 180; the view's centre is (150, 150).
+    for (anchor, at) in [(json!({"sheet": ids::encode(sheet)}), [146.0, 172.0]), (json!({"view": ids::encode(front)}), [-4.0, 22.0])] {
+        let note = run(&mut s, "drawing.note.add", json!({"anchor": anchor, "at": at, "content": "NOTE"}))["note"].clone();
+        let note = ids::decode(note.as_str().unwrap()).unwrap();
+        let shown = settled(&mut s, sheet);
+        let drawn = shown.objects.iter().find(|one| one.object == note).unwrap().bounds_mm;
+        let p = Vec2::new(150.0, drawn.center().y);
+        assert!(drawn.contains(p), "{anchor}: the line crosses the note: {drawn:?}");
+        let pick = |p: Vec2| hit_sheet(&shown.objects, &shown.cuts, p, 0.5).map(|hit| (hit.object, hit.kind));
+        assert_eq!(pick(p), Some((note, ObjectKind::Note)), "{anchor}: on the note");
+        assert_eq!(cut_at(&shown.cuts, p, 0.5), None, "{anchor}: the line has no press there");
+        let below = Vec2::new(150.0, drawn.min.y - 2.0);
+        assert_eq!(pick(below), Some((section, ObjectKind::View)), "{anchor}: on the line below the note");
+        let mut turned = shown.cuts[0].clone();
+        turned.over = Arc::from([[(150.0, 160.0), (155.0, 165.0), (150.0, 170.0), (145.0, 165.0)].map(|(x, y)| Vec2::new(x, y))]);
+        assert!(turned.covered_at(Vec2::new(150.0, 165.0)) && !turned.covered_at(Vec2::new(146.0, 161.0)), "a turned text's own box");
+        run(&mut s, "edit.undo", json!({}));
+    }
+}
+
 /// A detail view's region is given on the sheet as well as on the parent's plane, and both make the
 /// same view; what isn't a region and a detail of a detail are refused.
 #[test]

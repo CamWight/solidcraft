@@ -4788,6 +4788,25 @@ fn a_placed_symbols_scale_or_angle_that_is_no_number_is_refused_in_its_card() {
     assert_eq!(crate::drawing_workspace::inspector_title(&h.app), tr!("ui.drawing_panel.placed_symbol"), "the card stays open");
 }
 
+/// A placed symbol's card takes a decimal comma as a decimal point (#32741), as the drawing's other
+/// number fields do.
+#[test]
+fn a_placed_symbols_card_takes_a_decimal_comma() {
+    let (mut h, _) = plate_sheet();
+    let id = placed_symbol(&mut h, false, json!({}));
+    for (scale, angle, want) in [("1,5", "22,5", (1.5, 22.5f64)), ("2.5", "7,25°", (2.5, 7.25))] {
+        let steps = h.app.session.undo.len();
+        open_placed_symbol(&mut h, id);
+        retype(&mut h, "drawing:placed_symbol:scale", scale);
+        retype(&mut h, "drawing:placed_symbol:angle", angle);
+        h.step(&json!({"widget": tr!("ui.heading_ok")})).unwrap();
+        h.frames(2);
+        let now = placement(&h, id);
+        assert!((now.scale - want.0).abs() < 1e-9 && (now.angle - want.1.to_radians()).abs() < 1e-9, "{scale} and {angle}: {now:?}");
+        assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    }
+}
+
 /// Screen point `p` turned `degrees` anticlockwise on the paper about screen point `centre`.
 fn turned_on_screen(centre: [f32; 2], p: egui::Pos2, degrees: f32) -> [f32; 2] {
     let (sin, cos) = degrees.to_radians().det_sin_cos();
@@ -11554,6 +11573,64 @@ fn a_selected_note_under_a_cutting_line_keeps_its_drag() {
     assert!((drawing.notes.by_id(note).unwrap().at[0] - from[0] - 20.0).abs() < 0.5, "it moved: {:?}", drawing.notes.by_id(note).unwrap().at);
     assert_eq!(section_kept(&h, section).0, cut, "the cut stays");
     assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+}
+
+/// Adds a sheet note whose text lies over `p`, and checks that it does: its id.
+fn note_over(h: &mut Harness, p: Vec2) -> u64 {
+    let at = [p.x - 4.0, p.y + 2.0];
+    let note = h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": at, "content": "NOTE"})).unwrap();
+    let note = solidcraft_engine::doc::ids::decode(note["note"].as_str().unwrap()).unwrap();
+    settle(h);
+    let sheet = crate::drawing_sheet_page::active_sheet(&h.app).unwrap();
+    let objects = drawing_scene::extract(&mut h.app.session, sheet).unwrap().objects;
+    let drawn = objects.iter().find(|one| one.object == note).unwrap().bounds_mm;
+    assert!(drawn.contains(p), "the note lies over {p:?}: {drawn:?}");
+    note
+}
+
+/// A note that lies over a cutting line is on top of it (#32741): a click on it selects the note, and a
+/// drag moves the note, with nothing selected first and with the section selected. The cut stays, and
+/// beside the note the line is still the section's.
+#[test]
+fn a_note_over_a_cutting_line_is_clicked_and_dragged_itself() {
+    let (mut h, _, section) = plate_section(json!({"kind": "full", "points": [[50.0, -60.0], [50.0, 80.0]], "arrows": "right"}));
+    // The line runs up x 140 from 145 to 215 on the sheet, its grips at both ends and at 180.
+    let cut = section_kept(&h, section).0;
+    let note = note_over(&mut h, Vec2::new(140.0, 160.0));
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().id;
+    h.step(&json!({"click": on_screen(140.0, 160.0)})).unwrap();
+    h.frames(2);
+    assert_eq!(h.app.session.selection, vec![Sel::Drawing { drawing, object: note }], "a click on the note");
+    h.step(&json!({"click": on_screen(140.0, 168.0)})).unwrap();
+    h.frames(2);
+    assert_eq!(h.app.session.selection, vec![Sel::Drawing { drawing, object: section }], "a click on the line beside it");
+
+    let at = |h: &Harness| Vec2::from(h.app.session.drawing("drawing.inspect").unwrap().notes.by_id(note).unwrap().at);
+    for selected in [None, Some(section)] {
+        h.app.session.selection = selected.map(|object| Sel::Drawing { drawing, object }).into_iter().collect();
+        h.frames(2);
+        let from = at(&h);
+        drag_placed(&mut h, note, ObjectKind::Note, Vec2::new(20.0, 0.0));
+        assert!((at(&h) - from - Vec2::new(20.0, 0.0)).len() < 0.5, "with {selected:?} selected, the note moved: {:?}", at(&h));
+        assert_eq!(section_kept(&h, section).0, cut, "with {selected:?} selected, the cut stays");
+        h.app.run("edit.undo", json!({})).unwrap();
+        settle(&mut h);
+    }
+}
+
+/// A double-click on a note that lies over a section's arrow edits the note's text (#32741): the section
+/// isn't flipped.
+#[test]
+fn double_clicking_a_note_over_an_arrow_edits_the_note_not_the_section() {
+    let (mut h, _, section) = plate_section(full_line());
+    let (base, tip) = cut_now(&mut h, section).arrows_mm()[0];
+    let middle = base.lerp(tip, 0.5);
+    note_over(&mut h, middle);
+    let (before, undo) = (section_kept(&h, section), h.app.session.undo.len());
+    h.step(&json!({"click": on_screen(middle.x, middle.y), "double": true})).unwrap();
+    h.frames(4);
+    assert!(crate::dim_view::editing(), "the note's text box opens");
+    assert_eq!((section_kept(&h, section), h.app.session.undo.len()), (before, undo), "nothing flipped");
 }
 
 /// The real-use case (#32740): a plate's top view at 1:1 with holes along a level cut, a right view,

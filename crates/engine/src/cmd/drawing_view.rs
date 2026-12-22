@@ -967,7 +967,14 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         || apart;
     let resolve = |d: &Drawing, ids: &[u64]| ids.iter().map(|id| d.resolve_view(*id).ok()).collect::<Vec<Option<ResolvedView>>>();
     let before = resolve(s.drawing(EDIT)?, &descendants);
-    let changed = s.edit_drawing(EDIT, |d| d.keeping_children(id, |d| change(d, id, &request.set, &found)))?;
+    let slide = if set.line.is_some() { picture_slid(s, id, |d| change(d, id, set, &found).map(drop))? } else { None };
+    let changed = s.edit_drawing(EDIT, |d| {
+        let changed = d.keeping_children(id, |d| change(d, id, &request.set, &found))?;
+        if let Some(by) = slide {
+            d.slide_placed_on(id, by);
+        }
+        Ok(changed)
+    })?;
     let after = resolve(s.drawing(EDIT)?, &descendants);
     let followers = descendants.iter().zip(before.iter().zip(&after)).filter(|(_, (b, a))| b != a).map(|(id, _)| ids::encode(*id)).collect();
     // It and the views lined up with it, when it moved or changed size, as the other commands that
@@ -980,6 +987,28 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let reply = EditResult { view: ids::encode(id), changed, followers, outside, param_warnings: Vec::new() };
     serde_json::to_value(reply).map_err(|e| crate::EngineError::Other(e.to_string()))
+}
+
+/// How far `edit`, a new cutting line, slides the picture of section view `id` on the sheet: the cut
+/// picture's middle stays on the view's place, so a line slid past a part of the model leaves the rest of
+/// the picture somewhere else, and what is placed on it must go with it ([`Drawing::slide_placed_on`],
+/// #32741). The view keeps its place, as whoever put it there left it. None when nothing is placed on the
+/// view, there is nothing to measure before or after, the section turns to look along another line, or
+/// the picture stays. It cuts the section twice, so only when something would move.
+fn picture_slid(s: &Session, id: u64, edit: impl FnOnce(&mut Drawing) -> Result<()>) -> Result<Option<Vec2>> {
+    let was = s.drawing(EDIT)?;
+    let mut now = Drawing::clone(was);
+    if !now.slide_placed_on(id, Vec2::ZERO) {
+        return Ok(None);
+    }
+    edit(&mut now)?;
+    let frame = |d: &Drawing| crate::drawing_view::view_on_sheet(s, d, id, false, EDIT).ok().map(|on| on.frame);
+    let Some((was, now)) = frame(was).zip(frame(&now)) else { return Ok(None) };
+    // Where the model's middle, on the view's place before, is drawn from that place after.
+    let middle = was.basis().to_world(was.paper_map().unapply(Vec2::ZERO));
+    let by = now.to_paper(middle);
+    let same_way = cad_geom::affine::directions_parallel(was.basis().normal().into(), now.basis().normal().into(), cad_geom::affine::PARALLEL_ANGLE);
+    Ok((same_way && by.len() > EPS).then_some(by))
 }
 
 /// The display settings a linked view takes from its parent: every inheritable one but the scale,

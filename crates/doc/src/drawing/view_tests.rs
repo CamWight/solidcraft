@@ -2088,6 +2088,7 @@ fn a_flipped_section_keeps_the_sections_and_auxiliary_views_made_from_it() {
 #[test]
 fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
     use crate::drawing::balloon::Balloon;
+    use crate::drawing::centre_mark::CentreMark;
     use crate::drawing::dimension::{Dimension, LinearDirection, ModelFace, ModelPoint, Reading, TextPlace};
     use crate::drawing::gdt::{Controls, DatumFeature};
     use crate::drawing::line_maths::LineCoords;
@@ -2165,6 +2166,16 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
             along: None,
             tip: Some(place()),
         })]);
+        let mark = d.allocate_id(&mut id_source).unwrap();
+        let arms = [1.0, 2.0, 3.0, 4.0];
+        d.add_centre_marks([Arc::new(CentreMark {
+            id: mark,
+            view: cut,
+            edge: edge("F1:hole"),
+            overshoot_mm: 2.0,
+            end_overshoot_mm: Some(arms),
+            along: None,
+        })]);
         let controls = Controls::Face { face: face.clone(), end: place() };
         d.datum_features.add([Arc::new(DatumFeature { id: datum, view: cut, controls, at: place(), letters: "A".into() })]);
         // What each says about the model: numbers, then places and directions in the design's frame.
@@ -2197,16 +2208,31 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
             })
             .unwrap();
         };
+        // The centre mark's arms, as the model directions they point along, and how far each runs.
+        let arms_of = |d: &Drawing| -> Vec<Vec3> {
+            let drawn = d.resolve_view(cut).unwrap().drawn();
+            let ends = d.centre_marks.iter().find(|one| one.id == mark).unwrap().ends();
+            let mut arms: Vec<Vec3> =
+                [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y].into_iter().zip(ends).map(|(way, end)| drawn.dir_to_world(way * end)).collect();
+            arms.sort_by(|a, b| a.len().total_cmp(&b.len()));
+            arms
+        };
+        let pointed = arms_of(&d);
         let (before, tip) = (said(&d), d.balloons.by_id(balloon).unwrap().tip);
         cut_along(&mut d, line.flipped().unwrap());
         assert!(same(&said(&d), &before), "{a:?} to {b:?}: flipped: {before:?} became {:?}", said(&d));
         assert_ne!(d.balloons.by_id(balloon).unwrap().tip, tip, "{a:?} to {b:?}: the tip moved on the sheet");
+        // On a view not turned, each arm of an uneven mark is as long as it was on its side of the circle.
+        if turn % 3 != 2 && turn % 2 == 0 {
+            assert!(arms_of(&d).iter().zip(&pointed).all(|(a, b)| near(*a, *b)), "{a:?} to {b:?}: {pointed:?} became {:?}", arms_of(&d));
+        }
         if turn % 3 != 2 {
             let level = d.dimension(dimensions[0].0).unwrap().kind.direction();
             assert_eq!(level, Some(LinearDirection::Horizontal), "{a:?} to {b:?}: a level dimension stays level");
         }
         cut_along(&mut d, line.clone());
         assert!(same(&said(&d), &before), "{a:?} to {b:?}: flipped back");
+        assert_eq!(d.centre_marks.iter().find(|one| one.id == mark).unwrap().ends(), arms, "{a:?} to {b:?}: its arms too");
         // A line only slid shows the section the same way round: nothing on it moves.
         let slid =
             CuttingLine::new(SectionKind::Full, vec![Vec2::from(a) + Vec2::new(1.0, 2.0), Vec2::from(b) + Vec2::new(1.0, 2.0)], ArrowSide::Right);
@@ -2215,6 +2241,49 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
         cut_along(&mut d, slid.unwrap());
         assert!(same(&said(&d), &before) && tip(&d) == kept, "{a:?} to {b:?}: a line slid");
     }
+}
+
+/// A base view turned from front to back shows the same picture mirrored left to right, so what is placed
+/// on it goes with the picture as on a flipped section (#32741): a balloon and its tip, and the arms of an
+/// uneven centre mark. Turned to the top, which shows another picture, they stay on the paper.
+#[test]
+fn a_front_view_turned_to_the_back_keeps_what_is_placed_on_its_picture() {
+    use crate::drawing::balloon::Balloon;
+    use crate::drawing::centre_mark::CentreMark;
+    let (mut d, mut id_source, front) = front();
+    let edge = ModelEdge { body: "Plate".into(), origin_feature: 7, name: "F1:hole".into(), path: Vec::new() };
+    let [balloon, mark] = [(); 2].map(|()| d.allocate_id(&mut id_source).unwrap());
+    d.balloons.add([Arc::new(Balloon {
+        id: balloon,
+        view: front,
+        edge: edge.clone(),
+        at: [30.0, -20.0],
+        parts_list: None,
+        along: None,
+        tip: Some([5.0, 6.0]),
+    })]);
+    let end_overshoot_mm = Some([1.0, 2.0, 3.0, 4.0]);
+    d.add_centre_marks([Arc::new(CentreMark { id: mark, view: front, edge, overshoot_mm: 2.0, end_overshoot_mm, along: None })]);
+    let look = |d: &mut Drawing, to: NamedView| {
+        d.keeping_children(front, |d| -> Result<()> {
+            let ViewKind::Base { view, .. } = &mut view_mut(d, front).kind else { panic!("a base view") };
+            *view = ViewDirection::Named(to);
+            Ok(())
+        })
+        .unwrap();
+        let balloon = d.balloons.by_id(balloon).unwrap();
+        (balloon.at, balloon.tip.unwrap(), d.centre_marks.iter().find(|one| one.id == mark).unwrap().ends())
+    };
+    let near = |a: ([f64; 2], [f64; 2], [f64; 4]), b: ([f64; 2], [f64; 2], [f64; 4])| {
+        (Vec2::from(a.0) - Vec2::from(b.0)).len() < 1e-9 && (Vec2::from(a.1) - Vec2::from(b.1)).len() < 1e-9 && a.2 == b.2
+    };
+    let as_placed = ([30.0, -20.0], [5.0, 6.0], [1.0, 2.0, 3.0, 4.0]);
+    let back = look(&mut d, NamedView::Back);
+    assert!(near(back, ([-30.0, -20.0], [-5.0, 6.0], [3.0, 2.0, 1.0, 4.0])), "{back:?}");
+    let again = look(&mut d, NamedView::Front);
+    assert!(near(again, as_placed), "{again:?}");
+    let top = look(&mut d, NamedView::Top);
+    assert!(near(top, as_placed), "{top:?}");
 }
 
 fn parallel_breaks() -> ViewBreaks {

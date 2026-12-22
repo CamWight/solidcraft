@@ -78,6 +78,7 @@
 //! [`title_block_paper`]: solidcraft_doc::drawing::projection_symbol::title_block_paper_in_line_group
 
 use cad_geom::circle_points;
+use cad_geom::ring::Ring;
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -672,6 +673,9 @@ pub struct CutState {
     pub centre: Vec2,
     /// Half the size of its letter on the sheet, when the letter is drawn.
     pub letter_half: Option<Vec2>,
+    /// The corners of the box round each text and symbol placed on the sheet, the same list for every
+    /// cut: what is on top where it lies over a line ([`Self::covered_at`]).
+    pub over: Arc<[[Vec2; 4]]>,
 }
 
 impl CutState {
@@ -716,6 +720,13 @@ impl CutState {
         self.arrows_mm().into_iter().map(|(_, tip)| Aabb2::past_tip(tip, way, CUT_GAP_MM, half)).collect()
     }
 
+    /// Whether a note, a dimension's text, a label or a symbol lies over `p` on the sheet: there it is on
+    /// top of the line and its arrows, and a click, a drag or a double-click is its own (#32741).
+    pub fn covered_at(&self, p: Vec2) -> bool {
+        let inside = |corners: &[Vec2; 4]| corners.iter().copied().collect::<Aabb2>().contains(p) && Ring::new(corners.to_vec()).contains(p);
+        self.over.iter().any(inside)
+    }
+
     /// What a click finds the section by ([`HitBy::Stroke`]): the line, then each arrow, on the sheet.
     fn strokes_mm(&self) -> Vec<Vec<Vec2>> {
         let mut runs = vec![self.points_mm()];
@@ -736,8 +747,9 @@ pub enum HitBy {
 /// The order [`hit_sheet`] asks in: every kind found by its strokes, then every kind found by its box.
 /// Strokes go first, rather than views' boxes last, for two reasons. A stroke is drawn over other
 /// objects' boxes, so it must win over them: a section's cutting line over its parent view (#32740 Q3),
-/// a leader across a dimension's box. And the boxes keep the one smallest-box rule among themselves,
-/// so a small view under a large table is still found as before.
+/// a leader across a dimension's box. A text or a symbol that lies over the stroke is on top of it, so
+/// there the boxes are asked ([`CutState::covered_at`]). And the boxes keep the one smallest-box rule
+/// among themselves, so a small view under a large table is still found as before.
 pub const HIT_ORDER: [HitBy; 2] = [HitBy::Stroke, HitBy::Box];
 
 /// How a click finds each kind of record on a sheet, in one exhaustive `match`, so a new kind does not
@@ -772,7 +784,8 @@ fn stroked(cuts: &[CutState]) -> impl Iterator<Item = (RecordKind, Hit, Vec<Vec<
 
 /// Of the records found by their strokes ([`stroked`]), the one whose strokes pass nearest
 /// `point_mm`, within `band_mm`, a point inside its text counting as on it: of two as near, the later.
-/// A point or a band that isn't finite is near nothing.
+/// None where something with text lies over it ([`CutState::covered_at`]). A point or a band that isn't
+/// finite is near nothing.
 fn stroke_hit(cuts: &[CutState], point_mm: Vec2, band_mm: f64) -> Option<Hit> {
     if !point_mm.is_finite() || !band_mm.is_finite() {
         return None;
@@ -789,7 +802,7 @@ fn stroke_hit(cuts: &[CutState], point_mm: Vec2, band_mm: f64) -> Option<Hit> {
             found = Some((distance, hit));
         }
     }
-    found.map(|(_, hit)| hit)
+    found.map(|(_, hit)| hit).filter(|hit| !cuts.iter().any(|cut| cut.view == hit.object && cut.covered_at(point_mm)))
 }
 
 /// The section view whose cutting line or arrows on the sheet pass within `band_mm` of `point_mm`
@@ -1610,7 +1623,7 @@ fn built_sheet(
     let sketches = std::mem::take(&mut assembly.sketches);
     let tags = std::mem::take(&mut assembly.tags);
     let annotation_failures = std::mem::take(&mut assembly.annotation_failures);
-    let cuts = std::mem::take(&mut assembly.cuts);
+    let cuts = assembly.take_cuts();
     let centres = std::mem::take(&mut assembly.centres);
     let mark_middles = std::mem::take(&mut assembly.mark_middles);
     let (scene, views, objects, dimensions, notes, balloons) = assembly.finish()?;
@@ -3420,6 +3433,8 @@ struct Assembly {
     fills: Vec<FillState>,
     /// Each section's cutting line drawn, in the order drawn.
     cuts: Vec<CutState>,
+    /// The corners of the box round each text and symbol that joined ([`CutState::over`]).
+    over: Vec<[Vec2; 4]>,
 }
 
 /// Why a group stayed out of a scene.
@@ -3471,7 +3486,8 @@ impl Assembly {
                     Ok(bounds_mm) => {
                         drawn = true;
                         self.beside.entry(one.view).or_default().push(Aabb2 { min: bounds_mm.min - centre, max: bounds_mm.max - centre });
-                        let text = one.layout.text_boxes.iter().map(|corners| corners.map(|p| p + centre));
+                        let text: Vec<_> = one.layout.text_boxes.iter().map(|corners| corners.map(|p| p + centre)).collect();
+                        self.over.extend(&text);
                         if one.kind == ObjectKind::Dimension {
                             let (lines, boxes) = (self.gap_obstacles.lines.len(), self.gap_obstacles.boxes.len());
                             // A style that breaks at text only leaves the lines out: centre lines run on through them.
@@ -3525,6 +3541,7 @@ impl Assembly {
                 && match self.add(&one.group, &one.fonts, Vec2::ZERO, DrawnFor::Sheet) {
                     Ok(bounds_mm) => {
                         self.objects.extend(SheetObject::on_paper(one.object, kind, bounds_mm, None).map(banded(DrawnFor::Sheet)));
+                        self.over.extend(&one.boxes);
                         true
                     }
                     Err(LeftOut::TooManyRecords) => {
@@ -3548,12 +3565,18 @@ impl Assembly {
     /// the views placed, the sheet's `texts` (its own notes, its revision tags and the placed symbols'
     /// text), and the views' `labels` with each detail's and section's letters on its parent, where
     /// [`Assembly::add_labels`] will put them. A view's notes and balloons joined with
-    /// [`Assembly::add_dimensions`].
+    /// [`Assembly::add_dimensions`]. Whatever the style, the frames and datum features lie over a section's
+    /// cutting line, if the sheet has one.
     fn add_text_obstacles(&mut self, s: &Session, drawing: &Drawing, texts: &[SheetText], labels: &[SetLabel]) {
-        if !self.centre_style.break_at_text {
+        let break_at_text = self.centre_style.break_at_text;
+        if !break_at_text && labels.iter().all(|label| label.cut.is_none()) {
             return;
         }
         let mut found = gdt::text_boxes(s, drawing, &self.placed);
+        self.over.extend(found.iter().map(|(_, corners)| *corners));
+        if !break_at_text {
+            return;
+        }
         for text in texts {
             // A text drawn from a view that isn't placed isn't drawn.
             let Some(origin) = self.origin(text.view) else { continue };
@@ -3670,6 +3693,7 @@ impl Assembly {
         match self.add(&label.group, &label.fonts, at, DrawnFor::View) {
             Ok(bounds_mm) => {
                 self.objects.extend(SheetObject::on_paper(label.view, ObjectKind::ViewLabel, bounds_mm, None).map(banded(DrawnFor::View)));
+                self.over.push(text_box(at, Vec2::X, label.half));
                 LabelState { drawn: true, why: label.why.clone() }
             }
             Err(LeftOut::TooManyRecords) => {
@@ -3745,7 +3769,7 @@ impl Assembly {
     fn cut_state(&self, view: u64, cut: &SectionCut) -> Option<CutState> {
         let (frame, centre) = self.placed.get(&cut.parent).copied()?;
         let letter_half = cut.letter.as_ref().map(|_| cut.half);
-        let state = CutState { view, parent: cut.parent, line: cut.line.clone(), map: frame.paper_map(), centre, letter_half };
+        let state = CutState { view, parent: cut.parent, line: cut.line.clone(), map: frame.paper_map(), centre, letter_half, over: Arc::default() };
         state.arrows_way().is_some().then_some(state)
     }
 
@@ -3859,13 +3883,23 @@ impl Assembly {
             }
             let of = if view.is_some() { DrawnFor::View } else { DrawnFor::Sheet };
             match self.admit(&group, &fonts, of, || group.clone()) {
-                Ok(bounds_mm) => self.objects.extend(SheetObject::on_paper(object, ObjectKind::PlacedSymbol, bounds_mm, None).map(banded(of))),
+                Ok(bounds_mm) => {
+                    self.objects.extend(SheetObject::on_paper(object, ObjectKind::PlacedSymbol, bounds_mm, None).map(banded(of)));
+                    self.over.push(text_box(bounds_mm.center(), Vec2::X, bounds_mm.size() * 0.5));
+                }
                 Err(LeftOut::TooManyRecords) => {
                     self.annotation_failures.push(failure(format!("with its lines the sheet exceeds the {MAX_RECORDS} record budget")));
                 }
                 Err(LeftOut::Invalid(reason)) => self.annotation_failures.push(failure(reason)),
             }
         }
+    }
+
+    /// Each section's cutting line drawn, with what lies over them all, once everything has joined.
+    fn take_cuts(&mut self) -> Vec<CutState> {
+        let over: Arc<[[Vec2; 4]]> = std::mem::take(&mut self.over).into();
+        let cuts = std::mem::take(&mut self.cuts);
+        cuts.into_iter().map(|cut| CutState { over: over.clone(), ..cut }).collect()
     }
 
     /// The scene with its groups in paint order, checked whole, and its objects in the same order.
@@ -3975,6 +4009,7 @@ fn assemble<D: Borrow<Drawn>>(
         mark_middles: Vec::new(),
         gap_obstacles: Default::default(),
         cuts: Vec::new(),
+        over: Vec::new(),
         gap_spares: BTreeMap::new(),
         centre_style: CentreStyle::DEFAULT,
     };
@@ -5409,7 +5444,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
             let sketches = std::mem::take(&mut assembly.sketches);
             let tags = std::mem::take(&mut assembly.tags);
             let annotation_failures = std::mem::take(&mut assembly.annotation_failures);
-            let cuts = std::mem::take(&mut assembly.cuts);
+            let cuts = assembly.take_cuts();
             let centres = std::mem::take(&mut assembly.centres);
             let mark_middles = std::mem::take(&mut assembly.mark_middles);
             let (scene, views, objects, dimensions, notes, balloons) = assembly.finish()?;

@@ -46,12 +46,12 @@ fn shown(value: f64) -> String {
     if rounded == 0.0 { "0".into() } else { rounded.to_string() }
 }
 
-/// A typed number, an angle's with or without its degree sign: a finite one only, else the card's
-/// words.
+/// A typed number, with a decimal point or a decimal comma ([`crate::ui_kit::parse_number`]), an angle's
+/// with or without its degree sign: a finite one only, else the card's words.
 fn number(typed: &str) -> Result<f64, String> {
     let typed = typed.trim();
     let number = typed.strip_suffix('°').unwrap_or(typed).trim();
-    number.parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(|| solidcraft_ui_text::tr_label("Not a number").to_string())
+    crate::ui_kit::parse_number(number).ok_or_else(|| solidcraft_ui_text::tr_label("Not a number").to_string())
 }
 
 /// Placement `selected`'s card. It closes when an undo or a delete takes the placement away.

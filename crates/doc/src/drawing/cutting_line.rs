@@ -60,7 +60,9 @@ pub enum ArrowSide {
 }
 
 impl ArrowSide {
-    fn other(self) -> ArrowSide {
+    /// The line's other side.
+    #[must_use]
+    pub fn other(self) -> ArrowSide {
         match self {
             ArrowSide::Left => ArrowSide::Right,
             ArrowSide::Right => ArrowSide::Left,

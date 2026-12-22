@@ -53,7 +53,7 @@ use solidcraft_geom::paper::line::LineGroup;
 use solidcraft_render::VisualStyle;
 
 use super::cutting_line::{CuttingLine, PARALLEL};
-use super::dimension::{DimensionKind, ModelEdge, check_edge};
+use super::dimension::{DimensionKind, ModelEdge, TextPlace, check_edge};
 use super::fold::{Axonometry, auxiliary_basis, looking_basis, pictorial_basis};
 use super::gdt::Controls;
 use super::{Drawing, add_by_id, in_id_order, require};
@@ -977,8 +977,9 @@ impl Drawing {
 
     /// Keeps what is placed on view `id` on the same part of its picture, once the view, resolved as `was`
     /// before, is `now`, parallel to it: a dimension reads the same way across the model, from the same
-    /// side of it ([`Dimension::carry`]), and what has a place on paper from the view's centre goes with the
-    /// picture ([`Drawing::move_placed_on`]), a leader's end and a balloon's tip with it.
+    /// side of it ([`Dimension::carry`]), what has a place on paper from the view's centre goes with the
+    /// picture ([`Drawing::move_placed_on`]), a leader's end and a balloon's tip with it, and a centre mark's
+    /// arms keep their lengths where they point ([`CentreMark::carry_arms`]).
     fn carry_placed(&mut self, id: u64, was: ResolvedView, now: &ResolvedView) {
         let to = |p: Vec2| now.basis.dir_to_local(was.basis.dir_to_world(p));
         for dimension in self.dimensions.iter_mut().filter(|dimension| dimension.view == id) {
@@ -987,19 +988,44 @@ impl Drawing {
         // A turn on the sheet in the same edit has moved these already (`drawing.view.edit`), so both
         // pictures are turned as the view is now.
         let (was, now) = (ResolvedView { rotation: now.rotation, ..was }.drawn(), now.drawn());
-        self.move_placed_on(id, |at| now.dir_to_local(was.dir_to_world(at.into())).into());
+        let on_sheet = |p: Vec2| now.dir_to_local(was.dir_to_world(p));
+        self.move_placed_on(id, |at| on_sheet(at.into()).into());
+        // A mark's arms are the sheet's axes', on a turned view too.
+        for mark in self.centre_marks.iter_mut().filter(|mark| mark.view == id && mark.end_overshoot_mm.is_some()) {
+            Arc::make_mut(mark).carry_arms(on_sheet);
+        }
+    }
+
+    /// Slides what has a place on paper from view `id`'s centre `by` millimetres on the sheet, a dimension's
+    /// placed text with it, and says whether anything has one: for a picture that moves on its centre, as a
+    /// section's does when its cutting line slides past a part of the model (#32741).
+    pub fn slide_placed_on(&mut self, id: u64, by: Vec2) -> bool {
+        let mut any = self.move_placed_on(id, |at| (Vec2::from(at) + by).into());
+        // A dimension's text is placed on the view's own axes, before the view's turn on its sheet.
+        let own = self.resolve_view(id).map_or(by, |view| view.basis.dir_to_local(view.drawn().dir_to_world(by)));
+        for dimension in self.dimensions.iter_mut().filter(|dimension| dimension.view == id && matches!(dimension.text, TextPlace::At(_))) {
+            any = true;
+            if let TextPlace::At(at) = &mut Arc::make_mut(dimension).text {
+                *at = (Vec2::from(*at) + own).into();
+            }
+        }
+        any
     }
 
     /// Moves the notes, balloons, feature control frames, datum features and placed symbols on view `id`
-    /// by `to`: their places, a balloon's tip and a face's leader end are paper offsets from the view's
-    /// centre. The one list of what has such a place, for a view turned on its sheet and one shown from
-    /// behind. A note or a symbol on the sheet stays; a symbol keeps its own angle.
-    pub fn move_placed_on(&mut self, id: u64, to: impl Fn([f64; 2]) -> [f64; 2]) {
+    /// by `to`, and says whether there are any: their places, a balloon's tip and a face's leader end are
+    /// paper offsets from the view's centre. The one list of what has such a place, for a view turned on its
+    /// sheet, one shown from behind and one whose picture slides on its centre
+    /// ([`Drawing::slide_placed_on`]). A note or a symbol on the sheet stays; a symbol keeps its own angle.
+    pub fn move_placed_on(&mut self, id: u64, to: impl Fn([f64; 2]) -> [f64; 2]) -> bool {
+        let mut any = false;
         for note in self.notes.iter_mut().filter(|note| note.anchor.view() == Some(id)) {
+            any = true;
             let note = Arc::make_mut(note);
             note.at = to(note.at);
         }
         for balloon in self.balloons.iter_mut().filter(|balloon| balloon.view == id) {
+            any = true;
             let balloon = Arc::make_mut(balloon);
             balloon.at = to(balloon.at);
             balloon.tip = balloon.tip.map(&to);
@@ -1011,19 +1037,23 @@ impl Drawing {
             }
         };
         for frame in self.feature_frames.iter_mut().filter(|frame| frame.view == id) {
+            any = true;
             let frame = Arc::make_mut(frame);
             frame.at = to(frame.at);
             move_end(&mut frame.controls);
         }
         for datum in self.datum_features.iter_mut().filter(|datum| datum.view == id) {
+            any = true;
             let datum = Arc::make_mut(datum);
             datum.at = to(datum.at);
             move_end(&mut datum.controls);
         }
         for placed in self.placed_symbols.iter_mut().filter(|placed| placed.anchor.view() == Some(id)) {
+            any = true;
             let placed = Arc::make_mut(placed);
             placed.at = to(placed.at);
         }
+        any
     }
 
     /// Where view `id` is in [`Drawing::views`].

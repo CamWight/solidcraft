@@ -1,14 +1,16 @@
 //! A section view's cutting line, gripped on its parent (#32740). Selected alone, the section shows a
 //! square at each end of its line and at each corner, a diamond at the middle of each leg and a dot
 //! on each arrow. An end of a full line goes where it is dragged (Shift keeps the line along a paper
-//! axis, as the Section View tool's second click does); an end of a half or offset line slides along
-//! its own leg. A corner slides both its legs and a leg's diamond slides that leg square to itself, so
-//! every corner stays square. A drag on the line itself moves the whole line, and an arrow dragged
-//! across the line, or double-clicked, flips the section to look the other way. The line is moved on
-//! the sheet and taken back to the parent's plane through the very map it was drawn with
+//! axis, as the Section View tool's second click does), and dragged past the other end it leaves the
+//! section looking the way it did; an end of a half or offset line slides along its own leg. A corner
+//! slides both its legs and a leg's diamond slides that leg square to itself, so every corner stays
+//! square. A drag on the line itself moves the whole line, and an arrow dragged across the line, or
+//! double-clicked, flips the section to look the other way. The line is moved on the sheet and taken back to the parent's plane through the very map it was drawn with
 //! ([`CutState`]); a line the drawing's rule refuses ([`CuttingLine::new`]) shows in the error colour
 //! with the rule's words and is never sent. Release sends one `drawing.view.edit` of the line (one
-//! undo step); the section keeps its letter and its place.
+//! undo step); the section keeps its letter and its place. A note, a dimension's text or anything else
+//! with text that lies over the line or an arrow is on top there: a click, a drag and a double-click on
+//! it are its own ([`CutState::covered_at`]). A handle keeps its press, as it is drawn over them all.
 use cad_values::Vec2;
 use egui::{Color32, CursorIcon, Modifiers, Pos2};
 use serde_json::Value;
@@ -105,6 +107,15 @@ impl Cut {
         }
     }
 
+    /// Whether a full line now runs back the way the drawn one ran: an end dragged past the other. The
+    /// arrows' side is told by the way the line runs, so it changes with it. Within 45 degrees of straight
+    /// back, so an end swung round the other takes its arrows round with it first.
+    fn turned_back(&self) -> bool {
+        let way = |points: &[Vec2]| Some(*points.last()? - *points.first()?);
+        let (Some(was), Some(now)) = (way(&self.drawn.points_mm()), way(&self.points)) else { return false };
+        cad_geom::affine::direction_cosine([was.x, was.y, 0.0], [now.x, now.y, 0.0]).is_some_and(|c| c < -std::f64::consts::FRAC_1_SQRT_2)
+    }
+
     /// Whether `p` on the sheet is on the other side of the line's first segment from its arrows.
     fn across_from_arrows(&self, p: Vec2) -> bool {
         let (Some(a), Some(b)) = (self.points.first(), self.points.get(1)) else { return false };
@@ -160,6 +171,9 @@ impl GripSet for Cut {
 
     fn off_handle(&self, at: OnScreen, screen: Pos2) -> Option<Grip> {
         let p = at.paper(screen);
+        if self.drawn.covered_at(p) {
+            return None;
+        }
         let near = cad_geom::vec_geom::nearest_on_polylines(std::slice::from_ref(&self.points), p)?;
         (near.dist(p) <= HOVER_BAND / at.scale).then_some(Grip::Whole)
     }
@@ -188,6 +202,9 @@ impl GripSet for Cut {
                 if let (Some(end), Some(other)) = (self.points.get(i), self.points.get(other)) {
                     let to = section::end_at(*other, *end + by, held.shift);
                     cut.shift(i, to - *end);
+                }
+                if cut.turned_back() {
+                    cut.arrows = cut.arrows.other();
                 }
             }
             // A square kind's end slides along its own leg, so its corner stays square.
@@ -249,13 +266,13 @@ pub(super) fn waits_at(sheet: Sheet, point: Vec2, band: f64) -> bool {
 
 /// A double-click on an arrow of a section's line at `screen`: the section flips to look the other way,
 /// in one `drawing.view.edit` (one undo step), and keeps its letter and its place. False when no
-/// arrow of a line with grips is there.
+/// arrow of a line with grips is there, or a text lies over it: the double-click is that text's.
 pub(super) fn flip_at(app: &mut SolveApp, at: OnScreen, sheet: Sheet, screen: Pos2) -> bool {
     let p = at.paper(screen);
     let reach = f64::from(GRAB_PX) / at.scale;
     let on_arrow = |cut: &Cut| {
         let arrows: Vec<Vec<Vec2>> = cut.drawn.arrows_mm().into_iter().map(|(base, tip)| vec![base, tip]).collect();
-        cad_geom::vec_geom::nearest_on_polylines(&arrows, p).is_some_and(|near| near.dist(p) <= reach)
+        !cut.drawn.covered_at(p) && cad_geom::vec_geom::nearest_on_polylines(&arrows, p).is_some_and(|near| near.dist(p) <= reach)
     };
     let Some(cut) = sheet
         .cuts
@@ -287,7 +304,7 @@ mod tests {
         crate::i18n::install();
         let line = CuttingLine::new(kind, points.iter().map(|(x, y)| Vec2::new(*x, *y)).collect(), arrows).unwrap();
         let map = Similarity2::new(scale, angle, Vec2::ZERO).unwrap();
-        let drawn = CutState { view: 7, parent: 3, line, map, centre: Vec2::new(100.0, 50.0), letter_half: None };
+        let drawn = CutState { view: 7, parent: 3, line, map, centre: Vec2::new(100.0, 50.0), letter_half: None, over: Default::default() };
         Cut { points: drawn.points_mm(), arrows: drawn.line.arrows(), drawn }
     }
 
@@ -335,6 +352,33 @@ mod tests {
         assert!(near(&held.points, &[(90.0, 50.0), (112.0, 50.0)]), "along the paper's x: {:?}", held.points);
         let whole = full.reshape(Grip::Whole, Vec2::new(100.0, 50.0), Vec2::new(1.0, -1.0), NONE);
         assert!(near(&whole.points, &[(91.0, 49.0), (111.0, 49.0)]), "{:?}", whole.points);
+    }
+
+    /// An end dragged past the other end is a line that runs the other way, not a flip nobody asked for
+    /// (#32741): the arrows stay on the side of the paper they were on, for either end, whichever way the
+    /// view is turned, and with Shift too. An end swung round the other takes its arrows round with it.
+    #[test]
+    fn an_end_dragged_past_the_other_end_keeps_the_way_the_section_looks() {
+        let way = |c: &Cut| CutState { line: c.line().unwrap(), ..c.drawn.clone() }.arrows_way().unwrap();
+        for arrows in [ArrowSide::Left, ArrowSide::Right] {
+            for angle in [0.0, 0.7, -2.0] {
+                let full = cut(SectionKind::Full, &[(-20.0, 0.0), (20.0, 0.0)], arrows, angle);
+                let looked = way(&full);
+                for (end, other) in [(0, 1), (1, 0)] {
+                    let past = (full.points[other] - full.points[end]) * 1.6;
+                    let dragged = full.reshape(Grip::End(end), full.points[end], past, NONE);
+                    assert!(way(&dragged).dot(looked) > 0.999, "end {end} at {angle}: {:?} not {looked:?}", way(&dragged));
+                    let aside = full.reshape(Grip::End(end), full.points[end], past + looked * 2.0, NONE);
+                    assert!(way(&aside).dot(looked) > 0.9, "end {end} at {angle}, a little aside: {:?}", way(&aside));
+                    // A quarter turn round the other end: the arrows go round with the line.
+                    let quarter = full.reshape(Grip::End(end), full.points[end], past / 1.6 + looked * 20.0, NONE);
+                    assert_eq!(quarter.arrows, arrows, "end {end} at {angle}");
+                }
+            }
+        }
+        let level = cut(SectionKind::Full, &[(-20.0, 0.0), (20.0, 0.0)], ArrowSide::Right, 0.0);
+        let held = level.reshape(Grip::End(1), level.points[1], Vec2::new(-35.0, 2.0), Modifiers::SHIFT);
+        assert!(near(&held.points, &[(90.0, 50.0), (75.0, 50.0)]) && way(&held).dot(way(&level)) > 0.999, "{held:?}");
     }
 
     #[test]
