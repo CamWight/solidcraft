@@ -332,6 +332,9 @@ pub struct Page {
     /// The parts list under the pointer on the last frame. A table is not one of the selection's
     /// objects, so a right-click's menu finds it here ([`parts_list_under`]).
     parts_list: Option<u64>,
+    /// The end of the selected dimension whose grip the last frame's right-click was on, and that
+    /// dimension: its menu offers Re-attach End ([`dimension_end_under`]).
+    dimension_end: Option<(u64, usize)>,
     /// The sheet the last frame drew and where its paper was on screen: a right-click's menu finds
     /// the model line under the pointer with it ([`line_under`]).
     drawn_at: Option<(u64, OnScreen)>,
@@ -360,6 +363,7 @@ impl Default for Page {
             dimension: None,
             hover: None,
             parts_list: None,
+            dimension_end: None,
             drawn_at: None,
             shown: None,
             line_width: LineWidthDisplay::Paper,
@@ -506,6 +510,7 @@ pub(crate) fn select_sheet(app: &mut SolveApp, sheet: u64) {
         page.view_tools = Default::default();
         page.hover = None;
         page.parts_list = None;
+        page.dimension_end = None;
         page.drawn_at = None;
         page.shown = None;
     }
@@ -519,6 +524,22 @@ pub(crate) fn hovered(app: &SolveApp) -> Option<solidcraft_engine::Sel> {
 /// The parts list under the pointer on the last frame: a right-click's menu offers Renumber for it.
 pub(crate) fn parts_list_under(app: &SolveApp) -> Option<u64> {
     app.drawing_workspace.page.parts_list
+}
+
+/// The end of the selected dimension that the right-click just made is on, and that dimension.
+pub(crate) fn dimension_end_under(app: &SolveApp) -> Option<(u64, usize)> {
+    app.drawing_workspace.page.dimension_end
+}
+
+/// Re-attach End, from the right-click menu: end `end` of dimension `object` follows the pointer until a
+/// click puts it onto what is there, by one `drawing.dimension.attach`. Whether it could be taken.
+pub(crate) fn reattach_end(app: &mut SolveApp, object: u64, end: usize) -> bool {
+    view_tools::carry_end(app, object, end)
+}
+
+/// Esc with an end carried: it goes back where it was. Whether there was one.
+pub(crate) fn drop_carried_end(app: &mut SolveApp) -> bool {
+    view_tools::drop_carried(app)
 }
 
 /// The model line under screen point `at` on the sheet the last frame drew, within the band the
@@ -1025,6 +1046,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     app.drawing_workspace.page.parts_list =
         hit.filter(|hit| hit.kind == ObjectKind::PartsList && hovered_object == Some(hit.object)).map(|hit| hit.object);
     app.drawing_workspace.page.drawn_at = Some((sheet, at));
+    let sheet_grips = grips::Sheet { drawing: &drawing, objects: &view.objects, cuts: &view.cuts, centres: &view.centres, stale: &view.stale };
+    let right_clicked = response.interact_pointer_pos().filter(|_| owns_tools && !placing && response.secondary_clicked());
+    app.drawing_workspace.page.dimension_end = right_clicked.and_then(|screen| grips::dimension_end_at(app, at, sheet_grips, screen));
     // A right-click, as in the model and a sketch: it finishes the tool in hand, keeping its work as
     // the card's Finish does, or else opens the menu on what is under the pointer.
     if owns_tools
@@ -1034,14 +1058,13 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     {
         if placing {
             crate::drawing_workspace::finish_tool(app);
-        } else {
+        } else if !view_tools::drop_carried(app) {
             let held = crate::tool_modifiers::Held::from_modifiers(ui.input(|input| input.modifiers));
             crate::context_menu::open(app, point, held);
         }
     }
     // A double-click on an arrow of a section's cutting line flips the section (#32740); elsewhere on
     // the line it opens the section's options, as a double-click on the section does.
-    let sheet_grips = grips::Sheet { drawing: &drawing, objects: &view.objects, cuts: &view.cuts, centres: &view.centres, stale: &view.stale };
     let on_arrow = owns_tools
         && response.double_clicked()
         && !placing
@@ -1105,7 +1128,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let waiting = view.stale.len() + view.stale_dimensions.len();
     if working {
         let text = tr!("ui.sheet_page.working", count = &waiting.max(1).to_string());
-        hint(&painter, free_area(app, canvas), &text);
+        hint(&painter, free_area(app, canvas), &text, "sheet:working");
+    } else if view_tools::carrying(app) {
+        hint(&painter, free_area(app, canvas), tr!("ui.drawing_dimension.reattach_hint"), "sheet:reattach");
     }
     let area = free_area(app, canvas);
     if paint_offscreen_arrow(ui, &painter, area, sheet_rect, &t) {
@@ -1320,15 +1345,15 @@ pub(crate) fn words(status: &Status, out_of_date: bool) -> Vec<String> {
     words
 }
 
-/// The "views still being drawn" hint, at the top of the free canvas.
-fn hint(painter: &egui::Painter, area: Rect, text: &str) {
+/// A hint at the top of the free canvas, such as "views still being drawn", as `name` for scenarios.
+fn hint(painter: &egui::Painter, area: Rect, text: &str, name: &str) {
     let t = Tokens::get();
     let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.font_label), t.text);
     let at = pos2(area.center().x - galley.size().x / 2.0, area.top() + t.space_8 * 7.0);
     let chip = Rect::from_min_size(at, galley.size()).expand(t.space_4);
     painter.rect_filled(chip, t.space_4, t.panel);
     painter.galley(at, galley, t.text);
-    crate::scenario::publish_rect("sheet:working", chip);
+    crate::scenario::publish_rect(name, chip);
 }
 
 /// The zoom as the navigation bar shows it, in percent: whole above 10 %, to a tenth below.

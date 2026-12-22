@@ -5,7 +5,8 @@
 //! onto another line of its view ([`EndDrag`]): what it would go onto lights up, once the pointer rests the
 //! new value shows beside it, and the release is one `drawing.dimension.attach`. Where the grips sit is
 //! the engine's: `drawing.dimension.inspect` is asked once for a dimension and a revision ([`read`]),
-//! never as the pointer moves.
+//! never as the pointer moves. A right-click on an end offers Re-attach End, which carries it with no button
+//! down ([`super::grips::carry_end`]).
 use cad_geom::polyline::polyline_point_at;
 use cad_values::{Vec2, Vec3};
 use egui::{Align2, Color32, CursorIcon, FontId, Modifiers, Pos2, Stroke, vec2};
@@ -197,6 +198,12 @@ fn line_grip(lines: &[Vec<Vec2>], texts: &[Aabb2]) -> Option<(Vec2, f64)> {
 
 fn kept(app: &SolveApp, object: u64) -> Option<&Dimension> {
     app.drawing_workspace.page.dimension.as_ref().filter(|kept| kept.object == object && kept.revision == app.session.revision)
+}
+
+/// Dimension `object` as it was last [`read`], and where its end `end` is.
+pub(super) fn held(app: &SolveApp, object: u64, end: usize) -> Option<(Dimension, Vec2)> {
+    let kept = kept(app, object)?;
+    Some((kept.clone(), kept.ends.get(end)?.1))
 }
 
 /// Whether `point` on paper is on dimension `object`'s text, within `band`, as it was last [`read`].

@@ -7,7 +7,8 @@
 //! pointer with nothing sent, previews the shape (in the error colour, with the rule's words, while
 //! the drawing would refuse it) and on release runs the kind's one command: one undo step, or a status
 //! line saying why nothing was sent. Esc, an undo, another selection or the pan and zoom tools drop
-//! the drag with nothing sent. The workspace's table of kinds says which record shows which grips
+//! the drag with nothing sent. A dimension's end can also be carried with no button down, from the
+//! right-click menu ([`carry_end`]): the next click on something it goes onto drops it there. The workspace's table of kinds says which record shows which grips
 //! ([`kinds::grips`]).
 use cad_values::Vec2;
 use egui::{Align2, CursorIcon, Modifiers, PointerButton, Pos2, Rect, Stroke, StrokeKind, vec2};
@@ -85,6 +86,8 @@ pub(super) struct Drag<S: GripSet> {
     pointer: Vec2,
     live: S,
     revision: u64,
+    /// It follows the pointer with no button down, and a click drops it ([`carry_end`]).
+    carried: bool,
 }
 
 /// The drag under way, of whichever kind.
@@ -98,6 +101,11 @@ pub(super) enum Live {
 }
 
 impl Live {
+    /// Whether it follows the pointer with no button down, so a click is its drop.
+    pub(super) fn carried(&self) -> bool {
+        matches!(self, Self::Dimension(drag) if drag.carried)
+    }
+
     /// Counts the drag from the session's `revision`.
     fn restart_at(&mut self, revision: u64) {
         match self {
@@ -153,7 +161,24 @@ pub(super) fn grip_at<S: GripSet>(set: &S, at: OnScreen, screen: Pos2) -> Option
 }
 
 fn drag<S: GripSet>(app: &SolveApp, from: S, grip: S::Grip, pointer: Vec2) -> Drag<S> {
-    Drag { live: from.clone(), from, grip, pointer, revision: app.session.revision }
+    Drag { live: from.clone(), from, grip, pointer, revision: app.session.revision, carried: false }
+}
+
+/// The end whose grip is at `screen`, of the dimension selected alone: that dimension, and which of its
+/// ends it is.
+pub(super) fn dimension_end_at(app: &SolveApp, at: OnScreen, sheet: Sheet, screen: Pos2) -> Option<(u64, usize)> {
+    let Shown::Dimension(set) = shown(app, sheet)? else { return None };
+    match grip_at(&set, at, screen)? {
+        dimension_grips::Grip::End(end) => Some((set.object(), end)),
+        _ => None,
+    }
+}
+
+/// End `end` of dimension `object` taken hold of with no button down, for anyone who can't drag: it goes
+/// where the pointer goes until a click drops it. None once the design has changed since its grips were read.
+pub(super) fn carry_end(app: &SolveApp, object: u64, end: usize) -> Option<Live> {
+    let (from, at) = dimension_grips::held(app, object, end)?;
+    Some(Live::Dimension(Drag { carried: true, ..drag(app, from, dimension_grips::Grip::End(end), at) }))
 }
 
 /// The drag a press at `screen` (`press` on paper) starts on `set`, unless it is on none of its grips
@@ -216,7 +241,8 @@ pub(super) fn start(app: &mut SolveApp, response: &egui::Response, at: OnScreen,
     Some(live)
 }
 
-/// Follow the pointer; on release keep the shape, as one undo step. `None`: the drag is over.
+/// Follow the pointer; on release keep the shape, as one undo step. `None`: the drag is over. One carried
+/// ([`carry_end`]) goes on after a click that keeps nothing.
 pub(super) fn follow(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Response, at: OnScreen, live: Live) -> Option<Live> {
     match live {
         Live::Cut(drag) => follow_set(app, ui, response, at, drag).map(Live::Cut),
@@ -232,27 +258,30 @@ fn follow_set<S: GripSet>(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Re
     if drag.revision != app.session.revision || !still_selected {
         return None;
     }
-    let Some(pointer) = response.interact_pointer_pos() else {
-        return ui.input(|input| input.pointer.primary_down()).then_some(drag);
+    let pointer =
+        if drag.carried { response.hover_pos().filter(|point| !crate::shell::covered(app, *point)) } else { response.interact_pointer_pos() };
+    let Some(pointer) = pointer else {
+        return (drag.carried || ui.input(|input| input.pointer.primary_down())).then_some(drag);
     };
     let held = ui.input(|input| input.modifiers);
     let now = drag.from.reshape(drag.grip, drag.pointer, at.paper(pointer) - drag.pointer, held);
     let before = std::mem::replace(&mut drag.live, now);
     drag.live.aim(app, ui.ctx(), at, &before);
-    if !response.drag_stopped_by(PointerButton::Primary) {
+    // A click that moved a little is a drag to egui, and still the drop of an end carried.
+    if !response.drag_stopped_by(PointerButton::Primary) && !(drag.carried && response.clicked_by(PointerButton::Primary)) {
         return Some(drag);
     }
+    let mut kept = false;
     if drag.live.changed(&drag.from) {
         match drag.live.release() {
-            Ok(params) => {
-                if let Err(error) = app.run(drag.live.command(), params) {
-                    app.set_status(error, true);
-                }
-            }
+            Ok(params) => match app.run(drag.live.command(), params) {
+                Ok(_) => kept = true,
+                Err(error) => app.set_status(error, true),
+            },
             Err(why) => app.set_status(crate::friendly_error(drag.live.command(), &why), true),
         }
     }
-    None
+    (drag.carried && !kept).then_some(drag)
 }
 
 /// The grips of the record selected alone, its shape while a grip drags it, and the refusal's words

@@ -5203,6 +5203,86 @@ fn an_end_grip_let_go_elsewhere_changes_nothing() {
     }
 }
 
+/// Re-attach End, on the menu of a right-click on an end's grip (#32542), does what a drag of that end does with
+/// no button held: the end follows the pointer, a click on empty paper keeps it in hand, and a click on a line
+/// drops it on the nearer point, in one undo step. A right-click off the grips doesn't offer it.
+#[test]
+fn reattach_end_from_the_menu_puts_the_end_where_the_next_click_is() {
+    let rows = |h: &Harness| crate::context_menu::describe(&h.app)["items"].to_string();
+    let (mut h, id, _) = plate_dimension_selected();
+    h.frames(2);
+    let text = crate::scenario::handle_at("dimension_text_0").unwrap();
+    h.step(&json!({"click": [text.x, text.y], "button": "right"})).unwrap();
+    h.frames(3);
+    assert!(rows(&h).contains("Edit Text") && !rows(&h).contains("Re-attach End"), "{}", rows(&h));
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(3);
+    select_only(&mut h, id);
+    let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    h.step(&json!({"click": {"handle": "dimension_end_1"}, "button": "right"})).unwrap();
+    h.frames(3);
+    crate::context_menu::pick(&mut h.app, "Re-attach End").unwrap();
+    h.frames(3);
+    let end = |h: &mut Harness, x: f64, y: f64| {
+        let to = egui::Pos2::from(on_screen(x, y));
+        h.frame_with(vec![egui::Event::PointerMoved(to)]);
+        h.frames(2);
+        (crate::scenario::handle_at("dimension_end_1").unwrap(), to)
+    };
+    let (shown, to) = end(&mut h, 140.0, 120.0);
+    assert!(shown.distance(to) < 1.0, "it follows the pointer with no button down: {shown:?}, not {to:?}");
+    assert!(crate::scenario::rect_of("sheet:reattach").is_some(), "a hint says what the click does");
+    h.step(&json!({"click": on_screen(140.0, 120.0)})).unwrap();
+    h.frames(3);
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (original.clone(), undo), "empty paper: nothing sent");
+    let (shown, _) = end(&mut h, 118.0, 175.0);
+    let corner = egui::Pos2::from(on_screen(115.0, 175.0));
+    assert!(shown.distance(corner) < 1.0, "still in hand, on the nearer corner: {shown:?}, not {corner:?}");
+    h.step(&json!({"click": on_screen(118.0, 175.0)})).unwrap();
+    settle(&mut h);
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+    let (_, read) = text_of(&mut h, id);
+    let ends: Vec<[f64; 2]> =
+        read["layout"]["ends"].as_array().unwrap().iter().map(|end| serde_json::from_value(end["at"].clone()).unwrap()).collect();
+    assert!(ends.iter().any(|end| (end[0] - 115.0).abs() < 1e-6 && (end[1] - 175.0).abs() < 1e-6), "{ends:?}");
+    let picked = h.app.session.selection.iter().any(|sel| matches!(sel, Sel::Drawing { object, .. } if *object == id));
+    assert!(picked, "the click that drops it selects nothing else");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.app.session.doc.to_json(), original, "one undo puts it back");
+}
+
+/// An end carried by Re-attach End is put back by Esc, a right-click, a tool or an undo, with nothing sent
+/// (#32542). Esc and a right-click leave the dimension selected, and the right-click opens no menu.
+#[test]
+fn an_end_carried_is_put_back_with_nothing_sent() {
+    for way in ["escape", "right-click", "tool", "undo"] {
+        let (mut h, id, _) = plate_dimension_selected();
+        h.frames(2);
+        h.step(&json!({"click": {"handle": "dimension_end_1"}, "button": "right"})).unwrap();
+        h.frames(3);
+        crate::context_menu::pick(&mut h.app, "Re-attach End").unwrap();
+        h.frame_with(vec![egui::Event::PointerMoved(egui::Pos2::from(on_screen(118.0, 175.0)))]);
+        h.frames(2);
+        assert!(view_tools::carrying(&h.app), "{way}: in hand");
+        let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+        match way {
+            "escape" => h.step(&json!({"key": "Escape"})).unwrap(),
+            "right-click" => h.step(&json!({"click": on_screen(118.0, 175.0), "button": "right"})).unwrap(),
+            "tool" => assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension")),
+            _ => assert!(h.app.run("edit.undo", json!({})).is_ok()),
+        }
+        h.frames(4);
+        assert!(!view_tools::carrying(&h.app), "{way}: put back");
+        if way != "undo" {
+            assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (original, undo), "{way}: nothing sent");
+        }
+        if matches!(way, "escape" | "right-click") {
+            assert!(matches!(h.app.session.selection.as_slice(), [Sel::Drawing { object, .. }] if *object == id), "{way}: still selected");
+            assert_eq!(crate::context_menu::describe(&h.app)["open"], false, "{way}: no menu");
+        }
+    }
+}
+
 /// Esc during a dimension's drag changes nothing (#32542): by its text, after the pointer rested too, and by a
 /// chain's line. The document and the undo list are as before the press, once the button is up as well.
 #[test]

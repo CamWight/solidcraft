@@ -95,6 +95,13 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
                 crate::drawing_workspace::edit(app, object, at);
             }
         }
+        "ui.drawingReattachEnd" => {
+            let object = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode);
+            let end = p.get("end").and_then(Value::as_u64).and_then(|end| usize::try_from(end).ok());
+            if let (Some(object), Some(end)) = (object, end) {
+                crate::drawing_sheet_page::reattach_end(app, object, end);
+            }
+        }
         "ui.drawingRenameView" => {
             if let Some(view) = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
                 crate::drawing_workspace::rename_view(app, view);

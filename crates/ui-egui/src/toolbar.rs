@@ -3706,6 +3706,7 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
             // As in a sketch: the first Esc drops the picks of the Dimension, Balloon or Center
             // Line tool, the next leaves it.
             if cancel_unfinished(app)
+                || crate::drawing_sheet_page::drop_carried_end(app)
                 || crate::drawing_workspace::clear_picks(app)
                 || crate::drawing_workspace::escape_panel(app)
                 || crate::drawing_sheet_page::clear_view_selection(app)

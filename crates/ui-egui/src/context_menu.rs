@@ -369,6 +369,9 @@ pub struct MenuState {
     /// The parts list under the cursor when the sheet's menu opened. A table is not one of the
     /// selection's objects, so the menu is the list's, and Renumber numbers that list (#22861).
     pub(crate) parts_list: Option<u64>,
+    /// The end of the selected dimension whose grip the sheet's menu opened on, and that dimension:
+    /// Re-attach End moves that one (#32542).
+    pub(crate) dimension_end: Option<(u64, usize)>,
     /// The title block text cell under the cursor when the sheet's menu opened: its sheet, its name
     /// and whether it shows a logo, for Logo... and Remove Logo (#19031).
     pub(crate) title_cell: Option<(u64, String, bool)>,
@@ -1348,6 +1351,10 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
             }
         } else if drawing.dimension(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit Text", "edit").with(object));
+            if let Some((_, end)) = app.menu.dimension_end.filter(|(id, _)| id == one) {
+                let label = tr!(app, "ui.drawing_dimension.reattach_end");
+                v.push(act("ui.drawingReattachEnd", label, "dimension").with(json!({"object": encode(*one), "end": end})));
+            }
         } else if drawing.notes.by_id(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit Note", "edit").with(object));
         } else if let Some(balloon) = drawing.balloons.by_id(*one) {
@@ -3759,7 +3766,9 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
         return;
     }
     if crate::drawing_workspace::active(app) {
-        let under = crate::drawing_sheet_page::hovered(app);
+        // A grip of the dimension selected is on top of the line it measures: the menu is the dimension's.
+        let end = crate::drawing_sheet_page::dimension_end_under(app);
+        let under = if end.is_some() { app.session.selection.first().cloned() } else { crate::drawing_sheet_page::hovered(app) };
         // Over a view on the sheet, the model line under the cursor (Hide in This View, #22107).
         let over_view = match &under {
             Some(Sel::Drawing { object, .. }) => app.session.drawing("drawing.inspect").is_ok_and(|drawing| drawing.view(*object).is_some()),
@@ -3771,6 +3780,7 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
         open_on_sheet(app, at, held, under);
         app.menu.drawing_line = line;
         app.menu.parts_list = list;
+        app.menu.dimension_end = end;
         app.menu.title_cell = cell;
         return;
     }
@@ -3892,6 +3902,7 @@ pub(crate) fn open_on_sheet(app: &mut SolveApp, at: Pos2, held: crate::tool_modi
     app.menu.plane = None;
     app.menu.drawing_line = None;
     app.menu.parts_list = None;
+    app.menu.dimension_end = None;
     app.menu.title_cell = None;
     crate::select_other::close(app);
     if let Some(sel) = under {

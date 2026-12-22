@@ -216,6 +216,24 @@ pub(super) fn owns_drag(
                         .is_some_and(|(hit, pointer)| !tool || in_tool(app, &hit, pointer, HOVER_BAND / at.scale)))))
 }
 
+/// Takes hold of end `end` of dimension `object` with no button down ([`grips::carry_end`]). Whether it did.
+pub(super) fn carry_end(app: &mut SolveApp, object: u64, end: usize) -> bool {
+    let carried = grips::carry_end(app, object, end);
+    let took = carried.is_some();
+    app.drawing_workspace.page.view_tools.grip = carried;
+    took
+}
+
+/// Whether an end is carried.
+pub(super) fn carrying(app: &SolveApp) -> bool {
+    app.drawing_workspace.page.view_tools.grip.as_ref().is_some_and(grips::Live::carried)
+}
+
+/// Puts an end carried back where it was, with nothing sent. Whether there was one.
+pub(super) fn drop_carried(app: &mut SolveApp) -> bool {
+    app.drawing_workspace.page.view_tools.grip.take_if(|grip| grip.carried()).is_some()
+}
+
 /// With the Dimension tool in hand, whether a press at `point` on `hit` is on what drags there:
 /// anything placed but a dimension, or the dimension's text as the pointer's hover last found it
 /// ([`over_text`] keeps it). Elsewhere on a dimension the press is the tool's, or navigation's.
@@ -545,9 +563,13 @@ impl Canvas<'_> {
         }
         // Inside a selected detail's region, on no handle, a note or dimension placed there is still the drag's.
         let placed_under = self.response.drag_started_by(PointerButton::Primary) && self.placed_annotation(app);
-        if placing && !tool {
+        // An end carried from the right-click menu: the next click is its drop, and a tool puts it down.
+        let carried = state.grip.as_ref().is_some_and(grips::Live::carried);
+        if placing && (!tool || carried) {
             state.drag = None;
             state.grip = None;
+        } else if carried {
+            state.drag = None;
         } else if !navigating
             && !tool
             && self.response.drag_started_by(PointerButton::Primary)
