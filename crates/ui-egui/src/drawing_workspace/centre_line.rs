@@ -18,8 +18,13 @@
 //!
 //! With no set started, a click on one outline of a whole cylinder seen from the side places its
 //! axis at once: the centre line from one rim's centre to the other's ([`place_axis`]).
+//!
+//! A line on an axis or between two edges that its view already has isn't placed again, and the tool
+//! says so ([`check_new`]).
 use serde_json::{Map, Value, json};
 use solidcraft_engine::doc::drawing::centre_circle::HoleFit;
+use solidcraft_engine::doc::drawing::centre_line::LineEnds;
+use solidcraft_engine::doc::drawing::dimension::{CornerPick, EdgePick};
 use solidcraft_engine::doc::{Document, expr::Kind, ids};
 use solidcraft_engine::drawing_scene::SheetObject;
 use solidcraft_kernel::api::record::Vec2;
@@ -201,7 +206,8 @@ fn say_mixed(app: &mut SolveApp, kind: SetOf) {
 /// A click on an outline (`pick`) of view `view`: with no set started, the centre line on the axis
 /// of the whole cylinder it outlines, from one rim's centre to the other's, in one undo step. It is
 /// refused, saying why, for the outline of part of a cylinder (a fillet's quarter round, which has
-/// no rim to rim length), of a face on no cylinder, or of one without two rims.
+/// no rim to rim length), of a face on no cylinder, or of one without two rims, and on an axis that
+/// has its line already ([`check_new`]).
 fn place_axis(app: &mut SolveApp, draft: &mut Draft, view: u64, pick: Picked) {
     if let Some(picks) = &draft.picks {
         say_mixed(app, picks.kind);
@@ -213,7 +219,13 @@ fn place_axis(app: &mut SolveApp, draft: &mut Draft, view: u64, pick: Picked) {
         app.set_status(tr!("ui.drawing_centre_line_tool.not_axis").to_owned(), true);
         return;
     };
-    let placed = overshoot_mm(&app.session.doc, &draft.overshoot).and_then(|overshoot_mm| {
+    let centre = |rim: usize| {
+        let rim = CornerPick::Centre(EdgePick::Index { body: pick.body.clone(), index: rim });
+        app.session.doc.corner_reference(&app.session.model, &rim, &pick.path).ok()
+    };
+    let runs = centre(a).zip(centre(b)).map(|(a, b)| LineEnds::Points { a, b });
+    let new = check_new(app, view, runs).and_then(|()| overshoot_mm(&app.session.doc, &draft.overshoot));
+    let placed = new.and_then(|overshoot_mm| {
         let line = json!({"view": ids::encode(view), "a": pick.centre_of(a), "b": pick.centre_of(b), "overshoot_mm": overshoot_mm});
         app.run(AXIS, line)
     });
@@ -223,6 +235,18 @@ fn place_axis(app: &mut SolveApp, draft: &mut Draft, view: u64, pick: Picked) {
             app.set_status(why.clone(), true);
             draft.refused = Some(why);
         }
+    }
+}
+
+/// Refuses the centre line between `runs` in view `view`, in words, when the view has it already
+/// ([`Document::centre_line_there`]): another on top of it would show as one line and take two
+/// deletes. Ends that aren't found are left to the command, which says why.
+fn check_new(app: &SolveApp, view: u64, runs: Option<LineEnds>) -> Result<(), String> {
+    let (s, Some(runs)) = (&app.session, runs) else { return Ok(()) };
+    let drawing = s.drawing("drawing.inspect").map_err(|error| error.to_string())?;
+    match s.doc.centre_line_there(&s.model, drawing, view, &runs) {
+        Some(_) => Err(tr!("ui.drawing_centre_line_tool.already").to_owned()),
+        None => Ok(()),
     }
 }
 
@@ -294,10 +318,14 @@ fn groups<'a>(app: &SolveApp, view: u64, kind: SetOf, picked: &'a [Picked]) -> R
             let between = picked.iter().enumerate().filter(|(at, _)| !ends.contains(at)).map(|(_, hole)| Step::Holes(vec![hole]));
             Ok(std::iter::once(ends_first).chain(between).collect())
         }
-        Some(Placing::Between) => Ok(match picked {
-            [a, b] => vec![Step::Between([a, b])],
-            _ => Vec::new(),
-        }),
+        Some(Placing::Between) => match picked {
+            [a, b] => {
+                let runs = a.reference(app).zip(b.reference(app)).map(|(a, b)| LineEnds::Between { a, b });
+                check_new(app, view, runs)?;
+                Ok(vec![Step::Between([a, b])])
+            }
+            _ => Ok(Vec::new()),
+        },
         None => Err(tr!("ui.drawing_centre_line_tool.on_neither").to_owned()),
     }
 }
