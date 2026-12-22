@@ -37,16 +37,16 @@ use solidcraft_sketch::{PaperFonts, TextStyle};
 use super::CommandSpec;
 use super::drawing_view::{check_drawn, drawn_warning};
 use crate::drawing_dimension_paper::{
-    Drag, GAP_MM, LineRole, NotDragged, ORIGIN_TEXT, OnPaper, PART_OFFSET_MM, SET_STEP_MM, Text, TextDirection, dragged_with, half_of, laid_out,
-    paper_group, set_dimension_text,
+    Drag, GAP_MM, LineRole, NotDragged, ORIGIN_TEXT, OnPaper, PART_OFFSET_MM, SET_STEP_MM, Text, TextDirection, dragged_with, grip_ends, half_of,
+    laid_out, paper_group, set_dimension_text,
 };
 use crate::drawing_scene::{NO_PLACE, ShapeNow, moved};
 use crate::drawing_view::Room;
 use crate::params::bad;
 use crate::schema::drawing_dimension::{
     AddParams, ArmParam, ArrowResult, AttachParams, AttachPickParam, BendParam, CandidateResult, CornerParam, DimensionLayoutResult, DimensionResult,
-    DimensionSet, EdgeParam, EditParams, EditResult, FaceParam, FlatPlaceParam, InspectParams, KindParam, MemberResult, OverallAxis, PickParam,
-    RepairParams, SilhouetteParam, SlotParam, SnapResult, SnapsParams, SnapsResult, SpacingParams, SpacingResult, ToleranceParam,
+    DimensionSet, EdgeParam, EditParams, EditResult, FaceParam, FlatPlaceParam, GripEndResult, InspectParams, KindParam, MemberResult, OverallAxis,
+    PickParam, RepairParams, SilhouetteParam, SlotParam, SnapResult, SnapsParams, SnapsResult, SpacingParams, SpacingResult, ToleranceParam,
 };
 use crate::schema::sketch_dimension::RoleParam;
 use crate::schema::{TypedContract, output_schema_for};
@@ -1916,10 +1916,11 @@ const TEXT_WAITS: &str = "its text waits for a font to fall back to; drawing.sce
 /// dimension laid out from them ([`crate::drawing_dimension_paper::reads_view_lines`]), which it lays
 /// out without them when they fail, so a view whose lines fail still answers.
 fn layout_on_sheet(s: &Session, d: &Drawing, dimension: &Dimension, r: &Resolved) -> (Option<DimensionLayoutResult>, Option<String>) {
-    let (paper, centre) = match alone_on_sheet(s, d, dimension, r) {
-        Ok((paper, centre, _)) => (paper, centre),
+    let (paper, on) = match alone_on_sheet(s, d, dimension, r) {
+        Ok((paper, on, _)) => (paper, on),
         Err(why) => return (None, why),
     };
+    let centre = on.centre;
     // Each point plus the centre, as the sheet moves the group, so the two are the same numbers.
     let at = |p: &Vec2| {
         let p = *p + centre;
@@ -1933,24 +1934,26 @@ fn layout_on_sheet(s: &Session, d: &Drawing, dimension: &Dimension, r: &Resolved
             .map(|((tip, dir), end)| ArrowResult { tip: at(tip), points: [dir.x, dir.y], end: Some(*end) })
             .collect(),
         text_boxes: paper.layout.text_boxes.iter().map(|corners| corners.each_ref().map(at)).collect(),
+        ends: (grip_ends(dimension, r, &on.frame, on.rotation, on.breaks.as_ref(), &paper.layout).iter())
+            .map(|(slot, p)| GripEndResult { slot: *slot, at: at(p) })
+            .collect(),
     };
     (Some(layout), paper.why)
 }
 
-/// `dimension` of `d`, read as `r`, laid out as the sheet draws it ([`paper_group`]): its group, its
-/// view's centre on the sheet, and the dimension alone on its sheet, moved there, as a scene that
+/// `dimension` of `d`, read as `r`, laid out as the sheet draws it ([`paper_group`]): its group, where
+/// its view is on the sheet, and the dimension alone on its sheet, moved there, as a scene that
 /// passes the paper scene's checks. Or why not ([`layout_on_sheet`] says it), none when its status says.
 fn alone_on_sheet(
     s: &Session,
     d: &Drawing,
     dimension: &Dimension,
     r: &Resolved,
-) -> std::result::Result<(crate::drawing_dimension_paper::OnPaper, Vec2, Scene), Option<String>> {
+) -> std::result::Result<(OnPaper, crate::drawing_view::ViewOnSheet, Scene), Option<String>> {
     // The view draws from where the design places its parts, as the sheet does; a dimension reads the
     // same either way, as it reads the model, not the session's moves.
     let on = crate::drawing_view::view_on_sheet(s, d, dimension.view, dimension.kind.flat_body().is_none(), INSPECT)
         .map_err(|why| Some(why.to_string()))?;
-    let centre = on.centre;
     // Its view's lines and centre strokes, as on the sheet: read only for a dimension laid out from them.
     let drawn = if crate::drawing_dimension_paper::reads_view_lines(&dimension.kind) {
         crate::drawing_scene::view_shape_now(s, d, dimension.view)
@@ -1976,8 +1979,8 @@ fn alone_on_sheet(
     ) else {
         return Err((!r.points.is_empty()).then(|| NO_PLACE.to_string()));
     };
-    let alone = alone_scene(&paper, centre, on.size).map_err(Some)?;
-    Ok((paper, centre, alone))
+    let alone = alone_scene(&paper, on.centre, on.size).map_err(Some)?;
+    Ok((paper, on, alone))
 }
 
 /// `paper` (a dimension's or a note's) alone on a sheet `size` in paper mm, moved to `centre`, as the

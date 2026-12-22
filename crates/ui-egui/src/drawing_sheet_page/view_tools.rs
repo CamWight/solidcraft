@@ -11,12 +11,12 @@ use solidcraft_engine::{
     cmd::DimensionDrag,
     doc::{drawing::Drawing, ids::encode},
     drawing_scene::{self, BalloonState, CentreState, CutState, SheetObject},
-    geom::{Aabb2, paper::ObjectKind, prelude::*},
+    geom::{paper::ObjectKind, prelude::*},
 };
 use solidcraft_theme::Tokens;
 
 use super::grips::{self, Sheet};
-use super::{HOVER_BAND, Marks, OnScreen, text_snap::TextSnap};
+use super::{HOVER_BAND, Marks, OnScreen, dimension_grips, text_snap::TextSnap};
 use crate::drawing_workspace::edge_pick::RELAYOUT_PX;
 use crate::{SolveApp, drawing_workspace};
 
@@ -24,11 +24,8 @@ use crate::{SolveApp, drawing_workspace};
 pub(super) struct State {
     drag: Option<Drag>,
     /// A grip of the record selected alone being dragged ([`grips`]): a section's cutting line, a
-    /// detail's region, a placed symbol, a centre mark's or line's end.
+    /// detail's region, a placed symbol, a centre mark's or line's end, a dimension's end.
     grip: Option<grips::Live>,
-    /// The box round a dimension's text on paper, as of a revision: looked up once while the
-    /// pointer stays over that dimension with the Dimension tool in hand ([`over_text`]).
-    text_box: Option<(u64, u64, Vec<Aabb2>)>,
     /// The dimensions a sheet drag lays out where they go ([`live_dimensions`]), kept between frames.
     live: Vec<Live>,
     /// Where the text of the one dimension being dragged snaps.
@@ -85,7 +82,7 @@ pub(super) mod live_layouts {
     }
 }
 
-/// Counts the `drawing.dimension.inspect` runs [`over_text`] makes on this thread.
+/// Counts the `drawing.dimension.inspect` runs [`dimension_grips::read`] makes on this thread.
 #[cfg(test)]
 pub(super) mod inspects {
     use std::cell::Cell;
@@ -94,7 +91,7 @@ pub(super) mod inspects {
         static RUN: Cell<usize> = const { Cell::new(0) };
     }
 
-    pub(super) fn count() {
+    pub(crate) fn count() {
         RUN.with(|run| run.set(run.get() + 1));
     }
 
@@ -223,8 +220,7 @@ pub(super) fn owns_drag(
 /// anything placed but a dimension, or the dimension's text as the pointer's hover last found it
 /// ([`over_text`] keeps it). Elsewhere on a dimension the press is the tool's, or navigation's.
 fn in_tool(app: &SolveApp, hit: &drawing_scene::Hit, point: Vec2, band: f64) -> bool {
-    let texts = app.drawing_workspace.page.view_tools.text_box.as_ref().filter(|(of, at, _)| *of == hit.object && *at == app.session.revision);
-    hit.kind != ObjectKind::Dimension || texts.is_some_and(|(.., texts)| texts.iter().any(|text| text.inflated(band).contains(point)))
+    hit.kind != ObjectKind::Dimension || dimension_grips::over_kept_text(app, hit.object, point, band)
 }
 
 /// Whether `kind` is placed on a sheet by a place of its own, so a drag moves it by itself
@@ -386,26 +382,7 @@ fn placed_origin(app: &SolveApp, response: &egui::Response, at: OnScreen, object
 /// hand the text is the dimension's, as in a sketch, and the rest of its box (its lines, and the
 /// edge it measures between them) stays the tool's to pick.
 pub(super) fn over_text(app: &mut SolveApp, id: u64, point: Vec2, band: f64) -> bool {
-    let revision = app.session.revision;
-    let kept = app.drawing_workspace.page.view_tools.text_box.take().filter(|(of, at, _)| *of == id && *at == revision);
-    let (.., texts) = kept.unwrap_or_else(|| {
-        // Each of its texts' boxes: a chain has one for each member.
-        #[cfg(test)]
-        inspects::count();
-        let read = app.run("drawing.dimension.inspect", json!({"dimension": encode(id)})).ok();
-        let boxes = read.as_ref().and_then(|read| read["layout"]["text_boxes"].as_array()).into_iter().flatten();
-        let texts = boxes
-            .filter_map(|corners| {
-                let corners: Vec<Vec2> =
-                    corners.as_array()?.iter().filter_map(|p| serde_json::from_value::<[f64; 2]>(p.clone()).ok().map(Vec2::from)).collect();
-                (corners.len() == 4).then(|| corners.iter().fold(Aabb2::EMPTY, |all, p| all.union(&Aabb2 { min: *p, max: *p })))
-            })
-            .collect();
-        (id, revision, texts)
-    });
-    let over = texts.iter().any(|text| text.inflated(band).contains(point));
-    app.drawing_workspace.page.view_tools.text_box = Some((id, revision, texts));
-    over
+    dimension_grips::read(app, id).over_text(point, band)
 }
 
 /// Cancel a view's drag; the selection stays (Escape clears it next).

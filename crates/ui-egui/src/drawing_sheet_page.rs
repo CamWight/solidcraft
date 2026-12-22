@@ -33,6 +33,7 @@ use cad_geom::det::DetMath;
 mod centre_ends;
 mod cut_line;
 mod detail_region;
+mod dimension_grips;
 mod grips;
 mod symbol_grips;
 pub(crate) mod text_snap;
@@ -322,6 +323,9 @@ pub struct Page {
     /// The sheet's pictures' pixels on the GPU: they change apart from the marks, as each is drawn.
     pictures: PictureTextures,
     view_tools: view_tools::State,
+    /// Where the parts of the dimension last asked for are: the one selected alone, for its grips, or
+    /// the one under the pointer with the Dimension tool in hand ([`dimension_grips::read`]).
+    dimension: Option<dimension_grips::Dimension>,
     /// The object under the pointer on the last frame, as the selection names it: what a
     /// right-click's menu is about.
     hover: Option<solidcraft_engine::Sel>,
@@ -353,6 +357,7 @@ impl Default for Page {
             marks: None,
             pictures: PictureTextures::default(),
             view_tools: Default::default(),
+            dimension: None,
             hover: None,
             parts_list: None,
             drawn_at: None,
@@ -801,6 +806,10 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let before_navigation = OnScreen::of(&page.cam, canvas);
     // As in the model, a primary drag the navigation does not take is a box selection.
     let mut box_free = true;
+    // Not while its text waits for its font: it would be kept without one.
+    if owns_tools && !view.waiting_for_fonts {
+        dimension_grips::keep(app, &drawing, &view.stale);
+    }
     if !owns_tools
         || !view_tools::owns_drag(app, &response, before_navigation, &drawing, &view.objects, &view.cuts, &view.stale, &view.balloons, &view.centres)
     {

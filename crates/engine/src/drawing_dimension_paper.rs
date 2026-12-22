@@ -31,6 +31,8 @@ use solidcraft_geom::prelude::*;
 use solidcraft_geom::{Aabb2, EPS};
 use solidcraft_sketch::{DimFrame, DimLayout, DimSizes, DimText, Outcome, PaperFonts, TextStyle, dim_layout_sized, encode_text, turned_back};
 
+use crate::schema::drawing_dimension::SlotParam;
+
 /// How far a dimension's line stands past what it measures, on paper: a new one's place, and where a
 /// dragged one snaps (#29986). Until the drafting profile gives it.
 pub(crate) const PART_OFFSET_MM: f64 = 10.0;
@@ -540,6 +542,50 @@ fn point_on_view(point: Vec3, frame: &ViewFrame, turn: Turn, breaks: Option<&Bre
 /// A point removed by a cut has no position where an extension line could attach.
 fn anchor_points(resolved: &Resolved, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Option<Vec<Vec2>> {
     resolved.points.iter().map(|p| point_on_view(*p, frame, turn, breaks)).collect()
+}
+
+/// Where each of `dimension`'s references is taken hold of to put it onto something else, by the slot
+/// `drawing.dimension.attach` names it by, centred on its view as `layout`, its layout there, is: the
+/// point an extension line starts from, the middle of an angle's line, and on a circle where its
+/// arrow points. A reference both ends come from (a cylinder's face) is listed at each. None for a flat
+/// pattern dimension, whose places attach doesn't move, nor while an end has no place on the view.
+pub(crate) fn grip_ends(
+    dimension: &Dimension,
+    resolved: &Resolved,
+    frame: &ViewFrame,
+    rotation: f64,
+    breaks: Option<&BreakMap>,
+    layout: &Layout,
+) -> Vec<(SlotParam, Vec2)> {
+    let turn = Turn::of(rotation);
+    let on = anchor_points(resolved, frame, turn, breaks).unwrap_or_default();
+    let middle = |a: Vec2, b: Vec2| (a + b) * 0.5;
+    let side = side_of(dimension.offset_mm);
+    let ends: Vec<(SlotParam, Vec2)> = match (&dimension.kind, on.as_slice()) {
+        (DimensionKind::Linear { .. } | DimensionKind::Length { .. }, &[a, b]) => vec![(SlotParam::A, a), (SlotParam::B, b)],
+        (DimensionKind::Angle { .. }, &[a0, a1, b0, b1]) => vec![(SlotParam::A, middle(a0, a1)), (SlotParam::B, middle(b0, b1))],
+        (DimensionKind::Cone { .. }, &[a0, a1, b0, b1]) => vec![(SlotParam::Face, middle(a0, a1)), (SlotParam::Face, middle(b0, b1))],
+        (DimensionKind::Radial { linear: Some(way), .. }, &[centre, start, _, _]) => {
+            linear_diameter(centre, start, *way).map_or_else(Vec::new, |(sides, _)| sides.map(|p| (SlotParam::Edge, p)).to_vec())
+        }
+        (DimensionKind::Cylinder { .. }, &[a0, a1, b0, b1]) => across_ends([a0, a1], [b0, b1], LinearDirection::Aligned, side)
+            .map_or_else(Vec::new, |(p, q, _)| vec![(SlotParam::Face, p), (SlotParam::Face, q)]),
+        (DimensionKind::Silhouettes { direction, .. } | DimensionKind::Faces { direction, .. }, &[a0, a1, b0, b1]) => {
+            across_ends([a0, a1], [b0, b1], *direction, side).map_or_else(Vec::new, |(p, q, _)| vec![(SlotParam::A, p), (SlotParam::B, q)])
+        }
+        (DimensionKind::Chain { .. }, points) => points.iter().enumerate().map(|(k, p)| (SlotParam::Point(k), *p)).collect(),
+        (DimensionKind::Baseline { .. } | DimensionKind::Ordinate { .. }, [origin, targets @ ..]) => {
+            let targets = targets.iter().enumerate().map(|(k, p)| (SlotParam::Point(k), *p));
+            std::iter::once((SlotParam::Origin, *origin)).chain(targets).collect()
+        }
+        // The arrow is laid out on paper already, turned with its view.
+        (DimensionKind::Radial { .. }, _) => return layout.arrows.first().map(|(tip, _)| (SlotParam::Edge, *tip)).into_iter().collect(),
+        (DimensionKind::Sphere { .. } | DimensionKind::Torus { .. }, _) => {
+            return layout.arrows.first().map(|(tip, _)| (SlotParam::Face, *tip)).into_iter().collect();
+        }
+        _ => Vec::new(),
+    };
+    ends.into_iter().map(|(slot, p)| (slot, turn.on(p))).collect()
 }
 
 /// Where a flat pattern dimension's extension lines start from: for an end on a bend line, the

@@ -5037,6 +5037,108 @@ fn esc_during_a_dimension_drag_puts_its_ink_back_without_tessellating() {
     assert!(before.iter().zip(&after).all(|(a, b)| same_meshes(a, b)), "the very meshes kept before the drag, none made again");
 }
 
+/// A dimension selected alone shows its grips (#32542): a dot on its text, a square on each end, a
+/// diamond on each arrowhead and one on its line, where inspect says they are. They are read once, not
+/// each frame. The Dimension tool hides them, and so does a second thing selected.
+#[test]
+fn a_selected_dimension_shows_its_grips_and_a_tool_hides_them() {
+    use super::view_tools::inspects;
+    let (mut h, front) = plate_sheet();
+    let d = h.app.session.drawing("drawing.inspect").unwrap();
+    let (drawing, id) = (d.id, d.dimensions[0].id);
+    let grips = || crate::scenario::handles("dimension_").into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    assert!(grips().is_empty(), "nothing selected: {:?}", grips());
+    select_only(&mut h, id);
+    let mut all = grips();
+    all.sort();
+    assert_eq!(all, ["dimension_arrow_0", "dimension_arrow_1", "dimension_end_0", "dimension_end_1", "dimension_line", "dimension_text_0"]);
+    let (text, read) = text_of(&mut h, id);
+    let near = |name: &str, at: Vec2| {
+        let shown = crate::scenario::handle_at(name).unwrap();
+        let [x, y] = on_screen(at.x, at.y);
+        assert!(shown.distance(pos2(x, y)) < 1.0, "{name} at {shown:?}, not {:?}", pos2(x, y));
+    };
+    near("dimension_text_0", text);
+    // The plate's front view is at 1:2 round (140, 180): its top edge runs from (115, 185) to (165, 185).
+    let ends: Vec<[f64; 2]> =
+        read["layout"]["ends"].as_array().unwrap().iter().map(|end| serde_json::from_value(end["at"].clone()).unwrap()).collect();
+    let mut across: Vec<f64> = ends.iter().map(|end| end[0]).collect();
+    across.sort_by(f64::total_cmp);
+    assert!((across[0] - 115.0).abs() < 1e-6 && (across[1] - 165.0).abs() < 1e-6 && ends.iter().all(|end| (end[1] - 185.0).abs() < 1e-6), "{ends:?}");
+    near("dimension_end_0", Vec2::from(ends[0]));
+    near("dimension_end_1", Vec2::from(ends[1]));
+
+    inspects::take();
+    let [x, y] = on_screen(text.x, text.y);
+    for k in 0..10 {
+        h.frame_with(vec![egui::Event::PointerMoved(pos2(x + k as f32, y))]);
+    }
+    assert_eq!(inspects::take(), 0, "read once, not as the pointer moves");
+
+    let front = solidcraft_engine::doc::ids::decode(&front).unwrap();
+    h.app.session.selection = [front, id].map(|object| Sel::Drawing { drawing, object }).to_vec();
+    h.frames(2);
+    assert!(grips().is_empty(), "two selected: {:?}", grips());
+    select_only(&mut h, id);
+    assert!(!grips().is_empty(), "selected alone again");
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    assert!(grips().is_empty(), "the Dimension tool in hand: {:?}", grips());
+}
+
+/// A press on a dimension's text, line or arrowhead grip starts the dimension's own drag (#32542): the
+/// dimension shows where it goes with no grip left behind, nothing runs until the pointer lets go, and
+/// the drag is one undo step.
+#[test]
+fn a_dimensions_text_line_and_arrow_grips_start_its_own_drag() {
+    for grip in ["dimension_text_0", "dimension_line", "dimension_arrow_0"] {
+        let (mut h, id, _) = plate_dimension_selected();
+        h.frames(2);
+        let from = crate::scenario::handle_at(grip).unwrap_or_else(|| panic!("{grip} is shown"));
+        let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+        let by = egui::vec2(10.0, -40.0);
+        drag_in_frames(&mut h, from, by, 20);
+        assert_eq!(crate::dim_view::dragged(), Some(crate::dim_view::Dragged::Drawing(id)), "{grip}");
+        assert!(crate::scenario::handles("dimension_").is_empty(), "{grip}: no grip stays behind");
+        assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (original.clone(), undo), "{grip}: nothing sent yet");
+        release(&mut h, from + by);
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{grip}: one undo step");
+        assert_ne!(h.app.session.doc.to_json(), original, "{grip}: it moved");
+        assert!(!crate::scenario::handles("dimension_").is_empty(), "{grip}: its grips are back where it is now");
+    }
+}
+
+/// Esc during a dimension's drag changes nothing (#32542): by its text, after the pointer rested too, and by a
+/// chain's line. The document and the undo list are as before the press, once the button is up as well.
+#[test]
+fn esc_during_a_dimension_drag_changes_nothing() {
+    let esc = || egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    for (what, rests, chain) in [("text", false, false), ("text after a rest", true, false), ("a chain's line", false, true)] {
+        let (mut h, id) = if chain {
+            plate_chain_sheet()
+        } else {
+            let (h, id, _) = plate_dimension_selected();
+            (h, id)
+        };
+        select_only(&mut h, id);
+        let grip = if chain { "dimension_line" } else { "dimension_text_0" };
+        let from = crate::scenario::handle_at(grip).unwrap_or_else(|| panic!("{what}: {grip} is shown"));
+        let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+        let by = egui::vec2(20.0, -40.0);
+        drag_in_frames(&mut h, from, by, 20);
+        if rests {
+            h.frames(60);
+        }
+        assert!(crate::dim_view::preview().is_some(), "{what}: the drag shows where it goes");
+        h.frame_with(vec![esc()]);
+        assert!(crate::dim_view::dragged().is_none(), "{what}: Esc ended the drag");
+        release(&mut h, from + by);
+        settle(&mut h);
+        assert_eq!(h.app.session.undo.len(), undo, "{what}: no undo step");
+        assert_eq!(h.app.session.doc.to_json(), original, "{what}: the document as it was");
+    }
+}
+
 /// A selection with a view in it is shown where the move on release puts it, and nothing moves
 /// before (#30731). Moving a view also moves the views lined up with it and what sits on it, and a
 /// view lined up with its parent keeps to its free axis. On the last frame of the drag, each thing

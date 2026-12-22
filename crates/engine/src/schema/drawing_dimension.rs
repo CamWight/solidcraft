@@ -9,7 +9,7 @@ use std::borrow::Cow;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use solidcraft_doc::MAX_PLACEMENT_DEPTH;
 use solidcraft_doc::drawing::dimension::{CornerPick, EdgePick, LinePick, MAX_CHAIN_POINTS, MAX_SET_TARGETS, TextDirection, TextPlace};
@@ -288,6 +288,20 @@ impl<'de> Deserialize<'de> for AttachPickParam {
 impl<'de> Deserialize<'de> for SlotParam {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         slot_param(&Value::deserialize(d)?).map_err(D::Error::custom)
+    }
+}
+
+/// The word or the number [`slot_param`] reads, so a slot a reply names is an attach's as it stands.
+impl Serialize for SlotParam {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            SlotParam::A => s.serialize_str("a"),
+            SlotParam::B => s.serialize_str("b"),
+            SlotParam::Edge => s.serialize_str("edge"),
+            SlotParam::Face => s.serialize_str("face"),
+            SlotParam::Origin => s.serialize_str("origin"),
+            SlotParam::Point(k) => k.serialize(s),
+        }
     }
 }
 
@@ -1017,6 +1031,15 @@ pub struct ArrowResult {
     pub end: Option<LineEnd>,
 }
 
+/// Where one of a dimension's references is taken hold of on its sheet, to put it onto something else.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GripEndResult {
+    /// The reference, as `drawing.dimension.attach`'s `slot` names it.
+    pub slot: SlotParam,
+    /// Paper millimetres from the sheet's lower-left corner.
+    pub at: [f64; 2],
+}
+
 /// Where a dimension's parts sit on its view's sheet, in paper millimetres from the sheet's lower-left
 /// corner (the frame of `drawing.scene`): its lines as laid out, before an arrowhead stops one at its
 /// base. The ink, a descender included, is in `drawing.scene`'s `objects[].bounds_mm`.
@@ -1031,6 +1054,10 @@ pub struct DimensionLayoutResult {
     /// the line's side, then end and start on the far side, so it reads from its first corner to its
     /// second. A chain has one for each member, from its first point.
     pub text_boxes: Vec<[[f64; 2]; 4]>,
+    /// What it measures, each reference where it is taken hold of: a corner, an angle's line at its
+    /// middle, a circle where the arrow points; one that both ends come from is listed at each. Empty
+    /// for a flat pattern dimension, whose places aren't put onto something else.
+    pub ends: Vec<GripEndResult>,
 }
 
 /// A dimension as the model has it now.

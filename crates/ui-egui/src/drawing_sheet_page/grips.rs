@@ -1,7 +1,7 @@
 //! Grips on a drawing sheet (#32740): the handles of what is selected alone, written once for every
 //! kind that has them: a section's cutting line ([`cut_line`]), a detail's region ([`detail_region`])
-//! a placed symbol's turn and scale ([`symbol_grips`]), and a
-//! centre mark's or centre line's ends ([`centre_ends`]). A
+//! a placed symbol's turn and scale ([`symbol_grips`]), a centre mark's or centre line's ends
+//! ([`centre_ends`]), and a dimension's text, line, arrowheads and ends ([`dimension_grips`]). A
 //! kind says where its handles are on paper, how a drag of each reshapes it, and what its release
 //! sends or why the drawing would refuse it ([`GripSet`]). This module takes the press, follows the
 //! pointer with nothing sent, previews the shape (in the error colour, with the rule's words, while
@@ -19,7 +19,7 @@ use solidcraft_engine::{
 };
 use solidcraft_theme::Tokens;
 
-use super::{OnScreen, centre_ends, cut_line, detail_region, symbol_grips, view_tools};
+use super::{OnScreen, centre_ends, cut_line, detail_region, dimension_grips, symbol_grips, view_tools};
 use crate::{SolveApp, drawing_workspace::kinds};
 
 /// How near the pointer must be to a handle to take it (screen points).
@@ -55,7 +55,7 @@ pub(super) trait GripSet: Clone + PartialEq {
     /// What a press at `screen` on no handle takes, if anything: a line, an inside.
     fn off_handle(&self, at: OnScreen, screen: Pos2) -> Option<Self::Grip>;
     /// Whether a press on `grip` is left to a note, a dimension or a table placed under it, which
-    /// then drags by itself: none but a detail's move.
+    /// then drags by itself: a detail's move, and a dimension's text, line and arrowheads.
     fn yields(&self, _grip: Self::Grip) -> bool {
         false
     }
@@ -87,6 +87,7 @@ pub(super) enum Live {
     Region(Drag<detail_region::Region>),
     Symbol(Drag<symbol_grips::Placed>),
     Centre(Drag<centre_ends::Ends>),
+    Dimension(Drag<dimension_grips::Dimension>),
 }
 
 impl Live {
@@ -97,6 +98,7 @@ impl Live {
             Self::Region(drag) => drag.revision = revision,
             Self::Symbol(drag) => drag.revision = revision,
             Self::Centre(drag) => drag.revision = revision,
+            Self::Dimension(drag) => drag.revision = revision,
         }
     }
 }
@@ -108,6 +110,7 @@ enum Shown {
     Region(detail_region::Region),
     Symbol(symbol_grips::Placed),
     Centre(centre_ends::Ends),
+    Dimension(dimension_grips::Dimension),
 }
 
 /// What of the sheet the grips read: the drawing, what the sheet draws (its objects, its sections'
@@ -132,6 +135,7 @@ fn shown(app: &SolveApp, sheet: Sheet) -> Option<Shown> {
         kinds::Grips::DetailRegion => detail_region::Region::of(sheet, *object).map(Shown::Region),
         kinds::Grips::PlacedSymbol => symbol_grips::Placed::of(sheet, *object).map(Shown::Symbol),
         kinds::Grips::CentreEnds => centre_ends::Ends::of(sheet, *object).map(Shown::Centre),
+        kinds::Grips::Dimension => dimension_grips::Dimension::of(app, sheet, *object).map(Shown::Dimension),
     }
 }
 
@@ -167,6 +171,7 @@ fn taken(app: &SolveApp, response: &egui::Response, at: OnScreen, sheet: Sheet, 
         Some(Shown::Region(set)) => take(app, set, at, screen, press, placed_under).map(Live::Region),
         Some(Shown::Symbol(set)) => take(app, set, at, screen, press, placed_under).map(Live::Symbol),
         Some(Shown::Centre(set)) => take(app, set, at, screen, press, placed_under).map(Live::Centre),
+        Some(Shown::Dimension(set)) => take(app, set, at, screen, press, placed_under).map(Live::Dimension),
         None => None,
     };
     if let Some(live) = selected {
@@ -211,6 +216,7 @@ pub(super) fn follow(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Respons
         Live::Region(drag) => follow_set(app, ui, response, at, drag).map(Live::Region),
         Live::Symbol(drag) => follow_set(app, ui, response, at, drag).map(Live::Symbol),
         Live::Centre(drag) => follow_set(app, ui, response, at, drag).map(Live::Centre),
+        Live::Dimension(drag) => follow_set(app, ui, response, at, drag).map(Live::Dimension),
     }
 }
 
@@ -249,10 +255,12 @@ pub(super) fn paint(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, at: 
         (Shown::Region(set), Some(Live::Region(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
         (Shown::Symbol(set), Some(Live::Symbol(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
         (Shown::Centre(set), Some(Live::Centre(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
+        (Shown::Dimension(set), Some(Live::Dimension(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
         (Shown::Cut(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Region(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Symbol(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Centre(set), _) => paint_set(ui, painter, at, &set, None, hover),
+        (Shown::Dimension(set), _) => paint_set(ui, painter, at, &set, None, hover),
     }
 }
 

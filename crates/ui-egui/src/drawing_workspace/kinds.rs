@@ -115,6 +115,8 @@ pub(crate) enum Grips {
     PlacedSymbol,
     /// A centre mark's or centre line's ends, each along its own line (#32422).
     CentreEnds,
+    /// A dimension's text, line and arrowheads, and each end where it takes hold of what it measures (#32542).
+    Dimension,
 }
 
 /// The grips record `object` of `drawing` shows when it is selected alone: none for a kind with none
@@ -129,8 +131,8 @@ pub(crate) fn grips(drawing: &Drawing, object: u64) -> Option<Grips> {
         },
         RecordKind::PlacedSymbol => Some(Grips::PlacedSymbol),
         RecordKind::CentreMark | RecordKind::CentreLine => Some(Grips::CentreEnds),
+        RecordKind::Dimension => Some(Grips::Dimension),
         RecordKind::Balloon
-        | RecordKind::Dimension
         | RecordKind::Note
         | RecordKind::CentreCircle
         | RecordKind::SheetImage

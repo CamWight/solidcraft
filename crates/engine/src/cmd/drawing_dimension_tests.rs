@@ -4263,6 +4263,142 @@ fn the_layout_is_where_the_sheet_draws_it() {
     }
 }
 
+/// `reply`'s layout ends: each one's slot, as attach takes it, and where it is on the sheet.
+fn grip_places(reply: &Value) -> Vec<(Value, Vec2)> {
+    let ends = reply["layout"]["ends"].as_array().unwrap_or_else(|| panic!("no layout.ends: {reply}"));
+    ends.iter().map(|end| (end["slot"].clone(), xy(&end["at"]))).collect()
+}
+
+/// Whether `reply`'s ends are `want`, slot for slot in order, each within 1e-6 mm.
+fn assert_ends(reply: &Value, want: &[(Value, [f64; 2])]) {
+    let ends = grip_places(reply);
+    let same = ends.len() == want.len() && ends.iter().zip(want).all(|((slot, at), (name, p))| slot == name && at.dist(Vec2::from(*p)) < 1e-6);
+    assert!(same, "wanted {want:?}: {ends:?} in {reply}");
+}
+
+/// Inspect lists what a dimension measures where it is taken hold of, each by the slot attach names it
+/// by (#32542). On the step ([`step`]) a front point (x, z) is at (160 + x, 120 + z): a linear
+/// dimension's corners, a length's edge's two ends, an angle's edges at their middles, a chain's points,
+/// and a set's origin and targets.
+#[test]
+fn inspect_lists_each_end_with_its_slot() {
+    let (mut s, view) = drawn_from_the_front(step());
+    let points = [[0, 0, 0], [80, 0, 30], [40, 0, 60]];
+    let (low, base, top) = ([160.0, 120.0], [240.0, 150.0], [200.0, 180.0]);
+    let set = |kind: &str| json!({kind: {"origin": points[0], "targets": [points[1], points[2]], "direction": "vertical"}});
+    let numbered = [(json!(0), low), (json!(1), base), (json!(2), top)];
+    let of_set = [(json!("origin"), low), (json!(0), base), (json!(1), top)];
+    assert_ends(&add(&mut s, view, json!({"linear": {"a": points[0], "b": points[1]}})), &[(json!("a"), low), (json!("b"), base)]);
+    // The block's top edge from (160, 180) to (200, 180), and the riser from (200, 150) to (200, 180).
+    let angle = add(&mut s, view, json!({"angle": {"a": [20, 0, 60], "b": [40, 0, 45]}}));
+    assert_ends(&angle, &[(json!("a"), [180.0, 180.0]), (json!("b"), [200.0, 165.0])]);
+    assert_ends(&add(&mut s, view, json!({"chain": {"points": points, "direction": "vertical"}})), &numbered);
+    assert_ends(&add(&mut s, view, set("baseline")), &of_set);
+    assert_ends(&add(&mut s, view, set("ordinate")), &of_set);
+
+    // A length's end `a` is the one attach moves as `a`: put onto the corner under it, it is there, and
+    // the other end stays.
+    let length = add(&mut s, view, json!({"length": {"edge": [20, 0, 60]}}));
+    let ends = grip_places(&length);
+    assert_eq!(ends.iter().map(|(slot, _)| slot.clone()).collect::<Vec<_>>(), [json!("a"), json!("b")], "{length}");
+    let mut places: Vec<Vec2> = ends.iter().map(|(_, at)| *at).collect();
+    let (a, b) = (places[0], places[1]);
+    places.sort_by(|p, q| p.x.total_cmp(&q.x));
+    assert!(same_points(&places, &[Vec2::new(160.0, 180.0), Vec2::from(top)], 1e-9), "{length}");
+    let under = if a.x < b.x { [0, 0, 0] } else { [40, 0, 30] };
+    let moved = run(&mut s, ATTACH, json!({"dimension": length["dimension"], "slot": "a", "pick": {"corner": under}}));
+    let below = if a.x < b.x { low } else { [200.0, 150.0] };
+    assert_ends(&moved, &[(json!("a"), below), (json!("b"), [b.x, b.y])]);
+}
+
+/// A dimension on round or flat faces lists its ends where its lines leave them, one that both ends come
+/// from at each: a cylinder's two silhouettes and a cone's, a hole's diameter shown as a linear one at
+/// the hole's two sides, and two faces on the side the line is on. A radius, or a diameter on a leader, and
+/// a sphere's size have one, on the circle where the arrow points.
+#[test]
+fn inspect_lists_a_faces_ends_where_its_lines_leave_it() {
+    let sorted = |reply: &Value| {
+        let mut ends = grip_places(reply);
+        ends.sort_by(|(_, p), (_, q)| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
+        ends
+    };
+    let both = |reply: &Value, slot: &str, want: [[f64; 2]; 2]| {
+        let ends = sorted(reply);
+        assert!(ends.iter().all(|(name, _)| name == slot), "{reply}");
+        let places: Vec<Vec2> = ends.iter().map(|(_, at)| *at).collect();
+        assert!(same_points(&places, &want.map(Vec2::from), 1e-6), "wanted {want:?}: {reply}");
+    };
+    // The box's middle (40, 15) is on (200, 150), so a front point (x, z) is at (160 + x, 135 + z).
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 42, "base": [20, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    let (mut s, view) = drawn_from_the_front(s);
+    let v = ids::encode(view);
+    let faces = json!({"faces": {"a": [0, 20, 15], "b": [80, 20, 15]}});
+    for (line, side) in [(190.0, 165.0), (110.0, 135.0)] {
+        let added = run(&mut s, ADD, json!({"view": v, "kind": faces, "line_through_mm": [200.0, line]}));
+        assert_ends(&added, &[(json!("a"), [160.0, side]), (json!("b"), [240.0, side])]);
+    }
+    let hole = json!([25, 0, 15]);
+    both(&add(&mut s, view, json!({"radial": {"edge": hole, "linear": "vertical"}})), "edge", [[180.0, 145.0], [180.0, 155.0]]);
+    let one = |reply: &Value, slot: &str, centre: [f64; 2], radius: f64| {
+        let ends = grip_places(reply);
+        let [(name, at)] = ends.as_slice() else { panic!("one end: {reply}") };
+        assert!(name == slot && (at.dist(Vec2::from(centre)) - radius).abs() < 1e-6, "{reply}");
+        assert_eq!(*at, layout_arrows(reply)[0].0, "where the arrow points: {reply}");
+    };
+    for diameter in [false, true] {
+        one(&add(&mut s, view, json!({"radial": {"edge": hole, "diameter": diameter}})), "edge", [180.0, 150.0], 5.0);
+    }
+
+    // A pin of radius 10 from z 0 to 20, its top edge chamfered by 2: (x, z) is at (200 + x, 140 + z).
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 20, "base": [0, 0, 0], "axis": "Z", "body_name": "Pin"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[10, 0, 20]], "distance": 2, "distance2": 2, "body": "Pin"}));
+    let (mut s, view) = drawn_from_the_front(s);
+    let round = std::f64::consts::FRAC_1_SQRT_2;
+    let side = json!({"cylinder": {"face": [10.0 * round, -10.0 * round, 9]}});
+    let pin = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": side, "line_through_mm": [200.0, 175.0]}));
+    both(&pin, "face", [[190.0, 158.0], [210.0, 158.0]]);
+    // Its silhouettes run from (10, 18) to (8, 20) each side.
+    both(&add(&mut s, view, json!({"cone": {"face": [9.0 * round, -9.0 * round, 19]}})), "face", [[191.0, 159.0], [209.0, 159.0]]);
+
+    let mut s = Session::default();
+    run(&mut s, "solid.sphere", json!({"radius": 10, "center": [0, 0, 0], "body_name": "Ball"}));
+    let (mut s, view) = drawn_from_the_front(s);
+    let along = 10.0 / 3f64.sqrt();
+    one(&add(&mut s, view, json!({"sphere": {"face": [along, -along, along]}})), "face", [200.0, 150.0], 10.0);
+
+    // A flat pattern's places aren't put onto something else.
+    let (mut s, view, _) = flat_plate("1:1", 0);
+    let o = flat_oracle(&mut s);
+    assert_ends(&add_flat(&mut s, view, json!({"flat_radial": {"hole": {"hole": o.hole}}})), &[]);
+}
+
+/// The ends go where the view's picture goes: turned 90° anticlockwise about its centre (200, 150), the
+/// box's corners at (-40, -15) and (40, 15) from it are at (15, -40) and (-15, 40); its top edge broken by
+/// 40 mm to a 5 mm gap has its ends 45 apart, at the dimension line's own.
+#[test]
+fn the_ends_turn_and_break_with_their_view() {
+    let (mut s, view) = front_view();
+    let added = add(&mut s, view, json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 30]}}));
+    assert_ends(&added, &[(json!("a"), [160.0, 135.0]), (json!("b"), [240.0, 165.0])]);
+    s.execute("drawing.view.edit", &json!({"view": ids::encode(view), "set": {"rotation": 90.0}})).unwrap();
+    let turned = run(&mut s, INSPECT, json!({"dimension": added["dimension"]}));
+    assert_ends(&turned, &[(json!("a"), [215.0, 110.0]), (json!("b"), [185.0, 190.0])]);
+
+    let (mut s, view) = front_view();
+    let view = ids::encode(view);
+    let cut = json!({"view": view, "angle_rad": -std::f64::consts::FRAC_PI_2, "breaks": [{"start": 20, "end": 60, "gap_mm": 5}]});
+    run(&mut s, "drawing.view.break", cut);
+    let added = run(&mut s, ADD, linear(&json!(view), [0.0, 0.0, 30.0], [80.0, 0.0, 30.0], "horizontal"));
+    reads(&added, 80.0, "80.00");
+    let ends = grip_places(&added);
+    assert!((ends[0].1.dist(ends[1].1) - 45.0).abs() < 1e-6, "{added}");
+    let line = dimension_line(&added);
+    assert!((ends[0].1.x - line[0].x).abs() < 1e-9 && (ends[1].1.x - line[1].x).abs() < 1e-9, "{added}");
+}
+
 /// A detail at 3:1 would put the hidden corner (0, 60) at (-69, 275) on the sheet.
 /// Check both the distant corner and one outside the circle but still on the sheet.
 #[test]
