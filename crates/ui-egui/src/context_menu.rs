@@ -195,7 +195,7 @@ pub enum Target {
     /// The cage of the T-spline Surface being edited: Split in Four, Finish, Cancel (#446).
     TsplineCage,
     /// A component's Bodies, Sketches or Construction folder, under the design (`scope` `c0`)
-    /// or a placement (`o:<path>`).
+    /// or a placement (`o:<path>`), or the design's Canvases folder (`c0`).
     Folder {
         component: u64,
         folder: String,
@@ -1375,6 +1375,21 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
             }
         }
     }
+    // Selected centre marks turn to lie along a straight edge picked next, or go back on the
+    // sheet's axes (#32487).
+    if let Some(drawing) = drawing
+        && !chosen.is_empty()
+        && chosen.iter().all(|id| drawing.centre_mark(*id).is_some())
+    {
+        let marks: Vec<String> = chosen.iter().map(|id| encode(*id)).collect();
+        v.push(act(ALIGN_MARKS, tr!(app, "ui.drawing_centre_mark_tool.align_to_edge"), "drawing_centre_mark").with(json!({"marks": marks})));
+        if chosen.iter().any(|id| drawing.centre_mark(*id).is_some_and(|mark| mark.along.is_some())) {
+            let mut item = cmd(app, "drawing.center_mark.align", tr!(app, "ui.drawing_centre_mark_tool.align_to_sheet"))
+                .with(json!({"marks": marks, "edge": null}));
+            item.icon = "restore".into();
+            v.push(item);
+        }
+    }
     if !chosen.is_empty() {
         v.push(act("ui.delete", "Delete", "delete").key("Del"));
         v.push(Item::sep());
@@ -1405,6 +1420,7 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
     v
 }
 
+pub(crate) const ALIGN_MARKS: &str = "ui.drawingAlignMarks";
 pub(crate) const MOVE_TO_SHEET: &str = "drawing.view.move_to_sheet";
 pub(crate) const TITLE_LOGO: &str = "ui.drawingTitleLogo";
 pub(crate) const TITLE_LOGO_REMOVE: &str = "ui.drawingTitleLogoRemove";
@@ -1612,7 +1628,7 @@ fn viewport_items(app: &SolveApp) -> Vec<Item> {
         v.push(cmd(app, "solid.shell", "Shell"));
         v.push(cmd(app, "solid.dome", "Dome"));
         if crate::joint_handles::selected_occurrence(app).is_some() {
-            v.push(cmd(app, "occurrence.move", "Move"));
+            v.push(cmd(app, "occurrence.move", "Move/Copy"));
         }
         // A fillet's or chamfer's face: its editor opens with the arrow and value box on the edge
         // of the face right-clicked, as a double-click there opens it (#4986), not on the
@@ -4112,8 +4128,9 @@ pub fn check_target(app: &SolveApp, target: &Target) -> Result<(), String> {
                 folder == "annotations" && (doc.annotations.planes.iter().any(|p| p.component == *id) || (*id == 0 && !doc.notes.is_empty()));
             // the design's weld folders are there while it has a weld (W41)
             let welds = ["welds", "weld_symbols"].contains(&folder.as_str()) && *id == 0 && !doc.welds.is_empty();
+            let canvases = folder == "canvases" && *id == 0 && !doc.canvases.is_empty();
             component(*id)
-                && (["bodies", "sketches", "construction"].contains(&folder.as_str()) || annotations || welds)
+                && (["bodies", "sketches", "construction"].contains(&folder.as_str()) || annotations || welds || canvases)
                 && crate::browser::scope_shows(app, scope, *id)
         }
         Target::Joint { id } => doc.assembly.joints.iter().any(|j| j.id == *id),
@@ -4539,6 +4556,7 @@ mod tests {
             "ui.groupContentsVisible",
             "ui.bodiesFolderVisible",
             "ui.sketchesFolderVisible",
+            "ui.canvasesFolderVisible",
             "ui.originAll",
             "ui.originPart",
             "ui.lookAt",
