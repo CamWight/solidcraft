@@ -56,6 +56,7 @@ use crate::fonts::fallback::{self, Han, Query};
 use crate::fonts::{
     DEFAULT_FONT_FAMILY, FontData, check_family, drawing_symbols, face_at, face_family, find_style_in, font_data, font_dirs, normalize,
 };
+use crate::line_breaks::break_lines;
 use crate::model::{Result, SketchError};
 use crate::text::{Beside, LaidLine, MAX_TEXT_CHARS, MixedLineError, Run, SLANT_DEG, TextMetrics, TextStyle, check_height, check_spacing};
 
@@ -514,7 +515,8 @@ impl PaperLines {
 /// `style` (which follows no path on paper): broken at each line break, and with `wrap` (a width,
 /// mm) also between words, each line holding as many of its words as fit. Words are the text
 /// between spaces, put back one space apart on a wrapped line. A word is never cut, so a line of
-/// one word may be wider than `wrap`. Fonts to fall back to are searched for here.
+/// one word may be wider than `wrap`; with [`crate::LineBreaks::ByScript`] in `style`, Japanese and Chinese
+/// text also breaks between its characters. Fonts to fall back to are searched for here.
 pub fn paper_lines(text: &str, family: Option<&str>, language: &str, height: f64, wrap: Option<f64>, style: &TextStyle) -> Result<PaperLines> {
     paper_lines_in(&font_dirs(), text, family, language, height, wrap, style)
 }
@@ -702,32 +704,12 @@ pub(crate) fn measure_beside(
             laid.push((paragraph.to_string(), lay(paragraph)?, (base..base + paragraph.len()).collect()));
             continue;
         };
-        let mut offset = base;
-        let mut words = paragraph.split(' ').filter_map(|word| {
-            let start = offset;
-            offset += word.len() + 1;
-            (!word.is_empty()).then_some((word, start))
-        });
-        let Some((first, start)) = words.next() else {
-            laid.push((String::new(), lay("")?, Vec::new()));
-            continue;
-        };
-        let mut line = (first.to_string(), lay(first)?, (start..start + first.len()).collect::<Vec<_>>());
-        for (word, start) in words {
-            let longer = format!("{} {word}", line.0);
-            let wider = lay(&longer)?;
-            if wider.width <= wrap {
-                let space = line.2.last().and_then(|index| index.checked_add(1)).ok_or_else(|| flow_invalid("missing wrapped word"))?;
-                line.2.push(space);
-                line.2.extend(start..start + word.len());
-                line.0 = longer;
-                line.1 = wider;
-            } else {
-                let next = (word.to_string(), lay(word)?, (start..start + word.len()).collect());
-                laid.push(std::mem::replace(&mut line, next));
-            }
-        }
-        laid.push(line);
+        let lines = break_lines(paragraph, style.breaks, wrap, |line| {
+            let set = lay(&line.text)?;
+            let width = set.width;
+            Ok((set, width))
+        })?;
+        laid.extend(lines.into_iter().map(|(line, set)| (line.text, set, line.source.into_iter().map(|byte| base + byte).collect())));
     }
     let lean = SLANT_DEG.to_radians().det_tan();
     let mut placed: Vec<(usize, (f64, f64), TextRun)> = Vec::new();

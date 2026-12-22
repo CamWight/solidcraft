@@ -272,6 +272,9 @@ pub struct NoteState {
     pub status: dimension::Status,
     /// Whether it is in the scene. A lost note keeps its text there, without a leader.
     pub drawn: bool,
+    /// The box its text takes on the sheet, in millimetres, for the grips on its sides: when it is
+    /// drawn with its text.
+    pub text_box_mm: Option<Aabb2>,
     /// Why not, or why its text or leader is left out.
     pub why: Option<String>,
 }
@@ -2598,7 +2601,14 @@ fn drawn_notes(
         // Centred on the view, as its frame is: the scene moves it to the view's centre.
         let end = d.sheet_of(&note.anchor).map(|at| d.sheet_terminator(at)).unwrap_or_default();
         let paper = crate::drawing_note_paper::note_group_rich(note, &text, &tips, LineKind::Thin.width_mm(group), end, lettering);
-        DrawnDimension { group: Some(Arc::new(paper.group)), fonts: paper.fonts, why: paper.why, pending: paper.pending, ..base }
+        DrawnDimension {
+            group: Some(Arc::new(paper.group)),
+            fonts: paper.fonts,
+            why: paper.why,
+            pending: paper.pending,
+            layout: paper.layout,
+            ..base
+        }
     };
     notes.iter().enumerate().map(|(at, note)| one(at, note, &mut tree)).collect()
 }
@@ -2606,7 +2616,7 @@ fn drawn_notes(
 /// What `note` of `d` says on its sheet now, as the sheet sets it: a hardware callout what its hole's
 /// record says now (lost, the text it had); any other note its content in its styles, its fields read for
 /// its sheet ([`crate::drawing_note_paper::note_text`]).
-fn note_text(s: &Session, d: &Drawing, note: &Note, tree: &mut Tree<'_>) -> Rich<String> {
+pub(crate) fn note_text(s: &Session, d: &Drawing, note: &Note, tree: &mut Tree<'_>) -> Rich<String> {
     if let Some(text) = crate::drawing_hardware_callout::text(s, d, note) {
         return Rich::plain(&text);
     }
@@ -2701,6 +2711,13 @@ struct SheetText {
     group: Group,
     fonts: Vec<Font>,
     why: Option<String>,
+    /// The box a note's text takes on the sheet ([`NoteState::text_box_mm`]).
+    text_box_mm: Option<Aabb2>,
+}
+
+/// The box a note's text takes, by its layout's corners.
+fn note_text_box(layout: &crate::drawing_dimension_paper::Layout) -> Option<Aabb2> {
+    layout.text_boxes.first().map(|corners| corners.iter().copied().collect())
 }
 
 /// The note `params` (as `drawing.note.add` takes them, on a sheet, a view, an edge or a corner)
@@ -2775,7 +2792,8 @@ fn sheet_texts(s: &Session, d: &Drawing, sheet: u64, lettering: &Lettering, wait
     let mut pending = false;
     let mut set = |object: u64, paper: crate::drawing_dimension_paper::OnPaper| {
         pending |= paper.pending;
-        SheetText { object, group: paper.group, fonts: paper.fonts, why: paper.why }
+        let text_box_mm = if paper.group.kind == ObjectKind::Note { note_text_box(&paper.layout) } else { None };
+        SheetText { object, group: paper.group, fonts: paper.fonts, why: paper.why, text_box_mm }
     };
     let mut texts = Vec::with_capacity(on.len() + tags.len() + lettered.len());
     if !on.is_empty() {
@@ -3161,7 +3179,11 @@ impl Assembly {
             }
             let status = one.status.clone();
             match one.kind {
-                ObjectKind::Note => self.notes.push(NoteState { note: one.dimension, view: Some(one.view), status, drawn, why }),
+                ObjectKind::Note => {
+                    let text_box = note_text_box(&one.layout).filter(|_| drawn);
+                    let text_box_mm = placed_centre.zip(text_box).map(|(centre, b)| Aabb2 { min: b.min + centre, max: b.max + centre });
+                    self.notes.push(NoteState { note: one.dimension, view: Some(one.view), status, drawn, text_box_mm, why })
+                }
                 ObjectKind::Balloon => {
                     let row = one.row.clone().unwrap_or(RowRead::NoList(Vec::new()));
                     let tip_mm = placed_centre.zip(one.tip_mm).map(|(centre, tip)| centre + tip);
@@ -3196,7 +3218,10 @@ impl Assembly {
                 };
             match kind {
                 ObjectKind::RevisionTag => self.tags.push(TagState { tag: one.object, drawn, why }),
-                _ => self.notes.push(NoteState { note: one.object, view: None, status: dimension::Status::Ok, drawn, why }),
+                _ => {
+                    let text_box_mm = one.text_box_mm.filter(|_| drawn);
+                    self.notes.push(NoteState { note: one.object, view: None, status: dimension::Status::Ok, drawn, text_box_mm, why })
+                }
             }
         }
     }

@@ -6895,6 +6895,7 @@ dependencies = [
  "image",
  "log",
  "png",
+ "proptest",
  "quick-xml",
  "resvg",
  "rustc-demangle",

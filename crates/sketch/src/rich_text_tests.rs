@@ -440,6 +440,27 @@ fn a_paragraphs_own_alignment_lines_up_in_the_box() {
     assert_eq!(rich_lines(&same, None, Some(120.0), &TextStyle::default()).span, None);
 }
 
+/// Japanese and Chinese break inside their box, styled as plain, a list's text beside its marker; and a text
+/// saved before that keeps the lines it had.
+#[test]
+fn japanese_and_chinese_wrap_in_their_box() {
+    for text in ["すべての角を面取りすること。バリ、かえりなきこと", "未注倒角均为一毫米，去除毛刺。", "部品SC-1042Aの穴径は12.5mm（貫通）とする"]
+    {
+        let style = TextStyle { breaks: LineBreaks::ByScript, ..TextStyle::default() };
+        let plain = |style: &TextStyle| paper_lines_in(&repo_fonts(), text, None, "", 5.0, Some(40.0), style).unwrap();
+        let wrapped = plain(&style);
+        assert!(wrapped.lines.len() > 2 && wrapped.lines.iter().all(|(_, width)| *width <= 40.0), "{:?}", wrapped.lines);
+        assert_eq!(wrapped.lines.iter().map(|(line, _)| line.as_str()).collect::<String>(), text);
+        let red = |style: &TextStyle| rich_lines(&coloured_in(text, |i| i % 3 == 0), None, Some(40.0), style);
+        let said = |lines: &[(String, f64)]| lines.iter().map(|(line, _)| line.clone()).collect::<Vec<_>>();
+        assert_eq!(said(&red(&style).lines), said(&wrapped.lines), "colours move no break");
+        let before = TextStyle::default();
+        assert_eq!((said(&plain(&before).lines), said(&red(&before).lines)), (vec![text.to_string()], vec![text.to_string()]));
+        // Every byte is still accounted for, so the text copied from a PDF is the text typed.
+        wrapped.set_with_flow(AT, ANGLE).unwrap();
+    }
+}
+
 /// A right-to-left list has its markers at the right, its text to their left, and lines up on the right
 /// unless it is given an alignment.
 #[test]

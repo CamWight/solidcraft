@@ -1,7 +1,7 @@
 //! Grips on a drawing sheet (#32740): the handles of what is selected alone, written once for every
 //! kind that has them: a section's cutting line ([`cut_line`]), a detail's region ([`detail_region`])
-//! a placed symbol's turn and scale ([`symbol_grips`]), and a
-//! centre mark's or centre line's ends ([`centre_ends`]). A
+//! a placed symbol's turn and scale ([`symbol_grips`]), a
+//! centre mark's or centre line's ends ([`centre_ends`]), and a note's width ([`note_box`]). A
 //! kind says where its handles are on paper, how a drag of each reshapes it, and what its release
 //! sends or why the drawing would refuse it ([`GripSet`]). This module takes the press, follows the
 //! pointer with nothing sent, previews the shape (in the error colour, with the rule's words, while
@@ -15,11 +15,11 @@ use serde_json::Value;
 use solidcraft_engine::{
     Sel,
     doc::drawing::Drawing,
-    drawing_scene::{self, CentreState, CutState, SheetObject},
+    drawing_scene::{self, CentreState, CutState, NoteState, SheetObject, SheetView},
 };
 use solidcraft_theme::Tokens;
 
-use super::{OnScreen, centre_ends, cut_line, detail_region, symbol_grips, view_tools};
+use super::{OnScreen, centre_ends, cut_line, detail_region, note_box, symbol_grips, view_tools};
 use crate::{SolveApp, drawing_workspace::kinds};
 
 /// How near the pointer must be to a handle to take it (screen points).
@@ -59,8 +59,16 @@ pub(super) trait GripSet: Clone + PartialEq {
     fn yields(&self, _grip: Self::Grip) -> bool {
         false
     }
+    /// This shape as a press takes it: one whose drag lays it out reads what it needs here, once.
+    fn pressed(self, _app: &SolveApp) -> Self {
+        self
+    }
     /// This shape as the pointer, pressed at `press` on `grip`, has moved `by` on paper, with `held` keys.
     fn reshape(&self, grip: Self::Grip, press: Vec2, by: Vec2, held: Modifiers) -> Self;
+    /// [`GripSet::reshape`], given the shape the drag showed `last`, for one that keeps what it laid out.
+    fn reshape_on(&self, _last: &Self, grip: Self::Grip, press: Vec2, by: Vec2, held: Modifiers) -> Self {
+        self.reshape(grip, press, by, held)
+    }
     /// The parameters of the command that keeps this shape, or why the drawing would refuse it, in its
     /// rule's words.
     fn release(&self) -> Result<Value, String>;
@@ -68,6 +76,13 @@ pub(super) trait GripSet: Clone + PartialEq {
     fn paint_live(&self, painter: &egui::Painter, at: OnScreen, colour: egui::Color32);
     /// The pointer over `grip`; a grab is shown grabbing while it drags.
     fn cursor(grip: Self::Grip) -> CursorIcon;
+    /// Whether [`GripSet::paint_live`] draws all of the record's own ink, so the sheet leaves it out
+    /// while it is dragged.
+    fn draws_itself(&self) -> bool {
+        false
+    }
+    /// The record's own ink on the frame its drag ends, whose sheet left it out ([`GripSet::draws_itself`]).
+    fn paint_let_go(&self, _painter: &egui::Painter, _at: OnScreen, _colour: egui::Color32) {}
 }
 
 /// A drag of one grip: the shape it started from, what it took and where, and the shape now.
@@ -87,9 +102,77 @@ pub(super) enum Live {
     Region(Drag<detail_region::Region>),
     Symbol(Drag<symbol_grips::Placed>),
     Centre(Drag<centre_ends::Ends>),
+    Note(Drag<note_box::NoteBox>),
+}
+
+/// What became of a drag this frame ([`follow`]).
+pub(super) enum Followed {
+    Held(Live),
+    /// Let go, and its command run: the shape it sent.
+    Sent(Live),
+    /// Over with nothing kept: nothing changed, or it was refused, or something else ended it.
+    Dropped,
+}
+
+impl<S: GripSet> Drag<S> {
+    /// The record whose own ink the drag draws, for the sheet to leave out.
+    fn drawn_alone(&self) -> Option<u64> {
+        self.live.draws_itself().then(|| self.live.object())
+    }
+
+    /// The record's own ink where the drag left it (`sent`), or as it was.
+    fn paint_let_go(&self, painter: &egui::Painter, at: OnScreen, sent: bool) {
+        let set = if sent { &self.live } else { &self.from };
+        set.paint_let_go(painter, at, Tokens::get().accent);
+    }
+
+    /// The drag with what its shape reads once read ([`GripSet::pressed`]).
+    fn pressed(self, app: &SolveApp) -> Self {
+        let from = self.from.pressed(app);
+        Drag { live: from.clone(), from, grip: self.grip, pointer: self.pointer, revision: self.revision }
+    }
+
+    /// The shape the drag shows now.
+    #[cfg(test)]
+    pub(super) fn live(&self) -> &S {
+        &self.live
+    }
 }
 
 impl Live {
+    /// The record the sheet leaves out while this drag draws it ([`GripSet::draws_itself`]).
+    pub(super) fn drawn_alone(&self) -> Option<u64> {
+        match self {
+            Self::Cut(drag) => drag.drawn_alone(),
+            Self::Region(drag) => drag.drawn_alone(),
+            Self::Symbol(drag) => drag.drawn_alone(),
+            Self::Centre(drag) => drag.drawn_alone(),
+            Self::Note(drag) => drag.drawn_alone(),
+        }
+    }
+
+    /// Draws what the sheet left out, on the frame the drag ends: as `sent`, or as it was.
+    pub(super) fn paint_let_go(&self, painter: &egui::Painter, at: OnScreen, sent: bool) {
+        match self {
+            Self::Cut(drag) => drag.paint_let_go(painter, at, sent),
+            Self::Region(drag) => drag.paint_let_go(painter, at, sent),
+            Self::Symbol(drag) => drag.paint_let_go(painter, at, sent),
+            Self::Centre(drag) => drag.paint_let_go(painter, at, sent),
+            Self::Note(drag) => drag.paint_let_go(painter, at, sent),
+        }
+    }
+
+    /// The drag with what its shape reads once read ([`GripSet::pressed`]).
+    fn pressed(self, app: &SolveApp) -> Live {
+        match self {
+            Self::Cut(drag) => Self::Cut(drag.pressed(app)),
+            Self::Region(drag) => Self::Region(drag.pressed(app)),
+            Self::Symbol(drag) => Self::Symbol(drag.pressed(app)),
+            Self::Centre(drag) => Self::Centre(drag.pressed(app)),
+            Self::Note(drag) => Self::Note(drag.pressed(app)),
+        }
+    }
+
     /// Counts the drag from the session's `revision`.
     fn restart_at(&mut self, revision: u64) {
         match self {
@@ -97,6 +180,7 @@ impl Live {
             Self::Region(drag) => drag.revision = revision,
             Self::Symbol(drag) => drag.revision = revision,
             Self::Centre(drag) => drag.revision = revision,
+            Self::Note(drag) => drag.revision = revision,
         }
     }
 }
@@ -108,10 +192,12 @@ enum Shown {
     Region(detail_region::Region),
     Symbol(symbol_grips::Placed),
     Centre(centre_ends::Ends),
+    Note(note_box::NoteBox),
 }
 
 /// What of the sheet the grips read: the drawing, what the sheet draws (its objects, its sections'
-/// cutting lines, its centre marks' and lines' ends) and the views drawn out of date.
+/// cutting lines, its centre marks' and lines' ends, its notes' text boxes) and the views and notes
+/// drawn out of date.
 #[derive(Clone, Copy)]
 pub(super) struct Sheet<'a> {
     pub drawing: &'a Drawing,
@@ -119,6 +205,23 @@ pub(super) struct Sheet<'a> {
     pub cuts: &'a [CutState],
     pub centres: &'a [CentreState],
     pub stale: &'a [u64],
+    pub notes: &'a [NoteState],
+    pub stale_notes: &'a [u64],
+}
+
+impl<'a> Sheet<'a> {
+    /// What the grips read of `view`, a sheet of `drawing` as it is drawn now.
+    pub(super) fn of(drawing: &'a Drawing, view: &'a SheetView) -> Sheet<'a> {
+        Sheet {
+            drawing,
+            objects: &view.objects,
+            cuts: &view.cuts,
+            centres: &view.centres,
+            stale: &view.stale,
+            notes: &view.notes,
+            stale_notes: &view.stale_notes,
+        }
+    }
 }
 
 /// The grips of the record selected alone, if it has any here.
@@ -132,6 +235,7 @@ fn shown(app: &SolveApp, sheet: Sheet) -> Option<Shown> {
         kinds::Grips::DetailRegion => detail_region::Region::of(sheet, *object).map(Shown::Region),
         kinds::Grips::PlacedSymbol => symbol_grips::Placed::of(sheet, *object).map(Shown::Symbol),
         kinds::Grips::CentreEnds => centre_ends::Ends::of(sheet, *object).map(Shown::Centre),
+        kinds::Grips::NoteSides => note_box::NoteBox::of(sheet, *object).map(Shown::Note),
     }
 }
 
@@ -167,6 +271,7 @@ fn taken(app: &SolveApp, response: &egui::Response, at: OnScreen, sheet: Sheet, 
         Some(Shown::Region(set)) => take(app, set, at, screen, press, placed_under).map(Live::Region),
         Some(Shown::Symbol(set)) => take(app, set, at, screen, press, placed_under).map(Live::Symbol),
         Some(Shown::Centre(set)) => take(app, set, at, screen, press, placed_under).map(Live::Centre),
+        Some(Shown::Note(set)) => take(app, set, at, screen, press, placed_under).map(Live::Note),
         None => None,
     };
     if let Some(live) = selected {
@@ -201,48 +306,59 @@ pub(super) fn start(app: &mut SolveApp, response: &egui::Response, at: OnScreen,
         // [`follow`] would take it for a stale one and end it before it moved.
         live.restart_at(app.session.revision);
     }
-    Some(live)
+    Some(live.pressed(app))
 }
 
-/// Follow the pointer; on release keep the shape, as one undo step. `None`: the drag is over.
-pub(super) fn follow(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Response, at: OnScreen, live: Live) -> Option<Live> {
+/// Follow the pointer; on release keep the shape, as one undo step.
+pub(super) fn follow(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Response, at: OnScreen, live: Live) -> Followed {
     match live {
-        Live::Cut(drag) => follow_set(app, ui, response, at, drag).map(Live::Cut),
-        Live::Region(drag) => follow_set(app, ui, response, at, drag).map(Live::Region),
-        Live::Symbol(drag) => follow_set(app, ui, response, at, drag).map(Live::Symbol),
-        Live::Centre(drag) => follow_set(app, ui, response, at, drag).map(Live::Centre),
+        Live::Cut(drag) => follow_set(app, ui, response, at, drag, Live::Cut),
+        Live::Region(drag) => follow_set(app, ui, response, at, drag, Live::Region),
+        Live::Symbol(drag) => follow_set(app, ui, response, at, drag, Live::Symbol),
+        Live::Centre(drag) => follow_set(app, ui, response, at, drag, Live::Centre),
+        Live::Note(drag) => follow_set(app, ui, response, at, drag, Live::Note),
     }
 }
 
-fn follow_set<S: GripSet>(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Response, at: OnScreen, mut drag: Drag<S>) -> Option<Drag<S>> {
+fn follow_set<S: GripSet>(
+    app: &mut SolveApp,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    at: OnScreen,
+    mut drag: Drag<S>,
+    live: fn(Drag<S>) -> Live,
+) -> Followed {
     let still_selected = matches!(app.session.selection.as_slice(), [Sel::Drawing { object, .. }] if *object == drag.from.object());
     if drag.revision != app.session.revision || !still_selected {
-        return None;
+        return Followed::Dropped;
     }
     let Some(pointer) = response.interact_pointer_pos() else {
-        return ui.input(|input| input.pointer.primary_down()).then_some(drag);
+        return if ui.input(|input| input.pointer.primary_down()) { Followed::Held(live(drag)) } else { Followed::Dropped };
     };
     let held = ui.input(|input| input.modifiers);
-    drag.live = drag.from.reshape(drag.grip, drag.pointer, at.paper(pointer) - drag.pointer, held);
+    drag.live = drag.from.reshape_on(&drag.live, drag.grip, drag.pointer, at.paper(pointer) - drag.pointer, held);
     if !response.drag_stopped_by(PointerButton::Primary) {
-        return Some(drag);
+        return Followed::Held(live(drag));
     }
     if drag.live != drag.from {
         match drag.live.release() {
-            Ok(params) => {
-                if let Err(error) = app.run(drag.live.command(), params) {
-                    app.set_status(error, true);
-                }
-            }
+            Ok(params) => match app.run(drag.live.command(), params) {
+                Ok(_) => return Followed::Sent(live(drag)),
+                Err(error) => app.set_status(error, true),
+            },
             Err(why) => app.set_status(crate::friendly_error(drag.live.command(), &why), true),
         }
     }
-    None
+    Followed::Dropped
 }
 
 /// The grips of the record selected alone, its shape while a grip drags it, and the refusal's words
 /// beside the pointer while the drawing would refuse that shape.
 pub(super) fn paint(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, at: OnScreen, sheet: Sheet, live: Option<&Live>, hover: Option<Pos2>) {
+    // The sheet leaves a dragged note out, whatever becomes of its box meanwhile: it is always drawn here.
+    if let Some(Live::Note(drag)) = live {
+        return paint_set(ui, painter, at, &drag.from, Some(drag), hover);
+    }
     let Some(shown) = shown(app, sheet) else { return };
     match (shown, live) {
         (Shown::Cut(set), Some(Live::Cut(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
@@ -253,6 +369,7 @@ pub(super) fn paint(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, at: 
         (Shown::Region(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Symbol(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Centre(set), _) => paint_set(ui, painter, at, &set, None, hover),
+        (Shown::Note(set), _) => paint_set(ui, painter, at, &set, None, hover),
     }
 }
 

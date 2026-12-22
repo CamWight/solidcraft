@@ -31,6 +31,7 @@ pub use solidcraft_geom::paper::Rgb;
 use solidcraft_geom::paper::text::{Font, TextRun};
 
 use crate::fonts::font_dirs;
+use crate::line_breaks::{Line, break_lines};
 use crate::model::{Result, SketchError};
 use crate::paper_text::{MAX_PAPER_TEXT_CHARS, PaperLines, measure, measure_beside};
 use crate::text::{Beside, LINE_SPACING_RANGE, TextAlign, TextStyle, check_height};
@@ -376,13 +377,6 @@ pub fn paper_rich_lines_now(
     lay(dirs, rich, family, language, height, wrap, base, false)
 }
 
-/// One line of a paragraph before it is set: its text, and each of its bytes' place in the
-/// paragraph (a space put back between two words takes the place of the first space after the first).
-struct Line {
-    text: String,
-    source: Vec<usize>,
-}
-
 /// A piece measured alone: its lines (one), runs and fonts, and its pitch.
 type Measured = PaperLines;
 
@@ -498,45 +492,18 @@ fn lay(
         };
         let line_width = |pieces: &[(RunStyle, Measured)]| pieces.iter().map(|(_, m)| width_of(m)).sum::<f64>();
         // The paragraph's lines, as plain text breaks them.
-        let mut lines: Vec<(Line, Vec<(RunStyle, Measured)>)> = Vec::new();
-        match wrap {
+        let lines: Vec<(Line, Vec<(RunStyle, Measured)>)> = match wrap {
             None => {
                 let line = Line { text: text.clone(), source: (0..text.len()).collect() };
                 let pieces = line_pieces(&line)?;
-                lines.push((line, pieces));
+                vec![(line, pieces)]
             }
-            Some(wrap) => {
-                let room = wrap - text_start;
-                let mut offset = 0;
-                let mut words = text.split(' ').filter_map(|word| {
-                    let start = offset;
-                    offset += word.len() + 1;
-                    (!word.is_empty()).then_some((word, start))
-                });
-                match words.next() {
-                    None => lines.push((Line { text: String::new(), source: Vec::new() }, Vec::new())),
-                    Some((first, start)) => {
-                        let mut line = Line { text: first.to_string(), source: (start..start + first.len()).collect() };
-                        let mut pieces = line_pieces(&line)?;
-                        for (word, start) in words {
-                            let space = line.source.last().map_or(start, |last| last + 1);
-                            let mut longer = Line { text: format!("{} {word}", line.text), source: line.source.clone() };
-                            longer.source.push(space);
-                            longer.source.extend(start..start + word.len());
-                            let wider = line_pieces(&longer)?;
-                            if line_width(&wider) <= room {
-                                (line, pieces) = (longer, wider);
-                            } else {
-                                let next = Line { text: word.to_string(), source: (start..start + word.len()).collect() };
-                                let next_pieces = line_pieces(&next)?;
-                                lines.push((std::mem::replace(&mut line, next), std::mem::replace(&mut pieces, next_pieces)));
-                            }
-                        }
-                        lines.push((line, pieces));
-                    }
-                }
-            }
-        }
+            Some(wrap) => break_lines(&text, base.breaks, wrap - text_start, |line| {
+                let pieces = line_pieces(line)?;
+                let width = line_width(&pieces);
+                Ok((pieces, width))
+            })?,
+        };
         for (row, (line, pieces)) in lines.iter().enumerate() {
             // An empty line still takes the text's own pitch.
             let own_pitch = measure_piece("", &plain_style, Beside::default())?.pitch;

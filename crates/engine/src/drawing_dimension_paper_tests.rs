@@ -343,7 +343,7 @@ fn parts(group: &Group) -> (Vec<Vec<Vec2>>, Vec<Vec2>) {
                 lines.push(line);
             }
             Item::Fill { region } => tips.push(region.outer.segs[0].start()),
-            Item::Text(_) | Item::Picture(_) => {}
+            Item::Text(_) | Item::Rule { .. } | Item::Picture(_) => {}
         }
     }
     (lines, tips)

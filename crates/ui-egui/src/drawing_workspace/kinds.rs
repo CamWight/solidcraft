@@ -115,6 +115,8 @@ pub(crate) enum Grips {
     PlacedSymbol,
     /// A centre mark's or centre line's ends, each along its own line (#32422).
     CentreEnds,
+    /// A note's text box: its left and right sides, which set the width its lines wrap to (#27222).
+    NoteSides,
 }
 
 /// The grips record `object` of `drawing` shows when it is selected alone: none for a kind with none
@@ -129,9 +131,10 @@ pub(crate) fn grips(drawing: &Drawing, object: u64) -> Option<Grips> {
         },
         RecordKind::PlacedSymbol => Some(Grips::PlacedSymbol),
         RecordKind::CentreMark | RecordKind::CentreLine => Some(Grips::CentreEnds),
+        // A note of its sheet's format changes only with its template.
+        RecordKind::Note => (!drawing.notes.by_id(object)?.format).then_some(Grips::NoteSides),
         RecordKind::Balloon
         | RecordKind::Dimension
-        | RecordKind::Note
         | RecordKind::CentreCircle
         | RecordKind::SheetImage
         | RecordKind::RevisionTag

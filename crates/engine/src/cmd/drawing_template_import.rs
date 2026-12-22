@@ -181,6 +181,7 @@ fn made(file: &str, paper: Sheet, sketch: Sketch, texts: Vec<Words>) -> Result<(
             branches: Vec::new(),
             hardware: None,
             format: true,
+            line_breaks: Default::default(),
         }));
     }
     made.notes.add(notes);

@@ -1200,6 +1200,7 @@ fn a_moved_group_of_good_pieces_is_every_point_moved() {
                 },
             },
             Item::Text(run) => Item::Text(TextRun { origin: run.origin + by, ..run.clone() }),
+            Item::Rule { a, b, width_mm, ink } => Item::Rule { a: *a + by, b: *b + by, width_mm: *width_mm, ink: *ink },
             Item::Picture(picture) => Item::Picture(Picture {
                 rect: Aabb2 { min: picture.rect.min + by, max: picture.rect.max + by },
                 clip: picture.clip.map(|clip| match clip {
@@ -5320,7 +5321,7 @@ fn a_dimensions_layout_with_a_move_not_captured_is_where_the_sheet_draws_it() {
             Item::Stroke { path, .. } => strokes.push(path.iter().map(|seg| seg.start()).chain(path.last().map(|seg| seg.end())).collect()),
             Item::Fill { region } => drawn_tips.push(region.outer.segs[0].start()),
             Item::Text(text) => origins.push(text.origin),
-            Item::Picture(_) => {}
+            Item::Rule { .. } | Item::Picture(_) => {}
         }
     }
     assert_eq!(tips, drawn_tips);

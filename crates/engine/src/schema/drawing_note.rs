@@ -131,7 +131,8 @@ pub struct AddParams {
     #[schemars(with = "f64")]
     pub cap_mm: Option<f64>,
     /// The width its lines wrap to on paper, in millimetres: 1 to 5000. A line longer than that breaks
-    /// between words; a word wider stands on a line of its own. None: each line is as long as its text.
+    /// between words, and between the characters of Japanese and Chinese text; a word wider stands on a
+    /// line of its own. None: each line is as long as its text.
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "f64")]
     pub wrap_mm: Option<f64>,

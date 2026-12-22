@@ -34,6 +34,7 @@ mod centre_ends;
 mod cut_line;
 mod detail_region;
 mod grips;
+mod note_box;
 mod symbol_grips;
 pub(crate) mod text_snap;
 mod view_tools;
@@ -813,9 +814,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let before_navigation = OnScreen::of(&page.cam, canvas);
     // As in the model, a primary drag the navigation does not take is a box selection.
     let mut box_free = true;
-    if !owns_tools
-        || !view_tools::owns_drag(app, &response, before_navigation, &drawing, &view.objects, &view.cuts, &view.stale, &view.balloons, &view.centres)
-    {
+    if !owns_tools || !view_tools::owns_drag(app, &response, before_navigation, grips::Sheet::of(&drawing, &view), &view.balloons) {
         with_sheet_camera(app, |app| {
             let input = crate::navigation::handle(app, ui, canvas, &response, crate::navigation::NavCaps { orbit: false, pick: false });
             box_free = input.primary_nav.is_none() && input.mode.is_none();
@@ -860,8 +859,10 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     painter.rect_filled(sheet_rect, PAPER_CORNER, paper);
     painter.rect_stroke(sheet_rect, PAPER_CORNER, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
     let visible = at.visible(canvas);
-    // A dimension a sheet drag lays out where it goes isn't drawn where it was, nor lit there.
-    let live = crate::dim_view::preview().map(|(items, way, _)| view_tools::live_dimensions(&drawing, &items, way)).unwrap_or_default();
+    // A dimension a sheet drag lays out where it goes isn't drawn where it was, nor lit there; nor is
+    // a note whose width a grip drags.
+    let mut live = crate::dim_view::preview().map(|(items, way, _)| view_tools::live_dimensions(&drawing, &items, way)).unwrap_or_default();
+    live.extend(app.drawing_workspace.page.view_tools.gripped_alone());
     let page = &app.drawing_workspace.page;
     let ideal = page.line_width == LineWidthDisplay::Ideal;
     let pen_scale = line_width_scale(page.line_width_scale);
@@ -1011,6 +1012,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         stale: &view.stale,
         balloons: &view.balloons,
         centres: &view.centres,
+        notes: &view.notes,
+        stale_notes: &view.stale_notes,
         free: free_area(app, canvas),
     }
     .show(app, ui, placing);
@@ -1043,16 +1046,19 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         }
     }
     // A double-click on an arrow of a section's cutting line flips the section (#32740); elsewhere on
-    // the line it opens the section's options, as a double-click on the section does.
-    let sheet_grips = grips::Sheet { drawing: &drawing, objects: &view.objects, cuts: &view.cuts, centres: &view.centres, stale: &view.stale };
-    let flipped = owns_tools
+    // the line it opens the section's options, as a double-click on the section does. One on a side
+    // grip of a note takes its wrap width away (#27222); elsewhere on the note it edits its text.
+    let sheet_grips = grips::Sheet::of(&drawing, &view);
+    let gripped = owns_tools
         && response.double_clicked()
         && !placing
-        && response.interact_pointer_pos().is_some_and(|screen| cut_line::flip_at(app, at, sheet_grips, screen));
+        && response
+            .interact_pointer_pos()
+            .is_some_and(|screen| cut_line::flip_at(app, at, sheet_grips, screen) || note_box::fit_at(app, at, sheet_grips, screen));
     if owns_tools
         && response.double_clicked()
         && !placing
-        && !flipped
+        && !gripped
         && let Some(hit) = hit
     {
         let opens = crate::drawing_workspace::kinds::double_click_opens(hit.kind);
