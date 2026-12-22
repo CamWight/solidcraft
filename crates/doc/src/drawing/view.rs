@@ -192,6 +192,9 @@ pub const VIEW_WORDS: &str = "VIEW";
 pub const DETAIL_WORDS: &str = "DETAIL";
 /// What a new label prints before its scale.
 pub const SCALE_WORDS: &str = "SCALE";
+/// The lengths a section view's cutting line's arrows take on paper ([`ViewLabel::arrow_length_mm`]):
+/// from the arrowhead's own, so the head never reaches back past the line.
+pub const CUT_ARROW_LENGTH_MM: std::ops::RangeInclusive<f64> = 3.0..=50.0;
 
 /// A view's label (#13044): its letter, which a section line, a detail's circle or a note names the
 /// view by, and what it prints. Made when the view is given its letter, then typed over; drawn while
@@ -224,6 +227,25 @@ pub struct ViewLabel {
     /// none: above the view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<[f64; 2]>,
+    /// How far each arrow of a section view's cutting line runs from the line, in paper millimetres;
+    /// none: the standard arrowhead's length. The arrowhead itself stays standard ([`check_line_look`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow_length_mm: Option<f64>,
+    /// How far the letters at the first and the last end of a section view's cutting line sit from
+    /// their usual place past their arrows, in paper millimetres; none: both there ([`check_line_look`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_letters: Option<[[f64; 2]; 2]>,
+}
+
+/// The rule of [`ViewLabel::arrow_length_mm`] and [`ViewLabel::line_letters`], each when given. An edit
+/// is refused by it. A saved label that breaks it doesn't refuse the drawing: its section's cutting
+/// line is left off the sheet, with these words.
+pub fn check_line_look(arrow_length_mm: Option<f64>, line_letters: Option<[[f64; 2]; 2]>) -> Result<()> {
+    require(arrow_length_mm.is_none_or(|length| CUT_ARROW_LENGTH_MM.contains(&length)), || {
+        format!("a cutting line's arrows are {} to {} mm long", CUT_ARROW_LENGTH_MM.start(), CUT_ARROW_LENGTH_MM.end())
+    })?;
+    let near = line_letters.iter().flatten().flatten().all(|v| is_paper_coordinate(*v));
+    require(near, || format!("a cutting line's letters are at most {MAX_SIDE_MM} mm from their usual place"))
 }
 
 impl ViewLabel {
@@ -239,6 +261,8 @@ impl ViewLabel {
             show_scale: true,
             shown: true,
             offset: None,
+            arrow_length_mm: None,
+            line_letters: None,
         }
     }
 }

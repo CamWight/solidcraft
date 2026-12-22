@@ -1294,6 +1294,58 @@ fn an_older_drawings_sections_with_a_hidden_letter_keep_their_cutting_line_hidde
     assert_eq!(kept["views"], newer["views"], "and the section is kept through a save");
 }
 
+/// A section's label saves its arrows' length and its letters' places only when they are set (#36886),
+/// and reads them back; a drawing without them is saved as it was. A length out of range doesn't
+/// refuse the drawing: it opens with the label as saved, and its cutting line gives the reason. A
+/// build that doesn't know the keys sets the section aside, opens the rest and keeps the section
+/// through a save.
+#[test]
+fn a_sections_arrow_length_and_letter_places_are_saved_only_when_set() {
+    let (mut d, mut id_source, [front, ..]) = three();
+    let cuts = [60.0, 100.0].map(|y| add(&mut d, &mut id_source, section(front), ViewPlace::At([150.0, y]), ViewOverrides::default()));
+    for cut in cuts {
+        d.give_letter(cut).unwrap();
+    }
+    let plain = d.to_json().unwrap();
+    assert!(!plain.contains("arrow_length_mm") && !plain.contains("line_letters"), "{plain}");
+    assert_eq!(Drawing::from_json(&plain).unwrap().to_json().unwrap(), plain, "an older drawing is saved as it was");
+
+    let label = view_mut(&mut d, cuts[0]).label.as_mut().unwrap();
+    (label.arrow_length_mm, label.line_letters) = (Some(12.5), Some([[4.0, -2.5], [0.0, 0.0]]));
+    let saved = d.to_json().unwrap();
+    assert_eq!(Drawing::from_json(&saved).unwrap(), d, "saved and read back");
+
+    let mut newer: Value = serde_json::from_str(&saved.replace("arrow_length_mm", "a_later_key")).unwrap();
+    newer["format"] = json!(DRAWING.format_string(DRAWING.current() + 1));
+    let rest = Drawing::from_json(&newer.to_string()).unwrap();
+    assert!(rest.view(cuts[0]).is_none() && rest.view(cuts[1]).is_some() && rest.view(front).is_some(), "only that section is set aside");
+    let kept: Value = serde_json::from_str(&rest.to_json().unwrap()).unwrap();
+    assert_eq!(kept["views"], newer["views"], "and it is kept through a save");
+
+    view_mut(&mut d, cuts[0]).label.as_mut().unwrap().arrow_length_mm = Some(500.0);
+    assert_eq!(Drawing::from_json(&d.to_json().unwrap()).unwrap(), d, "a bad length still opens");
+}
+
+/// The lengths and places a cutting line's arrows and letters take, at their limits, and the reason
+/// for each other.
+#[test]
+fn a_cutting_lines_look_is_kept_to_its_limits() {
+    for length in [3.0, 12.5, 50.0] {
+        check_line_look(Some(length), None).unwrap();
+    }
+    for length in [2.99, 50.01, 0.0, -3.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let why = check_line_look(Some(length), None).unwrap_err().to_string();
+        assert!(why.contains("a cutting line's arrows are 3 to 50 mm long"), "{length}: {why}");
+    }
+    check_line_look(None, Some([[5000.0, -5000.0], [0.0, 0.0]])).unwrap();
+    for off in [5000.1, f64::NAN, f64::INFINITY] {
+        for letters in [[[off, 0.0], [0.0, 0.0]], [[0.0, 0.0], [0.0, off]]] {
+            let why = check_line_look(None, Some(letters)).unwrap_err().to_string();
+            assert!(why.contains("a cutting line's letters are at most 5000 mm from their usual place"), "{letters:?}: {why}");
+        }
+    }
+}
+
 /// A section view keeps its rules on reading: placed at a point, a line that keeps the cutting line's
 /// rules, a parent the drawing has, no unknown field.
 #[test]

@@ -39,7 +39,7 @@ const NEAR_MM: f64 = 20.0;
 /// The shortest part of a line the tool and the line's grips take, in paper mm (the Detail tool's least
 /// region).
 pub(crate) const LEAST_MM: f64 = 0.5;
-/// The arrows' length on paper, in mm.
+/// The length of the tool's preview's arrows on paper, in mm.
 const ARROW_MM: f64 = 6.0;
 
 /// What the tool has so far, kept while it is in hand.
@@ -170,18 +170,19 @@ fn side(arrows: &str) -> ArrowSide {
     if arrows == "left" { ArrowSide::Left } else { ArrowSide::Right }
 }
 
-/// Draws the line through `points` on the sheet in `colour`, with arrows at its ends on `arrows`' side
-/// when given: the tool's preview, and a cutting line's while its grips drag it.
-pub(crate) fn preview(painter: &egui::Painter, at: OnScreen, kind: SectionKind, points: &[Vec2], arrows: Option<ArrowSide>, colour: Color32) {
+/// Draws the line through `points` on the sheet in `colour`, with arrows at its ends on a side and of a
+/// length in paper mm (`arrows`) when given: the tool's preview, and a cutting line's while its grips
+/// drag it.
+pub(crate) fn preview(painter: &egui::Painter, at: OnScreen, kind: SectionKind, points: &[Vec2], arrows: Option<(ArrowSide, f64)>, colour: Color32) {
     let stroke = Stroke::new(1.5, colour);
     for pair in points.windows(2) {
         painter.line_segment([at.screen(pair[0]), at.screen(pair[1])], stroke);
     }
-    let Some(side) = arrows else { return };
+    let Some((side, length_mm)) = arrows else { return };
     // The arrows' way as the command reads `line_mm`: the cutting line's own rule, so the preview
     // points where the section will look. A line too short to be one has no arrows yet.
     let Ok(line) = CuttingLine::new(kind, points.to_vec(), side) else { return };
-    let towards = line.first_way().1 * ARROW_MM;
+    let towards = line.first_way().1 * length_mm;
     // As the sheet draws them: a half line's last end runs along the arrows' way and has none.
     let last = points.last().filter(|_| line.last_end_arrowed());
     for end in [points.first(), last].into_iter().flatten() {
@@ -194,6 +195,11 @@ pub(crate) fn preview(painter: &egui::Painter, at: OnScreen, kind: SectionKind, 
 pub(crate) fn line_edit(view: u64, line: &CuttingLine) -> serde_json::Value {
     let points: Vec<[f64; 2]> = line.points().iter().map(|p| [p.x, p.y]).collect();
     json!({"view": ids::encode(view), "set": {"line": {"kind": line.kind(), "points": points, "arrows": line.arrows()}}})
+}
+
+/// The `drawing.view.edit` that changes `label`'s parts of section view `view`'s label.
+pub(crate) fn label_edit(view: u64, label: serde_json::Value) -> serde_json::Value {
+    json!({"view": ids::encode(view), "set": {"label": label}})
 }
 
 /// Sends section view `view`'s new cutting line as one `drawing.view.edit`, one undo step (#32740):
@@ -283,7 +289,7 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
             };
             // A half line's last part of no length isn't ended, as its first part isn't.
             let long_enough = points.windows(2).all(|pair| pair[0].dist(pair[1]) >= LEAST_MM);
-            preview(painter, at, kind, &points, long_enough.then_some(side(arrows)), Tokens::get().accent);
+            preview(painter, at, kind, &points, long_enough.then_some((side(arrows), ARROW_MM)), Tokens::get().accent);
             if clicked && long_enough {
                 let kind_name = if draft.half { "half" } else { "full" };
                 match app.run("drawing.view.section", params(parent, kind_name, &points, arrows)) {

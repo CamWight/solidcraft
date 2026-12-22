@@ -11472,6 +11472,25 @@ fn a_drag_on_the_line_of_an_unselected_section_takes_it_and_moves_the_whole_cut(
     assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
 }
 
+/// A drag on a letter of the cutting line of a section not selected takes the section and moves that
+/// letter alone (#36886): one undo step, the line as it was, and no view drawn again, so nothing is cut.
+#[test]
+fn a_drag_on_a_letter_of_an_unselected_section_moves_the_letter_alone() {
+    let (mut h, _, section) = plate_section(full_line());
+    let kept = section_kept(&h, section);
+    let letter = cut_now(&mut h, section).letters_mm()[1].center();
+    let (undo, drawn) = (h.app.session.undo.len(), drawing_scene::drawn_serial(&h.app.session));
+    h.step(&json!({"drag": [on_screen(letter.x, letter.y), on_screen(letter.x + 10.0, letter.y - 6.0)], "steps": 6})).unwrap();
+    settle(&mut h);
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().id;
+    assert_eq!(h.app.session.selection, vec![Sel::Drawing { drawing, object: section }], "the section is taken");
+    let now = cut_now(&mut h, section).letters_mm()[1].center();
+    assert!((now - letter - Vec2::new(10.0, -6.0)).len() < 0.05, "{letter:?} to {now:?}");
+    assert_eq!(section_kept(&h, section), kept, "the line, the letter and the place are as they were");
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+    assert_eq!(drawing_scene::drawn_serial(&h.app.session), drawn, "no view is drawn again");
+}
+
 /// A drag that starts on the cutting line of a section selected with other things moves them all
 /// together (#32740), as from anything selected: the parent under the line stays, unselected.
 #[test]
@@ -11852,15 +11871,16 @@ fn a_cutting_line_drag_runs_no_command_until_release() {
     assert_eq!(h.app.session.undo.len(), undo + 1, "the release runs one");
 }
 
-/// A section selected alone shows its line's grips: its ends, a slide grip on its leg and a grip on
-/// each arrow. With another view selected too, or nothing, there are none (#32740).
+/// A section selected alone shows its line's grips: its letters, its arrows' tips, its ends, a slide
+/// grip on its leg and a grip on each arrow. With another view selected too, or nothing, there are none (#32740).
 #[test]
 fn a_selected_section_views_line_shows_grips_and_two_selected_show_none() {
     let (mut h, front, section) = plate_section(full_line());
     let grips = || crate::scenario::handles("cut_").into_iter().map(|(name, _)| name).collect::<Vec<_>>();
     assert!(grips().is_empty(), "nothing selected: {:?}", grips());
     select_only(&mut h, section);
-    assert_eq!(grips(), ["cut_end_0", "cut_end_1", "cut_leg_0", "cut_arrow_0", "cut_arrow_1"]);
+    let labels = ["cut_letter_0", "cut_letter_1", "cut_tip_0", "cut_tip_1"];
+    assert_eq!(grips(), [labels.as_slice(), &["cut_end_0", "cut_end_1", "cut_leg_0", "cut_arrow_0", "cut_arrow_1"]].concat());
     let drawing = h.app.session.drawing("drawing.inspect").unwrap().id;
     h.app.session.selection = vec![Sel::Drawing { drawing, object: section }, Sel::Drawing { drawing, object: front }];
     h.frames(2);
@@ -11876,13 +11896,62 @@ fn the_section_menu_flips_it() {
     h.step(&json!({"click": on_screen(140.0, 182.0), "button": "right"})).unwrap();
     h.frames(3);
     let rows = menu_labels(&h);
-    assert!(rows.iter().any(|row| row == "Flip direction"), "{rows:?}");
-    crate::context_menu::pick(&mut h.app, "Flip direction").unwrap();
+    assert!(rows.iter().any(|row| row == "Flip Direction"), "{rows:?}");
+    crate::context_menu::pick(&mut h.app, "Flip Direction").unwrap();
     settle(&mut h);
     let (line, letter_now, place_now) = section_kept(&h, section);
     assert_eq!(line.arrows(), before.flipped().unwrap().arrows());
     assert_eq!((letter_now, place_now), (letter, place));
     assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+}
+
+/// Section `section`'s label's own arrow length and letter places, and whether its letter shows.
+fn label_look(h: &Harness, section: u64) -> (Option<f64>, Option<[[f64; 2]; 2]>, bool) {
+    let label = h.app.session.drawing("drawing.inspect").unwrap().view(section).unwrap().label.clone().unwrap();
+    (label.arrow_length_mm, label.line_letters, label.show_letter)
+}
+
+/// A letter of a section's cutting line dragged on the sheet moves by the drag, and an arrow's tip
+/// dragged out makes both arrows longer (#36886): one undo step each, the line as it was. The
+/// section's menu offers a reset only for what is changed, and hides and shows the letter.
+#[test]
+fn a_letter_and_an_arrow_are_dragged_and_reset() {
+    let (mut h, _, section) = plate_section(full_line());
+    let kept = section_kept(&h, section);
+    let menu = |h: &mut Harness, label: &str| {
+        h.step(&json!({"click": on_screen(140.0, 182.0), "button": "right"})).unwrap();
+        h.frames(3);
+        let rows: Vec<String> = menu_labels(h).into_iter().filter(|row| row.starts_with("Reset ")).collect();
+        crate::context_menu::pick(&mut h.app, label).unwrap();
+        settle(h);
+        rows
+    };
+    let (zero, to) = (on_screen(0.0, 0.0), on_screen(10.0, -6.0));
+    let by = egui::vec2(to[0] - zero[0], to[1] - zero[1]);
+    let undo = h.app.session.undo.len();
+    for (k, handle) in ["cut_letter_1", "cut_tip_0"].into_iter().enumerate() {
+        select_only(&mut h, section);
+        let from = crate::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle} is shown"));
+        drag_in_frames(&mut h, from, by, 6);
+        release(&mut h, from + by);
+        settle(&mut h);
+        assert_eq!(h.app.session.undo.len(), undo + k + 1, "{handle}: one undo step");
+    }
+    let (Some(length), Some([first, last]), true) = label_look(&h, section) else { panic!("{:?}", label_look(&h, section)) };
+    assert_eq!(first, [0.0, 0.0], "the other letter stays");
+    assert!((Vec2::from(last) - Vec2::new(10.0, -6.0)).len() < 0.05, "{last:?}");
+    assert!((length - 13.0).abs() < 0.05, "3 mm and the 10 dragged along it: {length}");
+    let drawn = cut_now(&mut h, section);
+    assert!(drawn.arrows_mm().iter().all(|(base, tip)| (base.dist(*tip) - length).abs() < 1e-9), "both arrows: {drawn:?}");
+
+    assert_eq!(menu(&mut h, "Reset Letter Positions"), ["Reset Letter Positions", "Reset Arrow Length"]);
+    assert_eq!(label_look(&h, section), (Some(length), None, true));
+    assert_eq!(menu(&mut h, "Reset Arrow Length"), ["Reset Arrow Length"]);
+    assert_eq!(label_look(&h, section), (None, None, true));
+    assert!(menu(&mut h, "Show Letter").is_empty(), "nothing left to reset");
+    assert_eq!(label_look(&h, section), (None, None, false));
+    assert_eq!(h.app.session.undo.len(), undo + 5, "one undo step each");
+    assert_eq!(section_kept(&h, section), kept, "the line, the letter and the place are as they were");
 }
 
 /// Presses `handle` of `object` selected alone, moves it, drops the drag each way (Esc, an undo,
@@ -12009,6 +12078,8 @@ fn each_grip_set_cancels_on_undo_selection_and_navigation() {
 
     let (mut h, _, section) = plate_section(full_line());
     drop_each_way(&mut h, section, "cut_end_1", &move |h| format!("{:?}", section_kept(h, section)));
+    drop_each_way(&mut h, section, "cut_letter_0", &move |h| format!("{:?}", label_look(h, section)));
+    drop_each_way(&mut h, section, "cut_tip_0", &move |h| format!("{:?}", label_look(h, section)));
 
     let (mut h, _) = plate_sheet();
     let symbol = placed_symbol(&mut h, false, json!({}));

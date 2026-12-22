@@ -143,6 +143,7 @@ fn on_sheet(d: &Drawing, sheet: u64, shown: SheetScene) -> Result<Vec<Finding>> 
             ObjectKind::PlacedSymbol => CheckedKind::Symbol,
             ObjectKind::FeatureFrame if !invalid.contains(&failure.object) => CheckedKind::FeatureFrame,
             ObjectKind::DatumFeature => CheckedKind::DatumFeature,
+            ObjectKind::ViewLabel => CheckedKind::ViewLabel,
             _ => return None,
         };
         Some(finding(FindingKind::Failed, sheet, object(kind, failure.object), failure.reason))

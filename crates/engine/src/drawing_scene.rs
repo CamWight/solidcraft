@@ -92,7 +92,7 @@ use solidcraft_doc::drawing::dimension::{self, Dimension, DimensionKind};
 use solidcraft_doc::drawing::flat_ref::{FlatFeatures, FlatKind, FlatRef, FlatShape};
 use solidcraft_doc::drawing::note::{Anchor, Note};
 use solidcraft_doc::drawing::symbol::{PlacedSymbol, Symbol};
-use solidcraft_doc::drawing::view::{Cut, FlatOf, ResolvedView, View, ViewKind, ViewPlace};
+use solidcraft_doc::drawing::view::{Cut, FlatOf, ResolvedView, View, ViewKind, ViewPlace, check_line_look};
 use solidcraft_doc::drawing::{Drawing, FillRegionStatus, RecordKind, ResolvedSketchFill, Sheet, SheetSketch, SketchFill, Updates};
 use solidcraft_doc::drawing_view::TangentEdges;
 use solidcraft_doc::{DocError, Document, ModelState, ThreadInfo, expr::ParamDef, ids};
@@ -672,6 +672,10 @@ pub struct CutState {
     pub centre: Vec2,
     /// Half the size of its letter on the sheet, when the letter is drawn.
     pub letter_half: Option<Vec2>,
+    /// How far each arrow runs from the line on the sheet: the label's own length, else the standard one.
+    pub arrow_length_mm: f64,
+    /// How far the letters at the line's first and last end are moved from their usual place, on the sheet.
+    pub letters: [Vec2; 2],
 }
 
 impl CutState {
@@ -706,14 +710,19 @@ impl CutState {
             (Some(first), _) => vec![*first],
             _ => Vec::new(),
         };
-        ends.into_iter().map(|end| (end, end + way * crate::drawing_dimension_paper::ARROW_LEN_MM)).collect()
+        ends.into_iter().map(|end| (end, end + way * self.arrow_length_mm)).collect()
     }
 
     /// Each arrow's letter on the sheet, as the box it is drawn in: past the arrow's tip by [`CUT_GAP_MM`], its
-    /// middle half its size further on, so its nearest corner meets the gap. None while the letter is hidden.
+    /// middle half its size further on, so its nearest corner meets the gap, and from there as far as it is
+    /// moved ([`Self::letters`]). None while the letter is hidden.
     pub fn letters_mm(&self) -> Vec<Aabb2> {
         let (Some(half), Some(way)) = (self.letter_half, self.arrows_way()) else { return Vec::new() };
-        self.arrows_mm().into_iter().map(|(_, tip)| Aabb2::past_tip(tip, way, CUT_GAP_MM, half)).collect()
+        let moved = |((_, tip), by): ((Vec2, Vec2), Vec2)| {
+            let usual = Aabb2::past_tip(tip, way, CUT_GAP_MM, half);
+            Aabb2 { min: usual.min + by, max: usual.max + by }
+        };
+        self.arrows_mm().into_iter().zip(self.letters).map(moved).collect()
     }
 
     /// What a click finds the section by ([`HitBy::Stroke`]): the line, then each arrow, on the sheet.
@@ -3124,8 +3133,9 @@ struct SetLabel {
     why: Option<String>,
     /// A detail view's mark on its parent: its boundary and its letter.
     mark: Option<DetailMark>,
-    /// A section view's cutting line on its parent: its points, its arrows and its letter.
-    cut: Option<SectionCut>,
+    /// A section view's cutting line on its parent: its points, its arrows and its letter; or why its
+    /// label's own arrow length or letter places can't be drawn ([`check_line_look`]).
+    cut: Option<std::result::Result<SectionCut, String>>,
 }
 
 /// What a detail view draws on its parent: the outline of its region, thin, and its letter beside
@@ -3153,6 +3163,9 @@ struct SectionCut {
     letter: Option<Group>,
     fonts: Vec<Font>,
     half: Vec2,
+    /// [`CutState::arrow_length_mm`] and [`CutState::letters`].
+    arrow_length_mm: f64,
+    letters: [Vec2; 2],
 }
 
 /// Where a detail's letter sits, from its outline's centre: up and to the right, as a reader looks
@@ -3275,20 +3288,31 @@ fn detail_mark(d: &Drawing, view: u64, cap_mm: f64, fonts: &PaperFonts) -> Optio
 
 /// Section view `view`'s cutting line on its parent, its letter set in `fonts` at `cap_mm` unless it is
 /// hidden, and whether that text waits for a font: none for any other view, or one whose label or
-/// cutting line isn't shown.
-fn section_cut(d: &Drawing, view: u64, cap_mm: f64, fonts: &PaperFonts) -> Option<(SectionCut, bool)> {
+/// cutting line isn't shown. A saved arrow length or letter place out of range gives its reason instead.
+fn section_cut(d: &Drawing, view: u64, cap_mm: f64, fonts: &PaperFonts) -> Option<(std::result::Result<SectionCut, String>, bool)> {
     let record = d.view(view)?;
     let ViewKind::Section { parent, line } = &record.kind else { return None };
     let label = record.label.as_ref().filter(|label| label.shown && label.show_cutting_line)?;
+    if let Err(why) = check_line_look(label.arrow_length_mm, label.line_letters) {
+        return Some((Err(why.to_string()), false));
+    }
     let resolved = d.resolve_view(view).ok()?;
-    let mut cut =
-        SectionCut { parent: *parent, line: line.clone(), line_group: resolved.line_group.value, letter: None, fonts: Vec::new(), half: Vec2::ZERO };
+    let mut cut = SectionCut {
+        parent: *parent,
+        line: line.clone(),
+        line_group: resolved.line_group.value,
+        letter: None,
+        fonts: Vec::new(),
+        half: Vec2::ZERO,
+        arrow_length_mm: label.arrow_length_mm.unwrap_or(crate::drawing_dimension_paper::ARROW_LEN_MM),
+        letters: label.line_letters.unwrap_or_default().map(Vec2::from),
+    };
     if !label.show_letter {
-        return Some((cut, false));
+        return Some((Ok(cut), false));
     }
     let (paper, half) = crate::drawing_note_paper::label_group(view, &label.letter, cap_mm, fonts);
     (cut.letter, cut.fonts, cut.half) = (Some(paper.group), paper.fonts, half);
-    Some((cut, paper.pending))
+    Some((Ok(cut), paper.pending))
 }
 
 /// Where a label `half` in size sits from its view's centre: at its `offset`, else centred over the
@@ -3571,7 +3595,7 @@ impl Assembly {
             {
                 found.push((ObjectKind::ViewLabel, text_box(centre + letter, Vec2::X, mark.half)));
             }
-            if let Some(cut) = &label.cut
+            if let Some(Ok(cut)) = &label.cut
                 && let Some(state) = self.cut_state(label.view, cut)
             {
                 found.extend(state.letters_mm().iter().map(|letter| (ObjectKind::ViewLabel, text_box(letter.center(), Vec2::X, cut.half))));
@@ -3653,8 +3677,13 @@ impl Assembly {
             if let Some(mark) = &label.mark {
                 self.add_mark(label.view, mark);
             }
-            if let Some(cut) = &label.cut {
-                self.add_cut_mark(label.view, cut);
+            match &label.cut {
+                Some(Ok(cut)) => self.add_cut_mark(label.view, cut),
+                Some(Err(why)) => {
+                    let (view, reason) = (label.view, why.clone());
+                    self.annotation_failures.push(AnnotationFailure { object: view, view, kind: ObjectKind::ViewLabel, reason });
+                }
+                None => {}
             }
         }
     }
@@ -3699,8 +3728,8 @@ impl Assembly {
     /// Adds section view `view`'s `cut` on its parent, where the parent is drawn: the cutting line
     /// through its points ([`cutting_line_strokes`]), an arrow at each end that crosses the arrows' way
     /// ([`CuttingLine::last_end_arrowed`]), pointing that way (the side the section keeps and sees),
-    /// and its letter past each arrow unless it is hidden. Nothing is drawn while
-    /// the parent isn't on the sheet.
+    /// and its letter past each arrow unless it is hidden. An arrow longer than its head has a shaft.
+    /// Nothing is drawn while the parent isn't on the sheet.
     fn add_cut_mark(&mut self, view: u64, cut: &SectionCut) {
         let Some(on_sheet) = self.cut_state(view, cut) else { return };
         // Drawn about the parent's centre, as the parent's own lines are, and moved there on joining.
@@ -3713,7 +3742,12 @@ impl Assembly {
         // Each letter where [`CutState::letters_mm`] boxes it, so a click finds it where it is drawn.
         let letters = state.letters_mm();
         for (k, (end, tip)) in state.arrows_mm().into_iter().enumerate() {
-            items.extend(crate::drawing_dimension_paper::ARROW.place(tip, end, width_mm).map(|(items, _)| items).unwrap_or_default());
+            if let Ok((head, base)) = crate::drawing_dimension_paper::ARROW.place(tip, end, width_mm) {
+                if cut.arrow_length_mm > crate::drawing_dimension_paper::ARROW_LEN_MM {
+                    items.push(Item::Stroke { path: vec![Seg2::Line { a: end, b: base }], closed: false, width_mm, pattern: None });
+                }
+                items.extend(head);
+            }
             if let (Some(letter), Some(at)) = (&cut.letter, letters.get(k)) {
                 items.extend(moved(letter, at.center()).items);
             }
@@ -3745,7 +3779,9 @@ impl Assembly {
     fn cut_state(&self, view: u64, cut: &SectionCut) -> Option<CutState> {
         let (frame, centre) = self.placed.get(&cut.parent).copied()?;
         let letter_half = cut.letter.as_ref().map(|_| cut.half);
-        let state = CutState { view, parent: cut.parent, line: cut.line.clone(), map: frame.paper_map(), centre, letter_half };
+        let (line, map) = (cut.line.clone(), frame.paper_map());
+        let (arrow_length_mm, letters) = (cut.arrow_length_mm, cut.letters);
+        let state = CutState { view, parent: cut.parent, line, map, centre, letter_half, arrow_length_mm, letters };
         state.arrows_way().is_some().then_some(state)
     }
 

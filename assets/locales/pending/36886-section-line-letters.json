@@ -1,0 +1,58 @@
+{
+  "en": {
+    "ui.drawing_panel.arrow_length": "Arrow length",
+    "ui.drawing_panel.arrow_length_unread": "Type an arrow length from 3 to 50 mm.",
+    "ui.drawing_panel.show_letter": "Show Letter",
+    "ui.drawing_section.reset_arrow_length": "Reset Arrow Length",
+    "ui.drawing_section.reset_letters": "Reset Letter Positions"
+  },
+  "ar": {
+    "ui.drawing_panel.arrow_length": "طول السهم",
+    "ui.drawing_panel.arrow_length_unread": "اكتب طول السهم من 3 إلى 50 مم.",
+    "ui.drawing_panel.show_letter": "إظهار الحرف",
+    "ui.drawing_section.reset_arrow_length": "إعادة تعيين طول السهم",
+    "ui.drawing_section.reset_letters": "إعادة تعيين مواضع الحروف"
+  },
+  "de": {
+    "ui.drawing_panel.arrow_length": "Pfeillänge",
+    "ui.drawing_panel.arrow_length_unread": "Pfeillänge von 3 bis 50 mm eingeben.",
+    "ui.drawing_panel.show_letter": "Buchstaben anzeigen",
+    "ui.drawing_section.reset_arrow_length": "Pfeillänge zurücksetzen",
+    "ui.drawing_section.reset_letters": "Buchstabenpositionen zurücksetzen"
+  },
+  "he": {
+    "ui.drawing_panel.arrow_length": "אורך החץ",
+    "ui.drawing_panel.arrow_length_unread": "הקלידו אורך חץ מ-3 עד 50 מ״מ.",
+    "ui.drawing_panel.show_letter": "הצגת האות",
+    "ui.drawing_section.reset_arrow_length": "איפוס אורך החץ",
+    "ui.drawing_section.reset_letters": "איפוס מיקומי האותיות"
+  },
+  "ja": {
+    "ui.drawing_panel.arrow_length": "矢印の長さ",
+    "ui.drawing_panel.arrow_length_unread": "矢印の長さを 3 から 50 mm の範囲で入力してください。",
+    "ui.drawing_panel.show_letter": "文字を表示",
+    "ui.drawing_section.reset_arrow_length": "矢印の長さをリセット",
+    "ui.drawing_section.reset_letters": "文字の位置をリセット"
+  },
+  "ko": {
+    "ui.drawing_panel.arrow_length": "화살표 길이",
+    "ui.drawing_panel.arrow_length_unread": "화살표 길이를 3에서 50 mm 사이로 입력하세요.",
+    "ui.drawing_panel.show_letter": "문자 표시",
+    "ui.drawing_section.reset_arrow_length": "화살표 길이 재설정",
+    "ui.drawing_section.reset_letters": "문자 위치 재설정"
+  },
+  "vi": {
+    "ui.drawing_panel.arrow_length": "Chiều dài mũi tên",
+    "ui.drawing_panel.arrow_length_unread": "Nhập chiều dài mũi tên từ 3 đến 50 mm.",
+    "ui.drawing_panel.show_letter": "Hiện chữ cái",
+    "ui.drawing_section.reset_arrow_length": "Đặt lại chiều dài mũi tên",
+    "ui.drawing_section.reset_letters": "Đặt lại vị trí chữ cái"
+  },
+  "zh": {
+    "ui.drawing_panel.arrow_length": "箭头长度",
+    "ui.drawing_panel.arrow_length_unread": "请输入 3 到 50 mm 之间的箭头长度。",
+    "ui.drawing_panel.show_letter": "显示字母",
+    "ui.drawing_section.reset_arrow_length": "重置箭头长度",
+    "ui.drawing_section.reset_letters": "重置字母位置"
+  }
+}

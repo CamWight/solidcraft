@@ -1330,6 +1330,28 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 item.icon = "pattern_flip".into();
                 v.push(item);
             }
+            // The letter and the arrows of its cutting line are its label's (#36886): shown or hidden, and
+            // put back when moved or given a length of their own, one undo step each.
+            if let Some(ViewKind::Section { .. }) = drawing.view(*one).map(|view| &view.kind)
+                && let Some(label) = drawing.view(*one).and_then(|view| view.label.as_ref()).filter(|label| label.shown)
+            {
+                let edit = |key: &str, part: Value| {
+                    cmd(app, "drawing.view.edit", app.tr_by_id(key)).with(crate::drawing_workspace::section::label_edit(*one, part))
+                };
+                let mut item = edit("ui.drawing_panel.show_letter", json!({"show_letter": !label.show_letter}));
+                item.checked = Some(label.show_letter);
+                v.push(item);
+                for (changed, key, part) in [
+                    (label.line_letters.is_some(), "ui.drawing_section.reset_letters", "line_letters"),
+                    (label.arrow_length_mm.is_some(), "ui.drawing_section.reset_arrow_length", "arrow_length_mm"),
+                ] {
+                    if changed {
+                        let mut item = edit(key, json!({part: null}));
+                        item.icon = "restore".into();
+                        v.push(item);
+                    }
+                }
+            }
             // A full section's straight cutting line lines up on the sheet (#33230), one undo step each.
             if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
                 && line.points().len() == 2

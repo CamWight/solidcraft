@@ -4409,6 +4409,49 @@ fn a_labels_parts_are_typed_over_hidden_and_moved() {
     assert_eq!(*s.drawing("test").unwrap(), before);
 }
 
+/// A section's cutting line's arrow length and letter places are set and put back by
+/// `drawing.view.edit`, one undo step each (#36886), and inspect answers them only while they are set.
+/// Out of range they are refused, as they are on a view that isn't a section, changing nothing.
+#[test]
+fn a_cutting_lines_arrow_length_and_letters_are_set_and_put_back() {
+    let mut s = block_drawing();
+    let (_, front) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [150.0, 150.0]}));
+    let line = json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"});
+    let (_, section) = create(&mut s, SECTION, json!({"parent": ids::encode(front), "line": line, "place": {"at": [300.0, 60.0]}}));
+    let look = |s: &mut Session| {
+        let label = inspect_view(s, section)["label"].clone();
+        (label.get("arrow_length_mm").cloned(), label.get("line_letters").cloned())
+    };
+    assert_eq!(look(&mut s), (None, None), "the standard ones");
+    let steps = s.undo.len();
+    let letters = json!([[4.0, -2.5], [0.0, 5000.0]]);
+    for (k, length) in [3.0, 50.0].into_iter().enumerate() {
+        let edited = edit_view(&mut s, section, json!({"label": {"arrow_length_mm": length, "line_letters": letters}}));
+        assert_eq!((edited["changed"].clone(), s.undo.len()), (json!(["label"]), steps + k + 1));
+        assert_eq!(look(&mut s), (Some(json!(length)), Some(letters.clone())));
+    }
+    let before = s.drawing("test").unwrap().clone();
+    for (bad, why) in [
+        (json!({"arrow_length_mm": 2.99}), "3 to 50 mm long"),
+        (json!({"arrow_length_mm": 50.01}), "3 to 50 mm long"),
+        (json!({"line_letters": [[0.0, 0.0], [5000.1, 0.0]]}), "at most 5000 mm from their usual place"),
+        (json!({"line_letters": [[0.0, 0.0]]}), "line_letters"),
+    ] {
+        let message = edit_refused(&mut s, section, json!({"label": bad}));
+        assert!(message.contains(why), "{bad}: {message}");
+    }
+    for part in [json!({"arrow_length_mm": 5.0}), json!({"line_letters": null})] {
+        assert!(edit_refused(&mut s, front, json!({"label": part})).contains("a section view's"));
+    }
+    assert_eq!(*s.drawing("test").unwrap(), before);
+    edit_view(&mut s, section, json!({"label": {"arrow_length_mm": null}}));
+    assert_eq!(look(&mut s), (None, Some(letters.clone())), "put back alone");
+    edit_view(&mut s, section, json!({"label": {"line_letters": null}}));
+    assert_eq!(look(&mut s), (None, None));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(look(&mut s), (None, Some(letters)), "one undo step each");
+}
+
 /// [`three_views`] in `projection`, with a view projected above the front view and lined up at y 220:
 /// the session, and the front view's, the right view's and that view's ids.
 fn lined_up_views(projection: Projection) -> (Session, [u64; 3]) {

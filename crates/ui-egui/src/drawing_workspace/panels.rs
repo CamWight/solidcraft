@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
+use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::drawing::auto_marks::AutoKinds;
-use solidcraft_engine::doc::drawing::view::{MAX_VIEW_NAME_BYTES, SetBy, ViewKind};
+use solidcraft_engine::doc::drawing::view::{MAX_VIEW_NAME_BYTES, SetBy, ViewKind, check_line_look};
 use solidcraft_engine::doc::drawing::{
     Drawing, MAX_DPI, MAX_NAME_BYTES, MIN_DPI, Sheet,
     cutting_line::SectionKind,
@@ -9,6 +10,7 @@ use solidcraft_engine::doc::drawing::{
     measure::{LinearDirection, Reading},
 };
 use solidcraft_engine::doc::drawing_view::{Exploded, Shows, TangentEdges, ViewDirection};
+use solidcraft_engine::drawing_dimension_paper::ARROW_LEN_MM;
 use solidcraft_engine::drawing_view::not_cut_yet_kind;
 
 use super::view_bodies::{self, Bodies, ReadFrom, Row};
@@ -302,6 +304,27 @@ impl ViewScale {
     }
 }
 
+/// The Arrow length field for a cutting line whose arrows are `length` long: to 0.01 mm, and empty for
+/// the standard length.
+pub(super) fn arrow_text(length: Option<f64>) -> String {
+    length.map(|mm| ((mm * 100.0).round() / 100.0).to_string()).unwrap_or_default()
+}
+
+/// The field's `text`, a length on paper ([`super::centre_line::paper_mm`]), as the label's
+/// `arrow_length_mm` over the saved `length`: none when it can't be read or the drawing would refuse it,
+/// `Some(None)` when it changes nothing, and null for the standard length.
+pub(super) fn arrow_change(doc: &Document, length: Option<f64>, text: &str) -> Option<Option<Value>> {
+    let text = text.trim();
+    // A length dragged between hundredths is shown rounded, and kept unless something else is typed.
+    if text == arrow_text(length) {
+        return Some(None);
+    }
+    let label = tr!("ui.drawing_panel.arrow_length");
+    let typed = if text.is_empty() { None } else { Some(super::centre_line::paper_mm(doc, text, label).ok()?) };
+    check_line_look(typed, None).ok()?;
+    Some((typed != length).then(|| json!(typed)))
+}
+
 pub(super) struct ViewEdit {
     view: u64,
     /// Chosen named orientation for a base view (`None` for non-base views or an unreplaced custom direction).
@@ -309,15 +332,17 @@ pub(super) struct ViewEdit {
     /// In-plane rotation angle in degrees for a base view's orientation.
     angle: String,
     scale: String,
+    /// A section view's cutting line's arrows' length in paper mm; empty: the standard length.
+    arrow_length: String,
     style: VisualStyle,
     /// Whether it draws tangent edges, as the Tangent edges tick shows it (#26524).
     tangent: TangentEdges,
     /// The state of its assembly it sets itself; none: its parent's.
     exploded: Option<Exploded>,
-    /// The view's scale, visual style, tangent edges, assembly state and base orientation the
-    /// fields above were read from. When an Apply, an undo or another command changes them, the
+    /// The view's scale, visual style, tangent edges, assembly state, base orientation, name, marks and
+    /// arrow length the fields above were read from. When an Apply, an undo or another command changes them, the
     /// fields are read again, so OK never writes back a value the view no longer has.
-    read: (ViewScale, VisualStyle, TangentEdges, Option<Exploded>, Option<ViewDirection>, String, Option<MarksRead>),
+    read: (ViewScale, VisualStyle, TangentEdges, Option<Exploded>, Option<ViewDirection>, String, Option<MarksRead>, Option<f64>),
     /// What the person named the view, as the Name field shows it; empty: the name the app gives it.
     name: String,
     /// Its automatic centre marks as their fields show them (#32487); none on a view whose marks
@@ -642,24 +667,28 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         .map(|drawing| solidcraft_engine::drawing_hardware_callout::holes(&app.session, drawing, view))
         .unwrap_or_default();
     let mut callout = None;
-    // A section view's cutting line, for Flip direction and Kind: each runs one `drawing.view.edit` of
+    // A section view's cutting line, for Flip Direction and Kind: each runs one `drawing.view.edit` of
     // its `line` at once, as a callout button does (#32740). A kind not cut yet offers neither.
     let cut = app.session.drawing("drawing.inspect").ok().and_then(|drawing| match &drawing.view(view)?.kind {
         ViewKind::Section { line, .. } if not_cut_yet_kind(line.kind()).is_none() => Some(line.clone()),
         _ => None,
     });
     let mut recut = None;
-    // Whether that line is drawn on the parent view: set at the click too. A hidden label hides the
-    // line with it, so the tick is offered only while the label shows.
-    let line_shown = app
+    // Its label says whether that line and its letter are drawn, each set at the click too, and how
+    // long its arrows are. A hidden label hides the line with it, so they are offered only while the
+    // label shows.
+    let line_label = app
         .session
         .drawing("drawing.inspect")
         .ok()
-        .and_then(|drawing| drawing.view(view)?.label.as_ref().filter(|label| label.shown).map(|label| label.show_cutting_line));
-    let mut show_line = None;
+        .filter(|_| cut.is_some())
+        .and_then(|drawing| drawing.view(view)?.label.clone().filter(|label| label.shown));
+    let arrow_length = line_label.as_ref().and_then(|label| label.arrow_length_mm);
+    let doc = app.session.doc.clone();
+    let mut show = None;
     let mut orient_apply = false;
     let mut current_direction = base_direction;
-    let read = (scale, style, tangent, exploded, base_direction, name.clone(), marks);
+    let read = (scale, style, tangent, exploded, base_direction, name.clone(), marks, arrow_length);
     let mut edit = app.drawing_workspace.view_edit.take().filter(|edit| edit.view == view && edit.read == read).unwrap_or_else(|| {
         let (orientation, angle) = match base_direction.and_then(|direction| direction.named_and_angle()) {
             Some((named, degrees)) => (Some(named), super::placement::format_angle_deg(degrees)),
@@ -672,6 +701,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
             orientation,
             angle,
             scale: scale.text(),
+            arrow_length: arrow_text(arrow_length),
             style,
             tangent,
             exploded,
@@ -712,10 +742,24 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         }
         if let Some(line) = &cut {
             ui_kit::section_heading(ui, tr!("ui.drawing_panel.cutting_line"));
-            if let Some(mut on) = line_shown
-                && ui_kit::checkbox(ui, tr!("ui.drawing_panel.show_cutting_line"), &mut on).changed()
-            {
-                show_line = Some(on);
+            if let Some(label) = &line_label {
+                for (text, part, mut on) in [
+                    (tr!("ui.drawing_panel.show_cutting_line"), "show_cutting_line", label.show_cutting_line),
+                    (tr!("ui.drawing_panel.show_letter"), "show_letter", label.show_letter),
+                ] {
+                    if ui_kit::checkbox(ui, text, &mut on).changed() {
+                        show = Some(json!({part: on}));
+                    }
+                }
+                let standard = ARROW_LEN_MM.to_string();
+                let (_, field) = ui_kit::row(ui, tr!("ui.drawing_panel.arrow_length"), |ui| {
+                    ui_kit::text_field_reserving(ui, &mut edit.arrow_length, &standard, 0.0)
+                });
+                crate::scenario::publish_target("drawing:edit:arrow_length", field.rect);
+                if arrow_change(&doc, arrow_length, &edit.arrow_length).is_none() {
+                    valid = false;
+                    ui_kit::text(ui, tr!("ui.drawing_panel.arrow_length_unread"), ui_kit::Text::Error("ui.drawing_panel.arrow_length_unread"));
+                }
             }
             if ui_kit::button(ui, tr!("ui.drawing_panel.flip_direction"), Button::Normal).clicked() {
                 recut = Some(line.flipped());
@@ -845,9 +889,8 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         app.drawing_workspace.view_edit = Some(edit);
         return false;
     }
-    if let Some(on) = show_line {
-        let set = json!({"label": {"show_cutting_line": on}});
-        if let Err(error) = app.run("drawing.view.edit", json!({"view": ids::encode(view), "set": set})) {
+    if let Some(label) = show {
+        if let Err(error) = app.run("drawing.view.edit", super::section::label_edit(view, label)) {
             app.set_status(error, true);
         }
         app.drawing_workspace.view_edit = Some(edit);
@@ -871,6 +914,9 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
     }
     if let Some(Some(value)) = scale.change(&edit.scale) {
         settings.insert("scale".into(), value);
+    }
+    if let Some(Some(value)) = arrow_change(&doc, arrow_length, &edit.arrow_length) {
+        settings.insert("label".into(), json!({"arrow_length_mm": value}));
     }
     if edit.style != style {
         settings.insert("visual_style".into(), json!(edit.style));
