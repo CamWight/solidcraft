@@ -59,7 +59,7 @@ pub(super) struct Draft {
 }
 
 /// The wrap width typed in the Wrap width field: None when it is empty (lines as long as the text),
-/// else a number of millimetres, with or without its unit, in [`WRAP_MM`]; Err for anything else,
+/// else a number of millimetres, with a decimal point or comma and with or without its unit, in [`WRAP_MM`]; Err for anything else,
 /// the unit alone (`mm`) or twice (`10mmmm`) among it: only an empty field takes the width away.
 fn wrap_mm(typed: &str) -> Result<Option<f64>, ()> {
     let typed = typed.trim();
@@ -67,7 +67,7 @@ fn wrap_mm(typed: &str) -> Result<Option<f64>, ()> {
         return Ok(None);
     }
     let number = typed.strip_suffix("mm").unwrap_or(typed).trim();
-    number.parse::<f64>().ok().filter(|width| WRAP_MM.contains(width)).map(Some).ok_or(())
+    ui_kit::parse_number(number).filter(|width| WRAP_MM.contains(width)).map(Some).ok_or(())
 }
 
 /// How finely a preview's letters are flattened, on paper.
@@ -266,6 +266,8 @@ mod wrap_tests {
         assert_eq!(wrap_mm("90"), Ok(Some(90.0)));
         assert_eq!(wrap_mm(" 90 mm "), Ok(Some(90.0)));
         assert_eq!(wrap_mm("90mm"), Ok(Some(90.0)));
+        // A decimal comma, as every other number field takes.
+        assert_eq!([wrap_mm("40,5"), wrap_mm("40,5 mm")], [Ok(Some(40.5)); 2]);
         // The unit alone, or twice, is a mistake, not a request to take the width away.
         assert_eq!(wrap_mm("mm"), Err(()));
         assert_eq!(wrap_mm(" mm "), Err(()));
