@@ -1976,7 +1976,7 @@ fn a_flipped_section_keeps_its_details_round_the_same_model_point() {
             }
         }
         let cut_along = |d: &mut Drawing, to: CuttingLine| {
-            d.keeping_details(cut, |d| -> Result<()> {
+            d.keeping_children(cut, |d| -> Result<()> {
                 let ViewKind::Section { line, .. } = &mut view_mut(d, cut).kind else { panic!("a section") };
                 *line = to;
                 Ok(())
@@ -2004,6 +2004,77 @@ fn a_flipped_section_keeps_its_details_round_the_same_model_point() {
             let before = regions_of(&d);
             cut_along(&mut d, to);
             assert_eq!(regions_of(&d), before, "{a:?} to {b:?}: a line moved or turned leaves its details' regions");
+        }
+    }
+}
+
+/// What is made from a section keeps its place in the model when the section is flipped (#32740), whichever
+/// way its line runs: a section cut from it, of every kind of line, cuts along the same planes with its
+/// arrows the same way, and so does one cut from that; an auxiliary view of it looks the same way; and a
+/// detail of the section below it stays round its model point. The views stay ones the drawing takes, and
+/// a second flip gives them back.
+#[test]
+fn a_flipped_section_keeps_the_sections_and_auxiliary_views_made_from_it() {
+    let line = |kind, points: &[[f64; 2]], arrows| CuttingLine::new(kind, points.iter().map(|p| (*p).into()).collect(), arrows).unwrap();
+    let children = [
+        line(SectionKind::Full, &[[12.0, -20.0], [12.0, 30.0]], ArrowSide::Right),
+        line(SectionKind::Full, &[[-30.0, 4.0], [30.0, 4.0]], ArrowSide::Left),
+        line(SectionKind::Full, &[[-10.0, -5.0], [20.0, 9.0]], ArrowSide::Right),
+        line(SectionKind::Half, &[[-20.0, 6.0], [8.0, 6.0], [8.0, 30.0]], ArrowSide::Right),
+        line(SectionKind::Offset, &[[-20.0, 6.0], [5.0, 6.0], [5.0, 12.0], [30.0, 12.0]], ArrowSide::Left),
+        line(SectionKind::Aligned, &[[-20.0, 6.0], [5.0, 6.0], [20.0, 25.0]], ArrowSide::Right),
+    ];
+    let place = || ViewPlace::At([200.0, 100.0]);
+    for (a, b) in [([-30.0, 5.0], [30.0, 5.0]), ([7.0, -30.0], [7.0, 30.0]), ([-30.0, -10.0], [30.0, 25.0])] {
+        for child in &children {
+            let (mut d, mut id_source, front) = front();
+            let first = line(SectionKind::Full, &[a, b], ArrowSide::Right);
+            let mut made = |kind: ViewKind| {
+                let settings = if matches!(kind, ViewKind::Detail { .. }) { scaled("2:1") } else { ViewOverrides::default() };
+                add(&mut d, &mut id_source, kind, place(), settings)
+            };
+            let cut = made(ViewKind::Section { parent: front, line: first.clone() });
+            let below = made(ViewKind::Section { parent: cut, line: child.clone() });
+            let deeper = made(ViewKind::Section { parent: below, line: children[2].clone() });
+            let boundary = DetailBoundary::Circle { centre: [12.0, 4.0], radius: 3.0 };
+            let detail = made(ViewKind::Detail { parent: below, boundary, border: false });
+            let auxiliary = [[0.6, 0.8], [1.0, 0.0]].map(|toward| made(ViewKind::Auxiliary { parent: cut, toward }));
+            let looking = made(ViewKind::Looking { parent: cut, toward: [0.0, 1.0], look: [0.6, 0.8, 0.0] });
+            // Points and directions in the design's frame that must not change.
+            let seen = |d: &Drawing| -> Vec<Vec3> {
+                let basis = |id: u64| d.resolve_view(id).unwrap().basis;
+                let mut all = Vec::new();
+                for id in [below, deeper] {
+                    let cut = d.resolve_view(id).unwrap().cut.unwrap();
+                    all.extend(cut.line.planes(&cut.parent).unwrap().iter().flat_map(|plane| [plane.origin, plane.x, plane.normal()]));
+                    all.push(basis(id).normal());
+                }
+                all.extend(auxiliary.map(|id| basis(id).normal()));
+                let ViewKind::Looking { toward, .. } = d.view(looking).unwrap().kind else { panic!("a looking view") };
+                all.extend([basis(looking).normal(), basis(cut).dir_to_world(toward.into())]);
+                let ViewKind::Detail { boundary: DetailBoundary::Circle { centre, .. }, .. } = d.view(detail).unwrap().kind else {
+                    panic!("a round detail")
+                };
+                all.push(basis(below).to_world(centre.into()));
+                all
+            };
+            let cut_along = |d: &mut Drawing, to: CuttingLine| {
+                d.keeping_children(cut, |d| -> Result<()> {
+                    let ViewKind::Section { line, .. } = &mut view_mut(d, cut).kind else { panic!("a section") };
+                    *line = to;
+                    Ok(())
+                })
+                .unwrap();
+            };
+            let same = |a: &[Vec3], b: &[Vec3]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (*a - *b).len() < 1e-9);
+            let case = format!("{a:?} to {b:?}, {:?} {:?}", child.kind(), child.points());
+            let (before, looked) = (seen(&d), d.resolve_view(cut).unwrap().basis.normal());
+            cut_along(&mut d, first.flipped().unwrap());
+            assert!((d.resolve_view(cut).unwrap().basis.normal() + looked).len() < 1e-9, "{case}: the section itself looks the other way");
+            assert!(same(&seen(&d), &before), "{case}: flipped: {before:?} became {:?}", seen(&d));
+            d.check_views().unwrap();
+            cut_along(&mut d, first);
+            assert!(same(&seen(&d), &before), "{case}: flipped back");
         }
     }
 }
