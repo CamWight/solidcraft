@@ -1042,14 +1042,17 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     // A double-click on an arrow of a section's cutting line flips the section (#32740); elsewhere on
     // the line it opens the section's options, as a double-click on the section does.
     let sheet_grips = grips::Sheet { drawing: &drawing, objects: &view.objects, cuts: &view.cuts, centres: &view.centres, stale: &view.stale };
-    let flipped = owns_tools
+    let on_arrow = owns_tools
         && response.double_clicked()
         && !placing
-        && response.interact_pointer_pos().is_some_and(|screen| cut_line::flip_at(app, at, sheet_grips, screen));
+        && response.interact_pointer_pos().is_some_and(|screen| {
+            // On an arrowhead of the dimension selected, it opens the styles of that end (#32542).
+            cut_line::flip_at(app, at, sheet_grips, screen) || dimension_grips::open_end_styles_at(app, at, sheet_grips, screen)
+        });
     if owns_tools
         && response.double_clicked()
         && !placing
-        && !flipped
+        && !on_arrow
         && let Some(hit) = hit
     {
         let opens = crate::drawing_workspace::kinds::double_click_opens(hit.kind);

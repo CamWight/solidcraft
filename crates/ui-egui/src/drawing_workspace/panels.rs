@@ -877,6 +877,23 @@ fn ends_choice(style: Option<EndStyle>) -> usize {
     style.and_then(|style| EndStyle::ALL.iter().position(|each| *each == style)).map_or(0, |at| at + 1)
 }
 
+/// The styles end `end` (0 the first, 1 the second) of a dimension's lines can take, as a menu: its
+/// sheet's first, then each, the one it has ticked. Each runs `drawing.dimension.edit`. Empty for an end
+/// the dimension doesn't have.
+pub(super) fn end_style_items(drawing: &Drawing, dimension: u64, end: usize) -> Vec<ui_kit::Item> {
+    let Some(item) = drawing.dimension(dimension).filter(|item| end < ends_shown(&item.kind)) else { return Vec::new() };
+    let (key, heading, now) = match end {
+        0 => ("first_end", tr!("ui.drawing_panel.first_end"), item.first_end),
+        _ => ("second_end", tr!("ui.drawing_panel.second_end"), item.second_end),
+    };
+    let row = |label: &str, style: Option<EndStyle>| {
+        let set = json!({key: style.map(EndStyle::name)});
+        ui_kit::Item::action("drawing.dimension.edit", label, "").with(json!({"dimension": ids::encode(dimension), "set": set})).checked(style == now)
+    };
+    let styles = EndStyle::ALL.into_iter().zip(end_style_labels()).map(|(style, label)| row(label, Some(style)));
+    [ui_kit::Item::heading(heading), row(tr!("ui.drawing_panel.as_sheet"), None)].into_iter().chain(styles).collect()
+}
+
 /// How many ends of its own a dimension's lines have: a radius ends only at its arc, and an ordinate
 /// set's leaders end in nothing.
 fn ends_shown(kind: &DimensionKind) -> usize {

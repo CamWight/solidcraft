@@ -1236,11 +1236,13 @@ fn sheet_card(
     }
 }
 
-/// The row a Browser or sheet-card menu belongs to: one sheet, or the drawing itself (#19048).
+/// What a menu of a drawing belongs to: a Browser or sheet-card row of one sheet or of the drawing itself
+/// (#19048), or one end of a dimension's lines, whose style it picks (#32542).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum MenuRow {
     Sheet(u64),
     Drawing,
+    DimensionEnd { dimension: u64, end: usize },
 }
 
 /// The open row menu: the (document, drawing) it belongs to, and which row.
@@ -1254,6 +1256,18 @@ struct SheetMenu {
 
 fn open_sheet_menu(app: &mut SolveApp, drawing: u64, row: MenuRow, anchor: ui_kit::MenuAnchor) {
     app.drawing_workspace.sheet_menu = Some(SheetMenu { owner: (app.session.uid, drawing), row, anchor, first: true });
+}
+
+/// Opens the styles of end `end` (0 the first, 1 the second) of `dimension`'s lines as a menu at `at`.
+/// False when the dimension has no such end.
+pub(crate) fn open_end_styles(app: &mut SolveApp, dimension: u64, end: usize, at: egui::Pos2) -> bool {
+    let Ok(drawing) = app.session.drawing("drawing.inspect") else { return false };
+    if panels::end_style_items(drawing, dimension, end).is_empty() {
+        return false;
+    }
+    let drawing = drawing.id;
+    open_sheet_menu(app, drawing, MenuRow::DimensionEnd { dimension, end }, ui_kit::MenuAnchor::Point(at));
+    true
 }
 
 /// The sheet menu's Move up and Move down: entry id, label, why it is off at that end, and the
@@ -1329,13 +1343,24 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
                     .off_because((drawing.sheets.len() <= 1).then(|| tr!(app, "ui.drawing_sheets.last_sheet").into())),
             ]
         }
+        MenuRow::DimensionEnd { dimension, end } => panels::end_style_items(&drawing, dimension, end),
     };
+    // The dimension was deleted under its menu.
+    if items.is_empty() {
+        return;
+    }
     let id = egui::Id::unique(("drawing_sheet_actions", menu.owner, menu.row));
     let output = ui_kit::Menu::popup(ctx, id, menu.anchor, &items, menu.first);
     menu.first = false;
     if let Some(action) = output.picked {
         if action.id == "delete" {
             app.drawing_workspace.delete = Some((document, drawing_id, menu.row));
+            return;
+        }
+        if let (MenuRow::DimensionEnd { .. }, Some(params)) = (menu.row, &action.params) {
+            if let Err(error) = app.run(&action.id, params.clone()) {
+                app.set_status(error, true);
+            }
             return;
         }
         let MenuRow::Sheet(sheet_id) = menu.row else {
@@ -1670,6 +1695,8 @@ fn show_delete_sheet(app: &mut SolveApp, ctx: &egui::Context) {
                 serde_json::json!({"sheet": encode(sheet_id), "contents": "delete"}),
             )
         }
+        // Its menu deletes nothing.
+        MenuRow::DimensionEnd { .. } => return,
     };
     let (closed, answer) = ui_kit::Confirm::new(egui::Id::unique(("drawing_delete", pending)), "delete", label)
         .tone(ui_kit::Tone::Danger)

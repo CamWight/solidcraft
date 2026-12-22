@@ -39,6 +39,29 @@ const ARROW_BACK_PX: f64 = 14.0;
 /// in seconds.
 const REST_S: f64 = 0.1;
 
+/// One of a dimension's arrowheads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Arrow {
+    tip: Vec2,
+    /// The way it points.
+    way: Vec2,
+    /// Which end of its line it is, whose style it is drawn in: 0 the first, 1 the second.
+    end: Option<usize>,
+}
+
+impl Arrow {
+    /// What an inspect says of one arrowhead.
+    fn read(arrow: &Value) -> Option<Arrow> {
+        let end = ["first", "second"].iter().position(|end| arrow["end"] == *end);
+        Some(Arrow { tip: point(&arrow["tip"])?, way: point(&arrow["points"])?, end })
+    }
+
+    /// Where its grip sits: behind its tip, on its line.
+    fn grip(&self, scale: f64) -> Vec2 {
+        self.tip - self.way * (ARROW_BACK_PX / scale)
+    }
+}
+
 /// Where a dimension's parts are on its sheet, in paper millimetres, as of a revision.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Dimension {
@@ -46,8 +69,7 @@ pub(super) struct Dimension {
     revision: u64,
     /// Each reference where it is taken hold of, by the slot that names it.
     ends: Vec<(Value, Vec2)>,
-    /// Each arrowhead's tip and the way it points.
-    arrows: Vec<(Vec2, Vec2)>,
+    arrows: Vec<Arrow>,
     /// The box round each of its texts: a chain has one for each member.
     texts: Vec<Aabb2>,
     /// Where its line's grip sits, clear of its texts, and how long that line is.
@@ -132,7 +154,7 @@ impl Dimension {
             })
             .collect();
         let ends = list(&layout["ends"]).filter_map(|end| Some((end["slot"].clone(), point(&end["at"])?))).collect();
-        let arrows = list(&layout["arrows"]).filter_map(|arrow| Some((point(&arrow["tip"])?, point(&arrow["points"])?))).collect();
+        let arrows = list(&layout["arrows"]).filter_map(Arrow::read).collect();
         let lines: Vec<Vec<Vec2>> = list(&layout["dimension_lines"]).map(|line| list(line).filter_map(point).collect()).collect();
         let line = line_grip(&lines, &texts);
         Dimension { object, revision, ends, arrows, texts, line, dragged: None }
@@ -145,6 +167,15 @@ impl Dimension {
         let view = sheet.drawing.dimension(object)?.view;
         let drawn = !sheet.stale.contains(&view) && sheet.objects.iter().any(|one| one.object == object);
         (drawn && !view_tools::dragging_dimension()).then(|| kept.clone())
+    }
+
+    /// The end of its line whose arrowhead, or that arrowhead's grip, is at `screen`: the nearest in reach
+    /// of a press. None on one of its texts, which a double-click edits.
+    fn arrow_end_at(&self, at: OnScreen, screen: Pos2) -> Option<usize> {
+        let p = at.paper(screen);
+        let away = |arrow: &Arrow| arrow.tip.dist(p).min(arrow.grip(at.scale).dist(p));
+        let nearest = self.arrows.iter().min_by(|a, b| away(a).total_cmp(&away(b)))?;
+        (away(nearest) * at.scale <= f64::from(GRAB_PX) && !self.over_text(p, 0.0)).then_some(nearest.end)?
     }
 
     /// Whether `point` on paper is on one of its texts, within `band`.
@@ -198,6 +229,15 @@ pub(super) fn keep(app: &mut SolveApp, drawing: &Drawing, stale: &[u64]) {
     }
 }
 
+/// A double-click at `screen` on an arrowhead of the dimension selected alone: the menu of that end's
+/// style opens there. False when no arrowhead of one is there.
+pub(super) fn open_end_styles_at(app: &mut SolveApp, at: OnScreen, sheet: Sheet, screen: Pos2) -> bool {
+    let [Sel::Drawing { drawing, object }] = app.session.selection.as_slice() else { return false };
+    let (drawing, object) = (*drawing, *object);
+    let end = (drawing == sheet.drawing.id).then(|| Dimension::of(app, sheet, object)).flatten().and_then(|d| d.arrow_end_at(at, screen));
+    end.is_some_and(|end| drawing_workspace::open_end_styles(app, object, end, screen))
+}
+
 /// A grip, by its place among the dimension's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Grip {
@@ -226,9 +266,8 @@ impl GripSet for Dimension {
         let ends = (self.ends.iter().enumerate()).map(|(i, (_, p))| handle(Grip::End(i), *p, Look::Square, format!("dimension_end_{i}")));
         let roomy = self.line.is_some_and(|(_, span)| span * at.scale >= ROOMY_PX);
         let texts = (self.texts.iter().enumerate()).map(|(i, text)| handle(Grip::Text(i), text.center(), Look::Clear, format!("dimension_text_{i}")));
-        let back = ARROW_BACK_PX / at.scale;
         let arrows = (self.arrows.iter().enumerate())
-            .map(|(i, (tip, way))| handle(Grip::Arrow(i), *tip - *way * back, Look::Diamond, format!("dimension_arrow_{i}")));
+            .map(|(i, arrow)| handle(Grip::Arrow(i), arrow.grip(at.scale), Look::Diamond, format!("dimension_arrow_{i}")));
         let line = self.line.iter().map(|(p, _)| handle(Grip::Line, *p, Look::Round, "dimension_line".to_owned()));
         let mut shown: Vec<Handle<Grip>> = Vec::new();
         for one in texts.filter(|_| roomy).chain(ends).chain(arrows.chain(line).filter(|_| roomy)) {
@@ -391,6 +430,27 @@ mod tests {
         assert_eq!(line_grip(&line, &[text(25.0)]).unwrap().0, Vec2::new(75.0, 0.0));
         assert_eq!(line_grip(&line, &[Aabb2 { min: Vec2::new(-1.0, -1.0), max: Vec2::new(101.0, 1.0) }]), None);
         assert!(Dimension::from_layout(7, 1, &Value::Null).handles(OnScreen::for_test()).is_empty());
+    }
+
+    /// A double-click takes the arrowhead it is on, by its tip or by its grip, and never one from the text
+    /// or from an arrowhead that says no end (#32542).
+    #[test]
+    fn an_arrowhead_is_found_by_its_tip_and_its_grip() {
+        let layout = json!({
+            "arrows": [
+                {"tip": [0.0, 20.0], "points": [-1.0, 0.0], "end": "first"},
+                {"tip": [100.0, 20.0], "points": [1.0, 0.0], "end": "second"},
+                {"tip": [0.0, 60.0], "points": [1.0, 0.0]},
+            ],
+            "text_boxes": [[[95.0, 21.0], [105.0, 21.0], [105.0, 25.0], [95.0, 25.0]]],
+        });
+        let d = Dimension::from_layout(7, 1, &layout);
+        let at = OnScreen { scale: 2.0, ..OnScreen::for_test() };
+        let found = |x: f64, y: f64| d.arrow_end_at(at, at.screen(Vec2::new(x, y)));
+        assert_eq!((found(0.0, 20.0), found(7.0, 20.0)), (Some(0), Some(0)), "its tip, its grip");
+        assert_eq!((found(100.0, 20.0), found(93.0, 20.0)), (Some(1), Some(1)));
+        assert_eq!(found(100.0, 22.0), None, "on the text");
+        assert_eq!((found(50.0, 20.0), found(0.0, 60.0)), (None, None), "on the line, and an arrowhead of no end");
     }
 
     proptest::proptest! {

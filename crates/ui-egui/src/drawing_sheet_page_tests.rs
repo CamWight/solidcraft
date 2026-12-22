@@ -5140,6 +5140,38 @@ fn dragging_an_end_grip_onto_a_corner_reattaches_in_one_undo_step() {
     }
 }
 
+/// A double-click on an arrowhead of the selected dimension opens that end's styles there (#32542). A
+/// pick changes that end alone, in one undo step; the one it has already changes nothing, and Esc closes
+/// the menu with nothing changed. The text's own editor doesn't open.
+#[test]
+fn double_clicking_an_arrowhead_sets_that_ends_style_alone() {
+    use solidcraft_engine::geom::paper::annotate::EndStyle;
+    let ends = |h: &Harness, id: u64| {
+        let d = h.app.session.drawing("drawing.inspect").unwrap().dimension(id).unwrap().clone();
+        (d.first_end, d.second_end)
+    };
+    for (arrow, dot) in [(0, (Some(EndStyle::Dot), None)), (1, (None, Some(EndStyle::Dot)))] {
+        let (mut h, id, _) = plate_dimension_selected();
+        h.frames(2);
+        let undo = h.app.session.undo.len();
+        let name = format!("dimension_arrow_{arrow}");
+        for (pick, after, steps) in [("Dot", dot, 1), ("Dot", dot, 1), ("As the sheet", (None, None), 2)] {
+            h.step(&json!({"click": {"handle": name}, "double": true})).unwrap();
+            h.frames(3);
+            assert!(!crate::dim_view::editing(), "{arrow}: the text isn't edited");
+            h.step(&json!({ "widget": pick })).unwrap();
+            settle(&mut h);
+            assert_eq!(ends(&h, id), after, "{arrow}: {pick}, the arrowheads in the order of the ends");
+            assert_eq!(h.app.session.undo.len(), undo + steps, "{arrow}: {pick}");
+        }
+        h.step(&json!({"click": {"handle": name}, "double": true})).unwrap();
+        h.frames(3);
+        h.step(&json!({"key": "Escape"})).unwrap();
+        settle(&mut h);
+        assert_eq!((ends(&h, id), h.app.session.undo.len()), ((None, None), undo + 2), "{arrow}: Esc");
+    }
+}
+
 /// An end's drag that ends with Esc, over nothing drawn or on another view's line changes nothing (#32542).
 #[test]
 fn an_end_grip_let_go_elsewhere_changes_nothing() {
