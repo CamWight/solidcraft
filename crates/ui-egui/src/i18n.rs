@@ -228,6 +228,30 @@ fn translated_detail(locale: Locale, text: &str, id: &str) -> Option<String> {
     Some(format!("{before}{}{after}", locale.text(id)))
 }
 
+/// Why a drawing view doesn't draw the part an annotation points at, as the engine says it when one is
+/// placed or changed: the view, what leaves the part out, and the parent view that set it, if one did.
+fn part_not_drawn(locale: Locale, text: &str) -> Option<String> {
+    let (head, why) = text.split_once(" doesn't draw that part: ")?;
+    let (before, view) = head.rsplit_once("view ")?;
+    let (why, parent) = why.strip_suffix(')').and_then(|why| why.rsplit_once(" (set on view ")).map_or((why, None), |(why, view)| (why, Some(view)));
+    let mut reason = if let Some(path) = why.strip_prefix("its hide leaves out occurrence path ") {
+        tr!(locale, "diagnostic.drawing_part_occurrence_hidden", path = path)
+    } else if let Some((body, path)) = why.strip_prefix("its hide leaves out body `").and_then(|rest| rest.rsplit_once('`')) {
+        let body = locale.given_name(body);
+        match path.strip_prefix(" at occurrence path ") {
+            Some(path) => tr!(locale, "diagnostic.drawing_part_body_hidden_at", body = &body, path = path),
+            None => tr!(locale, "diagnostic.drawing_part_body_hidden", body = &body),
+        }
+    } else {
+        let ids = ["diagnostic.drawing_part_not_chosen", "diagnostic.drawing_part_hidden_in_design"];
+        locale.text(ids.into_iter().find(|id| Locale::new(&ENGLISH).text(id) == why)?).to_owned()
+    };
+    if let Some(parent) = parent {
+        reason = tr!(locale, "diagnostic.drawing_part_set_on_view", why = &reason, view = parent);
+    }
+    Some(format!("{before}{}", tr!(locale, "diagnostic.drawing_part_not_drawn", view = view, why = &reason)))
+}
+
 /// A revolve can report the same axis hint in a command error or a timeline diagnostic.
 fn revolve_axis_hint(locale: Locale, text: &str) -> Option<String> {
     if !text.ends_with('?') {
@@ -607,6 +631,9 @@ impl LocaleNames for Locale {
         if let Some(message) = curve_pick_error(self, text) {
             return message;
         }
+        if let Some(message) = part_not_drawn(self, text) {
+            return message;
+        }
         for id in [
             "diagnostic.pattern_circular_coordinate_range",
             "diagnostic.pattern_spacing_coordinate_range",
@@ -617,10 +644,16 @@ impl LocaleNames for Locale {
             "diagnostic.drawing_dimension_reads_zero_along",
             "diagnostic.drawing_dimension_reads_zero_end_on",
             "diagnostic.drawing_baseline_set_size",
+            "diagnostic.drawing_corner_on_two_bodies",
+            "diagnostic.drawing_dimension_line_one_point",
+            "diagnostic.drawing_dimension_off_paper",
             "diagnostic.drawing_dimension_on_broken_view",
             "diagnostic.drawing_ordinate_set_size",
+            "diagnostic.drawing_set_lines_outside",
             "diagnostic.drawing_set_targets_in_line",
+            "diagnostic.drawing_target_before_origin",
             "diagnostic.drawing_target_in_line",
+            "a file operation is in progress",
         ] {
             if let Some(message) = translated_detail(self, text, id) {
                 return message;
@@ -963,6 +996,18 @@ mod tests {
             (size(SetKind::Ordinate, 0), "diagnostic.drawing_ordinate_set_size"),
             ("a set's targets all lie in line with its origin along the line".to_owned(), "diagnostic.drawing_set_targets_in_line"),
             ("a target in line with its origin has no distance to dimension".to_owned(), "diagnostic.drawing_target_in_line"),
+            ("a target lies before its origin along the line".to_owned(), "diagnostic.drawing_target_before_origin"),
+            (
+                "a set's lines stand outside what it measures: drag past its outermost point on one side".to_owned(),
+                "diagnostic.drawing_set_lines_outside",
+            ),
+            ("the line's first and last points are one point in this view".to_owned(), "diagnostic.drawing_dimension_line_one_point"),
+            ("[20, 0, 10] is a corner of more than one body: give its edges".to_owned(), "diagnostic.drawing_corner_on_two_bodies"),
+            (
+                format!("its offset and its text's place are at most {} mm on paper", solidcraft_engine::geom::paper::MAX_SIDE_MM),
+                "diagnostic.drawing_dimension_off_paper",
+            ),
+            ("a file operation is in progress".to_owned(), "a file operation is in progress"),
         ] {
             assert!(engine.ends_with(Locale::for_language("en").text(id)), "{id}: {engine}");
             for language in ["de", "ja", "zh", "ko", "vi", "ar", "he"] {
@@ -970,6 +1015,30 @@ mod tests {
                 let translated = Locale::for_language(language).text(id);
                 assert!(super::tr_diagnostic(&engine).ends_with(translated), "{language} {id}");
                 assert_ne!(translated, Locale::for_language("en").text(id), "{language} {id}");
+            }
+        }
+
+        // A part its view leaves out: each reason, and the parent view that set it. Read in English
+        // through the same messages, each is the engine's own text again.
+        for why in [
+            "its hide leaves out body `Lid`",
+            "its hide leaves out body `Lid` at occurrence path [4, 7]",
+            "its hide leaves out occurrence path [4, 7]",
+            "its source draws only the occurrences it chose",
+            "it's hidden in the design and the view shows only what the design shows",
+            "its hide leaves out body `Lid` (set on view 2k)",
+        ] {
+            let engine = format!("view 1f doesn't draw that part: {why}");
+            assert_eq!(super::part_not_drawn(Locale::for_language("en"), &engine).as_deref(), Some(engine.as_str()));
+            for language in ["de", "ja", "zh", "ko", "vi", "ar", "he"] {
+                let _scope = scope(language);
+                let shown = super::tr_diagnostic(&engine);
+                for english in ["draw that part", "its hide", "its source", "hidden in the design", "occurrence path", "set on view"] {
+                    assert!(!shown.contains(english), "{language}: {shown}");
+                }
+                for kept in ["Lid", "2k"].into_iter().filter(|kept| why.contains(kept)) {
+                    assert!(shown.contains(kept), "{language}: {shown}");
+                }
             }
         }
     }
