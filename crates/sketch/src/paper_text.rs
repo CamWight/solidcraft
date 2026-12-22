@@ -582,6 +582,19 @@ impl PaperFonts {
         lay(&self.dirs, rich, Some(&self.family), &self.language, height, wrap, style)
     }
 
+    /// [`Self::rich_lines`] in a box `box_mm` wide, which a paragraph with an alignment of its own lines
+    /// up in, whether or not its lines wrap.
+    pub fn rich_lines_in_box(
+        &self,
+        rich: &crate::Rich<String>,
+        height: f64,
+        wrap: Option<f64>,
+        box_mm: f64,
+        style: &TextStyle,
+    ) -> Result<crate::PaperRichLines> {
+        crate::rich_text::lay(&self.dirs, rich, Some(&self.family), &self.language, height, wrap, Some(box_mm), style, self.wait)
+    }
+
     /// Unwrapped text with its original source, using this sheet's font-waiting rule.
     /// For wrapped text, use [`Self::lines`] and [`PaperLines::set_with_flow`].
     pub fn text_with_flow(&self, text: &str, at: Vec2, height: f64, angle: f64, style: &TextStyle) -> Result<FlowedPaperText> {

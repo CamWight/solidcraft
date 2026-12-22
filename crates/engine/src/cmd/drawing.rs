@@ -205,6 +205,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         if request.omit_first_sheet_title_block {
             sheet.title_block = None;
             sheet.title_block_overrides.clear();
+            sheet.title_block_content.clear();
         }
     }
     if let Some(language) = request.language {
@@ -720,6 +721,9 @@ fn title_block_cells(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize) -
         let mut cell = json!({"name": shown.name, "text": shown.text});
         if let Some(value) = &shown.replaced {
             cell["value"] = json!(value);
+        }
+        if let Some(content) = d.sheets.get(at).and_then(|sheet| sheet.title_block_content.get(&shown.name)) {
+            cell["content"] = json!(content);
         }
         let notes: Vec<Value> = notes.iter().filter(|(cell, _)| *cell == shown.name).map(|(_, n)| note(n)).collect();
         if !notes.is_empty() {

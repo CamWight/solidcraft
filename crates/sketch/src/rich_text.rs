@@ -227,6 +227,48 @@ impl<T> Rich<T> {
 }
 
 impl Rich<String> {
+    /// How many characters it says, its paragraphs' line breaks not counted.
+    pub fn char_count(&self) -> usize {
+        self.paragraphs.iter().flat_map(|p| &p.runs).map(|r| r.content.chars().count()).sum()
+    }
+
+    /// Its first `kept` characters with their styles, then `end` in the style of the last of them; the
+    /// paragraphs past them are left out.
+    pub fn cut(&self, kept: usize, end: &str) -> Rich<String> {
+        let mut out = Rich { paragraphs: Vec::new() };
+        let mut left = kept;
+        for paragraph in &self.paragraphs {
+            let mut runs = Vec::new();
+            for run in &paragraph.runs {
+                let here = run.content.chars().count();
+                runs.push(Run { content: run.content.chars().take(left).collect(), style: run.style });
+                left = left.saturating_sub(here);
+                if left == 0 {
+                    break;
+                }
+            }
+            out.paragraphs.push(Paragraph { runs, ..paragraph.clone() });
+            if left == 0 {
+                break;
+            }
+        }
+        if let Some(last) = out.paragraphs.last_mut().and_then(|p| p.runs.last_mut()) {
+            last.content.push_str(end);
+        }
+        out
+    }
+
+    /// It with every size of its own `scale` times as big, for a text set smaller as a whole.
+    pub fn scaled(&self, scale: f64) -> Rich<String> {
+        let mut out = self.clone();
+        for run in out.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+            run.style.size_mm = run.style.size_mm.map(|size| size * scale);
+        }
+        out
+    }
+}
+
+impl Rich<String> {
     /// `text` with no style: a paragraph a line, each one run (an empty line, none).
     pub fn plain(text: &str) -> Rich<String> {
         let paragraph = |line: &str| Paragraph {
@@ -296,6 +338,10 @@ pub struct PaperRichLines {
     /// The left and right of the box its paragraphs line up in, along from the anchor (mm), when one
     /// has an alignment that isn't the text's own; else its lines say where it reaches.
     pub span: Option<(f64, f64)>,
+    /// How far the first line's capitals reach above its baseline (mm).
+    pub first_cap: f64,
+    /// From the first line's baseline down to the last one's (mm).
+    pub drop: f64,
     shape: Shape,
 }
 
@@ -360,7 +406,7 @@ pub fn paper_rich_lines_in(
     wrap: Option<f64>,
     base: &TextStyle,
 ) -> Result<PaperRichLines> {
-    lay(dirs, rich, family, language, height, wrap, base, true)
+    lay(dirs, rich, family, language, height, wrap, None, base, true)
 }
 
 /// [`paper_rich_lines_in`] for the window's thread: it refuses with [`SketchError::FontPending`]
@@ -374,20 +420,21 @@ pub fn paper_rich_lines_now(
     wrap: Option<f64>,
     base: &TextStyle,
 ) -> Result<PaperRichLines> {
-    lay(dirs, rich, family, language, height, wrap, base, false)
+    lay(dirs, rich, family, language, height, wrap, None, base, false)
 }
 
 /// A piece measured alone: its lines (one), runs and fonts, and its pitch.
 type Measured = PaperLines;
 
 #[allow(clippy::too_many_arguments)]
-fn lay(
+pub(crate) fn lay(
     dirs: &[PathBuf],
     rich: &Rich<String>,
     family: Option<&str>,
     language: &str,
     height: f64,
     wrap: Option<f64>,
+    box_mm: Option<f64>,
     base: &TextStyle,
     wait: bool,
 ) -> Result<PaperRichLines> {
@@ -398,7 +445,8 @@ fn lay(
     }
     if rich.is_unstyled() {
         let lines = measure(dirs, &rich.text(), family, language, height, wrap, base, wait)?;
-        return Ok(PaperRichLines { lines: lines.lines.clone(), span: None, shape: Shape::Plain(lines) });
+        let drop = lines.lines.len().saturating_sub(1) as f64 * lines.pitch;
+        return Ok(PaperRichLines { lines: lines.lines.clone(), span: None, first_cap: height, drop, shape: Shape::Plain(lines) });
     }
     let mut pieces: HashMap<(String, StyleKey, Beside), Measured> = HashMap::new();
     let mut measure_piece = |text: &str, style: &RunStyle, beside: Beside| -> Result<Measured> {
@@ -533,7 +581,7 @@ fn lay(
     }
     // The box the paragraphs line up in, from its left: as wide as the wrap, or as the widest line.
     let widest = rows.iter().map(|row| row.width).fold(0.0, f64::max);
-    let box_width = wrap.map_or(widest, |wrap| wrap.max(widest));
+    let box_width = box_mm.or(wrap).map_or(widest, |width| width.max(widest));
     let left = base.align.start(box_width);
     let mut runs: Vec<((f64, f64), TextRun)> = Vec::new();
     let mut strokes = Vec::new();
@@ -552,13 +600,7 @@ fn lay(
         let mut along = if row.rtl { start } else { start + row.text_start };
         for (style, measured) in &row.pieces {
             let size = run_size(style, height);
-            let normal = style.size_mm.unwrap_or(height);
-            let shift = match style.baseline {
-                Baseline::Normal => 0.0,
-                Baseline::Super => -SUPER_RISE_CAPS * normal,
-                Baseline::Sub => SUB_DROP_CAPS * normal,
-            };
-            let piece_down = row.down + shift;
+            let piece_down = row.down + shift_of(style, height);
             place(measured, (along, piece_down), style.colour, &mut runs, &mut fonts);
             let piece_width = width_of(measured);
             for (on, rise) in [(style.underline, -UNDERLINE_DROP_CAPS), (style.strike, STRIKE_RISE_CAPS)] {
@@ -570,9 +612,12 @@ fn lay(
             along += piece_width;
         }
     }
+    let caps = |row: &Row| row.pieces.iter().map(|(style, _)| run_size(style, height) - shift_of(style, height)).fold(0.0, f64::max);
+    let first_cap = rows.first().map(caps).filter(|cap| *cap > 0.0).unwrap_or(height);
+    let drop = rows.last().map_or(0.0, |row| row.down);
     let span = rows.iter().any(|row| row.align != base.align).then_some((left, left + box_width));
     let lines = rows.into_iter().map(|row| (row.text, row.width)).collect();
-    Ok(PaperRichLines { lines, span, shape: Shape::Styled { runs, fonts: fonts.into_values().collect(), strokes } })
+    Ok(PaperRichLines { lines, span, first_cap, drop, shape: Shape::Styled { runs, fonts: fonts.into_values().collect(), strokes } })
 }
 
 /// One line of a styled text, measured and not yet placed.
@@ -623,6 +668,16 @@ pub(crate) fn one_letter(before: Option<char>, ch: char) -> bool {
 fn run_size(style: &RunStyle, height: f64) -> f64 {
     let size = style.size_mm.unwrap_or(height);
     if style.baseline == Baseline::Normal { size } else { size * SCRIPT_SCALE }
+}
+
+/// How far below its line's baseline a run stands (mm): above it, less than 0, for a superscript.
+fn shift_of(style: &RunStyle, height: f64) -> f64 {
+    let normal = style.size_mm.unwrap_or(height);
+    match style.baseline {
+        Baseline::Normal => 0.0,
+        Baseline::Super => -SUPER_RISE_CAPS * normal,
+        Baseline::Sub => SUB_DROP_CAPS * normal,
+    }
 }
 
 /// Puts a measured piece's runs at `start` (along, down from the first line's start), in `colour`,

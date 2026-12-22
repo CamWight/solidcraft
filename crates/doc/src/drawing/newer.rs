@@ -232,9 +232,13 @@ impl NewerDrawing {
         plan.read(value, image::LOGOS, "title block logo", super::MAX_SHEETS * solidcraft_geom::title_block::MAX_CELLS, |logo: image::LogoCell| {
             [Some(logo.sheet), Some(logo.image)]
         })?;
-        plan.read(value, cell_content::FIELD, "title block cell", super::MAX_SHEETS * solidcraft_geom::title_block::MAX_CELLS, |cell: cell_content::SavedCell| {
-            [Some(cell.sheet), None]
-        })?;
+        plan.read(
+            value,
+            cell_content::FIELD,
+            "title block cell",
+            super::MAX_SHEETS * solidcraft_geom::title_block::MAX_CELLS,
+            |cell: cell_content::SavedCell| [Some(cell.sheet), None],
+        )?;
         plan.read(value, "/revisions/rows", "revision row", revision::MAX_ROWS, |row: RevisionRow| [row.sheet, None])?;
         plan.read(value, "/revisions/issued", "issued revision", revision::MAX_ISSUED, |row: RevisionRow| [row.sheet, None])?;
         plan.read(value, "/revisions/tags", "revision tag", revision::MAX_ISSUED, |tag: Tag| {

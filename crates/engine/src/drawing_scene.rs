@@ -3552,6 +3552,7 @@ fn assemble<D: Borrow<Drawn>>(
                 solidcraft_doc::drawing::projection_symbol::title_block_paper_in_line_group(&placed, record.id, projection, symbol_line_group);
             group.items.splice(0..0, logos.iter().cloned());
             group.items.extend(text.runs.iter().cloned().map(Item::Text));
+            group.items.extend(text.strokes.iter().map(|one| Item::Rule { a: one.a, b: one.b, width_mm: one.width, ink: one.colour }));
             Some(group)
         }
         _ => None,

@@ -707,3 +707,126 @@ fn a_label_too_wide_for_its_cell_stays_inside_it() {
         assert_eq!(notes(&mut s, name), said, "{name}");
     }
 }
+
+/// The block's items: its runs, and what styles draw beside them.
+fn block_items(s: &Session, sheet: u64) -> Vec<Item> {
+    let d = s.drawing("test").unwrap().clone();
+    let scene = build(s, &d, sheet).unwrap().scene;
+    scene.groups.iter().find(|g| g.kind == ObjectKind::TitleBlock).unwrap().items.clone()
+}
+
+/// Cell `name` as `drawing.inspect` lists it.
+fn cell(s: &mut Session, name: &str) -> Value {
+    cells(s).into_iter().find(|c| c["name"] == name).unwrap()
+}
+
+/// A field linked into a cell with no style is set as the same words typed plain are, and follows the
+/// design; typing over it changes that cell alone, is one undo step, and `null` gives the cell its own
+/// value back (#19010).
+#[test]
+fn a_linked_cell_draws_as_its_words_do_and_follows_the_design() {
+    let (mut s, sheet) = drawing();
+    let linked = json!([{"text": "Made from "}, {"field": {"source": "component", "key": "name"}}]);
+    let name = s.doc.name.clone();
+    typed(&mut s, json!({"title": format!("Made from {name}")}));
+    let same = block_items(&s, sheet);
+    let (others, steps) = (cells(&mut s), s.undo.len());
+    typed(&mut s, json!({"title": linked}));
+    assert_eq!(s.undo.len(), steps + 1);
+    assert_eq!(block_items(&s, sheet), same, "the same words, the same runs");
+    let now = cell(&mut s, "title");
+    assert_eq!((now["text"].as_str(), &now["content"]), (Some(format!("Made from {name}").as_str()), &linked));
+    for (was, is) in others.iter().zip(cells(&mut s)).filter(|(was, _)| was["name"] != "title") {
+        assert_eq!(*was, is, "no other cell changed");
+    }
+    run(&mut s, "edit.undo", json!({}));
+    assert!(cell(&mut s, "title").get("content").is_none());
+    run(&mut s, "edit.redo", json!({}));
+    typed(&mut s, json!({"title": null}));
+    let own = cell(&mut s, "title");
+    assert!(own.get("content").is_none() && own.get("value").is_none(), "{own}");
+}
+
+/// A cell's styles are drawn: a colour, a size of its own and an underline, all inside its box; saved
+/// and opened again it is the same block (#19010).
+#[test]
+fn a_styled_cell_draws_its_styles_inside_its_box() {
+    let (mut s, sheet) = drawing();
+    typed(
+        &mut s,
+        json!({"title": [{"runs": [
+            {"content": {"text": "PUMP "}},
+            {"content": {"text": "BODY"}, "style": {"colour": "#c01020", "size_mm": 3.0, "underline": true}}
+        ]}]}),
+    );
+    let items = block_items(&s, sheet);
+    let boxed = placed(&s, "title").value_box;
+    let red = Some(solidcraft_sketch::Rgb([0xc0, 0x10, 0x20]));
+    let runs = runs(&s, sheet);
+    let (plain, styled) = (find(&runs, "PUMP "), find(&runs, "BODY"));
+    assert_eq!((plain.ink, styled.ink), (None, red));
+    assert!(styled.scale < plain.scale && styled.origin.x > plain.origin.x && (styled.origin.y - plain.origin.y).abs() < 1e-9);
+    let rules: Vec<_> = items.iter().filter_map(|item| if let Item::Rule { a, b, ink, .. } = item { Some((*a, *b, *ink)) } else { None }).collect();
+    assert!(matches!(rules.as_slice(), [(a, b, ink)] if *ink == red && a.x >= styled.origin.x - 1e-6 && b.x <= boxed.max.x + 1e-6), "{rules:?}");
+    assert!(plain.origin.x >= boxed.min.x - 1e-6 && styled.origin.x + styled.reach() <= boxed.max.x + 1e-6);
+    let d = s.drawing("test").unwrap().clone();
+    let again = Drawing::from_json(&d.to_json().unwrap()).unwrap();
+    assert_eq!(build(&s, &again, sheet).unwrap().scene.groups, build(&s, &d, sheet).unwrap().scene.groups);
+}
+
+/// A styled value too wide is set smaller as a whole, its own sizes with it, then clipped with dots in
+/// the style of its last letter; what it does is noted as a plain value's is (#19010).
+#[test]
+fn a_styled_value_too_wide_shrinks_as_a_whole_then_clips() {
+    let (mut s, sheet) = drawing();
+    let long = |words: &str| json!([{"runs": [{"content": {"text": words}}, {"content": {"text": "TAIL"}, "style": {"colour": "#c01020", "size_mm": 3.0}}]}]);
+    let boxed = placed(&s, "title").value_box;
+    let own = width("W", 5.0) / 5.0;
+    let fits = (boxed.size().x / (own * 5.0)).floor() as usize;
+    typed(&mut s, json!({"title": long(&"W".repeat(fits))}));
+    assert_eq!(notes(&mut s, "title"), json!([{"fit": "width"}]));
+    let runs_now = runs(&s, sheet);
+    let end = |r: &TextRun| r.origin.x + r.reach();
+    assert!(end(find(&runs_now, "TAIL")) <= boxed.max.x + 1e-6);
+    typed(&mut s, json!({"title": long(&"W".repeat(400))}));
+    assert_eq!(notes(&mut s, "title"), json!([{"fit": "width"}, {"fit": "clipped"}]));
+    let clipped = runs(&s, sheet).into_iter().find(|r| r.text.ends_with("W...")).unwrap();
+    assert!(end(&clipped) <= boxed.max.x + 1e-6 && clipped.ink.is_none());
+}
+
+/// A paragraph with an alignment of its own lines up in the cell, not at the cell's own side.
+#[test]
+fn a_cells_paragraph_lines_up_in_its_box() {
+    let (mut s, sheet) = drawing();
+    typed(&mut s, json!({"title": [{"runs": [{"content": {"text": "RIGHT"}}], "align": "right"}]}));
+    let boxed = placed(&s, "title").value_box;
+    let runs = runs(&s, sheet);
+    let end = find(&runs, "RIGHT").origin.x + width("RIGHT", 1.0) * (find(&runs, "RIGHT").scale / find_scale("RIGHT"));
+    assert!((end - boxed.max.x).abs() < 1e-6, "{end} at {}", boxed.max.x);
+}
+
+/// The scale of `text` set 1 mm high.
+fn find_scale(text: &str) -> f64 {
+    paper_lines(text, None, "", 1.0, None, &TextStyle::default()).unwrap().set(Vec2::ZERO, 0.0).unwrap().unwrap().0[0].scale
+}
+
+/// Content no cell can take is refused with why, and changes nothing.
+#[test]
+fn a_cells_content_is_held_to_its_rules() {
+    let (mut s, _) = drawing();
+    let steps = s.undo.len();
+    for (content, why) in [
+        (json!([{"field": {"source": "component", "key": "weight"}}]), "no field `weight`"),
+        (json!([{"runs": [{"content": {"text": "x"}, "style": {"size_mm": -1}}]}]), "size"),
+        (json!([{"runs": [{"content": {"text": "x"}, "style": {"colour": "red"}}]}]), "title_block_overrides"),
+        (json!([{"runs": [{"content": {"text": "a\nb"}, "style": {"bold": true}}]}]), "line break"),
+        (json!({"text": "x"}), "is text, content or null"),
+    ] {
+        let p = json!({"sheet": "Sheet 1", "title_block_overrides": {"title": content}});
+        let refused = s.execute("drawing.sheet.set", &p).unwrap_err().to_string();
+        assert!(refused.contains(why), "{refused}");
+    }
+    let unknown = json!({"sheet": "Sheet 1", "title_block_overrides": {"projection": [{"text": "x"}]}});
+    assert!(s.execute("drawing.sheet.set", &unknown).unwrap_err().to_string().contains("no text cell `projection`"));
+    assert_eq!(s.undo.len(), steps);
+}

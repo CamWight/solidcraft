@@ -575,8 +575,8 @@ fn a_title_blocks_cells_read_the_model() {
     let steps = s.undo.len();
     for (overrides, why) in [
         (json!({"projection": "x"}), "no text cell `projection` to override"),
-        (json!({"material": 3}), "`title_block_overrides.material` is text or null"),
-        (json!("See note 3"), "`title_block_overrides` is {cell: text or null} or null"),
+        (json!({"material": 3}), "`title_block_overrides.material` is text, content or null"),
+        (json!("See note 3"), "`title_block_overrides` is {cell: text, content or null} or null"),
     ] {
         let refusal = refused(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": overrides}));
         assert!(refusal.contains(why), "{refusal}");

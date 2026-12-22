@@ -2,9 +2,9 @@
 //! labels and values set on paper by the cell text rule ([`solidcraft_geom::cell`]), in the
 //! drawing's font and language.
 //!
-//! - [`shown`] works out each text cell's text: the text typed over it on the sheet, or its content
-//!   with each field read ([`read`], [`Values::text`]). `drawing.inspect` lists it, and the sheet scene
-//!   sets it. A note's text reads its fields by the same [`read`], and a dimension's text the
+//! - [`shown`] works out each text cell's text: what is typed over it on the sheet, plain or styled
+//!   with fields of its own (#19010), or its content, with each field read ([`read`],
+//!   [`Values::text`]). `drawing.inspect` lists it, and the sheet scene sets it. A note's text reads its fields by the same [`read`], and a dimension's text the
 //!   fields it names by the same values ([`dimension_texts`]).
 //! - [`lay`] measures each label as one line at its place, and each value's lines in its value box,
 //!   broken between words to the box's width when its fit wraps. A label or a line too wide is set
@@ -21,15 +21,17 @@ use cad_values::Vec2;
 use solidcraft_doc::Document;
 use solidcraft_doc::bom::{Mass, Tree};
 use solidcraft_doc::drawing::Drawing;
+use solidcraft_doc::drawing::cell_content::Typed;
 use solidcraft_doc::drawing::dimension::{text_fields, text_with_fields};
 use solidcraft_doc::drawing::fields::{Component, Documented, SHEET_METAL, SheetBody, SheetMetal, Values};
 use solidcraft_doc::drawing::note::Anchor;
+use solidcraft_doc::drawing::rich_content::RichContent;
 use solidcraft_geom::cell::{Content, HAlign, Part, Source, Warning, place_lines};
 use solidcraft_geom::drawing_sheet::{LabelAlign, SheetLayout};
 use solidcraft_geom::paper::text::{Font, TextRun};
 use solidcraft_geom::title_block::{CellKind, MassUnit, TextCell, TitleBlock, TitleBlockLayout};
 use solidcraft_geom::{Aabb2, EPS, Seg2Geom};
-use solidcraft_sketch::{Outcome, PaperFonts, PaperLines, SketchError, TextAlign, TextStyle};
+use solidcraft_sketch::{LineBreaks, Outcome, PaperFonts, PaperLines, PaperRichLines, Rich, RichStroke, SketchError, TextAlign, TextStyle};
 
 use crate::Session;
 
@@ -38,6 +40,9 @@ use crate::Session;
 pub struct CellText {
     pub name: String,
     pub text: String,
+    /// Its text with its styles, when what is typed over it has any or reads a field: `text` is what
+    /// that says.
+    pub styled: Option<Rich<String>>,
     /// The cell's own value, when text typed over it is shown instead.
     pub replaced: Option<String>,
 }
@@ -53,7 +58,7 @@ pub enum Note {
 /// starts, in cell order (each cell's label, then its value), and each cell's notes by its name.
 #[derive(Debug, Default)]
 pub struct Laid {
-    texts: Vec<(PaperLines, Vec2)>,
+    texts: Vec<(CellLines, Vec2)>,
     pub notes: Vec<(String, Note)>,
     /// Whether a text is off the sheet only until the search for a font to fall back to answers.
     pub pending: bool,
@@ -64,6 +69,8 @@ pub struct Laid {
 #[derive(Clone, Debug, Default)]
 pub struct Set {
     pub runs: Vec<TextRun>,
+    /// What the block's styled cells draw beside their runs: underlines and strikethroughs.
+    pub strokes: Vec<RichStroke>,
     /// The frame's text, set apart from the block's ([`lay_frame`]): it belongs to the border, which
     /// a sheet has with no title block.
     pub frame: Vec<TextRun>,
@@ -88,8 +95,9 @@ pub fn shown(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize) -> Vec<Ce
     out
 }
 
-/// [`shown`], each cell given to `each` with its own content and the values its fields read, for a
-/// caller that reads more of them than the sheet shows (`drawing.check`'s empty fields).
+/// [`shown`], each cell given to `each` with the content it shows (its own, or what is typed over it) and
+/// the values its fields read, for a caller that reads more of them than the sheet shows
+/// (`drawing.check`'s empty fields).
 pub fn shown_with(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize, mut each: impl FnMut(CellText, &Content, &Values)) {
     let Some(sheet) = d.sheets.get(at) else { return };
     let Some(block) = &sheet.title_block else { return };
@@ -101,15 +109,24 @@ pub fn shown_with(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize, mut 
             _ => None,
         })
         .collect();
-    let resolved = SheetValues::new(s, tree, d, at, texts.iter().map(|(_, content, _)| *content));
+    // The fields of a cell's styled content are read with its own: each cell in its own mass unit.
+    let typed: Vec<Content> = sheet.title_block_content.values().map(RichContent::joined).collect();
+    let resolved = SheetValues::new(s, tree, d, at, texts.iter().map(|(_, content, _)| *content).chain(&typed));
     for &(name, content, mass_unit) in &texts {
         resolved.with(mass_unit, |values| {
             let value = values.text(content);
-            let cell = match sheet.title_block_overrides.get(name) {
-                Some(typed) => CellText { name: name.clone(), text: typed.clone(), replaced: Some(value) },
-                None => CellText { name: name.clone(), text: value, replaced: None },
-            };
-            each(cell, content, values);
+            let name = name.clone();
+            match sheet.typed(&name) {
+                Some(Typed::Text(typed)) => {
+                    let shows = Content(vec![Part::Text(typed.into())]);
+                    each(CellText { name, text: typed.into(), styled: None, replaced: Some(value) }, &shows, values);
+                }
+                Some(Typed::Content(typed)) => {
+                    let said = typed.said(typed.reads().iter().map(|content| values.text(content)).collect());
+                    each(CellText { name, text: said.text(), styled: Some(said), replaced: Some(value) }, &typed.joined(), values);
+                }
+                None => each(CellText { name, text: value, styled: None, replaced: None }, content, values),
+            }
         });
     }
 }
@@ -296,9 +313,13 @@ pub fn lay(block: &TitleBlock, layout: &TitleBlockLayout, fonts: &PaperFonts, sh
         let label = cell.label.as_ref().zip(placed.label_at);
         // A label has the width its value has below it: both are padded in from the cell's sides.
         let width = placed.value_box.size().x;
-        let label = label.map(|(label, at)| label_lines(&label.text, label.cap_mm, width, fonts, &mut notes).map(|lines| (lines, at)));
+        let label =
+            label.map(|(label, at)| label_lines(&label.text, label.cap_mm, width, fonts, &mut notes).map(|lines| (CellLines::Plain(lines), at)));
         let value = match (&cell.kind, shown.iter().find(|shown| shown.name == cell.name)) {
-            (CellKind::Text(text), Some(value)) => Some(value_lines(text, placed.value_box, fonts, &value.text, &mut notes)),
+            (CellKind::Text(text), Some(value)) => {
+                let says = value.styled.as_ref().map_or(Says::Plain(&value.text), Says::Styled);
+                Some(value_lines(text, placed.value_box, fonts, says, &mut notes))
+            }
             _ => None,
         };
         for text in [label, value].into_iter().flatten() {
@@ -329,6 +350,86 @@ fn least_cap(cap_mm: f64) -> f64 {
     cap_mm.min(MIN_CAP_MM).max(cap_mm * MIN_SHRINK)
 }
 
+/// What a cell's value says, plain or styled.
+#[derive(Clone, Copy)]
+enum Says<'a> {
+    Plain(&'a str),
+    Styled(&'a Rich<String>),
+}
+
+/// A value's lines, measured.
+#[derive(Debug)]
+enum CellLines {
+    Plain(PaperLines),
+    Styled(PaperRichLines),
+}
+
+impl CellLines {
+    fn widths(&self) -> &[(String, f64)] {
+        match self {
+            CellLines::Plain(lines) => &lines.lines,
+            CellLines::Styled(lines) => &lines.lines,
+        }
+    }
+
+    /// The widest of them, in millimetres.
+    fn widest(&self) -> f64 {
+        widest(self.widths())
+    }
+
+    /// Where they go in `value_box` for a text `cap_mm` high, by the cell text rule ([`place_lines`]):
+    /// styled lines by their first line's own capitals and how far apart they stand. Measured at `at_cap`,
+    /// less when they were set smaller to fit, they start where the text's own size puts them.
+    fn place(&self, value_box: Aabb2, cap_mm: f64, at_cap: f64, align: HAlign, wrap: bool) -> Result<(Vec2, Option<Warning>), SketchError> {
+        let count = self.widths().len();
+        let (cap, pitch) = match self {
+            CellLines::Plain(lines) => (cap_mm, lines.pitch),
+            CellLines::Styled(lines) => {
+                // One line has no pitch: any will do.
+                let pitch = if lines.drop > 0.0 { lines.drop / count.saturating_sub(1).max(1) as f64 } else { cap_mm };
+                (lines.first_cap * cap_mm / at_cap, pitch)
+            }
+        };
+        place_lines(value_box, count, cap, pitch, align, wrap).map_err(|e| SketchError::Invalid(e.to_string()))
+    }
+}
+
+impl Says<'_> {
+    /// It at the cap height `cap` in a cell whose own is `own`: styled, its runs' own sizes change in the
+    /// same proportion, and a paragraph with its own alignment lines up in the cell, `width` wide.
+    fn lines(self, fonts: &PaperFonts, own: f64, cap: f64, wrap: Option<f64>, width: f64, style: &TextStyle) -> Result<CellLines, SketchError> {
+        match self {
+            Says::Plain(text) => fonts.lines(text, cap, wrap, style).map(CellLines::Plain),
+            Says::Styled(rich) => {
+                // Styled cells are new with the line breaks by script, so none was ever drawn without them.
+                let style = TextStyle { breaks: LineBreaks::ByScript, ..style.clone() };
+                let scaled;
+                let rich = if cap == own {
+                    rich
+                } else {
+                    scaled = rich.scaled(cap / own);
+                    &scaled
+                };
+                fonts.rich_lines_in_box(rich, cap, wrap, width, &style).map(CellLines::Styled)
+            }
+        }
+    }
+
+    fn char_count(self) -> usize {
+        match self {
+            Says::Plain(text) => text.chars().count(),
+            Says::Styled(rich) => rich.char_count(),
+        }
+    }
+
+    fn text(self) -> String {
+        match self {
+            Says::Plain(text) => text.to_string(),
+            Says::Styled(rich) => rich.text(),
+        }
+    }
+}
+
 /// `value`'s lines in `value_box`, as `fonts` sets them, by the cell text rule, and where the
 /// first starts. A line wider than the box is set smaller, down to [`least_cap`] of the cell's cap
 /// height. Past that, a value that stays on one line breaks between words onto more lines when
@@ -336,7 +437,7 @@ fn least_cap(cap_mm: f64) -> f64 {
 /// no ink reaches past the box (its first baseline stays where the cell's own size puts it). A
 /// value set smaller or clipped is added to `notes` as [`Warning::Width`], and a clipped one as
 /// [`Warning::Clipped`] too. What else doesn't fit is added to `notes`.
-fn value_lines(text: &TextCell, value_box: Aabb2, fonts: &PaperFonts, value: &str, notes: &mut Vec<Note>) -> Result<(PaperLines, Vec2), SketchError> {
+fn value_lines(text: &TextCell, value_box: Aabb2, fonts: &PaperFonts, value: Says, notes: &mut Vec<Note>) -> Result<(CellLines, Vec2), SketchError> {
     let width = value_box.size().x;
     let align = match text.align {
         HAlign::Left => TextAlign::Left,
@@ -346,12 +447,12 @@ fn value_lines(text: &TextCell, value_box: Aabb2, fonts: &PaperFonts, value: &st
     let style = TextStyle { align, ..TextStyle::default() };
     let wrap = text.fit.wrap.then_some(width);
     let mut cap = text.cap_mm;
-    let mut lines = fonts.lines(value, cap, wrap, &style)?;
-    notes.extend(text.fit.warn_chars(value).map(Note::Fit));
-    if widest(&lines) > width + EPS {
-        cap = (cap * width / widest(&lines) * (1.0 - 1e-9)).max(least_cap(cap));
-        lines = fonts.lines(value, cap, wrap, &style)?;
-        if widest(&lines) > width + EPS
+    let mut lines = value.lines(fonts, cap, cap, wrap, width, &style)?;
+    notes.extend(text.fit.warn_chars(&value.text()).map(Note::Fit));
+    if lines.widest() > width + EPS {
+        cap = (cap * width / lines.widest() * (1.0 - 1e-9)).max(least_cap(cap));
+        lines = value.lines(fonts, text.cap_mm, cap, wrap, width, &style)?;
+        if lines.widest() > width + EPS
             && !text.fit.wrap
             && let Some((broken, broken_cap, at)) = broken_to_fit(text, value_box, fonts, value, &style)?
         {
@@ -361,33 +462,37 @@ fn value_lines(text: &TextCell, value_box: Aabb2, fonts: &PaperFonts, value: &st
             return Ok((broken, at));
         }
         notes.push(Note::Fit(Warning::Width));
-        if widest(&lines) > width + EPS {
-            lines = clipped(value, cap, wrap, width, fonts, &style)?;
+        if lines.widest() > width + EPS {
+            lines = clipped(value, text.cap_mm, cap, wrap, width, fonts, &style)?;
             notes.push(Note::Fit(Warning::Clipped));
         }
     }
-    let (at, height) = place_lines(value_box, lines.lines.len(), text.cap_mm, lines.pitch, text.align, text.fit.wrap)
-        .map_err(|e| SketchError::Invalid(e.to_string()))?;
+    let (at, height) = lines.place(value_box, text.cap_mm, cap, text.align, text.fit.wrap)?;
     notes.extend(height.map(Note::Fit));
     Ok((lines, at))
 }
 
 /// The widest of `lines`, in millimetres.
-fn widest(lines: &PaperLines) -> f64 {
-    lines.lines.iter().map(|(_, w)| *w).fold(0.0, f64::max)
+fn widest(lines: &[(String, f64)]) -> f64 {
+    lines.iter().map(|(_, w)| *w).fold(0.0, f64::max)
 }
 
-/// `text` at `cap` with the most of its characters that fit `width`, then [`ELLIPSIS`]; nothing
-/// at all when not even the ellipsis fits.
-fn clipped(text: &str, cap: f64, wrap: Option<f64>, width: f64, fonts: &PaperFonts, style: &TextStyle) -> Result<PaperLines, SketchError> {
-    let chars: Vec<char> = text.chars().collect();
-    let with = |kept: usize| chars.iter().take(kept).chain(ELLIPSIS.chars().collect::<Vec<_>>().iter()).collect::<String>();
-    let (mut fits, mut over) = (None, chars.len());
+/// `value` at `cap`, in a cell whose own cap height is `own`, with the most of its characters that fit
+/// `width`, then [`ELLIPSIS`]; nothing at all when not even the ellipsis fits.
+fn clipped(value: Says, own: f64, cap: f64, wrap: Option<f64>, width: f64, fonts: &PaperFonts, style: &TextStyle) -> Result<CellLines, SketchError> {
+    let with = |kept: usize, end: &str| match value {
+        Says::Plain(text) => {
+            let cut: String = text.chars().take(kept).chain(end.chars()).collect();
+            Says::Plain(&cut).lines(fonts, own, cap, wrap, width, style)
+        }
+        Says::Styled(rich) => Says::Styled(&rich.cut(kept, end)).lines(fonts, own, cap, wrap, width, style),
+    };
+    let (mut fits, mut over) = (None, value.char_count());
     let mut low = 0;
     while low < over {
         let mid = low + (over - low).div_ceil(2);
-        let tried = fonts.lines(&with(mid), cap, wrap, style)?;
-        if widest(&tried) > width + EPS {
+        let tried = with(mid, ELLIPSIS)?;
+        if tried.widest() > width + EPS {
             over = mid - 1;
         } else {
             low = mid;
@@ -396,11 +501,11 @@ fn clipped(text: &str, cap: f64, wrap: Option<f64>, width: f64, fonts: &PaperFon
     }
     let lines = match fits {
         Some(lines) => lines,
-        None => fonts.lines(&with(0), cap, wrap, style)?,
+        None => with(0, ELLIPSIS)?,
     };
-    if widest(&lines) > width + EPS {
+    if lines.widest() > width + EPS {
         // Not even the ellipsis fits: the text draws nothing, and the notes say so.
-        return fonts.lines("", cap, wrap, style);
+        return with(0, "");
     }
     Ok(lines)
 }
@@ -412,12 +517,14 @@ fn clipped(text: &str, cap: f64, wrap: Option<f64>, width: f64, fonts: &PaperFon
 fn label_lines(text: &str, cap_mm: f64, width: f64, fonts: &PaperFonts, notes: &mut Vec<Note>) -> Result<PaperLines, SketchError> {
     let style = TextStyle::default();
     let mut lines = fonts.lines(text, cap_mm, None, &style)?;
-    if widest(&lines) > width + EPS {
+    if widest(&lines.lines) > width + EPS {
         notes.push(Note::Fit(Warning::Width));
-        let cap = (cap_mm * width / widest(&lines) * (1.0 - 1e-9)).max(least_cap(cap_mm));
+        let cap = (cap_mm * width / widest(&lines.lines) * (1.0 - 1e-9)).max(least_cap(cap_mm));
         lines = fonts.lines(text, cap, None, &style)?;
-        if widest(&lines) > width + EPS {
-            lines = clipped(text, cap, None, width, fonts, &style)?;
+        if widest(&lines.lines) > width + EPS {
+            if let CellLines::Plain(cut) = clipped(Says::Plain(text), cap_mm, cap, None, width, fonts, &style)? {
+                lines = cut;
+            }
             notes.push(Note::Fit(Warning::Clipped));
         }
     }
@@ -435,18 +542,17 @@ fn broken_to_fit(
     text: &TextCell,
     value_box: Aabb2,
     fonts: &PaperFonts,
-    value: &str,
+    value: Says,
     style: &TextStyle,
-) -> Result<Option<(PaperLines, f64, Vec2)>, SketchError> {
+) -> Result<Option<(CellLines, f64, Vec2)>, SketchError> {
     let width = value_box.size().x;
     let least = least_cap(text.cap_mm);
     let step = ((text.cap_mm - least) / BREAK_TRIES).max(0.25);
     let mut cap = text.cap_mm;
     loop {
-        let lines = fonts.lines(value, cap, Some(width), style)?;
-        if lines.lines.iter().all(|(_, w)| *w <= width + EPS) {
-            let (at, height) =
-                place_lines(value_box, lines.lines.len(), cap, lines.pitch, text.align, true).map_err(|e| SketchError::Invalid(e.to_string()))?;
+        let lines = value.lines(fonts, text.cap_mm, cap, Some(width), width, style)?;
+        if lines.widths().iter().all(|(_, w)| *w <= width + EPS) {
+            let (at, height) = lines.place(value_box, cap, cap, text.align, true)?;
             if height.is_none() {
                 return Ok(Some((lines, cap, at)));
             }
@@ -473,7 +579,7 @@ pub fn lay_frame(sheet: &SheetLayout, fonts: &PaperFonts) -> Laid {
         let style = TextStyle { align, ..TextStyle::default() };
         // The anchor is the first baseline's start: the capitals are centred on the label's place.
         let at = Vec2::new(label.at.x, label.at.y - label.cap_mm / 2.0);
-        match Outcome::from(fonts.lines(&label.text, label.cap_mm, None, &style).map(|lines| (lines, at))) {
+        match Outcome::from(fonts.lines(&label.text, label.cap_mm, None, &style).map(|lines| (CellLines::Plain(lines), at))) {
             Outcome::Set(text) => out.texts.push(text),
             Outcome::Pending => out.pending = true,
             Outcome::Refused(_) => {}
@@ -488,9 +594,20 @@ impl Laid {
     pub fn set(&self) -> Set {
         let mut out = Set::default();
         for (lines, at) in &self.texts {
-            if let Ok(Some((runs, fonts))) = lines.set(*at, 0.0) {
-                out.runs.extend(runs);
-                out.fonts.extend(fonts);
+            match lines {
+                CellLines::Plain(lines) => {
+                    if let Ok(Some((runs, fonts))) = lines.set(*at, 0.0) {
+                        out.runs.extend(runs);
+                        out.fonts.extend(fonts);
+                    }
+                }
+                CellLines::Styled(lines) => {
+                    if let Ok(Some(set)) = lines.set(*at, 0.0) {
+                        out.runs.extend(set.runs);
+                        out.fonts.extend(set.fonts);
+                        out.strokes.extend(set.strokes);
+                    }
+                }
             }
         }
         out

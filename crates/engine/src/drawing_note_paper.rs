@@ -23,7 +23,7 @@ use solidcraft_geom::drawing_view::ViewFrame;
 use solidcraft_geom::paper::annotate::{EndStyle, LANDING_PER_LINE_WIDTH, Leader};
 use solidcraft_geom::paper::{Group, Item, ObjectKind};
 use solidcraft_geom::prelude::*;
-use solidcraft_sketch::{PaperFonts, Paragraph, Rich, RichStroke, Run, TextAlign, TextStyle};
+use solidcraft_sketch::{PaperFonts, Rich, RichStroke, TextAlign, TextStyle};
 
 use crate::drawing_dimension_paper::{GAP_MM, Layout, LineRole, OnPaper, TEXT_MM, Text, placed, terminator};
 
@@ -192,43 +192,15 @@ pub fn label_group(view: u64, text: &str, cap_mm: f64, lettering: &PaperFonts) -
     (OnPaper { group, fonts: text.fonts, why: text.why, pending: text.pending, layout: Layout::default() }, text.half)
 }
 
-/// What `note`'s fields are read from, each as a sheet reads it ([`crate::title_block_text`]): its
-/// whole content, as few parts as say it, when it has no style; else each run's content alone, in
-/// order. [`note_text`] makes its text from what each says.
+/// What `note`'s fields are read from, each as a sheet reads it ([`crate::title_block_text`]):
+/// [`note_text`] makes its text from what each says.
 pub fn note_contents(note: &Note) -> Vec<Content> {
-    if note.content.is_unstyled() {
-        return vec![note.content.joined()];
-    }
-    note.content.rich().paragraphs.iter().flat_map(|p| p.runs.iter().map(|run| Content(vec![run.content.clone()]))).collect()
+    note.content.reads()
 }
 
-/// `note`'s text, from `read`, what each of its [`note_contents`] says on its sheet: unstyled, the
-/// plain text a line a paragraph, as plain notes were always set; styled, each run saying what its
-/// content says in its own style, a line break in what a field says starting the next paragraph in
-/// the same paragraph style. A content `read` doesn't reach says nothing.
+/// `note`'s text, from `read`, what each of its [`note_contents`] says on its sheet.
 pub fn note_text(note: &Note, read: Vec<String>) -> Rich<String> {
-    let mut read = read.into_iter();
-    if note.content.is_unstyled() {
-        return Rich::plain(&read.next().unwrap_or_default());
-    }
-    let mut paragraphs = Vec::new();
-    for p in &note.content.rich().paragraphs {
-        let empty = || Paragraph { runs: Vec::new(), align: p.align, list: p.list, indent: p.indent, line_spacing: p.line_spacing };
-        let mut here = empty();
-        for run in &p.runs {
-            let said = read.next().unwrap_or_default();
-            let mut lines = said.split('\n');
-            if let Some(first) = lines.next() {
-                here.runs.push(Run { content: first.to_string(), style: run.style });
-            }
-            for line in lines {
-                paragraphs.push(std::mem::replace(&mut here, empty()));
-                here.runs.push(Run { content: line.to_string(), style: run.style });
-            }
-        }
-        paragraphs.push(here);
-    }
-    Rich { paragraphs }
+    note.content.said(read)
 }
 
 /// The box `note`'s text, reading `text`, takes at its place by its alignment (from its sheet's corner, or from

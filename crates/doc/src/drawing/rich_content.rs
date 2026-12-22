@@ -74,6 +74,44 @@ impl RichContent {
         Content(out)
     }
 
+    /// What its fields are read from: its whole content, as few parts as say it, when it has no style;
+    /// else each run's content alone, in order. [`Self::said`] makes its text from what each says.
+    pub fn reads(&self) -> Vec<Content> {
+        if self.is_unstyled() {
+            return vec![self.joined()];
+        }
+        self.0.paragraphs.iter().flat_map(|p| p.runs.iter().map(|run| Content(vec![run.content.clone()]))).collect()
+    }
+
+    /// Its text, from `read`, what each of its [`Self::reads`] says: unstyled, the plain text a line a
+    /// paragraph; styled, each run saying what its content says in its own style, a line break in what
+    /// a field says starting the next paragraph in the same paragraph style. A content `read` doesn't
+    /// reach says nothing.
+    pub fn said(&self, read: Vec<String>) -> Rich<String> {
+        let mut read = read.into_iter();
+        if self.is_unstyled() {
+            return Rich::plain(&read.next().unwrap_or_default());
+        }
+        let mut paragraphs = Vec::new();
+        for p in &self.0.paragraphs {
+            let empty = || Paragraph { runs: Vec::new(), align: p.align, list: p.list, indent: p.indent, line_spacing: p.line_spacing };
+            let mut here = empty();
+            for run in &p.runs {
+                let said = read.next().unwrap_or_default();
+                let mut lines = said.split('\n');
+                if let Some(first) = lines.next() {
+                    here.runs.push(Run { content: first.to_string(), style: run.style });
+                }
+                for line in lines {
+                    paragraphs.push(std::mem::replace(&mut here, empty()));
+                    here.runs.push(Run { content: line.to_string(), style: run.style });
+                }
+            }
+            paragraphs.push(here);
+        }
+        Rich { paragraphs }
+    }
+
     /// No paragraph and no run carries a style of its own.
     pub fn is_unstyled(&self) -> bool {
         self.0.is_unstyled()
