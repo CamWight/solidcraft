@@ -12,8 +12,12 @@
 //!   one style, each measured by the same rule and placed after the one before it.
 //! - A line wraps between words as plain text does: words are the text between spaces, put back one
 //!   space apart, and a word is never cut, even where its style changes inside it.
-//! - Pieces stand in reading order, left to right. A right-to-left word inside one piece is set in
-//!   display order, as plain text is; pieces of different styles are not reordered between them.
+//! - A line reads as its text does with no styles: the pieces stand in the order the Unicode
+//!   bidirectional algorithm gives the whole line, so a bold word in an Arabic line keeps its place,
+//!   and each is shaped knowing the text beside it, so letters join across a change of style. A mark
+//!   takes the style of the letter it sits on.
+//! - A paragraph with an alignment of its own lines up in the text's box: as wide as its wrap, or as
+//!   its widest line. A list in a right-to-left paragraph has its markers at the right.
 //! - Superscript and subscript are set smaller, raised or lowered from the baseline. Underline and
 //!   strikethrough come back as strokes beside the runs ([`RichStroke`]).
 
@@ -28,8 +32,8 @@ use solidcraft_geom::paper::text::{Font, TextRun};
 
 use crate::fonts::font_dirs;
 use crate::model::{Result, SketchError};
-use crate::paper_text::{MAX_PAPER_TEXT_CHARS, PaperLines, measure};
-use crate::text::{LINE_SPACING_RANGE, TextAlign, TextStyle, check_height};
+use crate::paper_text::{MAX_PAPER_TEXT_CHARS, PaperLines, measure, measure_beside};
+use crate::text::{Beside, LINE_SPACING_RANGE, TextAlign, TextStyle, check_height};
 
 /// Most paragraphs one rich text holds.
 pub const MAX_RICH_PARAGRAPHS: usize = 256;
@@ -288,6 +292,9 @@ pub struct PaperRichLines {
     /// Each line's text (without a list's marker) and its width with the marker and indent (mm), top
     /// to bottom.
     pub lines: Vec<(String, f64)>,
+    /// The left and right of the box its paragraphs line up in, along from the anchor (mm), when one
+    /// has an alignment that isn't the text's own; else its lines say where it reaches.
+    pub span: Option<(f64, f64)>,
     shape: Shape,
 }
 
@@ -397,11 +404,11 @@ fn lay(
     }
     if rich.is_unstyled() {
         let lines = measure(dirs, &rich.text(), family, language, height, wrap, base, wait)?;
-        return Ok(PaperRichLines { lines: lines.lines.clone(), shape: Shape::Plain(lines) });
+        return Ok(PaperRichLines { lines: lines.lines.clone(), span: None, shape: Shape::Plain(lines) });
     }
-    let mut pieces: HashMap<(String, StyleKey), Measured> = HashMap::new();
-    let mut measure_piece = |text: &str, style: &RunStyle| -> Result<Measured> {
-        let key = (text.to_string(), StyleKey::of(style));
+    let mut pieces: HashMap<(String, StyleKey, Beside), Measured> = HashMap::new();
+    let mut measure_piece = |text: &str, style: &RunStyle, beside: Beside| -> Result<Measured> {
+        let key = (text.to_string(), StyleKey::of(style), beside);
         if let Some(found) = pieces.get(&key) {
             return Ok(found.clone());
         }
@@ -414,7 +421,7 @@ fn lay(
             reverse: false,
             ..base.clone()
         };
-        let measured = measure(dirs, text, family, language, size, None, &piece_style, wait).map_err(|e| match e {
+        let measured = measure_beside(dirs, text, family, language, size, None, &piece_style, wait, &key.2).map_err(|e| match e {
             SketchError::Invalid(why) => SketchError::Invalid(format!("“{text}”: {why}")),
             other => other,
         })?;
@@ -422,10 +429,7 @@ fn lay(
         Ok(measured)
     };
     let width_of = |m: &Measured| m.lines.first().map_or(0.0, |(_, w)| *w);
-    let mut out_lines = Vec::new();
-    let mut runs: Vec<((f64, f64), TextRun)> = Vec::new();
-    let mut strokes = Vec::new();
-    let mut fonts: BTreeMap<[u8; 32], Font> = BTreeMap::new();
+    let mut rows: Vec<Row> = Vec::new();
     let mut down: Option<f64> = None;
     let mut number = 0usize;
     let mut previous: Option<(List, u8)> = None;
@@ -434,7 +438,13 @@ fn lay(
         // The style of each byte of the paragraph's text.
         let text: String = paragraph.runs.iter().map(|r| r.content.as_str()).collect();
         let styles: Vec<&RunStyle> = paragraph.runs.iter().flat_map(|r| std::iter::repeat_n(&r.style, r.content.len())).collect();
-        let align = paragraph.align.unwrap_or(base.align);
+        let rtl = reads_right_to_left(&text);
+        // A right-to-left list with no alignment of its own lines up at its markers, on the right.
+        let align = match paragraph.align {
+            Some(own) => own,
+            None if rtl && paragraph.list != List::None && base.align == TextAlign::Left => TextAlign::Right,
+            None => base.align,
+        };
         number = match (paragraph.list, previous) {
             (List::Number | List::Letter, Some((list, indent))) if list == paragraph.list && indent == paragraph.indent => number + 1,
             (List::Number | List::Letter, _) => 1,
@@ -449,19 +459,40 @@ fn lay(
             List::Number => Some(format!("{number}.")),
             List::Letter => Some(format!("{}.", letters(number))),
         };
-        // The pieces of a line: each longest stretch of it in one style, measured.
+        // The pieces of a line from its left to its right, measured: each the longest stretch of it in
+        // one style and one direction.
         let mut line_pieces = |line: &Line| -> Result<Vec<(RunStyle, Measured)>> {
-            let mut out: Vec<(RunStyle, Measured)> = Vec::new();
-            let mut start = 0;
             let style_at = |i: usize| line.source.get(i).and_then(|s| styles.get(*s)).copied().unwrap_or(&plain_style);
-            for (i, _) in line.text.char_indices().skip(1).chain(std::iter::once((line.text.len(), ' '))) {
-                if i < line.text.len() && style_at(i) == style_at(start) {
-                    continue;
+            let mut stretches: Vec<(std::ops::Range<usize>, RunStyle)> = Vec::new();
+            let mut before = None;
+            for (i, ch) in line.text.char_indices() {
+                let end = i + ch.len_utf8();
+                match stretches.last_mut() {
+                    Some((range, style)) if one_letter(before, ch) || *style == *style_at(i) => range.end = end,
+                    _ => stretches.push((i..end, *style_at(i))),
                 }
-                let style = *style_at(start);
-                let piece = line.text.get(start..i).ok_or_else(|| SketchError::Invalid("a piece is outside its line".into()))?;
-                out.push((style, measure_piece(piece, &style)?));
-                start = i;
+                before = Some(ch);
+            }
+            if let [(_, style)] = stretches.as_slice() {
+                return Ok(vec![(*style, measure_piece(&line.text, style, Beside::default())?)]);
+            }
+            let mut out = Vec::new();
+            for (run, rtl) in in_display_order(&line.text) {
+                let within = |(range, style): &(std::ops::Range<usize>, RunStyle)| {
+                    let (start, end) = (range.start.max(run.start), range.end.min(run.end));
+                    (start < end).then_some((start..end, *style))
+                };
+                let mut here: Vec<(std::ops::Range<usize>, RunStyle)> = stretches.iter().filter_map(within).collect();
+                if rtl {
+                    here.reverse();
+                }
+                for (range, style) in here {
+                    let part = |range: std::ops::Range<usize>| {
+                        line.text.get(range).ok_or_else(|| SketchError::Invalid("a piece is outside its line".into()))
+                    };
+                    let beside = Beside { before: part(0..range.start)?.into(), after: part(range.end..line.text.len())?.into(), rtl: Some(rtl) };
+                    out.push((style, measure_piece(part(range)?, &style, beside)?));
+                }
             }
             Ok(out)
         };
@@ -508,7 +539,7 @@ fn lay(
         }
         for (row, (line, pieces)) in lines.iter().enumerate() {
             // An empty line still takes the text's own pitch.
-            let own_pitch = measure_piece("", &plain_style)?.pitch;
+            let own_pitch = measure_piece("", &plain_style, Beside::default())?.pitch;
             let pitch = pieces.iter().map(|(_, m)| m.pitch).fold(own_pitch, f64::max) * paragraph.line_spacing;
             let here = match down {
                 None => 0.0,
@@ -516,37 +547,109 @@ fn lay(
             };
             down = Some(here);
             let width = line_width(pieces);
-            let start = align.start(text_start + width);
-            out_lines.push((line.text.clone(), text_start + width));
-            if row == 0
-                && let Some(marker) = &marker
-            {
-                let measured = measure_piece(marker, &plain_style)?;
-                place(&measured, (start + lead, here), None, &mut runs, &mut fonts);
-            }
-            let mut along = start + text_start;
-            for (style, measured) in pieces {
-                let size = run_size(style, height);
-                let normal = style.size_mm.unwrap_or(height);
-                let shift = match style.baseline {
-                    Baseline::Normal => 0.0,
-                    Baseline::Super => -SUPER_RISE_CAPS * normal,
-                    Baseline::Sub => SUB_DROP_CAPS * normal,
-                };
-                let piece_down = here + shift;
-                place(measured, (along, piece_down), style.colour, &mut runs, &mut fonts);
-                let piece_width = width_of(measured);
-                for (on, rise) in [(style.underline, -UNDERLINE_DROP_CAPS), (style.strike, STRIKE_RISE_CAPS)] {
-                    if on && piece_width > 0.0 {
-                        let y = piece_down - rise * size;
-                        strokes.push(Stroke { from: (along, y), to: (along + piece_width, y), width: STROKE_CAPS * size, colour: style.colour });
-                    }
-                }
-                along += piece_width;
-            }
+            let marker = match &marker {
+                Some(marker) if row == 0 => Some(measure_piece(marker, &plain_style, Beside::default())?),
+                _ => None,
+            };
+            rows.push(Row {
+                text: line.text.clone(),
+                width: text_start + width,
+                lead,
+                text_start,
+                rtl,
+                align,
+                down: here,
+                marker,
+                pieces: pieces.clone(),
+            });
         }
     }
-    Ok(PaperRichLines { lines: out_lines, shape: Shape::Styled { runs, fonts: fonts.into_values().collect(), strokes } })
+    // The box the paragraphs line up in, from its left: as wide as the wrap, or as the widest line.
+    let widest = rows.iter().map(|row| row.width).fold(0.0, f64::max);
+    let box_width = wrap.map_or(widest, |wrap| wrap.max(widest));
+    let left = base.align.start(box_width);
+    let mut runs: Vec<((f64, f64), TextRun)> = Vec::new();
+    let mut strokes = Vec::new();
+    let mut fonts: BTreeMap<[u8; 32], Font> = BTreeMap::new();
+    for row in &rows {
+        let start = match row.align {
+            TextAlign::Left => left,
+            TextAlign::Center => left + (box_width - row.width) / 2.0,
+            TextAlign::Right => left + (box_width - row.width),
+        };
+        if let Some(marker) = &row.marker {
+            // Beside its text on the side the paragraph starts at.
+            let at = if row.rtl { start + row.width - row.lead - width_of(marker) } else { start + row.lead };
+            place(marker, (at, row.down), None, &mut runs, &mut fonts);
+        }
+        let mut along = if row.rtl { start } else { start + row.text_start };
+        for (style, measured) in &row.pieces {
+            let size = run_size(style, height);
+            let normal = style.size_mm.unwrap_or(height);
+            let shift = match style.baseline {
+                Baseline::Normal => 0.0,
+                Baseline::Super => -SUPER_RISE_CAPS * normal,
+                Baseline::Sub => SUB_DROP_CAPS * normal,
+            };
+            let piece_down = row.down + shift;
+            place(measured, (along, piece_down), style.colour, &mut runs, &mut fonts);
+            let piece_width = width_of(measured);
+            for (on, rise) in [(style.underline, -UNDERLINE_DROP_CAPS), (style.strike, STRIKE_RISE_CAPS)] {
+                if on && piece_width > 0.0 {
+                    let y = piece_down - rise * size;
+                    strokes.push(Stroke { from: (along, y), to: (along + piece_width, y), width: STROKE_CAPS * size, colour: style.colour });
+                }
+            }
+            along += piece_width;
+        }
+    }
+    let span = rows.iter().any(|row| row.align != base.align).then_some((left, left + box_width));
+    let lines = rows.into_iter().map(|row| (row.text, row.width)).collect();
+    Ok(PaperRichLines { lines, span, shape: Shape::Styled { runs, fonts: fonts.into_values().collect(), strokes } })
+}
+
+/// One line of a styled text, measured and not yet placed.
+struct Row {
+    text: String,
+    /// With its marker's room and its indent (mm).
+    width: f64,
+    /// Its indent, and where its text starts past the indent and the marker's room (mm).
+    lead: f64,
+    text_start: f64,
+    rtl: bool,
+    align: TextAlign,
+    /// Its baseline, down from the first line's (mm).
+    down: f64,
+    marker: Option<Measured>,
+    pieces: Vec<(RunStyle, Measured)>,
+}
+
+/// Whether a paragraph saying `text` reads right to left: by its first letter, as plain text does.
+fn reads_right_to_left(text: &str) -> bool {
+    use unicode_bidi::BidiClass::{AL, L, R};
+    text.chars().map(unicode_bidi::bidi_class).find(|class| matches!(class, L | R | AL)).is_some_and(|class| class != L)
+}
+
+/// The stretches of `line` in one direction, from its left to its right as it reads on paper, each with
+/// whether it reads right to left: the order plain text sets them in.
+fn in_display_order(line: &str) -> Vec<(std::ops::Range<usize>, bool)> {
+    let info = unicode_bidi::BidiInfo::new(line, None);
+    let runs = info.paragraphs.iter().flat_map(|paragraph| {
+        let (levels, runs) = info.visual_runs(paragraph, paragraph.range.clone());
+        runs.into_iter().map(move |run| (run.clone(), levels.get(run.start).is_some_and(|level| level.is_rtl())))
+    });
+    runs.collect()
+}
+
+/// Whether `ch`, after `before`, is part of the same letter on paper: a mark or a vowel sign on it, a
+/// joiner, or the consonant a virama binds to the one before it (क्ष). Such a letter is in one style.
+pub(crate) fn one_letter(before: Option<char>, ch: char) -> bool {
+    use unicode_general_category::GeneralCategory::{EnclosingMark, NonspacingMark, SpacingMark};
+    let joiner = |ch: char| matches!(ch, '\u{200c}' | '\u{200d}');
+    // The viramas of Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Telugu, Kannada and Malayalam.
+    let virama = |ch: char| matches!(u32::from(ch), 0x094d | 0x09cd | 0x0a4d | 0x0acd | 0x0b4d | 0x0c4d | 0x0ccd | 0x0d4d);
+    let mark = matches!(unicode_general_category::get_general_category(ch), EnclosingMark | NonspacingMark | SpacingMark);
+    before.is_some_and(|before| mark || joiner(ch) || ((virama(before) || before == '\u{200d}') && ch.is_alphabetic()))
 }
 
 /// A run's capital height: its own or the text's, smaller for a superscript or subscript.

@@ -7506,6 +7506,7 @@ dependencies = [
  "thiserror 2.0.21",
  "ttf-parser",
  "unicode-bidi",
+ "unicode-general-category",
  "winreg",
 ]
 
