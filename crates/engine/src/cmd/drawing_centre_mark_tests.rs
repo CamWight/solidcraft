@@ -1089,6 +1089,40 @@ fn a_sets_points_on_centre_annotations_are_found_and_placed() {
     assert_eq!(left.iter().map(|(found, at)| (*found, at.is_some())).collect::<Vec<_>>(), [(false, false), (true, true), (true, true)], "{left:?}");
 }
 
+/// A set that has lost a point takes no other lost one (#33833), as a target or as its origin: a centre
+/// mark whose hole is gone is refused with the reason, and nothing changes. A point still there is added,
+/// and with the lost target out the set reads again.
+#[test]
+fn a_lost_set_takes_no_other_lost_point() {
+    let (mut s, view, rims) = plate(&bolt_circle(4, 0.0));
+    let on_view = ids::encode(view);
+    let marks = [rims[0], rims[1]]
+        .map(|rim| run(&mut s, ADD, json!({"view": on_view, "edge": {"body": "Plate", "index": rim}, "overshoot_mm": 2.0}))["mark"].clone());
+    let centre = |rim: usize| json!({"centre": {"body": "Plate", "index": rim}});
+    let targets = json!([{"mark": marks[0]}, centre(rims[2]), centre(rims[3])]);
+    let kind = json!({"ordinate": {"origin": [0, 0, 0], "targets": targets, "direction": "horizontal"}});
+    let set = run(&mut s, DIMENSION_ADD, json!({"view": on_view, "kind": kind}))["dimension"].clone();
+    let drawing = ids::encode(s.open_drawing.unwrap());
+    run(&mut s, "drawing.close", json!({}));
+    for hole in ["Hole 1", "Hole 2"] {
+        run(&mut s, "timeline.delete", json!({"feature": hole}));
+    }
+    run(&mut s, "drawing.open", json!({"drawing": drawing}));
+    let read = |s: &mut Session| run(s, DIMENSION_INSPECT, json!({"dimension": set}));
+    assert_eq!(read(&mut s)["status"], "lost");
+
+    let gone = json!({"mark": marks[1]});
+    for change in [json!({"targets": {"add": [gone]}}), json!({"targets": {"add": [[100, 0, 0], gone]}}), json!({"origin": gone})] {
+        refused_without_change(&mut s, DIMENSION_EDIT, json!({"dimension": set, "set": change}), "no longer exists");
+    }
+    run(&mut s, DIMENSION_EDIT, json!({"dimension": set, "set": {"targets": {"add": [[100, 0, 0]]}}}));
+    assert_eq!(read(&mut s)["status"], "lost", "its own lost target is still there");
+    run(&mut s, DIMENSION_EDIT, json!({"dimension": set, "set": {"targets": {"remove": [0]}}}));
+    let mended = read(&mut s);
+    let texts: Vec<_> = mended["members"].as_array().unwrap().iter().filter_map(|m| m["text"].as_str()).collect();
+    assert_eq!((mended["status"].as_str(), texts), (Some("ok"), vec!["20.00", "50.00", "100.00"]), "{mended}");
+}
+
 /// A note's leader can end on a centre annotation of its view (#32487): its anchor on a centre mark
 /// ends on the hole's centre, a branch on a centre line on the line's middle and one on a line's own
 /// end there, each saved by id. An overshoot edit leaves them where they are; a model edit that moves

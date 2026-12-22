@@ -1380,6 +1380,22 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(why) = refused {
                 return Err(bad(EDIT, why.clone()));
             }
+            // A set lost before is lost after too, whatever it is given: the points this edit gives it are
+            // read without its own, so one that is lost itself is refused, as a sound set refuses it.
+            let mut given: Vec<ModelPoint> = match (&set.origin, &set.targets) {
+                (Some(OriginSet::Point(_)), _) => origin.iter().cloned().collect(),
+                (None, Some(set)) => targets.iter().flatten().rev().take(set.add.len()).cloned().collect(),
+                _ => Vec::new(),
+            };
+            if matches!(was.status, Status::Lost(..))
+                && let Some(first) = given.pop()
+            {
+                let mut alone = Drawing::clone(&staged);
+                change(&mut alone, id, set, Members { origin: Some(first), targets: Some(given) }, None, tolerance.clone())?;
+                if let Status::Lost(why, _) = read(&alone)?.status {
+                    return Err(bad(EDIT, why));
+                }
+            }
             // The numbers of an ordinate set along a direction keep their signs: one of its targets may
             // go last for it.
             if let DimensionKind::Ordinate { direction, targets: kept, .. } = &dimension.kind
