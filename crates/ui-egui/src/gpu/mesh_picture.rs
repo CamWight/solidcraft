@@ -149,6 +149,7 @@ impl MeshPictures {
         }
         #[cfg(test)]
         self.asks.fetch_add(1, Ordering::Relaxed);
+        let measured_from = std::time::Instant::now();
         let picture = if self.has_room(asked) { self.texture(size, old.filter(|kept| self.owns(kept))) } else { None };
         let Some(picture) = picture else {
             self.refused(size);
@@ -178,6 +179,7 @@ impl MeshPictures {
         for (held, asked) in self.held.iter().zip(asked) {
             held.fetch_max(asked, Ordering::Relaxed);
         }
+        egui_wgpu::first_sheet_log("P", &format!("{} {}x{}", measured_from.elapsed().as_micros(), size[0], size[1]));
         Some(picture)
     }
 

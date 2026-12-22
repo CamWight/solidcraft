@@ -24,6 +24,21 @@ mod renderer;
 mod setup;
 
 pub use renderer::*;
+
+/// Measuring only (#32725), never merged: writes `line` to the file SC_FIRST_SHEET_LOG names.
+#[doc(hidden)]
+pub fn first_sheet_log(kind: &str, line: &str) {
+    use std::io::Write as _;
+    static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os("SC_FIRST_SHEET_LOG")?;
+        std::fs::File::create(path).ok().map(std::sync::Mutex::new)
+    });
+    if let Some(Ok(mut file)) = file.as_ref().map(|file| file.lock()) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
+        let _ = writeln!(file, "{kind} {now} {line}");
+    }
+}
 pub use setup::{
     EguiDisplayHandle, NativeAdapterSelectorMethod, WgpuSetup, WgpuSetupCreateNew,
     WgpuSetupExisting,
