@@ -207,6 +207,23 @@ fn a_new_sheet_takes_the_scale_of_the_sheet_it_follows() {
     assert_eq!(scales, [Some("1:5".into()), Some("1:5".into()), Some("2:1".into()), None]);
 }
 
+/// A new sheet has nothing typed over its title block, plain, Japanese or styled, whatever the sheet it
+/// follows has: only what it is given.
+#[test]
+fn a_new_sheet_copies_nothing_typed_over_the_title_block() {
+    let mut s = drawing_session();
+    let styled = json!([{"runs": [{"content": {"text": "PUMP"}, "style": {"underline": true}}]}]);
+    let cells = json!({"title": styled, "department": "面取り", "legal_owner": "ACME"});
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": "built-in", "title_block_overrides": cells}));
+    run(&mut s, "drawing.sheet.add", json!({}));
+    run(&mut s, "drawing.sheet.add", json!({"title_block_overrides": {"title": "BASE"}}));
+    let typed: Vec<_> =
+        sheets(&s).iter().map(|sheet| (sheet.title_block_overrides.len(), sheet.title_block_content.len(), sheet.title_block_breaks.len())).collect();
+    // The first sheet may have its template's own text as well.
+    assert!(typed[0].0 >= 2 && (typed[0].1, typed[0].2) == (1, 1), "{typed:?}");
+    assert_eq!(typed[1..], [(0, 0, 0), (1, 0, 0)]);
+}
+
 /// A new sheet takes the line group of the sheet it follows, unless told another or none.
 #[test]
 fn a_new_sheet_takes_the_line_group_of_the_sheet_it_follows() {

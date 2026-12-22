@@ -533,8 +533,8 @@ fn a_box_narrower_than_the_ellipsis_draws_nothing_and_notes_it() {
     };
     let value_box = Aabb2 { min: Vec2::new(10.0, 10.0), max: Vec2::new(10.2, 14.0) };
     let mut notes = Vec::new();
-    let (lines, _) = value_lines(text, value_box, &fonts, "WWWWW", &mut notes).unwrap();
-    assert!(lines.lines.iter().all(|(t, _)| t.is_empty()), "{:?}", lines.lines);
+    let (lines, _) = value_lines(text, value_box, &fonts, Says::Plain("WWWWW"), LineBreaks::AtSpaces, &mut notes).unwrap();
+    assert!(lines.widths().iter().all(|(t, _)| t.is_empty()), "{:?}", lines.widths());
     assert!(notes.contains(&Note::Fit(Warning::Width)) && notes.contains(&Note::Fit(Warning::Clipped)), "{notes:?}");
 }
 
@@ -792,6 +792,41 @@ fn a_styled_value_too_wide_shrinks_as_a_whole_then_clips() {
     assert_eq!(notes(&mut s, "title"), json!([{"fit": "width"}, {"fit": "clipped"}]));
     let clipped = runs(&s, sheet).into_iter().find(|r| r.text.ends_with("W...")).unwrap();
     assert!(end(&clipped) <= boxed.max.x + 1e-6 && clipped.ink.is_none());
+}
+
+/// Japanese typed over a cell now breaks between its characters to the cell's width. The same text in a
+/// drawing saved before it could keeps the one line it had, through an edit of another cell, until its own
+/// text is edited (#19010). Only on a computer with a font for Japanese.
+#[test]
+fn japanese_typed_over_a_cell_breaks_in_it_and_an_older_cells_line_stays() {
+    let words = "すべての角を面取りすることバリなきこと".repeat(3);
+    if paper_lines(&words, None, "en", 2.5, None, &TextStyle::default()).is_err() {
+        return;
+    }
+    let (mut s, sheet) = drawing();
+    let boxed = placed(&s, "general_tolerances").value_box;
+    let set = |s: &Session| -> Vec<TextRun> { runs(s, sheet).into_iter().filter(|r| boxed.inflated(1e-6).contains(r.origin)).collect() };
+    let rows = |s: &Session| {
+        let mut downs: Vec<f64> = set(s).iter().map(|r| r.origin.y).collect();
+        downs.sort_by(f64::total_cmp);
+        downs.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        downs.len()
+    };
+    typed(&mut s, json!({"general_tolerances": words}));
+    assert!(rows(&s) > 1, "{:?}", set(&s));
+    // As a drawing saved before has it.
+    s.edit_drawing("drawing.sheet.set", |d| {
+        std::sync::Arc::make_mut(&mut d.sheets[0]).title_block_breaks.clear();
+        Ok(())
+    })
+    .unwrap();
+    let before = set(&s);
+    assert_eq!(rows(&s), 1, "one line, as it was: {before:?}");
+    typed(&mut s, json!({"title": "PUMP"}));
+    typed(&mut s, json!({"general_tolerances": words}));
+    assert_eq!(set(&s), before, "an edit of another cell, and the same text again, change nothing");
+    typed(&mut s, json!({"general_tolerances": format!("{words}。")}));
+    assert!(rows(&s) > 1, "{:?}", set(&s));
 }
 
 /// A paragraph with an alignment of its own lines up in the cell, not at the cell's own side.

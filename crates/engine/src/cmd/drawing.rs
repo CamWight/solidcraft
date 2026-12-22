@@ -204,8 +204,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if request.omit_first_sheet_title_block {
             sheet.title_block = None;
-            sheet.title_block_overrides.clear();
-            sheet.title_block_content.clear();
+            sheet.clear_typed();
         }
     }
     if let Some(language) = request.language {

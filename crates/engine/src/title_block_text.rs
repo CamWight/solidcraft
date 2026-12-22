@@ -45,6 +45,9 @@ pub struct CellText {
     /// Its text with its styles, when what is typed over it has any or reads a field: `text` is what
     /// that says.
     pub styled: Option<Rich<String>>,
+    /// Where its plain text may break ([`solidcraft_doc::drawing::Sheet::line_breaks`]); styled text always
+    /// breaks inside Japanese and Chinese text too.
+    pub breaks: LineBreaks,
     /// The cell's own value, when text typed over it is shown instead.
     pub replaced: Option<String>,
 }
@@ -121,13 +124,15 @@ pub fn shown_with(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize, mut 
             match sheet.typed(&name) {
                 Some(Typed::Text(typed)) => {
                     let shows = Content(vec![Part::Text(typed.into())]);
-                    each(CellText { name, text: typed.into(), styled: None, replaced: Some(value) }, &shows, values);
+                    let breaks = sheet.line_breaks(&name);
+                    each(CellText { name, text: typed.into(), styled: None, breaks, replaced: Some(value) }, &shows, values);
                 }
                 Some(Typed::Content(typed)) => {
                     let said = typed.said(typed.reads().iter().map(|content| values.text(content)).collect());
-                    each(CellText { name, text: said.text(), styled: Some(said), replaced: Some(value) }, &typed.joined(), values);
+                    let text = said.text();
+                    each(CellText { name, text, styled: Some(said), breaks: LineBreaks::ByScript, replaced: Some(value) }, &typed.joined(), values);
                 }
-                None => each(CellText { name, text: value, styled: None, replaced: None }, content, values),
+                None => each(CellText { name, text: value, styled: None, breaks: LineBreaks::AtSpaces, replaced: None }, content, values),
             }
         });
     }
@@ -383,7 +388,7 @@ pub fn lay(block: &TitleBlock, layout: &TitleBlockLayout, fonts: &PaperFonts, sh
         let value = match (&cell.kind, shown.iter().find(|shown| shown.name == cell.name)) {
             (CellKind::Text(text), Some(value)) => {
                 let says = value.styled.as_ref().map_or(Says::Plain(&value.text), Says::Styled);
-                Some(value_lines(text, placed.value_box, fonts, says, &mut notes))
+                Some(value_lines(text, placed.value_box, fonts, says, value.breaks, &mut notes))
             }
             _ => None,
         };
@@ -501,15 +506,23 @@ impl Says<'_> {
 /// they fit the box ([`broken_to_fit`]); otherwise it is clipped to the box with [`ELLIPSIS`], so
 /// no ink reaches past the box (its first baseline stays where the cell's own size puts it). A
 /// value set smaller or clipped is added to `notes` as [`Warning::Width`], and a clipped one as
-/// [`Warning::Clipped`] too. What else doesn't fit is added to `notes`.
-fn value_lines(text: &TextCell, value_box: Aabb2, fonts: &PaperFonts, value: Says, notes: &mut Vec<Note>) -> Result<(CellLines, Vec2), SketchError> {
+/// [`Warning::Clipped`] too. What else doesn't fit is added to `notes`. A plain value's lines break as
+/// `breaks` says.
+fn value_lines(
+    text: &TextCell,
+    value_box: Aabb2,
+    fonts: &PaperFonts,
+    value: Says,
+    breaks: LineBreaks,
+    notes: &mut Vec<Note>,
+) -> Result<(CellLines, Vec2), SketchError> {
     let width = value_box.size().x;
     let align = match text.align {
         HAlign::Left => TextAlign::Left,
         HAlign::Centre => TextAlign::Center,
         HAlign::Right => TextAlign::Right,
     };
-    let style = TextStyle { align, ..TextStyle::default() };
+    let style = TextStyle { align, breaks, ..TextStyle::default() };
     let wrap = text.fit.wrap.then_some(width);
     let mut cap = text.cap_mm;
     let mut lines = value.lines(fonts, cap, cap, wrap, width, &style)?;

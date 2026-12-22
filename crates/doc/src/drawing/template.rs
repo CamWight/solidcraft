@@ -235,6 +235,7 @@ pub fn from_drawing(drawing: &Drawing) -> Result<Drawing> {
         };
         sheet.title_block_overrides.retain(|name, _| !shows_a_field(name));
         sheet.title_block_content.retain(|name, _| !shows_a_field(name));
+        sheet.title_block_breaks.retain(|name| !shows_a_field(name));
     }
     check(&template)?;
     Ok(template)

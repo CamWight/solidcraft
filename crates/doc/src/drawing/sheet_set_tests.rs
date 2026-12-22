@@ -24,6 +24,7 @@ fn drawing(names: &[&str]) -> Drawing {
             title_block: None,
             title_block_overrides: Default::default(),
             title_block_content: Default::default(),
+            title_block_breaks: Default::default(),
             dpi: DEFAULT_DPI,
             documents: None,
             excluded: Excluded::default(),

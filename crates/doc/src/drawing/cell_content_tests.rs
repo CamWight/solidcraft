@@ -127,6 +127,71 @@ fn a_newer_releases_cell_is_kept_and_the_sheet_opens() {
     assert!(again[FIELD].as_array().unwrap().contains(&held), "written back as it came: {}", again[FIELD]);
 }
 
+/// Japanese, which has no spaces between its words.
+const JAPANESE: &str = "すべての角を面取りすること";
+
+/// Plain Japanese or Chinese text typed over a cell also breaks between its characters, which saves beside the
+/// sheets with the text it is for; other text saves nothing more, and says so of nothing.
+#[test]
+fn typed_text_breaks_by_its_script_and_saves_that_beside_the_sheets() {
+    let d = drawing(&[("material", plain(JAPANESE)), ("title", plain("PUMP BODY"))]);
+    assert_eq!(d.sheets[0].line_breaks("material"), LineBreaks::ByScript);
+    assert_eq!(d.sheets[0].line_breaks("title"), LineBreaks::AtSpaces, "no such character: nothing to save");
+    let saved = record(&d);
+    assert_eq!(saved["sheets"][0]["title_block_overrides"], json!({"material": JAPANESE, "title": "PUMP BODY"}), "the text saves as it did");
+    assert!(saved["sheets"][0].get(BREAKS).is_none(), "a sheet an older release must read says nothing of it");
+    assert_eq!(saved[BREAKS], json!([{"sheet": saved["sheets"][0]["id"], "cell": "material", "text": JAPANESE}]));
+    let json = d.to_json().unwrap();
+    for read in [Drawing::from_json(&json).unwrap(), Drawing::from_value(saved).unwrap()] {
+        assert_eq!(read, d);
+        assert_eq!(read.to_json().unwrap(), json);
+    }
+    assert!(!drawing(&[("title", plain("PUMP BODY"))]).to_json().unwrap().contains(BREAKS));
+}
+
+/// Text saved before it could break so keeps its breaks at spaces, and the same bytes, until it is edited:
+/// the same text typed again is no edit. Text an older release typed since breaks at spaces too.
+#[test]
+fn text_saved_before_keeps_its_breaks_until_it_is_edited() {
+    let mut old = record(&drawing(&[("material", plain(JAPANESE))]));
+    old.as_object_mut().unwrap().remove(BREAKS);
+    let mut d = Drawing::from_value(old.clone()).unwrap();
+    assert_eq!(d.sheets[0].line_breaks("material"), LineBreaks::AtSpaces);
+    assert_eq!(record(&d), old, "nothing is added to it");
+    let sheet = Arc::make_mut(&mut d.sheets[0]);
+    sheet.type_text("title", "PUMP".into());
+    sheet.type_text("material", JAPANESE.into());
+    assert_eq!(sheet.line_breaks("material"), LineBreaks::AtSpaces, "the text it had is no edit");
+    sheet.type_text("material", format!("{JAPANESE}。"));
+    assert_eq!(sheet.line_breaks("material"), LineBreaks::ByScript);
+    // An older release keeps the list and types another text over the cell.
+    let mut typed = record(&d);
+    typed["sheets"][0]["title_block_overrides"]["material"] = json!("材料は鋼板");
+    let read = Drawing::from_value(typed).unwrap();
+    assert_eq!(read.sheets[0].typed("material"), Some(Typed::Text("材料は鋼板")));
+    assert_eq!(read.sheets[0].line_breaks("material"), LineBreaks::AtSpaces, "the list is of another text");
+}
+
+/// What a cell's text breaks by goes with its text: with styled content, the block's own content or a block
+/// without the cell in its place, nothing is left.
+#[test]
+fn a_cells_breaks_go_with_its_text() {
+    let changes: [fn(&mut Sheet); 5] = [
+        |sheet| sheet.type_over("material", None),
+        |sheet| sheet.type_over("material", Some(bold())),
+        |sheet| sheet.type_over("material", Some(plain("Oak"))),
+        Sheet::clear_typed,
+        |sheet| drop(sheet.set_title_block(None)),
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        let mut d = drawing(&[("material", plain(JAPANESE))]);
+        let sheet = Arc::make_mut(&mut d.sheets[0]);
+        change(sheet);
+        assert!(sheet.title_block_breaks.is_empty(), "change {at}");
+        assert!(!d.to_json().unwrap().contains(BREAKS), "change {at}");
+    }
+}
+
 /// Each broken rule is refused, naming the cell.
 #[test]
 fn a_styled_cell_that_breaks_a_rule_is_refused() {

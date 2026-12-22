@@ -343,6 +343,8 @@ const RECORD_FIELDS: &[&str] = &[
     "logo_cells",
     // Where styled title block cells are kept beside their sheets (`cell_content::set_aside`).
     "title_block_content",
+    // Which cells' plain text breaks inside Japanese and Chinese text (`cell_content::set_aside`).
+    "title_block_breaks",
 ];
 
 /// A design the drawing draws: the design the drawing is in (no `path`), or another design file.
@@ -401,6 +403,11 @@ pub struct Sheet {
     /// in one of the two ([`Sheet::type_over`]). A file keeps it beside the sheets ([`cell_content`]).
     #[serde(default, skip_serializing_if = "cell_content::none")]
     pub title_block_content: BTreeMap<String, RichContent>,
+    /// The cells whose typed plain text also breaks inside Japanese and Chinese text
+    /// ([`Sheet::line_breaks`]): text typed before it could has none, and prints as it did. A file keeps
+    /// them beside the sheets too.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub title_block_breaks: BTreeSet<String>,
     /// The resolution its pictures (its shaded views) are rendered at, in dots per inch.
     #[serde(default = "default_dpi")]
     pub dpi: f64,
@@ -495,6 +502,7 @@ impl Sheet {
         lost.sort();
         self.title_block_overrides.retain(|name, _| kept(name));
         self.title_block_content.retain(|name, _| kept(name));
+        self.title_block_breaks.retain(kept);
         self.title_block = block;
         lost
     }
@@ -663,6 +671,7 @@ impl Drawing {
             title_block: None,
             title_block_overrides: BTreeMap::new(),
             title_block_content: BTreeMap::new(),
+            title_block_breaks: BTreeSet::new(),
             dpi: DEFAULT_DPI,
             scale: None,
             documents: None,
@@ -1665,6 +1674,8 @@ struct DrawingWire<'a> {
     logo_cells: Option<&'a serde_json::value::RawValue>,
     #[serde(borrow, default, deserialize_with = "deserialize_present_raw")]
     title_block_content: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow, default, deserialize_with = "deserialize_present_raw")]
+    title_block_breaks: Option<&'a serde_json::value::RawValue>,
 }
 
 impl DrawingWire<'_> {
@@ -1712,7 +1723,7 @@ impl DrawingWire<'_> {
             load_warnings: Vec::new(),
         };
         image::take_back_typed(&mut d, self.images, self.sheet_images, self.image_files, self.placed_images, self.logo_cells).map_err(damaged)?;
-        cell_content::Taken::from_raw(self.title_block_content)?.put_back(&mut d);
+        cell_content::Taken::from_raw(self.title_block_content, self.title_block_breaks)?.put_back(&mut d);
         Ok(d)
     }
 }

@@ -239,6 +239,13 @@ impl NewerDrawing {
             super::MAX_SHEETS * solidcraft_geom::title_block::MAX_CELLS,
             |cell: cell_content::SavedCell| [Some(cell.sheet), None],
         )?;
+        plan.read(
+            value,
+            cell_content::BREAKS,
+            "title block cell's line breaks",
+            super::MAX_SHEETS * solidcraft_geom::title_block::MAX_CELLS,
+            |cell: cell_content::SavedBreaks| [Some(cell.sheet), None],
+        )?;
         plan.read(value, "/revisions/rows", "revision row", revision::MAX_ROWS, |row: RevisionRow| [row.sheet, None])?;
         plan.read(value, "/revisions/issued", "issued revision", revision::MAX_ISSUED, |row: RevisionRow| [row.sheet, None])?;
         plan.read(value, "/revisions/tags", "revision tag", revision::MAX_ISSUED, |tag: Tag| {
@@ -410,6 +417,7 @@ fn editable_count(d: &Drawing, path: &str) -> usize {
         image::PLACED => d.sheet_images.len(),
         image::LOGOS => d.logos().count(),
         cell_content::FIELD => d.sheets.iter().map(|sheet| sheet.title_block_content.len()).sum(),
+        cell_content::BREAKS => d.sheets.iter().map(|sheet| sheet.title_block_breaks.len()).sum(),
         "/revisions/rows" => d.revisions.rows().len(),
         "/revisions/issued" => d.revisions.issued().len(),
         "/revisions/tags" => d.revisions.tags().len(),

@@ -626,6 +626,7 @@ fn the_views_rules_are_kept_on_reading() {
         title_block: None,
         title_block_overrides: std::collections::BTreeMap::new(),
         title_block_content: Default::default(),
+        title_block_breaks: Default::default(),
         dpi: 300.0,
         documents: None,
         excluded: Excluded::default(),
