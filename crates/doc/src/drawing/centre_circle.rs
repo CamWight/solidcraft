@@ -225,6 +225,11 @@ impl Drawing {
 
     pub(super) fn check_pitch_text(&self) -> Result<()> {
         let Some(text) = &self.pitch_text else { return Ok(()) };
+        // It starts every new pitch circle's dimension, and `{qty}` counts the holes of a Hole feature, which a
+        // pitch circle's dimension measures none of: each of them would be refused.
+        require(!super::dimension::text_shows_quantity(text), || {
+            "a pitch circle's text can't show `{qty}`: it counts a Hole feature's holes, and a pitch circle measures none".into()
+        })?;
         check_text(text, "the text of a new pitch circle dimension")
     }
 

@@ -802,6 +802,8 @@ fn a_pitch_circle_dimension_reads_its_diameter_as_a_pcd() {
     let refused = s.execute(DIMENSION_EDIT, &direction).unwrap_err().to_string();
     assert!(refused.contains("a pitch circle's dimension has only `diameter`"), "{refused}");
     assert!(s.execute("drawing.center_style.set", &json!({"pitch_text": "{count} PCD"})).is_err(), "a text a dimension can't show");
+    let why = s.execute("drawing.center_style.set", &json!({"pitch_text": "{qty}x {value} PCD"})).unwrap_err().to_string();
+    assert!(why.contains("can't show `{qty}`"), "the text itself is refused, not each dimension after it: {why}");
     assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "a refusal changes nothing");
 }
 
