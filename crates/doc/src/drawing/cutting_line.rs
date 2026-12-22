@@ -59,6 +59,15 @@ pub enum ArrowSide {
     Right,
 }
 
+impl ArrowSide {
+    fn other(self) -> ArrowSide {
+        match self {
+            ArrowSide::Left => ArrowSide::Right,
+            ArrowSide::Right => ArrowSide::Left,
+        }
+    }
+}
+
 /// A section view's cutting line, checked: only [`CuttingLine::new`] makes one, and reading one
 /// goes through it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,15 +203,20 @@ impl CuttingLine {
     /// its last leg through its turn, so that it still turns away from its arrows. Checked as a new
     /// line is.
     pub fn flipped(&self) -> Result<CuttingLine> {
-        let arrows = match self.arrows {
-            ArrowSide::Left => ArrowSide::Right,
-            ArrowSide::Right => ArrowSide::Left,
-        };
         let mut points = self.points.clone();
         if let (SectionKind::Half, [_, turn, end]) = (self.kind, points.as_mut_slice()) {
             *end = turned_quarters(*end, *turn, 2);
         }
-        CuttingLine::new(self.kind, points, arrows)
+        CuttingLine::new(self.kind, points, self.arrows.other())
+    }
+
+    /// The line through the same model points once the view it is drawn on, seen on `was`, is seen on
+    /// `now`, parallel to it. Its arrows still point the same way in the model, so they are on the
+    /// line's other side when `now` looks from behind. Checked as a new line is.
+    pub fn carried(&self, was: &Plane, now: &Plane) -> Result<CuttingLine> {
+        let points = self.points.iter().map(|p| now.to_local(was.to_world(*p))).collect();
+        let same_way = now.matches_oriented_face(now.origin, was.normal(), 0.0, 0.0);
+        CuttingLine::new(self.kind, points, if same_way { self.arrows } else { self.arrows.other() })
     }
 
     /// The line as a `kind` line, full or half (#32740): a full line turns at its middle, its second
