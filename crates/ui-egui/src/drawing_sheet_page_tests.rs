@@ -11557,6 +11557,65 @@ fn a_refused_cutting_line_drag_sends_nothing_and_says_why() {
     assert_eq!(said, crate::friendly_error("drawing.view.edit", "a half section's cutting line turns away from its arrows"));
 }
 
+/// While a drag would be refused, all of the reason shows on a plate within the part of the sheet no
+/// panel covers, with the pointer as far right as it goes: windows 1280 and 900 pixels wide, at 100%
+/// and 150%, in a long language and a right-to-left one (#32741).
+#[test]
+fn a_refused_drags_reason_stays_in_the_free_area_at_any_window_size_and_scale() {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let mut wrong = Vec::new();
+    for language in ["de", "ar"] {
+        for (width, height) in [(1280.0, 720.0), (900.0, 600.0)] {
+            for scale in [1.0_f32, 1.5] {
+                let case = format!("{language}, {width} px at {scale}");
+                let (mut h, _, section) = plate_section(half_line());
+                h.app.preferences.language = language.into();
+                h.screen_scale = Some(scale);
+                h.call("ui.resize", json!({"width": width / f64::from(scale), "height": height / f64::from(scale)}));
+                h.frames(6);
+                select_only(&mut h, section);
+                h.app.run("view.home", json!({})).unwrap();
+                settle(&mut h);
+                h.frames(4);
+                let canvas = h.app.viewport.rect.unwrap();
+                let free = free_area(&h.app, canvas);
+                let grip = || crate::scenario::handle_at("cut_end_0").unwrap_or_else(|| panic!("{case}: the end's grip"));
+                // In a small window a panel can lie over the line: the sheet is panned until the line shows.
+                if crate::shell::covered(&h.app, grip()) {
+                    let usable = crate::shell::host_usable_in(&h.app, Some(free)).unwrap();
+                    let pieces = usable.free.iter().map(|piece| crate::panel_runtime::egui_rect(*piece));
+                    let room = pieces.max_by(|a, b| a.area().total_cmp(&b.area())).unwrap();
+                    let page = &mut h.app.drawing_workspace.page;
+                    let there = OnScreen::of(&page.cam, canvas).paper(room.center());
+                    page.cam.target.x += 140.0 - there.x;
+                    page.cam.target.y += 180.0 - there.y;
+                    page.fitted_on = None;
+                    h.frames(4);
+                }
+                let from = grip();
+                assert!(!crate::shell::covered(&h.app, from), "{case}: the end's grip at {from:?} is under a panel");
+                // Past the line's first end, as far right on the sheet as shows and no panel covers.
+                let shows = |p: &Pos2| free.contains(*p) && !crate::shell::covered(&h.app, *p);
+                let to = (147..=415).rev().map(|x| Pos2::from(on_screen(f64::from(x), 180.0))).find(shows);
+                let to = to.unwrap_or_else(|| panic!("{case}: room on the sheet past the line's end"));
+                h.frame_with(vec![egui::Event::PointerMoved(from), button(from, true)]);
+                h.frame_with(vec![egui::Event::PointerMoved(from + egui::vec2(20.0, 0.0))]);
+                h.frame_with(vec![egui::Event::PointerMoved(to)]);
+                h.frames(2);
+                let plate = crate::scenario::rect_of("sheet:refused").unwrap_or_else(|| panic!("{case}: the reason shows, {from:?} to {to:?}"));
+                // Flush against a panel is clear of it.
+                let inner = plate.shrink(0.5);
+                let corners = [inner.left_top(), inner.right_top(), inner.left_bottom(), inner.right_bottom()];
+                if !free.expand(0.5).contains_rect(plate) || corners.iter().any(|corner| crate::shell::covered(&h.app, *corner)) {
+                    wrong.push(format!("{case}: {plate:?} in {free:?}, panels {:?}", crate::shell::covered_rects(&h.app)));
+                }
+                h.frame_with(vec![button(to, false)]);
+                settle(&mut h);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
 /// An end dropped on the other end, or a hair beside it, is refused at 100% and at 150% display scale
 /// (#32741): the line stays as it was, and its end can still be taken hold of and moved.
 #[test]

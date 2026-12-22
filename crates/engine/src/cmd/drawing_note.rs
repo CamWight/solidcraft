@@ -513,7 +513,7 @@ impl NoteDrag {
         narrow.set_line_breaks();
         let widest_word = SetNote::of(&narrow, &text, &laying.lettering).text_box(&narrow).ok_or_else(unset)?;
         // Up to the next step, so the word itself still fits.
-        let narrowest = in_steps(((widest_word.max.x - widest_word.min.x) / WRAP_STEP_MM - 1e-6).ceil());
+        let narrowest = in_steps((widest_word.size().x / WRAP_STEP_MM - 1e-6).ceil());
         let narrowest_mm = if narrowest.is_finite() { narrowest.clamp(*WRAP_MM.start(), *WRAP_MM.end()) } else { *WRAP_MM.start() };
         Ok(NoteDrag { note, text, laying, kept, narrowest_mm })
     }
@@ -522,7 +522,7 @@ impl NoteDrag {
     /// tenth of a millimetre, no narrower than its widest word (a field's words too) and in a note's
     /// own limits ([`WRAP_MM`]). None until the side has gone half a step, so a press alone sets no width.
     pub fn width_dragged(&self, out_mm: f64) -> Option<f64> {
-        let width = self.kept.max.x - self.kept.min.x + out_mm;
+        let width = self.kept.size().x + out_mm;
         (out_mm.abs() >= WRAP_STEP_MM * 0.5 && !width.is_nan())
             .then(|| in_steps((width / WRAP_STEP_MM).round()).clamp(self.narrowest_mm, *WRAP_MM.end()))
     }
@@ -541,8 +541,8 @@ impl NoteDrag {
         let mut text_box = set.text_box(&note).ok_or_else(|| bad(EDIT, "its text has no box on the sheet to resize"))?;
         let slip = match dragged {
             None => 0.0,
-            Some((NoteSide::Left, _)) => self.kept.max.x - text_box.max.x,
-            Some((NoteSide::Right, _)) => self.kept.min.x - text_box.min.x,
+            Some((NoteSide::Left, _)) => (self.kept.max - text_box.max).x,
+            Some((NoteSide::Right, _)) => (self.kept.min - text_box.min).x,
         };
         if slip.abs() > SLIP_MM {
             note.at[0] += slip;
