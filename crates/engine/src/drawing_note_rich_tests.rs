@@ -140,7 +140,14 @@ fn a_runs_colour_goes_with_its_words_and_their_lines() {
     scene.validate().unwrap();
     let saved = serde_json::to_string(&scene.groups[0]).unwrap();
     assert!(saved.contains("\"ink\":\"#c81010\""), "{saved}");
-    assert_eq!(serde_json::from_str::<Group>(&saved).unwrap(), scene.groups[0]);
+    // Read back, a run keeps its clusters only where they aren't one glyph a letter.
+    let mut drawn = scene.groups[0].clone();
+    for item in &mut drawn.items {
+        if let Item::Text(run) = item {
+            run.compact_clusters();
+        }
+    }
+    assert_eq!(serde_json::from_str::<Group>(&saved).unwrap(), drawn);
 }
 
 /// N7: a bigger first line makes the note's box taller, so the text stays inside its box and a

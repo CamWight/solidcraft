@@ -2474,7 +2474,7 @@ fn a_sheet_exports_as_dxf_with_a_layer_for_each_kind_of_line() {
 
 /// A GD&T symbol in a dimension's text (#32090) exports as strokes, as a feature control frame's
 /// symbol does, in every format: position's circle and two lines are three more stroked paths in
-/// the PDF, with no more text set (the words stay one run of real text), three more polylines on
+/// the PDF, with no text set for it (the words stay real text), three more polylines on
 /// the DXF's THIN layer (0.35 mm at a 3.5 mm text) and three more paths in the SVG.
 #[test]
 fn a_gdt_symbol_in_a_dimension_exports_as_the_same_strokes_to_pdf_dxf_and_svg() {
@@ -2491,7 +2491,8 @@ fn a_gdt_symbol_in_a_dimension_exports_as_the_same_strokes_to_pdf_dxf_and_svg() 
     let ops = |content: &str, op: &str| content.split_whitespace().filter(|t| *t == op).count();
     let strokes = |content: &str| ops(content, "S") + ops(content, "s");
     assert!(strokes(&pdf_with) >= strokes(&pdf) + 3, "{} and {}", strokes(&pdf_with), strokes(&pdf));
-    assert_eq!(ops(&pdf_with, "Tj"), ops(&pdf, "Tj"), "no more text set");
+    // Each glyph is set by its own `Tj`.
+    assert_eq!(ops(&pdf_with, "Tj"), ops(&pdf, "Tj") + 1, "the space after the symbol, and no letter for the symbol itself");
     let thin = |text: &str| dxf_entities(text).0.iter().filter(|(_, layer, _)| layer == "THIN").count();
     assert!(thin(&dxf_with) >= thin(&dxf) + 3, "{} and {}", thin(&dxf_with), thin(&dxf));
     assert!(svg_with.matches("<path").count() >= svg.matches("<path").count() + 3, "{svg_with}");
