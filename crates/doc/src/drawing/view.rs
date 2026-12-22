@@ -957,8 +957,7 @@ impl Drawing {
         let mut below: Vec<u64> = self.with_projected(&BTreeSet::from([id])).into_iter().collect();
         // Each before those made from it, whose plane follows from where it was carried.
         below.sort_by_key(|view| self.chain_of(*view).map_or(0, |chain| chain.len()));
-        let own = |d: &Drawing, view: u64| d.resolve_view(view).ok().map(|v| v.basis);
-        let pictures: Vec<(u64, Plane)> = below.iter().filter_map(|view| Some((*view, own(self, *view)?))).collect();
+        let pictures: Vec<(u64, ResolvedView)> = below.iter().filter_map(|view| Some((*view, self.resolve_view(*view).ok()?))).collect();
         let before: Vec<(u64, Plane)> = below.into_iter().filter_map(|view| Some((view, plane(self, view)?))).collect();
         let made = change(self)?;
         for (child, was) in before {
@@ -968,26 +967,27 @@ impl Drawing {
             }
         }
         for (view, was) in pictures {
-            if let Some(now) = own(self, view).filter(|now| was.shown_turned_round(now, PARALLEL)) {
-                self.carry_placed(view, &was, &now);
+            let now = self.resolve_view(view).ok().filter(|now| was.basis.shown_turned_round(&now.basis, PARALLEL));
+            if let Some(now) = now {
+                self.carry_placed(view, was, &now);
             }
         }
         Ok(made)
     }
 
-    /// Keeps what is placed on view `id` on the same part of its picture, once the view, seen on `was`, is
-    /// seen on `now`, parallel to it: a dimension reads the same way across the model, from the same side
-    /// of it ([`Dimension::carry`]), and what has a place on paper from the view's centre goes with the
+    /// Keeps what is placed on view `id` on the same part of its picture, once the view, resolved as `was`
+    /// before, is `now`, parallel to it: a dimension reads the same way across the model, from the same
+    /// side of it ([`Dimension::carry`]), and what has a place on paper from the view's centre goes with the
     /// picture ([`Drawing::move_placed_on`]), a leader's end and a balloon's tip with it.
-    fn carry_placed(&mut self, id: u64, was: &Plane, now: &Plane) {
-        let to = |p: Vec2| now.dir_to_local(was.dir_to_world(p));
+    fn carry_placed(&mut self, id: u64, was: ResolvedView, now: &ResolvedView) {
+        let to = |p: Vec2| now.basis.dir_to_local(was.basis.dir_to_world(p));
         for dimension in self.dimensions.iter_mut().filter(|dimension| dimension.view == id) {
             Arc::make_mut(dimension).carry(to);
         }
-        // A turned view's paper axes are its plane's, turned: back onto the plane's, across, and turned again.
-        let (sin, cos) = turn_sin_cos(self.view(id).map_or(0.0, |view| view.rotation));
-        let turn = |p: Vec2, sin: f64| Vec2::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos);
-        self.move_placed_on(id, |at| turn(to(turn(at.into(), -sin)), sin).into());
+        // A turn on the sheet in the same edit has moved these already (`drawing.view.edit`), so both
+        // pictures are turned as the view is now.
+        let (was, now) = (ResolvedView { rotation: now.rotation, ..was }.drawn(), now.drawn());
+        self.move_placed_on(id, |at| now.dir_to_local(was.dir_to_world(at.into())).into());
     }
 
     /// Moves the notes, balloons, feature control frames, datum features and placed symbols on view `id`

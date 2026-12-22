@@ -90,6 +90,7 @@
 use cad_geom::circle_points;
 use cad_geom::det::DetMath;
 use cad_geom::line_pair::{NoFoot, foot, parallel_foot};
+use cad_geom::loop_lines::same_way;
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -675,7 +676,7 @@ impl Dimension {
         *direction = was.carried(&to);
         let line = |way: LinearDirection, seen: Vec2| LineCoords::forward(way, seen).map(|line| line.normal);
         let sides = line(was, Vec2::X).zip(line(*direction, to(Vec2::X)));
-        if self.offset_mm != 0.0 && sides.is_some_and(|(was, now)| to(was).dot(now) < 0.0) {
+        if self.offset_mm != 0.0 && sides.is_some_and(|(was, now)| !same_way(to(was), now)) {
             self.offset_mm = -self.offset_mm;
         }
     }
