@@ -414,7 +414,7 @@ impl Placed {
             let target = n.checked_sub(1);
             let name = if target.is_some() { tr!("ui.drawing_set_tool.point", number = &n.to_string()) } else { tr!("ui.origin").to_owned() };
             let number = target.and_then(|target| self.numbers.get(target)).map_or("", String::as_str);
-            let reading = if point.found { number } else { tr!("ui.drawing_set_tool.not_found") };
+            let reading = if point.found { number } else { tr!("ui.drawing_set_tool.not_matched") };
             ui.push_id(n, |ui| {
                 ui.horizontal(|ui| {
                     ui_kit::text(ui, &name, ui_kit::Text::Inline);
