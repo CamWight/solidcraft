@@ -946,8 +946,8 @@ fn paper_face(dirs: &[PathBuf], family: Option<&str>, bold: bool, italic: bool) 
 
 /// How much thicker each side of a letter is drawn for bold in a font with no bold face: this share of
 /// the font's stem, and at most this share of its em.
-const BOLD_STEM: f64 = 0.22;
-const BOLD_EM: f64 = 0.0225;
+const BOLD_STEM: f64 = 0.19;
+const BOLD_EM: f64 = 0.0195;
 
 /// A font with no bold face as bold text uses it (#27221): the same letters as wide as they were, each
 /// drawn thicker by `by` font units a side ([`thickened`]). A font of its own on paper, so every writer

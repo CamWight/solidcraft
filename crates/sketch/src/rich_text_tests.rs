@@ -363,7 +363,10 @@ fn a_list_goes_on_after_a_list_inside_it() {
 #[test]
 fn a_lists_text_stands_clear_of_its_widest_marker() {
     let item = |text: &str| Paragraph { list: List::Number, ..paragraph(vec![run(text, RunStyle::default())]) };
-    let set = |text: &str, count: usize| rich_set(&Rich { paragraphs: vec![item(text); count] }, None, None, &TextStyle::default()).runs;
+    let set = |text: &str, count: usize| {
+        let lines = rich_lines(&Rich { paragraphs: vec![item(text); count] }, None, None, &TextStyle::default());
+        lines.set(Vec2::ZERO, 0.0).unwrap().unwrap().runs
+    };
     for count in [2, 12, 120] {
         let runs = set("x", count);
         let starts: Vec<f64> = runs.iter().filter(|r| r.text == "x").map(|r| r.origin.x).collect();

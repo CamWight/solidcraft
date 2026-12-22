@@ -665,7 +665,7 @@ fn bold_without_a_bold_face_draws_the_fonts_own_letters_thicker() {
             for (id, glyph) in &thin.glyphs {
                 let heavy = &thick.glyphs[id];
                 assert_eq!((glyph.advance, glyph.outline.len()), (heavy.advance, heavy.outline.len()), "{text}: glyph {id}");
-                let ink = |glyph: &FontGlyph| glyph.outline.iter().map(|l| l.signed_area()).sum::<f64>().abs();
+                let ink = |glyph: &solidcraft_geom::paper::text::FontGlyph| glyph.outline.iter().map(|l| l.signed_area()).sum::<f64>().abs();
                 assert!(glyph.outline.is_empty() || ink(heavy) > ink(glyph) * 1.1, "{text}: glyph {id}: {} and {}", ink(glyph), ink(heavy));
                 for (l, m) in glyph.outline.iter().zip(&heavy.outline) {
                     assert!(l.signed_area() * m.signed_area() > 0.0, "{text}: glyph {id}: a hole closed up or turned over");
