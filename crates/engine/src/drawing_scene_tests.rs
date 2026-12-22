@@ -12593,6 +12593,14 @@ fn pickable(s: &Session, sheet: u64, view: u64) -> Vec<Vec2> {
     lines.filter_map(|(item, _)| middle(item)).collect()
 }
 
+/// `line` on its view as last drawn ([`line_again`]); a refusal fails the test.
+fn found_again(s: &Session, line: &KeptLine) -> LineHit {
+    match line_again(s, line).unwrap() {
+        Again::Line(hit) => hit,
+        refused => panic!("{refused:?}: {line:?}"),
+    }
+}
+
 /// While a moved section is cut again, its lines are picked as they still show, with no cut made and
 /// nothing drawn, and each is found in the new cut by what it is (#35960). A click that must draw
 /// first (another view out of date) isn't taken this way.
@@ -12614,23 +12622,21 @@ fn a_line_is_picked_on_a_sections_last_cut() {
     assert_eq!(job.view(), Some(section));
     assert!(recutting(&s, sheet));
     SECTION_RUNS.set(0);
+    let mut kept = Vec::new();
     for (at, shown) in points.iter().zip(&shown) {
         assert_eq!(line_shown_at(&mut s, sheet, *at, 0.1).unwrap(), None, "the other tools wait for the cut");
         assert_eq!(line_on_last_cut(&mut s, sheet, *at, 0.1).unwrap(), Some(shown.clone()));
-        assert_eq!(on_the_model_now(&s, shown.clone()).unwrap(), Some(shown.clone()), "the model is as it was");
+        kept.push(keep_line(&s, shown.clone()).unwrap().expect("the model is as it was"));
     }
     assert_eq!(SECTION_RUNS.get(), 0, "no cut here");
-    let was = drawn_frame(&s, section).unwrap();
     let done = job.run();
     assert!(finish(&mut s, done));
     extract(&mut s, sheet).unwrap();
     assert!(!recutting(&s, sheet));
-    for (at, shown) in points.iter().zip(&shown) {
-        let again = line_again(&s, sheet, section, &was, *at, |body, source| *body == shown.body && source == shown.source);
-        let again = again.unwrap().unwrap();
+    for (kept, shown) in kept.iter().zip(&shown) {
+        let again = found_again(&s, kept);
         assert_eq!((again.source, &again.body), (shown.source, &shown.body));
     }
-    assert_eq!(line_again(&s, sheet, section, &was, points[0], |_, _| false).unwrap(), None, "a line it no longer draws");
 
     // The design changed: the front and top views are out of date too, so nothing is picked early.
     run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "operation": "cut", "targets": ["Block"]}));
@@ -12646,7 +12652,9 @@ fn a_pick_on_a_sections_last_cut_follows_a_changed_design() {
     let section = add_full_section(&mut s, front, 30.0);
     draw_beside(&mut s, sheet);
     let points = pickable(&s, sheet, section);
-    let was = drawn_frame(&s, section).unwrap();
+    // Kept before the design changes, as the lines picked while only the cutting line has moved are.
+    let early: Vec<_> = points.iter().map(|at| line_on_last_cut(&mut s, sheet, *at, 0.1).unwrap().unwrap()).collect();
+    let early: Vec<_> = early.into_iter().map(|hit| keep_line(&s, hit).unwrap().unwrap()).collect();
     // A notch the section doesn't show, and the top cut away: the rim along the old top is gone.
     run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "operation": "cut", "targets": ["Block"]}));
     let top = json!({"length": 110, "width": 60, "height": 10, "corner": [-5, -5, 15], "operation": "cut", "targets": ["Block"]});
@@ -12661,19 +12669,19 @@ fn a_pick_on_a_sections_last_cut_follows_a_changed_design() {
         extract(&mut s, sheet).unwrap();
     };
     assert!(recutting(&s, sheet));
-    let picks: Vec<_> = points.iter().map(|at| (*at, line_on_last_cut(&mut s, sheet, *at, 0.1).unwrap().unwrap())).collect();
-    let picks: Vec<_> = picks.into_iter().map(|(at, hit)| (at, on_the_model_now(&s, hit).unwrap())).collect();
+    let picks: Vec<_> = points.iter().map(|at| line_on_last_cut(&mut s, sheet, *at, 0.1).unwrap().unwrap()).collect();
+    let picks: Vec<_> = picks.into_iter().map(|hit| keep_line(&s, hit).unwrap()).collect();
     assert!(finish(&mut s, job.run()));
     extract(&mut s, sheet).unwrap();
     let (mut kept, mut gone) = (0, 0);
-    for (at, pick) in picks {
-        let Some(hit) = pick else {
+    for (early, pick) in early.iter().zip(picks) {
+        let Some(line) = pick else {
             gone += 1;
+            assert_eq!(line_again(&s, early).unwrap(), Again::Gone, "kept before the change too");
             continue;
         };
         kept += 1;
-        let again = line_again(&s, sheet, section, &was, at, |body, source| *body == hit.body && source == hit.source).unwrap();
-        assert!(again.is_some(), "{hit:?} is drawn on the new cut");
+        assert_eq!(found_again(&s, early), found_again(&s, &line), "whenever it was picked");
     }
     assert!(kept > 0 && gone > 0, "{kept} kept, {gone} gone");
 }
@@ -12709,44 +12717,87 @@ fn an_edge_or_face_is_found_since_by_its_name() {
 }
 
 /// Each outline of a cylinder seen side on, picked on the last cut of a section turned a quarter on
-/// its sheet, is that same outline on the new cut, which moves it on paper by more than the two are
-/// apart (#35960).
+/// its sheet, is that same outline on the new cut, whatever changed before it was drawn: the cut
+/// moves both on paper by more than they are apart, and the scale, the side the section looks from,
+/// the view's place or the cylinder itself change too (#35960).
 #[test]
-fn a_cylinders_outline_stays_the_one_picked_on_a_turned_section() {
-    let mut s = Session::default();
-    // 100 wide up to x 50 and 40 past it, with a post 10 across on the narrow part: a cut past x 50
-    // leaves the wide part out, so the view's middle moves 30 along Y.
-    run(&mut s, "solid.box", json!({"length": 100, "width": 40, "height": 20, "body_name": "Block"}));
-    run(&mut s, "solid.box", json!({"length": 50, "width": 100, "height": 20, "operation": "join", "targets": ["Block"]}));
-    let post = json!({"radius": 5, "height": 40, "base": [80, 20, 20], "axis": "Z", "operation": "join", "targets": ["Block"]});
-    run(&mut s, "solid.cylinder", post);
-    let (mut s, sheet, [front, _]) = front_and_top_of(s);
-    let line = |x: f64| json!({"kind": "full", "points": [[x, -10.0], [x, 70.0]], "arrows": "right"});
-    let made = run(&mut s, "drawing.view.section", json!({"parent": ids::encode(front), "line": line(30.0), "place": {"at": [260.0, 100.0]}}));
-    let section = ids::decode(made["view"].as_str().unwrap()).unwrap();
-    run(&mut s, "drawing.view.edit", json!({"view": made["view"], "set": {"rotation": 90}}));
-    draw_beside(&mut s, sheet);
-    let was = drawn_frame(&s, section).unwrap();
-    // The post's two outlines, half way up what stands clear of the block.
-    let outlines = [15.0, 25.0].map(|y| cad_values::Vec3::new(80.0, y, 40.0));
-    let on_sheet = |frame: &ViewFrame, p: cad_values::Vec3| frame.to_paper(p) + Vec2::new(260.0, 100.0);
+fn a_cylinders_outline_stays_the_one_picked() {
+    let line = |x: f64, arrows: &str| json!({"kind": "full", "points": [[x, -10.0], [x, 70.0]], "arrows": arrows});
+    // What else is set on the view, and how far along Y the design moves the post.
+    let changes = [
+        ("the cut moves", json!({}), 0.0),
+        ("another scale", json!({"scale": "1:1"}), 0.0),
+        ("another place", json!({"place": {"at": [300.0, 120.0]}}), 0.0),
+        ("from the other side", json!({"line": line(90.0, "left")}), 0.0),
+        // Its own diameter: each outline is where the other was.
+        ("the post moves", json!({}), 10.0),
+    ];
+    for (what, set, along) in changes {
+        let mut s = Session::default();
+        // 100 wide up to x 50 and 40 past it, with a post 10 across on the narrow part: a cut past x 50
+        // leaves the wide part out, so the view's middle moves 30 along Y.
+        run(&mut s, "solid.box", json!({"length": 100, "width": 40, "height": 20, "body_name": "Block"}));
+        run(&mut s, "solid.box", json!({"length": 50, "width": 100, "height": 20, "operation": "join", "targets": ["Block"]}));
+        let post = json!({"radius": 5, "height": 40, "base": [80, 20, 20], "axis": "Z", "operation": "join", "targets": ["Block"]});
+        run(&mut s, "solid.cylinder", post);
+        let post = s.doc.features.last().unwrap().id;
+        let (mut s, sheet, [front, _]) = front_and_top_of(s);
+        let place = json!({"at": [260.0, 100.0]});
+        let made = run(&mut s, "drawing.view.section", json!({"parent": ids::encode(front), "line": line(30.0, "right"), "place": place}));
+        let section = ids::decode(made["view"].as_str().unwrap()).unwrap();
+        let edit = |s: &mut Session, set: Value| run(s, "drawing.view.edit", json!({"view": made["view"], "set": set}));
+        edit(&mut s, json!({"rotation": 90}));
+        draw_beside(&mut s, sheet);
+        // The post's two outlines, half way up what stands clear of the block.
+        let outlines = [15.0, 25.0].map(|y| Vec3::new(80.0, y, 40.0));
+        let on_sheet = |s: &Session, p: Vec3| {
+            let drawn = drawn_as(s, section).unwrap();
+            drawn.frame.to_paper(p) + drawn.centre
+        };
 
-    run(&mut s, "drawing.view.edit", json!({"view": made["view"], "set": {"line": line(60.0)}}));
-    extract(&mut s, sheet).unwrap();
-    let job = begin(&mut s).unwrap();
-    assert_eq!(job.view(), Some(section));
-    let picks = outlines.map(|p| line_on_last_cut(&mut s, sheet, on_sheet(&was, p), 0.1).unwrap().unwrap());
-    assert!(picks.iter().all(|hit| matches!(hit.source, Source::Silhouette { .. })), "{picks:?}");
-    assert!(finish(&mut s, job.run()));
-    let now = drawn_frame(&s, section).unwrap();
-    let apart = on_sheet(&was, outlines[0]).dist(on_sheet(&was, outlines[1]));
-    for p in outlines {
-        let (near, there) = (on_sheet(&was, p), on_sheet(&now, p));
-        assert!(near.dist(there) > apart, "the cut moved it far enough to tell");
-        // Any outline: the post has the only two, and they share their face.
-        let again = line_again(&s, sheet, section, &was, near, |_, source| matches!(source, Source::Silhouette { .. }));
-        let path = again.unwrap().unwrap().path;
-        let off = path.iter().map(|seg| seg.point_at(seg.closest_param(there)).dist(there)).fold(f64::INFINITY, f64::min);
-        assert!(off < 1e-6, "{off} mm from the outline picked at {p:?}");
+        edit(&mut s, json!({"line": line(60.0, "right")}));
+        extract(&mut s, sheet).unwrap();
+        assert!(recutting(&s, sheet), "{what}");
+        let near = outlines.map(|p| on_sheet(&s, p));
+        let kept = near.map(|at| {
+            let hit = line_on_last_cut(&mut s, sheet, at, 0.1).unwrap().unwrap();
+            assert!(matches!(hit.source, Source::Silhouette { .. }), "{hit:?}");
+            keep_line(&s, hit).unwrap().unwrap()
+        });
+        if set != json!({}) {
+            edit(&mut s, set);
+        }
+        if along != 0.0 {
+            run(&mut s, "timeline.edit", json!({"feature": post.to_string(), "set": {"base": [80.0, 20.0 + along, 20.0]}}));
+        }
+        draw_beside(&mut s, sheet);
+        for ((p, near), kept) in outlines.into_iter().zip(near).zip(&kept) {
+            let there = on_sheet(&s, p + Vec3::new(0.0, along, 0.0));
+            assert!(near.dist(there) > 1.0, "{what}: it moved on paper");
+            let path = found_again(&s, kept).path;
+            let off = path.iter().map(|seg| seg.point_at(seg.closest_param(there)).dist(there)).fold(f64::INFINITY, f64::min);
+            assert!(off < 1e-6, "{what}: {off} mm from the outline picked at {p:?}");
+        }
+    }
+}
+
+/// A line kept from a section's last cut is refused, never guessed, when the view then looks along
+/// another line, where a place on it stands for none on the new one, and when it couldn't be drawn
+/// (#35960).
+#[test]
+fn a_kept_line_is_refused_when_its_view_looks_another_way_or_has_no_lines() {
+    let slanted = json!({"kind": "full", "points": [[30.0, -10.0], [40.0, 30.0]], "arrows": "right"});
+    // Past the part's end: a cut that misses it draws nothing.
+    let missing = json!({"kind": "full", "points": [[500.0, -10.0], [500.0, 30.0]], "arrows": "right"});
+    for (line, refused) in [(slanted, Again::Turned), (missing, Again::NotDrawn)] {
+        let (mut s, sheet, [front, _]) = front_and_top();
+        let section = add_full_section(&mut s, front, 30.0);
+        draw_beside(&mut s, sheet);
+        let points = pickable(&s, sheet, section);
+        let hit = line_on_last_cut(&mut s, sheet, points[0], 0.1).unwrap().unwrap();
+        let kept = keep_line(&s, hit).unwrap().unwrap();
+        run(&mut s, "drawing.view.edit", json!({"view": ids::encode(section), "set": {"line": line}}));
+        draw_beside(&mut s, sheet);
+        assert_eq!(line_again(&s, &kept).unwrap(), refused);
     }
 }

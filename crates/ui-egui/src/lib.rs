@@ -2710,6 +2710,7 @@ impl SolveApp {
             r => r,
         };
         if let Ok(v) = &r {
+            drawing_workspace::dimension::command_ran(self, id);
             if id == "drawing.close" {
                 sheet_views::command_closed(self, v);
             }

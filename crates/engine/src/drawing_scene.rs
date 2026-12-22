@@ -81,7 +81,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cad_values::{Loop2, Region2, Seg2, Vec2};
+use cad_values::{Loop2, Region2, Seg2, Vec2, Vec3};
 use solidcraft_doc::bom::{Tree, Unlisted};
 use solidcraft_doc::drawing::balloon::{Balloon, RowRead, balloon_rows};
 use solidcraft_doc::drawing::cutting_line::CuttingLine;
@@ -649,43 +649,133 @@ pub fn recutting(s: &Session, sheet: u64) -> bool {
 }
 
 /// The line under `point_mm` as the sheet shows it, a section being cut again too ([`recutting`]),
-/// drawing nothing. It names its edge or face on the model it was drawn from ([`on_the_model_now`]).
+/// drawing nothing. It names its edge or face on the model it was drawn from ([`keep_line`]).
 pub fn line_on_last_cut(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64) -> Result<Option<LineHit>> {
     line_in(s, sheet, point_mm, band_mm, PickFrom::LastCut)
 }
 
-/// `hit`, a [`line_on_last_cut`], naming that edge or face on the model now, found by its persistent
-/// name; none when the part no longer has it. Only a click asks: naming a large body takes long.
-pub fn on_the_model_now(s: &Session, mut hit: LineHit) -> Result<Option<LineHit>> {
-    let state = s.world_state()?;
-    let last = s.drawing_scenes.views.get(&hit.view).map(|entry| &entry.state).filter(|last| !Arc::ptr_eq(last, &state));
-    if let Some(last) = last {
-        let Shown { index, path, body, .. } = &hit.body;
-        let was = last.bodies.get(*index);
-        let now = was.and_then(|was| match hit.source {
-            Source::Edge { edge, tangent } => s.doc.edge_since(&s.model, was, edge, body, path).map(|edge| Source::Edge { edge, tangent }),
-            Source::Silhouette { face } => s.doc.face_since(&s.model, was, face, body, path).map(|face| Source::Silhouette { face }),
-        });
-        let Some(now) = now else { return Ok(None) };
-        hit.source = now;
+/// How a view was last drawn on its sheet ([`drawn_as`]): [`DrawnAs::carry`] says where a point of it
+/// is once the view is drawn again or moved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawnAs {
+    /// The view about its centre, and its centre on the sheet.
+    frame: ViewFrame,
+    centre: Vec2,
+}
+
+impl DrawnAs {
+    /// Where `at`, a point of the sheet on the view drawn as this, is on the view drawn as `now`
+    /// ([`ViewFrame::carry`]).
+    pub fn carry(&self, at: Vec2, now: &DrawnAs) -> Option<Vec2> {
+        Some(self.frame.carry(at - self.centre, &now.frame)? + now.centre)
     }
-    Ok(Some(hit))
 }
 
-/// How view `view`, as last drawn, places the model on paper about its centre.
-pub fn drawn_frame(s: &Session, view: u64) -> Option<ViewFrame> {
-    s.drawing_scenes.views.get(&view)?.drawn.frame
+/// How view `view` of the drawing open was last drawn; none when it couldn't be.
+pub fn drawn_as(s: &Session, view: u64) -> Option<DrawnAs> {
+    let entry = s.drawing_scenes.views.get(&view)?;
+    let centre = s.drawing(CMD).ok()?.view_centre(view).ok()?;
+    Some(DrawnAs { frame: entry.drawn.frame?, centre })
 }
 
-/// The line view `view` draws now, of those whose body and source `same` takes, nearest to where
-/// `near` was when the view was drawn through `was` ([`drawn_frame`]): a line picked on a section's
-/// last cut, on its new one. A cylinder's two outlines are told apart by where they were on the
-/// model, so not by how far the new cut moved it on paper.
-pub fn line_again(s: &Session, sheet: u64, view: u64, was: &ViewFrame, near: Vec2, same: impl Fn(&Shown, Source) -> bool) -> Result<Option<LineHit>> {
+/// A line picked on a section's last cut, kept to be found on its new one ([`line_again`]).
+#[derive(Clone, Debug)]
+pub struct KeptLine {
+    /// The line, naming its edge or face on `state`, the model its view was drawn from.
+    hit: LineHit,
+    state: Arc<ModelState>,
+    /// How its view was drawn.
+    pub drawn: DrawnAs,
+    /// That edge or face on the model as it was at the click ([`since`]).
+    found: (Arc<ModelState>, Source),
+    /// Which of a cylinder's outlines it is ([`outline_side`]).
+    side: Option<Vec3>,
+}
+
+/// Keeps `hit`, a line of a view as last drawn; none when the part no longer has its edge or face.
+/// Only a click asks: naming a large body takes long.
+pub fn keep_line(s: &Session, hit: LineHit) -> Result<Option<KeptLine>> {
+    let now = s.world_state()?;
+    let (Some(entry), Some(drawn)) = (s.drawing_scenes.views.get(&hit.view), drawn_as(s, hit.view)) else { return Ok(None) };
+    let Some(source) = since(s, &entry.state, &now, &hit) else { return Ok(None) };
+    let side = outline_side(&entry.state, &drawn.frame, &hit.body, hit.source, middle(&hit.path).map(|at| at - drawn.centre));
+    Ok(Some(KeptLine { state: entry.state.clone(), drawn, found: (now, source), side, hit }))
+}
+
+/// What a kept line is on its view's new drawing ([`line_again`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Again {
+    Line(LineHit),
+    /// The part has that edge or face no more, or the view doesn't draw it, or draws only a
+    /// cylinder's other outline.
+    Gone,
+    /// The view looks along another line, so what was picked is seen another way.
+    Turned,
+    /// The view couldn't be drawn, so it has no lines.
+    NotDrawn,
+}
+
+/// `line` as its view draws it now: the stroke of that edge or face, on that side of a cylinder,
+/// nearest to where the pick was on the model.
+pub fn line_again(s: &Session, line: &KeptLine) -> Result<Again> {
+    let view = line.hit.view;
+    let (Some(entry), Some(now), true) = (s.drawing_scenes.views.get(&view), drawn_as(s, view), has_pickable_lines(s, view)) else {
+        return Ok(Again::NotDrawn);
+    };
+    let Some(near) = middle(&line.hit.path).and_then(|at| line.drawn.carry(at, &now)) else { return Ok(Again::Turned) };
+    let state = s.world_state()?;
+    let (asked, found) = &line.found;
+    let source = if Arc::ptr_eq(asked, &state) { Some(*found) } else { since(s, &line.state, &state, &line.hit) };
+    let Some(source) = source else { return Ok(Again::Gone) };
+    let same_source = |of: Source| match (of, source) {
+        (Source::Edge { edge: a, .. }, Source::Edge { edge: b, .. }) => a == b,
+        (Source::Silhouette { face: a }, Source::Silhouette { face: b }) => a == b,
+        _ => false,
+    };
+    let same_side = |body: &Shown, path: &[Seg2]| match (line.side, outline_side(&entry.state, &now.frame, body, source, middle(path))) {
+        (None, None) => true,
+        (Some(was), Some(now)) => solidcraft_kernel::direction_cosine(was.into(), now.into()).is_some_and(|cos| cos > 0.0),
+        _ => false,
+    };
+    let picked = &line.hit.body;
+    let same =
+        |body: &Shown, of: Source, path: &[Seg2]| body.body == picked.body && body.path == picked.path && same_source(of) && same_side(body, path);
     let d = s.drawing(CMD)?;
-    let Some(now) = drawn_frame(s, view) else { return Ok(None) };
-    let moved = now.to_paper(cad_values::Vec3::ZERO) - was.to_paper(cad_values::Vec3::ZERO);
-    line_of(s, d, sheet, view, near + moved, f64::INFINITY, same)
+    let Some(sheet) = d.view(view).map(|view| view.sheet) else { return Ok(Again::Gone) };
+    Ok(line_of(s, d, sheet, view, near, f64::INFINITY, same)?.map_or(Again::Gone, Again::Line))
+}
+
+/// The edge or face `hit` names on `was`, on `now`, the model now, found by its persistent name; none
+/// when the part no longer has it.
+fn since(s: &Session, was: &Arc<ModelState>, now: &Arc<ModelState>, hit: &LineHit) -> Option<Source> {
+    if Arc::ptr_eq(was, now) {
+        return Some(hit.source);
+    }
+    let Shown { index, path, body, .. } = &hit.body;
+    let was = was.bodies.get(*index)?;
+    match hit.source {
+        Source::Edge { edge, tangent } => s.doc.edge_since(&s.model, was, edge, body, path).map(|edge| Source::Edge { edge, tangent }),
+        Source::Silhouette { face } => s.doc.face_since(&s.model, was, face, body, path).map(|face| Source::Silhouette { face }),
+    }
+}
+
+/// Which way from its cylinder's axis the outline through `at` lies, in the model: a cylinder's two
+/// outlines share their face, and this tells them apart whatever moved between two drawings. `state`
+/// is what the view was drawn from, `at` is on paper from its centre. None for an edge, or an outline
+/// of another surface, any of whose lines gives its size.
+fn outline_side(state: &ModelState, frame: &ViewFrame, body: &Shown, source: Source, at: Option<Vec2>) -> Option<Vec3> {
+    let Source::Silhouette { face } = source else { return None };
+    let surface = solidcraft_kernel::face_surface(&state.bodies.get(body.index)?.body, face)?;
+    let solidcraft_kernel::FaceSurface::Cylinder { origin, axis, .. } = surface else { return None };
+    let way = solidcraft_doc::drawing::measure::silhouette_side(&frame.basis(), Vec3::from(axis)).ok()?;
+    // Square to the view's normal, so how deep in the view the point lies doesn't tell.
+    let off = frame.on_plane(at?) - origin;
+    solidcraft_kernel::direction_cosine(off.into(), way.into()).map(|cos| if cos > 0.0 { way } else { -way })
+}
+
+/// The middle of a stroke's middle piece, where it is asked which line it is.
+fn middle(path: &[Seg2]) -> Option<Vec2> {
+    path.get(path.len() / 2).map(|seg| seg.point_at(0.5))
 }
 
 /// Whether view `view`, as last drawn, has a line a click can pick ([`line_at`]): a stroke a body
@@ -729,11 +819,11 @@ fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, from: Pick
     if drawing_soon || !answer.views.iter().any(|v| v.view == view && v.status == Status::Drawn) {
         return Ok(None);
     }
-    line_of(s, &d, sheet, view, point_mm, band_mm, |_, _| true)
+    line_of(s, &d, sheet, view, point_mm, band_mm, |_, _, _| true)
 }
 
-/// The line of view `view` nearest `point_mm`, within `band_mm`, as last drawn, of those whose body
-/// and source `wanted` takes.
+/// The line of view `view` nearest `point_mm`, within `band_mm`, as last drawn, of those whose body,
+/// source and stroke, from the view's centre, `wanted` takes.
 fn line_of(
     s: &Session,
     d: &Drawing,
@@ -741,7 +831,7 @@ fn line_of(
     view: u64,
     point_mm: Vec2,
     band_mm: f64,
-    wanted: impl Fn(&Shown, Source) -> bool,
+    wanted: impl Fn(&Shown, Source, &[Seg2]) -> bool,
 ) -> Result<Option<LineHit>> {
     let centre = views_on(s, d, sheet)?.into_iter().find(|(id, ..)| *id == view).map(|(.., centre)| centre);
     let (Some(centre), Some(entry)) = (centre, s.drawing_scenes.views.get(&view)) else { return Ok(None) };
@@ -750,7 +840,10 @@ fn line_of(
     // Break marks and section outlines can touch a genuine model edge. Only strokes with a
     // model source compete for a model pick, even when a decoration is painted over that edge.
     let owner = |at: usize| owners.items.get(at).copied().flatten().and_then(|(shown, source)| Some((owners.bodies.get(shown)?, source)));
-    let pickable = group.items.iter().enumerate().filter(|(at, _)| owner(*at).is_some_and(|(body, source)| wanted(body, source)));
+    let pickable = group.items.iter().enumerate().filter(|(at, item)| match (owner(*at), item) {
+        (Some((body, source)), Item::Stroke { path, .. }) => wanted(body, source, path),
+        _ => false,
+    });
     let Some((at, distance_mm)) = nearest_indexed_stroke(pickable, point_mm - centre, band_mm) else { return Ok(None) };
     let Some((body, source)) = owner(at) else { return Ok(None) };
     let path = match group.items.get(at) {

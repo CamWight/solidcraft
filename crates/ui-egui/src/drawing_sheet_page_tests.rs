@@ -9859,6 +9859,41 @@ fn dimension_tool_on_a_section_being_cut(line: Value) -> (Harness, impl FnOnce()
     (h, cut)
 }
 
+/// The dimensions of the design's drawing, open or not.
+fn dimension_ids(h: &Harness) -> Vec<u64> {
+    h.app.session.doc.drawings[0].dimensions.iter().map(|d| d.id).collect()
+}
+
+/// The text of each dimension not in `before`, in order.
+fn added_texts(h: &mut Harness, before: &[u64]) -> Vec<String> {
+    let added: Vec<u64> = dimension_ids(h).into_iter().filter(|id| !before.contains(id)).collect();
+    let text = |id| h.app.run("drawing.dimension.inspect", json!({"dimension": solidcraft_engine::doc::ids::encode(id)})).unwrap()["text"].clone();
+    let mut texts: Vec<String> = added.into_iter().map(text).map(|text| text.as_str().unwrap().to_owned()).collect();
+    texts.sort_unstable();
+    texts
+}
+
+/// [`click_paper`] at each point, each after the double-click time.
+fn click_each(h: &mut Harness, points: &[(f32, f32)]) {
+    for (x, y) in points {
+        h.frames(30);
+        click_paper(h, *x, *y);
+    }
+}
+
+/// A full cutting line across [`block_sheet`]'s front view at `x`.
+fn cut_at(x: f64) -> Value {
+    json!({"kind": "full", "points": [[x, -10.0], [x, 30.0]], "arrows": "right"})
+}
+
+/// The id of the drawing's section view.
+fn section_id(h: &Harness) -> String {
+    use solidcraft_engine::doc::drawing::view::ViewKind;
+    let is_section = |view: &ViewKind| matches!(view, ViewKind::Section { .. });
+    let section = h.app.session.drawing("test").unwrap().views.iter().find(|view| is_section(&view.kind)).unwrap().id;
+    solidcraft_engine::doc::ids::encode(section)
+}
+
 /// While a moved section is cut again, the Dimension tool picks its lines as they still show, waits
 /// with the place clicked, and places the dimension once the new cut is drawn (#35960).
 #[test]
@@ -9877,21 +9912,138 @@ fn a_dimension_picked_while_a_section_is_cut_lands_on_the_new_cut() {
     assert!(crate::drawing_workspace::dimension::picked_shapes(&h.app).is_empty());
 }
 
-/// A line picked on the last cut that the new one doesn't draw, as the section now looks the other
-/// way, is dropped with the reason, and nothing is placed (#35960).
+/// A line picked on the last cut that can't be told on the new one is dropped with the reason, and
+/// nothing is placed: the section looks from the other side and doesn't draw it, looks along another
+/// line, or misses the part (#35960).
 #[test]
 fn a_line_gone_from_a_sections_new_cut_is_refused_with_the_reason() {
+    let line = |points: [[i32; 2]; 2], arrows: &str| json!({"kind": "full", "points": points, "arrows": arrows});
+    for (line, why) in [
+        (line([[50, -10], [50, 30]], "left"), tr!("ui.drawing_dimension_tool.line_gone")),
+        (line([[50, -10], [60, 30]], "right"), tr!("ui.drawing_dimension_tool.looks_another_way")),
+        (line([[500, -10], [500, 30]], "right"), tr!("ui.drawing_dimension_tool.not_cut")),
+    ] {
+        let (mut h, cut) = dimension_tool_on_a_section_being_cut(line);
+        let before = h.app.session.drawing("test").unwrap().dimensions.len();
+        click_paper(&mut h, 280.0, 105.0);
+        assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), 1, "{:?}", status(&h));
+        click_paper(&mut h, 280.0, 118.0);
+        cut();
+        settle(&mut h);
+        assert_eq!(status(&h), Some(why));
+        assert!(crate::drawing_workspace::dimension::picked_shapes(&h.app).is_empty(), "{why}");
+        assert_eq!(h.app.session.drawing("test").unwrap().dimensions.len(), before, "{why}");
+    }
+}
+
+/// A line gone from the new cut drops its own dimension only: the ones placed after it land, and the
+/// status bar still says why the first didn't (#35960).
+#[test]
+fn a_gone_line_drops_none_of_the_dimensions_placed_after_it() {
     let line = json!({"kind": "full", "points": [[50, -10], [50, 30]], "arrows": "left"});
     let (mut h, cut) = dimension_tool_on_a_section_being_cut(line);
-    let before = h.app.session.drawing("test").unwrap().dimensions.len();
-    click_paper(&mut h, 280.0, 105.0);
-    assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), 1, "{:?}", status(&h));
-    click_paper(&mut h, 280.0, 118.0);
+    let before = dimension_ids(&h);
+    // The section's top line, then the front view's bottom edge, which stays.
+    click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0), (125.0, 175.0), (125.0, 160.0)]);
     cut();
     settle(&mut h);
     assert_eq!(status(&h), Some(tr!("ui.drawing_dimension_tool.line_gone")));
-    assert!(crate::drawing_workspace::dimension::picked_shapes(&h.app).is_empty());
-    assert_eq!(h.app.session.drawing("test").unwrap().dimensions.len(), before);
+    assert_eq!(added_texts(&mut h, &before), ["100.00"]);
+}
+
+/// The place clicked is a place on the view, as the lines picked are: a view moved on its sheet
+/// before the cut is drawn takes both with it (#35960).
+#[test]
+fn a_place_clicked_while_a_section_is_cut_moves_with_the_view() {
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+    let before = dimension_ids(&h);
+    // 13 mm above the face's top line.
+    click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0)]);
+    let section = section_id(&h);
+    h.app.run("drawing.view.edit", json!({"view": section, "set": {"place": {"at": [280, 120]}}})).unwrap();
+    cut();
+    settle(&mut h);
+    let dimensions = &h.app.session.drawing("test").unwrap().dimensions;
+    let offsets: Vec<f64> = dimensions.iter().filter(|d| !before.contains(&d.id)).map(|d| d.offset_mm.abs()).collect();
+    // Not 7 below it, where the point clicked is on the sheet now.
+    assert!(matches!(offsets[..], [offset] if (offset - 13.0).abs() < 3.0), "{offsets:?}");
+}
+
+/// A dimension that waits for the cut says so in the status bar, and its line stays lit with the
+/// pointer off the sheet and with another tool in hand (#35960).
+#[test]
+fn a_dimension_waiting_for_a_sections_cut_shows_that_it_waits() {
+    let (mut h, _cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+    let lit = |h: &mut Harness| {
+        h.step(&json!({"move": [1.0, 1.0]})).unwrap();
+        h.frames(2);
+        let accent = Tokens::get().accent;
+        let pick = |shape: &egui::Shape| matches!(shape, egui::Shape::LineSegment { stroke, .. } if stroke.width == 2.5 && stroke.color == accent);
+        h.shapes.iter().filter(|clipped| pick(&clipped.shape)).count()
+    };
+    assert_eq!(lit(&mut h), 0);
+    click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0)]);
+    assert_eq!(status(&h), Some(tr!("ui.drawing_dimension_tool.waits")));
+    assert_eq!(lit(&mut h), 1, "off the sheet");
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.balloon"));
+    assert_eq!(lit(&mut h), 1, "with another tool");
+}
+
+/// The same line picked and placed again about where it waits already is the one dimension; well
+/// away from it, it is another (#35960).
+#[test]
+fn the_same_dimension_asked_for_again_while_a_section_is_cut_is_one() {
+    for (again, texts) in [((281.0, 119.0), vec!["80.00"]), ((280.0, 138.0), vec!["80.00", "80.00"])] {
+        let (mut h, cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+        let before = dimension_ids(&h);
+        click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0), (280.0, 105.0), again]);
+        cut();
+        settle(&mut h);
+        assert_eq!(added_texts(&mut h, &before), texts, "{again:?}");
+    }
+}
+
+/// While a section is cut again, what is under the pointer is looked up once for each place it
+/// rests, where nothing is found too (#35960).
+#[test]
+fn a_resting_pointer_is_looked_up_once_while_a_section_is_cut() {
+    use crate::drawing_workspace::edge_pick::looked_up_at;
+    let (mut h, _cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+    // On the section's top line, and on empty paper.
+    for (x, y) in [(280.0, 105.0), (340.0, 130.0)] {
+        let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+        let mut looked_up = |right: f32| {
+            let at = [paper.left() + paper.width() * x / 420.0 + right, paper.bottom() - paper.height() * y / 297.0];
+            h.step(&json!({"move": at})).unwrap();
+            h.frames(2);
+            looked_up_at(&h.app).unwrap()
+        };
+        let first = looked_up(0.0);
+        // Half as far as the pointer goes before what is under it is looked up again.
+        assert_eq!(looked_up(0.5), first, "({x}, {y})");
+        assert_ne!(looked_up(4.0), first, "({x}, {y})");
+    }
+}
+
+/// Enter while a section is cut again places nothing, as there is no preview, and drops no pick
+/// (#35960).
+#[test]
+fn enter_while_a_section_is_cut_keeps_the_picks() {
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+    let before = dimension_ids(&h);
+    let enter = |h: &mut Harness| {
+        h.step(&json!({"key": "Enter"})).unwrap();
+        h.frames(2);
+    };
+    click_each(&mut h, &[(280.0, 105.0)]);
+    enter(&mut h);
+    assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), 1);
+    click_each(&mut h, &[(280.0, 118.0)]);
+    enter(&mut h);
+    assert!(crate::drawing_workspace::placing_dimension(&h.app), "the tool stays in hand");
+    cut();
+    settle(&mut h);
+    assert_eq!(added_texts(&mut h, &before), ["80.00"]);
 }
 
 /// Clicks made while a section is cut again give the dimensions they would on a sheet up to date: a
@@ -9901,64 +10053,90 @@ fn a_line_gone_from_a_sections_new_cut_is_refused_with_the_reason() {
 fn each_place_clicked_while_a_section_is_cut_ends_one_dimension() {
     let line = json!({"kind": "full", "points": [[60, -10], [60, 30]], "arrows": "right"});
     let (mut h, cut) = dimension_tool_on_a_section_being_cut(line);
-    let dimensions = |h: &Harness| h.app.session.drawing("test").unwrap().dimensions.iter().map(|d| d.id).collect::<Vec<u64>>();
     let picked = |h: &Harness| crate::drawing_workspace::dimension::picked_shapes(&h.app).len();
-    let before = dimensions(&h);
+    let before = dimension_ids(&h);
     // The face's top line and its place, its right one and its place, then its top line again.
     for (x, y, picks) in [(280.0, 105.0, 1), (280.0, 118.0, 0), (300.0, 100.0, 1), (315.0, 100.0, 0), (280.0, 105.0, 1)] {
         click_paper(&mut h, x, y);
         assert_eq!(picked(&h), picks, "after ({x}, {y}): {:?}", status(&h));
     }
-    assert_eq!(dimensions(&h), before, "they wait for the cut");
+    assert_eq!(dimension_ids(&h), before, "they wait for the cut");
     cut();
     settle(&mut h);
-    let texts = |h: &mut Harness| {
-        let added: Vec<u64> = dimensions(h).into_iter().filter(|id| !before.contains(id)).collect();
-        let text =
-            |id| h.app.run("drawing.dimension.inspect", json!({"dimension": solidcraft_engine::doc::ids::encode(id)})).unwrap()["text"].clone();
-        let mut texts: Vec<String> = added.into_iter().map(text).map(|text| text.as_str().unwrap().to_owned()).collect();
-        texts.sort_unstable();
-        texts
-    };
-    assert_eq!(texts(&mut h), ["20.00", "80.00"]);
+    assert_eq!(added_texts(&mut h, &before), ["20.00", "80.00"]);
     assert_eq!(picked(&h), 1, "the last line waits for its place");
     click_paper(&mut h, 280.0, 126.0);
-    assert_eq!(texts(&mut h), ["20.00", "80.00", "80.00"]);
+    assert_eq!(added_texts(&mut h, &before), ["20.00", "80.00", "80.00"]);
 }
 
-/// Esc, another tool, undo and another move of the cutting line each drop a dimension that waits for
-/// the cut: nothing is placed after them (#35960).
+/// A dimension that has its place is made: a right-click's Finish, Esc, another tool, the panel
+/// closed, Drawing left and another move of the cutting line each leave it to land on the new cut.
+/// A line with no place yet goes with its tool (#35960).
 #[test]
-fn nothing_waiting_for_a_sections_cut_is_placed_once_it_is_dropped() {
-    use solidcraft_engine::doc::drawing::view::ViewKind;
-    let to = |x: f64| json!({"kind": "full", "points": [[x, -10.0], [x, 30.0]], "arrows": "right"});
-    let start = |h: &mut Harness, tool: &str| assert!(crate::drawing_workspace::start(&mut h.app, tool));
-    let drops: [(&str, &dyn Fn(&mut Harness)); 4] = [
-        ("Esc", &|h| assert!(crate::drawing_workspace::clear_picks(&mut h.app))),
-        ("another tool", &|h| {
-            start(h, "drawing.balloon");
-            start(h, "drawing.dimension");
+fn a_dimension_placed_while_a_section_is_cut_outlives_the_tool() {
+    let ends: [(&str, usize, &dyn Fn(&mut Harness)); 6] = [
+        ("Finish", 0, &right_click_paper),
+        ("Esc", 0, &|h| {
+            for _ in 0..2 {
+                h.step(&json!({"key": "Escape"})).unwrap();
+                h.frames(2);
+            }
+            assert!(!crate::drawing_workspace::placing_dimension(&h.app), "the second Esc puts the tool away");
         }),
+        ("another tool", 0, &|h| {
+            assert!(crate::drawing_workspace::start(&mut h.app, "drawing.balloon"));
+        }),
+        ("the panel closed", 0, &|h| {
+            assert!(crate::drawing_workspace::close_panel(&mut h.app));
+        }),
+        ("Drawing left", 0, &|h| {
+            crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+            h.frames(2);
+            crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+        }),
+        ("another move", 1, &|h| {
+            let section = section_id(h);
+            h.app.run("drawing.view.edit", json!({"view": section, "set": {"line": cut_at(70.0)}})).unwrap();
+        }),
+    ];
+    for (what, picks, end) in ends {
+        let (mut h, cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+        let before = dimension_ids(&h);
+        // The top line and its place, then the right line with none.
+        click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0), (300.0, 100.0)]);
+        h.frames(30);
+        end(&mut h);
+        cut();
+        settle(&mut h);
+        assert_eq!(added_texts(&mut h, &before), ["80.00"], "{what}");
+        assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), picks, "{what}");
+    }
+}
+
+/// Undo, the drawing closed and the section deleted each drop a dimension that waits for the cut, and
+/// the status bar says so (#35960).
+#[test]
+fn a_dimension_dropped_before_its_section_is_cut_is_said_to_be() {
+    let drops: [(&str, &dyn Fn(&mut Harness)); 3] = [
         ("undo", &|h| {
             h.app.run("edit.undo", json!({})).unwrap();
         }),
-        ("another move", &|h| {
-            let is_section = |view: &ViewKind| matches!(view, ViewKind::Section { .. });
-            let section = h.app.session.drawing("test").unwrap().views.iter().find(|view| is_section(&view.kind)).unwrap().id;
-            let section = solidcraft_engine::doc::ids::encode(section);
-            h.app.run("drawing.view.edit", json!({"view": section, "set": {"line": to(70.0)}})).unwrap();
+        ("the drawing closed", &|h| {
+            h.app.run("drawing.close", json!({})).unwrap();
+        }),
+        ("the section deleted", &|h| {
+            let drawing = solidcraft_engine::doc::ids::encode(h.app.session.open_drawing.unwrap());
+            let section = json!({"type": "drawing", "drawing": drawing, "object": section_id(h)});
+            h.app.run("selection.delete", json!({"items": [section]})).unwrap();
         }),
     ];
     for (what, drop) in drops {
-        let (mut h, cut) = dimension_tool_on_a_section_being_cut(to(60.0));
-        let dimensions = |h: &Harness| h.app.session.drawing("test").unwrap().dimensions.len();
-        let before = dimensions(&h);
-        click_paper(&mut h, 280.0, 105.0);
-        click_paper(&mut h, 280.0, 118.0);
+        let (mut h, _cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+        let before = dimension_ids(&h);
+        click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0)]);
         drop(&mut h);
-        cut();
-        settle(&mut h);
-        assert_eq!(dimensions(&h), before, "{what}");
-        assert!(crate::drawing_workspace::dimension::picked_shapes(&h.app).is_empty(), "{what}");
+        h.frames(4);
+        assert_eq!(status(&h), Some(tr!("ui.drawing_dimension_tool.dropped")), "{what}");
+        assert_eq!(dimension_ids(&h), before, "{what}");
     }
 }

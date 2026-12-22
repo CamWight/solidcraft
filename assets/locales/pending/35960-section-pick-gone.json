@@ -1,26 +1,58 @@
 {
   "en": {
-    "ui.drawing_dimension_tool.line_gone": "This line is gone from the section's new cut. Pick another line."
+    "ui.drawing_dimension_tool.dropped": "A dimension waiting for the section's cut was dropped.",
+    "ui.drawing_dimension_tool.line_gone": "This line is gone from the section's new cut. Pick another line.",
+    "ui.drawing_dimension_tool.looks_another_way": "The section looks another way now. Pick the lines again.",
+    "ui.drawing_dimension_tool.not_cut": "The section couldn't be cut, so it has no lines to measure.",
+    "ui.drawing_dimension_tool.waits": "Placed when the section is cut."
   },
   "ar": {
-    "ui.drawing_dimension_tool.line_gone": "لم يعد هذا الخط موجودًا في القطع الجديد للمقطع. اختر خطًا آخر."
+    "ui.drawing_dimension_tool.dropped": "أُلغي بُعد كان ينتظر قطع المقطع.",
+    "ui.drawing_dimension_tool.line_gone": "لم يعد هذا الخط موجودًا في القطع الجديد للمقطع. اختر خطًا آخر.",
+    "ui.drawing_dimension_tool.looks_another_way": "ينظر المقطع الآن من اتجاه آخر. اختر الخطوط مرة أخرى.",
+    "ui.drawing_dimension_tool.not_cut": "تعذّر قطع المقطع، لذلك لا توجد فيه خطوط للقياس.",
+    "ui.drawing_dimension_tool.waits": "يوضع البُعد عند اكتمال قطع المقطع."
   },
   "de": {
-    "ui.drawing_dimension_tool.line_gone": "Diese Linie gibt es im neuen Schnitt nicht mehr. Wählen Sie eine andere Linie."
+    "ui.drawing_dimension_tool.dropped": "Eine Bemaßung, die auf den Schnitt wartete, wurde verworfen.",
+    "ui.drawing_dimension_tool.line_gone": "Diese Linie gibt es im neuen Schnitt nicht mehr. Wählen Sie eine andere Linie.",
+    "ui.drawing_dimension_tool.looks_another_way": "Der Schnitt zeigt jetzt in eine andere Richtung. Wählen Sie die Linien erneut.",
+    "ui.drawing_dimension_tool.not_cut": "Der Schnitt konnte nicht erstellt werden und hat daher keine Linien zum Messen.",
+    "ui.drawing_dimension_tool.waits": "Wird platziert, sobald der Schnitt erstellt ist."
   },
   "he": {
-    "ui.drawing_dimension_tool.line_gone": "הקו הזה כבר לא קיים בחתך החדש. בחרו קו אחר."
+    "ui.drawing_dimension_tool.dropped": "מידה שהמתינה לחתך בוטלה.",
+    "ui.drawing_dimension_tool.line_gone": "הקו הזה כבר לא קיים בחתך החדש. בחרו קו אחר.",
+    "ui.drawing_dimension_tool.looks_another_way": "החתך פונה עכשיו לכיוון אחר. בחרו שוב את הקווים.",
+    "ui.drawing_dimension_tool.not_cut": "לא ניתן היה ליצור את החתך, ולכן אין בו קווים למדידה.",
+    "ui.drawing_dimension_tool.waits": "המידה תוצב כשהחתך יהיה מוכן."
   },
   "ja": {
-    "ui.drawing_dimension_tool.line_gone": "この線は新しい断面にはありません。別の線を選んでください。"
+    "ui.drawing_dimension_tool.dropped": "断面を待っていた寸法は取り消されました。",
+    "ui.drawing_dimension_tool.line_gone": "この線は新しい断面にはありません。別の線を選んでください。",
+    "ui.drawing_dimension_tool.looks_another_way": "断面の向きが変わりました。線を選び直してください。",
+    "ui.drawing_dimension_tool.not_cut": "断面を作成できなかったため、測定できる線がありません。",
+    "ui.drawing_dimension_tool.waits": "断面ができると配置されます。"
   },
   "ko": {
-    "ui.drawing_dimension_tool.line_gone": "이 선은 새 단면에 더 이상 없습니다. 다른 선을 선택하세요."
+    "ui.drawing_dimension_tool.dropped": "단면을 기다리던 치수가 취소되었습니다.",
+    "ui.drawing_dimension_tool.line_gone": "이 선은 새 단면에 더 이상 없습니다. 다른 선을 선택하세요.",
+    "ui.drawing_dimension_tool.looks_another_way": "단면이 이제 다른 방향을 봅니다. 선을 다시 선택하세요.",
+    "ui.drawing_dimension_tool.not_cut": "단면을 만들 수 없어 측정할 선이 없습니다.",
+    "ui.drawing_dimension_tool.waits": "단면이 만들어지면 배치됩니다."
   },
   "vi": {
-    "ui.drawing_dimension_tool.line_gone": "Đường này không còn trong mặt cắt mới. Hãy chọn một đường khác."
+    "ui.drawing_dimension_tool.dropped": "Kích thước đang chờ mặt cắt đã bị hủy.",
+    "ui.drawing_dimension_tool.line_gone": "Đường này không còn trong mặt cắt mới. Hãy chọn một đường khác.",
+    "ui.drawing_dimension_tool.looks_another_way": "Mặt cắt hiện nhìn theo hướng khác. Hãy chọn lại các đường.",
+    "ui.drawing_dimension_tool.not_cut": "Không thể tạo mặt cắt nên không có đường nào để đo.",
+    "ui.drawing_dimension_tool.waits": "Sẽ được đặt khi mặt cắt được tạo xong."
   },
   "zh": {
-    "ui.drawing_dimension_tool.line_gone": "新的剖切中已没有这条线。请选择另一条线。"
+    "ui.drawing_dimension_tool.dropped": "等待剖切的尺寸已取消。",
+    "ui.drawing_dimension_tool.line_gone": "新的剖切中已没有这条线。请选择另一条线。",
+    "ui.drawing_dimension_tool.looks_another_way": "剖视图的方向已改变。请重新选择线条。",
+    "ui.drawing_dimension_tool.not_cut": "无法剖切，因此没有可测量的线条。",
+    "ui.drawing_dimension_tool.waits": "剖切完成后放置。"
   }
 }

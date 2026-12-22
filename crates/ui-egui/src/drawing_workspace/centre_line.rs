@@ -253,12 +253,17 @@ pub(crate) fn apply(app: &mut SolveApp) {
     }
 }
 
+/// Whether a set is started: a line or circle picked for the next centre line.
+pub(super) fn has_picks(app: &SolveApp) -> bool {
+    app.drawing_workspace.centre_line.as_ref().is_some_and(|draft| draft.picks.is_some())
+}
+
 /// Finish's question for Center Line ([`super::finish_tool`]): with a set started, Finish keeps it
 /// ([`keep_set`]) and the tool stays in hand for the next one (true); with none, the tool may go
 /// (false).
 pub(super) fn finish_set(app: &mut SolveApp) -> bool {
     drop_stale(app);
-    let started = app.drawing_workspace.centre_line.as_ref().is_some_and(|draft| draft.picks.is_some());
+    let started = has_picks(app);
     if started {
         keep_set(app);
     }
