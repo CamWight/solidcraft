@@ -1046,9 +1046,6 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let view = drawing.dimension(id).ok_or_else(|| no_dimension(EDIT, id))?.view;
     let broken = drawing.view(view).is_some_and(|view| view.breaks.is_some());
     let members = targets.is_some() || origin.is_some();
-    // Taking targets out of a set that is lost, can't be measured or has a point in a removed break span
-    // mends it a target at a time: what is wrong with those that stay doesn't hold it up (#33833).
-    let mut mends = false;
     if members || drag.is_some() || broken {
         let mut staged = Drawing::clone(s.drawing(EDIT)?);
         change(&mut staged, id, set, Members { origin: origin.clone(), targets: targets.clone() }, None, tolerance.clone())?;
@@ -1065,11 +1062,10 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
                     .map_err(|e| bad(EDIT, e.to_string()))?;
                 read.into_iter().next().ok_or_else(|| no_dimension(EDIT, id))
             };
-            let drawing = s.drawing(EDIT)?;
-            let (was, now) = (read(drawing)?, read(&staged)?);
-            mends = only_fewer
-                && (was.status != Status::Ok
-                    || drawing.dimension(id).is_some_and(|d| super::drawing_break::check_dimension_anchors(drawing, d, &was, EDIT).is_err()));
+            let (was, now) = (read(s.drawing(EDIT)?)?, read(&staged)?);
+            // Taking targets out of a set that is lost or can't be measured mends it a target at a time:
+            // what is wrong with those that stay doesn't hold it up (#33833).
+            let mends = only_fewer && was.status != Status::Ok;
             if let Status::Unmeasurable(why) = &now.status
                 && !mends
             {
@@ -1090,7 +1086,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Baseline/ordinate targets are unsupported on broken views. Keep their existing
         // validation separate from the exact anchor check for a broken linear dimension.
-        if broken && !mends {
+        if broken {
             let dimension = staged.dimension(id).ok_or_else(|| no_dimension(EDIT, id))?;
             let read = crate::drawing_view::ViewSessions::new(s)
                 .read_on(&staged, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions)

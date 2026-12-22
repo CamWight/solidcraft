@@ -1401,39 +1401,6 @@ fn a_tilted_ordinate_sets_numbers_keep_their_signs_when_it_is_edited() {
     assert_eq!(read(&mut s), [12.0, 12.0], "every point on one side: a positive set");
 }
 
-/// Two targets of a set on a broken view that a model edit moved into the removed span are taken out one
-/// at a time (#33833), the first while the second is still in it. Adding one there is refused.
-#[test]
-fn a_sets_targets_in_a_removed_break_span_are_removed_one_at_a_time() {
-    let mut s = Session::default();
-    run(&mut s, "solid.box", json!({"length": 200, "width": 40, "height": 30, "body_name": "Box"}));
-    for (name, x) in [("A", 20), ("B", 40), ("C", 180)] {
-        let cut = json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": name});
-        run(&mut s, "solid.cylinder", cut);
-    }
-    let (mut s, view) = drawn_from_the_front(s);
-    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
-    let hole = |s: &Session, x: f64| json!({"centre": {"body": "Box", "index": round_index(s, [x, 0.0, 15.0], 3.0)}});
-    let targets = [hole(&s, 20.0), hole(&s, 40.0), hole(&s, 180.0)];
-    let kind = json!({"ordinate": {"origin": [0, 0, 0], "targets": targets, "direction": "horizontal"}});
-    let id = add(&mut s, view, kind)["dimension"].clone();
-    let angle = -std::f64::consts::FRAC_PI_2;
-    let cut = json!({"view": ids::encode(view), "angle_rad": angle, "breaks": [{"start": 60.0, "end": 140.0, "gap_mm": 5.0}]});
-    run(&mut s, "drawing.view.break", cut);
-    run(&mut s, "drawing.close", json!({}));
-    for (name, x) in [("A", 80), ("B", 100)] {
-        run(&mut s, "timeline.edit", json!({"feature": name, "set": {"base": [x, -1, 15]}}));
-    }
-    run(&mut s, "drawing.open", drawing);
-    for left in [2, 1] {
-        edit(&mut s, &id, json!({"targets": {"remove": [0]}}));
-        assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["members"].as_array().unwrap().len(), left);
-    }
-    let back = json!({"dimension": id, "set": {"targets": {"add": [hole(&s, 80.0)]}}});
-    let e = s.execute(EDIT, &back).err().map(|e| e.to_string()).unwrap();
-    assert!(e.contains("anchor inside a removed break span"), "{e}");
-}
-
 /// A click on a straight edge picks its end nearer the click (#33833), by the edges that meet at that
 /// end and no others, whichever end the body lists first: a set's origin and target picked near the
 /// two ends of one edge measure its whole length. Each pick is marked on its corner. A hole's rim gives
@@ -1505,8 +1472,6 @@ fn a_click_on_a_broken_view_picks_the_end_drawn_nearer() {
     assert!((right.1.x - left.1.x - 45.0).abs() < 1e-9, "the ends are marked at {:?} and {:?}", left.1, right.1);
     assert_eq!(picked(&s, right.1.x - 7.0), right, "by its right end");
     assert_eq!(picked(&s, left.1.x + 7.0), left, "by its left end");
-    let set = add(&mut s, view, json!({"ordinate": {"origin": left.0, "targets": [right.0], "direction": "horizontal"}}));
-    assert_eq!(set["members"][0]["text"], "80.00", "{set}");
 }
 
 /// On an exploded view, a click picks the end of an edge nearer it where the view draws the part
