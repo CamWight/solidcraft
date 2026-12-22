@@ -2068,6 +2068,11 @@ impl Document {
         if let Some(c) = self.param_comments.remove(old) {
             self.param_comments.insert(new.to_string(), c);
         }
+        // The parameter fields of the drawings it holds, as its formulas (a drawing in a file of its
+        // own can't follow: its field then reads unknown).
+        for drawing in self.drawings.iter_mut().filter(|d| d.reads_parameter(old)) {
+            n += std::sync::Arc::make_mut(drawing).rename_parameter_fields(old, new);
+        }
         Ok(n)
     }
 

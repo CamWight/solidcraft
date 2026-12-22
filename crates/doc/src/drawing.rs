@@ -79,6 +79,7 @@ pub mod centre_line;
 pub mod centre_mark;
 pub mod coverage;
 pub mod cutting_line;
+pub mod design_info;
 pub mod dimension;
 pub mod fields;
 mod fill;

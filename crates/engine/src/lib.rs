@@ -1751,6 +1751,9 @@ pub struct Session {
     /// and the view they were read from ([`drawing_hardware_callout::holes`]): a view's edit
     /// panel asks on every frame, and a view of the model lays out each sheet with hardware.
     hardware_holes_cache: std::sync::Mutex<Option<drawing_hardware_callout::HolesAnswer>>,
+    /// The design's parameters as their drawing fields read them, with the design and the model they
+    /// were read from ([`title_block_text::design_parameters`]): Design Info asks on every frame.
+    design_parameters_cache: std::sync::Mutex<Option<title_block_text::ParamsAnswer>>,
     /// The bodies each feature made, by name, with the state they were read from
     /// ([`Session::pin_body_names`]).
     made_bodies: MadeBodies,
@@ -2697,6 +2700,7 @@ impl Session {
             visibility_index_cache: Default::default(),
             consumed_sketches_cache: Default::default(),
             hardware_holes_cache: Default::default(),
+            design_parameters_cache: Default::default(),
             made_bodies: MadeBodies::new(),
             removed_later_cache: Default::default(),
             occurrence_bodies_cache: Default::default(),
@@ -3193,6 +3197,18 @@ impl Session {
         }
     }
 
+    /// Let the design's parameters go before an edit in place: they hold the document weakly too.
+    fn forget_design_parameters(&self) {
+        if let Ok(mut cache) = self.design_parameters_cache.lock() {
+            *cache = None;
+        }
+    }
+
+    /// The design's parameters as kept for its drawings' fields ([`title_block_text::design_parameters`]).
+    pub(crate) fn design_parameters_cache(&self) -> &std::sync::Mutex<Option<title_block_text::ParamsAnswer>> {
+        &self.design_parameters_cache
+    }
+
     /// The marker an active temporary sketch edit returns to. `Some(None)` means the end of
     /// the timeline; `None` means this sketch was opened without a temporary rollback.
     pub fn sketch_restore_marker(&self) -> Option<Option<usize>> {
@@ -3249,6 +3265,7 @@ impl Session {
         }
         self.forget_consumed_sketches();
         self.forget_hardware_holes();
+        self.forget_design_parameters();
         self.forget_dirty_answer();
         self.model.forget_fingerprints();
         self.refreshed_doc = None;
@@ -5298,6 +5315,7 @@ impl Session {
             }
             self.forget_consumed_sketches();
             self.forget_hardware_holes();
+            self.forget_design_parameters();
             self.forget_dirty_answer();
             self.model.adopt_solved_sketches_shared_except(&mut self.doc, &kept);
         }
@@ -6333,6 +6351,7 @@ impl Session {
             visibility_index_cache: Default::default(),
             consumed_sketches_cache: Default::default(),
             hardware_holes_cache: Default::default(),
+            design_parameters_cache: Default::default(),
             removed_later_cache: Default::default(),
             occurrence_bodies_cache: Default::default(),
             placement_index_cache: Default::default(),
@@ -6576,6 +6595,7 @@ impl Session {
             visibility_index_cache: Default::default(),
             consumed_sketches_cache: Default::default(),
             hardware_holes_cache: Default::default(),
+            design_parameters_cache: Default::default(),
             removed_later_cache: Default::default(),
             occurrence_bodies_cache: Default::default(),
             placement_index_cache: Default::default(),
