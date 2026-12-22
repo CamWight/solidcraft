@@ -562,12 +562,15 @@ impl Canvas<'_> {
         crate::dim_view::begin_preview_drag(app, items, pointer, rests);
     }
 
-    pub(super) fn show(self, app: &mut SolveApp, ui: &mut egui::Ui, placing: bool) {
+    /// Takes the page's clicks and drags, and paints what they move. Returns why the drawing would
+    /// refuse what a grip drags now, and the pointer it goes beside: the page paints it last, over the
+    /// lit lines ([`say_beside`]).
+    pub(super) fn show(self, app: &mut SolveApp, ui: &mut egui::Ui, placing: bool) -> Option<(Pos2, String)> {
         if !self.interactive {
             app.drawing_workspace.page.view_tools.drag = None;
             app.drawing_workspace.page.view_tools.grip = None;
             app.drawing_workspace.page.view_tools.live.clear();
-            return;
+            return None;
         }
         let mut state = std::mem::take(&mut app.drawing_workspace.page.view_tools);
         let mods = ui.input(|input| input.modifiers);
@@ -698,18 +701,18 @@ impl Canvas<'_> {
         if let Some(live) = state.grip.take() {
             state.grip = grips::follow(app, ui, self.response, self.at, live);
         }
+        let mut refused = None;
         if !tool {
             let hover = self.response.hover_pos().filter(|point| !crate::shell::covered(app, *point));
-            let said = grips::paint(app, ui, self.painter, self.at, self.sheet(), state.grip.as_ref(), hover);
-            match (said, hover) {
-                (Some(grips::Said::Refused(words)), Some(pointer)) => say_beside(app, self.painter, self.free, pointer, &words),
-                (Some(grips::Said::Tip(tip)), _) => {
+            match grips::paint(app, ui, self.painter, self.at, self.sheet(), state.grip.as_ref(), hover) {
+                Some(grips::Said::Refused(words)) => refused = hover.map(|pointer| (pointer, words)),
+                Some(grips::Said::Tip(tip)) => {
                     crate::ui_kit::BackingTooltipExt::backing_on_hover_ui_at_pointer(self.response.clone(), |ui| {
                         ui.set_max_width(ui.spacing().tooltip_width);
                         ui.label(tip);
                     });
                 }
-                _ => {}
+                None => {}
             }
         }
         if dragging_dimension() {
@@ -783,6 +786,7 @@ impl Canvas<'_> {
             state.live.clear();
         }
         app.drawing_workspace.page.view_tools = state;
+        refused
     }
 
     /// The selection as the shared drag moves it: each selected thing of the drawing, each moving its
@@ -953,7 +957,7 @@ const WORDS_WIDTH: f32 = 320.0;
 
 /// `words` in the error colour on a plate beside the pointer, wrapped to the room there, within `free`
 /// and clear of the panels over it (the options of what is selected are one).
-fn say_beside(app: &SolveApp, painter: &egui::Painter, free: Rect, pointer: Pos2, words: &str) {
+pub(super) fn say_beside(app: &SolveApp, painter: &egui::Painter, free: Rect, pointer: Pos2, words: &str) {
     let t = Tokens::get();
     let usable = crate::shell::host_usable_in(app, Some(free)).ok();
     let mut open = usable.iter().flat_map(|usable| &usable.free).map(|piece| crate::panel_runtime::egui_rect(*piece));
