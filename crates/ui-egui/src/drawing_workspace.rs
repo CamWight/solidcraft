@@ -5697,6 +5697,67 @@ mod tests {
         assert_eq!(own(&h), None, "an empty field follows the sheet");
     }
 
+    /// Type `text` over what the field at `target` holds.
+    fn retype(h: &mut Harness, target: &str, text: &str) {
+        use serde_json::json;
+        for step in [json!({"click":{"handle":target}}), json!({"key":"A","cmd":true}), json!({"key":"Backspace"}), json!({"text":text})] {
+            h.step(&step).unwrap();
+        }
+        h.frames(2);
+    }
+
+    /// Sheet Settings' name, picture and scale fields save on Enter or on leaving them, in one undo
+    /// step, and Esc puts the old value back and saves nothing.
+    #[test]
+    fn a_sheet_field_saves_on_enter_or_on_leaving_it_and_not_on_esc() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.call("ui.resize", json!({"width": 1280, "height": 1600}));
+        h.app.drawing_workspace.settings_open = true;
+        h.frames(6);
+        let now = |h: &Harness| (the_drawing(h).sheets[0].clone(), h.app.session.undo.len());
+        for (field, typed) in [("name", "Cover"), ("dpi", "450"), ("scale", "1:7")] {
+            let target = format!("drawing:settings:{field}");
+            let before = now(&h);
+            retype(&mut h, &target, typed);
+            assert!(h.widget(typed).is_some(), "{field}: the text typed shows");
+            h.step(&json!({"key":"Escape"})).unwrap();
+            h.frames(3);
+            assert_eq!(now(&h), before, "{field}: Esc saves nothing");
+            assert!(h.widget(typed).is_none(), "{field}: Esc puts the old value back");
+            assert!(h.app.drawing_workspace.settings_open, "{field}: that Esc is the field's, not the panel's");
+
+            retype(&mut h, &target, typed);
+            h.step(&json!({"key":"Enter"})).unwrap();
+            h.frames(3);
+            assert_ne!(now(&h).0, before.0, "{field}: Enter saves");
+            assert_eq!(now(&h).1, before.1 + 1, "{field}: in one undo step");
+        }
+        let steps = now(&h).1;
+        retype(&mut h, "drawing:settings:name", "Back");
+        h.step(&json!({"click":{"handle":"drawing:settings:dpi"}})).unwrap();
+        h.frames(3);
+        assert_eq!((now(&h).0.name.as_str(), now(&h).1), ("Back", steps + 1), "leaving the field saves, once");
+    }
+
+    /// The picture's dpi takes a decimal comma, as the other number fields do.
+    #[test]
+    fn a_sheets_dpi_takes_a_decimal_comma() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.call("ui.resize", json!({"width": 1280, "height": 1600}));
+        h.app.drawing_workspace.settings_open = true;
+        h.frames(6);
+        for (typed, saved) in [("150.5", 150.5), ("300,5", 300.5), ("many", 300.5)] {
+            retype(&mut h, "drawing:settings:dpi", typed);
+            h.step(&json!({"key":"Enter"})).unwrap();
+            h.frames(3);
+            assert_eq!(the_drawing(&h).sheets[0].dpi, saved, "{typed}");
+        }
+    }
+
     /// #31852: the Projected View panel's Orientation buttons turn the view it projects from. A
     /// projected parent cannot be turned (the command refuses), so its buttons are disabled; a base
     /// parent's still act.

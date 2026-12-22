@@ -1871,20 +1871,36 @@ fn change_drawing(app: &mut SolveApp, key: &str, value: Value) {
     }
 }
 
+/// A text field that saves on Enter or on leaving it, and not on Esc, which puts `saved` back. What
+/// is typed is kept by `id`, and only while the field has the keyboard. Returns the text to save,
+/// none while it is `saved`, and the field's response.
+pub(super) fn saved_field(ui: &mut egui::Ui, id: egui::Id, saved: String, hint: &str, reserve: f32) -> (Option<String>, egui::Response) {
+    let context = ui.ctx().clone();
+    let mut text = context.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| saved.clone());
+    let (enter, response) = ui_kit::text_field_reserving(ui, &mut text, hint, reserve);
+    if !response.has_focus() {
+        context.data_mut(|data| data.remove::<String>(id));
+    } else if response.changed() {
+        context.data_mut(|data| data.insert_temp(id, text.clone()));
+    }
+    // Esc takes the keyboard from the field before it draws, so it reads as leaving too.
+    let escaped = ui_kit::text_edit_escape_owner(&context) == Some(response.id);
+    let left = enter || response.lost_focus();
+    ((left && !escaped && text != saved).then_some(text), response)
+}
+
 /// The scale the sheet's views follow: empty for none. An entry that can't be read is dropped.
 fn sheet_scale_field(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet) {
-    let context = ui.ctx().clone();
     let id = ui.make_persistent_id(("sheet_settings_scale", app.session.uid, sheet.id));
-    let saved = || sheet.scale.map(|scale| scale.to_string()).unwrap_or_default();
-    let mut text = context.data(|data| data.get_temp::<String>(id)).unwrap_or_else(saved);
+    let saved = sheet.scale.map(|scale| scale.to_string()).unwrap_or_default();
     let label = tr!("ui.scale");
-    let (enter, response) = ui_kit::row(ui, label, |ui| ui_kit::text_field_reserving(ui, &mut text, tr!("ui.drawing_panel.none"), 0.0));
+    let (typed, response) = ui_kit::row(ui, label, |ui| saved_field(ui, id, saved, tr!("ui.drawing_panel.none"), 0.0));
     crate::scenario::publish_target("drawing:settings:scale", response.rect);
     ui_kit::below_row_control(ui, label, ui.available_width(), |ui| {
         settings_note(ui, "ui.drawing_settings.sheet_scale_help");
     });
-    if enter || response.lost_focus() {
-        let typed = text.trim();
+    if let Some(typed) = typed {
+        let typed = typed.trim();
         if typed.is_empty() && sheet.scale.is_some() {
             change_sheet(app, sheet.id, "scale", Value::Null);
         } else if let Ok(scale) = typed.parse::<Scale>()
@@ -1892,28 +1908,19 @@ fn sheet_scale_field(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet) {
         {
             change_sheet(app, sheet.id, "scale", json!(scale));
         }
-        context.data_mut(|data| data.remove::<String>(id));
-    } else if response.changed() {
-        context.data_mut(|data| data.insert_temp(id, text));
     }
 }
 
 fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u64, u64, u64)) {
-    let context = ui.ctx().clone();
     let name_id = ui.make_persistent_id(("sheet_settings_name", app.session.uid, sheet.id));
-    let mut name = context.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| sheet.name.clone());
     ui_kit::section_heading(ui, tr!("ui.drawing_panel.sheet"));
-    let (enter, response) = ui_kit::row(ui, tr!("ui.drawing_panel.name"), |ui| ui_kit::text_field_reserving(ui, &mut name, "", 0.0));
+    let (name, response) = ui_kit::row(ui, tr!("ui.drawing_panel.name"), |ui| saved_field(ui, name_id, sheet.name.clone(), "", 0.0));
+    crate::scenario::publish_target("drawing:settings:name", response.rect);
     if app.drawing_workspace.rename_sheet.take() == Some(sheet.id) {
         response.request_focus();
     }
-    if enter || response.lost_focus() {
-        if !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES && name != sheet.name {
-            change_sheet(app, sheet.id, "name", json!(name));
-        }
-        context.data_mut(|data| data.remove::<String>(name_id));
-    } else if response.changed() {
-        context.data_mut(|data| data.insert_temp(name_id, name));
+    if let Some(name) = name.filter(|name| !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES) {
+        change_sheet(app, sheet.id, "name", json!(name));
     }
 
     next_sheet_section(ui, "ui.drawing_panel.paper");
@@ -1952,11 +1959,11 @@ fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u6
         change_sheet(app, sheet.id, "orientation", json!(value));
     }
     let dpi_id = ui.make_persistent_id(("sheet_settings_dpi", app.session.uid, sheet.id));
-    let mut dpi = context.data(|data| data.get_temp::<String>(dpi_id)).unwrap_or_else(|| sheet.dpi.to_string());
     let picture = tr!("ui.drawing_settings.picture");
-    let (enter, response) = ui_kit::row(ui, picture, |ui| {
+    let dpi = ui_kit::row(ui, picture, |ui| {
         let t = Tokens::get();
-        let (enter, response) = ui_kit::text_field_reserving(ui, &mut dpi, "", t.space_24);
+        let (typed, response) = saved_field(ui, dpi_id, sheet.dpi.to_string(), "", t.space_24);
+        crate::scenario::publish_target("drawing:settings:dpi", response.rect);
         ui.painter().text(
             response.rect.right_center() - egui::vec2(t.space_8, 0.0),
             egui::Align2::RIGHT_CENTER,
@@ -1964,21 +1971,16 @@ fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u6
             egui::FontId::monospace(t.font_small),
             t.form_dim,
         );
-        (enter, response)
+        typed
     });
     ui_kit::below_row_control(ui, picture, ui.available_width(), |ui| {
         settings_note(ui, "ui.drawing_settings.picture_help");
     });
-    if enter || response.lost_focus() {
-        if let Ok(value) = dpi.parse::<f64>()
-            && (MIN_DPI..=MAX_DPI).contains(&value)
-            && value != sheet.dpi
-        {
-            change_sheet(app, sheet.id, "dpi", json!(value));
-        }
-        context.data_mut(|data| data.remove::<String>(dpi_id));
-    } else if response.changed() {
-        context.data_mut(|data| data.insert_temp(dpi_id, dpi));
+    if let Some(value) = dpi.and_then(|typed| ui_kit::parse_number(&typed))
+        && (MIN_DPI..=MAX_DPI).contains(&value)
+        && value != sheet.dpi
+    {
+        change_sheet(app, sheet.id, "dpi", json!(value));
     }
     sheet_scale_field(app, ui, sheet);
     next_sheet_section(ui, "ui.drawing_panel.border_title");
