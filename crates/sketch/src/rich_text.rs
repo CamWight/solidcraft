@@ -18,6 +18,8 @@
 //!   takes the style of the letter it sits on.
 //! - A paragraph with an alignment of its own lines up in the text's box: as wide as its wrap, or as
 //!   its widest line. A list in a right-to-left paragraph has its markers at the right.
+//! - A numbered or lettered list goes on after a list inside it: 1, a, b, 2. Its text stands clear of
+//!   its widest marker.
 //! - Superscript and subscript are set smaller, raised or lowered from the baseline. Underline and
 //!   strikethrough come back as strokes beside the runs ([`RichStroke`]).
 
@@ -44,8 +46,10 @@ pub const MAX_RICH_RUNS: usize = 1024;
 pub const MAX_INDENT: u8 = 8;
 /// One indent step, in capital heights of the text.
 const INDENT_CAPS: f64 = 2.0;
-/// How far a list's text stands from its marker, in capital heights.
+/// How far a list's text stands from where its markers start, in capital heights, and at least how far
+/// past the widest of them: a list with wide markers ("10.") stands further in.
 const HANG_CAPS: f64 = 1.5;
+const MARKER_GAP_CAPS: f64 = 0.25;
 /// A superscript's or subscript's size against its run's.
 const SCRIPT_SCALE: f64 = 0.65;
 /// How far a superscript's baseline is raised, in capital heights of its run.
@@ -448,6 +452,8 @@ pub(crate) fn lay(
         let drop = lines.lines.len().saturating_sub(1) as f64 * lines.pitch;
         return Ok(PaperRichLines { lines: lines.lines.clone(), span: None, first_cap: height, drop, shape: Shape::Plain(lines) });
     }
+    // The language its Chinese characters are in is the whole text's, not a line's or a piece's.
+    let whole = rich.text();
     let mut pieces: HashMap<(String, StyleKey, Beside), Measured> = HashMap::new();
     let mut measure_piece = |text: &str, style: &RunStyle, beside: Beside| -> Result<Measured> {
         let key = (text.to_string(), StyleKey::of(style), beside);
@@ -463,7 +469,7 @@ pub(crate) fn lay(
             reverse: false,
             ..base.clone()
         };
-        let measured = measure_beside(dirs, text, family, language, size, None, &piece_style, wait, &key.2).map_err(|e| match e {
+        let measured = measure_beside(dirs, text, family, language, size, None, &piece_style, wait, &key.2, Some(&whole)).map_err(|e| match e {
             SketchError::Invalid(why) => SketchError::Invalid(format!("“{text}”: {why}")),
             other => other,
         })?;
@@ -473,10 +479,28 @@ pub(crate) fn lay(
     let width_of = |m: &Measured| m.lines.first().map_or(0.0, |(_, w)| *w);
     let mut rows: Vec<Row> = Vec::new();
     let mut down: Option<f64> = None;
-    let mut number = 0usize;
-    let mut previous: Option<(List, u8)> = None;
     let plain_style = RunStyle::default();
-    for paragraph in &rich.paragraphs {
+    // Each paragraph's marker, and the room each list's markers take: the widest of them decides.
+    let mut markers: Vec<Option<(usize, Measured)>> = Vec::new();
+    let mut rooms: HashMap<usize, f64> = HashMap::new();
+    for (paragraph, place) in rich.paragraphs.iter().zip(numbered(&rich.paragraphs)) {
+        let marker = match (paragraph.list, place) {
+            (List::None, _) | (_, None) => None,
+            (List::Bullet, Some((_, list))) => Some(("\u{2022}".to_string(), list)),
+            (List::Number, Some((number, list))) => Some((format!("{number}."), list)),
+            (List::Letter, Some((number, list))) => Some((format!("{}.", letters(number)), list)),
+        };
+        markers.push(match marker {
+            None => None,
+            Some((marker, list)) => {
+                let measured = measure_piece(&marker, &plain_style, Beside::default())?;
+                let room = rooms.entry(list).or_insert(HANG_CAPS * height);
+                *room = room.max(width_of(&measured) + MARKER_GAP_CAPS * height);
+                Some((list, measured))
+            }
+        });
+    }
+    for (paragraph, marker) in rich.paragraphs.iter().zip(&markers) {
         // The style of each byte of the paragraph's text.
         let text: String = paragraph.runs.iter().map(|r| r.content.as_str()).collect();
         let styles: Vec<&RunStyle> = paragraph.runs.iter().flat_map(|r| std::iter::repeat_n(&r.style, r.content.len())).collect();
@@ -487,20 +511,9 @@ pub(crate) fn lay(
             None if rtl && paragraph.list != List::None && base.align == TextAlign::Left => TextAlign::Right,
             None => base.align,
         };
-        number = match (paragraph.list, previous) {
-            (List::Number | List::Letter, Some((list, indent))) if list == paragraph.list && indent == paragraph.indent => number + 1,
-            (List::Number | List::Letter, _) => 1,
-            _ => 0,
-        };
-        previous = Some((paragraph.list, paragraph.indent));
         let lead = f64::from(paragraph.indent) * INDENT_CAPS * height;
-        let text_start = lead + if paragraph.list == List::None { 0.0 } else { HANG_CAPS * height };
-        let marker = match paragraph.list {
-            List::None => None,
-            List::Bullet => Some("\u{2022}".to_string()),
-            List::Number => Some(format!("{number}.")),
-            List::Letter => Some(format!("{}.", letters(number))),
-        };
+        let room = marker.as_ref().and_then(|(list, _)| rooms.get(list)).copied().unwrap_or(0.0);
+        let text_start = lead + room;
         // The pieces of a line from its left to its right, measured: each the longest stretch of it in
         // one style and one direction.
         let mut line_pieces = |line: &Line| -> Result<Vec<(RunStyle, Measured)>> {
@@ -562,10 +575,7 @@ pub(crate) fn lay(
             };
             down = Some(here);
             let width = line_width(pieces);
-            let marker = match &marker {
-                Some(marker) if row == 0 => Some(measure_piece(marker, &plain_style, Beside::default())?),
-                _ => None,
-            };
+            let marker = marker.as_ref().filter(|_| row == 0).map(|(_, marker)| marker.clone());
             rows.push(Row {
                 text: line.text.clone(),
                 width: text_start + width,
@@ -714,6 +724,29 @@ impl StyleKey {
             size: style.size_mm.map(f64::to_bits),
         }
     }
+}
+
+/// Each paragraph's place in its list: its number from 1 and which list it is in, counted from 0; None
+/// for a paragraph in no list. A list goes on past the paragraphs indented deeper than it, a list inside
+/// it included. It ends at a paragraph as deep or less deep that is not an item of it.
+fn numbered<T>(paragraphs: &[Paragraph<T>]) -> Vec<Option<(usize, usize)>> {
+    // The lists still going on, the least indented first: indent, kind, items so far, which list.
+    let mut open: Vec<(u8, List, usize, usize)> = Vec::new();
+    let mut lists = 0;
+    let place = |paragraph: &Paragraph<T>| {
+        open.retain(|(indent, list, ..)| *indent < paragraph.indent || (*indent == paragraph.indent && *list == paragraph.list));
+        if paragraph.list == List::None {
+            return None;
+        }
+        if let Some((_, _, items, list)) = open.last_mut().filter(|(indent, ..)| *indent == paragraph.indent) {
+            *items += 1;
+            return Some((*items, *list));
+        }
+        open.push((paragraph.indent, paragraph.list, 1, lists));
+        lists += 1;
+        Some((1, lists - 1))
+    };
+    paragraphs.iter().map(place).collect()
 }
 
 /// The letters list item `number` (from 1) is marked with: a to z, then aa, ab and on, as columns are

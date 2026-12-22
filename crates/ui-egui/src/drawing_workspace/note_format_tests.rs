@@ -235,3 +235,50 @@ fn a_symbol_goes_in_at_the_caret() {
     assert_eq!(s.text, "Ø6.6 ↧ 12");
     assert!(super::super::text_symbols::SYMBOLS.iter().any(|(symbol, _)| *symbol == "Ø"));
 }
+
+/// Undo in the editor gives back what was there, not its letters: a deleted field is the field again, a
+/// deleted word has its style, and a style, a list and a field put in are each taken back. Redo does them
+/// again, until something else is done.
+#[test]
+fn undo_in_the_editor_gives_back_fields_and_styles() {
+    let mut s = plain("Sheet ");
+    s.selection = 6..6;
+    s.insert_field(Part::Field { source: Source::Sheet, key: "number".into(), format: Default::default() });
+    s.selection = 0..5;
+    s.toggle(Toggle::Bold);
+    s.set_list(List::Number);
+    let whole = s.rich.clone();
+    // The whole text deleted, as the box says it: no letters left.
+    s.selection = 0..s.text.chars().count();
+    s.typed("", 0);
+    assert!(s.text.is_empty());
+    assert!(s.undo(false));
+    assert_eq!(s.rich, whole, "the field and the bold word are back");
+    assert_eq!(s.text, "Sheet (number)");
+    assert!(s.undo(false) && s.rich.paragraphs[0].list == List::None, "the list");
+    assert!(s.undo(false) && !s.rich.paragraphs[0].runs[0].style.bold, "the bold");
+    assert!(s.undo(false) && s.text == "Sheet ", "the field put in");
+    assert!(!s.undo(false), "nothing more");
+    for _ in 0..3 {
+        assert!(s.undo(true));
+    }
+    assert_eq!(s.rich, whole, "done again");
+    s.selection = 0..5;
+    s.toggle(Toggle::Italic);
+    assert!(!s.undo(true), "something else done: nothing to do again");
+}
+
+/// Letters typed one after another are undone a word at a time, and a caret moved between them ends the word.
+#[test]
+fn typing_is_undone_a_word_at_a_time() {
+    let mut s = plain("");
+    for (i, _) in "ab cd".char_indices() {
+        s.typed(&"ab cd"[..=i], i + 1);
+        s.selection = i + 1..i + 1;
+    }
+    assert!(s.undo(false));
+    assert_eq!(s.text, "ab ");
+    assert!(s.undo(false));
+    assert_eq!(s.text, "");
+    assert!(!s.undo(false));
+}

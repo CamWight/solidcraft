@@ -134,8 +134,13 @@ impl RichContent {
         self.0.is_unstyled()
     }
 
-    /// The rich text's own rules (the module's notes), in a sentence when one is broken.
+    /// The rich text's own rules (the module's notes), in a sentence when one is broken. Text with no
+    /// styles is held by a plain content's rules alone, which have no limit on its lines: a drawing saved
+    /// before there were styles may have any number.
     pub fn check(&self) -> Result<(), String> {
+        if self.is_unstyled() {
+            return Ok(());
+        }
         self.0.check_shape().map_err(|e| match e {
             SketchError::Invalid(why) => why,
             other => other.to_string(),

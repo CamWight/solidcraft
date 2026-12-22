@@ -239,13 +239,19 @@ fn runs_break_across_lines_and_keep_their_style() {
     assert!(second.a.y < first.a.y - 5.0, "the second underline is a line down");
 }
 
-/// R5: bold in a family with no bold face is refused, naming the run.
+/// R5: a bold run in a family with no bold face is set, in the font's own letters drawn thicker: a font
+/// beside the plain one's, and nothing moves.
 #[test]
-fn bold_without_a_bold_face_is_refused_as_today() {
+fn a_bold_run_without_a_bold_face_is_drawn_thicker() {
     let bold = RunStyle { bold: true, ..RunStyle::default() };
     let rich = Rich { paragraphs: vec![paragraph(vec![run("Steel ", RunStyle::default()), run("stock", bold)])] };
-    let e = paper_rich_lines_in(&repo_fonts(), &rich, None, "", 5.0, None, &TextStyle::default()).unwrap_err().to_string();
-    assert!(e.contains("“stock”") && e.contains("the font Liberation Sans has no bold face"), "{e}");
+    let set = rich_set(&rich, None, None, &TextStyle::default());
+    let of = |text: &str| set.runs.iter().find(|r| r.text.trim() == text).unwrap();
+    assert_ne!(of("Steel").font, of("stock").font);
+    assert_eq!(set.fonts.len(), 2);
+    let plain = rich_set(&coloured_in("Steel stock", |i| i > 5), None, None, &TextStyle::default());
+    let last = |set: &RichSet| set.runs.iter().map(|r| r.origin.x + r.reach()).fold(0.0, f64::max);
+    assert!((last(&set) - last(&plain)).abs() < 1e-6, "as wide as it was");
     // Italic, which leans without a face of its own, is set.
     let italic = Rich {
         paragraphs: vec![paragraph(vec![run("Steel ", RunStyle::default()), run("stock", RunStyle { italic: true, ..RunStyle::default() })])],
@@ -332,6 +338,59 @@ fn a_lettered_list_counts_in_letters() {
     assert_eq!(&markers[28..], ["1.", "a.", "a."], "a number between restarts the letters, and so does another indent");
     let saved = serde_json::to_string(&item("x", List::Letter, 0)).unwrap();
     assert!(saved.contains("\"list\":\"letter\""), "{saved}");
+}
+
+/// General notes: 1, a, b, 2. A list goes on after the list inside it and after a line indented under its
+/// item; a line as deep as it that is no item of it ends it.
+#[test]
+fn a_list_goes_on_after_a_list_inside_it() {
+    let item =
+        |text: &str, list: List, indent: u8| Paragraph { runs: vec![run(text, RunStyle::default())], align: None, list, indent, line_spacing: 1.0 };
+    let (number, letter, none) = (List::Number, List::Letter, List::None);
+    let markers = |items: &[(List, u8)]| {
+        let paragraphs = items.iter().map(|(list, indent)| item("x", *list, *indent)).collect();
+        let set = rich_set(&Rich { paragraphs }, None, None, &TextStyle::default());
+        set.runs.iter().map(|r| r.text.clone()).filter(|t| t != "x").collect::<Vec<_>>()
+    };
+    assert_eq!(markers(&[(number, 0), (letter, 1), (letter, 1), (number, 0), (letter, 1), (number, 0)]), ["1.", "a.", "b.", "2.", "a.", "3."]);
+    assert_eq!(markers(&[(number, 0), (none, 1), (number, 0)]), ["1.", "2."], "a line under the item");
+    assert_eq!(markers(&[(number, 1), (none, 1), (number, 1)]), ["1.", "1."], "a line beside it ends it");
+    assert_eq!(markers(&[(number, 1), (number, 0), (number, 1)]), ["1.", "1.", "1."], "a shallower item ends it");
+}
+
+/// From "10." a marker is wider than the usual room: the whole list's text stands clear of its widest
+/// marker, all in one line, on either side; a short list stands where it always did.
+#[test]
+fn a_lists_text_stands_clear_of_its_widest_marker() {
+    let item = |text: &str| Paragraph { list: List::Number, ..paragraph(vec![run(text, RunStyle::default())]) };
+    let set = |text: &str, count: usize| {
+        let lines = rich_lines(&Rich { paragraphs: vec![item(text); count] }, None, None, &TextStyle::default());
+        lines.set(Vec2::ZERO, 0.0).unwrap().unwrap().runs
+    };
+    for count in [2, 12, 120] {
+        let runs = set("x", count);
+        let starts: Vec<f64> = runs.iter().filter(|r| r.text == "x").map(|r| r.origin.x).collect();
+        assert!(starts.len() == count && starts.iter().all(|x| (x - starts[0]).abs() < 1e-9), "{count}: one line of text starts");
+        let widest = runs.iter().filter(|r| r.text != "x").map(|r| r.origin.x + r.reach()).fold(0.0, f64::max);
+        assert!(widest + 0.2 * 5.0 < starts[0], "{count}: markers to {widest}, text from {}", starts[0]);
+        assert_eq!((starts[0] - 7.5).abs() < 1e-9, count == 2, "{count}: text from {}", starts[0]);
+    }
+    let runs = set("\u{5d0}", 12);
+    let text = runs.iter().filter(|r| r.text == "\u{5d0}").map(|r| r.origin.x + r.reach()).fold(f64::MIN, f64::max);
+    let marker = runs.iter().filter(|r| r.text.ends_with('.')).map(|r| r.origin.x).fold(f64::MAX, f64::min);
+    assert!(text < marker, "right to left: text to {text}, markers from {marker}");
+}
+
+/// The font a note's Chinese characters take is the whole note's, whichever line or word is styled: kana
+/// anywhere makes them Japanese.
+#[test]
+fn styling_a_word_changes_no_other_lines_font() {
+    let (first, second) = ("\u{7a74}\u{5f84}\u{306f}", "\u{6750}\u{6599}");
+    let plain = Rich::plain(&format!("{first}\n{second}"));
+    let mut styled = plain.clone();
+    styled.paragraphs[0].runs[0].style.underline = true;
+    let font = |rich: &Rich<String>| rich_set(rich, None, None, &TextStyle::default()).runs.iter().find(|r| r.text == second).unwrap().font;
+    assert_eq!(font(&plain), font(&styled));
 }
 
 /// `text` with its characters in `red` coloured, which changes no letter's shape or size.

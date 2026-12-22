@@ -1003,7 +1003,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         || placing_centre_line
         || placing_tag
         || gdt_clicks;
-    view_tools::Canvas {
+    let refused = view_tools::Canvas {
         interactive: owns_tools,
         at,
         painter: &painter,
@@ -1115,8 +1115,17 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     {
         marks.paint_lit(&painter, &at, visible, ppp as f32, &app.drawing_workspace.page.pictures, &view.objects, &lit, t.accent);
     }
+    // An automatic centre mark a click picked is lit too, though it is no object of the sheet's own (#32487).
+    if let Some(picked) = crate::drawing_workspace::picked_auto_mark(app)
+        && drawing.view(picked.hit.view).is_some_and(|picked_view| picked_view.sheet == sheet)
+    {
+        paint_strokes(&painter, &at, &picked.hit.strokes, Stroke::new(t.space_2 * 0.75, t.accent));
+    }
     for (r, text, colour, view) in state_words {
         say(&painter, r, text, colour, view);
+    }
+    if let Some((pointer, words)) = refused {
+        view_tools::say_beside(app, &painter, free_area(app, canvas), pointer, &words);
     }
     if owns_tools {
         view_tools::set_balloon_tip_cursor(ui, hovered_balloon_tip.is_some());
@@ -1298,6 +1307,17 @@ fn view_states(
 }
 
 /// A view's state in words on a chip above its box `r`, for every state alike.
+/// The straight strokes of `items` (paper millimetres) over the sheet in `stroke`: each piece from
+/// its start to its end, which is all of an automatic centre mark's or line's.
+fn paint_strokes(painter: &egui::Painter, at: &OnScreen, items: &[Item], stroke: Stroke) {
+    for item in items {
+        let Item::Stroke { path, .. } = item else { continue };
+        for seg in path {
+            painter.line_segment([at.screen(seg.start()), at.screen(seg.end())], stroke);
+        }
+    }
+}
+
 fn say(painter: &egui::Painter, r: Rect, text: String, colour: Color32, view: u64) {
     let t = Tokens::get();
     let galley = painter.layout_no_wrap(text, egui::FontId::proportional(t.font_label), colour);

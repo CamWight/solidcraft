@@ -6,8 +6,9 @@
 //!   sketch text finds one ([`find_style_in`]), or the built-in Liberation Sans for none. A family
 //!   that isn't installed, or whose face can't be set on paper, is set in the built-in font, and
 //!   [`paper_font_note`] says so. A run names its font by the font's id ([`Font::id`]).
-//! - Bold takes the family's bold face, and is refused without one; an italic takes its italic
-//!   face, or leans as sketch text's made-up italic does.
+//! - Bold takes the family's bold face, or is made: the font's own letters drawn thicker, as wide and as
+//!   high as they were ([`MadeBold`]). An italic takes its italic face, or leans as sketch text's made-up
+//!   italic does.
 //! - A face is admitted once a process, the first time it is asked for (#4890 F2). Any face with
 //!   outlines is: a variable one at its default instance (what a PDF draws), with the cap height sketch
 //!   text scales it by, and what its tables lack made up for:
@@ -23,8 +24,8 @@
 //!   has it ([`fallback`]): the same em size as the text's own font, on its baseline and pitch. The
 //!   runs of a line split by direction, then by font. A space, a digit or punctuation stays with the
 //!   run it follows when that font has it; a mark stays with its letter. A font fallen back to is
-//!   shaped, with the drawing's language, and takes its nearest style: bold or italic isn't refused
-//!   for it. A character no font has is refused by name: sketch's `?` stand-in is never set on paper.
+//!   shaped, with the drawing's language, and takes its nearest style, made bold or leaning where
+//!   it has no such face. A character no font has is refused by name: sketch's `?` stand-in is never set on paper.
 //! - The search for those fonts reads whole files for the known ones and hashes the ones it finds,
 //!   so the window never waits for it: [`paper_text_now`] asks a thread (`font-search`) and refuses
 //!   with [`SketchError::FontPending`] until the answers are in. Answers, misses too, are kept for
@@ -39,6 +40,7 @@
 //!   A text is measured once ([`PaperLines`]) and set from what was measured.
 
 use cad_geom::det::DetMath;
+use cad_geom::glyph_weight::thickened;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -652,10 +654,11 @@ pub(crate) fn measure(
     style: &TextStyle,
     wait: bool,
 ) -> Result<PaperLines> {
-    measure_beside(dirs, text, family, language, height, wrap, style, wait, &Beside::default())
+    measure_beside(dirs, text, family, language, height, wrap, style, wait, &Beside::default(), None)
 }
 
-/// [`measure`] for a piece of a longer line, with what stands beside it there.
+/// [`measure`] for a piece of a longer line, with what stands beside it there, and `of` the text it is a
+/// piece of, whose language its Chinese characters are in (its own line, when none is given).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn measure_beside(
     dirs: &[PathBuf],
@@ -667,6 +670,7 @@ pub(crate) fn measure_beside(
     style: &TextStyle,
     wait: bool,
     beside: &Beside,
+    of: Option<&str>,
 ) -> Result<PaperLines> {
     if text.chars().count() > MAX_PAPER_TEXT_CHARS {
         return Err(SketchError::Invalid(format!("a text on paper is at most {MAX_PAPER_TEXT_CHARS} characters")));
@@ -679,7 +683,7 @@ pub(crate) fn measure_beside(
     if wrap.is_some_and(|w| !w.is_finite()) {
         return Err(SketchError::Invalid("a width to wrap text to must be finite".into()));
     }
-    let (data, font, family) = paper_face(dirs, family, style.bold, style.italic)?;
+    let (data, font, family, face_bold) = paper_face(dirs, family, style.bold, style.italic)?;
     let mut metrics = TextMetrics::new(&data, style)?;
     metrics.beside = beside.clone();
     let (k, pitch) = (metrics.scale(height)?, metrics.line_pitch(height)?);
@@ -687,7 +691,7 @@ pub(crate) fn measure_beside(
     // A piece of a longer line is set in the fonts that line is, so what is beside it counts too.
     let whole = beside.round(text);
     let lacking: BTreeSet<char> = whole.split('\n').flat_map(|line| metrics.missing(line)).collect();
-    let (others, found) = fallback_faces(dirs, language, &whole, &lacking, style, wait)?;
+    let (others, found) = fallback_faces(dirs, language, of.unwrap_or(&whole), &lacking, style, wait)?;
     let mut faces = vec![&metrics];
     let mut other_metrics = others.iter().map(|(data, _)| TextMetrics::new(data, style)).collect::<Result<Vec<_>>>()?;
     for metrics in &mut other_metrics {
@@ -695,6 +699,15 @@ pub(crate) fn measure_beside(
     }
     faces.extend(&other_metrics);
     let mut records: Vec<Font> = std::iter::once(font).chain(others.iter().map(|(_, font)| font.clone())).collect();
+    // Bold in a font that has no bold face: its letters drawn thicker.
+    let mut thicker = vec![0.0; records.len()];
+    if style.bold {
+        let bold = std::iter::once(face_bold).chain(others.iter().map(|(data, _)| is_bold(data)));
+        for ((record, by), _) in records.iter_mut().zip(&mut thicker).zip(bold).filter(|(_, bold)| !bold) {
+            let made = MadeBold::of(record);
+            (*record, *by) = (made.font, made.by);
+        }
+    }
     // Every font takes the same em size.
     let own_em = f64::from(records[0].units_per_em);
     let scales: Vec<f64> = records.iter().map(|font| k * own_em / f64::from(font.units_per_em)).collect();
@@ -747,10 +760,12 @@ pub(crate) fn measure_beside(
         }
     }
     for (face, _, run) in &placed {
-        let (record, metrics) = (&mut records[*face], faces[*face]);
+        let (record, metrics, by) = (&mut records[*face], faces[*face], thicker[*face]);
+        let cap = f64::from(record.metrics.cap_height);
         for g in &run.glyphs {
             let id = ttf_parser::GlyphId(g.id);
-            record.glyphs.entry(g.id).or_insert_with(|| FontGlyph { advance: metrics.advance(id), outline: outline(metrics, id) });
+            let drawn = |outline: Vec<Loop2>| if by > 0.0 { thickened(&outline, by, cap) } else { outline };
+            record.glyphs.entry(g.id).or_insert_with(|| FontGlyph { advance: metrics.advance(id), outline: drawn(outline(metrics, id)) });
         }
     }
     // Each font once, in order of id; only those a run uses.
@@ -837,7 +852,7 @@ fn mixed_line(
 /// What `texts` fall back to, for a drawing's status ("Hebrew set in Liberation Sans", "Han set in
 /// Yu Gothic for Japanese"), sorted, from the answers the search has given: this looks for no font.
 pub fn paper_fallback_notes<'t>(dirs: &[PathBuf], family: &str, language: &str, texts: impl IntoIterator<Item = &'t str>) -> Vec<String> {
-    let Ok((data, _, _)) = paper_face(dirs, Some(family), false, false) else { return Vec::new() };
+    let Ok((data, ..)) = paper_face(dirs, Some(family), false, false) else { return Vec::new() };
     let Ok(metrics) = TextMetrics::new(&data, &TextStyle::default()) else { return Vec::new() };
     let mut notes = BTreeSet::new();
     for text in texts {
@@ -925,10 +940,10 @@ fn split_run(run: TextRun) -> Result<Vec<(Range<usize>, TextRun)>> {
     Ok(parts)
 }
 
-/// The face a text in `family` is set in on paper, from the fonts of `dirs`, its record, and the
-/// family it is: the built-in font for none, or for a family that isn't installed or can't be set on
-/// paper ([`paper_font_note`] says which). Bold takes a bold face, and is refused without one.
-fn paper_face(dirs: &[PathBuf], family: Option<&str>, bold: bool, italic: bool) -> Result<(FontData, Font, String)> {
+/// The face a text in `family` is set in on paper, from the fonts of `dirs`, its record, the family it
+/// is and whether it is bold: the built-in font for none, or for a family that isn't installed or can't
+/// be set on paper ([`paper_font_note`] says which). Bold takes a bold face when there is one.
+fn paper_face(dirs: &[PathBuf], family: Option<&str>, bold: bool, italic: bool) -> Result<(FontData, Font, String, bool)> {
     let name = family.map(str::trim).unwrap_or("");
     check_family(name)?;
     let (data, font, face_bold, name) = match installed_face(dirs, name, bold, italic) {
@@ -939,10 +954,40 @@ fn paper_face(dirs: &[PathBuf], family: Option<&str>, bold: bool, italic: bool) 
             (data, font, false, DEFAULT_FONT_FAMILY)
         }
     };
-    if bold && !face_bold {
-        return Err(SketchError::Invalid(format!("the font {name} has no bold face")));
+    Ok((data, font, name.to_string(), face_bold))
+}
+
+/// How much thicker each side of a letter is drawn for bold in a font with no bold face: this share of
+/// the font's stem, and at most this share of its em.
+const BOLD_STEM: f64 = 0.19;
+const BOLD_EM: f64 = 0.0195;
+
+/// A font with no bold face as bold text uses it (#27221): the same letters as wide as they were, each
+/// drawn thicker by `by` font units a side ([`thickened`]). A font of its own on paper, so every writer
+/// draws it as it draws any other, and a PDF's reader finds its letters.
+struct MadeBold {
+    font: Font,
+    by: f64,
+}
+
+impl MadeBold {
+    fn of(font: &Font) -> MadeBold {
+        let by = (BOLD_STEM * f64::from(font.metrics.stem_v)).min(BOLD_EM * f64::from(font.units_per_em));
+        let mut made = font.clone();
+        made.id = Sha256::new().chain_update(font.id).chain_update(b"made bold").finalize().into();
+        let name: String = font.postscript_name.chars().take(100).collect();
+        made.postscript_name = format!("{name}-MadeBold");
+        made.metrics.stem_v = font.metrics.stem_v.saturating_add((2.0 * by).round() as u16);
+        let reach = (2.0 * by).ceil() as i16;
+        let [x_min, y_min, x_max, y_max] = font.metrics.bbox;
+        made.metrics.bbox = [x_min.saturating_sub(reach), y_min.saturating_sub(reach), x_max.saturating_add(reach), y_max.saturating_add(reach)];
+        MadeBold { font: made, by }
     }
-    Ok((data, font, name.to_string()))
+}
+
+/// Whether `data`'s face is a bold one.
+fn is_bold(data: &FontData) -> bool {
+    ttf_parser::Face::parse(data.bytes(), data.index).is_ok_and(|face| face.is_bold())
 }
 
 /// An installed family's face for paper, from `dirs`, with its record and whether it is bold, or
