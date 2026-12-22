@@ -683,10 +683,8 @@ pub fn drawn_frame(s: &Session, view: u64) -> Option<ViewFrame> {
 /// model, so not by how far the new cut moved it on paper.
 pub fn line_again(s: &Session, sheet: u64, view: u64, was: &ViewFrame, near: Vec2, same: impl Fn(&Shown, Source) -> bool) -> Result<Option<LineHit>> {
     let d = s.drawing(CMD)?;
-    let (Some(now), Some(entry)) = (drawn_frame(s, view), s.drawing_scenes.views.get(&view)) else { return Ok(None) };
-    // Frames are laid out before the view's turn on its sheet.
+    let Some(now) = drawn_frame(s, view) else { return Ok(None) };
     let moved = now.to_paper(cad_values::Vec3::ZERO) - was.to_paper(cad_values::Vec3::ZERO);
-    let moved = crate::drawing_dimension_paper::Turn::of(entry.view.rotation).on(moved);
     line_of(s, d, sheet, view, near + moved, f64::INFINITY, same)
 }
 

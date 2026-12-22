@@ -12707,3 +12707,46 @@ fn an_edge_or_face_is_found_since_by_its_name() {
     check(&face_names(was), &face_names(now), &|face| s.doc.face_since(&s.model, was, face, "Block", &[]));
     assert_eq!(s.doc.edge_since(&s.model, was, 0, "Other", &[]), None, "no such body now");
 }
+
+/// Each outline of a cylinder seen side on, picked on the last cut of a section turned a quarter on
+/// its sheet, is that same outline on the new cut, which moves it on paper by more than the two are
+/// apart (#35960).
+#[test]
+fn a_cylinders_outline_stays_the_one_picked_on_a_turned_section() {
+    let mut s = Session::default();
+    // 100 wide up to x 50 and 40 past it, with a post 10 across on the narrow part: a cut past x 50
+    // leaves the wide part out, so the view's middle moves 30 along Y.
+    run(&mut s, "solid.box", json!({"length": 100, "width": 40, "height": 20, "body_name": "Block"}));
+    run(&mut s, "solid.box", json!({"length": 50, "width": 100, "height": 20, "operation": "join", "targets": ["Block"]}));
+    let post = json!({"radius": 5, "height": 40, "base": [80, 20, 20], "axis": "Z", "operation": "join", "targets": ["Block"]});
+    run(&mut s, "solid.cylinder", post);
+    let (mut s, sheet, [front, _]) = front_and_top_of(s);
+    let line = |x: f64| json!({"kind": "full", "points": [[x, -10.0], [x, 70.0]], "arrows": "right"});
+    let made = run(&mut s, "drawing.view.section", json!({"parent": ids::encode(front), "line": line(30.0), "place": {"at": [260.0, 100.0]}}));
+    let section = ids::decode(made["view"].as_str().unwrap()).unwrap();
+    run(&mut s, "drawing.view.edit", json!({"view": made["view"], "set": {"rotation": 90}}));
+    draw_beside(&mut s, sheet);
+    let was = drawn_frame(&s, section).unwrap();
+    // The post's two outlines, half way up what stands clear of the block.
+    let outlines = [15.0, 25.0].map(|y| cad_values::Vec3::new(80.0, y, 40.0));
+    let on_sheet = |frame: &ViewFrame, p: cad_values::Vec3| frame.to_paper(p) + Vec2::new(260.0, 100.0);
+
+    run(&mut s, "drawing.view.edit", json!({"view": made["view"], "set": {"line": line(60.0)}}));
+    extract(&mut s, sheet).unwrap();
+    let job = begin(&mut s).unwrap();
+    assert_eq!(job.view(), Some(section));
+    let picks = outlines.map(|p| line_on_last_cut(&mut s, sheet, on_sheet(&was, p), 0.1).unwrap().unwrap());
+    assert!(picks.iter().all(|hit| matches!(hit.source, Source::Silhouette { .. })), "{picks:?}");
+    assert!(finish(&mut s, job.run()));
+    let now = drawn_frame(&s, section).unwrap();
+    let apart = on_sheet(&was, outlines[0]).dist(on_sheet(&was, outlines[1]));
+    for p in outlines {
+        let (near, there) = (on_sheet(&was, p), on_sheet(&now, p));
+        assert!(near.dist(there) > apart, "the cut moved it far enough to tell");
+        // Any outline: the post has the only two, and they share their face.
+        let again = line_again(&s, sheet, section, &was, near, |_, source| matches!(source, Source::Silhouette { .. }));
+        let path = again.unwrap().unwrap().path;
+        let off = path.iter().map(|seg| seg.point_at(seg.closest_param(there)).dist(there)).fold(f64::INFINITY, f64::min);
+        assert!(off < 1e-6, "{off} mm from the outline picked at {p:?}");
+    }
+}
