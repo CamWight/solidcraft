@@ -1052,12 +1052,15 @@ pub(super) fn end_style_items(drawing: &Drawing, dimension: u64, end: usize) -> 
     [ui_kit::Item::heading(heading), row(tr!("ui.drawing_panel.as_sheet"), None)].into_iter().chain(styles).collect()
 }
 
-/// How many ends of its own a dimension's lines have: a radius, a pitch circle's too, ends only at its
-/// arc, and an ordinate set's leaders end in nothing.
+/// How many ends of its own a dimension's lines have: a radius, whatever it is of, ends only at its arc,
+/// and an ordinate set's leaders end in nothing.
 fn ends_shown(kind: &DimensionKind) -> usize {
     match kind {
         DimensionKind::Ordinate { .. } => 0,
-        DimensionKind::Radial { diameter: false, .. } | DimensionKind::Pitch { diameter: false, .. } => 1,
+        DimensionKind::Radial { diameter: false, .. }
+        | DimensionKind::Pitch { diameter: false, .. }
+        | DimensionKind::FlatRadial { diameter: false, .. }
+        | DimensionKind::Torus { .. } => 1,
         _ => 2,
     }
 }

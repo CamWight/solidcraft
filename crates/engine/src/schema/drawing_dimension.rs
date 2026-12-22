@@ -36,7 +36,8 @@ const PICK: &str = "a pick is {edge: an edge}, {corner: a corner}, {face: a face
 const CENTRE_PICK: &str =
     "a centre annotation is {mark}, {line_end: {line, end: a or b}}, {line}, {circle} or {radius: {circle, hole}}, each by its id";
 const SET_POINT: &str = "a chain's point or a set's origin or target is a corner, or a centre annotation of the view: {mark}, {line_end: {line, end: a or b}} or {circle}, each by its id";
-const ATTACH_PICK: &str = "a pick is {edge: an edge}, {corner: a corner} or {face: a face}, each as add takes it, path? included";
+const ATTACH_PICK: &str =
+    "a pick is {edge: an edge}, {corner: a corner} or {face: a face}, each as add takes it, path? included, or {outline: {face, at_mm: [x, y]}}";
 const SLOT: &str = "a slot is `a`, `b`, `edge`, `face`, `origin`, `circle`, or a chain's point or a set's target by its number from 0";
 /// The most numbered slots a dimension has: a chain's points or a set's targets.
 const NUMBERED_SLOTS: usize = if MAX_CHAIN_POINTS > MAX_SET_TARGETS { MAX_CHAIN_POINTS } else { MAX_SET_TARGETS };
@@ -109,6 +110,11 @@ pub enum AttachPickParam {
     Edge(EdgeParam),
     Corner(CornerParam),
     Face(FaceParam),
+    /// The outline a view draws of a round face at `at_mm`, a point of the sheet: which of its two it is.
+    Outline {
+        face: FaceParam,
+        at_mm: [f64; 2],
+    },
 }
 
 /// Which reference of a dimension a repair or an attach is for.
@@ -277,12 +283,18 @@ fn pick_param(v: &Value) -> Result<PickParam, String> {
 
 /// An attach's pick: one kind, its own path kept, as add reads it.
 fn attach_pick(v: &Value) -> Result<AttachPickParam, String> {
-    let o = keys(v, &["edge", "corner", "face"], ATTACH_PICK)?;
+    let o = keys(v, &["edge", "corner", "face", "outline"], ATTACH_PICK)?;
     let (kind, inner) = o.iter().next().filter(|_| o.len() == 1).ok_or_else(|| ATTACH_PICK.to_string())?;
     match kind.as_str() {
         "edge" => edge_param(inner).map(AttachPickParam::Edge),
         "corner" => corner_param(inner).map(AttachPickParam::Corner),
         "face" => face_param(inner).map(AttachPickParam::Face),
+        "outline" => {
+            let o = keys(inner, &["face", "at_mm"], ATTACH_PICK)?;
+            let (Some(face), Some(at)) = (o.get("face"), o.get("at_mm")) else { return Err(ATTACH_PICK.to_string()) };
+            let at_mm = <[f64; 2]>::deserialize(at).map_err(|_| ATTACH_PICK.to_string())?;
+            Ok(AttachPickParam::Outline { face: face_param(face)?, at_mm })
+        }
         _ => Err(ATTACH_PICK.to_string()),
     }
 }
@@ -450,7 +462,7 @@ impl JsonSchema for AttachPickParam {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "What a reference goes onto: {edge: an edge}, {corner: a corner} or {face: a face}, each as drawing.dimension.add takes it, with path?: the occurrences its body is placed through, from the top.",
+            "description": "What a reference goes onto: {edge: an edge}, {corner: a corner} or {face: a face}, each as drawing.dimension.add takes it, with path?: the occurrences its body is placed through, from the top; or for an end of silhouettes {outline: {face, at_mm: [x, y]}}: the outline of that face the sheet draws at that point, in paper mm from its lower-left corner, whichever side of its cylinder that is, the other end staying on its own outline. {face} alone keeps each end's side, near or far.",
             "type": "object"
         })
     }

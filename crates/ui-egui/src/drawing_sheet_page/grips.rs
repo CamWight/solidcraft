@@ -180,6 +180,13 @@ pub(super) fn dimension_end_at(app: &SolveApp, at: OnScreen, sheet: Sheet, scree
     }
 }
 
+/// The dimension whose own drag a press at `screen` starts by one of its lit grips ([`GripSet::yields`]):
+/// that one, though something smaller placed on the sheet is there too.
+pub(super) fn own_drag_at(app: &SolveApp, at: OnScreen, sheet: Sheet, screen: Pos2) -> Option<u64> {
+    let Shown::Dimension(set) = shown(app, sheet)? else { return None };
+    grip_at(&*set, at, screen).filter(|grip| set.yields(*grip)).map(|_| set.object())
+}
+
 /// End `end` of dimension `object` taken hold of with no button down, for anyone who can't drag: it goes
 /// where the pointer goes until a click drops it. None once the design has changed since its grips were read.
 pub(super) fn carry_end(app: &SolveApp, object: u64, end: usize) -> Option<Live> {

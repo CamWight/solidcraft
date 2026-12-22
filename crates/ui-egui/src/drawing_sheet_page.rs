@@ -537,9 +537,10 @@ pub(crate) fn reattach_end(app: &mut SolveApp, object: u64, end: usize) -> bool 
     view_tools::carry_end(app, object, end)
 }
 
-/// Esc with an end carried: it goes back where it was. Whether there was one.
-pub(crate) fn drop_carried_end(app: &mut SolveApp) -> bool {
-    view_tools::drop_carried(app)
+/// Esc with a grip dragged or an end carried: it goes back where it was, before any panel closes. Whether
+/// there was one.
+pub(crate) fn drop_grip(app: &mut SolveApp) -> bool {
+    view_tools::drop_grip(app)
 }
 
 /// The model line under screen point `at` on the sheet the last frame drew, within the band the
@@ -831,12 +832,15 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     if owns_tools && !view.waiting_for_fonts {
         dimension_grips::keep(app, &drawing, &view.stale);
     }
+    // An end carried waits for its click with no button down, so the wheel and the middle button still move the sheet.
+    let carried = view_tools::carrying(app);
     if !owns_tools
+        || carried
         || !view_tools::owns_drag(app, &response, before_navigation, &drawing, &view.objects, &view.cuts, &view.stale, &view.balloons, &view.centres)
     {
         with_sheet_camera(app, |app| {
             let input = crate::navigation::handle(app, ui, canvas, &response, crate::navigation::NavCaps { orbit: false, pick: false });
-            box_free = input.primary_nav.is_none() && input.mode.is_none();
+            box_free = !carried && input.primary_nav.is_none() && input.mode.is_none();
         });
     } else {
         box_free = false;
