@@ -1489,6 +1489,10 @@ fn a_click_on_an_exploded_view_picks_the_end_where_the_part_is_drawn() {
     let picked = |view: u64, y: f64| picked_corner(&s, view, "Cube", edge, &[bolt], Vec2::new(300.0, y)).unwrap();
     let (low, high) = (picked(exploded, -500.0), picked(exploded, 500.0));
     assert!((high.1.y - low.1.y - 10.0).abs() < 1e-9 && low.0 != high.0, "marked at {:?} and {:?}", low.1, high.1);
+    // The view spans x 0 to 100 and z 0 to 80, centred on (300, 150): the edge, at x 0, runs from z 70 to z 80.
+    for (at, y) in [(low.1, 180.0), (high.1, 190.0)] {
+        assert!(at.dist(Vec2::new(250.0, y)) < 1e-6, "marked at {at:?}, not on the moved bolt");
+    }
     assert_eq!(picked(exploded, low.1.y + 1.0), low, "just above its lower end");
     assert_eq!(picked(exploded, high.1.y - 1.0), high, "just below its upper end");
     assert_eq!(picked(assembled, -500.0).0, low.0, "the same end, named the same, on the assembled view");
