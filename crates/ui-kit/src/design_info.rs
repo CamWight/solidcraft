@@ -180,7 +180,8 @@ impl<'a> DesignInfo<'a> {
         let field = egui::Rect::from_min_size(egui::pos2(slot.right() - width, slot.top() + under), vec2(width, height));
         let query_id = id.with("query");
         let before = state.query.clone();
-        let field = egui::Area::new(id.with("field"))
+        let field = crate::Container::new(ui.ctx(), crate::Surface::Popup)
+            .area(id.with("field"))
             .order(egui::Order::Foreground)
             .fixed_pos(field.min)
             .show(ui.ctx(), |ui| {
@@ -225,7 +226,8 @@ impl<'a> DesignInfo<'a> {
             let inner_width = (tree_width - frame.total_margin().sum().x).max(0.0);
             let (items, cursor, searching) = (self.items, state.cursor, !query.is_empty());
             let mut drawn = Vec::new();
-            let shown = egui::Area::new(id.with("tree"))
+            let shown = crate::Container::new(ui.ctx(), crate::Surface::Popup)
+                .area(id.with("tree"))
                 .order(egui::Order::Foreground)
                 .pivot(egui::Align2::RIGHT_TOP)
                 .fixed_pos(field.right_bottom() + vec2(0.0, t.space_4))
