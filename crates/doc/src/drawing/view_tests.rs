@@ -2091,10 +2091,10 @@ fn a_flipped_section_keeps_the_sections_and_auxiliary_views_made_from_it() {
 fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
     use crate::drawing::balloon::Balloon;
     use crate::drawing::centre_mark::CentreMark;
-    use crate::drawing::dimension::{Dimension, LinearDirection, ModelFace, ModelPoint, Reading, SetKind, TextPlace};
+    use crate::drawing::dimension::{Dimension, ModelFace, ModelPoint, SetKind, TextPlace};
     use crate::drawing::gdt::{Controls, DatumFeature};
     use crate::drawing::line_maths::LineCoords;
-    use crate::drawing::measure;
+    use crate::drawing::measure::{self, LinearDirection, Reading};
     let mut seed = 32740u64;
     let mut next = |size: f64| {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
