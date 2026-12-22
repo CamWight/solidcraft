@@ -239,6 +239,12 @@ impl KeptMeshes {
         self.bytes = self.kept.iter().map(|k| k.bytes).fold(0, usize::saturating_add);
     }
 
+    /// [`Self::bytes`], counted afresh.
+    #[cfg(test)]
+    pub(crate) fn walked(&self) -> usize {
+        self.kept.iter().map(|k| k.bytes).fold(0, usize::saturating_add)
+    }
+
     /// How many meshes are kept.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {

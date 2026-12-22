@@ -110,6 +110,9 @@ pub struct PreparedBodies {
     /// Per body, by its index among the state's bodies and whether its views hide tangent edges: its
     /// edge flags and its optional index in `defs`, or why it can't be drawn exact.
     bodies: BTreeMap<(usize, bool), std::result::Result<Group, Fallback>>,
+    /// What `defs` and `bodies` hold, counted when they change ([`Self::recount`]): the window asks
+    /// each frame, and a large design has millions of buffers to walk.
+    body_bytes: usize,
     /// The meshes the last view that drew bodies from the mesh drew them from, with what finds
     /// their lines whatever the view: a view that asks for the same ones draws from them.
     meshes: Option<(MeshesOf, Scene, Arc<Index>)>,
@@ -117,10 +120,75 @@ pub struct PreparedBodies {
     body_meshes: KeptMeshes,
     /// What `hlr` drew of scenes of these bodies, the latest last ([`FoundOf`]): a view that asks
     /// for a scene again, at another scale or in another style, draws from it.
-    found: Vec<(FoundOf, Arc<hlr::Drawing>)>,
+    found: FoundScenes,
     /// Says which thread these were dropped on, for tests.
     #[cfg(test)]
     pub(crate) mark: Option<crate::let_go::DropMark>,
+}
+
+/// A scene as `hlr` drew it, and the bytes it holds ([`found_bytes`]).
+struct FoundScene {
+    of: FoundOf,
+    drawing: Arc<hlr::Drawing>,
+    bytes: usize,
+}
+
+/// The scenes [`PreparedBodies`] keeps, the latest last, with what they hold counted as they come
+/// and go.
+#[derive(Default)]
+struct FoundScenes {
+    kept: Vec<FoundScene>,
+    bytes: usize,
+    lines: usize,
+}
+
+impl FoundScenes {
+    fn find(&self, of: &FoundOf) -> Option<Arc<hlr::Drawing>> {
+        self.kept.iter().find(|scene| scene.of == *of).map(|scene| scene.drawing.clone())
+    }
+
+    /// Keeps `drawing` as what `hlr` drew for `of`, within [`PreparedBodies::KEPT_LINES`].
+    fn keep(&mut self, of: FoundOf, drawing: Arc<hlr::Drawing>) {
+        if let Some(at) = self.kept.iter().position(|scene| scene.of == of) {
+            self.remove(at);
+        }
+        self.push(FoundScene { of, bytes: found_bytes(&drawing), drawing });
+        while self.lines > PreparedBodies::KEPT_LINES && self.kept.len() > 1 {
+            self.remove(0);
+        }
+    }
+
+    fn push(&mut self, scene: FoundScene) {
+        self.bytes = self.bytes.saturating_add(scene.bytes);
+        self.lines = self.lines.saturating_add(scene.drawing.lines.len());
+        self.kept.push(scene);
+    }
+
+    /// Takes out scene `at`, which is there.
+    fn remove(&mut self, at: usize) -> FoundScene {
+        let scene = self.kept.remove(at);
+        self.bytes = self.bytes.saturating_sub(scene.bytes);
+        self.lines = self.lines.saturating_sub(scene.drawing.lines.len());
+        scene
+    }
+
+    /// Lets the oldest scenes go to `gone` until those kept hold at most `most` bytes.
+    fn trim(&mut self, most: usize, gone: &mut LetGo) {
+        while self.bytes > most && !self.kept.is_empty() {
+            gone.hold([self.remove(0)]);
+        }
+    }
+
+    /// Keeps the scenes whose bodies are all in the new state, each where `same` says it is there.
+    fn carry(&mut self, same: impl Fn(usize) -> Option<usize>) {
+        for FoundScene { mut of, drawing, bytes } in std::mem::take(self).kept {
+            let moved: Option<Vec<_>> = of.bodies.into_iter().map(|(body, first, place)| Some((same(body)?, same(first)?, place))).collect();
+            if let Some(bodies) = moved {
+                of.bodies = bodies;
+                self.push(FoundScene { of, drawing, bytes });
+            }
+        }
+    }
 }
 
 /// What a sheet keeps between drawings, by kind, in the order it lets go of them when it keeps too
@@ -216,7 +284,7 @@ impl PreparedBodies {
     /// [`PreparedBodies::rest`], keeping the prepared bodies while they hold at most `most` bytes.
     fn rest_within(&mut self, most: usize, gone: &mut LetGo) {
         gone.hold(self.meshes.take());
-        if self.retained_body_bytes() > most {
+        if self.body_bytes > most {
             gone.hold(std::mem::take(&mut self.defs));
             // Edge flags can serve projections that outlive their expensive trim data.
             let mut left = most;
@@ -229,10 +297,16 @@ impl PreparedBodies {
                 }
                 Err(_) => true,
             });
+            self.recount();
         }
     }
 
-    fn retained_body_bytes(&self) -> usize {
+    /// Counts the prepared bodies and their edge flags again, after either changed.
+    fn recount(&mut self) {
+        self.body_bytes = self.walked_bodies();
+    }
+
+    fn walked_bodies(&self) -> usize {
         self.defs
             .iter()
             .map(hlr::Prepared::heap_bytes)
@@ -245,8 +319,8 @@ impl PreparedBodies {
         match kind {
             KeptKind::Index => self.body_meshes.index.bytes(),
             KeptKind::Meshes => self.body_meshes.bytes(),
-            KeptKind::Prepared => self.retained_body_bytes(),
-            KeptKind::Found => self.found.iter().map(|(_, drawing)| found_bytes(drawing)).fold(0, usize::saturating_add),
+            KeptKind::Prepared => self.body_bytes,
+            KeptKind::Found => self.found.bytes,
         }
     }
 
@@ -258,35 +332,26 @@ impl PreparedBodies {
             KeptKind::Index => self.body_meshes.index.trim(most, gone),
             KeptKind::Meshes => self.body_meshes.trim(most, gone),
             KeptKind::Prepared => self.rest_within(most, gone),
-            KeptKind::Found => {
-                let mut bytes = self.kept_bytes(KeptKind::Found);
-                let mut first = 0;
-                while bytes > most
-                    && let Some((_, old)) = self.found.get(first)
-                {
-                    bytes = bytes.saturating_sub(found_bytes(old));
-                    first += 1;
-                }
-                gone.hold(self.found.drain(..first));
-            }
+            KeptKind::Found => self.found.trim(most, gone),
         }
     }
 
     /// Retained HLR work, counted across the section caches as well as within each one.
     pub(crate) fn retained_hlr(&self) -> (usize, usize) {
-        let bytes = self.retained_body_bytes();
-        let lines = self.found.iter().map(|(_, drawing)| drawing.lines.len()).fold(0, usize::saturating_add);
-        (bytes, lines)
+        (self.body_bytes, self.found.lines)
     }
 
-    /// Keeps `drawing` as what `hlr` drew for `of`, within [`Self::KEPT_LINES`].
-    fn keep_found(found: &mut Vec<(FoundOf, Arc<hlr::Drawing>)>, of: FoundOf, drawing: Arc<hlr::Drawing>) {
-        found.retain(|(kept, _)| *kept != of);
-        found.push((of, drawing));
-        let mut lines = found.iter().map(|(_, d)| d.lines.len()).fold(0usize, usize::saturating_add);
-        while lines > Self::KEPT_LINES && found.len() > 1 {
-            lines -= found.remove(0).1.lines.len();
-        }
+    /// [`Self::kept_bytes`] of each kind and the lines kept, counted afresh.
+    #[cfg(test)]
+    pub(crate) fn walked(&self) -> ([usize; 4], usize) {
+        let found = |count: &dyn Fn(&hlr::Drawing) -> usize| self.found.kept.iter().map(|scene| count(&scene.drawing)).sum::<usize>();
+        let bytes = KeptKind::ALL.map(|kind| match kind {
+            KeptKind::Index => self.body_meshes.index.walked(),
+            KeptKind::Meshes => self.body_meshes.walked(),
+            KeptKind::Prepared => self.walked_bodies(),
+            KeptKind::Found => found(&found_bytes),
+        });
+        (bytes, found(&|drawing| drawing.lines.len()))
     }
 
     /// Makes these the bodies of `state`, as far as they are: a design change, even one that
@@ -336,20 +401,15 @@ impl PreparedBodies {
             })
             .collect();
         self.defs = defs;
-        self.found = std::mem::take(&mut self.found)
-            .into_iter()
-            .filter_map(|(mut of, drawing)| {
-                of.bodies = of.bodies.into_iter().map(|(body, first, place)| Some((same(body)?, same(first)?, place))).collect::<Option<_>>()?;
-                Some((of, drawing))
-            })
-            .collect();
+        self.recount();
+        self.found.carry(same);
         self.state = Some(state.clone());
     }
 
     /// The scenes `hlr` drew that are kept, held weakly: what tells whether they are freed yet.
     #[cfg(test)]
     pub(crate) fn scenes(&self) -> Vec<std::sync::Weak<hlr::Drawing>> {
-        self.found.iter().map(|(_, drawing)| Arc::downgrade(drawing)).collect()
+        self.found.kept.iter().map(|scene| Arc::downgrade(&scene.drawing)).collect()
     }
 
     /// Whether the meshes of a view's mesh projection are kept.
@@ -392,7 +452,7 @@ pub(super) fn lines(
     let prepared = if prepared.serves(&shown.state) { prepared } else { &mut own };
     let draw = |groups: &[std::result::Result<Group, Fallback>],
                 defs: Option<&[hlr::Prepared]>,
-                found: &mut Vec<(FoundOf, Arc<hlr::Drawing>)>,
+                found: &mut FoundScenes,
                 made|
      -> std::result::Result<Exact, DrawError> {
         let prepare_ms = started.elapsed().as_secs_f64() * 1000.;
@@ -524,7 +584,7 @@ struct Calls<'a> {
     /// the group shares.
     firsts: &'a [usize],
     /// What `hlr` drew before of scenes of these bodies, and what this view has it draw.
-    found: &'a mut Vec<(FoundOf, Arc<hlr::Drawing>)>,
+    found: &'a mut FoundScenes,
     /// Per shown body, whether it is a reference part.
     reference: &'a [bool],
     frame: &'a ViewFrame,
@@ -582,8 +642,7 @@ impl Calls<'_> {
             axes: [self.view.x, self.view.y].map(|v| [v.x, v.y, v.z].map(f64::to_bits)).concat().try_into().unwrap_or_default(),
             opts: format!("{:?}", self.opts),
         };
-        let kept = self.found.iter().find(|(kept, _)| *kept == of).map(|(_, drawing)| drawing.clone());
-        let found = match kept {
+        let found = match self.found.find(&of) {
             Some(found) => found,
             None => {
                 let defs = self.defs.ok_or(DrawError::CacheMiss)?;
@@ -609,7 +668,7 @@ impl Calls<'_> {
                 exact.projection_ms += traced + crossed;
                 exact.occlusion_ms += classified + covered;
                 exact.scenes += 1;
-                PreparedBodies::keep_found(self.found, of, found.clone());
+                self.found.keep(of, found.clone());
                 found
             }
         };
@@ -911,6 +970,7 @@ fn prepare(
         }
         groups.push(group);
     }
+    prepared.recount();
     if cancelled {
         return None;
     }
@@ -1297,7 +1357,7 @@ mod tests {
             .unwrap();
         let drawing = || Arc::new(hlr::Drawing { lines: Vec::with_capacity(4), ..hlr::Drawing::default() });
         for body in 0..3 {
-            PreparedBodies::keep_found(&mut store.found, of(body), drawing());
+            store.found.keep(of(body), drawing());
         }
         let alive = |scenes: &[std::sync::Weak<hlr::Drawing>]| scenes.iter().map(|scene| scene.upgrade().is_some()).collect::<Vec<_>>();
         let scenes = store.scenes();

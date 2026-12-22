@@ -5433,6 +5433,111 @@ fn the_window_keeps_what_a_command_keeps() {
     assert_eq!(seen, kept(false));
 }
 
+/// The design of `s` with a mesh body, `MeshBody`, added: a cube 20 mm across, its corner at (120, 0, 0).
+fn with_a_mesh_cube(s: &Session) -> Session {
+    let mesh_solid = solidcraft_kernel::box_solid(cad_values::Vec3::new(120.0, 0.0, 0.0), cad_values::Vec3::new(140.0, 20.0, 20.0)).unwrap();
+    let mesh = mesh_solid.mesh(&solidcraft_kernel::MeshTolerance::chord(0.01)).unwrap();
+    let mut doc = (*s.doc).clone();
+    doc.add_feature(
+        solidcraft_doc::FeatureKind::MeshImport {
+            file: "mesh.stl".into(),
+            meshes: vec![solidcraft_doc::MeshData {
+                name: "MeshBody".into(),
+                positions: mesh.positions.iter().flat_map(|p| [p.x, p.y, p.z]).collect(),
+                triangles: mesh.triangles.iter().flatten().copied().collect(),
+                corner_normals: Default::default(),
+                fan_diagonals: Default::default(),
+                color: None,
+            }],
+        },
+        Some("ImportMesh"),
+    )
+    .unwrap();
+    Session::new(doc)
+}
+
+/// Every store of the sheet, a section's or the design's own.
+fn stores(s: &mut Session) -> Vec<&mut PreparedBodies> {
+    let cache = &mut s.drawing_scenes;
+    cache.section_prepared.stores_oldest_first().into_iter().chain(cache.prepared.as_deref_mut()).collect()
+}
+
+/// What each store says it keeps is what a fresh walk of it counts, after seeded mixes of every kind
+/// of change to it (#35960): drawn from, carried to a changed design, rested, shrunk, lent to a job
+/// whose lines are dropped, and lent out and put back. A mesh cube beside the block is drawn from
+/// its mesh, so the stores hold every kind.
+#[test]
+fn what_a_sheet_keeps_is_counted_right() {
+    let pick = |seed: u64, salt: u64, n: u64| ((seed ^ salt).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33) % n;
+    let mut held = [0; 4];
+    for seed in 1..=6u64 {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 100, "width": 50, "height": 20, "body_name": "Block"}));
+        let (mut s, sheet, [front, _]) = front_and_top_of(with_a_mesh_cube(&s));
+        // Off every slot's walls, which are at whole millimetres.
+        let sections = [30.5, 40.5].map(|x| add_full_section(&mut s, front, x));
+        draw_beside(&mut s, sheet);
+        for i in 0..24u64 {
+            let mut gone = LetGo::default();
+            let change = pick(seed, i, 8);
+            let some = pick(seed, 100 + i, 4) as usize;
+            match change {
+                // A new cut, whose first lines are dropped or taken.
+                0 | 1 => {
+                    move_section(&mut s, sections[some % 2], 20.5 + 3.0 * i as f64);
+                    if change == 0 {
+                        extract(&mut s, sheet).unwrap();
+                        let job = begin(&mut s).unwrap();
+                        cancel(&mut s);
+                        assert!(!finish(&mut s, job.run()));
+                    }
+                }
+                2 => {
+                    let scale = ["1:1", "1:2", "1:3", "1:4"][some];
+                    let _ = s.execute("drawing.view.edit", &json!({"view": ids::encode(front), "set": {"scale": scale}}));
+                }
+                3 => {
+                    let slot = json!({"length": 2, "width": 5, "height": 30, "corner": [4 * i, 10, -5], "operation": "cut", "targets": ["Block"]});
+                    run(&mut s, "solid.box", slot);
+                }
+                4 => stores(&mut s).into_iter().for_each(|store| store.rest(&mut gone)),
+                5 => {
+                    let kind = KeptKind::ALL[some];
+                    let most = pick(seed, 200 + i, 4) as usize;
+                    for store in stores(&mut s) {
+                        store.shrink(kind, store.kept_bytes(kind) / 4 * most, &mut gone);
+                    }
+                }
+                6 => {
+                    let total: usize = stores(&mut s).iter().flat_map(|store| KeptKind::ALL.map(|kind| store.kept_bytes(kind))).sum();
+                    s.drawing_scenes.keep_within(total / 4 * some, &mut gone);
+                }
+                _ => {
+                    let lent = &mut s.drawing_scenes.section_prepared;
+                    if let Some((id, cut)) = lent.recent.back().map(|(id, section)| (*id, section.cut.clone())) {
+                        let section = lent.take(id, &cut, &mut gone);
+                        lent.keep(id, section, &mut gone);
+                    }
+                }
+            }
+            // Counted as the change left them, and again once the sheet is drawn.
+            for drawn in [false, true] {
+                if drawn {
+                    draw_beside(&mut s, sheet);
+                }
+                for store in stores(&mut s) {
+                    let counted = KeptKind::ALL.map(|kind| store.kept_bytes(kind));
+                    assert_eq!((counted, store.retained_hlr().1), store.walked(), "seed {seed}, step {i}, change {change}, drawn {drawn}");
+                    held = std::array::from_fn(|kind| held[kind].max(counted[kind]));
+                }
+            }
+        }
+        let end = settled(&mut s, sheet);
+        assert_eq!(bytes(&end.scene), bytes(&built(&s, sheet).scene), "seed {seed}");
+    }
+    assert!(held.iter().all(|bytes| *bytes > 0), "every kind was kept at some point: {held:?}");
+}
+
 /// Only the latest request's lines are taken: asking again leaves the earlier result to be
 /// dropped, whichever comes back first.
 #[test]
@@ -7261,25 +7366,7 @@ fn automatic_marks_skip_mesh_bodies_and_export_sheet_successfully() {
         "solid.cylinder",
         json!({"radius": 6, "height": 52, "base": [50, -1, 10], "axis": "Y", "operation": "cut", "targets": ["Block"], "name": "Hole"}),
     );
-    let mesh_solid = solidcraft_kernel::box_solid(cad_values::Vec3::new(120.0, 0.0, 0.0), cad_values::Vec3::new(140.0, 20.0, 20.0)).unwrap();
-    let mesh = mesh_solid.mesh(&solidcraft_kernel::MeshTolerance::chord(0.01)).unwrap();
-    let mut doc = (*s.doc).clone();
-    doc.add_feature(
-        solidcraft_doc::FeatureKind::MeshImport {
-            file: "mesh.stl".into(),
-            meshes: vec![solidcraft_doc::MeshData {
-                name: "MeshBody".into(),
-                positions: mesh.positions.iter().flat_map(|p| [p.x, p.y, p.z]).collect(),
-                triangles: mesh.triangles.iter().flatten().copied().collect(),
-                corner_normals: Default::default(),
-                fan_diagonals: Default::default(),
-                color: None,
-            }],
-        },
-        Some("ImportMesh"),
-    )
-    .unwrap();
-    let (mut s, sheet, [front, _]) = front_and_top_of(Session::new(doc));
+    let (mut s, sheet, [front, _]) = front_and_top_of(with_a_mesh_cube(&s));
     let view = ids::encode(front);
 
     // Automatic centre marks enabled on the front view containing the solid hole and the mesh

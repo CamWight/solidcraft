@@ -3795,7 +3795,6 @@ struct SectionPrepared {
     cut: Cut,
     measured: Option<MeasuredSection>,
     prepared: Box<PreparedBodies>,
-    retained: (usize, usize),
 }
 
 // Each entry also holds its cut model state, even if it prepared no exact lines.
@@ -3813,7 +3812,7 @@ impl SectionCaches {
             Some(section) if section.cut == *cut => section,
             replaced => {
                 gone.hold(replaced);
-                SectionPrepared { cut: cut.clone(), measured: None, prepared: Box::default(), retained: (0, 0) }
+                SectionPrepared { cut: cut.clone(), measured: None, prepared: Box::default() }
             }
         }
     }
@@ -3831,7 +3830,6 @@ impl SectionCaches {
             gone.hold([section]);
             return;
         }
-        section.retained = (bytes, lines);
         self.recent.push_front((id, section));
         let (mut bytes, mut lines) = (0usize, 0usize);
         let count = self
@@ -3839,7 +3837,7 @@ impl SectionCaches {
             .iter()
             .take(MAX_CACHED_SECTIONS)
             .take_while(|(_, section)| {
-                let (next_bytes, next_lines) = section.retained;
+                let (next_bytes, next_lines) = section.prepared.retained_hlr();
                 bytes = bytes.saturating_add(next_bytes);
                 lines = lines.saturating_add(next_lines);
                 bytes <= PreparedBodies::KEPT_BYTES && lines <= PreparedBodies::KEPT_LINES
@@ -3851,13 +3849,6 @@ impl SectionCaches {
     /// Each section's store, the one drawn longest ago first.
     fn stores_oldest_first(&mut self) -> Vec<&mut PreparedBodies> {
         self.recent.iter_mut().rev().map(|(_, section)| &mut *section.prepared).collect()
-    }
-
-    /// Counts again what each section keeps, after the sheet let go of some of it.
-    fn recount(&mut self) {
-        for (_, section) in &mut self.recent {
-            section.retained = section.prepared.retained_hlr();
-        }
     }
 
     fn prune(&mut self, drawing: &Drawing, gone: &mut LetGo) {
@@ -4276,7 +4267,6 @@ impl Cache {
                 over = over.saturating_sub(before.saturating_sub(store.kept_bytes(kind)));
             }
         }
-        self.section_prepared.recount();
     }
 
     /// Takes back what a view's job prepared when [`finish_view`] drops its lines (cancelled, or asked

@@ -539,6 +539,8 @@ pub(crate) struct Index {
 #[derive(Default)]
 pub(crate) struct KeptIndex {
     kept: Vec<(u64, Arc<Shared>)>,
+    /// What `kept` holds, counted when it changes: a window asks each frame.
+    bytes: usize,
 }
 
 /// The mesh buffers an index is kept for at most ([`KeptIndex`]).
@@ -555,17 +557,27 @@ fn same_mesh(a: &Mesh, b: &Mesh) -> bool {
 impl KeptIndex {
     /// The heap what is kept holds: each mesh's buffers and what was built on them.
     pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Keeps `made` in place of the rest.
+    fn set(&mut self, made: Vec<(u64, Arc<Shared>)>) {
+        self.kept = made;
+        self.bytes = self.walked();
+    }
+
+    /// [`Self::bytes`], counted afresh.
+    pub(crate) fn walked(&self) -> usize {
         self.kept.iter().map(|(_, shared)| shared.heap_bytes()).fold(0, usize::saturating_add)
     }
 
     /// Lets what was made of the first meshes go to `gone` until what is kept holds at most `most` bytes.
     pub(crate) fn trim(&mut self, most: usize, gone: &mut LetGo) {
-        let mut bytes = self.bytes();
         let mut first = 0;
-        while bytes > most
+        while self.bytes > most
             && let Some((_, old)) = self.kept.get(first)
         {
-            bytes = bytes.saturating_sub(old.heap_bytes());
+            self.bytes = self.bytes.saturating_sub(old.heap_bytes());
             first += 1;
         }
         gone.hold(self.kept.drain(..first));
@@ -629,7 +641,7 @@ pub(crate) fn index_kept(scene: &Scene, sketch: &[Part], kept: &mut KeptIndex) -
         return Err(Refused::ViewNodes(VIEW_NODES_MIB));
     }
     let bytes = scene.meshes.iter().map(|m| super::meshes::buffer_bytes(m)).fold(0usize, usize::saturating_add);
-    kept.kept = if bytes <= KEPT_INDEX_BYTES { shared.iter().map(|s| (eps.to_bits(), s.clone())).collect() } else { Vec::new() };
+    kept.set(if bytes <= KEPT_INDEX_BYTES { shared.iter().map(|s| (eps.to_bits(), s.clone())).collect() } else { Vec::new() });
     Ok(Index { eps, shared })
 }
 
