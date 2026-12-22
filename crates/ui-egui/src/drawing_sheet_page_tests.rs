@@ -5203,6 +5203,51 @@ fn an_end_grip_let_go_elsewhere_changes_nothing() {
     }
 }
 
+/// A dimension whose end a grip moved is still the same dimension (#32542): its text is edited where it is,
+/// Delete removes it, each is undone by itself, and it is there, measuring the same, after a save and a reopen.
+#[test]
+fn a_dimension_moved_by_its_end_grip_is_edited_deleted_undone_and_reopened() {
+    let encode = solidcraft_engine::doc::ids::encode;
+    let (mut h, id, _) = plate_dimension_selected();
+    h.frames(2);
+    let (undo, untouched) = (h.app.session.undo.len(), text_of(&mut h, id).1["layout"]["ends"].clone());
+    let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+    let to = egui::Pos2::from(on_screen(118.0, 175.0));
+    drag_in_frames(&mut h, from, to - from, 20);
+    release(&mut h, to);
+    settle(&mut h);
+    let moved = h.app.session.doc.to_json();
+    let (text, read) = text_of(&mut h, id);
+    let ends = read["layout"]["ends"].clone();
+    assert_ne!(ends, untouched, "the end moved");
+
+    h.step(&json!({"click": on_screen(text.x, text.y), "double": true})).unwrap();
+    h.frames(4);
+    assert!(crate::dim_view::editing(), "its text opens where it is");
+    h.step(&json!({"key": "A", "cmd": true})).unwrap();
+    h.step(&json!({"text": "100 TYP"})).unwrap();
+    h.step(&json!({"key": "Enter"})).unwrap();
+    settle(&mut h);
+    assert_eq!(text_of(&mut h, id).1["text"], "100 TYP");
+    select_only(&mut h, id);
+    h.step(&json!({"key": "Delete"})).unwrap();
+    settle(&mut h);
+    assert!(h.app.session.drawing("drawing.inspect").unwrap().dimension(id).is_none(), "Delete removes it");
+    assert_eq!(h.app.session.undo.len(), undo + 3, "the move, the text and the delete, one step each");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(text_of(&mut h, id).1["text"], "100 TYP", "the delete undone");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.app.session.doc.to_json(), moved, "the text undone, the end where the grip put it");
+
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().id;
+    let mut again = solidcraft_engine::Session::new(solidcraft_engine::doc::Document::from_json(&moved).unwrap());
+    again.execute("drawing.open", &json!({"drawing": encode(drawing)})).unwrap();
+    let read = again.execute("drawing.dimension.inspect", &json!({"dimension": encode(id)})).unwrap();
+    assert_eq!(read["layout"]["ends"], ends, "reopened, it measures between the same points");
+    again.execute("drawing.dimension.edit", &json!({"dimension": encode(id), "override_text": "REF"})).unwrap();
+    let read = again.execute("drawing.dimension.inspect", &json!({"dimension": encode(id)})).unwrap();
+    assert_eq!(read["text"], "REF", "and is edited there too");
+}
 /// The pointer resting on a grip of the selected dimension says what the grip does (#32542), and says nothing
 /// off it or while an end is dragged.
 #[test]
