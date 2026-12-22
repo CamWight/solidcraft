@@ -667,8 +667,8 @@ mod tests {
             });
             let mut drawn = Vec::new();
             if rng.pick(2) == 0 {
-                lo = lo - Vec2::new(rng.whole(r).abs(), rng.whole(r).abs());
-                hi = hi + Vec2::new(rng.whole(r).abs(), rng.whole(r).abs());
+                lo -= Vec2::new(rng.whole(r).abs(), rng.whole(r).abs());
+                hi += Vec2::new(rng.whole(r).abs(), rng.whole(r).abs());
                 drawn = vec![lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)];
             }
             let way = set_axis(&drawn, &points, at);

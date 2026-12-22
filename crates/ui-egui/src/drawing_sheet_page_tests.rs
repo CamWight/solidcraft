@@ -2316,6 +2316,8 @@ fn a_placed_sets_points_are_added_removed_and_its_origin_changed_in_its_options(
     let middle = (view["min"][0].as_f64().unwrap() + view["max"][0].as_f64().unwrap()) as f32 / 2.0;
     for (x, y, why) in [(157.0, 180.0, tr!("ui.drawing_set_tool.twice")), (middle, 175.0, tr!("ui.drawing_set_tool.other_view"))] {
         h.app.status = None;
+        // A click is tested against the frame before it: the last message must be off the screen.
+        h.frames(30);
         click_paper(&mut h, x, y);
         h.frames(2);
         let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
@@ -2356,7 +2358,9 @@ fn a_placed_sets_points_are_added_removed_and_its_origin_changed_in_its_options(
     // While a file dialog is open every command waits: the bin says so, not nothing.
     h.app.services.pick_open = Some(Box::new(|_| Box::pin(std::future::pending())));
     h.app.pick_open(|_, _| {});
+    assert!(h.app.file_picker_busy());
     h.app.status = None;
+    h.frames(30);
     h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
     h.frames(3);
     let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
