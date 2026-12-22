@@ -134,6 +134,7 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64
             // A click on the bar goes on with the text: the next letters are typed in it.
             if draft.styled.steps() != done && ui.input(|input| input.pointer.any_click()) {
                 ui.memory_mut(|memory| memory.request_focus(id));
+                note_format::put_caret(ui, id, &draft.styled);
             }
             let field = note_format::text_box(ui, id, &mut draft.styled);
             crate::scenario::publish_rect("drawing:note:text", field.rect);

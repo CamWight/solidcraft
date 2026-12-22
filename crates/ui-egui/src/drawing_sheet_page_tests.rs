@@ -687,7 +687,8 @@ fn the_format_bar_styles_a_notes_selection_in_one_undo_step() {
     assert_eq!(note(&h), plain);
 }
 
-/// A field from the bar's Fields menu goes in at the caret by clicks, and the saved note reads it live.
+/// A field from the bar's Fields menu goes in at the caret by clicks, what is typed next goes after it, and the
+/// saved note reads it live.
 #[test]
 fn the_format_bar_inserts_a_live_field_at_the_caret() {
     let (mut h, _) = plate_sheet();
@@ -706,6 +707,10 @@ fn the_format_bar_inserts_a_live_field_at_the_caret() {
     click(&mut h, "drawing:note:format:fields");
     click(&mut h, "drawing:note:format:field:sheet");
     click(&mut h, "drawing:note:format:field:sheet:number");
+    // Typed on with no click in the box: the letters go after the field.
+    h.frames(2);
+    h.step(&json!({"text": " of 3"})).unwrap();
+    h.frames(2);
     click(&mut h, "dialog:button::OK");
     let note = h.app.session.drawing("drawing.inspect").unwrap().notes.by_id(id).unwrap().content.rich().clone();
     let parts: Vec<_> = note.paragraphs.iter().flat_map(|p| p.runs.iter().map(|run| run.content.clone())).collect();
@@ -717,7 +722,8 @@ fn the_format_bar_inserts_a_live_field_at_the_caret() {
                 source: solidcraft_engine::geom::cell::Source::Sheet,
                 key: "number".into(),
                 format: Default::default()
-            }
+            },
+            solidcraft_engine::geom::cell::Part::Text(" of 3".into())
         ]
     );
 }

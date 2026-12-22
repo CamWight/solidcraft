@@ -164,14 +164,16 @@ impl Styled {
         true
     }
 
-    /// The styles of what is selected; nothing selected: the style the next letter takes.
+    /// The styles of what is selected; nothing selected, or no letter in it (a line's end alone): the style
+    /// the next letter takes.
     fn styles(&self) -> Vec<RunStyle> {
         if self.selection.is_empty()
             && let Some(typing) = self.typing
         {
             return vec![typing];
         }
-        rich_editor::styles_in(&self.rich, &field_name, self.selection.clone())
+        let styles = rich_editor::styles_in(&self.rich, &field_name, self.selection.clone());
+        if styles.is_empty() { rich_editor::styles_in(&self.rich, &field_name, self.selection.start..self.selection.start) } else { styles }
     }
 
     /// Whether all of the selection has `toggle`'s style.
@@ -431,8 +433,8 @@ fn undo_keys(ui: &egui::Ui) -> Option<bool> {
     })
 }
 
-/// The box's selection where `styled` has it.
-fn put_caret(ui: &egui::Ui, id: egui::Id, styled: &Styled) {
+/// The box's selection where `styled` has it: after an edit the box didn't make, its own caret is where it was.
+pub(super) fn put_caret(ui: &egui::Ui, id: egui::Id, styled: &Styled) {
     let at = |at: usize| egui::text::CCursor::new(at);
     let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
     state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(styled.selection.start), at(styled.selection.end))));
