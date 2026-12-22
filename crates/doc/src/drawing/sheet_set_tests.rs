@@ -29,6 +29,7 @@ fn drawing(names: &[&str]) -> Drawing {
             excluded: Excluded::default(),
             line_group: None,
             terminator: None,
+            saved_zones: false,
             scale: None,
         }));
     }
