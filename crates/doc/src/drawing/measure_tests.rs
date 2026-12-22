@@ -577,6 +577,102 @@ fn measurements_seeded_never_panic_and_keep_their_rules() {
     );
 }
 
+/// Fuzz (#33834): the line any set measures along is a unit direction along the one asked for. An
+/// ordinate set's runs right or up; along a direction, toward its last target, or toward the farthest
+/// where the last is in line with the origin. A baseline set's runs toward the farthest target. An
+/// aligned line runs to the last target. It is refused only where every target it could go by is in
+/// line with the origin.
+#[test]
+fn any_sets_line_runs_the_way_its_kind_says() {
+    let mut seed = 0x3383_4003;
+    let (mut lines, mut refusals) = (0, 0);
+    for case in 0..8_000 {
+        // Small whole numbers often leave the last target in line with the origin.
+        let r = if random(&mut seed).is_multiple_of(2) { 2 } else { 1_000 };
+        let number = |seed: &mut u64| (random(seed) % (2 * r + 1)) as f64 - r as f64;
+        let point = |seed: &mut u64| Vec3::new(number(seed), number(seed), number(seed));
+        let basis = if random(&mut seed).is_multiple_of(2) { front() } else { iso() };
+        let origin = point(&mut seed);
+        let targets: Vec<Vec3> = (0..1 + random(&mut seed) % 5).map(|_| point(&mut seed)).collect();
+        let last = targets[targets.len() - 1];
+        let asked = Vec2::new(1.0 + number(&mut seed).abs(), number(&mut seed));
+        let to_last = basis.dir_to_local(last - origin);
+        for (direction, way) in [(Horizontal, Vec2::X), (Vertical, Vec2::Y), (Aligned, to_last), (Along(asked), asked)] {
+            for set in [Baseline, Ordinate] {
+                let says = format!("case {case}: {set:?} {direction:?}");
+                let offsets: Vec<f64> =
+                    way.normalized().map_or_else(Vec::new, |way| targets.iter().map(|t| basis.dir_to_local(*t - origin).dot(way)).collect());
+                let Ok(line) = set_line(&basis, origin, &targets, last, direction, set) else {
+                    refusals += 1;
+                    assert!(offsets.iter().all(|v| v.abs() <= EPS), "{says}: refused");
+                    continue;
+                };
+                lines += 1;
+                assert!(close(line.len(), 1.0) && close(line.dot(way).abs(), way.len()), "{says}: {line:?} along {way:?}");
+                let turn = line.dot(way).signum();
+                let far = offsets.iter().fold(0.0, |far: f64, v| far.max(v.abs()));
+                let toward_far = offsets.iter().any(|v| v * turn >= far - EPS);
+                let ahead = offsets.last().is_some_and(|v| v * turn > EPS);
+                let in_line = offsets.last().is_some_and(|v| v.abs() <= EPS);
+                let right = match (direction, set) {
+                    (Aligned, _) => ahead,
+                    (Horizontal | Vertical, Ordinate) => turn > 0.0,
+                    (Along(_), Ordinate) if !in_line => ahead,
+                    _ => toward_far,
+                };
+                assert!(right, "{says}: {line:?} for {offsets:?}");
+            }
+        }
+    }
+    assert!(lines > 40_000 && refusals > 100, "{lines} {refusals}");
+}
+
+/// Fuzz (#33834): whatever an edit does to the points of an ordinate set along a direction, the target
+/// named to go last makes the numbers grow the way they did. None is named when they still do, or
+/// when no target is left that way.
+#[test]
+fn any_edited_ordinate_set_keeps_its_way_when_a_target_lies_that_way() {
+    let mut seed = 0x3383_4004;
+    let (mut named, mut kept) = (0, 0);
+    for case in 0..8_000 {
+        let r = if random(&mut seed).is_multiple_of(2) { 2 } else { 1_000 };
+        let number = |seed: &mut u64| (random(seed) % (2 * r + 1)) as f64 - r as f64;
+        let point = |seed: &mut u64| Vec3::new(number(seed), number(seed), number(seed));
+        let basis = if random(&mut seed).is_multiple_of(2) { front() } else { iso() };
+        let direction = Along(Vec2::new(1.0 + number(&mut seed).abs(), number(&mut seed)));
+        let was: Vec<Vec3> = (0..2 + random(&mut seed) % 5).map(|_| point(&mut seed)).collect();
+        let mut now = was.clone();
+        let n = (random(&mut seed) % was.len() as u64) as usize;
+        match random(&mut seed) % 4 {
+            0 => now.push(point(&mut seed)),
+            1 => now.swap(0, n),
+            2 => _ = now.remove(n),
+            _ => now[n] = point(&mut seed),
+        }
+        let line = |points: &[Vec3]| {
+            let (origin, targets) = points.split_first()?;
+            set_line(&basis, *origin, targets, *targets.last()?, direction, Ordinate).ok()
+        };
+        let (before, after) = (line(&was), line(&now));
+        match last_to_keep_way(&basis, &was, &now, direction) {
+            Some(last) => {
+                named += 1;
+                assert!(!same_way(before.unwrap(), after.unwrap()), "case {case}: it kept its way");
+                now[last + 1..].rotate_left(1);
+                assert!(same_way(before.unwrap(), line(&now).unwrap()), "case {case}: target {last} last");
+            }
+            None => {
+                if let (Some(before), Some(after)) = (before, after) {
+                    let ahead = now[1..].iter().any(|t| basis.dir_to_local(*t - now[0]).dot(before) > EPS);
+                    assert!(same_way(before, after) || !ahead, "case {case}: a target lies the way it grew");
+                    kept += 1;
+                }
+            }
+        }
+    }
+    assert!(named > 200 && kept > 1_000, "{named} {kept}");
+}
+
 /// Two faces the front view sees edge-on, square to X and 80 apart: 80 along the view or aligned, 80
 /// over cos 45° along a diagonal, whichever way round they are and whichever way they face. Refused:
 /// a face seen other than edge-on, faces not parallel, one plane, a direction along them, and a

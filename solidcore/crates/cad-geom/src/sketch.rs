@@ -1046,6 +1046,46 @@ mod tests {
         assert_eq!(farthest_way(&edge, &[], 1e-6), None);
     }
 
+    /// Fuzz (#33834): the points reach no farther along any other way than along the farthest,
+    /// within the tolerance, and as far along no way before it: a way given again, or its reverse,
+    /// is never the one taken.
+    #[test]
+    fn no_way_reaches_farther_than_the_farthest() {
+        use crate::vec_geom::Vec2Geom;
+        const TOL: f64 = 1e-6;
+        const ROUNDING: f64 = 1e-9;
+        let mut rng = crate::test_rng::Rng::new(0x3383_4002);
+        for case in 0..4000 {
+            let size = [1e-3, 1.0, 1e3][rng.pick(3)];
+            let points: Vec<Vec2> = (0..case % 7).map(|_| rng.point(size)).collect();
+            let mut ways: Vec<Vec2> = Vec::new();
+            for _ in 0..1 + rng.pick(6) {
+                let given = ways.get(rng.pick(8)).copied();
+                let way = given.unwrap_or_else(|| Vec2::from_angle(rng.range(-3.0, 3.0)));
+                ways.push(if rng.pick(2) == 0 { way } else { -way });
+            }
+            let reach = |way: Vec2| {
+                let mut far: f64 = 0.0;
+                for a in &points {
+                    for b in &points {
+                        far = far.max((*b - *a).dot(way));
+                    }
+                }
+                far
+            };
+            let taken = farthest_way(&points, &ways, TOL).unwrap();
+            let far = reach(ways[taken]);
+            for (i, way) in ways.iter().enumerate() {
+                assert!(reach(*way) <= far + TOL + ROUNDING, "case {case}: way {i}");
+                if i < taken {
+                    assert!(reach(*way) <= far + ROUNDING, "case {case}: way {i}");
+                    let again = *way == ways[taken] || *way == -ways[taken];
+                    assert!(!again, "case {case}: way {taken} is way {i} again");
+                }
+            }
+        }
+    }
+
     /// Fuzz (#33834): the line turned faces the offset it goes by, the first where it lies along the
     /// line and the farthest otherwise, and the last offset ahead of a way is the last one that lies
     /// along it.

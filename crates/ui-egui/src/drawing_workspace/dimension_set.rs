@@ -780,4 +780,87 @@ mod tests {
             }
         }
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(400))]
+        /// Fuzz (#33834): with points on any tilted edges a set measures along the last one picked that
+        /// the pointer is beside, from a tenth of its length before one end to a tenth past the other,
+        /// and as [`set_axis`] says beside none of them. With no pointer, its points reach no farther
+        /// along the view's width, its height or any of those edges than along the way it takes.
+        #[test]
+        fn a_set_measures_along_any_tilted_edge_it_is_beside(
+            edges in proptest::collection::vec(((-1e3f64..1e3, -1e3f64..1e3), (1.0f64..800.0, 1.0f64..800.0), proptest::bool::ANY), 1..5),
+            holes in proptest::collection::vec((-1e3f64..1e3, -1e3f64..1e3), 0..4),
+            at in (-1.5e3f64..1.5e3, -1.5e3f64..1.5e3),
+        ) {
+            let edges: Vec<[Vec2; 2]> = edges
+                .iter()
+                .map(|((x, y), (across, up), falls)| {
+                    let start = Vec2::new(*x, *y);
+                    [start, start + Vec2::new(*across, if *falls { -*up } else { *up })]
+                })
+                .collect();
+            let on_edges = edges.iter().map(|edge| Point { corner: Value::Null, at: edge[0], tilted: Some(*edge) });
+            let on_holes = holes.iter().map(|(x, y)| Point { corner: Value::Null, at: Vec2::new(*x, *y), tilted: None });
+            let draft = Draft {
+                sheet: 1,
+                revision: 0,
+                view: 1,
+                kind: SetKind::Ordinate,
+                turn: Turn::default(),
+                drawn: vec![Vec2::new(-1e3, -1e3), Vec2::new(1e3, 1e3)],
+                points: on_edges.chain(on_holes).collect(),
+                at: Vec2::ZERO,
+                preview: None,
+                laid_out: 0,
+            };
+            let points: Vec<Vec2> = draft.points.iter().map(|p| p.at).collect();
+            let at = Vec2::new(at.0, at.1);
+            let unit = |way: &Value| match way.as_str() {
+                Some("horizontal") => Vec2::X,
+                Some(_) => Vec2::Y,
+                None => {
+                    let along = |i: usize| way["along"][i].as_f64().unwrap_or(0.0);
+                    line_direction(Vec2::ZERO, Vec2::new(along(0), along(1))).unwrap()
+                }
+            };
+
+            let beside = edges.iter().rev().find(|[a, b]| {
+                let edge = *b - *a;
+                (-0.1..=1.1).contains(&((at - *a).dot(edge) / edge.dot(edge)))
+            });
+            let way = draft.direction(&points, Some(at));
+            match beside {
+                Some([a, b]) => {
+                    let off = unit(&way).perp().dot(line_direction(*a, *b).unwrap()).abs();
+                    proptest::prop_assert!(way["along"].is_array() && off < 1e-9, "{way} beside {a:?} to {b:?}");
+                }
+                None => proptest::prop_assert_eq!(way, json!(set_axis(&draft.drawn, &points, at))),
+            }
+
+            let reach = |way: Vec2| points.iter().flat_map(|a| points.iter().map(move |b| (*b - *a).dot(way))).fold(0.0, f64::max);
+            let furthest = draft.direction(&points, None);
+            let far = reach(unit(&furthest));
+            for other in edges.iter().filter_map(|[a, b]| line_direction(*a, *b)).chain([Vec2::X, Vec2::Y]) {
+                proptest::prop_assert!(reach(other) <= far + 2e-6, "{furthest} reaches {far}, {other:?} {}", reach(other));
+            }
+        }
+
+        /// Fuzz (#33834): anywhere on a sheet and off it, a point a hair within a millionth of a
+        /// millimetre of one the set has is that one, and a hair farther off it isn't, whichever of its
+        /// points it is.
+        #[test]
+        fn a_set_has_a_point_drawn_within_a_millionth_of_a_millimetre(
+            points in proptest::collection::vec((-1e3f64..1e3, -1e3f64..1e3), 1..8),
+            pick in 0usize..8,
+            way in 0usize..4,
+        ) {
+            let points: Vec<Vec2> = points.iter().map(|(x, y)| Vec2::new(*x, *y)).collect();
+            let near = points[pick % points.len()];
+            let way = [Vec2::new(0.6, 0.8), Vec2::new(-0.8, 0.6), Vec2::X, -Vec2::Y][way];
+            for (off, same) in [(0.0, true), (0.99e-6, true), (1.01e-6, false), (1e-5, false)] {
+                proptest::prop_assert_eq!(already_in(points.iter().copied(), near + way * off), same, "{} mm off {:?}", off, near);
+            }
+        }
+    }
 }
