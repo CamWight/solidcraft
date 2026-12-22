@@ -5115,7 +5115,7 @@ fn a_dimensions_text_line_and_arrow_grips_start_its_own_drag() {
 fn dragging_an_end_grip_onto_a_corner_reattaches_in_one_undo_step() {
     use super::dimension_grips::previews;
     // The plate's front view is at 1:2 round (140, 180), so its bottom edge runs from (115, 175) to (165, 175).
-    for (at, x) in [(118.0, 115.0), (162.0, 165.0), (141.0, 140.0)] {
+    for (at, x) in [(162.0, 165.0), (141.0, 140.0)] {
         let (mut h, id, _) = plate_dimension_selected();
         h.frames(2);
         let from = crate::scenario::handle_at("dimension_end_1").unwrap();
@@ -5172,16 +5172,18 @@ fn double_clicking_an_arrowhead_sets_that_ends_style_alone() {
     }
 }
 
-/// An end's drag that ends with Esc, over nothing drawn or on another view's line changes nothing (#32542).
+/// An end's drag that ends with Esc, over nothing drawn, on another view's line or in line with the other end,
+/// where the dimension would read 0, changes nothing (#32542).
 #[test]
 fn an_end_grip_let_go_elsewhere_changes_nothing() {
-    for way in ["escape", "empty paper", "another view"] {
+    for way in ["escape", "empty paper", "another view", "in line"] {
         let (mut h, _, _) = plate_dimension_selected();
         h.frames(2);
         let from = crate::scenario::handle_at("dimension_end_1").unwrap();
         let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
         let to = match way {
-            "escape" => egui::Pos2::from(on_screen(118.0, 175.0)),
+            // The corner below the other end.
+            "escape" | "in line" => egui::Pos2::from(on_screen(118.0, 175.0)),
             "empty paper" => egui::Pos2::from(on_screen(140.0, 120.0)),
             _ => {
                 // The right view is lined up with the front one: its top edge is at y 185 too.
@@ -5212,7 +5214,7 @@ fn a_dimension_moved_by_its_end_grip_is_edited_deleted_undone_and_reopened() {
     h.frames(2);
     let (undo, untouched) = (h.app.session.undo.len(), text_of(&mut h, id).1["layout"]["ends"].clone());
     let from = crate::scenario::handle_at("dimension_end_1").unwrap();
-    let to = egui::Pos2::from(on_screen(118.0, 175.0));
+    let to = egui::Pos2::from(on_screen(162.0, 175.0));
     drag_in_frames(&mut h, from, to - from, 20);
     release(&mut h, to);
     settle(&mut h);
@@ -5248,6 +5250,7 @@ fn a_dimension_moved_by_its_end_grip_is_edited_deleted_undone_and_reopened() {
     let read = again.execute("drawing.dimension.inspect", &json!({"dimension": encode(id)})).unwrap();
     assert_eq!(read["text"], "REF", "and is edited there too");
 }
+
 /// The pointer resting on a grip of the selected dimension says what the grip does (#32542), and says nothing
 /// off it or while an end is dragged.
 #[test]
@@ -5311,16 +5314,16 @@ fn reattach_end_from_the_menu_puts_the_end_where_the_next_click_is() {
     h.step(&json!({"click": on_screen(140.0, 120.0)})).unwrap();
     h.frames(3);
     assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (original.clone(), undo), "empty paper: nothing sent");
-    let (shown, _) = end(&mut h, 118.0, 175.0);
-    let corner = egui::Pos2::from(on_screen(115.0, 175.0));
+    let (shown, _) = end(&mut h, 162.0, 175.0);
+    let corner = egui::Pos2::from(on_screen(165.0, 175.0));
     assert!(shown.distance(corner) < 1.0, "still in hand, on the nearer corner: {shown:?}, not {corner:?}");
-    h.step(&json!({"click": on_screen(118.0, 175.0)})).unwrap();
+    h.step(&json!({"click": on_screen(162.0, 175.0)})).unwrap();
     settle(&mut h);
     assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
     let (_, read) = text_of(&mut h, id);
     let ends: Vec<[f64; 2]> =
         read["layout"]["ends"].as_array().unwrap().iter().map(|end| serde_json::from_value(end["at"].clone()).unwrap()).collect();
-    assert!(ends.iter().any(|end| (end[0] - 115.0).abs() < 1e-6 && (end[1] - 175.0).abs() < 1e-6), "{ends:?}");
+    assert!(ends.iter().any(|end| (end[0] - 165.0).abs() < 1e-6 && (end[1] - 175.0).abs() < 1e-6), "{ends:?}");
     let picked = h.app.session.selection.iter().any(|sel| matches!(sel, Sel::Drawing { object, .. } if *object == id));
     assert!(picked, "the click that drops it selects nothing else");
     h.app.run("edit.undo", json!({})).unwrap();
@@ -5360,7 +5363,7 @@ fn an_end_carried_is_put_back_with_nothing_sent() {
 }
 
 /// Esc during a dimension's drag changes nothing (#32542): by its text, after the pointer rested too, and by a
-/// chain's line. The document and the undo list are as before the press, once the button is up as well.
+/// chain's text, which moves its line. The document and the undo list are as before the press, once the button is up as well.
 #[test]
 fn esc_during_a_dimension_drag_changes_nothing() {
     let esc = || egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
@@ -5372,8 +5375,7 @@ fn esc_during_a_dimension_drag_changes_nothing() {
             (h, id)
         };
         select_only(&mut h, id);
-        let grip = if chain { "dimension_line" } else { "dimension_text_0" };
-        let from = crate::scenario::handle_at(grip).unwrap_or_else(|| panic!("{what}: {grip} is shown"));
+        let from = crate::scenario::handle_at("dimension_text_0").unwrap_or_else(|| panic!("{what}: its text's grip is shown"));
         let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
         let by = egui::vec2(20.0, -40.0);
         drag_in_frames(&mut h, from, by, 20);

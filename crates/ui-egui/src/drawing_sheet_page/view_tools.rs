@@ -649,6 +649,11 @@ impl Canvas<'_> {
                 })
                 .filter(|object| self.drawing.has_object(*object));
             crate::viewport::select(app, hit.map(|object| pick(self.drawing.id, object)), add, toggle);
+            // Selecting runs a command, which moves the session on: the grips read this frame are read again, so
+            // they don't blink, and the second click of a double-click still finds its arrowhead.
+            if app.drawing_workspace.page.dimension.is_some() {
+                dimension_grips::keep(app, self.drawing, self.stale);
+            }
         }
 
         if let Some(live) = state.grip.take() {
