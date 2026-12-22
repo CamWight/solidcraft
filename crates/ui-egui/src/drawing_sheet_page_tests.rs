@@ -1945,7 +1945,9 @@ fn a_property_is_changed_for_the_whole_drawing_with_its_button() {
 #[test]
 fn the_title_block_window_gives_a_cell_its_own_content_back() {
     let (mut h, _) = plate_sheet();
-    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"title": "MOUNTING PLATE", "general_tolerances": "None"}})).unwrap();
+    h.app
+        .run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"title": "MOUNTING PLATE", "general_tolerances": "None"}}))
+        .unwrap();
     let before = (h.app.session.doc.to_json(), h.app.session.undo.len());
     for close in ["dialog:Cancel", "Escape"] {
         click_title_block(&mut h, Some("title"));
@@ -2022,6 +2024,183 @@ fn the_title_block_window_styles_text_and_links_values() {
     let runs: Vec<_> = content.rich().paragraphs.iter().flat_map(|p| &p.runs).collect();
     assert!(runs.iter().any(|run| run.content == Part::Text("PUMP ".into()) && run.style.bold && run.style.underline), "{runs:?}");
     assert!(content.has_field(|source, key| source == Source::Component && key == "material"), "{runs:?}");
+}
+
+/// The image file title block cell `name` of sheet 1 shows, if it shows one.
+fn title_logo(h: &Harness, name: &str) -> Option<u64> {
+    use solidcraft_engine::geom::title_block::CellKind;
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap();
+    let block = drawing.sheets[0].title_block.as_ref().unwrap();
+    let cell = block.cells.iter().find(|cell| cell.name == name).unwrap();
+    if let CellKind::Text(text) = &cell.kind { text.image } else { None }
+}
+
+/// The open window's logo button for the picked cell pressed, and file `file` chosen.
+fn choose_title_logo(h: &mut Harness, file: &str) {
+    h.step(&json!({"choose_file": file})).unwrap();
+    click_handle(h, "drawing:title_block:logo");
+    h.frames(4);
+}
+
+/// Frames until the open window's picture shows the pixels of every logo in it.
+fn wait_for_title_logos(h: &mut Harness, label: &str) {
+    for _ in 0..1_000 {
+        if crate::drawing_workspace::title_block::logo_shown(&h.app, label).is_some_and(|(_, drawn)| drawn) {
+            return;
+        }
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the logos' pixels never came");
+}
+
+/// A cell's logo from the window (#19010): a file chosen for it shows in the picture at once and is saved by
+/// OK, one undo step; Cancel saves nothing. A click on the logo opens the window on its cell, where it is
+/// replaced or removed, a step each, and the text typed under it shows again. A file that is no picture
+/// says so and leaves the cell as it was.
+#[test]
+fn the_title_block_window_chooses_replaces_and_removes_a_logo() {
+    use crate::drawing_workspace::title_block::{field, logo_shown, picked, refused};
+    let (mut h, _) = plate_sheet();
+    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"legal_owner": "ACME Tools"}})).unwrap();
+    let shows = |h: &Harness| logo_shown(&h.app, "Legal owner").map(|(shows, _)| shows);
+    h.step(&json!({"make_image": "logo.png"})).unwrap();
+    let steps = h.app.session.undo.len();
+    let before = h.app.session.doc.to_json();
+
+    click_title_block(&mut h, Some("legal_owner"));
+    choose_title_logo(&mut h, "logo.png");
+    assert_eq!(shows(&h), Some(true));
+    assert!(crate::scenario::rect_of("drawing:title_block:text").is_none(), "no text box for a cell that shows a logo");
+    wait_for_title_logos(&mut h, "Legal owner");
+    click_handle(&mut h, "dialog:Cancel");
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (before, steps), "a logo chosen and cancelled changes nothing");
+
+    click_title_block(&mut h, Some("legal_owner"));
+    choose_title_logo(&mut h, "logo.png");
+    click_handle(&mut h, "dialog:OK");
+    let first = title_logo(&h, "legal_owner").expect("the cell shows the picture");
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    settle(&mut h);
+
+    // Its cell opens with a click on the logo. No picture at all is refused, in words.
+    click_title_block(&mut h, Some("legal_owner"));
+    assert_eq!((picked(&h.app), shows(&h)), (Some("Legal owner".to_owned()), Some(true)));
+    wait_for_title_logos(&mut h, "Legal owner");
+    let no_picture = crate::scenario::image_file(b"not a picture");
+    choose_title_logo(&mut h, &no_picture);
+    assert!(refused(&h.app).is_some_and(|why| why.contains("PNG or JPEG")), "{:?}", refused(&h.app));
+    let mut red = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(60, 60, image::Rgb([200, 30, 30])).write_to(&mut red, image::ImageFormat::Png).unwrap();
+    choose_title_logo(&mut h, &crate::scenario::image_file(red.get_ref()));
+    assert_eq!(refused(&h.app), None, "a good choice takes the refusal away");
+    click_handle(&mut h, "dialog:OK");
+    let second = title_logo(&h, "legal_owner").expect("replaced");
+    assert_ne!(second, first);
+    assert_eq!((h.app.session.undo.len(), h.app.session.drawing("drawing.inspect").unwrap().images.len()), (steps + 2, 1));
+
+    // Removed: the text under it is there again.
+    settle(&mut h);
+    click_title_block(&mut h, Some("legal_owner"));
+    click_handle(&mut h, "drawing:title_block:logo:remove");
+    assert_eq!(shows(&h), Some(false));
+    assert_eq!(field(&h.app, "Legal owner"), Some(("ACME Tools".to_owned(), true)));
+    click_handle(&mut h, "dialog:OK");
+    assert_eq!((title_logo(&h, "legal_owner"), h.app.session.undo.len()), (None, steps + 3));
+    assert_eq!(typed_over(&h, "legal_owner").0.as_deref(), Some("ACME Tools"));
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(title_logo(&h, "legal_owner"), Some(second), "undo gives the logo back");
+}
+
+/// A logo chosen with text edited in other cells is one undo step, and an undo under the open window keeps
+/// what was chosen in it.
+#[test]
+fn a_logo_and_text_edited_together_are_one_step_and_outlive_an_undo() {
+    let (mut h, _) = plate_sheet();
+    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"department": "R&D"}})).unwrap();
+    h.step(&json!({"make_image": "logo.png"})).unwrap();
+    click_title_block(&mut h, Some("title"));
+    type_in_title_cell(&mut h, "title", "MOUNTING PLATE");
+    click_handle(&mut h, "drawing:title_block:cell:legal_owner");
+    choose_title_logo(&mut h, "logo.png");
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(4);
+    assert_eq!(crate::drawing_workspace::title_block::logo_shown(&h.app, "Legal owner").map(|(shows, _)| shows), Some(true));
+    let steps = h.app.session.undo.len();
+    click_handle(&mut h, "dialog:OK");
+    assert!(title_logo(&h, "legal_owner").is_some());
+    assert_eq!(typed_over(&h, "title").0.as_deref(), Some("MOUNTING PLATE"));
+    assert_eq!(h.app.session.undo.len(), steps + 1);
+}
+
+/// With no way to ask for a file, the window offers none; a logo there is can still be removed.
+#[test]
+fn a_host_without_a_file_dialog_offers_no_logo() {
+    let (mut h, _) = plate_sheet();
+    h.app.services.pick_open = None;
+    h.app.services.pick_file = None;
+    let logo = crate::scenario::image_file(&{
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 8, image::Rgb([0, 90, 200])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        png.into_inner()
+    });
+    h.app.run("drawing.title_block.logo", json!({"cell": "legal_owner", "file": logo})).unwrap();
+    settle(&mut h);
+    click_title_block(&mut h, Some("title"));
+    assert!(crate::scenario::rect_of("drawing:title_block:logo").is_none());
+    click_handle(&mut h, "drawing:title_block:cell:legal_owner");
+    assert!(crate::scenario::rect_of("drawing:title_block:logo").is_none());
+    assert!(crate::scenario::rect_of("drawing:title_block:logo:remove").is_some());
+}
+
+/// Text of two sizes selected together: the size box says so, as the note's bar does, and one size picked
+/// is all of the selection's.
+#[test]
+fn the_title_block_windows_size_box_says_when_a_selection_has_several() {
+    let (mut h, _) = plate_sheet();
+    click_title_block(&mut h, Some("title"));
+    type_in_title_cell(&mut h, "title", "PUMP BODY");
+    assert!(h.widget("Mixed").is_none());
+    let pick = |h: &mut Harness, preset: usize| {
+        click_handle(h, "drawing:title_block:format:size:arrow");
+        click_handle(h, &format!("drawing:title_block:format:size:preset:{preset}"));
+    };
+    for _ in 0..4 {
+        h.step(&json!({"key": "ArrowLeft", "shift": true})).unwrap();
+    }
+    h.frames(2);
+    pick(&mut h, 4);
+    click_handle(&mut h, "drawing:title_block:text");
+    h.step(&json!({"key": "A", "cmd": true})).unwrap();
+    h.frames(3);
+    assert!(h.widget("Mixed").is_some(), "the whole text is 5 and 7 mm");
+    pick(&mut h, 2);
+    h.frames(2);
+    assert!(h.widget("Mixed").is_none());
+    click_handle(&mut h, "dialog:OK");
+    let content = typed_over(&h, "title").1.expect("styled content");
+    let sizes: Vec<_> = content.rich().paragraphs.iter().flat_map(|p| &p.runs).map(|run| run.style.size_mm).collect();
+    assert!(!sizes.is_empty() && sizes.iter().all(|size| *size == Some(3.5)), "{sizes:?}");
+}
+
+/// Japanese typed in the window breaks between its characters; a cell saved before it could, and not
+/// edited, isn't touched by an OK.
+#[test]
+fn japanese_typed_in_the_title_block_window_breaks_by_its_script() {
+    let (mut h, _) = plate_sheet();
+    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"department": "設計部"}})).unwrap();
+    // As a drawing saved before has it.
+    let old = |d: &mut solidcraft_engine::doc::drawing::Drawing| {
+        std::sync::Arc::make_mut(&mut d.sheets[0]).title_block_breaks.clear();
+        Ok(())
+    };
+    h.app.session.edit_drawing("drawing.sheet.set", old).unwrap();
+    click_title_block(&mut h, Some("title"));
+    type_in_title_cell(&mut h, "title", "取付板");
+    click_handle(&mut h, "dialog:OK");
+    let sheet = h.app.session.drawing("drawing.inspect").unwrap().sheets[0].clone();
+    assert_eq!(sheet.title_block_breaks.iter().map(String::as_str).collect::<Vec<_>>(), ["title"]);
+    assert_eq!(sheet.title_block_overrides.get("department").map(String::as_str), Some("設計部"));
 }
 
 /// In every language the app has, on a small window: the text tools stand on one row, none over another,

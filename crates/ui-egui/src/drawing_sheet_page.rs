@@ -655,10 +655,15 @@ impl OnScreen {
     }
 
     pub(crate) fn paint_preview(self, painter: &egui::Painter, marks: &Marks, position: Vec2, ink: Color32) {
+        // A preview shows the frames of its pictures: its pixels aren't drawn until it is placed.
+        self.paint_pictured(painter, marks, position, ink, &PictureTextures::default());
+    }
+
+    /// [`Self::paint_preview`] with the pixels its pictures have in `pictures`.
+    pub(crate) fn paint_pictured(self, painter: &egui::Painter, marks: &Marks, position: Vec2, ink: Color32, pictures: &PictureTextures) {
         let shifted = Self { centre: self.screen(position), target: Vec2::ZERO, scale: self.scale };
         let clip = painter.clip_rect();
-        // A preview shows the frames of its pictures: its pixels aren't drawn until it is placed.
-        marks.paint(painter, &shifted, shifted.visible(clip), [ink; 5], painter.ctx().pixels_per_point(), &PictureTextures::default());
+        marks.paint(painter, &shifted, shifted.visible(clip), [ink; 5], painter.ctx().pixels_per_point(), pictures);
     }
 
     fn visible(&self, canvas: Rect) -> Aabb2 {
@@ -2713,7 +2718,7 @@ struct Tile {
 impl PictureTextures {
     /// Brings the textures up to `pictures`, the sheet's answer this frame: textures at most
     /// `max_side` pixels a side.
-    fn sync(&mut self, ctx: &egui::Context, pictures: &[SheetPicture], max_side: usize) {
+    pub(crate) fn sync(&mut self, ctx: &egui::Context, pictures: &[SheetPicture], max_side: usize) {
         self.pictures.retain(|source, _| pictures.iter().any(|p| p.source == *source));
         for p in pictures {
             if let Some(u) = self.pictures.get_mut(&p.source)
@@ -2732,6 +2737,12 @@ impl PictureTextures {
 
     fn get(&self, source: u64) -> Option<&Uploaded> {
         self.pictures.get(&source)
+    }
+
+    /// Whether picture `source` has pixels to paint.
+    #[cfg(test)]
+    pub(crate) fn shows(&self, source: u64) -> bool {
+        self.get(source).is_some_and(|picture| !picture.tiles.is_empty())
     }
 
     /// Each picture, for `ui.inspect`: how it shows where it is on screen, as its pixels, its frame (not

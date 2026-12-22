@@ -7,10 +7,12 @@
 //! - **What is typed changes only that cell.** Where the cell showed a property of the whole drawing, a
 //!   line under its text names the property and offers to change it for the whole drawing instead.
 //! - **A cell's own content** comes back with one button: nothing is then saved for it.
+//! - **A cell can show a logo** in place of its text ([`logo`]).
 //!
-//! OK and Apply run `drawing.properties.set` and `drawing.sheet.set` for what was edited, in one undo
-//! step; Cancel, the close button and Esc change nothing. The drawing is read when the window opens, after
-//! Apply and when it changes under the window (an undo): a cell not edited then shows it as it now is.
+//! OK and Apply run `drawing.properties.set`, `drawing.title_block.logo` and `drawing.sheet.set` for what was
+//! edited, in one undo step; Cancel, the close button and Esc change nothing. The drawing is read when the
+//! window opens, after Apply and when it changes under the window (an undo): a cell not edited then shows it
+//! as it now is.
 
 use std::sync::Arc;
 
@@ -24,11 +26,11 @@ use solidcraft_engine::doc::drawing::fields::ParamGroup;
 use solidcraft_engine::doc::drawing::rich_content::RichContent;
 use solidcraft_engine::doc::ids::encode;
 use solidcraft_engine::doc::metadata::{Owner, keys};
-use solidcraft_engine::drawing_scene::title_block_picture;
+use solidcraft_engine::drawing_scene::{title_block_picture, with_logos};
 use solidcraft_engine::geom::Aabb2;
 use solidcraft_engine::geom::cell::{Content, HAlign, Part, Source, Warning};
-use solidcraft_engine::geom::title_block::CellKind;
-use solidcraft_engine::sketch::{Paragraph, Rgb, Rich, Run, TextAlign};
+use solidcraft_engine::geom::title_block::{self, CellKind};
+use solidcraft_engine::sketch::{LineBreaks, Paragraph, Rgb, Rich, Run, TextAlign};
 use solidcraft_engine::title_block_text::{self, CellText, Note};
 use solidcraft_kernel::api::record::Vec2;
 use solidcraft_ui_text::Msg;
@@ -36,6 +38,8 @@ use solidcraft_ui_text::Msg;
 use super::note_format::{self, Styled};
 use crate::drawing_sheet_page::{Marks, OnScreen};
 use crate::{SolveApp, ui_kit};
+
+mod logo;
 
 /// How a linked value's name shows in the picture.
 const LINKED: Rgb = Rgb([0x0b, 0x7a, 0x3b]);
@@ -54,7 +58,11 @@ struct Cell {
     /// Its content as the window read it: `styled` differs once it is edited.
     read: RichContent,
     styled: Styled,
-    /// What it showed on the sheet when the window read it.
+    /// Where the plain text it had when the window read it breaks: text typed since breaks by its script.
+    breaks: LineBreaks,
+    /// The logo it shows in place of its text.
+    logo: logo::Logo,
+    /// What it showed on the sheet when the window read it, or would without its logo.
     shows: String,
     /// The text height and alignment the block gives it.
     text: (f64, TextAlign),
@@ -75,6 +83,15 @@ impl Cell {
     /// Whether something is typed over the block's own content.
     fn overridden(&self) -> bool {
         self.content() != self.own
+    }
+
+    /// Where its plain text breaks once it is saved.
+    fn line_breaks(&self) -> LineBreaks {
+        match (self.overridden(), self.edited()) {
+            (false, _) => LineBreaks::AtSpaces,
+            (true, false) => self.breaks,
+            (true, true) => LineBreaks::ByScript,
+        }
     }
 
     /// Its text, when that is all it is: no field and no style.
@@ -102,6 +119,8 @@ struct Picture {
     cells: Vec<(String, Aabb2)>,
     notes: Vec<(String, Note)>,
     pending: bool,
+    /// A logo was chosen or removed since.
+    stale: bool,
 }
 
 /// The open window: its sheet, what it edits, and where it opened. Every app window draws the
@@ -120,6 +139,9 @@ pub(crate) struct Draft {
     /// Drawing properties to set for the whole drawing: each one's key and its value.
     whole: Vec<(&'static str, String)>,
     picture: Option<Picture>,
+    pixels: logo::Pixels,
+    /// The picked cell's logo is to be asked for, once this frame's window is drawn.
+    choosing: bool,
     /// The design the cells were read from: another one (an undo, a redo) reads them again.
     doc: Arc<Document>,
     /// Why the last OK or Apply was refused.
@@ -181,7 +203,7 @@ fn group_name(group: InfoGroup) -> &'static str {
 }
 
 /// `content` as the picture shows it: each field by its name, green unless it has a colour of its own.
-fn named(name: &str, content: &RichContent) -> CellText {
+fn named(cell: &Cell, content: &RichContent) -> CellText {
     let has_field = content.has_field(|_, _| true);
     let run = |run: &Run<Part>| match &run.content {
         Part::Text(text) => Run { content: text.clone(), style: run.style },
@@ -202,7 +224,9 @@ fn named(name: &str, content: &RichContent) -> CellText {
         line_spacing: p.line_spacing,
     });
     let rich = Rich { paragraphs: paragraphs.collect() };
-    CellText { name: name.to_owned(), text: rich.text(), styled: (has_field || !content.is_unstyled()).then_some(rich), replaced: None }
+    let text = rich.text();
+    let styled = (has_field || !content.is_unstyled()).then_some(rich);
+    CellText { name: cell.name.clone(), text, styled, breaks: cell.line_breaks(), replaced: None }
 }
 
 impl Draft {
@@ -215,8 +239,11 @@ impl Draft {
         let block = record.title_block.as_ref()?;
         let state = app.session.model.state();
         let mut tree = Tree::new(&app.session.doc, &state);
-        // A cell that shows a logo has no text, and isn't among them.
-        let shown = title_block_text::shown(&app.session, &mut tree, &drawing, at);
+        // Each cell's text, a cell's that shows a logo as it is without it.
+        let has_logo = |cell: &&title_block::Cell| matches!(&cell.kind, CellKind::Text(text) if text.image.is_some());
+        let logos = block.cells.iter().filter(has_logo).map(|cell| (cell.name.as_str(), None));
+        let texts = with_logos(&drawing, sheet, logos).ok()?;
+        let shown = title_block_text::shown(&app.session, &mut tree, &texts, at);
         let cells: Vec<Cell> = block
             .cells
             .iter()
@@ -242,6 +269,8 @@ impl Draft {
                     name: cell.name.clone(),
                     label: cell.label.as_ref().map_or_else(|| cell.name.clone(), |label| label.text.clone()),
                     styled: Styled::of(read.rich().clone()),
+                    breaks: record.line_breaks(&cell.name),
+                    logo: logo::Logo::read(text.image.is_some()),
                     own,
                     read,
                     shows,
@@ -270,6 +299,8 @@ impl Draft {
             info,
             whole: Vec::new(),
             picture: None,
+            pixels: logo::Pixels::default(),
+            choosing: false,
             doc: app.session.doc.clone(),
             error: None,
         })
@@ -280,13 +311,16 @@ impl Draft {
     fn reread(self, app: &mut SolveApp) -> Option<Draft> {
         let mut fresh = Draft::read(app, self.sheet)?;
         let picked = self.cells.get(self.picked).map(|cell| cell.name.clone());
-        for edited in self.cells.into_iter().filter(Cell::edited) {
-            if let Some(cell) = fresh.cells.iter_mut().find(|cell| cell.name == edited.name) {
+        for edited in self.cells {
+            let Some(cell) = fresh.cells.iter_mut().find(|cell| cell.name == edited.name) else { continue };
+            if edited.edited() {
                 cell.styled = edited.styled;
             }
+            cell.logo.follow(edited.logo);
         }
         fresh.pick(picked.as_deref());
         (fresh.window, fresh.error, fresh.whole, fresh.focus) = (self.window, self.error, self.whole, self.focus);
+        (fresh.pixels, fresh.choosing) = (self.pixels, self.choosing);
         Some(fresh)
     }
 
@@ -296,15 +330,27 @@ impl Draft {
         self.focus = true;
     }
 
+    /// A logo was chosen or removed: the picture is drawn again, and what was refused before no longer
+    /// counts.
+    fn logo_changed(&mut self) {
+        self.error = None;
+        if let Some(picture) = &mut self.picture {
+            picture.stale = true;
+        }
+    }
+
     /// The commands that make the drawing what the window says: the properties set for the whole
-    /// drawing, then the cells edited, each its text, its styled content, or null for the block's own
-    /// content. A cell not edited sends nothing. None when nothing changed.
+    /// drawing, the logos chosen and removed, then the cells edited, each its text, its styled content, or
+    /// null for the block's own content. A cell not edited sends nothing. None when nothing changed.
     fn steps(&self, drawing: &Drawing) -> Vec<(&'static str, Value)> {
         let mut steps = Vec::new();
         let whole = self.whole.iter().filter(|(key, value)| value != drawing.properties.text(key).unwrap_or_default());
         let values: Map<String, Value> = whole.map(|(key, value)| ((*key).to_owned(), json!(value))).collect();
         if !values.is_empty() {
             steps.push(("drawing.properties.set", json!({"values": values})));
+        }
+        for (cell, file) in self.cells.iter().filter_map(|cell| Some((cell, cell.logo.step()?))) {
+            steps.push(("drawing.title_block.logo", json!({"cell": cell.name, "file": file, "sheets": [encode(self.sheet)]})));
         }
         let typed = |cell: &Cell| match cell.plain() {
             _ if !cell.overridden() => Value::Null,
@@ -322,17 +368,26 @@ impl Draft {
     /// waits for its font.
     fn draw(&mut self, app: &SolveApp, drawing: &Drawing, ctx: &egui::Context) {
         let of: Vec<RichContent> = self.cells.iter().map(Cell::content).collect();
-        if self.picture.as_ref().is_some_and(|last| last.of == of && !last.pending) {
+        if self.picture.as_ref().is_some_and(|last| last.of == of && !last.pending && !last.stale) {
             return;
         }
-        let cells: Vec<CellText> = self.cells.iter().zip(&of).map(|(cell, content)| named(&cell.name, content)).collect();
-        match title_block_picture(&app.session, drawing, self.sheet, &cells) {
+        let texts = self.cells.iter().zip(&of).filter(|(cell, _)| !cell.logo.shows());
+        let cells: Vec<CellText> = texts.map(|(cell, content)| named(cell, content)).collect();
+        let logos: Vec<_> = self.cells.iter().filter_map(|cell| Some((cell.name.as_str(), cell.logo.file()?))).collect();
+        let drawn = if logos.is_empty() {
+            title_block_picture(&app.session, drawing, self.sheet, &cells)
+        } else {
+            with_logos(drawing, self.sheet, logos).and_then(|drawing| title_block_picture(&app.session, &drawing, self.sheet, &cells))
+        };
+        match drawn {
             Ok(Some(drawn)) => {
                 if drawn.pending {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 let marks = Marks::of(&drawn.scene, 0, super::note::PREVIEW_TOLERANCE_MM);
-                self.picture = Some(Picture { of, marks, outline: drawn.outline, cells: drawn.cells, notes: drawn.notes, pending: drawn.pending });
+                self.pixels.show(drawn.logos);
+                self.picture =
+                    Some(Picture { of, marks, outline: drawn.outline, cells: drawn.cells, notes: drawn.notes, pending: drawn.pending, stale: false });
             }
             Ok(None) => self.picture = None,
             // A text the paper can't take: the last picture stays, and OK says why.
@@ -358,13 +413,13 @@ pub(crate) fn open(app: &mut SolveApp, sheet: u64, cell: Option<&str>) -> bool {
 }
 
 /// What of sheet `sheet`'s title block is at `point` on its paper: the block's box, and the text cell
-/// there with its box, if one is.
+/// there (one that shows a logo too) with its box, if one is.
 pub(crate) fn at(app: &SolveApp, sheet: u64, point: Vec2) -> Option<(Aabb2, Option<(String, Aabb2)>)> {
     let drawing = app.session.drawing("drawing.inspect").ok()?;
     let record = drawing.sheets.iter().find(|record| record.id == sheet)?;
     let placed = drawing.sheet_title_block_layout(record).ok()??;
     let block = record.title_block.as_ref()?;
-    let is_text = |cell: &solidcraft_engine::geom::title_block::Cell| matches!(&cell.kind, CellKind::Text(text) if text.image.is_none());
+    let is_text = |cell: &title_block::Cell| matches!(cell.kind, CellKind::Text(_));
     placed.outline.contains(point).then(|| {
         let mut cells = block.cells.iter().zip(&placed.cells);
         let cell = cells.find(|(cell, placed)| is_text(cell) && placed.rect.contains(point));
@@ -373,7 +428,7 @@ pub(crate) fn at(app: &SolveApp, sheet: u64, point: Vec2) -> Option<(Aabb2, Opti
 }
 
 /// A click at `point` on the paper of sheet `sheet`: on its title block, the window opens on the cell
-/// there, or on the block's first where none is (the projection symbol, a logo).
+/// there, or on the block's first where none is (the projection symbol).
 pub(crate) fn open_on(app: &mut SolveApp, sheet: u64, point: Vec2) -> bool {
     let Some((_, cell)) = at(app, sheet, point) else { return false };
     open(app, sheet, cell.as_ref().map(|(name, _)| name.as_str()))
@@ -392,6 +447,20 @@ pub(crate) fn field(app: &SolveApp, label: &str) -> Option<(String, bool)> {
 pub(crate) fn picked(app: &SolveApp) -> Option<String> {
     let draft = app.drawing_workspace.title_block.as_ref()?;
     draft.cells.get(draft.picked).map(|cell| cell.label.clone())
+}
+
+/// Whether the open window's cell labelled `label` shows a logo, and whether its picture shows every logo's
+/// own pixels (for the tests).
+#[cfg(test)]
+pub(crate) fn logo_shown(app: &SolveApp, label: &str) -> Option<(bool, bool)> {
+    let draft = app.drawing_workspace.title_block.as_ref()?;
+    draft.cells.iter().find(|cell| cell.label == label).map(|cell| (cell.logo.shows(), draft.pixels.all_shown()))
+}
+
+/// What the open window says was refused (for the tests).
+#[cfg(test)]
+pub(crate) fn refused(app: &SolveApp) -> Option<String> {
+    app.drawing_workspace.title_block.as_ref()?.error.clone()
 }
 
 /// Whether the window is open.
@@ -422,6 +491,8 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         drawing = now;
     }
     draft.draw(app, &drawing, ctx);
+    draft.pixels.tick(ctx);
+    let can_choose = logo::can_choose(app);
     let changed = !draft.steps(&drawing).is_empty();
     let (closed, action) =
         ui_kit::Window::new(egui::Id::unique(("sc_drawing_title_block", draft.sheet)), "drawing_edit_table", tr!("ui.drawing_title_block.title"))
@@ -429,7 +500,7 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
             .cards(CARDS)
             .actions(tr!("ui.heading_ok"), tr!("ui.cancel"), Some(tr!("ui.apply")))
             .apply_enabled(changed)
-            .show(ctx, true, |ui| body(ui, &mut draft));
+            .show(ctx, true, |ui| body(ui, &mut draft, can_choose));
     if closed || action == ui_kit::Action::Cancel {
         return;
     }
@@ -441,17 +512,22 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 let picked = draft.cells.get(draft.picked).map(|cell| cell.name.clone());
                 if let Some(mut fresh) = Draft::read(app, draft.sheet) {
                     fresh.pick(picked.as_deref());
+                    fresh.pixels = std::mem::take(&mut draft.pixels);
                     draft = fresh;
                 }
             }
             Err(error) => draft.error = Some(error),
         }
     }
+    let choosing = std::mem::take(&mut draft.choosing);
     app.drawing_workspace.title_block = Some(draft);
+    if choosing {
+        logo::choose(app);
+    }
 }
 
-/// The picture, the text tools, then the picked cell's text and what there is to say of it.
-fn body(ui: &mut egui::Ui, draft: &mut Draft) {
+/// The picture, then the picked cell: its text with the text tools, or its logo.
+fn body(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) {
     // Tab and Shift+Tab go to the next cell and the one before, from its text box.
     let (next, before) =
         ui.input_mut(|input| (input.consume_key(egui::Modifiers::NONE, egui::Key::Tab), input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)));
@@ -462,9 +538,37 @@ fn body(ui: &mut egui::Ui, draft: &mut Draft) {
     }
     picture(ui, draft);
     ui_kit::text(ui, tr!("ui.drawing_title_block.hint"), ui_kit::Text::Note("drawing_title_block_hint"));
+    let Some(cell) = draft.cells.get(draft.picked) else { return };
+    let ask = if cell.logo.shows() {
+        draft.focus = false;
+        ui_kit::text(ui, &cell.label, ui_kit::Text::Heading("drawing_title_block_cell"));
+        logo::show(ui, can_choose)
+    } else {
+        text(ui, draft, can_choose)
+    };
+    match ask {
+        Some(logo::Ask::Choose) => draft.choosing = true,
+        Some(logo::Ask::Remove) => {
+            if let Some(cell) = draft.cells.get_mut(draft.picked) {
+                cell.logo.remove();
+            }
+            draft.focus = true;
+            draft.logo_changed();
+        }
+        None => {}
+    }
+    if let Some(error) = &draft.error {
+        ui_kit::text(ui, error, ui_kit::Text::Report("error", true));
+    }
+}
+
+/// The text tools, then the picked cell's text and what there is to say of it. What a click asked of its
+/// logo.
+fn text(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) -> Option<logo::Ask> {
+    let mut ask = None;
     let items: Vec<ui_kit::InfoItem> =
         draft.info.iter().map(|info| ui_kit::InfoItem { group: &info.group, token: &info.name, value: &info.value }).collect();
-    let Some(cell) = draft.cells.get_mut(draft.picked) else { return };
+    let cell = draft.cells.get_mut(draft.picked)?;
     let t = solidcraft_theme::Tokens::get();
     let floor = ui.clip_rect().bottom();
     let frame = egui::Frame::new().stroke(egui::Stroke::new(1.0, t.border)).corner_radius(t.space_4).inner_margin(egui::Margin::same(4));
@@ -480,16 +584,23 @@ fn body(ui: &mut egui::Ui, draft: &mut Draft) {
     }
     ui.horizontal(|ui| {
         ui_kit::text(ui, &cell.label, ui_kit::Text::Heading("drawing_title_block_cell"));
-        if cell.overridden() {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if can_choose {
+                let choose = ui_kit::button(ui, tr!("ui.drawing_title_cell.logo"), ui_kit::Button::Small);
+                crate::scenario::publish_target("drawing:title_block:logo", choose.rect);
+                if choose.clicked() {
+                    ask = Some(logo::Ask::Choose);
+                }
+            }
+            if cell.overridden() {
                 let own = ui_kit::button(ui, tr!("ui.drawing_title_block.own"), ui_kit::Button::Small);
                 crate::scenario::publish_target("drawing:title_block:own", own.rect);
                 if own.clicked() {
                     cell.styled = Styled::of(cell.own.rich().clone());
                     draft.focus = true;
                 }
-            });
-        }
+            }
+        });
     });
     let id = ui.scope_id().with(("title_block_text", &cell.name));
     let field = note_format::text_box(ui, id, &mut cell.styled);
@@ -519,9 +630,7 @@ fn body(ui: &mut egui::Ui, draft: &mut Draft) {
         };
         ui_kit::text(ui, &says, ui_kit::Text::Note("drawing_title_block_fit"));
     }
-    if let Some(error) = &draft.error {
-        ui_kit::text(ui, error, ui_kit::Text::Report("error", true));
-    }
+    ask
 }
 
 /// Under a cell that shows a property of the whole drawing, once text is typed over it: a line naming the
@@ -574,7 +683,7 @@ fn picture(ui: &mut egui::Ui, draft: &mut Draft) {
             painter.rect_filled(cell, 0.0, t.accent.gamma_multiply(0.08));
         }
     }
-    at.paint_preview(&painter, &drawn.marks, Vec2::ZERO, egui::Color32::from_gray(20));
+    at.paint_pictured(&painter, &drawn.marks, Vec2::ZERO, egui::Color32::from_gray(20), draft.pixels.textures());
     let picked = draft.cells.get(draft.picked).and_then(|picked| drawn.cells.iter().find(|(name, _)| *name == picked.name));
     if let Some((_, cell)) = picked {
         painter.rect_stroke(at.rect(cell), 0.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
