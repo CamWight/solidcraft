@@ -4987,7 +4987,8 @@ fn a_section_the_page_drew_is_placed_without_cutting_it_again() {
 /// Moving a section's line answers with no cut while its sheet has room for whatever the line keeps, and
 /// lists the view exactly when a cut finds it outside (#35960). The uncut block is 25 x 10 mm on paper
 /// and the placeholder of a line that keeps nothing 20 x 20 mm, so there is a place for both, for only
-/// the placeholder (by the side), for only the block (by the bottom), and for neither.
+/// the placeholder (by the side), for only the block (by the bottom), and for neither. The line the page
+/// drew last, at x 10, is never cut again.
 #[test]
 fn a_moved_cutting_line_is_cut_only_when_its_view_may_leave_the_sheet() {
     use crate::drawing_view::{Room, SECTION_RUNS, on_sheet};
@@ -5002,7 +5003,7 @@ fn a_moved_cutting_line_is_cut_only_when_its_view_may_leave_the_sheet() {
         Arc::make_mut(view).place = ViewPlace::At(at);
         s.doc_mut().put_drawing(Arc::new(d));
         settled(&mut s, sheet);
-        for x in [30.0, -50.0, 250.0] {
+        for (x, cut) in [(30.0, cut), (-50.0, cut), (250.0, cut), (10.0, 0)] {
             let line = json!({"kind": "full", "points": [[x, -10.0], [x, 30.0]], "arrows": "right"});
             SECTION_RUNS.set(0);
             let reply = run(&mut s, "drawing.view.edit", json!({"view": ids::encode(section), "set": {"line": line}}));
