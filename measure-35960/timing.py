@@ -64,8 +64,33 @@ def call(method, params=None):
             return reply.get("result")
 
 
+def raw(method, params):
+    next_id[0] += 1
+    me = next_id[0]
+    sock.sendall((json.dumps({"id": me, "method": method, "params": params}) + "\n").encode())
+    while True:
+        reply = json.loads(reader.readline())
+        if reply.get("id") == me:
+            return reply
+
+
 def run(command, params):
-    return call("engine.execute", {"command": command, "params": params})
+    # A control call answers `timeout` while a long command still runs (opening the rover does): wait for its reply.
+    if next_id[0] == 0:
+        call("ui.inspect", {})
+    reply = raw("engine.execute", {"command": command, "params": params})
+    if "still running in the app" in str(reply.get("error", "")):
+        t = time.perf_counter()
+        while time.perf_counter() - t < 1800:
+            p = raw("control.pending", {}).get("result") or {}
+            if p.get("done") or p.get("lost") or p.get("pending") is None:
+                print(f"LONG {command}: {time.perf_counter() - t:.0f} s more", flush=True)
+                reply = p.get("reply") or p
+                break
+            time.sleep(1)
+    if "error" in reply:
+        print("ERROR", command, json.dumps(params)[:200], reply["error"], flush=True)
+    return reply.get("result")
 
 
 def shot(name):
@@ -229,7 +254,7 @@ try:
         sec = run("drawing.view.section", {"parent": base, "line": line}) or {}
         print(f"PLACE section command in {time.perf_counter() - t_place:.3f} s", flush=True)
         trace = (out / f"{tag}-trace-place.json").resolve()
-        rep = run("diagnostics.profile", {"enabled": False, "top": 30, "trace": str(trace)}) or {}
+        rep = run("diagnostics.profile", {"enabled": False, "top": 120, "trace": str(trace)}) or {}
         for row in rep.get("rows") or rep.get("spans") or []:
             print("  PLACE SPAN", json.dumps(row)[:260], flush=True)
         if sec.get("view"):
@@ -262,6 +287,7 @@ try:
         g0 = generation()
         floor = []
         for _ in range(60):
+            time.sleep(0.008)
             f = (call("ui.inspect", {}) or {}).get("frame_ms")
             if isinstance(f, (int, float)):
                 floor.append(f)
@@ -271,6 +297,7 @@ try:
         th.start()
         last, since = None, time.perf_counter()
         while time.perf_counter() - t0 < 60:
+            time.sleep(0.008)  # a tighter loop keeps the app answering and it draws no frame
             state = call("ui.inspect", {}) or {}
             f = state.get("frame_ms")
             if isinstance(f, (int, float)):
@@ -278,7 +305,8 @@ try:
             p = state.get("sheet_page") or {}
             if p.get("generation") != last or p.get("working"):
                 last, since = p.get("generation"), time.perf_counter()
-            if not th.is_alive() and time.perf_counter() - t0 > 3 and time.perf_counter() - since > 1.0:
+            changed = p.get("generation") != g0 or time.perf_counter() - t0 > 30
+            if changed and not th.is_alive() and time.perf_counter() - t0 > 3 and time.perf_counter() - since > 1.0:
                 break
         th.join()
         s = sorted(frames)
@@ -288,7 +316,7 @@ try:
               f"frames over 50 ms {[round(f) for f in frames if f > 50]}; generation {g0} -> {generation()}", flush=True)
         print("reply", result.get("reply"), flush=True)
         trace = (out / f"{tag}-trace-round{round_}.json").resolve()
-        rep = run("diagnostics.profile", {"enabled": False, "top": 40, "trace": str(trace)}) or {}
+        rep = run("diagnostics.profile", {"enabled": False, "top": 120, "trace": str(trace)}) or {}
         print(f"PROFILE round {round_}: trace {trace}", flush=True)
         for row in rep.get("rows") or rep.get("spans") or []:
             print("  SPAN", json.dumps(row)[:260], flush=True)
@@ -303,7 +331,9 @@ try:
     # A plain move of the section view on its sheet (the view's own drag sends a place change): its line is
     # unchanged, so the scene's box for it is current, and any cut here is a re-measure the scene could answer.
     insp = run("drawing.view.inspect", {"view": section}) or {}
-    centre = insp.get("centre_mm") or insp.get("place") or insp.get("at")
+    box = insp.get("boundary_mm") or {}
+    print("section keys", sorted(insp), "box", json.dumps(box), flush=True)
+    centre = insp.get("position_mm") or ([(box["min"][k] + box["max"][k]) / 2 for k in (0, 1)] if box.get("min") else None) or insp.get("centre_mm") or insp.get("place") or insp.get("at")
     print("section inspect", json.dumps(insp)[:400], flush=True)
     if isinstance(centre, list) and len(centre) >= 2:
         run("diagnostics.profile", {"enabled": True, "reset": True})
@@ -311,7 +341,7 @@ try:
         r = run("drawing.view.edit", {"view": section, "set": {"place": {"at": [centre[0] + 10.0, centre[1]]}}})
         print(f"MOVEVIEW place edit in {time.perf_counter() - t_move:.3f} s; reply {json.dumps(r)[:200]}", flush=True)
         trace = (out / f"{tag}-trace-moveview.json").resolve()
-        rep = run("diagnostics.profile", {"enabled": False, "top": 30, "trace": str(trace)}) or {}
+        rep = run("diagnostics.profile", {"enabled": False, "top": 120, "trace": str(trace)}) or {}
         for row in rep.get("rows") or rep.get("spans") or []:
             print("  MOVEVIEW SPAN", json.dumps(row)[:260], flush=True)
     else:
