@@ -33,9 +33,10 @@ use solidcraft_sketch::{DimFrame, DimLayout, DimSizes, DimText, Outcome, PaperFo
 
 use crate::schema::drawing_dimension::SlotParam;
 
-/// How far a dimension's line stands past what it measures, on paper: a new one's place, and where a
-/// dragged one snaps (#29986). Until the drafting profile gives it.
-pub(crate) const PART_OFFSET_MM: f64 = 10.0;
+/// How far a dimension's line stands past what it measures, on paper, where nothing gives its own
+/// offset. A new one's place and where a dragged one snaps are the drawing's
+/// ([`Drawing::dimension_spacing`]).
+const PART_OFFSET_MM: f64 = 10.0;
 /// A dimension's sizes on paper, defaulting to text above an unbroken line (ISO 129-1).
 const SIZES: DimSizes = DimSizes { arrow: 3.0, gap: 1.0, overshoot: 2.0, offset: PART_OFFSET_MM, above: true };
 
