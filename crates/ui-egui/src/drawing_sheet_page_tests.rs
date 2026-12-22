@@ -2133,6 +2133,52 @@ fn a_logo_and_text_edited_together_are_one_step_and_outlive_an_undo() {
     assert_eq!(h.app.session.undo.len(), steps + 1);
 }
 
+/// A logo chosen and removed again before OK leaves nothing to save.
+#[test]
+fn a_logo_chosen_and_removed_before_ok_is_no_step() {
+    let (mut h, _) = plate_sheet();
+    h.step(&json!({"make_image": "logo.png"})).unwrap();
+    let before = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    click_title_block(&mut h, Some("legal_owner"));
+    choose_title_logo(&mut h, "logo.png");
+    click_handle(&mut h, "drawing:title_block:logo:remove");
+    assert_eq!(crate::drawing_workspace::title_block::logo_shown(&h.app, "Legal owner").map(|(shows, _)| shows), Some(false));
+    click_handle(&mut h, "dialog:OK");
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), before);
+}
+
+/// A property to be changed for the whole drawing, and not saved yet, outlives an undo under the window: OK
+/// still sends it.
+#[test]
+fn a_property_changed_for_the_whole_drawing_outlives_an_undo_under_the_window() {
+    let (mut h, _) = plate_sheet();
+    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"department": "R&D"}})).unwrap();
+    click_title_block(&mut h, Some("legal_owner"));
+    type_in_title_cell(&mut h, "legal_owner", "ACME Tools");
+    click_handle(&mut h, "drawing:title_block:whole");
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(4);
+    click_handle(&mut h, "dialog:OK");
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap();
+    assert_eq!(drawing.properties.text("organization"), Some("ACME Tools"));
+    assert_eq!((typed_over(&h, "department"), typed_over(&h, "legal_owner")), ((None, None), (None, None)));
+}
+
+/// Text typed over a cell whose own value is empty is typed over it all the same: the window offers the
+/// block's own content back.
+#[test]
+fn text_over_an_empty_value_can_be_taken_back() {
+    let (mut h, _) = plate_sheet();
+    let organization = h.app.session.drawing("drawing.inspect").unwrap().properties.text("organization").map(str::to_owned);
+    assert_eq!(organization, None, "the cell's own value is empty");
+    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"legal_owner": "ACME Tools"}})).unwrap();
+    click_title_block(&mut h, Some("legal_owner"));
+    assert_eq!(crate::drawing_workspace::title_block::field(&h.app, "Legal owner"), Some(("ACME Tools".to_owned(), true)));
+    click_handle(&mut h, "drawing:title_block:own");
+    click_handle(&mut h, "dialog:OK");
+    assert_eq!(typed_over(&h, "legal_owner"), (None, None));
+}
+
 /// With no way to ask for a file, the window offers none; a logo there is can still be removed.
 #[test]
 fn a_host_without_a_file_dialog_offers_no_logo() {
