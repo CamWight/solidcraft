@@ -63,7 +63,7 @@ fn a_png_that_holds_colour_paints_them() {
         let mut out = Vec::new();
         let scene = note();
         paper_png_with(&scene.prepare().unwrap(), PngOptions { dpi: 254.0, colour }, lines, &NoPictures, &mut out).unwrap();
-        let mut reader = png::Decoder::new(std::io::Cursor::new(out)).read_info().unwrap();
+        let mut reader = ::png::Decoder::new(std::io::Cursor::new(out)).read_info().unwrap();
         let mut bytes = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut bytes).unwrap();
         bytes

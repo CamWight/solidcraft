@@ -1420,6 +1420,7 @@ mod random_widths {
             branches: Vec::new(),
             hardware: None,
             format: false,
+            line_breaks: Default::default(),
         };
         let laying =
             Laying { tips: Vec::new(), line_mm: 0.25, ends: EndStyle::default(), lettering, centre: Vec2::ZERO, size: Vec2::new(420.0, 297.0) };
