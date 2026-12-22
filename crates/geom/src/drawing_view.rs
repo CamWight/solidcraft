@@ -414,6 +414,20 @@ impl ViewFrame {
         self.map.apply(self.basis.to_local(p))
     }
 
+    /// The point of the view's plane shown at `at` on paper ([`Self::to_paper`] the other way).
+    pub fn on_plane(&self, at: Vec2) -> Vec3 {
+        self.basis.to_world(self.map.unapply(at))
+    }
+
+    /// Where the point this view shows at `at` on paper is in `to`, the view drawn another way: at
+    /// another scale, about another middle, or from the other side. None when `to` looks along
+    /// another line, where that point stands for a whole line of the model.
+    pub fn carry(&self, at: Vec2, to: &ViewFrame) -> Option<Vec2> {
+        let along = |frame: &ViewFrame| frame.basis.normal().into();
+        let parallel = cad_geom::affine::directions_parallel(along(self), along(to), cad_geom::affine::PARALLEL_ANGLE);
+        Some(to.to_paper(self.on_plane(at))).filter(|p| parallel && p.is_finite())
+    }
+
     /// A box of the view's plane (in plane coordinates, as [`Self::paper_map`]'s) on paper: the box
     /// around its four corners, mapped. A box that is inside out, or not finite on paper, has none.
     pub fn boundary(&self, model: &Aabb2) -> Result<Aabb2> {
