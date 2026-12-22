@@ -12662,7 +12662,7 @@ fn a_refused_drags_reason_is_painted_over_the_selected_lines() {
     fn reaches(shapes: &[egui::epaint::ClippedShape], colour: Color32, area: Rect) -> bool {
         shapes.iter().any(|clipped| {
             let egui::Shape::Mesh(mesh) = &clipped.shape else { return false };
-            mesh.indices.chunks_exact(3).any(|corners| {
+            mesh.indices.as_chunks::<3>().0.iter().any(|corners| {
                 let corners = corners.iter().map(|i| &mesh.vertices[*i as usize]);
                 corners.clone().all(|v| v.color == colour) && Rect::from_points(&corners.map(|v| v.pos).collect::<Vec<_>>()).intersects(area)
             })
