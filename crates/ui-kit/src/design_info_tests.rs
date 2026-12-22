@@ -167,11 +167,54 @@ fn the_tree_stays_above_its_floor() {
     open(&ctx, 900.0, &many, Some(floor));
     let tree = registry::rect_of("info:tree").unwrap();
     assert!(tree.bottom() <= floor + 0.5, "the tree {tree:?} stays above {floor}");
-    // The scroll area lays every row out; the rows past the tree's bottom are clipped, to scroll to.
+    // Every row has its place; the rows past the tree's bottom are clipped, to scroll to.
     let rows = registry::rects("info:row:");
     assert_eq!(rows.len(), many.len());
     let inside = rows.iter().filter(|(_, r)| r.bottom() <= tree.bottom() + 0.5).count();
     assert!(inside > 0 && inside < many.len(), "{inside} of {} rows fit; the rest scroll", many.len());
+}
+
+/// With thousands of parameters only the rows in sight are laid out, and Up still reaches the last one: it
+/// is drawn, in sight, and picked by Enter.
+#[test]
+fn only_the_rows_in_sight_of_a_long_list_are_laid_out() {
+    let names: Vec<String> = (0..5_000).map(|n| format!("(P{n})")).collect();
+    let many: Vec<InfoItem<'_>> = names.iter().map(|token| InfoItem { group: "User", token, value: "1 mm" }).collect();
+    let ctx = context();
+    settle(&ctx, 900.0, &many, None);
+    open(&ctx, 900.0, &many, None);
+    assert_eq!(shown_rows().len(), many.len(), "every row has its place");
+    let texts = |ctx: &egui::Context| {
+        let output = raw_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                Window::new(egui::Id::unique("design_info_window"), "settings", "Text").actions("OK", "Cancel", None).show(ui.ctx(), true, |ui| {
+                    let height = Tokens::get().control_height;
+                    ui.allocate_ui_with_layout(egui::vec2(900.0, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_width(900.0);
+                        ui.add_sized(egui::vec2(160.0, height), egui::Button::new("Tool"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| DesignInfo::new("info", &many).show(ui));
+                    });
+                    ui.add_space(400.0);
+                });
+            },
+        );
+        text_shapes(&output).filter(|text| text.galley.text().starts_with("(P")).count()
+    };
+    let laid_out = texts(&ctx);
+    assert!((1..100).contains(&laid_out), "{laid_out} of 5000 rows laid out");
+    window_frame(&ctx, key(egui::Key::ArrowUp), 900.0, &many, None);
+    for _ in 0..30 {
+        window_frame(&ctx, Vec::new(), 900.0, &many, None);
+    }
+    let (last, tree) = (registry::rect_of("info:highlight").expect("the last row"), registry::rect_of("info:tree").unwrap());
+    assert!(tree.contains(last.center()), "scrolled into sight: {last:?} in {tree:?}");
+    assert_eq!(window_frame(&ctx, key(egui::Key::Enter), 900.0, &many, None).picked.as_deref(), Some("(P4999)"));
 }
 
 /// Down and Up move a highlight through the shown rows, and Enter picks it; with none highlighted,

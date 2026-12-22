@@ -1,7 +1,6 @@
 //! Design Info: a button at the end of a toolbar row that opens into a search field, with a
 //! grouped tree of what a text can show (design properties, drawing and sheet values, parameters)
-//! dropping from it. A pick gives the caller its token to insert. The title block's cell editor,
-//! the rich text bar and the dimension window use it.
+//! dropping from it. A pick gives the caller its token to insert. The title block's window uses it.
 //!
 //! The caller supplies the items ([`InfoItem`]: group, token, value), so the kit never reads a
 //! design. Groups show in the order their first item comes.
@@ -37,7 +36,7 @@ pub const CLOSED_WIDTH: f32 = 118.0;
 pub const OPEN_WIDTH: f32 = 300.0;
 /// The tree's least width: on a narrow row it is wider than the field, its right edge on the field's.
 const TREE_MIN_WIDTH: f32 = 260.0;
-/// A row's height in the tree.
+/// A row's height in the tree: every row is one line, cut to the tree's width and whole in its tooltip.
 const ROW_HEIGHT: f32 = 24.0;
 /// The least height the tree's list keeps, however near its floor.
 const MIN_LIST_HEIGHT: f32 = 80.0;
@@ -248,16 +247,26 @@ impl<'a> DesignInfo<'a> {
                                 for (group, rows) in groups.iter().filter(|(_, rows)| !searching || !rows.is_empty()) {
                                     crate::section_count(ui, (id, *group, searching), group, !rows.is_empty(), Some(rows.len()), |ui| {
                                         for &at in rows {
+                                            drawn.push(at);
+                                            // A row scrolled out of sight takes its place and is not laid out, so a
+                                            // design's thousands of parameters cost no more than a few. The one the
+                                            // keys have reached is, to scroll to it.
+                                            let place = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), ROW_HEIGHT));
+                                            if cursor != Some(at) && !ui.is_rect_visible(place) {
+                                                let (_, place) = ui.allocate_space(place.size());
+                                                registry::publish_target(&format!("{name}:row:{at}"), place);
+                                                continue;
+                                            }
                                             let item = &items[at];
                                             let label = if item.value.is_empty() {
                                                 item.token.to_owned()
                                             } else {
                                                 format!("{}  ·  {}", item.token, item.value)
                                             };
+                                            let button = egui::Button::selectable(false, label.as_str()).truncate();
                                             let mut row =
-                                                ui.add(egui::Button::selectable(false, label).min_size(vec2(ui.available_width(), ROW_HEIGHT)));
+                                                ui.add(button.min_size(vec2(ui.available_width(), ROW_HEIGHT))).backing_on_hover_text(label);
                                             registry::publish_target(&format!("{name}:row:{at}"), row.rect);
-                                            drawn.push(at);
                                             if cursor == Some(at) {
                                                 registry::publish_target(&format!("{name}:highlight"), row.rect);
                                                 row = row.highlight();
