@@ -845,6 +845,22 @@ fn find_scale(text: &str) -> f64 {
     paper_lines(text, None, "", 1.0, None, &TextStyle::default()).unwrap().set(Vec2::ZERO, 0.0).unwrap().unwrap().0[0].scale
 }
 
+/// The picture's notes are of what a cell prints, not of what the picture says in its place: a link's long name
+/// over a value that fits says nothing, and a value cut on paper says so under a name that fits.
+#[test]
+fn the_block_pictures_notes_are_of_the_printed_text() {
+    let (s, sheet) = drawing();
+    let d = s.drawing("test").unwrap().clone();
+    let text = |name: &str, text: &str| CellText { name: name.into(), text: text.into(), styled: None, breaks: LineBreaks::AtSpaces, replaced: None };
+    let notes = |shown: &str, printed: &str| {
+        let (shown, printed) = ([text("title", shown)], [text("title", printed)]);
+        crate::drawing_scene::title_block_picture(&s, &d, sheet, &shown, &printed).unwrap().unwrap().notes
+    };
+    assert_eq!(notes(&"(A long property name)".repeat(6), "PUMP"), []);
+    let cut = notes("(Title)", &"W".repeat(60));
+    assert!(cut.contains(&("title".into(), Note::Fit(Warning::Clipped))), "{cut:?}");
+}
+
 /// Content no cell can take is refused with why, and changes nothing.
 #[test]
 fn a_cells_content_is_held_to_its_rules() {

@@ -3573,12 +3573,13 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         || crate::hole_presets::name_prompt_open(app.dialog.as_ref())
         || crate::personal_sheet_rules::name_prompt_open(app.dialog.as_ref())
         || crate::thread_sizes::name_prompt_open(app.dialog.as_ref());
-    // An inline editor, a cell edit in a drawing table's window, or an Edit Dimension window owns
-    // the keyboard. egui takes the focus from a field when Esc arrives, so the grid's own edit is
-    // asked, not the focus; the window takes Esc after a list it opened (#32090).
+    // An inline editor, a cell edit in a drawing table's window, or an Edit Dimension or Title Block
+    // window owns the keyboard. egui takes the focus from a field when Esc arrives, so the grid's own
+    // edit is asked, not the focus; the window takes Esc after a list it opened (#32090).
     let inline_editor = crate::dim_view::editing()
         || crate::drawing_workspace::table_window::editing(app, ctx)
-        || crate::drawing_workspace::dimension_window::editing(app);
+        || crate::drawing_workspace::dimension_window::editing(app)
+        || crate::drawing_workspace::title_block::editing(app);
     if !popup_owner
         && app.viewport_status.open_key.is_some()
         && crate::ui_kit::details_field_owned_escape(ctx)

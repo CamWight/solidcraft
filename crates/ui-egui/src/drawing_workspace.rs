@@ -195,7 +195,7 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.shown_for = None;
         app.drawing_workspace.selection_seen = None;
         app.drawing_workspace.add_sheet = None;
-        app.drawing_workspace.title_block = None;
+        title_block::leave(app);
         app.drawing_workspace.drawing_settings = None;
         app.drawing_workspace.apply_template = None;
         app.drawing_workspace.rename_sheet = None;
@@ -577,13 +577,13 @@ pub(crate) fn selected_objects(app: &SolveApp) -> Vec<u64> {
 }
 
 /// Dismiss the current Drawing inspector without touching source or drawing data. The Drawing
-/// Settings and Apply Drawing Template windows are not the inspector: they stay beside it and
-/// beside each other, and each closes itself when Drawing, its tab or its drawing goes.
+/// Settings, Apply Drawing Template, Edit Dimension and Title Block windows are not the inspector: they
+/// stay beside it and beside each other, and each closes itself when Drawing, its tab or its drawing goes
+/// (the Title Block window not while it holds edits).
 pub fn close_panel(app: &mut SolveApp) -> bool {
     let open = app.drawing_workspace.settings_open
         || app.drawing_workspace.options.is_some()
         || app.drawing_workspace.add_sheet.is_some()
-        || app.drawing_workspace.title_block.is_some()
         || app.drawing_workspace.first_sheet.is_some()
         || app.drawing_workspace.table_window.is_some();
     app.drawing_workspace.settings_open = false;
@@ -618,7 +618,6 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.parts_list = None;
     app.drawing_workspace.shown_for = None;
     app.drawing_workspace.add_sheet = None;
-    app.drawing_workspace.title_block = None;
     app.drawing_workspace.first_sheet = None;
     app.drawing_workspace.table_window = None;
     app.drawing_workspace.settings = None;

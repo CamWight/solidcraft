@@ -170,13 +170,15 @@ fn a_field_is_edited_as_one_piece() {
             line_spacing: 1.0,
         }],
     };
+    let name = field_name(&field);
     let mut s = Styled::of(rich);
-    assert_eq!(s.text, "Sheet (number)");
+    assert_eq!(s.text, format!("Sheet {name}"));
     s.selection = 8..9;
     s.toggle(Toggle::Bold);
     assert_eq!(s.rich.paragraphs[0].runs[1], Run { content: field, style: RunStyle { bold: true, ..RunStyle::default() } }, "the whole field");
     // One letter of its name deleted: the whole field goes.
-    s.typed("Sheet (numbr)", 11);
+    let shorter: String = s.text.chars().enumerate().filter(|(at, _)| *at != 8).map(|(_, letter)| letter).collect();
+    s.typed(&shorter, 8);
     assert_eq!(s.text, "Sheet ");
 }
 
@@ -187,9 +189,12 @@ fn a_field_goes_in_at_the_caret_whole() {
     s.selection = 0..5;
     s.toggle(Toggle::Bold);
     s.selection = 6..6;
-    s.insert_field(Part::Field { source: Source::Sheet, key: "number".into(), format: Default::default() });
-    assert_eq!(s.text, "Sheet (number) of 3");
-    assert_eq!(s.selection, 14..14, "the caret after it");
+    let number = Part::Field { source: Source::Sheet, key: "number".into(), format: Default::default() };
+    let name = field_name(&number);
+    s.insert_field(number);
+    assert_eq!(s.text, format!("Sheet {name} of 3"));
+    let after = 6 + name.chars().count();
+    assert_eq!(s.selection, after..after, "the caret after it");
     let runs = &s.rich.paragraphs[0].runs;
     let field = runs.iter().find(|run| matches!(run.content, Part::Field { .. })).expect("a field");
     assert_eq!(field.content, Part::Field { source: Source::Sheet, key: "number".into(), format: Default::default() });
@@ -254,7 +259,7 @@ fn undo_in_the_editor_gives_back_fields_and_styles() {
     assert!(s.text.is_empty());
     assert!(s.undo(false));
     assert_eq!(s.rich, whole, "the field and the bold word are back");
-    assert_eq!(s.text, "Sheet (number)");
+    assert_eq!(s.text, format!("Sheet {}", field_name(&Part::Field { source: Source::Sheet, key: "number".into(), format: Default::default() })));
     assert!(s.undo(false) && s.rich.paragraphs[0].list == List::None, "the list");
     assert!(s.undo(false) && !s.rich.paragraphs[0].runs[0].style.bold, "the bold");
     assert!(s.undo(false) && s.text == "Sheet ", "the field put in");

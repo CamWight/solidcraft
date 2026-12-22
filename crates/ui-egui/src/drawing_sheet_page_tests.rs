@@ -1990,7 +1990,7 @@ fn a_property_is_changed_for_the_whole_drawing_with_its_button() {
 fn the_title_block_window_gives_a_cell_its_own_content_back() {
     let (mut h, _) = plate_sheet();
     h.app
-        .run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"title": "MOUNTING PLATE", "general_tolerances": "None"}}))
+        .run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"title": "MOUNTING PLATE", "legal_owner": "ACME Tools"}}))
         .unwrap();
     let before = (h.app.session.doc.to_json(), h.app.session.undo.len());
     for close in ["dialog:Cancel", "Escape"] {
@@ -2007,10 +2007,10 @@ fn the_title_block_window_gives_a_cell_its_own_content_back() {
     }
     click_title_block(&mut h, Some("title"));
     click_handle(&mut h, "drawing:title_block:own");
-    type_in_title_cell(&mut h, "general_tolerances", "");
+    type_in_title_cell(&mut h, "legal_owner", "");
     click_handle(&mut h, "dialog:OK");
     assert_eq!(typed_over(&h, "title"), (None, None), "its own content, with nothing saved for it");
-    assert_eq!(typed_over(&h, "general_tolerances"), (Some(String::new()), None), "cleared prints empty");
+    assert_eq!(typed_over(&h, "legal_owner"), (Some(String::new()), None), "cleared prints empty, where the block's own reads a property");
     assert_eq!(h.app.session.undo.len(), before.1 + 1);
     click_title_block(&mut h, None);
     click_handle(&mut h, "dialog:OK");
@@ -2299,8 +2299,9 @@ fn japanese_typed_in_the_title_block_window_breaks_by_its_script() {
 fn the_title_block_windows_tools_fit_one_row_in_every_language() {
     let (mut h, _) = plate_sheet();
     let was = h.app.preferences.language.clone();
-    let tools = ["bold", "italic", "underline", "strike", "super", "sub", "colour", "list_bullet", "list_number", "indent_less", "indent_more"];
-    let aligns = ["align_left", "align_centre", "align_right"];
+    let tools =
+        ["bold", "italic", "underline", "strike", "super", "sub", "colour", "size", "list_bullet", "list_number", "indent_less", "indent_more"];
+    let aligns = ["spacing", "align_left", "align_centre", "align_right"];
     for catalog in crate::i18n::LOCALES {
         h.app.preferences.language = catalog.id.to_string();
         h.frames(3);
@@ -2320,6 +2321,223 @@ fn the_title_block_windows_tools_fit_one_row_in_every_language() {
     }
     h.app.preferences.language = was;
     h.frames(2);
+}
+
+/// The sheet's block clicked on its cell `name` with the window open over it: what the sheet's click runs, as the
+/// window may stand over the cell.
+fn click_open_block(h: &mut Harness, name: &str) {
+    let sheet = h.app.session.drawing("drawing.inspect").unwrap().sheets[0].id;
+    crate::drawing_workspace::title_block::open(&mut h.app, sheet, Some(name));
+    h.frames(4);
+}
+
+/// The Title Block window's text of its cell `label`.
+fn title_text(h: &Harness, label: &str) -> String {
+    crate::drawing_workspace::title_block::field(&h.app, label).unwrap_or_else(|| panic!("no open window with {label}")).0
+}
+
+/// With text typed in the window, a click on another cell of the block on the sheet goes to that cell and
+/// loses nothing; nor does anything else that is not the window's own: a view selected, a drawing tool
+/// started, Drawing left and entered again. OK then saves it all.
+#[test]
+fn nothing_typed_in_the_title_block_window_is_lost_by_work_beside_it() {
+    use crate::drawing_workspace::title_block::{is_open, picked};
+    let (mut h, front) = plate_sheet();
+    click_title_block(&mut h, Some("title"));
+    type_in_title_cell(&mut h, "title", "MOUNTING PLATE");
+    click_open_block(&mut h, "legal_owner");
+    assert_eq!(picked(&h.app).as_deref(), Some("Legal owner"));
+    assert_eq!(title_text(&h, "Title"), "MOUNTING PLATE", "the first cell's text is kept");
+
+    let drawing = h.app.session.open_drawing.unwrap();
+    let front = solidcraft_engine::doc::ids::decode(&front).unwrap();
+    h.app.run("select.set", json!({"items": [solidcraft_engine::Sel::Drawing { drawing, object: front }]})).unwrap();
+    h.frames(4);
+    assert_eq!(title_text(&h, "Title"), "MOUNTING PLATE", "a view selected");
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    assert_eq!(title_text(&h, "Title"), "MOUNTING PLATE", "a tool started");
+
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.frames(4);
+    assert!(crate::scenario::rect_of("drawing:title_block:text").is_none(), "the window waits out of sight");
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    h.frames(4);
+    assert!(is_open(&h.app));
+    assert_eq!(title_text(&h, "Title"), "MOUNTING PLATE", "Drawing left and entered again");
+    click_handle(&mut h, "dialog:OK");
+    assert_eq!(typed_over(&h, "title").0.as_deref(), Some("MOUNTING PLATE"));
+}
+
+/// Another sheet's block doesn't take the window from edits: it stays, and the status line says to finish it.
+/// With nothing edited it goes to the other sheet.
+#[test]
+fn another_sheets_title_block_waits_for_the_edits_in_the_window() {
+    use crate::drawing_workspace::title_block;
+    let (mut h, _) = plate_sheet();
+    let added = h.app.run("drawing.sheet.add", json!({"name": "Details"})).unwrap();
+    let other = solidcraft_engine::doc::ids::decode(added["sheet"].as_str().unwrap()).unwrap();
+    h.app.run("drawing.sheet.set", json!({"sheet": "Details", "title_block_overrides": {"title": "DETAILS"}})).unwrap();
+    settle(&mut h);
+    let first = h.app.session.drawing("drawing.inspect").unwrap().sheets[0].id;
+    assert!(title_block::open(&mut h.app, first, Some("title")));
+    h.frames(4);
+    type_in_title_cell(&mut h, "title", "MOUNTING PLATE");
+    assert!(!title_block::open(&mut h.app, other, Some("title")));
+    h.frames(4);
+    assert_eq!(title_text(&h, "Title"), "MOUNTING PLATE");
+    let status = h.app.status.as_ref().map(|(text, ..)| text.clone()).unwrap_or_default();
+    assert!(status.contains("Sheet 1"), "{status}");
+    click_handle(&mut h, "dialog:Cancel");
+    assert!(title_block::open(&mut h.app, first, Some("title")));
+    h.frames(4);
+    assert!(title_block::open(&mut h.app, other, Some("title")), "nothing edited: it goes");
+    h.frames(4);
+    assert_eq!(title_text(&h, "Title"), "DETAILS");
+}
+
+/// Closing the design, or the app, with edits in the window shows them in place of closing, from Design too.
+#[test]
+fn closing_a_design_shows_the_edits_waiting_in_its_title_block_window() {
+    let (mut h, _) = plate_sheet();
+    click_title_block(&mut h, Some("title"));
+    type_in_title_cell(&mut h, "title", "MOUNTING PLATE");
+    for quit in [false, true] {
+        crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+        h.frames(2);
+        if quit {
+            crate::documents::request_quit(&mut h.app);
+        } else {
+            let active = h.app.docs.active;
+            crate::documents::close(&mut h.app, active, false);
+        }
+        h.frames(4);
+        assert!(crate::drawing_workspace::active(&h.app) && !h.app.quit_requested, "quit: {quit}");
+        assert_eq!(title_text(&h, "Title"), "MOUNTING PLATE", "quit: {quit}");
+        assert!(crate::scenario::rect_of("drawing:title_block:text").is_some(), "quit: {quit}: the window is in front");
+    }
+}
+
+/// After a click on a text tool the keyboard is still the text's: letters go on in it, in the style chosen, and
+/// no key reaches the drawing behind, D for Dimension or Delete for the view selected there.
+#[test]
+fn a_text_tool_leaves_the_keyboard_with_the_text() {
+    let (mut h, front) = plate_sheet();
+    let drawing = h.app.session.open_drawing.unwrap();
+    let view = solidcraft_engine::doc::ids::decode(&front).unwrap();
+    h.app.run("select.set", json!({"items": [solidcraft_engine::Sel::Drawing { drawing, object: view }]})).unwrap();
+    h.frames(4);
+    click_open_block(&mut h, "title");
+    type_in_title_cell(&mut h, "title", "PUMP ");
+    click_handle(&mut h, "drawing:title_block:format:underline");
+    h.step(&json!({"key": "D"})).unwrap();
+    h.frames(2);
+    assert!(!crate::drawing_workspace::placing_dimension(&h.app), "D starts no tool");
+    h.step(&json!({"text": "BODY"})).unwrap();
+    h.frames(2);
+    assert_eq!(title_text(&h, "Title"), "PUMP BODY");
+    click_handle(&mut h, "drawing:title_block:format:underline");
+    h.step(&json!({"key": "Delete"})).unwrap();
+    h.frames(2);
+    assert!(h.app.session.drawing("drawing.inspect").unwrap().view(view).is_some(), "Delete deletes no view");
+    assert_eq!(title_text(&h, "Title"), "PUMP BODY");
+    click_handle(&mut h, "dialog:OK");
+    let content = typed_over(&h, "title").1.expect("styled content");
+    let runs: Vec<_> = content.rich().paragraphs.iter().flat_map(|p| &p.runs).map(|run| run.style.underline).collect();
+    assert_eq!(runs, [false, true], "the letters typed after the click take its style");
+}
+
+/// Ctrl+Z in the window takes back what was done in it, the block's own content put back among it, and leaves the
+/// drawing alone.
+#[test]
+fn undo_in_the_title_block_window_is_the_texts_own() {
+    let (mut h, _) = plate_sheet();
+    let before = h.app.session.doc.to_json();
+    click_title_block(&mut h, Some("title"));
+    type_in_title_cell(&mut h, "title", "PUMP");
+    click_handle(&mut h, "drawing:title_block:own");
+    assert_ne!(title_text(&h, "Title"), "PUMP");
+    h.step(&json!({"key": "Z", "cmd": true})).unwrap();
+    h.frames(2);
+    assert_eq!(title_text(&h, "Title"), "PUMP", "the text it replaced is back");
+    assert_eq!(h.app.session.doc.to_json(), before);
+}
+
+/// A value picked in Design Info goes in at the caret, the text selected before kept, and typing goes on after it.
+#[test]
+fn a_design_info_pick_goes_in_at_the_caret_and_typing_goes_on() {
+    let (mut h, _) = plate_sheet();
+    click_title_block(&mut h, Some("title"));
+    type_in_title_cell(&mut h, "title", "PUMP ");
+    h.step(&json!({"key": "A", "cmd": true})).unwrap();
+    h.frames(2);
+    click_handle(&mut h, "drawing:title_block:info");
+    h.frames(30);
+    h.step(&json!({"text": "Material"})).unwrap();
+    h.frames(4);
+    h.step(&json!({"key": "Enter"})).unwrap();
+    h.frames(4);
+    let linked = title_text(&h, "Title");
+    assert!(linked.starts_with("PUMP (") && linked.ends_with(')'), "{linked}");
+    h.step(&json!({"text": " MAX"})).unwrap();
+    h.frames(2);
+    assert_eq!(title_text(&h, "Title"), format!("{linked} MAX"));
+}
+
+/// Shift+Tab goes back to the cell Tab came from, and round the ends.
+#[test]
+fn shift_tab_goes_back_through_the_title_blocks_cells() {
+    use crate::drawing_workspace::title_block::picked;
+    let (mut h, _) = plate_sheet();
+    click_title_block(&mut h, Some("title"));
+    let at = |h: &mut Harness, shift: bool| {
+        h.step(&json!({"key": "Tab", "shift": shift})).unwrap();
+        h.frames(3);
+        picked(&h.app)
+    };
+    let first = picked(&h.app);
+    let second = at(&mut h, false);
+    assert_ne!(first, second);
+    assert_eq!(at(&mut h, true), first, "back");
+    let last = at(&mut h, true);
+    assert!(last != first && last != second);
+    assert_eq!(at(&mut h, false), first, "round the end");
+}
+
+/// A cell that shows a linked value is measured by the value, not by the name the picture shows: the built-in
+/// block's short cells, untouched, say nothing of their fit; a text too long for its cell does.
+#[test]
+fn the_title_block_windows_fit_is_of_what_prints() {
+    use crate::drawing_workspace::title_block::fit;
+    let (mut h, _) = plate_sheet();
+    for name in ["revision", "language", "sheet"] {
+        click_open_block(&mut h, name);
+        let label = title_cell_label(&h, name);
+        assert_eq!(fit(&h.app, &label), [], "{name}, untouched");
+    }
+    type_in_title_cell(&mut h, "sheet", "SHEET ONE OF A LONG SET");
+    let label = title_cell_label(&h, "sheet");
+    assert!(!fit(&h.app, &label).is_empty(), "a text too long for its cell says so");
+}
+
+/// Text sent to the whole drawing and then typed over the cell again: only the last choice is saved, whichever
+/// it is.
+#[test]
+fn the_last_choice_for_a_property_is_the_one_saved() {
+    for whole_again in [false, true] {
+        let (mut h, _) = plate_sheet();
+        click_title_block(&mut h, Some("legal_owner"));
+        type_in_title_cell(&mut h, "legal_owner", "ACEM");
+        click_handle(&mut h, "drawing:title_block:whole");
+        type_in_title_cell(&mut h, "legal_owner", "ACME");
+        if whole_again {
+            click_handle(&mut h, "drawing:title_block:whole");
+        }
+        click_handle(&mut h, "dialog:OK");
+        let organization = h.app.session.drawing("drawing.inspect").unwrap().properties.text("organization").map(str::to_owned);
+        let want = if whole_again { (Some("ACME".to_owned()), None) } else { (None, Some("ACME".to_owned())) };
+        assert_eq!((organization, typed_over(&h, "legal_owner").0), want, "whole again: {whole_again}");
+    }
 }
 
 /// The window says where each cell of the built-in block takes its value from.

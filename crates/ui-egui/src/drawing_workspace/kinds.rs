@@ -1,7 +1,7 @@
 //! What the user does with each kind of thing on a sheet, in one table. For each kind of record
 //! ([`RecordKind`]): its editor and the Browser row it is listed under. For each kind of group the sheet
 //! draws ([`ObjectKind`]): whether a press on it drags it by itself, whether a double-click opens its
-//! editor, and whether it keeps a double-click from the title block's cell under it; and the grips a
+//! editor, and whether it keeps a click from the title block under it; and the grips a
 //! selected record shows ([`grips`]). Each answer is an exhaustive `match`, so a new kind does not
 //! compile until this table says what it does. The doc says which kinds a click selects
 //! ([`RecordKind::selectable`]) and the engine how each moves and is deleted (`drawing.object.move`,
@@ -240,8 +240,8 @@ pub(crate) fn double_click_opens(kind: ObjectKind) -> bool {
     }
 }
 
-/// Whether what the sheet draws as `kind` keeps a double-click on it from the title block's text cell
-/// under it, as anything a click selects does: a table, which often sits on the title block.
+/// Whether what the sheet draws as `kind` keeps a click on it from the title block under it, which opens the
+/// block's window, as anything a click selects does: a table, which often sits on the title block.
 pub(crate) fn covers_title_cells(kind: ObjectKind) -> bool {
     match kind {
         ObjectKind::PartsList | ObjectKind::RevisionTable => true,

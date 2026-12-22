@@ -4237,7 +4237,8 @@ pub struct BlockPicture {
     pub cells: Vec<(String, Aabb2)>,
     /// The logos in the scene, in the block's order.
     pub logos: Vec<BlockLogo>,
-    /// What each cell's text says of itself, by the cell's name: what doesn't fit, or why it is left off.
+    /// What each cell's text says of itself once printed, by the cell's name: what doesn't fit, or why it is
+    /// left off.
     pub notes: Vec<(String, title_block_text::Note)>,
     /// Whether a text waits for a font to fall back to: asked again, it is there once one is found.
     pub pending: bool,
@@ -4261,15 +4262,23 @@ pub fn with_logos<'a>(d: &Drawing, sheet: u64, logos: impl IntoIterator<Item = (
 
 /// Sheet `sheet` of `d`'s title block showing `cells` ([`CellText`]) in place of what its own cells show:
 /// drawn by the rule the sheet is, so the picture is what the sheet draws once they are typed. Its logos are
-/// where the sheet has them. None for a sheet without a block.
-pub fn title_block_picture(s: &Session, d: &Drawing, sheet: u64, cells: &[CellText]) -> Result<Option<BlockPicture>> {
+/// where the sheet has them. `printed` is what those cells print, where `cells` say something in its place
+/// (a linked value's name): what its notes are of. None for a sheet without a block.
+pub fn title_block_picture(s: &Session, d: &Drawing, sheet: u64, cells: &[CellText], printed: &[CellText]) -> Result<Option<BlockPicture>> {
     let record = resolve_paper(d, sheet)?;
     let record = record.as_ref();
     let placed = d.sheet_title_block_layout(record).map_err(|e| bad(CMD, e.to_string()))?;
     let Some((block, placed)) = record.title_block.as_ref().zip(placed) else { return Ok(None) };
     let lettering = Lettering::of(s, d);
-    let laid = title_block_text::lay(block, &placed, &PaperFonts::new(&lettering.font, &lettering.language, false), cells);
+    let fonts = PaperFonts::new(&lettering.font, &lettering.language, false);
+    let laid = title_block_text::lay(block, &placed, &fonts, cells);
     let set = laid.set();
+    let (notes, pending) = if printed == cells {
+        (laid.notes, laid.pending)
+    } else {
+        let printed = title_block_text::lay(block, &placed, &fonts, printed);
+        (printed.notes, laid.pending || printed.pending)
+    };
     let logos = crate::drawing_pictures::logo_items(d, sheet);
     let group = block_group(&placed, record.id, d.projection, projection_symbol_line_group(record, d.line_group), &logos, &set);
     let mut scene = Scene::new(record.sheet.size_mm().map_err(|e| bad(CMD, e.to_string()))?, vec![group]);
@@ -4278,7 +4287,7 @@ pub fn title_block_picture(s: &Session, d: &Drawing, sheet: u64, cells: &[CellTe
     let is_text = |cell: &solidcraft_geom::title_block::Cell| matches!(cell.kind, solidcraft_geom::title_block::CellKind::Text(_));
     let cells = block.cells.iter().zip(&placed.cells).filter(|(cell, _)| is_text(cell)).map(|(cell, placed)| (cell.name.clone(), placed.rect));
     let logos = images::logos(s, d, sheet, &logos, record.dpi);
-    Ok(Some(BlockPicture { scene, outline: placed.outline, cells: cells.collect(), logos, notes: laid.notes, pending: laid.pending }))
+    Ok(Some(BlockPicture { scene, outline: placed.outline, cells: cells.collect(), logos, notes, pending }))
 }
 
 /// Sheet `record`'s title block text, its cells as `cells` gives them, set on paper in `lettering`'s

@@ -65,6 +65,14 @@ fn paint(painter: &Painter, r: Rect, glyph: Glyph, colour: Color32) {
 
 /// One tool: `glyph` on a square as high as the row, lit while `on`, named `name` when hovered.
 fn tool(ui: &mut egui::Ui, on: bool, glyph: Glyph, name: &str, target: &str) -> bool {
+    tool_with(ui, on, name, target, |painter, rect, ink| {
+        let t = Tokens::get();
+        paint(painter, Rect::from_center_size(rect.center(), vec2(t.space_16, t.space_12)), glyph, ink);
+    })
+}
+
+/// [`tool`] with what `draw` puts on its square, in the ink it is given.
+fn tool_with(ui: &mut egui::Ui, on: bool, name: &str, target: &str, draw: impl FnOnce(&Painter, Rect, Color32)) -> bool {
     let t = Tokens::get();
     let (rect, response) = ui.allocate_exact_size(vec2(TOOL_WIDTH, t.control_height), egui::Sense::click());
     crate::scenario::publish_target(target, rect);
@@ -72,8 +80,7 @@ fn tool(ui: &mut egui::Ui, on: bool, glyph: Glyph, name: &str, target: &str) -> 
     if on || response.hovered() {
         ui.painter().rect_filled(rect, t.space_4, t.accent.gamma_multiply(if on { 0.25 } else { 0.12 }));
     }
-    let icon = Rect::from_center_size(rect.center(), vec2(t.space_16, t.space_12));
-    paint(ui.painter(), icon, glyph, if on { t.accent } else { t.form_ink });
+    draw(ui.painter(), rect, if on { t.accent } else { t.form_ink });
     response.backing_on_hover_text(name).clicked()
 }
 
@@ -100,34 +107,39 @@ pub(super) fn show(ui: &mut egui::Ui, styled: &mut Styled, own: (f64, TextAlign)
             (Toggle::Super, "super"),
             (Toggle::Sub, "sub"),
         ] {
-            let on = styled.is_on(toggle);
-            let (rect, response) = ui.allocate_exact_size(vec2(TOOL_WIDTH, t.control_height), egui::Sense::click());
-            crate::scenario::publish_target(&target(name), rect);
-            let label = tr_by_id(&format!("ui.drawing_note.format.{name}")).to_owned();
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, &label));
-            if on || response.hovered() {
-                ui.painter().rect_filled(rect, t.space_4, t.accent.gamma_multiply(if on { 0.25 } else { 0.12 }));
-            }
-            let ink = if on { t.accent } else { t.form_ink };
-            let mut mark = egui::text::LayoutJob::default();
-            let format = egui::TextFormat {
-                font_id: if toggle == Toggle::Bold { ui_kit::type_face::bold(t.font_label) } else { egui::FontId::proportional(t.font_label) },
-                color: ink,
-                italics: toggle == Toggle::Italic,
-                underline: if toggle == Toggle::Underline { Stroke::new(1.0, ink) } else { Stroke::NONE },
-                strikethrough: if toggle == Toggle::Strike { Stroke::new(1.0, ink) } else { Stroke::NONE },
-                ..Default::default()
-            };
-            mark.append(tr_by_id(&format!("ui.drawing_note.format.{name}_mark")), 0.0, format);
-            let galley = ui.painter().layout_job(mark);
-            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
-            if response.backing_on_hover_text(label).clicked() {
+            let clicked =
+                tool_with(ui, styled.is_on(toggle), tr_by_id(&format!("ui.drawing_note.format.{name}")), &target(name), |painter, rect, ink| {
+                    let mut mark = egui::text::LayoutJob::default();
+                    let format = egui::TextFormat {
+                        font_id: if toggle == Toggle::Bold {
+                            ui_kit::type_face::bold(t.font_label)
+                        } else {
+                            egui::FontId::proportional(t.font_label)
+                        },
+                        color: ink,
+                        italics: toggle == Toggle::Italic,
+                        underline: if toggle == Toggle::Underline { Stroke::new(1.0, ink) } else { Stroke::NONE },
+                        strikethrough: if toggle == Toggle::Strike { Stroke::new(1.0, ink) } else { Stroke::NONE },
+                        ..Default::default()
+                    };
+                    mark.append(tr_by_id(&format!("ui.drawing_note.format.{name}_mark")), 0.0, format);
+                    let galley = painter.layout_job(mark);
+                    painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
+                });
+            if clicked {
                 styled.toggle(toggle);
             }
         }
         separator(ui);
-        let mut rgb = styled.colour().flatten().map_or([0, 0, 0], |Rgb(c)| c);
-        let picked = egui::color_picker::color_edit_button_srgb(ui, &mut rgb).backing_on_hover_text(tr!("ui.drawing_note.format.colour"));
+        // The kit's colour field, as the note's bar has. The row has no room for the word beside a selection
+        // of several colours: the tip says it.
+        let shared = styled.colour();
+        let mut rgb = shared.flatten().map_or([0, 0, 0], |Rgb(c)| c);
+        let mut tip = tr!("ui.drawing_note.format.colour").to_owned();
+        if shared.is_none() {
+            tip = format!("{tip}\n{}", tr!("ui.drawing_note.format.mixed"));
+        }
+        let picked = ui_kit::mixed_color_field(ui, &mut rgb, None, shared.is_none().then_some("")).backing_on_hover_text(tip);
         crate::scenario::publish_target(&target("colour"), picked.rect);
         if picked.changed() {
             // Black is the text's own colour.

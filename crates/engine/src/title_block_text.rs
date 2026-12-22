@@ -215,8 +215,8 @@ struct Reads {
 }
 
 /// The parameters of `design` as its drawings' fields read them ([`ParamField`]), in its parameter
-/// table's order. Kept ([`ParamsAnswer`]) until the design or its model changes: Design Info asks on
-/// every frame, and each parameter is evaluated to read it.
+/// table's order. Kept ([`ParamsAnswer`]) until the design or its model changes: each parameter is
+/// evaluated to read it, and Design Info and every field that reads one ask for them all.
 pub fn design_parameters(design: &Session) -> Arc<Vec<ParamField>> {
     let state = design.model.state();
     let now = || -> Arc<Vec<ParamField>> {

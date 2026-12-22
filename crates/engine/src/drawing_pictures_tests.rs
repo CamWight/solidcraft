@@ -313,7 +313,7 @@ fn the_title_blocks_own_picture_draws_the_sheets_logos_and_chosen_ones() {
     let picture = |s: &Session, d: &Drawing| -> BlockPicture {
         let state = s.model.state();
         let cells = crate::title_block_text::shown(s, &mut solidcraft_doc::bom::Tree::new(&s.doc, &state), d, 0);
-        title_block_picture(s, d, sheet, &cells).unwrap().unwrap()
+        title_block_picture(s, d, sheet, &cells, &cells).unwrap().unwrap()
     };
     let same_as_the_sheet = |s: &Session, d: &Drawing, drawn: &BlockPicture| {
         let built = build(s, d, sheet).unwrap();
