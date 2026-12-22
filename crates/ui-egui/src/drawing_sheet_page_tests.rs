@@ -1532,10 +1532,19 @@ fn title_cell_label(h: &Harness, name: &str) -> String {
     cell.label.as_ref().map_or_else(|| cell.name.clone(), |label| label.text.clone())
 }
 
-/// Types `text` in the Title Block window's field labelled `label` (nothing: clears it).
+/// Picks the cell labelled `label` in the Title Block window's picture of the block.
+fn pick_in_title_block_window(h: &mut Harness, label: &str) {
+    let cell = crate::scenario::rect_of(&format!("title_block:cell:{label}")).unwrap_or_else(|| panic!("no {label} cell in the picture"));
+    h.step(&json!({"click": [cell.center().x, cell.center().y]})).unwrap();
+    h.frames(2);
+}
+
+/// Types `text` in the Title Block window's editor for the cell labelled `label`, picked first in
+/// the block's picture (nothing: clears it).
 fn type_in_title_block_window(h: &mut Harness, label: &str, text: &str) {
-    let field = reveal_in_title_block_window(h, label).center();
-    h.step(&json!({"click": [field.x, field.y]})).unwrap();
+    pick_in_title_block_window(h, label);
+    let field = crate::scenario::rect_of(&format!("dialog:control:{label}")).unwrap_or_else(|| panic!("no {label} editor"));
+    h.step(&json!({"click": [field.center().x, field.center().y]})).unwrap();
     h.step(&json!({"key": "A", "cmd": true})).unwrap();
     if text.is_empty() {
         h.step(&json!({"key": "Delete"})).unwrap();
@@ -1545,28 +1554,10 @@ fn type_in_title_block_window(h: &mut Harness, label: &str, text: &str) {
     h.frames(2);
 }
 
-/// Scrolls the window's body, as a user does, until the field labelled `label` shows whole between
-/// the window's header and its buttons; the lower cells start below them on a 1000-point screen.
-fn reveal_in_title_block_window(h: &mut Harness, label: &str) -> egui::Rect {
-    let handle = format!("dialog:control:{label}");
-    for _ in 0..32 {
-        let field = crate::scenario::rect_of(&handle).unwrap_or_else(|| panic!("no {label} field"));
-        let top = crate::scenario::rect_of("dialog:header").expect("the window's header").bottom();
-        let bottom = crate::scenario::handle_at("dialog:OK").expect("the window's OK").y - solidcraft_theme::Tokens::get().form_footer_height / 2.0;
-        if field.top() >= top && field.bottom() <= bottom {
-            return field;
-        }
-        let delta = if field.top() < top { 100 } else { -100 };
-        h.call("ui.scroll", json!({"x": field.center().x, "y": (top + bottom) / 2.0, "delta": delta}));
-        h.frames(20);
-    }
-    panic!("the {label} field could not be scrolled into view");
-}
-
 /// The title block's window (#19010): a double-click where no cell's text can be typed in place,
 /// such as the projection symbol, opens it, and the in-place box doesn't open. OK types over Title
-/// and sets the drawing's Organization, which Legal owner reads, in one undo step; one Undo takes
-/// both back.
+/// and sets the drawing's Organization through Legal owner, the cell that reads it alone (#19012),
+/// in one undo step, with no text typed over Legal owner; one Undo takes both back.
 #[test]
 fn a_double_click_on_the_title_blocks_symbol_opens_its_window_and_ok_is_one_undo_step() {
     let (mut h, _) = plate_sheet();
@@ -1584,7 +1575,7 @@ fn a_double_click_on_the_title_blocks_symbol_opens_its_window_and_ok_is_one_undo
     assert!(!crate::dim_view::editing(), "the projection symbol has no text to type over");
     assert!(window(&h.app), "the double-click opens the title block's window");
     let undo = h.app.session.undo.len();
-    type_in_title_block_window(&mut h, "Organization", "ACME Tools");
+    type_in_title_block_window(&mut h, "Legal owner", "ACME Tools");
     type_in_title_block_window(&mut h, "Title", "MOUNTING PLATE");
     assert_eq!(h.app.session.undo.len(), undo, "typing changes nothing before OK");
     h.step(&json!({"click": {"handle": "dialog:OK"}})).unwrap();
@@ -1594,6 +1585,8 @@ fn a_double_click_on_the_title_blocks_symbol_opens_its_window_and_ok_is_one_undo
     assert_eq!(organization.as_deref(), Some("ACME Tools"));
     assert_eq!(title.as_deref(), Some("MOUNTING PLATE"));
     assert_eq!(owner.as_deref(), Some("ACME Tools"), "Legal owner reads the drawing's organization");
+    let overrides = h.app.session.drawing("drawing.inspect").unwrap().sheets[0].title_block_overrides.clone();
+    assert!(!overrides.contains_key("legal_owner"), "Legal owner edits the property, not text over itself: {overrides:?}");
     assert_eq!(h.app.session.undo.len(), undo + 1, "both changes are one undo step");
     h.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(read(&mut h), before, "one Undo takes both back");
@@ -1651,17 +1644,17 @@ fn an_undo_under_the_title_block_window_refreshes_its_fields_and_ok_sends_only_t
     let organization = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().properties.text("organization").map(str::to_owned);
     let typed = |h: &Harness, name: &str| h.app.session.drawing("drawing.inspect").unwrap().sheets[0].title_block_overrides.get(name).cloned();
     double_click_the_projection_symbol(&mut h);
-    type_in_title_block_window(&mut h, "Organization", "ACME Tools");
+    type_in_title_block_window(&mut h, "Legal owner", "ACME Tools");
     h.step(&json!({"click": {"handle": "dialog:Apply"}})).unwrap();
     h.frames(4);
     assert_eq!(organization(&h).as_deref(), Some("ACME Tools"), "Apply sets it");
-    assert_eq!(field(&h.app, "Organization"), Some(("ACME Tools".to_owned(), false)));
+    assert_eq!(field(&h.app, "Legal owner"), Some(("ACME Tools".to_owned(), false)));
     type_in_title_block_window(&mut h, "Title", "MOUNTING PLATE");
 
     h.app.run("edit.undo", json!({})).unwrap();
     h.frames(4);
     assert_eq!(organization(&h), None, "the undo takes Apply back");
-    assert_eq!(field(&h.app, "Organization"), Some((String::new(), false)), "the field not edited follows the undo");
+    assert_eq!(field(&h.app, "Legal owner"), Some((String::new(), false)), "the field not edited follows the undo");
     assert_eq!(field(&h.app, "Title"), Some(("MOUNTING PLATE".to_owned(), true)), "the edited field keeps its text");
 
     h.step(&json!({"click": {"handle": "dialog:OK"}})).unwrap();
@@ -1689,15 +1682,40 @@ fn ok_in_the_title_block_window_leaves_untouched_typed_text_as_it_is_stored() {
 }
 
 /// The window says a cell is overridden when text is typed over it, even when the cell reads an
-/// empty value without it (#19010 review): Legal owner reads the drawing's Organization, unset here.
+/// empty value without it (#19010 review): Approved by reads the newest revision row's checker, and
+/// the plate's drawing has no revision table.
 #[test]
 fn the_title_block_window_says_a_cell_with_an_empty_value_is_overridden() {
     use crate::drawing_workspace::title_block::field;
     let (mut h, _) = plate_sheet();
     double_click_the_projection_symbol(&mut h);
-    assert_eq!(field(&h.app, "Legal owner"), Some((String::new(), false)), "nothing typed over it yet");
-    type_in_title_block_window(&mut h, "Legal owner", "ACME Tools");
-    assert_eq!(field(&h.app, "Legal owner"), Some(("ACME Tools".to_owned(), true)), "its value is empty, and it says it is overridden");
+    assert_eq!(field(&h.app, "Approved by"), Some((String::new(), false)), "nothing typed over it yet");
+    type_in_title_block_window(&mut h, "Approved by", "J. Smith");
+    assert_eq!(field(&h.app, "Approved by"), Some(("J. Smith".to_owned(), true)), "its value is empty, and it says it is overridden");
+}
+
+/// The window shows the block as it lies on the paper (#19012): a click on a text cell in the
+/// picture picks it, and the editor below edits that cell alone. The picture lies inside the window,
+/// and the cell picked stays picked when an undo reads the fields again.
+#[test]
+fn a_click_on_a_cell_in_the_title_block_windows_picture_picks_it_for_the_editor() {
+    use crate::drawing_workspace::title_block::{field, selected};
+    let (mut h, _) = plate_sheet();
+    double_click_the_projection_symbol(&mut h);
+    let window = crate::scenario::rect_of("dialog:header").expect("the window's header");
+    for label in ["Title", "Mass", "Approved by", "Department"] {
+        let cell = crate::scenario::rect_of(&format!("title_block:cell:{label}")).unwrap_or_else(|| panic!("no {label} cell"));
+        assert!(cell.left() >= window.left() && cell.right() <= window.right(), "{label} lies inside the window: {cell:?} {window:?}");
+        pick_in_title_block_window(&mut h, label);
+        assert_eq!(selected(&h.app).as_deref(), Some(label), "a click on {label} picks it");
+        assert!(crate::scenario::rect_of(&format!("dialog:control:{label}")).is_some(), "the editor edits {label}");
+    }
+    type_in_title_block_window(&mut h, "Department", "R&D");
+    h.app.run("drawing.properties.set", json!({"values": {"project": "Undo me"}})).unwrap();
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(4);
+    assert_eq!(selected(&h.app).as_deref(), Some("Department"), "the undo keeps the picked cell");
+    assert_eq!(field(&h.app, "Department"), Some(("R&D".to_owned(), true)), "and its edited text");
 }
 
 /// Two steps run as one gesture with a full undo history: a refused second step takes the first

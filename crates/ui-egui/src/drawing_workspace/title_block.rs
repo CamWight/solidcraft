@@ -1,5 +1,7 @@
-//! The Title Block window (#19010): every text cell of a sheet's title block, the value it reads
-//! and where that value comes from, and the drawing properties the cells read, in one kit window.
+//! The Title Block window (#19010, #19012): a picture of the sheet's title block, where a click on a
+//! text cell selects it, and below it the selected cell's text, where its value comes from and what
+//! clearing it brings back. A cell that reads one drawing property alone edits that property, which
+//! every sheet of the drawing shows; any other cell edits the text typed over it.
 //! A double-click on the block where no text can be typed in place (the projection symbol, a logo,
 //! a value on several lines, the lines between cells) opens it, and so does the block's row in the
 //! Drawing Browser. A single-line text cell is still typed over where it is
@@ -37,6 +39,10 @@ struct Cell {
     read: String,
     /// Where its value comes from ([`sources`]).
     sources: Vec<Msg>,
+    /// The drawing property it reads alone, which it edits ([`Draft::properties`]).
+    property: Option<&'static str>,
+    /// Where it lies on the paper: min x, min y, max x, max y in millimetres.
+    rect: Option<[f64; 4]>,
 }
 
 /// A drawing property the block's cells read, as the window edits it.
@@ -57,6 +63,12 @@ pub(crate) struct Draft {
     window: solidcraft_views::WindowId,
     properties: Vec<Property>,
     cells: Vec<Cell>,
+    /// The block's outline on the paper, as `Cell::rect` is.
+    outline: [f64; 4],
+    /// The cell the editor edits, by its place in `cells`.
+    selected: usize,
+    /// Whether the editor takes the keyboard on the next frame (opened, or a cell picked).
+    focus: bool,
     /// The design the fields were read from: another one (an undo, a redo) reads them again.
     doc: Arc<Document>,
     /// Why the last OK or Apply was refused.
@@ -116,6 +128,23 @@ fn property(field: &str) -> Option<&str> {
     }
 }
 
+/// Whether a cell that reads one drawing property alone edits that property (every sheet that
+/// shows it changes), or text typed over the cell, as any other cell's does. The one switch for it.
+const A_PROPERTY_CELL_EDITS_THE_PROPERTY: bool = true;
+
+/// The drawing property `content` reads when that property is all it reads: one `drawing` field
+/// and no text round it. None when such a cell edits text typed over it
+/// ([`A_PROPERTY_CELL_EDITS_THE_PROPERTY`]).
+fn only_property(content: &Content) -> Option<&str> {
+    if !A_PROPERTY_CELL_EDITS_THE_PROPERTY {
+        return None;
+    }
+    match content.0.as_slice() {
+        [Part::Field { source: Source::Drawing, key, .. }] => property(key),
+        _ => None,
+    }
+}
+
 /// The design properties `block`'s cells read from the drawing, in the design properties' order.
 pub(crate) fn properties(block: &TitleBlock) -> Vec<&'static str> {
     let read: Vec<&str> = block
@@ -138,11 +167,14 @@ impl Draft {
         let drawing = app.session.drawing("drawing.inspect").ok()?.clone();
         let block = drawing.sheets.iter().find(|record| record.id == sheet)?.title_block.clone()?;
         let shown = shown_cells(app, sheet).ok()?;
+        let placed = drawing.sheets.iter().find(|record| record.id == sheet)?.title_block_layout().ok().flatten();
+        let read = properties(&block);
         // A cell that shows a logo has no text, and `drawing.inspect` leaves it out.
         let cells = block
             .cells
             .iter()
-            .filter_map(|cell| {
+            .enumerate()
+            .filter_map(|(i, cell)| {
                 let CellKind::Text(text) = &cell.kind else { return None };
                 let listed = shown.iter().find(|listed| listed["name"].as_str() == Some(cell.name.as_str()))?;
                 let typed = listed["value"].is_string().then(|| listed["text"].as_str()).flatten().unwrap_or_default();
@@ -153,9 +185,18 @@ impl Draft {
                     typed: typed.to_owned(),
                     read: typed.to_owned(),
                     sources: sources(&text.content),
+                    property: only_property(&text.content).and_then(|key| read.iter().copied().find(|p| *p == key)),
+                    rect: placed.as_ref().and_then(|placed| placed.cells.get(i)).map(|placed| {
+                        let r = placed.rect;
+                        [r.min.x, r.min.y, r.max.x, r.max.y]
+                    }),
                 })
             })
             .collect();
+        let outline = placed.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |placed| {
+            let r = placed.outline;
+            [r.min.x, r.min.y, r.max.x, r.max.y]
+        });
         let labels: Vec<_> = keys(Owner::Design).map(|key| (key.name, key.label)).collect();
         let properties = properties(&block)
             .into_iter()
@@ -172,6 +213,9 @@ impl Draft {
             window: app.view_windows.current_window(),
             properties,
             cells,
+            outline,
+            selected: 0,
+            focus: true,
             // Read after the cells: reading them must not count as a change of the design.
             doc: app.session.doc.clone(),
             error: None,
@@ -182,6 +226,7 @@ impl Draft {
     /// were edited: None without the sheet or its title block.
     fn reread(self, app: &mut SolveApp) -> Option<Draft> {
         let mut fresh = Draft::read(app, self.sheet)?;
+        let picked = self.cells.get(self.selected).map(|cell| cell.name.clone());
         for edited in self.properties.into_iter().filter(|property| property.value != property.read) {
             if let Some(property) = fresh.properties.iter_mut().find(|property| property.key == edited.key) {
                 property.value = edited.value;
@@ -194,6 +239,9 @@ impl Draft {
         }
         fresh.window = self.window;
         fresh.error = self.error;
+        // The same cell stays picked, by its name, when it is still there.
+        fresh.selected = fresh.cells.iter().position(|cell| Some(&cell.name) == picked.as_ref()).unwrap_or(0);
+        fresh.focus = false;
         Some(fresh)
     }
 
@@ -267,10 +315,18 @@ impl Cell {
 #[cfg(test)]
 pub(crate) fn field(app: &SolveApp, label: &str) -> Option<(String, bool)> {
     let draft = app.drawing_workspace.title_block.as_ref()?;
-    let property = draft.properties.iter().find(|property| solidcraft_ui_text::tr_by_id(property.label) == label);
-    property
-        .map(|property| (property.value.clone(), false))
-        .or_else(|| draft.cells.iter().find(|cell| cell.label == label).map(|cell| (cell.typed.clone(), cell.overridden())))
+    let cell = draft.cells.iter().find(|cell| cell.label == label)?;
+    Some(match draft.property_of(cell) {
+        Some(property) => (property.value.clone(), false),
+        None => (cell.typed.clone(), cell.overridden()),
+    })
+}
+
+/// The label of the cell the open window's editor edits (for the tests).
+#[cfg(test)]
+pub(crate) fn selected(app: &SolveApp) -> Option<String> {
+    let draft = app.drawing_workspace.title_block.as_ref()?;
+    draft.cells.get(draft.selected).map(|cell| cell.label.clone())
 }
 
 /// Whether the window is open.
@@ -321,31 +377,134 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     app.drawing_workspace.title_block = Some(draft);
 }
 
-/// The window's fields: the drawing properties the block reads, then each text cell with where its
-/// value comes from.
-fn body(ui: &mut egui::Ui, draft: &mut Draft) {
-    if !draft.properties.is_empty() {
-        ui_kit::section_heading(ui, tr!("ui.drawing_title_block.properties"));
-        for property in &mut draft.properties {
-            ui.push_id(property.key, |ui| {
-                ui_kit::text_row(ui, solidcraft_ui_text::tr_by_id(property.label), &mut property.value, "");
-            });
+/// How the window draws the block's picture: kept together so its look is easy to change.
+mod look {
+    /// The picture's most height, in points; it is as wide as the window when that fits.
+    pub const PICTURE_HEIGHT: f32 = 220.0;
+    /// The cell labels' and values' sizes, in points.
+    pub const LABEL_SIZE: f32 = 9.0;
+    pub const VALUE_SIZE: f32 = 12.0;
+    /// How strongly the accent fills a picked and a hovered cell.
+    pub const PICKED_FILL: f32 = 0.18;
+    pub const HOVER_FILL: f32 = 0.08;
+    /// The lines between cells, and round the picked one.
+    pub const LINE: f32 = 0.7;
+    pub const PICKED_LINE: f32 = 2.0;
+}
+
+impl Draft {
+    /// The property `cell` edits, when it reads one alone.
+    fn property_of(&self, cell: &Cell) -> Option<&Property> {
+        cell.property.and_then(|key| self.properties.iter().find(|property| property.key == key))
+    }
+
+    /// What `cell` shows now, as edited: its property's value, else the text typed over it, else the
+    /// value it reads; and whether that is the value it reads (shown as linked).
+    fn shown(&self, cell: &Cell) -> (String, bool) {
+        match self.property_of(cell) {
+            Some(property) => (property.value.clone(), true),
+            None => match typed_over(&cell.own, &cell.typed) {
+                Some(typed) => (typed.to_owned(), false),
+                None => (cell.own.clone(), !cell.sources.contains(&msg!("ui.drawing_title_block.typed_only"))),
+            },
         }
-        ui_kit::text(ui, tr!("ui.drawing_title_block.properties_note"), ui_kit::Text::Note("drawing_title_block_properties"));
     }
-    ui_kit::section_heading(ui, tr!("ui.drawing_title_block.cells"));
-    for cell in &mut draft.cells {
-        ui.push_id(cell.name.clone(), |ui| {
-            ui_kit::text_row(ui, &cell.label, &mut cell.typed, &cell.own);
-            let from: Vec<&str> = cell.sources.iter().copied().map(solidcraft_ui_text::tr).collect();
-            ui_kit::caption(ui, &cell.label, &from.join(" · "));
-            // D26's state word, with what clearing the text brings back.
-            if cell.overridden() {
-                ui_kit::caption(ui, &cell.label, &tr!("ui.drawing_title_block.overridden", value = &cell.own));
-            }
-        });
-    }
+}
+
+/// The window's body: the block's picture, where a click picks a cell, then the picked cell's text.
+fn body(ui: &mut egui::Ui, draft: &mut Draft) {
+    picture(ui, draft);
+    ui_kit::text(ui, tr!("ui.drawing_title_block.pick_cell"), ui_kit::Text::Note("drawing_title_block_pick_cell"));
+    editor(ui, draft);
     if let Some(error) = &draft.error {
         ui_kit::text(ui, error, ui_kit::Text::Report("error", true));
+    }
+}
+
+/// The block as it lies on the paper, each text cell with its label and what it shows: a click on
+/// a cell picks it. The picked cell, and the one under the pointer, take the theme's accent. Each
+/// cell is published as `title_block:cell:<label>`.
+fn picture(ui: &mut egui::Ui, draft: &mut Draft) {
+    let t = solidcraft_theme::Tokens::get();
+    let [x0, y0, x1, y1] = draft.outline.map(|v| v as f32);
+    let (w, h) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
+    let scale = (ui.available_width() / w).min(look::PICTURE_HEIGHT / h);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(w * scale, h * scale), egui::Sense::click());
+    let painter = ui.painter_at(rect);
+    // Paper and ink as the sheet draws them, whatever the theme.
+    let (paper, ink, label_ink) = (egui::Color32::WHITE, egui::Color32::from_gray(30), egui::Color32::from_gray(110));
+    painter.rect_filled(rect, f32::from(t.radius_sm), paper);
+    let on_screen = |r: [f64; 4]| {
+        let [a, b, c, d] = r.map(|v| v as f32);
+        egui::Rect::from_min_max(
+            egui::pos2(rect.left() + (a - x0) * scale, rect.bottom() - (d - y0) * scale),
+            egui::pos2(rect.left() + (c - x0) * scale, rect.bottom() - (b - y0) * scale),
+        )
+    };
+    let hover = response.hover_pos();
+    let mut picked = None;
+    for (i, cell) in draft.cells.iter().enumerate() {
+        let Some(r) = cell.rect else { continue };
+        let area = on_screen(r);
+        let selected = draft.selected == i;
+        if selected {
+            painter.rect_filled(area, 0.0, t.accent.gamma_multiply(look::PICKED_FILL));
+        } else if hover.is_some_and(|p| area.contains(p)) {
+            painter.rect_filled(area, 0.0, t.accent.gamma_multiply(look::HOVER_FILL));
+        }
+        let stroke = if selected { egui::Stroke::new(look::PICKED_LINE, t.accent) } else { egui::Stroke::new(look::LINE, ink) };
+        painter.rect_stroke(area, 0.0, stroke, egui::StrokeKind::Inside);
+        let clip = painter.with_clip_rect(area.shrink(2.0));
+        clip.text(
+            area.left_top() + egui::vec2(3.0, 2.0),
+            egui::Align2::LEFT_TOP,
+            &cell.label,
+            egui::FontId::proportional(look::LABEL_SIZE),
+            label_ink,
+        );
+        let (shown, linked) = draft.shown(cell);
+        let first = shown.lines().next().unwrap_or_default().to_owned();
+        let colour = if linked { t.sketch_accent } else { ink };
+        clip.text(area.left_bottom() + egui::vec2(3.0, -3.0), egui::Align2::LEFT_BOTTOM, first, egui::FontId::proportional(look::VALUE_SIZE), colour);
+        crate::scenario::publish_rect(&format!("title_block:cell:{}", cell.label), area);
+        if response.clicked() && response.interact_pointer_pos().is_some_and(|p| area.contains(p)) {
+            picked = Some(i);
+        }
+    }
+    painter.rect_stroke(rect, f32::from(t.radius_sm), egui::Stroke::new(1.5, ink), egui::StrokeKind::Inside);
+    if let Some(i) = picked {
+        draft.selected = i;
+        draft.focus = true;
+    }
+}
+
+/// The picked cell's text, headed by its label: its property's value when it reads one alone, else
+/// the text typed over it, with where its value comes from and what clearing the text brings back.
+fn editor(ui: &mut egui::Ui, draft: &mut Draft) {
+    let Some(i) = Some(draft.selected).filter(|i| *i < draft.cells.len()) else { return };
+    let (label, name) = (draft.cells[i].label.clone(), draft.cells[i].name.clone());
+    let id = egui::Id::unique(("sc_drawing_title_block_cell", name));
+    let response = match draft.cells[i].property.and_then(|key| draft.properties.iter().position(|property| property.key == key)) {
+        Some(p) => {
+            let property = &mut draft.properties[p];
+            let response = ui_kit::multiline_text_field(ui, &label, id, &mut property.value);
+            let named = solidcraft_ui_text::tr_by_id(property.label);
+            ui_kit::caption(ui, &label, &tr!("ui.drawing_title_block.drawing_property", property = named));
+            response
+        }
+        None => {
+            let cell = &mut draft.cells[i];
+            let response = ui_kit::multiline_text_field(ui, &label, id, &mut cell.typed);
+            let from: Vec<&str> = cell.sources.iter().copied().map(solidcraft_ui_text::tr).collect();
+            ui_kit::caption(ui, &label, &from.join(" · "));
+            // D26's state word, with what clearing the text brings back.
+            if cell.overridden() {
+                ui_kit::caption(ui, &label, &tr!("ui.drawing_title_block.overridden", value = &cell.own));
+            }
+            response
+        }
+    };
+    if std::mem::take(&mut draft.focus) {
+        response.request_focus();
     }
 }
