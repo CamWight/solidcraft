@@ -101,7 +101,8 @@ pub(super) enum Live {
     Region(Drag<detail_region::Region>),
     Symbol(Drag<symbol_grips::Placed>),
     Centre(Drag<centre_ends::Ends>),
-    Dimension(Drag<dimension_grips::Dimension>),
+    /// Boxed, as it is far larger than the others.
+    Dimension(Box<Drag<dimension_grips::Dimension>>),
 }
 
 impl Live {
@@ -129,7 +130,8 @@ enum Shown {
     Region(detail_region::Region),
     Symbol(symbol_grips::Placed),
     Centre(centre_ends::Ends),
-    Dimension(dimension_grips::Dimension),
+    /// Boxed, as in [`Live`].
+    Dimension(Box<dimension_grips::Dimension>),
 }
 
 /// What of the sheet the grips read: the drawing, what the sheet draws (its objects, its sections'
@@ -154,7 +156,7 @@ fn shown(app: &SolveApp, sheet: Sheet) -> Option<Shown> {
         kinds::Grips::DetailRegion => detail_region::Region::of(sheet, *object).map(Shown::Region),
         kinds::Grips::PlacedSymbol => symbol_grips::Placed::of(sheet, *object).map(Shown::Symbol),
         kinds::Grips::CentreEnds => centre_ends::Ends::of(sheet, *object).map(Shown::Centre),
-        kinds::Grips::Dimension => dimension_grips::Dimension::of(app, sheet, *object).map(Shown::Dimension),
+        kinds::Grips::Dimension => dimension_grips::Dimension::of(app, sheet, *object).map(|set| Shown::Dimension(Box::new(set))),
     }
 }
 
@@ -172,7 +174,7 @@ fn drag<S: GripSet>(app: &SolveApp, from: S, grip: S::Grip, pointer: Vec2) -> Dr
 /// ends it is.
 pub(super) fn dimension_end_at(app: &SolveApp, at: OnScreen, sheet: Sheet, screen: Pos2) -> Option<(u64, usize)> {
     let Shown::Dimension(set) = shown(app, sheet)? else { return None };
-    match grip_at(&set, at, screen)? {
+    match grip_at(&*set, at, screen)? {
         dimension_grips::Grip::End(end) => Some((set.object(), end)),
         _ => None,
     }
@@ -182,7 +184,7 @@ pub(super) fn dimension_end_at(app: &SolveApp, at: OnScreen, sheet: Sheet, scree
 /// where the pointer goes until a click drops it. None once the design has changed since its grips were read.
 pub(super) fn carry_end(app: &SolveApp, object: u64, end: usize) -> Option<Live> {
     let (from, at) = dimension_grips::held(app, object, end)?;
-    Some(Live::Dimension(Drag { carried: true, ..drag(app, from, dimension_grips::Grip::End(end), at) }))
+    Some(Live::Dimension(Box::new(Drag { carried: true, ..drag(app, from, dimension_grips::Grip::End(end), at) })))
 }
 
 /// The drag a press at `screen` (`press` on paper) starts on `set`, unless it is on none of its grips
@@ -207,7 +209,7 @@ fn taken(app: &SolveApp, response: &egui::Response, at: OnScreen, sheet: Sheet, 
         Some(Shown::Region(set)) => take(app, set, at, screen, press, placed_under).map(Live::Region),
         Some(Shown::Symbol(set)) => take(app, set, at, screen, press, placed_under).map(Live::Symbol),
         Some(Shown::Centre(set)) => take(app, set, at, screen, press, placed_under).map(Live::Centre),
-        Some(Shown::Dimension(set)) => take(app, set, at, screen, press, placed_under).map(Live::Dimension),
+        Some(Shown::Dimension(set)) => take(app, *set, at, screen, press, placed_under).map(|drag| Live::Dimension(Box::new(drag))),
         None => None,
     };
     if let Some(live) = selected {
@@ -253,7 +255,7 @@ pub(super) fn follow(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Respons
         Live::Region(drag) => follow_set(app, ui, response, at, drag).map(Live::Region),
         Live::Symbol(drag) => follow_set(app, ui, response, at, drag).map(Live::Symbol),
         Live::Centre(drag) => follow_set(app, ui, response, at, drag).map(Live::Centre),
-        Live::Dimension(drag) => follow_set(app, ui, response, at, drag).map(Live::Dimension),
+        Live::Dimension(drag) => follow_set(app, ui, response, at, *drag).map(|drag| Live::Dimension(Box::new(drag))),
     }
 }
 
@@ -305,12 +307,12 @@ pub(super) fn paint(
         (Shown::Region(set), Some(Live::Region(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
         (Shown::Symbol(set), Some(Live::Symbol(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
         (Shown::Centre(set), Some(Live::Centre(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
-        (Shown::Dimension(set), Some(Live::Dimension(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
+        (Shown::Dimension(set), Some(Live::Dimension(drag))) => paint_set(ui, painter, at, &*set, Some(&**drag), hover),
         (Shown::Cut(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Region(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Symbol(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Centre(set), _) => paint_set(ui, painter, at, &set, None, hover),
-        (Shown::Dimension(set), _) => paint_set(ui, painter, at, &set, None, hover),
+        (Shown::Dimension(set), _) => paint_set(ui, painter, at, &*set, None, hover),
     }
 }
 
