@@ -4763,6 +4763,132 @@ mod tests {
         assert!(open_drawing_settings(&h).is_some(), "the window stays open through an undo");
     }
 
+    /// The drawing's dimension offset, whether it keeps one of its own, and how many undo steps there are.
+    fn offset_now(h: &Harness) -> (f64, bool, usize) {
+        let drawing = the_drawing(h);
+        (drawing.dimension_spacing().offset_mm, drawing.dimension_spacing.is_some(), h.app.session.undo.len())
+    }
+
+    const OFFSET_ROW: &str = "drawing:drawing_settings:dimension_offset";
+
+    /// The dimension offset is saved on Enter or on leaving its field, once, in one undo step. 10, the
+    /// default, is kept as none. The row follows an undo, a redo and the command run by a program.
+    #[test]
+    fn the_dimension_offset_row_saves_once_and_follows_the_drawing() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::Updates;
+        use solidcraft_engine::geom::cell::Projection;
+
+        let mut h = drawing_open(json!({}));
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        let steps = h.app.session.undo.len();
+        assert!(h.widget("10 mm").is_some() && offset_now(&h) == (10.0, false, steps), "a new drawing's is the default");
+
+        retype(&mut h, OFFSET_ROW, "14");
+        assert_eq!(offset_now(&h), (10.0, false, steps), "nothing is saved while it is typed");
+        h.step(&json!({"key":"Enter"})).unwrap();
+        h.frames(3);
+        assert_eq!(offset_now(&h), (14.0, true, steps + 1), "Enter saves");
+        // A click on another row leaves the field and is that row's own change too.
+        retype(&mut h, OFFSET_ROW, "12");
+        h.step(&json!({"click":{"handle":"drawing:drawing_settings:projection:first"}})).unwrap();
+        h.frames(3);
+        assert_eq!((offset_now(&h), the_drawing(&h).projection), ((12.0, true, steps + 3), Projection::First), "leaving saves");
+        retype(&mut h, OFFSET_ROW, "13");
+        h.step(&json!({"click":{"handle":"drawing:drawing_settings:updates:deferred"}})).unwrap();
+        h.frames(3);
+        assert_eq!((offset_now(&h), the_drawing(&h).updates), ((13.0, true, steps + 5), Updates::Deferred), "whichever row it is");
+        retype(&mut h, OFFSET_ROW, "10 mm");
+        h.step(&json!({"key":"Enter"})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"drawing:drawing_settings:updates:deferred"}})).unwrap();
+        h.frames(3);
+        assert_eq!(offset_now(&h), (10.0, false, steps + 6), "the default is kept as none, and leaving after Enter saves nothing more");
+
+        for (command, shown) in [("edit.undo", "13 mm"), ("edit.redo", "10 mm")] {
+            h.app.run(command, json!({})).unwrap();
+            h.frames(2);
+            assert!(h.widget(shown).is_some(), "{command}: the row shows {shown}");
+        }
+        h.app.run("drawing.dimension_spacing.set", json!({"offset_mm": 9})).unwrap();
+        h.frames(2);
+        assert!(h.widget("9 mm").is_some(), "and what a program set");
+    }
+
+    /// A decimal comma reads as a point. What isn't a number, or isn't an offset, changes nothing: the
+    /// status line says why and the row shows the old value again.
+    #[test]
+    fn the_dimension_offset_row_refuses_what_is_no_offset() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        for (typed, saved) in [("7.5", 7.5), ("8", 8.0), ("7,5", 7.5)] {
+            retype(&mut h, OFFSET_ROW, typed);
+            h.step(&json!({"key":"Enter"})).unwrap();
+            h.frames(3);
+            assert_eq!(offset_now(&h).0, saved, "{typed}");
+        }
+        let before = offset_now(&h);
+        for typed in ["0", "-1", "5001", "abc", ""] {
+            h.app.status = None;
+            retype(&mut h, OFFSET_ROW, typed);
+            h.step(&json!({"key":"Enter"})).unwrap();
+            h.frames(3);
+            assert_eq!(offset_now(&h), before, "{typed:?} changes nothing");
+            let (reason, _, error) = h.app.status.clone().unwrap_or_else(|| panic!("{typed:?} says why"));
+            assert!(error, "{typed:?}: {reason}");
+            assert_eq!(reason == "Type a number in mm, such as 10", ["abc", ""].contains(&typed), "{typed:?}: {reason}");
+            assert!(h.widget("7.5 mm").is_some(), "{typed:?}: the old value is back");
+        }
+    }
+
+    /// Esc while typing an offset saves nothing and leaves the window open; the next Esc closes it.
+    /// Closing the window with the pointer leaves the field, so what is typed is saved, once.
+    #[test]
+    fn esc_in_the_dimension_offset_row_saves_nothing_and_closing_the_window_saves() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        let steps = h.app.session.undo.len();
+        retype(&mut h, OFFSET_ROW, "14");
+        h.step(&json!({"key":"Escape"})).unwrap();
+        h.frames(3);
+        assert_eq!(offset_now(&h), (10.0, false, steps), "Esc saves nothing");
+        assert!(h.widget("10 mm").is_some() && open_drawing_settings(&h).is_some(), "the old value is back, in an open window");
+        h.step(&json!({"key":"Escape"})).unwrap();
+        h.frames(2);
+        assert_eq!((open_drawing_settings(&h), offset_now(&h).2), (None, steps), "the next Esc closes the window");
+
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        retype(&mut h, OFFSET_ROW, "14");
+        h.step(&json!({"click":{"handle":"dialog:close"}})).unwrap();
+        h.frames(3);
+        assert_eq!((open_drawing_settings(&h), offset_now(&h)), (None, (14.0, true, steps + 1)));
+    }
+
+    /// An offset with more digits than the row shows keeps them all when the field is only visited.
+    #[test]
+    fn visiting_the_dimension_offset_row_keeps_every_digit() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.app.run("drawing.dimension_spacing.set", json!({"offset_mm": 12.345678})).unwrap();
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        let before = offset_now(&h);
+        h.step(&json!({"click":{"handle":OFFSET_ROW}})).unwrap();
+        h.frames(2);
+        h.step(&json!({"key":"Enter"})).unwrap();
+        h.frames(3);
+        assert_eq!((offset_now(&h), before.0), (before, 12.345678));
+    }
+
     /// The Browser's drawing row has a menu whose Drawing Settings opens the window on that drawing.
     #[test]
     fn browser_drawing_row_menu_opens_drawing_settings() {

@@ -167,7 +167,7 @@ pub static COMMANDS: &[CommandSpec] = &[
              id, view, place and settings stay; one its view can't measure, or on a part it doesn't draw, is refused in add's words. \
              Saved by name. One undo step, none when nothing changes; no model is evaluated.",
         ),
-    CommandSpec::new(SPACING, "Set Dimension Spacing", crate::checked!("drawing.dimension_spacing.set", spacing))
+    CommandSpec::new(SPACING, "Set Dimension Offset", crate::checked!("drawing.dimension_spacing.set", spacing))
         .icon("edit")
         .in_drawing()
         .doc_only()

@@ -1095,13 +1095,13 @@ fn reading_choice(kind: &DimensionKind) -> Option<usize> {
 }
 
 /// A length typed in the Offset field: a number of millimetres, with or without its unit.
-fn offset_mm(typed: &str) -> Option<f64> {
+pub(super) fn offset_mm(typed: &str) -> Option<f64> {
     ui_kit::parse_number(typed.trim().trim_end_matches("mm"))
 }
 
 /// An offset as the Offset field shows it: a dragged line's, or one measured from a circle's middle,
 /// has more digits than anyone reads.
-fn shown_offset(offset: f64) -> String {
+pub(super) fn shown_offset(offset: f64) -> String {
     crate::dialogs_assembly::num(offset, "mm")
 }
 

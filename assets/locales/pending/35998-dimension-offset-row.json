@@ -1,0 +1,42 @@
+{
+  "en": {
+    "ui.drawing_settings.dimension_offset": "Dimension offset",
+    "ui.drawing_settings.dimension_offset_help": "How far new dimensions sit from the part, on paper. A dimension you drag snaps there too.",
+    "ui.drawing_settings.dimension_offset_number": "Type a number in mm, such as 10"
+  },
+  "ar": {
+    "ui.drawing_settings.dimension_offset": "إزاحة الأبعاد",
+    "ui.drawing_settings.dimension_offset_help": "بُعد الأبعاد الجديدة عن القطعة على الورق. البعد الذي تسحبه ينجذب إلى هناك أيضًا.",
+    "ui.drawing_settings.dimension_offset_number": "اكتب رقمًا بوحدة mm، مثل 10"
+  },
+  "de": {
+    "ui.drawing_settings.dimension_offset": "Bemaßungsversatz",
+    "ui.drawing_settings.dimension_offset_help": "Abstand neuer Maße vom Teil, auf dem Papier. Ein gezogenes Maß rastet dort ebenfalls ein.",
+    "ui.drawing_settings.dimension_offset_number": "Eine Zahl in mm eingeben, zum Beispiel 10"
+  },
+  "he": {
+    "ui.drawing_settings.dimension_offset": "היסט מידות",
+    "ui.drawing_settings.dimension_offset_help": "המרחק של מידות חדשות מהחלק, על הנייר. גם מידה שגוררים נצמדת לשם.",
+    "ui.drawing_settings.dimension_offset_number": "יש להקליד מספר במ״מ, למשל 10"
+  },
+  "ja": {
+    "ui.drawing_settings.dimension_offset": "寸法のオフセット",
+    "ui.drawing_settings.dimension_offset_help": "新しい寸法と部品との、用紙上の距離です。ドラッグした寸法もこの位置にスナップします。",
+    "ui.drawing_settings.dimension_offset_number": "mm 単位の数値を入力してください (例: 10)"
+  },
+  "ko": {
+    "ui.drawing_settings.dimension_offset": "치수 오프셋",
+    "ui.drawing_settings.dimension_offset_help": "새 치수와 부품 사이의 용지상 거리입니다. 끌어서 옮기는 치수도 이 위치에 스냅됩니다.",
+    "ui.drawing_settings.dimension_offset_number": "mm 단위의 숫자를 입력하세요(예: 10)"
+  },
+  "vi": {
+    "ui.drawing_settings.dimension_offset": "Độ lệch kích thước",
+    "ui.drawing_settings.dimension_offset_help": "Khoảng cách trên giấy từ chi tiết đến kích thước mới. Kích thước được kéo cũng bắt dính tại đó.",
+    "ui.drawing_settings.dimension_offset_number": "Nhập một số theo mm, ví dụ 10"
+  },
+  "zh": {
+    "ui.drawing_settings.dimension_offset": "尺寸偏移",
+    "ui.drawing_settings.dimension_offset_help": "新尺寸与零件之间的图纸距离。拖动尺寸时也会吸附到此处。",
+    "ui.drawing_settings.dimension_offset_number": "请输入以 mm 为单位的数字，例如 10"
+  }
+}
