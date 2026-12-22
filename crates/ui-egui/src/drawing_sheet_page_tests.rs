@@ -9885,11 +9885,80 @@ fn a_line_gone_from_a_sections_new_cut_is_refused_with_the_reason() {
     let (mut h, cut) = dimension_tool_on_a_section_being_cut(line);
     let before = h.app.session.drawing("test").unwrap().dimensions.len();
     click_paper(&mut h, 280.0, 105.0);
-    click_paper(&mut h, 280.0, 118.0);
     assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), 1, "{:?}", status(&h));
+    click_paper(&mut h, 280.0, 118.0);
     cut();
     settle(&mut h);
     assert_eq!(status(&h), Some(tr!("ui.drawing_dimension_tool.line_gone")));
     assert!(crate::drawing_workspace::dimension::picked_shapes(&h.app).is_empty());
     assert_eq!(h.app.session.drawing("test").unwrap().dimensions.len(), before);
+}
+
+/// Clicks made while a section is cut again give the dimensions they would on a sheet up to date: a
+/// place ends one dimension, the next line starts another, and a line with no place yet is still
+/// picked after the cut (#35960).
+#[test]
+fn each_place_clicked_while_a_section_is_cut_ends_one_dimension() {
+    let line = json!({"kind": "full", "points": [[60, -10], [60, 30]], "arrows": "right"});
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(line);
+    let dimensions = |h: &Harness| h.app.session.drawing("test").unwrap().dimensions.iter().map(|d| d.id).collect::<Vec<u64>>();
+    let picked = |h: &Harness| crate::drawing_workspace::dimension::picked_shapes(&h.app).len();
+    let before = dimensions(&h);
+    // The face's top line and its place, its right one and its place, then its top line again.
+    for (x, y, picks) in [(280.0, 105.0, 1), (280.0, 118.0, 0), (300.0, 100.0, 1), (315.0, 100.0, 0), (280.0, 105.0, 1)] {
+        click_paper(&mut h, x, y);
+        assert_eq!(picked(&h), picks, "after ({x}, {y}): {:?}", status(&h));
+    }
+    assert_eq!(dimensions(&h), before, "they wait for the cut");
+    cut();
+    settle(&mut h);
+    let texts = |h: &mut Harness| {
+        let added: Vec<u64> = dimensions(h).into_iter().filter(|id| !before.contains(id)).collect();
+        let text =
+            |id| h.app.run("drawing.dimension.inspect", json!({"dimension": solidcraft_engine::doc::ids::encode(id)})).unwrap()["text"].clone();
+        let mut texts: Vec<String> = added.into_iter().map(text).map(|text| text.as_str().unwrap().to_owned()).collect();
+        texts.sort_unstable();
+        texts
+    };
+    assert_eq!(texts(&mut h), ["20.00", "80.00"]);
+    assert_eq!(picked(&h), 1, "the last line waits for its place");
+    click_paper(&mut h, 280.0, 126.0);
+    assert_eq!(texts(&mut h), ["20.00", "80.00", "80.00"]);
+}
+
+/// Esc, another tool, undo and another move of the cutting line each drop a dimension that waits for
+/// the cut: nothing is placed after them (#35960).
+#[test]
+fn nothing_waiting_for_a_sections_cut_is_placed_once_it_is_dropped() {
+    use solidcraft_engine::doc::drawing::view::ViewKind;
+    let to = |x: f64| json!({"kind": "full", "points": [[x, -10.0], [x, 30.0]], "arrows": "right"});
+    let start = |h: &mut Harness, tool: &str| assert!(crate::drawing_workspace::start(&mut h.app, tool));
+    let drops: [(&str, &dyn Fn(&mut Harness)); 4] = [
+        ("Esc", &|h| assert!(crate::drawing_workspace::clear_picks(&mut h.app))),
+        ("another tool", &|h| {
+            start(h, "drawing.balloon");
+            start(h, "drawing.dimension");
+        }),
+        ("undo", &|h| {
+            h.app.run("edit.undo", json!({})).unwrap();
+        }),
+        ("another move", &|h| {
+            let is_section = |view: &ViewKind| matches!(view, ViewKind::Section { .. });
+            let section = h.app.session.drawing("test").unwrap().views.iter().find(|view| is_section(&view.kind)).unwrap().id;
+            let section = solidcraft_engine::doc::ids::encode(section);
+            h.app.run("drawing.view.edit", json!({"view": section, "set": {"line": to(70.0)}})).unwrap();
+        }),
+    ];
+    for (what, drop) in drops {
+        let (mut h, cut) = dimension_tool_on_a_section_being_cut(to(60.0));
+        let dimensions = |h: &Harness| h.app.session.drawing("test").unwrap().dimensions.len();
+        let before = dimensions(&h);
+        click_paper(&mut h, 280.0, 105.0);
+        click_paper(&mut h, 280.0, 118.0);
+        drop(&mut h);
+        cut();
+        settle(&mut h);
+        assert_eq!(dimensions(&h), before, "{what}");
+        assert!(crate::drawing_workspace::dimension::picked_shapes(&h.app).is_empty(), "{what}");
+    }
 }

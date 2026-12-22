@@ -62,7 +62,7 @@ pub(super) struct Draft {
     snap: Option<(Value, Option<TextSnap>)>,
 }
 
-/// What was picked while a section of the sheet is cut again ([`drawing_scene::recutting`], #35960):
+/// One dimension picked while a section of the sheet is cut again ([`drawing_scene::recutting`], #35960):
 /// lines of its last cut, carried over once the new one is drawn ([`carry`]). Until then nothing is
 /// asked that needs the cut, as that would make it here and stop the window: not what the picks
 /// measure, nor a preview.
@@ -70,7 +70,8 @@ pub(super) struct Recut {
     draft: Draft,
     /// How the last cut was drawn.
     was: Option<ViewFrame>,
-    /// Where a click asked for the dimension to go, and whether Alt was held ([`Draft::snapped`]).
+    /// Where a click asked for the dimension to go, and whether Alt was held ([`Draft::snapped`]):
+    /// that ends its picks, and the next click starts another.
     place: Option<(Vec2, bool)>,
 }
 
@@ -376,17 +377,24 @@ fn reason(error: &solidcraft_engine::EngineError) -> String {
     crate::i18n::tr_diagnostic(text.strip_prefix(&prefix).unwrap_or(&text))
 }
 
-/// Whether the tool has picked something for the dimension it is making.
-pub(crate) fn has_picks(app: &SolveApp) -> bool {
-    let recut = app.drawing_workspace.dimension_recut.as_ref().map(|recut| &recut.draft);
-    app.drawing_workspace.dimension.as_ref().into_iter().chain(recut).any(|draft| !draft.picks.is_empty())
+/// What the tool's next click adds to: its picks, or those made while a section is cut again
+/// ([`Recut`]).
+fn open_draft(app: &SolveApp) -> Option<&Draft> {
+    let recut = app.drawing_workspace.dimension_recut.last().filter(|recut| recut.place.is_none());
+    app.drawing_workspace.dimension.as_ref().or(recut.map(|recut| &recut.draft))
 }
 
-/// Drops the tool's picks, keeping the tool: the first Esc, as in the sketch. Whether there were any.
+/// Whether the tool has picked something for the dimension it is making.
+pub(crate) fn has_picks(app: &SolveApp) -> bool {
+    open_draft(app).is_some_and(|draft| !draft.picks.is_empty())
+}
+
+/// Drops the tool's picks, and the dimensions that wait for a section's new cut, keeping the tool:
+/// the first Esc, as in the sketch. Whether there were any.
 pub(crate) fn clear_picks(app: &mut SolveApp) -> bool {
-    let any = has_picks(app);
+    let any = has_picks(app) || !app.drawing_workspace.dimension_recut.is_empty();
     app.drawing_workspace.dimension = None;
-    app.drawing_workspace.dimension_recut = None;
+    app.drawing_workspace.dimension_recut.clear();
     any
 }
 
@@ -516,7 +524,9 @@ fn on_recut(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, clicked: boo
     let revision = app.session.revision;
     // Picks made before the change that has the section cut again ended with it.
     app.drawing_workspace.dimension = None;
-    let mut recut = app.drawing_workspace.dimension_recut.take().filter(|r| r.draft.sheet == sheet && r.draft.revision == revision);
+    let mut recuts = std::mem::take(&mut app.drawing_workspace.dimension_recut);
+    recuts.retain(|r| r.draft.sheet == sheet && r.draft.revision == revision);
+    let mut recut = recuts.pop_if(|r| r.place.is_none());
     let more = recut.as_ref().is_none_or(|r| r.draft.picks.len() < 2);
     let hit = if more { pick_on_last_cut(app, sheet, point, band, clicked) } else { Ok(None) };
     let mut under = None;
@@ -535,7 +545,8 @@ fn on_recut(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, clicked: boo
         (Ok(_), Some(r)) if clicked => r.place = Some((point, free)),
         _ => {}
     }
-    app.drawing_workspace.dimension_recut = recut;
+    recuts.extend(recut);
+    app.drawing_workspace.dimension_recut = recuts;
     under
 }
 
@@ -562,23 +573,30 @@ fn carry(app: &mut SolveApp, recut: &mut Recut) {
 }
 
 /// Once the section is cut, wherever the pointer is: what was picked on its last cut becomes the
-/// tool's picks on the new one ([`carry`]), and is placed where a click asked for it.
+/// tool's picks on the new one ([`carry`]), and is placed where a click asked for it, one dimension
+/// after the other. The first that can't be placed stays the tool's picks, with the reason in the
+/// status bar, and those after it are dropped.
 pub(crate) fn land(app: &mut SolveApp, at: OnScreen, sheet: u64) {
-    if app.drawing_workspace.dimension_recut.is_none() || drawing_scene::recutting(&app.session, sheet) {
+    if app.drawing_workspace.dimension_recut.is_empty() || drawing_scene::recutting(&app.session, sheet) {
         return;
     }
     let revision = app.session.revision;
-    let recut = app.drawing_workspace.dimension_recut.take().filter(|r| r.draft.sheet == sheet && r.draft.revision == revision);
-    let Some(mut recut) = recut else { return };
-    carry(app, &mut recut);
-    let Recut { mut draft, place: to, .. } = recut;
-    if let Some((to, free)) = to {
-        let to = draft.snapped(app, at, to, free);
-        if place(app, &draft, to) {
-            return;
+    let mut recuts = std::mem::take(&mut app.drawing_workspace.dimension_recut);
+    recuts.retain(|r| r.draft.sheet == sheet && r.draft.revision == revision);
+    for mut recut in recuts {
+        carry(app, &mut recut);
+        let Recut { mut draft, place: to, .. } = recut;
+        if let Some((to, free)) = to {
+            let to = draft.snapped(app, at, to, free);
+            if place(app, &draft, to) {
+                continue;
+            }
         }
+        // The dimensions just placed changed the drawing, not what these picks are on.
+        draft.revision = app.session.revision;
+        app.drawing_workspace.dimension = (!draft.picks.is_empty()).then_some(draft);
+        return;
     }
-    app.drawing_workspace.dimension = (!draft.picks.is_empty()).then_some(draft);
 }
 
 pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen, sheet: u64, point: Vec2, band: f64, clicks: Clicks) {
@@ -693,8 +711,7 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
 /// The picks so far, for tests: their shapes on paper.
 #[cfg(test)]
 pub(crate) fn picked_shapes(app: &SolveApp) -> Vec<Shape> {
-    let recut = app.drawing_workspace.dimension_recut.as_ref().map(|recut| &recut.draft);
-    app.drawing_workspace.dimension.as_ref().or(recut).map(|d| d.picks.iter().map(|p| p.shape).collect()).unwrap_or_default()
+    open_draft(app).map(|d| d.picks.iter().map(|p| p.shape).collect()).unwrap_or_default()
 }
 
 #[cfg(test)]
