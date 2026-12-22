@@ -272,6 +272,7 @@ impl egui_wgpu::CallbackTrait for Draw {
         _egui_encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        let measured_from = std::time::Instant::now();
         if resources.get::<Offscreen>().is_none() {
             let mut renderer = egui_wgpu::Renderer::new(device, FORMAT, self.options);
             let white = egui::ImageData::Color(Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::WHITE)));
@@ -320,6 +321,7 @@ impl egui_wgpu::CallbackTrait for Draw {
             }
         }
         self.drawn.fetch_max(self.generation, Ordering::Release);
+        egui_wgpu::first_sheet_log("P", &format!("{} {}x{}", measured_from.elapsed().as_micros(), self.size[0], self.size[1]));
         Vec::new()
     }
 
