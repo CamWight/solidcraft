@@ -88,6 +88,7 @@ use solidcraft_doc::drawing::balloon::{Balloon, RowRead, balloon_rows};
 use solidcraft_doc::drawing::cutting_line::CuttingLine;
 use solidcraft_doc::drawing::dimension::{self, Dimension, DimensionKind};
 use solidcraft_doc::drawing::flat_ref::{FlatFeatures, FlatKind, FlatRef, FlatShape};
+use solidcraft_doc::drawing::image::ImageFile;
 use solidcraft_doc::drawing::note::{Anchor, Note};
 use solidcraft_doc::drawing::symbol::{PlacedSymbol, Symbol};
 use solidcraft_doc::drawing::view::{Cut, FlatOf, ResolvedView, View, ViewKind, ViewPlace};
@@ -129,6 +130,7 @@ use crate::{EngineError, Result, Session};
 pub mod fill;
 #[path = "drawing_scene_images.rs"]
 mod images;
+pub use images::{BlockLogo, LogoPixels};
 #[path = "drawing_scene_kept.rs"]
 mod kept;
 use kept::{Kept, KeptFill, KeptLines, KeptSketch};
@@ -3827,17 +3829,35 @@ pub struct BlockPicture {
     pub scene: Scene,
     /// The block's box on the sheet, in paper millimetres.
     pub outline: Aabb2,
-    /// Each text cell's name and box, in the block's order.
+    /// Each text cell's name and box, in the block's order, a cell that shows a logo included.
     pub cells: Vec<(String, Aabb2)>,
+    /// The logos in the scene, in the block's order.
+    pub logos: Vec<BlockLogo>,
     /// What each cell's text says of itself, by the cell's name: what doesn't fit, or why it is left off.
     pub notes: Vec<(String, title_block_text::Note)>,
     /// Whether a text waits for a font to fall back to: asked again, it is there once one is found.
     pub pending: bool,
 }
 
+/// `d` with each of `logos`, a text cell of sheet `sheet`'s title block and the file it shows (none: its
+/// text again), as `drawing.title_block.logo` would put it there: what [`title_block_picture`] draws before
+/// any of it is saved.
+pub fn with_logos<'a>(d: &Drawing, sheet: u64, logos: impl IntoIterator<Item = (&'a str, Option<&'a ImageFile>)>) -> Result<Drawing> {
+    let mut d = d.clone();
+    for (cell, file) in logos {
+        let file = file.map(|file| {
+            let mut file = file.clone();
+            file.id = (1u64..).find(|id| d.images.by_id(*id).is_none()).unwrap_or_default();
+            file
+        });
+        d.set_logo(Some(&[sheet]), cell, file).map_err(|e| bad(CMD, e.to_string()))?;
+    }
+    Ok(d)
+}
+
 /// Sheet `sheet` of `d`'s title block showing `cells` ([`CellText`]) in place of what its own cells show:
-/// drawn by the rule the sheet is, so the picture is what the sheet draws once they are typed. None for a
-/// sheet without a block.
+/// drawn by the rule the sheet is, so the picture is what the sheet draws once they are typed. Its logos are
+/// where the sheet has them. None for a sheet without a block.
 pub fn title_block_picture(s: &Session, d: &Drawing, sheet: u64, cells: &[CellText]) -> Result<Option<BlockPicture>> {
     let record = resolve_paper(d, sheet)?;
     let record = record.as_ref();
@@ -3846,15 +3866,15 @@ pub fn title_block_picture(s: &Session, d: &Drawing, sheet: u64, cells: &[CellTe
     let lettering = Lettering::of(s, d);
     let laid = title_block_text::lay(block, &placed, &PaperFonts::new(&lettering.font, &lettering.language, false), cells);
     let set = laid.set();
-    // Without its logos: their pictures belong to the sheet.
-    let group = block_group(&placed, record.id, d.projection, projection_symbol_line_group(record, d.line_group), &[], &set);
+    let logos = crate::drawing_pictures::logo_items(d, sheet);
+    let group = block_group(&placed, record.id, d.projection, projection_symbol_line_group(record, d.line_group), &logos, &set);
     let mut scene = Scene::new(record.sheet.size_mm().map_err(|e| bad(CMD, e.to_string()))?, vec![group]);
     scene.add_fonts(set.fonts);
     scene.validate().map_err(|e| bad(CMD, e.to_string()))?;
-    let is_text =
-        |cell: &solidcraft_geom::title_block::Cell| matches!(&cell.kind, solidcraft_geom::title_block::CellKind::Text(text) if text.image.is_none());
+    let is_text = |cell: &solidcraft_geom::title_block::Cell| matches!(cell.kind, solidcraft_geom::title_block::CellKind::Text(_));
     let cells = block.cells.iter().zip(&placed.cells).filter(|(cell, _)| is_text(cell)).map(|(cell, placed)| (cell.name.clone(), placed.rect));
-    Ok(Some(BlockPicture { scene, outline: placed.outline, cells: cells.collect(), notes: laid.notes, pending: laid.pending }))
+    let logos = images::logos(s, d, sheet, &logos, record.dpi);
+    Ok(Some(BlockPicture { scene, outline: placed.outline, cells: cells.collect(), logos, notes: laid.notes, pending: laid.pending }))
 }
 
 /// Sheet `record`'s title block text, its cells as `cells` gives them, set on paper in `lettering`'s
