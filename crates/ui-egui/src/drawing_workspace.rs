@@ -2852,6 +2852,68 @@ mod tests {
         assert_eq!(marks(&h).map(|rule| rule.kinds), Some(None), "it follows the drawing's again, marks still on");
     }
 
+    /// Edit View open on a view whose automatic centre marks are on, in a window tall enough to show it whole.
+    fn edit_view_with_marks() -> (Harness, u64) {
+        use serde_json::json;
+        let mut h = Harness::new();
+        h.call("ui.resize", json!({"width": 1280, "height": 1600}));
+        drawing_with_a_view(&mut h).unwrap();
+        let view = h.app.session.drawing("test").unwrap().views[0].id;
+        let on = json!({"view": solidcraft_engine::doc::ids::encode(view), "enabled": true});
+        h.app.run("drawing.auto_center_mark.set", on).unwrap();
+        h.frames(4);
+        edit(&mut h.app, view, egui::pos2(400.0, 300.0));
+        h.frames(4);
+        (h, view)
+    }
+
+    /// The text `h`'s last frame drew that reads `text`, inside `within`.
+    fn drawn_text<'a>(h: &'a Harness, text: &str, within: egui::Rect) -> Option<&'a egui::epaint::TextShape> {
+        h.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(shown) if shown.galley.text() == text && within.expand(1.0).contains(shown.pos) => Some(shown),
+            _ => None,
+        })
+    }
+
+    /// The labels of the automatic marks' limits are drawn whole at the panel's narrowest, in every
+    /// language and at 100% and 150% (#32542): "Largest radius (empty: none)" was cut off.
+    #[test]
+    fn the_limits_of_automatic_marks_are_named_whole_in_every_language() {
+        let (mut h, _) = edit_view_with_marks();
+        let target = serde_json::json!({"type": "instance", "id": "drawing-inspector"});
+        let size = serde_json::json!({"width": 240, "height": 400});
+        h.app.run_panel_command("panel.resize", &serde_json::json!({"target": target, "size": size, "thickness_only": true})).unwrap();
+        for scale in [1.0, 1.5] {
+            h.screen_scale = Some(scale);
+            for catalog in crate::i18n::LOCALES {
+                h.app.preferences.language = catalog.id.to_string();
+                h.frames(3);
+                let body = crate::scenario::rect_of("drawing:panel:body").unwrap();
+                assert!(body.width() <= 240.0, "at the panel's narrowest: {body:?}");
+                let _language = solidcraft_ui_text::scope(catalog.id);
+                for label in [tr!("ui.drawing_panel.auto_min_radius"), tr!("ui.drawing_panel.auto_max_radius"), tr!("ui.drawing_panel.auto_min_arc")]
+                {
+                    let label = solidcraft_ui_text::tr_label(label);
+                    let shown = drawn_text(&h, label, body).unwrap_or_else(|| panic!("{}: no {label}", catalog.id));
+                    assert!(!shown.galley.elided, "{} at {scale}: {label} is cut off", catalog.id);
+                }
+            }
+        }
+    }
+
+    /// An empty Largest radius says None in the field, and is no limit: the hint isn't read as a value (#32542).
+    #[test]
+    fn an_empty_largest_radius_says_none_and_sets_no_limit() {
+        use serde_json::json;
+        let (mut h, view) = edit_view_with_marks();
+        let field = crate::scenario::rect_of("dialog:control:Largest radius").unwrap();
+        assert!(drawn_text(&h, "None", field).is_some(), "the empty field says none");
+        h.step(&json!({"widget": "Round edges"})).unwrap();
+        h.step(&json!({"widget": "OK"})).unwrap();
+        h.frames(2);
+        let kinds = h.app.session.drawing("test").unwrap().view(view).unwrap().centre_marks.as_ref().and_then(|rule| rule.kinds).unwrap();
+        assert_eq!((kinds.rounds, kinds.max_radius_mm), (false, None), "{kinds:?}");
+    }
     /// Edit View's Hole patterns row gives the view kinds of its own with hole grids' lines on, the
     /// other kinds as they were, in one undo step (#32487).
     #[test]
