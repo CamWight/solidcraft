@@ -2256,6 +2256,34 @@ mod tests {
         }
     }
 
+    /// Whatever styles a dimension's two ends have, each end's rows tick its own and no other; an end or a
+    /// dimension that isn't there has no rows (#32542). Every pair of styles, as there are few.
+    #[test]
+    fn the_line_end_menu_ticks_each_ends_own_style_for_every_pair() {
+        use serde_json::json;
+        use solidcraft_engine::geom::paper::annotate::EndStyle;
+        let mut h = Harness::new();
+        drawing_with_a_view(&mut h).unwrap();
+        let view = solidcraft_engine::doc::ids::encode(h.app.session.drawing("test").unwrap().views[0].id);
+        h.app.run("drawing.dimension.add", json!({"view": view, "kind": {"length": {"edge": [20, 0, 0]}}})).unwrap();
+        let mut drawing = solidcraft_engine::doc::drawing::Drawing::clone(h.app.session.drawing("test").unwrap());
+        let id = drawing.dimensions[0].id;
+        // Under its heading an end lists the sheet's own, then each style.
+        let styles: Vec<Option<EndStyle>> = std::iter::once(None).chain(EndStyle::ALL.map(Some)).collect();
+        let rows = 1 + styles.len();
+        for (i, first) in styles.iter().enumerate() {
+            for (j, second) in styles.iter().enumerate() {
+                let dimension = std::sync::Arc::make_mut(&mut drawing.dimensions[0]);
+                (dimension.first_end, dimension.second_end) = (*first, *second);
+                let items = line_end_items(&drawing, id);
+                let ticked: Vec<usize> = (0..items.len()).filter(|k| items[*k].checked == Some(true)).collect();
+                assert_eq!((items.len(), ticked), (2 * rows, vec![1 + i, rows + 1 + j]), "{first:?} and {second:?}");
+            }
+        }
+        assert!(line_end_items(&drawing, id.wrapping_add(1)).is_empty(), "no such dimension");
+        assert!([2, usize::MAX].iter().all(|end| panels::end_style_items(&drawing, id, *end).is_empty()), "no such end");
+    }
+
     fn drawing_with_a_view(h: &mut Harness) -> Option<u64> {
         h.app.preferences.workspace_follows_view = false;
         h.app.home.open = false;

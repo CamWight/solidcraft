@@ -413,6 +413,9 @@ pub(super) mod previews {
 
 #[cfg(test)]
 mod tests {
+    use cad_geom::plate_layout::seg_distance;
+    use cad_values::Seg2;
+
     use super::super::grips::grip_at;
     use super::*;
 
@@ -510,6 +513,89 @@ mod tests {
                     proptest::prop_assert!(at.screen(taken.at).distance(press) <= nearest + 1e-3);
                 }
                 None => proptest::prop_assert!(nearest > GRAB_PX - 1e-3),
+            }
+        }
+
+        /// Fuzz (#32542): wherever a dimension's lines and texts lie, its line's grip is on the longest of
+        /// its lines and on no text. Only texts in the way, or a line of no length, leave it out.
+        #[test]
+        fn a_lines_grip_is_on_the_longest_line_and_on_no_text(
+            lines in proptest::collection::vec(proptest::collection::vec((-1e3f64..1e3, -1e3f64..1e3), 0..5), 0..4),
+            texts in proptest::collection::vec((-1e3f64..1e3, -1e3f64..1e3, 0.0f64..900.0), 0..4),
+        ) {
+            let lines: Vec<Vec<Vec2>> = lines.iter().map(|line| line.iter().map(|(x, y)| Vec2::new(*x, *y)).collect()).collect();
+            let texts: Vec<Aabb2> =
+                texts.iter().map(|(x, y, size)| Aabb2 { min: Vec2::new(*x, *y), max: Vec2::new(x + size, y + size) }).collect();
+            let span = |line: &[Vec2]| line.first().zip(line.last()).map_or(0.0, |(a, b)| a.dist(*b));
+            let longest = lines.iter().map(|line| span(line)).fold(0.0, f64::max);
+            match line_grip(&lines, &texts) {
+                Some((at, long)) => {
+                    proptest::prop_assert_eq!(long, longest);
+                    proptest::prop_assert!(!texts.iter().any(|text| text.contains(at)));
+                    let pieces = lines.iter().filter(|line| span(line) == long).flat_map(|line| line.windows(2));
+                    let away = pieces.map(|ends| seg_distance(&Seg2::Line { a: ends[0], b: ends[1] }, at)).fold(f64::INFINITY, f64::min);
+                    proptest::prop_assert!(away < 1e-9, "{at:?} is {away} off its line");
+                }
+                None => proptest::prop_assert!(!texts.is_empty() || longest == 0.0),
+            }
+        }
+
+        /// Fuzz (#32542): dragged any way, an end goes where the pointer does and nothing else of the
+        /// dimension moves, and over nothing drawn there is nothing to send. A grip that isn't an end's
+        /// moves nothing.
+        #[test]
+        fn a_dragged_end_moves_alone(
+            ends in proptest::collection::vec((-1e3f64..1e3, -1e3f64..1e3), 1..8),
+            pick in 0usize..8,
+            press in (-2e3f64..2e3, -2e3f64..2e3),
+            by in (-1e6f64..1e6, -1e6f64..1e6),
+        ) {
+            let d = Dimension { ends: ends.iter().map(|(x, y)| (json!("a"), Vec2::new(*x, *y))).collect(), ..linear() };
+            let (end, press, by) = (pick % ends.len(), Vec2::new(press.0, press.1), Vec2::new(by.0, by.1));
+            let moved = d.reshape(Grip::End(end), press, by, Modifiers::NONE);
+            let mut want = d.ends.clone();
+            want[end].1 = press + by;
+            proptest::prop_assert_eq!(&moved.ends, &want);
+            proptest::prop_assert!(!moved.changed(&d));
+            proptest::prop_assert_eq!(moved.release(), Ok(json!({})));
+            proptest::prop_assert_eq!(Dimension { ends: d.ends.clone(), dragged: None, ..moved }, d.clone());
+            for other in [Grip::Text(pick), Grip::Arrow(pick), Grip::Line, Grip::End(ends.len())] {
+                proptest::prop_assert_eq!(d.reshape(other, press, by, Modifiers::NONE), d.clone());
+            }
+        }
+
+        /// Fuzz (#32542): a double-click takes the end of the arrowhead nearest it in reach, by its tip or
+        /// its grip, and none on a text, out of reach or on an arrowhead that says no end.
+        #[test]
+        fn a_double_click_takes_the_nearest_arrowhead_off_the_text(
+            arrows in proptest::collection::vec((-50.0f64..50.0, -50.0f64..50.0, 0usize..3), 0..5),
+            text in (-50.0f64..50.0, -50.0f64..50.0),
+            scale in 0.5f64..4.0,
+            press in (-60.0f64..60.0, -60.0f64..60.0),
+        ) {
+            let (x, y) = text;
+            let names = ["first", "second", "neither"];
+            let layout = json!({
+                "arrows": arrows.iter().map(|(x, y, end)| json!({"tip": [x, y], "points": [1.0, 0.0], "end": names[*end]})).collect::<Vec<_>>(),
+                "text_boxes": [[[x, y], [x + 9.0, y], [x + 9.0, y + 3.0], [x, y + 3.0]]],
+            });
+            let d = Dimension::from_layout(7, 1, &layout);
+            let text = Aabb2 { min: Vec2::new(x, y), max: Vec2::new(x + 9.0, y + 3.0) };
+            let at = OnScreen { scale, ..OnScreen::for_test() };
+            let press = Vec2::new(press.0, press.1);
+            // How far each arrowhead is on screen, and which end it says it is at.
+            let away: Vec<(f64, usize)> = arrows.iter().map(|(x, y, end)| {
+                let tip = Vec2::new(*x, *y);
+                (tip.dist(press).min((tip - Vec2::new(ARROW_BACK_PX / scale, 0.0)).dist(press)) * scale, *end)
+            }).collect();
+            let nearest = away.iter().map(|(away, _)| *away).fold(f64::INFINITY, f64::min);
+            let of_nearest = |end: usize| away.iter().any(|(away, its)| *its == end && *away <= nearest + 1e-3);
+            match d.arrow_end_at(at, at.screen(press)) {
+                Some(end) => {
+                    proptest::prop_assert!(of_nearest(end) && nearest <= f64::from(GRAB_PX) + 1e-3);
+                    proptest::prop_assert!(!text.inflated(-1e-3).contains(press));
+                }
+                None => proptest::prop_assert!(nearest > f64::from(GRAB_PX) - 1e-3 || text.inflated(1e-3).contains(press) || of_nearest(2)),
             }
         }
     }

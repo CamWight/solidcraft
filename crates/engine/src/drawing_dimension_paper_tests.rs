@@ -2199,6 +2199,101 @@ fn hostile_points_and_offsets_never_panic() {
     }
 }
 
+/// Random points on a view turned any way: every end a dimension lists is where its view draws what that
+/// end measures, one on a centre annotation is left out, and its slot reads back as itself (#32542). Too
+/// few or too many points for the kind list what there is, or nothing, without a panic.
+#[test]
+fn random_dimensions_list_their_ends_where_their_view_draws_them() {
+    use solidcraft_doc::drawing::dimension::CentrePoint;
+    let mut state = 0x3254_2003_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    // Few enough places that points often coincide.
+    let place = |next: &mut dyn FnMut() -> u64| (next() % 41) as f64 * 50.0 - 1000.0;
+    let frame = view_at("1:2");
+    for _ in 0..2000 {
+        let count = (next() % 7) as usize;
+        let points: Vec<[f64; 2]> = (0..count).map(|_| [place(&mut next), place(&mut next)]).collect();
+        let resolved = read(&points, "1");
+        let on: Vec<Vec2> = resolved.points.iter().map(|p| frame.to_paper(*p)).collect();
+        let centres: Vec<bool> = (0..count).map(|_| next() % 3 == 0).collect();
+        let named: Vec<ModelPoint> = centres.iter().map(|centre| if *centre { ModelPoint::Centre(CentrePoint::Mark(9)) } else { corner() }).collect();
+        let (origin, targets) = named.split_first().map_or_else(|| (corner(), Vec::new()), |(first, rest)| (first.clone(), rest.to_vec()));
+        let along = Vec2::new(place(&mut next), place(&mut next));
+        let ways = [LinearDirection::Horizontal, LinearDirection::Vertical, LinearDirection::Aligned, LinearDirection::Along(along)];
+        let direction = ways[(next() % 4) as usize];
+        let (offset, rotation) = (place(&mut next), (next() % 3601) as f64 * 0.1 - 180.0);
+        let tip = Vec2::new(place(&mut next), place(&mut next));
+        let layout = Layout { arrows: vec![(tip, Vec2::X)], ..Layout::default() };
+        let ends = |kind: DimensionKind| {
+            let ends = grip_ends(&dimension(kind, offset, TextPlace::Centred), &resolved, &frame, rotation, None, &layout);
+            for (slot, _) in &ends {
+                let written = serde_json::to_value(slot).unwrap();
+                assert_eq!(serde_json::from_value::<SlotParam>(written).unwrap(), *slot);
+            }
+            ends
+        };
+
+        let numbered = |from: usize| -> Vec<(SlotParam, Vec2)> {
+            let places = on.iter().zip(&centres).skip(from).enumerate();
+            places.filter(|(_, (_, centre))| !**centre).map(|(k, (p, _))| (SlotParam::Point(k), *p)).collect()
+        };
+        let first = on.first().filter(|_| !centres[0]).map(|p| (SlotParam::Origin, *p));
+        let set: Vec<(SlotParam, Vec2)> = first.into_iter().chain(numbered(1)).collect();
+        let two = if let [a, b] = on[..] { vec![(SlotParam::A, a), (SlotParam::B, b)] } else { Vec::new() };
+        let halves = if let [a, b, c, d] = on[..] { vec![(a + b) * 0.5, (c + d) * 0.5] } else { Vec::new() };
+        let slots = |a: SlotParam, b: SlotParam| -> Vec<(SlotParam, Vec2)> { [a, b].into_iter().zip(halves.iter().copied()).collect() };
+        let exact = [
+            (DimensionKind::Linear { a: corner(), b: corner(), direction, reading: Reading::Projected }, two.clone()),
+            (length(direction), two),
+            (DimensionKind::Angle { a: arm(), b: arm(), reading: Reading::Projected, other_side: false }, slots(SlotParam::A, SlotParam::B)),
+            (DimensionKind::Cone { face: face() }, slots(SlotParam::Face, SlotParam::Face)),
+            (DimensionKind::Chain { points: named, direction }, numbered(0)),
+            (DimensionKind::Baseline { origin: origin.clone(), targets: targets.clone(), direction }, set.clone()),
+            (DimensionKind::Ordinate { origin, targets, direction }, set),
+            (DimensionKind::Radial { edge: edge(), diameter: true, linear: None }, vec![(SlotParam::Edge, tip)]),
+            (DimensionKind::Sphere { face: face() }, vec![(SlotParam::Face, tip)]),
+            (DimensionKind::Torus { face: face() }, vec![(SlotParam::Face, tip)]),
+            (DimensionKind::Pitch { circle: 9, diameter: true }, Vec::new()),
+        ];
+        for (kind, want) in exact {
+            let got = ends(kind.clone());
+            let same = got.len() == want.len() && got.iter().zip(&want).all(|((slot, p), (named, on))| slot == named && p.dist(*on) < 1e-9);
+            assert!(same, "{kind:?} at {rotation} degrees: {got:?} for {want:?}");
+        }
+
+        // One end of each silhouette or face, or none where they give the line no direction.
+        let side = || Silhouette { face: face(), side: SilhouetteSide::Near };
+        for kind in [
+            DimensionKind::Cylinder { face: face() },
+            DimensionKind::Silhouettes { a: side(), b: side(), direction },
+            DimensionKind::Faces { a: face(), b: face(), direction },
+        ] {
+            match (ends(kind).as_slice(), on.as_slice()) {
+                ([], _) => {}
+                ([(_, p), (_, q)], [a, b, c, d]) => {
+                    assert!([a, b].iter().any(|on| p.dist(**on) < 1e-9) && [c, d].iter().any(|on| q.dist(**on) < 1e-9), "{points:?}: {p:?} {q:?}");
+                }
+                (got, _) => panic!("{points:?}: {got:?}"),
+            }
+        }
+        // The two sides of the circle, a radius either way from its centre; with the wrong points, its arrow.
+        match (ends(DimensionKind::Radial { edge: edge(), diameter: true, linear: Some(direction) }).as_slice(), on.as_slice()) {
+            ([], [_, _, _, _]) => {}
+            ([(_, p)], on) if on.len() != 4 => assert_eq!(*p, tip),
+            ([(_, p), (_, q)], [centre, rim, _, _]) => {
+                let radius = centre.dist(*rim);
+                assert!(((*p + *q) * 0.5).dist(*centre) < 1e-9 && (p.dist(*centre) - radius).abs() < 1e-9, "{points:?}: {p:?} {q:?}");
+            }
+            (got, _) => panic!("{points:?}: {got:?}"),
+        }
+    }
+}
+
 /// A line inside a longer one along it leaves the longer one alone, whichever is drawn first: no
 /// layout sends the shorter one second today, so only this shows that order.
 #[test]
