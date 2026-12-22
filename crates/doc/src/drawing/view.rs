@@ -680,6 +680,12 @@ impl ResolvedView {
         let Plane { origin, x, y } = self.basis;
         Plane { origin, x: x * cos - y * sin, y: x * sin + y * cos }
     }
+
+    /// Whether model point `point` is where the view draws: within a detail's region of its parent, and
+    /// anywhere on any other view.
+    pub fn in_region(&self, point: Vec3) -> bool {
+        self.detail.is_none_or(|region| region.contains(self.basis.to_local(point)))
+    }
 }
 
 /// The sine and cosine of a view's turn of `degrees`: exact at the quarter turns, so a view turned

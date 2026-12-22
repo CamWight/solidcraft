@@ -2939,6 +2939,98 @@ fn the_aligned_lock_measures_a_set_toward_its_last_point() {
     }
 }
 
+/// A hole's rim drawn as an ellipse gives its centre too (#33833): the set tool picks a circle of the part,
+/// whatever its view makes of it.
+#[test]
+fn a_set_tool_picks_a_hole_drawn_as_an_ellipse() {
+    use crate::drawing_workspace::{
+        dimension_set::counts,
+        edge_pick::{Shape, hovered_shape},
+    };
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let iso = json!({"sheet": "Sheet 1", "view": "iso", "scale": "1:2", "position_mm": [300, 90]});
+    let iso = h.app.run("drawing.view.base", iso).unwrap()["view"].clone();
+    settle(&mut h);
+    let sheet = solidcraft_engine::doc::ids::encode(h.app.session.drawing("drawing.inspect").unwrap().sheets[0].id);
+    let line = |h: &mut Harness, p: Vec2| h.app.run("drawing.scene.line", json!({"sheet": sheet, "point_mm": [p.x, p.y], "band_mm": 0.01})).unwrap();
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().clone();
+    let shown = solidcraft_engine::drawing_scene::as_shown(&mut h.app.session, &drawing, drawing.sheets[0].id).unwrap();
+    let starts = |path: &[Seg2]| match path.get(path.len() / 2) {
+        Some(Seg2::Line { a, .. }) => Some(*a),
+        _ => None,
+    };
+    let items = shown.scene.groups.iter().flat_map(|g| &g.items);
+    let middles: Vec<Vec2> = items.filter_map(|item| if let Item::Stroke { path, .. } = item { starts(path) } else { None }).collect();
+    assert!(crate::drawing_workspace::placing_dimension_set(&h.app).is_some(), "the tool is still in hand");
+    // The rims of the holes at 20 and 50 on the plate's front, circles in the front view.
+    for (n, x) in [(1, 127.0), (2, 142.0)] {
+        let source = line(&mut h, Vec2::new(x, 180.0))["line"]["source"].clone();
+        let on_iso = |p: &Vec2| {
+            let hit = line(&mut h, *p);
+            hit["line"]["view"] == iso && hit["line"]["source"] == source
+        };
+        let at = middles.iter().copied().find(on_iso).expect("the pictorial view draws the rim");
+        click_paper(&mut h, at.x as f32, at.y as f32);
+        assert_eq!(hovered_shape(&h.app), Some(Shape::Other), "no circle on paper");
+        assert_eq!(counts(&h.app).0, n, "picked: {:?}", status(&h));
+    }
+}
+
+/// In a detail (#33833) a click on a line whose nearer end lies outside the detail picks nothing and says
+/// why, also as the first pick; a hole inside it is picked. The detail, at 1:1, shows the plate from 29 to
+/// 61 along, so the plate's bottom edge shows neither of its ends.
+#[test]
+fn a_set_tool_refuses_a_point_outside_the_detail_it_is_clicked_on() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let front = solidcraft_engine::doc::ids::encode(h.app.session.drawing("test").unwrap().views[0].id);
+    let boundary = json!({"circle": {"centre": [45, 10], "radius": 16}});
+    h.app.run("drawing.view.detail", json!({"parent": front, "boundary": boundary, "scale": "1:1", "place": {"at": [300, 100]}})).unwrap();
+    settle(&mut h);
+    click_paper(&mut h, 291.0, 90.0);
+    assert_eq!(status(&h), Some(tr!("diagnostic.drawing_point_outside_detail")));
+    assert_eq!(counts(&h.app).0, 0, "nothing is picked");
+    h.frames(30);
+    // The hole at 50, 4 mm off its centre.
+    click_paper(&mut h, 309.0, 100.0);
+    assert_eq!(counts(&h.app).0, 1, "{:?}", status(&h));
+}
+
+/// The options of a baseline set (#33833) offer only its farthest point as the origin, and when a hole has
+/// moved before its origin they say why the set isn't on its sheet, though every point is there.
+#[test]
+fn a_baseline_sets_options_say_why_it_cant_be_measured() {
+    use crate::drawing_workspace::dimension_set::{found, offered};
+    let mut h = holes_in_a_row("drawing.dimension.baseline");
+    let before = dimension_ids(&h);
+    for (x, y) in [(127.0, 180.0), (142.0, 180.0), (157.0, 180.0), (163.0, 175.0), (140.0, 160.0)] {
+        click_paper(&mut h, x, y);
+    }
+    let set = dimension_ids(&h).into_iter().find(|id| !before.contains(id)).expect("the set");
+    crate::drawing_workspace::close_panel(&mut h.app);
+    select_set(&mut h, set);
+    assert_eq!(offered(&h.app), (None, vec![false, false, true]));
+    let steps = h.app.session.undo.len();
+    h.step(&json!({"click": {"handle": "drawing:set:make_origin:1"}})).unwrap();
+    h.frames(3);
+    assert_eq!(
+        (h.app.session.undo.len(), set_reads(&mut h, set)),
+        (steps, vec!["30.00".to_owned(), "60.00".into(), "80.00".into()]),
+        "a disabled button"
+    );
+
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.app.run("timeline.edit", json!({"feature": "H50", "set": {"base": [10, -10, 10]}})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    select_set(&mut h, set);
+    assert_eq!(found(&h.app), [true, true, true]);
+    assert_eq!(offered(&h.app).0.as_deref(), Some(tr!("diagnostic.drawing_target_before_origin")));
+    h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
+    h.frames(3);
+    assert_eq!((offered(&h.app).0, set_reads(&mut h, set).len()), (None, 2), "with that point out it measures again");
+}
+
 /// Delete takes a placed set away whole, in one undo step (#33833), and Undo brings back the same set:
 /// its points, its place and its numbers.
 #[test]

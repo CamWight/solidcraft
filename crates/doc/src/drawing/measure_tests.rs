@@ -341,6 +341,32 @@ fn an_edited_ordinate_set_keeps_the_way_its_numbers_grow() {
     }
 }
 
+/// An aligned set runs to its last target, so an edit of its points keeps the line it has (#33833): a
+/// target reads the same with another added after it, and with the last one gone. No other direction is
+/// turned by a point, and points that give no line keep none.
+#[test]
+fn an_edited_aligned_set_keeps_its_line() {
+    let at = |x: f64, z: f64| Vec3::new(x, 0.0, z);
+    let (h20, h50, h70) = (at(20.0, 10.0), at(50.0, 10.0), at(70.0, 25.0));
+    for set in [Ordinate, Baseline] {
+        let kept = kept_line(&front(), &[Vec3::ZERO, h20, h50], Aligned, set).unwrap();
+        let read = |targets: &[Vec3], direction| from_origin(&front(), Vec3::ZERO, targets, direction, set).unwrap().members;
+        let was = read(&[h20, h50], Aligned);
+        for (targets, same) in [(&[h20, h50, h70][..], 2), (&[h20][..], 1)] {
+            for (now, was) in read(targets, kept).iter().zip(&was).take(same) {
+                assert!(close(now.value, was.value), "{set:?} {targets:?}: {now:?} {was:?}");
+            }
+        }
+        assert!((read(&[h20, h50, h70], Aligned)[0].value - was[0].value).abs() > 0.1, "aligned again, it turns to the new last one");
+        for other in [Horizontal, Vertical, Along(Vec2::new(3.0, 4.0))] {
+            assert_eq!(kept_line(&front(), &[Vec3::ZERO, h20, h50], other, set), None, "{other:?}");
+        }
+        for none in [&[][..], &[h20], &[h20, h20], &[h20, at(f64::NAN, 0.0)]] {
+            assert_eq!(kept_line(&front(), none, Aligned, set), None, "{none:?}");
+        }
+    }
+}
+
 /// A cylinder along X seen from the front has its silhouettes above and below its axis, and so does
 /// one leaning back toward Y; in the isometric view every way is square to the axis and the view's
 /// normal. Seen along its axis, a cylinder has no silhouettes.

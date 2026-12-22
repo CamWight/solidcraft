@@ -204,7 +204,7 @@ pub(super) fn set_point(app: &SolveApp, hit: &CentreHit, at: Vec2) -> Option<(Va
     let s = &app.session;
     let hole = |rim: &ModelEdge| {
         let (body, index) = rim_edge(app, rim)?;
-        drawing_picked_corner(s, hit.view, &body, index, &rim.path, at)
+        drawing_picked_corner(s, hit.view, &body, index, &rim.path, at).ok()
     };
     let points = match hit.object {
         CentreObject::Mark(id) => vec![CentrePoint::Mark(id)],

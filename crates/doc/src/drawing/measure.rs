@@ -222,6 +222,16 @@ fn set_line(basis: &Plane, origin: Vec3, targets: &[Vec3], last: Vec3, direction
     })
 }
 
+/// The direction an aligned `set` measures along now, `points` being its origin, then its targets: what
+/// an edit of its points keeps it to. Aligned runs to the last target, so a target added, taken out or
+/// made the origin would turn the line and change every other number. None for any other direction, which
+/// no point turns, and for points that give no line.
+pub fn kept_line(basis: &Plane, points: &[Vec3], direction: LinearDirection, set: SetKind) -> Option<LinearDirection> {
+    let LinearDirection::Aligned = direction else { return None };
+    let (origin, targets) = points.split_first()?;
+    set_line(basis, *origin, targets, *targets.last()?, direction, set).ok().map(LinearDirection::Along)
+}
+
 /// Which target of an ordinate set along a direction goes last, so that an edit of its points from
 /// `was` to `now` (each its origin, then its targets) keeps the way its numbers grow. Such a set grows
 /// toward its last target ([`from_origin`]), so a point added before its origin would turn the sign of

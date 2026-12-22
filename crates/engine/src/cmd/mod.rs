@@ -171,6 +171,7 @@ pub use design_link::LinkProblem;
 pub use design_link::LinkState;
 pub use design_link::component_link_open_warning;
 pub use drawing_dimension::DimensionDrag;
+pub use drawing_dimension::NoCorner as DrawingNoCorner;
 pub use drawing_dimension::Outline as DrawingOutline;
 pub use drawing_dimension::picked_centre as drawing_picked_centre;
 pub use drawing_dimension::picked_corner as drawing_picked_corner;

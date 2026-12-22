@@ -649,6 +649,7 @@ impl LocaleNames for Locale {
             "diagnostic.drawing_dimension_off_paper",
             "diagnostic.drawing_dimension_on_broken_view",
             "diagnostic.drawing_ordinate_set_size",
+            "diagnostic.drawing_point_outside_detail",
             "diagnostic.drawing_set_lines_outside",
             "diagnostic.drawing_set_targets_in_line",
             "diagnostic.drawing_target_before_origin",
@@ -997,6 +998,10 @@ mod tests {
             ("a set's targets all lie in line with its origin along the line".to_owned(), "diagnostic.drawing_set_targets_in_line"),
             ("a target in line with its origin has no distance to dimension".to_owned(), "diagnostic.drawing_target_in_line"),
             ("a target lies before its origin along the line".to_owned(), "diagnostic.drawing_target_before_origin"),
+            (
+                "that point lies outside the detail view: enlarge the detail or dimension the parent view".to_owned(),
+                "diagnostic.drawing_point_outside_detail",
+            ),
             (
                 "a set's lines stand outside what it measures: drag past its outermost point on one side".to_owned(),
                 "diagnostic.drawing_set_lines_outside",
