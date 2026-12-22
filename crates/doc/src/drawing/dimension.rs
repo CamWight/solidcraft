@@ -838,7 +838,7 @@ impl Drawing {
     pub(super) fn check_dimension_spacing(&self) -> Result<()> {
         let Some(spacing) = &self.dimension_spacing else { return Ok(()) };
         require(spacing.offset_mm > 0.0 && spacing.offset_mm <= MAX_SIDE_MM, || {
-            format!("the drawing's dimension spacing is more than 0 and at most {MAX_SIDE_MM} mm")
+            format!("the drawing's dimension offset is more than 0 and at most {MAX_SIDE_MM} mm")
         })
     }
 
