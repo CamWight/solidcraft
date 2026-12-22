@@ -2201,8 +2201,8 @@ mod tests {
         assert_eq!(own(&h), None, "follows its drawing again");
     }
 
-    /// The view card's Automatic center marks box turns the view's rule on at the click and off
-    /// again, one undo step each, with nothing else on the card applied (#32740).
+    /// The view card's Automatic center marks box turns the view's rule on and off again with Apply,
+    /// one undo step each (#32740).
     #[test]
     fn the_view_cards_box_turns_automatic_centre_marks_on_and_off() {
         use serde_json::json;
@@ -2215,10 +2215,12 @@ mod tests {
         h.frames(4);
         let steps = h.app.session.undo.len();
         h.step(&json!({"widget": "Automatic center marks"})).unwrap();
+        h.step(&json!({"widget": "Apply"})).unwrap();
         h.frames(3);
         assert!(on(&h), "ticked: the view's rule is on");
         assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
         h.step(&json!({"widget": "Automatic center marks"})).unwrap();
+        h.step(&json!({"widget": "Apply"})).unwrap();
         h.frames(3);
         assert!(!on(&h), "unticked: off again");
         assert_eq!(h.app.session.undo.len(), steps + 2);

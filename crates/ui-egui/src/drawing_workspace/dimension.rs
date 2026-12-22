@@ -222,8 +222,8 @@ impl CentreDraft {
     /// What `drawing.dimension.add` takes for the picks with the pointer at `at`, or none while
     /// they make nothing yet. A pitch circle alone: its PCD, the text where the pointer is, its
     /// leader turned to it, as a radius's is. Two ends: the distance between them, its line through
-    /// the pointer; square to a line, or between two points horizontal, vertical or aligned by where
-    /// the pointer is ([`linear_axis`]), on the view's own axes.
+    /// the pointer; square to a line, or between two points the way the tool's [`Lock`] says, on the
+    /// view's own axes.
     fn params(&self, app: &SolveApp, at: Vec2) -> Option<Value> {
         let view = ids::encode(self.view);
         let Some(second) = &self.second else {
@@ -255,8 +255,8 @@ impl CentreDraft {
         }
         let (a, b) = (self.first.end(app)?, second.end(app)?);
         let direction = match (self.first.point_on_view(), second.point_on_view()) {
-            (Some(p), Some(q)) => axis_name(linear_axis(p, q, turn.back(at))),
-            _ => "aligned",
+            (Some(p), Some(q)) => lock(app).direction(&app.session.doc, p, q, turn.back(at))?,
+            _ => json!("aligned"),
         };
         Some(json!({"view": view, "kind": {"centres": {"a": a, "b": b, "direction": direction}}, "line_through_mm": [at.x, at.y]}))
     }
@@ -390,13 +390,17 @@ fn on_centre(
                         return None;
                     }
                 }
+                None if draft.second.is_some() => app.set_status(tr!("ui.drawing_dimension_tool.measures_nothing"), true),
                 None => app.set_status(tr!("ui.drawing_dimension_tool.second"), true),
             },
         }
     }
     if draft.second.is_none() {
         let line = hovered(app, at, sheet, point, band, true).filter(|(view, _)| *view == draft.view);
-        match hovered_centre(app, at, sheet, point, band, line.as_ref().map(|(_, edge)| edge.stroke.as_slice())) {
+        let stroke = line.as_ref().map(|(_, edge)| edge.stroke.as_slice());
+        // Pick edge takes only an edge.
+        let centre = if lock(app).picking_edge { None } else { hovered_centre(app, at, sheet, point, band, stroke) };
+        match centre {
             Some(hit) if hit.view == draft.view => paint_pick(painter, at, Shape::Other, &hit.path),
             _ => {
                 if let Some((_, edge)) = line {
@@ -585,6 +589,9 @@ fn set_lock(app: &mut SolveApp, lock: Lock) {
     if app.drawing_workspace.dimension_lock != lock {
         app.drawing_workspace.dimension_lock = lock;
         if let Some(draft) = app.drawing_workspace.dimension.as_mut() {
+            draft.preview = None;
+        }
+        if let Some(draft) = app.drawing_workspace.dimension_centre.as_mut() {
             draft.preview = None;
         }
         super::dimension_set::drop_preview(app);
@@ -1026,12 +1033,14 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
     let Clicks { clicked, .. } = clicks;
     let free = painter.ctx().input(|input| input.modifiers.alt);
     let revision = app.session.revision;
-    if let Some(centre) = app.drawing_workspace.dimension_centre.take().filter(|centre| centre.sheet == sheet && centre.revision == revision) {
-        app.drawing_workspace.dimension_centre = on_centre(app, painter, at, (sheet, point, band), clicked, centre);
+    // Whatever is picked so far, and before the picks are taken out, so that the way it sets lays
+    // their preview out again.
+    if clicked && click_sets_way(app, sheet, point, band) {
+        painter.ctx().request_repaint();
         return;
     }
-    // Before the picks are taken out, so that the way it sets lays their preview out again.
-    if clicked && click_sets_way(app, sheet, point, band) {
+    if let Some(centre) = app.drawing_workspace.dimension_centre.take().filter(|centre| centre.sheet == sheet && centre.revision == revision) {
+        app.drawing_workspace.dimension_centre = on_centre(app, painter, at, (sheet, point, band), clicked, centre);
         return;
     }
     let mut draft = app.drawing_workspace.dimension.take().filter(|draft| draft.sheet == sheet && draft.revision == revision);
@@ -1141,8 +1150,8 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
     let more = draft.as_ref().is_none_or(|draft| draft.picks.len() < 2);
     let line = hovered_with_flat(app, at, sheet, point, band, more);
     // Before the first pick, or with one line picked, a centre annotation of its view a click would
-    // take instead is shaded instead.
-    let lone = draft.as_ref().is_none_or(|d| d.picks.len() == 1);
+    // take instead is shaded instead; Pick edge takes only an edge.
+    let lone = !lock(app).picking_edge && draft.as_ref().is_none_or(|d| d.picks.len() == 1);
     let centre = if lone { hovered_centre(app, at, sheet, point, band, line.as_ref().map(|(_, edge)| edge.stroke.as_slice())) } else { None };
     if let Some(hit) = centre.filter(|hit| draft.as_ref().is_none_or(|d| d.view == hit.view)) {
         paint_pick(painter, at, Shape::Other, &hit.path);

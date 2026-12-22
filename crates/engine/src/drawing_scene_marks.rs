@@ -602,17 +602,30 @@ fn straight(mark: &Mark) -> Option<Vec<(Vec2, Vec2)>> {
     mark.group.as_ref()?.items.iter().map(line).collect()
 }
 
+/// The four arms of a centre mark drawn as `lines` ([`straight`]), in [`ARMS`] order: the outer end of
+/// each, then the end it is drawn from. None for a mark not drawn whole.
+fn arms(lines: &[(Vec2, Vec2)]) -> Option<[(Vec2, Vec2); 4]> {
+    match *lines {
+        // The cross: from the -x end to the +x end, then from -y to +y ([`drawing_centre_mark::strokes_ends`]).
+        [(nx, px), (ny, py)] => Some([(px, nx), (py, ny), (nx, px), (ny, py)]),
+        // A cross with a gap: its four arms first, each from its inner end out to the end a grip drags,
+        // then its small cross if it has one ([`drawing_centre_mark::styled_strokes`]).
+        [(px_in, px), (py_in, py), (nx_in, nx), (ny_in, ny), ref small @ ..] if matches!(small.len(), 0 | 2) => {
+            Some([(px, px_in), (py, py_in), (nx, nx_in), (ny, ny_in)])
+        }
+        _ => None,
+    }
+}
+
 /// Where the arms of a centre mark, manual or automatic, cross: the middle of what it marks, however
-/// long each arm is. None for any other annotation, and for a mark not drawn whole.
+/// long each arm is, with a gap or without, and turned along an edge or not. None for any other
+/// annotation, and for a mark not drawn whole.
 pub(super) fn middle(mark: &Mark) -> Option<Vec2> {
     if mark.kind != ObjectKind::CentreMark {
         return None;
     }
-    // The cross's strokes run along the sheet, the level one first ([`drawing_centre_mark::strokes_ends`]).
-    match straight(mark)?.as_slice() {
-        &[(level, _), (upright, _)] => Some(Vec2::new(upright.x, level.y)),
-        _ => None,
-    }
+    let [(px, _), (py, _), (nx, _), (ny, _)] = arms(&straight(mark)?)?;
+    cad_geom::line_pair::crossing([nx, px], [ny, py], solidcraft_geom::LINEAR_TOL).ok()
 }
 
 /// The ends of a manual centre mark's arms, or of a centre line, where `mark`'s group draws them
@@ -643,17 +656,7 @@ pub(super) fn ends(mark: &Mark) -> Option<CentreState> {
     let lines = straight(mark)?;
     let end = |key, end_mm, from_mm| CentreEnd { key, end_mm, from_mm };
     let ends = match (mark.kind, lines.as_slice()) {
-        // The cross: from the -x end to the +x end, then from -y to +y ([`drawing_centre_mark::strokes_ends`]).
-        (ObjectKind::CentreMark, &[(nx, px), (ny, py)]) => {
-            let [plus_x, plus_y, minus_x, minus_y] = ARMS;
-            vec![end(plus_x, px, nx), end(plus_y, py, ny), end(minus_x, nx, px), end(minus_y, ny, py)]
-        }
-        // A cross with a gap: its four arms first, in [`ARMS`] order, each from its inner end out to
-        // the end a grip drags, then its small cross if it has one ([`drawing_centre_mark::styled_strokes`]).
-        (ObjectKind::CentreMark, &[(px_in, px), (py_in, py), (nx_in, nx), (ny_in, ny), ref small @ ..]) if matches!(small.len(), 0 | 2) => {
-            let [plus_x, plus_y, minus_x, minus_y] = ARMS;
-            vec![end(plus_x, px, px_in), end(plus_y, py, py_in), end(minus_x, nx, nx_in), end(minus_y, ny, ny_in)]
-        }
+        (ObjectKind::CentreMark, lines) => ARMS.into_iter().zip(arms(lines)?).map(|(key, (end_mm, from_mm))| end(key, end_mm, from_mm)).collect(),
         (ObjectKind::CentreLine, &[(a, b)]) => {
             let [past_a, past_b] = ENDS;
             vec![end(past_a, a, b), end(past_b, b, a)]
