@@ -8,7 +8,7 @@
 
 use cad_geom::det::DetMath;
 use cad_geom::loop_lines::same_way;
-use cad_geom::sketch::{last_ahead, turned_toward};
+use cad_geom::sketch::{self, last_ahead, turned_toward};
 use serde::{Deserialize, Serialize};
 
 use super::dimension::SetKind;
@@ -152,7 +152,7 @@ pub fn spans(basis: &Plane, points: &[Vec3], direction: LinearDirection) -> Resu
     let line = line_of(basis, *first, *last, direction)?;
     let span = |(a, b): (&Vec3, &Vec3)| {
         let d = segment(basis, *a, *b)?;
-        Ok(Measured { value: basis.dir_to_local(d).dot(line), foreshortened: out_of_plane(basis, d) })
+        Ok(Measured { value: sketch::along(basis.dir_to_local(d), line), foreshortened: out_of_plane(basis, d) })
     };
     points.iter().zip(points.iter().skip(1)).map(span).collect()
 }
@@ -201,7 +201,7 @@ pub fn distances(basis: &Plane, origin: Vec3, targets: &[Vec3], direction: Linea
     let line = set_line(basis, origin, targets, *last, direction, set)?;
     let distance = |target: &Vec3| {
         let d = *target - origin;
-        let value = basis.dir_to_local(d).dot(line);
+        let value = sketch::along(basis.dir_to_local(d), line);
         // In line within noise is an ordinate set's own origin: 0, and never -0.
         let value = if set == SetKind::Ordinate && value.abs() <= EPS { 0.0 } else { value };
         Measured { value, foreshortened: out_of_plane(basis, d) }

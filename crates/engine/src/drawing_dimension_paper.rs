@@ -311,14 +311,15 @@ impl Text {
         let Some(word) = word.filter(|word| !word.runs.is_empty()) else { return number.struck(word, cap_mm) };
         // Clear of the strike, which runs past the number.
         let gap = cap_mm;
-        let half = Vec2::new(number.half.x + word.half.x + gap * 0.5, number.half.y);
-        let (to_number, to_word) = if before { (word.half.x * 2.0 + gap, 0.0) } else { (0.0, number.half.x * 2.0 + gap) };
+        let (own, more) = (number.half.x * 2.0, word.half.x * 2.0 + gap);
+        let half = number.half + Vec2::X * (more * 0.5);
+        let (to_number, to_word) = if before { (more, 0.0) } else { (0.0, own + gap) };
         // The word is set a line down, under a first line of its own height.
         let pitch = word.half.y * 2.0 - cap_mm;
         let moved =
             |runs: &[TextRun], to: Vec2| -> Vec<TextRun> { runs.iter().map(|run| TextRun { origin: run.origin + to, ..run.clone() }).collect() };
         let runs = [moved(&number.runs, Vec2::new(to_number, 0.0)), moved(&word.runs, Vec2::new(to_word, pitch))].concat();
-        let along = to_number + number.half.x - half.x;
+        let along = to_number - more * 0.5;
         let struck = number.number.map(|struck| Struck { along, ..struck });
         Text { runs, fonts: merge_fonts([number.fonts, word.fonts.clone()]), half, why: number.why, pending: number.pending, number: struck }
     }
