@@ -110,6 +110,50 @@ fn picking_a_preset_sets_the_value_and_closes_the_list() {
     assert!(registry::rect_of("size:list").is_none(), "closed after the pick");
 }
 
+/// A frame of one combo that says "Mixed" in place of its number: whether it said its value changed, and the
+/// texts painted.
+fn mixed_frame(ctx: &egui::Context, events: Vec<egui::Event>, size: &mut f64) -> (bool, Vec<String>) {
+    registry::clear_handles();
+    let mut changed = false;
+    let output = raw_frame(
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0))),
+            focused: true,
+            events,
+            ..Default::default()
+        },
+        |ui| changed |= ValueCombo::new("mixed", &SIZES).range(1.0..=20.0).suffix(" mm").width(82.0).mixed(Some("Mixed")).show(ui, size).changed(),
+    );
+    (changed, text_shapes(&output).map(|text| text.galley.text().to_owned()).collect())
+}
+
+/// Several values at once: the box says so in place of a number and highlights no preset. Left as it is it
+/// changes nothing, and any number typed is a change, the one the box was given too.
+#[test]
+fn a_mixed_box_says_so_and_takes_any_number_typed() {
+    let ctx = context();
+    let mut size = 5.0;
+    let mut last = (false, Vec::new());
+    for _ in 0..4 {
+        last = mixed_frame(&ctx, Vec::new(), &mut size);
+    }
+    assert!(last.1.iter().any(|text| text == "Mixed") && !last.1.iter().any(|text| text.contains("mm")), "{:?}", last.1);
+    let rect = registry::rect_of("mixed").unwrap();
+    let on = egui::pos2(rect.left() + 20.0, rect.center().y);
+    let away = egui::pos2(300.0, 300.0);
+    let click = |size: &mut f64, at| mixed_frame(&ctx, pointer(at, true), size).0 | mixed_frame(&ctx, pointer(at, false), size).0;
+    let mut changed = click(&mut size, on);
+    changed |= mixed_frame(&ctx, Vec::new(), &mut size).0;
+    changed |= click(&mut size, away);
+    changed |= mixed_frame(&ctx, Vec::new(), &mut size).0;
+    assert!(!changed && size == 5.0, "clicked in and out: nothing changes");
+    click(&mut size, on);
+    mixed_frame(&ctx, Vec::new(), &mut size);
+    let (changed, _) = mixed_frame(&ctx, vec![egui::Event::Text("5".into())], &mut size);
+    assert!(changed && size == 5.0, "the number it was given, typed, is a change");
+}
+
 /// Escape on an open list closes the list only: the window stays open and the value is kept. The
 /// next Escape closes the window.
 #[test]

@@ -38,12 +38,13 @@ pub struct ValueCombo<'a> {
     decimals: Option<usize>,
     width: f32,
     hover: &'a str,
+    mixed: Option<&'a str>,
 }
 
 impl<'a> ValueCombo<'a> {
     /// A combo named `name` (its id and its handles' prefix) offering `presets`.
     pub fn new(name: &'a str, presets: &'a [f64]) -> Self {
-        Self { name, presets, range: f64::MIN..=f64::MAX, speed: 0.05, prefix: "", suffix: "", decimals: None, width: 80.0, hover: "" }
+        Self { name, presets, range: f64::MIN..=f64::MAX, speed: 0.05, prefix: "", suffix: "", decimals: None, width: 80.0, hover: "", mixed: None }
     }
 
     /// The values the box takes when typed or dragged; a preset outside it is still offered.
@@ -88,6 +89,14 @@ impl<'a> ValueCombo<'a> {
         self
     }
 
+    /// What the box says in place of its number while what it sets has several (already translated): no
+    /// preset is highlighted, and a number typed is a change even when it is the one `value` came with,
+    /// which a drag starts from.
+    pub fn mixed(mut self, mixed: Option<&'a str>) -> Self {
+        self.mixed = mixed;
+        self
+    }
+
     /// Draw it. The response is the number's, marked changed when a preset was picked too.
     pub fn show(self, ui: &mut Ui, value: &mut f64) -> egui::Response {
         let t = Tokens::get();
@@ -114,7 +123,8 @@ impl<'a> ValueCombo<'a> {
         let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         let cursor_id = popup_id.with("cursor");
         let (presets, prefix, suffix, name) = (self.presets, self.prefix, self.suffix, self.name);
-        let current = *value;
+        // No preset is as near as this to "not a number": several values highlight none.
+        let current = if self.mixed.is_some() { f64::NAN } else { *value };
         // Up and Down move the list's highlight, from the current value; Enter picks it.
         let (mut cursor, mut moved, mut chosen) = (None, false, None);
         if was_open && let Some(last) = presets.len().checked_sub(1) {
@@ -148,8 +158,22 @@ impl<'a> ValueCombo<'a> {
             w.weak_bg_fill = egui::Color32::TRANSPARENT;
             w.bg_stroke = egui::Stroke::NONE;
         }
-        let drag = egui::DragValue::new(value).range(self.range).speed(self.speed).prefix(self.prefix).suffix(self.suffix).fixed_decimals(decimals);
+        let typed = std::cell::Cell::new(false);
+        let mut drag = egui::DragValue::new(value).range(self.range).speed(self.speed).fixed_decimals(decimals);
+        drag = match self.mixed {
+            None => drag.prefix(self.prefix).suffix(self.suffix),
+            // The word stands for the number. The text is read only once it is typed or left, and the word
+            // reads as no number.
+            Some(mixed) => drag.custom_formatter(move |_, _| mixed.to_owned()).custom_parser(|text| {
+                let number = crate::parse_number(text);
+                typed.set(number.is_some());
+                number
+            }),
+        };
         let mut field = inside.add_sized(number.size(), drag);
+        if typed.get() {
+            field.mark_changed();
+        }
         if !self.hover.is_empty() {
             field = field.backing_on_hover_text(self.hover);
         }
