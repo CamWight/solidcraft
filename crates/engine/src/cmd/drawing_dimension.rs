@@ -2211,7 +2211,8 @@ pub fn set_points(s: &Session, id: u64) -> Option<Vec<SetPoint>> {
     let resolved = d.resolve_view(dimension.view).ok();
     let mut sessions = crate::drawing_view::ViewSessions::new(s);
     let from = sessions.of_view(d, dimension.view);
-    let read = from.doc.points_on(&from.model, std::iter::once(origin).chain(targets_of(&dimension.kind)), resolved.as_ref());
+    let points = std::iter::once(origin).chain(targets_of(&dimension.kind));
+    let read = from.doc.points_on(&from.model, points, resolved.as_ref(), dimension.kind.direction());
     let on_sheet = |place: Vec3| {
         let on = on.as_ref()?;
         Some(on.centre + point_on_view(place, &on.frame, Turn::default(), on.breaks.as_ref())?)

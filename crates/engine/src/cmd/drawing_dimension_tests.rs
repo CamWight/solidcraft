@@ -1525,6 +1525,32 @@ fn an_ordinate_set_prints_one_zero_at_its_origin() {
     assert_eq!(leaders.len(), 2, "{leaders:?}");
 }
 
+/// A set's numbers are printed with the drafting profile's decimal comma, as one dimension's is.
+#[test]
+fn a_sets_printed_numbers_use_the_drafting_profiles_decimal_marker() {
+    use solidcraft_doc::display_units::DecimalMarker;
+    use solidcraft_doc::drafting_profile::DraftingProfile;
+    use solidcraft_geom::paper::Item;
+
+    let (mut s, view) = front_view();
+    let mut drawing = (**s.drawing("test").unwrap()).clone();
+    let mut profile = DraftingProfile::default();
+    profile.number.marker = DecimalMarker::Comma;
+    drawing.drafting_profile = Some(profile);
+    s.doc_mut().put_drawing(Arc::new(drawing));
+    for (kind, printed) in [
+        (json!({"ordinate": {"origin": [0, 0, 0], "targets": [[80, 0, 0]], "direction": "horizontal"}}), ["0", "80,00"]),
+        (json!({"baseline": {"origin": [0, 0, 0], "targets": [[80, 0, 0], [80, 0, 30]], "direction": "horizontal"}}), ["80,00", "80,00"]),
+    ] {
+        let added = add(&mut s, view, kind);
+        let sheet = sheet_now(&s);
+        let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
+        let group = sheet.scene.groups.iter().find(|g| g.object == id).unwrap();
+        let runs = group.items.iter().filter_map(|item| if let Item::Text(run) = item { Some(run.text.as_str()) } else { None });
+        assert_eq!(runs.collect::<Vec<_>>(), printed, "{added}");
+    }
+}
+
 /// Each leader of ordinate set `added` on `sheet`, from its point out: its start, how far that is from
 /// the nearest solid line of a view (exactly), how much of the leader lies within 0.05 mm of one
 /// (sampled every 0.01 mm), and its far end. With the box round the views' solid lines.
@@ -2993,6 +3019,7 @@ fn a_dimension_to_a_rims_outermost_point_keeps_its_direction() {
 /// A set's origin moves onto a rim's outermost point along the set's direction, as its targets are
 /// named (#28247, #33833): from the inner rim's left, its right reads 80 and the outer rim's 90. Made
 /// from the outer rim's right, the others read 10 and 90 back from it. The direction still stays.
+/// [`set_points`] places each on its rim, as far from the origin on the sheet (1:1) as it reads.
 #[test]
 fn a_sets_origin_moves_onto_a_rims_outermost_point() {
     let (mut s, top) = ring_from_the_top();
@@ -3007,6 +3034,11 @@ fn a_sets_origin_moves_onto_a_rims_outermost_point() {
     assert!(e.contains("measures along the direction it was added with"), "{e}");
     s.execute(EDIT, &json!({"dimension": set["dimension"], "set": {"origin": [-40, 0, 10]}})).unwrap();
     assert_eq!(read(&mut s), (vec!["80.00".to_string(), "90.00".to_string()], json!("low")));
+    let points = set_points(&s, ids::decode(set["dimension"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(points.iter().all(|p| p.found && p.at.is_some()), "{points:?}");
+    let from_origin: Vec<Vec2> = points.iter().skip(1).map(|p| p.at.unwrap() - points[0].at.unwrap()).collect();
+    assert_eq!(from_origin.len(), 2, "{points:?}");
+    assert!(from_origin.iter().zip([80.0, 90.0]).all(|(way, x)| way.dist(Vec2::new(x, 0.0)) < 1e-6), "{points:?}");
     s.execute(EDIT, &json!({"dimension": set["dimension"], "set": {"origin": {"target": 1}}})).unwrap();
     assert_eq!(read(&mut s), (vec!["10.00".to_string(), "90.00".to_string()], json!("high")));
 }
