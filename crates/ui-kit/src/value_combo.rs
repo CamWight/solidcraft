@@ -148,8 +148,19 @@ impl<'a> ValueCombo<'a> {
             w.weak_bg_fill = egui::Color32::TRANSPARENT;
             w.bg_stroke = egui::Stroke::NONE;
         }
-        let drag = egui::DragValue::new(value).range(self.range).speed(self.speed).prefix(self.prefix).suffix(self.suffix).fixed_decimals(decimals);
-        let mut field = inside.add_sized(number.size(), drag);
+        // A value outside the range is shown as it is, and only an edit changes it; "2,5" is 2.5.
+        let drag = egui::DragValue::new(value)
+            .range(self.range)
+            .clamp_existing_to_range(false)
+            .speed(self.speed)
+            .prefix(self.prefix)
+            .suffix(self.suffix)
+            .fixed_decimals(decimals);
+        let mut field = inside
+            .allocate_ui_with_layout(number.size(), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
+                crate::value_focus::add_plain_number(ui, drag, crate::parse_number)
+            })
+            .inner;
         if !self.hover.is_empty() {
             field = field.backing_on_hover_text(self.hover);
         }

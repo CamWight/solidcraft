@@ -206,3 +206,34 @@ fn up_down_and_enter_pick_from_the_open_list() {
     assert_eq!(registry::rect_of("size:highlight"), registry::rect_of("size:preset:0"));
     assert_eq!(size, 5.0);
 }
+
+/// A number typed with a decimal comma is taken as one with a point (#22084), in either box.
+#[test]
+fn a_decimal_comma_is_typed() {
+    let ctx = egui::Context::default();
+    let (mut size, mut spacing) = (3.5, 1.0);
+    settle(&ctx, &mut size, &mut spacing);
+    for (name, typed) in [("size", "2,5"), ("spacing", "1,25")] {
+        // The number, left of the arrow: a click begins typing, its text all selected.
+        let arrow = registry::handle_at(&format!("{name}:arrow")).unwrap();
+        let at = arrow - egui::vec2(40.0, 0.0);
+        window_frame(&ctx, pointer(at, true), &mut size, &mut spacing);
+        window_frame(&ctx, pointer(at, false), &mut size, &mut spacing);
+        idle(&ctx, 2, &mut size, &mut spacing);
+        window_frame(&ctx, vec![egui::Event::Text(typed.into())], &mut size, &mut spacing);
+        window_frame(&ctx, key(egui::Key::Enter), &mut size, &mut spacing);
+        idle(&ctx, 2, &mut size, &mut spacing);
+    }
+    assert_eq!((size, spacing), (2.5, 1.25));
+}
+
+/// A value outside the box's range, from a file or a command, stays as it is until it is edited.
+#[test]
+fn a_value_outside_the_range_is_left_alone() {
+    let ctx = egui::Context::default();
+    let (mut size, mut spacing) = (0.4, 8.0);
+    for _ in 0..6 {
+        let (_, changed) = window_frame(&ctx, Vec::new(), &mut size, &mut spacing);
+        assert!(!changed && (size, spacing) == (0.4, 8.0), "{size} {spacing}");
+    }
+}

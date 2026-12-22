@@ -671,6 +671,9 @@ fn the_format_bar_styles_a_notes_selection_in_one_undo_step() {
     let p = &styled.paragraphs[0];
     assert_eq!(p.list, solidcraft_engine::sketch::List::Letter);
     assert!(p.runs.iter().all(|run| run.style.bold && run.style.underline), "{p:?}");
+    // The sheet draws it, in the drawing's own font, which has no bold face of its own.
+    let drawn = h.app.run("drawing.note.inspect", json!({"note": made["note"]})).unwrap();
+    assert!(drawn["layout"]["text_box"].is_array() && drawn["layout_why"].is_null(), "{drawn}");
     h.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(note(&h), plain, "undo takes it all back");
     // Cancel after a style leaves the note as it was.
@@ -1600,6 +1603,47 @@ fn the_revision_window_gives_description_the_room_left() {
     h.frames(6);
     let description = cell(Field::Description).width();
     assert!(description >= t.form_card_width - 1.0, "Description keeps room to type in beside long names: {description}");
+}
+
+/// A double-click on a one-line note with styles opens its window, never the box of plain words, and closing
+/// it either way keeps every style (#27221): each style, and a list item, on its own.
+#[test]
+fn double_click_on_a_styled_note_opens_its_window_and_keeps_its_styles() {
+    let (mut h, _) = plate_sheet();
+    h.frames(4);
+    let run = |style: Value| json!({"runs": [{"content": {"text": "DEBURR "}}, {"content": {"text": "ALL"}, "style": style}]});
+    let mut item = run(json!({}));
+    item["list"] = json!("number");
+    let mut paragraphs = vec![item];
+    for style in [
+        json!({"bold": true}),
+        json!({"italic": true}),
+        json!({"underline": true}),
+        json!({"strike": true}),
+        json!({"baseline": "super"}),
+        json!({"colour": "#c81010"}),
+        json!({"size_mm": 5.0}),
+    ] {
+        paragraphs.push(run(style));
+    }
+    for (i, paragraph) in paragraphs.into_iter().enumerate() {
+        let at = [300.0, 230.0 - 12.0 * i as f64];
+        let p = json!({"anchor": {"sheet": "Sheet 1"}, "at": at, "align": "left", "content": [paragraph.clone()]});
+        let note = h.app.run("drawing.note.add", p).unwrap()["note"].clone();
+        settle(&mut h);
+        let record = |h: &mut Harness| h.app.run("drawing.note.inspect", json!({"note": note})).unwrap()["record"]["content"].clone();
+        let (before, undo) = (record(&mut h), h.app.session.undo.len());
+        for close in ["dialog:button::OK", "dialog:button::Cancel"] {
+            h.step(&json!({"click": on_screen(at[0] + 4.0, at[1]), "double": true})).unwrap();
+            h.frames(4);
+            assert!(!crate::dim_view::editing(), "{paragraph}: no box of plain words opens");
+            assert!(crate::scenario::rect_of("drawing:note:text").is_some(), "{paragraph}: its window does");
+            let button = crate::scenario::rect_of(close).unwrap().center();
+            h.step(&json!({"click": [button.x, button.y]})).unwrap();
+            h.frames(4);
+            assert_eq!((record(&mut h), h.app.session.undo.len()), (before.clone(), undo), "{paragraph}: {close}");
+        }
+    }
 }
 
 /// A double-click on a dimension or a note edits its text where it is, in the box a sketch

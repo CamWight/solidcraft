@@ -22,9 +22,8 @@ use crate::{
     ui_kit::{self, Button},
 };
 
-/// The choices of the alignment control, in the order it lists them: where the note's text stands
-/// from its place.
-/// with the word the commands take for each.
+/// The choices of the alignment control, in the order it lists them: where the note's text stands from
+/// its place, with the word the commands take for each.
 const ALIGNS: [(HAlign, &str, &str, &str); 3] = [
     (HAlign::Left, "left", "ui.drawing_note.align_left", "drawing:note:align:left"),
     (HAlign::Centre, "centre", "ui.drawing_note.align_centre", "drawing:note:align:centre"),
@@ -128,8 +127,15 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64
             if draft.fields {
                 ui_kit::text(ui, tr!("ui.drawing_note.fields"), ui_kit::Text::Note("drawing_note_fields"));
             }
-            note_format::bar(ui, &mut draft.styled);
-            let field = note_format::text_box(ui, ui.scope_id().with("note_text"), &mut draft.styled);
+            let height = draft.saved.as_ref().and_then(|note| note.cap_mm).unwrap_or(note_format::BOX_TEXT_MM);
+            let id = ui.scope_id().with("note_text");
+            let done = draft.styled.steps();
+            note_format::bar(ui, &mut draft.styled, height);
+            // A click on the bar goes on with the text: the next letters are typed in it.
+            if draft.styled.steps() != done && ui.input(|input| input.pointer.any_click()) {
+                ui.memory_mut(|memory| memory.request_focus(id));
+            }
+            let field = note_format::text_box(ui, id, &mut draft.styled);
             crate::scenario::publish_rect("drawing:note:text", field.rect);
             valid = ready(&draft.styled);
             let mut labels = ALIGNS.map(|(_, _, key, _)| solidcraft_ui_text::tr_by_id(key)).to_vec();

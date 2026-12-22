@@ -13,6 +13,9 @@
 //! - **Fields** (the component's, the drawing's and the sheet's) go in at the caret whole, and
 //!   stay live.
 //!
+//! - **Undo and redo** in the editor take back what was done in it, a style as much as a word, before
+//!   they reach the drawing: the text box alone would give back a deleted field as plain letters.
+//!
 //! The actions are plain functions on [`Styled`], so each is tested without a window.
 
 use std::ops::Range;
@@ -32,7 +35,7 @@ pub(super) const SPACINGS: [f64; 7] = [1.0, 1.15, 1.25, 1.5, 2.0, 2.5, 3.0];
 const SIZE_RANGE_MM: std::ops::RangeInclusive<f64> = 0.5..=100.0;
 const SPACING_RANGE: std::ops::RangeInclusive<f64> = 0.5..=5.0;
 /// The drawing text height the box's letters are sized against.
-const BOX_TEXT_MM: f64 = 3.5;
+pub(super) const BOX_TEXT_MM: f64 = 3.5;
 
 /// A note's text as the editor holds it: the rich text, the box's text for it, the style chosen for
 /// the next letters (if any), and the box's selection in characters.
@@ -42,6 +45,7 @@ pub(super) struct Styled {
     pub text: String,
     pub typing: Option<RunStyle>,
     pub selection: Range<usize>,
+    history: History,
 }
 
 /// How the box names a field: its key in brackets.
@@ -89,6 +93,31 @@ impl Toggle {
     }
 }
 
+/// What was done in the editor, to undo and redo. Two texts are the same whatever led to them.
+#[derive(Clone, Debug, Default)]
+struct History {
+    past: Vec<Kept>,
+    undone: Vec<Kept>,
+    /// The last thing done was a letter typed: the next one joins it in one step.
+    typing: bool,
+}
+
+/// The text and the selection at one moment.
+#[derive(Clone, Debug)]
+struct Kept {
+    rich: Rich<Part>,
+    selection: Range<usize>,
+}
+
+/// The most steps kept.
+const MAX_UNDO: usize = 200;
+
+impl PartialEq for History {
+    fn eq(&self, _: &History) -> bool {
+        true
+    }
+}
+
 impl Default for Styled {
     /// No text yet.
     fn default() -> Styled {
@@ -100,7 +129,39 @@ impl Styled {
     /// `rich` shown in the box, nothing selected.
     pub fn of(rich: Rich<Part>) -> Styled {
         let text = rich_editor::shown(&rich, &field_name);
-        Styled { rich, text, typing: None, selection: 0..0 }
+        Styled { rich, text, typing: None, selection: 0..0, history: History::default() }
+    }
+
+    /// The text as it is, for an undo of what is done next. A letter typed on from the last one, with no
+    /// space between them, is one step with it.
+    fn keep(&mut self, letter: bool) {
+        if letter && self.history.typing {
+            return;
+        }
+        self.history.typing = letter;
+        self.history.undone.clear();
+        self.history.past.push(Kept { rich: self.rich.clone(), selection: self.selection.clone() });
+        if self.history.past.len() > MAX_UNDO {
+            self.history.past.remove(0);
+        }
+    }
+
+    /// What tells one state of the editor from the next: how many things were done, and the style chosen
+    /// for the next letters.
+    pub fn steps(&self) -> (usize, Option<RunStyle>) {
+        (self.history.past.len(), self.typing)
+    }
+
+    /// Takes back the last thing done, or does it again; false when there is none.
+    pub fn undo(&mut self, again: bool) -> bool {
+        let history = &mut self.history;
+        let (from, to) = if again { (&mut history.undone, &mut history.past) } else { (&mut history.past, &mut history.undone) };
+        let Some(kept) = from.pop() else { return false };
+        to.push(Kept { rich: std::mem::replace(&mut self.rich, kept.rich), selection: std::mem::replace(&mut self.selection, kept.selection) });
+        history.typing = false;
+        self.text = rich_editor::shown(&self.rich, &field_name);
+        self.typing = None;
+        true
     }
 
     /// The styles of what is selected; nothing selected: the style the next letter takes.
@@ -143,6 +204,7 @@ impl Styled {
             change(&mut next);
             self.typing = Some(next);
         } else {
+            self.keep(false);
             self.rich = rich_editor::restyle(&self.rich, &field_name, self.selection.clone(), change);
             self.text = rich_editor::shown(&self.rich, &field_name);
         }
@@ -178,6 +240,7 @@ impl Styled {
     }
 
     fn set_paragraphs(&mut self, change: impl Fn(&mut Paragraph<Part>)) {
+        self.keep(false);
         self.rich = rich_editor::set_paragraphs(&self.rich, &field_name, self.selection.clone(), change);
     }
 
@@ -204,6 +267,10 @@ impl Styled {
 
     /// The box edited to read `now`, its caret then at `caret`: the rich text follows it.
     pub fn typed(&mut self, now: &str, caret: usize) {
+        let before = caret.checked_sub(2).and_then(|at| now.chars().nth(at));
+        let one_more = self.selection.is_empty() && caret == self.selection.end + 1 && now.chars().count() == self.text.chars().count() + 1;
+        self.history.typing &= one_more && !before.is_some_and(char::is_whitespace);
+        self.keep(one_more);
         let edited = rich_editor::typed(&self.rich, &field_name, now, caret, self.typing);
         self.rich = edited.text;
         self.text = rich_editor::shown(&self.rich, &field_name);
@@ -221,6 +288,7 @@ impl Styled {
 
     /// `field` put in place of the selection whole, styled as the text before it, the caret after it.
     pub fn insert_field(&mut self, field: Part) {
+        self.keep(false);
         let edited = rich_editor::insert_field(&self.rich, &field_name, self.selection.clone(), field);
         self.rich = edited.text;
         self.text = rich_editor::shown(&self.rich, &field_name);
@@ -323,6 +391,13 @@ pub(super) fn text_box(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled) -> 
     let spans = rich_editor::spans(&styled.rich, &field_name);
     let mut layouter =
         |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| ui.fonts_mut(|f| f.layout_job(layout(text.as_str(), &shown, &spans, size, wrap)));
+    // Undo and redo are the editor's own, while its text or nothing else has the keyboard.
+    if ui.memory(|memory| memory.focused().is_none_or(|focused| focused == id))
+        && let Some(again) = undo_keys(ui)
+        && styled.undo(again)
+    {
+        put_caret(ui, id, styled);
+    }
     let mut now = styled.text.clone();
     let output = egui::TextEdit::multiline(&mut now).id(id).desired_rows(4).desired_width(f32::INFINITY).layouter(&mut layouter).show(ui);
     let range = output.cursor_range.map(|r| {
@@ -333,16 +408,35 @@ pub(super) fn text_box(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled) -> 
         let caret = range.as_ref().map_or(now.chars().count(), |r| r.end);
         styled.typed(&now, caret);
         // The box shows the rich text's own text (a field taken whole), the caret where it lands.
-        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(styled.selection.end))));
-        egui::TextEdit::store_state(ui.ctx(), id, state);
+        put_caret(ui, id, styled);
     } else if let Some(range) = range
         && range != styled.selection
     {
         styled.selection = range;
         styled.typing = None;
+        styled.history.typing = false;
     }
     output.response.response
+}
+
+/// The undo (false) or redo (true) pressed now, taken so that nothing else acts on it.
+fn undo_keys(ui: &egui::Ui) -> Option<bool> {
+    let command = egui::Modifiers::COMMAND;
+    ui.input_mut(|input| {
+        if input.consume_key(command | egui::Modifiers::SHIFT, egui::Key::Z) || input.consume_key(command, egui::Key::Y) {
+            Some(true)
+        } else {
+            input.consume_key(command, egui::Key::Z).then_some(false)
+        }
+    })
+}
+
+/// The box's selection where `styled` has it.
+fn put_caret(ui: &egui::Ui, id: egui::Id, styled: &Styled) {
+    let at = |at: usize| egui::text::CCursor::new(at);
+    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(styled.selection.start), at(styled.selection.end))));
+    egui::TextEdit::store_state(ui.ctx(), id, state);
 }
 
 /// One toggle button of the bar: `mark` on it, `name` its tooltip, selected while on.
@@ -356,8 +450,8 @@ fn toggle_button(ui: &mut egui::Ui, styled: &mut Styled, toggle: Toggle, mark: &
 }
 
 /// The format bar: character styles, size, colour, symbols; then list, indent, spacing and
-/// paragraph alignment.
-pub(super) fn bar(ui: &mut egui::Ui, styled: &mut Styled) {
+/// paragraph alignment. `height_mm` is the note's own text height, which text with no size takes.
+pub(super) fn bar(ui: &mut egui::Ui, styled: &mut Styled, height_mm: f64) {
     ui.horizontal_wrapped(|ui| {
         let toggles = [
             (Toggle::Bold, "ui.drawing_note.format.bold_mark", "ui.drawing_note.format.bold", "drawing:note:format:bold"),
@@ -371,9 +465,10 @@ pub(super) fn bar(ui: &mut egui::Ui, styled: &mut Styled) {
             toggle_button(ui, styled, toggle, solidcraft_ui_text::tr_by_id(mark), solidcraft_ui_text::tr_by_id(name), target);
         }
         ui.separator();
-        // Size: the shared height, the drawing's own when none is set; a mixed selection says so.
+        // Size: the shared height, the note's own when none is set; a mixed selection says so. Default takes
+        // a set height away.
         let shared = styled.size();
-        let mut size = shared.flatten().unwrap_or(BOX_TEXT_MM);
+        let mut size = shared.flatten().unwrap_or(height_mm);
         let combo = ui_kit::ValueCombo::new("drawing:note:format:size", &SIZES_MM)
             .range(SIZE_RANGE_MM)
             .suffix(" mm")
@@ -386,9 +481,16 @@ pub(super) fn bar(ui: &mut egui::Ui, styled: &mut Styled) {
         if shared.is_none() {
             ui_kit::text(ui, tr!("ui.drawing_note.format.mixed"), ui_kit::Text::Note("drawing_note_format_mixed"));
         }
+        let default = ui_kit::button(ui, tr!("ui.drawing_note.format.size_default"), Button::Small);
+        crate::scenario::publish_rect("drawing:note:format:size_default", default.rect);
+        if default.clicked() {
+            styled.set_size(None);
+        }
         // Colour: the shared colour, black for the text's own; Default takes a set colour away.
-        let mut rgb = styled.colour().flatten().map_or([0, 0, 0], |Rgb(c)| c);
-        let picked = egui::color_picker::color_edit_button_srgb(ui, &mut rgb).backing_on_hover_text(tr!("ui.drawing_note.format.colour"));
+        let shared = styled.colour();
+        let mut rgb = shared.flatten().map_or([0, 0, 0], |Rgb(c)| c);
+        let mixed = shared.is_none().then(|| tr!("ui.drawing_note.format.mixed"));
+        let picked = ui_kit::mixed_color_field(ui, &mut rgb, None, mixed).backing_on_hover_text(tr!("ui.drawing_note.format.colour"));
         crate::scenario::publish_rect("drawing:note:format:colour", picked.rect);
         if picked.changed() {
             styled.set_colour(Some(Rgb(rgb)));

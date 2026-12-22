@@ -902,6 +902,10 @@ pub(crate) fn edit_in_place(app: &mut SolveApp, object: u64, at: egui::Pos2) -> 
         }
         (SheetText::Dimension(object), "ui.drawing_panel.dimension", text.to_owned())
     } else if let Some(note) = drawing.notes.by_id(object) {
+        // The box holds plain words: a note with styles keeps them in its window.
+        if !note.content.is_unstyled() {
+            return false;
+        }
         let text = note
             .content
             .joined()
