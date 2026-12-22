@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 use solidcraft_geom::revision::{self, RevisionRow, Tag};
 
+use super::cell_content;
 use super::image::{self, ImageFile, SheetImage};
 use super::table::{Kind, SheetTable};
 use super::view::{View, ViewKind};
@@ -228,6 +229,9 @@ impl NewerDrawing {
         plan.read(value, image::LOGOS, "title block logo", super::MAX_SHEETS * solidcraft_geom::title_block::MAX_CELLS, |logo: image::LogoCell| {
             [Some(logo.sheet), Some(logo.image)]
         })?;
+        plan.read(value, cell_content::FIELD, "title block cell", super::MAX_SHEETS * solidcraft_geom::title_block::MAX_CELLS, |cell: cell_content::SavedCell| {
+            [Some(cell.sheet), None]
+        })?;
         plan.read(value, "/revisions/rows", "revision row", revision::MAX_ROWS, |row: RevisionRow| [row.sheet, None])?;
         plan.read(value, "/revisions/issued", "issued revision", revision::MAX_ISSUED, |row: RevisionRow| [row.sheet, None])?;
         plan.read(value, "/revisions/tags", "revision tag", revision::MAX_ISSUED, |tag: Tag| {
@@ -398,6 +402,7 @@ fn editable_count(d: &Drawing, path: &str) -> usize {
         image::FILES => d.images.len(),
         image::PLACED => d.sheet_images.len(),
         image::LOGOS => d.logos().count(),
+        cell_content::FIELD => d.sheets.iter().map(|sheet| sheet.title_block_content.len()).sum(),
         "/revisions/rows" => d.revisions.rows().len(),
         "/revisions/issued" => d.revisions.issued().len(),
         "/revisions/tags" => d.revisions.tags().len(),

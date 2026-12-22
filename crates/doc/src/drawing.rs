@@ -76,6 +76,7 @@ use crate::{DocError, Metadata, Result, expr};
 pub mod auto_marks;
 pub mod balloon;
 pub mod by_id;
+pub mod cell_content;
 pub mod centre_circle;
 pub mod centre_line;
 pub mod centre_mark;
@@ -120,6 +121,7 @@ use centre_line::CentreLine;
 use centre_mark::CentreMark;
 use dimension::Dimension;
 use image::{ImageFile, SheetImage};
+use rich_content::RichContent;
 use length_format::LengthFormat;
 use note::{Anchor, Note};
 use symbol::{PlacedSymbol, Symbol};
@@ -332,6 +334,8 @@ const RECORD_FIELDS: &[&str] = &[
     "image_files",
     "placed_images",
     "logo_cells",
+    // Where styled title block cells are kept beside their sheets (`cell_content::set_aside`).
+    "title_block_content",
 ];
 
 /// A design the drawing draws: the design the drawing is in (no `path`), or another design file.
@@ -386,6 +390,10 @@ pub struct Sheet {
     /// worked out, so it can be shown beside it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub title_block_overrides: BTreeMap<String, String>,
+    /// Content with styles or fields shown in place of a cell's value, as the text above is: a cell is
+    /// in one of the two ([`Sheet::type_over`]). A file keeps it beside the sheets ([`cell_content`]).
+    #[serde(default, skip_serializing_if = "cell_content::none")]
+    pub title_block_content: BTreeMap<String, RichContent>,
     /// The resolution its pictures (its shaded views) are rendered at, in dots per inch.
     #[serde(default = "default_dpi")]
     pub dpi: f64,
@@ -462,8 +470,11 @@ impl Sheet {
     /// has a text cell of that name; answers the cells whose typed text is dropped.
     pub fn set_title_block(&mut self, block: Option<TitleBlock>) -> Vec<String> {
         let kept = |name: &String| fields::overridable(block.as_ref(), name);
-        let lost = self.title_block_overrides.keys().filter(|name| !kept(name)).cloned().collect();
+        let typed = self.title_block_overrides.keys().chain(self.title_block_content.keys());
+        let mut lost: Vec<String> = typed.filter(|name| !kept(name)).cloned().collect();
+        lost.sort();
         self.title_block_overrides.retain(|name, _| kept(name));
+        self.title_block_content.retain(|name, _| kept(name));
         self.title_block = block;
         lost
     }
@@ -584,6 +595,7 @@ impl Drawing {
             border,
             title_block: None,
             title_block_overrides: BTreeMap::new(),
+            title_block_content: BTreeMap::new(),
             dpi: DEFAULT_DPI,
             scale: None,
             documents: None,
@@ -804,9 +816,11 @@ impl Drawing {
 
     fn decode_record(mut v: Value) -> Result<Drawing> {
         image::take_back(&mut v);
+        let styled = cell_content::take(&mut v)?;
         sketch::check_raw(&v).map_err(damaged)?;
         fill::check_raw(&v).map_err(damaged)?;
-        let d: Drawing = serde_json::from_value(v).map_err(damaged)?;
+        let mut d: Drawing = serde_json::from_value(v).map_err(damaged)?;
+        styled.put_back(&mut d);
         Self::finish_decode(d)
     }
 
@@ -885,6 +899,7 @@ impl Drawing {
     fn saved_record(&self) -> Result<newer::SavedValue<'_>> {
         let mut value = serde_json::to_value(self).map_err(|e| DocError::Invalid(format!("drawing not saved: {e}")))?;
         image::set_aside(&mut value);
+        cell_content::set_aside(&mut value);
         match &self.newer_file {
             Some(file) => file.saved_record(value),
             None => Ok(newer::SavedValue::Value(value)),
@@ -1183,6 +1198,7 @@ impl Drawing {
         }
         let texts = sheet.title_block_overrides.values().map(String::as_str);
         solidcraft_geom::cell::check_text(texts).map_err(|e| DocError::Invalid(e.to_string()))?;
+        sheet.check_content()?;
         require((MIN_DPI..=MAX_DPI).contains(&sheet.dpi), || format!("its pictures are {MIN_DPI} to {MAX_DPI} dpi"))?;
         match sheet.documents {
             Some(SheetComponent { source, .. }) => {
@@ -1479,6 +1495,8 @@ struct DrawingWire<'a> {
     placed_images: Option<&'a serde_json::value::RawValue>,
     #[serde(borrow, default, deserialize_with = "deserialize_present_raw")]
     logo_cells: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow, default, deserialize_with = "deserialize_present_raw")]
+    title_block_content: Option<&'a serde_json::value::RawValue>,
 }
 
 impl DrawingWire<'_> {
@@ -1525,6 +1543,7 @@ impl DrawingWire<'_> {
             load_warnings: Vec::new(),
         };
         image::take_back_typed(&mut d, self.images, self.sheet_images, self.image_files, self.placed_images, self.logo_cells).map_err(damaged)?;
+        cell_content::Taken::from_raw(self.title_block_content)?.put_back(&mut d);
         Ok(d)
     }
 }

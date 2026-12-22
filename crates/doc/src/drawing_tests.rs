@@ -45,6 +45,7 @@ pub(crate) fn plate() -> Drawing {
         border: Some(own_border()),
         title_block: None,
         title_block_overrides: BTreeMap::new(),
+        title_block_content: Default::default(),
         dpi: 600.0,
         documents: Some(SheetComponent { source: plate_id, component: 0 }),
         excluded: Excluded { count: false, print: true },
