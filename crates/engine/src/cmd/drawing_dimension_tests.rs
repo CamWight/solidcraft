@@ -1549,6 +1549,69 @@ fn an_aligned_sets_numbers_stay_when_its_points_are_edited() {
     }
 }
 
+/// Points added to an aligned set and taken out of it at random, in any order and both at once, change
+/// no other member's number (#33833): each reads its distance along the line the set was placed with,
+/// whichever target is last now. Undo gives the numbers before back.
+#[test]
+fn points_added_and_removed_in_any_order_leave_an_aligned_sets_other_numbers() {
+    let places = [(20.0, 10.0), (50.0, 10.0), (10.0, 6.0), (30.0, 22.0), (40.0, 12.0), (60.0, 24.0), (70.0, 25.0), (72.0, 5.0)];
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    for (x, z) in places {
+        run(&mut s, "solid.cylinder", json!({"radius": 2, "height": 42, "base": [x, -1, z], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    }
+    let (mut s, view) = drawn_from_the_front(s);
+    let holes = places.map(|(x, z)| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, z], 2.0)}}));
+    // Aligned from the corner (0, 0) to the last of its first two targets, the hole at (50, 10).
+    let length = cad_geom::det::hypot(50.0, 10.0);
+    let expected = |targets: &[usize]| {
+        let mut all: Vec<String> = targets.iter().map(|at| places[*at]).map(|(x, z)| format!("{:.2}", (x * 50.0 + z * 10.0) / length)).collect();
+        all.sort();
+        all
+    };
+    let mut seed = 33833u64;
+    let mut next = |below: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % below
+    };
+    for kind in ["ordinate", "baseline"] {
+        let mut targets = vec![0, 1];
+        let id = add(&mut s, view, json!({(kind): {"origin": [0, 0, 0], "targets": [holes[0], holes[1]]}}))["dimension"].clone();
+        let read = |s: &mut Session| {
+            let reply = run(s, INSPECT, json!({"dimension": id}));
+            let mut texts: Vec<String> = reply["members"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_owned()).collect();
+            texts.sort();
+            texts
+        };
+        assert_eq!(read(&mut s), expected(&targets), "{kind}: as placed");
+        for turn in 0..40 {
+            let before = targets.clone();
+            let mut set = json!({});
+            if targets.len() > 2 && next(2) == 0 {
+                let at = next(targets.len());
+                targets.remove(at);
+                set["remove"] = json!([at]);
+            }
+            let spare: Vec<usize> = (0..places.len()).filter(|at| !before.contains(at)).collect();
+            if !spare.is_empty() && (set.get("remove").is_none() || next(2) == 0) {
+                let one = spare[next(spare.len())];
+                targets.push(one);
+                set["add"] = json!([holes[one]]);
+            }
+            if targets == before {
+                continue;
+            }
+            edit(&mut s, &id, json!({"targets": set}));
+            assert_eq!(read(&mut s), expected(&targets), "{kind}, turn {turn}: {before:?} became {targets:?}");
+            if next(4) == 0 {
+                run(&mut s, "edit.undo", json!({}));
+                assert_eq!(read(&mut s), expected(&before), "{kind}, turn {turn}: undone to {before:?}");
+                targets = before;
+            }
+        }
+    }
+}
+
 /// A set on a detail view takes no point outside the detail (#33833), as a linear dimension takes none: not
 /// when it is placed, nor by an edit that adds a target or moves the origin. On the parent view the same
 /// points are fine. A set placed already stays when the detail is made smaller, and takes other edits.
