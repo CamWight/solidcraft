@@ -220,3 +220,17 @@ fn a_styled_notes_fields_are_read_run_by_run() {
     assert_eq!(note_contents(&plain), vec![plain.content.joined()]);
     assert_eq!(note_text(&plain, vec!["ROUND\nedge".into()]), Rich::plain("ROUND\nedge"));
 }
+
+/// A paragraph lined up on the right in a wrapped, left-aligned note ends at the box's right side, and the
+/// box is as wide as the wrap (#27221).
+#[test]
+fn a_paragraph_lined_up_on_the_right_ends_at_the_boxs_right() {
+    let mut rich = one_paragraph(vec![("ab", RunStyle { italic: true, ..RunStyle::default() })]);
+    rich.paragraphs[0].align = Some(solidcraft_sketch::TextAlign::Right);
+    let n = note([100.0, 80.0], None, Some(60.0), Some(HAlign::Left));
+    let set = text_box(&n, &rich, &fonts()).unwrap();
+    assert!((set.size().x - 60.0).abs() < 1e-6 && (set.min.x - 100.0).abs() < 1e-6, "{set:?}");
+    let on = note_group_rich(&n, &rich, &[], LINE_MM, EndStyle::default(), &fonts());
+    let run = runs(&on.group)[0];
+    assert!(run.origin.x > 150.0 && run.origin.x + run.reach() < 160.0 + 1e-6, "{:?} {}", run.origin, run.reach());
+}

@@ -5,6 +5,7 @@ use cad_geom::det::{DetMath, hypot};
 use std::path::PathBuf;
 
 use cad_values::Vec2;
+use solidcraft_geom::Vec2Geom as _;
 use solidcraft_geom::cell::{Part, Source};
 use solidcraft_geom::paper::text::{Font, TextRun};
 
@@ -333,6 +334,128 @@ fn a_lettered_list_counts_in_letters() {
     assert!(saved.contains("\"list\":\"letter\""), "{saved}");
 }
 
+/// `text` with its characters in `red` coloured, which changes no letter's shape or size.
+fn coloured_in(text: &str, red: impl Fn(usize) -> bool) -> Rich<String> {
+    let runs = text.chars().enumerate().map(|(i, ch)| run(&ch.to_string(), if red(i) { coloured(RED) } else { RunStyle::default() }));
+    Rich { paragraphs: vec![paragraph(runs.collect())] }
+}
+
+/// What differs between a line set plain and the same line with some of it coloured: nothing, when each
+/// letter has the same shape at the same place.
+fn moved(text: &str, red: impl Fn(usize) -> bool) -> Option<String> {
+    let base = TextStyle::default();
+    let plain = glyphs(&paper_lines_in(&repo_fonts(), text, None, "", 5.0, None, &base).unwrap().set(AT, ANGLE).unwrap()?.0);
+    let mut styled = glyphs(&rich_set(&coloured_in(text, red), None, None, &base).runs);
+    if plain.len() != styled.len() {
+        return Some(format!("{text:?}: {} glyphs, {} when coloured", plain.len(), styled.len()));
+    }
+    for (font, id, at) in plain {
+        let found = styled.iter().position(|(f, i, p)| (*f, *i) == (font, id) && p.dist(at) < 1e-6);
+        let Some(found) = found else { return Some(format!("{text:?}: glyph {id} at {at:?} is not there when coloured")) };
+        styled.swap_remove(found);
+    }
+    None
+}
+
+/// Colouring part of a line moves nothing and changes no letter, whichever way it reads: a word, one
+/// letter of a joined Arabic word, a mark's letter, a number and punctuation in right-to-left text.
+#[test]
+fn colouring_part_of_a_line_moves_nothing() {
+    let shalom = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    let salaam = "\u{633}\u{644}\u{645} \u{643}\u{62a}\u{628} 12.5 (\u{628}\u{62a})";
+    let lines = [
+        "Break all edges".to_string(),
+        format!("{shalom} abc {shalom}"),
+        format!("Plan {shalom}, 12 {shalom}."),
+        salaam.to_string(),
+        format!("M10 {salaam} THRU"),
+        "\u{5e9}\u{5c1}\u{5b8}\u{5dc}\u{5d5}\u{5b9}\u{5dd}".to_string(),
+    ];
+    for line in &lines {
+        let count = line.chars().count();
+        for red in 0..count {
+            assert_eq!(moved(line, |i| i == red), None, "letter {red}");
+            assert_eq!(moved(line, |i| i >= red), None, "from letter {red}");
+        }
+    }
+}
+
+/// Words of an Arabic line stand from right to left when one of them is bold, as they do when none is.
+#[test]
+fn a_bold_word_keeps_its_place_in_a_right_to_left_line() {
+    let (first, second, third) = ("\u{5d0}\u{5d0} ", "\u{5d1}\u{5d1}", " \u{5d2}\u{5d2}");
+    let red = coloured(RED);
+    let rich = Rich { paragraphs: vec![paragraph(vec![run(first, RunStyle::default()), run(second, red), run(third, RunStyle::default())])] };
+    let set = rich_set(&rich, None, None, &TextStyle::default());
+    let along = |ch: char| {
+        let run = set.runs.iter().find(|r| r.text.contains(ch)).unwrap();
+        dot(run.origin - AT, Vec2::new(ANGLE.det_cos(), ANGLE.det_sin()))
+    };
+    assert!(along('\u{5d2}') < along('\u{5d1}') && along('\u{5d1}') < along('\u{5d0}'), "the first word at the right");
+    let drawn: String = set.runs.iter().filter(|r| r.ink == Some(RED)).map(|r| r.text.as_str()).collect();
+    assert_eq!(drawn, second);
+}
+
+/// A letter is in one style: a mark given another colour takes its letter's, and so does the consonant a
+/// virama binds to the one before it.
+#[test]
+fn a_letter_with_its_marks_is_in_one_style() {
+    use crate::rich_text::one_letter;
+    assert!(one_letter(Some('\u{5e9}'), '\u{5c1}'), "a Hebrew point");
+    assert!(one_letter(Some('\u{915}'), '\u{93f}'), "a vowel sign");
+    assert!(one_letter(Some('\u{915}'), '\u{94d}') && one_letter(Some('\u{94d}'), '\u{937}'), "a conjunct");
+    assert!(!one_letter(Some('\u{915}'), '\u{937}') && !one_letter(None, '\u{94d}') && !one_letter(Some('\u{94d}'), ' '));
+    let set = rich_set(&coloured_in("\u{5e9}\u{5c1}\u{5dc}", |i| i == 1), None, None, &TextStyle::default());
+    assert!(set.runs.iter().all(|r| r.ink.is_none()), "{:?}", set.runs);
+}
+
+/// A paragraph with its own alignment lines up in the text's box, as wide as its wrap or as its widest
+/// line; with no paragraph set another way, every line starts where it did.
+#[test]
+fn a_paragraphs_own_alignment_lines_up_in_the_box() {
+    let aligned = |text: &str, align| Paragraph { align, ..paragraph(vec![run(text, coloured(RED))]) };
+    let starts = |base: TextAlign, wrap: Option<f64>| {
+        let rich = Rich {
+            paragraphs: vec![aligned("a much wider line", None), aligned("ab", Some(TextAlign::Center)), aligned("cd", Some(TextAlign::Right))],
+        };
+        let lines = rich_lines(&rich, None, wrap, &TextStyle { align: base, ..TextStyle::default() });
+        let set = lines.set(Vec2::ZERO, 0.0).unwrap().unwrap();
+        let at = |text: &str| set.runs.iter().find(|r| r.text.starts_with(text)).unwrap().origin.x;
+        ([at("a much"), at("ab"), at("cd")], lines.lines.iter().map(|(_, w)| *w).collect::<Vec<_>>(), lines.span.unwrap())
+    };
+    for (base, wrap) in [(TextAlign::Left, None), (TextAlign::Left, Some(120.0)), (TextAlign::Center, Some(120.0)), (TextAlign::Right, None)] {
+        let (at, widths, (left, right)) = starts(base, wrap);
+        let width = wrap.unwrap_or(widths[0]);
+        assert!((right - left - width).abs() < 1e-9, "{base:?} {wrap:?}");
+        let anchor = match base {
+            TextAlign::Left => left,
+            TextAlign::Center => (left + right) / 2.0,
+            TextAlign::Right => right,
+        };
+        assert!(anchor.abs() < 1e-9, "the box stands at the text's anchor: {anchor}");
+        assert!((at[1] + widths[1] / 2.0 - (left + right) / 2.0).abs() < 1e-9, "centred in the box");
+        assert!((at[2] + widths[2] - right).abs() < 1e-9, "at the box's right");
+    }
+    let same = Rich { paragraphs: vec![aligned("wide line", None), aligned("ab", None)] };
+    assert_eq!(rich_lines(&same, None, Some(120.0), &TextStyle::default()).span, None);
+}
+
+/// A right-to-left list has its markers at the right, its text to their left, and lines up on the right
+/// unless it is given an alignment.
+#[test]
+fn a_right_to_left_list_has_its_markers_at_the_right() {
+    let item = |text: &str| Paragraph { list: List::Number, ..paragraph(vec![run(text, coloured(RED))]) };
+    let rich = Rich { paragraphs: vec![item("\u{5d0}\u{5d0}\u{5d0}"), item("\u{5d1}")] };
+    let lines = rich_lines(&rich, None, None, &TextStyle::default());
+    let set = lines.set(Vec2::ZERO, 0.0).unwrap().unwrap();
+    let run = |text: &str| set.runs.iter().find(|r| r.text == text).unwrap();
+    let end = |r: &TextRun| r.origin.x + r.reach();
+    for (marker, text) in [("1.", "\u{5d0}\u{5d0}\u{5d0}"), ("2.", "\u{5d1}")] {
+        assert!(end(run(text)) < run(marker).origin.x, "{marker} is right of its text");
+        assert!((end(run(marker)) - lines.span.unwrap().1).abs() < 0.5, "{marker} at the right of the box");
+    }
+}
+
 /// Random runs and styles: each is set or refused with a message, never a panic.
 #[test]
 fn hostile_rich_text_is_set_or_refused() {
@@ -409,6 +532,13 @@ mod random {
                 let drawn: String = set.runs.iter().filter(|r| r.ink.is_some()).map(|r| letters(&r.text)).collect();
                 prop_assert_eq!(drawn, red(&rich));
             }
+        }
+
+        /// Whatever a line says, in Latin, Hebrew, Arabic, digits and punctuation, colouring any part of it
+        /// moves no letter and changes none. (A lam and an alef make one letter together, so no text has both.)
+        #[test]
+        fn colouring_moves_nothing(line in "[a-c \u{5d0}-\u{5d3}\u{628}\u{62a}\u{633}\u{645}0-9().,/-]{1,18}", red in any::<u32>()) {
+            prop_assert_eq!(moved(&line, |i| red >> (i % 32) & 1 == 1), None);
         }
     }
 }

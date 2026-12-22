@@ -57,7 +57,7 @@ use crate::fonts::{
     DEFAULT_FONT_FAMILY, FontData, check_family, drawing_symbols, face_at, face_family, find_style_in, font_data, font_dirs, normalize,
 };
 use crate::model::{Result, SketchError};
-use crate::text::{LaidLine, MAX_TEXT_CHARS, MixedLineError, Run, SLANT_DEG, TextMetrics, TextStyle, check_height, check_spacing};
+use crate::text::{Beside, LaidLine, MAX_TEXT_CHARS, MixedLineError, Run, SLANT_DEG, TextMetrics, TextStyle, check_height, check_spacing};
 
 /// Most characters in one text on paper: as many as a note's or a cell's text holds
 /// ([`solidcraft_geom::cell::MAX_TEXT_BYTES`], at least a byte each), so any text a sheet keeps is set.
@@ -637,6 +637,22 @@ pub(crate) fn measure(
     style: &TextStyle,
     wait: bool,
 ) -> Result<PaperLines> {
+    measure_beside(dirs, text, family, language, height, wrap, style, wait, &Beside::default())
+}
+
+/// [`measure`] for a piece of a longer line, with what stands beside it there.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn measure_beside(
+    dirs: &[PathBuf],
+    text: &str,
+    family: Option<&str>,
+    language: &str,
+    height: f64,
+    wrap: Option<f64>,
+    style: &TextStyle,
+    wait: bool,
+    beside: &Beside,
+) -> Result<PaperLines> {
     if text.chars().count() > MAX_PAPER_TEXT_CHARS {
         return Err(SketchError::Invalid(format!("a text on paper is at most {MAX_PAPER_TEXT_CHARS} characters")));
     }
@@ -649,13 +665,19 @@ pub(crate) fn measure(
         return Err(SketchError::Invalid("a width to wrap text to must be finite".into()));
     }
     let (data, font, family) = paper_face(dirs, family, style.bold, style.italic)?;
-    let metrics = TextMetrics::new(&data, style)?;
+    let mut metrics = TextMetrics::new(&data, style)?;
+    metrics.beside = beside.clone();
     let (k, pitch) = (metrics.scale(height)?, metrics.line_pitch(height)?);
     // The fonts this text falls back to, and which sets each character its own font lacks.
-    let lacking: BTreeSet<char> = text.split('\n').flat_map(|line| metrics.missing(line)).collect();
-    let (others, found) = fallback_faces(dirs, language, text, &lacking, style, wait)?;
+    // A piece of a longer line is set in the fonts that line is, so what is beside it counts too.
+    let whole = beside.round(text);
+    let lacking: BTreeSet<char> = whole.split('\n').flat_map(|line| metrics.missing(line)).collect();
+    let (others, found) = fallback_faces(dirs, language, &whole, &lacking, style, wait)?;
     let mut faces = vec![&metrics];
-    let other_metrics = others.iter().map(|(data, _)| TextMetrics::new(data, style)).collect::<Result<Vec<_>>>()?;
+    let mut other_metrics = others.iter().map(|(data, _)| TextMetrics::new(data, style)).collect::<Result<Vec<_>>>()?;
+    for metrics in &mut other_metrics {
+        metrics.beside = beside.clone();
+    }
     faces.extend(&other_metrics);
     let mut records: Vec<Font> = std::iter::once(font).chain(others.iter().map(|(_, font)| font.clone())).collect();
     // Every font takes the same em size.
@@ -663,7 +685,7 @@ pub(crate) fn measure(
     let scales: Vec<f64> = records.iter().map(|font| k * own_em / f64::from(font.units_per_em)).collect();
     let lang = (!language.is_empty()).then_some(language);
     let lay = |line: &str| {
-        if metrics.missing(line).is_empty() {
+        if metrics.missing(&beside.round(line)).is_empty() {
             Ok(metrics.laid_out_with_language(line, k, lang))
         } else {
             mixed_line(line, &faces, &found, &scales, language, &family, dirs.is_empty())
