@@ -530,7 +530,9 @@ impl Shared {
                     Some(event_loop) => state.handle_platform_output_with_event_loop(&window, event_loop, platform_output),
                     None => state.handle_platform_output(&window, platform_output),
                 }
+                let measured_from = Instant::now();
                 let clipped = self.ctx.tessellate(shapes, pixels_per_point);
+                let measured_tessellate = measured_from.elapsed().as_micros();
                 let mut screenshots = Vec::new();
                 viewport.actions.retain(|action| match action {
                     egui_winit::ActionRequested::Screenshot(callback) => {
@@ -539,7 +541,20 @@ impl Shared {
                     }
                     _ => true,
                 });
-                self.painter.paint_and_update_textures(id, pixels_per_point, clear, &clipped, &mut viewport.pending_delta, screenshots, &window);
+                let measured_paint_from = Instant::now();
+                let measured_wait =
+                    self.painter.paint_and_update_textures(id, pixels_per_point, clear, &clipped, &mut viewport.pending_delta, screenshots, &window);
+                if event_loop.is_some() {
+                    let vertices: usize = clipped
+                        .iter()
+                        .map(|job| match &job.primitive {
+                            egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.len(),
+                            egui::epaint::Primitive::Callback(_) => 0,
+                        })
+                        .sum();
+                    let paint = measured_paint_from.elapsed().as_micros();
+                    MEASURED.set((measured_tessellate, paint, (f64::from(measured_wait) * 1e6) as u128, vertices));
+                }
                 if std::mem::take(&mut viewport.show_after_paint) {
                     let settings = if id == ViewportId::ROOT { self.shown_settings.take() } else { None };
                     if let Some(settings) = &settings {
@@ -856,6 +871,16 @@ impl Runner<'_> {
         };
         // No borrow is held here: immediate viewports shown by this pass take it.
         let root = id == ViewportId::ROOT;
+        let measured_from = Instant::now();
+        MEASURED.set((0, 0, 0, 0));
+        static ADAPTER: std::sync::Once = std::sync::Once::new();
+        if let Some(rs) = &render_state {
+            ADAPTER.call_once(|| {
+                let info = rs.adapter.get_info();
+                let line = format!("{:?} {:?} {} {} | {}", info.backend, info.device_type, info.driver, info.driver_info, info.name);
+                egui_wgpu::first_sheet_log("A", &line);
+            });
+        }
         if root {
             app.raw_input_hook(&ctx, &mut input);
         }
@@ -871,13 +896,22 @@ impl Runner<'_> {
         // The app answers a close with `ViewportCommand::CancelClose` in the same pass.
         let canceled = output.viewport_output.get(&ViewportId::ROOT).is_some_and(|root| root.commands.contains(&egui::ViewportCommand::CancelClose));
         let clear = if root { app.clear_color(&ctx.global_style().visuals) } else { [0.0; 4] };
+        let measured_interface = measured_from.elapsed().as_micros();
         self.shared.borrow_mut().finish(id, output, clear, Some(event_loop));
+        let (tessellate, paint, wait, vertices) = MEASURED.get();
+        let total = measured_from.elapsed().as_micros();
+        egui_wgpu::first_sheet_log("F", &format!("{} {total} {measured_interface} {tessellate} {paint} {wait} {vertices}", u8::from(root)));
         if close_requested && !canceled {
             event_loop.exit();
         } else if root {
             self.maybe_save();
         }
     }
+}
+
+thread_local! {
+    /// Measuring only (#32725), never merged: the last pass's tessellation, paint and wait, in us, and its vertices.
+    static MEASURED: std::cell::Cell<(u128, u128, u128, usize)> = const { std::cell::Cell::new((0, 0, 0, 0)) };
 }
 
 impl ApplicationHandler<UserEvent> for Runner<'_> {

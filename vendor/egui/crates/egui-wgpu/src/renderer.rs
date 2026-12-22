@@ -307,6 +307,7 @@ impl Renderer {
     ) -> Self {
         profiling::function_scope!();
 
+        let measured_from = std::time::Instant::now();
         let shader = wgpu::ShaderModuleDescriptor {
             label: Some("egui"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("egui.wgsl"))),
@@ -315,6 +316,7 @@ impl Renderer {
             profiling::scope!("create_shader_module");
             device.create_shader_module(shader)
         };
+        let measured_shader = measured_from.elapsed().as_micros();
 
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("egui_uniform_buffer"),
@@ -426,6 +428,7 @@ impl Renderer {
                 bias: wgpu::DepthBiasState::default(),
             });
 
+        let measured_pipeline_from = std::time::Instant::now();
         let pipeline = {
             profiling::scope!("create_render_pipeline");
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -492,12 +495,13 @@ impl Renderer {
         )
         };
 
+        let measured_pipeline = measured_pipeline_from.elapsed().as_micros();
         const VERTEX_BUFFER_START_CAPACITY: wgpu::BufferAddress =
             (core::mem::size_of::<Vertex>() * 1024) as _;
         const INDEX_BUFFER_START_CAPACITY: wgpu::BufferAddress =
             (core::mem::size_of::<u32>() * 1024 * 3) as _;
 
-        Self {
+        let made = Self {
             pipeline,
             vertex_buffer: SlicedBuffer {
                 buffer: create_vertex_buffer(device, VERTEX_BUFFER_START_CAPACITY),
@@ -521,7 +525,9 @@ impl Renderer {
             options,
             callback_resources: CallbackResources::default(),
             frame_compositor: None,
-        }
+        };
+        crate::first_sheet_log("R", &format!("{} {measured_shader} {measured_pipeline}", measured_from.elapsed().as_micros()));
+        made
     }
 
     /// Executes the egui renderer onto an existing wgpu renderpass.
