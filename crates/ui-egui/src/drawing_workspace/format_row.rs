@@ -127,19 +127,22 @@ pub(super) fn show(ui: &mut egui::Ui, styled: &mut Styled, own: (f64, TextAlign)
         }
         separator(ui);
         let mut rgb = styled.colour().flatten().map_or([0, 0, 0], |Rgb(c)| c);
-        let picked = egui::color_picker::color_edit_button_srgb(ui, &mut rgb).on_hover_text(tr!("ui.drawing_note.format.colour"));
+        let picked = egui::color_picker::color_edit_button_srgb(ui, &mut rgb).backing_on_hover_text(tr!("ui.drawing_note.format.colour"));
         crate::scenario::publish_target(&target("colour"), picked.rect);
         if picked.changed() {
             // Black is the text's own colour.
             styled.set_colour((rgb != [0, 0, 0]).then_some(Rgb(rgb)));
         }
         separator(ui);
-        let mut size = styled.size().flatten().unwrap_or(own.0);
+        // A selection of several sizes says so in place of one, as the note's bar does.
+        let shared = styled.size();
+        let mut size = shared.flatten().unwrap_or(own.0);
         let sized = ui_kit::ValueCombo::new("drawing:title_block:format:size", &SIZES_MM)
             .range(SIZE_RANGE_MM)
             .suffix(" mm")
             .width(84.0)
             .hover(tr!("ui.drawing_note.format.size"))
+            .mixed(shared.is_none().then(|| tr!("ui.drawing_note.format.mixed")))
             .show(ui, &mut size);
         if sized.changed() {
             styled.set_size((size != own.0).then_some(size));
