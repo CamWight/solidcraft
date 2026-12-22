@@ -3365,6 +3365,43 @@ fn center_line_on_a_cylinder_outline_places_its_axis() {
     }
 }
 
+/// A click that would draw a centre line its view already has places nothing and says so (#32740):
+/// either outline of a rod whose axis has its line, and the same two edges picked the other way
+/// round. Before, each click put one more line on top. With the line undone, the click places it.
+#[test]
+fn center_line_tool_does_not_repeat_a_line_its_view_has() {
+    let already = || Some(tr!("ui.drawing_centre_line_tool.already"));
+    let mut h = rod_dimensioning();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.centre_line"));
+    h.frames(4);
+    click_paper(&mut h, 140.0, 183.0);
+    assert_eq!(centre_records(&h), (0, 1, 0), "{:?}", status(&h));
+    let undo = h.app.session.undo.len();
+    for y in [183.0, 177.0] {
+        h.app.status = None;
+        h.frames(30);
+        click_paper(&mut h, 140.0, y);
+        assert_eq!(status(&h), already(), "the outline at {y}");
+        assert_eq!((centre_records(&h), h.app.session.undo.len()), ((0, 1, 0), undo), "the outline at {y}: nothing changes");
+    }
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(30);
+    click_paper(&mut h, 140.0, 177.0);
+    assert_eq!(centre_records(&h), (0, 1, 0), "with the line gone it is placed again: {:?}", status(&h));
+
+    let mut h = windowed_plate();
+    click_paper(&mut h, 150.0, 180.0);
+    click_paper(&mut h, 160.0, 180.0);
+    assert_eq!(centre_records(&h), (0, 1, 0), "{:?}", status(&h));
+    let undo = h.app.session.undo.len();
+    h.frames(30);
+    click_paper(&mut h, 160.0, 180.0);
+    click_paper(&mut h, 150.0, 180.0);
+    assert_eq!(status(&h), already(), "the window's sides, the other way round");
+    assert_eq!((centre_records(&h), h.app.session.undo.len()), ((0, 1, 0), undo), "nothing changes");
+    assert_eq!(crate::drawing_workspace::centre_line::picked(&h.app), 1, "the first edge waits for another");
+}
+
 /// A plate 100 × 80 × 20 mm in component Part, placed once, seen face on in a 1:2 front view centred
 /// at (140, 180) on A3, with a parts list, in the Drawing workspace: on paper the plate's bottom edge
 /// is y = 175 from x = 115 to 165. The harness and Part's occurrence.
