@@ -2082,16 +2082,19 @@ fn a_flipped_section_keeps_the_sections_and_auxiliary_views_made_from_it() {
 /// What is placed on a section stays on the same part of its picture when the section is flipped (#32740),
 /// which mirrors the picture: every dimension reads the same number from the same side of the model, its
 /// text where it was beside it, and a balloon, its tip and a frame's leader end go with what they point
-/// at, on a view turned on its sheet too and on a detail of the section. On a slanted cut, whose picture
-/// isn't mirrored about an axis, a level dimension measures along a direction of its own. A second flip
-/// gives every place back. Lines, ends and places are taken at random.
+/// at, on a view turned on its sheet too, on a detail of the section and on a section cut from it. So do
+/// chain, baseline and ordinate sets, but for the signs of a level or upright ordinate set, which grow
+/// rightward or up on its view as before. On a slanted cut, whose picture isn't mirrored about an axis, a
+/// level dimension measures along a direction of its own. A second flip gives every place back. Lines, ends
+/// and places are taken at random.
 #[test]
 fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
     use crate::drawing::balloon::Balloon;
     use crate::drawing::centre_mark::CentreMark;
-    use crate::drawing::dimension::{Dimension, LinearDirection, ModelFace, ModelPoint, Reading, TextPlace};
+    use crate::drawing::dimension::{Dimension, LinearDirection, ModelFace, ModelPoint, Reading, SetKind, TextPlace};
     use crate::drawing::gdt::{Controls, DatumFeature};
     use crate::drawing::line_maths::LineCoords;
+    use crate::drawing::measure;
     let mut seed = 32740u64;
     let mut next = |size: f64| {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -2119,23 +2122,38 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
         let boundary = DetailBoundary::Circle { centre: [12.0, 4.0], radius: 3.0 };
         let detail =
             add(&mut d, &mut id_source, ViewKind::Detail { parent: cut, boundary, border: false }, ViewPlace::At([60.0, 60.0]), scaled("2:1"));
+        let across = CuttingLine::new(SectionKind::Full, vec![[next(20.0), -20.0].into(), [next(20.0), 30.0].into()], ArrowSide::Left).unwrap();
+        let below =
+            add(&mut d, &mut id_source, ViewKind::Section { parent: cut, line: across }, ViewPlace::At([200.0, 60.0]), ViewOverrides::default());
         if turn % 2 == 1 {
             view_mut(&mut d, cut).rotation = kept_turn(next(180.0));
         }
         let ways = [LinearDirection::Horizontal, LinearDirection::Vertical, LinearDirection::Along(Vec2::new(next(1.0) + 1.5, next(3.0)))];
         let mut dimensions = Vec::new();
-        for view in [cut, detail] {
-            for way in ways {
+        let corner: ModelPoint = serde_json::from_value(json!({"body": "Plate", "origin_feature": 7, "edges": ["F1:top"]})).unwrap();
+        for view in [cut, detail, below] {
+            let basis = d.resolve_view(view).unwrap().basis;
+            for (at, direction) in ways.into_iter().flat_map(|way| [0, 1, 2, 3].map(|at| (at, way))) {
                 let id = d.allocate_id(&mut id_source).unwrap();
-                let corner: ModelPoint = serde_json::from_value(json!({"body": "Plate", "origin_feature": 7, "edges": ["F1:top"]})).unwrap();
-                let kind = DimensionKind::Linear { a: corner.clone(), b: corner, direction: way, reading: Reading::Projected };
-                let (ends, text) = ([next(40.0), next(40.0), next(40.0), next(40.0)], TextPlace::At([next(60.0), next(60.0)]));
+                // Its points on the view's plane, in order along its line: a baseline set's origin is
+                // before its targets, an ordinate set's is among them.
+                let mut points = [(); 4].map(|()| Vec2::new(next(40.0), next(40.0)));
+                let along = measure::axis(direction, Vec2::X).unwrap();
+                points.sort_by(|a, b| a.dot(along).total_cmp(&b.dot(along)));
+                let [first, second, third, last] = points;
+                let (origin, targets) = (corner.clone(), vec![corner.clone(); 3]);
+                let (kind, points) = match at {
+                    0 => (DimensionKind::Linear { a: origin, b: corner.clone(), direction, reading: Reading::Projected }, vec![third, first]),
+                    1 => (DimensionKind::Chain { points: vec![corner.clone(); 4], direction }, points.to_vec()),
+                    2 => (DimensionKind::Baseline { origin, targets, direction }, vec![first, last, second, third]),
+                    _ => (DimensionKind::Ordinate { origin, targets, direction }, vec![second, last, first, third]),
+                };
                 d.add_dimensions([Arc::new(Dimension {
                     id,
                     view,
                     kind,
                     offset_mm: next(20.0),
-                    text,
+                    text: TextPlace::At([next(60.0), next(60.0)]),
                     decimals: 2,
                     override_text: None,
                     tolerance: None,
@@ -2149,56 +2167,62 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
                     second_end: None,
                     extension_from_point: false,
                 })]);
-                // Its two model points, on the section's plane.
-                let basis = d.resolve_view(view).unwrap().basis;
-                let [x0, y0, x1, y1] = ends;
-                dimensions.push((id, basis.to_world(Vec2::new(x0, y0)), basis.to_world(Vec2::new(x1, y1))));
+                // Its model points, on the view's plane, and whether its numbers' signs are the view's.
+                let signs = at == 3 && !matches!(direction, LinearDirection::Along(_));
+                dimensions.push((id, signs, points.into_iter().map(|p| basis.to_world(p)).collect::<Vec<Vec3>>()));
             }
         }
-        let [balloon, datum] = [(); 2].map(|()| d.allocate_id(&mut id_source).unwrap());
         let mut place = || [next(60.0), next(60.0)];
-        d.balloons.add([Arc::new(Balloon {
-            id: balloon,
-            view: cut,
-            edge: edge("F1:top|F1:left"),
-            at: place(),
-            parts_list: None,
-            along: None,
-            tip: Some(place()),
-        })]);
-        let mark = d.allocate_id(&mut id_source).unwrap();
         let arms = [1.0, 2.0, 3.0, 4.0];
-        d.add_centre_marks([Arc::new(CentreMark {
-            id: mark,
-            view: cut,
-            edge: edge("F1:hole"),
-            overshoot_mm: 2.0,
-            end_overshoot_mm: Some(arms),
-            along: None,
-        })]);
-        let controls = Controls::Face { face: face.clone(), end: place() };
-        d.datum_features.add([Arc::new(DatumFeature { id: datum, view: cut, controls, at: place(), letters: "A".into() })]);
+        // A balloon, a datum feature on a face and an uneven centre mark on each view.
+        let placed = [cut, detail, below].map(|view| {
+            let [balloon, datum, mark] = [(); 3].map(|()| d.allocate_id(&mut id_source).unwrap());
+            d.balloons.add([Arc::new(Balloon {
+                id: balloon,
+                view,
+                edge: edge("F1:top|F1:left"),
+                at: place(),
+                parts_list: None,
+                along: None,
+                tip: Some(place()),
+            })]);
+            let controls = Controls::Face { face: face.clone(), end: place() };
+            d.datum_features.add([Arc::new(DatumFeature { id: datum, view, controls, at: place(), letters: "A".into() })]);
+            let end_overshoot_mm = Some(arms);
+            d.add_centre_marks([Arc::new(CentreMark { id: mark, view, edge: edge("F1:hole"), overshoot_mm: 2.0, end_overshoot_mm, along: None })]);
+            (view, balloon, datum, mark)
+        });
+        let [(_, balloon, ..), ..] = placed;
         // What each says about the model: numbers, then places and directions in the design's frame.
         let said = |d: &Drawing| -> (Vec<f64>, Vec<Vec3>) {
             let (mut numbers, mut places) = (Vec::new(), Vec::new());
-            for (id, a, b) in &dimensions {
+            for (id, signs, points) in &dimensions {
                 let dimension = d.dimension(*id).unwrap();
                 let basis = d.resolve_view(dimension.view).unwrap().basis;
                 let way = dimension.kind.direction().unwrap();
-                numbers.push(crate::drawing::measure::linear(&basis, *a, *b, way, Reading::Projected).unwrap().value);
-                let line = LineCoords::forward(way, basis.dir_to_local(*b - *a)).unwrap();
+                let (first, rest) = points.split_first().unwrap();
+                let members = match dimension.kind {
+                    DimensionKind::Chain { .. } => measure::chain(&basis, points, way).unwrap().members,
+                    DimensionKind::Baseline { .. } => measure::from_origin(&basis, *first, rest, way, SetKind::Baseline).unwrap().members,
+                    DimensionKind::Ordinate { .. } => measure::from_origin(&basis, *first, rest, way, SetKind::Ordinate).unwrap().members,
+                    _ => vec![measure::linear(&basis, *first, rest[0], way, Reading::Projected).unwrap()],
+                };
+                numbers.extend(members.iter().map(|member| if *signs { member.value.abs() } else { member.value }));
+                let line = LineCoords::forward(way, Vec2::X).unwrap();
                 places.push(basis.dir_to_world(line.normal * dimension.offset_mm));
                 let TextPlace::At(at) = dimension.text else { panic!("a placed text") };
                 places.push(basis.dir_to_world(at.into()));
             }
-            let drawn = d.resolve_view(cut).unwrap().drawn();
-            let (balloon, datum) = (d.balloons.by_id(balloon).unwrap(), d.datum_features.by_id(datum).unwrap());
-            let Controls::Face { end, .. } = datum.controls else { panic!("on a face") };
-            places.extend([balloon.at, balloon.tip.unwrap(), datum.at, end].map(|at| drawn.dir_to_world(at.into())));
+            for (view, balloon, datum, _) in placed {
+                let drawn = d.resolve_view(view).unwrap().drawn();
+                let (balloon, datum) = (d.balloons.by_id(balloon).unwrap(), d.datum_features.by_id(datum).unwrap());
+                let Controls::Face { end, .. } = datum.controls else { panic!("on a face") };
+                places.extend([balloon.at, balloon.tip.unwrap(), datum.at, end].map(|at| drawn.dir_to_world(at.into())));
+            }
             (numbers, places)
         };
         let same = |a: &(Vec<f64>, Vec<Vec3>), b: &(Vec<f64>, Vec<Vec3>)| {
-            a.0.iter().zip(&b.0).all(|(a, b)| (a - b).abs() < 1e-6) && a.1.iter().zip(&b.1).all(|(a, b)| near(*a, *b))
+            a.0.len() == b.0.len() && a.0.iter().zip(&b.0).all(|(a, b)| (a - b).abs() < 1e-6) && a.1.iter().zip(&b.1).all(|(a, b)| near(*a, *b))
         };
         let cut_along = |d: &mut Drawing, to: CuttingLine| {
             d.keeping_children(cut, |d| -> Result<()> {
@@ -2208,23 +2232,27 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
             })
             .unwrap();
         };
-        // The centre mark's arms, as the model directions they point along, and how far each runs.
-        let arms_of = |d: &Drawing| -> Vec<Vec3> {
-            let drawn = d.resolve_view(cut).unwrap().drawn();
-            let ends = d.centre_marks.iter().find(|one| one.id == mark).unwrap().ends();
+        let ends_of = |d: &Drawing, mark: u64| d.centre_marks.iter().find(|one| one.id == mark).unwrap().ends();
+        // A centre mark's arms, as the model directions they point along, and how far each runs.
+        let arms_of = |d: &Drawing, view: u64, mark: u64| -> Vec<Vec3> {
+            let drawn = d.resolve_view(view).unwrap().drawn();
+            let ends = ends_of(d, mark);
             let mut arms: Vec<Vec3> =
                 [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y].into_iter().zip(ends).map(|(way, end)| drawn.dir_to_world(way * end)).collect();
             arms.sort_by(|a, b| a.len().total_cmp(&b.len()));
             arms
         };
-        let pointed = arms_of(&d);
+        let pointed = placed.map(|(view, _, _, mark)| arms_of(&d, view, mark));
         let (before, tip) = (said(&d), d.balloons.by_id(balloon).unwrap().tip);
         cut_along(&mut d, line.flipped().unwrap());
         assert!(same(&said(&d), &before), "{a:?} to {b:?}: flipped: {before:?} became {:?}", said(&d));
         assert_ne!(d.balloons.by_id(balloon).unwrap().tip, tip, "{a:?} to {b:?}: the tip moved on the sheet");
         // On a view not turned, each arm of an uneven mark is as long as it was on its side of the circle.
-        if turn % 3 != 2 && turn % 2 == 0 {
-            assert!(arms_of(&d).iter().zip(&pointed).all(|(a, b)| near(*a, *b)), "{a:?} to {b:?}: {pointed:?} became {:?}", arms_of(&d));
+        for ((view, _, _, mark), pointed) in placed.into_iter().zip(&pointed) {
+            if turn % 3 != 2 && d.view(view).unwrap().rotation == 0.0 {
+                let now = arms_of(&d, view, mark);
+                assert!(now.iter().zip(pointed).all(|(a, b)| near(*a, *b)), "{a:?} to {b:?}: {pointed:?} became {now:?}");
+            }
         }
         if turn % 3 != 2 {
             let level = d.dimension(dimensions[0].0).unwrap().kind.direction();
@@ -2232,7 +2260,9 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
         }
         cut_along(&mut d, line.clone());
         assert!(same(&said(&d), &before), "{a:?} to {b:?}: flipped back");
-        assert_eq!(d.centre_marks.iter().find(|one| one.id == mark).unwrap().ends(), arms, "{a:?} to {b:?}: its arms too");
+        for (.., mark) in placed {
+            assert_eq!(ends_of(&d, mark), arms, "{a:?} to {b:?}: its arms too");
+        }
         // A line only slid shows the section the same way round: nothing on it moves.
         let slid =
             CuttingLine::new(SectionKind::Full, vec![Vec2::from(a) + Vec2::new(1.0, 2.0), Vec2::from(b) + Vec2::new(1.0, 2.0)], ArrowSide::Right);
