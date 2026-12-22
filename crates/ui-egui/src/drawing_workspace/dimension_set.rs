@@ -1,9 +1,11 @@
 //! The Drawing workspace's Ordinate and Baseline tools (#33833): a whole set of dimensions from one
 //! origin, placed in one go as one dimension. The first click picks the origin, each next one a
 //! target, on one view: the centre of a round edge, also seen edge-on, or the end of a straight edge
-//! nearest the click ([`drawing_picked_corner`]). A point picked again is refused, and so is a target
-//! past the engine's [`MAX_SET_TARGETS`], a line with no such point, a line of another view and any line
-//! of a view a set can't be placed on, a broken one: so the first click says why, not the last.
+//! nearest the click ([`drawing_picked_corner`]), or the point of a centre mark, a centre line or a pitch
+//! circle ([`set_point`]), picked over the model line under it as the Dimension tool picks it. A point
+//! picked again is refused, and so is a target past the engine's [`MAX_SET_TARGETS`], a line with no
+//! such point, a line of another view and any line of a view a set can't be placed on, a broken one: so
+//! the first click says why, not the last.
 //!
 //! From the first target on, the set follows the pointer as the placed one will be, laid out by
 //! `drawing.dimension.add` itself (the Dimension tool's [`laid_out`]): its line passes through the
@@ -29,7 +31,7 @@ use solidcraft_engine::geom::{Vec2Geom, paper::ObjectKind};
 use solidcraft_engine::sketch::{LinearAxis, linear_axis};
 use solidcraft_theme::Tokens;
 
-use super::dimension::{COMMAND, Preview, across, click_sets_way, laid_out, lock, lock_rows};
+use super::dimension::{COMMAND, Preview, across, centre_at, click_sets_way, hovered_centre, laid_out, lock, lock_rows, set_point};
 use super::edge_pick::{Of, Picked, RELAYOUT_PX, Shape, at_scale, hovered, paint_pick, pick};
 use super::{Tool, close_panel};
 use crate::{
@@ -58,7 +60,8 @@ pub(super) struct Draft {
     laid_out: usize,
 }
 
-/// A picked point: as `drawing.dimension.add` names a corner, and where the view draws it on the sheet.
+/// A picked point: as `drawing.dimension.add` names a corner or a centre annotation, and where the view
+/// draws it on the sheet.
 struct Point {
     corner: Value,
     at: Vec2,
@@ -278,13 +281,17 @@ pub(crate) fn place_preview(app: &mut SolveApp) -> bool {
 
 /// What a click at `point` on `sheet` picks for a set on view `of` (none: on whichever it lands): the
 /// view, its turn and the point. None on empty paper; an error, in words, on a line with no point to
-/// measure, of another view, or of a view that can't hold a set.
+/// measure, of another view, or of a view that can't hold a set. A centre annotation nearer than the
+/// model line there, or as near, is picked instead of it, unless Tab asked for the line ([`centre_at`]).
 fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Option<u64>) -> Option<Result<(u64, Turn, Point), String>> {
     let no_point = || tr!("ui.drawing_set_tool.no_point").to_owned();
-    let (view, picked) = match pick(app, sheet, point, band, true) {
-        Ok(Some(hit)) => hit,
-        Ok(None) => return drawing_scene::on_view_line(&mut app.session, sheet, point, band).unwrap_or(false).then(|| Err(no_point())),
+    let line = match pick(app, sheet, point, band, true) {
+        Ok(line) => line,
         Err(error) => return Some(Err(error)),
+    };
+    let centre = centre_at(app, sheet, point, band, line.as_ref().map(|(_, picked)| picked.stroke.as_slice()));
+    let Some(view) = centre.as_ref().map(|hit| hit.view).or(line.as_ref().map(|(view, _)| *view)) else {
+        return drawing_scene::on_view_line(&mut app.session, sheet, point, band).unwrap_or(false).then(|| Err(no_point()));
     };
     if of.is_some_and(|of| of != view) {
         return Some(Err(tr!("ui.drawing_set_tool.other_view").to_owned()));
@@ -292,7 +299,12 @@ fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Opt
     if let Some(Err(why)) = app.session.drawing(COMMAND).ok().map(|d| d.check_set_view(view)) {
         return Some(Err(crate::i18n::tr_diagnostic(&why.to_string())));
     }
-    Some(point_of(app, view, &picked, point).map(|new| (view, picked.turn, new)).ok_or_else(no_point))
+    let new = match (centre, line) {
+        (Some(hit), _) => set_point(app, &hit, point).map(|(corner, at)| (view, hit.turn, Point { corner, at, tilted: None })),
+        (None, Some((_, picked))) => point_of(app, view, &picked, point).map(|new| (view, picked.turn, new)),
+        (None, None) => None,
+    };
+    Some(new.ok_or_else(no_point))
 }
 
 /// A click at `point` on the paper of `sheet`, whose objects are `objects`: on a line of a view, that
@@ -368,11 +380,20 @@ pub(crate) fn on_sheet(
     app.drawing_workspace.dimension_set = draft;
 }
 
-/// Shades the line a click at `point` would pick, on view `of` alone when a set is on one, as the
-/// Dimension tool does before its first click.
+/// Shades the centre annotation or the line a click at `point` would pick, on view `of` alone when a set
+/// is on one, as the Dimension tool does before its first click.
 fn shade(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen, sheet: u64, point: Vec2, band: f64, of: Option<u64>) {
-    if let Some((view, line)) = hovered(app, at, sheet, point, band, true)
-        && of.is_none_or(|of| of == view)
+    let on_set = |view: u64| of.is_none_or(|of| of == view);
+    let line = hovered(app, at, sheet, point, band, true);
+    let stroke = line.as_ref().map(|(_, line)| line.stroke.as_slice());
+    // With Pick edge on the click takes the line's way, never the annotation over it.
+    let centre = if lock(app).picking_edge { None } else { hovered_centre(app, at, sheet, point, band, stroke) };
+    if let Some(hit) = centre {
+        if on_set(hit.view) {
+            paint_pick(painter, at, Shape::Other, &hit.path);
+        }
+    } else if let Some((view, line)) = line
+        && on_set(view)
     {
         paint_pick(painter, at, line.shape, &line.stroke);
     }
@@ -507,7 +528,7 @@ pub(crate) fn stop_adding(app: &mut SolveApp) -> bool {
 }
 
 /// Add Points on the paper of `sheet`, whose objects are `objects`, with the pointer at `point`: rings
-/// the set's points, shades the line under the pointer, and a click adds that line's point.
+/// the set's points, shades what is under the pointer, and a click adds its point.
 pub(crate) fn add_on_sheet(
     app: &mut SolveApp,
     painter: &egui::Painter,
@@ -542,6 +563,12 @@ pub(crate) fn add_on_sheet(
 #[cfg(test)]
 pub(crate) fn counts(app: &SolveApp) -> (usize, usize) {
     app.drawing_workspace.dimension_set.as_ref().map_or((0, 0), |d| (d.points.len(), d.laid_out))
+}
+
+/// The points the open set tool has picked, as `drawing.dimension.add` names them, for tests.
+#[cfg(test)]
+pub(crate) fn picks(app: &SolveApp) -> Vec<Value> {
+    app.drawing_workspace.dimension_set.as_ref().map_or_else(Vec::new, |d| d.points.iter().map(|p| p.corner.clone()).collect())
 }
 
 /// Which points of the set whose options are open are still there, its origin first, for tests.

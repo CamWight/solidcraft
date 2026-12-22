@@ -1034,8 +1034,8 @@ pub struct DimensionSet {
     /// `origin`: one of its targets goes last when that takes it.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     pub targets: Option<TargetsSet>,
-    /// A set's origin: one of its targets, whose place the old origin takes, or a corner it moves
-    /// onto. Not with `targets` in the same edit.
+    /// A set's origin: one of its targets, whose place the old origin takes, or a corner or centre
+    /// annotation it moves onto. Not with `targets` in the same edit.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     pub origin: Option<OriginSet>,
 }
@@ -1046,8 +1046,8 @@ pub struct DimensionSet {
 pub enum OriginSet {
     /// One of its targets, by its number from 0: the old origin takes that target's place.
     Target(TargetNumber),
-    /// A corner, as add takes one: the targets stay.
-    Corner(CornerParam),
+    /// A corner or a centre annotation, as add takes one: the targets stay.
+    Point(SetPointParam),
 }
 
 /// A set's target by its number from 0.

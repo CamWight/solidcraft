@@ -1862,17 +1862,27 @@ impl Document {
 
     /// Each of `points`, of one dimension measured along `direction` on `view`, as
     /// [`Document::finds_one_point_on`] and [`Document::point_place`] read it, all with one lookup. A
-    /// round edge's outermost point is placed along that direction, as the dimension measures it.
+    /// round edge's outermost point is placed along that direction, as the dimension measures it, and a
+    /// centre annotation of `drawing` where the dimension reads it, found while it is still there and its
+    /// own holes are found.
     pub fn points_on<'p>(
         &self,
         model: &Model,
+        drawing: &Drawing,
         points: impl Iterator<Item = &'p ModelPoint>,
         view: Option<&ResolvedView>,
         direction: Option<LinearDirection>,
     ) -> Vec<(bool, Option<Vec3>)> {
         let (mut lookup, section) = (Lookup::new(self, model), view.and_then(section_plane));
         let along = view.zip(direction).and_then(|(view, direction)| along_view(&view.basis, direction));
-        points.map(|p| (lookup.finds_one_point(p, section.as_ref()), lookup.point(p, None, None, along).ok().map(|found| found.at))).collect()
+        let read = |point: &'p ModelPoint| match point {
+            ModelPoint::Centre(_) => {
+                let at = view.and_then(|view| lookup.set_point(drawing, point, &view.basis, section.as_ref(), along).ok()).map(|found| found.at);
+                (at.is_some(), at)
+            }
+            _ => (lookup.finds_one_point(point, section.as_ref()), lookup.point(point, None, None, along).ok().map(|found| found.at)),
+        };
+        points.map(read).collect()
     }
 
     /// The line `pick` names on `model` (this design's), as a virtual sharp intersection saves it:

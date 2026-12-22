@@ -2446,6 +2446,232 @@ fn finish_places_the_set_beside_the_part() {
     assert_eq!(h.app.session.undo.len(), steps + 1, "and nothing added");
 }
 
+/// [`holes_in_a_row`] with a centre mark on each hole, made with the Center Mark tool, then tool
+/// `command` on. A mark's arms run 4 mm from its hole's centre on paper, 2 mm past the rim. The marks,
+/// left to right.
+fn marked_holes(command: &str) -> (Harness, Vec<u64>) {
+    let mut h = holes_in_a_row("drawing.centre_mark");
+    let ids = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().centre_marks.iter().map(|m| m.id).collect::<Vec<_>>();
+    let mut marks: Vec<u64> = Vec::new();
+    for x in [127.0, 142.0, 157.0] {
+        click_paper(&mut h, x, 180.0);
+        let made: Vec<u64> = ids(&h).into_iter().filter(|id| !marks.contains(id)).collect();
+        assert_eq!(made.len(), 1, "one mark on the hole at {x}");
+        marks.extend(made);
+    }
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, command));
+    h.frames(4);
+    (h, marks)
+}
+
+/// The Ordinate tool takes centre marks, its origin included (#33833): from the left hole's mark, with
+/// the other two holes' marks clicked, the set reads the holes' own distances, 30 and 60 mm. Each is
+/// saved as the mark, in one undo step, and the design saved and opened again reads the same.
+#[test]
+fn ordinate_tool_takes_centre_marks_as_origin_and_targets() {
+    use solidcraft_engine::doc::{Document, ids::encode};
+    let (mut h, marks) = marked_holes("drawing.dimension.ordinate");
+    let (before, steps) = (dimension_ids(&h), h.app.session.undo.len());
+    // On each mark's right arm, 1 mm past its hole's rim.
+    for x in [128.0, 143.0, 158.0] {
+        click_paper(&mut h, x, 180.0);
+    }
+    click_paper(&mut h, 140.0, 160.0);
+    let added = added_dimension(&mut h, &before);
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    let named: Vec<Value> = marks.iter().map(|id| json!({"mark": encode(*id)})).collect();
+    let set = &added["record"]["kind"]["ordinate"];
+    assert_eq!((&set["origin"], &set["targets"]), (&named[0], &json!(named[1..])), "{added}");
+    assert_eq!((added["status"].as_str(), member_texts(&added)), (Some("ok"), vec!["30.00".to_owned(), "60.00".to_owned()]), "{added}");
+
+    let drawing = encode(h.app.session.open_drawing.unwrap());
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    let mut read = solidcraft_engine::Session::new(Document::from_json(&h.app.session.doc.to_json()).unwrap());
+    read.execute("drawing.open", &json!({"drawing": drawing})).unwrap();
+    let again = read.execute("drawing.dimension.inspect", &json!({"dimension": added["dimension"]})).unwrap();
+    assert_eq!((again["status"].as_str(), member_texts(&again)), (Some("ok"), vec!["30.00".to_owned(), "60.00".to_owned()]), "{again}");
+}
+
+/// The Baseline tool takes automatic centre marks (#33833), which have no records: each gives its hole's
+/// own centre, saved as a model point. From the left hole of the row of three, 20 and 40 mm.
+#[test]
+fn baseline_tool_takes_automatic_centre_marks() {
+    let (mut h, top, c) = flat_plate_with_through_holes();
+    h.app.run("drawing.auto_center_mark.set", json!({"view": solidcraft_engine::doc::ids::encode(top), "enabled": true})).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.baseline"));
+    h.frames(4);
+    let before = dimension_ids(&h);
+    // On an arm of each, 1 mm off its rim; then on the plate, above the row and clear of every line.
+    for (x, y) in [(-12.5, 0.0), (2.5, 0.0), (12.5, 0.0), (13.0, 10.0)] {
+        click_paper(&mut h, (c.x + x) as f32, (c.y + y) as f32);
+    }
+    let added = added_dimension(&mut h, &before);
+    let set = &added["record"]["kind"]["baseline"];
+    for point in [&set["origin"], &set["targets"][0], &set["targets"][1]] {
+        assert_eq!(point["centre"], true, "a hole's own centre: {added}");
+    }
+    assert_eq!((added["status"].as_str(), member_texts(&added)), (Some("ok"), vec!["20.00".to_owned(), "40.00".to_owned()]), "{added}");
+}
+
+/// On a bolt circle each hole's cross, the pitch circle's own line through it, gives a set that hole's
+/// centre (#33833), and the round line between the holes the circle's: from the right hole, 12 mm back
+/// to the left one and 6 mm back to the middle.
+#[test]
+fn ordinate_tool_takes_a_bolt_circles_crosses_as_its_holes() {
+    let (mut h, _) = bolt_circle_plate();
+    for (x, y) in RIMS {
+        click_paper(&mut h, x, y);
+    }
+    crate::drawing_workspace::centre_line::apply(&mut h.app);
+    h.frames(2);
+    let circle = h.app.session.drawing("drawing.inspect").unwrap().centre_circles[0].id;
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    let before = dimension_ids(&h);
+    // The right and the left hole's cross, outside the circle; the circle between two holes, at 45°;
+    // empty paper below the plate.
+    for (x, y) in [(145.5, 180.0), (134.5, 180.0), (142.121_32, 182.121_32), (140.0, 160.0)] {
+        click_paper(&mut h, x, y);
+    }
+    let added = added_dimension(&mut h, &before);
+    let set = &added["record"]["kind"]["ordinate"];
+    assert_eq!((&set["origin"]["centre"], &set["targets"][0]["centre"]), (&json!(true), &json!(true)), "the holes' own centres: {added}");
+    assert_eq!(set["targets"][1], json!({"circle": solidcraft_engine::doc::ids::encode(circle)}), "{added}");
+    assert_eq!((added["status"].as_str(), member_texts(&added)), (Some("ok"), vec!["-12.00".to_owned(), "-6.00".to_owned()]), "{added}");
+}
+
+/// A centre line clicked between its ends gives a set the end nearer the click (#33833), its own at the
+/// hole's centre and not where its overshoot stops: from the plate's corner, 20 mm to the left hole and
+/// 80 mm to the right one.
+#[test]
+fn ordinate_tool_takes_a_centre_lines_nearer_end() {
+    let mut h = holes_in_a_row("drawing.centre_line");
+    for x in [127.0, 157.0] {
+        click_paper(&mut h, x, 180.0);
+    }
+    crate::drawing_workspace::centre_line::apply(&mut h.app);
+    h.frames(2);
+    let line = h.app.session.drawing("drawing.inspect").unwrap().centre_lines[0].id;
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    let before = dimension_ids(&h);
+    // The plate's bottom left corner, the line either side of the middle hole, and empty paper.
+    for (x, y) in [(118.0, 175.0), (133.0, 180.0), (147.0, 180.0), (140.0, 160.0)] {
+        click_paper(&mut h, x, y);
+    }
+    let added = added_dimension(&mut h, &before);
+    let targets = &added["record"]["kind"]["ordinate"]["targets"];
+    for target in [&targets[0], &targets[1]] {
+        assert_eq!(target["line_end"]["line"], solidcraft_engine::doc::ids::encode(line), "{added}");
+    }
+    assert_eq!((added["status"].as_str(), member_texts(&added)), (Some("ok"), vec!["20.00".to_owned(), "80.00".to_owned()]), "{added}");
+}
+
+/// One hole by its rim and by its mark is one point (#33833): the second is refused as picked twice, in
+/// the tool and, on a placed set, in Add Points, which still takes another hole's mark.
+#[test]
+fn a_hole_picked_by_its_rim_is_not_taken_again_by_its_mark() {
+    use crate::drawing_workspace::dimension_set::{adding, counts, found};
+    let (mut h, _) = marked_holes("drawing.dimension.ordinate");
+    let status = |h: &Harness| h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+    let twice = Some((tr!("ui.drawing_set_tool.twice").to_owned(), true));
+    let before = dimension_ids(&h);
+    // The left hole's rim at 45°, clear of the mark's arms, then its mark's left arm.
+    click_paper(&mut h, 126.414_21, 181.414_21);
+    h.app.status = None;
+    h.frames(30);
+    click_paper(&mut h, 122.0, 180.0);
+    assert_eq!((status(&h), counts(&h.app).0), (twice.clone(), 1), "by its mark, after its rim");
+    h.app.status = None;
+    h.frames(30);
+    click_paper(&mut h, 143.0, 180.0);
+    click_paper(&mut h, 140.0, 160.0);
+    let set = dimension_ids(&h).into_iter().find(|id| !before.contains(id)).expect("the set");
+    crate::drawing_workspace::close_panel(&mut h.app);
+    select_set(&mut h, set);
+    assert_eq!(found(&h.app), [true, true], "the rim's centre and the mark are both there");
+
+    h.step(&json!({"widget": tr!("ui.drawing_set_tool.add_points")})).unwrap();
+    h.app.status = None;
+    h.frames(30);
+    // The middle hole, measured to by its mark, now by its rim; then the right hole's mark.
+    click_paper(&mut h, 141.414_21, 181.414_21);
+    assert_eq!((status(&h), set_reads(&mut h, set)), (twice, vec!["30.00".to_owned()]), "by its rim, after its mark");
+    assert_eq!(adding(&h.app), Some(set));
+    h.app.status = None;
+    h.frames(30);
+    click_paper(&mut h, 158.0, 180.0);
+    assert_eq!(set_reads(&mut h, set), ["30.00", "60.00"], "another hole's mark is added");
+}
+
+/// Tab picks the model line under a centre annotation for a set too, and back (#33833), as in the
+/// Dimension tool: where the pitch circle crosses a hole's rim, the hole's centre after one Tab and the
+/// circle's after another.
+#[test]
+fn tab_picks_the_model_line_under_a_centre_annotation_for_a_set() {
+    use crate::drawing_workspace::dimension_set::picks;
+    let (mut h, _) = bolt_circle_plate();
+    for (x, y) in RIMS {
+        click_paper(&mut h, x, y);
+    }
+    crate::drawing_workspace::centre_line::apply(&mut h.app);
+    h.frames(2);
+    let circle = h.app.session.drawing("drawing.inspect").unwrap().centre_circles[0].id;
+    let circle = json!({"circle": solidcraft_engine::doc::ids::encode(circle)});
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    // The circle, 3 mm about (140, 180), crosses the right hole's rim, 0.75 mm about (143, 180), here.
+    let crossing = (142.906_25, 180.744_12);
+    move_on_paper(&mut h, crossing.0, crossing.1);
+    h.frames(30);
+    for (tab, on_circle) in [(false, true), (true, false), (true, true)] {
+        if tab {
+            h.step(&json!({"key": "Tab"})).unwrap();
+            h.frames(30);
+        }
+        click_paper(&mut h, crossing.0, crossing.1);
+        let picked = picks(&h.app);
+        assert_eq!(picked.len(), 1, "one origin: {picked:?}");
+        assert_eq!(picked[0] == circle, on_circle, "the circle's centre, or the hole's: {picked:?}");
+        assert_eq!(picked[0]["centre"].is_object(), !on_circle, "{picked:?}");
+        h.step(&json!({"key": "Escape"})).unwrap();
+        h.frames(30);
+    }
+}
+
+/// A set on centre marks follows its holes (#33833). With a mark deleted the set is lost, saying which
+/// mark, as a chain through one is, and its options say which of its points is gone; taken out, the
+/// rest measure again.
+#[test]
+fn a_set_on_centre_marks_follows_its_holes_and_shows_a_deleted_mark() {
+    use crate::drawing_workspace::dimension_set::found;
+    use solidcraft_engine::doc::ids::encode;
+    let (mut h, marks) = marked_holes("drawing.dimension.ordinate");
+    let before = dimension_ids(&h);
+    for (x, y) in [(128.0, 180.0), (143.0, 180.0), (158.0, 180.0), (140.0, 160.0)] {
+        click_paper(&mut h, x, y);
+    }
+    let set = dimension_ids(&h).into_iter().find(|id| !before.contains(id)).expect("the set");
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.app.run("timeline.edit", json!({"feature": "H50", "set": {"base": [60, -10, 10]}})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    assert_eq!(set_reads(&mut h, set), ["40.00", "60.00"], "the middle hole moved 10 mm on");
+
+    h.app.run("drawing.center_mark.remove", json!({"mark": encode(marks[1])})).unwrap();
+    settle(&mut h);
+    let lost = h.app.run("drawing.dimension.inspect", json!({"dimension": encode(set)})).unwrap();
+    let why = format!("centre mark `{}` no longer exists", encode(marks[1]));
+    assert_eq!((lost["status"].as_str(), lost["why"].as_str()), (Some("lost"), Some(why.as_str())), "{lost}");
+    select_set(&mut h, set);
+    assert_eq!(found(&h.app), [true, false, true], "its options say which point is gone");
+    h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
+    h.frames(3);
+    assert_eq!(set_reads(&mut h, set), ["60.00"]);
+}
+
 /// The plate with an ordinate set from its bottom left corner to the holes at 20 and 50, placed and
 /// selected, its options open: the harness and the set.
 fn placed_set() -> (Harness, u64) {

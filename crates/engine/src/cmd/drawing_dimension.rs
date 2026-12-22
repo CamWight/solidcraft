@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use solidcraft_doc::display_units::unit_scale;
 use solidcraft_doc::drawing::centre_line::ENDS;
 use solidcraft_doc::drawing::dimension::{
-    AngleArm, AngleLine, Candidate, CentreEnd, CornerPick, DEFAULT_DECIMALS, Dimension, DimensionKind, DimensionRole, DimensionSpacing,
+    AngleArm, AngleLine, Candidate, CentreEnd, CentrePoint, CornerPick, DEFAULT_DECIMALS, Dimension, DimensionKind, DimensionRole, DimensionSpacing,
     DimensionTolerance, EdgePick, LinePick, ModelEdge, ModelFace, ModelPoint, Reference, Resolved, RoundFace, SeenCylinder, SetKind, Silhouette,
     Status, TextPlace, along_view, check_centre_angle, check_centres, check_chain_length, check_set_targets,
 };
@@ -132,7 +132,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&EDIT_CONTRACT)
         .output(output_schema_for::<EditResult>)
         .params(
-            "dimension: its id; set: {offset_mm?: signed, as add's, on the view's own axes (positive above or left, and a turned view turns those sides with it; an ordinate set uses the other side, or moves closer, where its own would lie over another view or off the paper), text?: centred or {at: [x, y]}, decimals?: 0..6, text_height?: the height its text is set at, in millimetres, 1 to 50, or null to set it at the drawing's again, text_direction?: aligned (with and above its line) or unidirectional (horizontal), or null to sit as the drawing's standard sets it again, length_format?: decimal or fractional_inch, or null to write its length as the drawing does again, fraction_denominator?: 2, 4, 8, 16, 32 or 64 (alone, the fraction of a fractional one), override_text?: its text ({value} is its measured number as it reads alone, {{ and }} a brace each; without {value} it is shown instead of the number), or null to show the number again; first_end?, second_end?: as add's, each filled_arrow, closed_arrow, open_arrow, oblique, dot, open_circle or none, or null for its sheet's; tolerance?: {plus, minus}, {upper, lower}, {fit: \"H7\"}, or null to remove it; role?: normal, auxiliary (in parentheses) or exact (boxed), an auxiliary or exact one without a tolerance; direction?, reading?: a linear or length dimension's, reading? and other_side?: an angle's, diameter?: a radial dimension's, linear?: a diameter's way as a linear dimension, or null for a leader again, direction?: a chain's, a set's or a silhouettes one's, targets?: a set's {remove?: [numbers from 0, each once], add?: [corners or centre annotations, as add's]}, taken out first, then added after the rest, the set kept as one dimension; origin?: a set's, {target: n} to make its target n the origin (the old origin takes its place) or a corner to move the origin onto, not with targets; a drag (not a set's yet), instead of offset_mm and text: text_to_mm?: [x, y], where its text's centre goes, or line_through_mm?: [x, y], a point its line, arc or leader (a baseline set's nearest line, the end of an ordinate set's leaders) passes through, each in paper mm from the sheet's lower-left corner, as inspect's layout} → {dimension, changed: [fields]}. For cylinder, faces and silhouettes dimensions, a drag can refuse a line between the measured ends. If so, place it past an end. What it measures stays, a set's targets aside: to measure something else, add a new one; a set its view can't measure after the change, or a target on a part the view doesn't draw, is refused. One undo step, none when nothing changes; no model is evaluated.",
+            "dimension: its id; set: {offset_mm?: signed, as add's, on the view's own axes (positive above or left, and a turned view turns those sides with it; an ordinate set uses the other side, or moves closer, where its own would lie over another view or off the paper), text?: centred or {at: [x, y]}, decimals?: 0..6, text_height?: the height its text is set at, in millimetres, 1 to 50, or null to set it at the drawing's again, text_direction?: aligned (with and above its line) or unidirectional (horizontal), or null to sit as the drawing's standard sets it again, length_format?: decimal or fractional_inch, or null to write its length as the drawing does again, fraction_denominator?: 2, 4, 8, 16, 32 or 64 (alone, the fraction of a fractional one), override_text?: its text ({value} is its measured number as it reads alone, {{ and }} a brace each; without {value} it is shown instead of the number), or null to show the number again; first_end?, second_end?: as add's, each filled_arrow, closed_arrow, open_arrow, oblique, dot, open_circle or none, or null for its sheet's; tolerance?: {plus, minus}, {upper, lower}, {fit: \"H7\"}, or null to remove it; role?: normal, auxiliary (in parentheses) or exact (boxed), an auxiliary or exact one without a tolerance; direction?, reading?: a linear or length dimension's, reading? and other_side?: an angle's, diameter?: a radial dimension's, linear?: a diameter's way as a linear dimension, or null for a leader again, direction?: a chain's, a set's or a silhouettes one's, targets?: a set's {remove?: [numbers from 0, each once], add?: [corners or centre annotations, as add's]}, taken out first, then added after the rest, the set kept as one dimension; origin?: a set's, {target: n} to make its target n the origin (the old origin takes its place) or a corner or centre annotation, as add's, to move the origin onto, not with targets; a drag (not a set's yet), instead of offset_mm and text: text_to_mm?: [x, y], where its text's centre goes, or line_through_mm?: [x, y], a point its line, arc or leader (a baseline set's nearest line, the end of an ordinate set's leaders) passes through, each in paper mm from the sheet's lower-left corner, as inspect's layout} → {dimension, changed: [fields]}. For cylinder, faces and silhouettes dimensions, a drag can refuse a line between the measured ends. If so, place it past an end. What it measures stays, a set's targets aside: to measure something else, add a new one; a set its view can't measure after the change, or a target on a part the view doesn't draw, is refused. One undo step, none when nothing changes; no model is evaluated.",
         ),
     CommandSpec::new(REPAIR, "Repair Drawing Dimension", crate::checked!("drawing.dimension.repair", repair)).begins_edit()
         .icon("dimension")
@@ -1436,8 +1436,8 @@ fn named_points(s: &Session, view: u64, direction: LinearDirection, points: &[Se
 }
 
 /// Set `id`'s new origin as `given` names it, and its whole new list of targets when that changes too:
-/// target n as the origin, with the old origin in n's place (Make Origin), or a corner, the targets as
-/// they are.
+/// target n as the origin, with the old origin in n's place (Make Origin), or a corner or a centre
+/// annotation, the targets as they are.
 fn new_origin(s: &Session, id: u64, given: &OriginSet) -> Result<(ModelPoint, Option<Vec<ModelPoint>>)> {
     let dimension = s.drawing(EDIT)?.dimension(id).ok_or_else(|| no_dimension(EDIT, id))?;
     let (DimensionKind::Baseline { origin, targets, direction, .. } | DimensionKind::Ordinate { origin, targets, direction, .. }) = &dimension.kind
@@ -1452,9 +1452,9 @@ fn new_origin(s: &Session, id: u64, given: &OriginSet) -> Result<(ModelPoint, Op
             let made = std::mem::replace(slot, origin.clone());
             Ok((made, Some(targets)))
         }
-        OriginSet::Corner(corner) => {
-            let named = named_points(s, dimension.view, *direction, &[SetPointParam::Corner(corner.clone())])?;
-            let origin = named.into_iter().next().ok_or_else(|| bad(EDIT, "`origin` names no corner"))?;
+        OriginSet::Point(point) => {
+            let named = named_points(s, dimension.view, *direction, std::slice::from_ref(point))?;
+            let origin = named.into_iter().next().ok_or_else(|| bad(EDIT, "`origin` names no point"))?;
             Ok((origin, None))
         }
     }
@@ -2557,18 +2557,40 @@ pub struct SetPoint {
 pub fn set_points(s: &Session, id: u64) -> Option<Vec<SetPoint>> {
     let d = s.drawing(EDIT).ok()?;
     let dimension = d.dimension(id)?;
-    let origin = origin_of(&dimension.kind)?;
-    let on = crate::drawing_view::view_on_sheet(s, d, dimension.view, true, EDIT).ok();
-    let resolved = d.resolve_view(dimension.view).ok();
+    let points = std::iter::once(origin_of(&dimension.kind)?).chain(targets_of(&dimension.kind));
+    Some(points_on_sheet(s, d, dimension.view, points, dimension.kind.direction()))
+}
+
+/// The point a click at `at_mm`, in paper mm from the sheet's lower-left corner, picks on a centre
+/// annotation of view `view`: of `points`, a mark's or a pitch circle's one or a centre line's two ends,
+/// the one drawn nearest, and where a set with it has it ([`set_points`]). A line's end is its own, not
+/// where its overshoot stops. None when it no longer finds its hole.
+pub fn picked_centre(s: &Session, view: u64, points: Vec<CentrePoint>, at_mm: Vec2) -> Option<(CentrePoint, Vec2)> {
+    let named: Vec<ModelPoint> = points.iter().cloned().map(ModelPoint::Centre).collect();
+    let placed = points_on_sheet(s, s.drawing(ADD).ok()?, view, named.iter(), None);
+    let drawn = points.into_iter().zip(placed).filter_map(|(point, placed)| Some((point, placed.at?)));
+    drawn.min_by(|(_, a), (_, b)| a.dist(at_mm).total_cmp(&b.dist(at_mm)))
+}
+
+/// Each of `points` of one dimension of `d` measured along `direction` on view `view`, as the view has
+/// it now.
+fn points_on_sheet<'p>(
+    s: &Session,
+    d: &Drawing,
+    view: u64,
+    points: impl Iterator<Item = &'p ModelPoint>,
+    direction: Option<LinearDirection>,
+) -> Vec<SetPoint> {
+    let on = crate::drawing_view::view_on_sheet(s, d, view, true, EDIT).ok();
+    let resolved = d.resolve_view(view).ok();
     let mut sessions = crate::drawing_view::ViewSessions::new(s);
-    let from = sessions.of_view(d, dimension.view);
-    let points = std::iter::once(origin).chain(targets_of(&dimension.kind));
-    let read = from.doc.points_on(&from.model, points, resolved.as_ref(), dimension.kind.direction());
+    let from = sessions.of_view(d, view);
+    let read = from.doc.points_on(&from.model, d, points, resolved.as_ref(), direction);
     let on_sheet = |place: Vec3| {
         let on = on.as_ref()?;
         Some(on.centre + point_on_view(place, &on.frame, Turn::default(), on.breaks.as_ref())?)
     };
-    Some(read.into_iter().map(|(found, place)| SetPoint { found, at: place.and_then(on_sheet) }).collect())
+    read.into_iter().map(|(found, place)| SetPoint { found, at: place.and_then(on_sheet) }).collect()
 }
 
 /// The outline of the cylinder `face` lies on, read on `from`, that the view through `basis`, placed

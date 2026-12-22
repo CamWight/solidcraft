@@ -1035,6 +1035,60 @@ fn a_chain_and_a_set_run_through_centre_annotations() {
     assert!(why.contains("is on another view"), "{why}");
 }
 
+/// A set's points on centre annotations are placed where the sheet draws them (#33833), for its options
+/// and its Add Points: a mark's and a pitch circle's centre and a centre line's own end, not where its
+/// overshoot stops. A click on the line takes the end nearer it. The set's origin moves onto one, as add
+/// takes one, and a pitch circle's radius is no point. A deleted mark is not found and has no place.
+#[test]
+fn a_sets_points_on_centre_annotations_are_found_and_placed() {
+    use crate::cmd::{drawing_picked_centre, drawing_set_points};
+    use cad_values::Vec2;
+    use solidcraft_doc::drawing::dimension::CentrePoint;
+    let (mut s, view, rims) = plate(&bolt_circle(3, 90.0));
+    let on_view = ids::encode(view);
+    let circle = run(&mut s, CIRCLE_ADD, circle_params(view, &rims))["circle"].clone();
+    let mark = run(&mut s, ADD, json!({"view": on_view, "edge": {"body": "Plate", "index": rims[1]}, "overshoot_mm": 2.0}))["mark"].clone();
+    let centre = |rim: usize| json!({"centre": {"body": "Plate", "index": rim}});
+    let line_params = json!({"view": on_view, "a": centre(rims[1]), "b": centre(rims[2]), "overshoot_mm": 2.0});
+    let line = run(&mut s, "drawing.center_line.add", line_params)["line"].clone();
+    let right_end = json!({"line_end": {"line": line, "end": "b"}});
+    let kind = json!({"ordinate": {"origin": {"mark": mark}, "targets": [{"circle": circle}, right_end], "direction": "horizontal"}});
+    let set = run(&mut s, DIMENSION_ADD, json!({"view": on_view, "kind": kind}))["dimension"].clone();
+    let number = ids::decode(set.as_str().unwrap()).unwrap();
+
+    // At 1:1, from the left hole: the circle's centre 30 cos 30° right and 15 up, the right hole twice as
+    // far right and level.
+    let across = 30.0 * 30.0_f64.to_radians().det_cos();
+    let places = |s: &Session| drawing_set_points(s, number).unwrap().iter().map(|p| (p.found, p.at)).collect::<Vec<_>>();
+    let points = places(&s);
+    assert!(points.iter().all(|(found, at)| *found && at.is_some()), "{points:?}");
+    let from_mark: Vec<Vec2> = points.iter().skip(1).map(|(_, at)| at.unwrap() - points[0].1.unwrap()).collect();
+    let want = [Vec2::new(across, 15.0), Vec2::new(2.0 * across, 0.0)];
+    assert!(from_mark.len() == 2 && from_mark.iter().zip(want).all(|(got, want)| got.dist(want) < 1e-6), "{from_mark:?}");
+
+    let id = ids::decode(line.as_str().unwrap()).unwrap();
+    let ends = || vec![CentrePoint::LineEnd { line: id, end: 0 }, CentrePoint::LineEnd { line: id, end: 1 }];
+    let middle = points[0].1.unwrap() + Vec2::new(across, 0.0);
+    for (off, end, at) in [(-1.0, 0, points[0].1.unwrap()), (1.0, 1, points[2].1.unwrap())] {
+        let (picked, place) = drawing_picked_centre(&s, view, ends(), middle + Vec2::new(off, 0.0)).unwrap();
+        assert!(picked == CentrePoint::LineEnd { line: id, end } && place.dist(at) < 1e-6, "{off} off the middle: {picked:?} at {place:?}");
+    }
+
+    let moved = json!({"dimension": set, "set": {"origin": {"line_end": {"line": line, "end": "a"}}}});
+    let moved = run(&mut s, DIMENSION_EDIT, moved);
+    assert_eq!(moved["changed"], json!(["origin"]), "{moved}");
+    let read = run(&mut s, DIMENSION_INSPECT, json!({"dimension": set}));
+    assert_eq!(read["record"]["kind"]["ordinate"]["origin"], json!({"line_end": {"line": line, "end": 0}}), "{read}");
+    let radius = json!({"dimension": set, "set": {"origin": {"radius": {"circle": circle, "hole": 0}}}});
+    let why = s.execute(DIMENSION_EDIT, &radius).unwrap_err().to_string();
+    assert!(why.contains("is a point"), "{why}");
+    run(&mut s, "edit.undo", json!({}));
+
+    run(&mut s, REMOVE, json!({"mark": mark}));
+    let left = places(&s);
+    assert_eq!(left.iter().map(|(found, at)| (*found, at.is_some())).collect::<Vec<_>>(), [(false, false), (true, true), (true, true)], "{left:?}");
+}
+
 /// A note's leader can end on a centre annotation of its view (#32487): its anchor on a centre mark
 /// ends on the hole's centre, a branch on a centre line on the line's middle and one on a line's own
 /// end there, each saved by id. An overshoot edit leaves them where they are; a model edit that moves
