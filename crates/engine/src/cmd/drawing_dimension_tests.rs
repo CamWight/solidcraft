@@ -8857,6 +8857,30 @@ fn a_dimensions_text_shows_the_fields_of_its_sheet_and_follows_them() {
     assert!(sets_lines(&drawn, &["DWG D-3", "Ø12.00 (Plan)"]), "{drawn}");
 }
 
+/// A sheet already drawn follows the fields a dimension's text names, as the window and a deferred drawing's
+/// export read it: the part number changed in the drawing's properties, with no change to the dimension, its
+/// view or the model.
+#[test]
+fn a_drawn_sheets_dimension_follows_a_changed_field() {
+    let (mut s, view) = holed_front_view();
+    let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 6.0)});
+    let added = add(&mut s, view, json!({"radial": {"edge": hole}}));
+    run(&mut s, "drawing.properties.set", json!({"key": "part_number", "value": "D-2"}));
+    edit(&mut s, &added["dimension"], json!({"override_text": "{value} DWG {drawing.number}"}));
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let shown = |s: &mut Session| {
+        while crate::drawing_scene::step(s) {}
+        let view = crate::drawing_scene::extract(s, sheet).unwrap();
+        let scene = serde_json::to_value(&view.scene).unwrap();
+        scene["groups"].as_array().unwrap().iter().find(|group| group["object"] == added["dimension"]).cloned().unwrap()
+    };
+    let first = shown(&mut s);
+    assert!(sets_lines(&first, &["Ø12.00 DWG D-2"]), "{first}");
+    run(&mut s, "drawing.properties.set", json!({"key": "part_number", "value": "D-3"}));
+    let then = shown(&mut s);
+    assert!(sets_lines(&then, &["Ø12.00 DWG D-3"]), "{then}");
+}
+
 /// A field its sheet doesn't have is refused by edit, add and an edit's preview alike, naming the
 /// key or the source (#32090), and changes nothing.
 #[test]

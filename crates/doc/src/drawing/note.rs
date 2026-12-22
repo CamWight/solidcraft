@@ -307,6 +307,10 @@ impl Drawing {
         let [x, y] = n.at;
         require(is_paper_coordinate(x) && is_paper_coordinate(y), || format!("its place is at most {MAX_SIDE_MM} mm on paper"))?;
         require(n.cap_mm.is_none_or(|cap| CAP_MM.contains(&cap)), || format!("its text height is {} to {} mm", CAP_MM.start(), CAP_MM.end()))?;
+        let sizes = n.content.rich().paragraphs.iter().flat_map(|p| &p.runs).filter_map(|run| run.style.size_mm);
+        require(sizes.into_iter().all(|size| CAP_MM.contains(&size)), || {
+            format!("each word's text height is {} to {} mm", CAP_MM.start(), CAP_MM.end())
+        })?;
         require(n.wrap_mm.is_none_or(|width| WRAP_MM.contains(&width)), || {
             format!("the width it wraps to is {} to {} mm", WRAP_MM.start(), WRAP_MM.end())
         })

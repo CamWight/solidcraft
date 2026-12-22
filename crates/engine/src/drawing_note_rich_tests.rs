@@ -86,7 +86,7 @@ fn an_unstyled_note_draws_the_same_through_the_rich_path() {
 
 /// N5: italic sets its run leaning or in an italic face, a size makes its run bigger, a superscript
 /// stands higher and smaller, and underline and strikethrough each draw one stroke, under the run's
-/// baseline and through its letters. (The built-in font has no bold face: N6.)
+/// baseline and through its letters. (Bold: N6.)
 #[test]
 fn a_styled_note_draws_its_styles() {
     let n = note([100.0, 80.0], Some(3.5), None, None);
@@ -170,15 +170,34 @@ fn a_leader_notes_landing_follows_its_rich_box() {
     assert_ne!(styled.layout.lines, plain.layout.lines, "the leader meets the bigger box elsewhere");
 }
 
-/// N6: a bold run in a font with no bold face (the built-in one) is refused as plain bold text is
-/// (#27221 R5): the note draws nothing, its leaders included, and says why, naming the run.
+/// N6: a bold run in a font with no bold face (the built-in one) is drawn, in the font's own letters made
+/// thicker: the note keeps its box, its lines and its leaders, and there is nothing to say.
 #[test]
-fn a_bold_run_the_font_cant_set_draws_nothing_and_says_why() {
+fn a_bold_run_is_drawn_whatever_the_font_has() {
     let n = note([100.0, 80.0], None, None, None);
-    let rich = one_paragraph(vec![("Steel ", RunStyle::default()), ("stock", RunStyle { bold: true, ..RunStyle::default() })]);
+    let of = |style: RunStyle| {
+        let rich = one_paragraph(vec![("Steel ", RunStyle { underline: true, ..RunStyle::default() }), ("stock", style)]);
+        note_group_rich(&n, &rich, &[Vec2::new(40.0, 40.0)], LINE_MM, EndStyle::default(), &fonts())
+    };
+    let plain = of(RunStyle::default());
+    for italic in [false, true] {
+        let on = of(RunStyle { bold: true, italic, ..RunStyle::default() });
+        assert_eq!(on.why, None);
+        let run = |on: &NoteOnPaper| runs(&on.group).into_iter().find(|run| run.text.contains("stock")).cloned().unwrap();
+        assert_ne!(run(&on).font, run(&plain).font, "drawn thicker, in a font of its own");
+        assert_eq!(run(&on).slant > 0.0, italic);
+        assert_eq!(on.layout.lines, plain.layout.lines, "its leaders stay");
+    }
+}
+
+/// A run no font can set draws nothing, the note's leaders included, and says why, naming the run.
+#[test]
+fn a_run_no_font_can_set_draws_nothing_and_says_why() {
+    let n = note([100.0, 80.0], None, None, None);
+    let rich = one_paragraph(vec![("Steel ", RunStyle::default()), ("sto\u{e000}ck", RunStyle { underline: true, ..RunStyle::default() })]);
     let on = note_group_rich(&n, &rich, &[Vec2::new(40.0, 40.0)], LINE_MM, EndStyle::default(), &fonts());
     let why = on.why.expect("a reason");
-    assert!(why.contains("stock") && why.contains("no bold face"), "{why}");
+    assert!(why.contains("sto") && why.contains("no glyph"), "{why}");
     assert!(on.group.items.is_empty(), "nothing is drawn: {:?}", on.group.items.len());
 }
 

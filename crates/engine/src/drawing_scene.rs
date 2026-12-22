@@ -1743,12 +1743,14 @@ impl Annotation {
     }
 
     /// Whether what it shows reads the document as well as the model, so it is read again after any
-    /// change to it: a note's text with a field reads the drawing's and the design's fields, a hardware callout's its
+    /// change to it: a dimension's or a note's text with a field reads the drawing's and the design's fields, a hardware callout's its
     /// drawing's unit and language, and a
     /// balloon's number its parts list and the design's parts.
     fn reads_document(&self) -> bool {
         match self {
-            Annotation::Dimension(_) => false,
+            Annotation::Dimension(d) => {
+                d.override_text.as_deref().is_some_and(|text| !solidcraft_doc::drawing::dimension::text_fields(text).0.is_empty())
+            }
             Annotation::Note(note, _) => note.hardware.is_some() || note.content.joined().0.iter().any(|part| matches!(part, Part::Field { .. })),
             Annotation::Balloon(_) => true,
         }

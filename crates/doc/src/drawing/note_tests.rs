@@ -409,3 +409,36 @@ fn a_notes_content_saves_as_before_unless_styled() {
     assert_eq!(broken(json!([{"runs": [], "align": "center"}])), format!("damaged drawing: note {id}: it has some text"));
     assert!(broken(json!([{"runs": [{"content": {"text": "a"}, "style": {"blink": true}}]}])).starts_with("damaged drawing: "));
 }
+
+/// A drawing saved before notes had styles opens with a plain note of any number of lines, and saves it as it
+/// was: the limit on paragraphs is for styled text.
+#[test]
+fn a_plain_note_of_many_lines_still_reads() {
+    let (d, [on_sheet, _, _]) = noted();
+    let id = ids::encode(on_sheet);
+    let long = json!([{"text": vec!["x"; 300].join("\n")}]);
+    let mut v = file(&d);
+    note(&mut v, &id)["content"] = long.clone();
+    let read = Drawing::from_json(&v.to_string()).unwrap();
+    assert_eq!(read.notes.by_id(on_sheet).unwrap().content.rich().paragraphs.len(), 300);
+    assert_eq!(note(&mut file(&read), &id)["content"], long);
+    // One word of it styled: more paragraphs than styled text holds.
+    let mut lines: Vec<Value> = (0..300).map(|_| json!({"runs": [{"content": {"text": "x"}}]})).collect();
+    lines[7]["runs"][0]["style"] = json!({"bold": true});
+    let why = refused(&d, |v| note(v, &id)["content"] = json!(lines));
+    assert!(why.contains("at most 256 paragraphs"), "{why}");
+}
+
+/// A word's own text height is held to a note's.
+#[test]
+fn a_words_size_is_held_to_a_notes() {
+    let (d, [on_sheet, _, _]) = noted();
+    let id = ids::encode(on_sheet);
+    let with = |size: f64| refused(&d, |v| note(v, &id)["content"] = json!([{"runs": [{"content": {"text": "a"}, "style": {"size_mm": size}}]}]));
+    for size in [0.5, 7.0, 100.0] {
+        assert_eq!(with(size), "read", "{size}");
+    }
+    for size in [0.4, 100.5, 200.0] {
+        assert!(with(size).contains("text height is 0.5 to 100 mm"), "{size}: {}", with(size));
+    }
+}

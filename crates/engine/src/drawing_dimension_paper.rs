@@ -307,7 +307,7 @@ impl Text {
     /// strokes its styles draw (underlines, strikethroughs) beside its runs, placed as its runs are.
     /// A first line whose capitals stand higher than `cap_mm` (a bigger size, a superscript) moves
     /// every line down by the difference, so the box's top stays `cap_mm` above the first baseline's
-    /// place, as [`placed`] puts it, and the box holds the whole text. A run's colour isn't drawn yet.
+    /// place, as [`placed`] puts it, and the box holds the whole text.
     pub(crate) fn set_rich(
         rich: &Rich<String>,
         cap_mm: f64,
