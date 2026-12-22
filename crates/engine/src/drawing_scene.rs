@@ -2022,8 +2022,8 @@ struct DrawnDimension {
     seen: Option<Arc<LastSeen>>,
     /// Where each end a note or a balloon points at was found, to remember; none for a dimension.
     places: Places,
-    /// What a note has lost while it still points at something, drawn beside its group: what it has
-    /// lost altogether is its group.
+    /// What a note, a chain or a set has lost while some of it is still found, drawn beside its group:
+    /// what is lost altogether is its group.
     lost: Option<Arc<Group>>,
 }
 
@@ -2823,7 +2823,7 @@ fn draw_dimensions<'a>(
                 )
             });
             let neighbours = if keeps_off_views(record) { shape(record.view).neighbours.to_vec() } else { Vec::new() };
-            let drawn = |group, fonts, why, pending, layout| DrawnDimension {
+            let drawn = |group, lost: Option<Group>, fonts, why, pending, layout| DrawnDimension {
                 dimension: record.id,
                 view: record.view,
                 kind: ObjectKind::Dimension,
@@ -2838,13 +2838,13 @@ fn draw_dimensions<'a>(
                 neighbours: neighbours.clone(),
                 seen: seen.clone(),
                 places: Vec::new(),
-                lost: None,
+                lost: lost.map(Arc::new),
             };
             match paper {
-                Some(paper) => drawn(Some(Arc::new(paper.group)), paper.fonts, paper.why, paper.pending, paper.layout),
+                Some(paper) => drawn(Some(Arc::new(paper.group)), paper.lost, paper.fonts, paper.why, paper.pending, paper.layout),
                 None => {
                     let nothing = !placed || (!resolved.points.is_empty() && frame(record.view).is_some());
-                    drawn(None, Vec::new(), nothing.then(|| NO_PLACE.to_string()), false, Default::default())
+                    drawn(None, None, Vec::new(), nothing.then(|| NO_PLACE.to_string()), false, Default::default())
                 }
             }
         }
@@ -2899,11 +2899,11 @@ fn as_last_seen(
         let seen = LastSeen::of(&now).map(Arc::new);
         return (now, seen);
     };
-    if let Some(seen) = s.dimension_values.last_seen(d.id, record) {
-        return (doc.last_reading(d, record, &now, &seen), Some(seen));
+    if let Some(read) = s.dimension_values.last_read(doc, d, record, &now) {
+        return read;
     }
     let number = s.dimension_values.get(&(d.id, id)).copied().or(record.last_good).filter(|_| matches!(record.text, TextPlace::At(_)));
-    let alone = number.map(|value| doc.last_reading(d, record, &now, &LastSeen { points: Vec::new(), values: vec![value] }));
+    let alone = number.map(|value| doc.last_reading(d, record, &now, (&record.kind, &LastSeen { points: Vec::new(), values: vec![value] })));
     (alone.unwrap_or(now), None)
 }
 
@@ -2946,7 +2946,7 @@ pub(crate) fn see_what_is_lost(s: &mut Session) {
             on.into_iter().map(|(id, _)| id).zip(read).collect::<Vec<_>>()
         };
         for (id, now) in read {
-            s.dimension_values.saw_now(&d, id, &now, revision);
+            s.dimension_values.saw_now(&s.doc, &d, id, &now, revision);
         }
     }
 }

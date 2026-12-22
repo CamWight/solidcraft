@@ -40,7 +40,7 @@ pub fn note_group(note: &Note, text: &str, tips: &[Vec2], line_mm: f64, ends: En
     // so the scene leaves it out rather than drawing an empty note.
     if text.why.is_some() {
         let group = Group { object: note.id, kind: ObjectKind::Note, items: Vec::new() };
-        return OnPaper { group, fonts: Vec::new(), why: text.why, pending: false, layout: Layout::default() };
+        return OnPaper { group, lost: None, fonts: Vec::new(), why: text.why, pending: false, layout: Layout::default() };
     }
     // The text's box stands from its place by the alignment, level with it; its leaders, its landings
     // and its group are laid out from the box.
@@ -64,7 +64,7 @@ pub fn note_group(note: &Note, text: &str, tips: &[Vec2], line_mm: f64, ends: En
         layout.text_boxes.push(crate::drawing_dimension_paper::text_box(centre, Vec2::X, text.half));
     }
     items.extend(placed(text.runs, text.half, cap_mm, centre, Vec2::X));
-    OnPaper { group: Group { object: note.id, kind: ObjectKind::Note, items }, fonts: text.fonts, why, pending: text.pending, layout }
+    OnPaper { group: Group { object: note.id, kind: ObjectKind::Note, items }, lost: None, fonts: text.fonts, why, pending: text.pending, layout }
 }
 
 /// Where the ends `note` of `d`, read as `r`, points at that are found are on paper through `frame`
@@ -164,7 +164,7 @@ pub fn label_group(view: u64, text: &str, cap_mm: f64, lettering: &PaperFonts) -
     let text = Text::set(Some(text), cap_mm, lettering, &TextStyle::default());
     let items = placed(text.runs, text.half, cap_mm, Vec2::ZERO, Vec2::X).collect();
     let group = Group { object: view, kind: ObjectKind::ViewLabel, items };
-    (OnPaper { group, fonts: text.fonts, why: text.why, pending: text.pending, layout: Layout::default() }, text.half)
+    (OnPaper { group, lost: None, fonts: text.fonts, why: text.why, pending: text.pending, layout: Layout::default() }, text.half)
 }
 
 /// The box `note`'s text, reading `text`, takes at its place by its alignment (from its sheet's corner, or from

@@ -138,21 +138,23 @@ pub struct Chain {
 pub fn chain(basis: &Plane, points: &[Vec3], direction: LinearDirection) -> Result<Chain> {
     let (Some(first), Some(last)) = (points.first(), points.last()) else { return Err(Invalid("a chain has no points")) };
     require(points.len() >= 3, "a chain is at least 3 points: 2 make one linear dimension")?;
-    let line = line_of(basis, *first, *last, direction)?;
-    let shown = |d: Vec3| Vec2::new(d.dot(basis.x), d.dot(basis.y));
-    let whole = segment(basis, *first, *last)?;
-    let members = points
-        .iter()
-        .zip(points.iter().skip(1))
-        .map(|(a, b)| {
-            let d = segment(basis, *a, *b)?;
-            let value = shown(d).dot(line);
-            require(value > EPS, "a chain's points run one way along its line: each one past the one before")?;
-            Ok(Measured { value, foreshortened: out_of_plane(basis, d) })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let overall = Measured { value: shown(whole).dot(line), foreshortened: members.iter().any(|m| m.foreshortened) };
+    let members = spans(basis, points, direction)?;
+    require(members.iter().all(|m| m.value > EPS), "a chain's points run one way along its line: each one past the one before")?;
+    let whole = spans(basis, &[*first, *last], direction)?.first().map_or(0.0, |m| m.value);
+    let overall = Measured { value: whole, foreshortened: members.iter().any(|m| m.foreshortened) };
     Ok(Chain { members, overall })
+}
+
+/// How far each of `points` (model points, in order) is past the one before along the line [`chain`]
+/// measures them on: less than 0 for one that is before it, which a chain refuses.
+pub fn spans(basis: &Plane, points: &[Vec3], direction: LinearDirection) -> Result<Vec<Measured>> {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return Err(Invalid("a chain has no points")) };
+    let line = line_of(basis, *first, *last, direction)?;
+    let span = |(a, b): (&Vec3, &Vec3)| {
+        let d = segment(basis, *a, *b)?;
+        Ok(Measured { value: basis.dir_to_local(d).dot(line), foreshortened: out_of_plane(basis, d) })
+    };
+    points.iter().zip(points.iter().skip(1)).map(span).collect()
 }
 
 /// What a set of dimensions from one origin reads: each target's distance from the origin along one
@@ -178,32 +180,33 @@ pub struct FromOrigin {
 ///
 /// The farthest is the target farthest from the origin either way, its value that distance.
 pub fn from_origin(basis: &Plane, origin: Vec3, targets: &[Vec3], direction: LinearDirection, set: SetKind) -> Result<FromOrigin> {
+    let mut members = distances(basis, origin, targets, direction, set)?;
+    if set == SetKind::Baseline {
+        require(members.iter().all(|m| m.value >= -EPS), "a target lies before its origin along the line")?;
+        members.iter_mut().for_each(|m| m.value = m.value.max(0.0));
+    }
+    let farthest = members.iter().map(|m| Measured { value: m.value.abs(), ..*m }).reduce(|a, b| if b.value > a.value { b } else { a });
+    let farthest = farthest.ok_or(Invalid("a set has no targets"))?;
+    require(farthest.value > 0.0, "a set's targets all lie in line with its origin along the line")?;
+    Ok(FromOrigin { members, farthest })
+}
+
+/// How far each of `targets` is from `origin` along the line [`from_origin`] measures a `set` of that kind
+/// on: less than 0 for one before it, which a baseline set refuses.
+pub fn distances(basis: &Plane, origin: Vec3, targets: &[Vec3], direction: LinearDirection, set: SetKind) -> Result<Vec<Measured>> {
     let Some(last) = targets.last() else { return Err(Invalid("a set has no targets")) };
     validate_plane(basis).map_err(|_| Invalid("a view's basis is finite and orthonormal"))?;
     let points = std::iter::once(&origin).chain(targets);
     require(points.copied().all(model_point), "a model point is finite and within 1e12 mm of the origin")?;
     let line = set_line(basis, origin, targets, *last, direction, set)?;
-    let members = targets
-        .iter()
-        .map(|target| {
-            let d = *target - origin;
-            let value = basis.dir_to_local(d).dot(line);
-            let value = match set {
-                SetKind::Baseline => {
-                    require(value >= -EPS, "a target lies before its origin along the line")?;
-                    value.max(0.0)
-                }
-                // In line within noise is the origin's own place: 0, and never -0.
-                SetKind::Ordinate if value.abs() <= EPS => 0.0,
-                SetKind::Ordinate => value,
-            };
-            Ok(Measured { value, foreshortened: out_of_plane(basis, d) })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let farthest = members.iter().map(|m| Measured { value: m.value.abs(), ..*m }).reduce(|a, b| if b.value > a.value { b } else { a });
-    let farthest = farthest.ok_or(Invalid("a set has no targets"))?;
-    require(farthest.value > 0.0, "a set's targets all lie in line with its origin along the line")?;
-    Ok(FromOrigin { members, farthest })
+    let distance = |target: &Vec3| {
+        let d = *target - origin;
+        let value = basis.dir_to_local(d).dot(line);
+        // In line within noise is an ordinate set's own origin: 0, and never -0.
+        let value = if set == SetKind::Ordinate && value.abs() <= EPS { 0.0 } else { value };
+        Measured { value, foreshortened: out_of_plane(basis, d) }
+    };
+    Ok(targets.iter().map(distance).collect())
 }
 
 /// The unit direction [`from_origin`] measures a set along, its numbers growing that way; `last` is the

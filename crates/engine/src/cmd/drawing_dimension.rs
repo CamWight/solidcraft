@@ -1230,6 +1230,7 @@ fn put_onto(s: &mut Session, request: &AttachParams) -> Result<Option<String>> {
     check_drawn(s, &copy, dimension.view, kind.references(), ATTACH)?;
     let record = copy.dimension_index(id).and_then(|at| copy.dimensions.get_mut(at)).map(Arc::make_mut).ok_or_else(unknown)?;
     record.kind = kind;
+    forget_place(record, &dimension.kind);
     let read = crate::drawing_view::ViewSessions::new(s)
         .read_on(&copy, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions)
         .map_err(|e| bad(ATTACH, e.to_string()))?;
@@ -1240,6 +1241,8 @@ fn put_onto(s: &mut Session, request: &AttachParams) -> Result<Option<String>> {
         let now = copy.dimension(id).ok_or_else(unknown)?;
         super::drawing_break::check_dimension_anchors(&copy, now, resolved, ATTACH)?;
     }
+    let revision = s.revision;
+    s.dimension_values.take_over(copy.id, &dimension, revision);
     s.edit_drawing(ATTACH, |d| {
         *d = copy;
         Ok(())
@@ -1518,6 +1521,10 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         if reshown {
             placed = reshown_place(s, &staged, id);
         }
+    }
+    let revision = s.revision;
+    if let Some((of, record)) = s.drawing(EDIT).ok().and_then(|d| Some((d.id, d.dimension(id)?.clone()))) {
+        s.dimension_values.take_over(of, &record, revision);
     }
     let changed = s.edit_drawing(EDIT, |d| change(d, id, set, Members { origin, targets, direction }, placed, tolerance))?;
     let reply = EditResult { dimension: ids::encode(id), changed, param_warnings: Vec::new() };
@@ -2004,7 +2011,16 @@ fn change(
             }
         }
     }
+    forget_place(dimension, &before.kind);
     Ok(changed_fields(&before, dimension))
+}
+
+/// Takes the last place a file kept of `dimension` off it when it no longer measures what `was` did: that
+/// is where the place is of ([`crate::drawing_lost::DimensionValues::take_over`] keeps it for the session).
+fn forget_place(dimension: &mut Dimension, was: &DimensionKind) {
+    if dimension.kind != *was {
+        dimension.last_seen = None;
+    }
 }
 
 /// The direction, reading, side and diameter of a dimension's kind, where it has them.
@@ -2378,7 +2394,7 @@ fn answer(s: &mut Session, cmd: &str, id: u64) -> Result<Value> {
         .map_err(|e| bad(cmd, e.to_string()))?;
     let r = resolved.into_iter().next().ok_or_else(|| bad(cmd, format!("dimension {} wasn't read", ids::encode(id))))?;
     let revision = s.revision;
-    s.dimension_values.saw_now(&d, id, &r, revision);
+    s.dimension_values.saw_now(&s.doc, &d, id, &r, revision);
     let last_good = match r.measured {
         Some(m) => {
             s.dimension_values.insert((d.id, id), m.value);

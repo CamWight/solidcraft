@@ -47,7 +47,7 @@ pub fn balloon_group(balloon: &Balloon, item: Option<&str>, tip: Option<Vec2>, l
     }
     items.extend(placed(text.runs, text.half, TEXT_MM, centre, Vec2::X));
     let group = Group { object: balloon.id, kind: ObjectKind::Balloon, items };
-    OnPaper { group, fonts: text.fonts, why, pending: text.pending, layout }
+    OnPaper { group, lost: None, fonts: text.fonts, why, pending: text.pending, layout }
 }
 
 /// Draws `balloon`, `on` paper as [`balloon_group`] draws it with no leader, as lost: its leader to where its

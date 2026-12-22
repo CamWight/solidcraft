@@ -247,7 +247,7 @@ pub(super) fn groups(
 
 /// `items` of `object` as a group on paper, with no text set in it yet.
 pub(super) fn on_paper(object: u64, kind: ObjectKind, items: Vec<Item>) -> OnPaper {
-    OnPaper { group: Group { object, kind, items }, fonts: Vec::new(), why: None, pending: false, layout: Layout::default() }
+    OnPaper { group: Group { object, kind, items }, lost: None, fonts: Vec::new(), why: None, pending: false, layout: Layout::default() }
 }
 
 fn mark(object: u64, view: u64, kind: ObjectKind, result: std::result::Result<(OnPaper, Places), String>) -> Mark {

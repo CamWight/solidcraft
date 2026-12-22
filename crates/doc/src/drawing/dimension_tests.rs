@@ -1252,7 +1252,7 @@ fn a_last_reading_reads_as_it_did() {
     assert_eq!((&nothing.text, nothing.measured), (&None, None));
     let now = Resolved { lost_ends: vec![false, true], ..nothing };
     let seen = LastSeen { points: vec![[0.0, 0.0, 0.0], [80.0, 0.0, 0.0]], values: vec![80.0] };
-    let read = doc.last_reading(&d, d.dimension(linear).unwrap(), &now, &seen);
+    let read = doc.last_reading(&d, d.dimension(linear).unwrap(), &now, (&d.dimension(linear).unwrap().kind, &seen));
     assert_eq!((read.text.as_deref(), read.status.is_lost(), &read.lost_ends), (Some("80.00"), true, &vec![false, true]));
     assert_eq!((read.points.clone(), LastSeen::of(&read)), (vec![Vec3::ZERO, Vec3::new(80.0, 0.0, 0.0)], Some(seen)));
     let face = |name: &str| ModelFace { body: BODY.into(), origin_feature: FEATURE, name: name.into(), path: Vec::new() };
@@ -1261,9 +1261,170 @@ fn a_last_reading_reads_as_it_did() {
     let sphere = |value: f64| {
         let points = vec![[0.0; 3], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [-10.0, 0.0, 0.0]];
         let seen = LastSeen { points, values: vec![value] };
-        doc.last_reading(&d, d.dimension(length).unwrap(), &now, &seen).label
+        let of = d.dimension(length).unwrap();
+        doc.last_reading(&d, of, &now, (&of.kind, &seen)).label
     };
     assert_eq!([sphere(20.0), sphere(10.0)], [Some(LabelKind::SphericalDiameter), Some(LabelKind::SphericalRadius)]);
+}
+
+/// A chain, a baseline and an ordinate set's kind measuring `points` across the front view, a set from the
+/// first of them.
+fn sets(points: &[ModelPoint]) -> [DimensionKind; 3] {
+    let (origin, targets, direction) = (points[0].clone(), points[1..].to_vec(), LinearDirection::Horizontal);
+    [
+        DimensionKind::Chain { points: points.to_vec(), direction },
+        DimensionKind::Baseline { origin: origin.clone(), targets: targets.clone(), direction },
+        DimensionKind::Ordinate { origin, targets, direction },
+    ]
+}
+
+/// Dimension `id` of `d` made `kind`, lost with its points found at `still` (along the front view's
+/// horizontal) and the others lost, read as it was `seen` last measuring `of`.
+fn read_lost(d: &Drawing, id: u64, kind: &DimensionKind, still: &[Option<f64>], of: &DimensionKind, seen: &LastSeen) -> Resolved {
+    let mut d = d.clone();
+    let at = d.dimension_index(id).unwrap();
+    Arc::make_mut(&mut d.dimensions[at]).kind = kind.clone();
+    let record = d.dimension(id).unwrap();
+    let nothing = shown(record, Status::lost("gone"), None, "mm", d.length_format, d.dimension_number_format("mm"));
+    let lost_ends = still.iter().map(Option::is_none).collect();
+    let still = still.iter().map(|x| x.map(|x| Vec3::new(x, 0.0, 0.0))).collect();
+    Document::new("Box").last_reading(&d, record, &Resolved { lost_ends, still, ..nothing }, (of, seen))
+}
+
+/// `points` along the horizontal, as `kind` read them when all were found.
+fn seen_at(kind: &DimensionKind, points: &[f64]) -> LastSeen {
+    let from = |i: usize| if kind.set().is_some() { points[0] } else { points[i] };
+    let members: Vec<f64> = points[1..].iter().enumerate().map(|(i, x)| x - from(i)).collect();
+    LastSeen { points: points.iter().map(|x| [*x, 0.0, 0.0]).collect(), values: std::iter::once(points[5] - points[0]).chain(members).collect() }
+}
+
+/// Six points: 0, 10, 25, 45, 70 and 100 across, each a corner of its own.
+fn six() -> Vec<ModelPoint> {
+    (0..6).map(|i| corner(&["F1:front|F1:bottom", &format!("F1:front|F{}:left", i + 2)])).collect()
+}
+
+const SIX_AT: [f64; 6] = [0.0, 10.0, 25.0, 45.0, 70.0, 100.0];
+
+/// A chain or a set some of whose points are gone keeps every number between two still found, read where
+/// the model has them now, and only a number to a lost point reads as it last did, at its last place
+/// (#36966). Its numbers keep their order, a chain never joins the two spans beside a lost point into one,
+/// and a set whose origin is lost has no number left that is true. It is still lost.
+#[test]
+fn a_lost_set_keeps_the_members_it_still_finds() {
+    let (d, [id, ..]) = measured();
+    let points = six();
+    // Each still found has moved on by a tenth of its distance since.
+    let now = SIX_AT.map(|x| x * 1.1);
+    for lost in [vec![1], vec![3], vec![5], vec![0], vec![2, 4], vec![2, 3], vec![1, 2, 3, 4, 5]] {
+        let gone = |i: usize| lost.contains(&i);
+        let still: Vec<Option<f64>> = now.iter().enumerate().map(|(i, x)| (!gone(i)).then_some(*x)).collect();
+        for kind in sets(&points) {
+            let says = format!("{lost:?} of {kind:?}");
+            let read = read_lost(&d, id, &kind, &still, &kind, &seen_at(&kind, &SIX_AT));
+            assert!(read.status.is_lost(), "{says}");
+            assert_eq!(read.lost_ends, (0..6).map(gone).collect::<Vec<_>>(), "{says}");
+            let at: Vec<f64> = read.points.iter().map(|p| p.x).collect();
+            assert_eq!(at, (0..6).map(|i| if gone(i) { SIX_AT[i] } else { now[i] }).collect::<Vec<_>>(), "{says}");
+            assert_eq!(read.members.len(), 5, "{says}");
+            for (i, (member, stand)) in read.members.iter().zip(&read.stands).enumerate() {
+                let (from, to) = (if kind.set().is_some() { 0 } else { i }, i + 1);
+                let (stands, places) = if gone(from) || gone(to) { (MemberStand::Lost, &SIX_AT) } else { (MemberStand::Found, &now) };
+                let value = places[to] - places[from];
+                assert!(*stand == stands && (member.measured.value - value).abs() < 1e-9, "{says}: member {i} {member:?} {stand:?}");
+                assert_eq!(member.text, format!("{value:.2}"), "{says}: member {i}");
+            }
+        }
+    }
+}
+
+/// A set edited since it was last seen still finds each lost point's last place by what the point is, not
+/// by its number; a chain's lost point with no last place leaves a gap, in which nothing is said; and a
+/// lost set none of whose lost points has a place isn't read as if the others were all of it.
+#[test]
+fn a_lost_point_is_placed_by_what_it_is() {
+    let (d, [id, ..]) = measured();
+    let points = six();
+    let texts = |read: &Resolved| read.members.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+    // The third is lost, and the second was taken out since.
+    let fewer: Vec<ModelPoint> = points.iter().enumerate().filter(|(i, _)| *i != 1).map(|(_, p)| p.clone()).collect();
+    let still = [Some(0.0), None, Some(45.0), Some(70.0), Some(100.0)];
+    for ((kind, of), want) in sets(&fewer).iter().zip(&sets(&points)).zip([
+        ["25.00", "20.00", "25.00", "30.00"],
+        ["25.00", "45.00", "70.00", "100.00"],
+        ["25.00", "45.00", "70.00", "100.00"],
+    ]) {
+        let read = read_lost(&d, id, kind, &still, of, &seen_at(of, &SIX_AT));
+        assert_eq!((texts(&read), read.points[1].x), (want.map(String::from).to_vec(), 25.0), "{kind:?}");
+        assert_eq!(read.stands.iter().filter(|stand| **stand == MemberStand::Lost).count(), if kind.set().is_some() { 1 } else { 2 });
+        assert!(LastSeen::of(&read).is_some(), "it has a place for each of its points");
+    }
+    // Its last point lost with a place, and its third one with none.
+    let mut other = points.clone();
+    other[2] = corner(&["F1:front|F1:bottom", "F1:front|F9:left"]);
+    let still = [Some(0.0), Some(10.0), None, Some(45.0), Some(70.0), None];
+    let [chain, baseline, ordinate] = sets(&other);
+    let of = sets(&points);
+    let read = read_lost(&d, id, &chain, &still, &of[0], &seen_at(&of[0], &SIX_AT));
+    assert_eq!(read.stands, [MemberStand::Found, MemberStand::Gap, MemberStand::Found, MemberStand::Lost]);
+    assert_eq!((read.points.len(), read.lost_ends.as_slice(), LastSeen::of(&read)), (5, &[false, false, false, false, true][..], None));
+    for (kind, of) in [(&baseline, &of[1]), (&ordinate, &of[2])] {
+        let read = read_lost(&d, id, kind, &still, of, &seen_at(of, &SIX_AT));
+        assert_eq!(texts(&read), ["10.00", "45.00", "70.00", "100.00"], "{kind:?}");
+        assert_eq!(read.stands.last(), Some(&MemberStand::Lost), "{kind:?}");
+    }
+    let still = [Some(0.0), Some(10.0), None, Some(45.0), Some(70.0), Some(100.0)];
+    for (kind, of) in sets(&other).iter().zip(&of) {
+        assert!(read_lost(&d, id, kind, &still, of, &seen_at(of, &SIX_AT)).stands.is_empty(), "{kind:?}");
+    }
+}
+
+/// Fuzz (#36966): whatever points of a chain or a set are lost and wherever the others have moved, each
+/// number stands as its own points do. One still found is the distance between its points now, a lost one
+/// what it last read, and what is read is a place to keep that reads the same again.
+#[test]
+fn any_lost_set_reads_each_member_by_its_own_points() {
+    let (d, [id, ..]) = measured();
+    let points = six();
+    let mut seed = 0x3696_6002_u64;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let (mut parted, mut whole) = (0, 0);
+    for case in 0..3_000 {
+        let was = SIX_AT.map(|x| x + random(9) as f64);
+        let now = SIX_AT.map(|x| x + random(if case % 3 == 0 { 200 } else { 9 }) as f64);
+        let still: Vec<Option<f64>> = now.iter().map(|x| (random(3) > 0).then_some(*x)).collect();
+        if still.iter().all(Option::is_some) {
+            continue;
+        }
+        for kind in sets(&points) {
+            let seen = seen_at(&kind, &was);
+            let read = read_lost(&d, id, &kind, &still, &kind, &seen);
+            let says = format!("case {case}: {still:?} from {was:?} of {:?}", kind.set());
+            if read.stands.is_empty() {
+                // A length that runs backwards now: all of it as it last was.
+                whole += 1;
+                assert!(kind.set() != Some(SetKind::Ordinate) && LastSeen::of(&read).as_ref() == Some(&seen), "{says}");
+                continue;
+            }
+            parted += 1;
+            for (i, (member, stand)) in read.members.iter().zip(&read.stands).enumerate() {
+                let from = if kind.set().is_some() { 0 } else { i };
+                let (stands, value) = match (still[from], still[i + 1]) {
+                    (Some(a), Some(b)) if kind.set() == Some(SetKind::Ordinate) => (MemberStand::Found, b - a),
+                    (Some(a), Some(b)) => (MemberStand::Found, (b - a).abs()),
+                    _ => (MemberStand::Lost, seen.values[i + 1]),
+                };
+                assert!(*stand == stands && (member.measured.value - value).abs() < 1e-9, "{says}: member {i} {member:?}");
+            }
+            let kept = LastSeen::of(&read).unwrap();
+            assert_eq!(LastSeen::of(&read_lost(&d, id, &kind, &still, &kind, &kept)), Some(kept), "{says}: read again");
+        }
+    }
+    assert!(parted > 4_000 && whole > 100, "{parted} {whole}");
 }
 
 /// Whatever a read hands over, at every boundary and over random bit patterns, the saved record is

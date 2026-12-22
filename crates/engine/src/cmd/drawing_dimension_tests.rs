@@ -4686,6 +4686,90 @@ fn a_lost_dimensions_last_place_is_saved_and_no_others() {
     assert_eq!(kept(again.drawing("test").unwrap()), [true, false, false, false, true]);
 }
 
+/// The numbers `sheet` draws of `added`, or the word, as `kind` ("dimension" or "lost"): each its text and
+/// where it starts.
+fn numbers_of(sheet: &crate::drawing_scene::SheetScene, added: &Value, kind: &str) -> Vec<(String, Vec2)> {
+    use solidcraft_geom::paper::Item;
+    let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
+    let groups = sheet.scene.groups.iter().filter(|g| g.object == id && serde_json::to_value(g.kind).unwrap() == kind);
+    groups.flat_map(|g| &g.items).filter_map(|item| if let Item::Text(run) = item { Some((run.text.clone(), run.origin)) } else { None }).collect()
+}
+
+/// A chain, a baseline and an ordinate set to five holes, with the first, the middle or the last hole
+/// deleted: each still draws its other numbers where they were, and only what measured to that hole as
+/// lost. Status, inspect and Check Drawing still say it is lost, and a delete undone draws it as it was. The
+/// file keeps the places, also through an edit made before the opened file's sheet is drawn; and a target
+/// that is lost is refused as an origin (#36966).
+#[test]
+fn a_set_keeps_its_other_numbers_when_a_hole_is_deleted() {
+    let (mut s, view) = front_view();
+    let drawing = s.drawing("test").unwrap().id;
+    let holes = [10, 22, 36, 52, 70];
+    for x in holes {
+        let cut =
+            json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": format!("H{x}")});
+        in_the_model(&mut s, "solid.cylinder", cut);
+    }
+    let targets: Vec<Value> =
+        holes.iter().map(|x| json!({"centre": {"body": "Box", "index": round_index(&s, [f64::from(*x), 0.0, 15.0], 3.0)}})).collect();
+    let mut points = vec![json!([0, 0, 0])];
+    points.extend(targets.iter().cloned());
+    let kinds = [
+        json!({"chain": {"points": points, "direction": "horizontal"}}),
+        json!({"baseline": {"origin": [0, 0, 0], "targets": targets, "direction": "horizontal"}}),
+        json!({"ordinate": {"origin": [0, 0, 0], "targets": targets, "direction": "horizontal"}}),
+    ];
+    let sets = kinds.map(|kind| add(&mut s, view, kind));
+    let base = sheet_now(&s);
+    let near = |a: &(String, Vec2), b: &(String, Vec2)| a.0 == b.0 && a.1.dist(b.1) < 1e-6;
+    for gone in [0, 2, 4] {
+        in_the_model(&mut s, "timeline.delete", json!({"feature": format!("H{}", holes[gone])}));
+        let sheet = sheet_now(&s);
+        let status = run(&mut s, "drawing.status", json!({}));
+        let check = run(&mut s, "drawing.check", json!({}));
+        for (which, added) in sets.iter().enumerate() {
+            let says = format!("hole {gone} of set {which}");
+            // What measured to it: a chain's span each side of it, a set's one number.
+            let mut lost = vec![holes[gone] - if which == 0 && gone > 0 { holes[gone - 1] } else { 0 }];
+            if which == 0 && gone < 4 {
+                lost.push(holes[gone + 1] - holes[gone]);
+            }
+            let lost: Vec<String> = lost.iter().map(|v| format!("{v}.00")).collect();
+            let (was, kept) = (numbers_of(&base, added, "dimension"), numbers_of(&sheet, added, "dimension"));
+            let rest: Vec<_> = was.iter().filter(|(text, _)| !lost.contains(text)).collect();
+            assert!(kept.len() == rest.len() && kept.iter().zip(&rest).all(|(a, b)| near(a, b)), "{says}: {kept:?} for {rest:?}");
+            let mut said: Vec<String> = numbers_of(&sheet, added, "lost").into_iter().map(|(text, _)| text).collect();
+            let mut want = [lost, vec!["LOST".to_string()]].concat();
+            (said.sort(), want.sort());
+            assert_eq!(said, want, "{says}");
+            let id = &added["dimension"];
+            let word = status["dimensions"].as_array().unwrap().iter().find(|d| d["dimension"] == *id).map(|d| d["status"].clone());
+            assert_eq!(word, Some(json!("lost")), "{says}");
+            assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["status"], "lost", "{says}");
+            let findings = check["findings"].as_array().unwrap();
+            assert!(findings.iter().any(|f| f["kind"] == "lost" && f.to_string().contains(id.as_str().unwrap())), "{says}: {check}");
+        }
+        if gone == 2 {
+            let mut opened = reopened(&mut s, drawing, "part-lost.solidcraft");
+            assert!(sets.iter().all(|added| same_lines(&lines_of(&sheet_now(&opened), added), &lines_of(&sheet, added))), "opened again");
+            let mut edited = reopened(&mut s, drawing, "part-lost-edited.solidcraft");
+            for added in &sets[1..] {
+                let refused = opened.execute(EDIT, &json!({"dimension": added["dimension"], "set": {"origin": {"target": 2}}}));
+                assert!(refused.is_err(), "a lost target as the origin: {refused:?}");
+                edit(&mut edited, &added["dimension"], json!({"targets": {"remove": [0]}}));
+                let after = sheet_now(&edited);
+                let texts = |kind: &str| numbers_of(&after, added, kind).into_iter().map(|(text, _)| text).collect::<BTreeSet<_>>();
+                assert_eq!(texts("lost"), BTreeSet::from(["36.00", "LOST"].map(String::from)), "the lost one keeps its own place");
+                assert!(["52.00", "70.00"].iter().all(|text| texts("dimension").contains(*text)) && !texts("dimension").contains("10.00"));
+            }
+        }
+        in_the_model(&mut s, "edit.undo", json!({}));
+        let again = sheet_now(&s);
+        assert!(sets.iter().all(|added| same_lines(&lines_of(&again, added), &lines_of(&base, added))), "hole {gone} back");
+        assert!(sets.iter().all(|added| numbers_of(&again, added, "lost").is_empty()), "hole {gone} back");
+    }
+}
+
 /// A drawing with nothing lost is saved byte for byte as it was before a sheet drawn could be remembered,
 /// and drawing its sheet changes neither the design nor its undo steps (#36966).
 #[test]

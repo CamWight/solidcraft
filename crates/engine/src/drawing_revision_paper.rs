@@ -30,7 +30,7 @@ pub fn tag_group(tag: &Tag, shows: &str, line_mm: f64, lettering: &PaperFonts) -
     let items = vec![Item::Stroke { path: outline, closed: true, width_mm: line_mm, pattern: None }];
     let group = Group { object: tag.id, kind: ObjectKind::RevisionTag, items };
     let measured = Text::set(Some(shows), TEXT_MM, lettering, &TextStyle::default());
-    let mut on = OnPaper { group, fonts: Vec::new(), why: measured.why, pending: measured.pending, layout: Layout::default() };
+    let mut on = OnPaper { group, lost: None, fonts: Vec::new(), why: measured.why, pending: measured.pending, layout: Layout::default() };
     if measured.runs.is_empty() {
         return on;
     }

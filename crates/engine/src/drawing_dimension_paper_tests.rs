@@ -81,6 +81,8 @@ fn read(points: &[[f64; 2]], text: &str) -> Resolved {
         points: points.iter().map(|[x, y]| Vec3::new(*x, 0.0, *y)).collect(),
         reach: [Vec::new(), Vec::new()],
         lost_ends: Vec::new(),
+        still: Vec::new(),
+        stands: Vec::new(),
     }
 }
 
@@ -1952,6 +1954,107 @@ fn a_lost_sets_word_is_clear_of_its_other_numbers() {
         let under = texts.iter().filter(|run| run.text != "LOST" && run.origin.y + TEXT_MM < word.origin.y).count();
         assert_eq!((over, under), (1, 2), "{offset}: {texts:?}");
     }
+}
+
+/// The box round `run`'s letters, in the built-in font.
+fn run_box(run: &TextRun) -> Aabb2 {
+    let along = Vec2::new(run.angle.det_cos(), run.angle.det_sin());
+    let end = run.origin + along * measured(&run.text) + along.perp() * TEXT_MM;
+    Aabb2 { min: Vec2::new(run.origin.x.min(end.x), run.origin.y.min(end.y)), max: Vec2::new(run.origin.x.max(end.x), run.origin.y.max(end.y)) }
+}
+
+/// A chain or a set some of whose points are lost draws every number it still has where it was, solid and
+/// with its arrowheads, in the dimension's own group; and beside it, in a group of what is lost, only the
+/// lost ones: dashed, struck, a cross at each lost point, and the word once, clear of every number (#36966).
+/// Along either axis and on either side, with the first, a middle one, the last or two of them lost.
+#[test]
+fn a_partly_lost_set_draws_the_rest_as_it_was() {
+    let places = [0.0, 20.0, 45.0, 75.0, 110.0, 150.0];
+    for direction in [LinearDirection::Horizontal, LinearDirection::Vertical] {
+        let points = places.map(|along| if direction == LinearDirection::Horizontal { [along, 0.0] } else { [0.0, along] });
+        let kinds = [
+            DimensionKind::Chain { points: Vec::new(), direction },
+            DimensionKind::Baseline { origin: corner(), targets: Vec::new(), direction },
+            DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction },
+        ];
+        for (kind, offset, gone) in kinds
+            .iter()
+            .flat_map(|kind| [12.0, -12.0].map(|offset| (kind, offset)))
+            .flat_map(|(kind, offset)| [vec![1], vec![3], vec![5], vec![2, 4]].map(|gone| (kind, offset, gone)))
+        {
+            let says = format!("{gone:?} of {kind:?} at {offset}");
+            let from = |i: usize| if matches!(kind, DimensionKind::Chain { .. }) { i } else { 0 };
+            let lost = |i: usize| gone.contains(&(i + 1)) || gone.contains(&from(i));
+            let mut resolved = read(&points, "");
+            resolved.text = None;
+            let text = |i: usize| format!("{:.2}", places[i + 1] - places[from(i)]);
+            resolved.members = (0..5)
+                .map(|i| Member { measured: Measured { value: places[i + 1] - places[from(i)], foreshortened: false }, text: text(i) })
+                .collect();
+            let d = dimension(kind.clone(), offset, TextPlace::Centred);
+            let whole = laid(&d, &resolved, &view_at("1:1")).unwrap();
+            assert!(whole.lost.is_none(), "{says}: nothing lost");
+            resolved.status = Status::Lost("gone".into(), Vec::new());
+            resolved.lost_ends = (0..6).map(|i| gone.contains(&i)).collect();
+            resolved.stands = (0..5).map(|i| if lost(i) { MemberStand::Lost } else { MemberStand::Found }).collect();
+            let part = laid(&d, &resolved, &view_at("1:1")).unwrap();
+            let (rest, gone_group) = (&part.group, part.lost.as_ref().unwrap_or_else(|| panic!("{says}: nothing drawn as lost")));
+            assert_eq!([(rest.object, rest.kind), (gone_group.object, gone_group.kind)], [(7, ObjectKind::Dimension), (7, ObjectKind::Lost)]);
+
+            let was = runs(&whole.group);
+            let still: Vec<&TextRun> = was.iter().filter(|run| !(0..5).any(|i| lost(i) && text(i) == run.text)).copied().collect();
+            assert!(runs(rest) == still && !still.is_empty(), "{says}: {:?} for {still:?}", runs(rest));
+            let ((lines, tips), (all, all_tips)) = (parts(rest), parts(&whole.group));
+            assert!(lines.iter().all(|line| all.iter().any(|other| covers(line, other, 1e-6))), "{says}: {lines:?} in {all:?}");
+            assert!(tips.iter().all(|tip| all_tips.iter().any(|other| tip.dist(*other) < 1e-9)), "{says}: {tips:?}");
+            let found = (0..5).filter(|i| !lost(*i)).count();
+            assert_eq!(tips.len(), if matches!(kind, DimensionKind::Ordinate { .. }) { 0 } else { found * 2 }, "{says}");
+            assert!(rest.items.iter().all(|item| !matches!(item, Item::Stroke { pattern: Some(_), .. })), "{says}: a dashed line of what is found");
+
+            assert!(!gone_group.items.iter().any(|item| matches!(item, Item::Fill { .. })), "{says}: an arrowhead of what is lost");
+            let mut said: Vec<String> = runs(gone_group).iter().map(|run| run.text.clone()).collect();
+            let mut want: Vec<String> = (0..5).filter(|i| lost(*i)).map(text).chain(["LOST".to_string()]).collect();
+            (said.sort(), want.sort());
+            assert_eq!(said, want, "{says}");
+            let strikes = solid_strokes(gone_group, 0.18 * TEXT_MM);
+            assert_eq!(strikes.len(), want.len() - 1, "{says}: one line through each lost number");
+            for number in runs(gone_group).iter().filter(|run| run.text != "LOST") {
+                let middle = run_box(number).center();
+                let through = |(a, b): &(Vec2, Vec2)| ((*a + *b) * 0.5).dist(middle) < TEXT_MM * 0.25;
+                assert!(strikes.iter().any(through), "{says}: {} struck: {strikes:?}", number.text);
+            }
+            let on = |[x, y]: [f64; 2]| view_at("1:1").to_paper(Vec3::new(x, 0.0, y));
+            let (at, want) = (crosses(gone_group), gone.iter().map(|i| on(points[*i])).collect::<Vec<_>>());
+            assert!(at.len() == want.len() && at.iter().zip(&want).all(|(a, b)| a.dist(*b) < 1e-9), "{says}: {at:?} for {want:?}");
+            let word = run_box(runs(gone_group).into_iter().find(|run| run.text == "LOST").unwrap());
+            for other in runs(rest).into_iter().chain(runs(gone_group)).filter(|run| run.text != "LOST") {
+                assert!(!shares_area(&word, &run_box(other)), "{says}: the word is over {}", other.text);
+            }
+        }
+    }
+}
+
+/// A chain's lost point with no last place leaves a gap: no line, no number and no arrowhead there, and
+/// the spans on both sides of it stay.
+#[test]
+fn a_chains_gap_draws_nothing() {
+    let kind = DimensionKind::Chain { points: Vec::new(), direction: LinearDirection::Horizontal };
+    let member = |value: f64| Member { measured: Measured { value, foreshortened: false }, text: format!("{value:.2}") };
+    let mut resolved = read(&[[0.0, 0.0], [20.0, 0.0], [75.0, 0.0], [110.0, 0.0], [150.0, 0.0]], "");
+    (resolved.text, resolved.status) = (None, Status::Lost("gone".into(), Vec::new()));
+    resolved.members = [20.0, 55.0, 35.0, 40.0].map(member).to_vec();
+    resolved.stands = vec![MemberStand::Found, MemberStand::Gap, MemberStand::Found, MemberStand::Lost];
+    resolved.lost_ends = vec![false, false, false, false, true];
+    let part = laid(&dimension(kind, 10.0, TextPlace::Centred), &resolved, &view_at("1:1")).unwrap();
+    assert_eq!(runs(&part.group).iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), ["20.00", "35.00"]);
+    let lost = part.lost.unwrap();
+    assert!(runs(&lost).iter().all(|run| ["40.00", "LOST"].contains(&run.text.as_str())), "{lost:?}");
+    let level = |line: &Vec<Vec2>| close(line[0].y, line[line.len() - 1].y);
+    for line in parts(&part.group).0.iter().chain(&parts(&lost).0).filter(|line| level(line)) {
+        let (from, to) = (line[0].x.min(line[line.len() - 1].x), line[0].x.max(line[line.len() - 1].x));
+        assert!(to < 20.0 + 1e-6 || from > 75.0 - 1e-6, "a line in the gap: {line:?}");
+    }
+    assert_eq!(parts(&part.group).1.len(), 4);
 }
 
 /// One lost before its file kept a last place draws its last number where it was put by hand, struck, with

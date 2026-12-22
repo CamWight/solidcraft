@@ -54,6 +54,7 @@ pub fn paper_group(placed: &PlacedSymbol, symbol: &Symbol, line_group: LineGroup
 pub fn text_group(placed: &PlacedSymbol, symbol: &Symbol, texts: &[String], lettering: &PaperFonts) -> OnPaper {
     let empty = |why| OnPaper {
         group: Group { object: placed.id, kind: ObjectKind::PlacedSymbol, items: Vec::new() },
+        lost: None,
         fonts: Vec::new(),
         why,
         pending: false,
@@ -98,5 +99,5 @@ pub fn text_group(placed: &PlacedSymbol, symbol: &Symbol, texts: &[String], lett
             }
         }
     }
-    OnPaper { group: Group { object: placed.id, kind: ObjectKind::PlacedSymbol, items }, fonts, why, pending, layout }
+    OnPaper { group: Group { object: placed.id, kind: ObjectKind::PlacedSymbol, items }, lost: None, fonts, why, pending, layout }
 }

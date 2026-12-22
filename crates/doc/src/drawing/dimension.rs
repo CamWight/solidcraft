@@ -1084,6 +1084,17 @@ pub enum SetKind {
 }
 
 impl DimensionKind {
+    /// The points a chain or a set measures, a set's origin first: none for any other kind.
+    pub fn points(&self) -> Vec<&ModelPoint> {
+        match self {
+            DimensionKind::Chain { points, .. } => points.iter().collect(),
+            DimensionKind::Baseline { origin, targets, .. } | DimensionKind::Ordinate { origin, targets, .. } => {
+                std::iter::once(origin).chain(targets).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The kind of set it is, if it is one.
     pub fn set(&self) -> Option<SetKind> {
         match self {
@@ -1298,6 +1309,24 @@ pub struct Resolved {
     /// them: its two ends, a chain's points, or a set's origin and then its targets. Empty when it isn't
     /// lost, and where the whole of it is.
     pub lost_ends: Vec<bool>,
+    /// Where each point of a lost chain or set that is still found is, as `lost_ends` orders them: what
+    /// [`Document::last_reading`] reads its members between. Empty for any other.
+    pub still: Vec<Option<Vec3>>,
+    /// How each of `members` stands when a lost chain or set is read point by point
+    /// ([`Document::last_reading`]). Empty for any other: all of it stands as `status` says.
+    pub stands: Vec<MemberStand>,
+}
+
+/// How a member of a lost chain or set stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberStand {
+    /// Both its points are found: it reads as the model has it.
+    Found,
+    /// One of them isn't: it reads as it last did, where it was.
+    Lost,
+    /// A chain's lost point between these two has no last place: nothing is drawn there, and the two
+    /// members beside it never become one.
+    Gap,
 }
 
 /// One of a chain's members as the model has it now.
@@ -2303,10 +2332,15 @@ impl Document {
         }
     }
 
-    /// Lost dimension `d` of `drawing` (one of this design's drawings) as it was `seen` last, reading as
-    /// [`Document::resolve_dimensions`] would have read it then, `now` (what that gives now) saying which
-    /// of its ends are lost.
-    pub fn last_reading(&self, drawing: &Drawing, d: &Dimension, now: &Resolved, seen: &LastSeen) -> Resolved {
+    /// Lost dimension `d` of `drawing` (one of this design's drawings) as it was `seen` last, measuring
+    /// `kind`, reading as [`Document::resolve_dimensions`] would have read it then, `now` (what that gives
+    /// now) saying which of its ends are lost. A chain or a set reads member by member: one between two
+    /// points still found as the model has it, so one lost hole doesn't take every other number with it
+    /// (#36966).
+    pub fn last_reading(&self, drawing: &Drawing, d: &Dimension, now: &Resolved, (kind, seen): (&DimensionKind, &LastSeen)) -> Resolved {
+        if let Some(read) = self.read_by_member(drawing, d, now, (kind, seen)) {
+            return read;
+        }
         let units = self.drawing_units(drawing);
         let read = |value: &f64| Measured { value: *value, foreshortened: false };
         let points: Vec<Vec3> = seen.points.iter().map(|&[x, y, z]| Vec3::new(x, y, z)).collect();
@@ -2318,6 +2352,82 @@ impl Document {
         let format = d.length_format.unwrap_or(drawing.length_format);
         let shown = shown(d, now.status.clone(), found, units, format, drawing.dimension_number_format(units));
         Resolved { lost_ends: now.lost_ends.clone(), warnings: Vec::new(), ..shown }
+    }
+
+    /// Lost chain or set `d` of `drawing` member by member ([`Document::last_reading`]): each point where
+    /// it is found `now`, else where it was `seen` last, found there by what it names, so a set edited since
+    /// still finds it. One with neither isn't in the reading. None for any other kind, when the line it
+    /// measures along can't be told without a point it hasn't, when what is found can't be measured on it,
+    /// and when no lost member has a place: what is left would read as the whole of it.
+    fn read_by_member(&self, drawing: &Drawing, d: &Dimension, now: &Resolved, (kind, seen): (&DimensionKind, &LastSeen)) -> Option<Resolved> {
+        let (points, set, direction) = (d.kind.points(), d.kind.set(), d.kind.direction()?);
+        let of = kind.points();
+        if points.is_empty() || now.still.len() != points.len() || [seen.points.len(), seen.values.len()] != [of.len(); 2] {
+            return None;
+        }
+        let was = |point: &ModelPoint| seen.points.get(of.iter().position(|other| *other == point)?).map(|&[x, y, z]| Vec3::new(x, y, z));
+        let placed: Vec<(usize, Vec3)> =
+            points.iter().zip(&now.still).enumerate().filter_map(|(i, (point, still))| Some((i, still.or_else(|| was(point))?))).collect();
+        // What the line runs from, and to: an ordinate set's numbers along a direction grow toward its last target.
+        let by_last = direction == LinearDirection::Aligned || (set == Some(SetKind::Ordinate) && matches!(direction, LinearDirection::Along(_)));
+        let has = |i: usize| placed.iter().any(|(at, _)| *at == i);
+        if ((set.is_some() || by_last) && !has(0)) || (by_last && !has(points.len() - 1)) {
+            return None;
+        }
+        let basis = drawing.resolve_view(d.view).ok()?.basis;
+        let at: Vec<Vec3> = placed.iter().map(|(_, p)| *p).collect();
+        let mut members = match set {
+            None => measure::spans(&basis, &at, direction),
+            Some(set) => at.split_first().ok_or(Invalid("a set has no origin")).and_then(|(o, t)| measure::distances(&basis, *o, t, direction, set)),
+        }
+        .ok()?;
+        // What the member between points `from` and `to` read, when it was seen measured the same way.
+        let read = |from: usize, to: usize| {
+            if kind.set() != set || kind.direction() != Some(direction) {
+                return None;
+            }
+            let (from, to) = (points.get(from)?, points.get(to)?);
+            let member = match set {
+                None => of.windows(2).position(|pair| pair == [*from, *to])?,
+                Some(_) => of.split_first().filter(|(origin, _)| *origin == from)?.1.iter().position(|target| target == to)?,
+            };
+            seen.values.get(member + 1).copied()
+        };
+        let found = |i: usize| now.still.get(i).is_some_and(Option::is_some);
+        let mut stands = Vec::with_capacity(members.len());
+        for (k, member) in members.iter_mut().enumerate() {
+            let to = placed.get(k + 1)?.0;
+            let from = if set.is_some() { 0 } else { placed.get(k)?.0 };
+            stands.push(if set.is_none() && to != from + 1 {
+                MemberStand::Gap
+            } else if found(from) && found(to) {
+                // An ordinate reads either way from its origin; any other member is a length, as it is when
+                // all of them are found.
+                if set != Some(SetKind::Ordinate) && member.value <= solidcraft_geom::EPS {
+                    return None;
+                }
+                MemberStand::Found
+            } else {
+                let length = |value: f64| if set == Some(SetKind::Ordinate) { value } else { value.abs() };
+                *member = Measured { value: read(from, to).unwrap_or(length(member.value)), foreshortened: false };
+                MemberStand::Lost
+            });
+        }
+        if !stands.contains(&MemberStand::Lost) {
+            return None;
+        }
+        let value = match set {
+            None => members.iter().map(|m| m.value).sum(),
+            Some(_) => members.iter().map(|m| m.value.abs()).fold(0.0, f64::max),
+        };
+        let lost_ends = placed.iter().map(|(i, _)| now.lost_ends.get(*i).copied().unwrap_or(true)).collect();
+        let whole = placed.len() == points.len();
+        let units = self.drawing_units(drawing);
+        let format = d.length_format.unwrap_or(drawing.length_format);
+        let read = Found { members, ..Found::new(Measured { value, foreshortened: false }, at, now.exact) };
+        let read = shown(d, now.status.clone(), Some(read), units, format, drawing.dimension_number_format(units));
+        // Without every point it isn't a place to keep, and how far it all goes isn't known.
+        Some(Resolved { lost_ends, stands, warnings: Vec::new(), measured: read.measured.filter(|_| whole), ..read })
     }
 
     /// The radius of the circle or arc `edge` names, on `model` (this design's), as the view through
@@ -2350,8 +2460,11 @@ impl Document {
                 let d = drawing.dimension(*id).ok_or_else(|| DocError::Unknown(format!("dimension {}", ids::encode(*id))))?;
                 let view = drawing.resolve_view(d.view)?;
                 let read = lookup.resolve(drawing, d, &view, units, d.length_format.unwrap_or(drawing.length_format), number);
-                let lost_ends = if read.status.is_lost() { lookup.lost_ends(drawing, d, &view) } else { Vec::new() };
-                Ok(Resolved { lost_ends, ..read })
+                if !read.status.is_lost() {
+                    return Ok(read);
+                }
+                let (lost_ends, still) = lookup.lost_ends(drawing, d, &view);
+                Ok(Resolved { lost_ends, still, ..read })
             })
             .collect()
     }
@@ -2857,12 +2970,13 @@ impl<'a> Lookup<'a> {
     }
 
     /// [`Resolved::lost_ends`] of `d`, a lost dimension of `drawing` on `view`: each thing it measures
-    /// looked for as [`Lookup::measure`] looks for it, past the first one lost. Empty when none of them
-    /// alone is what it lost, or it measures only one thing.
-    fn lost_ends(&mut self, drawing: &Drawing, d: &Dimension, view: &ResolvedView) -> Vec<bool> {
+    /// looked for as [`Lookup::measure`] looks for it, past the first one lost; and its [`Resolved::still`].
+    /// Empty when none of them alone is what it lost, or it measures only one thing.
+    fn lost_ends(&mut self, drawing: &Drawing, d: &Dimension, view: &ResolvedView) -> (Vec<bool>, Vec<Option<Vec3>>) {
         let basis = &view.basis;
         let section = section_plane(view);
         let section = section.as_ref();
+        let mut still = Vec::new();
         let ends: Vec<bool> = match &d.kind {
             DimensionKind::Linear { a, b, direction, .. } => {
                 let along = along_view(basis, *direction);
@@ -2871,13 +2985,11 @@ impl<'a> Lookup<'a> {
             DimensionKind::Angle { a, b, .. } => [a, b].map(|end| lost(self.arm(end, basis))).to_vec(),
             DimensionKind::Centres { a, b, .. } => [a, b].map(|end| lost(self.centre_end(drawing, end, basis))).to_vec(),
             DimensionKind::CentreAngle { a, b, .. } => [a, b].map(|end| lost(self.angle_line(drawing, end, basis))).to_vec(),
-            DimensionKind::Chain { points, direction } => {
+            DimensionKind::Chain { direction, .. } | DimensionKind::Baseline { direction, .. } | DimensionKind::Ordinate { direction, .. } => {
                 let along = along_view(basis, *direction);
-                points.iter().map(|end| lost(self.set_point(drawing, end, basis, section, along))).collect()
-            }
-            DimensionKind::Baseline { origin, targets, direction } | DimensionKind::Ordinate { origin, targets, direction } => {
-                let along = along_view(basis, *direction);
-                std::iter::once(origin).chain(targets).map(|end| lost(self.set_point(drawing, end, basis, section, along))).collect()
+                let found: Vec<_> = d.kind.points().into_iter().map(|end| self.set_point(drawing, end, basis, section, along)).collect();
+                still = found.iter().map(|end| end.as_ref().ok().map(|point| point.at)).collect();
+                found.into_iter().map(lost).collect()
             }
             DimensionKind::Silhouettes { a, b, .. } => [&a.face, &b.face].map(|face| lost(self.on_cylinder(face))).to_vec(),
             DimensionKind::Faces { a, b, .. } => [a, b].map(|face| lost(self.bound(face))).to_vec(),
@@ -2895,7 +3007,7 @@ impl<'a> Lookup<'a> {
             | DimensionKind::FlatLength { .. }
             | DimensionKind::FlatRadial { .. } => Vec::new(),
         };
-        if ends.contains(&true) { ends } else { Vec::new() }
+        if ends.contains(&true) { (ends, still) } else { Default::default() }
     }
 
     /// `d` of `drawing` found and measured on `view`, a flat pattern view when it draws a body's flat, else the
@@ -4362,6 +4474,8 @@ fn shown(d: &Dimension, status: Status, found: Option<Found>, units: &str, forma
         points,
         reach,
         lost_ends: Vec::new(),
+        still: Vec::new(),
+        stands: Vec::new(),
         measured,
     }
 }

@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use cad_values::{Seg2, Vec2, Vec3};
 use serde::Serialize;
+use solidcraft_doc::Document;
 use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::dimension::{Dimension, DimensionKind, LastSeen, Resolved, Status};
 use solidcraft_geom::Aabb2;
@@ -219,6 +220,8 @@ pub(crate) struct DimensionValues {
 #[derive(Clone, Debug, PartialEq)]
 struct Seen {
     lost: bool,
+    /// Whether the newest of `last` is what it measures now: not when it has no place measuring that.
+    placed: bool,
     /// The document's revision it was read at.
     revision: u64,
     /// What it read and where, for each thing it has measured, the newest last: a repair undone goes
@@ -257,40 +260,70 @@ impl DimensionValues {
     /// Dimension `key`, measuring `kind`, was read at `revision`: `lost` or not, and with the `last` place
     /// it was found at, when it has one.
     pub(crate) fn saw(&mut self, key: (u64, u64), kind: &DimensionKind, lost: bool, last: Option<Arc<LastSeen>>, revision: u64) {
-        let seen = self.seen.entry(key).or_insert_with(|| Seen { lost, revision, last: Vec::new() });
+        let seen = self.seen.entry(key).or_insert_with(|| Seen { lost, placed: false, revision, last: Vec::new() });
         (seen.lost, seen.revision) = (lost, revision);
-        let Some(last) = last else { return };
-        match seen.last.iter().position(|(of, _)| of == kind) {
-            Some(at) => {
-                let (of, _) = seen.last.remove(at);
-                seen.last.push((of, last));
-            }
-            None => seen.last.push((kind.clone(), last)),
-        }
+        let was = seen.last.iter().position(|(of, _)| of == kind).map(|at| seen.last.remove(at));
+        let now = match (was, last) {
+            (Some((of, _)), Some(last)) => Some((of, last)),
+            (None, Some(last)) => Some((kind.clone(), last)),
+            (was, None) => was,
+        };
+        seen.placed = now.is_some();
+        seen.last.extend(now);
     }
 
     /// Dimension `id` of `drawing` was read as `resolved` has it at `revision` ([`DimensionValues::saw`]).
-    pub(crate) fn saw_now(&mut self, drawing: &Drawing, id: u64, resolved: &Resolved, revision: u64) {
+    pub(crate) fn saw_now(&mut self, doc: &Document, drawing: &Drawing, id: u64, resolved: &Resolved, revision: u64) {
         let Some(record) = drawing.dimension(id) else { return };
-        let lost = resolved.status.is_lost();
-        let last = if lost { self.last_seen(drawing.id, record) } else { LastSeen::of(resolved).map(Arc::new) };
-        self.saw((drawing.id, id), &record.kind, lost, last, revision);
+        let last = self.last_read(doc, drawing, record, resolved).map_or_else(|| LastSeen::of(resolved).map(Arc::new), |(_, last)| last);
+        self.saw((drawing.id, id), &record.kind, resolved.status.is_lost(), last, revision);
     }
 
-    /// Where `record` of drawing `drawing` was last found and what it read there: this session, else as
-    /// its file saved it, else this session measuring something else (a changed direction).
-    pub(crate) fn last_seen(&self, drawing: u64, record: &Dimension) -> Option<Arc<LastSeen>> {
+    /// `record` of `drawing`, one of `doc`'s, read `now`, as it was last seen when it is lost and has been
+    /// ([`Document::last_reading`]), with the place to keep of it: a set some of which is still found is
+    /// kept where that is now. One a set had measuring other points is no place of what it measures.
+    pub(crate) fn last_read(
+        &self,
+        doc: &Document,
+        drawing: &Drawing,
+        record: &Dimension,
+        now: &Resolved,
+    ) -> Option<(Resolved, Option<Arc<LastSeen>>)> {
+        if !now.status.is_lost() {
+            return None;
+        }
+        let (kind, last) = self.last_seen(drawing.id, record)?;
+        let read = doc.last_reading(drawing, record, now, (kind, last));
+        let keep =
+            if !read.stands.is_empty() { LastSeen::of(&read).map(Arc::new) } else { (kind.points() == record.kind.points()).then(|| last.clone()) };
+        Some((read, keep))
+    }
+
+    /// Where `record` of drawing `drawing` was last found and what it read there, with what it measured
+    /// then: this session, else as its file saved it, else this session measuring something else (a changed
+    /// direction, a set's other targets).
+    fn last_seen<'a>(&'a self, drawing: u64, record: &'a Dimension) -> Option<(&'a DimensionKind, &'a Arc<LastSeen>)> {
         let seen = self.seen.get(&(drawing, record.id)).map_or(&[][..], |seen| &seen.last);
-        let same = seen.iter().find(|(of, _)| *of == record.kind).map(|(_, last)| last);
-        same.or(record.last_seen.as_ref()).or(seen.last().map(|(_, last)| last)).cloned()
+        let same = seen.iter().find(|(of, _)| *of == record.kind);
+        let kept = same.map(|(of, last)| (of, last)).or(record.last_seen.as_ref().map(|last| (&record.kind, last)));
+        kept.or(seen.last().map(|(of, last)| (of, last)))
+    }
+
+    /// Takes over the place the file of drawing `drawing` keeps of `record`, before an edit changes what it
+    /// measures: that place is of what it measures now.
+    pub(crate) fn take_over(&mut self, drawing: u64, record: &Dimension, revision: u64) {
+        let seen = self.seen.get(&(drawing, record.id)).is_some_and(|seen| seen.last.iter().any(|(of, _)| *of == record.kind));
+        if let Some(last) = record.last_seen.clone().filter(|_| !seen) {
+            self.saw((drawing, record.id), &record.kind, true, Some(last), revision);
+        }
     }
 
     /// Each dimension seen this session, for [`solidcraft_doc::Document::keep_last_seen`]: a lost one with
     /// its last place, any other with none. A lost one this session has no place of keeps its file's.
     pub(crate) fn lost(&self) -> impl Iterator<Item = ((u64, u64), Option<&Arc<LastSeen>>)> {
         self.seen.iter().filter_map(|(key, seen)| match seen.last.last() {
-            Some((_, last)) if seen.lost => Some((*key, Some(last))),
-            None if seen.lost => None,
+            Some((_, last)) if seen.lost && seen.placed => Some((*key, Some(last))),
+            _ if seen.lost => None,
             _ => Some((*key, None)),
         })
     }
