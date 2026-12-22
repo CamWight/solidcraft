@@ -1,0 +1,35 @@
+{
+  "en": {
+    "ui.drawing_panel.auto_centre_marks": "Automatic center marks"
+  },
+  "en-GB": {
+    "ui.drawing_panel.auto_centre_marks": "Automatic centre marks"
+  },
+  "ar": {
+    "ui.drawing_panel.auto_centre_marks": "علامات المركز التلقائية"
+  },
+  "de": {
+    "ui.drawing_panel.auto_centre_marks": "Automatische Mittelpunktmarken"
+  },
+  "es": {
+    "ui.drawing_panel.auto_centre_marks": "Marcas de centro automáticas"
+  },
+  "fr": {
+    "ui.drawing_panel.auto_centre_marks": "Repères de centre automatiques"
+  },
+  "he": {
+    "ui.drawing_panel.auto_centre_marks": "סימני מרכז אוטומטיים"
+  },
+  "ja": {
+    "ui.drawing_panel.auto_centre_marks": "自動中心マーク"
+  },
+  "ko": {
+    "ui.drawing_panel.auto_centre_marks": "자동 중심 표시"
+  },
+  "vi": {
+    "ui.drawing_panel.auto_centre_marks": "Dấu tâm tự động"
+  },
+  "zh": {
+    "ui.drawing_panel.auto_centre_marks": "自动中心标记"
+  }
+}
