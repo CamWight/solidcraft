@@ -1177,6 +1177,56 @@ fn a_notes_wrap_width_is_added_edited_and_taken_off() {
     assert!(wide > 60.0 && high < 5.0, "{one_line}: one line again");
 }
 
+/// Japanese, and whether this computer has a font for it, found now: the commands don't wait for one.
+const JAPANESE: &str = "すべての角を面取りすること。バリなきこと";
+fn japanese_is_set() -> bool {
+    solidcraft_sketch::paper_lines(JAPANESE, None, "en", 3.5, None, &Default::default()).is_ok()
+}
+
+/// A note with a width in a drawing saved before notes broke Japanese and Chinese text (#27221) prints the
+/// lines it had, through a move and an alignment, until its text, its height or its width is edited; that
+/// edit is one undo step, which puts the old lines back. A note made now breaks in its box from the start.
+#[test]
+fn an_older_notes_lines_stay_until_it_is_edited() {
+    let (mut s, ..) = placed();
+    if !japanese_is_set() {
+        return;
+    }
+    let words = JAPANESE;
+    let added = run(&mut s, ADD, json!({"anchor": {"sheet": "Sheet 1"}, "at": [20, 60], "content": words, "wrap_mm": 30}));
+    let id = added["note"].clone();
+    assert_eq!(added["record"]["line_breaks"], json!("by_script"), "{added}");
+    let wide = |reply: &Value| {
+        let corner = |i: usize| reply["layout"]["text_box"][i][0].as_f64().unwrap();
+        corner(1) - corner(0)
+    };
+    assert!(wide(&added) <= 30.0 + 1e-9, "{added}");
+    // As an older drawing has it.
+    let raw = id.as_str().and_then(ids::decode).unwrap();
+    s.edit_drawing(ADD, |d| {
+        let at = d.notes.index_of(raw).unwrap();
+        std::sync::Arc::make_mut(d.notes.get_mut(at).unwrap()).line_breaks = Default::default();
+        Ok(())
+    })
+    .unwrap();
+    let old = run(&mut s, INSPECT, json!({"note": id}));
+    assert_eq!(old["record"].get("line_breaks"), None);
+    assert!(wide(&old) > 60.0, "one line, as it was: {old}");
+    let moved = run(&mut s, EDIT, json!({"note": id, "set": {"at": [25, 70], "align": "centre"}}));
+    assert_eq!(moved["changed"], json!(["at", "align"]));
+    let now = run(&mut s, INSPECT, json!({"note": id}));
+    assert!(now["record"].get("line_breaks").is_none() && (wide(&now) - wide(&old)).abs() < 1e-9, "{now}");
+    for set in [json!({"content": format!("{words}。")}), json!({"cap_mm": 4.0}), json!({"wrap_mm": 40})] {
+        let (file, steps) = (saved(&s), s.undo.len());
+        run(&mut s, EDIT, json!({"note": id, "set": set}));
+        let edited = run(&mut s, INSPECT, json!({"note": id}));
+        assert!(edited["record"]["line_breaks"] == json!("by_script") && wide(&edited) <= 40.0 + 1e-9, "{set}: {edited}");
+        assert_eq!(s.undo.len(), steps + 1);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(saved(&s), file, "{set}");
+    }
+}
+
 /// C1: add and edit take a note's content styled, as it saves: the styles come back from inspect
 /// and the file, unstyled content saves as plain parts as before, and styled content is held to
 /// its limits and to fields a sheet reads, as a file is.
@@ -1251,7 +1301,8 @@ fn a_dragged_side_reflows_a_note_and_holds_the_other_side() {
         {"content": {"text": "SHARP EDGES"}, "style": {"underline": true, "size_mm": 5.0, "colour": "#c01020"}},
         {"content": {"text": " BEFORE PAINTING THE PART"}}
     ]}]);
-    for (what, turned) in [("sheet", false), ("view", false), ("view", true), ("edge", false), ("styled", false)] {
+    let japanese = japanese_is_set().then_some(("japanese", false));
+    for (what, turned) in [("sheet", false), ("view", false), ("view", true), ("edge", false), ("styled", false)].into_iter().chain(japanese) {
         for align in ["left", "centre", "right"] {
             for side in [NoteSide::Left, NoteSide::Right] {
                 let (mut s, _, view, [bracket, _]) = placed();
@@ -1266,6 +1317,7 @@ fn a_dragged_side_reflows_a_note_and_holds_the_other_side() {
                 };
                 let content = match what {
                     "styled" => styled.clone(),
+                    "japanese" => json!(JAPANESE),
                     _ => json!(words),
                 };
                 let place = if anchor.get("sheet").is_some() { [210, 100] } else { [0, 60] };

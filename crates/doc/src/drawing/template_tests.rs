@@ -175,6 +175,7 @@ fn a_lost_property_a_formats_note_reads_comes_back() {
         branches: Vec::new(),
         hardware: None,
         format: true,
+        line_breaks: Default::default(),
     };
     chosen.notes.add([Arc::new(note)]);
     Arc::make_mut(&mut chosen.properties).set(crate::metadata::Owner::Design, "project", serde_json::json!("J-17")).unwrap();

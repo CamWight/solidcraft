@@ -19,7 +19,7 @@ use solidcraft_geom::paper::Scene;
 use solidcraft_geom::paper::annotate::EndStyle;
 use solidcraft_geom::paper::line::LineKind;
 use solidcraft_kernel::api::Vec2;
-use solidcraft_sketch::{PaperFonts, Rich};
+use solidcraft_sketch::{LineBreaks, PaperFonts, Rich};
 
 use super::CommandSpec;
 use super::drawing_dimension::{alone_scene, status_words};
@@ -57,7 +57,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "anchor: {sheet: id or name}, {view: id}, {edge: {view, edge}} or {corner: {view, corner}} (an edge or a corner as drawing.dimension.add \
              takes it; its leader ends there); at: [x, y] on paper in mm, from the sheet's lower-left corner or the view's centre; content: text, \
-             or [{text} or {field: {source: component|drawing|sheet|revision, key, format?}}]; cap_mm?: 0.5..100, its text height; wrap_mm?: 1..5000, the width on paper its lines wrap to, broken between words (a word wider than it stands alone; its own line breaks stay; default: none, each line as long as its text); align?: left (default: the text starts at `at`), centre (the text is centred on `at`) or right (the text ends at `at`), each line of several standing the same way; at_edge?: middle (default) or picked, where an edge anchor's leader ends: on the edge's middle, or at its `point`, kept as a part of the edge's length; branches?: [{edge} or \
+             or [{text} or {field: {source: component|drawing|sheet|revision, key, format?}}]; cap_mm?: 0.5..100, its text height; wrap_mm?: 1..5000, the width on paper its lines wrap to, broken between words, and between the characters of Japanese and Chinese text (a word wider than it stands alone; its own line breaks stay; default: none, each line as long as its text); align?: left (default: the text starts at `at`), centre (the text is centred on `at`) or right (the text ends at `at`), each line of several standing the same way; at_edge?: middle (default) or picked, where an edge anchor's leader ends: on the edge's middle, or at its `point`, kept as a part of the edge's length; branches?: [{edge} or \
              {corner}], more leaders of a note on a view, 16 leaders in all, its anchor's included → what drawing.note.inspect answers \
              for it. Saved by name, never the point picked; an edge or a corner on a part its view doesn't \
              draw is refused. One undo step; no model is evaluated.",
@@ -129,7 +129,9 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         branches,
         hardware: None,
         format: false,
+        line_breaks: LineBreaks::default(),
     };
+    note.set_line_breaks();
     check_on_view(s, &record, &note.anchor, note.references(), ADD)?;
     note.id = record.allocate_id(&mut s.ids).map_err(|e| bad(ADD, e.to_string()))?;
     check_intersection_leaders(s, &record, &note, ADD)?;
@@ -235,6 +237,9 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(width) = request.set.wrap_mm.filter(|width| *width != note.wrap_mm) {
             note.wrap_mm = width;
             changed.push("wrap_mm".to_string());
+        }
+        if !changed.iter().all(|what| what == "at") {
+            note.set_line_breaks();
         }
         if let Some(align) = request.set.align.filter(|align| note.align != Some(*align)) {
             note.align = Some(align);
@@ -504,7 +509,8 @@ impl NoteDrag {
         let unset = || bad(EDIT, "its text has no box on the sheet to resize");
         let kept = SetNote::of(&note, &text, &laying.lettering).text_box(&note).ok_or_else(unset)?;
         // Wrapped as narrow as a note may be, each word stands alone: the box is the widest one's.
-        let narrow = Note { wrap_mm: Some(*WRAP_MM.start()), ..note.clone() };
+        let mut narrow = Note { wrap_mm: Some(*WRAP_MM.start()), ..note.clone() };
+        narrow.set_line_breaks();
         let widest_word = SetNote::of(&narrow, &text, &laying.lettering).text_box(&narrow).ok_or_else(unset)?;
         // Up to the next step, so the word itself still fits.
         let narrowest = in_steps(((widest_word.max.x - widest_word.min.x) / WRAP_STEP_MM - 1e-6).ceil());
@@ -528,6 +534,8 @@ impl NoteDrag {
         let mut note = self.note.clone();
         if let Some((_, wrap_mm)) = dragged {
             note.wrap_mm = Some(wrap_mm);
+            // As the edit the release makes breaks them.
+            note.set_line_breaks();
         }
         let set = SetNote::of(&note, &self.text, &self.laying.lettering);
         let mut text_box = set.text_box(&note).ok_or_else(|| bad(EDIT, "its text has no box on the sheet to resize"))?;

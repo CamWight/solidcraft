@@ -56,8 +56,9 @@ use crate::fonts::fallback::{self, Han, Query};
 use crate::fonts::{
     DEFAULT_FONT_FAMILY, FontData, check_family, drawing_symbols, face_at, face_family, find_style_in, font_data, font_dirs, normalize,
 };
+use crate::line_breaks::break_lines;
 use crate::model::{Result, SketchError};
-use crate::text::{LaidLine, MAX_TEXT_CHARS, MixedLineError, Run, SLANT_DEG, TextMetrics, TextStyle, check_height, check_spacing};
+use crate::text::{Beside, LaidLine, MAX_TEXT_CHARS, MixedLineError, Run, SLANT_DEG, TextMetrics, TextStyle, check_height, check_spacing};
 
 /// Most characters in one text on paper: as many as a note's or a cell's text holds
 /// ([`solidcraft_geom::cell::MAX_TEXT_BYTES`], at least a byte each), so any text a sheet keeps is set.
@@ -514,7 +515,8 @@ impl PaperLines {
 /// `style` (which follows no path on paper): broken at each line break, and with `wrap` (a width,
 /// mm) also between words, each line holding as many of its words as fit. Words are the text
 /// between spaces, put back one space apart on a wrapped line. A word is never cut, so a line of
-/// one word may be wider than `wrap`. Fonts to fall back to are searched for here.
+/// one word may be wider than `wrap`; with [`crate::LineBreaks::ByScript`] in `style`, Japanese and Chinese
+/// text also breaks between its characters. Fonts to fall back to are searched for here.
 pub fn paper_lines(text: &str, family: Option<&str>, language: &str, height: f64, wrap: Option<f64>, style: &TextStyle) -> Result<PaperLines> {
     paper_lines_in(&font_dirs(), text, family, language, height, wrap, style)
 }
@@ -637,6 +639,22 @@ pub(crate) fn measure(
     style: &TextStyle,
     wait: bool,
 ) -> Result<PaperLines> {
+    measure_beside(dirs, text, family, language, height, wrap, style, wait, &Beside::default())
+}
+
+/// [`measure`] for a piece of a longer line, with what stands beside it there.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn measure_beside(
+    dirs: &[PathBuf],
+    text: &str,
+    family: Option<&str>,
+    language: &str,
+    height: f64,
+    wrap: Option<f64>,
+    style: &TextStyle,
+    wait: bool,
+    beside: &Beside,
+) -> Result<PaperLines> {
     if text.chars().count() > MAX_PAPER_TEXT_CHARS {
         return Err(SketchError::Invalid(format!("a text on paper is at most {MAX_PAPER_TEXT_CHARS} characters")));
     }
@@ -649,13 +667,19 @@ pub(crate) fn measure(
         return Err(SketchError::Invalid("a width to wrap text to must be finite".into()));
     }
     let (data, font, family) = paper_face(dirs, family, style.bold, style.italic)?;
-    let metrics = TextMetrics::new(&data, style)?;
+    let mut metrics = TextMetrics::new(&data, style)?;
+    metrics.beside = beside.clone();
     let (k, pitch) = (metrics.scale(height)?, metrics.line_pitch(height)?);
     // The fonts this text falls back to, and which sets each character its own font lacks.
-    let lacking: BTreeSet<char> = text.split('\n').flat_map(|line| metrics.missing(line)).collect();
-    let (others, found) = fallback_faces(dirs, language, text, &lacking, style, wait)?;
+    // A piece of a longer line is set in the fonts that line is, so what is beside it counts too.
+    let whole = beside.round(text);
+    let lacking: BTreeSet<char> = whole.split('\n').flat_map(|line| metrics.missing(line)).collect();
+    let (others, found) = fallback_faces(dirs, language, &whole, &lacking, style, wait)?;
     let mut faces = vec![&metrics];
-    let other_metrics = others.iter().map(|(data, _)| TextMetrics::new(data, style)).collect::<Result<Vec<_>>>()?;
+    let mut other_metrics = others.iter().map(|(data, _)| TextMetrics::new(data, style)).collect::<Result<Vec<_>>>()?;
+    for metrics in &mut other_metrics {
+        metrics.beside = beside.clone();
+    }
     faces.extend(&other_metrics);
     let mut records: Vec<Font> = std::iter::once(font).chain(others.iter().map(|(_, font)| font.clone())).collect();
     // Every font takes the same em size.
@@ -663,7 +687,7 @@ pub(crate) fn measure(
     let scales: Vec<f64> = records.iter().map(|font| k * own_em / f64::from(font.units_per_em)).collect();
     let lang = (!language.is_empty()).then_some(language);
     let lay = |line: &str| {
-        if metrics.missing(line).is_empty() {
+        if metrics.missing(&beside.round(line)).is_empty() {
             Ok(metrics.laid_out_with_language(line, k, lang))
         } else {
             mixed_line(line, &faces, &found, &scales, language, &family, dirs.is_empty())
@@ -680,32 +704,12 @@ pub(crate) fn measure(
             laid.push((paragraph.to_string(), lay(paragraph)?, (base..base + paragraph.len()).collect()));
             continue;
         };
-        let mut offset = base;
-        let mut words = paragraph.split(' ').filter_map(|word| {
-            let start = offset;
-            offset += word.len() + 1;
-            (!word.is_empty()).then_some((word, start))
-        });
-        let Some((first, start)) = words.next() else {
-            laid.push((String::new(), lay("")?, Vec::new()));
-            continue;
-        };
-        let mut line = (first.to_string(), lay(first)?, (start..start + first.len()).collect::<Vec<_>>());
-        for (word, start) in words {
-            let longer = format!("{} {word}", line.0);
-            let wider = lay(&longer)?;
-            if wider.width <= wrap {
-                let space = line.2.last().and_then(|index| index.checked_add(1)).ok_or_else(|| flow_invalid("missing wrapped word"))?;
-                line.2.push(space);
-                line.2.extend(start..start + word.len());
-                line.0 = longer;
-                line.1 = wider;
-            } else {
-                let next = (word.to_string(), lay(word)?, (start..start + word.len()).collect());
-                laid.push(std::mem::replace(&mut line, next));
-            }
-        }
-        laid.push(line);
+        let lines = break_lines(paragraph, style.breaks, wrap, |line| {
+            let set = lay(&line.text)?;
+            let width = set.width;
+            Ok((set, width))
+        })?;
+        laid.extend(lines.into_iter().map(|(line, set)| (line.text, set, line.source.into_iter().map(|byte| base + byte).collect())));
     }
     let lean = SLANT_DEG.to_radians().det_tan();
     let mut placed: Vec<(usize, (f64, f64), TextRun)> = Vec::new();

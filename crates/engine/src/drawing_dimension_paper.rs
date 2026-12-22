@@ -317,12 +317,12 @@ impl Text {
         let unset = |why, pending| {
             (Text { runs: Vec::new(), fonts: Vec::new(), half: Vec2::new(0.0, cap_mm * 0.5), why, pending, marks: Vec::new() }, Vec::new())
         };
-        let set = lettering.rich_lines(rich, cap_mm, wrap_mm, style).and_then(|lines| lines.set(Vec2::ZERO, 0.0));
+        let set = lettering.rich_lines(rich, cap_mm, wrap_mm, style).and_then(|lines| Ok((lines.span, lines.set(Vec2::ZERO, 0.0)?)));
         match Outcome::from(set) {
-            Outcome::Set(None) => unset(None, false),
+            Outcome::Set((_, None)) => unset(None, false),
             Outcome::Pending => unset(None, true),
             Outcome::Refused(why) => unset(Some(why), false),
-            Outcome::Set(Some(RichSet { mut runs, fonts, mut strokes, .. })) => {
+            Outcome::Set((span, Some(RichSet { mut runs, fonts, mut strokes, .. }))) => {
                 // A run's capitals' height: its font's, at its own scale.
                 let cap_of = |run: &TextRun| {
                     fonts
@@ -333,7 +333,8 @@ impl Text {
                         .unwrap_or(cap_mm)
                 };
                 let xs = runs.iter().flat_map(|run| [run.origin.x, run.origin.x + run.reach()]).chain(strokes.iter().flat_map(|s| [s.a.x, s.b.x]));
-                let (start, end) = xs.fold((0.0, 0.0), |(lo, hi): (f64, f64), x| (lo.min(x), hi.max(x)));
+                // With a paragraph lined up another way, the box they line up in: the text keeps its place in it.
+                let (start, end) = xs.fold(span.unwrap_or((0.0, 0.0)), |(lo, hi): (f64, f64), x| (lo.min(x), hi.max(x)));
                 let top = runs.iter().map(|run| run.origin.y + cap_of(run)).fold(cap_mm, f64::max);
                 let shift = Vec2::new(-start, cap_mm - top);
                 for run in &mut runs {
