@@ -633,6 +633,11 @@ impl OnScreen {
         OnScreen { centre: canvas.center(), target: Vec2::new(cam.target.x, cam.target.y), scale }
     }
 
+    /// `paper`, a box in millimetres, shown filling `rect`, which has its shape.
+    pub(crate) fn fitting(paper: &Aabb2, rect: Rect) -> OnScreen {
+        OnScreen { centre: rect.center(), target: paper.center(), scale: f64::from(rect.width()) / paper.size().x }
+    }
+
     pub(crate) fn screen(self, p: Vec2) -> Pos2 {
         let x = f64::from(self.centre.x) + (p.x - self.target.x) * self.scale;
         let y = f64::from(self.centre.y) - (p.y - self.target.y) * self.scale;
@@ -645,7 +650,7 @@ impl OnScreen {
         Vec2::new(x, y)
     }
 
-    fn rect(&self, b: &Aabb2) -> Rect {
+    pub(crate) fn rect(&self, b: &Aabb2) -> Rect {
         Rect::from_two_pos(self.screen(b.min), self.screen(b.max))
     }
 
@@ -1071,17 +1076,26 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
             crate::drawing_workspace::edit_elsewhere(app, kind, hit.object);
         }
     }
-    // A text cell of the title block likewise: what it shows is typed where it is. Anywhere else on
-    // the block (its projection symbol, a logo, a value on several lines, the lines between cells)
-    // opens the block's window, which lists every cell.
-    if owns_tools
-        && response.double_clicked()
-        && !placing
-        && !hit.is_some_and(|hit| drawing.has_object(hit.object) || crate::drawing_workspace::kinds::covers_title_cells(hit.kind))
-        && let (Some(point), Some(at)) = (on_paper, response.interact_pointer_pos())
-        && !crate::drawing_workspace::edit_title_cell(app, sheet, point, at)
+    // The title block: the cell under the pointer lit, and a click opens the block's window on it
+    // (#19010). Not on what is drawn over the block, nor with a key held that adds to the selection.
+    let over_block = on_paper.filter(|_| {
+        owns_tools
+            && !placing
+            && !ui.input(|input| input.modifiers.any())
+            && !hit.is_some_and(|hit| drawing.has_object(hit.object) || crate::drawing_workspace::kinds::covers_title_cells(hit.kind))
+    });
+    if let Some(point) = over_block
+        && let Some((block, cell)) = crate::drawing_workspace::title_block::at(app, sheet, point)
     {
-        crate::drawing_workspace::title_block::open_on(app, sheet, point);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        let lit = at.rect(cell.as_ref().map_or(&block, |(_, cell)| cell));
+        painter.rect_filled(lit, 0.0, t.accent.gamma_multiply(0.12));
+        painter.rect_stroke(lit, 0.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+        crate::scenario::publish_rect("sheet:title_block:lit", lit);
+        ui_kit::Container::tooltip(&response, tr!("ui.drawing_title_block.edit"));
+        if response.clicked() {
+            crate::drawing_workspace::title_block::open_on(app, sheet, point);
+        }
     }
     if owns_tools {
         crate::dim_view::show_sheet_editor(app, ui.ctx());

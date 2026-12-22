@@ -29,8 +29,8 @@ pub(super) const SIZES_MM: [f64; 8] = [1.8, 2.5, 3.5, 5.0, 7.0, 10.0, 14.0, 20.0
 /// Line spacings offered, as multiples of the line height.
 pub(super) const SPACINGS: [f64; 7] = [1.0, 1.15, 1.25, 1.5, 2.0, 2.5, 3.0];
 /// The heights and spacings a typed value is kept within.
-const SIZE_RANGE_MM: std::ops::RangeInclusive<f64> = 0.5..=100.0;
-const SPACING_RANGE: std::ops::RangeInclusive<f64> = 0.5..=5.0;
+pub(super) const SIZE_RANGE_MM: std::ops::RangeInclusive<f64> = 0.5..=100.0;
+pub(super) const SPACING_RANGE: std::ops::RangeInclusive<f64> = 0.5..=5.0;
 /// The drawing text height the box's letters are sized against.
 const BOX_TEXT_MM: f64 = 3.5;
 
@@ -44,11 +44,31 @@ pub(super) struct Styled {
     pub selection: Range<usize>,
 }
 
-/// How the box names a field: its key in brackets.
+/// How the box names a field: what it reads, in brackets, in the app's language ([`field_label`]).
 pub(super) fn field_name(part: &Part) -> String {
     match part {
-        Part::Field { key, .. } => format!("({key})"),
+        Part::Field { source, key, .. } => format!("({})", field_label(*source, key)),
         Part::Text(text) => text.clone(),
+    }
+}
+
+/// What a field reads, in the app's language: a property, or the parameter's or the free property's
+/// own name.
+pub(super) fn field_label(source: Source, key: &str) -> String {
+    use solidcraft_engine::doc::drawing::fields::SHEET_METAL;
+    use solidcraft_engine::doc::metadata::{Owner, keys};
+    let listed = FIELDS.iter().find(|(of, ..)| *of == source).filter(|(.., known)| known.contains(&key));
+    if let Some((_, name, _)) = listed {
+        return solidcraft_ui_text::tr_by_id(&format!("ui.drawing_note.format.field.{name}.{key}")).to_owned();
+    }
+    match source {
+        Source::Component if SHEET_METAL.contains(&key) => solidcraft_ui_text::tr_by_id(&format!("ui.drawing_title_block.field.{key}")).to_owned(),
+        Source::Revision => solidcraft_ui_text::tr_by_id(&format!("ui.drawing_title_block.field.{key}")).to_owned(),
+        _ => {
+            let name = key.strip_prefix("properties.").unwrap_or(key);
+            let property = key.starts_with("properties.").then(|| keys(Owner::Design).find(|known| known.name == name)).flatten();
+            property.map_or_else(|| name.to_owned(), |known| solidcraft_ui_text::tr_by_id(known.label).to_owned())
+        }
     }
 }
 

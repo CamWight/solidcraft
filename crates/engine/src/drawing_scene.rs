@@ -3548,12 +3548,7 @@ fn assemble<D: Borrow<Drawn>>(
     let block = match (&record.title_block, &layout) {
         (Some(block), Some(layout)) => {
             let placed = block.layout(layout).map_err(|e| bad(CMD, e.to_string()))?;
-            let mut group =
-                solidcraft_doc::drawing::projection_symbol::title_block_paper_in_line_group(&placed, record.id, projection, symbol_line_group);
-            group.items.splice(0..0, logos.iter().cloned());
-            group.items.extend(text.runs.iter().cloned().map(Item::Text));
-            group.items.extend(text.strokes.iter().map(|one| Item::Rule { a: one.a, b: one.b, width_mm: one.width, ink: one.colour }));
-            Some(group)
+            Some(block_group(&placed, record.id, projection, symbol_line_group, logos, text))
         }
         _ => None,
     };
@@ -3808,6 +3803,59 @@ fn cell_texts(s: &Session, d: &Drawing, sheet: u64) -> Vec<CellText> {
     let Some(at) = d.sheets.iter().position(|x| x.id == sheet && x.title_block.is_some()) else { return Vec::new() };
     let state = s.model.state();
     title_block_text::shown(s, &mut Tree::new(&s.doc, &state), d, at)
+}
+
+/// A title block's group on its sheet: its logos under its lines and its projection symbol, its text over
+/// them.
+fn block_group(
+    placed: &solidcraft_geom::title_block::TitleBlockLayout,
+    sheet: u64,
+    projection: Projection,
+    symbol_line_group: Option<LineGroup>,
+    logos: &[Item],
+    text: &Set,
+) -> Group {
+    let mut group = solidcraft_doc::drawing::projection_symbol::title_block_paper_in_line_group(placed, sheet, projection, symbol_line_group);
+    group.items.splice(0..0, logos.iter().cloned());
+    group.items.extend(text.runs.iter().cloned().map(Item::Text));
+    group.items.extend(text.strokes.iter().map(|one| Item::Rule { a: one.a, b: one.b, width_mm: one.width, ink: one.colour }));
+    group
+}
+
+/// A sheet's title block alone on its sheet, for the window that edits it (#19010).
+#[derive(Clone, Debug)]
+pub struct BlockPicture {
+    pub scene: Scene,
+    /// The block's box on the sheet, in paper millimetres.
+    pub outline: Aabb2,
+    /// Each text cell's name and box, in the block's order.
+    pub cells: Vec<(String, Aabb2)>,
+    /// What each cell's text says of itself, by the cell's name: what doesn't fit, or why it is left off.
+    pub notes: Vec<(String, title_block_text::Note)>,
+    /// Whether a text waits for a font to fall back to: asked again, it is there once one is found.
+    pub pending: bool,
+}
+
+/// Sheet `sheet` of `d`'s title block showing `cells` ([`CellText`]) in place of what its own cells show:
+/// drawn by the rule the sheet is, so the picture is what the sheet draws once they are typed. None for a
+/// sheet without a block.
+pub fn title_block_picture(s: &Session, d: &Drawing, sheet: u64, cells: &[CellText]) -> Result<Option<BlockPicture>> {
+    let record = resolve_paper(d, sheet)?;
+    let record = record.as_ref();
+    let placed = d.sheet_title_block_layout(record).map_err(|e| bad(CMD, e.to_string()))?;
+    let Some((block, placed)) = record.title_block.as_ref().zip(placed) else { return Ok(None) };
+    let lettering = Lettering::of(s, d);
+    let laid = title_block_text::lay(block, &placed, &PaperFonts::new(&lettering.font, &lettering.language, false), cells);
+    let set = laid.set();
+    // Without its logos: their pictures belong to the sheet.
+    let group = block_group(&placed, record.id, d.projection, projection_symbol_line_group(record, d.line_group), &[], &set);
+    let mut scene = Scene::new(record.sheet.size_mm().map_err(|e| bad(CMD, e.to_string()))?, vec![group]);
+    scene.add_fonts(set.fonts);
+    scene.validate().map_err(|e| bad(CMD, e.to_string()))?;
+    let is_text =
+        |cell: &solidcraft_geom::title_block::Cell| matches!(&cell.kind, solidcraft_geom::title_block::CellKind::Text(text) if text.image.is_none());
+    let cells = block.cells.iter().zip(&placed.cells).filter(|(cell, _)| is_text(cell)).map(|(cell, placed)| (cell.name.clone(), placed.rect));
+    Ok(Some(BlockPicture { scene, outline: placed.outline, cells: cells.collect(), notes: laid.notes, pending: laid.pending }))
 }
 
 /// Sheet `record`'s title block text, its cells as `cells` gives them, set on paper in `lettering`'s

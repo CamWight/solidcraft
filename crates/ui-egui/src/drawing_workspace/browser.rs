@@ -304,7 +304,7 @@ fn show_objects(app: &mut SolveApp, rows: &mut Rows<'_>, drawing: &Drawing, shee
                 }
                 if hit.events.iter().any(|event| matches!(event, Event::Open(_))) {
                     select_sheet(app, sheet.id);
-                    super::title_block::open(app, sheet.id);
+                    super::title_block::open(app, sheet.id, None);
                 }
             }
         }

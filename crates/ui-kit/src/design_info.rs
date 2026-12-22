@@ -19,6 +19,9 @@
 //! popup (a dropdown) closes it. The tree stays above a floor, the window body's bottom edge unless
 //! the caller gives one, and scrolls past it.
 //!
+//! [`DesignInfo::icon`] is for a row with no room for a field: closed it is a search icon as wide as the
+//! row's other buttons, and open its field drops under it, the tree under the field.
+//!
 //! Handles, for tests and scenarios: `<name>` (the closed button's slot), and while open
 //! `<name>:search`, `<name>:tree`, `<name>:row:<i>` (`i`: the item's index in the caller's list) and
 //! the row Up and Down have reached, `<name>:highlight`. Counts: `<name>:shown`, `<name>:total`.
@@ -68,12 +71,13 @@ pub struct DesignInfo<'a> {
     name: &'a str,
     items: &'a [InfoItem<'a>],
     floor: Option<f32>,
+    icon: bool,
 }
 
 impl<'a> DesignInfo<'a> {
     /// Design Info named `name` (its id and its handles' prefix) offering `items`.
     pub fn new(name: &'a str, items: &'a [InfoItem<'a>]) -> Self {
-        Self { name, items, floor: None }
+        Self { name, items, floor: None, icon: false }
     }
 
     /// The line the tree stays above (screen). Without one, the bottom of the ui's clip rect.
@@ -82,8 +86,20 @@ impl<'a> DesignInfo<'a> {
         self
     }
 
+    /// A search icon that drops its field under itself (the module's notes).
+    pub fn icon(mut self) -> Self {
+        self.icon = true;
+        self
+    }
+
     /// Draw it. Gives the token picked this frame, if any.
     pub fn show(self, ui: &mut Ui) -> Option<String> {
+        let items = self.items;
+        self.pick(ui).and_then(|at| items.get(at)).map(|item| item.token.to_owned())
+    }
+
+    /// [`Self::show`] giving the picked item's index, for a caller whose items may share a token.
+    pub fn pick(self, ui: &mut Ui) -> Option<usize> {
         let t = Tokens::get();
         let name = self.name;
         let id = ui.make_persistent_id(("design_info", name));
@@ -95,29 +111,39 @@ impl<'a> DesignInfo<'a> {
         }
         let floor = self.floor.unwrap_or(ui.clip_rect().bottom()).min(ui.clip_rect().bottom());
         // The room the row leaves it, its own slot included, read before the slot takes it.
-        let open_width = ui.available_width().clamp(CLOSED_WIDTH, OPEN_WIDTH);
         let height = t.control_height;
-        let (slot, button) = ui.allocate_exact_size(vec2(CLOSED_WIDTH, height), egui::Sense::click());
+        let closed_width = if self.icon { height } else { CLOSED_WIDTH };
+        let open_width = if self.icon { OPEN_WIDTH.min(ui.clip_rect().width()) } else { ui.available_width().clamp(CLOSED_WIDTH, OPEN_WIDTH) };
+        let (slot, button) = ui.allocate_exact_size(vec2(closed_width, height), egui::Sense::click());
         registry::publish_target(name, slot);
+        if self.icon {
+            let lit = state.open || button.hovered();
+            if lit {
+                ui.painter().rect(slot, t.space_4, t.accent.gamma_multiply(0.12), egui::Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+            }
+            crate::icons::paint_icon(ui.painter(), egui::Rect::from_center_size(slot.center(), vec2(t.space_16, t.space_16)), "zoom", 1.0);
+        }
 
         if !state.open {
             // Closing is at once; only opening eases.
             ui.ctx().animate_bool_with_time(id.with("open"), false, 0.0);
             let label = solidcraft_ui_text::tr_by_id("design_info.button");
             button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-            let radius = crate::CommandSearch::field_radius(0.0, false);
-            let (fill, ring) = if button.hovered() { (t.accent.gamma_multiply(0.12), t.accent) } else { (t.input_fill(), t.control_border) };
-            ui.painter().rect(slot, radius, fill, egui::Stroke::new(1.0, ring), egui::StrokeKind::Inside);
-            let icon = egui::Rect::from_center_size(slot.left_center() + vec2(t.space_8 + t.space_16 / 2.0, 0.0), vec2(t.space_16, t.space_16));
-            crate::icons::paint_icon(ui.painter(), icon, "zoom", 1.0);
-            let text = egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_4, slot.top()), slot.max);
-            ui.painter().with_clip_rect(text).text(
-                text.left_center(),
-                egui::Align2::LEFT_CENTER,
-                label,
-                egui::FontId::proportional(t.font_button),
-                ui.visuals().text_color(),
-            );
+            if !self.icon {
+                let radius = crate::CommandSearch::field_radius(0.0, false);
+                let (fill, ring) = if button.hovered() { (t.accent.gamma_multiply(0.12), t.accent) } else { (t.input_fill(), t.control_border) };
+                ui.painter().rect(slot, radius, fill, egui::Stroke::new(1.0, ring), egui::StrokeKind::Inside);
+                let icon = egui::Rect::from_center_size(slot.left_center() + vec2(t.space_8 + t.space_16 / 2.0, 0.0), vec2(t.space_16, t.space_16));
+                crate::icons::paint_icon(ui.painter(), icon, "zoom", 1.0);
+                let text = egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_4, slot.top()), slot.max);
+                ui.painter().with_clip_rect(text).text(
+                    text.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(t.font_button),
+                    ui.visuals().text_color(),
+                );
+            }
             if button.backing_on_hover_text(solidcraft_ui_text::tr_by_id("design_info.hover")).clicked() {
                 state = State { open: true, focus: true, ..State::default() };
                 egui::Popup::open_id(ui.ctx(), popup_id);
@@ -148,8 +174,10 @@ impl<'a> DesignInfo<'a> {
         let moved = up || down;
 
         let progress = ui.ctx().animate_bool_with_time(id.with("open"), true, OPEN_TIME);
-        let width = egui::lerp(CLOSED_WIDTH..=open_width, progress);
-        let field = egui::Rect::from_min_max(egui::pos2(slot.right() - width, slot.top()), slot.right_bottom());
+        let width = egui::lerp(closed_width..=open_width, progress);
+        // Over the row, or under the icon; its right edge on the slot's.
+        let under = if self.icon { height + t.space_4 } else { 0.0 };
+        let field = egui::Rect::from_min_size(egui::pos2(slot.right() - width, slot.top() + under), vec2(width, height));
         let query_id = id.with("query");
         let before = state.query.clone();
         let field = egui::Area::new(id.with("field"))
@@ -263,7 +291,7 @@ impl<'a> DesignInfo<'a> {
             egui::Popup::open_id(ui.ctx(), popup_id);
         }
         ui.data_mut(|d| d.insert_temp(id, state));
-        picked.map(|at| self.items[at].token.to_owned())
+        picked
     }
 }
 

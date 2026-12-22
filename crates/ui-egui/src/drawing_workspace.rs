@@ -20,6 +20,7 @@ pub(crate) mod detail;
 pub(crate) mod dimension;
 pub(crate) mod dimension_window;
 pub(crate) mod drawing_settings;
+mod format_row;
 pub(crate) mod edge_pick;
 pub(crate) mod export;
 mod first_sheet;
@@ -924,7 +925,6 @@ pub(crate) fn edit_in_place(app: &mut SolveApp, object: u64, at: egui::Pos2) -> 
     let (command, params) = match &target {
         SheetText::Dimension(id) => ("drawing.dimension.edit", serde_json::json!({"dimension": encode(*id), "set": {"override_text": &text}})),
         SheetText::Note(id) => ("drawing.note.edit", serde_json::json!({"note": encode(*id), "set": {"content": &text}})),
-        SheetText::TitleCell { .. } => return false,
     };
     // Check the actual, already validated receiver before committing the prior sketch. The
     // parameters describe editor entry only; opening the field never changes its text.
@@ -940,30 +940,8 @@ pub(crate) fn edit_in_place(app: &mut SolveApp, object: u64, at: egui::Pos2) -> 
     true
 }
 
-/// A double-click on a text cell of the sheet's title block edits what the cell shows, where it
-/// is, in the box a dimension's or a note's text is typed in (true: the box opened at `at`).
-/// `point` is the pointer on paper. A cell that shows a logo or the projection symbol has no text.
-pub(crate) fn edit_title_cell(app: &mut SolveApp, sheet: u64, point: Vec2, at: egui::Pos2) -> bool {
-    use solidcraft_engine::doc::ids::encode;
-    let Ok(drawing) = app.session.drawing("drawing.inspect").cloned() else { return false };
-    let Some(cell) = title_cell_at(&drawing, sheet, point) else { return false };
-    let Ok(cells) = title_block::shown_cells(app, sheet) else { return false };
-    let text = cells.iter().find(|c| c["name"].as_str() == Some(cell.name.as_str())).and_then(|c| c["text"].as_str().map(str::to_owned));
-    let Some(text) = text.filter(|text| !text.contains('\n')) else { return false };
-    let title = cell.label.as_ref().map_or(cell.name.as_str(), |label| label.text.as_str()).to_owned();
-    let mut overrides = serde_json::Map::new();
-    overrides.insert(cell.name.clone(), serde_json::json!(&text));
-    let params = serde_json::json!({"sheet": encode(sheet), "title_block_overrides": overrides});
-    if app.session.open_drawing != Some(drawing.id) || !prepare_editor_with(app, "drawing.sheet.set", &params) {
-        return false;
-    }
-    close_panel(app);
-    crate::dim_view::edit_sheet_text(crate::dim_view::SheetText::TitleCell { sheet, cell: cell.name.clone() }, &title, text, at);
-    true
-}
-
 /// The text cell of sheet `sheet`'s title block at paper point `point`, if one is there: what a
-/// double-click edits and a right-click puts a logo in. A cell that shows the projection symbol is
+/// right-click puts a logo in. A cell that shows the projection symbol is
 /// none.
 pub(crate) fn title_cell_at(
     drawing: &solidcraft_engine::doc::drawing::Drawing,
@@ -2021,20 +1999,20 @@ mod tests {
             .zip(&layout.cells)
             .find(|(cell, _)| matches!(cell.kind, solidcraft_engine::geom::title_block::CellKind::Text(_)))
             .unwrap();
-        let (sheet, name, point) = (record.id, cell.name.clone(), placed.rect.center());
+        let (sheet, point) = (record.id, placed.rect.center());
+        let label = cell.label.as_ref().map_or_else(|| cell.name.clone(), |label| label.text.clone());
         let overrides = record.title_block_overrides.clone();
         h.app.run("sketch.create", json!({"plane":"XY"})).unwrap();
         h.app.run("sketch.line", json!({"points":[[0,0],[10,0]]})).unwrap();
         let sketch = h.app.session.active_sketch;
         assert!(prepare_editor_with(&mut h.app, "drawing.sheet.set", &json!({"sheet":encode(sheet),"name":"Only rename"})));
         assert_eq!(h.app.session.active_sketch, sketch, "rename-only entry preserves the current edit");
-        assert!(!edit_title_cell(&mut h.app, sheet, Vec2::new(-1e8, -1e8), egui::Pos2::ZERO));
+        assert!(!title_block::open_on(&mut h.app, sheet, Vec2::new(-1e8, -1e8)));
         assert_eq!(h.app.session.active_sketch, sketch);
-        assert!(edit_title_cell(&mut h.app, sheet, point, egui::Pos2::ZERO));
+        assert!(title_block::open_on(&mut h.app, sheet, point));
         assert!(h.app.session.active_sketch.is_none());
-        assert_eq!(crate::dim_view::sheet_editing(), Some(crate::dim_view::SheetText::TitleCell { sheet, cell: name }));
+        assert_eq!(title_block::picked(&h.app), Some(label));
         assert_eq!(h.app.session.drawing("test").unwrap().sheets[0].title_block_overrides, overrides);
-        crate::dim_view::cancel();
     }
 
     /// The Drawing workspace is a normal workspace: it opens with default preferences.

@@ -213,10 +213,6 @@ struct VariableOffer {
 /// What on a drawing's sheet the inline editor's text belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SheetText {
-    /// A text cell of a sheet's title block, by the sheet and the cell's name:
-    /// `drawing.sheet.set`'s `title_block_overrides` (nothing, or the cell's own value typed back,
-    /// shows that value again).
-    TitleCell { sheet: u64, cell: String },
     /// A dimension's text: `drawing.dimension.edit`'s `override_text` (nothing, or its measured
     /// number typed back, shows the number again).
     Dimension(u64),
@@ -1484,21 +1480,6 @@ fn change_sheet_text(app: &mut SolveApp, target: SheetText, typed: &str) -> Resu
             }
             app.run("drawing.dimension.edit", json!({"dimension": encode(id), "set": {"override_text": wanted}}))
                 .map_err(|err| shown_error("drawing.dimension.edit", &err))
-        }
-        SheetText::TitleCell { sheet, cell } => {
-            use crate::drawing_workspace::title_block::{shown_cells, typed_over};
-            // As the sheet shows the cell now, and the value a typed text hides.
-            let shown = shown_cells(app, sheet)?.into_iter().find(|c| c["name"].as_str() == Some(cell.as_str())).unwrap_or_default();
-            let own = shown["value"].as_str().or(shown["text"].as_str()).unwrap_or_default();
-            let now = shown["value"].is_string().then(|| shown["text"].as_str()).flatten();
-            let wanted = typed_over(own, typed);
-            if wanted == now {
-                return Ok(shown);
-            }
-            let mut texts = serde_json::Map::new();
-            texts.insert(cell, wanted.map_or(serde_json::Value::Null, |text| json!(text)));
-            app.run("drawing.sheet.set", json!({"sheet": encode(sheet), "title_block_overrides": texts}))
-                .map_err(|err| shown_error("drawing.sheet.set", &err))
         }
         SheetText::Note(id) => {
             app.run("drawing.note.edit", json!({"note": encode(id), "set": {"content": typed}})).map_err(|err| shown_error("drawing.note.edit", &err))
