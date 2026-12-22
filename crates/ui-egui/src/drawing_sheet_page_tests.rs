@@ -11748,8 +11748,8 @@ fn a_cutting_line_drag_meets_the_wheel_the_middle_button_a_lost_focus_and_the_wi
     }
 }
 
-/// Every set on the shared grips (#32740), a detail's region, a cutting line, a placed symbol and a
-/// centre mark's arms, drops its drag on Esc, an undo, another selection and the pan tool: letting go
+/// Every set on the shared grips (#32740), a detail's region, a cutting line, a placed symbol, a
+/// centre mark's arms and a note's sides, drops its drag on Esc, an undo, another selection and the pan tool: letting go
 /// then sends nothing, and the next drag works.
 #[test]
 fn each_grip_set_cancels_on_undo_selection_and_navigation() {
@@ -11772,4 +11772,230 @@ fn each_grip_set_cancels_on_undo_selection_and_navigation() {
     let mark = solidcraft_engine::doc::ids::decode(mark.as_str().unwrap()).unwrap();
     let arms = move |h: &Harness| format!("{:?}", h.app.session.drawing("drawing.inspect").unwrap().centre_mark(mark));
     drop_each_way(&mut h, mark, "centre_end_+x", &arms);
+
+    for side in ["note_left", "note_right"] {
+        let (mut h, note) = wide_note("left");
+        drop_each_way(&mut h, note, side, &move |h| format!("{:?}", note_kept(h, note)));
+    }
+}
+
+/// The plate sheet with a note of several words on it, `align`ed, settled, nothing selected.
+fn wide_note(align: &str) -> (Harness, u64) {
+    let (mut h, _) = plate_sheet();
+    let content = "DEBURR ALL SHARP EDGES BEFORE PAINTING";
+    let note = h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": [150, 100], "content": content, "align": align})).unwrap();
+    let note = solidcraft_engine::doc::ids::decode(note["note"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    h.app.session.selection.clear();
+    h.frames(2);
+    (h, note)
+}
+
+/// The width note `id`'s lines wrap to and its place, as the drawing keeps them.
+fn note_kept(h: &Harness, id: u64) -> (Option<f64>, [f64; 2]) {
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap();
+    let note = drawing.notes.by_id(id).unwrap();
+    (note.wrap_mm, note.at)
+}
+
+/// The box of note `id`'s text as the page's sheet draws it now.
+fn note_box_now(h: &mut Harness, id: u64) -> Aabb2 {
+    let sheet = active_sheet(&h.app).unwrap();
+    let notes = drawing_scene::extract(&mut h.app.session, sheet).unwrap().notes;
+    notes.iter().find(|one| one.note == id).and_then(|one| one.text_box_mm).expect("the note is drawn with its text")
+}
+
+/// The box of the note a grip is dragging, as the drag shows it.
+fn note_box_dragged(h: &Harness) -> Option<Aabb2> {
+    match h.app.drawing_workspace.page.view_tools.grip()? {
+        grips::Live::Note(drag) => drag.live().shown(),
+        _ => None,
+    }
+}
+
+/// A note selected alone shows a grip in the middle of each side of its text's box; with nothing
+/// selected, two notes, or a note of the sheet's format there are none, nor on a note too small on
+/// screen to leave its middle free (#27222).
+#[test]
+fn a_selected_note_shows_a_grip_on_each_side() {
+    let (mut h, note) = wide_note("left");
+    let grips = || crate::scenario::handles("note_").into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    assert!(grips().is_empty(), "nothing selected: {:?}", grips());
+    select_only(&mut h, note);
+    assert_eq!(grips(), ["note_left", "note_right"]);
+    let b = note_box_now(&mut h, note);
+    for (name, x) in [("note_left", b.min.x), ("note_right", b.max.x)] {
+        let (at, [wx, wy]) = (crate::scenario::handle_at(name).unwrap(), on_screen(x, b.center().y));
+        assert!((at.x - wx).abs() < 1.0 && (at.y - wy).abs() < 1.0, "{name} at {at:?}, not ({wx}, {wy})");
+    }
+    let small = h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": [300, 230], "content": "I"})).unwrap();
+    let small = solidcraft_engine::doc::ids::decode(small["note"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    select_only(&mut h, small);
+    assert!(grips().is_empty(), "too small to grip: {:?}", grips());
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().id;
+    h.app.session.selection = vec![Sel::Drawing { drawing, object: note }, Sel::Drawing { drawing, object: small }];
+    h.frames(2);
+    assert!(grips().is_empty(), "two selected: {:?}", grips());
+    h.app
+        .session
+        .edit_drawing("drawing.note.edit", |d| {
+            let at = d.notes.index_of(note).unwrap();
+            std::sync::Arc::make_mut(d.notes.get_mut(at).unwrap()).format = true;
+            Ok(())
+        })
+        .unwrap();
+    settle(&mut h);
+    select_only(&mut h, note);
+    assert!(grips().is_empty(), "a note of the sheet's format: {:?}", grips());
+}
+
+/// A side of a note dragged reflows its text under the pointer with nothing sent, the other side held
+/// whichever way the text is aligned; let go, one `drawing.note.edit` keeps what the drag showed, one
+/// undo step that one undo takes back, and the width is a tenth of a millimetre's (#27222).
+#[test]
+fn a_dragged_note_side_reflows_its_text_and_saves_one_step() {
+    for align in ["left", "centre", "right"] {
+        for side in ["note_left", "note_right"] {
+            let what = format!("{align}, {side}");
+            let (mut h, note) = wide_note(align);
+            select_only(&mut h, note);
+            let (was, kept) = (note_box_now(&mut h, note), note_kept(&h, note));
+            let (doc, undo, revision) = (h.app.session.doc.to_json(), h.app.session.undo.len(), h.app.session.revision);
+            let from = crate::scenario::handle_at(side).expect("the side's grip");
+            let half = f32::abs(on_screen(was.max.x, 0.0)[0] - on_screen(was.min.x, 0.0)[0]) * 0.5;
+            let by = egui::vec2(if side == "note_left" { half } else { -half }, 6.0);
+            drag_in_frames(&mut h, from, by, 6);
+            let shown = note_box_dragged(&h).unwrap_or_else(|| panic!("{what}: the drag lays the note out"));
+            assert!(shown.max.y - shown.min.y > (was.max.y - was.min.y) * 1.5, "{what}: on more lines: {shown:?} from {was:?}");
+            assert_eq!(
+                (h.app.session.doc.to_json(), h.app.session.undo.len(), h.app.session.revision),
+                (doc.clone(), undo, revision),
+                "{what}: nothing sent"
+            );
+            release(&mut h, from + by);
+            settle(&mut h);
+            assert_eq!(h.app.session.undo.len(), undo + 1, "{what}: one undo step");
+            let now = note_box_now(&mut h, note);
+            assert!(now.min.dist(shown.min) < 1e-6 && now.max.dist(shown.max) < 1e-6, "{what}: kept as shown: {now:?} for {shown:?}");
+            let held = if side == "note_left" { now.max.x - was.max.x } else { now.min.x - was.min.x };
+            assert!(held.abs() < 1e-6, "{what}: the other side moved {held}");
+            let width = note_kept(&h, note).0.expect("a width");
+            assert!((width - (was.max.x - was.min.x) * 0.5).abs() < 0.6, "{what}: half as wide: {width}");
+            assert!(((width * 10.0).round() - width * 10.0).abs() < 1e-9, "{what}: {width}");
+            // The grips stand on the new box.
+            let at = crate::scenario::handle_at(side).expect("the side's grip still");
+            let x = if side == "note_left" { now.min.x } else { now.max.x };
+            assert!((at.x - on_screen(x, 0.0)[0]).abs() < 1.0, "{what}: {at:?}");
+            h.app.run("edit.undo", json!({})).unwrap();
+            settle(&mut h);
+            assert_eq!(note_kept(&h, note), kept, "{what}: one undo puts it back");
+        }
+    }
+}
+
+/// A drag lays the note out only when its width changes by a tenth of a millimetre: a pointer held
+/// still, or moved up and down, lays nothing out, and the sheet is not made again (#27222).
+#[test]
+fn a_note_side_drag_lays_out_only_a_changed_width() {
+    let (mut h, note) = wide_note("left");
+    select_only(&mut h, note);
+    let from = crate::scenario::handle_at("note_right").expect("the side's grip");
+    let _ = note_box::layouts::take();
+    drag_in_frames(&mut h, from, egui::vec2(-40.0, 0.0), 4);
+    let laid = note_box::layouts::take();
+    assert!((2..=5).contains(&laid), "as it was, then once a step: {laid}");
+    let generation = inspect_now(&h)["generation"].clone();
+    for k in 0..10 {
+        h.frame_with(vec![egui::Event::PointerMoved(from + egui::vec2(-40.0, k as f32))]);
+    }
+    assert_eq!(note_box::layouts::take(), 0, "the same width");
+    assert_eq!(inspect_now(&h)["generation"], generation, "the sheet wasn't put together again");
+    // Back to where it was pressed: as it was, with nothing to send.
+    let undo = h.app.session.undo.len();
+    h.frame_with(vec![egui::Event::PointerMoved(from)]);
+    release(&mut h, from);
+    settle(&mut h);
+    assert_eq!((note_kept(&h, note).0, h.app.session.undo.len()), (None, undo));
+}
+
+/// Dragged past its other side, a note stops at its widest word; dragged as far as the pointer goes
+/// the other way it stays within the widths a note may have (#27222).
+#[test]
+fn a_note_side_dragged_too_far_stops_at_the_widest_word() {
+    use solidcraft_engine::doc::drawing::note::WRAP_MM;
+    let (mut h, note) = wide_note("left");
+    select_only(&mut h, note);
+    let from = crate::scenario::handle_at("note_right").expect("the side's grip");
+    let by = egui::vec2(on_screen(20.0, 0.0)[0] - from.x, 0.0);
+    drag_in_frames(&mut h, from, by, 6);
+    release(&mut h, from + by);
+    settle(&mut h);
+    let width = note_kept(&h, note).0.expect("a width");
+    let b = note_box_now(&mut h, note);
+    assert!(WRAP_MM.contains(&width) && b.max.x - b.min.x <= width + 1e-6 && b.max.x - b.min.x > width - 0.2, "{width}: {b:?}");
+    let sheet = active_sheet(&h.app).unwrap();
+    let scene = drawing_scene::extract(&mut h.app.session, sheet).unwrap().scene;
+    let group = scene.groups.iter().find(|group| group.object == note).unwrap();
+    let lines: Vec<&str> = group.items.iter().filter_map(|item| if let Item::Text(run) = item { Some(run.text.trim()) } else { None }).collect();
+    assert!(lines.contains(&"PAINTING"), "the widest word whole on its line: {lines:?}");
+    // Its grip is taken again, far off the sheet the other way.
+    let from = crate::scenario::handle_at("note_right").expect("the side's grip still");
+    drag_in_frames(&mut h, from, egui::vec2(5000.0, 0.0), 6);
+    release(&mut h, from + egui::vec2(5000.0, 0.0));
+    settle(&mut h);
+    let width = note_kept(&h, note).0.expect("a width");
+    assert!(WRAP_MM.contains(&width) && width > 100.0, "{width}");
+}
+
+/// A double-click on a side grip takes the note's width away, as emptying the Wrap field does: one
+/// undo step, its place kept, and its text isn't opened for editing; on a note with no width it sends
+/// nothing (#27222).
+#[test]
+fn a_double_click_on_a_note_side_fits_it_to_its_text() {
+    for side in ["note_left", "note_right"] {
+        let (mut h, note) = wide_note("left");
+        let id = solidcraft_engine::doc::ids::encode(note);
+        h.app.run("drawing.note.edit", json!({"note": id, "set": {"wrap_mm": 60}})).unwrap();
+        settle(&mut h);
+        select_only(&mut h, note);
+        let (undo, place) = (h.app.session.undo.len(), note_kept(&h, note).1);
+        h.step(&json!({"click": {"handle": side}, "double": true})).unwrap();
+        settle(&mut h);
+        assert_eq!(note_kept(&h, note), (None, place), "{side}: no width, its place kept");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{side}: one undo step");
+        assert!(!crate::dim_view::editing(), "{side}: its text isn't opened for editing");
+        select_only(&mut h, note);
+        h.frames(60);
+        h.step(&json!({"click": {"handle": side}, "double": true})).unwrap();
+        settle(&mut h);
+        assert_eq!((note_kept(&h, note).0, h.app.session.undo.len()), (None, undo + 1), "{side}: nothing to take away");
+    }
+}
+
+/// While a grip drags a note, the sheet leaves the note out, for the drag to draw it once where it
+/// goes; let go, its leader ends at the box the drag showed (#27222).
+#[test]
+fn a_dragged_leader_note_shows_once_with_its_leader_at_the_new_box() {
+    let (mut h, front) = plate_sheet();
+    let content = "DEBURR ALL SHARP EDGES BEFORE PAINTING";
+    let anchor = json!({"edge": {"view": front, "edge": {"point": [50, 0, 20]}}});
+    let made = h.app.run("drawing.note.add", json!({"anchor": anchor, "at": [40, -60], "content": content})).unwrap();
+    let note = solidcraft_engine::doc::ids::decode(made["note"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    select_only(&mut h, note);
+    let was = note_box_now(&mut h, note);
+    let from = crate::scenario::handle_at("note_left").expect("the side's grip");
+    let by = egui::vec2((on_screen(was.max.x, 0.0)[0] - on_screen(was.min.x, 0.0)[0]) * 0.5, 0.0);
+    drag_in_frames(&mut h, from, by, 6);
+    assert_eq!(h.app.drawing_workspace.page.view_tools.gripped_alone(), Some(note), "the sheet leaves it out");
+    let shown = note_box_dragged(&h).expect("the drag lays the note out");
+    release(&mut h, from + by);
+    settle(&mut h);
+    let read = h.app.run("drawing.note.inspect", json!({"note": made["note"]})).unwrap();
+    let end = read["layout"]["leaders"][0].as_array().unwrap().last().unwrap().clone();
+    let end = Vec2::new(end[0].as_f64().unwrap(), end[1].as_f64().unwrap());
+    let gap = solidcraft_engine::drawing_dimension_paper::GAP_MM;
+    assert!(end.dist(Vec2::new(shown.min.x - gap, shown.center().y)) < 1e-6, "a gap from the box the drag showed: {end:?} {shown:?}");
+    assert!(h.app.drawing_workspace.page.view_tools.gripped_alone().is_none(), "the sheet draws it again");
 }

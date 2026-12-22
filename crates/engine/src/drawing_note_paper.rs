@@ -32,21 +32,55 @@ use crate::drawing_dimension_paper::{GAP_MM, Layout, LineRole, OnPaper, TEXT_MM,
 /// each of `tips`, the ends it points at that are found: its group, and where its leaders, their
 /// arrowheads and its text's box sit.
 pub fn note_group(note: &Note, text: &str, tips: &[Vec2], line_mm: f64, ends: EndStyle, lettering: &PaperFonts) -> OnPaper {
-    let cap_mm = note.cap_mm.unwrap_or(TEXT_MM);
-    let text = Text::set_within(Some(text), cap_mm, note.wrap_mm, lettering, &style(note));
-    group_of(note, text, Vec::new(), tips, line_mm, ends, cap_mm)
+    SetNote::plain(note, text, lettering).group(note, tips, line_mm, ends)
 }
 
 /// [`note_group`] for styled text `rich` (its fields read): unstyled, exactly the plain text's group;
 /// styled, its runs in their faces, sizes and baselines and its underlines and strikethroughs, in a
 /// box that holds them, which its leaders and landings meet (#27221).
 pub fn note_group_rich(note: &Note, rich: &Rich<String>, tips: &[Vec2], line_mm: f64, ends: EndStyle, lettering: &PaperFonts) -> OnPaper {
-    if rich.is_unstyled() {
-        return note_group(note, &rich.text(), tips, line_mm, ends, lettering);
+    SetNote::of(note, rich, lettering).group(note, tips, line_mm, ends)
+}
+
+/// A note's text set at its height, wrap width and alignment, before its place puts it on paper: its
+/// box can be read, and its place chosen by it, before [`SetNote::group`] draws it with its leaders.
+pub(crate) struct SetNote {
+    text: Text,
+    /// What its styles draw beside its runs.
+    strokes: Vec<RichStroke>,
+    cap_mm: f64,
+}
+
+impl SetNote {
+    fn plain(note: &Note, text: &str, lettering: &PaperFonts) -> SetNote {
+        let cap_mm = note.cap_mm.unwrap_or(TEXT_MM);
+        SetNote { text: Text::set_within(Some(text), cap_mm, note.wrap_mm, lettering, &style(note)), strokes: Vec::new(), cap_mm }
     }
-    let cap_mm = note.cap_mm.unwrap_or(TEXT_MM);
-    let (text, strokes) = Text::set_rich(rich, cap_mm, note.wrap_mm, lettering, &style(note));
-    group_of(note, text, strokes, tips, line_mm, ends, cap_mm)
+
+    /// `note`'s text reading `rich` (its fields read): unstyled, set exactly as plain text is.
+    pub(crate) fn of(note: &Note, rich: &Rich<String>, lettering: &PaperFonts) -> SetNote {
+        if rich.is_unstyled() {
+            return SetNote::plain(note, &rich.text(), lettering);
+        }
+        let cap_mm = note.cap_mm.unwrap_or(TEXT_MM);
+        let (text, strokes) = Text::set_rich(rich, cap_mm, note.wrap_mm, lettering, &style(note));
+        SetNote { text, strokes, cap_mm }
+    }
+
+    /// The box its text takes at `note`'s place by its alignment (from its sheet's corner, or from its
+    /// view's centre). None while it isn't set.
+    pub(crate) fn text_box(&self, note: &Note) -> Option<Aabb2> {
+        if self.text.runs.is_empty() {
+            return None;
+        }
+        let centre = box_centre(note, self.text.half);
+        Some(Aabb2 { min: centre - self.text.half, max: centre + self.text.half })
+    }
+
+    /// Its group at `note`'s place, with a leader to each of `tips`.
+    pub(crate) fn group(self, note: &Note, tips: &[Vec2], line_mm: f64, ends: EndStyle) -> OnPaper {
+        group_of(note, self.text, self.strokes, tips, line_mm, ends, self.cap_mm)
+    }
 }
 
 /// `note`'s group from its set `text` and the `strokes` its styles draw, with a leader to each of `tips`.
@@ -200,17 +234,7 @@ pub fn note_text(note: &Note, read: Vec<String>) -> Rich<String> {
 /// The box `note`'s text, reading `text`, takes at its place by its alignment (from its sheet's corner, or from
 /// its view's centre), set in `lettering` as [`note_group`] sets it; None while it isn't set.
 pub fn text_box(note: &Note, text: &Rich<String>, lettering: &PaperFonts) -> Option<Aabb2> {
-    let cap_mm = note.cap_mm.unwrap_or(TEXT_MM);
-    let set = if text.is_unstyled() {
-        Text::set_within(Some(&text.text()), cap_mm, note.wrap_mm, lettering, &style(note))
-    } else {
-        Text::set_rich(text, cap_mm, note.wrap_mm, lettering, &style(note)).0
-    };
-    if set.runs.is_empty() {
-        return None;
-    }
-    let centre = box_centre(note, set.half);
-    Some(Aabb2 { min: centre - set.half, max: centre + set.half })
+    SetNote::of(note, text, lettering).text_box(note)
 }
 
 /// A leader from `tip` to the text `half` in size round `centre`. From beside the text it ends with a

@@ -701,7 +701,7 @@ fn group_parts(group: &solidcraft_geom::paper::Group) -> (Vec<Vec<Vec2>>, Vec<Ve
             Item::Stroke { path, .. } => strokes.push(std::iter::once(path[0].start()).chain(path.iter().map(|seg| seg.end())).collect()),
             Item::Fill { region } => tips.push(region.outer.segs[0].start()),
             Item::Text(text) => origins.push(text.origin),
-            Item::Picture(_) => {}
+            Item::Rule { .. } | Item::Picture(_) => {}
         }
     }
     (strokes, tips, origins)
@@ -1227,4 +1227,255 @@ fn a_styled_note_deleted_comes_back_whole_in_one_undo() {
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(saved(&s), file);
     assert_eq!(run(&mut s, INSPECT, json!({"note": note})), before);
+}
+
+/// The boxes of a note's text on sheet 1: as the sheet draws it, and as `laid` has it.
+fn text_box_now(s: &Session, note: &Value) -> Aabb2 {
+    state_of(&sheet_now(s), &json!({"note": note})).text_box_mm.unwrap_or_else(|| panic!("{note} is drawn with its text"))
+}
+
+fn near_box(a: Aabb2, b: Aabb2) -> bool {
+    a.min.dist(b.min) < 1e-9 && a.max.dist(b.max) < 1e-9
+}
+
+/// A side of a note's text box dragged sets the width its lines wrap to and keeps the other side
+/// where it is, whichever way the text is aligned (#27222): what the drag lays out is, item for item,
+/// what the sheet draws once the edit it sends is made, and its place is sent only where its alignment
+/// doesn't hold the other side. On a sheet; on a view; on a view turned 30 degrees, whose notes stay
+/// level; pointing at an edge, its leader meeting the new box; and styled.
+#[test]
+fn a_dragged_side_reflows_a_note_and_holds_the_other_side() {
+    let words = "DEBURR ALL SHARP EDGES BEFORE PAINTING THE PART";
+    let styled = json!([{"runs": [
+        {"content": {"text": "DEBURR ALL "}},
+        {"content": {"text": "SHARP EDGES"}, "style": {"underline": true, "size_mm": 5.0, "colour": "#c01020"}},
+        {"content": {"text": " BEFORE PAINTING THE PART"}}
+    ]}]);
+    for (what, turned) in [("sheet", false), ("view", false), ("view", true), ("edge", false), ("styled", false)] {
+        for align in ["left", "centre", "right"] {
+            for side in [NoteSide::Left, NoteSide::Right] {
+                let (mut s, _, view, [bracket, _]) = placed();
+                if turned {
+                    run(&mut s, "drawing.view.edit", json!({"view": ids::encode(view), "set": {"rotation": 30}}));
+                }
+                let at = format!("{what}, turned {turned}, {align}, {side:?}");
+                let anchor = match what {
+                    "view" => json!({"view": ids::encode(view)}),
+                    "edge" => json!({"edge": {"view": ids::encode(view), "edge": {"point": [40, 0, 0], "path": [bracket]}}}),
+                    _ => json!({"sheet": "Sheet 1"}),
+                };
+                let content = match what {
+                    "styled" => styled.clone(),
+                    _ => json!(words),
+                };
+                let place = if anchor.get("sheet").is_some() { [210, 100] } else { [0, 60] };
+                let note = run(&mut s, ADD, json!({"anchor": anchor, "at": place, "content": content, "align": align}))["note"].clone();
+                let before = text_box_now(&s, &note);
+                let id = ids::decode(note.as_str().unwrap()).unwrap();
+                let drag = NoteDrag::new(&s, id).unwrap();
+                assert!(near_box(drag.laid(None).unwrap().text_box_mm, before), "{at}: as it is before it is dragged");
+                let wide = before.max.x - before.min.x;
+                let wrap = drag.width_dragged(-wide * 0.5).unwrap();
+                let laid = drag.laid(Some((side, wrap))).unwrap();
+                let text_box = laid.text_box_mm;
+                assert!(text_box.max.x - text_box.min.x <= wrap + 1e-6, "{at}: no wider than {wrap}: {text_box:?}");
+                assert!(text_box.max.y - text_box.min.y > (before.max.y - before.min.y) * 1.5, "{at}: on more lines: {text_box:?} from {before:?}");
+                let (held, was) = match side {
+                    NoteSide::Left => (text_box.max.x, before.max.x),
+                    NoteSide::Right => (text_box.min.x, before.min.x),
+                };
+                assert!((held - was).abs() < 1e-6, "{at}: the other side stays: {held} from {was}");
+                let natural = matches!((align, side), ("left", NoteSide::Right) | ("right", NoteSide::Left));
+                let placed_at = [f64::from(place[0]), f64::from(place[1])];
+                assert_eq!(laid.at == placed_at, natural, "{at}: its place moves only where its alignment doesn't hold the side: {:?}", laid.at);
+                let steps = s.undo.len();
+                run(&mut s, EDIT, json!({"note": note, "set": {"wrap_mm": wrap, "at": laid.at}}));
+                assert_eq!(s.undo.len(), steps + 1, "{at}: one step");
+                assert!(near_box(text_box_now(&s, &note), text_box), "{at}: the sheet's box is the drag's");
+                let sheet = sheet_now(&s);
+                assert_eq!(
+                    laid.scene.groups[0].items,
+                    drawn_group(&sheet, &json!({"note": note})).items,
+                    "{at}: the sheet draws what the drag showed"
+                );
+                let leaders = group_parts(&laid.scene.groups[0]).1.len();
+                assert_eq!(leaders, usize::from(what == "edge"), "{at}: its leader's arrowhead");
+                // Saved and opened again, it is the same note.
+                let record = |d: &Drawing| d.notes.by_id(id).cloned().unwrap();
+                let open = s.drawing("test").unwrap().clone();
+                assert_eq!(record(&Drawing::from_json(&open.to_json().unwrap()).unwrap()), record(&open), "{at}: reopened");
+                assert_eq!(record(&open).wrap_mm, Some(wrap), "{at}: the width is saved");
+            }
+        }
+    }
+}
+
+/// A dragged side stops at the widest word, a field's words too, and at the widest a note's lines may
+/// be ([`WRAP_MM`]); it goes in tenths of a millimetre, and one not moved sets no width.
+#[test]
+fn a_dragged_side_stops_at_the_widest_word_and_the_widest_width() {
+    let (mut s, _, _, _) = placed();
+    let content = json!([{"text": "BY "}, {"field": {"source": "drawing", "key": "name"}}]);
+    let name = s.drawing("test").unwrap().name.clone();
+    let note = run(&mut s, ADD, json!({"anchor": {"sheet": "Sheet 1"}, "at": [60, 60], "content": content}))["note"].clone();
+    let id = ids::decode(note.as_str().unwrap()).unwrap();
+    let drag = NoteDrag::new(&s, id).unwrap();
+    let narrowest = drag.width_dragged(-1e6).unwrap();
+    let word = std::iter::once("BY").chain(name.split(' ')).map(crate::drawing_dimension_paper::tests::measured).fold(0.0, f64::max);
+    assert!(narrowest >= word - 1e-9 && narrowest < word + 0.1 + 1e-6, "{narrowest} for the widest word's {word}");
+    assert_eq!(drag.width_dragged(1e9), Some(*WRAP_MM.end()));
+    assert_eq!([drag.width_dragged(f64::INFINITY), drag.width_dragged(f64::NEG_INFINITY)], [Some(*WRAP_MM.end()), Some(narrowest)]);
+    assert_eq!([drag.width_dragged(0.0), drag.width_dragged(0.04), drag.width_dragged(f64::NAN)], [None; 3]);
+    let width = drag.width_dragged(12.345).unwrap();
+    assert!(((width * 10.0).round() - width * 10.0).abs() < 1e-9 && width.to_string().len() <= 5, "a width a person can read: {width}");
+    // At its narrowest, no line is cut short: each word stands on one of its own.
+    let laid = drag.laid(Some((NoteSide::Right, narrowest))).unwrap();
+    assert!(laid.text_box_mm.max.x - laid.text_box_mm.min.x <= narrowest + 1e-6, "{:?}", laid.text_box_mm);
+}
+
+/// A note of its sheet's format, changed only by its template, is not made ready for a drag.
+#[test]
+fn a_format_note_has_no_side_to_drag() {
+    let (mut s, _, _, _) = placed();
+    let added = run(&mut s, ADD, json!({"anchor": {"sheet": "Sheet 1"}, "at": [60, 60], "content": "FORMAT"}));
+    let id = ids::decode(added["note"].as_str().unwrap()).unwrap();
+    s.edit_drawing(EDIT, |d| {
+        let at = d.notes.index_of(id).unwrap();
+        Arc::make_mut(d.notes.get_mut(at).unwrap()).format = true;
+        Ok(())
+    })
+    .unwrap();
+    let why = NoteDrag::new(&s, id).err().unwrap().to_string();
+    assert!(why.contains("part of its sheet's format"), "{why}");
+}
+
+mod random_widths {
+    use super::*;
+    use proptest::prelude::*;
+
+    const WORDS: [&str; 9] = ["A", "DEBURR", "ALL", "0.2", "EDGES,", "\u{d8}12", "HARDNESS", "(TYP)", "ANODISE-BEFORE-ASSEMBLY"];
+
+    /// A note reading `text` at (200, 150) on a sheet of A3 in `lettering`, with no session behind it.
+    fn ready(text: &str, align: Option<HAlign>, wrap_mm: Option<f64>, lettering: PaperFonts) -> Result<NoteDrag> {
+        let note = Note {
+            id: 9,
+            anchor: Anchor::Sheet(1),
+            at: [200.0, 150.0],
+            content: Content(vec![Part::Text(text.into())]).into(),
+            cap_mm: None,
+            wrap_mm,
+            align,
+            branches: Vec::new(),
+            hardware: None,
+            format: false,
+        };
+        let laying =
+            Laying { tips: Vec::new(), line_mm: 0.25, ends: EndStyle::default(), lettering, centre: Vec2::ZERO, size: Vec2::new(420.0, 297.0) };
+        NoteDrag::of(note, Rich::plain(text), laying)
+    }
+
+    fn drag(text: &str, align: Option<HAlign>, wrap_mm: Option<f64>) -> NoteDrag {
+        ready(text, align, wrap_mm, PaperFonts::new("", "en", true)).unwrap()
+    }
+
+    /// A note that says nothing has no box, so no side to drag.
+    #[test]
+    fn an_empty_note_has_no_side_to_drag() {
+        assert!(ready("", Some(HAlign::Left), None, PaperFonts::new("", "en", true)).is_err());
+    }
+
+    /// An Arabic note, read from the right, reflows as any other: each side dragged holds the other,
+    /// each line stands in the box, and its words stay in their order from the top line to the last.
+    #[test]
+    fn an_arabic_note_reflows_and_keeps_its_words_in_order() {
+        let words = "أزل كل الحواف الحادة قبل طلاء الجزء";
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let fonts = || PaperFonts::in_dirs(vec![root.join("../../assets/fonts")], "", "ar", true);
+        for align in [HAlign::Left, HAlign::Centre, HAlign::Right] {
+            let drag = ready(words, Some(align), None, fonts()).unwrap();
+            let was = drag.laid(None).unwrap().text_box_mm;
+            let width = drag.width_dragged((was.min.x - was.max.x) * 0.5).unwrap();
+            for side in [NoteSide::Left, NoteSide::Right] {
+                let laid = drag.laid(Some((side, width))).unwrap();
+                assert!(inside(&laid), "{align:?} {side:?}: {:?}", laid.text_box_mm);
+                let now = laid.text_box_mm;
+                let slip = if side == NoteSide::Left { now.max.x - was.max.x } else { now.min.x - was.min.x };
+                assert!(slip.abs() < 1e-6 && now.max.x - now.min.x <= width + 1e-6, "{align:?} {side:?}: {now:?} from {was:?}");
+                // The letters of each line, by its baseline from the top, whatever pieces a line is set in.
+                let mut lines: std::collections::BTreeMap<i64, Vec<char>> = std::collections::BTreeMap::new();
+                for item in &laid.scene.groups[0].items {
+                    if let solidcraft_geom::paper::Item::Text(run) = item {
+                        lines.entry((-run.origin.y * 1000.0).round() as i64).or_default().extend(run.text.chars().filter(|c| *c != ' '));
+                    }
+                }
+                assert!(lines.len() > 1, "{align:?} {side:?}: on more lines");
+                let mut rest = words.split(' ');
+                for mut line in lines.into_values() {
+                    let mut said: Vec<char> = Vec::new();
+                    while said.len() < line.len() {
+                        said.extend(rest.next().expect("a word for each line").chars());
+                    }
+                    line.sort_unstable();
+                    said.sort_unstable();
+                    assert_eq!(line, said, "{align:?} {side:?}: a line holds the next words");
+                }
+                assert_eq!(rest.next(), None, "{align:?} {side:?}: every word is there");
+            }
+        }
+    }
+
+    /// Whether `laid`'s runs stand at finite places inside its box.
+    fn inside(laid: &NoteLaid) -> bool {
+        let b = laid.text_box_mm;
+        let runs = laid.scene.groups[0].items.iter().filter_map(|item| match item {
+            solidcraft_geom::paper::Item::Text(run) => Some(run),
+            _ => None,
+        });
+        b.min.is_finite()
+            && b.max.is_finite()
+            && runs.clone().count() > 0
+            && runs.clone().all(|run| run.origin.is_finite() && run.origin.x >= b.min.x - 1e-6 && run.origin.x + run.reach() <= b.max.x + 1e-6)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 96, failure_persistence: None, ..ProptestConfig::default() })]
+
+        /// Any words, aligned any way, wrapped or not, a side dragged any distance: the width is one a
+        /// note may have, the box is finite, holds every line and is no wider than the width, and the
+        /// other side stays. Wrapped to any width a note may have, narrower than a word too, only a
+        /// single word is wider than it.
+        #[test]
+        fn any_drag_of_a_side_lays_out_a_finite_box(
+            words in proptest::collection::vec(0..WORDS.len(), 1..12),
+            breaks in proptest::bool::ANY,
+            align in 0..4_usize,
+            from in proptest::option::of(*WRAP_MM.start()..*WRAP_MM.end()),
+            narrow in *WRAP_MM.start()..120.0_f64,
+            out in prop_oneof![-1e7..1e7_f64, -150.0..150.0_f64],
+            left in proptest::bool::ANY,
+        ) {
+            let text = words.iter().map(|&at| WORDS[at]).collect::<Vec<_>>().join(if breaks { "\n" } else { " " });
+            let align = [None, Some(HAlign::Left), Some(HAlign::Centre), Some(HAlign::Right)][align];
+            let side = if left { NoteSide::Left } else { NoteSide::Right };
+            let dragged = drag(&text, align, from);
+            let before = dragged.laid(None).unwrap();
+            prop_assert!(inside(&before), "{:?}", before.text_box_mm);
+            if let Some(width) = dragged.width_dragged(out) {
+                prop_assert!(WRAP_MM.contains(&width), "{width}");
+                let laid = dragged.laid(Some((side, width))).unwrap();
+                prop_assert!(inside(&laid), "{:?}", laid.text_box_mm);
+                let (now, was) = (laid.text_box_mm, before.text_box_mm);
+                prop_assert!(now.max.x - now.min.x <= width + 1e-6, "{:?} in {}", now, width);
+                let slip = if left { now.max.x - was.max.x } else { now.min.x - was.min.x };
+                prop_assert!(slip.abs() < 1e-6, "the other side slipped {slip}");
+            }
+            let wrapped = drag(&text, align, Some(narrow)).laid(None).unwrap();
+            prop_assert!(inside(&wrapped));
+            for item in &wrapped.scene.groups[0].items {
+                if let solidcraft_geom::paper::Item::Text(run) = item {
+                    prop_assert!(run.reach() <= narrow + 1e-6 || !run.text.trim().contains(' '), "{:?} is {} wide in {}", run.text, run.reach(), narrow);
+                }
+            }
+        }
+    }
 }

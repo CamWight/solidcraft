@@ -71,7 +71,7 @@ fn wrap_mm(typed: &str) -> Result<Option<f64>, ()> {
 }
 
 /// How finely a preview's letters are flattened, on paper.
-const PREVIEW_TOLERANCE_MM: f64 = 0.01;
+pub(crate) const PREVIEW_TOLERANCE_MM: f64 = 0.01;
 
 fn ready(styled: &Styled) -> bool {
     !styled.text.trim().is_empty() && styled.text.len() <= MAX_TEXT_BYTES
@@ -235,7 +235,29 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: crate::d
 
 #[cfg(test)]
 mod wrap_tests {
-    use super::wrap_mm;
+    use super::*;
+
+    /// The Wrap width field of an open editor follows a width a grip on the sheet set (#27222); one
+    /// typed there and not kept yet stays.
+    #[test]
+    fn the_wrap_field_follows_a_width_dragged_on_the_sheet() {
+        let note = |wrap: Option<f64>| -> Arc<Note> {
+            let mut note =
+                json!({"id": ids::encode(9), "anchor": {"sheet": ids::encode(1)}, "at": [10.0, 10.0], "content": [{"text": "DEBURR ALL"}]});
+            if let Some(width) = wrap {
+                note["wrap_mm"] = json!(width);
+            }
+            Arc::new(serde_json::from_value(note).unwrap())
+        };
+        let mut draft = Draft::default();
+        draft.read(&note(None));
+        assert_eq!(draft.wrap, "");
+        draft.read(&note(Some(62.3)));
+        assert_eq!((draft.wrap.as_str(), wrap_mm(&draft.wrap)), ("62.3 mm", Ok(Some(62.3))));
+        draft.wrap = "40".into();
+        draft.read(&note(Some(70.0)));
+        assert_eq!(draft.wrap, "40", "typed and not kept yet");
+    }
 
     #[test]
     fn a_wrap_width_is_a_number_with_or_without_its_unit_and_only_an_empty_field_clears_it() {
