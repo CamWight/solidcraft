@@ -1156,7 +1156,7 @@ fn sectioned_reusing(set: &ShownSet, cut: &Cut, earlier: &[EarlierCut]) -> std::
                 if telling.is_some() {
                     edges.wall_edges = hatch::shared_wall_edges(&section.body, planes);
                 }
-                let names = Arc::new(hatch::part_names(&section.body));
+                let names = Arc::new(hatch::part_names(&body.body, &section.body));
                 SectionCut::Kept(Box::new(section), telling, edges, names)
             }
             Ok(None) => SectionCut::Away,

@@ -12083,6 +12083,37 @@ fn dimension_tool_reads_a_hole_seen_beyond_a_sections_cut() {
     assert_eq!(added_dimension(&mut h, &before)["text"], "Ø9.00", "{:?}", status(&h));
 }
 
+/// On a section across the shaft, the cut circles themselves are dimensioned and marked (#33758): the
+/// shaft reads Ø30 and the bore Ø12, one click each, and Center Mark marks the shaft by a round edge
+/// of its own. Before, the click was refused, as a cylinder seen end-on has no outline.
+#[test]
+fn a_sections_cut_circles_are_dimensioned_and_marked() {
+    let (mut h, part) = sectioned_bush_sheet();
+    let on = |radius: f64| {
+        let turn = 20f64.to_radians();
+        ((280.0 + radius * turn.det_cos()) as f32, (60.0 + radius * turn.det_sin()) as f32)
+    };
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    for (radius, text) in [(15.0, "Ø30.00"), (6.0, "Ø12.00")] {
+        let before: Vec<u64> = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect();
+        let (x, y) = on(radius);
+        click_paper(&mut h, x, y);
+        assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), 1, "the circle for {text} is picked: {:?}", status(&h));
+        // Clear of the flange, whose radius is 30.
+        click_paper(&mut h, 308.0, 88.0);
+        assert_eq!(added_dimension(&mut h, &before)["text"], text, "{:?}", status(&h));
+    }
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.centre_mark"));
+    h.frames(4);
+    let (x, y) = on(15.0);
+    click_paper(&mut h, x, y);
+    let marks = h.app.session.drawing("drawing.inspect").unwrap().centre_marks.clone();
+    assert_eq!(marks.len(), 1, "one mark: {:?}", status(&h));
+    let rims = [40.0, 8.0].map(|z| bush_round_edge(&h, part, [0.0, 0.0, z], 15.0));
+    assert!(rims.contains(&marks[0].edge), "it marks the shaft: {:?}", marks[0].edge);
+}
+
 /// On a section across the shaft, Center Mark marks the bolt hole clicked, beyond the cut (#33758):
 /// the mark names that hole's rim on the part, not the cut half's edge of the same number.
 #[test]
