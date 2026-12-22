@@ -7,6 +7,8 @@
 //! view's scale and place on the sheet never change a measurement.
 
 use cad_geom::det::DetMath;
+use cad_geom::loop_lines::same_way;
+use cad_geom::sketch::{last_ahead, turned_toward};
 use serde::{Deserialize, Serialize};
 
 use super::dimension::SetKind;
@@ -185,7 +187,7 @@ pub fn from_origin(basis: &Plane, origin: Vec3, targets: &[Vec3], direction: Lin
         .iter()
         .map(|target| {
             let d = *target - origin;
-            let value = shown_from(basis, origin, *target).dot(line);
+            let value = basis.dir_to_local(d).dot(line);
             let value = match set {
                 SetKind::Baseline => {
                     require(value >= -EPS, "a target lies before its origin along the line")?;
@@ -204,26 +206,18 @@ pub fn from_origin(basis: &Plane, origin: Vec3, targets: &[Vec3], direction: Lin
     Ok(FromOrigin { members, farthest })
 }
 
-/// `target` from `origin`, as the view through `basis` shows it.
-fn shown_from(basis: &Plane, origin: Vec3, target: Vec3) -> Vec2 {
-    let d = target - origin;
-    Vec2::new(d.dot(basis.x), d.dot(basis.y))
-}
-
 /// The unit direction [`from_origin`] measures a set along, its numbers growing that way; `last` is the
 /// last of `targets`.
 fn set_line(basis: &Plane, origin: Vec3, targets: &[Vec3], last: Vec3, direction: LinearDirection, set: SetKind) -> Result<Vec2> {
-    let axis = axis(direction, shown_from(basis, origin, last))?;
+    let axis = axis(direction, basis.dir_to_local(last - origin))?;
     Ok(match (set, direction) {
         (SetKind::Ordinate, LinearDirection::Horizontal | LinearDirection::Vertical) => LineCoords::turned(axis).unit,
         (_, LinearDirection::Aligned) => axis,
         (set, _) => {
-            let along: Vec<f64> = targets.iter().map(|t| shown_from(basis, origin, *t).dot(axis)).collect();
-            let far = along.iter().copied().fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a });
-            require(far.abs() > EPS, "a set's targets all lie in line with its origin along the line")?;
+            let shown: Vec<Vec2> = targets.iter().map(|t| basis.dir_to_local(*t - origin)).collect();
             // An ordinate set along a direction keeps its last target on the positive side.
-            let toward = along.last().copied().filter(|to_last| set == SetKind::Ordinate && to_last.abs() > EPS).unwrap_or(far);
-            if toward < 0.0 { -axis } else { axis }
+            let first = shown.last().copied().filter(|_| set == SetKind::Ordinate);
+            turned_toward(axis, first, &shown, EPS).ok_or(Invalid("a set's targets all lie in line with its origin along the line"))?
         }
     })
 }
@@ -240,11 +234,12 @@ pub fn last_to_keep_way(basis: &Plane, was: &[Vec3], now: &[Vec3], direction: Li
         set_line(basis, *origin, targets, *targets.last()?, direction, SetKind::Ordinate).ok()
     };
     let way = line(was)?;
-    if line(now)?.dot(way) > 0.0 {
+    if same_way(line(now)?, way) {
         return None;
     }
     let (origin, targets) = now.split_first()?;
-    targets.iter().rposition(|target| shown_from(basis, *origin, *target).dot(way) > EPS)
+    let shown: Vec<Vec2> = targets.iter().map(|t| basis.dir_to_local(*t - *origin)).collect();
+    last_ahead(&shown, way, EPS)
 }
 
 /// The unit direction, on the view through `basis`, of the line a set of dimensions from `first` to
