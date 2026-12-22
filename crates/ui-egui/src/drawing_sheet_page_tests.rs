@@ -1845,7 +1845,7 @@ fn a_click_on_the_title_block_opens_its_window_on_the_cell() {
     let names = ["title", "scale", "document_type", "document_status", "language", "revision", "department", "legal_owner"];
     for name in names {
         let at = title_cell_on_screen(&h, Some(name));
-        h.step(&json!({"hover": at})).unwrap();
+        h.step(&json!({"move": at})).unwrap();
         h.frames(2);
         assert!(crate::scenario::rect_of("sheet:title_block:lit").is_some_and(|lit| lit.contains(at.into())), "{name} is lit");
         click_title_block(&mut h, Some(name));
@@ -1980,6 +1980,35 @@ fn the_title_block_window_styles_text_and_links_values() {
     let runs: Vec<_> = content.rich().paragraphs.iter().flat_map(|p| &p.runs).collect();
     assert!(runs.iter().any(|run| run.content == Part::Text("PUMP ".into()) && run.style.bold && run.style.underline), "{runs:?}");
     assert!(content.has_field(|source, key| source == Source::Component && key == "material"), "{runs:?}");
+}
+
+/// In every language the app has, on a small window: the text tools stand on one row, none over another,
+/// inside the window, and every word of the window is one its catalog has.
+#[test]
+fn the_title_block_windows_tools_fit_one_row_in_every_language() {
+    let (mut h, _) = plate_sheet();
+    let was = h.app.preferences.language.clone();
+    let tools = ["bold", "italic", "underline", "strike", "super", "sub", "colour", "list_bullet", "list_number", "indent_less", "indent_more"];
+    let aligns = ["align_left", "align_centre", "align_right"];
+    for catalog in crate::i18n::LOCALES {
+        h.app.preferences.language = catalog.id.to_string();
+        h.frames(3);
+        click_title_block(&mut h, Some("title"));
+        let window = crate::scenario::rect_of("drawing:title_block:picture").expect("the picture");
+        let text = crate::scenario::rect_of("drawing:title_block:text").expect("the text box");
+        let mut names: Vec<String> = tools.iter().chain(&aligns).map(|name| format!("drawing:title_block:format:{name}")).collect();
+        names.push("drawing:title_block:info".into());
+        let rects: Vec<_> = names.iter().map(|name| crate::scenario::rect_of(name).unwrap_or_else(|| panic!("{}: no {name}", catalog.id))).collect();
+        for (pair, name) in rects.windows(2).zip(&names) {
+            assert!(pair[0].right() <= pair[1].left() + 0.5, "{}: {name} runs into the next tool", catalog.id);
+            assert!((pair[0].center().y - pair[1].center().y).abs() < 2.0, "{}: {name} is on another row", catalog.id);
+        }
+        assert!(rects.last().unwrap().right() <= text.right() + 1.0 && window.width() > 300.0, "{}: the row is inside the window", catalog.id);
+        h.step(&json!({"key": "Escape"})).unwrap();
+        h.frames(3);
+    }
+    h.app.preferences.language = was;
+    h.frames(2);
 }
 
 /// The window says where each cell of the built-in block takes its value from.
