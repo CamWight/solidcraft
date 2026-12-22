@@ -46,7 +46,7 @@ pub enum EdgeEnd {
     /// The one end of it that no other edge of its body reaches: a corner of one named edge, as
     /// where a revolved face closes on its axis, a dome's tip (#30320).
     Alone,
-    /// The middle of one named straight edge, halfway between its ends (#32542): a dimension's
+    /// The middle of one named straight edge or open arc, halfway along it (#32542): a dimension's
     /// end dropped on an edge's midpoint.
     Midpoint,
 }
@@ -170,7 +170,7 @@ impl From<ModelLine> for AngleArm {
 
 /// A point of one body: a corner, the end its named edges share, with `centre` the centre of the
 /// circle or arc its one named edge is, with `end_of_first` midpoint the middle of its one named
-/// straight edge, or with `extreme` that circle's or arc's outermost point along the direction its
+/// straight edge or open arc, or with `extreme` that circle's or arc's outermost point along the direction its
 /// dimension measures.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

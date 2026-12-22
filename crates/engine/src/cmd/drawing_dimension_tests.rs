@@ -8343,6 +8343,49 @@ fn an_end_dropped_on_a_cut_circle_takes_only_a_point_the_view_draws() {
     }
 }
 
+/// A disc of radius 20 with a quarter cut out from 5 mm past its axis both ways, drawn from the top, its axis
+/// at (200, 150), and a horizontal dimension between the ends of the arc left: the session and the dimension.
+/// The arc runs 299° round from the cut's upper end, so its middle is at 225°, and the round side's seam, at
+/// some quarter of a turn, cuts it in two away from there.
+fn notched_disc() -> (Session, Value) {
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 20, "height": 10, "base": [0, 0, 0], "axis": "Z", "body_name": "Disc"}));
+    let quarter = json!({"length": 20, "width": 20, "height": 12, "corner": [5, 5, -1], "operation": "cut", "targets": ["Disc"]});
+    run(&mut s, "solid.box", quarter);
+    let model = s.model.state();
+    let disc = model.bodies.first().unwrap();
+    assert!((0..disc.mesh().edges.len()).any(|edge| disc.whole_edge(edge).len() == 2), "the seam cuts the arc");
+    let (mut s, view) = drawn_from(s, NamedView::Top);
+    let end = 375f64.sqrt();
+    let kind = json!({"linear": {"a": [5.0, end, 10.0], "b": [end, 5.0, 10.0], "direction": "horizontal"}});
+    let dimension = add(&mut s, view, kind)["dimension"].clone();
+    (s, dimension)
+}
+
+/// The point of [`notched_disc`]'s arc at `degrees`, on the sheet.
+fn on_the_disc(degrees: f64) -> Vec2 {
+    let turn = degrees.to_radians();
+    Vec2::new(200.0 + 20.0 * turn.det_cos(), 150.0 + 20.0 * turn.det_sin())
+}
+
+/// #32542: an end dropped on the middle of an arc a seam cuts takes the middle of the whole arc, and the
+/// dimension reads to there. Dropped on the arc away from its middle and its ends, it takes the centre.
+#[test]
+fn an_end_dropped_on_the_middle_of_an_arc_a_seam_cuts_takes_it() {
+    let (mut s, dimension) = notched_disc();
+    for degrees in [224.0, 226.0] {
+        let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
+        assert!(target.at_mm.unwrap().dist(on_the_disc(225.0)) < 1e-6, "{degrees}: {target:?}");
+        let attached = run(&mut s, ATTACH, json!({"dimension": dimension, "slot": "b", "pick": target.pick}));
+        assert!((attached["value"].as_f64().unwrap() - (5.0 + 200f64.sqrt())).abs() < 1e-6, "{degrees}: {attached}");
+        assert_eq!(attached["record"]["kind"]["linear"]["b"]["end_of_first"], "midpoint", "{degrees}: {attached}");
+    }
+    for degrees in [210.0, 240.0] {
+        let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
+        assert!(target.at_mm.unwrap().dist(Vec2::new(200.0, 150.0)) < 1e-6, "{degrees}: {target:?}");
+    }
+}
+
 /// A hostile value in each place of attach's parameters, at every depth (the slot, the pick's kind,
 /// its corner's edges and path, an intersection's lines, `dry_run`): never a panic, and the drawing
 /// keeps its rules.

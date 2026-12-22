@@ -1703,6 +1703,47 @@ fn a_midpoint_saves_and_a_newer_point_is_set_aside_and_kept() {
     assert_eq!(file(&opened)["dimensions"], future["dimensions"], "the dimension goes back as it was");
 }
 
+/// #32542: the saved middle of an arc is found again when the arc gains a seam. A cylinder's top half is cut
+/// away 1 mm past its axis on one side, in each of four ways: its top's rim is one arc, and only where the cut
+/// took the seam of the round side is it in one piece. Its middle, saved there by that edge's name, is the
+/// middle of the whole arc where the seam cuts it in two, and either piece names the same middle.
+#[test]
+fn an_arcs_saved_middle_is_found_again_when_its_rim_gains_a_seam() {
+    let (doc, _, plain) = dimension_cylinder(false, crate::IDENTITY);
+    let notched = |way: Vec3| {
+        let (at, half) = (way * 11.0 + Vec3::new(0.0, 0.0, 14.0), Vec3::new(10.0, 10.0, 10.0));
+        let mut b = ModelBody::new(BODY.into(), less(plain.body.clone(), solidcraft_kernel::box_solid(at - half, at + half).unwrap()), plain.feature);
+        // The faces' names as the feature makes them, the same whichever side is cut.
+        let part = |i| match b.body.planar_face(i) {
+            None => "side".to_string(),
+            Some(plane) if plane.normal().z.abs() > 0.9 => format!("level:{}", plane.origin.z.round()),
+            Some(_) => "wall".to_string(),
+        };
+        let names: Vec<String> = (0..b.body.face_count()).map(|i| format!("F{}:{}", plain.feature, part(i))).collect();
+        b.names = crate::naming::NameCell::known(Arc::new(names));
+        let is_rim = |name: &str| ["side", "level:8"].iter().all(|part| name.contains(part));
+        let rim: Vec<usize> = crate::naming::edge_names(&b).iter().enumerate().filter(|(_, name)| is_rim(name)).map(|(i, _)| i).collect();
+        (way, Model::showing(&doc, Arc::new(crate::ModelState::default().with_bodies(vec![b]))), rim)
+    };
+    let (whole, cut): (Vec<_>, Vec<_>) = [Vec3::X, Vec3::Y, -Vec3::X, -Vec3::Y].map(notched).into_iter().partition(|(.., rim)| rim.len() == 1);
+    assert_eq!((whole.len(), cut.len()), (1, 3), "one cut takes the seam");
+
+    let named = |model: &Model, index: usize| {
+        let pick = CornerPick::Midpoint(EdgePick::Index { body: BODY.into(), index });
+        let ModelPoint::Body(point) = doc.corner_reference(model, &pick, &[]).unwrap() else { panic!("not a point of a body") };
+        point
+    };
+    let saved = named(&whole[0].1, whole[0].2[0]);
+    for (way, model, rim) in whole.iter().chain(&cut) {
+        // Across the axis from the cut.
+        let middle = *way * -5.0 + Vec3::new(0.0, 0.0, 8.0);
+        for point in rim.iter().map(|&edge| named(model, edge)).chain([saved.clone()]) {
+            let (at, _) = Lookup::new(&doc, model).corner(&point).unwrap();
+            assert!(at.dist(middle) < 1e-6, "{:?} cut {way:?}: {at:?}", point.edges);
+        }
+    }
+}
+
 /// #32542 Q1: a drawing's dimension spacing defaults to the 10 mm every new dimension has always
 /// taken, and is saved only when set: back at the default, the drawing saves as before. A spacing
 /// that is 0, negative, longer than a sheet or not a number is refused, in the record and in a file,
