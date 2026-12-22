@@ -211,6 +211,12 @@ impl SheetColour {
             SheetColour::WhiteOneInk | SheetColour::Blueprint | SheetColour::PrussianBlue => None,
         }
     }
+
+    /// The colour of what has lost its reference to the model on this sheet in a theme (`dark`); a
+    /// sheet whose [`Self::lines`] are one ink draws it in that ink.
+    fn lost(self, t: &Tokens, dark: bool) -> Color32 {
+        if dark && self == SheetColour::Auto { t.paper_dark_lost } else { t.paper_lost }
+    }
 }
 
 /// How light a colour looks, 0 to 1 (Rec. 709 weights on its sRGB values).
@@ -257,15 +263,15 @@ pub fn stage_and_paper(paper: Color32, backdrop: Color32) -> (Color32, Color32) 
 }
 
 /// The stage and paper the page draws on, now, and the colours it draws each kind of line in: ink,
-/// hidden, centre, line and text ([`Marks::paint`]).
-pub fn sheet_colours(app: &SolveApp) -> (Color32, Color32, [Color32; 5]) {
+/// hidden, centre, line, text and lost ([`Marks::paint`]).
+pub fn sheet_colours(app: &SolveApp) -> (Color32, Color32, [Color32; 6]) {
     let t = Tokens::get();
     let dark = solidcraft_theme::is_dark();
     let colour = SheetColour::parse(&app.preferences.drawing_sheet_colour).unwrap_or(SheetColour::White);
     let (paper, ink) = colour.paper(&t, dark);
     let (stage, paper) = stage_and_paper(paper, t.viewport_top);
-    let [hidden, centre, line, text] = line_colours(&app.preferences, &t, colour, dark).unwrap_or([ink; 4]);
-    (stage, paper, [ink, hidden, centre, line, text])
+    let [hidden, centre, line, text, lost] = line_colours(&app.preferences, &t, colour, dark).unwrap_or([ink; 5]);
+    (stage, paper, [ink, hidden, centre, line, text, lost])
 }
 
 /// The colours you chose for each kind of line (Preferences › Design › Drawings), as exports and
@@ -279,14 +285,15 @@ pub fn chosen_line_colours(prefs: &crate::prefs::Prefs) -> LineColours {
     }
 }
 
-/// The colour of each kind of line on a sheet of `colour` in a theme (`dark`): hidden, centre, line
-/// and text, or `None` when every line is the paper's one ink. Yours where you chose one, else the
+/// The colour of each kind of line on a sheet of `colour` in a theme (`dark`): hidden, centre, line,
+/// text and lost, or `None` when every line is the paper's one ink. Yours where you chose one, else the
 /// theme's: a theme file's `paper_lines` or `paper_dark_lines`, else SolidCraft's ([`SheetLines`]).
 /// A note is drawn as a dimension is (its words as text, its leader as a line), so the theme's note
-/// colour isn't read.
-pub fn line_colours(prefs: &crate::prefs::Prefs, t: &Tokens, colour: SheetColour, dark: bool) -> Option<[Color32; 4]> {
-    let [hidden, centre, line, text, _note] = colour.lines(t, dark)?.map(|c| [c.r(), c.g(), c.b()]);
-    let theme = SheetLines { hidden, centre, line, text };
+/// colour isn't read. What is lost is always the theme's ([`SheetColour::lost`]): no one chooses it.
+pub fn line_colours(prefs: &crate::prefs::Prefs, t: &Tokens, colour: SheetColour, dark: bool) -> Option<[Color32; 5]> {
+    let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+    let [hidden, centre, line, text, _note] = colour.lines(t, dark)?.map(rgb);
+    let theme = SheetLines { hidden, centre, line, text, lost: rgb(colour.lost(t, dark)) };
     Some(theme.with(chosen_line_colours(prefs).all()).all().map(crate::theme::model_color))
 }
 
@@ -666,7 +673,7 @@ impl OnScreen {
         let shifted = Self { centre: self.screen(position), target: Vec2::ZERO, scale: self.scale };
         let clip = painter.clip_rect();
         // A preview shows the frames of its pictures: its pixels aren't drawn until it is placed.
-        marks.paint(painter, &shifted, shifted.visible(clip), [ink; 5], painter.ctx().pixels_per_point(), &PictureTextures::default());
+        marks.paint(painter, &shifted, shifted.visible(clip), [ink; 6], painter.ctx().pixels_per_point(), &PictureTextures::default());
     }
 
     fn visible(&self, canvas: Rect) -> Aabb2 {
@@ -1239,6 +1246,7 @@ fn kind_name(kind: ObjectKind) -> &'static str {
         ObjectKind::FeatureFrame => "feature_frame",
         ObjectKind::DatumFeature => "datum_feature",
         ObjectKind::Provenance => "provenance",
+        ObjectKind::Lost => "lost",
     }
 }
 
@@ -1531,7 +1539,7 @@ struct InkKey {
     /// The objects whose marks are left out ([`Marks::paint_except`]).
     except: Vec<u64>,
     scale: u64,
-    colours: [Color32; 5],
+    colours: [Color32; 6],
     ppp: u32,
     options: egui::epaint::TessellationOptions,
     tessellated: bool,
@@ -1553,7 +1561,7 @@ const PHASE_STEPS: f32 = 1024.0;
 impl InkKey {
     /// The key of the marks `only` picks less those of `except`, painted by `painter` at `at`'s scale
     /// in `colours`, kept as `kept_as` says.
-    fn new(painter: &egui::Painter, at: &OnScreen, colours: [Color32; 5], ppp: f32, only: Option<Only<'_>>, except: &[u64], kept_as: KeptAs) -> Self {
+    fn new(painter: &egui::Painter, at: &OnScreen, colours: [Color32; 6], ppp: f32, only: Option<Only<'_>>, except: &[u64], kept_as: KeptAs) -> Self {
         InkKey {
             only: only.map(|only| (only.owners.to_vec(), only.labels.to_vec())),
             except: except.to_vec(),
@@ -1693,15 +1701,15 @@ struct GroupMarks {
 }
 
 impl GroupMarks {
-    /// Each mark with its colour of `colours` (ink, hidden, centre, line, text), by its role (#18989).
-    fn inked(&self, colours: [Color32; 5]) -> impl Iterator<Item = (&Mark, Color32)> {
+    /// Each mark with its colour of `colours` (ink, hidden, centre, line, text, lost), by its role (#18989).
+    fn inked(&self, colours: [Color32; 6]) -> impl Iterator<Item = (&Mark, Color32)> {
         self.marks.iter().enumerate().map(move |(index, mark)| (mark, self.ink_of(index, colours)))
     }
 
     /// The colour of mark `index` of `colours`, by its role.
-    fn ink_of(&self, index: usize, colours: [Color32; 5]) -> Color32 {
-        let [base, hidden, centre, line, text] = colours;
-        self.roles.get(index).map_or(base, |role| role.colour(base, [hidden, centre, line, text]))
+    fn ink_of(&self, index: usize, colours: [Color32; 6]) -> Color32 {
+        let [base, hidden, centre, line, text, lost] = colours;
+        self.roles.get(index).map_or(base, |role| role.colour(base, [hidden, centre, line, text, lost]))
     }
 }
 
@@ -1876,7 +1884,7 @@ impl Marks {
     /// Every mark, each in its role's colour of `colours` (ink, hidden, centre, line, text):
     /// tessellated once for where the sheet is on screen, then the same meshes each frame until it
     /// moves, zooms or changes ([`Marks::ink`]).
-    fn paint(&self, painter: &egui::Painter, at: &OnScreen, visible: Aabb2, colours: [Color32; 5], ppp: f32, pictures: &PictureTextures) {
+    fn paint(&self, painter: &egui::Painter, at: &OnScreen, visible: Aabb2, colours: [Color32; 6], ppp: f32, pictures: &PictureTextures) {
         self.paint_except(painter, at, visible, colours, ppp, pictures, &[]);
     }
 
@@ -1888,7 +1896,7 @@ impl Marks {
         painter: &egui::Painter,
         at: &OnScreen,
         visible: Aabb2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         pictures: &PictureTextures,
         except: &[u64],
@@ -1966,7 +1974,7 @@ impl Marks {
         painter: &egui::Painter,
         at: &OnScreen,
         visible: Aabb2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         only: Option<Only<'_>>,
         except: &[u64],
@@ -2011,7 +2019,7 @@ impl Marks {
         ink: &mut KeptInk,
         area: Rect,
         clip: Rect,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         options: egui::epaint::TessellationOptions,
     ) -> Vec<MadeRun> {
@@ -2061,7 +2069,7 @@ impl Marks {
         painter: &egui::Painter,
         clip: Rect,
         by: egui::Vec2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         options: egui::epaint::TessellationOptions,
     ) -> bool {
@@ -2180,7 +2188,7 @@ impl Marks {
         marks: &[(usize, usize)],
         at: &OnScreen,
         visible: Aabb2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         hair: f32,
         dash_budget: &mut usize,
     ) -> (Vec<egui::Shape>, egui::Mesh) {
@@ -2200,7 +2208,7 @@ impl Marks {
         &self,
         at: &OnScreen,
         visible: Aabb2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         only: Option<Only<'_>>,
         skip_callouts: bool,
@@ -2236,14 +2244,14 @@ impl Marks {
         owners.dedup();
         let only = Only { owners: &owners, labels: &[] };
         let Some(mut kept) = (!self.pictured(Some(only))).then(|| self.lit.lock().ok()).flatten() else {
-            self.paint_some(painter, at, visible, [accent; 5], ppp, pictures, objects, Some(only), false);
+            self.paint_some(painter, at, visible, [accent; 6], ppp, pictures, objects, Some(only), false);
             return;
         };
         // A hover that came and went shows the highlight kept before it again.
         if let Ok(mut before) = self.lit_before.lock() {
-            reuse_kept(&mut kept, &mut before, &InkKey::new(painter, at, [accent; 5], ppp, Some(only), &[], KeptAs::Shapes));
+            reuse_kept(&mut kept, &mut before, &InkKey::new(painter, at, [accent; 6], ppp, Some(only), &[], KeptAs::Shapes));
         }
-        self.paint_kept(&mut kept, painter, at, visible, [accent; 5], ppp, Some(only), &[], false, KeptAs::Shapes);
+        self.paint_kept(&mut kept, painter, at, visible, [accent; 6], ppp, Some(only), &[], false, KeptAs::Shapes);
         drop(kept);
         self.paint_boxes(painter, at, objects, only, accent);
     }
@@ -2262,7 +2270,7 @@ impl Marks {
         moving: &[u64],
         accent: Color32,
     ) {
-        self.paint_some(painter, at, visible, [accent; 5], ppp, pictures, objects, Some(Only { owners: moving, labels: &[] }), true);
+        self.paint_some(painter, at, visible, [accent; 6], ppp, pictures, objects, Some(Only { owners: moving, labels: &[] }), true);
     }
 
     /// What a sheet drag moves, in `accent`, as [`Self::paint_moving`] paints a moving view: every
@@ -2302,7 +2310,7 @@ impl Marks {
     ) {
         let only = Only { owners, labels };
         let paint =
-            |kept: &mut Option<KeptInk>| self.paint_kept(kept, painter, at, visible, [accent; 5], ppp, Some(only), &[], true, KeptAs::Picture);
+            |kept: &mut Option<KeptInk>| self.paint_kept(kept, painter, at, visible, [accent; 6], ppp, Some(only), &[], true, KeptAs::Picture);
         // Pictures are painted from their textures in their place among the marks, as the sheet's are.
         let kept = !self.pictured(Some(only))
             && match slot.checked_sub(1) {
@@ -2319,7 +2327,7 @@ impl Marks {
                     .is_ok_and(|painted| painted.is_some()),
             };
         if !kept {
-            self.paint_some(painter, at, visible, [accent; 5], ppp, pictures, objects, Some(only), true);
+            self.paint_some(painter, at, visible, [accent; 6], ppp, pictures, objects, Some(only), true);
         }
     }
 
@@ -2339,7 +2347,7 @@ impl Marks {
         painter: &egui::Painter,
         at: &OnScreen,
         visible: Aabb2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         pictures: &PictureTextures,
         objects: &[SheetObject],
@@ -2356,7 +2364,7 @@ impl Marks {
         painter: &egui::Painter,
         at: &OnScreen,
         visible: Aabb2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         pictures: &PictureTextures,
         objects: &[SheetObject],

@@ -181,7 +181,7 @@ fn on_sheet(d: &Drawing, sheet: u64, shown: SheetScene) -> Result<Vec<Finding>> 
     }
     // A dimension drawn over another view than its own, by its lines and its texts' ink: what an
     // ordinate set that finds no place clear of the other views is left doing.
-    for group in shown.scene.groups.iter().filter(|group| group.kind == ObjectKind::Dimension) {
+    for group in shown.scene.groups.iter().filter(|group| matches!(group.kind, ObjectKind::Dimension | ObjectKind::Lost)) {
         let Some(&home) = own.get(&group.object) else { continue };
         let over: Vec<_> = views
             .iter()
@@ -300,7 +300,8 @@ fn checked_kind(kind: ObjectKind) -> Option<CheckedKind> {
         ObjectKind::DatumFeature => Some(CheckedKind::DatumFeature),
         ObjectKind::PartsList | ObjectKind::RevisionTable => Some(CheckedKind::Table),
         ObjectKind::SheetImage => Some(CheckedKind::Image),
-        ObjectKind::SheetBorder | ObjectKind::DrawingBorder | ObjectKind::TitleBlock | ObjectKind::Provenance => None,
+        // What is lost is listed under its own object's kind.
+        ObjectKind::SheetBorder | ObjectKind::DrawingBorder | ObjectKind::TitleBlock | ObjectKind::Provenance | ObjectKind::Lost => None,
     }
 }
 

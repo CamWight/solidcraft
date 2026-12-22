@@ -6,7 +6,7 @@ use cad_values::{Seg2, Vec2};
 
 const GROUPS: [LineGroup; 7] =
     [LineGroup::Mm0_25, LineGroup::Mm0_35, LineGroup::Mm0_5, LineGroup::Mm0_7, LineGroup::Mm1, LineGroup::Mm1_4, LineGroup::Mm2];
-const KINDS: [LineKind; 4] = [LineKind::Visible, LineKind::Hidden, LineKind::Centre, LineKind::Thin];
+const KINDS: [LineKind; 5] = [LineKind::Visible, LineKind::Hidden, LineKind::Centre, LineKind::Thin, LineKind::Lost];
 
 /// Each group's wide line is its name, and its narrow line two steps down the standard's series;
 /// the default group is 0.5 mm, whose wide line today's views draw.
@@ -15,7 +15,7 @@ fn widths_come_from_the_series_wide_and_narrow() {
     let series = [0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0];
     for (i, group) in GROUPS.into_iter().enumerate() {
         assert_eq!(LineKind::Visible.width_mm(group), series[i + 2], "{group:?}");
-        for narrow in [LineKind::Hidden, LineKind::Centre, LineKind::Thin] {
+        for narrow in [LineKind::Hidden, LineKind::Centre, LineKind::Thin, LineKind::Lost] {
             assert_eq!(narrow.width_mm(group), series[i], "{narrow:?} {group:?}");
         }
     }
@@ -36,6 +36,18 @@ fn hidden_dashes_are_12_and_3_line_widths_in_any_group() {
     assert_eq!(LineKind::Hidden.dashes_mm(LineGroup::DEFAULT), Some([3.0, 0.75]));
     let [dash, gap] = LineKind::Hidden.dashes_mm(LineGroup::Mm0_7).unwrap();
     assert!((dash - 4.2).abs() < 1e-12 && (gap - 1.05).abs() < 1e-12, "{dash} {gap}");
+}
+
+/// A lost line's dashes and gaps are longer than a hidden line's in every group, so a black print
+/// tells the two apart. No record can name the kind: it is only ever drawn.
+#[test]
+fn a_lost_line_is_dashed_longer_than_a_hidden_one_and_never_saved() {
+    for group in GROUPS {
+        let ([dash, gap], [hidden_dash, hidden_gap]) = (LineKind::Lost.dashes_mm(group).unwrap(), LineKind::Hidden.dashes_mm(group).unwrap());
+        assert!(dash >= 1.4 * hidden_dash && gap >= 1.4 * hidden_gap, "{group:?}: {dash} on, {gap} off");
+    }
+    assert!(serde_json::to_value(LineKind::Lost).is_err());
+    assert!(serde_json::from_value::<LineKind>(serde_json::json!("lost")).is_err());
 }
 
 /// Every kind in every group is a stroke the scene accepts, on a line across an A0 sheet.

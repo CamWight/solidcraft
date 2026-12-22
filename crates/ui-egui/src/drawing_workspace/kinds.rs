@@ -184,7 +184,8 @@ pub(crate) fn browser_row(kind: RecordKind) -> Option<BrowserRow> {
 /// dimension's text, a note (hole and hardware callouts are notes), a balloon, a GD&T frame or datum
 /// feature, a table, a revision tag, an image, a view's label and a placed symbol. A view drags by its
 /// own drag, which snaps; a centre mark or line sits on what it marks; a sheet sketch moves by editing
-/// it; the sheet's borders and title block stay put.
+/// it; the sheet's borders and title block stay put. What is lost is never asked for by that kind: it is
+/// found as the kind of its own object, here and below.
 pub(crate) fn drags_alone(kind: ObjectKind) -> bool {
     match kind {
         ObjectKind::Dimension
@@ -206,7 +207,8 @@ pub(crate) fn drags_alone(kind: ObjectKind) -> bool {
         | ObjectKind::SheetBorder
         | ObjectKind::DrawingBorder
         | ObjectKind::TitleBlock
-        | ObjectKind::Provenance => false,
+        | ObjectKind::Provenance
+        | ObjectKind::Lost => false,
     }
 }
 
@@ -235,7 +237,8 @@ pub(crate) fn double_click_opens(kind: ObjectKind) -> bool {
         | ObjectKind::SheetBorder
         | ObjectKind::DrawingBorder
         | ObjectKind::TitleBlock
-        | ObjectKind::Provenance => false,
+        | ObjectKind::Provenance
+        | ObjectKind::Lost => false,
     }
 }
 
@@ -261,6 +264,7 @@ pub(crate) fn covers_title_cells(kind: ObjectKind) -> bool {
         | ObjectKind::SheetBorder
         | ObjectKind::DrawingBorder
         | ObjectKind::TitleBlock
-        | ObjectKind::Provenance => false,
+        | ObjectKind::Provenance
+        | ObjectKind::Lost => false,
     }
 }

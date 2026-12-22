@@ -376,6 +376,7 @@ fn each_kind_of_line_is_stroked_in_its_colour() {
     let groups = vec![
         Group { object: 1, kind: ObjectKind::View, items: view },
         Group { object: 2, kind: ObjectKind::Dimension, items: vec![line(40.0, None)] },
+        Group { object: 3, kind: ObjectKind::Lost, items: vec![line(50.0, Some(Dashes { lengths_mm: vec![4.5, 1.5], phase_mm: 0.0 }))] },
     ];
     let sheet = Scene::new(p(210.0, 297.0), groups);
     let colours = |lines| {
@@ -385,7 +386,8 @@ fn each_kind_of_line_is_stroked_in_its_colour() {
     };
     let rgb = |c: [u8; 3]| c.map(|v| f64::from(v) / 255.0);
     let got = colours(Lines::Kinds(SheetLines::LIGHT));
-    let want = [("RG", rgb(SheetLines::LIGHT.hidden)), ("RG", [0.0; 3]), ("RG", rgb(SheetLines::LIGHT.line))];
+    let light = SheetLines::LIGHT;
+    let want = [("RG", rgb(light.hidden)), ("RG", [0.0; 3]), ("RG", rgb(light.line)), ("RG", rgb(light.lost))];
     assert_eq!(got.len(), want.len(), "{got:?}");
     for ((op, n), (want_op, want_n)) in got.iter().zip(want) {
         assert_eq!(op, want_op);

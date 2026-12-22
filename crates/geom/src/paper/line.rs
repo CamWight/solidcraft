@@ -7,6 +7,8 @@
 //! - A visible edge is a wide line; a hidden edge, a centre line and a thin line (dimension,
 //!   leader, a reference part's edge, hatching) are narrow. A hidden line is dashed, 12 line widths
 //!   on and 3 off.
+//! - A line of something that has lost its reference to the model is narrow too, in longer dashes
+//!   than a hidden line's, 18 line widths on and 6 off, so the two stay apart on a black print.
 
 /// A line group, named by its wide line's width, and saved by it as text: `"0.25"` to `"2"`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -36,6 +38,10 @@ pub enum LineKind {
     Hidden,
     Centre,
     Thin,
+    /// Whatever has lost its reference to the model (#36966). Only ever drawn: no record saves or
+    /// names it, so a symbol's stroke can't ask for it.
+    #[serde(skip)]
+    Lost,
 }
 
 impl LineGroup {
@@ -65,18 +71,18 @@ impl LineKind {
         let (wide, narrow) = group.widths_mm();
         match self {
             LineKind::Visible => wide,
-            LineKind::Hidden | LineKind::Centre | LineKind::Thin => narrow,
+            LineKind::Hidden | LineKind::Centre | LineKind::Thin | LineKind::Lost => narrow,
         }
     }
 
-    /// Its dash and gap in `group`, for a hidden line: ISO 128-20's dashed line, 12 and 3 line widths.
-    /// The other kinds are solid until a writer draws them otherwise.
+    /// Its dash and gap in `group`: a hidden line's as ISO 128-20's dashed line, 12 and 3 line widths,
+    /// a lost one's half as long again with twice the gap. The other kinds are solid until a writer
+    /// draws them otherwise.
     pub fn dashes_mm(self, group: LineGroup) -> Option<[f64; 2]> {
+        let d = self.width_mm(group);
         match self {
-            LineKind::Hidden => {
-                let d = self.width_mm(group);
-                Some([12.0 * d, 3.0 * d])
-            }
+            LineKind::Hidden => Some([12.0 * d, 3.0 * d]),
+            LineKind::Lost => Some([18.0 * d, 6.0 * d]),
             LineKind::Visible | LineKind::Centre | LineKind::Thin => None,
         }
     }

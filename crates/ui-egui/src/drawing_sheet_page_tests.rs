@@ -4969,7 +4969,8 @@ fn the_kind_table_answers_as_before() {
         | ObjectKind::CentreLine
         | ObjectKind::Sketch
         | ObjectKind::Fill
-        | ObjectKind::Provenance => (false, false),
+        | ObjectKind::Provenance
+        | ObjectKind::Lost => (false, false),
     };
     let every = [
         ObjectKind::SheetBorder,
@@ -4992,6 +4993,7 @@ fn the_kind_table_answers_as_before() {
         ObjectKind::FeatureFrame,
         ObjectKind::DatumFeature,
         ObjectKind::Provenance,
+        ObjectKind::Lost,
     ];
     for kind in every {
         assert_eq!((view_tools::placed(kind), kinds::double_click_opens(kind)), before(kind), "{kind:?}");
@@ -5114,6 +5116,7 @@ fn the_browser_selection_and_title_cell_lists_answer_as_before() {
         ObjectKind::FeatureFrame,
         ObjectKind::DatumFeature,
         ObjectKind::Provenance,
+        ObjectKind::Lost,
     ];
     for kind in drawn {
         let before = matches!(kind, ObjectKind::PartsList | ObjectKind::RevisionTable);
@@ -7832,12 +7835,16 @@ fn your_line_colour_comes_before_the_themes_and_ours() {
     let theirs = Color32::from_rgb(1, 2, 3);
     let mut themed = Tokens::light();
     themed.paper_lines = [theirs; 5];
-    assert_eq!(line_colours(&prefs, &themed, SheetColour::White, false), Some([theirs; 4]), "a theme file's");
+    let ours = rgb(SheetLines::LIGHT.lost);
+    assert_eq!(line_colours(&prefs, &themed, SheetColour::White, false), Some([theirs, theirs, theirs, theirs, ours]), "a theme file's");
     prefs.drawing_hidden_line_colour = Some([0x12, 0x34, 0x56]);
     let mine = rgb([0x12, 0x34, 0x56]);
-    assert_eq!(line_colours(&prefs, &themed, SheetColour::White, false), Some([mine, theirs, theirs, theirs]), "yours, then the theme's");
+    assert_eq!(line_colours(&prefs, &themed, SheetColour::White, false), Some([mine, theirs, theirs, theirs, ours]), "yours, then the theme's");
     assert_eq!(line_colours(&prefs, &Tokens::dark(), SheetColour::Auto, true).map(|c| c[0]), Some(mine), "on the dark sheet too");
     assert_eq!(line_colours(&prefs, &themed, SheetColour::Blueprint, false), None, "one ink");
+    themed.paper_lost = theirs;
+    let lost = line_colours(&prefs, &themed, SheetColour::White, false).map(|c| c[4]);
+    assert_eq!(lost, Some(theirs), "the theme's for what is lost, which no one chooses");
 }
 
 /// Every colour a path or mesh in `shapes` is painted in, in paint order.
@@ -7860,8 +7867,8 @@ fn painted_colours(shapes: &[egui::epaint::ClippedShape]) -> Vec<Color32> {
 }
 
 /// A view's hidden line, cut into dashes and by its clip, keeps its role in every piece, and a
-/// dimension's line and words theirs; each is painted in its colour, and what is lit all in the
-/// accent.
+/// dimension's line and words theirs, and a lost one's its own; each is painted in its colour, and what
+/// is lit all in the accent.
 #[test]
 fn each_kind_of_line_is_painted_in_its_colour() {
     use solidcraft_engine::io::paper::LineRole;
@@ -7879,6 +7886,7 @@ fn each_kind_of_line_is_painted_in_its_colour() {
             kind: ObjectKind::Dimension,
             items: vec![line(20.0, None), Item::Fill { region: Region2 { outer: head, holes: vec![] } }],
         },
+        Group { object: 3, kind: ObjectKind::Lost, items: vec![line(30.0, Some(vec![4.5, 1.5])), line(35.0, None)] },
     ];
     // The view cut short by its clip, so its dashes are cut too.
     let clips = vec![(1, Clip::Rect { min: Vec2::new(0.0, 0.0), max: Vec2::new(55.0, 100.0) })];
@@ -7898,6 +7906,7 @@ fn each_kind_of_line_is_painted_in_its_colour() {
     assert!(dashes > 5, "the hidden line's dashes, cut at the clip: {roles:?}");
     assert_eq!(roles.iter().filter(|(owner, _)| *owner == 1).count(), dashes + 1, "and the visible line: {roles:?}");
     assert!(roles.iter().filter(|(owner, _)| *owner == 2).all(|(_, role)| *role == LineRole::Line), "{roles:?}");
+    assert!(roles.iter().filter(|(owner, _)| *owner == 3).all(|(_, role)| *role == LineRole::Lost), "{roles:?}");
 
     let ctx = egui::Context::default();
     // On the screen: the sheet's lines are tessellated within the painter's clip, which drops what
@@ -7905,7 +7914,8 @@ fn each_kind_of_line_is_painted_in_its_colour() {
     let at = OnScreen { centre: Pos2::new(0.0, 1000.0), target: Vec2::ZERO, scale: 10.0 };
     let visible = Aabb2 { min: Vec2::new(-1e3, -1e3), max: Vec2::new(1e3, 1e3) };
     let [ink, hidden, centre, annotation, text] = [Color32::BLACK, Color32::RED, Color32::GREEN, Color32::BLUE, Color32::YELLOW];
-    let palette = [ink, hidden, centre, annotation, text];
+    let lost = Color32::from_rgb(200, 0, 200);
+    let palette = [ink, hidden, centre, annotation, text, lost];
     // Each mark's shape, before the sheet tessellates them: one stroke per dash.
     let shapes: Vec<_> = marks
         .ink_shapes(&at, visible, palette, 1.0, None, false)
@@ -7918,10 +7928,13 @@ fn each_kind_of_line_is_painted_in_its_colour() {
     // The sheet paints them as meshes, in the same colours.
     let painted = frame_on(&ctx, egui::RawInput::default(), |ui| marks.paint(ui.painter(), &at, visible, palette, 1.0, &PictureTextures::default()));
     let painted = painted_colours(&painted.shapes);
-    assert!([ink, hidden, annotation].iter().all(|c| painted.contains(c)) && !painted.contains(&centre) && !painted.contains(&text), "{painted:?}");
+    assert!(
+        [ink, hidden, annotation, lost].iter().all(|c| painted.contains(c)) && !painted.contains(&centre) && !painted.contains(&text),
+        "{painted:?}"
+    );
     let accent = Color32::from_rgb(1, 2, 3);
     let lit = frame_on(&ctx, egui::RawInput::default(), |ui| {
-        marks.paint_lit(ui.painter(), &at, visible, 1.0, &PictureTextures::default(), &[], &[1, 2], accent)
+        marks.paint_lit(ui.painter(), &at, visible, 1.0, &PictureTextures::default(), &[], &[1, 2, 3], accent)
     });
     assert!(painted_colours(&lit.shapes).iter().all(|c| *c == accent), "what is lit is all accent");
 }
@@ -8046,17 +8059,17 @@ fn a_sheets_lines_are_tessellated_once_until_it_moves() {
     let meshes = |shapes: &[egui::epaint::ClippedShape]| -> Vec<std::sync::Arc<egui::Mesh>> {
         shapes.iter().filter_map(|clipped| if let egui::Shape::Mesh(mesh) = &clipped.shape { Some(mesh.clone()) } else { None }).collect()
     };
-    let first = meshes(&run(&|painter| marks.paint(painter, &at, visible, [Color32::BLACK; 5], 1.0, &pictures)));
+    let first = meshes(&run(&|painter| marks.paint(painter, &at, visible, [Color32::BLACK; 6], 1.0, &pictures)));
     assert!(!first.is_empty(), "the marks are painted as meshes");
-    let second = meshes(&run(&|painter| marks.paint(painter, &at, visible, [Color32::BLACK; 5], 1.0, &pictures)));
+    let second = meshes(&run(&|painter| marks.paint(painter, &at, visible, [Color32::BLACK; 6], 1.0, &pictures)));
     assert_eq!(first.len(), second.len());
     assert!(first.iter().zip(&second).all(|(a, b)| std::sync::Arc::ptr_eq(a, b)), "the next frame paints the kept meshes");
     let zoomed = OnScreen { scale: 20.0, ..at };
-    let after_zoom = meshes(&run(&|painter| marks.paint(painter, &zoomed, visible, [Color32::BLACK; 5], 1.0, &pictures)));
+    let after_zoom = meshes(&run(&|painter| marks.paint(painter, &zoomed, visible, [Color32::BLACK; 6], 1.0, &pictures)));
     assert!(after_zoom.iter().all(|a| first.iter().all(|b| !std::sync::Arc::ptr_eq(a, b))), "a zoom tessellates again");
     // The kept meshes sample only the font atlas's white texel, never a disc prepared in it: those
     // texture coordinates are fractions of the atlas's size, which text can grow later.
-    let kept_shapes = run(&|painter| marks.paint(painter, &zoomed, visible, [Color32::BLACK; 5], 1.0, &pictures));
+    let kept_shapes = run(&|painter| marks.paint(painter, &zoomed, visible, [Color32::BLACK; 6], 1.0, &pictures));
     let uvs: Vec<Pos2> = meshes(&kept_shapes).iter().flat_map(|mesh| mesh.vertices.iter().map(|v| v.uv)).collect();
     assert!(!uvs.is_empty() && uvs.iter().all(|uv| *uv == egui::epaint::WHITE_UV), "kept meshes use no atlas discs");
     // Stroked every frame, then tessellated the same way: the same vertices.
@@ -8067,7 +8080,7 @@ fn a_sheets_lines_are_tessellated_once_until_it_moves() {
         meshes.flat_map(|mesh| mesh.vertices.iter().map(|v| [v.pos.x, v.pos.y])).collect()
     };
     let kept = vertices(kept_shapes);
-    let stroked = vertices(run(&|painter| marks.paint_some(painter, &zoomed, visible, [Color32::BLACK; 5], 1.0, &pictures, &[], None, false)));
+    let stroked = vertices(run(&|painter| marks.paint_some(painter, &zoomed, visible, [Color32::BLACK; 6], 1.0, &pictures, &[], None, false)));
     assert!(!kept.is_empty());
     assert_eq!(kept, stroked, "the kept meshes are what stroking the marks paints");
 }
@@ -8099,7 +8112,7 @@ fn a_sheet_moved_part_of_a_pixel_is_painted_where_it_now_is() {
     // Then 5 mm further: 50 whole pixels on from the nudged sheet.
     let further = OnScreen { target: Vec2::new(-5.03, 0.0), ..at };
     let run = |paint: &dyn Fn(&egui::Painter)| frame_on(&ctx, egui::RawInput::default(), |ui| paint(ui.painter())).shapes;
-    let kept = |at: &OnScreen| run(&|painter| marks.paint(painter, at, visible, [Color32::BLACK; 5], 1.0, &pictures));
+    let kept = |at: &OnScreen| run(&|painter| marks.paint(painter, at, visible, [Color32::BLACK; 6], 1.0, &pictures));
     let meshes = |shapes: &[egui::epaint::ClippedShape]| -> Vec<std::sync::Arc<egui::Mesh>> {
         shapes.iter().filter_map(|clipped| if let egui::Shape::Mesh(mesh) = &clipped.shape { Some(mesh.clone()) } else { None }).collect()
     };
@@ -8107,7 +8120,7 @@ fn a_sheet_moved_part_of_a_pixel_is_painted_where_it_now_is() {
         meshes.iter().flat_map(|mesh| mesh.vertices.iter().map(|v| [v.pos.x, v.pos.y]).collect::<Vec<_>>()).collect()
     };
     let stroked = |at: &OnScreen| -> Vec<[f32; 2]> {
-        let shapes = run(&|painter| marks.paint_some(painter, at, visible, [Color32::BLACK; 5], 1.0, &pictures, &[], None, false));
+        let shapes = run(&|painter| marks.paint_some(painter, at, visible, [Color32::BLACK; 6], 1.0, &pictures, &[], None, false));
         let options = ctx.tessellation_options(|o| *o);
         let primitives = egui::epaint::Tessellator::new(1.0, options, [1, 1], Vec::new()).tessellate_shapes(shapes);
         let meshes = primitives.iter().filter_map(|p| if let egui::epaint::Primitive::Mesh(mesh) = &p.primitive { Some(mesh) } else { None });
@@ -8199,7 +8212,7 @@ fn a_dragged_objects_lines_are_tessellated_once_and_moved() {
     let options = ctx.tessellation_options(|o| *o);
     let stroked = run(&|painter| {
         let only = Only { owners: &[2], labels: &[] };
-        marks.paint_some(painter, &moved, visible, [Color32::RED; 5], 1.0, &pictures, &[], Some(only), true)
+        marks.paint_some(painter, &moved, visible, [Color32::RED; 6], 1.0, &pictures, &[], Some(only), true)
     });
     let primitives = egui::epaint::Tessellator::new(1.0, options, [1, 1], Vec::new()).tessellate_shapes(stroked);
     let fresh: Vec<egui::Mesh> =
@@ -8602,7 +8615,7 @@ fn kept_dashes_at_the_pixel_floor_land_where_a_fresh_paint_puts_them() {
         assert!(marks.error.is_none(), "{:?}", marks.error);
         assert!(marks.iter().any(|mark| matches!(mark, Mark::Dashed { .. })), "the ring is a patterned mark");
         let fresh = |at: &OnScreen| -> Vec<[f32; 2]> {
-            let shapes = run(&|painter| marks.paint_some(painter, at, visible, [Color32::BLACK; 5], 1.0, &pictures, &[], None, false));
+            let shapes = run(&|painter| marks.paint_some(painter, at, visible, [Color32::BLACK; 6], 1.0, &pictures, &[], None, false));
             let options = ctx.tessellation_options(|o| *o);
             let primitives = egui::epaint::Tessellator::new(1.0, options, [1, 1], Vec::new()).tessellate_shapes(shapes);
             let meshes = primitives.iter().filter_map(|p| if let egui::epaint::Primitive::Mesh(mesh) = &p.primitive { Some(mesh) } else { None });
@@ -8612,7 +8625,7 @@ fn kept_dashes_at_the_pixel_floor_land_where_a_fresh_paint_puts_them() {
         // A pan of 0.3 pixels right and 0.2 down.
         let panned = OnScreen { target: Vec2::new(-0.3 / scale, -0.2 / scale), ..at };
         for (name, at) in [("still", at), ("panned part of a pixel", panned)] {
-            let kept = vertices(&run(&|painter| marks.paint(painter, &at, visible, [Color32::BLACK; 5], 1.0, &pictures)));
+            let kept = vertices(&run(&|painter| marks.paint(painter, &at, visible, [Color32::BLACK; 6], 1.0, &pictures)));
             let there = fresh(&at);
             assert!(!there.is_empty(), "the dashes are painted");
             assert_eq!(kept.len(), there.len(), "{name} at {scale}: as many dash vertices kept as stroked afresh");
@@ -8660,7 +8673,7 @@ fn a_drag_picture_leaves_the_still_sheets_meshes_as_they_were() {
     let pictures = PictureTextures::default();
     let visible = Aabb2 { min: Vec2::new(-1e3, -1e3), max: Vec2::new(1e3, 1e3) };
     let at = OnScreen { centre: Pos2::new(0.0, 300.0), target: Vec2::ZERO, scale: 10.0 };
-    let sheet = |painter: &egui::Painter| marks.paint(painter, &at, visible, [Color32::BLACK; 5], 1.0, &pictures);
+    let sheet = |painter: &egui::Painter| marks.paint(painter, &at, visible, [Color32::BLACK; 6], 1.0, &pictures);
     // The meshes painted with the font atlas's texture, as every mark of the sheet is.
     let still = |shapes: &[egui::epaint::ClippedShape]| -> Vec<*const egui::Mesh> {
         let meshes = shapes.iter().filter_map(|clipped| if let egui::Shape::Mesh(mesh) = &clipped.shape { Some(mesh) } else { None });
@@ -8743,7 +8756,7 @@ fn a_lit_objects_marks_are_stroked_once_and_shown_again_each_frame() {
     // Stroked each frame, as the highlight was painted before it was kept.
     let stroked = |at: &OnScreen| {
         run(&|painter| {
-            marks.paint_some(painter, at, visible, [Color32::RED; 5], 1.0, &pictures, &[], Some(Only { owners: &[2], labels: &[] }), false)
+            marks.paint_some(painter, at, visible, [Color32::RED; 6], 1.0, &pictures, &[], Some(Only { owners: &[2], labels: &[] }), false)
         })
     };
     // Each shape tessellated the same way: every vertex's place and colour.
@@ -8946,7 +8959,7 @@ fn a_sheet_paints_only_the_runs_of_marks_on_screen() {
     // 10 points a millimetre from the paper's origin: the canvas shows 0 to 100 mm.
     let at = OnScreen { centre: Pos2::new(0.0, 300.0), target: Vec2::ZERO, scale: 10.0 };
     let visible = Aabb2 { min: Vec2::new(0.0, -50.0), max: Vec2::new(100.0, 50.0) };
-    let painted = xs(&run(&|painter| marks.paint(painter, &at, visible, [Color32::BLACK; 5], 1.0, &pictures)));
+    let painted = xs(&run(&|painter| marks.paint(painter, &at, visible, [Color32::BLACK; 6], 1.0, &pictures)));
     assert!(painted.iter().any(|x| (-5.0..=105.0).contains(x)), "the square inside is painted: {painted:?}");
     assert!(painted.iter().any(|x| (945.0..=1055.0).contains(x)), "the square across the edge is painted: {painted:?}");
     assert!(painted.iter().all(|x| *x < 2000.0), "the square far off the canvas is not painted: {painted:?}");
@@ -8954,7 +8967,7 @@ fn a_sheet_paints_only_the_runs_of_marks_on_screen() {
     // Panned to the far square: it is tessellated now, and painted where it shows.
     let panned = OnScreen { target: Vec2::new(600.0, 0.0), ..at };
     let there = Aabb2 { min: Vec2::new(550.0, -50.0), max: Vec2::new(650.0, 50.0) };
-    let painted = xs(&run(&|painter| marks.paint(painter, &panned, there, [Color32::BLACK; 5], 1.0, &pictures)));
+    let painted = xs(&run(&|painter| marks.paint(painter, &panned, there, [Color32::BLACK; 6], 1.0, &pictures)));
     assert!(painted.iter().any(|x| (-5.0..=105.0).contains(x)), "the far square shows at the canvas's centre: {painted:?}");
     assert!(painted.iter().all(|x| *x > -1000.0), "the first square, now far off, is not painted: {painted:?}");
     assert!(kept_xs().iter().any(|x| *x > 5000.0), "the far square is kept, where it was tessellated");
@@ -8983,7 +8996,7 @@ fn a_run_cut_by_the_clip_is_tessellated_again_when_a_pan_shows_more_of_it() {
     let clip = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1000.0, 1000.0));
     let xs = |at: &OnScreen, visible: Aabb2| -> Vec<f32> {
         let shapes = frame_on(&ctx, egui::RawInput::default(), |ui| {
-            marks.paint(&ui.painter().with_clip_rect(clip), at, visible, [Color32::BLACK; 5], 1.0, &pictures)
+            marks.paint(&ui.painter().with_clip_rect(clip), at, visible, [Color32::BLACK; 6], 1.0, &pictures)
         })
         .shapes;
         let meshes = shapes.iter().filter_map(|clipped| if let egui::Shape::Mesh(mesh) = &clipped.shape { Some(mesh.clone()) } else { None });
@@ -9025,7 +9038,7 @@ fn a_fills_triangles_share_their_corners() {
     let at = OnScreen { centre: Pos2::new(0.0, 300.0), target: Vec2::ZERO, scale: 10.0 };
     let visible = Aabb2 { min: Vec2::new(-1e3, -1e3), max: Vec2::new(1e3, 1e3) };
     let shapes = frame_on(&ctx, egui::RawInput::default(), |ui| {
-        marks.paint_some(ui.painter(), &at, visible, [Color32::BLACK; 5], 1.0, &pictures, &[], None, false)
+        marks.paint_some(ui.painter(), &at, visible, [Color32::BLACK; 6], 1.0, &pictures, &[], None, false)
     })
     .shapes;
     let meshes: Vec<std::sync::Arc<egui::Mesh>> =
@@ -9249,7 +9262,7 @@ fn a_pictures_own_clip_reaches_its_mark() {
 fn painted(ctx: &egui::Context, marks: &Marks, pictures: &PictureTextures) -> Vec<egui::epaint::ClippedShape> {
     let at = OnScreen { centre: Pos2::ZERO, target: Vec2::ZERO, scale: 10.0 };
     let visible = Aabb2 { min: Vec2::new(-1e3, -1e3), max: Vec2::new(1e3, 1e3) };
-    frame_on(ctx, egui::RawInput::default(), |ui| marks.paint(ui.painter(), &at, visible, [Color32::BLACK; 5], 1.0, pictures)).shapes
+    frame_on(ctx, egui::RawInput::default(), |ui| marks.paint(ui.painter(), &at, visible, [Color32::BLACK; 6], 1.0, pictures)).shapes
 }
 
 /// Each text shape's words in `shapes`.
@@ -11661,7 +11674,7 @@ fn ideal_width_scales_dashed_centre_lines() {
     let width_at = |scale: f64| {
         let at = OnScreen { centre: pos2(20.0, 900.0), target: Vec2::ZERO, scale };
         let mut widths = Vec::new();
-        for shape in marks.ink_shapes(&at, visible, [Color32::BLACK; 5], 1.0, None, false) {
+        for shape in marks.ink_shapes(&at, visible, [Color32::BLACK; 6], 1.0, None, false) {
             caps(&shape, &mut widths);
         }
         widths.into_iter().fold(0.0_f32, f32::max)
@@ -11722,7 +11735,7 @@ fn pixel_floor_preserves_native_dash_gaps_within_an_octave_and_at_hidpi() {
             let visible = Aabb2 { min: Vec2::ZERO, max: scene.size_mm };
             let ctx = egui::Context::default();
             let mut ends = Vec::new();
-            for shape in marks.ink_shapes(&at, visible, [Color32::BLACK; 5], ppp, None, false) {
+            for shape in marks.ink_shapes(&at, visible, [Color32::BLACK; 6], ppp, None, false) {
                 caps(&shape, &mut ends);
             }
             assert!(ends.len() >= 4);
@@ -11790,7 +11803,7 @@ fn pixel_floor_dash_cache_culls_each_run_and_keeps_ordinary_paint_on_failure() {
     let Mark::Dashed { stroke, .. } = marks.iter().next().unwrap() else { panic!("expected a patterned mark") };
     let at = OnScreen { centre: pos2(20.0, 100.0), target: Vec2::ZERO, scale: 1.2 };
     let visible = Aabb2 { min: Vec2::new(0.0, 9.0), max: Vec2::new(3.0, 11.0) };
-    let paint = || marks.ink_shapes(&at, visible, [Color32::BLACK; 5], 1.0, None, false).into_iter().map(|shape| circle_count(&shape)).sum::<usize>();
+    let paint = || marks.ink_shapes(&at, visible, [Color32::BLACK; 6], 1.0, None, false).into_iter().map(|shape| circle_count(&shape)).sum::<usize>();
     assert_eq!(paint(), 2, "only the first dash's two caps are submitted, not every offscreen dash");
     let busy = stroke.scaled.borrow_mut();
     assert_eq!(paint(), 2, "a cache failure falls back to the checked ordinary run instead of omitting it");

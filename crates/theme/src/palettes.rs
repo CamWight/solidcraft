@@ -24,7 +24,7 @@ const fn icon_primary(rgb: [u8; 3]) -> Color32 {
 /// A drawing sheet's line colours as tokens, in `PaperLine` order. A note's words take the dimension
 /// text's colour and its leader the dimension lines' (option 1 on #18989), so its slot is the text's.
 const fn sheet_lines(lines: SheetLines) -> [Color32; 5] {
-    let [hidden, centre, line, text] = lines.all();
+    let [hidden, centre, line, text, _lost] = lines.all();
     [icon_primary(hidden), icon_primary(centre), icon_primary(line), icon_primary(text), icon_primary(text)]
 }
 impl Tokens {
@@ -331,6 +331,8 @@ impl Tokens {
             // print colours too; a blueprint sheet keeps its one white ink.
             paper_lines: sheet_lines(SheetLines::LIGHT),
             paper_dark_lines: sheet_lines(SheetLines::DARK),
+            paper_lost: icon_primary(SheetLines::LIGHT.lost),
+            paper_dark_lost: icon_primary(SheetLines::DARK.lost),
             interference: Color32::from_rgb(235, 45, 40),
             comb_envelope: Color32::from_rgb(130, 40, 175),
             comb_teeth: Color32::from_rgb(215, 105, 0),

@@ -497,6 +497,31 @@ fn groups(t: &Tokens) -> Vec<Group> {
         members.push(ink);
         out.push(group(name, &members, &[paper]));
     }
+    // What has lost its reference (#36966) against its paper, the ink, and the centre, dimension and
+    // text colours beside it. Not against the hidden lines: it is their magenta made brighter on
+    // purpose, and its longer dashes, its cross and its word tell the two apart, as on a black print.
+    out.push(group(
+        "lost on a white sheet",
+        &[("paper_lost", t.paper_lost)],
+        &[
+            ("paper_white", t.paper_white),
+            ("paper_ink", t.paper_ink),
+            ("paper_lines[1]", t.paper_lines[1]),
+            ("paper_lines[2]", t.paper_lines[2]),
+            ("paper_lines[3]", t.paper_lines[3]),
+        ],
+    ));
+    out.push(group(
+        "lost on a dark sheet",
+        &[("paper_dark_lost", t.paper_dark_lost)],
+        &[
+            ("paper_dark", t.paper_dark),
+            ("paper_dark_ink", t.paper_dark_ink),
+            ("paper_dark_lines[1]", t.paper_dark_lines[1]),
+            ("paper_dark_lines[2]", t.paper_dark_lines[2]),
+            ("paper_dark_lines[3]", t.paper_dark_lines[3]),
+        ],
+    ));
     // The removed part of a cut preview is translucent over the body.
     if let Some(sel) = out.iter_mut().find(|g| g.name == "selection") {
         sel.members.push(("preview_cut", over(t.preview_cut, t.body)));

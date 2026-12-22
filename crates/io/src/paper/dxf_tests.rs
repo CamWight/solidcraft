@@ -91,6 +91,27 @@ fn each_kind_of_line_is_on_its_own_layer() {
     assert!(text.contains("$INSUNITS"), "millimetres");
 }
 
+/// Everything of what is lost is on its own two layers, magenta: a dashed line on LOST_DASHED, a solid
+/// one, a fill and words on LOST; the same strokes of a view stay where they were (#36966).
+#[test]
+fn what_is_lost_is_on_layers_of_its_own() {
+    use solidcraft_sketch::{TextStyle, paper_text};
+    let dashed = |y: f64| stroke(y, 0.25, Some(vec![4.5, 1.5]));
+    let square = Loop2::polygon(&[p(120.0, 10.0), p(130.0, 10.0), p(130.0, 20.0), p(120.0, 20.0)]);
+    let (runs, fonts) = paper_text("L", None, "", p(20.0, 30.0), 3.5, 0.0, &TextStyle::default()).unwrap().unwrap();
+    let mut lost = vec![dashed(10.0), stroke(20.0, 0.5, None), Item::Fill { region: Region2 { outer: square, holes: vec![] } }];
+    lost.extend(runs.into_iter().map(Item::Text));
+    let groups =
+        vec![Group { object: 1, kind: ObjectKind::View, items: vec![dashed(40.0)] }, Group { object: 2, kind: ObjectKind::Lost, items: lost }];
+    let scene = Scene { fonts, ..Scene::new(p(297.0, 210.0), groups) };
+    let (text, _) = paper_dxf(&scene.prepare().unwrap(), &|_| 0.5).unwrap();
+    let (entities, layers) = read(&text);
+    let on: Vec<&str> = entities.iter().map(|(_, l, _)| l.as_str()).collect();
+    assert_eq!(on, ["HIDDEN", "LOST_DASHED", "LOST", "LOST", "LOST"], "{entities:?}");
+    let own: Vec<_> = layers.iter().filter(|(n, ..)| n.starts_with("LOST")).map(|(n, l, c, _)| (n.as_str(), l.as_str(), *c)).collect();
+    assert_eq!(own, [("LOST", "Continuous", 6), ("LOST_DASHED", "DASHED", 6)]);
+}
+
 /// A line's ends are where the sheet has them, in millimetres; an arc is a polyline with a bulge.
 #[test]
 fn lines_and_arcs_keep_their_place_on_the_sheet() {

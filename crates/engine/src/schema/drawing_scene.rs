@@ -25,7 +25,8 @@ pub struct SheetSceneParams {
 
 /// A sheet's paper scene: its size and its groups in paint order, in paper millimetres from the
 /// sheet's lower-left corner: the drawing border's (object: the sheet), then each image's picture
-/// (object and source: the placement), then each view's strokes (object: the view), then each
+/// (object and source: the placement), then each view's strokes (object: the view), then what of any
+/// view's object has lost its reference to the model (kind `lost`, object: that object), then each
 /// dimension's lines and arrowheads (object: the dimension), each note of a view (object: the
 /// note), each view's label, balloons, centre marks and centre lines, then parts lists and revision
 /// tables, sheet notes and revision tags, sheet fills and sketches, placed symbols (object: the
@@ -45,6 +46,7 @@ impl JsonSchema for SheetPaperScene {
                 ObjectKind::DrawingBorder,
                 ObjectKind::SheetImage,
                 ObjectKind::View,
+                ObjectKind::Lost,
                 ObjectKind::Dimension,
                 ObjectKind::Note,
                 ObjectKind::ViewLabel,

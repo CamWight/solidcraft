@@ -93,6 +93,7 @@ fn each_kind_names_its_layer_in_the_capitals_of_its_id() {
         (ViewLabel, "VIEW_LABEL"),
         (Balloon, "BALLOON"),
         (Sketch, "SKETCH"),
+        (Lost, "LOST"),
     ] {
         assert_eq!(kind.layer(), layer);
         let id = layer.to_ascii_lowercase();
@@ -103,7 +104,8 @@ fn each_kind_names_its_layer_in_the_capitals_of_its_id() {
 
 /// Each kind's paint band, drawn for a view and drawn for the sheet itself: borders, images, views,
 /// the views' annotations, tables, the sheet's own annotations, then the title block over them all.
-/// A note is the one kind drawn for either, so tables paint between a view's notes and the sheet's.
+/// A note is drawn for either, so tables paint between a view's notes and the sheet's. What is lost on a
+/// view paints with the view's lines, under every annotation that still holds.
 #[test]
 fn each_kind_paints_in_its_band() {
     use ObjectKind::*;
@@ -121,6 +123,7 @@ fn each_kind_paints_in_its_band() {
         (PartsList, 4, 4),
         (RevisionTable, 4, 4),
         (Sketch, 5, 5),
+        (Lost, 2, 5),
         (TitleBlock, 6, 6),
     ] {
         assert_eq!((kind.band(DrawnFor::View), kind.band(DrawnFor::Sheet)), (for_view, for_sheet), "{kind:?}");
