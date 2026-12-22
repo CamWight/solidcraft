@@ -8,7 +8,8 @@
 //! From the first target on, the set follows the pointer as the placed one will be, laid out by
 //! `drawing.dimension.add` itself (the Dimension tool's [`laid_out`]): its line passes through the
 //! pointer, and it measures across the way the pointer is pulled off the view, or along a tilted edge
-//! picked while the pointer is beside it ([`Draft::direction`]). A click on the paper away from the
+//! picked while the pointer is beside it ([`Draft::direction`]), unless the Dimension tool's direction
+//! lock, which these tools share, says which way ([`params_for`]). A click on the paper away from the
 //! views' lines, Enter, or the panel's Finish button places it, or says what is missing;
 //! Backspace drops the last pick, and Esc drops them all, through the workspace's own Esc. The picks go
 //! with the tool: closing its panel, taking another tool or leaving Drawing drops them.
@@ -28,7 +29,7 @@ use solidcraft_engine::geom::{Vec2Geom, paper::ObjectKind};
 use solidcraft_engine::sketch::{LinearAxis, linear_axis};
 use solidcraft_theme::Tokens;
 
-use super::dimension::{COMMAND, Preview, across, laid_out};
+use super::dimension::{COMMAND, Preview, across, click_sets_way, laid_out, lock, lock_rows};
 use super::edge_pick::{Of, Picked, RELAYOUT_PX, Shape, at_scale, hovered, paint_pick, pick};
 use super::{Tool, close_panel};
 use crate::{
@@ -112,15 +113,16 @@ impl Draft {
     }
 
     /// What `drawing.dimension.add` takes for the set with its line through `at`, or beside the part at
-    /// the distance a new dimension takes when none is given; or why not yet.
-    fn params(&self, at: Option<Vec2>) -> Result<Value, String> {
+    /// the distance a new dimension takes when none is given; or why not yet. It measures the way
+    /// `locked` says, else by where the pointer is ([`Draft::direction`]).
+    fn params(&self, locked: Option<Value>, at: Option<Vec2>) -> Result<Value, String> {
         let [origin, targets @ ..] = self.points.as_slice() else { return Err(String::new()) };
         check_set_targets(self.kind, targets.len()).map_err(|why| crate::i18n::tr_diagnostic(&why.to_string()))?;
         let on_view: Vec<Vec2> = self.points.iter().map(|p| self.turn.back(p.at)).collect();
         let set = json!({
             "origin": origin.corner,
             "targets": targets.iter().map(|p| &p.corner).collect::<Vec<_>>(),
-            "direction": self.direction(&on_view, at.map(|at| self.turn.back(at))),
+            "direction": locked.unwrap_or_else(|| self.direction(&on_view, at.map(|at| self.turn.back(at)))),
         });
         let mut params = json!({"view": ids::encode(self.view), "kind": {kind_name(self.kind): set}});
         if let Some(at) = at {
@@ -142,6 +144,19 @@ impl Draft {
         self.points.push(point);
         self.preview = None;
         Ok(())
+    }
+}
+
+/// [`Draft::params`] with the direction lock as it is now, or why its Rotated has no way to run yet: a
+/// lock the set can't follow is said, never passed over.
+fn params_for(app: &SolveApp, draft: &Draft, at: Option<Vec2>) -> Result<Value, String> {
+    draft.params(lock(app).fixed(&app.session.doc)?, at)
+}
+
+/// The picks' preview is laid out again at the next move, the direction lock having changed.
+pub(super) fn drop_preview(app: &mut SolveApp) {
+    if let Some(draft) = app.drawing_workspace.dimension_set.as_mut() {
+        draft.preview = None;
     }
 }
 
@@ -178,6 +193,7 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) {
     };
     let (finished, cancelled) = super::inset(ui, |ui| {
         ui_kit::text(ui, &text, ui_kit::Text::Note(key));
+        lock_rows(app, ui);
         super::panels::finish_row(ui, true)
     });
     if cancelled || finished && finish(app) {
@@ -236,10 +252,10 @@ pub(crate) fn drop_last(app: &mut SolveApp) -> bool {
     true
 }
 
-/// Adds the set as [`Draft::params`] places it, as one dimension; on a refusal the status bar says why
+/// Adds the set as [`params_for`] places it, as one dimension; on a refusal the status bar says why
 /// and the picks stay. Whether it was added.
 fn place(app: &mut SolveApp, draft: &Draft, at: Option<Vec2>) -> bool {
-    match draft.params(at) {
+    match params_for(app, draft, at) {
         Ok(params) => run_or_say_why(app, COMMAND, params),
         Err(why) => {
             app.set_status(why, true);
@@ -324,6 +340,9 @@ pub(crate) fn on_sheet(
     objects: &[SheetObject],
 ) {
     let revision = app.session.revision;
+    // With Pick edge on the click sets the way the set measures and picks nothing, as in the Dimension
+    // tool.
+    let clicked = clicked && !click_sets_way(app, sheet, point, band);
     let mut draft = app.drawing_workspace.dimension_set.take().filter(|d| d.sheet == sheet && d.revision == revision && d.kind == kind);
     if clicked {
         click(app, &mut draft, sheet, point, band, kind, objects);
@@ -333,7 +352,7 @@ pub(crate) fn on_sheet(
         d.at = point;
         let stale = d.preview.as_ref().is_none_or(|p| p.at.dist(point) * at_scale(at) > RELAYOUT_PX);
         if stale && d.points.len() > 1 {
-            d.preview = d.params(Some(point)).ok().map(|params| laid_out(app, &params, point));
+            d.preview = params_for(app, d, Some(point)).ok().map(|params| laid_out(app, &params, point));
             #[cfg(test)]
             {
                 d.laid_out += 1;
@@ -722,7 +741,7 @@ mod tests {
             assert!(draft.points.len() <= MAX_SET_TARGETS + 1, "case {case}: past the cap");
             let at = Vec2::new(rng.whole(2 * r), rng.whole(2 * r));
             let targets = draft.points.len().saturating_sub(1);
-            match draft.params(Some(at)) {
+            match draft.params(None, Some(at)) {
                 Ok(params) => {
                     assert!(check_set_targets(kind, targets).is_ok(), "case {case}: {targets} targets taken");
                     let set = &params["kind"][kind_name(kind)];

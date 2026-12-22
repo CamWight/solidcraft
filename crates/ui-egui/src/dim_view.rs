@@ -96,11 +96,16 @@ impl DimensionOrientation {
     /// where the text is; the others are the one chosen. The sketch's and the drawing's Dimension
     /// tools share it, so a choice means the same in both (#32740).
     pub fn axis(self, auto: impl FnOnce() -> LinearAxis) -> LinearAxis {
+        self.fixed().unwrap_or_else(auto)
+    }
+
+    /// The axis this choice fixes: none for Auto.
+    pub fn fixed(self) -> Option<LinearAxis> {
         match self {
-            Self::Auto => auto(),
-            Self::Aligned => LinearAxis::Aligned,
-            Self::Horizontal => LinearAxis::Horizontal,
-            Self::Vertical => LinearAxis::Vertical,
+            Self::Auto => None,
+            Self::Aligned => Some(LinearAxis::Aligned),
+            Self::Horizontal => Some(LinearAxis::Horizontal),
+            Self::Vertical => Some(LinearAxis::Vertical),
         }
     }
 

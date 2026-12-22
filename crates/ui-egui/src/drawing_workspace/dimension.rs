@@ -482,10 +482,11 @@ pub(super) fn across(dir: Vec2) -> Value {
 
 /// Which way the tool's linear dimensions measure, kept from one dimension to the next until it is
 /// changed, as the sketch's Dimension tool keeps its choice (#32740). It applies where Auto would
-/// read the pointer: an edge's length, and the distance between two centres.
+/// read the pointer: an edge's length, and the distance between two centres. The Ordinate and Baseline
+/// tools share it (#33833): the same lock, whichever tool set it, is the way their sets measure.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Lock {
-    /// The sketch tool's choice, the same rule ([`DimensionOrientation::axis`]); unused while
+    /// The sketch tool's choice, the same rule ([`DimensionOrientation::fixed`]); unused while
     /// `rotated`.
     orientation: DimensionOrientation,
     /// Along a way on the view of the user's: the typed `angle`, or the edge picked for it.
@@ -503,11 +504,17 @@ impl Lock {
     /// The `direction` a linear dimension between `a` and `b` takes with its text at `at`, all on the
     /// view's own axes: Auto reads the pointer as the sketch tool does; Rotated runs along its way.
     fn direction(&self, doc: &Document, a: Vec2, b: Vec2, at: Vec2) -> Option<Value> {
+        Some(self.fixed(doc).ok()?.unwrap_or_else(|| json!(axis_name(linear_axis(a, b, at)))))
+    }
+
+    /// The `direction` the lock fixes, on the view's own axes: none for Auto, which each tool reads off
+    /// the pointer its own way; or why Rotated has no way to run yet.
+    pub(crate) fn fixed(&self, doc: &Document) -> Result<Option<Value>, String> {
         if self.rotated {
-            let way = self.rotation(doc).ok()?;
-            return Some(json!({"along": [way.x, way.y]}));
+            let way = self.rotation(doc)?;
+            return Ok(Some(json!({"along": [way.x, way.y]})));
         }
-        Some(json!(axis_name(self.orientation.axis(|| linear_axis(a, b, at)))))
+        Ok(self.orientation.fixed().map(|axis| json!(axis_name(axis))))
     }
 
     /// Rotated's way on the view: the picked edge's run, else the unit way at the typed angle.
@@ -527,13 +534,14 @@ pub(crate) fn lock(app: &SolveApp) -> &Lock {
     &app.drawing_workspace.dimension_lock
 }
 
-/// Changes the lock and lays the open dimension's preview out again at once.
+/// Changes the lock and lays the open dimension's or set's preview out again at once.
 fn set_lock(app: &mut SolveApp, lock: Lock) {
     if app.drawing_workspace.dimension_lock != lock {
         app.drawing_workspace.dimension_lock = lock;
         if let Some(draft) = app.drawing_workspace.dimension.as_mut() {
             draft.preview = None;
         }
+        super::dimension_set::drop_preview(app);
     }
 }
 
@@ -686,8 +694,9 @@ fn outline_kind(picks: &[Picked], at: Vec2) -> Option<Value> {
 }
 
 /// The card's direction lock (#32740): the sketch tool's four choices, in its words and order, then
-/// Rotated with its Angle field and Pick edge button. A change shows in the preview at once.
-fn lock_rows(app: &mut SolveApp, ui: &mut egui::Ui) {
+/// Rotated with its Angle field and Pick edge button. A change shows in the preview at once. The
+/// Ordinate and Baseline tools' cards have them too.
+pub(super) fn lock_rows(app: &mut SolveApp, ui: &mut egui::Ui) {
     let current = lock(app).clone();
     let mut options: Vec<&str> = DimensionOrientation::ALL.iter().map(|choice| app.tr_by_id(choice.label_id())).collect();
     options.push(tr!("ui.drawing_dimension_tool.rotated"));
@@ -735,6 +744,24 @@ fn take_edge(app: &mut SolveApp, run: Vec2) {
     let degrees = run.angle().to_degrees();
     let lock = Lock { rotated: true, angle: format!("{degrees:.4}"), along: Some(run), picking_edge: false, ..lock(app).clone() };
     set_lock(app, lock);
+}
+
+/// With Pick edge on, a click at `point` sets the Rotated way along the straight edge there instead of
+/// picking it, in the Dimension tool and the Ordinate and Baseline tools alike. Whether it was on, and
+/// so took the click.
+pub(super) fn click_sets_way(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64) -> bool {
+    if !lock(app).picking_edge {
+        return false;
+    }
+    match pick_with_flat(app, sheet, point, band, true) {
+        Ok(Some((_, edge))) => match edge.on_view() {
+            Shape::Straight([a, b]) if a != b => take_edge(app, b - a),
+            _ => app.set_status(tr!("ui.drawing_dimension_tool.not_straight"), true),
+        },
+        Ok(None) => {}
+        Err(error) => app.set_status(error, true),
+    }
+    true
 }
 
 /// The `kind` picks on a flat pattern view make (#19754), with the pointer at `at` on the view's own
@@ -957,6 +984,10 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
         app.drawing_workspace.dimension_centre = on_centre(app, painter, at, (sheet, point, band), clicked, centre);
         return;
     }
+    // Before the picks are taken out, so that the way it sets lays their preview out again.
+    if clicked && click_sets_way(app, sheet, point, band) {
+        return;
+    }
     let mut draft = app.drawing_workspace.dimension.take().filter(|draft| draft.sheet == sheet && draft.revision == revision);
     // A double-click on the lone picked straight edge only offers the overall size, pointing to the
     // panel's option: placing stays what it was, the edge's own length, until the option is ticked.
@@ -968,19 +999,6 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
         )
     {
         app.set_status(tr!("ui.drawing_dimension_tool.overall_hint"), false);
-    }
-    // With Pick edge on, the click sets the Rotated way along a straight edge instead of picking it.
-    if clicked && lock(app).picking_edge {
-        match pick_with_flat(app, sheet, point, band, true) {
-            Ok(Some((_, edge))) => match edge.on_view() {
-                Shape::Straight([a, b]) if a != b => take_edge(app, b - a),
-                _ => app.set_status(tr!("ui.drawing_dimension_tool.not_straight"), true),
-            },
-            Ok(None) => {}
-            Err(error) => app.set_status(error, true),
-        }
-        app.drawing_workspace.dimension = draft;
-        return;
     }
     if clicked {
         let more = draft.as_ref().is_none_or(|draft| draft.picks.len() < 2);

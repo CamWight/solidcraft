@@ -2332,6 +2332,88 @@ fn a_set_placed_below_the_part_measures_along_it() {
     assert_eq!(member_texts(&read), ["20.00"], "{read}");
 }
 
+/// The Dimension tool's direction lock is the Ordinate and Baseline tools' too (#33833): set in the one,
+/// it is how the next set measures, wherever the pointer is. An angle that isn't one places nothing and
+/// says why, the picks staying. Pick edge, on the set tool's own card, takes the way of the edge clicked
+/// and picks no point, and ends with the tool, as the Dimension tool's does.
+#[test]
+fn the_set_tool_shares_the_dimension_tools_direction_lock() {
+    use crate::dim_view::DimensionOrientation::{Auto, Horizontal, Vertical};
+    use crate::drawing_workspace::dimension::{lock, set_orientation, set_rotated};
+    use crate::drawing_workspace::{dimension_set::counts, start};
+    // The corner, then the hole 20 along and 10 up from it, on paper; the plate is above and right of
+    // each place the sets go.
+    let pick = |h: &mut Harness| {
+        click_paper(h, 118.0, 175.0);
+        click_paper(h, 127.0, 180.0);
+        assert_eq!(counts(&h.app).0, 2, "the origin and a hole");
+    };
+    let place = |h: &mut Harness, (x, y): (f32, f32)| {
+        let before = dimension_ids(h);
+        click_paper(h, x, y);
+        let read = added_dimension(h, &before);
+        (read["record"]["kind"]["ordinate"]["direction"].clone(), member_texts(&read))
+    };
+    let mut h = holes_in_a_row("drawing.dimension");
+    set_orientation(&mut h.app, Vertical);
+    assert!(start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    // Auto measures along the plate from below it and up it from beside it: the lock says otherwise.
+    for (choice, at, want) in [
+        (Vertical, (110.0, 160.0), ("vertical", "10.00")),
+        (Horizontal, (100.0, 165.0), ("horizontal", "20.00")),
+        (Auto, (110.0, 160.0), ("horizontal", "20.00")),
+        (Auto, (100.0, 165.0), ("vertical", "10.00")),
+    ] {
+        set_orientation(&mut h.app, choice);
+        pick(&mut h);
+        assert_eq!(place(&mut h, at), (json!(want.0), vec![want.1.to_owned()]), "{choice:?} at {at:?}");
+    }
+
+    // 20 along and 10 up, read along 30 deg: 20 cos 30 + 10 sin 30.
+    set_rotated(&mut h.app, "30");
+    pick(&mut h);
+    let (direction, reads) = place(&mut h, (110.0, 160.0));
+    assert_eq!((direction["along"].is_array(), reads), (true, vec!["22.32".to_owned()]), "{direction}");
+
+    set_rotated(&mut h.app, "thirty");
+    pick(&mut h);
+    let before = dimension_ids(&h);
+    let click: fn(&mut Harness) = |h| click_paper(h, 110.0, 160.0);
+    let enter: fn(&mut Harness) = |h| {
+        h.step(&json!({"key": "Enter"})).unwrap();
+        h.frames(2);
+    };
+    for (how, end) in [("a click", click), ("Enter", enter)] {
+        h.app.status = None;
+        end(&mut h);
+        assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 2), "{how}: nothing placed, the picks stay");
+        let status = h.app.status.as_ref().map(|(text, _, error)| (text.is_empty(), *error));
+        assert_eq!(status, Some((false, true)), "{how}: the status bar says why");
+    }
+
+    // The message off the screen, as a click is tested against the frame before it.
+    h.app.status = None;
+    h.frames(30);
+    let pick_edge = json!({"widget": tr!("ui.drawing_dimension_tool.pick_edge")});
+    h.step(&pick_edge).unwrap();
+    h.frames(2);
+    assert!(lock(&h.app).fixed(&h.app.session.doc).is_err(), "no way to run yet");
+    // The plate's top edge, right of its middle.
+    click_paper(&mut h, 150.0, 185.0);
+    assert_eq!(counts(&h.app).0, 2, "Pick edge takes its way and picks no point");
+    let (direction, reads) = place(&mut h, (110.0, 160.0));
+    assert!(direction["along"][1].as_f64().is_some_and(|up| up.abs() < 1e-9), "along the top edge: {direction}");
+    assert_eq!(reads, ["20.00"], "along the top edge");
+
+    h.step(&pick_edge).unwrap();
+    h.frames(2);
+    assert!(start(&mut h.app, "drawing.dimension.baseline"));
+    h.frames(4);
+    click_paper(&mut h, 118.0, 175.0);
+    assert_eq!(counts(&h.app).0, 1, "Pick edge ended with the tool: the click picks");
+}
+
 /// The panel's Finish button (#33833) places the set beside the part in one undo step and puts the tool
 /// down. With only an origin it says why and keeps it; with nothing picked it puts the tool down.
 #[test]
