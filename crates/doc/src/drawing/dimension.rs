@@ -1361,15 +1361,22 @@ impl Document {
     }
 
     /// Both ends of the edge `pick` names, straight or not, exactly, in the design's frame, in the order
-    /// [`Document::edge_end_edges`] counts them. None for a closed edge, which has no ends.
-    pub fn edge_ends(&self, model: &Model, pick: &EdgePick, path: &[u64]) -> Result<Option<[Vec3; 2]>> {
+    /// [`Document::edge_end_edges`] counts them. None for each of a closed edge's, which has no ends, and
+    /// where a seam cuts the edge and it runs on into its next piece ([`ModelBody::running_on`]).
+    pub fn edge_ends(&self, model: &Model, pick: &EdgePick, path: &[u64]) -> Result<[Option<Vec3>; 2]> {
         let mut picker = Picker::new(self, model, path);
         let (body, edge) = picker.edge(pick)?;
         let b = picker.state.bodies.get(body).ok_or_else(|| DocError::Invalid("the body picked no longer exists".into()))?;
         if b.body.topology().edge_vertices(edge).is_some_and(|[start, end]| start == end) {
-            return Ok(None);
+            return Ok([None; 2]);
         }
-        self.ends_on(b, edge, path)
+        let Some([start, end]) = self.ends_on(b, edge, path)? else { return Ok([None; 2]) };
+        // A round face's seam never ends on a straight edge, and working the joins out reads the whole body.
+        if straight_ends(b, edge, &crate::IDENTITY).is_some() {
+            return Ok([Some(start), Some(end)]);
+        }
+        let joins = b.running_on();
+        Ok([Some(start).filter(|_| !joins.at(edge, 0)), Some(end).filter(|_| !joins.at(edge, 1))])
     }
 
     /// The centre of the circle the edge `pick` names lies on, exactly, in the design's frame. None for

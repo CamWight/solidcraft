@@ -2477,8 +2477,8 @@ fn point_near(s: &Session, d: &Drawing, view: &AttachView, line: &PointedLine) -
     let reached = |away: f64| !round || away <= line.near_mm;
     let drawn = |at: Vec2| crate::drawing_scene::line_ends_at(s, line.view, at - on.centre);
     // Each end, its place on the sheet and how far the pointer is from it.
-    let nearest = (ends.iter().flatten().enumerate())
-        .filter_map(|(end, p)| shown(*p).map(|at| (end, *p, at, at.dist(line.at_mm))))
+    let nearest = (ends.into_iter().enumerate())
+        .filter_map(|(end, p)| p.and_then(|p| shown(p).map(|at| (end, p, at, at.dist(line.at_mm)))))
         .filter(|(.., at, away)| reached(*away) && (!round || drawn(*at)))
         .min_by(|a, b| a.3.total_cmp(&b.3));
     let corner = |pick: Value, at_mm: Option<Vec2>| Some(AttachTarget { pick: json!({"corner": pick}), at_mm });

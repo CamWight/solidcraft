@@ -8340,6 +8340,12 @@ fn an_end_dropped_on_a_cut_circle_takes_only_a_point_the_view_draws() {
             let want = if drawn { on(5.0, corner) } else { on(0.0, 0.0) };
             assert!(target.at_mm.unwrap().dist(want) < 1e-6, "drawn {drawn}, {x} {y}: {target:?}");
         }
+        // Nor is a rim arc's middle, at 0° or 180°, a point of the whole circle.
+        for (x, middle) in [(1.0, 295.0), (-1.0, 265.0)] {
+            let target = dropped(&mut s, &linear, json!("b"), Vec2::new(280.0 + x * 15.0 * 2f64.to_radians().det_cos(), 60.5)).unwrap();
+            let want = Vec2::new(if drawn { middle } else { 280.0 }, 60.0);
+            assert!(target.at_mm.unwrap().dist(want) < 1e-6, "drawn {drawn}, the middle at {middle}: {target:?}");
+        }
     }
 }
 
@@ -8383,6 +8389,25 @@ fn an_end_dropped_on_the_middle_of_an_arc_a_seam_cuts_takes_it() {
     for degrees in [210.0, 240.0] {
         let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
         assert!(target.at_mm.unwrap().dist(Vec2::new(200.0, 150.0)) < 1e-6, "{degrees}: {target:?}");
+    }
+}
+
+/// #32542: where a seam cuts an arc is no end of it. An end dropped there, or a degree from it, takes the arc's
+/// centre, at whichever quarter of the disc the seam is; dropped by an end of the arc, it takes that end.
+#[test]
+fn an_end_dropped_where_a_seam_cuts_an_arc_takes_its_centre() {
+    let (mut s, dimension) = notched_disc();
+    let centre = Vec2::new(200.0, 150.0);
+    for quarter in [0.0, 90.0, 180.0, 270.0] {
+        for degrees in [quarter - 1.0, quarter, quarter + 1.0] {
+            let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
+            assert!(target.at_mm.unwrap().dist(centre) < 1e-6, "{degrees}: {target:?}");
+        }
+    }
+    let end = 375f64.sqrt();
+    for (degrees, x, y) in [(76.5, 5.0, end), (13.5, end, 5.0)] {
+        let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
+        assert!(target.at_mm.unwrap().dist(centre + Vec2::new(x, y)) < 1e-6, "{degrees}: {target:?}");
     }
 }
 
