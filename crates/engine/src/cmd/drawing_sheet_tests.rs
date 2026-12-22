@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use solidcraft_derive::json;
 use solidcraft_geom::paper::annotate::EndStyle;
 use solidcraft_geom::paper::line::LineGroup;
