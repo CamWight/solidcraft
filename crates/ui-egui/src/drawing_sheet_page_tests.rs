@@ -1897,14 +1897,14 @@ fn title_cell_label(h: &Harness, name: &str) -> String {
     cell.label.as_ref().map_or_else(|| cell.name.clone(), |label| label.text.clone())
 }
 
-fn click_handle(h: &mut Harness, handle: &str) {
+fn click_in_window(h: &mut Harness, handle: &str) {
     h.step(&json!({"click": {"handle": handle}})).unwrap();
     h.frames(4);
 }
 
 /// Cell `name` picked in the open window's picture, and all its text replaced by `text`.
 fn type_in_title_cell(h: &mut Harness, name: &str, text: &str) {
-    click_handle(h, &format!("drawing:title_block:cell:{name}"));
+    click_in_window(h, &format!("drawing:title_block:cell:{name}"));
     assert_eq!(crate::drawing_workspace::title_block::picked(&h.app), Some(title_cell_label(h, name)));
     h.step(&json!({"key": "A", "cmd": true})).unwrap();
     if text.is_empty() {
@@ -1956,7 +1956,7 @@ fn text_typed_in_the_title_block_window_changes_only_its_cells() {
     type_in_title_cell(&mut h, "title", "MOUNTING PLATE");
     type_in_title_cell(&mut h, "legal_owner", "ACME Tools");
     assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), before, "typing changes nothing before OK");
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     assert!(!crate::drawing_workspace::title_block::is_open(&h.app), "OK closes the window");
     assert_eq!(typed_over(&h, "title"), (Some("MOUNTING PLATE".into()), None));
     assert_eq!(typed_over(&h, "legal_owner"), (Some("ACME Tools".into()), None));
@@ -1976,8 +1976,8 @@ fn a_property_is_changed_for_the_whole_drawing_with_its_button() {
     click_title_block(&mut h, Some("title"));
     assert!(crate::scenario::rect_of("drawing:title_block:whole").is_none(), "Title shows no property of the drawing");
     type_in_title_cell(&mut h, "legal_owner", "ACME Tools");
-    click_handle(&mut h, "drawing:title_block:whole");
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "drawing:title_block:whole");
+    click_in_window(&mut h, "dialog:OK");
     let drawing = h.app.session.drawing("drawing.inspect").unwrap();
     assert_eq!(drawing.properties.text("organization"), Some("ACME Tools"));
     assert_eq!(typed_over(&h, "legal_owner"), (None, None), "nothing is typed over the cell");
@@ -2000,20 +2000,20 @@ fn the_title_block_window_gives_a_cell_its_own_content_back() {
             h.step(&json!({"key": "Escape"})).unwrap();
             h.frames(4);
         } else {
-            click_handle(&mut h, close);
+            click_in_window(&mut h, close);
         }
         assert!(!crate::drawing_workspace::title_block::is_open(&h.app), "{close}");
         assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), before, "{close} changes nothing");
     }
     click_title_block(&mut h, Some("title"));
-    click_handle(&mut h, "drawing:title_block:own");
+    click_in_window(&mut h, "drawing:title_block:own");
     type_in_title_cell(&mut h, "legal_owner", "");
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     assert_eq!(typed_over(&h, "title"), (None, None), "its own content, with nothing saved for it");
     assert_eq!(typed_over(&h, "legal_owner"), (Some(String::new()), None), "cleared prints empty, where the block's own reads a property");
     assert_eq!(h.app.session.undo.len(), before.1 + 1);
     click_title_block(&mut h, None);
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     assert_eq!(h.app.session.undo.len(), before.1 + 1, "nothing changed is no step");
 }
 
@@ -2026,14 +2026,14 @@ fn an_undo_under_the_title_block_window_keeps_only_what_is_being_edited() {
     h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"department": " X "}})).unwrap();
     click_title_block(&mut h, Some("title"));
     type_in_title_cell(&mut h, "legal_owner", "ACME Tools");
-    click_handle(&mut h, "dialog:Apply");
+    click_in_window(&mut h, "dialog:Apply");
     assert_eq!(field(&h.app, "Legal owner"), Some(("ACME Tools".to_owned(), true)));
     type_in_title_cell(&mut h, "title", "MOUNTING PLATE");
     h.app.run("edit.undo", json!({})).unwrap();
     h.frames(4);
     assert!(field(&h.app, "Legal owner").is_some_and(|(_, over)| !over), "the undo takes Apply back, and the cell follows");
     assert_eq!(field(&h.app, "Title"), Some(("MOUNTING PLATE".to_owned(), true)), "the edited cell keeps its text");
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     assert_eq!(typed_over(&h, "legal_owner"), (None, None), "OK doesn't put back what the undo took back");
     assert_eq!(typed_over(&h, "title").0.as_deref(), Some("MOUNTING PLATE"));
     assert_eq!(typed_over(&h, "department").0.as_deref(), Some(" X "), "a cell not edited isn't written again");
@@ -2049,9 +2049,9 @@ fn the_title_block_window_styles_text_and_links_values() {
     type_in_title_cell(&mut h, "title", "PUMP ");
     h.step(&json!({"key": "A", "cmd": true})).unwrap();
     h.frames(2);
-    click_handle(&mut h, "drawing:title_block:format:bold");
-    click_handle(&mut h, "drawing:title_block:format:underline");
-    click_handle(&mut h, "drawing:title_block:info");
+    click_in_window(&mut h, "drawing:title_block:format:bold");
+    click_in_window(&mut h, "drawing:title_block:format:underline");
+    click_in_window(&mut h, "drawing:title_block:info");
     h.frames(30);
     h.step(&json!({"text": "Material"})).unwrap();
     h.frames(4);
@@ -2061,7 +2061,7 @@ fn the_title_block_window_styles_text_and_links_values() {
     h.step(&json!({"key": "Tab"})).unwrap();
     h.frames(2);
     assert_ne!(crate::drawing_workspace::title_block::picked(&h.app), first, "Tab goes to the next cell");
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     let (text, content) = typed_over(&h, "title");
     assert_eq!(text, None);
     let content = content.expect("styled content");
@@ -2082,7 +2082,7 @@ fn title_logo(h: &Harness, name: &str) -> Option<u64> {
 /// The open window's logo button for the picked cell pressed, and file `file` chosen.
 fn choose_title_logo(h: &mut Harness, file: &str) {
     h.step(&json!({"choose_file": file})).unwrap();
-    click_handle(h, "drawing:title_block:logo");
+    click_in_window(h, "drawing:title_block:logo");
     h.frames(4);
 }
 
@@ -2117,12 +2117,12 @@ fn the_title_block_window_chooses_replaces_and_removes_a_logo() {
     assert_eq!(shows(&h), Some(true));
     assert!(crate::scenario::rect_of("drawing:title_block:text").is_none(), "no text box for a cell that shows a logo");
     wait_for_title_logos(&mut h, "Legal owner");
-    click_handle(&mut h, "dialog:Cancel");
+    click_in_window(&mut h, "dialog:Cancel");
     assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (before, steps), "a logo chosen and cancelled changes nothing");
 
     click_title_block(&mut h, Some("legal_owner"));
     choose_title_logo(&mut h, "logo.png");
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     let first = title_logo(&h, "legal_owner").expect("the cell shows the picture");
     assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
     settle(&mut h);
@@ -2138,7 +2138,7 @@ fn the_title_block_window_chooses_replaces_and_removes_a_logo() {
     image::RgbImage::from_pixel(60, 60, image::Rgb([200, 30, 30])).write_to(&mut red, image::ImageFormat::Png).unwrap();
     choose_title_logo(&mut h, &crate::scenario::image_file(red.get_ref()));
     assert_eq!(refused(&h.app), None, "a good choice takes the refusal away");
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     let second = title_logo(&h, "legal_owner").expect("replaced");
     assert_ne!(second, first);
     assert_eq!((h.app.session.undo.len(), h.app.session.drawing("drawing.inspect").unwrap().images.len()), (steps + 2, 1));
@@ -2146,10 +2146,10 @@ fn the_title_block_window_chooses_replaces_and_removes_a_logo() {
     // Removed: the text under it is there again.
     settle(&mut h);
     click_title_block(&mut h, Some("legal_owner"));
-    click_handle(&mut h, "drawing:title_block:logo:remove");
+    click_in_window(&mut h, "drawing:title_block:logo:remove");
     assert_eq!(shows(&h), Some(false));
     assert_eq!(field(&h.app, "Legal owner"), Some(("ACME Tools".to_owned(), true)));
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     assert_eq!((title_logo(&h, "legal_owner"), h.app.session.undo.len()), (None, steps + 3));
     assert_eq!(typed_over(&h, "legal_owner").0.as_deref(), Some("ACME Tools"));
     h.app.run("edit.undo", json!({})).unwrap();
@@ -2165,13 +2165,13 @@ fn a_logo_and_text_edited_together_are_one_step_and_outlive_an_undo() {
     h.step(&json!({"make_image": "logo.png"})).unwrap();
     click_title_block(&mut h, Some("title"));
     type_in_title_cell(&mut h, "title", "MOUNTING PLATE");
-    click_handle(&mut h, "drawing:title_block:cell:legal_owner");
+    click_in_window(&mut h, "drawing:title_block:cell:legal_owner");
     choose_title_logo(&mut h, "logo.png");
     h.app.run("edit.undo", json!({})).unwrap();
     h.frames(4);
     assert_eq!(crate::drawing_workspace::title_block::logo_shown(&h.app, "Legal owner").map(|(shows, _)| shows), Some(true));
     let steps = h.app.session.undo.len();
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     assert!(title_logo(&h, "legal_owner").is_some());
     assert_eq!(typed_over(&h, "title").0.as_deref(), Some("MOUNTING PLATE"));
     assert_eq!(h.app.session.undo.len(), steps + 1);
@@ -2185,9 +2185,9 @@ fn a_logo_chosen_and_removed_before_ok_is_no_step() {
     let before = (h.app.session.doc.to_json(), h.app.session.undo.len());
     click_title_block(&mut h, Some("legal_owner"));
     choose_title_logo(&mut h, "logo.png");
-    click_handle(&mut h, "drawing:title_block:logo:remove");
+    click_in_window(&mut h, "drawing:title_block:logo:remove");
     assert_eq!(crate::drawing_workspace::title_block::logo_shown(&h.app, "Legal owner").map(|(shows, _)| shows), Some(false));
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), before);
 }
 
@@ -2199,10 +2199,10 @@ fn a_property_changed_for_the_whole_drawing_outlives_an_undo_under_the_window() 
     h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"department": "R&D"}})).unwrap();
     click_title_block(&mut h, Some("legal_owner"));
     type_in_title_cell(&mut h, "legal_owner", "ACME Tools");
-    click_handle(&mut h, "drawing:title_block:whole");
+    click_in_window(&mut h, "drawing:title_block:whole");
     h.app.run("edit.undo", json!({})).unwrap();
     h.frames(4);
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     let drawing = h.app.session.drawing("drawing.inspect").unwrap();
     assert_eq!(drawing.properties.text("organization"), Some("ACME Tools"));
     assert_eq!((typed_over(&h, "department"), typed_over(&h, "legal_owner")), ((None, None), (None, None)));
@@ -2218,8 +2218,8 @@ fn text_over_an_empty_value_can_be_taken_back() {
     h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"legal_owner": "ACME Tools"}})).unwrap();
     click_title_block(&mut h, Some("legal_owner"));
     assert_eq!(crate::drawing_workspace::title_block::field(&h.app, "Legal owner"), Some(("ACME Tools".to_owned(), true)));
-    click_handle(&mut h, "drawing:title_block:own");
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "drawing:title_block:own");
+    click_in_window(&mut h, "dialog:OK");
     assert_eq!(typed_over(&h, "legal_owner"), (None, None));
 }
 
@@ -2238,7 +2238,7 @@ fn a_host_without_a_file_dialog_offers_no_logo() {
     settle(&mut h);
     click_title_block(&mut h, Some("title"));
     assert!(crate::scenario::rect_of("drawing:title_block:logo").is_none());
-    click_handle(&mut h, "drawing:title_block:cell:legal_owner");
+    click_in_window(&mut h, "drawing:title_block:cell:legal_owner");
     assert!(crate::scenario::rect_of("drawing:title_block:logo").is_none());
     assert!(crate::scenario::rect_of("drawing:title_block:logo:remove").is_some());
 }
@@ -2252,22 +2252,22 @@ fn the_title_block_windows_size_box_says_when_a_selection_has_several() {
     type_in_title_cell(&mut h, "title", "PUMP BODY");
     assert!(h.widget("Mixed").is_none());
     let pick = |h: &mut Harness, preset: usize| {
-        click_handle(h, "drawing:title_block:format:size:arrow");
-        click_handle(h, &format!("drawing:title_block:format:size:preset:{preset}"));
+        click_in_window(h, "drawing:title_block:format:size:arrow");
+        click_in_window(h, &format!("drawing:title_block:format:size:preset:{preset}"));
     };
     for _ in 0..4 {
         h.step(&json!({"key": "ArrowLeft", "shift": true})).unwrap();
     }
     h.frames(2);
     pick(&mut h, 4);
-    click_handle(&mut h, "drawing:title_block:text");
+    click_in_window(&mut h, "drawing:title_block:text");
     h.step(&json!({"key": "A", "cmd": true})).unwrap();
     h.frames(3);
     assert!(h.widget("Mixed").is_some(), "the whole text is 5 and 7 mm");
     pick(&mut h, 2);
     h.frames(2);
     assert!(h.widget("Mixed").is_none());
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     let content = typed_over(&h, "title").1.expect("styled content");
     let sizes: Vec<_> = content.rich().paragraphs.iter().flat_map(|p| &p.runs).map(|run| run.style.size_mm).collect();
     assert!(!sizes.is_empty() && sizes.iter().all(|size| *size == Some(3.5)), "{sizes:?}");
@@ -2287,7 +2287,7 @@ fn japanese_typed_in_the_title_block_window_breaks_by_its_script() {
     h.app.session.edit_drawing("drawing.sheet.set", old).unwrap();
     click_title_block(&mut h, Some("title"));
     type_in_title_cell(&mut h, "title", "取付板");
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     let sheet = h.app.session.drawing("drawing.inspect").unwrap().sheets[0].clone();
     assert_eq!(sheet.title_block_breaks.iter().map(String::as_str).collect::<Vec<_>>(), ["title"]);
     assert_eq!(sheet.title_block_overrides.get("department").map(String::as_str), Some("設計部"));
@@ -2365,7 +2365,7 @@ fn nothing_typed_in_the_title_block_window_is_lost_by_work_beside_it() {
     h.frames(4);
     assert!(is_open(&h.app));
     assert_eq!(title_text(&h, "Title"), "MOUNTING PLATE", "Drawing left and entered again");
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     assert_eq!(typed_over(&h, "title").0.as_deref(), Some("MOUNTING PLATE"));
 }
 
@@ -2388,7 +2388,7 @@ fn another_sheets_title_block_waits_for_the_edits_in_the_window() {
     assert_eq!(title_text(&h, "Title"), "MOUNTING PLATE");
     let status = h.app.status.as_ref().map(|(text, ..)| text.clone()).unwrap_or_default();
     assert!(status.contains("Sheet 1"), "{status}");
-    click_handle(&mut h, "dialog:Cancel");
+    click_in_window(&mut h, "dialog:Cancel");
     assert!(title_block::open(&mut h.app, first, Some("title")));
     h.frames(4);
     assert!(title_block::open(&mut h.app, other, Some("title")), "nothing edited: it goes");
@@ -2429,19 +2429,19 @@ fn a_text_tool_leaves_the_keyboard_with_the_text() {
     h.frames(4);
     click_open_block(&mut h, "title");
     type_in_title_cell(&mut h, "title", "PUMP ");
-    click_handle(&mut h, "drawing:title_block:format:underline");
+    click_in_window(&mut h, "drawing:title_block:format:underline");
     h.step(&json!({"key": "D"})).unwrap();
     h.frames(2);
     assert!(!crate::drawing_workspace::placing_dimension(&h.app), "D starts no tool");
     h.step(&json!({"text": "BODY"})).unwrap();
     h.frames(2);
     assert_eq!(title_text(&h, "Title"), "PUMP BODY");
-    click_handle(&mut h, "drawing:title_block:format:underline");
+    click_in_window(&mut h, "drawing:title_block:format:underline");
     h.step(&json!({"key": "Delete"})).unwrap();
     h.frames(2);
     assert!(h.app.session.drawing("drawing.inspect").unwrap().view(view).is_some(), "Delete deletes no view");
     assert_eq!(title_text(&h, "Title"), "PUMP BODY");
-    click_handle(&mut h, "dialog:OK");
+    click_in_window(&mut h, "dialog:OK");
     let content = typed_over(&h, "title").1.expect("styled content");
     let runs: Vec<_> = content.rich().paragraphs.iter().flat_map(|p| &p.runs).map(|run| run.style.underline).collect();
     assert_eq!(runs, [false, true], "the letters typed after the click take its style");
@@ -2455,7 +2455,7 @@ fn undo_in_the_title_block_window_is_the_texts_own() {
     let before = h.app.session.doc.to_json();
     click_title_block(&mut h, Some("title"));
     type_in_title_cell(&mut h, "title", "PUMP");
-    click_handle(&mut h, "drawing:title_block:own");
+    click_in_window(&mut h, "drawing:title_block:own");
     assert_ne!(title_text(&h, "Title"), "PUMP");
     h.step(&json!({"key": "Z", "cmd": true})).unwrap();
     h.frames(2);
@@ -2471,7 +2471,7 @@ fn a_design_info_pick_goes_in_at_the_caret_and_typing_goes_on() {
     type_in_title_cell(&mut h, "title", "PUMP ");
     h.step(&json!({"key": "A", "cmd": true})).unwrap();
     h.frames(2);
-    click_handle(&mut h, "drawing:title_block:info");
+    click_in_window(&mut h, "drawing:title_block:info");
     h.frames(30);
     h.step(&json!({"text": "Material"})).unwrap();
     h.frames(4);
@@ -2528,12 +2528,12 @@ fn the_last_choice_for_a_property_is_the_one_saved() {
         let (mut h, _) = plate_sheet();
         click_title_block(&mut h, Some("legal_owner"));
         type_in_title_cell(&mut h, "legal_owner", "ACEM");
-        click_handle(&mut h, "drawing:title_block:whole");
+        click_in_window(&mut h, "drawing:title_block:whole");
         type_in_title_cell(&mut h, "legal_owner", "ACME");
         if whole_again {
-            click_handle(&mut h, "drawing:title_block:whole");
+            click_in_window(&mut h, "drawing:title_block:whole");
         }
-        click_handle(&mut h, "dialog:OK");
+        click_in_window(&mut h, "dialog:OK");
         let organization = h.app.session.drawing("drawing.inspect").unwrap().properties.text("organization").map(str::to_owned);
         let want = if whole_again { (Some("ACME".to_owned()), None) } else { (None, Some("ACME".to_owned())) };
         assert_eq!((organization, typed_over(&h, "legal_owner").0), want, "whole again: {whole_again}");
