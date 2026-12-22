@@ -38,7 +38,7 @@ use super::CommandSpec;
 use super::drawing_view::{check_drawn, drawn_warning};
 use crate::drawing_dimension_paper::{
     Drag, GAP_MM, LineRole, NotDragged, ORIGIN_TEXT, OnPaper, PART_OFFSET_MM, SET_STEP_MM, Text, TextDirection, dragged_with, grip_ends, half_of,
-    laid_out, paper_group, set_dimension_text,
+    laid_out, paper_group, point_on_paper, set_dimension_text,
 };
 use crate::drawing_scene::{NO_PLACE, ShapeNow, moved};
 use crate::drawing_view::Room;
@@ -2023,6 +2023,123 @@ pub fn preview_snaps(s: &Session, params: &Value) -> Result<Value> {
     let mut copy = s.scratch_for_preview();
     let reply = added(&mut copy, request)?;
     snaps(&mut copy, &json!({"dimension": reply["dimension"]}))
+}
+
+/// A line of a view under the pointer, as an end of a dimension is dropped on it ([`attach_target`]).
+#[derive(Clone, Copy, Debug)]
+pub struct PointedLine<'a> {
+    pub view: u64,
+    pub body: &'a str,
+    /// Its index among the body's edges, or for an `outline` the index of its face among the body's.
+    pub index: usize,
+    pub path: &'a [u64],
+    pub outline: bool,
+    /// Where the pointer is, in paper mm from the sheet's lower-left corner, and how near it counts as on a point.
+    pub at_mm: Vec2,
+    pub near_mm: f64,
+}
+
+/// What an end of a dimension dropped on a line goes onto ([`attach_target`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttachTarget {
+    /// The `pick` of `drawing.dimension.attach`.
+    pub pick: Value,
+    /// The point it goes onto, in paper mm from the sheet's lower-left corner. None for a whole edge or face.
+    pub at_mm: Option<Vec2>,
+}
+
+/// Why an end dropped on a line goes onto nothing ([`attach_target`]): what the end takes instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoAttach {
+    /// The line is on another view than the dimension.
+    OtherView,
+    /// A corner, a midpoint or a centre.
+    Point,
+    /// An edge.
+    Edge,
+    /// The outline of a round face.
+    Outline,
+    /// The edge of a flat face the view sees side on.
+    FlatFace,
+    /// The dimension, the slot or the line isn't there any more.
+    Gone,
+}
+
+/// What `drawing.dimension.attach` puts reference `slot` of dimension `dimension` onto when it is dropped
+/// on `line`, as the pointer shows it: for a corner, the end of the line nearer the pointer or its middle,
+/// or a round line's centre; for an edge or a face, that edge or face. It changes nothing, and the attach
+/// itself still checks what it is given.
+pub fn attach_target(s: &Session, dimension: u64, slot: &Value, line: &PointedLine) -> std::result::Result<AttachTarget, NoAttach> {
+    let slot: SlotParam = serde_json::from_value(slot.clone()).map_err(|_| NoAttach::Gone)?;
+    let d = s.drawing(ATTACH).map_err(|_| NoAttach::Gone)?;
+    let found = d.dimension(dimension).ok_or(NoAttach::Gone)?;
+    if found.view != line.view {
+        return Err(NoAttach::OtherView);
+    }
+    let named = |index: usize| json!({"body": line.body, "index": index, "path": line.path});
+    let whole = |pick: Value| Ok(AttachTarget { pick, at_mm: None });
+    // A length's ends take corners, which make it a linear dimension ([`attached_kind`]).
+    if matches!((&found.kind, slot), (DimensionKind::Length { .. }, SlotParam::A | SlotParam::B)) {
+        return if line.outline { Err(NoAttach::Point) } else { point_near(s, d, line).ok_or(NoAttach::Gone) };
+    }
+    let flat = matches!(found.kind, DimensionKind::Faces { .. });
+    let mut kind = found.kind.clone();
+    match (slot_as(&mut kind, slot, ATTACH).map_err(|_| NoAttach::Gone)?, line.outline) {
+        (Slot::Point(_), false) => point_near(s, d, line).ok_or(NoAttach::Gone),
+        (Slot::Point(_), true) => Err(NoAttach::Point),
+        (Slot::Edge(_) | Slot::Arm(AngleArm::Edge(_)), false) => whole(json!({"edge": named(line.index)})),
+        (Slot::Edge(_) | Slot::Arm(AngleArm::Edge(_)), true) => Err(NoAttach::Edge),
+        (Slot::Face(_), false) if flat => {
+            let pick = EdgePick::Index { body: line.body.to_owned(), index: line.index };
+            let way = d.resolve_view(line.view).map_err(|_| NoAttach::Gone)?.basis.normal();
+            let face = s.doc.edge_side_on_face(&s.model, &pick, line.path, way).map_err(|_| NoAttach::Gone)?;
+            whole(json!({"face": named(face.ok_or(NoAttach::FlatFace)?)}))
+        }
+        (Slot::Face(_), true) if flat => Err(NoAttach::FlatFace),
+        (Slot::Face(_) | Slot::Arm(AngleArm::Axis(_)), true) => whole(json!({"face": named(line.index)})),
+        (Slot::Face(_) | Slot::Arm(AngleArm::Axis(_)), false) => Err(NoAttach::Outline),
+    }
+}
+
+/// The point of `line`, an edge, that a corner dropped on it goes onto: the nearest to the pointer of a
+/// straight edge's ends and its middle; a round edge's centre, or an end of it the pointer is on; another
+/// curve's nearer end. A corner is named by the edges that meet there, so it isn't mistaken for a touching
+/// body's ([`Document::edge_end_edges`](solidcraft_doc::Document::edge_end_edges)), else by its place.
+fn point_near(s: &Session, d: &Drawing, line: &PointedLine) -> Option<AttachTarget> {
+    let on = crate::drawing_view::view_on_sheet(s, d, line.view, true, ATTACH).ok()?;
+    let shown = |p: Vec3| point_on_paper(p, &on.frame, on.breaks.as_ref()).map(|p| on.centre + p);
+    let edge = EdgePick::Index { body: line.body.to_owned(), index: line.index };
+    let named = json!({"body": line.body, "index": line.index});
+    let ends = s.doc.edge_ends(&s.model, &edge, line.path).ok()?;
+    let round = s.doc.edge_is_round(&s.model, &edge, line.path);
+    // Each end, its place on the sheet and how far the pointer is from it.
+    let nearest = (ends.iter().flatten().enumerate())
+        .filter_map(|(end, p)| shown(*p).map(|at| (end, *p, at, at.dist(line.at_mm))))
+        .filter(|(.., away)| !round || *away <= line.near_mm)
+        .min_by(|a, b| a.3.total_cmp(&b.3));
+    let corner = |pick: Value, at_mm: Option<Vec2>| Some(AttachTarget { pick: json!({"corner": pick}), at_mm });
+    if !round && let Ok([a, b]) = s.doc.edge_line(&s.model, &edge, line.path) {
+        let middle = shown((a + b) * 0.5).filter(|at| nearest.is_none_or(|(.., away)| at.dist(line.at_mm) < away));
+        if middle.is_some() {
+            return corner(json!({"midpoint": named, "path": line.path}), middle);
+        }
+    }
+    let Some((end, p, at, _)) = nearest else {
+        let centre = s.doc.edge_centre(&s.model, &edge, line.path).ok().flatten();
+        return round.then(|| corner(json!({"centre": named, "path": line.path}), centre.and_then(shown))).flatten();
+    };
+    let meeting = s.doc.edge_end_edges(&s.model, &edge, line.path, end).map(|edges| {
+        let edges: Vec<Value> = edges.into_iter().map(|index| json!({"body": line.body, "index": index})).collect();
+        json!({"edges": edges, "path": line.path})
+    });
+    corner(meeting.unwrap_or_else(|_| json!({"point": [p.x, p.y, p.z], "path": line.path})), Some(at))
+}
+
+/// What `drawing.dimension.attach` with `params` would answer, made on a scratch copy as [`preview_scene`]
+/// does, so nothing here changes: what a dragged end would read where it is.
+pub fn preview_attach(s: &Session, params: &Value) -> Result<Value> {
+    let request: AttachParams = crate::schema::read(ATTACH, params)?;
+    attached(&mut s.scratch_for_preview(), &request)
 }
 
 /// A line a view draws as the outline (silhouette) of a curved face, read for a Dimension tool: the

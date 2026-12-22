@@ -7641,6 +7641,80 @@ fn attach_dry_run_changes_nothing() {
     reads(&attached, 7300f64.sqrt(), "85.44");
 }
 
+/// What end `slot` of `dimension` goes onto dropped at `at` on the sheet, on the line drawn there.
+fn dropped(s: &mut Session, dimension: &Value, slot: Value, at: Vec2) -> std::result::Result<AttachTarget, NoAttach> {
+    use solidcraft_kernel::hlr::Source;
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let hit = crate::drawing_scene::line_at(s, sheet, at, 1.0).unwrap().unwrap_or_else(|| panic!("nothing at {at:?}"));
+    let (index, outline) = match hit.source {
+        Source::Edge { edge, .. } => (edge, false),
+        Source::Silhouette { face } => (face, true),
+    };
+    let line = PointedLine { view: hit.view, body: &hit.body.body, index, path: &hit.body.path, outline, at_mm: at, near_mm: 1.0 };
+    attach_target(s, ids::decode(dimension.as_str().unwrap()).unwrap(), &slot, &line)
+}
+
+/// #32542: an end dropped on the base's top edge of the step goes onto the end of it nearer the pointer,
+/// or its middle, and the attach it names reads to there. The left end is where three lines meet.
+#[test]
+fn a_dropped_end_goes_onto_the_point_nearer_the_pointer() {
+    let (mut s, view) = drawn_from_the_front(step());
+    let id = add(&mut s, view, json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 0], "direction": "horizontal"}}))["dimension"].clone();
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    for (at, x, reading) in [(203.0, 200.0, 40.0), (237.0, 240.0, 80.0), (222.0, 220.0, 60.0)] {
+        let target = dropped(&mut s, &id, json!("b"), Vec2::new(at, 150.0)).unwrap();
+        assert!(target.at_mm.unwrap().dist(Vec2::new(x, 150.0)) < 1e-9, "{at}: {target:?}");
+        let params = json!({"dimension": id, "slot": "b", "pick": target.pick});
+        let shown = preview_attach(&s, &params).unwrap();
+        assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "{at}: a preview changes nothing");
+        let attached = run(&mut s, ATTACH, params);
+        assert!((attached["value"].as_f64().unwrap() - reading).abs() < 1e-9, "{at}: {attached}");
+        assert_eq!(shown["text"], attached["text"], "{at}");
+        run(&mut s, "edit.undo", json!({}));
+    }
+}
+
+/// #32542: an end takes what it measures: a corner a hole's centre, a radius its edge, a flat face the face an
+/// edge stands for; and it says what it takes when dropped on something else or on another view.
+#[test]
+fn a_dropped_end_takes_what_it_measures() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    let hole = json!({"radius": 4, "height": 42, "base": [50, -1, 10], "axis": "Y", "operation": "cut", "targets": ["Box"]});
+    run(&mut s, "solid.cylinder", hole);
+    let (mut s, view) = drawn_from_the_front(s);
+    // A point (x, z) of the box is at (160 + x, 135 + z), so the hole's centre is at (210, 145).
+    let (on_hole, on_bottom, on_side) = (Vec2::new(214.0, 145.0), Vec2::new(180.0, 135.0), Vec2::new(160.0, 150.0));
+    let linear = add(&mut s, view, json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 0], "direction": "horizontal"}}))["dimension"].clone();
+    let target = dropped(&mut s, &linear, json!("b"), on_hole).unwrap();
+    assert!(target.at_mm.unwrap().dist(Vec2::new(210.0, 145.0)) < 1e-9, "{target:?}");
+    let attached = run(&mut s, ATTACH, json!({"dimension": linear, "slot": "b", "pick": target.pick}));
+    assert!((attached["value"].as_f64().unwrap() - 50.0).abs() < 1e-9, "{attached}");
+
+    let radial = add(&mut s, view, json!({"radial": {"edge": [54, 0, 10]}}))["dimension"].clone();
+    assert!(dropped(&mut s, &radial, json!("edge"), on_hole).unwrap().pick["edge"].is_object());
+
+    let faces = add(&mut s, view, json!({"faces": {"a": [0, 20, 25], "b": [80, 20, 25]}}))["dimension"].clone();
+    let pick = dropped(&mut s, &faces, json!("a"), on_side).unwrap().pick;
+    let face = EdgePick::Index { body: "Box".into(), index: pick["face"]["index"].as_u64().unwrap() as usize };
+    let (at, normal) = s.doc.face_plane(&s.model, &face, &[]).unwrap();
+    assert!(at.x.abs() < 1e-9 && normal.x < -0.999, "the box's left face: {at:?} {normal:?}");
+    assert_eq!(dropped(&mut s, &faces, json!("a"), on_hole), Err(NoAttach::FlatFace));
+    assert_eq!(dropped(&mut s, &faces, json!("edge"), on_side), Err(NoAttach::Gone), "no such slot");
+
+    let id = ids::decode(linear.as_str().unwrap()).unwrap();
+    let line = |view, index, at_mm| PointedLine { view, body: "Box", index, path: &[], outline: false, at_mm, near_mm: 1.0 };
+    assert_eq!(attach_target(&s, id, &json!("b"), &line(view + 1, 0, on_bottom)), Err(NoAttach::OtherView));
+    assert_eq!(attach_target(&s, id, &json!("b"), &PointedLine { outline: true, ..line(view, 0, on_bottom) }), Err(NoAttach::Point));
+    assert_eq!(attach_target(&s, id, &json!("b"), &line(view, usize::MAX, on_bottom)), Err(NoAttach::Gone));
+    // A pointer that is nowhere never panics, whatever the line.
+    for at in [Vec2::new(f64::NAN, 0.0), Vec2::new(f64::INFINITY, f64::NEG_INFINITY), Vec2::new(1e300, -1e300)] {
+        for index in 0..20 {
+            let _ = attach_target(&s, id, &json!("a"), &line(view, index, at));
+        }
+    }
+}
+
 /// A hostile value in each place of attach's parameters, at every depth (the slot, the pick's kind,
 /// its corner's edges and path, an intersection's lines, `dry_run`): never a panic, and the drawing
 /// keeps its rules.

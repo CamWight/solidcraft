@@ -530,12 +530,17 @@ pub(crate) fn laid_out(
 
 /// Maps one 3D point in the design's frame onto the view's own 2D axes, applying any view breaks.
 fn point_on_view(point: Vec3, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Option<Vec2> {
+    point_on_paper(point, frame, breaks).map(|shown| turn.back(shown))
+}
+
+/// Where a view draws one 3D point in the design's frame, on paper from the view's centre. None in the
+/// stretch a break takes out.
+pub(crate) fn point_on_paper(point: Vec3, frame: &ViewFrame, breaks: Option<&BreakMap>) -> Option<Vec2> {
     let paper = frame.to_paper(point);
-    let shown = match breaks {
-        Some(map) => solidcraft_feature_drawing::view_break::paper_point(frame, map, paper).ok()??,
-        None => paper,
-    };
-    Some(turn.back(shown))
+    match breaks {
+        Some(map) => solidcraft_feature_drawing::view_break::paper_point(frame, map, paper).ok()?,
+        None => Some(paper),
+    }
 }
 
 /// Measurements and text come from the original model. Only their anchors move on paper.

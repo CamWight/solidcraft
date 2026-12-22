@@ -1,22 +1,32 @@
 //! A selected dimension's grips on the sheet (#32542): its text, its line, each arrowhead, and each end
 //! where it takes hold of what it measures. They sit on the sheet's shared grip path ([`super::grips`]).
 //! The text, the line and an arrowhead only show where the dimension's own drag starts: a press on one
-//! is left to that drag ([`GripSet::yields`]), which shows the dimension going and snaps it. Where they
-//! sit is the engine's: `drawing.dimension.inspect` is asked once for a dimension and a revision
-//! ([`read`]), never as the pointer moves.
+//! is left to that drag ([`GripSet::yields`]), which shows the dimension going and snaps it. An end drags
+//! onto another line of its view ([`EndDrag`]): what it would go onto lights up, once the pointer rests the
+//! new value shows beside it, and the release is one `drawing.dimension.attach`. Where the grips sit is
+//! the engine's: `drawing.dimension.inspect` is asked once for a dimension and a revision ([`read`]),
+//! never as the pointer moves.
 use cad_geom::polyline::polyline_point_at;
 use cad_values::{Vec2, Vec3};
-use egui::{Color32, CursorIcon, Modifiers, Pos2};
+use egui::{Align2, Color32, CursorIcon, FontId, Modifiers, Pos2, Stroke, vec2};
 use serde_json::{Value, json};
 use solidcraft_engine::{
     Sel,
+    cmd::{DrawingNoAttach, DrawingPointedLine, drawing_attach_preview, drawing_attach_target},
     doc::{drawing::Drawing, ids::encode},
     geom::{Aabb2, prelude::*},
 };
+use solidcraft_theme::Tokens;
 
 use super::grips::{GRAB_PX, GripSet, Handle, Look, Sheet};
-use super::{OnScreen, view_tools};
-use crate::{SolveApp, drawing_workspace};
+use super::{HOVER_BAND, OnScreen, view_tools};
+use crate::{
+    SolveApp,
+    drawing_workspace::{
+        self,
+        edge_pick::{self, Picked, RELAYOUT_PX},
+    },
+};
 
 /// How far two of its grips are apart on screen at least: nearer, the one that matters less isn't shown.
 const APART_PX: f64 = 1.5 * GRAB_PX as f64;
@@ -25,6 +35,9 @@ const APART_PX: f64 = 1.5 * GRAB_PX as f64;
 const ROOMY_PX: f64 = 60.0;
 /// How far behind its arrowhead's tip an arrow's grip sits on screen: clear of an end's grip at the tip.
 const ARROW_BACK_PX: f64 = 14.0;
+/// How long the pointer rests on a line before the value the dimension would read there is worked out,
+/// in seconds.
+const REST_S: f64 = 0.1;
 
 /// Where a dimension's parts are on its sheet, in paper millimetres, as of a revision.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +52,66 @@ pub(super) struct Dimension {
     texts: Vec<Aabb2>,
     /// Where its line's grip sits, clear of its texts, and how long that line is.
     line: Option<(Vec2, f64)>,
+    /// Which of its ends is dragged, and where to.
+    dragged: Option<EndDrag>,
+}
+
+/// An end on its way to something else.
+#[derive(Clone, Debug, PartialEq)]
+struct EndDrag {
+    /// Its place among the dimension's ends, and where it was.
+    end: usize,
+    was: Vec2,
+    pointer: Vec2,
+    over: Option<Over>,
+}
+
+/// The line of a view under the end dragged.
+#[derive(Clone, Debug, PartialEq)]
+struct Over {
+    line: Picked,
+    /// Where the pointer was when it was looked up, and since when it has rested there, in seconds.
+    asked: Vec2,
+    since: f64,
+    /// The attach a release here runs, or why the end doesn't go onto this line.
+    params: Result<Value, String>,
+    /// The point the end goes onto. None for a whole edge or face.
+    onto: Option<Vec2>,
+    /// What the dimension would read, once the pointer rested, or why the drawing refuses it.
+    reads: Option<Result<String, String>>,
+}
+
+impl Over {
+    /// The line `on` (a view's) under the pointer at `pointer`, for the end of dimension `object` that `slot` names.
+    fn read(app: &SolveApp, at: OnScreen, object: u64, slot: &Value, on: (u64, Picked), pointer: Vec2, now: f64) -> Over {
+        let (view, line) = on;
+        let pointed = DrawingPointedLine {
+            view,
+            body: &line.body,
+            index: line.index(),
+            path: &line.path,
+            outline: line.is_outline(),
+            at_mm: pointer,
+            near_mm: HOVER_BAND / at.scale,
+        };
+        let (params, onto) = match drawing_attach_target(&app.session, object, slot, &pointed) {
+            Ok(target) => (Ok(json!({"dimension": encode(object), "slot": slot, "pick": target.pick})), target.at_mm),
+            Err(why) => (Err(refusal(why)), None),
+        };
+        Over { line, asked: pointer, since: now, params, onto, reads: None }
+    }
+}
+
+fn refusal(why: DrawingNoAttach) -> String {
+    match why {
+        DrawingNoAttach::OtherView => tr!("ui.drawing_dimension.drop_other_view"),
+        DrawingNoAttach::Point => tr!("ui.drawing_dimension.drop_point"),
+        DrawingNoAttach::Edge => tr!("ui.drawing_dimension.drop_edge"),
+        DrawingNoAttach::Outline => tr!("ui.drawing_dimension.drop_outline"),
+        DrawingNoAttach::FlatFace => tr!("ui.drawing_dimension.drop_flat_face"),
+        DrawingNoAttach::Gone => tr!("ui.drawing_dimension.drop_gone"),
+    }
+    .to_string()
 }
 
 fn point(value: &Value) -> Option<Vec2> {
@@ -62,7 +135,7 @@ impl Dimension {
         let arrows = list(&layout["arrows"]).filter_map(|arrow| Some((point(&arrow["tip"])?, point(&arrow["points"])?))).collect();
         let lines: Vec<Vec<Vec2>> = list(&layout["dimension_lines"]).map(|line| list(line).filter_map(point).collect()).collect();
         let line = line_grip(&lines, &texts);
-        Dimension { object, revision, ends, arrows, texts, line }
+        Dimension { object, revision, ends, arrows, texts, line, dragged: None }
     }
 
     /// Dimension `object`'s grips, once [`keep`] has read them. None off the sheet that draws it, while
@@ -171,26 +244,109 @@ impl GripSet for Dimension {
         None
     }
 
-    /// Every press on it is the dimension's own drag's.
-    fn yields(&self, _: Grip) -> bool {
-        true
+    /// Every press on it but on an end is the dimension's own drag's.
+    fn yields(&self, grip: Grip) -> bool {
+        !matches!(grip, Grip::End(_))
     }
 
-    fn reshape(&self, _: Grip, _: Vec2, _: Vec2, _: Modifiers) -> Dimension {
-        self.clone()
+    fn reshape(&self, grip: Grip, press: Vec2, by: Vec2, _: Modifiers) -> Dimension {
+        let mut live = self.clone();
+        if let Grip::End(end) = grip
+            && let Some((_, at)) = live.ends.get_mut(end)
+        {
+            let (was, pointer) = (*at, press + by);
+            *at = pointer;
+            live.dragged = Some(EndDrag { end, was, pointer, over: None });
+        }
+        live
+    }
+
+    /// The line under the end, looked up again once the pointer moved a pixel; and what the dimension
+    /// would read there, worked out once, when the pointer rests.
+    fn aim(&mut self, app: &mut SolveApp, ctx: &egui::Context, at: OnScreen, before: &Dimension) {
+        let Some((end, pointer)) = self.dragged.as_ref().map(|drag| (drag.end, drag.pointer)) else { return };
+        let Some(slot) = self.ends.get(end).map(|(slot, _)| slot.clone()) else { return };
+        let Some(sheet) = super::active_sheet(app) else { return };
+        let Some((view, line)) = edge_pick::hovered(app, at, sheet, pointer, HOVER_BAND / at.scale, true) else { return };
+        let now = ctx.input(|input| input.time);
+        let last = before.dragged.as_ref().and_then(|drag| drag.over.as_ref()).filter(|over| over.line.same(&line));
+        let mut over = match last {
+            Some(over) if over.asked.dist(pointer) * at.scale <= RELAYOUT_PX => over.clone(),
+            last => {
+                let over = Over::read(app, at, self.object, &slot, (view, line), pointer, now);
+                // The same corner again reads the same.
+                let reads = last.filter(|last| last.params == over.params).and_then(|last| last.reads.clone());
+                Over { reads, ..over }
+            }
+        };
+        if let (Ok(params), None) = (&over.params, &over.reads) {
+            let left = REST_S - (now - over.since);
+            if left <= 0.0 {
+                #[cfg(test)]
+                previews::count();
+                let read = drawing_attach_preview(&app.session, params);
+                let read = read.map_err(|error| crate::friendly_error(self.command(), &error.to_string()));
+                over.reads = Some(read.map(|read| read["text"].as_str().unwrap_or_default().to_owned()));
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left + 0.01));
+            }
+        }
+        if let (Some(onto), Some((_, at))) = (over.onto, self.ends.get_mut(end)) {
+            *at = onto;
+        }
+        if let Some(drag) = &mut self.dragged {
+            drag.over = Some(over);
+        }
+    }
+
+    /// Let go over nothing drawn, the end goes back where it was.
+    fn changed(&self, _: &Dimension) -> bool {
+        self.dragged.as_ref().is_some_and(|drag| drag.over.is_some())
     }
 
     fn release(&self) -> Result<Value, String> {
-        Ok(json!({}))
+        let Some(over) = self.dragged.as_ref().and_then(|drag| drag.over.as_ref()) else { return Ok(json!({})) };
+        match (&over.params, &over.reads) {
+            (Ok(_), Some(Err(why))) => Err(why.clone()),
+            (params, _) => params.clone(),
+        }
     }
 
-    fn paint_live(&self, _: &egui::Painter, _: OnScreen, _: Color32) {}
+    /// The line the end goes onto lit up, a dashed line from where the end was, and what the dimension
+    /// would read.
+    fn paint_live(&self, painter: &egui::Painter, at: OnScreen, colour: Color32) {
+        let Some(drag) = &self.dragged else { return };
+        let Some((_, end)) = self.ends.get(drag.end) else { return };
+        let tk = Tokens::get();
+        let end = at.screen(*end);
+        painter.extend(egui::Shape::dashed_line(&[at.screen(drag.was), end], Stroke::new(1.5, colour), tk.space_8, tk.space_4));
+        let Some(over) = &drag.over else { return };
+        if over.params.is_ok() {
+            edge_pick::paint_pick(painter, at, over.line.shape, &over.line.stroke);
+        }
+        if let Some(Ok(text)) = &over.reads {
+            painter.text(end + vec2(tk.space_8, tk.space_8), Align2::LEFT_TOP, text, FontId::proportional(tk.font_label), colour);
+        }
+    }
 
     fn cursor(grip: Grip) -> CursorIcon {
         match grip {
             Grip::Text(_) | Grip::Line | Grip::Arrow(_) => CursorIcon::Move,
             Grip::End(_) => CursorIcon::Grab,
         }
+    }
+}
+
+/// Counts the values worked out for an end dragged, on this thread.
+#[cfg(test)]
+pub(super) mod previews {
+    use std::cell::Cell;
+    thread_local! { static RUNS: Cell<usize> = const { Cell::new(0) }; }
+    pub(super) fn count() {
+        RUNS.set(RUNS.get() + 1);
+    }
+    pub(crate) fn take() -> usize {
+        RUNS.take()
     }
 }
 

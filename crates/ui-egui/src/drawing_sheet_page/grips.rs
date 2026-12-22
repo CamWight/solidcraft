@@ -61,6 +61,13 @@ pub(super) trait GripSet: Clone + PartialEq {
     }
     /// This shape as the pointer, pressed at `press` on `grip`, has moved `by` on paper, with `held` keys.
     fn reshape(&self, grip: Self::Grip, press: Vec2, by: Vec2, held: Modifiers) -> Self;
+    /// Reads what lies under the grip dragged, for a kind whose drop goes onto something drawn: a
+    /// dimension's end. `before` is this shape as the last frame left it, so nothing is read twice.
+    fn aim(&mut self, _app: &mut SolveApp, _ctx: &egui::Context, _at: OnScreen, _before: &Self) {}
+    /// Whether a release here changes what `from` was, so its command runs.
+    fn changed(&self, from: &Self) -> bool {
+        self != from
+    }
     /// The parameters of the command that keeps this shape, or why the drawing would refuse it, in its
     /// rule's words.
     fn release(&self) -> Result<Value, String>;
@@ -229,11 +236,13 @@ fn follow_set<S: GripSet>(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Re
         return ui.input(|input| input.pointer.primary_down()).then_some(drag);
     };
     let held = ui.input(|input| input.modifiers);
-    drag.live = drag.from.reshape(drag.grip, drag.pointer, at.paper(pointer) - drag.pointer, held);
+    let now = drag.from.reshape(drag.grip, drag.pointer, at.paper(pointer) - drag.pointer, held);
+    let before = std::mem::replace(&mut drag.live, now);
+    drag.live.aim(app, ui.ctx(), at, &before);
     if !response.drag_stopped_by(PointerButton::Primary) {
         return Some(drag);
     }
-    if drag.live != drag.from {
+    if drag.live.changed(&drag.from) {
         match drag.live.release() {
             Ok(params) => {
                 if let Err(error) = app.run(drag.live.command(), params) {

@@ -5108,6 +5108,69 @@ fn a_dimensions_text_line_and_arrow_grips_start_its_own_drag() {
     }
 }
 
+/// A dimension's end dragged onto a line of its view goes to the point of it nearer the pointer (#32542):
+/// the grip jumps there and nothing runs while it is dragged, not even once the pointer rests, when the new
+/// value is worked out once. The release is one undo step, and an undo puts it back.
+#[test]
+fn dragging_an_end_grip_onto_a_corner_reattaches_in_one_undo_step() {
+    use super::dimension_grips::previews;
+    // The plate's front view is at 1:2 round (140, 180), so its bottom edge runs from (115, 175) to (165, 175).
+    for (at, x) in [(118.0, 115.0), (162.0, 165.0), (141.0, 140.0)] {
+        let (mut h, id, _) = plate_dimension_selected();
+        h.frames(2);
+        let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+        let (original, undo, revision) = (h.app.session.doc.to_json(), h.app.session.undo.len(), h.app.session.revision);
+        let to = egui::Pos2::from(on_screen(at, 175.0));
+        previews::take();
+        drag_in_frames(&mut h, from, to - from, 20);
+        assert_eq!(crate::dim_view::dragged(), None, "{at}: not the dimension's own drag");
+        h.frames(60);
+        assert_eq!(previews::take(), 1, "{at}: the new value is worked out once");
+        let (shown, corner) = (crate::scenario::handle_at("dimension_end_1").unwrap(), egui::Pos2::from(on_screen(x, 175.0)));
+        assert!(shown.distance(corner) < 1.0, "{at}: the grip is at {shown:?}, not {corner:?}");
+        assert_eq!((h.app.session.undo.len(), h.app.session.revision), (undo, revision), "{at}: nothing sent yet");
+        release(&mut h, to);
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{at}: one undo step");
+        let (_, read) = text_of(&mut h, id);
+        let ends: Vec<[f64; 2]> =
+            read["layout"]["ends"].as_array().unwrap().iter().map(|end| serde_json::from_value(end["at"].clone()).unwrap()).collect();
+        assert!(ends.iter().any(|end| (end[0] - x).abs() < 1e-6 && (end[1] - 175.0).abs() < 1e-6), "{at}: {ends:?}");
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.app.session.doc.to_json(), original, "{at}: one undo puts it back");
+    }
+}
+
+/// An end's drag that ends with Esc, over nothing drawn or on another view's line changes nothing (#32542).
+#[test]
+fn an_end_grip_let_go_elsewhere_changes_nothing() {
+    for way in ["escape", "empty paper", "another view"] {
+        let (mut h, _, _) = plate_dimension_selected();
+        h.frames(2);
+        let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+        let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+        let to = match way {
+            "escape" => egui::Pos2::from(on_screen(118.0, 175.0)),
+            "empty paper" => egui::Pos2::from(on_screen(140.0, 120.0)),
+            _ => {
+                // The right view is lined up with the front one: its top edge is at y 185 too.
+                let d = h.app.session.drawing("drawing.inspect").unwrap();
+                let centre = d.view_centre(d.views[1].id).unwrap();
+                egui::Pos2::from(on_screen(centre.x + 5.0, 185.0))
+            }
+        };
+        drag_in_frames(&mut h, from, to - from, 20);
+        h.frames(20);
+        assert!(crate::scenario::handle_at("dimension_end_1").is_some(), "{way}: the end is on its way");
+        if way == "escape" {
+            h.step(&json!({"key": "Escape"})).unwrap();
+        }
+        release(&mut h, to);
+        settle(&mut h);
+        assert_eq!(h.app.session.undo.len(), undo, "{way}: no undo step");
+        assert_eq!(h.app.session.doc.to_json(), original, "{way}: the document as it was");
+    }
+}
+
 /// Esc during a dimension's drag changes nothing (#32542): by its text, after the pointer rested too, and by a
 /// chain's line. The document and the undo list are as before the press, once the button is up as well.
 #[test]

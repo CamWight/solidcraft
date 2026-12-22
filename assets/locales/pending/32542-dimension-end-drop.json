@@ -1,0 +1,66 @@
+{
+  "en": {
+    "ui.drawing_dimension.drop_edge": "This end goes onto an edge",
+    "ui.drawing_dimension.drop_flat_face": "This end goes onto the edge of a flat face seen side on",
+    "ui.drawing_dimension.drop_gone": "That line can’t be measured: drop the end on another",
+    "ui.drawing_dimension.drop_other_view": "That line is on another view: drop the end on the view it measures",
+    "ui.drawing_dimension.drop_outline": "This end goes onto the outline of a round face",
+    "ui.drawing_dimension.drop_point": "This end goes onto a corner, a midpoint or the centre of a circle"
+  },
+  "ar": {
+    "ui.drawing_dimension.drop_edge": "يوضع هذا الطرف على حافة",
+    "ui.drawing_dimension.drop_flat_face": "يوضع هذا الطرف على حافة وجه مستوٍ يُرى من جانبه",
+    "ui.drawing_dimension.drop_gone": "لا يمكن قياس هذا الخط: أفلت الطرف على خط آخر",
+    "ui.drawing_dimension.drop_other_view": "هذا الخط في مسقط آخر: أفلت الطرف على المسقط الذي يقيسه",
+    "ui.drawing_dimension.drop_outline": "يوضع هذا الطرف على محيط وجه مستدير",
+    "ui.drawing_dimension.drop_point": "يوضع هذا الطرف على زاوية أو نقطة منتصف أو مركز دائرة"
+  },
+  "de": {
+    "ui.drawing_dimension.drop_edge": "Dieses Ende gehört auf eine Kante",
+    "ui.drawing_dimension.drop_flat_face": "Dieses Ende gehört auf die Kante einer ebenen, von der Seite gesehenen Fläche",
+    "ui.drawing_dimension.drop_gone": "Diese Linie lässt sich nicht bemaßen: Ende auf einer anderen ablegen",
+    "ui.drawing_dimension.drop_other_view": "Diese Linie liegt in einer anderen Ansicht: Ende in der Ansicht ablegen, die es bemaßt",
+    "ui.drawing_dimension.drop_outline": "Dieses Ende gehört auf den Umriss einer runden Fläche",
+    "ui.drawing_dimension.drop_point": "Dieses Ende gehört auf eine Ecke, einen Mittelpunkt oder die Mitte eines Kreises"
+  },
+  "he": {
+    "ui.drawing_dimension.drop_edge": "הקצה הזה מתחבר לשפה",
+    "ui.drawing_dimension.drop_flat_face": "הקצה הזה מתחבר לשפה של פאה שטוחה הנראית מהצד",
+    "ui.drawing_dimension.drop_gone": "אי אפשר למדוד את הקו הזה: יש לשחרר את הקצה על קו אחר",
+    "ui.drawing_dimension.drop_other_view": "הקו הזה נמצא במבט אחר: יש לשחרר את הקצה במבט שהוא מודד",
+    "ui.drawing_dimension.drop_outline": "הקצה הזה מתחבר לקו המתאר של פאה מעוגלת",
+    "ui.drawing_dimension.drop_point": "הקצה הזה מתחבר לפינה, לנקודת אמצע או למרכז של מעגל"
+  },
+  "ja": {
+    "ui.drawing_dimension.drop_edge": "この端はエッジに付きます",
+    "ui.drawing_dimension.drop_flat_face": "この端は、真横から見た平らな面のエッジに付きます",
+    "ui.drawing_dimension.drop_gone": "その線は測定できません。別の線で端を放してください",
+    "ui.drawing_dimension.drop_other_view": "その線は別のビューにあります。測定しているビューで端を放してください",
+    "ui.drawing_dimension.drop_outline": "この端は、丸い面の輪郭に付きます",
+    "ui.drawing_dimension.drop_point": "この端は、角、中点、または円の中心に付きます"
+  },
+  "ko": {
+    "ui.drawing_dimension.drop_edge": "이 끝은 모서리에 붙습니다",
+    "ui.drawing_dimension.drop_flat_face": "이 끝은 옆에서 본 평평한 면의 모서리에 붙습니다",
+    "ui.drawing_dimension.drop_gone": "그 선은 측정할 수 없습니다. 다른 선에 끝을 놓으세요",
+    "ui.drawing_dimension.drop_other_view": "그 선은 다른 뷰에 있습니다. 측정하는 뷰에 끝을 놓으세요",
+    "ui.drawing_dimension.drop_outline": "이 끝은 둥근 면의 윤곽선에 붙습니다",
+    "ui.drawing_dimension.drop_point": "이 끝은 꼭짓점, 중간점 또는 원의 중심에 붙습니다"
+  },
+  "vi": {
+    "ui.drawing_dimension.drop_edge": "Đầu này gắn vào một cạnh",
+    "ui.drawing_dimension.drop_flat_face": "Đầu này gắn vào cạnh của một mặt phẳng nhìn từ bên cạnh",
+    "ui.drawing_dimension.drop_gone": "Không đo được đường đó: hãy thả đầu này trên đường khác",
+    "ui.drawing_dimension.drop_other_view": "Đường đó nằm trên hình chiếu khác: hãy thả đầu này trên hình chiếu mà nó đo",
+    "ui.drawing_dimension.drop_outline": "Đầu này gắn vào đường bao của một mặt cong tròn",
+    "ui.drawing_dimension.drop_point": "Đầu này gắn vào một góc, một trung điểm hoặc tâm của đường tròn"
+  },
+  "zh": {
+    "ui.drawing_dimension.drop_edge": "此端点应放在边上",
+    "ui.drawing_dimension.drop_flat_face": "此端点应放在侧视的平面的边上",
+    "ui.drawing_dimension.drop_gone": "无法测量该线：请将端点放到其他线上",
+    "ui.drawing_dimension.drop_other_view": "该线位于另一个视图上：请将端点放到它所测量的视图上",
+    "ui.drawing_dimension.drop_outline": "此端点应放在圆形面的轮廓线上",
+    "ui.drawing_dimension.drop_point": "此端点应放在角点、中点或圆心上"
+  }
+}

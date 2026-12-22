@@ -1028,19 +1028,66 @@ impl Document {
         if !b.body.edge_exact(edge).is_some_and(|e| matches!(e.curve, solidcraft_kernel::api::record::brep::Curve::Line { .. })) {
             return Err(not_straight());
         }
-        let ends = b.body.topology().edge_vertices(edge).ok_or_else(not_straight)?;
+        self.ends_on(b, edge, path)?.ok_or_else(not_straight)
+    }
+
+    /// Both ends of body `b`'s edge `edge`, exactly, in the design's frame. None for an edge that isn't there.
+    fn ends_on(&self, b: &ModelBody, edge: usize, path: &[u64]) -> Result<Option<[Vec3; 2]>> {
         let vertex = |v: u32| usize::try_from(v).ok().and_then(|v| b.body.vertex_point(v));
-        let [Some(start), Some(end)] = ends.map(vertex) else { return Err(not_straight()) };
+        let Some([Some(start), Some(end)]) = b.body.topology().edge_vertices(edge).map(|ends| ends.map(vertex)) else { return Ok(None) };
         let frame = self.body_frame_at(b, path)?;
-        Ok([apply_point(&frame, start), apply_point(&frame, end)])
+        Ok(Some([apply_point(&frame, start), apply_point(&frame, end)]))
+    }
+
+    /// Both ends of the edge `pick` names, straight or not, exactly, in the design's frame, in the order
+    /// [`Document::edge_end_edges`] counts them. None for a closed edge, which has no ends.
+    pub fn edge_ends(&self, model: &Model, pick: &EdgePick, path: &[u64]) -> Result<Option<[Vec3; 2]>> {
+        let mut picker = Picker::new(self, model, path);
+        let (body, edge) = picker.edge(pick)?;
+        let b = picker.state.bodies.get(body).ok_or_else(|| DocError::Invalid("the body picked no longer exists".into()))?;
+        if b.body.topology().edge_vertices(edge).is_some_and(|[start, end]| start == end) {
+            return Ok(None);
+        }
+        self.ends_on(b, edge, path)
+    }
+
+    /// The centre of the circle the edge `pick` names lies on, exactly, in the design's frame. None for
+    /// another curve.
+    pub fn edge_centre(&self, model: &Model, pick: &EdgePick, path: &[u64]) -> Result<Option<Vec3>> {
+        let mut picker = Picker::new(self, model, path);
+        let (body, edge) = picker.edge(pick)?;
+        let b = picker.state.bodies.get(body).ok_or_else(|| DocError::Invalid("the body picked no longer exists".into()))?;
+        let frame = self.body_frame_at(b, path)?;
+        Ok(edge_circle(&b.body, edge).map(|circle| apply_point(&frame, circle.center)))
+    }
+
+    /// The flat face beside the edge `pick` names that a view looking along `way` sees side on, by its
+    /// index among the body's faces: the face the edge stands for there. None when neither is flat and
+    /// side on, to a millionth.
+    pub fn edge_side_on_face(&self, model: &Model, pick: &EdgePick, path: &[u64], way: Vec3) -> Result<Option<usize>> {
+        const SIDE_ON: f64 = 1e-6;
+        let mut picker = Picker::new(self, model, path);
+        let (body, edge) = picker.edge(pick)?;
+        let b = picker.state.bodies.get(body).ok_or_else(|| DocError::Invalid("the body picked no longer exists".into()))?;
+        let frame = self.body_frame_at(b, path)?;
+        let side_on = |face: &usize| {
+            let normal = b.body.planar_face(*face).map(|plane| apply_vector(&frame, plane.normal()));
+            normal.and_then(|n| solidcraft_kernel::direction_cosine(n.into(), way.into())).is_some_and(|cosine| cosine.abs() <= SIDE_ON)
+        };
+        Ok(b.body.topology().edge_faces(edge).into_iter().find(side_on))
     }
 
     /// Edges of the picked edge's body that meet uniquely at one of its ends, naming that corner
     /// on that body even when another body touches the same point (#25108).
     pub fn edge_corner_edges(&self, model: &Model, pick: &EdgePick, path: &[u64]) -> Result<Vec<usize>> {
+        self.edge_end_edges(model, pick, path, 0).or_else(|_| self.edge_end_edges(model, pick, path, 1))
+    }
+
+    /// [`Document::edge_corner_edges`] at one end of the edge: its first (`end` 0) or its second (1).
+    pub fn edge_end_edges(&self, model: &Model, pick: &EdgePick, path: &[u64], end: usize) -> Result<Vec<usize>> {
         let mut picker = Picker::new(self, model, path);
         let (body, edge) = picker.edge(pick)?;
-        let (body_name, candidates) = {
+        let (body_name, incident) = {
             let b = picker.state.bodies.get(body).ok_or_else(|| DocError::Invalid("the body picked no longer exists".into()))?;
             let topology = b.body.topology();
             let ends = topology.edge_vertices(edge).ok_or_else(|| DocError::Invalid(format!("edge {edge} of `{}` no longer exists", b.name)))?;
@@ -1048,32 +1095,24 @@ impl Document {
                 return Err(DocError::Invalid(format!("edge {edge} of `{}` is closed and has no ends", b.name)));
             }
             let named = BodyEdges::new(b);
-            let candidates: [Vec<usize>; 2] = ends.map(|v| {
-                (0..topology.edge_count()).filter(|&i| topology.edge_vertices(i).is_some_and(|e| e.contains(&v)) && named.name(i).is_some()).collect()
-            });
-            (b.name.clone(), candidates)
+            let at = ends.get(end).copied().ok_or_else(|| DocError::Invalid("an edge has two ends, 0 and 1".into()))?;
+            let incident: Vec<usize> = (0..topology.edge_count())
+                .filter(|&i| topology.edge_vertices(i).is_some_and(|e| e.contains(&at)) && named.name(i).is_some())
+                .collect();
+            (b.name.clone(), incident)
         };
         let mut last_err = DocError::Invalid(format!("edge {edge} of `{body_name}` has no corner uniquely named by its edges"));
-        for incident in candidates {
-            if incident.len() < 2 {
-                continue;
-            }
-            if incident.len() <= MAX_VERTEX_EDGES {
-                match picker.meeting(body, &incident) {
-                    Ok(()) => return Ok(incident),
-                    Err(e) => last_err = e,
-                }
-            } else {
-                for &other in &incident {
-                    if other == edge {
-                        continue;
-                    }
-                    let pair = [edge, other];
-                    match picker.meeting(body, &pair) {
-                        Ok(()) => return Ok(pair.to_vec()),
-                        Err(e) => last_err = e,
-                    }
-                }
+        if incident.len() < 2 {
+            return Err(last_err);
+        }
+        if incident.len() <= MAX_VERTEX_EDGES {
+            return picker.meeting(body, &incident).map(|()| incident);
+        }
+        for &other in incident.iter().filter(|other| **other != edge) {
+            let pair = [edge, other];
+            match picker.meeting(body, &pair) {
+                Ok(()) => return Ok(pair.to_vec()),
+                Err(e) => last_err = e,
             }
         }
         Err(last_err)
