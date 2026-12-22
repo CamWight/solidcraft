@@ -61,7 +61,7 @@ fn schemas_and_the_key_check_agree() {
     assert_keys(input_schema_for::<TargetsSet>(), &["add", "remove"]);
 }
 
-/// A repair's slot is one of five words, or a chain's point or a set's target by its number: the
+/// A repair's slot is one of six words, or a chain's point or a set's target by its number: the
 /// last point a chain or the last target a set may have is taken, one past both, a negative number
 /// and another word are refused.
 #[test]
@@ -75,6 +75,10 @@ fn a_slot_is_a_word_or_a_chain_points_number() {
     assert_eq!(read(json!("origin")), Ok(SlotParam::Origin));
     for v in [json!(NUMBERED_SLOTS), json!(-1), json!("c"), json!("Origin"), json!(1.5)] {
         assert!(read(v.clone()).is_err_and(|e| e.contains("a slot is")), "{v}: {:?}", read(v.clone()));
+    }
+    // A slot is written as the word or the number it is read from.
+    for v in [json!("a"), json!("b"), json!("edge"), json!("face"), json!("origin"), json!("circle"), json!(3)] {
+        assert_eq!(serde_json::to_value(read(v.clone()).unwrap()).unwrap(), v);
     }
 }
 

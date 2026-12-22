@@ -8,6 +8,7 @@
 //! ordinate set has no dimension lines: [`ordinate`] lays out its leaders and numbers itself, clear of
 //! what its view draws ([`ViewShape`]).
 
+use cad_geom::circle_points;
 use cad_geom::det::DetMath;
 use cad_geom::in_line::in_line_reach;
 use cad_geom::sketch;
@@ -17,7 +18,9 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use cad_values::{Seg2, Vec2, Vec3};
 use solidcraft_doc::drawing::Drawing;
-use solidcraft_doc::drawing::dimension::{Dimension, DimensionKind, DimensionRole, LabelKind, ModelPoint, Resolved, ResolvedTolerance, TextPlace};
+use solidcraft_doc::drawing::dimension::{
+    Dimension, DimensionKind, DimensionRole, LabelKind, ModelPoint, Resolved, ResolvedTolerance, TextPlace, at_pitch_centre,
+};
 use solidcraft_doc::drawing::flat_ref::FlatRef;
 use solidcraft_doc::drawing::line_maths::{LineCoords, covers, side_of, spread_along};
 use solidcraft_doc::drawing::measure::LinearDirection;
@@ -287,6 +290,9 @@ pub struct Layout {
     /// in reading order: start and end on the line's side, then end and start on the far side. A
     /// text that isn't set has none.
     pub text_boxes: Vec<[Vec2; 4]>,
+    /// The drawing's centre annotations the dimension measures, by id: its painted lines and text
+    /// boxes never break them ([`DimensionKind::centre_annotations`]).
+    pub measures: Vec<u64>,
 }
 
 /// A dimension's lines, arrowheads and texts as its layout gives them, before its lines are stroked,
@@ -374,7 +380,8 @@ pub struct OnPaper {
     pub why: Option<String>,
     /// Whether its text isn't there only until the search for a font to fall back to answers.
     pub pending: bool,
-    /// Where its parts sit ([`Layout`]): a balloon's is empty.
+    /// Where its parts sit ([`Layout`]): a balloon's are its leader and, as its text box, the square
+    /// round its circle.
     pub layout: Layout,
 }
 
@@ -493,6 +500,7 @@ pub(crate) fn laid_out(
         }
         marks.extend(mark);
     }
+    laid.measures = dimension.kind.centre_annotations();
     // Keep an angle's complete arc for inspection and dragging. Break only the printed
     // strokes, including a run-on beyond either arrow, at the final, turned text box.
     let angular_text = match dimension.kind {
@@ -553,8 +561,9 @@ fn anchor_points(resolved: &Resolved, frame: &ViewFrame, turn: Turn, breaks: Opt
 /// Where each of `dimension`'s references is taken hold of to put it onto something else, by the slot
 /// `drawing.dimension.attach` names it by, centred on its view as `layout`, its layout there, is: the
 /// point an extension line starts from, the middle of an angle's line, and on a circle where its
-/// arrow points. A reference both ends come from (a cylinder's face) is listed at each. None for a flat
-/// pattern dimension, whose places attach doesn't move, nor while an end has no place on the view.
+/// arrow points. A reference both ends come from (a cylinder's face) is listed at each. Only what attach
+/// can move: none on a centre annotation, for a dimension on a pitch circle or between centres, for a flat
+/// pattern dimension, or while an end has no place on the view.
 pub(crate) fn grip_ends(
     dimension: &Dimension,
     resolved: &Resolved,
@@ -579,10 +588,10 @@ pub(crate) fn grip_ends(
         (DimensionKind::Silhouettes { direction, .. } | DimensionKind::Faces { direction, .. }, &[a0, a1, b0, b1]) => {
             across_ends([a0, a1], [b0, b1], *direction, side).map_or_else(Vec::new, |(p, q, _)| vec![(SlotParam::A, p), (SlotParam::B, q)])
         }
-        (DimensionKind::Chain { .. }, points) => points.iter().enumerate().map(|(k, p)| (SlotParam::Point(k), *p)).collect(),
-        (DimensionKind::Baseline { .. } | DimensionKind::Ordinate { .. }, [origin, targets @ ..]) => {
-            let targets = targets.iter().enumerate().map(|(k, p)| (SlotParam::Point(k), *p));
-            std::iter::once((SlotParam::Origin, *origin)).chain(targets).collect()
+        (DimensionKind::Chain { points, .. }, on) => numbered(points, on).collect(),
+        (DimensionKind::Baseline { origin, targets, .. } | DimensionKind::Ordinate { origin, targets, .. }, [first, rest @ ..]) => {
+            let origin = on_model(origin).then_some((SlotParam::Origin, *first));
+            origin.into_iter().chain(numbered(targets, rest)).collect()
         }
         // The arrow is laid out on paper already, turned with its view.
         (DimensionKind::Radial { .. }, _) => return layout.arrows.first().map(|(tip, _)| (SlotParam::Edge, *tip)).into_iter().collect(),
@@ -592,6 +601,17 @@ pub(crate) fn grip_ends(
         _ => Vec::new(),
     };
     ends.into_iter().map(|(slot, p)| (slot, turn.on(p))).collect()
+}
+
+/// Whether attach can put `point` somewhere else: it is on the model, not a centre annotation.
+fn on_model(point: &ModelPoint) -> bool {
+    !matches!(point, ModelPoint::Centre(_))
+}
+
+/// The slots of a chain's points or a set's targets that attach can move, each where `on` has it.
+fn numbered<'a>(points: &'a [ModelPoint], on: &'a [Vec2]) -> impl Iterator<Item = (SlotParam, Vec2)> + 'a {
+    let places = points.iter().zip(on).enumerate();
+    places.filter(|(_, (point, _))| on_model(point)).map(|(k, (_, p))| (SlotParam::Point(k), *p))
 }
 
 /// Where a flat pattern dimension's extension lines start from: for an end on a bend line, the
@@ -831,6 +851,18 @@ fn pieces(
             let reach = [for_end(a, a_ref, &reach[0]), for_end(b, b_ref, &reach[1])];
             Some(vec![Piece { reach, ..linear(a, b, coords, offset, place, text()) }])
         }
+        // A centre annotation's own stroke reaches along the extension line, where it runs square to
+        // the measurement direction, so each extension line stays in line with the measured point and
+        // starts a gap past its outer end.
+        (DimensionKind::Centres { direction, .. }, &[a, b]) => {
+            let coords = LineCoords::forward(*direction, b - a)?;
+            let square = |&(r0, r1): &(Vec2, Vec2)| {
+                let len = r0.dist(r1);
+                len > EPS && coords.along(r1 - r0).abs() <= 1e-5 * len
+            };
+            let reach = [reach[0].iter().copied().find(square), reach[1].iter().copied().find(square)];
+            Some(vec![Piece { reach, ..linear(a, b, coords, offset, place, text()) }])
+        }
         // A flat's bend line is reached past the flat's outline ([`flat_reach`]).
         (DimensionKind::FlatDistance { direction, .. }, &[a, b]) => {
             let coords = LineCoords::forward(*direction, b - a)?;
@@ -843,6 +875,12 @@ fn pieces(
             Some(vec![Piece { reach, ..linear(a, b, coords, offset, place, text()) }])
         }
         (DimensionKind::Angle { other_side, .. }, &[a0, a1, b0, b1]) => Some(vec![angular([a0, a1], [b0, b1], *other_side, offset, place, text())?]),
+        (DimensionKind::CentreAngle { a, b, other_side, .. }, &[a0, a1, b0, b1]) if at_pitch_centre(a, b) => {
+            Some(vec![at_centre([a0, a1], [b0, b1], *other_side, offset, place, text())?])
+        }
+        (DimensionKind::CentreAngle { other_side, .. }, &[a0, a1, b0, b1]) => {
+            Some(vec![angular([a0, a1], [b0, b1], *other_side, offset, place, text())?])
+        }
         // As an angle's, between its silhouettes running out from the apex, whatever its size: the
         // larger side when they are more than a right angle apart.
         (DimensionKind::Cone { .. }, &[a0, a1, b0, b1]) => {
@@ -853,9 +891,10 @@ fn pieces(
             let ([a, b], coords) = linear_diameter(centre, start, *way)?;
             Some(vec![linear(a, b, coords, offset, place, text())])
         }
-        (DimensionKind::Radial { diameter, .. } | DimensionKind::FlatRadial { diameter, .. }, &[centre, start, mid, end]) => {
-            Some(vec![radial(centre, [start, mid, end], *diameter, offset, place, text())?])
-        }
+        (
+            DimensionKind::Radial { diameter, .. } | DimensionKind::Pitch { diameter, .. } | DimensionKind::FlatRadial { diameter, .. },
+            &[centre, start, mid, end],
+        ) => Some(vec![radial(centre, [start, mid, end], *diameter, offset, place, text())?]),
         (DimensionKind::Chain { direction, .. }, points) => chain(points, *direction, offset, resolved, edges, set),
         (DimensionKind::Baseline { direction, .. }, points) => baseline(points, *direction, offset, resolved, edges, set, stack_mm_for(cap_mm)),
         // As a circle's or an arc's, on the arc of its contour it reads on.
@@ -986,6 +1025,7 @@ pub(crate) fn dragged_with(
         (
             DimensionKind::Linear { direction, .. }
             | DimensionKind::Length { direction, .. }
+            | DimensionKind::Centres { direction, .. }
             | DimensionKind::FlatDistance { direction, .. }
             | DimensionKind::FlatLength { direction, .. },
             &[a, b],
@@ -1010,7 +1050,7 @@ pub(crate) fn dragged_with(
             Ok((encode_text(&DimFrame::Linear { p0: *first, p1: *last, dir: coords.unit }, p).y, place))
         }
         // Its arc is the offset's size round the vertex, its text towards its place.
-        (DimensionKind::Angle { .. } | DimensionKind::Cone { .. }, &[a0, a1, b0, b1], _) => {
+        (DimensionKind::Angle { .. } | DimensionKind::Cone { .. } | DimensionKind::CentreAngle { .. }, &[a0, a1, b0, b1], _) => {
             let vertex = meet([a0, a1], [b0, b1]).ok_or(NotDragged::NoPlace)?;
             Ok(match drag {
                 Drag::Text(p) => (p.dist(vertex).copysign(offset), TextPlace::At([p.x, p.y])),
@@ -1023,7 +1063,11 @@ pub(crate) fn dragged_with(
         }
         // Its text is the offset past the rim, towards its place.
         (
-            DimensionKind::Radial { .. } | DimensionKind::FlatRadial { .. } | DimensionKind::Sphere { .. } | DimensionKind::Torus { .. },
+            DimensionKind::Radial { .. }
+            | DimensionKind::Pitch { .. }
+            | DimensionKind::FlatRadial { .. }
+            | DimensionKind::Sphere { .. }
+            | DimensionKind::Torus { .. },
             &[centre, start, _, _],
             _,
         ) => Ok(match drag {
@@ -1529,6 +1573,22 @@ fn angular(a: [Vec2; 2], b: [Vec2; 2], other_side: bool, offset: f64, place: &Te
     let towards = at_of(place).and_then(|at| (at - vertex).normalized());
     let at = towards.map_or(DimText::Across(offset.abs()), |u| DimText::At(u * offset.abs()));
     Some(Piece { frame: DimFrame::Angular { vertex, d0, sweep }, at, reach: [None, None], swapped: cross < 0.0, text })
+}
+
+/// The angle at a pitch circle's centre between two of its radii (each from one end to the other):
+/// the side the holes are on, as a cone's, or with `reflex` the rest of the turn round the centre,
+/// from the other hole's ray on.
+fn at_centre(a: [Vec2; 2], b: [Vec2; 2], reflex: bool, offset: f64, place: &TextPlace, text: Text) -> Option<Piece> {
+    let piece = angular(a, b, circle_points::run_apart(a, b), offset, place, text)?;
+    let DimFrame::Angular { vertex, d0, sweep } = piece.frame else { return Some(piece) };
+    if !reflex {
+        return Some(piece);
+    }
+    let ray = |radius: [Vec2; 2]| circle_points::ray_out(vertex, radius);
+    let (from_a, from_b) = (ray(a)?, ray(b)?);
+    // The holes' sweep starts on one ray and ends on the other: the reflex one starts where it ends.
+    let start = if d0.dist(from_a) <= d0.dist(from_b) { from_b } else { from_a };
+    Some(Piece { frame: DimFrame::Angular { vertex, d0: start, sweep: TAU - sweep }, ..piece })
 }
 
 /// A circle's or an arc's radius or diameter, from its centre and the arc's start, middle and end,
