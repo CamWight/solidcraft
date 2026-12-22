@@ -3002,6 +3002,42 @@ fn dimension_tool_measures_between_two_automatic_centre_marks() {
     assert_eq!(added["status"], "ok", "{added}");
 }
 
+/// The Dimension tool's lock says which way the distance between two centre marks runs too (#32740):
+/// Horizontal with the pointer beside the holes, where Auto reads it as vertical, and Rotated at 30
+/// degrees. Pick edge, pressed after the marks are picked, takes the plate's edge for its way and
+/// keeps both marks.
+#[test]
+fn dimension_tools_lock_applies_between_two_centre_marks() {
+    use crate::dim_view::DimensionOrientation;
+    use crate::drawing_workspace::dimension::{picked_centres, set_orientation, set_rotated};
+    let (mut h, top, c) = flat_plate_with_through_holes();
+    h.app.run("drawing.auto_center_mark.set", json!({"view": solidcraft_engine::doc::ids::encode(top), "enabled": true})).unwrap();
+    settle(&mut h);
+    for (lock, text) in [("horizontal", "20.00"), ("rotated", "17.32"), ("along the edge", "20.00")] {
+        assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+        h.frames(4);
+        click_paper(&mut h, (c.x + 2.5) as f32, c.y as f32);
+        click_paper(&mut h, (c.x + 12.5) as f32, c.y as f32);
+        assert_eq!(picked_centres(&h.app).len(), 2, "{lock}: two marks");
+        match lock {
+            "horizontal" => set_orientation(&mut h.app, DimensionOrientation::Horizontal),
+            "rotated" => set_rotated(&mut h.app, "30"),
+            _ => {
+                // Upright, the distance is nothing: only the way taken from the edge gives 20.
+                set_rotated(&mut h.app, "90");
+                h.frames(2);
+                h.step(&json!({"widget": "Pick edge"})).unwrap();
+                h.frames(2);
+                click_paper(&mut h, c.x as f32, (c.y + 20.0) as f32);
+                assert_eq!(picked_centres(&h.app).len(), 2, "both marks are still picked: {:?}", status(&h));
+            }
+        }
+        let before: Vec<u64> = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect();
+        click_paper(&mut h, (c.x + 32.0) as f32, (c.y + 5.0) as f32);
+        assert_eq!(added_dimension(&mut h, &before)["text"], text, "{lock}: {:?}", status(&h));
+    }
+}
+
 /// The Dimension tool picks a pitch circle's radial line through a hole as that hole's radius, over
 /// the hole's rim and the plate's edge, and two radii give the angle at the circle's centre (#32487).
 #[test]
