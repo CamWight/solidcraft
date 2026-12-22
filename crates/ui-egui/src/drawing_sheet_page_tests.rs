@@ -2918,6 +2918,70 @@ fn a_set_measures_from_rims_seen_edge_on() {
     assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["40.00".to_owned()]), "{read}");
 }
 
+/// With the direction lock on Aligned a set measures along the line from its origin to its last point
+/// (#33833), wherever the pointer is: from the plate's corner to the holes 20 and 50 along and 10 up,
+/// 21.57 and 50.99.
+#[test]
+fn the_aligned_lock_measures_a_set_toward_its_last_point() {
+    use crate::drawing_workspace::dimension::set_orientation;
+    for (command, kind) in [("drawing.dimension.ordinate", "ordinate"), ("drawing.dimension.baseline", "baseline")] {
+        let mut h = holes_in_a_row(command);
+        set_orientation(&mut h.app, crate::dim_view::DimensionOrientation::Aligned);
+        for at in [(140.0, 160.0), (110.0, 160.0)] {
+            let before = dimension_ids(&h);
+            for (x, y) in [(118.0, 175.0), (127.0, 180.0), (142.0, 180.0), at] {
+                click_paper(&mut h, x, y);
+            }
+            let read = added_dimension(&mut h, &before);
+            assert_eq!(read["record"]["kind"][kind]["direction"], "aligned", "{read}");
+            assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["21.57".to_owned(), "50.99".into()]), "at {at:?}: {read}");
+        }
+    }
+}
+
+/// Delete takes a placed set away whole, in one undo step (#33833), and Undo brings back the same set:
+/// its points, its place and its numbers.
+#[test]
+fn a_deleted_set_comes_back_whole_on_undo() {
+    let (mut h, set) = placed_set();
+    let (before, steps) = (dimension_ids(&h), h.app.session.undo.len());
+    let inspect = json!({"dimension": solidcraft_engine::doc::ids::encode(set)});
+    let was = h.app.run("drawing.dimension.inspect", inspect.clone()).unwrap();
+    h.step(&json!({"key": "Delete"})).unwrap();
+    h.frames(4);
+    let rest: Vec<u64> = before.iter().copied().filter(|id| *id != set).collect();
+    assert_eq!((dimension_ids(&h), h.app.session.undo.len()), (rest, steps + 1), "the set alone goes, in one undo step");
+    h.step(&json!({"key": "Z", "cmd": true})).unwrap();
+    h.frames(4);
+    assert_eq!((dimension_ids(&h), h.app.session.undo.len()), (before, steps));
+    let again = h.app.run("drawing.dimension.inspect", inspect).unwrap();
+    assert_eq!((&again["record"], &again["status"], &again["members"]), (&was["record"], &was["status"], &was["members"]), "{again}");
+    assert_eq!(member_texts(&again), ["20.00", "50.00"]);
+}
+
+/// A set follows a hole that moves (#33833), and the design saved and opened again has the same set with
+/// the same numbers.
+#[test]
+fn a_set_follows_a_moved_hole_and_reads_the_same_once_reopened() {
+    use solidcraft_engine::doc::{Document, ids::encode};
+    let (mut h, set) = placed_set();
+    h.app.run("select.clear", json!({})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.app.run("timeline.edit", json!({"feature": "H50", "set": {"base": [60, -10, 10]}})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    let inspect = json!({"dimension": encode(set)});
+    let moved = h.app.run("drawing.dimension.inspect", inspect.clone()).unwrap();
+    assert_eq!((moved["status"].as_str(), member_texts(&moved)), (Some("ok"), vec!["20.00".to_owned(), "60.00".into()]), "{moved}");
+
+    let drawing = encode(h.app.session.open_drawing.unwrap());
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    let mut read = solidcraft_engine::Session::new(Document::from_json(&h.app.session.doc.to_json()).unwrap());
+    read.execute("drawing.open", &json!({"drawing": drawing})).unwrap();
+    let again = read.execute("drawing.dimension.inspect", &inspect).unwrap();
+    assert_eq!((&again["record"], &again["status"], member_texts(&again)), (&moved["record"], &moved["status"], member_texts(&moved)), "{again}");
+}
+
 /// Placing a set lays its preview out again only once the pointer moves past the relayout distance
 /// (#33833): twenty moves of a thousandth of a millimetre lay it out no more, one of 10 mm once.
 #[test]
@@ -13121,6 +13185,28 @@ fn center_mark_tool_marks_a_hole_seen_beyond_a_sections_cut() {
     assert_eq!(marks.len(), 1, "one mark: {:?}", status(&h));
     let holes = [1.0, -1.0].map(|y| bush_round_edge(&h, part, [on_circle, y * on_circle, 8.0], 4.5));
     assert!(holes.contains(&marks[0].edge), "it marks the hole's rim: {:?}", marks[0].edge);
+}
+
+/// A set on a section view (#33833) measures what the section draws: two bolt holes seen beyond the cut,
+/// from one's centre to the other's, 31.82 across; and in the section through the axis the flange's
+/// bottom and top rims, seen edge-on, 8 up.
+#[test]
+fn a_set_measures_on_a_section_view() {
+    let (mut h, _) = sectioned_bush_sheet();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    let on_circle = 22.5 * std::f64::consts::FRAC_1_SQRT_2;
+    let rim = |x: f64| ((280.0 + x) as f32, (60.0 + on_circle) as f32);
+    let holes = [rim(-on_circle - 4.5), rim(on_circle + 4.5), (300.0, 97.0)];
+    for (clicks, direction, text) in [(holes, "horizontal", "31.82"), ([(302.0, 125.0), (302.0, 133.0), (238.0, 129.0)], "vertical", "8.00")] {
+        let before = dimension_ids(&h);
+        for (x, y) in clicks {
+            click_paper(&mut h, x, y);
+        }
+        let read = added_dimension(&mut h, &before);
+        assert_eq!(read["record"]["kind"]["ordinate"]["direction"], direction, "{read}");
+        assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec![text.to_owned()]), "{read}");
+    }
 }
 
 /// On a section through the axis, the Balloon tool passes over a bore wall (the bore's outline, not
