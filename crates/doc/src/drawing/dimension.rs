@@ -374,6 +374,10 @@ pub struct Dimension {
     /// What it last read (model millimetres, or radians for an angle), as of the last save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_good: Option<f64>,
+    /// What it read and where, the last time all of it was found: only on a dimension that was lost
+    /// when its drawing was last saved ([`Document::keep_last_seen`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<Arc<LastSeen>>,
     /// The model dimension it shows, when it was brought in from the model: each shows once on the
     /// drawing ([`Drawing::showing`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -391,6 +395,47 @@ pub struct Dimension {
     /// dimension saved before then, so an older drawing draws as it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extension_from_point: bool,
+}
+
+/// What a dimension read, and where, the last time everything it measures was found: what its sheet
+/// draws once it is lost ([`Document::last_reading`]). Its text isn't here: it is worked out from the
+/// numbers, so it follows the drawing's units, decimals and language as any dimension's does, and its
+/// place follows its view.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LastSeen {
+    /// The points it measured, in the design's frame, as [`Resolved::points`] orders them. None for one
+    /// that only its last good value is known of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<[f64; 3]>,
+    /// What it read, in model millimetres or radians, then what each of its members read.
+    pub values: Vec<f64>,
+}
+
+impl LastSeen {
+    /// What `resolved` read: none when it wasn't measured. Its numbers are kept to a millionth of a
+    /// millimetre for a place and a thousandth of that for a reading, far finer than paper shows, so a
+    /// file doesn't grow by digits that say nothing and a sheet draws the same after it is reopened.
+    pub fn of(resolved: &Resolved) -> Option<LastSeen> {
+        let to = |value: f64, parts: f64| (value * parts).round() / parts;
+        let measured = resolved.measured?;
+        Some(LastSeen {
+            points: resolved.points.iter().map(|p| [p.x, p.y, p.z].map(|c| to(c, 1e6))).collect(),
+            values: std::iter::once(measured).chain(resolved.members.iter().map(|m| m.measured)).map(|m| to(m.value, 1e9)).collect(),
+        })
+    }
+
+    /// Refused when a saved dimension can't hold it: a number no design holds, or more of them than any
+    /// kind measures.
+    fn check(&self) -> Result<()> {
+        // An ordinate set's or a chain's points, and the four a line at each end takes.
+        let most = MAX_CHAIN_POINTS.max(MAX_SET_TARGETS + 1);
+        let known = |value: &f64| value.abs() <= MAX_REAL;
+        require(self.points.len() <= most && (1..=most).contains(&self.values.len()), || {
+            format!("what it last read is 1 to {most} numbers at up to {most} points")
+        })?;
+        require(self.points.iter().flatten().chain(&self.values).all(known), || format!("what it last read is within {MAX_REAL} of 0"))
+    }
 }
 
 /// One of the model's own dimensions, by what defines it: ids, so it is still the same one after
@@ -964,6 +1009,7 @@ impl Drawing {
             "its length format rounds to 1/2, 1/4, 1/8, 1/16, 1/32 or 1/64".into()
         })?;
         require(d.last_good.is_none_or(is_last_good), || format!("its last good value is from 0 to {MAX_REAL}"))?;
+        d.last_seen.as_ref().map_or(Ok(()), |seen| seen.check())?;
         let name_fits = |model: &ModelDimension| {
             let name = model.name();
             !name.is_empty() && name.len() <= MAX_MODEL_NAME_BYTES && !name.chars().any(char::is_control)
@@ -1248,6 +1294,10 @@ pub struct Resolved {
     /// an end's centre annotation is drawn along its extension line (`Lookup::centre_reach`): the
     /// extension line then starts past it. Empty for all other dimensions.
     pub reach: [Vec<[Vec3; 2]>; 2],
+    /// For a lost dimension of more than one thing, whether each is lost, in the order its kind names
+    /// them: its two ends, a chain's points, or a set's origin and then its targets. Empty when it isn't
+    /// lost, and where the whole of it is.
+    pub lost_ends: Vec<bool>,
 }
 
 /// One of a chain's members as the model has it now.
@@ -2208,6 +2258,44 @@ impl Document {
         }
     }
 
+    /// Keeps what each dimension of `seen`, by drawing and dimension id, last read and where in its
+    /// record, as a design's file does, when it is lost now, with its number as its last good value; and
+    /// takes that off one found again (`None`). One no longer there is passed over, and one whose numbers
+    /// no record may hold keeps none, so the file still opens. A drawing with nothing new stays shared.
+    pub fn keep_last_seen<'s>(&mut self, seen: impl IntoIterator<Item = ((u64, u64), Option<&'s Arc<LastSeen>>)>) {
+        for ((of, dimension), last) in seen {
+            let Some(drawing) = self.drawings.iter_mut().find(|drawing| drawing.id == of) else { continue };
+            let Some(at) = drawing.dimension_index(dimension) else { continue };
+            let last = last.filter(|last| last.check().is_ok());
+            if drawing.dimensions.get(at).is_none_or(|record| record.last_seen.as_ref() == last) {
+                continue;
+            }
+            if let Some(record) = Arc::make_mut(drawing).dimensions.get_mut(at) {
+                let record = Arc::make_mut(record);
+                record.last_seen = last.cloned();
+                let value = last.and_then(|last| last.values.first()).copied().filter(|value| is_last_good(*value));
+                record.last_good = value.or(record.last_good);
+            }
+        }
+    }
+
+    /// Lost dimension `d` of `drawing` (one of this design's drawings) as it was `seen` last, reading as
+    /// [`Document::resolve_dimensions`] would have read it then, `now` (what that gives now) saying which
+    /// of its ends are lost.
+    pub fn last_reading(&self, drawing: &Drawing, d: &Dimension, now: &Resolved, seen: &LastSeen) -> Resolved {
+        let units = self.drawing_units(drawing);
+        let read = |value: &f64| Measured { value: *value, foreshortened: false };
+        let points: Vec<Vec3> = seen.points.iter().map(|&[x, y, z]| Vec3::new(x, y, z)).collect();
+        let found = seen.values.split_first().map(|(value, members)| Found {
+            members: members.iter().map(read).collect(),
+            label: seen_label(&d.kind, *value, &points),
+            ..Found::new(read(value), points, now.exact)
+        });
+        let format = d.length_format.unwrap_or(drawing.length_format);
+        let shown = shown(d, now.status.clone(), found, units, format, drawing.dimension_number_format(units));
+        Resolved { lost_ends: now.lost_ends.clone(), warnings: Vec::new(), ..shown }
+    }
+
     /// The radius of the circle or arc `edge` names, on `model` (this design's), as the view through
     /// `basis` sees it face on, and whether it was found exactly.
     pub fn radius_on_view(&self, model: &Model, edge: &ModelEdge, basis: &Plane) -> std::result::Result<(f64, bool), Status> {
@@ -2237,7 +2325,9 @@ impl Document {
             .map(|id| {
                 let d = drawing.dimension(*id).ok_or_else(|| DocError::Unknown(format!("dimension {}", ids::encode(*id))))?;
                 let view = drawing.resolve_view(d.view)?;
-                Ok(lookup.resolve(drawing, d, &view, units, d.length_format.unwrap_or(drawing.length_format), number))
+                let read = lookup.resolve(drawing, d, &view, units, d.length_format.unwrap_or(drawing.length_format), number);
+                let lost_ends = if read.status.is_lost() { lookup.lost_ends(drawing, d, &view) } else { Vec::new() };
+                Ok(Resolved { lost_ends, ..read })
             })
             .collect()
     }
@@ -2734,25 +2824,52 @@ impl<'a> Lookup<'a> {
             }
             Err(status) => (status, None),
         };
-        let measured = found.as_ref().map(|f| f.measured);
-        let label = found.as_ref().and_then(|f| f.label.or_else(|| label_of(&d.kind)));
-        let length = |m: Measured| profiled_label(LabelKind::Length, m.value, units, d.decimals, format, number);
-        let number = measured.zip(label).map(|(m, kind)| profiled_label(kind, m.value, units, d.decimals, format, number));
-        let (members, points, reach, exact) = found.map_or_else(Default::default, |f| (f.members, f.points, f.reach, f.exact));
-        let (text, tolerance, warnings) = resolve_display(d, measured, label, number.as_deref(), units, format);
-        Resolved {
-            status,
-            text: text.map(|text| in_role(d.role, text)),
-            number,
-            label,
-            tolerance,
-            warnings,
-            members: members.into_iter().map(|m| Member { measured: m, text: length(m) }).collect(),
-            exact,
-            points,
-            reach,
-            measured,
+        shown(d, status, found, units, format, number)
+    }
+
+    /// [`Resolved::lost_ends`] of `d`, a lost dimension of `drawing` on `view`: each thing it measures
+    /// looked for as [`Lookup::measure`] looks for it, past the first one lost. Empty when none of them
+    /// alone is what it lost, or it measures only one thing.
+    fn lost_ends(&mut self, drawing: &Drawing, d: &Dimension, view: &ResolvedView) -> Vec<bool> {
+        fn lost<T>(found: std::result::Result<T, Status>) -> bool {
+            found.is_err_and(|status| status.is_lost())
         }
+        let basis = &view.basis;
+        let section = section_plane(view);
+        let section = section.as_ref();
+        let ends: Vec<bool> = match &d.kind {
+            DimensionKind::Linear { a, b, direction, .. } => {
+                let along = along_view(basis, *direction);
+                [a, b].map(|end| lost(self.point(end, Some(basis), section, along))).to_vec()
+            }
+            DimensionKind::Angle { a, b, .. } => [a, b].map(|end| lost(self.arm(end, basis))).to_vec(),
+            DimensionKind::Centres { a, b, .. } => [a, b].map(|end| lost(self.centre_end(drawing, end, basis))).to_vec(),
+            DimensionKind::CentreAngle { a, b, .. } => [a, b].map(|end| lost(self.angle_line(drawing, end, basis))).to_vec(),
+            DimensionKind::Chain { points, direction } => {
+                let along = along_view(basis, *direction);
+                points.iter().map(|end| lost(self.set_point(drawing, end, basis, section, along))).collect()
+            }
+            DimensionKind::Baseline { origin, targets, direction } | DimensionKind::Ordinate { origin, targets, direction } => {
+                let along = along_view(basis, *direction);
+                std::iter::once(origin).chain(targets).map(|end| lost(self.set_point(drawing, end, basis, section, along))).collect()
+            }
+            DimensionKind::Silhouettes { a, b, .. } => [&a.face, &b.face].map(|face| lost(self.on_cylinder(face))).to_vec(),
+            DimensionKind::Faces { a, b, .. } => [a, b].map(|face| lost(self.bound(face))).to_vec(),
+            DimensionKind::FlatDistance { body, a, b, .. } => match self.flat(body) {
+                Ok(flat) => [a, b].map(|end| lost(flat.find(end))).to_vec(),
+                Err(_) => Vec::new(),
+            },
+            DimensionKind::Length { .. }
+            | DimensionKind::Radial { .. }
+            | DimensionKind::Pitch { .. }
+            | DimensionKind::Cylinder { .. }
+            | DimensionKind::Sphere { .. }
+            | DimensionKind::Torus { .. }
+            | DimensionKind::Cone { .. }
+            | DimensionKind::FlatLength { .. }
+            | DimensionKind::FlatRadial { .. } => Vec::new(),
+        };
+        if ends.contains(&true) { ends } else { Vec::new() }
     }
 
     /// `d` of `drawing` found and measured on `view`, a flat pattern view when it draws a body's flat, else the
@@ -4189,6 +4306,39 @@ fn ray_on(
         pieces.push((start, length, class == PointClass::OnBoundary));
     }
     Ok(longest_run(&pieces, false).map(|(start, length)| (start, start + length)))
+}
+
+/// `d` standing at `status` with what it `found`, if anything, as it reads in `units`: its number, its
+/// members' and the text it shows. The one rule for a dimension read now and one read as it last was
+/// ([`Document::last_reading`]).
+fn shown(d: &Dimension, status: Status, found: Option<Found>, units: &str, format: LengthFormat, number: NumberFormat) -> Resolved {
+    let measured = found.as_ref().map(|f| f.measured);
+    let label = found.as_ref().and_then(|f| f.label.or_else(|| label_of(&d.kind)));
+    let length = |m: Measured| profiled_label(LabelKind::Length, m.value, units, d.decimals, format, number);
+    let number = measured.zip(label).map(|(m, kind)| profiled_label(kind, m.value, units, d.decimals, format, number));
+    let (members, points, reach, exact) = found.map_or_else(Default::default, |f| (f.members, f.points, f.reach, f.exact));
+    let (text, tolerance, warnings) = resolve_display(d, measured, label, number.as_deref(), units, format);
+    Resolved {
+        status,
+        text: text.map(|text| in_role(d.role, text)),
+        number,
+        label,
+        tolerance,
+        warnings,
+        members: members.into_iter().map(|m| Member { measured: m, text: length(m) }).collect(),
+        exact,
+        points,
+        reach,
+        lost_ends: Vec::new(),
+        measured,
+    }
+}
+
+/// What the number `value` a dimension of `kind` read at `points` was, where its kind doesn't say: a
+/// sphere read whole says its diameter, twice as far as its contour is from its centre.
+fn seen_label(kind: &DimensionKind, value: f64, points: &[Vec3]) -> Option<LabelKind> {
+    let (DimensionKind::Sphere { .. }, [centre, on, ..]) = (kind, points) else { return None };
+    Some(if value > 1.5 * centre.dist(*on) { LabelKind::SphericalDiameter } else { LabelKind::SphericalRadius })
 }
 
 /// What a dimension of `kind` reads, where the kind says: `None` for a chain, which shows its

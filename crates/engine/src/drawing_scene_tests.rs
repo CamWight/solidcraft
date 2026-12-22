@@ -3998,7 +3998,7 @@ fn delete_hole(s: &mut Session, drawing: &str) {
     run(s, "drawing.open", json!({"drawing": drawing}));
 }
 
-/// A dimension whose view isn't drawn isn't drawn and says so. A lost one has no lines, is listed,
+/// A dimension whose view isn't drawn isn't drawn and says so. A lost one is drawn as one, is listed,
 /// and leaves the sheet drawn; undo finds it again, the same bytes. A model edit that moves what it
 /// measures moves its lines.
 #[test]
@@ -4029,8 +4029,8 @@ fn a_lost_dimension_leaves_the_sheet_drawn_and_is_listed() {
     delete_hole(&mut s, &drawing);
     let lost = settled(&mut s, sheet);
     let state = lost.dimensions.iter().find(|d| d.dimension == id).unwrap();
-    assert!(!state.drawn && matches!(state.status, solidcraft_doc::drawing::dimension::Status::Lost(..)), "{state:?}");
-    assert!(lost.scene.groups.iter().all(|g| g.object != id));
+    assert!(state.drawn && matches!(state.status, solidcraft_doc::drawing::dimension::Status::Lost(..)), "{state:?}");
+    assert_eq!(group_of(&lost.scene, id).kind, ObjectKind::Lost);
     assert!(lost.scene.groups.iter().any(|g| g.object == front), "the sheet is still drawn");
     assert_eq!(bytes(&lost.scene), bytes(&built(&s, sheet).scene));
 
@@ -4079,6 +4079,7 @@ fn a_dimension_past_the_scenes_limits_is_left_out_and_says_why() {
         tip_mm: None,
         layout: Default::default(),
         neighbours: Vec::new(),
+        seen: None,
     };
     let too_many = dimension(1, vec![stroke(Vec2::X); MAX_RECORDS + 1]);
     let off_paper = dimension(2, vec![stroke(Vec2::new(1e9, 0.0))]);
@@ -4152,6 +4153,7 @@ fn a_perforated_plate_sheet_fits_all_its_diameter_dimensions() {
                 tolerance: None,
                 role: Default::default(),
                 last_good: None,
+                last_seen: None,
                 from_model: None,
                 first_end: None,
                 second_end: None,
@@ -4173,6 +4175,7 @@ fn a_perforated_plate_sheet_fits_all_its_diameter_dimensions() {
                 exact: true,
                 points: vec![at(0.0), at(0.5), at(-0.5), at(0.5)],
                 reach: [Vec::new(), Vec::new()],
+                lost_ends: Vec::new(),
             };
             let paper = crate::drawing_dimension_paper::paper_group(
                 &dimension,
@@ -4200,6 +4203,7 @@ fn a_perforated_plate_sheet_fits_all_its_diameter_dimensions() {
                 pending: paper.pending,
                 layout: paper.layout,
                 neighbours: vec![],
+                seen: None,
                 tip_mm: None,
             }
         })
@@ -4262,6 +4266,7 @@ fn dimensions_share_one_font_table_and_one_left_out_adds_nothing() {
             tip_mm: None,
             layout: Default::default(),
             neighbours: Vec::new(),
+            seen: None,
         }
     };
     let glyphs = |one: &DrawnDimension| one.fonts[0].glyphs.len();
@@ -4354,7 +4359,7 @@ fn replies_list_the_dimensions_and_an_export_reports_a_lost_one() {
     let (mut s, sheet, _, _, drawing) = holed();
     delete_hole(&mut s, &drawing);
     let exported = run(&mut s, "drawing.export", json!({"sheet": ids::encode(sheet)}));
-    assert_eq!((&exported["dimensions"][0]["drawn"], &exported["dimensions"][0]["status"]), (&json!(false), &json!("lost")), "{exported}");
+    assert_eq!((&exported["dimensions"][0]["drawn"], &exported["dimensions"][0]["status"]), (&json!(true), &json!("lost")), "{exported}");
     assert!(exported["svg"].as_str().is_some_and(|svg| svg.contains("<svg")), "still written");
 }
 

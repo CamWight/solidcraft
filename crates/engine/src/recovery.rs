@@ -588,7 +588,7 @@ struct SavedSource {
     /// [`Session::drawing_files`], kept in `<id>.drawings` beside the entry.
     drawing_files: DrawingFiles,
     visibility: crate::Visibility,
-    dimension_values: crate::DimensionValues,
+    dimension_values: crate::drawing_lost::DimensionValues,
     path: Option<String>,
     linked_bodies: bool,
     form: Option<FormRevision>,

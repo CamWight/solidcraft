@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "PERDIDA",
   "policy.set_by_organization": "Definido pela sua organização",
   "prefs.anti_aliasing_amd_dx12": "A suavização de serrilhado usa 1× porque a verificação de inicialização não desenhou nada com multiamostragem e passou com 1×. Você pode escolher outra configuração acima; reinicie para aplicá-la se a verificação passar.",
   "prefs.appearance.colour": "Cor",

@@ -44,6 +44,7 @@ pub const SHARED: &[(&str, &str)] = &[
     ("en", SHARED_ENGLISH),
     ("en-GB", include_str!("../locales/en-GB.json")),
     ("es", include_str!("../locales/es.json")),
+    ("eu", include_str!("../locales/eu.json")),
     ("fi", include_str!("../locales/fi.json")),
     ("fr", include_str!("../locales/fr.json")),
     ("gl", include_str!("../locales/gl.json")),
@@ -79,6 +80,22 @@ pub const SHARED: &[(&str, &str)] = &[
 /// have no messages in that language.
 pub fn shared_catalogue(language: &str) -> Option<&'static str> {
     SHARED.iter().find(|(id, _)| *id == language).map(|(_, json)| *json)
+}
+
+/// The shared message `id` in the language of the BCP 47 `tag`, in reading order: for a word a design
+/// prints in its own language, whatever the window's is and with no catalogue installed (a drawing
+/// exported by the command line reads as the window's). By the tag's own catalogue (`pt-BR`), a Chinese
+/// one's script, its base language (`de-AT` → `de`), then English. `None` for an id English lacks.
+pub fn shared_text(tag: &str, id: &str) -> Option<&'static str> {
+    /// Each of [`SHARED`], read when it is first asked for: a sheet with hundreds lost asks as often.
+    static READ: [OnceLock<Messages>; SHARED.len()] = [const { OnceLock::new() }; SHARED.len()];
+    let tag = normalize_legacy_id(tag.trim()).replace('_', "-");
+    let text = |language: &str| {
+        let ((_, json), read) = SHARED.iter().zip(&READ).find(|((own, _), _)| own.eq_ignore_ascii_case(language))?;
+        read.get_or_init(|| serde_json::from_str(json).unwrap_or_default()).get(id).map(String::as_str)
+    };
+    let base = tag.split('-').next().unwrap_or(&tag);
+    text(chinese_id(&tag).unwrap_or(&tag)).or_else(|| text(base)).or_else(|| text(ENGLISH_ID))
 }
 
 /// The shared messages for `language` merged into `messages`, which keeps its own text for an id
@@ -385,6 +402,12 @@ fn match_system_tags_for(tags: &[String], web: bool) -> &'static str {
 /// `zh-TW`; any other region, or none, `zh`). macOS lists its languages with a script
 /// (`zh-Hant-TW`), which no catalog matches exactly, and the base `zh` is Simplified.
 fn chinese_catalog(tag: &str) -> Option<&'static str> {
+    let id = chinese_id(tag)?;
+    locales().iter().find(|catalog| catalog.id == id).map(|catalog| catalog.id)
+}
+
+/// The id a Chinese tag's catalog has, installed or not ([`chinese_catalog`]).
+fn chinese_id(tag: &str) -> Option<&'static str> {
     let mut parts = tag.split('-');
     if !parts.next().is_some_and(|base| base.eq_ignore_ascii_case("zh")) {
         return None;
@@ -394,8 +417,7 @@ fn chinese_catalog(tag: &str) -> Option<&'static str> {
         Some(script) => script.eq_ignore_ascii_case("Hant"),
         None => rest.iter().any(|part| ["TW", "HK", "MO"].iter().any(|region| part.eq_ignore_ascii_case(region))),
     };
-    let id = if traditional { "zh-TW" } else { "zh" };
-    locales().iter().find(|catalog| catalog.id == id).map(|catalog| catalog.id)
+    Some(if traditional { "zh-TW" } else { "zh" })
 }
 
 /// The catalog id the system asks for, read once per process after [`install`]: the OS locale on
@@ -971,6 +993,27 @@ mod tests {
         }
         assert_eq!(shared_catalogue("en"), Some(SHARED_ENGLISH));
         assert_eq!(shared_catalogue("xx"), None);
+    }
+
+    /// The word a sheet writes under what lost its reference is in every shared catalogue, one line
+    /// of its own words (British English spells it as English does, so it has none). A drawing's tag
+    /// finds it by its own catalogue, its script or its base language, else reads English.
+    #[test]
+    fn every_shared_catalogue_has_the_word_for_a_lost_reference() {
+        const LOST: &str = "drawing.lost";
+        let word = |tag: &str| shared_text(tag, LOST).unwrap();
+        for (id, json) in SHARED {
+            let own = serde_json::from_str::<Messages>(json).unwrap().remove(LOST);
+            assert_eq!(own.is_none(), *id == "en-GB", "{id}");
+            assert!(!word(id).trim().is_empty() && !word(id).contains(['\n', '{']), "{id}: {}", word(id));
+            assert!(own.as_deref().is_none_or(|own| own == word(id)) && (id.starts_with("en") || word(id) != "LOST"), "{id}: {}", word(id));
+        }
+        for (tag, id) in
+            [("de-AT", "de"), ("PT_br", "pt-BR"), ("zh-Hant-HK", "zh-TW"), ("zh-CN", "zh"), ("iw", "he"), ("en-US", "en"), ("xx", "en"), ("", "en")]
+        {
+            assert_eq!(word(tag), word(id), "{tag}");
+        }
+        assert_eq!(shared_text("de", "drawing.no_such_word"), None);
     }
 
     /// Merging keeps the host's own text for an id both have, and names it.

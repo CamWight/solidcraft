@@ -1,5 +1,6 @@
 {
   "document.link_check_incomplete": "La comprobación de vínculos de {name} ha llegado a su límite. No se ha encontrado ningún ciclo en los vínculos comprobados. Puedes seguir usando el diseño.",
+  "drawing.lost": "PERDIDA",
   "policy.set_by_organization": "Definido por tu organización",
   "prefs.anti_aliasing_amd_dx12": "El antialiasing usa 1× porque la comprobación de inicio no dibujó nada con multisampling y pasó en 1×. Puedes elegir otro ajuste arriba; reinicia para aplicarlo si la comprobación pasa.",
   "prefs.appearance.colour": "Color",

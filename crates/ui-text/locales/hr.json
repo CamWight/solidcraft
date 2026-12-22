@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "IZGUBLJENO",
   "prefs.anti_aliasing_amd_dx12": "Zaglađivanje rubova koristi 1× jer početna provjera nije ništa iscrtala s višestrukim uzorkovanjem, a prošla je s 1×. Iznad možete odabrati drugu postavku; ponovno pokrenite program kako biste je primijenili ako provjera prođe.",
   "prefs.appearance.colour": "Boja",
   "prefs.bodies_folders": "Mape tijela",

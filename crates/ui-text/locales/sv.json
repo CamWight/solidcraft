@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "FÖRLORAD",
   "prefs.anti_aliasing_amd_dx12": "Kantutjämning använder 1× eftersom startkontrollen inte ritade något med multisampling men klarades med 1×. Du kan välja en annan inställning ovan; starta om för att tillämpa den om kontrollen klaras.",
   "prefs.appearance.colour": "Färg",
   "prefs.bodies_folders": "Kroppsmappar",

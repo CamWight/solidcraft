@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "PERDIDA",
   "prefs.anti_aliasing_amd_dx12": "O anti-aliasing usa 1× porque a verificação de arranque não desenhou nada com multisampling e passou com 1×. Pode escolher outra definição acima; reinicie para a aplicar se a verificação passar.",
   "prefs.appearance.colour": "Cor",
   "prefs.bottom": "Em baixo",

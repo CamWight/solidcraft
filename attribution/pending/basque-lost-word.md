@@ -1,0 +1,1 @@
+| crates/ui-text/locales/eu.json | SolidCraft contributors | Original Basque word for a drawing annotation that lost its reference; not yet reviewed by a Basque speaker with CAD vocabulary; no commercial CAD text used | MIT OR Apache-2.0 |

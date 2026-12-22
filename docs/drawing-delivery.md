@@ -576,7 +576,7 @@ contract][w23a], built by `examples/acceptance/drawing_m2.json`.
 | 1. Made | Exports Sheet 1 as SVG and as PNG at 150 dpi | The SVG is 420 × 297 mm and the PNG 2481 × 1754 pixels. Each dimension's text in the engine equals its text on the sheet: 100.00, 80.00 and Ø10.00 |
 | 2. Deferred | `drawing.set {updates: deferred}`, then `drawing.update` | Both files have the same bytes as the automatic drawing's |
 | 3. Driving size | `width` 80 → 100 with the drawing closed (case 85) | Held: `drawing.status` says held with 3 waiting, and the files keep their bytes. The export lists 3 views and 3 dimensions out of date. The engine reads 100.00 and the sheet still shows 80.00. Updated: the views are 50 × 50, 50 × 10 and 10 × 50 mm, and the sheet shows 100.00 |
-| 4. Lost reference | `timeline.delete Bore1` (case 87), then an update | `Bore1`'s dimension is lost with its last value 10 and drawn nowhere. The sheet still exports, and the export lists the dimension as lost and not drawn |
+| 4. Lost reference | `timeline.delete Bore1` (case 87), then an update | `Bore1`'s dimension is lost and drawn where it was, with its last value 10 struck out and LOST under it. The sheet still exports, and the export lists the dimension as lost |
 | 5. Repair | A new `Bore3` Ø10 where `Bore1` was, then `drawing.dimension.repair` to its rim | The new hole doesn't take the dimension. The repair is one undo step, and the dimension reads Ø10.00 in the engine and on the sheet again |
 | 6. Undo and redo | `edit.undo`, then `edit.redo`, of the repair | The files have the bytes from before the repair, then from after it |
 | 7. Save and reopen | `file.save`, then `doc.open` and `drawing.open` in a new session | The drawing is held with 3 waiting: its setting is saved, its last update isn't. Updated, the files and texts are those of step 6 |
@@ -605,9 +605,9 @@ pinning that commit, as the 4 November checkpoint does.
 1. A deferred drawing that is opened again waits for an update, even when it
    was current when saved. Saving the sheet's last update with the drawing
    would let it open as it was ([#3890][storage]).
-2. A lost dimension draws nothing on the sheet, wherever its text was placed.
-   Only the export's reply lists it, so a reader of the paper can't see that
-   it is lost. A lost note keeps its text on the sheet.
+2. Fixed by [#36966](https://github.com/tangency-labs/solidcraft/pull/36966): a lost dimension drew
+   nothing on the sheet. It is now drawn where it was last seen, dashed, with its
+   last value struck out and LOST under it.
 
 ### M3: first industrial part-and-assembly release
 

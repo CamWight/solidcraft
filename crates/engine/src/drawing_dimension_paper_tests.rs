@@ -35,6 +35,7 @@ fn dimension(kind: DimensionKind, offset_mm: f64, text: TextPlace) -> Dimension 
         tolerance: None,
         role: Default::default(),
         last_good: None,
+        last_seen: None,
         from_model: None,
         extension_from_point: false,
     }
@@ -79,6 +80,7 @@ fn read(points: &[[f64; 2]], text: &str) -> Resolved {
         // Front view: x along X and y along Z.
         points: points.iter().map(|[x, y]| Vec3::new(*x, 0.0, *y)).collect(),
         reach: [Vec::new(), Vec::new()],
+        lost_ends: Vec::new(),
     }
 }
 
@@ -1790,6 +1792,180 @@ fn a_cylinder_is_dimensioned_across_its_silhouettes() {
     let faces = DimensionKind::Faces { a: face(), b: face(), direction: LinearDirection::Aligned };
     let tips = parts(&drawn(faces, 10.0, &two, "8.00", "1:1")).1;
     assert!(close((tips[0].y - tips[1].y).abs(), 8.0), "{tips:?}");
+}
+
+/// `dimension` lost with its ends `ends` lost (all of it when empty), last read at `points` as `text`, on
+/// paper at 1:1 with letters `height` high in `language`.
+fn lost_as(dimension: &Dimension, points: &[[f64; 2]], text: &str, ends: &[bool], height: f64, language: &str) -> Option<OnPaper> {
+    let mut resolved = read(points, text);
+    (resolved.status, resolved.lost_ends) = (Status::Lost("gone".into(), Vec::new()), ends.to_vec());
+    let member = |text: &str| Member { measured: Measured { value: 1.0, foreshortened: false }, text: text.into() };
+    resolved.members = points.iter().skip(1).map(|_| member("1.00")).collect();
+    let lettering = PaperFonts::new("", language, true);
+    let ends = [EndStyle::default(); 2];
+    let (group, shape) = (LineGroup::DEFAULT, ViewShape::default());
+    paper_group(dimension, &resolved, &view_at("1:1"), 0.0, None, group, ends, TextDirection::Aligned, &lettering, shape, height)
+}
+
+/// A group's solid strokes `width` wide, each by its ends.
+fn solid_strokes(group: &Group, width: f64) -> Vec<(Vec2, Vec2)> {
+    let of = |item: &Item| match item {
+        Item::Stroke { path, width_mm, pattern: None, .. } if close(*width_mm, width) => Some((path[0].start(), path[path.len() - 1].end())),
+        _ => None,
+    };
+    group.items.iter().filter_map(of).collect()
+}
+
+/// Where the crosses of a lost group stand: the middle of each pair of strokes, both of which cross there.
+fn crosses(group: &Group) -> Vec<Vec2> {
+    let strokes = solid_strokes(group, LineKind::Visible.width_mm(LineGroup::DEFAULT));
+    let at = |(a, b): (Vec2, Vec2)| (a + b) * 0.5;
+    strokes
+        .chunks(2)
+        .map(|pair| {
+            assert!(pair.len() == 2 && at(pair[0]).dist(at(pair[1])) < 1e-9, "{pair:?}");
+            at(pair[0])
+        })
+        .collect()
+}
+
+/// Every kind of dimension that is lost keeps its place on paper, all of it in one group of what is lost:
+/// its lines dashed as a lost line is, no arrowhead or other mark at their ends, a line through each of its
+/// numbers, and the word once (#36966).
+#[test]
+fn a_lost_dimension_of_any_kind_is_dashed_struck_and_ends_in_nothing() {
+    let across = [[0.0, 0.0], [40.0, 0.0]];
+    let round = [[0.0, 0.0], [6.0, 0.0], [-6.0, 0.0], [6.0, 0.0]];
+    let corner_of = [[0.0, 0.0], [30.0, 0.0], [0.0, 0.0], [20.0, 20.0]];
+    let sides = [[0.0, 5.0], [40.0, 5.0], [0.0, -5.0], [40.0, -5.0]];
+    let set = [[0.0, 0.0], [30.0, 15.0], [70.0, 15.0]];
+    let direction = LinearDirection::Horizontal;
+    let kinds: [(DimensionKind, &[[f64; 2]], usize); 9] = [
+        (length(LinearDirection::Aligned), &across, 1),
+        (DimensionKind::Angle { a: arm(), b: arm(), reading: Reading::Projected, other_side: false }, &corner_of, 1),
+        (DimensionKind::Radial { edge: edge(), diameter: false, linear: None }, &round, 1),
+        (DimensionKind::Radial { edge: edge(), diameter: true, linear: None }, &round, 1),
+        (DimensionKind::Cylinder { face: face() }, &sides, 1),
+        (DimensionKind::Faces { a: face(), b: face(), direction: LinearDirection::Aligned }, &sides, 1),
+        (DimensionKind::Chain { points: Vec::new(), direction }, &set, 2),
+        (DimensionKind::Baseline { origin: corner(), targets: Vec::new(), direction }, &set, 2),
+        (DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction }, &set, 3),
+    ];
+    let dashes = LineKind::Lost.dashes_mm(LineGroup::DEFAULT).unwrap().to_vec();
+    for (kind, points, numbers) in kinds {
+        let d = dimension(kind.clone(), 10.0, TextPlace::Centred);
+        let group = lost_as(&d, points, "40.00", &[], TEXT_MM, "en").unwrap_or_else(|| panic!("{kind:?} isn't drawn")).group;
+        assert_eq!((group.object, group.kind), (7, ObjectKind::Lost), "{kind:?}");
+        assert!(!group.items.iter().any(|item| matches!(item, Item::Fill { .. })), "{kind:?}: an arrowhead");
+        let thin = |item: &&Item| matches!(item, Item::Stroke { width_mm, .. } if close(*width_mm, 0.25));
+        let dashed = |item: &Item| matches!(item, Item::Stroke { pattern: Some(p), .. } if p.lengths_mm == dashes);
+        assert!(group.items.iter().filter(thin).count() > 0 && group.items.iter().filter(thin).all(dashed), "{kind:?}: a solid line");
+        assert_eq!(solid_strokes(&group, 0.18 * TEXT_MM).len(), numbers, "{kind:?}: its struck numbers");
+        assert_eq!(runs(&group).iter().filter(|run| run.text == "LOST").count(), 1, "{kind:?}: the word");
+        assert!(!crosses(&group).is_empty(), "{kind:?}: no cross");
+    }
+    // Its lines run to where they ran, whatever they ended in.
+    let d = dimension(length(LinearDirection::Horizontal), 10.0, TextPlace::Centred);
+    let (found, gone) = (laid(&d, &read(&across, "40.00"), &view_at("1:1")).unwrap(), lost_as(&d, &across, "40.00", &[], TEXT_MM, "en").unwrap());
+    assert_eq!(gone.layout.arrows, found.layout.arrows);
+}
+
+/// Only the end that is lost has a cross, whichever it is; both have one when both are. An angle's is on
+/// the middle of its lost line, and a circle's where its arrow met the rim.
+#[test]
+fn a_cross_stands_at_the_lost_end_and_not_at_the_one_still_found() {
+    let frame = view_at("1:1");
+    let on = |[x, y]: [f64; 2]| frame.to_paper(Vec3::new(x, 0.0, y));
+    let linear = DimensionKind::Linear { a: corner(), b: corner(), direction: LinearDirection::Horizontal, reading: Reading::Projected };
+    let angle = DimensionKind::Angle { a: arm(), b: arm(), reading: Reading::Projected, other_side: false };
+    let chain = DimensionKind::Chain { points: Vec::new(), direction: LinearDirection::Horizontal };
+    let ends = [[0.0, 0.0], [40.0, 0.0]];
+    let arms = [[0.0, 0.0], [30.0, 0.0], [0.0, 0.0], [20.0, 20.0]];
+    let along = [[0.0, 0.0], [30.0, 15.0], [70.0, 15.0]];
+    let cases: [(&DimensionKind, &[[f64; 2]], &[bool], Vec<[f64; 2]>); 7] = [
+        (&linear, &ends, &[true, false], vec![ends[0]]),
+        (&linear, &ends, &[false, true], vec![ends[1]]),
+        (&linear, &ends, &[true, true], ends.to_vec()),
+        (&linear, &ends, &[], ends.to_vec()),
+        (&angle, &arms, &[true, false], vec![[15.0, 0.0]]),
+        (&angle, &arms, &[false, true], vec![[10.0, 10.0]]),
+        (&chain, &along, &[false, true, false], vec![along[1]]),
+    ];
+    for (kind, points, lost, at) in cases {
+        let group = lost_as(&dimension(kind.clone(), 10.0, TextPlace::Centred), points, "40.00", lost, TEXT_MM, "en").unwrap().group;
+        let (got, want) = (crosses(&group), at.into_iter().map(on).collect::<Vec<_>>());
+        let same = got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| a.dist(*b) < 1e-9);
+        assert!(same, "{kind:?} {lost:?}: {got:?} for {want:?}");
+    }
+    let radius = DimensionKind::Radial { edge: edge(), diameter: false, linear: None };
+    let rim = [[0.0, 0.0], [20.0, 0.0], [-20.0, 0.0], [20.0, 0.0]];
+    let on_rim = lost_as(&dimension(radius, 10.0, TextPlace::Centred), &rim, "R20.00", &[], TEXT_MM, "en").unwrap();
+    let at = crosses(&on_rim.group);
+    assert!(at.len() == 1 && at[0].dist(on_rim.layout.arrows[0].0) < 1e-9 && close(at[0].dist(on([0.0, 0.0])), 20.0), "{at:?}");
+}
+
+/// At every height a text may have, a lost number has one line through its middle, thicker than its pen and
+/// past it on both sides; LOST stands under it, clear of that line and centred with it, in one box, and in
+/// the drawing's own language (#36966).
+#[test]
+fn a_lost_number_is_struck_out_over_the_word_at_every_text_height() {
+    let d = dimension(length(LinearDirection::Horizontal), 20.0, TextPlace::Centred);
+    let metrics = TextMetrics::new(&font_data(None).unwrap(), &TextStyle::default()).unwrap();
+    for height in [1.8, 2.5, 3.5, 7.0] {
+        let on = lost_as(&d, &[[0.0, 0.0], [80.0, 0.0]], "80.00", &[], height, "en").unwrap();
+        let [(from, to)] = solid_strokes(&on.group, 0.18 * height)[..] else { panic!("{height}: one strike") };
+        let texts = runs(&on.group);
+        let [number, word] = ["80.00", "LOST"].map(|text| *texts.iter().find(|run| run.text == text).unwrap());
+        let wide = metrics.line_width("80.00", height).unwrap();
+        assert!((to.x - from.x - wide - height).abs() < 1e-6, "{height}: half a letter past the number on both sides");
+        assert!(from.x < number.origin.x && to.x > number.origin.x + wide, "{height}");
+        let up = from.y - number.origin.y;
+        assert!(close(from.y, to.y) && up > 0.3 * height && up < 0.7 * height, "{height}: {up} up the letters");
+        assert!(word.origin.y + height < number.origin.y - 0.1 * height, "{height}: the word is on a line of its own");
+        let [box_] = on.layout.text_boxes[..] else { panic!("{height}: one box") };
+        let middle = (box_[0] + box_[2]) * 0.5;
+        assert!(close(middle.x, (from.x + to.x) * 0.5), "{height}: the number's middle is the text's");
+        let word_middle = word.origin.x + metrics.line_width("LOST", height).unwrap() * 0.5;
+        assert!((word_middle - middle.x).abs() < 0.1 * height, "{height}: and the word's: {word_middle} for {}", middle.x);
+        let (low, high) = (box_.iter().map(|p| p.y).fold(f64::INFINITY, f64::min), box_.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max));
+        assert!(word.origin.y > low - 1e-9 && number.origin.y + height < high + 1e-9, "{height}: both in it");
+    }
+    for language in ["de", "ar", "ja"] {
+        let on = lost_as(&d, &[[0.0, 0.0], [80.0, 0.0]], "80.00", &[], TEXT_MM, language).unwrap();
+        let word = solidcraft_ui_text::shared_text(language, "drawing.lost").unwrap();
+        let said: String = runs(&on.group).iter().map(|run| run.text.as_str()).collect();
+        assert!(word != "LOST" && said.contains(word), "{language}: {said} without {word}");
+    }
+}
+
+/// A lost baseline set says so once, over the topmost of its numbers, at the closest its lines stand, on
+/// either side of the part: the word is over every other number.
+#[test]
+fn a_lost_sets_word_is_clear_of_its_other_numbers() {
+    let kind = DimensionKind::Baseline { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal };
+    for offset in [10.0, -10.0] {
+        let points = [[0.0, 0.0], [30.0, 0.0], [40.0, 0.0], [50.0, 0.0]];
+        let on = lost_as(&dimension(kind.clone(), offset, TextPlace::Centred), &points, "", &[], TEXT_MM, "en").unwrap();
+        let texts = runs(&on.group);
+        let word = texts.iter().find(|run| run.text == "LOST").unwrap();
+        let over = texts.iter().filter(|run| run.text != "LOST" && run.origin.y > word.origin.y).count();
+        let under = texts.iter().filter(|run| run.text != "LOST" && run.origin.y + TEXT_MM < word.origin.y).count();
+        assert_eq!((over, under), (1, 2), "{offset}: {texts:?}");
+    }
+}
+
+/// One lost before its file kept a last place draws its last number where it was put by hand, struck, with
+/// the word and one cross beside it, and no lines; one never placed has nowhere to go.
+#[test]
+fn a_lost_dimension_with_no_last_place_draws_its_number_where_it_was_put() {
+    let kind = length(LinearDirection::Horizontal);
+    let group = lost_as(&dimension(kind.clone(), 10.0, TextPlace::At([25.0, 40.0])), &[], "80.00", &[], TEXT_MM, "en").unwrap().group;
+    assert!(!group.items.iter().any(|item| matches!(item, Item::Stroke { pattern: Some(_), .. } | Item::Fill { .. })), "no lines");
+    assert_eq!(runs(&group).iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), ["80.00", "LOST"]);
+    let [(from, to)] = solid_strokes(&group, 0.18 * TEXT_MM)[..] else { panic!("one strike") };
+    let at = crosses(&group);
+    assert!(close((from.x + to.x) * 0.5, 25.0) && at.len() == 1 && close(at[0].y, 40.0) && at[0].x < from.x, "{at:?}");
+    assert!(lost_as(&dimension(kind, 10.0, TextPlace::Centred), &[], "80.00", &[], TEXT_MM, "en").is_none());
 }
 
 /// What isn't found has no lines; a kind with the wrong number of points never lays out.

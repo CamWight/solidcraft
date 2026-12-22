@@ -27,6 +27,7 @@ mod crash_symbols;
 pub mod drawing_balloon_paper;
 pub mod drawing_dimension_paper;
 pub mod drawing_hardware_callout;
+mod drawing_lost;
 pub mod drawing_note_paper;
 pub mod drawing_picture;
 pub mod drawing_pictures;
@@ -2038,10 +2039,10 @@ pub struct Session {
     /// ([`usage`]): the app's own design only, like [`Session::crash_journal`].
     #[cfg(feature = "usage-stats")]
     pub count_usage: bool,
-    /// The last value each drawing dimension read this session, by drawing and dimension: what a
-    /// dimension that can't be measured now last measured. Only the file's copy of the document
-    /// keeps it ([`as_saved`]): a read is no change to undo or to ask about saving.
-    pub(crate) dimension_values: DimensionValues,
+    /// What each drawing dimension last read this session, by drawing and dimension: what a dimension
+    /// that can't be measured now last measured, and where a lost one stood. Only the file's copy of
+    /// the document keeps it ([`as_saved`]): a read is no change to undo or to ask about saving.
+    pub(crate) dimension_values: drawing_lost::DimensionValues,
     /// Live-model evaluations after this session's initialization; never serialized.
     pub(crate) evaluations: usize,
     /// Body-name pinning passes that walked the features (`pin_body_names`), for tests.
@@ -8533,9 +8534,6 @@ pub(crate) enum Unsolvable {
     Keep,
 }
 
-/// What each drawing dimension last read, by drawing and dimension.
-pub(crate) type DimensionValues = std::collections::BTreeMap<(u64, u64), f64>;
-
 /// A design as its file holds it: `doc` with what is hidden in it and what its dimensions last read.
 /// `live` with what a computation that began at `start` and ended at `ran` hid (in `ran`, not
 /// in `start`) or showed (in `start`, not in `ran`). Sets keep this linear in the lists' length.
@@ -8592,7 +8590,11 @@ fn rebase_hidden<T: Eq + std::hash::Hash + Clone>(step: &mut Vec<T>, live: &[T],
     *step = rebased;
 }
 
-pub(crate) fn as_saved<'a>(doc: &'a Document, visibility: &Visibility, dimension_values: &DimensionValues) -> std::borrow::Cow<'a, Document> {
+pub(crate) fn as_saved<'a>(
+    doc: &'a Document,
+    visibility: &Visibility,
+    dimension_values: &drawing_lost::DimensionValues,
+) -> std::borrow::Cow<'a, Document> {
     if visibility.is_empty() && dimension_values.is_empty() {
         return std::borrow::Cow::Borrowed(doc);
     }
@@ -8600,7 +8602,8 @@ pub(crate) fn as_saved<'a>(doc: &'a Document, visibility: &Visibility, dimension
     if !visibility.is_empty() {
         copy.visibility = visibility.clone();
     }
-    copy.keep_last_good(dimension_values);
+    copy.keep_last_good(dimension_values.read());
+    copy.keep_last_seen(dimension_values.lost());
     std::borrow::Cow::Owned(copy)
 }
 

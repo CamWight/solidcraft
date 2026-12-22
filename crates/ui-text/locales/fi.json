@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "KADOTETTU",
   "policy.set_by_organization": "Organisaatiosi asettama",
   "prefs.anti_aliasing_amd_dx12": "Reunanpehmennys käyttää tasoa 1×, koska käynnistystarkistus ei piirtänyt mitään moninäytteistyksellä ja onnistui tasolla 1×. Voit valita toisen asetuksen yllä; käynnistä uudelleen ottaaksesi sen käyttöön, jos tarkistus onnistuu.",
   "prefs.appearance.colour": "Väri",

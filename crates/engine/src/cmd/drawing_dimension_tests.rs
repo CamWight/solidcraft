@@ -4111,11 +4111,64 @@ fn same_box(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
     a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-6)
 }
 
+/// The bore's two dimensions of [`plate_with_five`] once Bore1 is deleted, drawn, saved and drawn in the
+/// file opened again: at the place and with the number they had, crossed at the bore alone. The file keeps
+/// that for those two only, and it is there although no sheet was drawn between the delete and the save
+/// (#36966). Suppressed instead, they aren't lost and draw nothing.
+#[test]
+fn a_lost_dimensions_last_place_is_saved_and_no_others() {
+    let (mut s, _, five) = plate_with_five();
+    let id = s.drawing("test").unwrap().id;
+    in_the_model(&mut s, "timeline.suppress", json!({"feature": "Bore1", "suppressed": true}));
+    assert!([&five[0], &five[4]].iter().all(|added| lines_of(&sheet_now(&s), added).is_none()), "suppressed isn't lost");
+    in_the_model(&mut s, "timeline.suppress", json!({"feature": "Bore1", "suppressed": false}));
+
+    in_the_model(&mut s, "timeline.delete", json!({"feature": "Bore1"}));
+    let mut opened = reopened(&mut s, id, "lost.solidcraft");
+    let kept = |d: &solidcraft_doc::drawing::Drawing| -> Vec<bool> {
+        five.iter().map(|added| d.dimension(ids::decode(added["dimension"].as_str().unwrap()).unwrap()).unwrap().last_seen.is_some()).collect()
+    };
+    assert_eq!(kept(opened.drawing("test").unwrap()), [true, false, false, false, true], "only a lost one's last place is saved");
+    assert_eq!(kept(s.drawing("test").unwrap()), [false; 5], "and only in the file");
+
+    let (here, there) = (sheet_now(&s), sheet_now(&opened));
+    let texts = |group: &Value| -> String {
+        group["items"].as_array().unwrap().iter().filter(|item| item["kind"] == "text").map(|item| item["text"].as_str().unwrap()).collect()
+    };
+    for (added, text) in [(&five[0], "Ø10.00LOST"), (&five[4], "50.00LOST")] {
+        let (here, there) = (lines_of(&here, added), lines_of(&there, added));
+        assert!(same_lines(&here, &there), "opened again, drawn the same: {here:?} {there:?}");
+        assert_eq!(texts(there.as_ref().unwrap()), text);
+    }
+    // Two solid strokes a cross, and one through the number.
+    let solid = |group: Value| {
+        group["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "stroke" && i.get("pattern").is_none_or(Value::is_null)).count()
+    };
+    assert_eq!(solid(lines_of(&there, &five[4]).unwrap()), 3, "Bore2, still found, has no cross");
+    // Saved again unread, it keeps what its file has.
+    let again = reopened(&mut opened, id, "lost-again.solidcraft");
+    assert_eq!(kept(again.drawing("test").unwrap()), [true, false, false, false, true]);
+}
+
+/// A drawing with nothing lost is saved byte for byte as it was before a sheet drawn could be remembered,
+/// and drawing its sheet changes neither the design nor its undo steps (#36966).
+#[test]
+fn a_drawing_with_nothing_lost_saves_the_same_bytes() {
+    let (mut s, _, _) = plate_with_five();
+    let bytes = solidcraft_io::write_design(&s.design()).unwrap();
+    let (doc, steps) = (s.doc.clone(), s.undo.len());
+    run(&mut s, "drawing.export", json!({"sheet": "Sheet 1"}));
+    crate::drawing_scene::see_what_is_lost(&mut s);
+    assert!(Arc::ptr_eq(&s.doc, &doc) && s.undo.len() == steps, "drawing a sheet changes nothing");
+    assert!(solidcraft_io::write_design(&s.design()).unwrap() == bytes, "nothing lost: the file is as it was");
+    assert!(s.design().drawings.iter().all(|d| !d.to_json().unwrap().contains("last_seen")));
+}
+
 /// The plate's sheet as the model has it (#8288 E2E-01 to E2E-04 on paper; no text yet): its top
 /// view at 1:2 round (150, 180), 50 x 40, with all five dimensions drawn, the width's arrowheads 40
 /// apart, the length's 50 and the centres' 25. Bore1 at Ø12 redraws the view and Bore1's dimension,
-/// and the others stay where they were. Bore1 deleted leaves out its two dimensions, which
-/// `drawing.scene` and `drawing.status` say are lost, keeps the other three where they were and
+/// and the others stay where they were. Bore1 deleted draws its two dimensions as lost, which
+/// `drawing.scene` and `drawing.status` say they are, keeps the other three where they were and
 /// still exports. Each undo draws the sheet again as it was, every point within 1e-9 mm, and exports
 /// the same SVG. The length at 120 widens the view to 60 round the same place and the length's
 /// arrowheads to 60, and a save and reopen draws the same sheet.
@@ -4156,8 +4209,8 @@ fn the_plates_sheet_draws_what_the_model_has_and_the_same_after_undo() {
     let lost = sheet_now(&s);
     for added in [&five[0], &five[4]] {
         let state = state_of(&lost, added);
-        assert!(!state.drawn && matches!(state.status, Status::Lost(..)), "{state:?}");
-        assert_eq!(lines_of(&lost, added), None, "a lost dimension draws nothing");
+        assert!(state.drawn && matches!(state.status, Status::Lost(..)), "{state:?}");
+        assert_eq!(lines_of(&lost, added).unwrap()["kind"], "lost", "a lost dimension is drawn as one");
     }
     for added in &five[1..4] {
         assert!(state_of(&lost, added).drawn, "{:?}", state_of(&lost, added));
@@ -4169,7 +4222,7 @@ fn the_plates_sheet_draws_what_the_model_has_and_the_same_after_undo() {
         |added: &Value| status["dimensions"].as_array().unwrap().iter().find(|d| d["dimension"] == added["dimension"]).map(|d| d["status"].clone());
     let words: Vec<Option<Value>> = five.iter().map(word).collect();
     assert_eq!(words, ["lost", "ok", "ok", "ok", "lost"].map(|w| Some(json!(w))).to_vec(), "{status}");
-    assert_ne!(svg(&mut s), base_svg, "the sheet with Bore1 lost still exports, without it");
+    assert_ne!(svg(&mut s), base_svg, "the sheet with Bore1 lost still exports, and says so");
     in_the_model(&mut s, "edit.undo", json!({}));
     as_it_was(&mut s, "Bore1's delete undone");
 

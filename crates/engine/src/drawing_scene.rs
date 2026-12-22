@@ -88,7 +88,7 @@ use solidcraft_doc::bom::{Tree, Unlisted};
 use solidcraft_doc::drawing::balloon::{Balloon, RowRead, balloon_rows};
 use solidcraft_doc::drawing::centre_mark::{CentreBreaks, CentreStyle};
 use solidcraft_doc::drawing::cutting_line::CuttingLine;
-use solidcraft_doc::drawing::dimension::{self, Dimension, DimensionKind};
+use solidcraft_doc::drawing::dimension::{self, Dimension, DimensionKind, LastSeen, TextPlace};
 use solidcraft_doc::drawing::flat_ref::{FlatFeatures, FlatKind, FlatRef, FlatShape};
 use solidcraft_doc::drawing::note::{Anchor, Note};
 use solidcraft_doc::drawing::symbol::{PlacedSymbol, Symbol};
@@ -317,8 +317,8 @@ pub struct DimensionState {
     pub view: u64,
     /// Where it stands with the model.
     pub status: dimension::Status,
-    /// Whether its lines are in the scene. A dimension that isn't found again has none, and neither
-    /// has one whose view isn't drawn.
+    /// Whether its lines are in the scene. A lost one's are where it was last seen; one that is
+    /// suppressed or can't be measured, or whose view isn't drawn, has none.
     pub drawn: bool,
     /// Why not, when its status doesn't say.
     pub why: Option<String>,
@@ -1705,8 +1705,8 @@ fn record_built(s: &mut Session, d: &Drawing, recorded: Vec<RecordedView>) {
     }
     catch_up(s, d, recorded.iter().map(|view| view.id), &state);
     let (lettering, revision) = (Lettering::of(s, d), s.revision);
-    let cache = &mut s.drawing_scenes;
     for RecordedView { id, view, drawn, shows, marks, records, lines } in recorded {
+        let cache = &mut s.drawing_scenes;
         let centre_key = ViewCentreKey::of(d, id);
         if !cache.fresh(id, &state, &view) {
             cache.serial = cache.serial.wrapping_add(1);
@@ -1721,9 +1721,10 @@ fn record_built(s: &mut Session, d: &Drawing, recorded: Vec<RecordedView>) {
         }
         let Some(view_serial) = cache.views.get(&id).map(|e| e.serial) else { continue };
         cache.serial = cache.serial.wrapping_add(1);
-        cache.keep_dimensions(records, lines, &state, view_serial, &lettering, revision, d);
+        remember(s, d, &records, &lines, revision);
+        s.drawing_scenes.keep_dimensions(records, lines, &state, view_serial, &lettering, revision, d);
     }
-    cache.keep_within(SHEET_KEPT_BYTES);
+    s.drawing_scenes.keep_within(SHEET_KEPT_BYTES);
 }
 
 /// Sheet `sheet` of `d`, the drawing open, as a command reads it: drawn at once ([`build`]), or for a
@@ -1998,6 +1999,9 @@ struct DrawnDimension {
     /// The other views' boxes an ordinate set was laid out to keep off ([`ViewShape::neighbours`]): when
     /// they move or change, it is laid out again. None for anything else.
     neighbours: Vec<Aabb2>,
+    /// A dimension's last place: the one it was read at now, or a lost one's it is drawn at
+    /// ([`remember`]). None for one neither measured nor lost with a place, and for anything else.
+    seen: Option<Arc<LastSeen>>,
 }
 
 /// The dimension lines of each of `drawn` that is a dimension, by its id, as laid out in its view's
@@ -2764,13 +2768,17 @@ fn draw_dimensions<'a>(
     let notes: Vec<&Arc<Note>> = wanted.iter().filter_map(|a| if let Annotation::Note(n, _) = a { Some(n) } else { None }).collect();
     let balloons: Vec<&Arc<Balloon>> = wanted.iter().filter_map(|a| if let Annotation::Balloon(b) = a { Some(b) } else { None }).collect();
     let on: Vec<(u64, u64)> = records.iter().map(|record| (record.id, record.view)).collect();
-    let read = read_with(s, sessions.as_deref_mut(), d, &on, solidcraft_doc::Document::resolve_dimensions);
+    // Each read once, with the last place of a lost one, so nothing looks for it while it stays lost.
+    let read = read_with(s, sessions.as_deref_mut(), d, &on, |doc, model, d, ids| {
+        let now = doc.resolve_dimensions(model, d, ids)?;
+        Ok(ids.iter().zip(now).map(|(id, now)| as_last_seen(s, doc, d, *id, now)).collect())
+    });
     let lettering = PaperFonts::new(&d.font, &d.language, wait);
     let text_direction = crate::drawing_dimension_paper::TextDirection::of(d);
     let mut noted = drawn_notes(s, sessions.as_deref_mut(), d, &notes, &frame, &lettering).into_iter();
     let mut ballooned = drawn_balloons(s, sessions, d, &balloons, &frame, &lettering).into_iter();
     let one = |at: usize, record: &Arc<Dimension>| match read.as_ref().map(|all| all.get(at)) {
-        Ok(Some(resolved)) => {
+        Ok(Some((resolved, seen))) => {
             // On a view that draws none of the model's edges, only one that measures its flat has a place to draw.
             let flat = record.kind.flat_body().is_some();
             let placed = flat || !d.view(record.view).is_some_and(|view| crate::drawing_view::no_model_edges(view).is_some());
@@ -2805,6 +2813,7 @@ fn draw_dimensions<'a>(
                 tip_mm: None,
                 layout,
                 neighbours: neighbours.clone(),
+                seen: seen.clone(),
             };
             match paper {
                 Some(paper) => drawn(Some(Arc::new(paper.group)), paper.fonts, paper.why, paper.pending, paper.layout),
@@ -2830,6 +2839,7 @@ fn draw_dimensions<'a>(
                 tip_mm: None,
                 layout: Default::default(),
                 neighbours: Vec::new(),
+                seen: None,
             }
         }
     };
@@ -2846,6 +2856,64 @@ fn draw_dimensions<'a>(
         }
     }
     lines
+}
+
+/// Dimension `id` of `d`, read `now` in `doc`, as a sheet draws it, with the last place it has to
+/// [`remember`]: a lost one as it was last seen ([`solidcraft_doc::Document::last_reading`]). One lost
+/// before anything kept its place has its last number alone, drawn where its text was put by hand.
+fn as_last_seen(
+    s: &Session,
+    doc: &solidcraft_doc::Document,
+    d: &Drawing,
+    id: u64,
+    now: dimension::Resolved,
+) -> (dimension::Resolved, Option<Arc<LastSeen>>) {
+    let Some(record) = d.dimension(id).filter(|_| now.status.is_lost()) else {
+        let seen = LastSeen::of(&now).map(Arc::new);
+        return (now, seen);
+    };
+    if let Some(seen) = s.dimension_values.last_seen(d.id, record) {
+        return (doc.last_reading(d, record, &now, &seen), Some(seen));
+    }
+    let number = s.dimension_values.get(&(d.id, id)).copied().or(record.last_good).filter(|_| matches!(record.text, TextPlace::At(_)));
+    let alone = number.map(|value| doc.last_reading(d, record, &now, &LastSeen { points: Vec::new(), values: vec![value] }));
+    (alone.unwrap_or(now), None)
+}
+
+/// Keeps for this session where each dimension of `records` stood as `drawn` read it at `revision`, so one
+/// that loses its reference later has a last place. Only a file saved while it is lost keeps it
+/// ([`crate::as_saved`]): a drawing drawn is no change to it.
+fn remember(s: &mut Session, d: &Drawing, records: &[Annotation], drawn: &[DrawnDimension], revision: u64) {
+    for (record, drawn) in records.iter().zip(drawn) {
+        if let Annotation::Dimension(record) = record {
+            s.dimension_values.saw((d.id, record.id), &record.kind, drawn.status.is_lost(), drawn.seen.clone(), revision);
+        }
+    }
+}
+
+/// Reads again, before a file is saved, each dimension this session has seen but not since its last
+/// change: one the model lost since its sheet was drawn is saved with its last place. Not on a view whose
+/// copy evaluates the design ([`Choice::evaluates`]), which a save doesn't wait for, nor from a model
+/// that isn't up to date.
+pub(crate) fn see_what_is_lost(s: &mut Session) {
+    let revision = s.revision;
+    if s.model.is_stale() {
+        return;
+    }
+    for (of, ids) in s.dimension_values.behind(revision) {
+        let Some(d) = s.doc.drawing(of).cloned() else { continue };
+        let read = {
+            let mut sessions = ViewSessions::new(s);
+            let placed = |view: u64| d.resolve_view(view).is_ok_and(|view| !sessions.choice(&view).evaluates());
+            let on: Vec<(u64, u64)> =
+                ids.iter().filter_map(|id| d.dimension(*id)).map(|r| (r.id, r.view)).filter(|(_, view)| placed(*view)).collect();
+            let read = sessions.read_on(&d, &on, solidcraft_doc::Document::resolve_dimensions).unwrap_or_default();
+            on.into_iter().map(|(id, _)| id).zip(read).collect::<Vec<_>>()
+        };
+        for (id, now) in read {
+            s.dimension_values.saw_now(&d, id, &now, revision);
+        }
+    }
 }
 
 /// Whether `record` is laid out to keep off the other views on its sheet: an ordinate set.
@@ -2899,6 +2967,7 @@ fn drawn_notes(
             tip_mm: None,
             layout: Default::default(),
             neighbours: Vec::new(),
+            seen: None,
         };
         // A leader on a view that draws none of the model's edges has no place to end.
         if note.paths().next().is_some() && d.view(view).and_then(crate::drawing_view::no_model_edges).is_some() {
@@ -2969,6 +3038,7 @@ fn drawn_balloons(
             tip_mm: None,
             layout: Default::default(),
             neighbours: Vec::new(),
+            seen: None,
         };
         // Its leader ends on the model, which a view that draws none of its edges has no place for.
         if d.view(view).and_then(crate::drawing_view::no_model_edges).is_some() {
@@ -6074,6 +6144,7 @@ fn finish_view(s: &mut Session, done: ViewDone) -> bool {
         return false;
     };
     let centre_key = ViewCentreKey::of(&drawing, ticket.view);
+    remember(s, &drawing, &dimensions, &lines, ticket.revision);
     let cache = &mut s.drawing_scenes;
     if shown.is_some() {
         cache.shown = shown;
@@ -6144,6 +6215,7 @@ fn step_dimensions(s: &mut Session, d: &Drawing, on: &[(u64, DrawnView, Vec2)], 
     let centre_strokes = entry.map_or_else(Vec::new, |e| marks::centre_strokes(&e.marks));
     let shape = |_| entry.map_or_else(ViewShape::default, |e| e.drawn.shape(&near, &centre_strokes));
     let lines = draw_dimensions(s, Some(&mut ViewSessions::new(s)), d, &these, |_| frame, shape, false);
+    remember(s, d, &these, &lines, revision);
     let cache = &mut s.drawing_scenes;
     cache.serial = cache.serial.wrapping_add(1);
     cache.keep_dimensions(these, lines, state, view_serial, &lettering, revision, d);

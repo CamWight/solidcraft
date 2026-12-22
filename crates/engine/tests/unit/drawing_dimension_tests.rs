@@ -169,6 +169,7 @@ impl Fixture {
             tolerance: None,
             role: Default::default(),
             last_good: None,
+            last_seen: None,
             from_model: None,
             text_height: None,
             text_direction: None,

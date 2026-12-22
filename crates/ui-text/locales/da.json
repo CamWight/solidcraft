@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "TABT",
   "prefs.anti_aliasing_amd_dx12": "Kantudjævning bruger 1×, fordi startkontrollen ikke tegnede noget med multisampling og bestod ved 1×. Du kan vælge en anden indstilling ovenfor. Genstart for at anvende den, hvis kontrollen består.",
   "prefs.appearance.colour": "Farve",
   "prefs.bodies_folders": "Emnemapper",

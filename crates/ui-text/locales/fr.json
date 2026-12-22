@@ -1,5 +1,6 @@
 {
   "document.link_check_incomplete": "La vérification des liens pour {name} a atteint sa limite. Aucun cycle n'a été trouvé dans les liens vérifiés. Vous pouvez continuer à utiliser la conception.",
+  "drawing.lost": "PERDUE",
   "policy.set_by_organization": "Défini par votre organisation",
   "prefs.anti_aliasing_amd_dx12": "L'anticrénelage est à 1× car la vérification au démarrage n'a rien dessiné avec le multiéchantillonnage et a réussi à 1×. Vous pouvez choisir un autre réglage ci-dessus ; redémarrez pour l'appliquer si la vérification réussit.",
   "prefs.appearance.colour": "Couleur",

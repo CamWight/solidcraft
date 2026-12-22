@@ -2114,23 +2114,23 @@ fn the_milestone_plate_runs_the_m2_checkpoint_by_commands_alone() {
     assert!(sized_as(drawn, WIDE_VIEWS), "{drawn:?}");
     assert_eq!(read_and_shown(&mut s, &dimensions), (wide.clone(), wide.clone()));
 
-    // A referenced hole deleted: lost, with its last value, drawn nowhere, and the sheet still exports.
+    // A referenced hole deleted: lost, drawn where it was with its last value and the word that says so.
     in_the_model(&mut s, "timeline.delete", json!({"feature": "Bore1"}));
     let (without, waiting) = updated(&mut s);
-    assert!(waiting == 0 && without != wider, "the sheet without Bore1");
+    assert!(waiting == 0 && without != wider, "the sheet with Bore1 lost");
     let lost = run(&mut s, "drawing.dimension.inspect", json!({"dimension": dimensions[2]}));
     assert!(lost["status"] == "lost" && lost["last_good"].as_f64().is_some_and(|v| (v - 10.0).abs() < 1e-9), "{lost}");
-    let gone = texts([Some("100.00"), Some("100.00"), None]);
-    assert_eq!(read_and_shown(&mut s, &dimensions), (gone.clone(), gone.clone()));
+    let gone = (texts([Some("100.00"), Some("100.00"), None]), texts([Some("100.00"), Some("100.00"), Some("Ø10.00LOST")]));
+    assert_eq!(read_and_shown(&mut s, &dimensions), gone);
     let listed = run(&mut s, CMD, json!({"sheet": "Sheet 1"}))["dimensions"].clone();
     let bore1 = listed.as_array().unwrap().iter().find(|d| d["dimension"] == dimensions[2]).unwrap();
-    assert_eq!((&bore1["status"], &bore1["drawn"]), (&json!("lost"), &json!(false)), "{listed}");
+    assert_eq!((&bore1["status"], &bore1["drawn"]), (&json!("lost"), &json!(true)), "{listed}");
 
     // A new bore where Bore1 was doesn't take its dimension; a repair to it on purpose does.
     let bore3 = json!({"name": "Bore3", "position": [20, 20, 20], "direction": [0, 0, -1], "diameter": 10, "type": "simple"});
     in_the_model(&mut s, "solid.hole", bore3);
     let (unrepaired, _) = updated(&mut s);
-    assert_eq!(read_and_shown(&mut s, &dimensions), (gone.clone(), gone));
+    assert_eq!(read_and_shown(&mut s, &dimensions), gone);
     let steps = s.undo.len();
     let pick = json!({"dimension": dimensions[2], "slot": "edge", "pick": {"edge": [25, 20, 20]}});
     let repaired = run(&mut s, "drawing.dimension.repair", pick);

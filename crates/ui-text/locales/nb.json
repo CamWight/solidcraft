@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "TAPT",
   "prefs.anti_aliasing_amd_dx12": "Kantutjevning bruker 1× fordi oppstartskontrollen ikke tegnet noe med multisampling og besto med 1×. Du kan velge en annen innstilling ovenfor. Start på nytt for å ta den i bruk hvis kontrollen består.",
   "prefs.appearance.colour": "Farge",
   "prefs.bodies_folders": "Kroppsmapper",

@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "ELVESZETT",
   "prefs.anti_aliasing_amd_dx12": "Az élsimítás 1×-es beállítást használ, mert az indítási ellenőrzés többmintás mintavétellel semmit sem rajzolt, 1×-esnél viszont sikeres volt. Fent másik beállítást is választhat; ha az ellenőrzés sikeres, az alkalmazáshoz indítsa újra a programot.",
   "prefs.appearance.colour": "Szín",
   "prefs.bodies_folders": "Testmappák",

@@ -36,6 +36,7 @@ carry into a worker thread.
 | `SHARED_ENGLISH` | The English shared catalogue (`locales/en.json`) as JSON, for a shared crate's tests of the ids it names |
 | `SHARED` | Every shared catalogue as `(language id, JSON)`, sorted by language id, one per file of `locales/` |
 | `shared_catalogue(language)` | One language's shared catalogue as JSON, or `None` |
+| `shared_text(tag, id)` | One shared message in the language of a BCP 47 tag, else in English, with nothing installed: a word a drawing prints in its own language |
 | `merge_shared(language, messages)` | Merge that language's shared messages into a host's own, keeping the host's text for an id both have; returns those ids |
 | `bidi::visual`, `bidi::visual_template`, `bidi::has_rtl`, `bidi::screen_order` | Right-to-left text in the order a left-to-right layout draws correctly |
 

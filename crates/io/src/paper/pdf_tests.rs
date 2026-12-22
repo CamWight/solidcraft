@@ -396,6 +396,31 @@ fn each_kind_of_line_is_stroked_in_its_colour() {
     assert!(colours(Lines::Black).is_empty());
 }
 
+/// The line through a lost dimension's number is in the PDF as it is in the SVG and the DXF: solid, in its
+/// own width and place, among the dashed lines round it (#36966).
+#[test]
+fn a_lost_numbers_strike_is_in_every_file() {
+    let line = |y: f64, width: f64, pattern| stroke(vec![Seg2::Line { a: p(10.0, y), b: p(100.0, y) }], false, width, pattern);
+    let dashed = Some(Dashes { lengths_mm: vec![4.5, 1.5], phase_mm: 0.0 });
+    let items = vec![line(20.0, 0.25, dashed), line(50.0, 0.63, None)];
+    let sheet = Scene::new(p(210.0, 297.0), vec![Group { object: 1, kind: ObjectKind::Lost, items }]);
+    let prepared = sheet.prepare().unwrap();
+    for lines in [Lines::Kinds(SheetLines::LIGHT), Lines::Black] {
+        let ops = ops(&content(&paper_pdf_pages_with(&[sheet.prepare().unwrap()], &NONE, lines, None).unwrap().0));
+        let at = ops.iter().position(|(op, n)| op == "m" && n[..] == [10.0, 50.0]).expect("the strike starts");
+        assert_eq!((ops[at + 1].0.as_str(), &ops[at + 1].1[..]), ("l", &[100.0, 50.0][..]), "and runs its length");
+        assert_eq!(ops[at + 2].0, "S", "and is stroked");
+        let last = |wanted: &str| ops[..at].iter().rfind(|(op, _)| op == wanted).map(|(_, n)| n.clone());
+        assert_eq!(last("w"), Some(vec![0.63]));
+        assert_eq!(last("d"), Some(vec![0.0]), "solid after the dashes");
+        let svg = crate::paper::paper_svg_on(&prepared, None, lines, &solidcraft_geom::paper::NoPictures, 254.0).unwrap().0;
+        assert!(String::from_utf8(svg).unwrap().contains(r#"stroke-width="0.63""#));
+    }
+    let (dxf, _) = crate::paper::paper_dxf(&prepared, &|_| 0.5).unwrap();
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    assert_eq!(lines.windows(2).filter(|pair| *pair == ["8", "LOST"]).count(), 1, "one line on the solid layer");
+}
+
 /// A note's words are filled in the text colour as real text too, not only as outlines: the fill
 /// colour is set before the text is (#18989). With `Lines::Black` no colour is set.
 #[test]

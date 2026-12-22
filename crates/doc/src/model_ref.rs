@@ -338,6 +338,13 @@ impl Status {
     pub(crate) fn lost(why: impl Into<String>) -> Status {
         Status::Lost(why.into(), Vec::new())
     }
+
+    /// Whether what it names is gone: the one rule for what a sheet marks as having lost its
+    /// reference. A suppressed or failed feature gives it back, and an ambiguous or an unmeasurable
+    /// one is still there, so none of those is lost.
+    pub fn is_lost(&self) -> bool {
+        matches!(self, Status::Lost(..))
+    }
 }
 
 /// One of the things an ambiguous name finds, or a lead a lost one lists.
