@@ -180,6 +180,9 @@ pub struct AutoMarks {
     pub kinds: Option<super::auto_marks::AutoKinds>,
 }
 
+/// Why a dimension that a break can't lay out yet is refused on a broken view.
+const NOT_ON_A_BROKEN_VIEW: &str = "not supported yet: a radial, sphere, cone, chain, baseline or ordinate dimension on a broken view";
+
 /// The most bytes a view's name has, as a sheet's name has.
 pub const MAX_VIEW_NAME_BYTES: usize = super::MAX_NAME_BYTES;
 
@@ -677,6 +680,12 @@ impl ResolvedView {
         let Plane { origin, x, y } = self.basis;
         Plane { origin, x: x * cos - y * sin, y: x * sin + y * cos }
     }
+
+    /// Whether model point `point` is where the view draws: within a detail's region of its parent, and
+    /// anywhere on any other view.
+    pub fn in_region(&self, point: Vec3) -> bool {
+        self.detail.is_none_or(|region| region.contains(self.basis.to_local(point)))
+    }
 }
 
 /// The sine and cosine of a view's turn of `degrees`: exact at the quarter turns, so a view turned
@@ -1139,11 +1148,18 @@ impl Drawing {
                     | DimensionKind::Cylinder { .. }
             )
         });
-        require(mapped, || "not supported yet: a radial, sphere, cone, chain, baseline or ordinate dimension on a broken view".into())?;
+        require(mapped, || NOT_ON_A_BROKEN_VIEW.into())?;
         let mut contents = self.with_contents(broken);
         contents.views.clear();
         contents.dimensions.clear();
         require(contents.is_empty(), || "not supported yet: annotations or sketches on a broken view, other than linear and angle dimensions".into())
+    }
+
+    /// Whether an ordinate or baseline set can be placed on view `view`: not on a broken one, as
+    /// [`Self::check_broken_view_contents`] refuses it once placed, in the same words. The tools ask it
+    /// before the first point is picked.
+    pub fn check_set_view(&self, view: u64) -> Result<()> {
+        require(self.view(view).is_none_or(|view| view.breaks.is_none()), || NOT_ON_A_BROKEN_VIEW.into())
     }
 
     /// Whether a view can be made from view `parent`, the one rule a new view, a saved one and a

@@ -45,6 +45,7 @@ fn schemas_and_the_key_check_agree() {
             "line_through_mm",
             "linear",
             "offset_mm",
+            "origin",
             "other_side",
             "override_text",
             "reading",

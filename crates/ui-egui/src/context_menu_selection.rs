@@ -104,6 +104,11 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
                 crate::drawing_sheet_page::reattach_end(app, object, end);
             }
         }
+        "ui.drawingAddPoints" => {
+            if let Some(set) = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
+                crate::drawing_workspace::dimension_set::start_adding(app, set);
+            }
+        }
         "ui.drawingRenameView" => {
             if let Some(view) = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
                 crate::drawing_workspace::rename_view(app, view);

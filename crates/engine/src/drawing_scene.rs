@@ -874,8 +874,19 @@ pub fn has_pickable_lines(s: &Session, view: u64) -> bool {
     })
 }
 
-/// [`line_at`], drawing the sheet's views out of date first when `draw`, else leaving them out.
-fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool) -> Result<Option<LineHit>> {
+/// Whether `point_mm` on sheet `sheet` is on any line a view draws there, within `band_mm`: one of the
+/// model's ([`line_at`]) or one no pick names, such as a section's cut outline or a flat pattern's
+/// line. A tool that places something by a click on empty paper asks it first (#33833). The sheet's
+/// views out of date are drawn first, as for [`line_at`].
+pub fn on_view_line(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64) -> Result<bool> {
+    let Some((view, centre)) = view_under(s, sheet, point_mm, band_mm, true)? else { return Ok(false) };
+    let group = s.drawing_scenes.views.get(&view).and_then(|entry| entry.drawn.group.as_ref());
+    Ok(group.is_some_and(|group| nearest_indexed_stroke(group.items.iter().enumerate(), point_mm - centre, band_mm).is_some()))
+}
+
+/// The view [`hit`] at `point_mm` whose lines can be picked now, and its centre on the sheet. The
+/// sheet's views out of date are drawn first when `draw`, else a view waiting to be drawn is none.
+fn view_under(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool) -> Result<Option<(u64, Vec2)>> {
     let d = s.drawing(CMD)?.clone();
     let answer = if draw {
         extract(s, sheet)?;
@@ -893,8 +904,13 @@ fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool
     if drawing_soon || !answer.views.iter().any(|v| v.view == view && v.status == Status::Drawn) {
         return Ok(None);
     }
-    let centre = views_on(s, &d, sheet)?.into_iter().find(|(id, ..)| *id == view).map(|(.., centre)| centre);
-    let (Some(centre), Some(entry)) = (centre, s.drawing_scenes.views.get(&view)) else { return Ok(None) };
+    Ok(views_on(s, &d, sheet)?.into_iter().find(|(id, ..)| *id == view).map(|(.., centre)| (view, centre)))
+}
+
+/// [`line_at`], drawing the sheet's views out of date first when `draw`, else leaving them out.
+fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool) -> Result<Option<LineHit>> {
+    let Some((view, centre)) = view_under(s, sheet, point_mm, band_mm, draw)? else { return Ok(None) };
+    let Some(entry) = s.drawing_scenes.views.get(&view) else { return Ok(None) };
     let Drawn { group: Some(group), owners: Some(owners), .. } = &entry.drawn else { return Ok(None) };
     // The group is centred on the view, as it was drawn.
     // Break marks and section outlines can touch a genuine model edge. Only strokes with a

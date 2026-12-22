@@ -7,6 +7,8 @@
 //! view's scale and place on the sheet never change a measurement.
 
 use cad_geom::det::DetMath;
+use cad_geom::loop_lines::same_way;
+use cad_geom::sketch::{last_ahead, turned_toward};
 use serde::{Deserialize, Serialize};
 
 use super::dimension::SetKind;
@@ -180,28 +182,12 @@ pub fn from_origin(basis: &Plane, origin: Vec3, targets: &[Vec3], direction: Lin
     validate_plane(basis).map_err(|_| Invalid("a view's basis is finite and orthonormal"))?;
     let points = std::iter::once(&origin).chain(targets);
     require(points.copied().all(model_point), "a model point is finite and within 1e12 mm of the origin")?;
-    let shown = |target: Vec3| {
-        let d = target - origin;
-        Vec2::new(d.dot(basis.x), d.dot(basis.y))
-    };
-    let axis = axis(direction, shown(*last))?;
-    let line = match (set, direction) {
-        (SetKind::Ordinate, LinearDirection::Horizontal | LinearDirection::Vertical) => LineCoords::turned(axis).unit,
-        (_, LinearDirection::Aligned) => axis,
-        (set, _) => {
-            let along: Vec<f64> = targets.iter().map(|t| shown(*t).dot(axis)).collect();
-            let far = along.iter().copied().fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a });
-            require(far.abs() > EPS, "a set's targets all lie in line with its origin along the line")?;
-            // An ordinate set along a direction keeps its last target on the positive side.
-            let toward = along.last().copied().filter(|to_last| set == SetKind::Ordinate && to_last.abs() > EPS).unwrap_or(far);
-            if toward < 0.0 { -axis } else { axis }
-        }
-    };
+    let line = set_line(basis, origin, targets, *last, direction, set)?;
     let members = targets
         .iter()
         .map(|target| {
             let d = *target - origin;
-            let value = shown(*target).dot(line);
+            let value = basis.dir_to_local(d).dot(line);
             let value = match set {
                 SetKind::Baseline => {
                     require(value >= -EPS, "a target lies before its origin along the line")?;
@@ -218,6 +204,52 @@ pub fn from_origin(basis: &Plane, origin: Vec3, targets: &[Vec3], direction: Lin
     let farthest = farthest.ok_or(Invalid("a set has no targets"))?;
     require(farthest.value > 0.0, "a set's targets all lie in line with its origin along the line")?;
     Ok(FromOrigin { members, farthest })
+}
+
+/// The unit direction [`from_origin`] measures a set along, its numbers growing that way; `last` is the
+/// last of `targets`.
+fn set_line(basis: &Plane, origin: Vec3, targets: &[Vec3], last: Vec3, direction: LinearDirection, set: SetKind) -> Result<Vec2> {
+    let axis = axis(direction, basis.dir_to_local(last - origin))?;
+    Ok(match (set, direction) {
+        (SetKind::Ordinate, LinearDirection::Horizontal | LinearDirection::Vertical) => LineCoords::turned(axis).unit,
+        (_, LinearDirection::Aligned) => axis,
+        (set, _) => {
+            let shown: Vec<Vec2> = targets.iter().map(|t| basis.dir_to_local(*t - origin)).collect();
+            // An ordinate set along a direction keeps its last target on the positive side.
+            let first = shown.last().copied().filter(|_| set == SetKind::Ordinate);
+            turned_toward(axis, first, &shown, EPS).ok_or(Invalid("a set's targets all lie in line with its origin along the line"))?
+        }
+    })
+}
+
+/// The direction an aligned `set` measures along now, `points` being its origin, then its targets: what
+/// an edit of its points keeps it to. Aligned runs to the last target, so a target added, taken out or
+/// made the origin would turn the line and change every other number. None for any other direction, which
+/// no point turns, and for points that give no line.
+pub fn kept_line(basis: &Plane, points: &[Vec3], direction: LinearDirection, set: SetKind) -> Option<LinearDirection> {
+    let LinearDirection::Aligned = direction else { return None };
+    let (origin, targets) = points.split_first()?;
+    set_line(basis, *origin, targets, *targets.last()?, direction, set).ok().map(LinearDirection::Along)
+}
+
+/// Which target of an ordinate set along a direction goes last, so that an edit of its points from
+/// `was` to `now` (each its origin, then its targets) keeps the way its numbers grow. Such a set grows
+/// toward its last target ([`from_origin`]), so a point added before its origin would turn the sign of
+/// every number. None when the way stays as it is, when no target lies that way any more, and for any
+/// other direction.
+pub fn last_to_keep_way(basis: &Plane, was: &[Vec3], now: &[Vec3], direction: LinearDirection) -> Option<usize> {
+    let LinearDirection::Along(_) = direction else { return None };
+    let line = |points: &[Vec3]| {
+        let (origin, targets) = points.split_first()?;
+        set_line(basis, *origin, targets, *targets.last()?, direction, SetKind::Ordinate).ok()
+    };
+    let way = line(was)?;
+    if same_way(line(now)?, way) {
+        return None;
+    }
+    let (origin, targets) = now.split_first()?;
+    let shown: Vec<Vec2> = targets.iter().map(|t| basis.dir_to_local(*t - *origin)).collect();
+    last_ahead(&shown, way, EPS)
 }
 
 /// The unit direction, on the view through `basis`, of the line a set of dimensions from `first` to

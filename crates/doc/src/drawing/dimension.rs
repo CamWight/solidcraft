@@ -1943,19 +1943,43 @@ impl Document {
         Lookup::new(self, model).finds_one(reference)
     }
 
-    /// Whether every reference `point` depends on still finds the one thing it names on `model`.
-    pub fn finds_one_point(&self, model: &Model, point: &ModelPoint) -> bool {
-        let mut lookup = Lookup::new(self, model);
-        point.references().into_iter().all(|r| lookup.finds_one(r))
+    /// Where `point` is on `model` (this design's), in the design's frame, as a dimension on a view of
+    /// `model` finds it. None when it is lost or not one point, is read only on a section's cut, or is a
+    /// round edge's outermost point, which has a place only along a dimension's direction.
+    pub fn point_place(&self, model: &Model, point: &ModelPoint) -> Option<Vec3> {
+        Lookup::new(self, model).point(point, None, None, None).ok().map(|found| found.at)
     }
 
-    /// As [`Document::finds_one_point`], read on `view`: a crossing finds its point only where its
-    /// edge still crosses the view's cut, which its edge alone doesn't say.
+    /// Whether every reference `point` depends on still finds the one thing it names on `model`, read on
+    /// `view`: a crossing finds its point only where its edge still crosses the view's cut, which its
+    /// edge alone doesn't say.
     pub fn finds_one_point_on(&self, model: &Model, point: &ModelPoint, view: Option<&ResolvedView>) -> bool {
-        match point {
-            ModelPoint::Crossing(point) => Lookup::new(self, model).crossing(&point.crossing, view.and_then(section_plane).as_ref()).is_ok(),
-            _ => self.finds_one_point(model, point),
-        }
+        Lookup::new(self, model).finds_one_point(point, view.and_then(section_plane).as_ref())
+    }
+
+    /// Each of `points`, of one dimension measured along `direction` on `view`, as
+    /// [`Document::finds_one_point_on`] and [`Document::point_place`] read it, all with one lookup. A
+    /// round edge's outermost point is placed along that direction, as the dimension measures it, and a
+    /// centre annotation of `drawing` where the dimension reads it, found while it is still there and its
+    /// own holes are found.
+    pub fn points_on<'p>(
+        &self,
+        model: &Model,
+        drawing: &Drawing,
+        points: impl Iterator<Item = &'p ModelPoint>,
+        view: Option<&ResolvedView>,
+        direction: Option<LinearDirection>,
+    ) -> Vec<(bool, Option<Vec3>)> {
+        let (mut lookup, section) = (Lookup::new(self, model), view.and_then(section_plane));
+        let along = view.zip(direction).and_then(|(view, direction)| along_view(&view.basis, direction));
+        let read = |point: &'p ModelPoint| match point {
+            ModelPoint::Centre(_) => {
+                let at = view.and_then(|view| lookup.set_point(drawing, point, &view.basis, section.as_ref(), along).ok()).map(|found| found.at);
+                (at.is_some(), at)
+            }
+            _ => (lookup.finds_one_point(point, section.as_ref()), lookup.point(point, None, None, along).ok().map(|found| found.at)),
+        };
+        points.map(read).collect()
     }
 
     /// The line `pick` names on `model` (this design's), as a virtual sharp intersection saves it:
@@ -2895,9 +2919,7 @@ impl<'a> Lookup<'a> {
                 let b = self.point(b_ref, Some(basis), section, along)?;
                 // A detail shows only its region of the parent's plane. Check the named points
                 // before scaling them onto paper, on every read in case the region or model moved.
-                if let Some(region) = view.detail
-                    && [a.at, b.at].into_iter().any(|point| !region.contains(basis.to_local(point)))
-                {
+                if ![a.at, b.at].into_iter().all(|point| view.in_region(point)) {
                     return Err(Status::Unmeasurable(
                         "a linear dimension point lies outside the detail view. Enlarge the detail or dimension the parent view".into(),
                     ));
@@ -3289,6 +3311,14 @@ impl<'a> Lookup<'a> {
                 let body = self.body(&face.body, face.origin_feature, &face.path).ok().and_then(|(i, _)| self.state.bodies.get(i));
                 body.is_some_and(|b| faces_named(b, &face.name).0.len() == 1)
             }
+        }
+    }
+
+    /// [`Document::finds_one_point_on`], `section` being the view's cut.
+    fn finds_one_point(&mut self, point: &ModelPoint, section: Option<&SectionPlane>) -> bool {
+        match point {
+            ModelPoint::Crossing(point) => self.crossing(&point.crossing, section).is_ok(),
+            _ => point.references().into_iter().all(|r| self.finds_one(r)),
         }
     }
 

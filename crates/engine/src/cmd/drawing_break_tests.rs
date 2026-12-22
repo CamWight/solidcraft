@@ -172,6 +172,34 @@ fn overlays_and_breaks_are_refused_atomically_in_both_editing_orders() {
     assert!(why.contains("overlays on a broken view"), "{why}");
 }
 
+/// A broken view holds no centre mark, whichever comes first: the mark is refused on the broken view,
+/// and the break on the marked one, with nothing changed. So no tool meets a mark on a broken view; once
+/// one can be placed there, the Ordinate and Baseline tools' first click on it needs a test of its own.
+#[test]
+fn centre_marks_and_breaks_are_refused_in_both_editing_orders() {
+    let mut s = crate::Session::default();
+    s.execute("solid.box", &json!({"length":200,"width":20,"height":10,"body_name":"Rail"})).unwrap();
+    s.execute("solid.cylinder", &json!({"radius":2,"height":22,"base":[30,-1,5],"axis":"Y","operation":"cut","targets":["Rail"]})).unwrap();
+    s.execute("drawing.create", &json!({})).unwrap();
+    let made = s.execute("drawing.view.base", &json!({"sheet":"Sheet 1","view":"front","scale":"1:2"})).unwrap();
+    let view = &made["view"];
+    let bands = json!({"view":view,"angle_rad":-std::f64::consts::FRAC_PI_2,"breaks":[{"start":60,"end":140,"gap_mm":5}]});
+    let whole = json!({"view":view,"angle_rad":-std::f64::consts::FRAC_PI_2,"breaks":[]});
+    let mark = json!({"view":view,"edge":[32,0,5],"overshoot_mm":2.0});
+    let refused = |s: &mut crate::Session, command: &str, params: &serde_json::Value| {
+        let (before, undo) = (s.drawing("test").unwrap().clone(), s.undo.len());
+        let why = s.execute(command, params).unwrap_err().to_string();
+        assert!(why.contains("annotations or sketches on a broken view"), "{command}: {why}");
+        assert_eq!(s.drawing("test").unwrap(), &before, "{command}");
+        assert_eq!(s.undo.len(), undo, "{command}");
+    };
+    s.execute("drawing.view.break", &bands).unwrap();
+    refused(&mut s, "drawing.center_mark.add", &mark);
+    s.execute("drawing.view.break", &whole).unwrap();
+    s.execute("drawing.center_mark.add", &mark).unwrap();
+    refused(&mut s, "drawing.view.break", &bands);
+}
+
 /// A real 70 mm ledge on a fused 200 mm rail: both cut lines cross one ordinary profile.
 fn stepped_break_rail() -> (crate::Session, serde_json::Value) {
     let mut s = crate::Session::default();

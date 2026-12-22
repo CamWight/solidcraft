@@ -659,7 +659,7 @@ fn lost_ends(dimension: &Dimension, resolved: &Resolved, on: &[Vec2], arrows: &[
 }
 
 /// Maps one 3D point in the design's frame onto the view's own 2D axes, applying any view breaks.
-fn point_on_view(point: Vec3, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Option<Vec2> {
+pub(crate) fn point_on_view(point: Vec3, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Option<Vec2> {
     point_on_paper(point, frame, breaks).map(|shown| turn.back(shown))
 }
 
