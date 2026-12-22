@@ -616,6 +616,11 @@ impl LocaleNames for Locale {
             "diagnostic.drawing_dimension_reads_zero_vertical",
             "diagnostic.drawing_dimension_reads_zero_along",
             "diagnostic.drawing_dimension_reads_zero_end_on",
+            "diagnostic.drawing_baseline_set_size",
+            "diagnostic.drawing_dimension_on_broken_view",
+            "diagnostic.drawing_ordinate_set_size",
+            "diagnostic.drawing_set_targets_in_line",
+            "diagnostic.drawing_target_in_line",
         ] {
             if let Some(message) = translated_detail(self, text, id) {
                 return message;
@@ -941,6 +946,29 @@ mod tests {
             }
             let _scope = scope("es");
             assert_eq!(super::tr_diagnostic(engine), Locale::for_language("es").text(id));
+        }
+    }
+
+    /// What an Ordinate or Baseline set is refused for reads in the interface language (#33833).
+    #[test]
+    fn a_dimension_sets_refusals_are_in_the_interface_language() {
+        use solidcraft_engine::doc::drawing::dimension::{SetKind, check_set_targets};
+
+        install();
+        let size = |set, targets| check_set_targets(set, targets).unwrap_err().to_string();
+        for (engine, id) in [
+            (size(SetKind::Baseline, 1), "diagnostic.drawing_baseline_set_size"),
+            (size(SetKind::Ordinate, 0), "diagnostic.drawing_ordinate_set_size"),
+            ("a set's targets all lie in line with its origin along the line".to_owned(), "diagnostic.drawing_set_targets_in_line"),
+            ("a target in line with its origin has no distance to dimension".to_owned(), "diagnostic.drawing_target_in_line"),
+        ] {
+            assert!(engine.ends_with(Locale::for_language("en").text(id)), "{id}: {engine}");
+            for language in ["de", "ja", "zh", "ko", "vi", "ar", "he"] {
+                let _scope = scope(language);
+                let translated = Locale::for_language(language).text(id);
+                assert!(super::tr_diagnostic(&engine).ends_with(translated), "{language} {id}");
+                assert_ne!(translated, Locale::for_language("en").text(id), "{language} {id}");
+            }
         }
     }
 

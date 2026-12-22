@@ -2029,7 +2029,8 @@ fn a_set_tool_refuses_a_broken_view_at_the_first_click() {
         click_paper(&mut h, 127.0, 75.0);
         assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 0), "{command}: nothing is picked");
         let (text, _, error) = h.app.status.clone().expect("the status bar says why");
-        assert!(error && text.contains("baseline or ordinate dimension on a broken view"), "{command}: {text}");
+        let why = solidcraft_ui_text::Locale::for_language("en").text("diagnostic.drawing_dimension_on_broken_view");
+        assert!(error && text.contains(why), "{command}: {text}");
         click_paper(&mut h, 118.0, 175.0);
         click_paper(&mut h, 127.0, 180.0);
         assert_eq!(counts(&h.app).0, 2, "{command}: the tool is still in hand, on the whole view");
