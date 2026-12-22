@@ -5,13 +5,16 @@
     "ui.drawing_dimension.drop_gone": "That line can’t be measured: drop the end on another",
     "ui.drawing_dimension.drop_other_view": "That line is on another view: drop the end on the view it measures",
     "ui.drawing_dimension.drop_outline": "This end goes onto the outline of a round face",
-    "ui.drawing_dimension.drop_point": "This end goes onto a corner, a midpoint or the centre of a circle",
+    "ui.drawing_dimension.drop_point": "This end goes onto a corner, a midpoint or the center of a circle",
     "ui.drawing_dimension.reattach_end": "Re-attach End",
     "ui.drawing_dimension.reattach_hint": "Click the corner, edge or face this end goes onto. Esc puts it back",
     "ui.drawing_dimension.tip_arrow": "Double-click to change this arrowhead",
     "ui.drawing_dimension.tip_end": "Drag onto another corner, edge or face. Right-click to do it by clicking",
     "ui.drawing_dimension.tip_line": "Drag to move the dimension line",
     "ui.drawing_dimension.tip_text": "Drag to move the text. Double-click to edit it"
+  },
+  "en-GB": {
+    "ui.drawing_dimension.drop_point": "This end goes onto a corner, a midpoint or the centre of a circle"
   },
   "ar": {
     "ui.drawing_dimension.drop_edge": "يوضع هذا الطرف على حافة",
