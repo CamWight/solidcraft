@@ -2181,7 +2181,7 @@ mod tests {
     }
 
     /// A revision table is no parts list: its menu's Edit opens no parts-list page, and a parts
-    /// list's still opens its own (GMHW26's review of #18984). Each table is named by its kind.
+    /// list's still opens its own (#18984). Each table is named by its kind.
     #[test]
     fn a_revision_tables_edit_never_opens_the_parts_list_page() {
         use serde_json::json;
