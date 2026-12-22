@@ -5203,6 +5203,37 @@ fn an_end_grip_let_go_elsewhere_changes_nothing() {
     }
 }
 
+/// The pointer resting on a grip of the selected dimension says what the grip does (#32542), and says nothing
+/// off it or while an end is dragged.
+#[test]
+fn a_dimensions_grips_say_what_they_do() {
+    let (mut h, _, _) = plate_dimension_selected();
+    h.ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+    h.frames(2);
+    let words = [
+        ("dimension_text_0", "Drag to move the text. Double-click to edit it"),
+        ("dimension_line", "Drag to move the dimension line"),
+        ("dimension_arrow_0", "Double-click to change this arrowhead"),
+        ("dimension_end_1", "Drag onto another corner, edge or face. Right-click to do it by clicking"),
+    ];
+    let empty = on_screen(140.0, 120.0);
+    let said = |h: &Harness| texts(&h.shapes).into_iter().filter(|text| words.iter().any(|(_, tip)| text == tip)).collect::<Vec<_>>();
+    for (grip, tip) in words {
+        h.step(&json!({ "move": empty })).unwrap();
+        h.frames(3);
+        assert_eq!(said(&h), Vec::<String>::new(), "{grip}: nothing off it");
+        h.step(&json!({"move": {"handle": grip}})).unwrap();
+        h.frames(6);
+        assert_eq!(said(&h), [tip], "{grip}");
+    }
+    let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+    let to = egui::Pos2::from(on_screen(118.0, 175.0));
+    drag_in_frames(&mut h, from, to - from, 20);
+    h.frames(6);
+    assert_eq!(said(&h), Vec::<String>::new(), "nothing while it is dragged");
+    release(&mut h, to);
+}
+
 /// Re-attach End, on the menu of a right-click on an end's grip (#32542), does what a drag of that end does with
 /// no button held: the end follows the pointer, a click on empty paper keeps it in hand, and a click on a line
 /// drops it on the nearer point, in one undo step. A right-click off the grips doesn't offer it.

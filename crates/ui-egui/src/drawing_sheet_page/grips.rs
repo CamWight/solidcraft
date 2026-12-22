@@ -76,6 +76,10 @@ pub(super) trait GripSet: Clone + PartialEq {
     fn paint_live(&self, painter: &egui::Painter, at: OnScreen, colour: egui::Color32);
     /// The pointer over `grip`; a grab is shown grabbing while it drags.
     fn cursor(grip: Self::Grip) -> CursorIcon;
+    /// What the pointer resting on `grip` says it does.
+    fn tip(_grip: Self::Grip) -> Option<String> {
+        None
+    }
 }
 
 /// A drag of one grip: the shape it started from, what it took and where, and the shape now.
@@ -286,8 +290,16 @@ fn follow_set<S: GripSet>(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Re
 
 /// The grips of the record selected alone, its shape while a grip drags it, and the refusal's words
 /// beside the pointer while the drawing would refuse that shape.
-pub(super) fn paint(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, at: OnScreen, sheet: Sheet, live: Option<&Live>, hover: Option<Pos2>) {
-    let Some(shown) = shown(app, sheet) else { return };
+pub(super) fn paint(
+    app: &SolveApp,
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    at: OnScreen,
+    sheet: Sheet,
+    live: Option<&Live>,
+    hover: Option<Pos2>,
+) -> Option<String> {
+    let shown = shown(app, sheet)?;
     match (shown, live) {
         (Shown::Cut(set), Some(Live::Cut(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
         (Shown::Region(set), Some(Live::Region(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
@@ -302,7 +314,14 @@ pub(super) fn paint(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, at: 
     }
 }
 
-fn paint_set<S: GripSet>(ui: &egui::Ui, painter: &egui::Painter, at: OnScreen, shown: &S, drag: Option<&Drag<S>>, hover: Option<Pos2>) {
+fn paint_set<S: GripSet>(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    at: OnScreen,
+    shown: &S,
+    drag: Option<&Drag<S>>,
+    hover: Option<Pos2>,
+) -> Option<String> {
     let tk = Tokens::get();
     let drag = drag.filter(|drag| drag.from.object() == shown.object());
     let set = drag.map_or(shown, |drag| &drag.live);
@@ -345,4 +364,5 @@ fn paint_set<S: GripSet>(ui: &egui::Ui, painter: &egui::Painter, at: OnScreen, s
         };
         ui.ctx().set_cursor_icon(cursor);
     }
+    under.filter(|_| drag.is_none()).and_then(S::tip)
 }

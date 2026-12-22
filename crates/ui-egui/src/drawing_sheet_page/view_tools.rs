@@ -656,7 +656,12 @@ impl Canvas<'_> {
         }
         if !tool {
             let hover = self.response.hover_pos().filter(|point| !crate::shell::covered(app, *point));
-            grips::paint(app, ui, self.painter, self.at, self.sheet(), state.grip.as_ref(), hover);
+            if let Some(tip) = grips::paint(app, ui, self.painter, self.at, self.sheet(), state.grip.as_ref(), hover) {
+                crate::ui_kit::BackingTooltipExt::backing_on_hover_ui_at_pointer(self.response.clone(), |ui| {
+                    ui.set_max_width(ui.spacing().tooltip_width);
+                    ui.label(tip);
+                });
+            }
         }
         if dragging_dimension() {
             if crate::dim_view::preview().is_some() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {

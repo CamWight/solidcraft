@@ -381,6 +381,15 @@ impl GripSet for Dimension {
             Grip::End(_) => CursorIcon::Grab,
         }
     }
+
+    fn tip(grip: Grip) -> Option<String> {
+        Some(match grip {
+            Grip::Text(_) => tr!("ui.drawing_dimension.tip_text").to_string(),
+            Grip::End(_) => tr!("ui.drawing_dimension.tip_end").to_string(),
+            Grip::Arrow(_) => tr!("ui.drawing_dimension.tip_arrow").to_string(),
+            Grip::Line => tr!("ui.drawing_dimension.tip_line").to_string(),
+        })
+    }
 }
 
 /// Counts the values worked out for an end dragged, on this thread.
