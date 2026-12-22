@@ -68,7 +68,7 @@ fn a_png_that_holds_colour_paints_them() {
         reader.next_frame(&mut bytes).unwrap();
         bytes
     };
-    let count = |bytes: &[u8], rgb: [u8; 3]| bytes.chunks_exact(3).filter(|p| **p == rgb).count();
+    let count = |bytes: &[u8], rgb: [u8; 3]| bytes.as_chunks::<3>().0.iter().filter(|p| **p == rgb).count();
     let kinds = Lines::Kinds(SheetLines::LIGHT);
     let colour = pixels(PngColour::Rgb, kinds);
     assert!(count(&colour, RED.0) > 20 && count(&colour, BLUE.0) > 20, "red {} blue {}", count(&colour, RED.0), count(&colour, BLUE.0));
@@ -86,7 +86,7 @@ fn a_dxf_writes_the_nearest_index_on_each_outline() {
     let (text, report) = paper_dxf(&scene.prepare().unwrap(), &|_| 0.5).unwrap();
     assert_eq!(report.colours_rounded, 1);
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let pairs: Vec<(&str, &str)> = lines.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+    let pairs: Vec<(&str, &str)> = lines.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
     let start = pairs.iter().position(|p| *p == ("2", "ENTITIES")).unwrap();
     let mut found: Vec<(&str, Option<&str>)> = Vec::new();
     for (code, value) in pairs[start..].iter().take_while(|p| **p != ("0", "ENDSEC")) {

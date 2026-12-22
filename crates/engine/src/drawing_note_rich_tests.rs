@@ -242,3 +242,27 @@ fn a_paragraph_lined_up_on_the_right_ends_at_the_boxs_right() {
     let run = runs(&on.group)[0];
     assert!(run.origin.x > 150.0 && run.origin.x + run.reach() < 160.0 + 1e-6, "{:?} {}", run.origin, run.reach());
 }
+
+/// A paragraph that stops short of the box it lines up in doesn't narrow it: the note's box stays as wide as
+/// its wrap, with the paragraph in its place, whichever way the note and the paragraph line up (#27221).
+#[test]
+fn a_paragraph_lined_up_another_way_leaves_the_box_its_width() {
+    use solidcraft_sketch::TextAlign;
+    let widths = [(TextAlign::Left, 0.0), (TextAlign::Center, 0.5), (TextAlign::Right, 1.0)];
+    for (note_align, note_way) in [(HAlign::Left, TextAlign::Left), (HAlign::Centre, TextAlign::Center), (HAlign::Right, TextAlign::Right)] {
+        for (way, share) in widths {
+            if way == note_way {
+                continue; // lined up as its note is: the box fits its text
+            }
+            let mut rich = one_paragraph(vec![("ab", RunStyle { italic: true, ..RunStyle::default() })]);
+            rich.paragraphs[0].align = Some(way);
+            let n = note([100.0, 80.0], None, Some(60.0), Some(note_align));
+            let set = text_box(&n, &rich, &fonts()).unwrap();
+            assert!((set.size().x - 60.0).abs() < 1e-6, "{way:?} in a {note_way:?} note: {set:?}");
+            let on = note_group_rich(&n, &rich, &[], LINE_MM, EndStyle::default(), &fonts());
+            let run = runs(&on.group)[0];
+            let room = 60.0 - run.reach();
+            assert!((run.origin.x - set.min.x - room * share).abs() < 0.5, "{way:?} in a {note_way:?} note: {:?} in {set:?}", run.origin);
+        }
+    }
+}
