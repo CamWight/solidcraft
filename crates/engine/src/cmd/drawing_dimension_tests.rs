@@ -8138,6 +8138,48 @@ fn a_dropped_end_goes_onto_the_point_nearer_the_pointer() {
     }
 }
 
+/// #32542: an end dragged over the lines of a section view places that view once at most, as placing it cuts
+/// it, and each line gives what it gives asked alone. What the end would read there cuts nothing, nor does
+/// the dimension's own drag once it is ready.
+#[test]
+fn an_end_dragged_over_a_section_views_lines_does_not_cut_it_again() {
+    use crate::drawing_view::SECTION_RUNS;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    run(&mut s, "drawing.create", json!({}));
+    let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    let top = run(&mut s, "drawing.view.base", json!({"sheet": sheet, "view": "top", "scale": "1:1", "position_mm": [100.0, 230.0]}));
+    let line = json!({"kind": "full", "points": [[-10, 20], [90, 20]], "arrows": "left"});
+    let section = run(&mut s, "drawing.view.section", json!({"parent": top["view"], "line": line, "place": {"at": [280.0, 145.0]}}));
+    let view = ids::decode(section["view"].as_str().unwrap()).unwrap();
+    let added = add(&mut s, view, json!({"linear": {"a": [0, 40, 0], "b": [80, 40, 0], "direction": "horizontal"}}));
+    let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
+
+    // Each of the box's twelve edges, with the pointer near the view's middle.
+    let edge = |index| PointedLine { view, body: "Box", index, path: &[], outline: false, at_mm: Vec2::new(281.0, 146.0), near_mm: 1.0 };
+    let kept = AttachView::default();
+    SECTION_RUNS.set(0);
+    let dragged: Vec<_> = (0..12).map(|index| attach_target_on(&s, &kept, id, &json!("b"), &edge(index)).unwrap()).collect();
+    assert!(SECTION_RUNS.get() <= 1, "placed once for the whole drag: {}", SECTION_RUNS.get());
+    let alone: Vec<_> = (0..12).map(|index| attach_target(&s, id, &json!("b"), &edge(index)).unwrap()).collect();
+    assert_eq!(dragged, alone);
+
+    // The middle of an edge along the box's length is at the view's centre across.
+    let middle = dragged.iter().find(|target| (target.at_mm.unwrap().x - 280.0).abs() < 1e-6).unwrap();
+    let params = json!({"dimension": added["dimension"], "slot": "b", "pick": middle.pick});
+    SECTION_RUNS.set(0);
+    let shown = preview_attach(&s, &params).unwrap();
+    assert_eq!(SECTION_RUNS.get(), 0, "what it would read");
+    assert_eq!(shown["text"], "40.00");
+    let drag = DimensionDrag::new(&s, id).unwrap();
+    SECTION_RUNS.set(0);
+    for k in 0..20 {
+        drag.scene(Vec2::new(f64::from(k), 0.0)).unwrap();
+    }
+    assert_eq!(SECTION_RUNS.get(), 0, "the dimension's own drag");
+    assert_eq!(run(&mut s, ATTACH, params)["text"], shown["text"], "the attach reads what the drag showed");
+}
+
 /// #32542: an end takes what it measures: a corner a hole's centre, a radius its edge, a flat face the face an
 /// edge stands for; and it says what it takes when dropped on something else or on another view.
 #[test]

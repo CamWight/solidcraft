@@ -9,7 +9,7 @@
 //! commands evaluates the model.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use cad_geom::dimension_snap::{Distances, Drawn, Snap, SnapKind, Snaps};
 
@@ -1190,6 +1190,12 @@ fn attach(s: &mut Session, p: &Value) -> Result<Value> {
 /// and settings stay. Checked as add checks a new one: on parts its view draws, read before it is
 /// kept (one its view can't measure would show nothing), and its anchors clear of its view's breaks.
 fn attached(s: &mut Session, request: &AttachParams) -> Result<Value> {
+    put_onto(s, request)?;
+    answer(s, ATTACH, request.dimension.0)
+}
+
+/// [`attached`] without its answer: the text the dimension then shows.
+fn put_onto(s: &mut Session, request: &AttachParams) -> Result<Option<String>> {
     let id = request.dimension.0;
     let unknown = || no_dimension(ATTACH, id);
     let mut copy = Drawing::clone(s.drawing(ATTACH)?);
@@ -1216,7 +1222,7 @@ fn attached(s: &mut Session, request: &AttachParams) -> Result<Value> {
         *d = copy;
         Ok(())
     })?;
-    answer(s, ATTACH, id)
+    Ok(read.into_iter().next().and_then(|resolved| resolved.text))
 }
 
 /// `dimension`'s kind with the reference `slot_param` names put onto `pick`, named as add names a
@@ -2388,11 +2394,42 @@ pub enum NoAttach {
     Gone,
 }
 
+/// Where a view is on its sheet, kept while an end of a dimension is dragged over its lines
+/// ([`attach_target_on`]): the first corner asked for places the view, which cuts a section view, and the
+/// pointer's next moves don't place it again (#32542). For one view at one revision of the session. It can
+/// go once placing a view its sheet has drawn costs nothing (#35961).
+#[derive(Clone, Debug, Default)]
+pub struct AttachView(Arc<OnceLock<Option<crate::drawing_view::ViewOnSheet>>>);
+
+impl AttachView {
+    fn placed(&self, s: &Session, d: &Drawing, view: u64) -> Option<&crate::drawing_view::ViewOnSheet> {
+        self.0.get_or_init(|| crate::drawing_view::view_on_sheet(s, d, view, true, ATTACH).ok()).as_ref()
+    }
+}
+
+/// The same place kept, not one that happens to read the same.
+impl PartialEq for AttachView {
+    fn eq(&self, other: &AttachView) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// What `drawing.dimension.attach` puts reference `slot` of dimension `dimension` onto when it is dropped
 /// on `line`, as the pointer shows it: for a corner, the end of the line nearer the pointer or its middle,
 /// or a round line's centre; for an edge or a face, that edge or face. It changes nothing, and the attach
 /// itself still checks what it is given.
 pub fn attach_target(s: &Session, dimension: u64, slot: &Value, line: &PointedLine) -> std::result::Result<AttachTarget, NoAttach> {
+    attach_target_on(s, &AttachView::default(), dimension, slot, line)
+}
+
+/// [`attach_target`] for an end dragged on: `view` keeps where the dimension's view is from one line to the next.
+pub fn attach_target_on(
+    s: &Session,
+    view: &AttachView,
+    dimension: u64,
+    slot: &Value,
+    line: &PointedLine,
+) -> std::result::Result<AttachTarget, NoAttach> {
     let slot: SlotParam = serde_json::from_value(slot.clone()).map_err(|_| NoAttach::Gone)?;
     let d = s.drawing(ATTACH).map_err(|_| NoAttach::Gone)?;
     let found = d.dimension(dimension).ok_or(NoAttach::Gone)?;
@@ -2403,12 +2440,12 @@ pub fn attach_target(s: &Session, dimension: u64, slot: &Value, line: &PointedLi
     let whole = |pick: Value| Ok(AttachTarget { pick, at_mm: None });
     // A length's ends take corners, which make it a linear dimension ([`attached_kind`]).
     if matches!((&found.kind, slot), (DimensionKind::Length { .. }, SlotParam::A | SlotParam::B)) {
-        return if line.outline { Err(NoAttach::Point) } else { point_near(s, d, line).ok_or(NoAttach::Gone) };
+        return if line.outline { Err(NoAttach::Point) } else { point_near(s, d, view, line).ok_or(NoAttach::Gone) };
     }
     let flat = matches!(found.kind, DimensionKind::Faces { .. });
     let mut kind = found.kind.clone();
     match (slot_as(&mut kind, slot, ATTACH).map_err(|_| NoAttach::Gone)?, line.outline) {
-        (Slot::Point(_), false) => point_near(s, d, line).ok_or(NoAttach::Gone),
+        (Slot::Point(_), false) => point_near(s, d, view, line).ok_or(NoAttach::Gone),
         (Slot::Point(_), true) => Err(NoAttach::Point),
         (Slot::Edge(_) | Slot::Arm(AngleArm::Edge(_)), false) => whole(json!({"edge": named(line.index)})),
         (Slot::Edge(_) | Slot::Arm(AngleArm::Edge(_)), true) => Err(NoAttach::Edge),
@@ -2429,8 +2466,8 @@ pub fn attach_target(s: &Session, dimension: u64, slot: &Value, line: &PointedLi
 /// straight edge's ends and its middle; a round edge's centre, or an end of it the pointer is on; another
 /// curve's nearer end. A corner is named by the edges that meet there, so it isn't mistaken for a touching
 /// body's ([`Document::edge_end_edges`](solidcraft_doc::Document::edge_end_edges)), else by its place.
-fn point_near(s: &Session, d: &Drawing, line: &PointedLine) -> Option<AttachTarget> {
-    let on = crate::drawing_view::view_on_sheet(s, d, line.view, true, ATTACH).ok()?;
+fn point_near(s: &Session, d: &Drawing, view: &AttachView, line: &PointedLine) -> Option<AttachTarget> {
+    let on = view.placed(s, d, line.view)?;
     let shown = |p: Vec3| point_on_paper(p, &on.frame, on.breaks.as_ref()).map(|p| on.centre + p);
     let edge = EdgePick::Index { body: line.body.to_owned(), index: line.index };
     let named = json!({"body": line.body, "index": line.index});
@@ -2459,11 +2496,12 @@ fn point_near(s: &Session, d: &Drawing, line: &PointedLine) -> Option<AttachTarg
     corner(meeting.unwrap_or_else(|_| json!({"point": [p.x, p.y, p.z], "path": line.path})), Some(at))
 }
 
-/// What `drawing.dimension.attach` with `params` would answer, made on a scratch copy as [`preview_scene`]
-/// does, so nothing here changes: what a dragged end would read where it is.
+/// The `text` `drawing.dimension.attach` with `params` would answer, made on a scratch copy as
+/// [`preview_scene`] does, so nothing here changes: what a dragged end would read where it is. The rest of
+/// the answer is left out, as laying the dimension out places its view again.
 pub fn preview_attach(s: &Session, params: &Value) -> Result<Value> {
     let request: AttachParams = crate::schema::read(ATTACH, params)?;
-    attached(&mut s.scratch_for_preview(), &request)
+    Ok(json!({"text": put_onto(&mut s.scratch_for_preview(), &request)?}))
 }
 
 /// A line a view draws as the outline (silhouette) of a curved face, read for a Dimension tool: the

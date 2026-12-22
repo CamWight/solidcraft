@@ -13,7 +13,7 @@ use egui::{Align2, Color32, CursorIcon, FontId, Modifiers, Pos2, Stroke, vec2};
 use serde_json::{Value, json};
 use solidcraft_engine::{
     Sel,
-    cmd::{DrawingNoAttach, DrawingPointedLine, drawing_attach_preview, drawing_attach_target},
+    cmd::{DrawingAttachView, DrawingNoAttach, DrawingPointedLine, drawing_attach_preview, drawing_attach_target_on},
     doc::{drawing::Drawing, ids::encode},
     geom::{Aabb2, prelude::*},
 };
@@ -75,6 +75,8 @@ pub(super) struct Dimension {
     texts: Vec<Aabb2>,
     /// Where its line's grip sits, clear of its texts, and how long that line is.
     line: Option<(Vec2, f64)>,
+    /// Where its view is, for its ends dragged over that view's lines: placed once for a revision.
+    view: DrawingAttachView,
     /// Which of its ends is dragged, and where to.
     dragged: Option<EndDrag>,
 }
@@ -105,8 +107,8 @@ struct Over {
 }
 
 impl Over {
-    /// The line `on` (a view's) under the pointer at `pointer`, for the end of dimension `object` that `slot` names.
-    fn read(app: &SolveApp, at: OnScreen, object: u64, slot: &Value, on: (u64, Picked), pointer: Vec2, now: f64) -> Over {
+    /// The line `on` (a view's) under the pointer at `pointer`, for the end of `dimension` that `slot` names.
+    fn read(app: &SolveApp, at: OnScreen, dimension: &Dimension, slot: &Value, on: (u64, Picked), pointer: Vec2, now: f64) -> Over {
         let (view, line) = on;
         let pointed = DrawingPointedLine {
             view,
@@ -117,8 +119,8 @@ impl Over {
             at_mm: pointer,
             near_mm: HOVER_BAND / at.scale,
         };
-        let (params, onto) = match drawing_attach_target(&app.session, object, slot, &pointed) {
-            Ok(target) => (Ok(json!({"dimension": encode(object), "slot": slot, "pick": target.pick})), target.at_mm),
+        let (params, onto) = match drawing_attach_target_on(&app.session, &dimension.view, dimension.object, slot, &pointed) {
+            Ok(target) => (Ok(json!({"dimension": encode(dimension.object), "slot": slot, "pick": target.pick})), target.at_mm),
             Err(why) => (Err(refusal(why)), None),
         };
         Over { line, asked: pointer, since: now, params, onto, reads: None }
@@ -158,7 +160,7 @@ impl Dimension {
         let arrows = list(&layout["arrows"]).filter_map(Arrow::read).collect();
         let lines: Vec<Vec<Vec2>> = list(&layout["dimension_lines"]).map(|line| list(line).filter_map(point).collect()).collect();
         let line = line_grip(&lines, &texts);
-        Dimension { object, revision, ends, arrows, texts, line, dragged: None }
+        Dimension { object, revision, ends, arrows, texts, line, view: DrawingAttachView::default(), dragged: None }
     }
 
     /// Dimension `object`'s grips, once [`keep`] has read them. None off the sheet that draws it, while
@@ -226,8 +228,12 @@ pub(super) fn read(app: &mut SolveApp, object: u64) -> &Dimension {
 }
 
 /// Reads the dimension selected alone for its grips, when it shows them: not with the Dimension tool in
-/// hand, nor while its view is drawn out of date.
+/// hand, nor while its view is drawn out of date, nor while something placed on the sheet is dragged: a
+/// dimension dragged hides its grips ([`Dimension::of`]), and the frame that picks it up has enough to do.
 pub(super) fn keep(app: &mut SolveApp, drawing: &Drawing, stale: &[u64]) {
+    if view_tools::dragging_dimension() {
+        return;
+    }
     let [Sel::Drawing { drawing: on, object }] = app.session.selection.as_slice() else { return };
     let (on, object) = (*on, *object);
     let shown = on == drawing.id && drawing.dimension(object).is_some_and(|dimension| !stale.contains(&dimension.view));
@@ -319,7 +325,7 @@ impl GripSet for Dimension {
         let mut over = match last {
             Some(over) if over.asked.dist(pointer) * at.scale <= RELAYOUT_PX => over.clone(),
             last => {
-                let over = Over::read(app, at, self.object, &slot, (view, line), pointer, now);
+                let over = Over::read(app, at, self, &slot, (view, line), pointer, now);
                 // The same corner again reads the same.
                 let reads = last.filter(|last| last.params == over.params).and_then(|last| last.reads.clone());
                 Over { reads, ..over }

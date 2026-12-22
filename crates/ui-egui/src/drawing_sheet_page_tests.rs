@@ -5287,6 +5287,60 @@ fn a_dimension_drag_lays_out_only_when_the_pointer_moves() {
     release(&mut h, nudged);
 }
 
+/// Picking a dimension up costs one read of it a frame (#32542): its snaps are asked as the drag starts, it
+/// is made ready to lay out on the next frame, and neither happens again while it moves on one side. A
+/// dimension that wasn't selected has its grips read once it is let go, not while it hides them.
+#[test]
+fn picking_a_dimension_up_spreads_its_reads_over_two_frames() {
+    use super::text_snap::asks;
+    use super::view_tools::{inspects, readied};
+    let (mut h, _) = plate_sheet();
+    let id = h.app.session.drawing("drawing.inspect").unwrap().dimensions[0].id;
+    let (text, _) = text_of(&mut h, id);
+    settle(&mut h);
+    let from = egui::Pos2::from(on_screen(text.x, text.y));
+    let by = egui::vec2(60.0, -40.0);
+    let press = egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![egui::Event::PointerMoved(from), press]);
+    let reads = || (asks::take(), readied::take(), inspects::take());
+    reads();
+    let step = |h: &mut Harness, k: u32| h.frame_with(vec![egui::Event::PointerMoved(from + by * (k as f32 / 20.0))]);
+    let mut k = 0;
+    while crate::dim_view::preview().is_none() && k < 10 {
+        k += 1;
+        step(&mut h, k);
+    }
+    assert!(crate::dim_view::preview().is_some(), "the dimension drags");
+    assert_eq!(reads(), (1, 0, 0), "picked up: its snaps");
+    step(&mut h, k + 1);
+    assert_eq!(reads(), (0, 1, 0), "the next frame: made ready, and laid out where the pointer is");
+    assert!(h.app.drawing_workspace.page.view_tools.live_shown(id).is_some_and(|(_, marks)| marks.is_some()));
+    for k in k + 2..=20 {
+        step(&mut h, k);
+    }
+    assert_eq!(reads(), (0, 0, 0), "nothing more as it moves");
+    release(&mut h, from + by);
+    settle(&mut h);
+    assert_eq!(reads(), (0, 0, 1), "let go: its grips, once");
+}
+
+/// A dimension picked up and let go on the very next frame lands where the pointer let go, on the snap it
+/// is near, as a slow drag there does (#32542).
+#[test]
+fn a_dimension_flicked_lands_where_a_slow_drag_puts_it() {
+    let lands = |steps: usize| {
+        let (mut h, id, from) = plate_dimension_selected();
+        let by = egui::vec2(60.0, -40.0);
+        drag_in_frames(&mut h, from, by, steps);
+        release(&mut h, from + by);
+        assert!(crate::dim_view::dragged().is_none(), "{steps}: let go");
+        let d = h.app.session.drawing("drawing.inspect").unwrap().dimension(id).unwrap().clone();
+        (d.offset_mm, d.text)
+    };
+    let (slow, flicked) = (lands(20), lands(1));
+    assert_eq!(flicked, slow);
+}
+
 /// With the Dimension tool in hand a placed dimension drags by its text, and the drag asks nothing:
 /// its text's box is kept while nothing changes, so no `drawing.dimension.inspect` runs as the
 /// pointer moves. A move every frame changed the drawing every frame, and each change looked the

@@ -1,6 +1,7 @@
 //! Selection and move interaction on a drawing sheet. What is selected is the session's
 //! selection (`Sel::Drawing`), picked with the same click, Shift/Ctrl and box rules as the model,
 //! so Delete, Escape and Select All work on it through the shared paths.
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cad_values::Vec2;
@@ -36,11 +37,14 @@ pub(super) struct State {
 /// once ([`DimensionDrag`]), then laid out again only as the pointer moves on.
 struct Live {
     id: u64,
-    /// The session's revision it was made ready at: a change under the drag, such as an undo, makes it
+    /// The session's revision it is made ready at: a change under the drag, such as an undo, makes it
     /// ready again.
     revision: u64,
-    /// None when it can't be dragged, in the move's words: it shows where it is, as the release leaves it.
-    drag: Option<DimensionDrag>,
+    /// Made ready when it is first laid out, the frame after it is picked up: the pick-up asks its snaps
+    /// ([`TextSnap::ask`]), and each reads the dimension and places its view, too much for one frame
+    /// (#32542). None when it can't be dragged, in the move's words: it shows where it is, as the
+    /// release leaves it.
+    drag: OnceCell<Option<DimensionDrag>>,
     /// Its first frame, whose sheet still draws it where it is: shown there, not laid out.
     picked_up: bool,
     /// Where it was last laid out ([`Shown`]); none until it is laid out.
@@ -79,6 +83,25 @@ pub(super) mod live_layouts {
     /// The layouts since the last ask.
     pub(crate) fn take() -> usize {
         LAID.with(|laid| laid.replace(0))
+    }
+}
+
+/// Counts the dimensions a sheet drag makes ready ([`DimensionDrag::new`]) on this thread.
+#[cfg(test)]
+pub(super) mod readied {
+    use std::cell::Cell;
+
+    thread_local! {
+        static READY: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count() {
+        READY.with(|ready| ready.set(ready.get() + 1));
+    }
+
+    /// Those since the last ask.
+    pub(crate) fn take() -> usize {
+        READY.with(|ready| ready.replace(0))
     }
 }
 
@@ -261,17 +284,16 @@ pub(super) fn live_dimensions(drawing: &Drawing, items: &[(crate::dim_view::Drag
 }
 
 /// Keeps `live` to the dimensions of `items` that `drawing`'s sheet drag by `way` lays out alone, each
-/// made ready once, and again once the session changes under the drag.
+/// to be made ready once, and again once the session changes under the drag.
 fn sync_live(app: &SolveApp, drawing: &Drawing, live: &mut Vec<Live>, items: &[(crate::dim_view::Dragged, Vec2)], way: Vec2) {
     let revision = app.session.revision;
     let ids = live_dimensions(drawing, items, way);
     live.retain(|one| ids.contains(&one.id));
     for id in ids {
-        let ready = || DimensionDrag::new(&app.session, id).ok();
         match live.iter_mut().find(|one| one.id == id) {
             Some(one) if one.revision == revision => {}
-            Some(one) => *one = Live { id, revision, drag: ready(), picked_up: false, shown: None },
-            None => live.push(Live { id, revision, drag: ready(), picked_up: true, shown: None }),
+            Some(one) => *one = Live { id, revision, drag: OnceCell::new(), picked_up: false, shown: None },
+            None => live.push(Live { id, revision, drag: OnceCell::new(), picked_up: true, shown: None }),
         }
     }
 }
@@ -859,7 +881,12 @@ impl Canvas<'_> {
             if std::mem::take(&mut one.picked_up) {
                 one.shown = Some(Shown { way: Vec2::ZERO, tolerance: sheet.tolerance, marks: None });
             } else if one.shown.as_ref().is_none_or(moved_on) {
-                let laid = one.drag.as_ref().and_then(|drag| {
+                let ready = one.drag.get_or_init(|| {
+                    #[cfg(test)]
+                    readied::count();
+                    DimensionDrag::new(&app.session, one.id).ok()
+                });
+                let laid = ready.as_ref().and_then(|drag| {
                     #[cfg(test)]
                     live_layouts::count();
                     drag.scene(way).ok()
