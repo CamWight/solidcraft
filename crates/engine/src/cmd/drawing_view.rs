@@ -66,7 +66,7 @@ use solidcraft_doc::drawing::note::Note;
 use solidcraft_doc::drawing::symbol::PlacedSymbol;
 use solidcraft_doc::drawing::thread_lines::{ThreadPiece, ThreadStroke};
 use solidcraft_doc::drawing::view::{
-    Beside, DetailBoundary, Diagonal, ResolvedView, SetBy, Setting, View, ViewKind, ViewLabel, ViewPlace, check_hidden_bodies,
+    Beside, DetailBoundary, Diagonal, ResolvedView, SetBy, Setting, View, ViewKind, ViewLabel, ViewPlace, check_hidden_bodies, check_line_look,
     check_occurrence_paths, check_overlays, check_pose, kept_turn, turn_sin_cos,
 };
 use solidcraft_doc::drawing::{Owner, SheetSketch};
@@ -208,7 +208,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Drawing View Snap
         .output(output_schema_for::<EditResult>)
         .params(concat!(
             "view: a saved view's id; ",
-            "set: {align?: {bend: number, to: horizontal|vertical} or longest_edge (flat views only, resolve once to ordinary rotation, cannot accompany rotation); scale?, visual_style?, reference_style?, reference_hides_model?, tangent_edges?, line_group?: an ISO 128 line group by its wide line (0.25, 0.35, 0.5, 0.7, 1, 1.4 or 2), source?: {occurrences: [[ids…]]}, hide?: [[ids…]], hide_bodies?: [{path, body}], shows?: all|design (design is refused on a view of a linked design or a flat pattern view) as drawing.view.snapshot's, exploded?, pose?, overlays?, configuration?: as drawing.view.base's: each a value, or null to follow the parent (a base or flat pattern view's scale follows its sheet's, and it keeps a scale when its sheet has none; a base view's line group follows its sheet's, then its drawing's); reference_shown_percent?; view?: a base view's direction; line?: a section view's cutting line, as drawing.view.section takes it and checked for kind and shape by the same rules, but a line that misses the part is kept, so a drag can cross empty paper (the cut moves; the view stays where it is placed, keeps its letter and looks the new line's arrows' way); line_align?: horizontal|vertical (a full section's line turned about its middle to lie so on the sheet, its length and sense kept) or parent_centre (moved across itself through its parent's centre), resolved once into line (give one); place?: {at: [x, y]} or {aligned: n}; linked?: a projected view's display settings all following its parent (true) or all its own, as they are now (false); axonometry?: a pictorial view's, as drawing.view.projected takes it; boundary? or boundary_mm?: a detail view's region, as drawing.view.detail takes it; border?: whether a detail view draws its region's outline round itself; name?: what the view is called wherever the app names it, one line of at most 256 bytes, printed as the view's label's name line when the label has none of its own (\"\" for the name the app gives it)} → {view, changed: [fields], followers: [the views projected from it whose settings changed with it], outside?: [it and the views lined up with it, when it moved or changed size and their boundary leaves the sheet's drawing space or lies over its title block, none moved back in]}. One undo step; ",
+            "set: {align?: {bend: number, to: horizontal|vertical} or longest_edge (flat views only, resolve once to ordinary rotation, cannot accompany rotation); scale?, visual_style?, reference_style?, reference_hides_model?, tangent_edges?, line_group?: an ISO 128 line group by its wide line (0.25, 0.35, 0.5, 0.7, 1, 1.4 or 2), source?: {occurrences: [[ids…]]}, hide?: [[ids…]], hide_bodies?: [{path, body}], shows?: all|design (design is refused on a view of a linked design or a flat pattern view) as drawing.view.snapshot's, exploded?, pose?, overlays?, configuration?: as drawing.view.base's: each a value, or null to follow the parent (a base or flat pattern view's scale follows its sheet's, and it keeps a scale when its sheet has none; a base view's line group follows its sheet's, then its drawing's); reference_shown_percent?; view?: a base view's direction; line?: a section view's cutting line, as drawing.view.section takes it and checked for kind and shape by the same rules, but a line that misses the part is kept, so a drag can cross empty paper (the cut moves; the view stays where it is placed, keeps its letter and looks the new line's arrows' way); line_align?: horizontal|vertical (a full section's line turned about its middle to lie so on the sheet, its length and sense kept) or parent_centre (moved across itself through its parent's centre), resolved once into line (give one); place?: {at: [x, y]} or {aligned: n}; linked?: a projected view's display settings all following its parent (true) or all its own, as they are now (false); axonometry?: a pictorial view's, as drawing.view.projected takes it; boundary? or boundary_mm?: a detail view's region, as drawing.view.detail takes it; border?: whether a detail view draws its region's outline round itself; name?: what the view is called wherever the app names it, one line of at most 256 bytes, printed as the view's label's name line when the label has none of its own (\"\" for the name the app gives it); label?: its label's parts, each only when given: letter?, words?, scale_words?, name?, show_letter?, show_scale?, shown?, offset?: [x, y] in paper mm from the view's centre or null, and a section view's show_cutting_line?, arrow_length_mm?: 3 to 50 paper mm for both its cutting line's arrows or null for the standard length, line_letters?: [[x, y], [x, y]], how far the letters at the line's first and last end are moved from their usual place in paper mm, or null for neither} → {view, changed: [fields], followers: [the views projected from it whose settings changed with it], outside?: [it and the views lined up with it, when it moved or changed size and their boundary leaves the sheet's drawing space or lies over its title block, none moved back in]}. One undo step; ",
             "no model is evaluated, but to check a new source, hide or hide_bodies, a view of another configuration evaluates a copy of the design; ",
             "the design is unchanged.",
         )),
@@ -855,6 +855,8 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
             show_scale: label.show_scale,
             shown: label.shown,
             offset: label.offset,
+            arrow_length_mm: label.arrow_length_mm,
+            line_letters: label.line_letters,
             needed: view.needs_letter(),
             text: d.label_text(view.id),
             box_mm: crate::drawing_scene::label_box(s, &mut sessions, d, view.id, &placed)
@@ -1167,9 +1169,16 @@ fn change(d: &mut Drawing, id: u64, set: &ViewSet, found: &Found) -> Result<Vec<
     // Placed apart, it needs a letter; then its label is typed over.
     d.give_letter(id).map_err(|e| bad(EDIT, e.to_string()))?;
     if let Some(parts) = &set.label {
-        if parts.show_cutting_line.is_some() && !d.view(id).is_some_and(|view| matches!(view.kind, ViewKind::Section { .. })) {
-            return Err(bad(EDIT, "`show_cutting_line` is a section view's: no other view has a cutting line"));
+        let look = parts.arrow_length_mm.is_some() || parts.line_letters.is_some();
+        if (look || parts.show_cutting_line.is_some()) && !d.view(id).is_some_and(|view| matches!(view.kind, ViewKind::Section { .. })) {
+            let why = if look {
+                "`arrow_length_mm` and `line_letters` are a section view's: no other view has a cutting line"
+            } else {
+                "`show_cutting_line` is a section view's: no other view has a cutting line"
+            };
+            return Err(bad(EDIT, why));
         }
+        check_line_look(parts.arrow_length_mm.flatten(), parts.line_letters.flatten()).map_err(|e| bad(EDIT, e.to_string()))?;
         let label = d.views.get_mut(at).map(Arc::make_mut).and_then(|view| view.label.as_mut());
         type_over(label.ok_or_else(|| bad(EDIT, "it has no label: a view placed apart from its projection place has one"))?, parts);
     }
@@ -1177,11 +1186,14 @@ fn change(d: &mut Drawing, id: u64, set: &ViewSet, found: &Found) -> Result<Vec<
 }
 
 /// What is placed on view `id` of `d`, turned `degrees` anticlockwise about its centre with it, so it
-/// stays where it was on its picture ([`Drawing::move_placed_on`]).
+/// stays where it was on its picture ([`Drawing::move_placed_on`]), and the letters of the cutting lines
+/// on it past their arrows ([`Drawing::turn_line_letters`]).
 fn turn_placed_on(d: &mut Drawing, id: u64, degrees: f64) {
     if degrees != 0.0 {
         let (sin, cos) = turn_sin_cos(degrees);
-        d.move_placed_on(id, |[x, y]| [x * cos - y * sin, x * sin + y * cos]);
+        let turned = |[x, y]: [f64; 2]| [x * cos - y * sin, x * sin + y * cos];
+        d.move_placed_on(id, turned);
+        d.turn_line_letters(id, turned);
     }
 }
 
@@ -1227,6 +1239,12 @@ fn type_over(label: &mut ViewLabel, parts: &LabelSet) {
     }
     if let Some(offset) = parts.offset {
         label.offset = offset;
+    }
+    if let Some(length) = parts.arrow_length_mm {
+        label.arrow_length_mm = length;
+    }
+    if let Some(letters) = parts.line_letters {
+        label.line_letters = letters;
     }
 }
 

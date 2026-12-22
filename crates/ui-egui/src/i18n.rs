@@ -713,6 +713,9 @@ pub fn tr_engine_error(error: &str) -> String {
         ("only a section view has a cutting line to line up", "diagnostic.cutting_line_none_to_line_up"),
         ("only a full section's straight cutting line can be lined up so far", "diagnostic.cutting_line_only_full_lines_up"),
         ("`linear` is a radial diameter's", "diagnostic.drawing_dimension_linear_is_radial"),
+        ("a cutting line's arrows are 3 to 50 mm long", "diagnostic.cutting_line_arrow_length"),
+        ("a cutting line's letters are at most 5000 mm from their usual place", "diagnostic.cutting_line_letters_far"),
+        ("`arrow_length_mm` and `line_letters` are a section view's: no other view has a cutting line", "diagnostic.cutting_line_look_no_other_view"),
     ] {
         if text == english {
             return tr_by_id(id).to_string();
@@ -964,6 +967,13 @@ mod tests {
             ("only a section view has a cutting line to line up", "diagnostic.cutting_line_none_to_line_up", "drawing.view.edit"),
             ("only a full section's straight cutting line can be lined up so far", "diagnostic.cutting_line_only_full_lines_up", "drawing.view.edit"),
             ("`linear` is a radial diameter's", "diagnostic.drawing_dimension_linear_is_radial", "drawing.dimension.edit"),
+            ("a cutting line's arrows are 3 to 50 mm long", "diagnostic.cutting_line_arrow_length", "drawing.view.edit"),
+            ("a cutting line's letters are at most 5000 mm from their usual place", "diagnostic.cutting_line_letters_far", "drawing.view.edit"),
+            (
+                "`arrow_length_mm` and `line_letters` are a section view's: no other view has a cutting line",
+                "diagnostic.cutting_line_look_no_other_view",
+                "drawing.view.edit",
+            ),
         ] {
             assert_eq!(Locale::for_language("en").text(id), engine, "{id}");
             for language in ["de", "ja", "zh", "ko", "vi", "ar", "he"] {

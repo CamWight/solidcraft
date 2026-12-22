@@ -1,0 +1,82 @@
+{
+  "en": {
+    "diagnostic.cutting_line_arrow_length": "a cutting line's arrows are 3 to 50 mm long",
+    "diagnostic.cutting_line_letters_far": "a cutting line's letters are at most 5000 mm from their usual place",
+    "diagnostic.cutting_line_look_no_other_view": "`arrow_length_mm` and `line_letters` are a section view's: no other view has a cutting line",
+    "ui.drawing_panel.arrow_length": "Arrow length",
+    "ui.drawing_panel.arrow_length_unread": "Type an arrow length from 3 to 50 mm.",
+    "ui.drawing_panel.show_letter": "Show Letter",
+    "ui.drawing_section.reset_arrow_length": "Reset Arrow Length",
+    "ui.drawing_section.reset_letters": "Reset Letter Positions"
+  },
+  "ar": {
+    "diagnostic.cutting_line_arrow_length": "طول أسهم خط القطع من 3 إلى 50 مم",
+    "diagnostic.cutting_line_letters_far": "لا تبعد حروف خط القطع عن مكانها المعتاد أكثر من 5000 مم",
+    "diagnostic.cutting_line_look_no_other_view": "`arrow_length_mm` و`line_letters` خاصان بمسقط المقطع: لا يوجد خط قطع في أي مسقط آخر",
+    "ui.drawing_panel.arrow_length": "طول السهم",
+    "ui.drawing_panel.arrow_length_unread": "اكتب طول السهم من 3 إلى 50 مم.",
+    "ui.drawing_panel.show_letter": "إظهار الحرف",
+    "ui.drawing_section.reset_arrow_length": "إعادة تعيين طول السهم",
+    "ui.drawing_section.reset_letters": "إعادة تعيين مواضع الحروف"
+  },
+  "de": {
+    "diagnostic.cutting_line_arrow_length": "die Pfeile einer Schnittlinie sind 3 bis 50 mm lang",
+    "diagnostic.cutting_line_letters_far": "die Buchstaben einer Schnittlinie liegen höchstens 5000 mm von ihrem üblichen Platz entfernt",
+    "diagnostic.cutting_line_look_no_other_view": "`arrow_length_mm` und `line_letters` gehören zu einer Schnittansicht: Keine andere Ansicht hat eine Schnittlinie",
+    "ui.drawing_panel.arrow_length": "Pfeillänge",
+    "ui.drawing_panel.arrow_length_unread": "Pfeillänge von 3 bis 50 mm eingeben.",
+    "ui.drawing_panel.show_letter": "Buchstaben anzeigen",
+    "ui.drawing_section.reset_arrow_length": "Pfeillänge zurücksetzen",
+    "ui.drawing_section.reset_letters": "Buchstabenpositionen zurücksetzen"
+  },
+  "he": {
+    "diagnostic.cutting_line_arrow_length": "אורך החיצים של קו חתך הוא 3 עד 50 מ״מ",
+    "diagnostic.cutting_line_letters_far": "האותיות של קו חתך נמצאות לכל היותר 5000 מ״מ ממקומן הרגיל",
+    "diagnostic.cutting_line_look_no_other_view": "`arrow_length_mm` ו-`line_letters` שייכים למבט חתך: לאף מבט אחר אין קו חתך",
+    "ui.drawing_panel.arrow_length": "אורך החץ",
+    "ui.drawing_panel.arrow_length_unread": "הקלידו אורך חץ מ-3 עד 50 מ״מ.",
+    "ui.drawing_panel.show_letter": "הצגת האות",
+    "ui.drawing_section.reset_arrow_length": "איפוס אורך החץ",
+    "ui.drawing_section.reset_letters": "איפוס מיקומי האותיות"
+  },
+  "ja": {
+    "diagnostic.cutting_line_arrow_length": "切断線の矢印の長さは 3 から 50 mm です",
+    "diagnostic.cutting_line_letters_far": "切断線の文字は通常の位置から 5000 mm 以内です",
+    "diagnostic.cutting_line_look_no_other_view": "`arrow_length_mm` と `line_letters` は断面図のものです。ほかのビューに切断線はありません",
+    "ui.drawing_panel.arrow_length": "矢印の長さ",
+    "ui.drawing_panel.arrow_length_unread": "矢印の長さを 3 から 50 mm の範囲で入力してください。",
+    "ui.drawing_panel.show_letter": "文字を表示",
+    "ui.drawing_section.reset_arrow_length": "矢印の長さをリセット",
+    "ui.drawing_section.reset_letters": "文字の位置をリセット"
+  },
+  "ko": {
+    "diagnostic.cutting_line_arrow_length": "절단선의 화살표 길이는 3에서 50 mm입니다",
+    "diagnostic.cutting_line_letters_far": "절단선의 문자는 원래 위치에서 최대 5000 mm까지 떨어질 수 있습니다",
+    "diagnostic.cutting_line_look_no_other_view": "`arrow_length_mm`와 `line_letters`는 단면도의 것입니다. 다른 뷰에는 절단선이 없습니다",
+    "ui.drawing_panel.arrow_length": "화살표 길이",
+    "ui.drawing_panel.arrow_length_unread": "화살표 길이를 3에서 50 mm 사이로 입력하세요.",
+    "ui.drawing_panel.show_letter": "문자 표시",
+    "ui.drawing_section.reset_arrow_length": "화살표 길이 재설정",
+    "ui.drawing_section.reset_letters": "문자 위치 재설정"
+  },
+  "vi": {
+    "diagnostic.cutting_line_arrow_length": "mũi tên của đường cắt dài từ 3 đến 50 mm",
+    "diagnostic.cutting_line_letters_far": "chữ cái của đường cắt cách vị trí thường của chúng tối đa 5000 mm",
+    "diagnostic.cutting_line_look_no_other_view": "`arrow_length_mm` và `line_letters` là của hình cắt: không hình chiếu nào khác có đường cắt",
+    "ui.drawing_panel.arrow_length": "Chiều dài mũi tên",
+    "ui.drawing_panel.arrow_length_unread": "Nhập chiều dài mũi tên từ 3 đến 50 mm.",
+    "ui.drawing_panel.show_letter": "Hiện chữ cái",
+    "ui.drawing_section.reset_arrow_length": "Đặt lại chiều dài mũi tên",
+    "ui.drawing_section.reset_letters": "Đặt lại vị trí chữ cái"
+  },
+  "zh": {
+    "diagnostic.cutting_line_arrow_length": "剖切线的箭头长度为 3 到 50 mm",
+    "diagnostic.cutting_line_letters_far": "剖切线的字母距其通常位置最多 5000 mm",
+    "diagnostic.cutting_line_look_no_other_view": "`arrow_length_mm` 和 `line_letters` 属于剖视图：其他视图没有剖切线",
+    "ui.drawing_panel.arrow_length": "箭头长度",
+    "ui.drawing_panel.arrow_length_unread": "请输入 3 到 50 mm 之间的箭头长度。",
+    "ui.drawing_panel.show_letter": "显示字母",
+    "ui.drawing_section.reset_arrow_length": "重置箭头长度",
+    "ui.drawing_section.reset_letters": "重置字母位置"
+  }
+}

@@ -446,7 +446,12 @@ pub(crate) fn apply_by_enter(app: &mut SolveApp) -> bool {
 
 /// The overshoot field's length on paper in millimetres: a number, a parameter or a formula.
 fn overshoot_mm(doc: &Document, text: &str) -> Result<f64, String> {
-    let label = tr(OVERSHOOT);
+    paper_mm(doc, text, tr(OVERSHOOT))
+}
+
+/// The length typed in the field called `label`, on paper in millimetres: a number (`12,5` too), one with
+/// its unit, a parameter or a formula. A bare number is millimetres whatever unit the design is in.
+pub(super) fn paper_mm(doc: &Document, text: &str, label: &str) -> Result<f64, String> {
     crate::length_input::no_definition(text, label)?;
     doc.eval(text, Kind::Length).map_err(|error| format!("{label}: {error}"))
 }

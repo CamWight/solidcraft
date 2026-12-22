@@ -11085,6 +11085,108 @@ fn a_section_views_cut_is_listed_with_the_map_it_is_drawn_through() {
     assert!(listed.view == section && near_all(&listed.points_mm(), &[(120.0, 150.0), (150.0, 150.0), (150.0, 140.0)]));
 }
 
+/// A moved letter, longer arrows and a hidden letter draw no view again, so nothing is cut again
+/// (#36886): the line, its arrows and its letters are read where the sheet draws them, the head
+/// standard and a shaft behind it. An undo, a redo and a saved and opened drawing read the same, and
+/// a reset is the scene there was.
+#[test]
+fn a_cutting_lines_letters_and_arrows_change_without_cutting_again() {
+    let (mut s, sheet, _, section) = front_cut(json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"}));
+    let open = s.open_drawing.unwrap();
+    let read = |s: &mut Session| {
+        super::built_views::take();
+        let d = s.drawing("test").unwrap().clone();
+        let scene = as_shown(s, &d, sheet).unwrap();
+        (scene, super::built_views::take())
+    };
+    let mark = |scene: &SheetScene| {
+        let ours = |g: &&Group| g.object == section && g.kind == ObjectKind::ViewLabel && g.items.iter().any(|i| matches!(i, Item::Fill { .. }));
+        let group = scene.scene.groups.iter().find(ours);
+        let count = |is: fn(&Item) -> bool| group.unwrap().items.iter().filter(|i| is(i)).count();
+        (count(|i| matches!(i, Item::Stroke { .. })), count(|i| matches!(i, Item::Fill { .. })), count(|i| matches!(i, Item::Text(_))))
+    };
+    let first = read(&mut s).0;
+    let (strokes, heads, letters) = mark(&first);
+    assert_eq!((heads, letters), (2, 2));
+    let edit = |s: &mut Session, label: Value| {
+        run(s, "drawing.view.edit", json!({"view": ids::encode(section), "set": {"label": label}}));
+        let (scene, drawn) = read(s);
+        assert_eq!(drawn, 0, "{label}: no view is drawn again");
+        scene
+    };
+    let usual = first.cuts[0].letters_mm();
+    let moved = edit(&mut s, json!({"line_letters": [[4.0, -2.5], [0.0, 1.0]]}));
+    for ((now, was), by) in moved.cuts[0].letters_mm().iter().zip(&usual).zip([Vec2::new(4.0, -2.5), Vec2::new(0.0, 1.0)]) {
+        assert!((now.center() - was.center() - by).len() < 1e-9, "{now:?} from {was:?}");
+    }
+    let longer = edit(&mut s, json!({"arrow_length_mm": 12.5}));
+    assert!(longer.cuts[0].arrows_mm().iter().all(|(base, tip)| (base.dist(*tip) - 12.5).abs() < 1e-9), "{:?}", longer.cuts[0]);
+    assert_eq!(mark(&longer), (strokes + 2, 2, 2), "a shaft behind each head");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(bytes(&read(&mut s).0.scene), bytes(&moved.scene), "undone");
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(bytes(&read(&mut s).0.scene), bytes(&longer.scene), "redone");
+    let hidden = edit(&mut s, json!({"show_letter": false}));
+    assert_eq!((mark(&hidden), hidden.cuts[0].letters_mm().len()), ((strokes + 2, 2, 0), 0), "no letter to draw or to take");
+    let reset = edit(&mut s, json!({"show_letter": true, "arrow_length_mm": null, "line_letters": null}));
+    assert_eq!(bytes(&reset.scene), bytes(&first.scene), "put back");
+    for _ in 0..2 {
+        run(&mut s, "edit.undo", json!({}));
+    }
+    let again = reopened(&mut s, open, "look.sc");
+    assert_eq!(bytes(&built(&again, sheet).scene), bytes(&longer.scene), "saved and opened again");
+}
+
+/// The shortest arrow a cutting line takes is the arrowhead itself (#36886), so the head never reaches
+/// back past the line.
+#[test]
+fn the_shortest_cutting_line_arrow_is_its_head() {
+    let shortest = *solidcraft_doc::drawing::view::CUT_ARROW_LENGTH_MM.start();
+    assert_eq!(shortest, crate::drawing_dimension_paper::ARROW_LEN_MM);
+}
+
+/// An arrow a rounding longer than its head has no shaft that the paper's grid can hold (#36886): the line
+/// is drawn with the heads alone, not left out.
+#[test]
+fn an_arrow_a_hair_longer_than_its_head_draws_its_line() {
+    let (mut s, sheet, _, section) = front_cut(json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"}));
+    let standard = built(&s, sheet);
+    for length in [3.0 + 1e-12, 3.0 + 4e-7] {
+        run(&mut s, "drawing.view.edit", json!({"view": ids::encode(section), "set": {"label": {"arrow_length_mm": length}}}));
+        let scene = built(&s, sheet);
+        assert!(scene.annotation_failures.is_empty(), "{length}: {:?}", scene.annotation_failures);
+        assert_eq!(scene.cuts.len(), 1, "{length}: the line is drawn");
+        let items = |scene: &SheetScene| scene.scene.groups.iter().filter(|g| g.object == section).map(|g| g.items.len()).collect::<Vec<_>>();
+        assert_eq!(items(&scene), items(&standard), "{length}: no shaft");
+    }
+}
+
+/// A saved arrow length or letter place out of range (#36886) leaves its section's cutting line off
+/// the sheet and says why, in the scene and in Check Drawing; every view is still drawn.
+#[test]
+fn a_damaged_cutting_line_look_is_reported_and_the_views_are_drawn() {
+    let (mut s, sheet, _, section) = front_cut(json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"}));
+    let good = s.drawing("test").unwrap().clone();
+    for (length, letters, why) in [
+        (Some(60.0), None, "a cutting line's arrows are 3 to 50 mm long"),
+        (None, Some([[1e6, 0.0], [0.0, 0.0]]), "a cutting line's letters are at most 5000 mm from their usual place"),
+    ] {
+        let mut d = Drawing::clone(&good);
+        let view = d.views.iter_mut().find(|view| view.id == section).unwrap();
+        let label = Arc::make_mut(view).label.as_mut().unwrap();
+        (label.arrow_length_mm, label.line_letters) = (length, letters);
+        s.doc_mut().put_drawing(Arc::new(d));
+        let scene = built(&s, sheet);
+        assert!(scene.cuts.is_empty(), "{:?}", scene.cuts);
+        assert!(scene.views.iter().all(|view| view.status == Status::Drawn), "every view is drawn");
+        let [failure] = scene.annotation_failures.as_slice() else { panic!("one reason: {:?}", scene.annotation_failures) };
+        assert_eq!((failure.object, failure.kind), (section, ObjectKind::ViewLabel));
+        assert!(failure.reason.contains(why), "{}", failure.reason);
+        let checked = run(&mut s, "drawing.check", json!({})).to_string();
+        assert!(checked.contains(why) && checked.contains("view_label"), "{checked}");
+    }
+}
+
 /// A click on a section's cutting line picks the section view, before the parent it is drawn on
 /// (#32740); its arrow and its letter pick it too. Beside the line, inside the parent, the parent is
 /// picked: the line has no box to take that click. `drawing.scene.hit` picks by the same rule.

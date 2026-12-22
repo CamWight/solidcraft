@@ -769,6 +769,14 @@ pub struct LabelSet {
     /// Where its middle sits from the view's centre, in paper millimetres; null puts it back above the view.
     #[serde(deserialize_with = "super::present")]
     pub offset: Option<Option<[f64; 2]>>,
+    /// A section view's only: how far its cutting line's arrows run from the line, 3 to 50 paper
+    /// millimetres; null for the standard length.
+    #[serde(deserialize_with = "super::present")]
+    pub arrow_length_mm: Option<Option<f64>>,
+    /// A section view's only: how far the letters at its cutting line's first and last end sit from
+    /// their usual place, in paper millimetres; null puts both back.
+    #[serde(deserialize_with = "super::present")]
+    pub line_letters: Option<Option<[[f64; 2]; 2]>>,
 }
 
 /// A view's label as inspect answers it (#13044).
@@ -787,6 +795,13 @@ pub struct LabelResult {
     /// From the view's centre; none: above the view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<[f64; 2]>,
+    /// Its cutting line's arrows' length in paper millimetres; left out while it is the standard one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arrow_length_mm: Option<f64>,
+    /// How far its cutting line's first and last letters are moved, in paper millimetres; left out
+    /// while both are in their usual place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_letters: Option<[[f64; 2]; 2]>,
     /// Whether the view needs its label: it is placed apart from its projection place.
     pub needed: bool,
     /// What it reads on the sheet, a line for each part shown; null when it isn't drawn.

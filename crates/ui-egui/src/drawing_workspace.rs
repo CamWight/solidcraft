@@ -2995,7 +2995,7 @@ mod tests {
         (line.clone(), record.label.as_ref().unwrap().letter.clone(), drawing.view_centre(view).unwrap())
     }
 
-    /// A section view's Edit View flips its cutting line (#32740): a click on Flip direction is one
+    /// A section view's Edit View flips its cutting line (#32740): a click on Flip Direction is one
     /// `drawing.view.edit` and one undo step, and the panel stays open. A half line's arrows go to its
     /// other side and its last leg mirrors through its turn; the section keeps its letter and its
     /// place on the sheet. An undo puts the line back.
@@ -3006,7 +3006,7 @@ mod tests {
             section_in_edit_view(json!({"kind": "half", "points": [[-10.0, 10.0], [50.0, 10.0], [50.0, -10.0]], "arrows": "left"}));
         let (before, letter, place) = section_now(&h, section);
         let steps = h.app.session.undo.len();
-        h.step(&json!({"widget": "Flip direction"})).unwrap();
+        h.step(&json!({"widget": "Flip Direction"})).unwrap();
         h.frames(2);
         let (line, letter_now, place_now) = section_now(&h, section);
         assert_eq!(line, before.flipped().unwrap(), "the arrows flip and the last leg mirrors");
@@ -3039,6 +3039,70 @@ mod tests {
         }
         h.app.run("edit.undo", json!({})).unwrap();
         assert_eq!(label(&h), (false, true, true), "undone in one step");
+    }
+
+    /// A section view's Edit View hides its cutting line's letter at the click, and sets its arrows'
+    /// length with OK (#36886): one undo step each. The length is read as other paper lengths are, a
+    /// decimal comma, a unit and a formula too. One the drawing would refuse says so and keeps OK off,
+    /// nothing typed changes nothing, and an empty field takes the standard length again.
+    #[test]
+    fn edit_view_hides_a_sections_letter_and_sets_its_arrow_length() {
+        use serde_json::json;
+        let (mut h, _, section) = section_in_edit_view(json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"}));
+        let label = |h: &Harness| {
+            let label = h.app.session.drawing("test").unwrap().view(section).unwrap().label.clone().unwrap();
+            (label.show_letter, label.arrow_length_mm)
+        };
+        let steps = h.app.session.undo.len();
+        for (k, shown) in [(1, false), (2, true)] {
+            h.step(&json!({"widget": "Show Letter"})).unwrap();
+            h.frames(2);
+            assert_eq!((label(&h), h.app.session.undo.len()), ((shown, None), steps + k), "click {k}");
+            assert_eq!(h.app.drawing_workspace.options, Some(Tool::Edit(Some(section))), "the panel stays open");
+        }
+        let mut set = |typed: &str| {
+            edit(&mut h.app, section, egui::pos2(400.0, 300.0));
+            h.frames(4);
+            h.step(&json!({"click": {"handle": "drawing:edit:arrow_length"}})).unwrap();
+            h.step(&json!({"key":"A","cmd":true})).unwrap();
+            h.step(&json!({"key":"Backspace"})).unwrap();
+            if !typed.is_empty() {
+                h.step(&json!({"text": typed})).unwrap();
+            }
+            h.frames(2);
+            let refused = h.widget("Type an arrow length from 3 to 50 mm.").is_some();
+            let ok = h.widget("OK").expect("the panel's OK");
+            h.step(&json!({"click": ok})).unwrap();
+            h.frames(2);
+            // OK closes the panel; off, a click on it leaves the panel open.
+            assert_eq!(h.app.drawing_workspace.options.is_some(), refused, "{typed:?}: OK is off only when the field says why");
+            (label(&h).1, h.app.session.undo.len() - steps, refused)
+        };
+        assert_eq!(set(""), (None, 2, false), "nothing typed changes nothing");
+        assert_eq!(set("12.5"), (Some(12.5), 3, false));
+        assert_eq!(set("12,5"), (Some(12.5), 3, false), "a decimal comma, and the same length sends nothing");
+        assert_eq!(set("0.5 in"), (Some(12.7), 4, false));
+        assert_eq!(set("3"), (Some(3.0), 5, false), "the shortest");
+        assert_eq!(set("=6*2"), (Some(12.0), 6, false));
+        for typed in ["2.99", "50.01", "NaN", "inf", "wide", "5 in"] {
+            assert_eq!(set(typed), (Some(12.0), 6, true), "{typed}");
+        }
+        assert_eq!(set(""), (None, 7, false), "an empty field takes the standard length");
+    }
+
+    proptest::proptest! {
+        /// The Arrow length field (#36886) shows any length so that leaving it alone changes nothing,
+        /// and sends nothing the drawing refuses, whatever is typed.
+        #[test]
+        fn the_arrow_length_field_sends_only_what_a_drawing_takes(length in 3.0f64..=50.0, typed in "[-+*0-9.,eE ]{0,8}|NaN|inf") {
+            use super::panels::{arrow_change, arrow_text};
+            use solidcraft_engine::doc::drawing::view::CUT_ARROW_LENGTH_MM;
+            let doc = solidcraft_engine::doc::Document::default();
+            proptest::prop_assert_eq!(arrow_change(&doc, Some(length), &arrow_text(Some(length))), Some(None));
+            if let Some(Some(sent)) = arrow_change(&doc, Some(length), &typed) {
+                proptest::prop_assert!(sent.is_null() || sent.as_f64().is_some_and(|mm| CUT_ARROW_LENGTH_MM.contains(&mm)), "{typed:?}: {sent}");
+            }
+        }
     }
 
     /// A section view's Edit View switches its cutting line between full and half (#32740): each pick

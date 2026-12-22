@@ -193,6 +193,9 @@ pub const VIEW_WORDS: &str = "VIEW";
 pub const DETAIL_WORDS: &str = "DETAIL";
 /// What a new label prints before its scale.
 pub const SCALE_WORDS: &str = "SCALE";
+/// The lengths a section view's cutting line's arrows take on paper ([`ViewLabel::arrow_length_mm`]):
+/// from the arrowhead's own, so the head never reaches back past the line.
+pub const CUT_ARROW_LENGTH_MM: std::ops::RangeInclusive<f64> = 3.0..=50.0;
 
 /// A view's label (#13044): its letter, which a section line, a detail's circle or a note names the
 /// view by, and what it prints. Made when the view is given its letter, then typed over; drawn while
@@ -225,6 +228,32 @@ pub struct ViewLabel {
     /// none: above the view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<[f64; 2]>,
+    /// How far each arrow of a section view's cutting line runs from the line, in paper millimetres;
+    /// none: the standard arrowhead's length. The arrowhead itself stays standard ([`check_line_look`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow_length_mm: Option<f64>,
+    /// How far the letters at the first and the last end of a section view's cutting line sit from
+    /// their usual place past their arrows, in paper millimetres; none: both there ([`check_line_look`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_letters: Option<[[f64; 2]; 2]>,
+}
+
+/// The rule of [`ViewLabel::arrow_length_mm`] and [`ViewLabel::line_letters`], each when given. An edit
+/// is refused by it. A saved label that breaks it doesn't refuse the drawing: its section's cutting
+/// line is left off the sheet, with these words.
+pub fn check_line_look(arrow_length_mm: Option<f64>, line_letters: Option<[[f64; 2]; 2]>) -> Result<()> {
+    require(arrow_length_mm.is_none_or(|length| CUT_ARROW_LENGTH_MM.contains(&length)), || {
+        format!("a cutting line's arrows are {} to {} mm long", CUT_ARROW_LENGTH_MM.start(), CUT_ARROW_LENGTH_MM.end())
+    })?;
+    let near = line_letters.iter().flatten().flatten().all(|v| is_paper_coordinate(*v));
+    require(near, || format!("a cutting line's letters are at most {MAX_SIDE_MM} mm from their usual place"))
+}
+
+/// The place of a cutting line's letter, `by` from its usual one, once the line is flipped and its arrows
+/// point along `way` or back along it ([`ViewLabel::line_letters`]): the same along the line, and as far
+/// past its arrow's tip.
+pub fn flipped_letter(by: Vec2, way: Vec2) -> Vec2 {
+    cad_geom::vec_geom::split_along(by, Vec2::ZERO, way).map_or(by, |(along, across)| across - along)
 }
 
 impl ViewLabel {
@@ -240,6 +269,8 @@ impl ViewLabel {
             show_scale: true,
             shown: true,
             offset: None,
+            arrow_length_mm: None,
+            line_letters: None,
         }
     }
 }
@@ -959,6 +990,8 @@ impl Drawing {
         below.sort_by_key(|view| self.chain_of(*view).map_or(0, |chain| chain.len()));
         let pictures: Vec<(u64, ResolvedView)> = below.iter().filter_map(|view| Some((*view, self.resolve_view(*view).ok()?))).collect();
         let before: Vec<(u64, Plane)> = below.into_iter().filter_map(|view| Some((view, plane(self, view)?))).collect();
+        let letters = |d: &Drawing| d.view(id)?.label.as_ref()?.line_letters;
+        let placed_letters = letters(self);
         let made = change(self)?;
         for (child, was) in before {
             let Some(now) = plane(self, child).filter(|now| was.shown_turned_round(now, PARALLEL)) else { continue };
@@ -970,16 +1003,47 @@ impl Drawing {
             let now = self.resolve_view(view).ok().filter(|now| was.basis.shown_turned_round(&now.basis, PARALLEL));
             if let Some(now) = now {
                 self.carry_placed(view, was, &now);
+                // Letters the same edit places are where it says.
+                if view == id && letters(self) == placed_letters {
+                    self.flip_line_letters(id, &now);
+                }
             }
         }
         Ok(made)
     }
 
+    /// Moves the placed letters of section `id`'s own cutting line ([`ViewLabel::line_letters`]) to the
+    /// line's other side with its arrows, once it is flipped and seen as `now` ([`flipped_letter`]).
+    fn flip_line_letters(&mut self, id: u64, now: &ResolvedView) {
+        let Some(ViewKind::Section { parent, .. }) = self.view(id).map(|view| &view.kind) else { return };
+        // A section looks the way its arrows point.
+        let Ok(way) = self.resolve_view(*parent).map(|parent| parent.drawn().dir_to_local(now.basis.normal())) else { return };
+        let Some(view) = self.view_index(id).and_then(|at| self.views.get_mut(at)).map(Arc::make_mut) else { return };
+        for letter in view.label.iter_mut().filter_map(|label| label.line_letters.as_mut()).flatten() {
+            *letter = flipped_letter((*letter).into(), way).into();
+        }
+    }
+
+    /// Turns the placed letters of the cutting lines drawn on view `parent` by `to`, as its picture turns
+    /// on the sheet: they are offsets from their usual places, so a picture that only slides leaves them.
+    pub fn turn_line_letters(&mut self, parent: u64, to: impl Fn([f64; 2]) -> [f64; 2]) {
+        let on_it = |view: &&mut Arc<View>| {
+            matches!(view.kind, ViewKind::Section { parent: on, .. } if on == parent)
+                && view.label.as_ref().is_some_and(|label| label.line_letters.is_some())
+        };
+        for view in self.views.iter_mut().filter(on_it) {
+            for letter in Arc::make_mut(view).label.iter_mut().filter_map(|label| label.line_letters.as_mut()).flatten() {
+                *letter = to(*letter);
+            }
+        }
+    }
+
     /// Keeps what is placed on view `id` on the same part of its picture, once the view, resolved as `was`
     /// before, is `now`, parallel to it: a dimension reads the same way across the model, from the same
     /// side of it ([`Dimension::carry`]), what has a place on paper from the view's centre goes with the
-    /// picture ([`Drawing::move_placed_on`]), a leader's end and a balloon's tip with it, and a centre mark's
-    /// arms keep their lengths where they point ([`CentreMark::carry_arms`]).
+    /// picture ([`Drawing::move_placed_on`]), a leader's end and a balloon's tip with it, a cutting line's
+    /// letters stay past their arrows ([`Drawing::turn_line_letters`]), and a centre mark's arms keep their
+    /// lengths where they point ([`CentreMark::carry_arms`]).
     fn carry_placed(&mut self, id: u64, was: ResolvedView, now: &ResolvedView) {
         let to = |p: Vec2| now.basis.dir_to_local(was.basis.dir_to_world(p));
         for dimension in self.dimensions.iter_mut().filter(|dimension| dimension.view == id) {
@@ -990,6 +1054,7 @@ impl Drawing {
         let (was, now) = (ResolvedView { rotation: now.rotation, ..was }.drawn(), now.drawn());
         let on_sheet = |p: Vec2| now.dir_to_local(was.dir_to_world(p));
         self.move_placed_on(id, |at| on_sheet(at.into()).into());
+        self.turn_line_letters(id, |by| on_sheet(by.into()).into());
         // A mark's arms are the sheet's axes', on a turned view too.
         for mark in self.centre_marks.iter_mut().filter(|mark| mark.view == id && mark.end_overshoot_mm.is_some()) {
             Arc::make_mut(mark).carry_arms(on_sheet);
