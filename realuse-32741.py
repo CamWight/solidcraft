@@ -83,6 +83,8 @@ def page():
 
 
 def settle(limit=90.0):
+    # A command's change and the grips it moves are drawn some frames later: read before that, both are the old ones.
+    time.sleep(0.5)
     start = time.time()
     while time.time() - start < limit:
         p = page()
@@ -145,7 +147,8 @@ def handle(name):
 
 def drag(a, b, steps=30):
     call("ui.drag", {"x0": a[0], "y0": a[1], "x1": b[0], "y1": b[1], "steps": steps})
-    time.sleep(0.4)
+    # The queue plays one step a frame: read or undone sooner, the drag is still held.
+    time.sleep(steps / 30 + 0.6)
     settle()
 
 
@@ -274,9 +277,12 @@ try:
     line = {"kind": "full", "points": [[-10.0, 50.0], [170.0, 50.0]], "arrows": "left"}
     section = (run("drawing.view.section", {"parent": top, "line": line}) or {}).get("view")
     detail = (run("drawing.view.detail", {"parent": section, "boundary": {"circle": {"centre": [55, 12], "radius": 8}},
-                                          "scale": "3:1", "place": {"at": [330, 80]}}) or {}).get("view")
+                                          "scale": "3:1", "place": {"at": [330, 115]}}) or {}).get("view")
     check("four-views", all([top, right, section, detail]), f"top {top} right {right} section {section} detail {detail}")
     check("settled", settle())
+    # A computer with a 3D mouse shows a message to calibrate it, over the sheet in every picture: "Never show again".
+    call("ui.click", {"x": 1119, "y": 636})
+    time.sleep(1.0)
     shot("1-drawing")
     tx, ty = view_min(top, (160, 100)) or [40, 155]
     print(f"top view corner ({tx:.1f}, {ty:.1f})", flush=True)
@@ -359,34 +365,24 @@ try:
     else:
         check("parts-list-and-title-block", False, f"block {block} tables {len(tables)}")
 
-    # 2b. Revision Table from the ribbon, placed with a click near the border's top-LEFT corner: it lands in the corner.
-    # The tool's floating window sits over the sheet's top-right corner at this window size (run 5f), so the top-left
-    # corner is the one a user can reach without panning; the unit test accepts any corner it snaps into.
+    # 2b. Revision Table: the command adds it at once, in the border's bottom-left corner (dab1cc1fd7 kept main's one
+    # click), and an undo takes it back.
     before_tables = {o for o, _, _ in table_boxes()}
     call("ui.start", {"command": "drawing.revision_table"})
     time.sleep(0.5)
-    aim = (dmin[0] + 1.5, dmax[1] - 1.5)
-    move_mm(*aim)
-    time.sleep(0.5)
-    shot("8-revision-table-placing")
-    click_mm(*aim)
     settle()
     shot("9-revision-table-placed")
     new = [t for t in table_boxes() if t[0] not in before_tables]
     check("revision-table-added", len(new) == 1, f"{len(new)}")
     if new:
         _, rmin, rmax = new[0]
-        check("revision-table-in-the-corner", abs(rmin[0] - dmin[0]) < 0.05 and abs(rmax[1] - dmax[1]) < 0.05,
-              f"table top-left ({rmin[0]:.2f}, {rmax[1]:.2f}), border corner ({dmin[0]:.2f}, {dmax[1]:.2f})")
-    # 2c. Started again and Esc'd: nothing added.
-    count = len(table_boxes())
-    call("ui.start", {"command": "drawing.revision_table"})
-    time.sleep(0.5)
-    move_mm(dmin[0] + 80, dmax[1] - 40)
-    key("Escape")
-    key("Escape")
+        check("revision-table-in-the-corner", abs(rmin[0] - dmin[0]) < 0.05 and abs(rmin[1] - dmin[1]) < 0.05,
+              f"table bottom-left ({rmin[0]:.2f}, {rmin[1]:.2f}), top-right ({rmax[0]:.2f}, {rmax[1]:.2f}), border corner ({dmin[0]:.2f}, {dmin[1]:.2f})")
+    run("edit.undo", {})
     settle()
-    check("revision-table-esc-adds-nothing", len(table_boxes()) == count, f"{count} -> {len(table_boxes())}")
+    check("revision-table-one-undo-step", {o for o, _, _ in table_boxes()} == before_tables, f"{len(before_tables)} tables before, {len(table_boxes())} now")
+    run("edit.redo", {})
+    settle()
     # 3. The bore's diameter as a horizontal linear dimension, and a length's text set aligned.
     lin = run("drawing.dimension.add", {"view": top, "kind": {"radial": {"edge": [95, 50, 42], "diameter": True, "linear": "horizontal"}}}) or {}
     rec = (run("drawing.dimension.inspect", {"dimension": lin.get("dimension")}) or {}) if lin.get("dimension") else {}

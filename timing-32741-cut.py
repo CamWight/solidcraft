@@ -63,8 +63,33 @@ def call(method, params=None):
             return reply.get("result")
 
 
+def raw(method, params):
+    next_id[0] += 1
+    me = next_id[0]
+    sock.sendall((json.dumps({"id": me, "method": method, "params": params}) + "\n").encode())
+    while True:
+        reply = json.loads(reader.readline())
+        if reply.get("id") == me:
+            return reply
+
+
 def run(command, params):
-    return call("engine.execute", {"command": command, "params": params})
+    # A control call answers `timeout` while a long command still runs (opening the rover does): wait for its reply.
+    if next_id[0] == 0:
+        call("ui.inspect", {})
+    reply = raw("engine.execute", {"command": command, "params": params})
+    if "still running in the app" in str(reply.get("error", "")):
+        t = time.perf_counter()
+        while time.perf_counter() - t < 1800:
+            p = raw("control.pending", {}).get("result") or {}
+            if p.get("done") or p.get("lost") or p.get("pending") is None:
+                print(f"LONG {command}: {time.perf_counter() - t:.0f} s more", flush=True)
+                reply = p.get("reply") or p
+                break
+            time.sleep(1)
+    if "error" in reply:
+        print("ERROR", command, json.dumps(params)[:200], reply["error"], flush=True)
+    return reply.get("result")
 
 
 def shot(name):
@@ -147,6 +172,7 @@ def floor_row(x, y):
         f = (call("ui.inspect", {}) or {}).get("frame_ms")
         if isinstance(f, (int, float)):
             frames.append(f)
+        time.sleep(0.008)
     med = statistics.median(frames) if frames else float("nan")
     p95 = sorted(frames)[int(0.95 * (len(frames) - 1))] if frames else float("nan")
     print(f"FLOOR no drag, the pointer moving: frame_ms median {med:.1f} p95 {p95:.1f} max {max(frames, default=float('nan')):.1f} "
@@ -168,6 +194,7 @@ def frames_while(label, fn, settle_s=1.0):
             last, since = g, time.perf_counter()
         if time.perf_counter() - t0 > 3 and time.perf_counter() - since > settle_s:
             break
+        time.sleep(0.008)
     s = sorted(frames)
     med = statistics.median(s) if s else float("nan")
     p95 = s[int(0.95 * (len(s) - 1))] if s else float("nan")

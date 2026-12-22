@@ -29,9 +29,7 @@ def plate():
 def drawing(size=None, scale="1:1", at=(120, 205), new=False):
     """A plate's drawing: the top view at `at` and a full section below it. Returns (top, section, corner, k): the
     view's lower-left corner on paper and its paper mm to a model mm."""
-    if new:
-        call("file.new", {"new_tab": True})
-        time.sleep(1.0)
+    # `new`: another drawing in the same design (the channel has no way to start a new design).
     plate()
     run("drawing.create", {})
     if size:
@@ -95,6 +93,9 @@ def near(a, b, by=0.35):
 try:
     call("ui.resize", {"width": 1280, "height": 720})
     top, section, corner, k = drawing()
+    # A computer with a 3D mouse shows a message to calibrate it, over the sheet in every picture: "Never show again".
+    call("ui.click", {"x": 1119, "y": 636})
+    time.sleep(1.0)
     check("setup", bool(top and section) and settle(), f"top {top} section {section}")
     first = line_of(section)
     check("setup-line", first is not None, f"{first}")
@@ -188,18 +189,61 @@ try:
         settle()
     check("A4-undone", cut_of(section)[0] == before, cut_of(section)[0])
 
-    # A5. Zoomed out until the leg is short: its slide grip hides, an end still drags.
-    mid = screen_of(corner[0] + 80, corner[1] + 50)
-    for _ in range(12):
-        call("ui.scroll", {"x": mid[0], "y": mid[1], "delta": -3, "unit": "line"})
-    time.sleep(1.0)
+    # A5. A line only 12 mm long (its slide grip hides under 24 px): its slide grip hides, its end grips still show, and an end still drags. (The sheet
+    # doesn't zoom out far enough to make the long line short on screen.)
+    run("drawing.view.edit", {"view": section, "set": {"line": {**LINE, "points": [[74.0, 50.0], [86.0, 50.0]]}}})
+    settle()
+    ON_LINE[0] = screen_of(corner[0] + 76, corner[1] + 50)
+    short = line_of(section)
+    drawn = math.dist(handle("cut_end_0") or (0, 0), handle("cut_end_1") or (0, 0))
+    shot("a5-short-leg")
+    check("A5-short-leg", handle("cut_end_0") is not None and handle("cut_leg_0") is None, f"line {short}, {drawn:.0f} px; leg grip {handle('cut_leg_0')}")
+    end = handle("cut_end_1")
+    if end:
+        drag(end, moved(end, 0, 12))
+        check("A5-end-still-drags", not near(short, line_of(section)), f"{line_of(section)}")
+        run("edit.undo", {})
+        settle()
+    run("edit.undo", {})
+    settle()
     ON_LINE[0] = screen_of(corner[0] + 20, corner[1] + 50)
-    cut_of(section)
-    shot("a5-zoomed-out")
-    check("A5-short-leg", handle("cut_end_0") is not None, f"leg grip {handle('cut_leg_0')}; points a mm {page().get('points_per_mm')}")
-    call("ui.view", {"view": "fit"})
-    time.sleep(0.6)
-    ON_LINE[0] = screen_of(corner[0] + 20, corner[1] + 50)
+    check("A5-line-back", near(first, line_of(section)), f"{line_of(section)}")
+
+    # D. A section that has a detail, flipped, flipped back, and both undone: the detail shows the same part each time.
+    detail = (run("drawing.view.detail", {"parent": section, "boundary": {"circle": {"centre": [55, 12], "radius": 8}},
+                                          "scale": "3:1", "place": {"at": [330, 115]}}) or {}).get("view")
+    settle()
+
+    def shown():
+        """The size of what the detail draws on the sheet, in mm, and the sheet's drawing in bytes: an empty detail has less."""
+        box = next((b for b in scene_boxes("view") if b[0] == detail), None)
+        svg = (run("drawing.export", {"sheet": "Sheet 1", "format": "svg"}) or {}).get("svg") or ""
+        return [round(box[2][i] - box[1][i], 1) for i in (0, 1)] if box else None, len(svg)
+
+    def arrow_twice():
+        cut_of(section)
+        at = handle("cut_arrow_0")
+        call("ui.click", {"x": at[0], "y": at[1], "double": True})
+        time.sleep(0.5)
+        settle()
+
+    full = shown()
+    shot("d1-detail")
+    arrow_twice()
+    once = shown()
+    shot("d2-flipped")
+    # An empty detail took 1851 bytes off the sheet's 245004 (main of 20 December); one that shows the part turned keeps them.
+    same = lambda a: abs(a[1] - full[1]) < 1000
+    check("D1-flipped-detail-shows-its-part", same(once), f"{full} -> {once} (size mm, svg bytes)")
+    arrow_twice()
+    check("D2-flipped-back", same(shown()), f"{shown()}")
+    for i in (1, 2):
+        run("edit.undo", {})
+        settle()
+        check(f"D3-undo-{i}", same(shown()), f"{shown()}")
+    check("D3-line-back", near(first, line_of(section)), f"{line_of(section)}")
+    run("edit.undo", {})
+    settle()
 
     # P. The pictures the body still needs: a drag held on the part, the placing snap, the direction lock.
     end = end_of(section)
@@ -274,6 +318,13 @@ try:
                 held(b, a, hold=120)
                 shot(f"{tag}-refused")
                 let_go()
+                # A drop a hair off the other end is no zero-length line: is it refused, and if not does one undo mend it?
+                now = line_of(section)
+                check(f"T-{theme}-{int(scale * 100)}-end-on-end-refused", near(first, now), f"{now}")
+                if not near(first, now):
+                    run("edit.undo", {})
+                    settle()
+                    check(f"T-{theme}-{int(scale * 100)}-one-undo-mends-it", near(first, line_of(section)), f"{line_of(section)}")
     call("ui.prefs", {"theme": "dark", "ui_scale": 1.0})
     time.sleep(1.0)
     call("ui.view", {"view": "fit"})
@@ -315,9 +366,10 @@ try:
     shot("s2-reopened")
 
     # Z. A tiny sheet and a huge one: the same drag, the same one step.
-    for tag, size, scale, at in [("tiny", (105, 74), "1:4", (52, 50)), ("huge", (5000, 3500), "10:1", (2500, 2300))]:
+    for tag, size, scale, at in [("tiny", (210, 148), "1:4", (60, 115)), ("huge", (5000, 3500), "10:1", (2500, 2300))]:
         t, s, corner2, k2 = drawing(size, scale, at, new=True)
         was = line_of(s) if s else None
+        check(f"Z-{tag}-sheet", page().get("size_mm") == [float(x) for x in size], f"{page().get('size_mm')} want {size}")
         check(f"Z-{tag}-grips", was is not None, f"sheet {page().get('size_mm')} line {was}")
         shot(f"z-{tag}")
         if was:
