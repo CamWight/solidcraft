@@ -4080,6 +4080,8 @@ fn a_dimension_past_the_scenes_limits_is_left_out_and_says_why() {
         layout: Default::default(),
         neighbours: Vec::new(),
         seen: None,
+        places: Vec::new(),
+        lost: None,
     };
     let too_many = dimension(1, vec![stroke(Vec2::X); MAX_RECORDS + 1]);
     let off_paper = dimension(2, vec![stroke(Vec2::new(1e9, 0.0))]);
@@ -4204,6 +4206,8 @@ fn a_perforated_plate_sheet_fits_all_its_diameter_dimensions() {
                 layout: paper.layout,
                 neighbours: vec![],
                 seen: None,
+                places: Vec::new(),
+                lost: None,
                 tip_mm: None,
             }
         })
@@ -4267,6 +4271,8 @@ fn dimensions_share_one_font_table_and_one_left_out_adds_nothing() {
             layout: Default::default(),
             neighbours: Vec::new(),
             seen: None,
+            places: Vec::new(),
+            lost: None,
         }
     };
     let glyphs = |one: &DrawnDimension| one.fonts[0].glyphs.len();
@@ -9871,7 +9877,7 @@ fn centre_marks_draw_on_a_sheet_with_six_hundred_holes() {
             for column in 0..30 {
                 let centre = Vec2::new(35.0 + 10.0 * f64::from(column), 35.0 + 10.0 * f64::from(row));
                 let group = marks::group(view, centre, 2.0, 0.5, drawing.line_group, is_iso_a_sheet(sheet)).unwrap();
-                annotations.push(Mark { object: view, view, kind: ObjectKind::CentreMark, group: Some(group), why: None });
+                annotations.push(Mark { object: view, view, kind: ObjectKind::CentreMark, group: Some(group), why: None, set: Default::default() });
                 let crossing = centre + Vec2::X;
                 assembly.gap_obstacles.lines.push((crossing - Vec2::Y * 0.5, crossing + Vec2::Y * 0.5));
                 let text = centre + Vec2::new(3.0, 3.0);

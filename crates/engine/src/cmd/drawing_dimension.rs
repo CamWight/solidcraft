@@ -677,6 +677,7 @@ pub(crate) fn placed(
         tolerance: new.tolerance,
         role: new.role.unwrap_or_default(),
         last_good: None,
+        last_seen: None,
         from_model: None,
         text_height: new.text_height,
         // Set by an edit; a new one follows its drawing.
