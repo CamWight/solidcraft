@@ -155,7 +155,7 @@ impl Aabb2 {
     /// `way`: its middle is `gap` and then, on each axis, `half`'s share of `way` further on, so a
     /// way along an axis leaves exactly `gap` between `tip` and the box.
     pub fn past_tip(tip: Vec2, way: Vec2, gap: f64, half: Vec2) -> Aabb2 {
-        let middle = tip + way * gap + Vec2::new(way.x * half.x, way.y * half.y);
+        let middle = crate::vec_geom::label_beyond(tip + way * gap, way, half);
         Aabb2 {
             min: middle - half,
             max: middle + half,
