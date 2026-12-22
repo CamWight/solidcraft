@@ -16,6 +16,7 @@
 //! A placed set's points are changed in its options, as its other settings are ([`Placed`]): each has a
 //! row that makes it the origin or takes it out, and with Add Points on, a click on a line of the set's
 //! view adds that line's point. Each is one `drawing.dimension.edit`, one undo step.
+use cad_geom::sketch::{farthest_way, line_direction};
 use cad_values::Vec2;
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::{DrawingSetPoint, drawing_picked_corner, drawing_set_points};
@@ -103,14 +104,11 @@ impl Draft {
             let beside = tilted.find(|[a, b]| matches!(linear_axis(*a, *b, at), LinearAxis::Aligned));
             return beside.map_or_else(|| json!(set_axis(&self.drawn, points, at)), along);
         }
-        let reach = |way: Vec2| {
-            let (lo, hi) = points.iter().map(|p| p.dot(way)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
-            hi - lo
-        };
-        let level = [(Vec2::new(1.0, 0.0), json!("horizontal")), (Vec2::new(0.0, 1.0), json!("vertical"))];
-        let ways = level.into_iter().chain(tilted.filter_map(|edge| Some(((edge[1] - edge[0]).normalized()?, along(edge)))));
-        let furthest = ways.map(|(way, name)| (reach(way), name)).reduce(|best, next| if next.0 > best.0 + 1e-6 { next } else { best });
-        furthest.map_or_else(|| json!("horizontal"), |(_, name)| name)
+        let level = [(Vec2::X, json!("horizontal")), (Vec2::Y, json!("vertical"))];
+        let tilted = tilted.filter_map(|edge| Some((line_direction(edge[0], edge[1])?, along(edge))));
+        let (ways, names): (Vec<Vec2>, Vec<Value>) = level.into_iter().chain(tilted).unzip();
+        let furthest = farthest_way(points, &ways, 1e-6).and_then(|i| names.into_iter().nth(i));
+        furthest.unwrap_or_else(|| json!("horizontal"))
     }
 
     /// What `drawing.dimension.add` takes for the set with its line through `at`, or beside the part at

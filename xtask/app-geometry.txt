@@ -87,7 +87,7 @@ crates/doc/src/drawing/measure.rs:between_faces cross=1,dot=2,normalized=1
 crates/doc/src/drawing/measure.rs:between_silhouettes cross=2,dot=3
 crates/doc/src/drawing/measure.rs:chain dot=4
 crates/doc/src/drawing/measure.rs:crossing dot=3,normalized=1
-crates/doc/src/drawing/measure.rs:from_origin dot=4
+crates/doc/src/drawing/measure.rs:from_origin dot=1
 crates/doc/src/drawing/measure.rs:line_of dot=3
 crates/doc/src/drawing/measure.rs:linear dot=3,normalized=1
 crates/doc/src/drawing/measure.rs:on_view dot=2

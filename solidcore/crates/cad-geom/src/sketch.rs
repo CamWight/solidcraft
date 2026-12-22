@@ -542,6 +542,41 @@ pub fn extent_along(points: &[Vec2], dir: Vec2) -> Option<(Vec2, Vec2)> {
     ends
 }
 
+/// Which of the unit directions `ways` the `points` reach farthest along ([`extent_along`]): the
+/// first, unless a later one reaches more than `tol` farther. `None` for no ways; with no points
+/// every reach is 0.
+pub fn farthest_way(points: &[Vec2], ways: &[Vec2], tol: f64) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    for (i, way) in ways.iter().enumerate() {
+        let reach = extent_along(points, *way)
+            .map_or(0.0, |(back, front)| along(front, *way) - along(back, *way));
+        if best.is_none_or(|(_, far)| reach > far + tol) {
+            best = Some((i, reach));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+/// The unit direction `line` or its reverse, whichever faces `first` where that lies more than
+/// `tol` along it, else the one of `offsets` that lies farthest along it either way, the first of
+/// equals. `None` when none lies more than `tol` along it.
+pub fn turned_toward(line: Vec2, first: Option<Vec2>, offsets: &[Vec2], tol: f64) -> Option<Vec2> {
+    let far = offsets
+        .iter()
+        .map(|v| along(*v, line))
+        .fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a });
+    let toward = first
+        .map(|v| along(v, line))
+        .filter(|to_first| to_first.abs() > tol)
+        .unwrap_or(far);
+    (toward.abs() > tol).then(|| if toward < 0.0 { -line } else { line })
+}
+
+/// The last of `offsets` that lies more than `tol` ahead along the unit direction `way`.
+pub fn last_ahead(offsets: &[Vec2], way: Vec2, tol: f64) -> Option<usize> {
+    offsets.iter().rposition(|v| along(*v, way) > tol)
+}
+
 /// Where the line through `origin` along the unit direction `d` meets the circle at `centre` of
 /// radius `radius`: its two meetings, the first one back along `d`, or `None` where the line
 /// misses the circle. Worked from the centre's distance across the line, so a centre far along
@@ -959,6 +994,67 @@ pub fn runs_along(start: Vec2, end: Vec2, a: Vec2, b: Vec2, tol: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The way the points reach farthest along; a tie, or a hair more, keeps the earlier way.
+    #[test]
+    fn the_farthest_way_is_the_one_the_points_reach_along() {
+        let v = Vec2::new;
+        let slant = v(0.6, 0.8);
+        let ways = [Vec2::X, Vec2::Y, slant];
+        let edge = [v(0.0, 0.0), v(30.0, 40.0)];
+        assert_eq!(farthest_way(&edge, &ways, 1e-6), Some(2), "50 along it");
+        let with_hole = [edge[0], edge[1], v(150.0, 20.0)];
+        assert_eq!(farthest_way(&with_hole, &ways, 1e-6), Some(0));
+        let up = [v(5.0, -80.0), v(10.0, 20.0)];
+        assert_eq!(farthest_way(&up, &ways, 1e-6), Some(1));
+        let square = [v(0.0, 0.0), v(10.0, 10.0 + 1e-7)];
+        assert_eq!(farthest_way(&square, &ways[..2], 1e-6), Some(0), "a hair");
+        assert_eq!(farthest_way(&[], &ways, 1e-6), Some(0));
+        assert_eq!(farthest_way(&edge, &[], 1e-6), None);
+    }
+
+    /// Fuzz (#33834): the line turned faces the offset it goes by, the first where it lies along the
+    /// line and the farthest otherwise, and the last offset ahead of a way is the last one that lies
+    /// along it.
+    #[test]
+    fn a_line_turns_to_face_what_it_goes_by() {
+        use crate::vec_geom::Vec2Geom;
+        let mut rng = crate::test_rng::Rng::new(0x3383_4001);
+        for case in 0..4000 {
+            let line = Vec2::from_angle(rng.range(-3.0, 3.0));
+            let offsets: Vec<Vec2> = (0..1 + case % 6).map(|_| rng.point(100.0)).collect();
+            let far = offsets
+                .iter()
+                .map(|v| v.dot(line).abs())
+                .fold(0.0, f64::max);
+            let turned = turned_toward(line, None, &offsets, 1e-9).unwrap();
+            assert!(turned == line || turned == -line, "case {case}");
+            let ahead = offsets.iter().map(|v| v.dot(turned)).fold(0.0, f64::max);
+            assert_eq!(ahead, far, "case {case}: the farthest is ahead");
+            let last = offsets.last().copied();
+            let to_last = turned_toward(line, last, &offsets, 1e-9).unwrap();
+            assert!(
+                last.unwrap().dot(to_last) > 0.0,
+                "case {case}: the last is ahead"
+            );
+            assert_eq!(last_ahead(&offsets, to_last, 1e-9), Some(offsets.len() - 1));
+            let behind = last_ahead(&offsets, -to_last, 1e-9);
+            let want = (0..offsets.len())
+                .rev()
+                .find(|i| offsets[*i].dot(to_last) < -1e-9);
+            assert_eq!(behind, want, "case {case}: the last one the other way");
+        }
+        let across = [Vec2::new(0.0, 5.0), Vec2::new(0.0, -7.0)];
+        assert_eq!(turned_toward(Vec2::X, Some(across[1]), &across, 1e-9), None);
+        let back = [Vec2::new(-3.0, 1.0), across[0]];
+        assert_eq!(
+            turned_toward(Vec2::X, Some(across[0]), &back, 1e-9),
+            Some(-Vec2::X),
+            "a first in line goes by the farthest"
+        );
+        assert_eq!(turned_toward(Vec2::X, None, &[], 1e-9), None);
+        assert_eq!(last_ahead(&across, Vec2::X, 1e-9), None);
+    }
 
     /// A circle of radius 1 a million along the x axis meets it where its centre is 0.99999 above
     /// it, about 0.00447 either side, and misses it where the centre is 1.00001 above: the gap of
