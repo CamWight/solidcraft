@@ -26,6 +26,7 @@ pub(crate) mod placement;
 pub(crate) mod print;
 mod templates;
 pub(crate) mod title_block;
+pub(crate) mod title_block_proto;
 mod view_bodies;
 
 use panels::Tool;
@@ -56,6 +57,8 @@ pub struct State {
     add_sheet: Option<panels::AddSheet>,
     /// The Title Block window, while it is open.
     title_block: Option<title_block::Draft>,
+    /// PROTOTYPE: the Title Block Properties window.
+    pub(crate) title_block_proto: Option<title_block_proto::Proto>,
     drawing_settings: Option<drawing_settings::Settings>,
     apply_template: Option<templates::ApplyTemplate>,
     rename_sheet: Option<u64>,
@@ -127,6 +130,7 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.selection_seen = None;
         app.drawing_workspace.add_sheet = None;
         app.drawing_workspace.title_block = None;
+        app.drawing_workspace.title_block_proto = None;
         app.drawing_workspace.drawing_settings = None;
         app.drawing_workspace.apply_template = None;
         app.drawing_workspace.rename_sheet = None;
@@ -434,6 +438,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
         || app.drawing_workspace.options.is_some()
         || app.drawing_workspace.add_sheet.is_some()
         || app.drawing_workspace.title_block.is_some()
+        || app.drawing_workspace.title_block_proto.is_some()
         || app.drawing_workspace.first_sheet.is_some();
     app.drawing_workspace.settings_open = false;
     app.drawing_workspace.sheet_menu = None;
@@ -453,6 +458,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.shown_for = None;
     app.drawing_workspace.add_sheet = None;
     app.drawing_workspace.title_block = None;
+    app.drawing_workspace.title_block_proto = None;
     app.drawing_workspace.first_sheet = None;
     app.drawing_workspace.settings = None;
     open
@@ -1390,6 +1396,7 @@ pub(crate) fn show_add_sheet(app: &mut SolveApp, ctx: &egui::Context) {
     show_sheet_menu(app, ctx);
     show_delete_sheet(app, ctx);
     title_block::show(app, ctx);
+    title_block_proto::show(app, ctx);
     drawing_settings::show(app, ctx);
     templates::show(app, ctx);
     if app

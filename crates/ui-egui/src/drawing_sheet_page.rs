@@ -804,6 +804,21 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     app.drawing_workspace.page.hover =
         hovered_object.filter(|object| drawing.has_object(*object)).map(|object| solidcraft_engine::Sel::Drawing { drawing: drawing.id, object });
     app.drawing_workspace.page.drawn_at = Some((sheet, at));
+    // PROTOTYPE (title block properties): the block shows it can be edited, and a click on it
+    // opens the one window for all its fields with the clicked one in hand.
+    if owns_tools && !placing && hit.is_none() && hovered_balloon_tip.is_none() && crate::dim_view::sheet_editing().is_none() {
+        if let Some(point) = on_paper {
+            let to_screen = |r: egui::Rect| {
+                at.rect(&Aabb2 { min: Vec2::new(f64::from(r.min.x), f64::from(r.min.y)), max: Vec2::new(f64::from(r.max.x), f64::from(r.max.y)) })
+            };
+            let on_block = crate::drawing_workspace::title_block_proto::hover_cue(app, ui, &painter, to_screen, sheet, point);
+            if on_block && response.clicked() && !crate::mouse_gesture::took_press(app) {
+                if let Some((name, _, _)) = crate::drawing_workspace::title_block_proto::cell_at(app, sheet, point) {
+                    crate::drawing_workspace::title_block_proto::open(app, sheet, &name);
+                }
+            }
+        }
+    }
     // A right-click, as in the model and a sketch: it finishes the tool in hand, or else opens the
     // menu on what is under the pointer.
     if owns_tools
@@ -848,9 +863,12 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         && !placing
         && !hit.is_some_and(|hit| drawing.has_object(hit.object) || hit.kind == ObjectKind::PartsList)
         && let (Some(point), Some(at)) = (on_paper, response.interact_pointer_pos())
-        && !crate::drawing_workspace::edit_title_cell(app, sheet, point, at)
+        && crate::drawing_workspace::title_block_proto::cell_at(app, sheet, point).is_some()
     {
-        crate::drawing_workspace::title_block::open_on(app, sheet, point);
+        // PROTOTYPE: the in-place box and the old window give way to the properties window.
+        let _ = at;
+        let name = crate::drawing_workspace::title_block_proto::cell_at(app, sheet, point).map(|c| c.0).unwrap_or_default();
+        crate::drawing_workspace::title_block_proto::open(app, sheet, &name);
     }
     if owns_tools {
         crate::dim_view::show_sheet_editor(app, ui.ctx());
