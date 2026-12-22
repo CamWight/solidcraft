@@ -1534,9 +1534,10 @@ impl Document {
     }
 
     /// Where `point` is on `model` (this design's), in the design's frame, as a dimension on a view of
-    /// `model` finds it. None when it is lost or not one point, or is read only on a section's cut.
+    /// `model` finds it. None when it is lost or not one point, is read only on a section's cut, or is a
+    /// round edge's outermost point, which has a place only along a dimension's direction.
     pub fn point_place(&self, model: &Model, point: &ModelPoint) -> Option<Vec3> {
-        Lookup::new(self, model).point(point, None, None).ok().map(|found| found.at)
+        Lookup::new(self, model).point(point, None, None, None).ok().map(|found| found.at)
     }
 
     /// Whether every reference `point` depends on still finds the one thing it names on `model`, read on
@@ -1546,16 +1547,19 @@ impl Document {
         Lookup::new(self, model).finds_one_point(point, view.and_then(section_plane).as_ref())
     }
 
-    /// Each of `points` as [`Document::finds_one_point_on`] and [`Document::point_place`] read it, all
-    /// with one lookup.
+    /// Each of `points`, of one dimension measured along `direction` on `view`, as
+    /// [`Document::finds_one_point_on`] and [`Document::point_place`] read it, all with one lookup. A
+    /// round edge's outermost point is placed along that direction, as the dimension measures it.
     pub fn points_on<'p>(
         &self,
         model: &Model,
         points: impl Iterator<Item = &'p ModelPoint>,
         view: Option<&ResolvedView>,
+        direction: Option<LinearDirection>,
     ) -> Vec<(bool, Option<Vec3>)> {
         let (mut lookup, section) = (Lookup::new(self, model), view.and_then(section_plane));
-        points.map(|p| (lookup.finds_one_point(p, section.as_ref()), lookup.point(p, None, None).ok().map(|found| found.at))).collect()
+        let along = view.zip(direction).and_then(|(view, direction)| along_view(&view.basis, direction));
+        points.map(|p| (lookup.finds_one_point(p, section.as_ref()), lookup.point(p, None, None, along).ok().map(|found| found.at))).collect()
     }
 
     /// The line `pick` names on `model` (this design's), as a virtual sharp intersection saves it:
