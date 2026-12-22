@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_4;
 
+use cad_geom::affine::directions_parallel;
 use cad_geom::vec_geom::{run_along, side_on};
 use cad_values::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_doc::drawing::hatch::Pattern;
@@ -36,7 +37,7 @@ use solidcraft_kernel::api::record::profile::line_family::LineFamily;
 use solidcraft_kernel::hatch::Mark;
 use solidcraft_kernel::history::{EdgeOrigin, EdgeProv, FaceOrigin, History};
 use solidcraft_kernel::hlr::{SilhouetteClip, Source};
-use solidcraft_kernel::{Body, EdgeCurveKind, PlanarPiece};
+use solidcraft_kernel::{Body, EdgeCurveKind, FaceSurface, PlanarPiece, edge_circle, face_edge_indices, face_surface};
 use solidcraft_viewport::hatch::{CutPart, HATCH_COLOURS, hatches as pick, seed};
 
 use super::{SectionEdges, ShownSet};
@@ -491,8 +492,8 @@ fn traced(section: &Body) -> Option<&History> {
 /// as every command reads it on the whole part.
 #[derive(Debug, Default)]
 pub(crate) struct PartNames {
-    /// By the cut body's edges: the part's edge each one is a piece of, or the curved face of the part
-    /// whose outline it is where the cut crosses that face.
+    /// By the cut body's edges: the part's edge each one is a piece of or, seen end-on, is drawn on, or
+    /// the curved face of the part whose outline it is where the cut crosses that face.
     edges: Vec<Option<PartLine>>,
     /// By the cut body's faces: the part's face each one is a piece of.
     faces: Vec<Option<usize>>,
@@ -519,12 +520,13 @@ impl PartNames {
     }
 }
 
-/// [`PartNames`] of `section`, read from its history once, as the cut is made: an edge that is a
+/// [`PartNames`] of `section`, cut from `part`, read from its history once, as the cut is made: an edge that is a
 /// piece of the part's edge names that edge; an edge the cut made on a curved face of the part names
 /// the face's outline where the view sees the face side on there (its normal square to the cut face's,
 /// as on a cylinder cut through its axis), so the bore's two walls read as the bore does in any other
-/// view. Anything else names nothing.
-pub(super) fn part_names(section: &Body) -> PartNames {
+/// view; cut straight across, a cylinder names its own round edge, drawn on the same circle
+/// ([`end_on_rim`]). Anything else names nothing.
+pub(super) fn part_names(part: &Body, section: &Body) -> PartNames {
     #[cfg(test)]
     part_names_made::count();
     let Some(history) = traced(section) else { return PartNames::default() };
@@ -553,7 +555,11 @@ pub(super) fn part_names(section: &Body) -> PartNames {
         let line = points.get(edge)?;
         let Some(flat) = section.planar_face(wall) else {
             let normal = section.face_normal_at(wall, *line.get(line.len() / 2)?).ok()??;
-            return if side_on(normal, across, SIDE_ON) { part_face(wall).map(PartLine::Outline) } else { None };
+            if !side_on(normal, across, SIDE_ON) {
+                return None;
+            }
+            let face = part_face(wall)?;
+            return Some(end_on_rim(part, face, across).map_or(PartLine::Outline(face), PartLine::Edge));
         };
         if !side_on(flat.normal(), across, SIDE_ON) {
             return None;
@@ -582,6 +588,19 @@ pub(super) fn part_names(section: &Body) -> PartNames {
         .collect();
     let faces = (0..history.faces.len()).map(part_face).collect();
     PartNames { edges, faces }
+}
+
+/// The round edge of `part`'s face `face` that a cut straight across it is drawn on, seen along
+/// `across`, the cut face's normal: none unless the face is a cylinder seen end-on. A circle on a
+/// cylinder is always square to its axis and of its radius, so each round edge of the face is drawn
+/// there; the longest is taken, on whichever side of the cut it lies.
+fn end_on_rim(part: &Body, face: usize, across: Vec3) -> Option<usize> {
+    let FaceSurface::Cylinder { axis, .. } = face_surface(part, face)? else { return None };
+    if !directions_parallel(Vec3::from(axis).into(), across.into(), SIDE_ON) {
+        return None;
+    }
+    let round = face_edge_indices(part, face).into_iter().filter_map(|edge| Some((edge, edge_circle(part, edge)?.angle)));
+    round.max_by(|a, b| a.1.total_cmp(&b.1)).map(|(edge, _)| edge)
 }
 
 /// How far from square to the cut face a wall's normal may be where the cut crosses it, for the line

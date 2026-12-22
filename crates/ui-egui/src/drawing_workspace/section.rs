@@ -533,36 +533,48 @@ mod tests {
     }
 
     /// The line's points snap onto a centre mark's middle (#33230), also when one arm is longer than the
-    /// others, and onto an automatic mark's. At 2:1 the hole's middle is (90, 150) on paper, away
-    /// from the view's own centre and its lines: without the mark nothing there snaps.
+    /// others, when the drawing's marks have a gap round a small cross, with one or without, and when the
+    /// mark is turned to lie along a slanted edge, and onto an automatic mark's. At 2:1 the hole's middle
+    /// is (90, 150) on paper, away from the view's own centre and its lines: without the mark nothing
+    /// there snaps.
     #[test]
     fn the_lines_points_snap_to_the_middle_of_a_centre_mark_with_uneven_arms_and_of_an_automatic_one() {
-        for automatic in [false, true] {
+        for mark in ["automatic", "automatic with a gap", "uneven arms", "a gap", "a gap, no small cross", "turned"] {
+            let automatic = mark.starts_with("automatic");
             let (mut h, sheet, front, _) = front_view();
             let hole = json!({"radius": 8, "height": 60, "base": [20, -5, 10], "axis": "Y", "operation": "cut", "targets": ["Block"]});
             h.app.run("solid.cylinder", hole).unwrap();
             let view = ids::encode(front);
             h.app.run("drawing.view.edit", json!({"view": view, "set": {"scale": "2:1"}})).unwrap();
+            if mark.contains("a gap") {
+                let small = if mark.ends_with("no small cross") { 0.0 } else { 1.0 };
+                h.app.run("drawing.center_style.set", json!({"gap_mm": 1.0, "mark_mm": small})).unwrap();
+            }
             if automatic {
                 h.app.run("drawing.auto_center_mark.set", json!({"view": view, "enabled": true})).unwrap();
             } else {
-                let mark = h.app.run("drawing.center_mark.add", json!({"view": view, "edge": [28, 0, 10], "overshoot_mm": 2.0})).unwrap();
-                h.app.run("drawing.center_mark.edit", json!({"mark": mark["mark"], "overshoot_mm": 12.0, "end": "+x"})).unwrap();
+                let added = h.app.run("drawing.center_mark.add", json!({"view": view, "edge": [28, 0, 10], "overshoot_mm": 2.0})).unwrap();
+                h.app.run("drawing.center_mark.edit", json!({"mark": added["mark"], "overshoot_mm": 12.0, "end": "+x"})).unwrap();
+                if mark == "turned" {
+                    // Along the slanted edge of a chamfer on the block's top right corner, clear of the hole.
+                    h.app.run("solid.chamfer", json!({"body": "Block", "edges": [[100, 25, 20]], "distance": 6})).unwrap();
+                    h.app.run("drawing.center_mark.align", json!({"marks": [added["mark"]], "edge": [97, 0, 17]})).unwrap();
+                }
             }
             let d = h.app.session.drawing("drawing.inspect").unwrap().clone();
             let scene = solidcraft_engine::drawing_scene::build(&h.app.session, &d, sheet).unwrap();
             let middle = Vec2::new(90.0, 150.0);
-            assert!(scene.mark_middles.len() == 1 && scene.mark_middles[0].dist(middle) < 1e-6, "automatic {automatic}: {:?}", scene.mark_middles);
+            assert!(scene.mark_middles.len() == 1 && scene.mark_middles[0].dist(middle) < 1e-6, "{mark}: {:?}", scene.mark_middles);
 
             let painter = egui::Painter::new(egui::Context::default(), egui::LayerId::background(), egui::Rect::EVERYTHING);
             assert!(crate::drawing_workspace::start_section(&mut h.app, front));
             let (at, pointer) = (OnScreen::for_test(), Vec2::new(90.6, 150.6));
             let without = snapped(&mut h.app, at, &[], sheet, Some(front), pointer, &[]);
-            assert!(without.point.is_none(), "automatic {automatic}: only the mark is there to snap to");
+            assert!(without.point.is_none(), "{mark}: only the mark is there to snap to");
             let drawn = Drawn { objects: &scene.objects, marks: &scene.mark_middles };
             super::on_sheet(&mut h.app, &painter, at, drawn, sheet, pointer, true);
             let start = h.app.drawing_workspace.section.and_then(|draft| draft.start).map(|(_, p)| p);
-            assert!(start.is_some_and(|p| p.dist(middle) < 1e-6), "automatic {automatic}: {start:?}");
+            assert!(start.is_some_and(|p| p.dist(middle) < 1e-6), "{mark}: {start:?}");
         }
     }
 

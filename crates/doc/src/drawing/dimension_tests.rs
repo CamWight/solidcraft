@@ -2338,6 +2338,7 @@ fn a_pitch_dimension_saves_its_circle_by_id_and_whether_it_is_a_diameter() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        text_direction: None,
     })]);
     d.validate().unwrap();
     let (circle_id, pitch_id) = (ids::encode(circle), ids::encode(id));
@@ -2434,6 +2435,7 @@ fn a_centres_dimension_saves_its_ends_by_id_and_refuses_a_slanted_line() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        text_direction: None,
     })]);
     d.validate().unwrap();
     let (mark_id, line_id, centres_id) = (ids::encode(mark), ids::encode(line), ids::encode(id));
@@ -2505,6 +2507,7 @@ fn a_chain_saves_a_centre_point_by_id_and_a_linear_corner_refuses_one() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        text_direction: None,
     };
     d.add_dimensions([Arc::new(record)]);
     d.validate().unwrap();
@@ -2560,6 +2563,7 @@ fn a_centre_angle_saves_its_radii_by_circle_and_hole() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        text_direction: None,
     })]);
     d.validate().unwrap();
     let (circle_id, angle_id) = (ids::encode(circle), ids::encode(id));
