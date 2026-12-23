@@ -3491,8 +3491,8 @@ fn center_line_tool_takes_a_hidden_hole_side_and_two_hidden_edges() {
     assert!(near(&ends, [[80.0, 5.0], [80.0, 20.0]]), "midway between the pocket's walls: {ends:?}");
 }
 
-/// Before any pick the card says what the tool takes, holes or edges. In German at 150% the hint
-/// wraps inside the card, and the row's label shows whole.
+/// Before any pick the card says what the tool takes, holes or edges. In German at 150%, in a window
+/// of 1280 x 720 pixels, the hint wraps inside the card, and the row's label shows whole.
 #[test]
 fn center_line_card_says_what_to_pick_and_wraps_it_in_german() {
     use crate::drawing_workspace::centre_line::result;
@@ -3504,8 +3504,11 @@ fn center_line_card_says_what_to_pick_and_wraps_it_in_german() {
     assert!(crate::scenario::rect_of("dialog:row:Holes or edges").is_some(), "the row names both");
 
     h.app.preferences.language = "de".into();
-    h.app.preferences.ui_scale = 1.5;
+    h.screen_scale = Some(1.5);
+    h.call("ui.resize", json!({"width": 1280.0 / 1.5, "height": 720.0 / 1.5}));
     h.frames(6);
+    // A frame's language ends with the frame; the line is read here in the card's.
+    let _german = solidcraft_ui_text::scope("de");
     let hint = result(&h.app).unwrap();
     assert!(hint.starts_with("Wählen Sie Bohrungen zum Verbinden"), "{hint}");
     let tokens = solidcraft_theme::Tokens::get();
