@@ -286,7 +286,8 @@ Cam, 17:58Z: "Next to the fit all languages button can we have a drop down to sc
 - **The list:** `dropdown_icons`, beside Fit all languages, starting on the drawing's own language. Every language by its own name, in the order Drawing Settings has them. One with a cut label has the set's warning icon before its name.
 - **Picking one** draws the window's picture as that language prints: the labels, the built-in tolerances note, and words at their start side, which is the right in Arabic and Hebrew. The cells whose label is cut get a frame in the warning colour. What someone typed stays as typed.
 - **Document type** changes too: "Part drawing" and "Assembly" from the built-in templates are translated words on #22084 already. Typed over, they stay as typed.
-- **Small words by the tabs:** "Preview: Suomi. The drawing stays in English."
+- **Small words by the tabs:** "Preview: Suomi. The drawing stays in English (US)." and under it "Text you typed is not translated." (Cam, 18:51Z). What follows the language and what doesn't: `words-in-cells.md` beside this plan.
+- **English is called English (US)** in every language list, beside English (UK) (Cam, 18:51Z). That is #22084's.
 - **Going through them:** with the closed list focused, Up and Down go to the next language. The kit's lists don't do that by themselves, so the window does it. The mouse wheel over a closed list does nothing in the kit, and stays so: it would change the language by accident while the window is scrolled.
 - **A preview only.** It lives in the window and nowhere else. No command, no undo step, Apply stays as it was, and the drawing's language, the saved block and SolidCraft's own language are untouched. Closing the window, OK and Apply keep the drawing's language, and the window opens on it.
 - **Working while previewing:** moving, resizing, adding and locking go on as usual and show at once in that language. The Text tab always shows the drawing's own.
