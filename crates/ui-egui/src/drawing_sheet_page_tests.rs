@@ -12042,7 +12042,7 @@ fn a_selected_note_under_a_cutting_line_keeps_its_drag() {
 
 /// Adds a sheet note whose text lies over `p`, and checks that it does: its id.
 fn note_over(h: &mut Harness, p: Vec2) -> u64 {
-    let at = [p.x - 4.0, p.y + 2.0];
+    let at = [p.x - 4.0, p.y];
     let note = h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": at, "content": "NOTE"})).unwrap();
     let note = solidcraft_engine::doc::ids::decode(note["note"].as_str().unwrap()).unwrap();
     settle(h);
