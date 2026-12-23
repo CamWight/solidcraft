@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use cad_geom::circle_points::cross_turn;
+use cad_geom::circle_points::{cross_turn, turned_plane};
 use cad_geom::loop_lines::same_way;
 use cad_values::{Plane, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -220,13 +220,6 @@ impl Document {
             })
             .collect()
     }
-}
-
-/// `basis` turned in its own plane so its x runs as the +x arm of a mark that lies along the straight
-/// edge with `ends` ([`cross_turn`]); `basis` itself where the edge has no length on it.
-fn turned_plane(basis: &Plane, ends: [Vec3; 2]) -> Plane {
-    let Some(way) = cross_turn(ends.map(|p| basis.to_local(p)), 0.0) else { return *basis };
-    Plane { origin: basis.origin, x: basis.x * way.x + basis.y * way.y, y: basis.y * way.x - basis.x * way.y }
 }
 
 /// The ends of straight edge `edge` in the design frame, when the view through `basis` sees it as a
