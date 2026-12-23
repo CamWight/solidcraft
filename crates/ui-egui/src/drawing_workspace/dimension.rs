@@ -547,7 +547,7 @@ pub(crate) struct Lock {
     /// The run of the edge "Pick edge" took, on the view's own axes; typing an angle drops it.
     along: Option<Vec2>,
     /// The next click on a straight edge sets the way along it, instead of picking it.
-    picking_edge: bool,
+    pub(super) picking_edge: bool,
 }
 
 impl Lock {
