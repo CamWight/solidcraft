@@ -46,5 +46,11 @@
     "cmd.drawing.symbol.placed.attach": "关联已放置的符号",
     "ui.drawing_leader.drop_own_part": "此零件序号只能放到它所编号零件的边上",
     "ui.drawing_leader.tip_end": "拖到一条边上，重新连接此引线"
+  },
+  "hi": {
+    "cmd.drawing.note.attach": "नोट लीडर जोड़ें",
+    "cmd.drawing.symbol.placed.attach": "रखा गया प्रतीक जोड़ें",
+    "ui.drawing_leader.drop_own_part": "यह बैलून उस भाग के किनारे पर लगता है जिसका क्रमांक वह दिखाता है",
+    "ui.drawing_leader.tip_end": "इस लीडर को वापस लगाने के लिए किसी किनारे पर खींचें"
   }
 }

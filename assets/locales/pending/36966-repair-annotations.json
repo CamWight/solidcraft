@@ -123,5 +123,20 @@
     "ui.drawing_repair.nothing": "原来的对象现在不在那里",
     "ui.drawing_repair.several": "那里现在有不止一个对象",
     "ui.drawing_repair.unplaced": "原来的位置未知"
+  },
+  "hi": {
+    "cmd.drawing.annotations.repair": "एनोटेशन की मरम्मत करें",
+    "ui.drawing_browser_centre_circle": "केंद्र वृत्त {number}",
+    "ui.drawing_browser_centre_line": "केंद्र रेखा {number}",
+    "ui.drawing_browser_centre_mark": "केंद्र चिह्न {number}",
+    "ui.drawing_browser_datum_feature": "डेटम फ़ीचर {number}",
+    "ui.drawing_browser_feature_frame": "फ़ीचर कंट्रोल फ़्रेम {number}",
+    "ui.drawing_repair.back": "वापस लगाए जा सकते हैं: {total} में से {back}",
+    "ui.drawing_repair.changed": "वहाँ यह कोई दूसरी संख्या दिखाएगा",
+    "ui.drawing_repair.left": "इन्हें आपको ठीक करना है। किसी एक को चुनने के लिए उस पर क्लिक करें, फिर उसका सिरा उस चीज़ पर खींचें जिससे वह संबंधित है। जिसका कोई सिरा खींचा नहीं जा सकता, उसे फिर से रखना होगा।",
+    "ui.drawing_repair.none": "यहाँ किसी भी चीज़ ने मॉडल पर अपनी जगह नहीं खोई है।",
+    "ui.drawing_repair.nothing": "जिस पर यह लगा था, वैसा अब वहाँ कुछ नहीं है",
+    "ui.drawing_repair.several": "अब वहाँ एक से अधिक चीज़ें हैं",
+    "ui.drawing_repair.unplaced": "यह कहाँ था, यह ज्ञात नहीं है"
   }
 }

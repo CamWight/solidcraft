@@ -22,5 +22,8 @@
   },
   "zh": {
     "ui.drawing_settings.dpi_number": "请输入 {min} 到 {max} dpi 之间的数字，例如 300"
+  },
+  "hi": {
+    "ui.drawing_settings.dpi_number": "{min} से {max} dpi के बीच कोई संख्या टाइप करें, जैसे 300"
   }
 }
