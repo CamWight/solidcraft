@@ -63,28 +63,22 @@ fn paint(painter: &Painter, r: Rect, glyph: Glyph, colour: Color32) {
     }
 }
 
-/// One tool: `glyph` on a square as high as the row, lit while `on`, named `name` when hovered.
+/// One tool: `glyph` on the kit's square button, selected while `on`, named `name` when hovered.
 fn tool(ui: &mut egui::Ui, on: bool, glyph: Glyph, name: &str, target: &str) -> bool {
-    tool_with(ui, on, name, target, |painter, rect, ink| {
+    tool_with(ui, on, name, target, &|painter, rect, ink| {
         let t = Tokens::get();
         paint(painter, Rect::from_center_size(rect.center(), vec2(t.space_16, t.space_12)), glyph, ink);
     })
 }
 
-/// [`tool`] with what `draw` puts on its square, in the ink it is given.
-fn tool_with(ui: &mut egui::Ui, on: bool, name: &str, target: &str, draw: impl FnOnce(&Painter, Rect, Color32)) -> bool {
-    let t = Tokens::get();
-    let (rect, response) = ui.allocate_exact_size(vec2(TOOL_WIDTH, t.control_height), egui::Sense::click());
-    crate::scenario::publish_target(target, rect);
+/// [`tool`] with what `draw` puts on its button, in the ink it is given: the icon set has none of these.
+fn tool_with(ui: &mut egui::Ui, on: bool, name: &str, target: &str, draw: ui_kit::SearchIcon<'_>) -> bool {
+    let response = ui_kit::painted_button(ui, name, draw, if on { ui_kit::Button::SmallSelected } else { ui_kit::Button::Small });
+    crate::scenario::publish_target(target, response.rect);
+    // A tool stays on: a screen reader hears whether it is.
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, name));
-    if on || response.hovered() {
-        ui.painter().rect_filled(rect, t.space_4, t.accent.gamma_multiply(if on { 0.25 } else { 0.12 }));
-    }
-    draw(ui.painter(), rect, if on { t.accent } else { t.form_ink });
-    response.backing_on_hover_text(name).clicked()
+    response.clicked()
 }
-
-const TOOL_WIDTH: f32 = 26.0;
 
 fn separator(ui: &mut egui::Ui) {
     let t = Tokens::get();
@@ -98,7 +92,8 @@ pub(super) fn show(ui: &mut egui::Ui, styled: &mut Styled, own: (f64, TextAlign)
     let t = Tokens::get();
     let target = |name: &str| format!("drawing:title_block:format:{name}");
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+        // The tools, the colour, the two sizes and the search are one row of the window's width.
+        ui.spacing_mut().item_spacing.x = 1.0;
         for (toggle, name) in [
             (Toggle::Bold, "bold"),
             (Toggle::Italic, "italic"),
@@ -108,7 +103,7 @@ pub(super) fn show(ui: &mut egui::Ui, styled: &mut Styled, own: (f64, TextAlign)
             (Toggle::Sub, "sub"),
         ] {
             let clicked =
-                tool_with(ui, styled.is_on(toggle), tr_by_id(&format!("ui.drawing_note.format.{name}")), &target(name), |painter, rect, ink| {
+                tool_with(ui, styled.is_on(toggle), tr_by_id(&format!("ui.drawing_note.format.{name}")), &target(name), &|painter, rect, ink| {
                     let mut mark = egui::text::LayoutJob::default();
                     let format = egui::TextFormat {
                         font_id: if toggle == Toggle::Bold {
