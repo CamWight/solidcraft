@@ -3010,8 +3010,8 @@ impl<'a> Lookup<'a> {
         Ok(match end {
             CentreEnd::Mark(id) => {
                 let mark = drawing.centre_mark(*id).ok_or_else(|| no_longer("centre mark", *id))?;
-                let (_, [centre, ..], exact) = self.whole_arc(&mark.edge, basis)?;
-                Ended::At { at: centre, in_3d: true, exact }
+                let circle = self.mark_circle(&mark.edge, basis)?;
+                Ended::At { at: circle.centre, in_3d: true, exact: circle.exact }
             }
             CentreEnd::LineEnd { line: id, end } => {
                 let line = drawing.centre_line(*id).ok_or_else(|| no_longer("centre line", *id))?;
@@ -3043,10 +3043,11 @@ impl<'a> Lookup<'a> {
 
     /// How far end `end` of a dimension between centres on view `view`, measured at `at`, is drawn along
     /// its extension line, square to the measuring direction (`across`, on the view's axes): a mark's
-    /// arm there (its circle's radius and the arm's overshoots), a centre line's overshoot past its own
-    /// end, or a centre line's whole drawn length. None for a model point or edge, a pitch circle,
-    /// and a mark whose arms are off the view's axes (along an edge, or on a turned view). Overshoots
-    /// are paper millimetres, read in model millimetres through the view's scale.
+    /// arm there (to its circle's rim as the view draws it, and the arm's overshoots), a centre line's
+    /// overshoot past its own end, or a centre line's whole drawn length. None for a model point or
+    /// edge, a pitch circle, and a mark whose arms are off the view's axes (along an edge, or on a
+    /// turned view). Overshoots are paper millimetres, read in model millimetres through the view's
+    /// scale.
     fn centre_reach(&mut self, drawing: &Drawing, view: u64, end: &CentreEnd, at: Vec3, across: Option<Vec2>, basis: &Plane) -> Option<[Vec3; 2]> {
         let factor = drawing.resolve_view(view).ok()?.scale.value.factor();
         let model = |paper: f64| (factor > 0.0).then(|| paper / factor);
@@ -3059,12 +3060,12 @@ impl<'a> Lookup<'a> {
                     return None;
                 }
                 let [plus_x, plus_y, minus_x, minus_y] = mark.ends();
-                let (axis, plus, minus) = match (across.x.abs() <= 1e-5, across.y.abs() <= 1e-5) {
-                    (true, false) => (basis.y, plus_y, minus_y),
-                    (false, true) => (basis.x, plus_x, minus_x),
+                let [rim_x, rim_y] = self.mark_circle(&mark.edge, basis).ok()?.projected_radii;
+                let (axis, radius, plus, minus) = match (across.x.abs() <= 1e-5, across.y.abs() <= 1e-5) {
+                    (true, false) => (basis.y, rim_y, plus_y, minus_y),
+                    (false, true) => (basis.x, rim_x, plus_x, minus_x),
                     _ => return None,
                 };
-                let (radius, _, _) = self.whole_arc(&mark.edge, basis).ok()?;
                 Some([at - axis * (radius + model(minus)?), at + axis * (radius + model(plus)?)])
             }
             CentreEnd::LineEnd { line: id, end } => {
