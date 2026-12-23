@@ -42,7 +42,7 @@ use solidcraft_engine::{
 use solidcraft_theme::Tokens;
 
 use super::close_panel;
-use super::edge_pick::{Of, Picked, RELAYOUT_PX, Shape, at_scale, hovered, hovered_with_flat, paint_pick, pick, pick_with_flat, with_outline};
+use super::edge_pick::{Of, Picked, RELAYOUT_PX, Shape, at_scale, hovered_with_flat, paint_pick, pick_with_flat, with_outline};
 use crate::{
     SolveApp,
     dim_view::DimensionOrientation,
@@ -298,9 +298,10 @@ pub(crate) fn cycle_pick(app: &mut SolveApp) -> bool {
 
 /// The second end a click at `point` takes for `draft`, on its view: a centre annotation, nearer
 /// than the model line there or as near ([`centre_at`]), other than the first; else the model line,
-/// when it makes an end ([`CentrePicked::end`]).
+/// when it makes an end ([`CentrePicked::end`]). The line is the one the tool's other picks take, so
+/// the covered one with "Prefer hidden lines" ticked ([`pick_with_flat`]).
 fn second_end(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draft: &CentreDraft) -> Option<CentrePicked> {
-    let line = match pick(app, sheet, point, band, true) {
+    let line = match pick_with_flat(app, sheet, point, band, true) {
         Ok(line) => line,
         Err(error) => {
             app.set_status(error, true);
@@ -350,7 +351,7 @@ fn on_centre(
         }
     }
     if draft.second.is_none() {
-        let line = hovered(app, at, sheet, point, band, true).filter(|(view, _)| *view == draft.view);
+        let line = hovered_with_flat(app, at, sheet, point, band, true).filter(|(view, _)| *view == draft.view);
         let stroke = line.as_ref().map(|(_, edge)| edge.stroke.as_slice());
         // Pick edge takes only an edge.
         let centre = if lock(app).picking_edge { None } else { hovered_centre(app, at, sheet, point, band, stroke) };
@@ -1146,6 +1147,12 @@ pub(crate) fn picked_centres(app: &SolveApp) -> Vec<Option<CentreObject>> {
         CentrePicked::Model(_) => None,
     };
     std::iter::once(&draft.first).chain(&draft.second).map(of).collect()
+}
+
+/// Sets the tool panel's "Prefer hidden lines", for tests.
+#[cfg(test)]
+pub(crate) fn set_prefer_hidden(app: &mut SolveApp, on: bool) {
+    app.drawing_workspace.prefer_hidden_dimension = on;
 }
 
 /// The picks so far, for tests: their shapes on paper.

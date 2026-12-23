@@ -356,6 +356,12 @@ pub(super) fn at_scale(at: OnScreen) -> f64 {
     at.screen(Vec2::new(1.0, 0.0)).x as f64 - at.screen(Vec2::ZERO).x as f64
 }
 
+/// The body whose line is under the pointer, for tests.
+#[cfg(test)]
+pub(crate) fn hovered_body(app: &SolveApp) -> Option<&str> {
+    app.drawing_workspace.edge_hover.as_ref().and_then(|h| h.hit.as_ref().map(|(_, picked)| picked.body.as_str()))
+}
+
 /// What is shaded under the pointer, for tests: its shape on paper.
 #[cfg(test)]
 pub(crate) fn hovered_shape(app: &SolveApp) -> Option<Shape> {
