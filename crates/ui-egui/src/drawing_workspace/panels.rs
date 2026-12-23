@@ -322,7 +322,7 @@ impl ViewScale {
         if text.trim().is_empty() && self.sheet.is_some() {
             return Some((!follows).then_some(Value::Null));
         }
-        let typed = text.trim().parse::<Scale>().ok()?;
+        let typed = super::typed::scale(text)?;
         Some((follows || typed != self.drawn).then(|| json!(typed)))
     }
 }
@@ -525,10 +525,9 @@ impl MarksEdit {
 
     /// The kinds the fields give; none while a number doesn't read or a limit is out of range.
     fn kinds(&self) -> Option<AutoKinds> {
-        let number = |text: &str| text.trim().parse::<f64>().ok();
         let max_radius_mm = match self.max_radius.trim() {
             "" => None,
-            text => Some(number(text)?),
+            text => Some(ui_kit::parse_number(text)?),
         };
         let kinds = AutoKinds {
             holes: self.holes,
@@ -536,9 +535,9 @@ impl MarksEdit {
             axes: self.axes,
             bolt_circles: self.bolt_circles,
             patterns: self.patterns,
-            min_radius_mm: number(&self.min_radius)?,
+            min_radius_mm: ui_kit::parse_number(&self.min_radius)?,
             max_radius_mm,
-            min_arc_deg: number(&self.min_arc)?,
+            min_arc_deg: ui_kit::parse_number(&self.min_arc)?,
         };
         kinds.check().ok().map(|()| kinds)
     }
@@ -1010,16 +1009,10 @@ fn tolerance_fields(tolerance: Option<&DimensionTolerance>, angle: bool, units: 
     ToleranceFields { choice, first, second }
 }
 
-/// A number typed in a tolerance field, with or without `suffix`, a minus or a hyphen for below 0.
-fn tolerance_number(typed: &str, suffix: &str) -> Option<f64> {
-    let typed = typed.trim().trim_end_matches(suffix).trim().replace('\u{2212}', "-");
-    typed.parse::<f64>().ok().filter(|value| value.is_finite())
-}
-
 /// The `tolerance` `drawing.dimension.edit` takes for `fields`, in the drawing's units or degrees
 /// as typed: null for none, `None` while a field is not a number or the fit is empty.
 fn tolerance_param(fields: &ToleranceFields, suffix: &str) -> Option<Value> {
-    let pair = || Some((tolerance_number(&fields.first, suffix)?, tolerance_number(&fields.second, suffix)?));
+    let pair = || Some((super::typed::number(&fields.first, suffix)?, super::typed::number(&fields.second, suffix)?));
     Some(match fields.choice {
         1 => {
             let (plus, minus) = pair()?;
@@ -1130,7 +1123,7 @@ fn reading_choice(kind: &DimensionKind) -> Option<usize> {
 
 /// A length typed in the Offset field: a number of millimetres, with or without its unit.
 pub(super) fn offset_mm(typed: &str) -> Option<f64> {
-    ui_kit::parse_number(typed.trim().trim_end_matches("mm"))
+    super::typed::number(typed, "mm")
 }
 
 /// An offset as the Offset field shows it: a dragged line's, or one measured from a circle's middle,
@@ -1555,7 +1548,7 @@ impl PaperChoice {
         let size = if let Some(size) = self.size {
             SheetSize::Standard(size)
         } else {
-            SheetSize::Custom { sides_mm: [self.short.trim().parse().ok()?, self.long.trim().parse().ok()?] }
+            SheetSize::Custom { sides_mm: [ui_kit::parse_number(&self.short)?, ui_kit::parse_number(&self.long)?] }
         };
         let orientation = if self.orientation == 0 { Orientation::Landscape } else { Orientation::Portrait };
         let paper = Paper { size, orientation };
@@ -1941,7 +1934,8 @@ pub(super) fn saved_field(ui: &mut egui::Ui, id: egui::Id, saved: String, hint: 
     ((left && !escaped && text != saved).then_some(text), response)
 }
 
-/// The scale the sheet's views follow: empty for none. An entry that can't be read is dropped.
+/// The scale the sheet's views follow: empty for none. An entry that can't be read is refused with the
+/// reason.
 fn sheet_scale_field(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet) {
     let id = ui.make_persistent_id(("sheet_settings_scale", app.session.uid, sheet.id));
     let saved = sheet.scale.map(|scale| scale.to_string()).unwrap_or_default();
@@ -1955,10 +1949,12 @@ fn sheet_scale_field(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet) {
         let typed = typed.trim();
         if typed.is_empty() && sheet.scale.is_some() {
             change_sheet(app, sheet.id, "scale", Value::Null);
-        } else if let Ok(scale) = typed.parse::<Scale>()
-            && sheet.scale != Some(scale)
-        {
-            change_sheet(app, sheet.id, "scale", json!(scale));
+        } else if !typed.is_empty() {
+            match super::typed::scale(typed) {
+                Some(scale) if sheet.scale != Some(scale) => change_sheet(app, sheet.id, "scale", json!(scale)),
+                Some(_) => {}
+                None => app.set_status(tr!("ui.drawing_panel.scale_unread"), true),
+            }
         }
     }
 }
@@ -2028,11 +2024,12 @@ fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u6
     ui_kit::below_row_control(ui, picture, ui.available_width(), |ui| {
         settings_note(ui, "ui.drawing_settings.picture_help");
     });
-    if let Some(value) = dpi.and_then(|typed| ui_kit::parse_number(&typed))
-        && (MIN_DPI..=MAX_DPI).contains(&value)
-        && value != sheet.dpi
-    {
-        change_sheet(app, sheet.id, "dpi", json!(value));
+    if let Some(typed) = dpi {
+        match ui_kit::parse_number(&typed).filter(|value| (MIN_DPI..=MAX_DPI).contains(value)) {
+            Some(value) if value != sheet.dpi => change_sheet(app, sheet.id, "dpi", json!(value)),
+            Some(_) => {}
+            None => app.set_status(tr!("ui.drawing_settings.dpi_number", min = &MIN_DPI.to_string(), max = &MAX_DPI.to_string()), true),
+        }
     }
     sheet_scale_field(app, ui, sheet);
     next_sheet_section(ui, "ui.drawing_panel.border_title");
@@ -2112,5 +2109,36 @@ fn clip_to_bytes(text: &mut String, most: usize) {
     if text.len() > most {
         let end = (0..=most).rev().find(|&at| text.is_char_boundary(at)).unwrap_or_default();
         text.truncate(end);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tolerance, the custom sheet's sides, the automatic centre marks' limits and a view's scale read
+    /// a decimal comma as the point, and none guesses at a comma beside a point.
+    #[test]
+    fn the_panels_numbers_take_a_decimal_comma() {
+        let tolerance = |first: &str| tolerance_param(&ToleranceFields { choice: 1, first: first.into(), second: "\u{2212}0,05 mm".into() }, "mm");
+        assert_eq!(tolerance("0,1"), Some(json!({"plus": 0.1, "minus": -0.05})));
+        assert_eq!(tolerance("0,1"), tolerance("0.1"));
+        assert_eq!(tolerance("1.234,5"), None);
+
+        let paper = |short: &str| PaperChoice { size: None, orientation: 0, short: short.into(), long: "400,5".into() }.selected();
+        assert_eq!(paper("250,5").map(|paper| paper.size), Some(SheetSize::Custom { sides_mm: [250.5, 400.5] }));
+        assert!(paper("1.234,5").is_none());
+
+        let marks = |min: &str| {
+            let mut fields = MarksEdit::of((true, true, AutoKinds::default(), AutoKinds::default()));
+            (fields.min_radius, fields.max_radius, fields.min_arc) = (min.into(), "20,5".into(), "90,5".into());
+            fields.kinds().map(|kinds| (kinds.min_radius_mm, kinds.max_radius_mm, kinds.min_arc_deg))
+        };
+        assert_eq!(marks("2,5"), Some((2.5, Some(20.5), 90.5)));
+        assert_eq!(marks("1.234,5"), None);
+
+        let scale = ViewScale { drawn: Scale::new(1.0, 1.0).unwrap(), own: true, sheet: None };
+        assert_eq!(scale.change("1:2,5"), Some(Some(json!("1:2.5"))));
+        assert_eq!(scale.change("1:1.234,5"), None);
     }
 }

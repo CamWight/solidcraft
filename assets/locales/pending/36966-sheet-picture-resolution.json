@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.drawing_settings.dpi_number": "Type a number from {min} to {max} dpi, such as 300"
+  },
+  "ar": {
+    "ui.drawing_settings.dpi_number": "اكتب رقمًا من {min} إلى {max} بوحدة dpi، مثل 300"
+  },
+  "de": {
+    "ui.drawing_settings.dpi_number": "Eine Zahl von {min} bis {max} dpi eingeben, zum Beispiel 300"
+  },
+  "he": {
+    "ui.drawing_settings.dpi_number": "יש להקליד מספר מ־{min} עד {max} dpi, למשל 300"
+  },
+  "ja": {
+    "ui.drawing_settings.dpi_number": "{min} から {max} dpi までの数値を入力してください (例: 300)"
+  },
+  "ko": {
+    "ui.drawing_settings.dpi_number": "{min}에서 {max} dpi 사이의 숫자를 입력하세요(예: 300)"
+  },
+  "vi": {
+    "ui.drawing_settings.dpi_number": "Nhập một số từ {min} đến {max} dpi, ví dụ 300"
+  },
+  "zh": {
+    "ui.drawing_settings.dpi_number": "请输入 {min} 到 {max} dpi 之间的数字，例如 300"
+  }
+}

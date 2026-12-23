@@ -46,9 +46,7 @@ const STYLES: [VisualStyle; 2] = [VisualStyle::Visible, VisualStyle::VisibleHidd
 /// Parse an angle typed in degrees (with an optional `°` or `deg` suffix), normalized to
 /// `0..360°` in steps of `0.01°` via [`kept_turn`].
 pub(super) fn parse_angle_deg(typed: &str) -> Option<f64> {
-    let stripped = typed.trim().trim_end_matches('°').trim().trim_end_matches("deg").trim();
-    let value = stripped.parse::<f64>().ok().filter(|v| v.is_finite())?;
-    Some(kept_turn(value))
+    super::typed::number(typed, "°").or_else(|| super::typed::number(typed, "deg")).map(kept_turn)
 }
 
 /// Format a normalized angle (`0..360°`, `0.01°` precision) without trailing decimal zeros.
@@ -242,7 +240,7 @@ impl Placement {
     fn own_scale(&self) -> Option<String> {
         match SCALES.get(self.scale) {
             Some(listed) => Some((*listed).to_owned()),
-            None => self.typed_scale.trim().parse::<Scale>().ok().map(|scale| scale.to_string()),
+            None => super::typed::scale(&self.typed_scale).map(|scale| scale.to_string()),
         }
     }
 

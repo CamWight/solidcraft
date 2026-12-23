@@ -39,6 +39,7 @@ pub(crate) mod section;
 pub(crate) mod table_place;
 pub(crate) mod table_window;
 mod templates;
+mod typed;
 mod view_bodies;
 
 use panels::Tool;
@@ -3852,7 +3853,9 @@ mod tests {
             assert_eq!(place(&mut h, &tool), Some(serde_json::json!(listed)));
         }
         assert!(!tool.choose_scale("3:1"), "3:1 is typed, not listed");
-        for (typed, placed) in [("100:1", "100:1"), ("1:75", "1:75"), (" 1 : 30 ", "1:30"), ("0.04", "1:25"), ("1/8", "1:8"), ("3", "3:1")] {
+        for (typed, placed) in
+            [("100:1", "100:1"), ("1:75", "1:75"), ("1:2,5", "1:2.5"), (" 1 : 30 ", "1:30"), ("0.04", "1:25"), ("1/8", "1:8"), ("3", "3:1")]
+        {
             tool.type_scale(typed);
             assert_eq!(place(&mut h, &tool), Some(serde_json::json!(placed)), "typed {typed:?}");
         }
@@ -5759,6 +5762,8 @@ mod tests {
         assert_eq!(placement::parse_angle_deg("45°"), Some(45.0));
         assert_eq!(placement::parse_angle_deg("-90"), Some(270.0));
         assert_eq!(placement::parse_angle_deg("135.5 deg"), Some(135.5));
+        assert_eq!(placement::parse_angle_deg("135,5"), Some(135.5));
+        assert_eq!(placement::parse_angle_deg("22,5\u{b0}"), Some(22.5));
         assert_eq!(placement::parse_angle_deg(""), None);
         assert_eq!(placement::parse_angle_deg("abc"), None);
         assert_eq!(placement::parse_angle_deg("NaN"), None);
@@ -5931,6 +5936,39 @@ mod tests {
             h.step(&json!({"key":"Enter"})).unwrap();
             h.frames(3);
             assert_eq!(the_drawing(&h).sheets[0].dpi, saved, "{typed}");
+        }
+    }
+
+    /// Sheet Settings' picture and scale fields say why they don't save what is typed, and the scale
+    /// takes a decimal comma.
+    #[test]
+    fn a_sheet_field_says_why_it_does_not_save() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.call("ui.resize", json!({"width": 1280, "height": 1600}));
+        h.app.drawing_workspace.settings_open = true;
+        h.frames(6);
+        let mut enter = |field: &str, typed: &str| {
+            h.app.status = None;
+            retype(&mut h, &format!("drawing:settings:{field}"), typed);
+            h.step(&json!({"key":"Enter"})).unwrap();
+            h.frames(3);
+            let sheet = the_drawing(&h).sheets[0].clone();
+            let refused = h.app.status.as_ref().filter(|status| status.2).map(|status| status.0.clone());
+            (sheet.dpi, sheet.scale.map(|scale| scale.to_string()), refused)
+        };
+        let (dpi, scale, refused) = enter("scale", "1:2,5");
+        assert_eq!((scale.as_deref(), refused), (Some("1:2.5"), None));
+        for typed in ["big", "1:1.234,5"] {
+            let (_, scale, refused) = enter("scale", typed);
+            assert_eq!(scale.as_deref(), Some("1:2.5"), "{typed}");
+            assert_eq!(refused.as_deref(), Some(tr!("ui.drawing_panel.scale_unread")), "{typed}");
+        }
+        for typed in ["many", "24", "2401", "1.234,5"] {
+            let (now, _, refused) = enter("dpi", typed);
+            assert_eq!(now, dpi, "{typed}");
+            assert!(refused.is_some_and(|why| why.contains("25") && why.contains("2400")), "{typed}");
         }
     }
 
