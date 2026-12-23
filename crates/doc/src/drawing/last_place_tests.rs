@@ -11,6 +11,7 @@ use super::*;
 use crate::drawing::Source;
 use crate::drawing::dimension::{DimensionKind, ModelEdge, TextPlace};
 use crate::drawing::note::{Anchor, Branch};
+use crate::drawing::symbol::{Piece, Symbol};
 use crate::drawing::view::{View, ViewKind, ViewPlace};
 use crate::drawing_view::{ViewDirection, ViewOverrides};
 use crate::ids::IdSource;
@@ -20,9 +21,9 @@ fn edge(name: &str) -> ModelEdge {
 }
 
 /// A drawing with one of each annotation that has places: a note with a branch, a balloon, a datum
-/// feature, a centre mark, a centre line, a pitch circle and a dimension, on a view at 1:1. Their ids, in that
-/// order.
-fn annotated() -> (Drawing, [u64; 7]) {
+/// feature, a centre mark, a centre line, a pitch circle, a dimension and a placed symbol, on a view at 1:1.
+/// Their ids, in that order.
+fn annotated() -> (Drawing, [u64; 8]) {
     let mut ids = IdSource::seeded(36_966);
     let a3 = drawing_sheet::Sheet::standard(PaperSize::A3, Orientation::Landscape);
     let mut d = Drawing::new("Plate", "en", "Sheet 1", a3, None, &BTreeSet::new(), &mut ids).unwrap();
@@ -42,11 +43,11 @@ fn annotated() -> (Drawing, [u64; 7]) {
         rotation: 0.0,
         name: String::new(),
     })]);
-    let mut on = [0; 7];
+    let mut on = [0; 8];
     for id in &mut on {
         *id = d.allocate_id(&mut ids).unwrap();
     }
-    let [note, balloon, datum, mark, line, circle, dimension] = on;
+    let [note, balloon, datum, mark, line, circle, dimension, placement] = on;
     d.notes.add([Arc::new(Note {
         id: note,
         anchor: Anchor::Edge { view, edge: edge("F1:side|F2:top"), along: None },
@@ -101,6 +102,19 @@ fn annotated() -> (Drawing, [u64; 7]) {
         second_end: None,
         extension_from_point: false,
     })]);
+    let symbol = d.allocate_id(&mut ids).unwrap();
+    let path = vec![cad_values::Seg2::Line { a: cad_values::Vec2::ZERO, b: cad_values::Vec2::new(8.0, 0.0) }];
+    let stroke = Piece::Stroke { path, closed: false, line: solidcraft_geom::paper::line::LineKind::Visible };
+    d.symbols.add([Arc::new(Symbol { id: symbol, name: "Finish".into(), pieces: vec![stroke] })]);
+    d.placed_symbols.add([Arc::new(PlacedSymbol {
+        id: placement,
+        symbol,
+        anchor: Anchor::Edge { view, edge: edge("F1:side|F2:top"), along: None },
+        at: [40.0, 0.0],
+        scale: 1.0,
+        angle: 0.0,
+        answers: BTreeMap::new(),
+    })]);
     d.validate().unwrap();
     (d, on)
 }
@@ -139,7 +153,7 @@ fn places_are_saved_and_read_back() {
     let (d, on) = annotated();
     let plain = d.to_json().unwrap();
     assert!(!plain.contains("last_places"));
-    assert_eq!(on.map(|object| d.ends_named(object).len()), [2, 1, 1, 1, 1, 1, 1]);
+    assert_eq!(on.map(|object| d.ends_named(object).len()), [2, 1, 1, 1, 1, 1, 1, 1]);
 
     let kept = keeping(&d, &all_placed(&d, &on, 56.0));
     let json = kept.to_json().unwrap();

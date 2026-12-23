@@ -1,15 +1,15 @@
-//! The grips of a selected note's or balloon's lost leaders (#36966): a square where each end was last seen,
-//! on its red cross. Dragged onto a line of its view it goes onto that, as a dimension's end does
-//! ([`super::dimension_grips`]), and the release is one `drawing.note.attach` or `drawing.balloon.repair`: one
-//! undo step. A leader still found has no grip here. Where the ends are, and what a line gives one, is the
-//! engine's ([`NoteState::lost_ends`](solidcraft_engine::drawing_scene::NoteState::lost_ends),
+//! The grips of the lost leaders of a selected note, balloon, feature control frame or datum feature, and of what a
+//! selected placed symbol was on (#36966): a square where each end was last seen, on its red cross. Dragged onto a
+//! line of its view it goes onto that, as a dimension's end does ([`super::dimension_grips`]), and the release is
+//! its kind's one command ([`Leaders::params`]): one undo step. A leader still found has no grip here. Where the
+//! ends are, and what a line gives one, is the engine's ([`LostEnd`](solidcraft_engine::drawing_scene::LostEnd),
 //! [`drawing_leader_target_on`]).
 use cad_values::Vec2;
 use egui::{Color32, CursorIcon, Modifiers, Pos2};
 use serde_json::{Value, json};
 use solidcraft_engine::{
     cmd::{DrawingAttachView, DrawingPointedLine, drawing_leader_target_on},
-    doc::ids::encode,
+    doc::{drawing::RecordKind, ids::encode},
 };
 
 use super::dimension_grips::{back_home, line_under, paint_end, refusal};
@@ -20,11 +20,11 @@ use crate::{
     drawing_workspace::edge_pick::{Picked, RELAYOUT_PX},
 };
 
-/// The lost leaders of a note or a balloon.
+/// The lost leaders of a record.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Leaders {
     object: u64,
-    balloon: bool,
+    kind: RecordKind,
     /// Each by its number, and where its end is.
     ends: Vec<(usize, Vec2)>,
     /// Where its view is, for an end dragged over that view's lines: placed once in a drag.
@@ -55,29 +55,29 @@ struct Over {
 }
 
 impl Leaders {
-    /// The lost leaders of note or balloon `object` as `sheet` draws it. None while its view is drawn out of
-    /// date, and while something placed on the sheet is dragged, when they would stay behind.
+    /// The lost leaders of `object` as `sheet` draws it. None while its view is drawn out of date, and while
+    /// something placed on the sheet is dragged, when they would stay behind.
     pub(super) fn of(sheet: Sheet, object: u64) -> Option<Leaders> {
-        let note = sheet.notes.iter().find(|note| note.note == object);
-        let (view, drawn, lost) = match note {
-            Some(note) => (note.view?, note.drawn, &note.lost_ends),
-            None => sheet.balloons.iter().find(|balloon| balloon.balloon == object).map(|one| (one.view, one.drawn, &one.lost_ends))?,
-        };
-        if !drawn || sheet.stale.contains(&view) || view_tools::dragging_dimension() {
+        if view_tools::dragging_dimension() {
             return None;
         }
         // A hardware callout's own leader stays on the hole its text is read from.
         let own = sheet.drawing.notes.by_id(object).is_some_and(|note| note.hardware.is_some());
-        let ends: Vec<(usize, Vec2)> = lost.iter().copied().filter(|(end, _)| !own || *end > 0).collect();
-        (!ends.is_empty()).then(|| Leaders { object, balloon: note.is_none(), ends, view: DrawingAttachView::default(), dragged: None })
+        let lost = sheet.lost_ends.iter().filter(|lost| lost.object == object && !sheet.stale.contains(&lost.view));
+        let ends: Vec<(usize, Vec2)> = lost.filter(|lost| !own || lost.end > 0).map(|lost| (lost.end, lost.at_mm)).collect();
+        let kind = sheet.drawing.record_kind(object)?;
+        (!ends.is_empty()).then(|| Leaders { object, kind, ends, view: DrawingAttachView::default(), dragged: None })
     }
 
-    /// The command that puts leader `number` onto `pick`.
+    /// What [`Self::command`] takes to put leader `number` onto `pick`.
     fn params(&self, number: usize, pick: Value) -> Value {
-        if self.balloon {
-            json!({"balloon": encode(self.object), "pick": pick})
-        } else {
-            json!({"note": encode(self.object), "leader": number, "to": pick})
+        let id = encode(self.object);
+        match self.kind {
+            RecordKind::Balloon => json!({"balloon": id, "pick": pick}),
+            RecordKind::FeatureFrame => json!({"frame": id, "set": {"controls": pick}}),
+            RecordKind::DatumFeature => json!({"datum": id, "set": {"controls": pick}}),
+            RecordKind::PlacedSymbol => json!({"placement": id, "to": pick}),
+            _ => json!({"note": id, "leader": number, "to": pick}),
         }
     }
 }
@@ -87,7 +87,13 @@ impl GripSet for Leaders {
     type Grip = usize;
 
     fn command(&self) -> &'static str {
-        if self.balloon { "drawing.balloon.repair" } else { "drawing.note.attach" }
+        match self.kind {
+            RecordKind::Balloon => "drawing.balloon.repair",
+            RecordKind::FeatureFrame => "drawing.gdt.frame.edit",
+            RecordKind::DatumFeature => "drawing.gdt.datum.edit",
+            RecordKind::PlacedSymbol => "drawing.symbol.placed.attach",
+            _ => "drawing.note.attach",
+        }
     }
 
     fn object(&self) -> u64 {
@@ -100,7 +106,7 @@ impl GripSet for Leaders {
         self.ends.iter().enumerate().map(handle).collect()
     }
 
-    /// A press on the note or balloon itself is its own drag's.
+    /// A press on the record itself is its own drag's.
     fn off_handle(&self, _: OnScreen, _: Pos2) -> Option<usize> {
         None
     }
@@ -191,10 +197,12 @@ mod tests {
             pick in 0usize..8,
             press in (-2e3f64..2e3, -2e3f64..2e3),
             by in (-1e6f64..1e6, -1e6f64..1e6),
-            balloon in proptest::bool::ANY,
+            kind in proptest::sample::select(vec![
+                RecordKind::Note, RecordKind::Balloon, RecordKind::FeatureFrame, RecordKind::DatumFeature, RecordKind::PlacedSymbol,
+            ]),
         ) {
             let ends: Vec<(usize, Vec2)> = ends.iter().enumerate().map(|(i, (x, y))| (2 * i, Vec2::new(*x, *y))).collect();
-            let set = Leaders { object: 7, balloon, ends, view: DrawingAttachView::default(), dragged: None };
+            let set = Leaders { object: 7, kind, ends, view: DrawingAttachView::default(), dragged: None };
             let (end, press, by) = (pick % set.ends.len(), Vec2::new(press.0, press.1), Vec2::new(by.0, by.1));
             let moved = set.reshape(end, press, by, Modifiers::NONE);
             let mut want = set.ends.clone();

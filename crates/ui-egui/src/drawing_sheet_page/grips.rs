@@ -2,8 +2,8 @@
 //! kind that has them: a section's cutting line ([`cut_line`]), a detail's region ([`detail_region`])
 //! a placed symbol's turn and scale ([`symbol_grips`]), a centre mark's or centre line's ends
 //! ([`centre_ends`]), a dimension's text, line, arrowheads and ends ([`dimension_grips`]), and the lost leaders
-//! of a note or a balloon ([`leader_ends`]). A kind says where its handles are on paper, how a drag of each reshapes it, and what its release
-//! sends or why the drawing would refuse it ([`GripSet`]). This module takes the press, follows the
+//! of anything else that points at the model ([`leader_ends`]). A kind says where its handles are on paper, how a
+//! drag of each reshapes it, and what its release sends or why the drawing would refuse it ([`GripSet`]). This module takes the press, follows the
 //! pointer with nothing sent, previews the shape (in the error colour, with the rule's words, while
 //! the drawing would refuse it) and on release runs the kind's one command: one undo step, or a status
 //! line saying why nothing was sent. Esc, an undo, another selection or the pan and zoom tools drop
@@ -16,7 +16,7 @@ use serde_json::Value;
 use solidcraft_engine::{
     Sel,
     doc::drawing::Drawing,
-    drawing_scene::{self, BalloonState, CentreState, CutState, NoteState, SheetObject},
+    drawing_scene::{self, CentreState, CutState, LostEnd, SheetObject},
 };
 use solidcraft_theme::Tokens;
 
@@ -138,15 +138,14 @@ enum Shown {
 }
 
 /// What of the sheet the grips read: the drawing, what the sheet draws (its objects, its sections'
-/// cutting lines, its centre marks' and lines' ends, its notes and balloons) and the views drawn out of date.
+/// cutting lines, its centre marks' and lines' ends, where lost leaders were) and the views drawn out of date.
 #[derive(Clone, Copy)]
 pub(super) struct Sheet<'a> {
     pub drawing: &'a Drawing,
     pub objects: &'a [SheetObject],
     pub cuts: &'a [CutState],
     pub centres: &'a [CentreState],
-    pub notes: &'a [NoteState],
-    pub balloons: &'a [BalloonState],
+    pub lost_ends: &'a [LostEnd],
     pub stale: &'a [u64],
 }
 
@@ -159,7 +158,10 @@ fn shown(app: &SolveApp, sheet: Sheet) -> Option<Shown> {
     match kinds::grips(sheet.drawing, *object)? {
         kinds::Grips::CuttingLine => cut_line::Cut::of(sheet, *object).map(Shown::Cut),
         kinds::Grips::DetailRegion => detail_region::Region::of(sheet, *object).map(Shown::Region),
-        kinds::Grips::PlacedSymbol => symbol_grips::Placed::of(sheet, *object).map(Shown::Symbol),
+        // What it was on comes first: its turn and scale are back once it is on something.
+        kinds::Grips::PlacedSymbol => {
+            leader_ends::Leaders::of(sheet, *object).map(Shown::Leaders).or_else(|| symbol_grips::Placed::of(sheet, *object).map(Shown::Symbol))
+        }
         kinds::Grips::CentreEnds => centre_ends::Ends::of(sheet, *object).map(Shown::Centre),
         kinds::Grips::Dimension => dimension_grips::Dimension::of(app, sheet, *object).map(|set| Shown::Dimension(Box::new(set))),
         kinds::Grips::LeaderEnds => leader_ends::Leaders::of(sheet, *object).map(Shown::Leaders),

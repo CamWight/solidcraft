@@ -1,41 +1,49 @@
 {
   "en": {
     "cmd.drawing.note.attach": "Attach Note Leader",
+    "cmd.drawing.symbol.placed.attach": "Attach Placed Symbol",
     "ui.drawing_leader.drop_own_part": "This balloon goes onto an edge of the part it numbers",
     "ui.drawing_leader.tip_end": "Drag onto an edge to put this leader back"
   },
   "ar": {
     "cmd.drawing.note.attach": "ربط خط إشارة الملاحظة",
+    "cmd.drawing.symbol.placed.attach": "ربط الرمز الموضوع",
     "ui.drawing_leader.drop_own_part": "يوضع هذا البالون على حافة من القطعة التي يرقّمها",
     "ui.drawing_leader.tip_end": "اسحب إلى حافة لإعادة خط الإشارة هذا"
   },
   "de": {
     "cmd.drawing.note.attach": "Bezugslinie des Hinweises anbinden",
+    "cmd.drawing.symbol.placed.attach": "Platziertes Symbol anbinden",
     "ui.drawing_leader.drop_own_part": "Diese Positionsnummer gehört auf eine Kante des Teils, das sie nummeriert",
     "ui.drawing_leader.tip_end": "Auf eine Kante ziehen, um diese Bezugslinie wieder anzubinden"
   },
   "he": {
     "cmd.drawing.note.attach": "חיבור קו ההפניה של הערה",
+    "cmd.drawing.symbol.placed.attach": "חיבור סמל שהוצב",
     "ui.drawing_leader.drop_own_part": "הבלון הזה מתחבר לקצה של החלק שהוא ממספר",
     "ui.drawing_leader.tip_end": "גררו אל קצה כדי להחזיר את קו ההפניה הזה"
   },
   "ja": {
     "cmd.drawing.note.attach": "注記の引出線を関連付け",
+    "cmd.drawing.symbol.placed.attach": "配置した記号を関連付け",
     "ui.drawing_leader.drop_own_part": "このバルーンは、番号を付けている部品のエッジに付きます",
     "ui.drawing_leader.tip_end": "エッジにドラッグすると、この引出線が元に戻ります"
   },
   "ko": {
     "cmd.drawing.note.attach": "주석 지시선 연결",
+    "cmd.drawing.symbol.placed.attach": "배치된 기호 연결",
     "ui.drawing_leader.drop_own_part": "이 벌룬은 번호를 매기는 부품의 모서리에 붙습니다",
     "ui.drawing_leader.tip_end": "모서리로 끌면 이 지시선이 다시 연결됩니다"
   },
   "vi": {
     "cmd.drawing.note.attach": "Gắn đường dẫn của ghi chú",
+    "cmd.drawing.symbol.placed.attach": "Gắn ký hiệu đã đặt",
     "ui.drawing_leader.drop_own_part": "Bóng chú thích này gắn vào một cạnh của chi tiết mà nó đánh số",
     "ui.drawing_leader.tip_end": "Kéo lên một cạnh để gắn lại đường dẫn này"
   },
   "zh": {
     "cmd.drawing.note.attach": "关联注释引线",
+    "cmd.drawing.symbol.placed.attach": "关联已放置的符号",
     "ui.drawing_leader.drop_own_part": "此零件序号只能放到它所编号零件的边上",
     "ui.drawing_leader.tip_end": "拖到一条边上，重新连接此引线"
   }

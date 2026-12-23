@@ -68,6 +68,8 @@ pub(super) struct Set {
     pub pending: bool,
     /// How each thing it points at stands, to remember ([`super::remember_marks`]).
     pub places: Places,
+    /// Where a frame's or a datum feature's lost leader ends, on its view's paper, view-local, when that is known.
+    pub lost_end: Option<Vec2>,
 }
 
 /// A manual centre annotation on its view's paper.

@@ -365,8 +365,10 @@ fn a_notes_lost_leader_is_put_back_alone() {
     let id = added["note"].clone();
     let lost = run(&mut s, INSPECT, json!({"note": id}));
     // The view's middle, (90, 15) of the two copies, is at (200, 150).
-    let ends = state_of(&sheet_now(&s), &added).lost_ends.clone();
-    assert!(matches!(ends.as_slice(), [(2, at)] if at.dist(Vec2::new(150.0, 165.0)) < 1e-9), "{ends:?}");
+    let ends = sheet_now(&s).lost_ends;
+    let [end] = ends.as_slice() else { panic!("{ends:?}") };
+    assert_eq!((json!(ids::encode(end.object)), end.end), (id.clone(), 2));
+    assert!(end.at_mm.dist(Vec2::new(150.0, 165.0)) < 1e-9, "{end:?}");
 
     let (before, steps) = (saved(&s), s.undo.len());
     let on = |leader: usize, to: Value| json!({"note": id, "leader": leader, "to": to});
@@ -378,7 +380,7 @@ fn a_notes_lost_leader_is_put_back_alone() {
         assert_eq!(back["record"][kept], lost["record"][kept], "{kept}");
     }
     assert_eq!(back["record"]["branches"][0], lost["record"]["branches"][0]);
-    assert!(state_of(&sheet_now(&s), &added).lost_ends.is_empty(), "nothing lost");
+    assert!(sheet_now(&s).lost_ends.is_empty(), "nothing lost");
     assert_eq!(s.undo.len(), steps + 1, "one undo step");
     run(&mut s, ATTACH, on(2, edge([40, 0, 28])));
     assert_eq!(s.undo.len(), steps + 1, "no step when nothing changes");

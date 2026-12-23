@@ -33,6 +33,7 @@ pub(crate) mod parts_list;
 pub(crate) mod placed_symbol;
 pub(crate) mod placement;
 pub(crate) mod print;
+mod repair;
 mod revision_table;
 pub(crate) mod revision_tag;
 pub(crate) mod section;
@@ -107,6 +108,7 @@ pub struct State {
     add_sheet: Option<panels::AddSheet>,
     drawing_settings: Option<drawing_settings::Settings>,
     apply_template: Option<templates::ApplyTemplate>,
+    repair: Option<repair::Repair>,
     rename_sheet: Option<u64>,
     /// The view whose Edit View opens with its Name field ready to type in (#24734).
     rename_view: Option<u64>,
@@ -197,6 +199,7 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.add_sheet = None;
         app.drawing_workspace.drawing_settings = None;
         app.drawing_workspace.apply_template = None;
+        app.drawing_workspace.repair = None;
         app.drawing_workspace.rename_sheet = None;
         app.drawing_workspace.rename_view = None;
         app.drawing_workspace.sheet_menu = None;
@@ -504,7 +507,7 @@ pub(crate) fn counterpart(command: &'static str) -> Option<&'static str> {
 
 pub fn can_open_options(id: &str) -> bool {
     Tool::for_command(id).is_some()
-        || matches!(id, "drawing.sheet.add" | "drawing.sheet.set" | "drawing.set" | templates::APPLY | templates::SAVE)
+        || matches!(id, "drawing.sheet.add" | "drawing.sheet.set" | "drawing.set" | templates::APPLY | templates::SAVE | repair::REPAIR)
         || runs_for_the_sheet(id)
         || to_sheet(id).is_some()
 }
@@ -696,7 +699,10 @@ pub(crate) fn escape_panel(app: &mut SolveApp) -> bool {
     if state.shown_for.is_some() && state.options.and_then(Tool::object) == state.shown_for {
         return false;
     }
-    close_panel(app) || app.drawing_workspace.apply_template.take().is_some() || app.drawing_workspace.drawing_settings.take().is_some()
+    close_panel(app)
+        || app.drawing_workspace.apply_template.take().is_some()
+        || app.drawing_workspace.repair.take().is_some()
+        || app.drawing_workspace.drawing_settings.take().is_some()
 }
 
 /// The one view, dimension, note, balloon or revision tag selected shows its options in the right panel, where a tool
@@ -842,6 +848,7 @@ pub fn start_from(app: &mut SolveApp, id: &str, opener: Option<Rect>) -> bool {
         "drawing.sheet.set" => app.drawing_workspace.settings_open = true,
         drawing_settings::COMMAND => app.drawing_workspace.drawing_settings = drawing_settings::open(app),
         templates::APPLY => app.drawing_workspace.apply_template = templates::ApplyTemplate::open(app),
+        repair::REPAIR => app.drawing_workspace.repair = active_sheet(app).and_then(|sheet| repair::Repair::of_sheet(app, sheet)),
         "drawing.view.base" | "drawing.view.base.planned" => {
             app.drawing_workspace.placement = placement::Placement::new(app);
             app.drawing_workspace.options = Some(Tool::Base);
@@ -1340,6 +1347,11 @@ fn open_sheet_menu(app: &mut SolveApp, drawing: u64, row: MenuRow, anchor: ui_ki
     app.drawing_workspace.sheet_menu = Some(SheetMenu { owner: (app.session.uid, drawing), row, anchor, first: true });
 }
 
+/// Opens Repair Annotations for `view` alone.
+pub(crate) fn repair_view(app: &mut SolveApp, view: u64) {
+    app.drawing_workspace.repair = repair::Repair::open(app, vec![view]);
+}
+
 /// Opens the styles of end `end` (0 the first, 1 the second) of `dimension`'s lines as a menu at `at`.
 /// False when the dimension has no such end.
 pub(crate) fn open_end_styles(app: &mut SolveApp, dimension: u64, end: usize, at: egui::Pos2) -> bool {
@@ -1427,6 +1439,7 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
                 up,
                 down,
                 Item::sep(),
+                Item::action(repair::REPAIR, tr!(app, "cmd.drawing.annotations.repair"), "edit"),
                 Item::action("delete", tr!(app, "cmd.drawing_sheet_delete"), "delete")
                     .off_because((drawing.sheets.len() <= 1).then(|| tr!(app, "ui.drawing_sheets.last_sheet").into())),
             ]
@@ -1469,6 +1482,10 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
                 if action.id == "rename" {
                     app.drawing_workspace.rename_sheet = Some(sheet_id);
                 }
+            }
+            repair::REPAIR => {
+                select_sheet(app, sheet_id);
+                start(app, repair::REPAIR);
             }
             "add" => {
                 if let Some(form) = panels::AddSheet::open_after(app, Some(sheet_id)) {
@@ -1735,6 +1752,7 @@ pub(crate) fn show_add_sheet(app: &mut SolveApp, ctx: &egui::Context) {
     table_window::show(app, ctx);
     drawing_settings::show(app, ctx);
     templates::show(app, ctx);
+    repair::show(app, ctx);
     if app
         .drawing_workspace
         .add_sheet
