@@ -806,12 +806,14 @@ pub(super) fn click_sets_way(app: &mut SolveApp, sheet: u64, point: Vec2, band: 
     if !lock(app).picking_edge {
         return false;
     }
-    match pick_with_flat(app, sheet, point, band, true) {
-        Ok(Some((_, edge))) => match edge.on_view() {
-            Shape::Straight([a, b]) if a != b => take_edge(app, b - a),
-            _ => app.set_status(tr!("ui.drawing_dimension_tool.not_straight"), true),
-        },
-        Ok(None) => {}
+    let run = |edge: Picked| match edge.on_view() {
+        Shape::Straight([a, b]) if a != b => Some(b - a),
+        _ => None,
+    };
+    match pick_with_flat(app, sheet, point, band, true).map(|hit| hit.and_then(|(_, edge)| run(edge))) {
+        Ok(Some(run)) => take_edge(app, run),
+        // Said of a click on no line too: Pick edge is still on, so it takes the next click as well.
+        Ok(None) => app.set_status(tr!("ui.drawing_dimension_tool.not_straight"), true),
         Err(error) => app.set_status(error, true),
     }
     true
