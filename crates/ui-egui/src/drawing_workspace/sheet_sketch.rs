@@ -1,8 +1,8 @@
 //! What the Sheet Sketch button sketches on (#19046), when nothing selected says it: a click on a view
-//! starts a sketch in that view, in the model's sizes, and a click beside the views starts one on
-//! the sheet, in the printed sizes. With Ctrl held (Cmd on a Mac) the sheet is taken over a view
-//! too. The view a click would take is lit first. The sketch tools take over from there
-//! ([`crate::viewport::sheet_sketch`]).
+//! starts a sketch in that view, in the model's sizes, and a click anywhere else on the sheet, on a
+//! note or a table too, starts one on the sheet, in the printed sizes. With Ctrl held (Cmd on a Mac)
+//! the sheet is taken over a view too. The view a click would take is lit first. The sketch tools
+//! take over from there ([`crate::viewport::sheet_sketch`]).
 //!
 //! In a view's sketch, Project and the drawing tools take the edges the view draws ([`Edge`]).
 use egui::Pos2;

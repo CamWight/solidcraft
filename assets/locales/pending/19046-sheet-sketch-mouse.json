@@ -19,7 +19,7 @@
     "ui.drawing_fill_tool.pick": "Click inside a closed shape of a sketch to fill it.",
     "ui.drawing_fill_tool.solid": "Solid color",
     "ui.drawing_sheet_sketch_tool.outline": "That line is the outline of a curved face. Pick an edge.",
-    "ui.drawing_sheet_sketch_tool.pick": "Click a view to sketch on it, or the sheet beside it. Hold {key} to sketch on the sheet over a view."
+    "ui.drawing_sheet_sketch_tool.pick": "Click a view to sketch on it, or anywhere else on the sheet to sketch on the sheet. Over a view, hold {key} to sketch on the sheet."
   },
   "ar": {
     "cmd.sketch_dimension_value": "تغيير قيمة البُعد",
@@ -41,7 +41,7 @@
     "ui.drawing_fill_tool.pick": "انقر داخل شكل مغلق من رسم لتعبئته.",
     "ui.drawing_fill_tool.solid": "لون مصمت",
     "ui.drawing_sheet_sketch_tool.outline": "هذا الخط هو الحد الظاهري لوجه منحنٍ. اختر حافة.",
-    "ui.drawing_sheet_sketch_tool.pick": "انقر على مسقط للرسم عليه، أو على الورقة بجانبه. اضغط مع الاستمرار على {key} للرسم على الورقة فوق مسقط."
+    "ui.drawing_sheet_sketch_tool.pick": "انقر على مسقط للرسم عليه، أو على أي مكان آخر في الورقة للرسم على الورقة. فوق مسقط، اضغط مع الاستمرار على {key} للرسم على الورقة."
   },
   "he": {
     "cmd.sketch_dimension_value": "שינוי ערך מידה",
@@ -63,7 +63,7 @@
     "ui.drawing_fill_tool.pick": "יש ללחוץ בתוך צורה סגורה של סקיצה כדי למלא אותה.",
     "ui.drawing_fill_tool.solid": "צבע אחיד",
     "ui.drawing_sheet_sketch_tool.outline": "הקו הזה הוא קו המתאר של פאה מעוקלת. יש לבחור מקצוע.",
-    "ui.drawing_sheet_sketch_tool.pick": "יש ללחוץ על מבט כדי לשרטט עליו, או על הגיליון לצידו. יש להחזיק {key} כדי לשרטט על הגיליון מעל מבט."
+    "ui.drawing_sheet_sketch_tool.pick": "יש ללחוץ על מבט כדי לשרטט עליו, או בכל מקום אחר בגיליון כדי לשרטט על הגיליון. מעל מבט, יש להחזיק {key} כדי לשרטט על הגיליון."
   },
   "ja": {
     "cmd.sketch_dimension_value": "寸法値を変更",
@@ -85,7 +85,7 @@
     "ui.drawing_fill_tool.pick": "スケッチの閉じた形状の内側をクリックすると塗りつぶされます。",
     "ui.drawing_fill_tool.solid": "単色",
     "ui.drawing_sheet_sketch_tool.outline": "この線は曲面の輪郭です。エッジを選択してください。",
-    "ui.drawing_sheet_sketch_tool.pick": "スケッチするビュー、またはその横のシートをクリックします。{key} を押しながらクリックすると、ビューの上でもシートにスケッチします。"
+    "ui.drawing_sheet_sketch_tool.pick": "ビューをクリックするとそのビューに、シートのほかの場所をクリックするとシートにスケッチします。ビューの上では、{key} を押しながらクリックするとシートにスケッチします。"
   },
   "vi": {
     "cmd.sketch_dimension_value": "Thay đổi giá trị kích thước",
@@ -107,7 +107,7 @@
     "ui.drawing_fill_tool.pick": "Nhấp vào bên trong một hình khép kín của phác thảo để tô.",
     "ui.drawing_fill_tool.solid": "Màu đặc",
     "ui.drawing_sheet_sketch_tool.outline": "Đường này là đường bao của một mặt cong. Hãy chọn một cạnh.",
-    "ui.drawing_sheet_sketch_tool.pick": "Nhấp vào một hình chiếu để phác thảo trên đó, hoặc vào tờ bản vẽ bên cạnh. Giữ {key} để phác thảo trên tờ bản vẽ ở chỗ có hình chiếu."
+    "ui.drawing_sheet_sketch_tool.pick": "Nhấp vào một hình chiếu để phác thảo trên đó, hoặc vào chỗ bất kỳ khác trên tờ bản vẽ để phác thảo trên tờ bản vẽ. Ở chỗ có hình chiếu, giữ {key} để phác thảo trên tờ bản vẽ."
   },
   "zh": {
     "cmd.sketch_dimension_value": "更改尺寸值",
@@ -129,7 +129,7 @@
     "ui.drawing_fill_tool.pick": "在草图的封闭形状内单击即可填充。",
     "ui.drawing_fill_tool.solid": "纯色",
     "ui.drawing_sheet_sketch_tool.outline": "该线是曲面的轮廓。请选择一条边。",
-    "ui.drawing_sheet_sketch_tool.pick": "单击视图可在其上绘制草图，单击视图旁的图纸则在图纸上绘制。按住 {key} 可在视图处的图纸上绘制。"
+    "ui.drawing_sheet_sketch_tool.pick": "单击视图可在其上绘制草图，单击图纸上的其他任意位置则在图纸上绘制。在视图处，按住 {key} 可在图纸上绘制。"
   },
   "de": {
     "cmd.sketch_dimension_value": "Maßwert ändern",
@@ -151,7 +151,7 @@
     "ui.drawing_fill_tool.pick": "Klicken Sie in eine geschlossene Form einer Skizze, um sie zu füllen.",
     "ui.drawing_fill_tool.solid": "Vollfarbe",
     "ui.drawing_sheet_sketch_tool.outline": "Diese Linie ist der Umriss einer gekrümmten Fläche. Wählen Sie eine Kante.",
-    "ui.drawing_sheet_sketch_tool.pick": "Klicken Sie auf eine Ansicht, um darauf zu skizzieren, oder auf das Blatt daneben. Halten Sie {key} gedrückt, um über einer Ansicht auf dem Blatt zu skizzieren."
+    "ui.drawing_sheet_sketch_tool.pick": "Klicken Sie auf eine Ansicht, um darauf zu skizzieren, oder an eine andere Stelle des Blatts, um auf dem Blatt zu skizzieren. Halten Sie über einer Ansicht {key} gedrückt, um auf dem Blatt zu skizzieren."
   },
   "ko": {
     "cmd.sketch_dimension_value": "치수 값 변경",
@@ -173,6 +173,6 @@
     "ui.drawing_fill_tool.pick": "스케치의 닫힌 형상 안쪽을 클릭하여 채우세요.",
     "ui.drawing_fill_tool.solid": "단색",
     "ui.drawing_sheet_sketch_tool.outline": "이 선은 곡면의 윤곽선입니다. 모서리를 선택하세요.",
-    "ui.drawing_sheet_sketch_tool.pick": "스케치할 뷰 또는 그 옆의 시트를 클릭하세요. 뷰 위에서도 시트에 스케치하려면 {key} 키를 누른 채 클릭하세요."
+    "ui.drawing_sheet_sketch_tool.pick": "뷰를 클릭하면 그 뷰에, 시트의 다른 곳을 클릭하면 시트에 스케치합니다. 뷰 위에서 시트에 스케치하려면 {key} 키를 누른 채 클릭하세요."
   }
 }

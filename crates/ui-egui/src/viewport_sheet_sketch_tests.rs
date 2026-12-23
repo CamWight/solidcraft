@@ -704,27 +704,30 @@ fn the_hatch_card_says_what_it_needs() {
 }
 
 /// The Sheet Sketch button on a sheet with a view waits for a click: on the view, lit under the
-/// pointer, the sketch is the view's; beside it, or over it with Ctrl held, the sheet's. Esc and the
-/// right button put the tool away with nothing made. A selected view, or a sheet with no views,
-/// needs no click.
+/// pointer, the sketch is the view's; anywhere else on the sheet, or over the view with Ctrl held, the
+/// sheet's. Create Sketch does the same. Esc and the right button put the tool away with nothing made.
+/// A selected view, or a sheet with no views, needs no click.
 #[test]
 fn the_sheet_sketch_button_asks_what_to_sketch_on() {
     use solidcraft_engine::doc::drawing::Owner;
+    use solidcraft_engine::geom::paper::ObjectKind;
     let mut h = Harness::new();
     h.app.preferences.workspace_follows_view = false;
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
     crate::workspace::enter(&mut h.app, "drawing").unwrap();
     h.app.run("drawing.create", json!({})).unwrap();
+    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": "built-in"})).unwrap();
     h.frames(4);
     let sheet = h.app.session.drawing("test").unwrap().sheets[0].id;
     let owner = |h: &Harness| h.app.session.active_sheet_sketch.as_ref().map(|open| open.owner);
     let waits = |h: &Harness| crate::drawing_workspace::placing_sheet_sketch(&h.app);
-    let press = |h: &mut Harness| {
+    let press_as = |h: &mut Harness, command: &'static str| {
         h.app.ui.tab = "DRAWING LAYOUT".into();
-        h.app.start("drawing.sheet_sketch");
+        h.app.start(command);
         h.frames(4);
     };
+    let press = |h: &mut Harness| press_as(h, "drawing.sheet_sketch");
     let finish = |h: &mut Harness| {
         h.app.run("sketch.cancel", json!({})).unwrap();
         h.app.run("select.clear", json!({})).unwrap();
@@ -736,19 +739,35 @@ fn the_sheet_sketch_button_asks_what_to_sketch_on() {
 
     let made = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:1", "position_mm": [150, 150]})).unwrap();
     let view = ids::decode(made["view"].as_str().unwrap()).unwrap();
+    h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": [60, 240], "content": "DEBURR ALL EDGES"})).unwrap();
+    h.app.run("drawing.revision.add", json!({"set": {}})).unwrap();
+    h.app.run("drawing.table.add", json!({"sheet": "Sheet 1", "kind": "revision"})).unwrap();
     h.app.run("select.clear", json!({})).unwrap();
     h.frames_after_preview(4);
     let paper = crate::scenario::rect_of("sheet:paper").unwrap();
-    let size = solidcraft_engine::drawing_scene::extract(&mut h.app.session, sheet).unwrap().scene.size_mm;
+    let drawn = solidcraft_engine::drawing_scene::extract(&mut h.app.session, sheet).unwrap();
+    let size = drawn.scene.size_mm;
+    let object = |kind: ObjectKind| drawn.objects.iter().find(|object| object.kind == kind).unwrap_or_else(|| panic!("{kind:?} is drawn"));
+    let edge = object(ObjectKind::View).boundary_mm.expect("a view has a boundary");
+    let title = h.app.session.drawing("test").unwrap().sheets[0].title_block_layout().unwrap().expect("a title block");
     let at = |x: f64, y: f64| [paper.left() + paper.width() * (x / size.x) as f32, paper.bottom() - paper.height() * (y / size.y) as f32];
-    let (on_view, beside) = (at(155.0, 152.0), at(150.0, 220.0));
+    let on_view = at(155.0, 152.0);
+    let on = |point: Vec2| json!({"click": at(point.x, point.y)});
 
-    for (what, click, expected) in [
+    let cases = [
         ("on the view", json!({"click": on_view}), Owner::View(view)),
-        ("beside it", json!({"click": beside}), Owner::Sheet(sheet)),
-        ("over it with Ctrl", json!({"click": on_view, "ctrl": true}), Owner::Sheet(sheet)),
-    ] {
-        press(&mut h);
+        ("just inside the view", on(Vec2::new(edge.max.x - 1.0, edge.center().y)), Owner::View(view)),
+        ("just outside the view", on(Vec2::new(edge.max.x + 1.0, edge.center().y)), Owner::Sheet(sheet)),
+        ("on the empty sheet", on(Vec2::new(150.0, 220.0)), Owner::Sheet(sheet)),
+        ("on a note", on(object(ObjectKind::Note).bounds_mm.center()), Owner::Sheet(sheet)),
+        ("on a table", on(object(ObjectKind::RevisionTable).bounds_mm.center()), Owner::Sheet(sheet)),
+        ("on the title block", on(title.cells[0].rect.center()), Owner::Sheet(sheet)),
+        ("over the view with Ctrl", json!({"click": on_view, "ctrl": true}), Owner::Sheet(sheet)),
+    ];
+    for (command, (what, click, expected)) in ["drawing.sheet_sketch", "sketch.create"].into_iter().flat_map(|c| cases.clone().map(|case| (c, case)))
+    {
+        let what = format!("{command}, {what}");
+        press_as(&mut h, command);
         assert_eq!((waits(&h), owner(&h)), (true, None), "{what}: the tool waits");
         h.run(&json!([click, {"frames": 4}])).unwrap();
         assert_eq!((waits(&h), owner(&h)), (false, Some(expected)), "{what}");
