@@ -1364,7 +1364,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         let kind = &drawing.dimension(id)?.kind;
         let edited = origin.as_ref().is_some_and(|new| Some(new) != origin_of(kind)) || targets.as_ref().is_some_and(|new| new != targets_of(kind));
         let asked = !edited || set.direction.is_some() || was.status != Status::Ok;
-        let basis = Some(drawing.resolve_view(view).ok()?.basis).filter(|_| !asked)?;
+        let basis = (!asked).then_some(drawing.resolve_view(view).ok()?.basis)?;
         kept_line(&basis, &was.points, kind.direction()?, kind.set()?)
     });
     if members || drag.is_some() || broken || reshown {
