@@ -6636,7 +6636,10 @@ fn moving_a_section_views_line_moves_its_cut() {
 #[test]
 fn a_cutting_line_slid_past_a_boss_keeps_what_is_placed_by_its_model_point() {
     use solidcraft_doc::drawing::dimension::TextPlace;
-    for turn in [0.0, 30.0] {
+    // How far up the picture goes: the middle of its box, as it stands on the sheet, stays on the view's
+    // place. Level, the box loses the boss's 40 mm at the top. Turned 30 degrees, its top goes from the
+    // boss's corner, 45 cos 30 + 10 sin 30 above the plate's middle, to the plate's, 5 cos 30 + 50 sin 30.
+    for (turn, slid) in [(0.0, 20.0), (30.0, 10.0 * 3f64.sqrt() - 10.0)] {
         let mut s = Session::default();
         // A balloon points at a part placed as a component.
         let part = run(&mut s, "component.create", json!({"name": "Part"}))["occurrence"].as_u64().unwrap();
@@ -6685,7 +6688,11 @@ fn a_cutting_line_slid_past_a_boss_keeps_what_is_placed_by_its_model_point() {
 
         let (placed, start, stood, record) = (by_model(&s), on_paper(&s), corner(&s), s.drawing("test").unwrap().clone());
         slide(&mut s, 45.0, "left");
-        assert!(((corner(&s) - stood).len() - 20.0).abs() < 1e-6, "turned {turn}: the picture slid 20 mm: {:?} from {stood:?}", corner(&s));
+        assert!(
+            (corner(&s) - stood - Vec2::new(0.0, slid)).len() < 1e-6,
+            "turned {turn}: the picture slid {slid} mm up: {:?} from {stood:?}",
+            corner(&s)
+        );
         assert!(same(by_model(&s), placed), "turned {turn}: past the boss: {placed:?} became {:?}", by_model(&s));
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(*s.drawing("test").unwrap(), record, "undo puts it all back");
