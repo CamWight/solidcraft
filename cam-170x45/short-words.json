@@ -1,0 +1,4 @@
+{"about": "Shorter words for the 170 x 45 mm block, chosen 23 Dec. They go into drawing-paper-text.json with the held block branch, once Cam says yes to the block. No native check.",
+ "drawing.paper.template.part_type": {"it": "Disegno di parte", "id": "Gambar part", "nl": "Onderdeel", "bg": "Детайл", "ms": "Bahagian", "uk": "Деталь", "ka": "დეტალი", "pt-BR": "Peça", "pt-PT": "Peça", "lv": "Detaļa"},
+ "drawing.paper.template.assembly_type": {"sv": "Sammanst."},
+ "drawing.paper.cell.units": {"fi": "Mittayksikkö"}}

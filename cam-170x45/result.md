@@ -73,4 +73,20 @@ What doesn't fit on one line is cut with "...".
 | Latvian | Detaļas rasējums | 0.6 |
 | Swedish | Sammanställning (assembly) | 0.4 |
 
-Two ways: shorter words in these languages, for example only "part" (Particolare, Onderdeel, Peça), as the label already says that it's a document type; or 8 mm more for the cell, from Reference, which would then have 62 instead of 70.
+**Settled: shorter words, no cell changed.** Each is the word SolidCraft itself uses for a part in that language, except Bulgarian, which keeps the word its drawing had. None has had a native check.
+
+| Language | Part drawing | To spare, mm | Assembly |
+|---|---|---|---|
+| Italian | Disegno di parte | 1.0 | Assieme |
+| Indonesian | Gambar part | 7.1 | Rakitan |
+| Dutch | Onderdeel | 10.5 | Samenstelling |
+| Bulgarian | Детайл | 15.2 | Сглобка |
+| Malay | Bahagian | 12.1 | Pemasangan |
+| Ukrainian | Деталь | 15.3 | Складання |
+| Georgian | დეტალი | 12.6 | ანაწყობი |
+| Portuguese, Brazil | Peça | 19.2 | Montagem |
+| Portuguese, Portugal | Peça | 19.2 | Conjunto |
+| Latvian | Detaļa | 17.0 | Montāža |
+| Swedish | Detaljritning, as it was | - | Sammanst. (9.1 to spare) |
+
+Swedish: SolidCraft says *sammanställning* for an assembly everywhere, so it's shortened rather than replaced by another word.
