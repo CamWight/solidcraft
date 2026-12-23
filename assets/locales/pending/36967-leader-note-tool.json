@@ -42,5 +42,10 @@
     "ui.drawing_leader_note.outline": "지시선은 곡면의 윤곽선에서 끝날 수 없습니다. 모서리나 중심 마크를 클릭하세요.",
     "ui.drawing_leader_note.pick": "도면 뷰에서 모서리나 중심 마크를 클릭하세요.",
     "ui.drawing_leader_note.write": "주석을 입력한 다음 시트나 확인을 클릭하여 배치하세요."
+  },
+  "hi": {
+    "ui.drawing_leader_note.outline": "लीडर किसी वक्र फ़ेस की रूपरेखा पर समाप्त नहीं हो सकता। किसी किनारे या केंद्र चिह्न पर क्लिक करें।",
+    "ui.drawing_leader_note.pick": "ड्राइंग दृश्य में किसी किनारे या केंद्र चिह्न पर क्लिक करें।",
+    "ui.drawing_leader_note.write": "नोट टाइप करें, फिर उसे रखने के लिए शीट या OK पर क्लिक करें।"
   }
 }
