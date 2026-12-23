@@ -60,7 +60,7 @@ The picture shows **what prints**, not the names of the linked values as the Tex
 ### Dragging a line
 - Steps of 0.5 mm. Within 2.5 screen points of another line of the block it catches on that one, and the text says "In line with another line". A dashed line shows which.
 - The cells on both sides change, so no gap or overlap can come.
-- Which part of the line moves: the shortest part that has whole cells on both sides. In a line shared by two rows of different cells the rest stays.
+- Which part of the line moves: an upright one only as far as the cells beside it go, so lines in the rows above and below stay. A level one moves with its whole row.
 - It stops where the next cell would get too small: the least the block's own check takes, and never under 5 mm wide. The text says which cell stopped it.
 - The block's left and top edges drag too and set its size, up to the room inside the border. Its lower right corner stays in the sheet's corner.
 
@@ -82,8 +82,9 @@ They are asked in that order. The target is drawn while dragging, with the new c
 
 ### Removing a cell
 - The Remove button, Delete, or dragging it off the block.
-- As in the page: the cell on its left takes the room, or the one on its right if it was first. In a column of stacked cells, the one below or above. A row of one cell goes, and the block gets lower by it. **So nothing made with this tab has an empty place.**
-- Only a block that isn't made of rows and columns, a template's for example, can end up with one. It's then left empty and drawn hatched, and a cell can be dropped into it.
+- As in the page: the cell on its left takes the room, or the one on its right if it was first. In a column of stacked cells, the one below or above. A row of one cell goes, and the block gets lower by it. **So rows and columns stay whole.**
+- One rare case is left, found by 30,000 random rearrangements: a cell with a longer cell on each of its four sides, like the middle of a pinwheel. No neighbour can take that place and stay a rectangle, so it's left empty and drawn hatched, and a cell can be dropped into it. A template's own block can have such places too.
+- A row that comes to lie on the block's thicker outline gets 0.5 mm higher when its letters need it.
 
 ## 5. The points to answer
 
@@ -144,7 +145,7 @@ A cell put in takes the label height most cells of the block have, and the value
 The sheet's shared grips (`grips.rs`) can't be used: they are bound to one command per release and to the sheet's selection. Their way of working is kept: shape at the press, shape now, nothing sent until the end.
 
 **New code**
-- `crates/doc/src/drawing/title_block_layout.rs`: pure functions on a `TitleBlock`: `ready_made`, `move_line`, `grab`, `target`, `place`, `remove`, `cover`, `move_row`. Not in geom, which may only shrink.
+- `crates/doc/src/drawing/title_block_layout.rs`: pure functions on a `TitleBlock`: `ready_made`, `move_line`, `grab`, `target`, `put`, `move_cell`, `remove`, `cover`, `uncover`, `move_row`, `set_side`. Not in geom, which may only shrink.
 - `crates/ui-egui/src/drawing_workspace/title_block/layout.rs`: the tab.
 - Nothing in the engine's commands.
 
@@ -171,7 +172,7 @@ The panel's list acts at once and the window on OK. If the block is changed in t
 The page lists every label that gets cut and in which languages. The app does the same: "3 labels are cut: Dimensions in and Scale in Finnish, Sheet in Georgian", with the rest behind a click when it's long. **Fit all languages** widens those cells from the neighbour in the row with the most room to spare, and names what still doesn't fit.
 
 - **What it checks:** the built-in labels, by the sheet's own rule (the width of the whole word at the label's height). Labels someone typed have one language. Values aren't checked in other languages.
-- **Where it lands:** in **#22084**, not #19012. Before #22084 the paper's labels exist in English only, so on #19012 there is nothing to compare; only the drawing's own label is checked there, as today. It's one commit on #22084 after its merge, and the row above isn't drawn until then.
+- **Where it lands:** in **#22084**, not #19012. Before #22084 the paper's labels exist in English only, so on #19012 there is nothing to compare; only the drawing's own label is checked there, as today. It's one commit on #22084 after its merge, and the tab has no warning row until then.
 - **What it costs:** the widths don't depend on the layout. Each label is measured once per language, 19 x 39 = 741 short words, when the Layout tab first opens, on another thread, and kept while the app runs. While dragging it's only 741 comparisons a step. The web app has no second thread, so there it measures a few words a frame.
 - **To measure before it's called done:** the time for the 741 words, cold and warm, on this PC; the limit is no frame over 16 ms. Finding fonts for Georgian, Hindi and others is likely the slow part, not the measuring.
 - **A missing font** (a computer with none for Georgian): that language is named as not checked, never as fine.
@@ -217,7 +218,7 @@ Open the window on a block → Layout → drag a line each way, to its stop, and
 6. Every sheet: each sheet keeps its own logo and text; one sheet too small means nothing changes.
 7. Esc during a drag keeps the window and the layout from before the drag.
 8. An undo under the window: layout edits kept or dropped by the rule in section 2.
-9. No sequence of the tab's own steps leaves an empty place in a built-in block.
+9. No sequence of the tab's own steps leaves an empty place in a built-in block, except where no neighbour fits it.
 10. The list and the block together always hold each ready-made cell exactly once.
 11. A drag of 200 steps sends no command and draws the sheet no time.
 12. Sheet settings: the button opens the Layout tab; standard brings back the built-in block, and the cells that lose text are named.
