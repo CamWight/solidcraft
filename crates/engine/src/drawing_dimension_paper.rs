@@ -428,12 +428,12 @@ impl Drawn {
     /// `word` ([`drawing_lost::word`]) on its own, its line centred on `centre` and running along `dir`.
     fn word(&mut self, word: &Text, centre: Vec2, dir: Vec2) {
         let (centre, dir) = (self.turn.on(centre), self.turn.reading(dir));
-        let half = Vec2::new(word.half.x, self.text_mm * 0.5);
+        let half_line = self.text_mm * 0.5;
         if !word.runs.is_empty() {
-            self.laid.text_boxes.push(text_box(centre, dir, half));
+            self.laid.text_boxes.push(text_box(centre, dir, Vec2::new(word.half.x, half_line)));
         }
         // It is set a line down in its own box.
-        let middle = centre + dir.perp() * (word.half.y - half.y);
+        let middle = centre + dir.perp() * (word.half.y - half_line);
         self.texts.extend(placed(word.runs.clone(), word.half, self.text_mm, middle, dir).map(|item| (true, item)));
         self.fonts.extend(word.fonts.iter().cloned());
         self.why = self.why.take().or_else(|| word.why.clone());
@@ -597,16 +597,16 @@ pub(crate) fn laid_out(
             };
             pieces = pieces.into_iter().enumerate().map(struck).collect();
         }
-        // The number of the member that says so and how it runs, and how far out the set comes.
-        let (mut number, mut furthest) = (None, f64::NEG_INFINITY);
+        // The number of the member that says so and how it runs, and all there is for the word to stand clear of.
+        let (mut number, mut taken) = (None, Vec::new());
         for (i, piece) in pieces.into_iter().enumerate() {
             drawn.lost = word.is_some() && !piece.found;
             let swapped = piece.swapped;
             let half = piece.text.half;
             let mut layout = dim_layout_sized(&piece.frame, piece.at, &sizes, half, piece.reach);
-            if let Some(outward) = outward {
-                let stands = text_box(layout.text, layout.text_dir, half);
-                furthest = stands.iter().chain(layout.lines.iter().flatten()).map(|p| p.dot(outward)).fold(furthest, f64::max);
+            if outward.is_some() {
+                taken.extend(text_box(layout.text, layout.text_dir, half));
+                taken.extend(layout.lines.iter().flatten());
                 number = number.or_else(|| (Some(i) == says).then_some((layout.text, layout.text_dir)));
             }
             drawn.text(piece.text, layout.text, layout.text_dir);
@@ -620,8 +620,7 @@ pub(crate) fn laid_out(
         }
         if let (Some(word), Some(outward), Some((number, dir))) = (word, outward, number) {
             let half = Vec2::new(word.half.x, text_height_mm * 0.5);
-            let deep = (dir * half.x).dot(outward).abs() + (dir.perp() * half.y).dot(outward).abs();
-            drawn.word(word, number + outward * (furthest + SIZES.gap + deep - number.dot(outward)), dir);
+            drawn.word(word, cad_geom::vec_geom::box_beyond(taken, number, dir, half, outward, SIZES.gap), dir);
         }
     }
     let crosses = match (word, beside) {

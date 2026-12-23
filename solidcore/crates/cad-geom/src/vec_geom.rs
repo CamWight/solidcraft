@@ -564,6 +564,28 @@ pub fn label_beyond(anchor: Vec2, out: Vec2, half: Vec2) -> Vec2 {
     anchor + Vec2::new(out.x * half.x, out.y * half.y)
 }
 
+/// The middle of a box, `half` in size and running along the unit `dir`, moved from `from` along the unit `out`
+/// (or back) until its near side is `gap` past the farthest of `points` that way. `from` when there are none.
+#[must_use]
+pub fn box_beyond(
+    points: impl IntoIterator<Item = Vec2>,
+    from: Vec2,
+    dir: Vec2,
+    half: Vec2,
+    out: Vec2,
+    gap: f64,
+) -> Vec2 {
+    let farthest = points
+        .into_iter()
+        .map(|p| (p - from).dot(out))
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !farthest.is_finite() {
+        return from;
+    }
+    let deep = (dir * half.x).dot(out).abs() + (dir.perp() * half.y).dot(out).abs();
+    from + out * (farthest + gap + deep)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -970,6 +992,37 @@ mod tests {
         assert_eq!(
             reach_from_middle(&points, p(0., 10.), p(0., 30.), p(0., 0.)),
             None
+        );
+    }
+
+    /// A box goes out until all of it is the gap past every point, level or turned, from either side of them; a
+    /// point that isn't finite, or none, leaves it no farther out.
+    #[test]
+    fn a_box_goes_out_past_every_point() {
+        let points = [Vec2::new(0.0, 3.0), Vec2::new(40.0, -7.0)];
+        let (half, gap) = (Vec2::new(5.0, 2.0), 1.0);
+        let up = Vec2::new(0.0, 1.0);
+        for (from, dir, out, want) in [
+            (Vec2::new(9.0, 0.0), Vec2::X, up, Vec2::new(9.0, 6.0)),
+            (Vec2::new(9.0, 50.0), Vec2::X, up, Vec2::new(9.0, 6.0)),
+            (Vec2::new(9.0, 0.0), Vec2::X, -up, Vec2::new(9.0, -10.0)),
+            (Vec2::new(9.0, 0.0), up, up, Vec2::new(9.0, 9.0)),
+            (Vec2::new(9.0, 0.0), up, Vec2::X, Vec2::new(43.0, 0.0)),
+        ] {
+            let at = box_beyond(points, from, dir, half, out, gap);
+            assert!(at.dist(want) < 1e-12, "{at:?}, not {want:?}");
+        }
+        let slant = Vec2::new(0.6, 0.8);
+        let at = box_beyond(points, Vec2::ZERO, slant, half, up, gap);
+        assert!((at.y - (3.0 + 1.0 + 4.0 + 1.2)).abs() < 1e-12, "{at:?}");
+
+        let from = Vec2::new(1.0, 2.0);
+        assert_eq!(box_beyond([], from, Vec2::X, half, up, gap), from);
+        let bad = Vec2::new(0.0, f64::NAN);
+        assert_eq!(box_beyond([bad], from, Vec2::X, half, up, gap), from);
+        assert_eq!(
+            box_beyond([bad, points[0]], from, Vec2::X, half, up, gap),
+            Vec2::new(1.0, 6.0)
         );
     }
 
