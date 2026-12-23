@@ -105,5 +105,18 @@
     "ui.drawing_dimension_window.text_near_left": "靠近左端",
     "ui.drawing_dimension_window.text_near_right": "靠近右端",
     "ui.drawing_dimension_window.text_position": "文字位置"
+  },
+  "hi": {
+    "ui.drawing_dimension_window.text_beyond_left": "बाएँ सिरे के पार",
+    "ui.drawing_dimension_window.text_beyond_right": "दाएँ सिरे के पार",
+    "ui.drawing_dimension_window.text_centred": "बीच में",
+    "ui.drawing_dimension_window.text_dragged": "जहाँ खींचा गया",
+    "ui.drawing_dimension_window.text_line": "टेक्स्ट की रेखा",
+    "ui.drawing_dimension_window.text_line_above": "रेखा के ऊपर",
+    "ui.drawing_dimension_window.text_line_in": "रेखा में",
+    "ui.drawing_dimension_window.text_line_standard": "मानक के अनुसार",
+    "ui.drawing_dimension_window.text_near_left": "बाएँ सिरे के पास",
+    "ui.drawing_dimension_window.text_near_right": "दाएँ सिरे के पास",
+    "ui.drawing_dimension_window.text_position": "टेक्स्ट की स्थिति"
   }
 }

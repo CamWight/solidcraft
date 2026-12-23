@@ -306,6 +306,7 @@ pub use text::ellipsize_middle;
 pub use text::paint_anchored;
 pub use text::paint_text;
 pub use text_menu::menu_open as text_menu_open;
+pub use text_menu::{Field as TextFieldMenu, menu as text_field_menu};
 pub use theme_picker::*;
 pub use toast::measure_inline_notice;
 pub use tree::*;

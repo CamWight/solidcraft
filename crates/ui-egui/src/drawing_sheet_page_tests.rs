@@ -687,6 +687,56 @@ fn the_format_bar_styles_a_notes_selection_in_one_undo_step() {
     assert_eq!(note(&h), plain);
 }
 
+/// A right click in the note's text opens the menu every text field has: Select All and then Cut from it take
+/// the styled text whole, and an undo in the box brings it back with its styles.
+#[test]
+fn a_right_click_in_a_notes_text_opens_the_text_menu() {
+    let (mut h, _) = plate_sheet();
+    let made = h.app.run("drawing.note.add", json!({"anchor":{"sheet":"Sheet 1"},"at":[60,40],"content":"Deburr all edges"})).unwrap();
+    let id = solidcraft_engine::doc::ids::decode(made["note"].as_str().unwrap()).unwrap();
+    let click = |h: &mut Harness, name: &str| {
+        let at = crate::scenario::rect_of(name).unwrap_or_else(|| panic!("no {name}")).center();
+        h.step(&json!({"click":[at.x,at.y]})).unwrap();
+        h.frames(2);
+    };
+    let menu = |h: &mut Harness, row: &str| {
+        let at = crate::scenario::rect_of("drawing:note:text").unwrap().center();
+        h.step(&json!({"click":[at.x,at.y],"button":"right"})).unwrap();
+        h.frames(2);
+        for row in ["cut", "copy", "paste", "select_all"] {
+            assert!(crate::scenario::handle_at(&format!("menu:text_{row}")).is_some(), "the menu shows {row}");
+        }
+        let at = crate::scenario::handle_at(row).unwrap();
+        h.step(&json!({"click":[at.x,at.y]})).unwrap();
+        h.frames(2);
+    };
+    let note = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().notes.by_id(id).unwrap().content.clone();
+    let open = |h: &mut Harness| {
+        crate::drawing_workspace::edit_object(&mut h.app, "note", id);
+        h.frames(4);
+        click(h, "drawing:note:text");
+        menu(h, "menu:text_select_all");
+    };
+    open(&mut h);
+    menu(&mut h, "menu:text_cut");
+    // The box has the keyboard again: what is typed goes in it, where the text was.
+    h.step(&json!({"text": "Ream"})).unwrap();
+    h.frames(2);
+    click(&mut h, "dialog:button::OK");
+    let ream = vec![solidcraft_engine::geom::cell::Part::Text("Ream".to_owned())];
+    assert_eq!(note(&h).joined().0, ream);
+    // What Select All takes is what the bar styles, and an undo in the box brings back what Cut took.
+    open(&mut h);
+    click(&mut h, "drawing:note:format:bold");
+    menu(&mut h, "menu:text_cut");
+    h.step(&json!({"key":"Z","cmd":true})).unwrap();
+    h.frames(2);
+    click(&mut h, "dialog:button::OK");
+    let kept = note(&h);
+    assert_eq!(kept.joined().0, ream);
+    assert!(kept.rich().paragraphs[0].runs.iter().all(|run| run.style.bold), "{kept:?}");
+}
+
 /// A field from the bar's Fields menu goes in at the caret by clicks, what is typed next goes after it, and the
 /// saved note reads it live.
 #[test]

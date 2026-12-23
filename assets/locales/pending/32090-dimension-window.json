@@ -161,5 +161,25 @@
     "ui.drawing_dimension_window.title": "编辑尺寸",
     "ui.drawing_dimension_window.tolerance_precision": "公差精度",
     "ui.drawing_dimension_window.value": "值"
+  },
+  "hi": {
+    "ui.drawing_dimension_window.gap": "रेखा से दूरी",
+    "ui.drawing_dimension_window.gap_hint": "टेक्स्ट और उसकी डायमेंशन रेखा के बीच की जगह, काग़ज़ पर मिलीमीटर में।",
+    "ui.drawing_dimension_window.geometric_characteristics": "GD&T",
+    "ui.drawing_dimension_window.members": "शृंखला या समूह का हर सदस्य अपना मापा हुआ मान दिखाता है, इसलिए उसमें संपादित करने के लिए कोई टेक्स्ट नहीं है। ये सेटिंग हर सदस्य पर लागू होती हैं।",
+    "ui.drawing_dimension_window.menu": "डायमेंशन संपादित करें…",
+    "ui.drawing_dimension_window.notes_above": "ऊपर की टिप्पणियाँ",
+    "ui.drawing_dimension_window.notes_below": "नीचे की टिप्पणियाँ",
+    "ui.drawing_dimension_window.precision": "परिशुद्धता",
+    "ui.drawing_dimension_window.preview": "पूर्वावलोकन",
+    "ui.drawing_dimension_window.quantity": "मात्रा",
+    "ui.drawing_dimension_window.quantity_hint": "मॉडल में इस जैसे कितने छेद हैं: Hole फ़ीचर के अपने छेद और उसके पैटर्न व मिरर से बनी प्रतियाँ।",
+    "ui.drawing_dimension_window.quantity_off_hole": "मात्रा किसी Hole फ़ीचर के छेद गिनती है। यह डायमेंशन किसी ऐसे छेद को नहीं मापता।",
+    "ui.drawing_dimension_window.symbols": "चिह्न",
+    "ui.drawing_dimension_window.text_height": "टेक्स्ट की ऊँचाई",
+    "ui.drawing_dimension_window.text_tab": "टेक्स्ट",
+    "ui.drawing_dimension_window.title": "डायमेंशन संपादित करें",
+    "ui.drawing_dimension_window.tolerance_precision": "सहनशीलता की परिशुद्धता",
+    "ui.drawing_dimension_window.value": "मान"
   }
 }

@@ -78,5 +78,15 @@
     "ui.drawing_text_symbols.times": "数量 (2×)",
     "ui.drawing_text_symbols.through": "贯穿",
     "ui.drawing_text_symbols.equally_spaced": "均布"
+  },
+  "hi": {
+    "ui.drawing_text_symbols.spherical_radius": "गोलीय त्रिज्या",
+    "ui.drawing_text_symbols.spherical_diameter": "गोलीय व्यास",
+    "ui.drawing_text_symbols.square": "वर्ग",
+    "ui.drawing_text_symbols.degrees": "डिग्री",
+    "ui.drawing_text_symbols.plus_minus": "धन या ऋण",
+    "ui.drawing_text_symbols.times": "गुणा (2×)",
+    "ui.drawing_text_symbols.through": "आर-पार",
+    "ui.drawing_text_symbols.equally_spaced": "समान दूरी पर"
   }
 }
