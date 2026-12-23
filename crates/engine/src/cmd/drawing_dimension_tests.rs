@@ -4727,7 +4727,8 @@ fn a_set_keeps_its_other_numbers_when_a_hole_is_deleted() {
             assert!(kept.len() == rest.len() && kept.iter().zip(&rest).all(|(a, b)| near(a, b)), "{says}: {kept:?} for {rest:?}");
             let mut said: Vec<String> = numbers_of(&sheet, added, "lost").into_iter().map(|(text, _)| text).collect();
             let mut want = [lost, vec!["LOST".to_string()]].concat();
-            (said.sort(), want.sort());
+            said.sort();
+            want.sort();
             assert_eq!(said, want, "{says}");
             let id = &added["dimension"];
             let word = status["dimensions"].as_array().unwrap().iter().find(|d| d["dimension"] == *id).map(|d| d["status"].clone());

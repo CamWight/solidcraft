@@ -2015,7 +2015,8 @@ fn a_partly_lost_set_draws_the_rest_as_it_was() {
             assert!(!gone_group.items.iter().any(|item| matches!(item, Item::Fill { .. })), "{says}: an arrowhead of what is lost");
             let mut said: Vec<String> = runs(gone_group).iter().map(|run| run.text.clone()).collect();
             let mut want: Vec<String> = (0..5).filter(|i| lost(*i)).map(text).chain(["LOST".to_string()]).collect();
-            (said.sort(), want.sort());
+            said.sort();
+            want.sort();
             assert_eq!(said, want, "{says}");
             let strikes = solid_strokes(gone_group, 0.18 * TEXT_MM);
             assert_eq!(strikes.len(), want.len() - 1, "{says}: one line through each lost number");

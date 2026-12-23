@@ -170,7 +170,8 @@ fn what_has_no_known_place_still_has_an_end_to_drag() {
     let shown = settled(&mut s, sheet);
     let mut ends: Vec<_> = shown.lost_ends.iter().map(|end| (end.object, end.end)).collect();
     let mut want = vec![(note, 1), (datum, 0), (frame, 0), (symbol, 0)];
-    (ends.sort(), want.sort());
+    ends.sort();
+    want.sort();
     assert_eq!(ends, want);
     for end in &shown.lost_ends {
         let drawn = shown.scene.groups.iter().filter(|g| g.object == end.object && g.kind == solidcraft_geom::paper::ObjectKind::Lost);
