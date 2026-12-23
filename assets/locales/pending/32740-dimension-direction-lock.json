@@ -68,5 +68,12 @@
     "ui.drawing_dimension_tool.pick_edge": "选取边",
     "ui.drawing_dimension_tool.pick_edge_hint": "单击一条直边：尺寸沿该边测量。",
     "ui.drawing_dimension_tool.rotated": "旋转"
+  },
+  "hi": {
+    "ui.drawing_dimension_tool.angle": "कोण",
+    "ui.drawing_dimension_tool.not_straight": "एक सीधा किनारा चुनें: डायमेंशन उसके अनुदिश चलता है।",
+    "ui.drawing_dimension_tool.pick_edge": "किनारा चुनें",
+    "ui.drawing_dimension_tool.pick_edge_hint": "सीधे किनारे पर क्लिक करें: डायमेंशन उसके अनुदिश चलता है।",
+    "ui.drawing_dimension_tool.rotated": "घुमाया हुआ"
   }
 }

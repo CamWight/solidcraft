@@ -38,5 +38,10 @@
     "ui.drawing_browser_placed_symbol": "符号 {number}",
     "ui.drawing_panel.placed_symbol": "已放置的符号",
     "ui.drawing_panel.symbol": "符号"
+  },
+  "hi": {
+    "ui.drawing_browser_placed_symbol": "प्रतीक {number}",
+    "ui.drawing_panel.placed_symbol": "रखा गया प्रतीक",
+    "ui.drawing_panel.symbol": "प्रतीक"
   }
 }

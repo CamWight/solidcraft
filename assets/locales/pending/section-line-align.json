@@ -51,5 +51,10 @@
     "ui.drawing_section.make_horizontal": "设为水平",
     "ui.drawing_section.make_vertical": "设为竖直",
     "ui.drawing_section.through_view_centre": "穿过视图中心"
+  },
+  "hi": {
+    "ui.drawing_section.make_horizontal": "क्षैतिज करें",
+    "ui.drawing_section.make_vertical": "ऊर्ध्वाधर करें",
+    "ui.drawing_section.through_view_centre": "दृश्य के केंद्र से होकर"
   }
 }
