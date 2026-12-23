@@ -1,0 +1,433 @@
+{
+  "about": "The cells left out of the 160 x 45 mm proposal, for the page's list of ready-made blocks. Same measures and rules as layout-160x45.json beside this file.",
+  "translations": "all 39 languages have these labels; none is missing. No native check.",
+  "cells": [
+    {
+      "id": "department",
+      "label": "Department",
+      "reads": "empty: a shop's own text",
+      "sample": "Design",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "value_align_across": "start (left; right in ar and he)",
+      "wraps": false,
+      "most_characters_meant": 11,
+      "size_in_the_180x61_block_mm": [
+        22,
+        12
+      ],
+      "label_widths_mm": {
+        "ka": 17.125,
+        "es": 16.579,
+        "gl": 16.579,
+        "pt-BR": 16.579,
+        "pt-PT": 16.579,
+        "ca": 15.124,
+        "ro": 15.124,
+        "id": 14.397,
+        "en": 13.669,
+        "sr": 12.424,
+        "sv": 11.491,
+        "de": 10.91,
+        "cs": 10.619,
+        "nb": 10.036,
+        "vi": 9.747,
+        "da": 9.455,
+        "nl": 9.455,
+        "ms": 9.31,
+        "it": 9.308,
+        "fr": 8.724,
+        "hu": 8.723,
+        "lo": 8.343,
+        "lv": 8.291,
+        "fi": 8.288,
+        "he": 8.107,
+        "ru": 7.742,
+        "bg": 7.742,
+        "uk": 7.487,
+        "tr": 7.416,
+        "ar": 6.514,
+        "hi": 6.367,
+        "bs": 6.108,
+        "hr": 6.108,
+        "eu": 5.818,
+        "pl": 5.815,
+        "ja": 5.349,
+        "zh": 5.251,
+        "zh-TW": 5.216,
+        "ko": 5.194
+      },
+      "languages_missing": [],
+      "widest_label": {
+        "mm": 17.125,
+        "languages": [
+          "ka"
+        ],
+        "text": "განყოფილება"
+      },
+      "english_label_mm": 13.669,
+      "min_width_for_all_labels_mm": {
+        "inside": 19.475,
+        "at_left_or_right_edge": 19.65
+      },
+      "min_width_for_english_label_mm": {
+        "inside": 16.019,
+        "at_left_or_right_edge": 16.194
+      },
+      "min_height_mm": {
+        "middle_row": 7.65,
+        "top_or_bottom_row": 7.825
+      },
+      "sample_width_mm": 11.311,
+      "longest_value_tried": {
+        "text": "Engineering",
+        "mm": 19.395,
+        "min_width_mm": {
+          "inside": 21.745,
+          "at_left_or_right_edge": 21.92
+        }
+      }
+    },
+    {
+      "id": "document_type",
+      "label": "Document type",
+      "reads": "the template's: Part drawing or Assembly",
+      "sample": "Part drawing",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "value_align_across": "start (left; right in ar and he)",
+      "wraps": false,
+      "most_characters_meant": 24,
+      "size_in_the_180x61_block_mm": [
+        42,
+        12
+      ],
+      "label_widths_mm": {
+        "ka": 23.879,
+        "hu": 23.413,
+        "es": 22.398,
+        "gl": 22.398,
+        "pt-BR": 22.398,
+        "pt-PT": 22.398,
+        "ca": 22.252,
+        "ro": 21.96,
+        "bg": 21.873,
+        "pl": 21.816,
+        "fr": 21.67,
+        "it": 21.525,
+        "sr": 20.675,
+        "lv": 20.214,
+        "eu": 19.923,
+        "bs": 19.778,
+        "hr": 19.778,
+        "cs": 19.343,
+        "fi": 18.903,
+        "ru": 17.99,
+        "uk": 17.99,
+        "nl": 17.741,
+        "id": 17.598,
+        "ms": 17.598,
+        "en": 17.596,
+        "lo": 17.186,
+        "da": 16.869,
+        "nb": 16.869,
+        "sv": 15.414,
+        "hi": 14.979,
+        "de": 14.977,
+        "vi": 13.236,
+        "ar": 12.474,
+        "tr": 11.927,
+        "ko": 11.347,
+        "he": 10.937,
+        "ja": 10.582,
+        "zh": 10.483,
+        "zh-TW": 10.449
+      },
+      "languages_missing": [],
+      "widest_label": {
+        "mm": 23.879,
+        "languages": [
+          "ka"
+        ],
+        "text": "დოკუმენტის ტიპი"
+      },
+      "english_label_mm": 17.596,
+      "min_width_for_all_labels_mm": {
+        "inside": 26.229,
+        "at_left_or_right_edge": 26.404
+      },
+      "min_width_for_english_label_mm": {
+        "inside": 19.946,
+        "at_left_or_right_edge": 20.121
+      },
+      "min_height_mm": {
+        "middle_row": 7.65,
+        "top_or_bottom_row": 7.825
+      },
+      "sample_width_mm": 20.399,
+      "longest_value_tried": {
+        "text": "Assembly drawing",
+        "mm": 29.485,
+        "min_width_mm": {
+          "inside": 31.835,
+          "at_left_or_right_edge": 32.01
+        }
+      }
+    },
+    {
+      "id": "document_status",
+      "label": "Document status",
+      "reads": "empty: a shop's own text",
+      "sample": "Released",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "value_align_across": "start (left; right in ar and he)",
+      "wraps": false,
+      "most_characters_meant": 16,
+      "size_in_the_180x61_block_mm": [
+        30,
+        12
+      ],
+      "label_widths_mm": {
+        "ka": 29.329,
+        "eu": 27.489,
+        "es": 26.035,
+        "bg": 25.498,
+        "gl": 25.454,
+        "pt-PT": 25.454,
+        "hu": 25.45,
+        "pt-BR": 24.726,
+        "it": 23.999,
+        "ro": 23.998,
+        "ca": 22.397,
+        "lv": 22.395,
+        "sr": 21.871,
+        "uk": 21.871,
+        "bs": 21.089,
+        "hr": 21.089,
+        "pl": 21.089,
+        "vi": 20.07,
+        "en": 19.631,
+        "cs": 18.907,
+        "id": 18.907,
+        "ms": 18.907,
+        "de": 18.904,
+        "da": 18.904,
+        "nb": 18.904,
+        "nl": 18.904,
+        "sv": 18.904,
+        "lo": 18.12,
+        "tr": 16.289,
+        "fi": 15.413,
+        "he": 14.962,
+        "hi": 14.897,
+        "ar": 13.347,
+        "ko": 11.347,
+        "ja": 10.582,
+        "zh": 10.483,
+        "zh-TW": 10.449,
+        "ru": 8.357,
+        "fr": 6.836
+      },
+      "languages_missing": [],
+      "widest_label": {
+        "mm": 29.329,
+        "languages": [
+          "ka"
+        ],
+        "text": "დოკუმენტის სტატუსი"
+      },
+      "english_label_mm": 19.631,
+      "min_width_for_all_labels_mm": {
+        "inside": 31.679,
+        "at_left_or_right_edge": 31.854
+      },
+      "min_width_for_english_label_mm": {
+        "inside": 21.981,
+        "at_left_or_right_edge": 22.156
+      },
+      "min_height_mm": {
+        "middle_row": 7.65,
+        "top_or_bottom_row": 7.825
+      },
+      "sample_width_mm": 15.353,
+      "longest_value_tried": {
+        "text": "In approval",
+        "mm": 17.979,
+        "min_width_mm": {
+          "inside": 20.329,
+          "at_left_or_right_edge": 20.504
+        }
+      }
+    },
+    {
+      "id": "revision",
+      "label": "Revision",
+      "reads": "the newest row of the revision table",
+      "sample": "B",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "value_align_across": "centre",
+      "wraps": false,
+      "most_characters_meant": 6,
+      "size_in_the_180x61_block_mm": [
+        20,
+        12
+      ],
+      "label_widths_mm": {
+        "eu": 15.416,
+        "lo": 12.416,
+        "it": 11.489,
+        "lv": 11.489,
+        "de": 11.347,
+        "ms": 11.053,
+        "tr": 10.76,
+        "sr": 10.749,
+        "ka": 10.335,
+        "bg": 10.129,
+        "en": 10.033,
+        "da": 10.033,
+        "es": 10.033,
+        "gl": 10.033,
+        "nb": 10.033,
+        "sv": 10.033,
+        "pt-BR": 9.452,
+        "pt-PT": 9.452,
+        "vi": 9.17,
+        "bs": 9.16,
+        "hr": 9.16,
+        "ar": 9.135,
+        "hu": 8.724,
+        "pl": 8.724,
+        "ca": 8.578,
+        "fi": 8.578,
+        "nl": 8.578,
+        "ro": 8.578,
+        "cs": 7.997,
+        "hi": 7.821,
+        "id": 7.123,
+        "fr": 6.982,
+        "he": 5.878,
+        "ru": 5.606,
+        "ja": 5.349,
+        "zh": 5.251,
+        "zh-TW": 5.216,
+        "ko": 5.194,
+        "uk": 4.106
+      },
+      "languages_missing": [],
+      "widest_label": {
+        "mm": 15.416,
+        "languages": [
+          "eu"
+        ],
+        "text": "Berrikuspena"
+      },
+      "english_label_mm": 10.033,
+      "min_width_for_all_labels_mm": {
+        "inside": 17.766,
+        "at_left_or_right_edge": 17.941
+      },
+      "min_width_for_english_label_mm": {
+        "inside": 12.383,
+        "at_left_or_right_edge": 12.558
+      },
+      "min_height_mm": {
+        "middle_row": 7.65,
+        "top_or_bottom_row": 7.825
+      },
+      "sample_width_mm": 2.424,
+      "longest_value_tried": {
+        "text": "AB",
+        "mm": 4.847,
+        "min_width_mm": {
+          "inside": 7.197,
+          "at_left_or_right_edge": 7.372
+        }
+      }
+    }
+  ],
+  "also_left_out": {
+    "why": "Reference took its place, so it was dropped too. Not asked for: use it or leave it",
+    "cells": [
+      {
+        "id": "identification_number",
+        "label": "Identification number",
+        "reads": "the drawing's number, else the part's number, else its name",
+        "sample": "BR-1042-0087-L-A",
+        "label_cap_mm": 1.8,
+        "value_cap_mm": 3.5,
+        "value_align_across": "left",
+        "wraps": false,
+        "most_characters_meant": 16,
+        "size_in_the_180x61_block_mm": [
+          68,
+          14
+        ],
+        "label_widths_mm": {
+          "ka": 33.243,
+          "bg": 32.276,
+          "it": 29.376,
+          "es": 28.795,
+          "gl": 28.795,
+          "sr": 28.219,
+          "pt-BR": 28.214,
+          "pt-PT": 28.214,
+          "fr": 26.531,
+          "nb": 26.175,
+          "ca": 25.657,
+          "da": 25.593,
+          "sv": 25.593,
+          "pl": 25.591,
+          "eu": 25.16,
+          "lv": 25.157,
+          "ro": 24.867,
+          "tr": 24.718,
+          "en": 24.288,
+          "ms": 23.709,
+          "nl": 22.83,
+          "bs": 21.23,
+          "hr": 21.23,
+          "id": 20.793,
+          "cs": 20.068,
+          "fi": 18.906,
+          "hu": 18.613,
+          "ru": 16.268,
+          "de": 15.559,
+          "uk": 14.56,
+          "hi": 13.682,
+          "ar": 13.129,
+          "he": 11.776,
+          "ko": 11.347,
+          "vi": 8.874,
+          "lo": 8.707,
+          "ja": 5.349,
+          "zh": 5.251,
+          "zh-TW": 5.216
+        },
+        "languages_missing": [],
+        "widest_label": {
+          "mm": 33.243,
+          "languages": [
+            "ka"
+          ],
+          "text": "საიდენტიფიკაციო ნომერი"
+        },
+        "english_label_mm": 24.288,
+        "min_width_for_all_labels_mm": {
+          "inside": 35.593,
+          "at_left_or_right_edge": 35.768
+        },
+        "min_width_for_english_label_mm": {
+          "inside": 26.638,
+          "at_left_or_right_edge": 26.813
+        },
+        "min_height_mm": {
+          "middle_row": 8.65,
+          "top_or_bottom_row": 8.825
+        },
+        "sample_width_mm": 42.7
+      }
+    ]
+  }
+}
