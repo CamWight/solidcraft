@@ -256,9 +256,9 @@ Read: `docs/ui-kit.md`, the gallery and the parts themselves, on main of 23 Dec.
 | Logo, Use its own content, For the whole drawing | `button`, small | the same | Keep |
 | Notes, errors | `Text::Note`, `Text::Report` | the same | Keep |
 
-So: 7 parts change, 4 stay hand-made with a reason, 1 is new. Three small kit changes: the badge's size, the tile's words, the text box's menu. `painted_button` came to main after #19012's code was written; the draft has it since its merge with main.
+The kit changes are small: the badge's size, the tile's words, and the text box's menu. `painted_button` isn't on main yet: it's #32091's, which #27222 and so #19012 stand on.
 
-**Where it lands:** the Layout tab is made of these from the start. The Text tab's changes (tools, right-click menu, cells for screen readers) are one commit of their own in #19012. The Note window's format bar in #27222 has the same hand-made tools; it takes the same change, in that PR.
+**Where it lands:** the Layout tab is made of these from the start. The Text tab's tools and the right-click menu are written, the menu in #27222 for the Note window first; neither has been compiled yet. The cells for screen readers come with the tab. The Note window's format bar has the kit's buttons already.
 
 ## 6. Speed
 - Pressing, following and drawing a drag uses only the draft: no command, no copy of the design, no redraw of the sheet. The sheet is drawn once, after OK.
@@ -320,7 +320,7 @@ Open the window on a block → Layout → drag a line each way, to its stop, and
 3. The tab: picture, lines, moving, removing, the list, sizes, undo in the window; the button and the lost-text line in Sheet settings.
 4. Every sheet.
 5. Own cells and labels.
-6. The Text tab's kit parts (5.10).
+6. The Text tab's tools as kit buttons (written).
 7. On #22084, after its merge: the label check in all languages and Fit all languages.
 
 Then the app check on the shared app of #19012 and #27222, with section 7 as its list, and the 0.69.2 and 0.70.0 opening check.
