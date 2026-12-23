@@ -1,6 +1,6 @@
 //! `drawing.symbol.define`, `.edit` and `.delete` (#13063): a drawing's symbols of its own, each a
-//! shape of strokes, fills and text made once to be placed many times; `.place`, `.placed.edit` and
-//! `.placed.delete`: where each sits, anchored as a note is; `.placed.inspect`: where its anchor
+//! shape of strokes, fills and text made once to be placed many times; `.place`, `.placed.edit`, `.placed.attach`
+//! and `.placed.delete`: where each sits, anchored as a note is, and what it is on; `.placed.inspect`: where its anchor
 //! stands with the model now and what its texts say, as `drawing.note.inspect` gives a note. The
 //! drawing's rules check each definition and placement ([`solidcraft_doc::drawing::symbol`]). Each
 //! change is one undo step of the drawing, none when nothing changes, and none evaluates the model.
@@ -23,9 +23,10 @@ use crate::params::bad;
 use crate::schema::drawing_balloon::AtEdge;
 use crate::schema::drawing_note::FieldResult;
 use crate::schema::drawing_symbol::{
-    DefineParams, DeleteParams, DeleteResult, EditParams, EditResult, PlaceParams, PlacedDeleteParams, PlacedDeleteResult, PlacedEditParams,
-    PlacedEditResult, PlacedInspectParams, PlacedInspectResult, PlacedResult, SymbolResult,
+    DefineParams, DeleteParams, DeleteResult, EditParams, EditResult, PlaceParams, PlacedAttachParams, PlacedDeleteParams, PlacedDeleteResult,
+    PlacedEditParams, PlacedEditResult, PlacedInspectParams, PlacedInspectResult, PlacedResult, SymbolResult,
 };
+use crate::schema::drawing_view::ViewIdParam;
 use crate::schema::{TypedContract, output_schema_for};
 use crate::title_block_text;
 use crate::{EngineError, Result, Session};
@@ -40,6 +41,8 @@ const PLACE: &str = "drawing.symbol.place";
 const PLACE_CONTRACT: TypedContract<PlaceParams> = TypedContract::new();
 const PLACED_EDIT: &str = "drawing.symbol.placed.edit";
 const PLACED_EDIT_CONTRACT: TypedContract<PlacedEditParams> = TypedContract::new();
+const PLACED_ATTACH: &str = "drawing.symbol.placed.attach";
+const PLACED_ATTACH_CONTRACT: TypedContract<PlacedAttachParams> = TypedContract::new();
 const PLACED_DELETE: &str = "drawing.symbol.placed.delete";
 const PLACED_DELETE_CONTRACT: TypedContract<PlacedDeleteParams> = TypedContract::new();
 const PLACED_INSPECT: &str = "drawing.symbol.placed.inspect";
@@ -100,7 +103,19 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<PlacedEditResult>)
         .params(
             "placement: its id; set: {at?: [x, y], scale?, angle?: degrees, answers?: all its answers} → {placement, changed: [fields]}. What it \
-             places and belongs to stays: to change them, place it again. One undo step, none when nothing changes; no model is evaluated.",
+             places and belongs to stays: drawing.symbol.placed.attach puts it onto something else, and to change its symbol, place it again. \
+             One undo step, none when nothing changes; no model is evaluated.",
+        ),
+    CommandSpec::new(PLACED_ATTACH, "Attach Placed Symbol", crate::checked!("drawing.symbol.placed.attach", placed_attach))
+        .icon("edit")
+        .in_drawing()
+        .doc_only()
+        .contract(&PLACED_ATTACH_CONTRACT)
+        .output(output_schema_for::<PlacedResult>)
+        .params(
+            "placement: its id, of one on an edge, a corner or a centre annotation, lost or not; to: {edge}, {corner} or {centre} of its own view, \
+             as drawing.note.attach takes it → {placement, record (its angle in radians)}. It stays where it is, with its scale, angle and \
+             answers. One undo step, none when nothing changes; no model is evaluated.",
         ),
     CommandSpec::new(PLACED_DELETE, "Delete Placed Symbol", crate::checked!("drawing.symbol.placed.delete", placed_delete))
         .icon("delete")
@@ -228,6 +243,27 @@ fn placed_edit(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     let reply = PlacedEditResult { placement: ids::encode(id), changed, param_warnings: Vec::new() };
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+/// Puts a placement onto something else of its view's model, checked as placing it there is.
+fn placed_attach(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PlacedAttachParams = crate::schema::read(PLACED_ATTACH, p)?;
+    let id = request.placement.0;
+    let record = s.drawing(PLACED_ATTACH)?.clone();
+    let mut placed = record.placed_symbols.by_id(id).ok_or_else(|| placement_missing(PLACED_ATTACH, id))?.clone();
+    let view = placed.anchor.view().filter(|_| placed.anchor.on_model()).ok_or_else(|| {
+        bad(PLACED_ATTACH, format!("placed symbol {} is on nothing of a view's model: place it on an edge or a corner instead", ids::encode(id)))
+    })?;
+    placed.anchor = anchor(s, &record, request.to.on(ViewIdParam(view)), AtEdge::Middle, PLACED_ATTACH)?;
+    check_on_view(s, &record, &placed.anchor, placed.anchor.references(), PLACED_ATTACH)?;
+    let reply = placed_answer(&placed)?;
+    s.edit_drawing(PLACED_ATTACH, |d| {
+        if let Some(kept) = d.placed_symbols.index_of(id).and_then(|at| d.placed_symbols.get_mut(at)) {
+            *kept = Arc::new(placed);
+        }
+        Ok(())
+    })?;
+    Ok(reply)
 }
 
 fn placed_delete(s: &mut Session, p: &Value) -> Result<Value> {

@@ -142,6 +142,7 @@ document.metadata                 document metadata and revisions
 document.metadata.remove          document metadata and revisions
 document.metadata.set             document metadata and revisions
 document.revision                 document metadata and revisions
+drawing.annotations.repair        a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.auto_center_mark.defaults a drawing: tested in crates/engine/src/drawing_scene_tests.rs
 drawing.auto_center_mark.exclude  a drawing: tested in crates/engine/tests/unit/drawing_dimension_tests.rs
 drawing.auto_center_mark.hide     a drawing: tested in crates/engine/src/drawing_scene_tests.rs
@@ -203,6 +204,7 @@ drawing.image.add                 a drawing: its tests in crates/engine/src/cmd/
 drawing.inspect                   a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.list                      a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.note.add                  a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
+drawing.note.attach               a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.note.delete               a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.note.edit                 a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.note.inspect              a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
@@ -244,6 +246,7 @@ drawing.symbol.define             a drawing: its tests in crates/engine/src/cmd/
 drawing.symbol.delete             a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.symbol.edit               a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.symbol.place              a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
+drawing.symbol.placed.attach      a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.symbol.placed.delete      a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.symbol.placed.edit        a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.symbol.placed.inspect     a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs

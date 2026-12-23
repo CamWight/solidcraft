@@ -156,6 +156,59 @@ fn editing_reopens_any_field_and_a_moved_or_deleted_datum_leaves_its_frames_need
     assert_eq!(run(&mut s, FRAME_INSPECT, json!({"frame": frame}))["frame"], frame, "the frame stays");
 }
 
+/// The lost edge of a feature control frame and of a datum feature is listed where its leader ended, and dropped on
+/// an edge each goes onto that by its own edit, in one undo step (#36966). An outline gives the face and the place on
+/// it from the view's centre, as the tools that add them pick; another view's line gives nothing.
+#[test]
+fn a_lost_frame_and_datum_are_put_back_onto_what_they_are_dropped_on() {
+    use crate::cmd::{DrawingAttachView, DrawingNoAttach, DrawingPointedLine, drawing_leader_target_on};
+    use crate::drawing_scene::tests::in_the_model;
+    let (mut s, view, top, _) = fixture();
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let datum = run(&mut s, DATUM_ADD, json!({"view": view, "controls": edge(top), "at": [0, 30]}))["datum"].clone();
+    let frame = json!({"view": view, "controls": edge(top), "at": [40, 40], "characteristic": "flatness", "tolerance_mm": 0.05});
+    let frame = run(&mut s, FRAME_ADD, frame)["frame"].clone();
+    let ends = |s: &mut Session| {
+        let d = s.drawing("test").unwrap().clone();
+        crate::drawing_scene::as_shown(s, &d, sheet).unwrap().lost_ends
+    };
+    assert!(ends(&mut s).is_empty());
+    in_the_model(&mut s, "solid.fillet", json!({"edges": [[40, 0, 30]], "radius": 2, "body": "Box"}));
+    let was = ends(&mut s);
+    assert_eq!(was.len(), 2, "{was:?}");
+
+    // The box's middle, (40, 15), is at (200, 150): the fillet's front edge, 28 up, is at y 163.
+    let at = cad_values::Vec2::new(180.0, 163.0);
+    let hit = crate::drawing_scene::line_at(&mut s, sheet, at, 1.0).unwrap().unwrap();
+    let solidcraft_kernel::hlr::Source::Edge { edge: index, .. } = hit.source else { panic!("an outline") };
+    let on = ids::decode(&view).unwrap();
+    let line = DrawingPointedLine { view: on, body: &hit.body.body, index, path: &hit.body.path, outline: false, at_mm: at, near_mm: 1.0 };
+    for (id, key, edit, inspect) in [(&datum, "datum", DATUM_EDIT, DATUM_INSPECT), (&frame, "frame", FRAME_EDIT, FRAME_INSPECT)] {
+        let object = ids::decode(id.as_str().unwrap()).unwrap();
+        let end = was.iter().find(|end| end.object == object).unwrap_or_else(|| panic!("{key}: {was:?}"));
+        assert!((end.view, end.end) == (on, 0) && (end.at_mm.y - 165.0).abs() < 1e-9, "{key}: {end:?}");
+        assert!(key == "frame" || (end.at_mm.x - 200.0).abs() < 1e-9, "square under the datum's box: {end:?}");
+        let mut p = json!({});
+        p[key] = id.clone();
+        assert_eq!(run(&mut s, inspect, p.clone())["status"], "lost", "{key}");
+        let dropped = |s: &Session, line: &DrawingPointedLine| drawing_leader_target_on(s, &DrawingAttachView::default(), object, line);
+        assert_eq!(dropped(&s, &DrawingPointedLine { view: on + 1, ..line }).unwrap_err(), DrawingNoAttach::OtherView, "{key}");
+        let face = dropped(&s, &DrawingPointedLine { index: 0, outline: true, ..line }).unwrap();
+        assert_eq!(face.pick["face"]["end"], json!([-20.0, 13.0]), "{key}: {face:?}");
+        let (before, steps) = (s.drawing("test").unwrap().to_json().unwrap(), s.undo.len());
+        for target in [dropped(&s, &line).unwrap(), face] {
+            let mut put = p.clone();
+            put["set"] = json!({"controls": target.pick});
+            assert_eq!(run(&mut s, edit, put)["changed"], json!(["controls"]), "{key}");
+            assert_eq!((s.undo.len(), &run(&mut s, inspect, p.clone())["status"]), (steps + 1, &json!("ok")), "{key}: one undo step");
+            assert!(ends(&mut s).iter().all(|end| end.object != object), "{key}: not lost");
+            run(&mut s, "edit.undo", json!({}));
+            assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "{key}");
+            assert_eq!(ends(&mut s), was, "{key}: lost where it was");
+        }
+    }
+}
+
 #[test]
 fn switching_the_standard_flags_frames_it_refuses_and_choices_say_why() {
     let (mut s, view, top, _) = fixture();

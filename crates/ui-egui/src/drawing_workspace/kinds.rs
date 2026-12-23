@@ -111,13 +111,14 @@ pub(crate) enum Grips {
     CuttingLine,
     /// A detail view's region on its parent: its radius or its corners and sides, and a move (#25423).
     DetailRegion,
-    /// A placed symbol: a turn about its insertion point and a scale there (#32740).
+    /// A placed symbol: a turn about its insertion point and a scale there (#32740), or, when what it was on is lost,
+    /// that end alone (#36966).
     PlacedSymbol,
     /// A centre mark's or centre line's ends, each along its own line (#32422).
     CentreEnds,
     /// A dimension's text, line and arrowheads, and each end where it takes hold of what it measures (#32542).
     Dimension,
-    /// The ends of a note's or a balloon's lost leaders, each onto something else (#36966).
+    /// The ends of a record's lost leaders, each onto something else (#36966).
     LeaderEnds,
 }
 
@@ -134,15 +135,10 @@ pub(crate) fn grips(drawing: &Drawing, object: u64) -> Option<Grips> {
         RecordKind::PlacedSymbol => Some(Grips::PlacedSymbol),
         RecordKind::CentreMark | RecordKind::CentreLine => Some(Grips::CentreEnds),
         RecordKind::Dimension => Some(Grips::Dimension),
-        RecordKind::Note | RecordKind::Balloon => Some(Grips::LeaderEnds),
-        RecordKind::CentreCircle
-        | RecordKind::SheetImage
-        | RecordKind::RevisionTag
-        | RecordKind::FeatureFrame
-        | RecordKind::DatumFeature
-        | RecordKind::Table
-        | RecordKind::Sketch
-        | RecordKind::Fill => None,
+        RecordKind::Note | RecordKind::Balloon | RecordKind::FeatureFrame | RecordKind::DatumFeature => Some(Grips::LeaderEnds),
+        RecordKind::CentreCircle | RecordKind::SheetImage | RecordKind::RevisionTag | RecordKind::Table | RecordKind::Sketch | RecordKind::Fill => {
+            None
+        }
     }
 }
 
@@ -179,6 +175,12 @@ pub(crate) fn browser_row(kind: RecordKind) -> Option<BrowserRow> {
         | RecordKind::Sketch
         | RecordKind::Fill => None,
     }
+}
+
+/// What the one numbered `number` of the kind called `kind` on its sheet is called: the Browser's label for it, and
+/// what Repair Annotations lists it as.
+pub(crate) fn name(kind: &str, number: usize) -> String {
+    solidcraft_ui_text::format(&format!("ui.drawing_browser_{kind}"), &[("number", &number.to_string())])
 }
 
 /// Whether a press on what the sheet draws as `kind` drags it by itself (`drawing.object.move`): a

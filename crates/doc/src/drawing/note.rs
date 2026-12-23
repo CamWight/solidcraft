@@ -41,7 +41,7 @@ use super::by_id::Record;
 use super::dimension::{CentreEnd, Lookup, ModelEdge, ModelPoint, Reference, Status, check_edge, check_point};
 use super::hardware_callout::{self, HardwareRef};
 use super::{Drawing, require};
-use crate::{DocError, Document, Model, Result, ids};
+use crate::{DocError, Document, Model, ModelState, Result, ids};
 
 /// The most notes a drawing may have.
 pub const MAX_NOTES: usize = 10_000;
@@ -404,24 +404,29 @@ impl Document {
             .iter()
             .map(|id| {
                 let n = drawing.notes.by_id(*id).ok_or_else(|| DocError::Unknown(format!("note {}", ids::encode(*id))))?;
-                let basis = n.anchor.view().and_then(|v| drawing.resolve_view(v).ok().map(|r| r.basis));
-                let anchor = n.anchor.end(&mut lookup, drawing, basis.as_ref());
-                let mut branch = |branch: &Branch| match branch {
-                    Branch::Edge(edge) => End::edge(&mut lookup, edge, None),
-                    Branch::Corner(point) => End::corner(&mut lookup, point, basis.as_ref()),
-                    Branch::Centre(on) => End::centre(&mut lookup, drawing, on, basis.as_ref()),
-                };
-                let mut anchor = anchor;
-                if let Some(hole) = &n.hardware
-                    && let Err(why) = hardware_callout::read(&state.surface_sheets, hole)
-                {
-                    anchor.status = Status::lost(why);
-                    anchor.point = None;
-                }
-                Ok(Resolved { anchor, branches: n.branches.iter().map(&mut branch).collect() })
+                Ok(note_now(&mut lookup, &state, drawing, n))
             })
             .collect()
     }
+}
+
+/// Note `n` of `drawing` as the model of `lookup`, whose state is `state`, has it now.
+pub(super) fn note_now(lookup: &mut Lookup<'_>, state: &ModelState, drawing: &Drawing, n: &Note) -> Resolved {
+    let basis = n.anchor.view().and_then(|v| drawing.resolve_view(v).ok().map(|r| r.basis));
+    let mut anchor = n.anchor.end(lookup, drawing, basis.as_ref());
+    let branch = |branch: &Branch| match branch {
+        Branch::Edge(edge) => End::edge(lookup, edge, None),
+        Branch::Corner(point) => End::corner(lookup, point, basis.as_ref()),
+        Branch::Centre(on) => End::centre(lookup, drawing, on, basis.as_ref()),
+    };
+    let branches = n.branches.iter().map(branch).collect();
+    if let Some(hole) = &n.hardware
+        && let Err(why) = hardware_callout::read(&state.surface_sheets, hole)
+    {
+        anchor.status = Status::lost(why);
+        anchor.point = None;
+    }
+    Resolved { anchor, branches }
 }
 
 #[cfg(test)]

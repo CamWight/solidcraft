@@ -122,6 +122,17 @@ pub enum BranchParam {
     Centre(CentrePickParam),
 }
 
+impl BranchParam {
+    /// It as the anchor of a note, or of a symbol placed as one is, on `view`.
+    pub fn on(self, view: ViewIdParam) -> AnchorParam {
+        match self {
+            BranchParam::Edge(edge) => AnchorParam::Edge { view, edge },
+            BranchParam::Corner(corner) => AnchorParam::Corner { view, corner },
+            BranchParam::Centre(centre) => AnchorParam::Centre { view, centre },
+        }
+    }
+}
+
 /// What `drawing.note.add` takes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

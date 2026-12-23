@@ -87,6 +87,8 @@
 //! turn what a command picks (a point, or an edge's or a face's index) into those names, and
 //! refuse a pick that doesn't name one thing.
 
+pub mod find_again;
+
 use cad_geom::circle_points;
 use cad_geom::det::DetMath;
 use cad_geom::line_pair::{NoFoot, foot, parallel_foot};
@@ -2440,13 +2442,7 @@ impl Document {
             .iter()
             .map(|id| {
                 let d = drawing.dimension(*id).ok_or_else(|| DocError::Unknown(format!("dimension {}", ids::encode(*id))))?;
-                let view = drawing.resolve_view(d.view)?;
-                let read = lookup.resolve(drawing, d, &view, units, d.length_format.unwrap_or(drawing.length_format), number);
-                if !read.status.is_lost() {
-                    return Ok(read);
-                }
-                let (lost_ends, still) = lookup.lost_ends(drawing, d, &view);
-                Ok(Resolved { lost_ends, still, ..read })
+                Ok(lookup.now(drawing, d, &drawing.resolve_view(d.view)?, units, number))
             })
             .collect()
     }
@@ -2948,6 +2944,16 @@ impl<'a> Lookup<'a> {
         Lookup { doc, model, state: model.state(), named: BTreeMap::new(), curved: BTreeMap::new(), leads: BTreeMap::new(), flats: BTreeMap::new() }
     }
 
+    /// `d` of `drawing` as [`Document::resolve_dimensions`] reads it on `view`.
+    fn now(&mut self, drawing: &Drawing, d: &Dimension, view: &ResolvedView, units: &str, number: NumberFormat) -> Resolved {
+        let read = self.resolve(drawing, d, view, units, d.length_format.unwrap_or(drawing.length_format), number);
+        if !read.status.is_lost() {
+            return read;
+        }
+        let (lost_ends, still) = self.lost_ends(drawing, d, view);
+        Resolved { lost_ends, still, ..read }
+    }
+
     fn resolve(
         &mut self,
         drawing: &Drawing,
@@ -3410,7 +3416,7 @@ impl<'a> Lookup<'a> {
     }
 
     /// [`Document::finds_one`]: the one edge (or the one piece left of it), the corner, the one face.
-    fn finds_one(&mut self, reference: Reference<'_>) -> bool {
+    pub(super) fn finds_one(&mut self, reference: Reference<'_>) -> bool {
         match reference {
             Reference::Edge(edge) => self.edges(edge).is_ok_and(|found| found.whole),
             // An outermost point is found along its dimension's direction: here, its one circle.

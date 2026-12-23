@@ -87,6 +87,13 @@ struct LeaderEnd {
     places: Places,
 }
 
+impl LeaderEnd {
+    /// Where it was last seen, when it is lost.
+    fn lost_at(&self) -> Option<Vec2> {
+        self.at.filter(|_| self.lost)
+    }
+}
+
 /// Where the edge that the leader of `controls`, on `object` of `drawing`, ends on is, or, lost, was last
 /// seen: the place the leader ends at, then the edge's two ends when it may end anywhere along it. With how
 /// that stands, to remember. Neither for a leader that ends on no edge.
@@ -150,7 +157,7 @@ fn lose(object: u64, items: Vec<Item>, block: Aabb2, line: Option<[Vec2; 2]>, gr
 }
 
 /// The point of the box `min`..`max` nearest `to`, on its outline: where a leader leaves it.
-fn nearest_side(min: Vec2, max: Vec2, to: Vec2) -> Vec2 {
+pub(super) fn nearest_side(min: Vec2, max: Vec2, to: Vec2) -> Vec2 {
     let middle_y = (min.y + max.y) / 2.0;
     if to.x < min.x {
         Vec2::new(min.x, middle_y)
@@ -210,29 +217,29 @@ pub(super) fn groups(
     let mut out = Vec::new();
     for f in drawing.feature_frames.iter().filter(|f| frames.contains_key(&f.view)) {
         let Some((view, at)) = frames.get(&f.view) else { continue };
-        let result = (|| -> std::result::Result<(OnPaper, Places), String> {
+        let result = (|| -> std::result::Result<(OnPaper, LeaderEnd), String> {
             let (layout, corner) = placed_frame(f, standard, units, *at)?;
             let block = Aabb2 { min: corner, max: corner + layout.size_mm };
             let mut items = shifted(layout.items, corner);
             let leader = leader_end(s, drawing, f.id, view, &f.controls, corner + layout.size_mm * 0.5 - *at, None);
             let line = leader.at.map(|p| p + *at).map(|end| [end, nearest_side(block.min, block.max, end)]);
             if leader.lost {
-                return Ok((lose(f.id, items, block, line, view_line_group(drawing, f.view), lettering()), leader.places));
+                return Ok((lose(f.id, items, block, line, view_line_group(drawing, f.view), lettering()), leader));
             }
             if let Some([end, start]) = line {
                 let terminator = Terminator::Arrow { shape: ArrowShape::Filled, length_mm: ARROW_MM, angle: ARROW_ANGLE };
                 // A frame on top of what it controls takes no leader: one shorter than its arrowhead is refused.
-                if let Ok(leader) = (Leader { points: vec![end, start], landing_mm: None, terminator, width_mm: LEADER_MM }).items() {
-                    items.extend(leader);
+                if let Ok(strokes) = (Leader { points: vec![end, start], landing_mm: None, terminator, width_mm: LEADER_MM }).items() {
+                    items.extend(strokes);
                 }
             }
-            Ok((on_paper(f.id, ObjectKind::FeatureFrame, items), leader.places))
+            Ok((on_paper(f.id, ObjectKind::FeatureFrame, items), leader))
         })();
         out.push(mark(f.id, f.view, ObjectKind::FeatureFrame, result));
     }
     for d in drawing.datum_features.iter().filter(|d| frames.contains_key(&d.view)) {
         let Some((view, at)) = frames.get(&d.view) else { continue };
-        let result = (|| -> std::result::Result<(OnPaper, Places), String> {
+        let result = (|| -> std::result::Result<(OnPaper, LeaderEnd), String> {
             let (layout, corner) = placed_datum(d, standard, *at)?;
             let block = Aabb2 { min: corner, max: corner + layout.size_mm };
             let mut items = shifted(layout.items, corner);
@@ -240,13 +247,13 @@ pub(super) fn groups(
             let leader = leader_end(s, drawing, d.id, view, &d.controls, corner + layout.size_mm * 0.5 - *at, lines);
             let line = leader.at.map(|p| p + *at).map(|end| [end, nearest_side(block.min, block.max, end)]);
             if leader.lost {
-                return Ok((lose(d.id, items, block, line, view_line_group(drawing, d.view), lettering()), leader.places));
+                return Ok((lose(d.id, items, block, line, view_line_group(drawing, d.view), lettering()), leader));
             }
             if let Some([end, side]) = line {
                 let start = datum_box_point(block.min, block.max, end, side, TRIANGLE_MM);
                 items.extend(datum_triangle(end, start, TRIANGLE_MM, LEADER_MM).into_iter().flatten());
             }
-            Ok((on_paper(d.id, ObjectKind::DatumFeature, items), leader.places))
+            Ok((on_paper(d.id, ObjectKind::DatumFeature, items), leader))
         })();
         out.push(mark(d.id, d.view, ObjectKind::DatumFeature, result));
     }
@@ -258,9 +265,12 @@ pub(super) fn on_paper(object: u64, kind: ObjectKind, items: Vec<Item>) -> OnPap
     OnPaper { group: Group { object, kind, items }, lost: None, fonts: Vec::new(), why: None, pending: false, layout: Layout::default() }
 }
 
-fn mark(object: u64, view: u64, kind: ObjectKind, result: std::result::Result<(OnPaper, Places), String>) -> Mark {
+fn mark(object: u64, view: u64, kind: ObjectKind, result: std::result::Result<(OnPaper, LeaderEnd), String>) -> Mark {
     match result {
-        Ok((on, places)) => Mark { object, view, kind, group: Some(on.group), why: None, set: Set { fonts: on.fonts, pending: on.pending, places } },
+        Ok((on, leader)) => {
+            let set = Set { fonts: on.fonts, pending: on.pending, lost_end: leader.lost_at(), places: leader.places };
+            Mark { object, view, kind, group: Some(on.group), why: None, set }
+        }
         Err(why) => Mark { object, view, kind, group: None, why: Some(why), set: Set::default() },
     }
 }

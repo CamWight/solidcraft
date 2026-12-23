@@ -247,7 +247,7 @@ fn built(s: &Session, sheet: u64) -> SheetScene {
 
 /// The provider's scene of `sheet` once nothing is waiting, asked for as the window does: what it
 /// shows, then a short piece of work, until there is none and no text waits for its font.
-fn settled(s: &mut Session, sheet: u64) -> SheetView {
+pub(crate) fn settled(s: &mut Session, sheet: u64) -> SheetView {
     let started = std::time::Instant::now();
     extract(s, sheet).unwrap();
     loop {
@@ -3941,7 +3941,7 @@ fn a_sheet_note_paints_over_view_annotations_whatever_order_they_join_in() {
     let shown = crate::drawing_view::shown(&s);
     let lettering = Lettering::of(&s, &d);
     let (text, _) = block_text(record, &lettering, &[], true).unwrap();
-    let (notes, _) = sheet_texts(&s, &d, sheet, &lettering, true);
+    let (notes, _) = sheet_texts(&s, &d, sheet, &BTreeMap::new(), &lettering, true);
     let mut prepared = PreparedBodies::default();
     let drawn = on.iter().map(|(id, view, centre)| (*id, *centre, draw(&s, &[], &shown, &[], &mut prepared, None, *id, view)));
     let mut assembly = assemble_for_test(record, d.projection, &text, &[], &[], drawn).unwrap();
@@ -4006,7 +4006,7 @@ fn holed() -> (Session, u64, u64, u64, String) {
 }
 
 /// The hole deleted, with the drawing closed as a model edit has it.
-fn delete_hole(s: &mut Session, drawing: &str) {
+pub(crate) fn delete_hole(s: &mut Session, drawing: &str) {
     run(s, "drawing.close", json!({}));
     run(s, "timeline.delete", json!({"feature": "Hole"}));
     run(s, "drawing.open", json!({"drawing": drawing}));
@@ -5718,9 +5718,9 @@ fn in_its_file(s: &Session) -> Drawing {
 }
 
 /// [`holed`] with more on the hole's rim: a note's first branch (its second is on the block's bottom edge), a
-/// datum feature, a feature control frame and a centre mark. The session, the sheet, the drawing's id and
-/// those four's, in that order.
-fn annotated_hole() -> (Session, u64, String, [u64; 4]) {
+/// datum feature, a feature control frame, a centre mark and a placed symbol. The session, the sheet, the
+/// drawing's id and those five's, in that order.
+pub(crate) fn annotated_hole() -> (Session, u64, String, [u64; 5]) {
     let (mut s, sheet, front, _, drawing) = holed();
     let view = ids::encode(front);
     let branches = json!([{"edge": [56, 0, 10]}, {"edge": [50, 0, 0]}]);
@@ -5732,7 +5732,11 @@ fn annotated_hole() -> (Session, u64, String, [u64; 4]) {
     (frame["characteristic"], frame["tolerance_mm"]) = (json!("flatness"), json!(0.1));
     let frame = id_in(run(&mut s, "drawing.gdt.frame.add", frame), "frame");
     let mark = id_in(run(&mut s, "drawing.center_mark.add", json!({"view": view, "edge": [56, 0, 10], "overshoot_mm": 2.0})), "mark");
-    (s, sheet, drawing, [note, datum, frame, mark])
+    let pieces = json!([{"stroke": {"path": [{"type": "line", "a": [0, 0], "b": [8, 0]}], "line": "visible"}}]);
+    let symbol = run(&mut s, "drawing.symbol.define", json!({"name": "Finish", "pieces": pieces}))["symbol"].clone();
+    let symbol = json!({"symbol": symbol, "anchor": {"edge": {"view": view, "edge": [56, 0, 10]}}, "at": [-60, -40]});
+    let symbol = id_in(run(&mut s, "drawing.symbol.place", symbol), "placement");
+    (s, sheet, drawing, [note, datum, frame, mark, symbol])
 }
 
 /// Checks that `on`, all lost in `s` since `sheet` was last drawn, are drawn in its file opened again as they
@@ -5758,7 +5762,7 @@ pub(crate) fn check_lost_reopened(s: &mut Session, sheet: u64, on: &[u64]) -> Se
 }
 
 /// What has lost its hole is drawn the same in the file opened again, though no sheet was drawn between the
-/// delete and the save (#36966): the hole's end of a note, a datum feature, a frame and a centre mark. The file
+/// delete and the save (#36966): the hole's end of a note, a datum feature, a frame, a centre mark and a symbol. The file
 /// has everything's place before anything is lost, so the loss, its undo and another drawing of the sheet
 /// leave the file as it was. A copy made with its view has its own places; one deleted leaves none behind.
 #[test]
@@ -5782,12 +5786,12 @@ fn what_is_lost_is_drawn_the_same_in_the_file_opened_again() {
     // A datum feature isn't copied: a second one with its letter would name a second feature.
     let copy_of = |id: u64| {
         let all = d.dimensions.iter().map(|x| x.id).chain(d.notes.iter().map(|x| x.id));
-        let mut all = all.chain(d.feature_frames.iter().map(|x| x.id)).chain(d.centre_marks.iter().map(|x| x.id));
-        let kind = |id: u64| (d.dimension(id).is_some(), d.notes.by_id(id).is_some(), d.centre_mark(id).is_some());
-        all.find(|other| *other != id && kind(*other) == kind(id) && d.view_under(*other) != Some(view)).unwrap()
+        let all = all.chain(d.feature_frames.iter().map(|x| x.id)).chain(d.centre_marks.iter().map(|x| x.id));
+        let mut all = all.chain(d.placed_symbols.iter().map(|x| x.id));
+        all.find(|other| *other != id && d.record_kind(*other) == d.record_kind(id) && d.view_under(*other) != Some(view)).unwrap()
     };
     let dimension = d.dimensions.iter().find(|x| x.view == view).unwrap().id;
-    let copies = [dimension, on[0], on[2], on[3]].map(|id| (id, copy_of(id)));
+    let copies = [dimension, on[0], on[2], on[3], on[4]].map(|id| (id, copy_of(id)));
     let saved = reopened(&mut opened, d.id, "copied.solidcraft");
     for s in [&opened, &saved] {
         let (here, there) = (built(s, sheet), built(s, ids::decode(second.as_str().unwrap()).unwrap()));
@@ -5833,7 +5837,8 @@ fn a_rolled_back_history_loses_nothing_and_keeps_what_is_saved() {
 }
 
 /// A placed symbol whose edge is lost and a revision tag whose row is deleted are drawn as lost, where they
-/// were, with the word: neither has a leader, so neither has a cross. A symbol on the sheet reads no model.
+/// were, with the word. The symbol has a cross where its edge was and a dashed line from there, as a note's lost
+/// leader has, and that place is listed (#36966); a tag points at nothing. A symbol on the sheet reads no model.
 #[test]
 fn a_lost_symbol_and_a_tag_with_no_row_say_so() {
     let (mut s, sheet, front, _, drawing) = holed();
@@ -5843,13 +5848,16 @@ fn a_lost_symbol_and_a_tag_with_no_row_say_so() {
     let placed = id_in(run(&mut s, "drawing.symbol.place", json!({"symbol": mark, "anchor": on_edge, "at": [60, 40]})), "placement");
     let on_sheet = json!({"symbol": mark, "anchor": {"sheet": ids::encode(sheet)}, "at": [20, 20]});
     let free = id_in(run(&mut s, "drawing.symbol.place", on_sheet), "placement");
+    // Where a leader to the same edge ends.
+    let note = view_note(&mut s, front, Some([56.0, 0.0, 10.0]), [60.0, -40.0], json!("Ream"));
     let row = run(&mut s, "drawing.revision.add", json!({}))["row"].clone();
     let mut d = (**s.drawing("test").unwrap()).clone();
     let tag = d.allocate_id(&mut s.ids).unwrap();
     Arc::make_mut(&mut d.revisions).add_tag(ids::decode(row.as_str().unwrap()).unwrap(), tag, sheet, [30.0, 60.0]).unwrap();
     s.doc_mut().put_drawing(Arc::new(d));
     let before = settled(&mut s, sheet);
-    assert!([placed, free, tag].iter().all(|id| lost_of(&before.scene, *id).is_none()));
+    assert!([placed, free, tag].iter().all(|id| lost_of(&before.scene, *id).is_none()) && before.lost_ends.is_empty());
+    let was_on = text_and_tips(group_of(&before.scene, note)).1[0];
 
     run(&mut s, "drawing.revision.delete", json!({"row": row}));
     delete_hole(&mut s, &drawing);
@@ -5859,9 +5867,19 @@ fn a_lost_symbol_and_a_tag_with_no_row_say_so() {
         let group = lost_of(&lost.scene, id).unwrap_or_else(|| panic!("{kind:?} is lost"));
         assert_eq!(text_and_tips(group).0, texts, "{kind:?}");
         assert_eq!(group.items[..was.items.len()], was.items[..], "{kind:?}: what it was, where it was");
-        assert_eq!(group.items.len(), was.items.len() + 1, "{kind:?}: and the word alone");
+        let own = id == placed;
+        assert_eq!(
+            group.items.len(),
+            was.items.len() + if own { 4 } else { 1 },
+            "{kind:?}: and the word, with a line and a cross's two for a symbol"
+        );
+        assert_eq!((crossed(group, was_on), dashed_from(group, was_on)), (own, own), "{kind:?}: {group:?}");
         assert!(lost.objects.iter().any(|o| o.object == id && o.kind == kind), "{kind:?} is still clicked as itself");
     }
+    let ends: Vec<_> = lost.lost_ends.iter().filter(|end| end.object == placed).collect();
+    assert!(matches!(ends.as_slice(), [end] if (end.view, end.end) == (front, 0) && end.at_mm.dist(was_on) < 1e-9), "{ends:?}");
+    assert!(lost.lost_ends.iter().all(|end| [placed, note].contains(&end.object)), "{:?}", lost.lost_ends);
+    assert_eq!(built(&s, sheet).lost_ends.iter().filter(|end| end.object == placed).count(), 1, "an export's sheet lists it too");
     assert_eq!(group_of(&lost.scene, free).kind, ObjectKind::PlacedSymbol);
     assert!(lost.tags.iter().any(|t| t.tag == tag && t.drawn));
     assert_eq!(bytes(&lost.scene), bytes(&built(&s, sheet).scene));

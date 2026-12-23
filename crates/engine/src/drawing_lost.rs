@@ -115,7 +115,7 @@ impl Lost<'_> {
 }
 
 /// A lost line through `points`, dashed; none for fewer than two.
-fn dashed(points: &[Vec2], group: LineGroup) -> Option<Item> {
+pub(crate) fn dashed(points: &[Vec2], group: LineGroup) -> Option<Item> {
     let path: Vec<Seg2> = points.array_windows().map(|&[a, b]| Seg2::Line { a, b }).collect();
     (!path.is_empty()).then(|| Item::Stroke { path, closed: false, width_mm: LineKind::Lost.width_mm(group), pattern: dashes(group) })
 }

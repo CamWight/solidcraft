@@ -6934,12 +6934,12 @@ fn a_lost_dimensions_grip_dropped_on_an_edge_puts_it_back_in_one_undo_step() {
     assert_eq!(text_of(&mut h, id).1["layout"], lost["layout"], "lost where it was");
 }
 
-/// Drags the lost leader of `object`, the one thing of `kind` (`note` or `balloon`) selected, off the paper's
-/// lines, which changes nothing, and then to `to` on the sheet: nothing runs while it is dragged, the release is
-/// one undo step and it reads again, and an undo loses it as it was.
-fn put_lost_leader_back(h: &mut Harness, kind: &str, object: u64, to: (f64, f64)) {
+/// Drags the lost leader of `object`, the one thing selected, off the paper's lines, which changes nothing, and
+/// then to `to` on the sheet: nothing runs while it is dragged, the release is one undo step and it reads again, and
+/// an undo loses it as it was. `kind` and `key` name its inspect command, `drawing.<kind>.inspect {<key>}`.
+fn put_lost_leader_back(h: &mut Harness, (kind, key): (&str, &str), object: u64, to: (f64, f64)) {
     let mut p = json!({});
-    p[kind] = json!(solidcraft_engine::doc::ids::encode(object));
+    p[key] = json!(solidcraft_engine::doc::ids::encode(object));
     let status = |h: &mut Harness| h.app.run(&format!("drawing.{kind}.inspect"), p.clone()).unwrap()["status"].clone();
     settle(h);
     select_only(h, object);
@@ -6982,7 +6982,94 @@ fn a_notes_lost_leader_is_dragged_onto_an_edge() {
     crate::drawing_workspace::enter(&mut h.app, false).unwrap();
     h.app.run("solid.chamfer", json!({"body": "Plate", "edges": [[50, 0, 20]], "distance": 10})).unwrap();
     crate::drawing_workspace::enter(&mut h.app, true).unwrap();
-    put_lost_leader_back(&mut h, "note", note, (150.0, 180.0));
+    put_lost_leader_back(&mut h, ("note", "note"), note, (150.0, 180.0));
+}
+
+/// The lost end of a selected feature control frame, datum feature and placed symbol is dragged onto an edge as a
+/// note's is (#36966). A lost symbol has that grip alone: its turn and scale are back once it is on something.
+#[test]
+fn a_lost_frame_datum_and_symbol_are_dragged_onto_an_edge() {
+    let (mut h, front) = plate_sheet();
+    let id = |reply: Value, key: &str| solidcraft_engine::doc::ids::decode(reply[key].as_str().unwrap()).unwrap();
+    let edge = json!([50, 0, 20]);
+    let datum = json!({"view": front, "controls": {"edge": edge}, "at": [-70, 45]});
+    let datum = id(h.app.run("drawing.gdt.datum.add", datum).unwrap(), "datum");
+    let frame = json!({"view": front, "controls": {"edge": edge}, "at": [55, 45], "characteristic": "flatness", "tolerance_mm": 0.1});
+    let frame = id(h.app.run("drawing.gdt.frame.add", frame).unwrap(), "frame");
+    let pieces = json!([{"stroke": {"path": [{"type": "line", "a": [0, 0], "b": [8, 0]}], "line": "visible"}}]);
+    let symbol = h.app.run("drawing.symbol.define", json!({"name": "Finish", "pieces": pieces})).unwrap()["symbol"].clone();
+    let placed = json!({"symbol": symbol, "anchor": {"edge": {"view": front, "edge": edge}}, "at": [30, -60]});
+    let placed = id(h.app.run("drawing.symbol.place", placed).unwrap(), "placement");
+    settle(&mut h);
+    for object in [datum, frame, placed] {
+        select_only(&mut h, object);
+        assert!(crate::scenario::handles("leader_end_").is_empty(), "found, it has no grip");
+    }
+    assert_eq!(crate::scenario::handles("symbol_").len(), 2, "a turn and a scale");
+    h.app.run("select.clear", json!({})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.app.run("solid.chamfer", json!({"body": "Plate", "edges": [[50, 0, 20]], "distance": 10})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    for (kind, object) in [(("gdt.datum", "datum"), datum), (("gdt.frame", "frame"), frame), (("symbol.placed", "placement"), placed)] {
+        put_lost_leader_back(&mut h, kind, object, (150.0, 180.0));
+    }
+    settle(&mut h);
+    select_only(&mut h, placed);
+    assert!(crate::scenario::handles("symbol_").is_empty() && crate::scenario::handles("leader_end_").len() == 1, "lost, its end alone");
+}
+
+/// Repair Annotations on a view's menu (#36966) says how many of its lost annotations go back and lists the others
+/// before anything changes; a click on one selects it. Its Apply is one undo step and leaves the window open on what
+/// is left, and an undo takes them all back. Run as a command it opens no window. The plate is made again as another
+/// body and the note's edge rounded off, so its dimension goes back and its note doesn't.
+#[test]
+fn repair_annotations_puts_back_what_it_can_in_one_undo_step() {
+    let (mut h, front) = plate_sheet();
+    let id = |reply: &Value, key: &str| solidcraft_engine::doc::ids::decode(reply[key].as_str().unwrap()).unwrap();
+    let note = json!({"anchor": {"view": front}, "at": [60, 40], "content": "Ream", "branches": [{"edge": [50, 0, 0]}]});
+    let note = id(&h.app.run("drawing.note.add", note).unwrap(), "note");
+    settle(&mut h);
+    let window = |h: &Harness| crate::scenario::rect_of("dialog:ok").is_some() && h.widget("Repair Annotations").is_some();
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    let plate = h.app.session.doc.features[0].id.to_string();
+    h.app.run("timeline.delete", json!({"feature": plate})).unwrap();
+    h.app.run("solid.box", json!({"length": 100, "width": 80, "height": 20, "body_name": "Plate again"})).unwrap();
+    h.app.run("solid.fillet", json!({"body": "Plate again", "edges": [[50, 0, 0]], "radius": 2})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    let dimension = h.app.session.drawing("drawing.inspect").unwrap().dimensions[0].id;
+    let status = |h: &mut Harness, kind: &str, object: u64| {
+        let object = solidcraft_engine::doc::ids::encode(object);
+        h.app.run(&format!("drawing.{kind}.inspect"), json!({kind: object})).unwrap()["status"].clone()
+    };
+    assert_eq!((status(&mut h, "dimension", dimension), status(&mut h, "note", note)), (json!("lost"), json!("lost")));
+
+    h.app.run("drawing.annotations.repair", json!({"views": [front], "dry_run": true})).unwrap();
+    h.frames(2);
+    assert!(!window(&h), "a command run by a program opens no window");
+    let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    select_only(&mut h, solidcraft_engine::doc::ids::decode(&front).unwrap());
+    h.step(&json!({"click": on_screen(140.0, 180.0), "button": "right"})).unwrap();
+    h.frames(3);
+    h.step(&json!({"widget": "Repair Annotations"})).unwrap();
+    h.frames(3);
+    assert!(window(&h) && h.widget("Can be put back: 1 of 2").is_some(), "what the dry run says");
+    assert!(h.widget("Nothing like what it was on is there now").is_some(), "and why one stays");
+    let row = format!("dialog:list:{}", solidcraft_engine::doc::ids::encode(note));
+    h.step(&json!({"click": {"handle": row}})).unwrap();
+    h.frames(3);
+    assert!(matches!(h.app.session.selection[..], [Sel::Drawing { object, .. }] if object == note), "a click selects it");
+    assert_eq!((h.app.session.undo.len(), h.app.session.doc.to_json()), (undo, original.clone()), "nothing changed yet");
+
+    h.step(&json!({"click": {"handle": "dialog:ok"}})).unwrap();
+    h.frames(3);
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+    assert_eq!((status(&mut h, "dimension", dimension), status(&mut h, "note", note)), (json!("ok"), json!("lost")));
+    assert!(window(&h) && h.widget("Can be put back: 0 of 1").is_some(), "it stays open on what is left");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.app.session.doc.to_json(), original, "one undo takes it back");
+    h.frames(3);
+    assert!(h.widget("Can be put back: 1 of 2").is_some(), "and the window asks again");
 }
 
 /// A lost balloon's end is dragged onto another edge of its part as a note's is (#36966), and a manual arrow tip
@@ -7010,7 +7097,7 @@ fn a_lost_balloons_end_is_dragged_onto_an_edge() {
     h.app.run("solid.chamfer", json!({"body": "Box", "edges": [[20, 0, 20]], "distance": 5})).unwrap();
     h.app.run("component.activate", json!({"component": "root"})).unwrap();
     crate::drawing_workspace::enter(&mut h.app, true).unwrap();
-    put_lost_leader_back(&mut h, "balloon", balloon, (130.0, 155.0));
+    put_lost_leader_back(&mut h, ("balloon", "balloon"), balloon, (130.0, 155.0));
 }
 
 /// A double-click on an arrowhead of the selected dimension opens that end's styles there (#32542). A

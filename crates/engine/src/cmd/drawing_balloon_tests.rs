@@ -326,14 +326,19 @@ fn a_repaired_balloon_points_at_its_new_edge() {
         let id = add(&mut s, view, bracket)["balloon"].clone();
         let object = ids::decode(id.as_str().unwrap()).unwrap();
         run(&mut s, EDIT, json!({"balloon": id, "set": set}));
-        let state = |s: &mut Session| settled(s, sheet).balloons.iter().find(|b| b.balloon == object).cloned().unwrap();
-        let was = state(&mut s);
-        assert!(was.lost_ends.is_empty(), "{was:?}");
+        let state = |s: &mut Session| {
+            let now = settled(s, sheet);
+            (now.balloons.iter().find(|b| b.balloon == object).cloned().unwrap(), now.lost_ends)
+        };
+        let (was, ends) = state(&mut s);
+        assert!(ends.is_empty(), "{ends:?}");
         in_the_model(&mut s, "component.activate", json!({"component": component}));
         in_the_model(&mut s, "solid.fillet", json!({"edges": [[40, 0, 0]], "radius": 5, "body": "Box"}));
         in_the_model(&mut s, "component.activate", json!({"component": "root"}));
-        let lost = state(&mut s);
-        assert!(matches!(lost.lost_ends.as_slice(), [(0, at)] if at.dist(was.tip_mm.unwrap()) < 1e-9), "{set}: {lost:?} was {was:?}");
+        let (lost, ends) = state(&mut s);
+        let [end] = ends.as_slice() else { panic!("{set}: {ends:?}") };
+        assert_eq!((end.object, end.view, end.end), (object, view, 0), "{set}");
+        assert!(end.at_mm.dist(was.tip_mm.unwrap()) < 1e-9, "{set}: {end:?} was {was:?}");
         assert_eq!(lost.tip_mm, None, "{set}: no tip to drag");
 
         // The view's middle, (105, 15), is at (200, 150): Base's top edge is 145 up, the fillet's front one 140.
@@ -351,8 +356,8 @@ fn a_repaired_balloon_points_at_its_new_edge() {
         ends_at(&back, [40.0, 0.0, 5.0]);
         assert!(back["record"].get("tip").is_none() && back["record"].get("along").is_none(), "{back}");
         assert_eq!(s.undo.len(), steps + 1, "one undo step");
-        let now = state(&mut s);
-        assert!(now.lost_ends.is_empty() && now.tip_mm.unwrap().dist(Vec2::new(135.0, 140.0)) < 1e-9, "{now:?}");
+        let (now, ends) = state(&mut s);
+        assert!(ends.is_empty() && now.tip_mm.unwrap().dist(Vec2::new(135.0, 140.0)) < 1e-9, "{now:?} {ends:?}");
     }
 }
 

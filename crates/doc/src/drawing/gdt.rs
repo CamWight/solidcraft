@@ -294,20 +294,28 @@ impl Document {
     /// when it ends on one: an edge's middle (or `along` it). An outline's leader ends at its saved
     /// place on paper and a dimension's frame has none, so neither gives a point.
     pub fn resolve_controls(&self, model: &Model, drawing: &Drawing, controls: &Controls) -> (Status, Option<Vec3>) {
-        match controls {
-            Controls::Edge { edge, along } => self.edge_along(model, edge, *along),
-            Controls::Face { face, .. } => {
-                if self.finds_one(model, Reference::Face(face)) {
-                    (Status::Ok, None)
-                } else {
-                    (Status::lost(format!("face `{}` is not found as one face", face.name)), None)
-                }
-            }
-            Controls::Dimension(id) => match drawing.dimension(*id) {
-                Some(_) => (Status::Ok, None),
-                None => (Status::lost(format!("dimension {} is gone", ids::encode(*id))), None),
-            },
+        controls_now(&mut Lookup::new(self, model), drawing, controls)
+    }
+}
+
+/// [`Document::resolve_controls`] on the model of `lookup`.
+pub(super) fn controls_now(lookup: &mut Lookup<'_>, drawing: &Drawing, controls: &Controls) -> (Status, Option<Vec3>) {
+    match controls {
+        Controls::Edge { edge, along } => {
+            let (status, point, _) = lookup.along(edge, *along);
+            (status, point)
         }
+        Controls::Face { face, .. } => {
+            if lookup.finds_one(Reference::Face(face)) {
+                (Status::Ok, None)
+            } else {
+                (Status::lost(format!("face `{}` is not found as one face", face.name)), None)
+            }
+        }
+        Controls::Dimension(id) => match drawing.dimension(*id) {
+            Some(_) => (Status::Ok, None),
+            None => (Status::lost(format!("dimension {} is gone", ids::encode(*id))), None),
+        },
     }
 }
 
