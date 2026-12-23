@@ -5799,8 +5799,9 @@ fn what_is_lost_is_drawn_the_same_in_the_file_opened_again() {
     assert!(in_its_file(&opened).last_places.objects().all(|object| object != on[0]), "nothing of one deleted");
 }
 
-/// A hole the history is rolled back before isn't lost (#36966): drawn and saved then, the file stays as it was.
-/// Lost for good, its places stay in the file through a save with the history rolled back.
+/// A hole the history is rolled back before isn't lost, and what is found before a later move isn't where the
+/// design has it (#36966): drawn and saved then, the file stays as it was. Lost for good, its places stay in
+/// the file through a save with the history rolled back.
 #[test]
 fn a_rolled_back_history_loses_nothing_and_keeps_what_is_saved() {
     let (mut s, sheet, drawing, on) = annotated_hole();
@@ -5809,6 +5810,14 @@ fn a_rolled_back_history_loses_nothing_and_keeps_what_is_saved() {
     in_the_model(&mut s, "timeline.roll_to", json!({"position": 1}));
     settled(&mut s, sheet);
     assert_eq!(in_its_file(&s).to_json().unwrap(), plain, "rolled back");
+    in_the_model(&mut s, "timeline.roll_to_end", json!({}));
+    in_the_model(&mut s, "solid.move", json!({"bodies": ["Block"], "translate": [7, 0, 0]}));
+    settled(&mut s, sheet);
+    let moved = in_its_file(&s).to_json().unwrap();
+    assert_ne!(moved, plain);
+    in_the_model(&mut s, "timeline.roll_to", json!({"position": 2}));
+    settled(&mut s, sheet);
+    assert_eq!(in_its_file(&s).to_json().unwrap(), moved, "rolled back before the move");
     in_the_model(&mut s, "timeline.roll_to_end", json!({}));
     delete_hole(&mut s, &drawing);
 
