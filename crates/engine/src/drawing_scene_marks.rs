@@ -81,7 +81,7 @@ struct Drawn {
 
 /// How centre annotation `object` of `drawing`, on what `name` names, stands: as it is found `now`, or, when
 /// it is lost, where it was last seen; nothing for one that is neither.
-fn ends(s: &Session, drawing: &Drawing, object: u64, name: String, now: Option<LastSeen>, status: &Status) -> Places {
+fn places_of(s: &Session, drawing: &Drawing, object: u64, name: String, now: Option<LastSeen>, status: &Status) -> Places {
     match now {
         Some(now) => vec![(name, Stands::Found(now))],
         None if status.is_lost() => {
@@ -92,7 +92,7 @@ fn ends(s: &Session, drawing: &Drawing, object: u64, name: String, now: Option<L
     }
 }
 
-/// Where centre annotation `object` stands ([`ends`]), with what to remember of it, and why it is lost when
+/// Where centre annotation `object` stands ([`places_of`]), with what to remember of it, and why it is lost when
 /// it is; else why it has no place.
 fn stands(
     s: &Session,
@@ -102,7 +102,7 @@ fn stands(
     now: Option<LastSeen>,
     status: &Status,
 ) -> std::result::Result<(LastSeen, Places, Option<String>), String> {
-    let places = ends(s, drawing, object, name, now, status);
+    let places = places_of(s, drawing, object, name, now, status);
     let (at, lost) = match places.first() {
         Some((_, Stands::Found(at))) => (at.clone(), false),
         Some((_, Stands::Lost(Some(at)))) => (at.clone(), true),
