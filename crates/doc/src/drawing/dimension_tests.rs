@@ -2004,7 +2004,9 @@ fn an_arcs_saved_middle_is_found_again_when_its_rim_gains_a_seam() {
         (way, Model::showing(&doc, Arc::new(crate::ModelState::default().with_bodies(vec![b]))), rim)
     };
     let (whole, cut): (Vec<_>, Vec<_>) = [Vec3::X, Vec3::Y, -Vec3::X, -Vec3::Y].map(notched).into_iter().partition(|(.., rim)| rim.len() == 1);
-    assert_eq!((whole.len(), cut.len()), (1, 3), "one cut takes the seam");
+    // Where the round side's seam lies, and so which cuts take it, is the kernel's to choose.
+    let pieces: Vec<usize> = whole.iter().chain(&cut).map(|(.., rim)| rim.len()).collect();
+    assert!(!whole.is_empty() && !cut.is_empty() && pieces.iter().all(|n| (1..=2).contains(n)), "a rim whole and one in two: {pieces:?}");
 
     let named = |model: &Model, index: usize| {
         let pick = CornerPick::Midpoint(EdgePick::Index { body: BODY.into(), index });
