@@ -23,7 +23,7 @@ proptest! {
 
         let which = which % was.points.len();
         let mut moved = was.clone();
-        moved.points[which] = moved.points[which] + Vec3::Z * 200.0;
+        moved.points[which] += Vec3::Z * 200.0;
         prop_assert!(!was.same(&moved, step) && !moved.same(&was, step));
 
         let mut other = was.clone();

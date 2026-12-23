@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use solidcraft_engine::{
     cmd::{DrawingAttachView, DrawingPointedLine, drawing_leader_target_on},
     doc::{drawing::RecordKind, ids::encode},
+    geom::Vec2Geom,
 };
 
 use super::dimension_grips::{back_home, line_under, paint_end, refusal};
