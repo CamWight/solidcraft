@@ -15,7 +15,61 @@
 //! ([`onto_plane`]).
 
 use crate::prelude::*;
-use cad_values::{Vec2, Vec3};
+use cad_values::{Plane, Vec2, Vec3};
+
+/// The distances from the projected centre of an open arc to its supporting ellipse
+/// along the two axes of an orthonormal view. A closed rim or an edge-on projection
+/// has no open-arc reading. The axis and view are in the same frame.
+#[must_use]
+pub fn projected_arc_radii(
+    axis: Vec3,
+    angle: f64,
+    radius: f64,
+    view: &Plane,
+    same_angle: f64,
+    edge_on: f64,
+) -> Option<[f64; 2]> {
+    if !(same_angle..std::f64::consts::TAU - same_angle).contains(&angle)
+        || !radius.is_finite()
+        || radius <= 0.0
+    {
+        return None;
+    }
+    let cosine = |v: Vec3| crate::affine::direction_cosine(axis.into(), v.into());
+    let depth = cosine(view.normal())?.abs();
+    if depth <= edge_on {
+        return None;
+    }
+    // Lift a unit step along u back to the circle's plane along the view normal.
+    // Its length there is hypot(1, (axis . u) / (axis . normal)). Scale to the
+    // model radius before projecting back, keeping the denominator well scaled.
+    let along = |u| Some(radius * (depth / crate::det::hypot(depth, cosine(u)?)));
+    Some([along(view.x)?, along(view.y)?])
+}
+
+/// The horizontal and vertical strokes of a cross through a projected circle.
+/// Each arm extends beyond its own radius by the given distance (+x, +y, -x, -y).
+#[must_use]
+pub fn centre_cross_ends(
+    centre: Vec2,
+    [rx, ry]: [f64; 2],
+    [px, py, nx, ny]: [f64; 4],
+    min_arm: f64,
+) -> Option<[[Vec2; 2]; 2]> {
+    let [px, py, nx, ny] = [rx + px, ry + py, rx + nx, ry + ny];
+    if !centre.is_finite()
+        || ![px, py, nx, ny]
+            .iter()
+            .all(|arm| arm.is_finite() && *arm > min_arm)
+    {
+        return None;
+    }
+    let ends = [
+        [centre - Vec2::new(nx, 0.0), centre + Vec2::new(px, 0.0)],
+        [centre - Vec2::new(0.0, ny), centre + Vec2::new(0.0, py)],
+    ];
+    ends.iter().flatten().all(|p| p.is_finite()).then_some(ends)
+}
 
 /// How far `p` stands off the line through `a` along the unit `along`: positive on its left.
 #[must_use]
@@ -102,29 +156,26 @@ pub fn radial_through(centre: Vec2, at: Vec2, half: f64) -> Option<([Vec2; 2], f
 pub type GappedCross = ([[Vec2; 2]; 4], [[Vec2; 2]; 2]);
 
 /// A centre mark's cross with a gap between its small cross and its arms, as a drawing's centre
-/// style draws it about a circle of `radius` at `centre`. First the four arms, along +x, +y, -x and
-/// -y in that order, each from its inner end, `mark / 2 + gap` out from `centre`, to its outer end,
-/// `radius` plus its own `overshoot` out. Then the small cross, `mark` across: from -x to +x, then
-/// from -y to +y. `None` when an arm doesn't reach past the gap (a circle too small for it, so the
-/// caller keeps the plain cross), or when a value isn't finite, or `mark` or `gap` is negative.
+/// style draws it about a circle at `centre` whose rim is `rx` out along x and `ry` out along y (the
+/// same for a circle seen face on). First the four arms, along +x, +y, -x and -y in that order, each
+/// from its inner end, `mark / 2 + gap` out from `centre`, to its outer end, its own `overshoot` past
+/// the rim. Then the small cross, `mark` across: from -x to +x, then from -y to +y. `None` when an
+/// arm doesn't reach past the gap (a circle too small for it, so the caller keeps the plain cross),
+/// or when a value isn't finite, or `mark` or `gap` is negative.
 #[must_use]
 pub fn gapped_cross(
     centre: Vec2,
-    radius: f64,
-    overshoot: [f64; 4],
+    [rx, ry]: [f64; 2],
+    [px, py, nx, ny]: [f64; 4],
     mark: f64,
     gap: f64,
 ) -> Option<GappedCross> {
     let half = mark / 2.0;
     let inner = half + gap;
+    let outer = [rx + px, ry + py, rx + nx, ry + ny];
     // Written so a NaN fails each test: an arm reaches past the gap only when its end is beyond it.
-    let sound = centre.is_finite() && radius.is_finite() && half >= 0.0 && gap >= 0.0;
-    if !sound
-        || !inner.is_finite()
-        || !overshoot
-            .iter()
-            .all(|o| o.is_finite() && radius + o > inner)
-    {
+    let sound = centre.is_finite() && half >= 0.0 && gap >= 0.0;
+    if !sound || !inner.is_finite() || !outer.iter().all(|o| o.is_finite() && *o > inner) {
         return None;
     }
     let ways = [
@@ -134,8 +185,8 @@ pub fn gapped_cross(
         Vec2::new(0.0, -1.0),
     ];
     let mut arms = [[centre; 2]; 4];
-    for ((arm, way), o) in arms.iter_mut().zip(ways).zip(overshoot) {
-        *arm = [centre + way * inner, centre + way * (radius + o)];
+    for ((arm, way), outer) in arms.iter_mut().zip(ways).zip(outer) {
+        *arm = [centre + way * inner, centre + way * outer];
     }
     let (across, up) = (Vec2::new(half, 0.0), Vec2::new(0.0, half));
     Some((
@@ -460,6 +511,45 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn open_arc_radii_follow_the_view_and_exclude_full_or_edge_on_rims() {
+        let plane = Plane {
+            origin: Vec3::ZERO,
+            x: Vec3::X,
+            y: Vec3::Y,
+        };
+        let read =
+            |axis, angle, view: &Plane| projected_arc_radii(axis, angle, 5.0, view, 1e-9, 1e-6);
+        let half = std::f64::consts::PI;
+        let axis = Vec3::new(4.0, 0.0, 3.0);
+        let [rx, ry] = read(axis, half, &plane).unwrap();
+        assert!((rx - 3.0).abs() < 1e-12 && (ry - 5.0).abs() < 1e-12);
+        let turned = Plane {
+            x: Vec3::Y,
+            y: -Vec3::X,
+            ..plane
+        };
+        assert_eq!(read(-axis, half, &turned), Some([ry, rx]));
+        assert_eq!(read(Vec3::Z, half, &plane), Some([5.0; 2]));
+        assert_eq!(read(Vec3::X, half, &plane), None);
+        assert_eq!(read(Vec3::new(1.0, 0.0, 5e-7), half, &plane), None);
+        assert!(read(Vec3::new(1.0, 0.0, 2e-6), half, &plane).is_some());
+        assert_eq!(read(axis, std::f64::consts::TAU, &plane), None);
+        assert_eq!(read(axis, 1e-10, &plane), None);
+    }
+
+    #[test]
+    fn projected_cross_extends_each_arm_from_its_own_rim() {
+        let ends = centre_cross_ends(Vec2::ZERO, [3.0, 5.0], [1.0, 2.0, 3.0, 4.0], 0.0);
+        assert_eq!(
+            ends,
+            Some([
+                [Vec2::new(-6.0, 0.0), Vec2::new(4.0, 0.0)],
+                [Vec2::new(0.0, -9.0), Vec2::new(0.0, 7.0)],
+            ])
+        );
+    }
+
     /// The left of a line is positive, its right negative, and a point on it is nothing.
     #[test]
     fn off_line_is_signed_by_side() {
@@ -621,7 +711,7 @@ mod tests {
     #[test]
     fn a_gapped_cross_starts_its_arms_past_the_small_cross_and_the_gap() {
         let centre = Vec2::new(10.0, 20.0);
-        let (arms, small) = gapped_cross(centre, 3.0, [2.0, 1.0, 4.0, 0.0], 2.0, 0.5).unwrap();
+        let (arms, small) = gapped_cross(centre, [3.0; 2], [2.0, 1.0, 4.0, 0.0], 2.0, 0.5).unwrap();
         let want = [
             [(11.5, 20.0), (15.0, 20.0)],
             [(10.0, 21.5), (10.0, 24.0)],
@@ -644,37 +734,48 @@ mod tests {
             up[0].dist(Vec2::new(10.0, 19.0)) < 1e-12 && up[1].dist(Vec2::new(10.0, 21.0)) < 1e-12
         );
         // No small cross: the arms start at the gap.
-        let (arms, _) = gapped_cross(centre, 3.0, [2.0; 4], 0.0, 1.0).unwrap();
+        let (arms, _) = gapped_cross(centre, [3.0; 2], [2.0; 4], 0.0, 1.0).unwrap();
         assert!(arms[0][0].dist(Vec2::new(11.0, 20.0)) < 1e-12, "{arms:?}");
+        // A tilted circle's rim is 6 out along x and 3 along y: each arm runs past its own.
+        let (arms, _) = gapped_cross(centre, [6.0, 3.0], [2.0; 4], 2.0, 0.5).unwrap();
+        let ends = [(18.0, 20.0), (10.0, 25.0), (2.0, 20.0), (10.0, 15.0)];
+        for (arm, (x, y)) in arms.iter().zip(ends) {
+            assert!(arm[1].dist(Vec2::new(x, y)) < 1e-12, "{arms:?}");
+        }
+        assert_eq!(
+            gapped_cross(centre, [6.0, 1.0], [0.4; 4], 2.0, 0.5),
+            None,
+            "the arms along y end short of the gap"
+        );
 
         assert_eq!(
-            gapped_cross(centre, 1.0, [0.5, 2.0, 2.0, 2.0], 2.0, 0.5),
+            gapped_cross(centre, [1.0; 2], [0.5, 2.0, 2.0, 2.0], 2.0, 0.5),
             None,
             "+x ends at the gap"
         );
         assert_eq!(
-            gapped_cross(centre, 1.0, [0.4, 2.0, 2.0, 2.0], 2.0, 0.5),
+            gapped_cross(centre, [1.0; 2], [0.4, 2.0, 2.0, 2.0], 2.0, 0.5),
             None,
             "+x ends short of it"
         );
         assert!(
-            gapped_cross(centre, 1.0, [0.6, 2.0, 2.0, 2.0], 2.0, 0.5).is_some(),
+            gapped_cross(centre, [1.0; 2], [0.6, 2.0, 2.0, 2.0], 2.0, 0.5).is_some(),
             "just past it"
         );
-        assert_eq!(gapped_cross(centre, 3.0, [2.0; 4], -1.0, 0.5), None);
-        assert_eq!(gapped_cross(centre, 3.0, [2.0; 4], 2.0, -0.5), None);
+        assert_eq!(gapped_cross(centre, [3.0; 2], [2.0; 4], -1.0, 0.5), None);
+        assert_eq!(gapped_cross(centre, [3.0; 2], [2.0; 4], 2.0, -0.5), None);
         for bad in [f64::NAN, f64::INFINITY] {
             assert_eq!(
-                gapped_cross(Vec2::new(bad, 0.0), 3.0, [2.0; 4], 2.0, 0.5),
+                gapped_cross(Vec2::new(bad, 0.0), [3.0; 2], [2.0; 4], 2.0, 0.5),
                 None
             );
-            assert_eq!(gapped_cross(centre, bad, [2.0; 4], 2.0, 0.5), None);
+            assert_eq!(gapped_cross(centre, [bad; 2], [2.0; 4], 2.0, 0.5), None);
             assert_eq!(
-                gapped_cross(centre, 3.0, [2.0, bad, 2.0, 2.0], 2.0, 0.5),
+                gapped_cross(centre, [3.0; 2], [2.0, bad, 2.0, 2.0], 2.0, 0.5),
                 None
             );
-            assert_eq!(gapped_cross(centre, 3.0, [2.0; 4], bad, 0.5), None);
-            assert_eq!(gapped_cross(centre, 3.0, [2.0; 4], 2.0, bad), None);
+            assert_eq!(gapped_cross(centre, [3.0; 2], [2.0; 4], bad, 0.5), None);
+            assert_eq!(gapped_cross(centre, [3.0; 2], [2.0; 4], 2.0, bad), None);
         }
     }
 

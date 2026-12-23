@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use cad_geom::circle_points::cross_turn;
-use cad_values::{Plane, Vec3};
+use cad_values::{Plane, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use solidcraft_geom::paper::MAX_SIDE_MM;
 use solidcraft_geom::prelude::*;
@@ -141,6 +141,14 @@ impl Record for CentreMark {
     }
 }
 
+/// A resolved circular edge, with the two distances to its projected rim before scaling.
+pub(super) struct MarkCircle {
+    pub centre: Vec3,
+    pub radius: f64,
+    pub projected_radii: [f64; 2],
+    pub exact: bool,
+}
+
 /// Current model geometry, not saved in the drawing. The centre is in the design frame and the
 /// radius is in model millimetres. A missing or ambiguous edge keeps its status and no geometry.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,43 +156,57 @@ pub struct Resolved {
     pub status: Status,
     pub centre: Option<Vec3>,
     pub radius_mm: Option<f64>,
+    /// Distances to the projected rim along the mark's own x and y ([`ARMS`]), in model mm before
+    /// view scale.
+    pub projected_radii_mm: Option<[f64; 2]>,
     pub exact: bool,
-    /// The straight edge the mark lies along ([`CentreMark::along`]) as its two ends in the design
-    /// frame, or why the mark lies on the sheet's axes instead: the edge is lost, isn't straight, or
-    /// is seen end on in the view. None for a mark on the sheet's axes by choice.
-    pub along: Option<std::result::Result<[Vec3; 2], Status>>,
+    /// The way the mark's +x arm points on the sheet, a unit vector, for a mark that lies along a
+    /// straight edge ([`CentreMark::along`]), or why the mark lies on the sheet's axes instead: the
+    /// edge is lost, isn't straight, or is seen end on in the view. None for a mark on the sheet's
+    /// axes by choice.
+    pub along: Option<std::result::Result<Vec2, Status>>,
 }
 
 impl Document {
-    /// Resolve marks through the same named-edge and face-on arc rules as radial dimensions. The
-    /// edge a mark lies along is read as an Angle dimension reads a straight edge ([`Lookup::line`]).
+    /// Resolve a named rim or open arc, including an oblique projection of the arc's centre, by one
+    /// rule for every mark ([`Lookup::mark_circle`]). The edge a mark lies along is read as an Angle
+    /// dimension reads a straight edge ([`Lookup::line`]).
     pub fn resolve_centre_marks(&self, model: &Model, drawing: &Drawing, wanted: &[u64]) -> Result<Vec<Resolved>> {
         let mut lookup = Lookup::new(self, model);
         wanted
             .iter()
             .map(|id| {
                 let mark = drawing.centre_mark(*id).ok_or_else(|| DocError::Unknown(format!("centre mark {}", ids::encode(*id))))?;
-                let basis = drawing.resolve_view(mark.view)?.basis;
-                let found = lookup.whole_arc(&mark.edge, &basis).map(|(radius, points, exact)| (radius, points[0], exact));
-                let along = mark.along.as_ref().map(|edge| along_in_view(&mut lookup, edge, &basis));
-                Ok(match found {
-                    Ok((radius, centre, exact)) => Resolved { status: Status::Ok, centre: Some(centre), radius_mm: Some(radius), exact, along },
-                    Err(status) => Resolved { status, centre: None, radius_mm: None, exact: false, along },
+                let basis = drawing.resolve_view(mark.view)?.drawn();
+                let along = mark.along.as_ref().map(|edge| way_along(&mut lookup, edge, &basis));
+                // The mark's own axes, which the distances to its rim run along: the sheet's, or its edge's.
+                let axes = match &along {
+                    Some(Ok(x)) => basis.turned(x.angle()),
+                    _ => basis,
+                };
+                Ok(match lookup.mark_circle(&mark.edge, &axes) {
+                    Ok(circle) => Resolved {
+                        status: Status::Ok,
+                        centre: Some(circle.centre),
+                        radius_mm: Some(circle.radius),
+                        projected_radii_mm: Some(circle.projected_radii),
+                        exact: circle.exact,
+                        along,
+                    },
+                    Err(status) => Resolved { status, centre: None, radius_mm: None, projected_radii_mm: None, exact: false, along },
                 })
             })
             .collect()
     }
 }
 
-/// The ends of straight edge `edge` in the design frame, when the view through `basis` sees it as a
-/// line a mark can turn along: longer than its body's tolerance there ([`cross_turn`]).
-fn along_in_view(lookup: &mut Lookup<'_>, edge: &ModelEdge, basis: &Plane) -> std::result::Result<[Vec3; 2], Status> {
+/// The way a mark's +x arm points along straight edge `edge`, on the axes of `basis` (a view as it is
+/// drawn), when the view sees it as a line a mark can turn along: longer than its body's tolerance
+/// there ([`cross_turn`]).
+fn way_along(lookup: &mut Lookup<'_>, edge: &ModelEdge, basis: &Plane) -> std::result::Result<Vec2, Status> {
     let (ends, _) = lookup.line(edge, basis)?;
     let tol = lookup.tolerance(edge)?;
-    match cross_turn(ends.map(|p| basis.to_local(p)), tol) {
-        Some(_) => Ok(ends),
-        None => Err(Status::Unmeasurable(format!("edge `{}` is seen end on", edge.name))),
-    }
+    cross_turn(ends.map(|p| basis.to_local(p)), tol).ok_or_else(|| Status::Unmeasurable(format!("edge `{}` is seen end on", edge.name)))
 }
 
 impl Drawing {

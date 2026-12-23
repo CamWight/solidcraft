@@ -3074,6 +3074,38 @@ fn centre_line_tool_joins_two_holes_and_drops_a_hole_clicked_again() {
     assert_eq!(centre_records(&h), (0, 0, 0), "one undo step takes the marks and the line back");
 }
 
+/// An open arc seen obliquely draws as a piece of an ellipse, and is still a hole to the Center Line
+/// tool, as it is to the Center Mark tool (#35593 with #32487): two notches in the plate's top front
+/// edge, clicked at the bottom of each in an isometric view, make a mark on each and one line between.
+#[test]
+fn centre_line_tool_takes_open_arcs_seen_obliquely_as_holes() {
+    use solidcraft_engine::geom::drawing_view::NamedView;
+    use solidcraft_engine::geom::prelude::*;
+    use solidcraft_kernel::api::record::Vec3;
+    let (mut h, _) = plate_sheet();
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    for x in [30, 70] {
+        let cut = json!({"radius": 4, "height": 100, "base": [x, -10, 20], "axis": "Y", "operation": "cut", "targets": ["Plate"], "name": format!("Notch {x}")});
+        h.app.run("solid.cylinder", cut).unwrap();
+    }
+    h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "view": "iso", "scale": "1:2", "position_mm": [140, 80]})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.centre_line"));
+    h.frames(4);
+    let iso = NamedView::IsoFrontRight.basis();
+    let middle = iso.to_local(Vec3::new(50.0, 40.0, 10.0));
+    for (picks, x) in [(1, 30.0), (2, 70.0)] {
+        let at = (iso.to_local(Vec3::new(x, 0.0, 16.0)) - middle) * 0.5;
+        click_paper(&mut h, 140.0 + at.x as f32, 80.0 + at.y as f32);
+        assert_eq!(crate::drawing_workspace::centre_line::picked(&h.app), picks, "{:?}", status(&h));
+    }
+    assert_eq!(centre_records(&h), (2, 1, 0), "a mark on each notch and one line between them");
+    let (ends, _) = only_centre_line(&mut h);
+    let near = ends.iter().zip([[30.0, 20.0], [70.0, 20.0]]).all(|(got, want)| (got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6);
+    assert!(near, "from one notch's centre to the other's: {ends:?}");
+}
+
 /// Picks stand only for the sheet and design revision they were made on: after an undo or on
 /// another sheet, OK makes nothing from them. A refusal is cleared by the next OK that works.
 #[test]
