@@ -172,7 +172,7 @@ The panel's list acts at once and the window on OK. If the block is changed in t
 The page lists every label that gets cut and in which languages. The app does the same: "3 labels are cut: Dimensions in and Scale in Finnish, Sheet in Georgian", with the rest behind a click when it's long. **Fit all languages** widens those cells from the neighbour in the row with the most room to spare, and names what still doesn't fit.
 
 - **What it checks:** the built-in labels, by the sheet's own rule (the width of the whole word at the label's height). Labels someone typed have one language. Values aren't checked in other languages.
-- **Where it lands:** in **#22084**, not #19012. Before #22084 the paper's labels exist in English only, so on #19012 there is nothing to compare; only the drawing's own label is checked there, as today. It's one commit on #22084 after its merge, and the tab has no warning row until then.
+- **Where it lands:** in #19012, which lands after #22084 and so has its translated labels.
 - **What it costs:** the widths don't depend on the layout. Each label is measured once per language, 19 x 39 = 741 short words, when the Layout tab first opens, on another thread, and kept while the app runs. While dragging it's only 741 comparisons a step. The web app has no second thread, so there it measures a few words a frame.
 - **To measure before it's called done:** the time for the 741 words, cold and warm, on this PC; the limit is no frame over 16 ms. Finding fonts for Georgian, Hindi and others is likely the slow part, not the measuring.
 - **A missing font** (a computer with none for Georgian): that language is named as not checked, never as fine.
@@ -285,13 +285,13 @@ Cam, 17:58Z: "Next to the fit all languages button can we have a drop down to sc
 
 - **The list:** `dropdown_icons`, beside Fit all languages, starting on the drawing's own language. Every language by its own name, in the order Drawing Settings has them. One with a cut label has the set's warning icon before its name.
 - **Picking one** draws the window's picture as that language prints: the labels, the built-in tolerances note, and words at their start side, which is the right in Arabic and Hebrew. The cells whose label is cut get a frame in the warning colour. What someone typed stays as typed.
-- **Document type stays English.** "Part drawing" and "Assembly" are saved as typed text by the templates, on #22084 too, so they print the same in every language. Making them follow the language would be a change to #22084, not to this window.
+- **Document type** changes too: "Part drawing" and "Assembly" from the built-in templates are translated words on #22084 already. Typed over, they stay as typed.
 - **Small words by the tabs:** "Preview: Suomi. The drawing stays in English."
 - **Going through them:** with the closed list focused, Up and Down go to the next language. The kit's lists don't do that by themselves, so the window does it. The mouse wheel over a closed list does nothing in the kit, and stays so: it would change the language by accident while the window is scrolled.
 - **A preview only.** It lives in the window and nowhere else. No command, no undo step, Apply stays as it was, and the drawing's language, the saved block and SolidCraft's own language are untouched. Closing the window, OK and Apply keep the drawing's language, and the window opens on it.
 - **Working while previewing:** moving, resizing, adding and locking go on as usual and show at once in that language. The Text tab always shows the drawing's own.
 - **Speed:** one pick lays out one language's 16 to 19 cells, the same work as one step of a drag, plus finding a font the first time a script is shown. Measured with the rest: under 16 ms warm; the first time for each script is reported by itself. While a font is still being looked for, the last picture stays.
-- **If #19012 lands before #22084:** the paper's labels exist in English only, so there's nothing to preview. The list, the warning row and Fit all languages aren't there at all, rather than greyed out. They come with the commit on #22084. If #22084 lands first, they're in #19012 from the start.
+- **Landing order** (dispatcher, 23 Dec): #27222 and #22084 first, then #19012, which takes both in. So the list, the warning row and Fit all languages are in #19012 from the start. Should #19012 land first after all, they aren't there at all, rather than greyed out, as the paper's labels exist in English only.
 
 ## 6. Speed
 - Pressing, following and drawing a drag uses only the draft: no command, no copy of the design, no redraw of the sheet. The sheet is drawn once, after OK.
@@ -355,7 +355,7 @@ Open the window on a block → Layout → drag a line each way, to its stop, and
 4. Every sheet.
 5. Own cells and labels.
 6. The Text tab's tools as kit buttons (written).
-7. The language list with its preview, and on #22084, after its merge: the label check in all languages and Fit all languages.
+7. Once #22084 is on main and merged in: the label check in all languages, Fit all languages, and the language list with its preview.
 
 Then the app check on the shared app of #19012 and #27222, with section 7 as its list, and the 0.69.2 and 0.70.0 opening check.
 The build waits its turn: nothing here goes ahead of #36458, #18875 or #32741.

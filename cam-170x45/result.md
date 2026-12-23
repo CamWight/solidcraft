@@ -11,7 +11,7 @@ The date's grey format isn't in main's app yet: it is the app's own letters at t
 | 3. Date with its format | **Fits** in all four formats. Up and down it just fits: the row needs 9.9 of its 10 mm |
 | 4. Tolerances note at 2.5 mm letters | Part note fits in 17 languages, English among them. Assembly note in 15, English not among them |
 | 4. The same with #22084's held code | **Fits in all 39**, at 2.2 to 2.4 mm where it's too long |
-| 4. Document type | **Part drawing and Assembly fit** |
+| 4. Document type | **English fits.** #22084 translates both words: in 28 of 39 languages both fit, in 11 one is cut, see below |
 | 5. The app's own rule (`TitleBlock::validate`) | **Passes**, on A4 and A3 |
 | 5. A4 portrait | **Fits:** 170 of the 190 mm inside the border |
 
@@ -55,3 +55,22 @@ The letters are worked out by the held code's own rule from the app's line break
 | Scale, Lang., Sheet, Dimensions in | 1:1000, zh-TW, 100/120, mm [in] | none tried |
 
 What doesn't fit on one line is cut with "...".
+
+## Document type in the 39 languages
+
+#22084 prints "Part drawing" and "Assembly" from the built-in templates in the drawing's language. The cell has 27.5 mm for them. Too wide, so cut:
+
+| Language | Word | Over by, mm |
+|---|---|---|
+| Italian | Disegno di particolare | 7.7 |
+| Indonesian | Gambar komponen | 3.6 |
+| Dutch | Onderdeeltekening | 3.2 |
+| Bulgarian | Чертеж на детайл | 3.1 |
+| Malay | Lukisan komponen | 3.0 |
+| Ukrainian | Креслення деталі | 2.4 |
+| Georgian | დეტალის ნახაზი | 2.2 |
+| Portuguese, both | Desenho de peça | 1.0 |
+| Latvian | Detaļas rasējums | 0.6 |
+| Swedish | Sammanställning (assembly) | 0.4 |
+
+Two ways: shorter words in these languages, for example only "part" (Particolare, Onderdeel, Peça), as the label already says that it's a document type; or 8 mm more for the cell, from Reference, which would then have 62 instead of 70.
