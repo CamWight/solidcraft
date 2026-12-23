@@ -14,7 +14,10 @@ const TIP: f64 = 2.0;
 /// `height` still does (0: not squeezed). A loop with an arc in it, which no letter has, stays as it is.
 #[must_use]
 pub fn thickened(loops: &[Loop2], by: f64, height: f64) -> Vec<Loop2> {
-    let outside = loops.iter().map(|l| l.signed_area()).sum::<f64>();
+    let outside = loops
+        .iter()
+        .map(super::profile::Loop2Geom::signed_area)
+        .sum::<f64>();
     let out = if outside < 0.0 { -by } else { by };
     let grown = height + 2.0 * by;
     let squeeze = |p: Vec2| {
@@ -25,6 +28,12 @@ pub fn thickened(loops: &[Loop2], by: f64, height: f64) -> Vec<Loop2> {
         }
     };
     loops.iter().map(|l| moved(l, out, squeeze)).collect()
+}
+
+/// Point `i` of the closed run `points`, counted round and round.
+fn round(points: &[Vec2], i: usize) -> Vec2 {
+    let at = i.checked_rem(points.len()).and_then(|i| points.get(i));
+    at.copied().unwrap_or(Vec2::ZERO)
 }
 
 /// `l` with each control point moved `out` to the right of the way round, then put through `then`.
@@ -39,12 +48,13 @@ fn moved(l: &Loop2, out: f64, then: impl Fn(Vec2) -> Vec2) -> Loop2 {
             Seg2::Arc { .. } => return l.clone(),
         }
     }
-    let count = points.len();
-    let to: Vec<Vec2> = (0..count)
-        .map(|i| then(points[i] + shift(&points, i, out)))
+    let to: Vec<Vec2> = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| then(*p + shift(&points, i, out)))
         .collect();
     // A piece ends where the next one starts, and the last where the first does.
-    let at = |i: usize| to[i % count];
+    let at = |i: usize| round(&to, i);
     let mut next = 0;
     let mut take = |used: usize| {
         next += used;
@@ -95,15 +105,15 @@ fn moved(l: &Loop2, out: f64, then: impl Fn(Vec2) -> Vec2) -> Loop2 {
 /// to their right. On the inside of a corner, no farther than the shorter of the two sides allows.
 fn shift(points: &[Vec2], i: usize, out: f64) -> Vec2 {
     let count = points.len();
-    let here = points[i];
-    let apart = |j: &usize| points[*j % count].dist(here) > 0.0;
+    let here = round(points, i);
+    let apart = |j: &usize| round(points, *j).dist(here) > 0.0;
     let (Some(before), Some(after)) = (
         (1..count).map(|k| i + count - k).find(apart),
         (1..count).map(|k| i + k).find(apart),
     ) else {
         return Vec2::ZERO;
     };
-    let (back, on) = (here - points[before % count], points[after % count] - here);
+    let (back, on) = (here - round(points, before), round(points, after) - here);
     let (back_len, on_len) = (back.len(), on.len());
     let (u, v) = (back * (1.0 / back_len), on * (1.0 / on_len));
     let (along, across) = (1.0 + u.dot(v), u.x * v.y - u.y * v.x);

@@ -2,7 +2,7 @@
   "en": {
     "ui.drawing_dimension_window.text_beyond_left": "Beyond left end",
     "ui.drawing_dimension_window.text_beyond_right": "Beyond right end",
-    "ui.drawing_dimension_window.text_centred": "Centred",
+    "ui.drawing_dimension_window.text_centred": "Centered",
     "ui.drawing_dimension_window.text_dragged": "Where dragged",
     "ui.drawing_dimension_window.text_line": "Text line",
     "ui.drawing_dimension_window.text_line_above": "Above the line",
@@ -11,6 +11,9 @@
     "ui.drawing_dimension_window.text_near_left": "Near left end",
     "ui.drawing_dimension_window.text_near_right": "Near right end",
     "ui.drawing_dimension_window.text_position": "Text position"
+  },
+  "en-GB": {
+    "ui.drawing_dimension_window.text_centred": "Centred"
   },
   "ar": {
     "ui.drawing_dimension_window.text_beyond_left": "بعد الطرف الأيسر",

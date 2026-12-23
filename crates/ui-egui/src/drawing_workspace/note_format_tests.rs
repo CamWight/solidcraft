@@ -287,3 +287,13 @@ fn typing_is_undone_a_word_at_a_time() {
     assert_eq!(s.text, "");
     assert!(!s.undo(false));
 }
+
+/// A selection of only a line's end has the style there, not a mixed one.
+#[test]
+fn a_selected_line_end_has_the_style_there() {
+    let mut s = plain("ab\ncd");
+    s.selection = 0..2;
+    s.set_size(Some(5.0));
+    s.selection = 2..3;
+    assert_eq!(s.size(), Some(Some(5.0)));
+}

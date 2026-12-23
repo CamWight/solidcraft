@@ -17,8 +17,8 @@
     "ui.drawing_note.format.sub": "Subscript",
     "ui.drawing_note.format.size": "Text height",
     "ui.drawing_note.format.mixed": "Mixed",
-    "ui.drawing_note.format.colour": "Colour",
-    "ui.drawing_note.format.colour_default": "Default colour",
+    "ui.drawing_note.format.colour": "Color",
+    "ui.drawing_note.format.colour_default": "Default color",
     "ui.drawing_note.format.size_default": "Default height",
     "ui.drawing_note.format.symbols": "Insert a symbol",
     "ui.drawing_note.format.list_none": "No list",
@@ -52,6 +52,10 @@
     "ui.drawing_note.format.field.sheet.number": "Sheet number",
     "ui.drawing_note.format.field.sheet.count": "Sheet count",
     "ui.drawing_note.format.field.sheet.scale": "Scale"
+  },
+  "en-GB": {
+    "ui.drawing_note.format.colour": "Colour",
+    "ui.drawing_note.format.colour_default": "Default colour"
   },
   "ar": {
     "ui.drawing_note.format.bold_mark": "B",

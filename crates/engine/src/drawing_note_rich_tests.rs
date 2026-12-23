@@ -194,7 +194,8 @@ fn a_bold_run_is_drawn_whatever_the_font_has() {
 #[test]
 fn a_run_no_font_can_set_draws_nothing_and_says_why() {
     let n = note([100.0, 80.0], None, None, None);
-    let rich = one_paragraph(vec![("Steel ", RunStyle::default()), ("sto\u{e000}ck", RunStyle { underline: true, ..RunStyle::default() })]);
+    // U+FFFF, a noncharacter no font maps: an installed font may have a glyph of its own for U+E000.
+    let rich = one_paragraph(vec![("Steel ", RunStyle::default()), ("sto\u{ffff}ck", RunStyle { underline: true, ..RunStyle::default() })]);
     let on = note_group_rich(&n, &rich, &[Vec2::new(40.0, 40.0)], LINE_MM, EndStyle::default(), &fonts());
     let why = on.why.expect("a reason");
     assert!(why.contains("sto") && why.contains("no glyph"), "{why}");
