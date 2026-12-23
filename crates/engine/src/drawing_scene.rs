@@ -2889,8 +2889,9 @@ fn draw_dimensions<'a>(
 
 /// Dimension `id` of `d`, read `now` in `doc`, as a sheet draws it, with the last place it has to
 /// [`remember`]: a lost one as it was last seen ([`solidcraft_doc::Document::last_reading`]). One lost
-/// before anything kept its place has its last number alone, drawn where its text was put by hand.
-fn as_last_seen(
+/// before anything kept its place has its last number alone, drawn where its text was put by hand. The one
+/// reading the sheet, inspect's layout and a drag lay it out from.
+pub(crate) fn as_last_seen(
     s: &Session,
     doc: &solidcraft_doc::Document,
     d: &Drawing,

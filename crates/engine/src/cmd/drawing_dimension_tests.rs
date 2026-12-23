@@ -5385,7 +5385,8 @@ fn detail_linear_dimension_needs_both_corners_in_the_region() {
 }
 
 /// A dimension that isn't drawn has no layout, and says why where its status doesn't, in the words the
-/// sheet uses. Lost (its edge filleted away): no layout, and nothing more than its status. Its view
+/// sheet uses. Lost (its edge filleted away) with no place it was ever seen at, as in a file saved before
+/// places were kept: no layout, and nothing more than its status. Its view
 /// drawing nothing (its only part, Block, hidden, as a file can hold it: a placeholder) or in a shaded
 /// style with lines (which the sheet can't draw yet): "its view isn't drawn", as `drawing.scene` says.
 /// Its view drawing an exploded view (set after the add, as a file can hold it) is no longer one of
@@ -5395,6 +5396,7 @@ fn detail_linear_dimension_needs_both_corners_in_the_region() {
 fn a_dimension_not_drawn_has_no_layout_and_says_why() {
     let (mut s, drawing, dimension) = read_once();
     lose_the_edge(&mut s);
+    s.dimension_values = Default::default();
     run(&mut s, "drawing.open", json!({"drawing": ids::encode(drawing)}));
     let lost = inspect_of(&mut s, dimension);
     assert_eq!(lost["status"], json!("lost"), "{lost}");
@@ -5450,8 +5452,8 @@ fn a_dimension_not_drawn_has_no_layout_and_says_why() {
 }
 
 /// Add and repair answer with the layout inspect gives. The top front edge's length, added, answers
-/// what inspect then answers, layout and all. Lost to a fillet of 5, it has none. Repaired to the
-/// fillet's front edge, it has its layout again: that edge is at z 25, so at y 150 + 25 - 15 = 160 on
+/// what inspect then answers, layout and all. Lost to a fillet of 5, its line is where it was, with no
+/// arrows. Repaired to the fillet's front edge, that edge is at z 25, so at y 150 + 25 - 15 = 160 on
 /// the sheet (the box's outline is still 0 to 30 high, its middle at z 15), and its line 10 above it
 /// at 170, from x 160 to 240, the arrows pointing out; inspect then gives the same layout.
 #[test]
@@ -5465,7 +5467,8 @@ fn add_and_repair_answer_with_the_layout_inspect_gives() {
     lose_the_edge(&mut s);
     run(&mut s, "drawing.open", drawing);
     let lost = run(&mut s, INSPECT, json!({"dimension": added["dimension"]}));
-    assert!(lost["status"] == "lost" && lost.get("layout").is_none(), "{lost}");
+    assert_eq!((&lost["status"], &lost["layout"]["dimension_lines"]), (&json!("lost"), &added["layout"]["dimension_lines"]), "{lost}");
+    assert!(layout_arrows(&lost).is_empty() && lost.get("value").is_none() && lost.get("text").is_none(), "{lost}");
     let front = json!({"edge": {"body": "Box", "index": edge_index(&s, [0.0, 0.0, 25.0], [80.0, 0.0, 25.0])}});
     let repaired = run(&mut s, REPAIR, json!({"dimension": added["dimension"], "slot": "edge", "pick": front}));
     reads(&repaired, 80.0, "80.00");
@@ -5936,7 +5939,7 @@ fn a_drag_lands_where_an_exploded_view_draws_it() {
 /// undo steps are as they were: a chain's text (each sits on its member); a line between the side faces'
 /// ends (no offset draws it there); a drag with the fields it sets, or two drags; a point that puts the
 /// text or the line off the paper; a dimension whose view the sheet can't draw (shaded with lines); and
-/// one that lost its edge.
+/// one that lost its edge and was never seen anywhere.
 #[test]
 fn a_drag_that_cant_place_is_refused_and_changes_nothing() {
     let (mut s, view) = front_view();
@@ -5976,6 +5979,7 @@ fn a_drag_that_cant_place_is_refused_and_changes_nothing() {
 
     let (mut s, drawing, dimension) = read_once();
     lose_the_edge(&mut s);
+    s.dimension_values = Default::default();
     run(&mut s, "drawing.open", json!({"drawing": ids::encode(drawing)}));
     let lost = json!(ids::encode(dimension));
     refuses(&mut s, &[(&lost, json!({"line_through_mm": [200, 190]}), "what it measures has no place to draw on its view")]);
@@ -5984,20 +5988,29 @@ fn a_drag_that_cant_place_is_refused_and_changes_nothing() {
 /// A dimension made ready to drag and laid out a way off is, byte for byte, what is drawn for it alone
 /// on its sheet once `drawing.object.move` moves it that way: a length, a hole's diameter, an angle,
 /// the distance between the box's side faces, a length on the view turned 30° and a horizontal length
-/// on a broken view. Making it ready and laying it out change nothing: the drawing, its undo steps and
-/// the session's revision stay as they were.
+/// on a broken view. So is one that has lost an end or its edge, in the lines of what is lost (#36966).
+/// Making it ready and laying it out change nothing: the drawing, its undo steps and the session's revision
+/// stay as they were.
 #[test]
 fn a_dragged_dimensions_scene_is_its_scene_after_the_move() {
     fn alone(s: &Session, id: u64) -> Value {
         let d = s.drawing("test").unwrap().clone();
         let dimension = d.dimension(id).unwrap();
         let mut sessions = crate::drawing_view::ViewSessions::new(s);
-        let read = sessions.read_on(&d, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions).unwrap();
+        let read = sessions
+            .read_on(&d, &[(id, dimension.view)], |doc, model, d, ids| {
+                Ok(doc.resolve_dimensions(model, d, ids)?.into_iter().map(|now| as_last_seen(s, doc, d, id, now).0).collect())
+            })
+            .unwrap();
         let (.., scene) = alone_on_sheet(s, &d, dimension, &read[0]).unwrap_or_else(|why| panic!("{why:?}"));
         serde_json::to_value(scene).unwrap()
     }
     fn dragged_and_moved(s: &mut Session, view: u64, kind: Value, by: Vec2, what: &str) {
-        let id = ids::decode(add(s, view, kind)["dimension"].as_str().unwrap()).unwrap();
+        let added = add(s, view, kind);
+        shown_and_moved(s, &added, by, what);
+    }
+    fn shown_and_moved(s: &mut Session, added: &Value, by: Vec2, what: &str) -> Value {
+        let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
         let before = (s.drawing("test").unwrap().to_json().unwrap(), s.undo.len(), s.revision);
         let drag = DimensionDrag::new(s, id).unwrap_or_else(|e| panic!("{what}: {e}"));
         let shown = serde_json::to_value(drag.scene(by).unwrap_or_else(|e| panic!("{what}: {e}"))).unwrap();
@@ -6006,6 +6019,7 @@ fn a_dragged_dimensions_scene_is_its_scene_after_the_move() {
         let reply = run(s, "drawing.object.move", json!({"objects": [ids::encode(id)], "by_mm": [by.x, by.y]}));
         assert!(reply.get("not_moved").is_none(), "{what}: {reply}");
         assert_eq!(shown, alone(s, id), "{what}: the drag shows what the move draws");
+        shown
     }
     let (mut s, view) = holed_front_view();
     let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 6.0)});
@@ -6023,6 +6037,185 @@ fn a_dragged_dimensions_scene_is_its_scene_after_the_move() {
     run(&mut s, "drawing.view.break", breaks);
     let across = json!({"linear": {"a": [0, 0, 30], "b": [80, 0, 30], "direction": "horizontal"}});
     dragged_and_moved(&mut s, view, across, Vec2::new(6.0, 9.0), "on a broken view");
+
+    let (mut s, view) = front_view();
+    let kinds = [
+        json!({"length": {"edge": [40, 0, 30]}}),
+        json!({"linear": {"a": [0, 0, 30], "b": [80, 0, 0], "direction": "horizontal"}}),
+        json!({"angle": {"a": [40, 0, 30], "b": [0, 0, 15]}}),
+        json!({"chain": {"points": [[0, 0, 30], [80, 0, 0]], "direction": "horizontal"}}),
+    ];
+    let added = kinds.map(|kind| add(&mut s, view, kind));
+    chamfer_the_top(&mut s);
+    for added in &added {
+        let what = format!("lost {}", added["record"]["kind"]);
+        let shown = shown_and_moved(&mut s, added, Vec2::new(7.0, 9.0), &what);
+        assert!(shown["groups"].as_array().unwrap().iter().any(|group| group["kind"] == "lost"), "{what}: {shown}");
+    }
+}
+
+/// Chamfers [`front_view`]'s top front edge away, and both its corners: the front face then ends 25 high,
+/// at y 160 on the sheet.
+fn chamfer_the_top(s: &mut Session) {
+    in_the_model(s, "solid.chamfer", json!({"body": "Box", "edges": [[40, 0, 30]], "distance": 5}));
+}
+
+/// #36966: a lost dimension's ends are where the sheet draws them, the lost one where it was last seen, and
+/// dropping it on a line of the view puts the dimension back in one undo step: it reads again, with its
+/// number format, text and place as they were. So for each kind whose end a chamfer takes. An undo loses it
+/// again at the same place.
+#[test]
+fn a_lost_dimension_is_put_back_by_dropping_its_end_on_its_view() {
+    let set = |kind: &str| json!({kind: {"origin": [0, 0, 30], "targets": [[80, 0, 0]], "direction": "horizontal"}});
+    // Near the top of the front face's left edge, and on its top edge.
+    let (side, top) = (Vec2::new(160.0, 157.0), Vec2::new(200.0, 160.0));
+    let cases = [
+        (json!({"linear": {"a": [0, 0, 30], "b": [80, 0, 0], "direction": "horizontal"}}), json!("a"), side),
+        (json!({"length": {"edge": [40, 0, 30]}}), json!("edge"), top),
+        (json!({"angle": {"a": [40, 0, 30], "b": [0, 0, 15]}}), json!("a"), top),
+        (json!({"chain": {"points": [[0, 0, 30], [80, 0, 0]], "direction": "horizontal"}}), json!(0), side),
+        (set("baseline"), json!("origin"), side),
+        (set("ordinate"), json!("origin"), side),
+    ];
+    for (kind, slot, onto) in cases {
+        let (mut s, view) = front_view();
+        let id = add(&mut s, view, kind.clone())["dimension"].clone();
+        edit(&mut s, &id, json!({"decimals": 3}));
+        let was = run(&mut s, INSPECT, json!({"dimension": id}));
+        chamfer_the_top(&mut s);
+        let lost = run(&mut s, INSPECT, json!({"dimension": id}));
+        assert_eq!(lost["status"], "lost", "{kind}: {lost}");
+        assert!(lost.get("value").is_none() && lost.get("text").is_none() && layout_arrows(&lost).is_empty(), "{kind}: {lost}");
+        // Each where it was, but for the left edge an angle still finds, whose middle is lower now.
+        let want: Vec<(Value, [f64; 2])> = grip_places(&was)
+            .into_iter()
+            .map(|(at_slot, at)| match kind.as_object().unwrap().keys().next().unwrap().as_str() {
+                "length" => (json!("edge"), [at.x, at.y]),
+                "angle" if at_slot == "b" => (at_slot, [160.0, 147.5]),
+                _ => (at_slot, [at.x, at.y]),
+            })
+            .collect();
+        assert_ends(&lost, &want);
+        assert!(want.iter().any(|(of, _)| *of == slot), "{kind}: its lost end is one of them");
+
+        let (before, steps) = (s.drawing("test").unwrap().to_json().unwrap(), s.undo.len());
+        let pick = dropped(&mut s, &id, slot.clone(), onto).unwrap_or_else(|why| panic!("{kind}: {why:?}")).pick;
+        assert_eq!((s.drawing("test").unwrap().to_json().unwrap(), s.undo.len()), (before.clone(), steps), "{kind}: held over it");
+        let back = run(&mut s, ATTACH, json!({"dimension": id, "slot": slot, "pick": pick}));
+        assert_eq!((&back["status"], &back["text"], s.undo.len()), (&json!("ok"), &was["text"], steps + 1), "{kind}: {back}");
+        assert!((back["value"].as_f64().unwrap() - was["value"].as_f64().unwrap()).abs() < 1e-9, "{kind}: {back}");
+        let mut settings = lost["record"].clone();
+        assert_ne!(settings["kind"], back["record"]["kind"], "{kind}");
+        settings["kind"] = back["record"]["kind"].clone();
+        assert_eq!(settings, back["record"], "{kind}: only what it measures changed");
+        assert!(numbers_of(&sheet_now(&s), &back, "lost").is_empty(), "{kind}: nothing drawn as lost");
+
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "{kind}: undone");
+        assert_ends(&run(&mut s, INSPECT, json!({"dimension": id})), &want);
+    }
+}
+
+/// #36966: a dimension with both ends lost is put back one end at a time: still lost after the first, with
+/// that end where it was dropped and the other where it was last seen, also in the file opened again. A line
+/// of another view is refused.
+#[test]
+fn both_lost_ends_are_put_back_one_at_a_time() {
+    let (mut s, view) = front_view();
+    let drawing = s.drawing("test").unwrap().id;
+    let id = add(&mut s, view, json!({"linear": {"a": [0, 0, 30], "b": [80, 0, 30], "direction": "horizontal"}}))["dimension"].clone();
+    chamfer_the_top(&mut s);
+    let inspect = |s: &mut Session| run(s, INSPECT, json!({"dimension": id}));
+    assert_ends(&inspect(&mut s), &[(json!("a"), [160.0, 165.0]), (json!("b"), [240.0, 165.0])]);
+
+    let first = dropped(&mut s, &id, json!("a"), Vec2::new(160.0, 157.0)).unwrap().pick;
+    let half = run(&mut s, ATTACH, json!({"dimension": id, "slot": "a", "pick": first}));
+    let half_way = [(json!("a"), [160.0, 160.0]), (json!("b"), [240.0, 165.0])];
+    assert_eq!(half["status"], "lost", "{half}");
+    assert_ends(&half, &half_way);
+    let mut opened = reopened(&mut s, drawing, "half-put-back.solidcraft");
+    assert_ends(&inspect(&mut opened), &half_way);
+
+    for s in [&mut s, &mut opened] {
+        let second = dropped(s, &id, json!("b"), Vec2::new(240.0, 157.0)).unwrap().pick;
+        reads(&run(s, ATTACH, json!({"dimension": id, "slot": "b", "pick": second})), 80.0, "80.00");
+    }
+    run(&mut s, "edit.undo", json!({}));
+    assert_ends(&inspect(&mut s), &half_way);
+
+    let side = run(&mut s, "drawing.view.projected", json!({"parent": ids::encode(view), "side": "right"}))["view"].clone();
+    let centre = s.drawing("test").unwrap().view_centre(ids::decode(side.as_str().unwrap()).unwrap()).unwrap();
+    // The bottom of the view beside it: the box is 30 high.
+    let refused = dropped(&mut s, &id, json!("b"), centre - Vec2::new(5.0, 15.0));
+    assert!(refused.is_err(), "another view's line: {refused:?}");
+}
+
+/// #36966: the end a lost dimension still finds goes with the model, and only the lost one stays where it
+/// was seen: the box made 100 long carries the right corner to x 250, about the view's middle, while the
+/// number struck out stays what it last read. The file opened again says the same.
+#[test]
+fn a_lost_dimensions_found_end_goes_with_the_model() {
+    let mut s = Session::default();
+    let block = run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}))["feature"].clone();
+    let (mut s, view) = drawn_from_the_front(s);
+    let drawing = s.drawing("test").unwrap().id;
+    let added = add(&mut s, view, json!({"linear": {"a": [0, 0, 30], "b": [80, 0, 0], "direction": "horizontal"}}));
+    chamfer_the_top(&mut s);
+    in_the_model(&mut s, "timeline.edit", json!({"feature": block, "set": {"length": 100}}));
+    let mut opened = reopened(&mut s, drawing, "found-end.solidcraft");
+    for s in [&mut s, &mut opened] {
+        let lost = run(s, INSPECT, json!({"dimension": added["dimension"]}));
+        assert_eq!(lost["status"], "lost", "{lost}");
+        assert_ends(&lost, &[(json!("a"), [150.0, 165.0]), (json!("b"), [250.0, 135.0])]);
+        let struck: BTreeSet<String> = numbers_of(&sheet_now(s), &added, "lost").into_iter().map(|(text, _)| text).collect();
+        assert_eq!(struck, BTreeSet::from(["80.00", "LOST"].map(String::from)));
+    }
+}
+
+/// #36966: a chain that lost its third point, a hole's centre, still lists every end and the arrows of the
+/// span it finds, none at what is lost; the lost end dropped on another hole's rim measures to that hole. A
+/// deleted hole's diameter, its one end where its arrow met the rim, goes onto the other hole the same way.
+#[test]
+fn a_lost_hole_is_put_back_onto_another_hole() {
+    let (mut s, view) = front_view();
+    for x in [10, 40, 60] {
+        let cut =
+            json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": format!("H{x}")});
+        in_the_model(&mut s, "solid.cylinder", cut);
+    }
+    let rim = |s: &Session, x: f64| json!({"body": "Box", "index": round_index(s, [x, 0.0, 15.0], 3.0)});
+    let points = json!([[0, 0, 0], {"centre": rim(&s, 10.0)}, {"centre": rim(&s, 40.0)}, [80, 0, 0]]);
+    let chain = add(&mut s, view, json!({"chain": {"points": points, "direction": "horizontal"}}));
+    let edge = rim(&s, 40.0);
+    let round = add(&mut s, view, json!({"radial": {"edge": edge}}));
+    in_the_model(&mut s, "timeline.delete", json!({"feature": "H40"}));
+
+    let inspect = |s: &mut Session, added: &Value| run(s, INSPECT, json!({"dimension": added["dimension"]}));
+    let lost = inspect(&mut s, &chain);
+    let ends: Vec<_> = grip_places(&chain).into_iter().map(|(slot, at)| (slot, [at.x, at.y])).collect();
+    assert_ends(&lost, &ends);
+    let tips = |reply: &Value| layout_arrows(reply).into_iter().map(|(tip, _)| tip).collect::<Vec<_>>();
+    assert!(same_points(&tips(&lost), &tips(&chain)[..2], 1e-9), "only the first span's: {lost}");
+    let gone = inspect(&mut s, &round);
+    let ends: Vec<_> = grip_places(&round).into_iter().map(|(slot, at)| (slot, [at.x, at.y])).collect();
+    assert_eq!((gone["status"].as_str(), ends.len()), (Some("lost"), 1), "{gone}");
+    assert_ends(&gone, &ends);
+
+    let onto = Vec2::new(223.0, 150.0);
+    for (added, slot, text) in [
+        (
+            &chain,
+            json!(2),
+            "10.00
+50.00
+20.00",
+        ),
+        (&round, json!("edge"), round["text"].as_str().unwrap()),
+    ] {
+        let pick = dropped(&mut s, &added["dimension"], slot.clone(), onto).unwrap_or_else(|why| panic!("{slot}: {why:?}")).pick;
+        let back = run(&mut s, ATTACH, json!({"dimension": added["dimension"], "slot": slot, "pick": pick}));
+        assert_eq!((back["status"].as_str(), back["text"].as_str()), (Some("ok"), Some(text)), "{slot}: {back}");
+    }
 }
 
 /// A drag reads its dimension once and sets its text once, when it is made ready; laid out again and

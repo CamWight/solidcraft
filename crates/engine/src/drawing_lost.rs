@@ -277,16 +277,9 @@ impl DimensionValues {
         seen.push((kind.clone(), last));
     }
 
-    /// Dimension `id` of `drawing` was read as `resolved` has it ([`DimensionValues::saw`]).
-    pub(crate) fn saw_now(&mut self, doc: &Document, drawing: &Drawing, id: u64, resolved: &Resolved) {
-        let Some(record) = drawing.dimension(id) else { return };
-        let last = self.last_read(doc, drawing, record, resolved).map_or_else(|| LastSeen::of(resolved).map(Arc::new), |(_, last)| last);
-        self.saw((drawing.id, id), &record.kind, last);
-    }
-
     /// `record` of `drawing`, one of `doc`'s, read `now`, as it was last seen when it is lost and has been
-    /// ([`Document::last_reading`]), with the place to keep of it: a set some of which is still found is
-    /// kept where that is now. One a set had measuring other points is no place of what it measures.
+    /// ([`Document::last_reading`]), with the place to keep of it: what is still found of it is kept where
+    /// that is now. One a set had measuring other points is no place of what it measures.
     pub(crate) fn last_read(
         &self,
         doc: &Document,
@@ -299,7 +292,8 @@ impl DimensionValues {
         }
         let (kind, last) = self.last_seen(drawing, record)?;
         let read = doc.last_reading(drawing, record, now, (kind, &last));
-        let keep = if !read.stands.is_empty() { LastSeen::of(&read).map(Arc::new) } else { (kind.points() == record.kind.points()).then_some(last) };
+        let as_read = !read.stands.is_empty() || record.kind.points().is_empty();
+        let keep = if as_read { LastSeen::of(&read).map(Arc::new) } else { (kind.points() == record.kind.points()).then_some(last) };
         Some((read, keep))
     }
 

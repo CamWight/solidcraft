@@ -4192,6 +4192,7 @@ fn a_perforated_plate_sheet_fits_all_its_diameter_dimensions() {
                 reach: [Vec::new(), Vec::new()],
                 lost_ends: Vec::new(),
                 still: Vec::new(),
+                placed: Vec::new(),
                 stands: Vec::new(),
             };
             let paper = crate::drawing_dimension_paper::paper_group(

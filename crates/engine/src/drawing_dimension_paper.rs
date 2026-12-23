@@ -349,6 +349,8 @@ pub struct Layout {
     pub arrows: Vec<(Vec2, Vec2)>,
     /// The end each of a dimension's `arrows` is at, in their order. Empty for a note's.
     pub arrow_ends: Vec<LineEnd>,
+    /// Whether each of a dimension's `arrows` is where a lost one's pointed: nothing is drawn there.
+    pub lost_arrows: Vec<bool>,
     /// Each set text's box: its lines' height and measured width, as the arrows fit by, its corners
     /// in reading order: start and end on the line's side, then end and start on the far side. A
     /// text that isn't set has none.
@@ -371,8 +373,6 @@ struct Drawn {
     lines: Vec<(bool, Vec<Vec2>)>,
     /// Each one's tip and the unit direction it points in.
     arrows: Vec<(Vec2, Vec2)>,
-    /// Whether each of `arrows` is lost.
-    lost_arrows: Vec<bool>,
     texts: Vec<(bool, Item)>,
     fonts: Vec<Font>,
     why: Option<String>,
@@ -444,7 +444,7 @@ impl Drawn {
         let turn = self.turn;
         let ends = if swapped { [LineEnd::Second, LineEnd::First] } else { [LineEnd::First, LineEnd::Second] };
         self.laid.arrow_ends.extend(arrows.iter().zip(ends).map(|(_, end)| end));
-        self.lost_arrows.extend(arrows.iter().map(|_| self.lost));
+        self.laid.lost_arrows.extend(arrows.iter().map(|_| self.lost));
         self.arrows.extend(arrows.into_iter().map(|(tip, dir)| (turn.on(tip), turn.on(dir))));
     }
 }
@@ -598,10 +598,10 @@ pub(crate) fn laid_out(
         (Some(_), Some(at)) => vec![at],
         (Some(_), None) => lost_ends(dimension, resolved, &on, &drawn.arrows, turn),
     };
-    let Drawn { turn, mut lines, arrows, lost_arrows, texts, fonts, why, pending, mut laid, frames, strikes, .. } = drawn;
+    let Drawn { turn, mut lines, arrows, texts, fonts, why, pending, mut laid, frames, strikes, .. } = drawn;
     laid.arrows.clone_from(&arrows);
     let mut marks = Vec::new();
-    for (((tip, dir), end), lost) in arrows.iter().zip(&laid.arrow_ends).zip(lost_arrows) {
+    for (((tip, dir), end), &lost) in arrows.iter().zip(&laid.arrow_ends).zip(&laid.lost_arrows) {
         // A lost one's lines run to where its arrows' tips were, and end in nothing.
         let (mark, stop) = if lost { (Vec::new(), *tip) } else { terminator(end.of(ends), line_mm).place(*tip, *tip - *dir, line_mm).ok()? };
         let back = tip.dist(stop);
@@ -742,9 +742,10 @@ fn anchor_points(resolved: &Resolved, frame: &ViewFrame, turn: Turn, breaks: Opt
 /// Where each of `dimension`'s references is taken hold of to put it onto something else, by the slot
 /// `drawing.dimension.attach` names it by, centred on its view as `layout`, its layout there, is: the
 /// point an extension line starts from, the middle of an angle's line, and on a circle where its
-/// arrow points. A reference both ends come from (a cylinder's face) is listed at each. Only what attach
-/// can move: none on a centre annotation, for a dimension on a pitch circle or between centres, for a flat
-/// pattern dimension, or while an end has no place on the view.
+/// arrow points. A reference both ends come from (a cylinder's face) is listed at each, and so is a lost
+/// length's edge: with no edge, neither end is a corner of it. Only what attach can move: none on a centre
+/// annotation, for a dimension on a pitch circle or between centres, for a flat pattern dimension, or while
+/// an end has no place on the view.
 pub(crate) fn grip_ends(
     dimension: &Dimension,
     resolved: &Resolved,
@@ -758,6 +759,7 @@ pub(crate) fn grip_ends(
     let middle = |a: Vec2, b: Vec2| (a + b) * 0.5;
     let side = side_of(dimension.offset_mm);
     let ends: Vec<(SlotParam, Vec2)> = match (&dimension.kind, on.as_slice()) {
+        (DimensionKind::Length { .. }, &[a, b]) if resolved.status.is_lost() => vec![(SlotParam::Edge, a), (SlotParam::Edge, b)],
         (DimensionKind::Linear { .. } | DimensionKind::Length { .. }, &[a, b]) => vec![(SlotParam::A, a), (SlotParam::B, b)],
         (DimensionKind::Angle { .. }, &[a0, a1, b0, b1]) => vec![(SlotParam::A, middle(a0, a1)), (SlotParam::B, middle(b0, b1))],
         (DimensionKind::Cone { .. }, &[a0, a1, b0, b1]) => vec![(SlotParam::Face, middle(a0, a1)), (SlotParam::Face, middle(b0, b1))],
@@ -769,10 +771,15 @@ pub(crate) fn grip_ends(
         (DimensionKind::Silhouettes { direction, .. } | DimensionKind::Faces { direction, .. }, &[a0, a1, b0, b1]) => {
             across_ends([a0, a1], [b0, b1], *direction, side).map_or_else(Vec::new, |(p, q, _)| vec![(SlotParam::A, p), (SlotParam::B, q)])
         }
-        (DimensionKind::Chain { points, .. }, on) => numbered(points, on).collect(),
-        (DimensionKind::Baseline { origin, targets, .. } | DimensionKind::Ordinate { origin, targets, .. }, [first, rest @ ..]) => {
-            let origin = on_model(origin).then_some((SlotParam::Origin, *first));
-            origin.into_iter().chain(numbered(targets, rest)).collect()
+        (DimensionKind::Chain { .. } | DimensionKind::Baseline { .. } | DimensionKind::Ordinate { .. }, on) => {
+            // A set's points are its origin and then its targets.
+            let (points, first) = (dimension.kind.points(), usize::from(dimension.kind.set().is_some()));
+            let slot = |k: usize| k.checked_sub(first).map_or(SlotParam::Origin, SlotParam::Point);
+            let at = |(i, p): (usize, &Vec2)| {
+                let k = if resolved.placed.is_empty() { i } else { *resolved.placed.get(i)? };
+                points.get(k).filter(|point| on_model(point)).map(|_| (slot(k), *p))
+            };
+            on.iter().enumerate().filter_map(at).collect()
         }
         // The arrow is laid out on paper already, turned with its view.
         (DimensionKind::Radial { .. }, _) => return layout.arrows.first().map(|(tip, _)| (SlotParam::Edge, *tip)).into_iter().collect(),
@@ -787,12 +794,6 @@ pub(crate) fn grip_ends(
 /// Whether attach can put `point` somewhere else: it is on the model, not a centre annotation.
 fn on_model(point: &ModelPoint) -> bool {
     !matches!(point, ModelPoint::Centre(_))
-}
-
-/// The slots of a chain's points or a set's targets that attach can move, each where `on` has it.
-fn numbered<'a>(points: &'a [ModelPoint], on: &'a [Vec2]) -> impl Iterator<Item = (SlotParam, Vec2)> + 'a {
-    let places = points.iter().zip(on).enumerate();
-    places.filter(|(_, (point, _))| on_model(point)).map(|(k, (_, p))| (SlotParam::Point(k), *p))
 }
 
 /// Where a flat pattern dimension's extension lines start from: for an end on a bend line, the

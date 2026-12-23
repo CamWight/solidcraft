@@ -1210,13 +1210,15 @@ pub struct DimensionLayoutResult {
     pub extension_lines: Vec<Vec<[f64; 2]>>,
     /// Lines and arcs from arrow tip to arrow tip, with any run-on to a text outside.
     pub dimension_lines: Vec<Vec<[f64; 2]>>,
+    /// Those drawn: what is lost has none.
     pub arrows: Vec<ArrowResult>,
     /// Each set text's box, as the arrows fit by (its cap height and measured width): start and end on
     /// the line's side, then end and start on the far side, so it reads from its first corner to its
     /// second. A chain has one for each member, from its first point.
     pub text_boxes: Vec<[[f64; 2]; 4]>,
     /// What it measures, each reference where it is taken hold of: a corner, an angle's line at its
-    /// middle, a circle where the arrow points; one that both ends come from is listed at each. Only
+    /// middle, a circle where the arrow points; one that both ends come from is listed at each. One that is
+    /// lost is where it was last seen. Only
     /// what `drawing.dimension.attach` moves: no centre mark, centre line or pitch circle, and none for
     /// a dimension between centres or on a flat pattern.
     pub ends: Vec<GripEndResult>,

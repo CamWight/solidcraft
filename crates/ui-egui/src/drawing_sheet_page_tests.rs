@@ -6898,6 +6898,42 @@ fn dragging_an_end_grip_onto_a_corner_reattaches_in_one_undo_step() {
     }
 }
 
+/// A lost dimension selected shows a grip at each end where it was last seen, and dragging one onto an
+/// edge of its view puts it back (#36966): nothing runs while it is dragged, the release is one undo step and
+/// it reads again, and an undo loses it as it was. The plate's top edge, chamfered 10 down, was at y 185 and
+/// its front face now ends at y 180.
+#[test]
+fn a_lost_dimensions_grip_dropped_on_an_edge_puts_it_back_in_one_undo_step() {
+    let (mut h, id, _) = plate_dimension_selected();
+    let (_, was) = text_of(&mut h, id);
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().id;
+    h.app.run("select.clear", json!({})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.app.run("solid.chamfer", json!({"body": "Plate", "edges": [[50, 0, 20]], "distance": 10})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    h.app.session.selection = vec![Sel::Drawing { drawing, object: id }];
+    h.frames(3);
+    let (_, lost) = text_of(&mut h, id);
+    assert_eq!(lost["status"], "lost", "{lost}");
+    assert_eq!(crate::scenario::handles("dimension_end_").len(), 2, "a grip at each end");
+    assert!(crate::scenario::handles("dimension_arrow_").is_empty(), "and no arrowhead to change");
+
+    let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+    let (original, undo, revision) = (h.app.session.doc.to_json(), h.app.session.undo.len(), h.app.session.revision);
+    let to = egui::Pos2::from(on_screen(150.0, 180.0));
+    drag_in_frames(&mut h, from, to - from, 20);
+    h.frames(3);
+    assert_eq!((h.app.session.undo.len(), h.app.session.revision), (undo, revision), "nothing sent yet");
+    release(&mut h, to);
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+    let (_, back) = text_of(&mut h, id);
+    assert_eq!((&back["status"], &back["text"]), (&json!("ok"), &was["text"]), "{back}");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.app.session.doc.to_json(), original, "one undo puts it back as it was");
+    assert_eq!(text_of(&mut h, id).1["layout"], lost["layout"], "lost where it was");
+}
+
 /// A double-click on an arrowhead of the selected dimension opens that end's styles there (#32542). A
 /// pick changes that end alone, in one undo step; the one it has already changes nothing, and Esc closes
 /// the menu with nothing changed. The text's own editor doesn't open.

@@ -81,6 +81,7 @@ fn read(points: &[[f64; 2]], text: &str) -> Resolved {
         reach: [Vec::new(), Vec::new()],
         lost_ends: Vec::new(),
         still: Vec::new(),
+        placed: Vec::new(),
         stands: Vec::new(),
     }
 }
@@ -2573,6 +2574,37 @@ fn random_dimensions_list_their_ends_where_their_view_draws_them() {
             (got, _) => panic!("{points:?}: {got:?}"),
         }
     }
+}
+
+/// The ends of a lost chain or set one of whose points has no place are listed by their own numbers, not by
+/// the places there are, and a lost length's two ends are both its edge (#36966).
+#[test]
+fn a_lost_dimensions_ends_keep_the_slots_of_what_they_were() {
+    let points = [[0.0, 0.0], [30.0, 0.0], [50.0, 0.0]];
+    let slots = |kind: DimensionKind, points: &[[f64; 2]], placed: &[usize]| {
+        let lost = Resolved { status: Status::Lost("gone".into(), Vec::new()), placed: placed.to_vec(), ..read(points, "1") };
+        let ends = grip_ends(&dimension(kind, 10.0, TextPlace::Centred), &lost, &view_at("1:1"), 0.0, None, &Layout::default());
+        ends.into_iter().map(|(slot, _)| slot).collect::<Vec<_>>()
+    };
+    let (origin, targets, direction) = (corner(), vec![corner(); 3], LinearDirection::Horizontal);
+    let chain = DimensionKind::Chain { points: vec![corner(); 4], direction };
+    let sets = [
+        DimensionKind::Baseline { origin: origin.clone(), targets: targets.clone(), direction },
+        DimensionKind::Ordinate { origin, targets, direction },
+    ];
+    use SlotParam::{Edge, Origin, Point};
+    for (placed, in_chain, in_set) in [
+        (vec![0, 1, 3], [Point(0), Point(1), Point(3)], [Origin, Point(0), Point(2)]),
+        (vec![1, 2, 3], [Point(1), Point(2), Point(3)], [Point(0), Point(1), Point(2)]),
+        (Vec::new(), [Point(0), Point(1), Point(2)], [Origin, Point(0), Point(1)]),
+    ] {
+        assert_eq!(slots(chain.clone(), &points, &placed), in_chain, "{placed:?}");
+        for set in &sets {
+            assert_eq!(slots(set.clone(), &points, &placed), in_set, "{placed:?} of {set:?}");
+        }
+    }
+    assert!(slots(chain, &points, &[9, 7, 4]).is_empty(), "no such points");
+    assert_eq!(slots(length(direction), &points[..2], &[]), [Edge, Edge]);
 }
 
 /// A line inside a longer one along it leaves the longer one alone, whichever is drawn first: no

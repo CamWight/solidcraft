@@ -41,7 +41,7 @@ use crate::drawing_dimension_paper::{
     Drag, GAP_MM, LineRole, NotDragged, ORIGIN_TEXT, OnPaper, SET_STEP_MM, Text, TextDirection, Turn, dragged_with, grip_ends, half_of, laid_out,
     paper_group, point_on_paper, point_on_view, set_dimension_text,
 };
-use crate::drawing_scene::{NO_PLACE, ShapeNow, moved};
+use crate::drawing_scene::{NO_PLACE, ShapeNow, as_last_seen, moved};
 use crate::drawing_view::Room;
 use crate::params::bad;
 use crate::schema::drawing_dimension::{
@@ -194,7 +194,8 @@ pub static COMMANDS: &[CommandSpec] = &[
              now, in paper mm from the sheet's lower-left corner, its lines before an arrowhead stops one: {extension_lines, \
              dimension_lines: [[[x, y], ..]], arrows: [{tip, points: the unit direction, end: first or second}], text_boxes: [[4 corners]]: start and end \
              on the line's side, then end and start on the far side} (none when it isn't drawn; one the sheet leaves out for its \
-             limits, or on a view whose lines fail, still has one, and drawing.scene's drawn says; none while its text waits for a \
+             limits, or on a view whose lines fail, still has one, and drawing.scene's drawn says; a lost one's is where it was last \
+             seen, if it was, with no arrows for what is lost; none while its text waits for a \
              font, which is never waited for here), layout_why?: why it has no layout, or no box for its text, when status \
              doesn't say}. Read-only; no model is evaluated.",
         ),
@@ -1671,12 +1672,15 @@ fn drag_asked(set: &DimensionSet) -> Result<Option<Drag>> {
 
 /// Dimension `id` of a drawing made ready for a drag ([`Ready::at`]): read on the session its view
 /// draws from and placed through its view's frame, as inspect's layout and the sheet read and place
-/// it. What `drawing.dimension.add` and `.edit` drag by, and a [`DimensionDrag`] lays out from.
+/// it, a lost one as it was last seen ([`as_last_seen`]). What `drawing.dimension.add` and `.edit` drag
+/// by, and a [`DimensionDrag`] lays out from.
 struct Ready {
     /// The command it is refused as.
     cmd: &'static str,
     dimension: Dimension,
     read: Resolved,
+    /// The word a lost one says ([`crate::drawing_lost::word`]).
+    word: Option<Text>,
     on: crate::drawing_view::ViewOnSheet,
     /// Its view's lines, as its layout reads them ([`crate::drawing_dimension_paper::reads_view_lines`]):
     /// what an ordinate set's leaders stand off and the visible edges extension lines start past.
@@ -1697,13 +1701,18 @@ impl Ready {
         drag_reads::count();
         let dimension = d.dimension(id).ok_or_else(|| no_dimension(cmd, id))?;
         let read = crate::drawing_view::ViewSessions::new(s)
-            .read_on(d, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions)
+            .read_on(d, &[(id, dimension.view)], |doc, model, d, ids| {
+                Ok(doc.resolve_dimensions(model, d, ids)?.into_iter().map(|now| as_last_seen(s, doc, d, id, now).0).collect())
+            })
             .map_err(|e| bad(cmd, e.to_string()))?;
         let read = read.into_iter().next().ok_or_else(|| bad(cmd, format!("dimension {} wasn't read", ids::encode(id))))?;
         let on = crate::drawing_view::view_on_sheet(s, d, dimension.view, dimension.kind.flat_body().is_none(), cmd).map_err(|why| bad(cmd, why))?;
+        let lettering = PaperFonts::new(&d.font, &d.language, false);
+        let text_height_mm = crate::drawing_dimension_paper::text_height_mm(d, dimension);
         Ok(Ready {
             cmd,
             dimension: dimension.clone(),
+            word: read.status.is_lost().then(|| crate::drawing_lost::word(&lettering, text_height_mm)),
             read,
             on,
             // Its view's lines, read for the kinds the sheet lays out from them, as `alone_on_sheet` reads them.
@@ -1712,21 +1721,25 @@ impl Ready {
             } else {
                 None
             },
-            lettering: PaperFonts::new(&d.font, &d.language, false),
-            text_height_mm: crate::drawing_dimension_paper::text_height_mm(d, dimension),
+            lettering,
+            text_height_mm,
             direction: TextDirection::of(d),
             ends: d.dimension_ends(dimension),
         })
     }
 
+    /// Its own text as it is drawn: a lost one's over the word, as [`laid_out`] strikes it.
+    fn text(&self) -> Text {
+        let text = set_dimension_text(&self.read, self.dimension.role, &self.lettering, self.text_height_mm);
+        if self.word.is_some() { text.struck(self.word.as_ref(), self.text_height_mm) } else { text }
+    }
+
     /// The offset and text place that put it where `drag`, a point of its sheet, puts it
-    /// ([`crate::drawing_dimension_paper::dragged`]), its text's size from `text` when kept, or else
-    /// set when the drag needs it. Refused in the drag's words when it can't place it there.
+    /// ([`crate::drawing_dimension_paper::dragged`]), its text's size from `text`, as [`Ready::text`]
+    /// sets it, when kept, or else set when the drag needs it. Refused in the drag's words when it can't
+    /// place it there.
     fn at(&self, drag: Drag, text: Option<&Text>) -> Result<(f64, TextPlace)> {
-        let half = || match text {
-            Some(text) => half_of(text),
-            None => half_of(&set_dimension_text(&self.read, self.dimension.role, &self.lettering, self.text_height_mm)),
-        };
+        let half = || text.map_or_else(|| half_of(&self.text()), half_of);
         let on = &self.on;
         let shape = ShapeNow::shape(self.shape.as_ref());
         dragged_with(&self.dimension, &self.read, &on.frame, on.rotation, on.breaks.as_ref(), self.direction, shape, drag.seen_from(on.centre), &half)
@@ -2042,8 +2055,10 @@ fn kind_settings(kind: &DimensionKind) -> (Option<LinearDirection>, Option<Readi
 /// the release does.
 pub struct DimensionDrag {
     ready: Ready,
-    /// Its own text, as its layout sets it ([`set_dimension_text`]).
+    /// Its own text, as its layout takes it ([`set_dimension_text`]).
     text: Text,
+    /// A lost one's text as it is drawn, over the word: what it is dragged by.
+    struck: Option<Text>,
     /// A chain's or a set's members' texts and an ordinate set's origin's, each by what it reads.
     members: Vec<(String, Text)>,
     /// Where a drag holds it on the sheet now ([`DimensionDrag::grip`]), or why it has nothing to hold,
@@ -2076,7 +2091,8 @@ impl DimensionDrag {
                 (said, set)
             })
             .collect();
-        let mut drag = DimensionDrag { ready, text, members, grip: Err(String::new()) };
+        let struck = ready.word.is_some().then(|| text.clone().struck(ready.word.as_ref(), cap_mm));
+        let mut drag = DimensionDrag { ready, text, struck, members, grip: Err(String::new()) };
         drag.grip = drag.grip();
         Ok(drag)
     }
@@ -2104,8 +2120,7 @@ impl DimensionDrag {
             r.text_height_mm,
             &set,
             &text,
-            // One that is lost has nothing to drag by.
-            None,
+            r.word.as_ref(),
         )
     }
 
@@ -2136,7 +2151,7 @@ impl DimensionDrag {
     /// Refused in the drag's words where it can't go, such as a set's line inside what it measures.
     pub fn place(&self, by: Vec2) -> Result<(f64, TextPlace)> {
         match &self.grip {
-            Ok(held) => self.ready.at(held.moved_by(by), Some(&self.text)),
+            Ok(held) => self.ready.at(held.moved_by(by), Some(self.struck.as_ref().unwrap_or(&self.text))),
             Err(why) => Err(bad(self.ready.cmd, why.clone())),
         }
     }
@@ -2374,15 +2389,20 @@ fn snap_result(snap: Snap) -> SnapResult {
 
 /// Dimension `id` of the open drawing as the model has it now. A value read is kept as its last
 /// good one ([`Session::dimension_values`]); with none this session, the file's is its last good one.
+/// Only a lost one's layout is of where it was last seen: it has no value and no text.
 fn answer(s: &mut Session, cmd: &str, id: u64) -> Result<Value> {
     let d = s.drawing(cmd)?.clone();
     let dimension = d.dimension(id).ok_or_else(|| no_dimension(cmd, id))?;
-    let resolved = crate::drawing_view::ViewSessions::new(s)
-        .read_on(&d, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions)
+    let now = &*s;
+    let resolved = crate::drawing_view::ViewSessions::new(now)
+        .read_on(&d, &[(id, dimension.view)], |doc, model, d, ids| {
+            let read = doc.resolve_dimensions(model, d, ids)?;
+            Ok(read.into_iter().map(|r| (r.clone(), as_last_seen(now, doc, d, id, r))).collect())
+        })
         .map_err(|e| bad(cmd, e.to_string()))?;
-    let r = resolved.into_iter().next().ok_or_else(|| bad(cmd, format!("dimension {} wasn't read", ids::encode(id))))?;
+    let (r, (seen, last)) = resolved.into_iter().next().ok_or_else(|| bad(cmd, format!("dimension {} wasn't read", ids::encode(id))))?;
     if s.has_finished_model() {
-        s.dimension_values.saw_now(&s.doc, &d, id, &r);
+        s.dimension_values.saw((d.id, id), &dimension.kind, last);
     }
     let last_good = match r.measured {
         Some(m) => {
@@ -2391,8 +2411,7 @@ fn answer(s: &mut Session, cmd: &str, id: u64) -> Result<Value> {
         }
         None => s.dimension_values.last_good(&d, dimension),
     };
-    // Before `status_words` takes the status: the layout reads the whole reading.
-    let (layout, layout_why) = layout_on_sheet(s, &d, dimension, &r);
+    let (layout, layout_why) = layout_on_sheet(s, &d, dimension, &seen);
     let mut warnings = drawn_warning(s, &d, dimension.view, dimension.kind.references());
     warnings.extend(short_edge_warning(s, &d, dimension, &r));
     warnings.extend(r.warnings.iter().cloned());
@@ -2461,9 +2480,10 @@ const EDGE_SHORT_MM: f64 = 1e-3;
 /// to runs: the search is never waited for here, as add and its dry run run on the window thread.
 const TEXT_WAITS: &str = "its text waits for a font to fall back to; drawing.scene draws it when one is found";
 
-/// Where `dimension` of `d`, read as `r`, sits on its view's sheet now, as the sheet draws it: laid out
-/// through its view's frame ([`paper_group`]), then moved to the view's centre. Or none, with why when
-/// its status doesn't say it, in the sheet's words: its view isn't drawn (a style it can't draw yet,
+/// Where `dimension` of `d`, read as `r` (a lost one as it was last seen), sits on its view's sheet now,
+/// as the sheet draws it: laid out through its view's frame ([`paper_group`]), then moved to the view's
+/// centre. Or none, with why when its status doesn't say it, in the sheet's words: its view isn't drawn
+/// (a style it can't draw yet,
 /// or nothing to measure), has no place for what it measures, or its group alone fails the paper
 /// scene's checks; or its text still waits for a font ([`TEXT_WAITS`]). A text that can't be set has
 /// no box, and says why. It reads the model as it is evaluated, and its view's lines only for a
@@ -2484,8 +2504,9 @@ fn layout_on_sheet(s: &Session, d: &Drawing, dimension: &Dimension, r: &Resolved
     let layout = DimensionLayoutResult {
         extension_lines: lines(LineRole::Extension),
         dimension_lines: lines(LineRole::Dimension),
-        arrows: (paper.layout.arrows.iter().zip(&paper.layout.arrow_ends))
-            .map(|((tip, dir), end)| ArrowResult { tip: at(tip), points: [dir.x, dir.y], end: Some(*end) })
+        arrows: (paper.layout.arrows.iter().zip(&paper.layout.arrow_ends).zip(&paper.layout.lost_arrows))
+            .filter(|(_, lost)| !**lost)
+            .map(|(((tip, dir), end), _)| ArrowResult { tip: at(tip), points: [dir.x, dir.y], end: Some(*end) })
             .collect(),
         text_boxes: paper.layout.text_boxes.iter().map(|corners| corners.each_ref().map(at)).collect(),
         ends: (grip_ends(dimension, r, &on.frame, on.rotation, on.breaks.as_ref(), &paper.layout).iter())
@@ -2538,14 +2559,14 @@ fn alone_on_sheet(
 }
 
 /// `paper` (a dimension's or a note's) alone on a sheet `size` in paper mm, moved to `centre`, as the
-/// sheet takes its group: a scene that passes the paper scene's checks, or the sheet's words for why
-/// not. None at all while its text waits for a font ([`TEXT_WAITS`]), as a short span's lines depend
-/// on its text's width. Inspect's layout is measured as it stands in this scene.
+/// sheet takes its group and what is lost of it: a scene that passes the paper scene's checks, or the
+/// sheet's words for why not. None at all while its text waits for a font ([`TEXT_WAITS`]), as a short
+/// span's lines depend on its text's width. Inspect's layout is measured as it stands in this scene.
 pub(super) fn alone_scene(paper: &crate::drawing_dimension_paper::OnPaper, centre: Vec2, size: Vec2) -> std::result::Result<Scene, String> {
     if paper.pending {
         return Err(TEXT_WAITS.to_string());
     }
-    let mut alone = Scene::new(size, vec![moved(&paper.group, centre)]);
+    let mut alone = Scene::new(size, std::iter::once(&paper.group).chain(&paper.lost).map(|group| moved(group, centre)).collect());
     alone.add_fonts(paper.fonts.clone());
     alone.validate().map_err(|e| e.to_string())?;
     Ok(alone)

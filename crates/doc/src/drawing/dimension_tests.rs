@@ -1190,6 +1190,41 @@ fn a_last_reading_reads_as_it_did() {
     assert_eq!([sphere(20.0), sphere(10.0)], [Some(LabelKind::SphericalDiameter), Some(LabelKind::SphericalRadius)]);
 }
 
+/// A lost linear dimension or angle is drawn from its end still found where the model has that now, and
+/// from its lost end where that was, with the number it last read (#36966). Read again from there it is the
+/// same. Where nothing can be measured between the two (one right over the other, the lines parallel), or
+/// what was seen isn't what is still found, it stands where it was seen.
+#[test]
+fn a_lost_dimensions_found_end_is_read_where_it_is_now() {
+    let (d, [linear, _, angle]) = measured();
+    let read = |id: u64, still: &[Option<[f64; 3]>], seen: &LastSeen| {
+        let record = d.dimension(id).unwrap();
+        let nothing = shown(record, Status::lost("gone"), None, "mm", d.length_format, d.dimension_number_format("mm"));
+        let still = still.iter().map(|at| at.map(Vec3::from)).collect();
+        Document::new("Box").last_reading(&d, record, &Resolved { still, ..nothing }, (&record.kind, seen))
+    };
+    let apart = LastSeen { points: vec![[0.0, 0.0, 30.0], [80.0, 0.0, 0.0]], values: vec![80.0] };
+    let [across, up, moved] = [[[0.0; 3], [40.0, 0.0, 0.0]], [[0.0; 3], [0.0, 0.0, 30.0]], [[10.0, 0.0, 0.0], [10.0, 0.0, 20.0]]];
+    let square = LastSeen { points: [across, up].concat(), values: vec![1.5] };
+    let at = |points: &[[f64; 3]]| points.iter().map(|p| Vec3::from(*p)).collect::<Vec<_>>();
+    let cases = [
+        (linear, &apart, vec![None, Some([95.0, 0.0, 5.0])], at(&[apart.points[0], [95.0, 0.0, 5.0]])),
+        (linear, &apart, vec![Some([-7.0, 0.0, 1.0]), None], at(&[[-7.0, 0.0, 1.0], apart.points[1]])),
+        (angle, &square, vec![None, None, Some(moved[0]), Some(moved[1])], at(&[across, moved].concat())),
+        (angle, &square, vec![Some(moved[0]), Some(moved[1]), None, None], at(&square.points)),
+        (linear, &apart, vec![None, Some([0.0, 0.0, 5.0])], at(&apart.points)),
+        (linear, &apart, vec![None, None], at(&apart.points)),
+        (linear, &apart, vec![Some([5.0, 0.0, 0.0])], at(&apart.points)),
+        (linear, &apart, Vec::new(), at(&apart.points)),
+    ];
+    for (id, seen, still, want) in cases {
+        let (as_seen, now) = (read(id, &[], seen), read(id, &still, seen));
+        assert_eq!((&now.points, &now.text, now.status.is_lost()), (&want, &as_seen.text, true), "{still:?}");
+        let kept = LastSeen::of(&now).unwrap();
+        assert_eq!((&kept.values, LastSeen::of(&read(id, &still, &kept))), (&seen.values, Some(kept.clone())), "{still:?}: read again");
+    }
+}
+
 /// A chain, a baseline and an ordinate set's kind measuring `points` across the front view, a set from the
 /// first of them.
 fn sets(points: &[ModelPoint]) -> [DimensionKind; 3] {
@@ -1278,6 +1313,7 @@ fn a_lost_point_is_placed_by_what_it_is() {
     ]) {
         let read = read_lost(&d, id, kind, &still, of, &seen_at(of, &SIX_AT));
         assert_eq!((texts(&read), read.points[1].x), (want.map(String::from).to_vec(), 25.0), "{kind:?}");
+        assert!(read.placed.is_empty(), "{kind:?}: each point has its place");
         assert_eq!(read.stands.iter().filter(|stand| **stand == MemberStand::Lost).count(), if kind.set().is_some() { 1 } else { 2 });
         assert!(LastSeen::of(&read).is_some(), "it has a place for each of its points");
     }
@@ -1290,6 +1326,7 @@ fn a_lost_point_is_placed_by_what_it_is() {
     let read = read_lost(&d, id, &chain, &still, &of[0], &seen_at(&of[0], &SIX_AT));
     assert_eq!(read.stands, [MemberStand::Found, MemberStand::Gap, MemberStand::Found, MemberStand::Lost]);
     assert_eq!((read.points.len(), read.lost_ends.as_slice(), LastSeen::of(&read)), (5, &[false, false, false, false, true][..], None));
+    assert_eq!(read.placed, [0, 1, 3, 4, 5], "which points those are");
     for (kind, of) in [(&baseline, &of[1]), (&ordinate, &of[2])] {
         let read = read_lost(&d, id, kind, &still, of, &seen_at(of, &SIX_AT));
         assert_eq!(texts(&read), ["10.00", "45.00", "70.00", "100.00"], "{kind:?}");
