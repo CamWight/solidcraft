@@ -3024,7 +3024,7 @@ fn a_baseline_sets_options_say_why_it_cant_be_measured() {
     crate::drawing_workspace::enter(&mut h.app, true).unwrap();
     settle(&mut h);
     select_set(&mut h, set);
-    assert_eq!(found(&h.app), [true, true, true]);
+    assert_eq!(found(&h.app), [true; 4], "its origin and three targets are all there");
     assert_eq!(offered(&h.app).0.as_deref(), Some(tr!("diagnostic.drawing_target_before_origin")));
     h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
     h.frames(3);
