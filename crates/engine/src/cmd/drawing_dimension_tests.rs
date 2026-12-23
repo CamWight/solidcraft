@@ -8407,7 +8407,9 @@ fn an_end_dropped_on_a_cut_circle_takes_it() {
 
 /// #32542: a cut circle is named by a rim of the shaft, off the cut. A shaft slotted across both of its ends has
 /// only arcs for rims, and their ends aren't points of the whole circle the cut draws: an end dropped there
-/// takes the centre. With the slots cut right through, the arcs drawn end there, and it takes that end.
+/// takes the centre. With the slots cut right through, the arcs drawn end there, and it takes that end. The
+/// view is placed by the box of what it draws, whose rims are short lines, so the shaft's axis is a few
+/// thousandths of a millimetre off the view's centre on paper; the number reads the model and is exact.
 #[test]
 fn an_end_dropped_on_a_cut_circle_takes_only_a_point_the_view_draws() {
     let corner = 200f64.sqrt();
@@ -8424,18 +8426,29 @@ fn an_end_dropped_on_a_cut_circle_takes_only_a_point_the_view_draws() {
         let view = cut_across(&mut s);
         let kind = json!({"linear": {"a": [-5.0, corner, 40.0], "b": [5.0, corner, 40.0], "direction": "horizontal"}});
         let linear = add(&mut s, view, kind)["dimension"].clone();
+        let placed = crate::drawing_view::view_on_sheet(&s, s.drawing("test").unwrap(), view, true, "test").unwrap();
+        // The shaft's axis, and a point of its top so far across and up from it, on the sheet.
+        let axis = placed.centre + placed.frame.to_paper(Vec3::new(0.0, 0.0, 20.0));
+        assert!(axis.dist(Vec2::new(280.0, 60.0)) < 0.01, "{axis:?}");
+        let axis_and = |across: f64, up: f64| axis + Vec2::new(across, up);
         // On the circle, half a millimetre from where a slot's side meets it.
         let turn = 68.5_f64.to_radians();
         for (x, y) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
-            let on = |across: f64, up: f64| Vec2::new(280.0 + x * across, 60.0 + y * up);
+            let on = |across: f64, up: f64| axis_and(x * across, y * up);
             let target = dropped(&mut s, &linear, json!("b"), on(15.0 * turn.det_cos(), 15.0 * turn.det_sin())).unwrap();
             let want = if drawn { on(5.0, corner) } else { on(0.0, 0.0) };
             assert!(target.at_mm.unwrap().dist(want) < 1e-6, "drawn {drawn}, {x} {y}: {target:?}");
+            if (x, y) == (1.0, 1.0) {
+                // From the slot's other side, 5 mm from the axis: to the axis, or across the whole slot.
+                let attached = run(&mut s, ATTACH, json!({"dimension": linear, "slot": "b", "pick": target.pick}));
+                let reading = if drawn { 10.0 } else { 5.0 };
+                assert!((attached["value"].as_f64().unwrap() - reading).abs() < 1e-9, "drawn {drawn}: {attached}");
+            }
         }
         // Nor is a rim arc's middle, at 0° or 180°, a point of the whole circle.
-        for (x, middle) in [(1.0, 295.0), (-1.0, 265.0)] {
-            let target = dropped(&mut s, &linear, json!("b"), Vec2::new(280.0 + x * 15.0 * 2f64.to_radians().det_cos(), 60.5)).unwrap();
-            let want = Vec2::new(if drawn { middle } else { 280.0 }, 60.0);
+        for middle in [15.0, -15.0] {
+            let target = dropped(&mut s, &linear, json!("b"), axis_and(middle * 2f64.to_radians().det_cos(), 0.5)).unwrap();
+            let want = axis_and(if drawn { middle } else { 0.0 }, 0.0);
             assert!(target.at_mm.unwrap().dist(want) < 1e-6, "drawn {drawn}, the middle at {middle}: {target:?}");
         }
     }
