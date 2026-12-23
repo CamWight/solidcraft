@@ -7,7 +7,7 @@
 //! alignment doesn't hold the other side by itself. A double-click on a grip takes the width away, as
 //! emptying the Wrap field does. Only the dragged note is laid out, and only when the width changes. The
 //! drag never leaves what the drawing takes, so it has no refusal to say.
-use std::sync::Arc;
+use std::rc::Rc;
 
 use cad_values::Vec2;
 use egui::{Color32, CursorIcon, Modifiers, Pos2, Stroke, StrokeKind};
@@ -32,14 +32,14 @@ pub(super) struct NoteBox {
     drawn: Aabb2,
     /// The note made ready to lay out, once a grip is pressed: none where it can't be, and the drag
     /// then changes nothing.
-    ready: Option<Arc<Ready>>,
+    ready: Option<Rc<Ready>>,
     dragged: Option<Dragged>,
 }
 
 /// A note read for one drag, and laid out as it is when the drag starts.
 struct Ready {
     drag: NoteDrag,
-    kept: Arc<Laid>,
+    kept: Rc<Laid>,
 }
 
 /// Where a drag has a side of the box: how wide its lines may be there, and the note laid out so.
@@ -47,7 +47,7 @@ struct Ready {
 struct Dragged {
     side: NoteSide,
     width_mm: f64,
-    laid: Arc<Laid>,
+    laid: Rc<Laid>,
 }
 
 /// The note laid out alone, for the window to draw.
@@ -58,30 +58,11 @@ struct Laid {
 }
 
 /// `drag`'s note with a side `dragged` to a wrap width, or as it is.
-fn lay(drag: &NoteDrag, dragged: Option<(NoteSide, f64)>) -> Option<Arc<Laid>> {
+fn lay(drag: &NoteDrag, dragged: Option<(NoteSide, f64)>) -> Option<Rc<Laid>> {
     #[cfg(test)]
     layouts::count();
     let laid = drag.laid(dragged).ok()?;
-    Some(Arc::new(Laid { at: laid.at, text_box: laid.text_box_mm, marks: Marks::of(&laid.scene, 0, PREVIEW_TOLERANCE_MM) }))
-}
-
-/// Counts the layouts a drag asks for on this thread, for tests of when it lays out.
-#[cfg(test)]
-pub(super) mod layouts {
-    use std::cell::Cell;
-
-    thread_local! {
-        static LAID: Cell<usize> = const { Cell::new(0) };
-    }
-
-    pub(super) fn count() {
-        LAID.with(|laid| laid.set(laid.get() + 1));
-    }
-
-    /// The layouts asked for since the last ask.
-    pub(in crate::drawing_sheet_page) fn take() -> usize {
-        LAID.with(|laid| laid.replace(0))
-    }
+    Some(Rc::new(Laid { at: laid.at, text_box: laid.text_box_mm, marks: Marks::of(&laid.scene, 0, PREVIEW_TOLERANCE_MM) }))
 }
 
 impl NoteBox {
@@ -105,12 +86,12 @@ impl NoteBox {
         }
     }
 
-    fn kept(&self) -> Option<&Arc<Laid>> {
+    fn kept(&self) -> Option<&Rc<Laid>> {
         self.ready.as_ref().map(|ready| &ready.kept)
     }
 
     /// The note laid out where the drag has it.
-    fn laid(&self) -> Option<&Arc<Laid>> {
+    fn laid(&self) -> Option<&Rc<Laid>> {
         self.dragged.as_ref().map(|dragged| &dragged.laid).or_else(|| self.kept())
     }
 
@@ -171,7 +152,7 @@ impl GripSet for NoteBox {
     }
 
     fn pressed(mut self, app: &SolveApp) -> NoteBox {
-        self.ready = NoteDrag::new(&app.session, self.id).ok().and_then(|drag| Some(Arc::new(Ready { kept: lay(&drag, None)?, drag })));
+        self.ready = NoteDrag::new(&app.session, self.id).ok().and_then(|drag| Some(Rc::new(Ready { kept: lay(&drag, None)?, drag })));
         self
     }
 
@@ -245,4 +226,23 @@ pub(super) fn fit_at(app: &mut SolveApp, at: OnScreen, sheet: Sheet, screen: Pos
         app.set_status(error, true);
     }
     true
+}
+
+/// Counts the layouts a drag asks for on this thread, for tests of when it lays out.
+#[cfg(test)]
+pub(super) mod layouts {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LAID: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count() {
+        LAID.with(|laid| laid.set(laid.get() + 1));
+    }
+
+    /// The layouts asked for since the last ask.
+    pub(in crate::drawing_sheet_page) fn take() -> usize {
+        LAID.with(|laid| laid.replace(0))
+    }
 }
