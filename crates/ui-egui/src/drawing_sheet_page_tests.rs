@@ -12040,16 +12040,18 @@ fn a_selected_note_under_a_cutting_line_keeps_its_drag() {
     assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
 }
 
-/// Adds a sheet note whose text lies over `p`, and checks that it does: its id.
+/// Adds a sheet note with the middle of its text over `p`, where [`drag_placed`] takes hold of it, and
+/// checks that it is there: its id.
 fn note_over(h: &mut Harness, p: Vec2) -> u64 {
-    let at = [p.x - 4.0, p.y];
-    let note = h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": at, "content": "NOTE"})).unwrap();
+    let note = json!({"anchor": {"sheet": "Sheet 1"}, "at": [p.x, p.y], "content": "NOTE", "align": "centre"});
+    let note = h.app.run("drawing.note.add", note).unwrap();
     let note = solidcraft_engine::doc::ids::decode(note["note"].as_str().unwrap()).unwrap();
     settle(h);
     let sheet = crate::drawing_sheet_page::active_sheet(&h.app).unwrap();
     let objects = drawing_scene::extract(&mut h.app.session, sheet).unwrap().objects;
     let drawn = objects.iter().find(|one| one.object == note).unwrap().bounds_mm;
     assert!(drawn.contains(p), "the note lies over {p:?}: {drawn:?}");
+    assert!(((drawn.min.x + drawn.max.x) * 0.5 - p.x).abs() < 0.5, "its middle is over {p:?}: {drawn:?}");
     note
 }
 
