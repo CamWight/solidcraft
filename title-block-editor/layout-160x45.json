@@ -1,0 +1,1584 @@
+{
+  "about": "The numbers behind the 160 x 45 mm title block proposal with the narrower 'Dimensions in' cell (folder narrower-dimensions-in). A proposal: not approved, not in the app.",
+  "sources": {
+    "measured": "label and value widths: SolidCraft's own text on a sheet (main at 8d5523ecb2), as the block's rule measures them: the full advance width, not the ink",
+    "code": "sizes, padding, lines, symbol and rules: crates/geom/src/title_block.rs and cell.rs, crates/engine/src/title_block_text.rs, crates/doc/src/drawing/projection_symbol.rs",
+    "translations": "the 39 languages' labels: assets/locales/pending/drawing-paper-text.json on wip/22084-title-block; no native check"
+  },
+  "units": "mm. x runs left from 0 at the block's right edge to -160; y runs up from 0 at its bottom edge. from_left_mm has x from the left edge instead.",
+  "block": {
+    "width_mm": 160,
+    "height_mm": 45,
+    "place": "its lower-right corner on the drawing border's lower-right corner",
+    "drawing_border_mm": {
+      "A4 portrait": [
+        190,
+        277
+      ],
+      "A4 landscape": [
+        277,
+        190
+      ],
+      "A3 landscape": [
+        400,
+        277
+      ]
+    },
+    "limits": "each side 1 to 1000 mm, at most 64 cells, cells may not overlap; cells that leave a gap are allowed"
+  },
+  "cells": [
+    {
+      "id": "title",
+      "label": "Title",
+      "rect_mm": {
+        "x0": -160,
+        "y0": 0,
+        "x1": -75,
+        "y1": 11
+      },
+      "from_left_mm": {
+        "x0": 0,
+        "y0": 0,
+        "x1": 85,
+        "y1": 11
+      },
+      "sample": "Mounting bracket, left 80",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 3.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "centred in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 82.475,
+        "height": 5.675
+      },
+      "lines_taken_from_width_mm": 0.525,
+      "lines_taken_from_height_mm": 0.525,
+      "label_widths_mm": {
+        "ru": 18.166,
+        "bg": 18.166,
+        "uk": 17.964,
+        "ka": 15.184,
+        "hu": 14.834,
+        "lv": 13.814,
+        "sv": 13.236,
+        "eu": 11.637,
+        "vi": 8.727,
+        "pl": 7.997,
+        "ar": 7.606,
+        "cs": 7.416,
+        "sr": 7.395,
+        "tr": 7.125,
+        "he": 7.066,
+        "es": 6.543,
+        "gl": 6.543,
+        "pt-BR": 6.543,
+        "pt-PT": 6.543,
+        "bs": 6.542,
+        "hr": 6.542,
+        "hi": 6.534,
+        "it": 6.398,
+        "ms": 6.398,
+        "id": 6.255,
+        "nb": 5.67,
+        "ja": 5.349,
+        "zh": 5.251,
+        "fr": 5.233,
+        "fi": 5.231,
+        "zh-TW": 5.216,
+        "ko": 5.194,
+        "ca": 5.088,
+        "lo": 5.054,
+        "en": 4.943,
+        "de": 4.943,
+        "da": 4.943,
+        "nl": 4.943,
+        "ro": 4.943
+      },
+      "widest_label": {
+        "mm": 18.166,
+        "languages": [
+          "ru",
+          "bg"
+        ],
+        "text": "Наименование"
+      },
+      "english_label_mm": 4.943,
+      "min_width_for_all_labels_mm": 20.691,
+      "min_width_for_english_label_mm": 7.468,
+      "min_height_mm": 8.825,
+      "sample_width_mm": 55.709,
+      "min_width_for_sample_on_one_line_mm": 58.234,
+      "labels_that_do_not_fit_now": {}
+    },
+    {
+      "id": "reference",
+      "label": "Reference",
+      "rect_mm": {
+        "x0": -75,
+        "y0": 0,
+        "x1": 0,
+        "y1": 11
+      },
+      "from_left_mm": {
+        "x0": 85,
+        "y0": 0,
+        "x1": 160,
+        "y1": 11
+      },
+      "sample": "BR-1042-0087-L-A",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 3.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "centred in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 72.475,
+        "height": 5.675
+      },
+      "lines_taken_from_width_mm": 0.525,
+      "lines_taken_from_height_mm": 0.525,
+      "label_widths_mm": {
+        "ru": 16.268,
+        "eu": 14.977,
+        "uk": 14.56,
+        "sr": 14.116,
+        "pl": 13.817,
+        "vi": 13.669,
+        "it": 13.377,
+        "bg": 13.314,
+        "hu": 12.795,
+        "ka": 12.669,
+        "ca": 12.652,
+        "es": 12.652,
+        "gl": 12.652,
+        "pt-BR": 12.652,
+        "pt-PT": 12.652,
+        "en": 12.071,
+        "fr": 12.071,
+        "bs": 12.071,
+        "cs": 12.071,
+        "da": 12.071,
+        "hr": 12.071,
+        "nb": 12.071,
+        "nl": 12.071,
+        "id": 11.197,
+        "de": 10.616,
+        "ro": 10.616,
+        "sv": 10.616,
+        "tr": 10.616,
+        "ms": 9.599,
+        "lv": 9.454,
+        "he": 7.605,
+        "ar": 7.169,
+        "lo": 6.75,
+        "hi": 5.351,
+        "ja": 5.349,
+        "zh": 5.251,
+        "zh-TW": 5.216,
+        "ko": 5.194,
+        "fi": 5.09
+      },
+      "widest_label": {
+        "mm": 16.268,
+        "languages": [
+          "ru"
+        ],
+        "text": "Обозначение"
+      },
+      "english_label_mm": 12.071,
+      "min_width_for_all_labels_mm": 18.793,
+      "min_width_for_english_label_mm": 14.596,
+      "min_height_mm": 8.825,
+      "sample_width_mm": 42.7,
+      "min_width_for_sample_on_one_line_mm": 45.225,
+      "labels_that_do_not_fit_now": {}
+    },
+    {
+      "id": "created_by",
+      "label": "Created by",
+      "rect_mm": {
+        "x0": -160,
+        "y0": 11,
+        "x1": -105,
+        "y1": 22
+      },
+      "from_left_mm": {
+        "x0": 0,
+        "y0": 11,
+        "x1": 55,
+        "y1": 22
+      },
+      "sample": "Margaret Hollingwood",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "centred in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 52.475,
+        "height": 5.85
+      },
+      "lines_taken_from_width_mm": 0.525,
+      "lines_taken_from_height_mm": 0.35,
+      "label_widths_mm": {
+        "ms": 18.617,
+        "nl": 17.89,
+        "es": 16.436,
+        "gl": 16.436,
+        "pt-BR": 16.436,
+        "pt-PT": 16.436,
+        "da": 15.708,
+        "nb": 15.561,
+        "sv": 14.98,
+        "ru": 14.443,
+        "ca": 14.253,
+        "id": 13.236,
+        "cs": 12.942,
+        "de": 12.941,
+        "it": 12.801,
+        "en": 12.798,
+        "pl": 12.505,
+        "tr": 12.505,
+        "he": 11.693,
+        "ka": 11.661,
+        "uk": 11.66,
+        "hu": 11.634,
+        "vi": 11.611,
+        "lv": 11.343,
+        "bg": 11.066,
+        "fr": 11.053,
+        "sr": 10.433,
+        "hi": 9.689,
+        "fi": 9.31,
+        "ro": 9.16,
+        "lo": 8.244,
+        "ja": 7.965,
+        "bs": 7.853,
+        "hr": 7.853,
+        "ko": 7.811,
+        "eu": 7.273,
+        "zh": 5.251,
+        "zh-TW": 5.216,
+        "ar": 4.768
+      },
+      "widest_label": {
+        "mm": 18.617,
+        "languages": [
+          "ms"
+        ],
+        "text": "Disediakan oleh"
+      },
+      "english_label_mm": 12.798,
+      "min_width_for_all_labels_mm": 21.142,
+      "min_width_for_english_label_mm": 15.323,
+      "min_height_mm": 7.65,
+      "sample_width_mm": 35.346,
+      "min_width_for_sample_on_one_line_mm": 37.871,
+      "labels_that_do_not_fit_now": {}
+    },
+    {
+      "id": "approved_by",
+      "label": "Approved by",
+      "rect_mm": {
+        "x0": -105,
+        "y0": 11,
+        "x1": -50,
+        "y1": 22
+      },
+      "from_left_mm": {
+        "x0": 55,
+        "y0": 11,
+        "x1": 110,
+        "y1": 22
+      },
+      "sample": "Christopher Whitlock",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "centred in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 52.65,
+        "height": 5.85
+      },
+      "lines_taken_from_width_mm": 0.35,
+      "lines_taken_from_height_mm": 0.35,
+      "label_widths_mm": {
+        "nl": 21.818,
+        "de": 19.636,
+        "ms": 17.743,
+        "es": 15.855,
+        "gl": 15.855,
+        "fr": 15.708,
+        "pt-BR": 15.708,
+        "pt-PT": 15.708,
+        "id": 15.707,
+        "it": 15.564,
+        "en": 14.69,
+        "vi": 14.52,
+        "da": 14.254,
+        "sv": 14.109,
+        "nb": 13.962,
+        "hi": 13.897,
+        "lv": 13.671,
+        "ca": 13.525,
+        "ka": 13.507,
+        "hu": 13.382,
+        "eu": 13.379,
+        "fi": 13.375,
+        "uk": 12.912,
+        "he": 12.802,
+        "tr": 12.508,
+        "pl": 12.503,
+        "lo": 12.103,
+        "ru": 11.675,
+        "bg": 10.958,
+        "sr": 10.887,
+        "bs": 9.308,
+        "hr": 9.308,
+        "ro": 9.164,
+        "cs": 9.015,
+        "ja": 7.965,
+        "ko": 7.811,
+        "ar": 7.171,
+        "zh": 5.251,
+        "zh-TW": 5.216
+      },
+      "widest_label": {
+        "mm": 21.818,
+        "languages": [
+          "nl"
+        ],
+        "text": "Goedgekeurd door"
+      },
+      "english_label_mm": 14.69,
+      "min_width_for_all_labels_mm": 24.168,
+      "min_width_for_english_label_mm": 17.04,
+      "min_height_mm": 7.65,
+      "sample_width_mm": 33.522,
+      "min_width_for_sample_on_one_line_mm": 35.872,
+      "labels_that_do_not_fit_now": {}
+    },
+    {
+      "id": "date_of_issue",
+      "label": "Date of issue",
+      "rect_mm": {
+        "x0": -50,
+        "y0": 11,
+        "x1": -20,
+        "y1": 22
+      },
+      "from_left_mm": {
+        "x0": 110,
+        "y0": 11,
+        "x1": 140,
+        "y1": 22
+      },
+      "sample": "2026-12-21",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "left",
+        "up": "date and grey format centred together in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 27.65,
+        "height": 5.85
+      },
+      "lines_taken_from_width_mm": 0.35,
+      "lines_taken_from_height_mm": 0.35,
+      "label_widths_mm": {
+        "ka": 23.501,
+        "bg": 21.622,
+        "lv": 21.233,
+        "it": 20.795,
+        "es": 20.651,
+        "sr": 20.328,
+        "pt-BR": 19.633,
+        "pt-PT": 19.633,
+        "bs": 19.487,
+        "hr": 19.487,
+        "sv": 19.487,
+        "hi": 19.401,
+        "gl": 18.906,
+        "ms": 18.032,
+        "da": 17.889,
+        "vi": 17.747,
+        "de": 17.6,
+        "hu": 17.453,
+        "nb": 17.161,
+        "ca": 17.076,
+        "eu": 17.018,
+        "ru": 16.51,
+        "cs": 16.141,
+        "id": 15.998,
+        "uk": 15.944,
+        "fr": 15.918,
+        "pl": 15.853,
+        "fi": 15.707,
+        "nl": 15.414,
+        "en": 15.27,
+        "he": 14.717,
+        "ro": 14.685,
+        "ar": 13.566,
+        "tr": 13.088,
+        "zh": 10.483,
+        "zh-TW": 10.449,
+        "lo": 10.173,
+        "ja": 7.965,
+        "ko": 7.811
+      },
+      "widest_label": {
+        "mm": 23.501,
+        "languages": [
+          "ka"
+        ],
+        "text": "გამოცემის თარიღი"
+      },
+      "english_label_mm": 15.27,
+      "min_width_for_all_labels_mm": 25.851,
+      "min_width_for_english_label_mm": 17.62,
+      "min_height_mm": 7.65,
+      "sample_width_mm": 18.588,
+      "min_width_for_sample_on_one_line_mm": 20.938,
+      "format_line_widths_mm_at_1.75": {
+        "YYYY-MM-DD": 16.392,
+        "DD/MM/YYYY": 16.111,
+        "MM/DD/YYYY": 16.111,
+        "DD.MM.YYYY": 16.111
+      },
+      "min_height_with_format_line_mm": 9.9,
+      "labels_that_do_not_fit_now": {}
+    },
+    {
+      "id": "units",
+      "label": "Dimensions in",
+      "rect_mm": {
+        "x0": -20,
+        "y0": 11,
+        "x1": 0,
+        "y1": 22
+      },
+      "from_left_mm": {
+        "x0": 140,
+        "y0": 11,
+        "x1": 160,
+        "y1": 22
+      },
+      "sample": "mm",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "centre",
+        "up": "centred in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 17.475,
+        "height": 5.85
+      },
+      "lines_taken_from_width_mm": 0.525,
+      "lines_taken_from_height_mm": 0.35,
+      "label_widths_mm": {
+        "fi": 17.737,
+        "eu": 17.305,
+        "id": 17.302,
+        "ms": 17.302,
+        "hu": 16.433,
+        "en": 16.431,
+        "hi": 13.476,
+        "ru": 13.106,
+        "lv": 12.942,
+        "pl": 12.789,
+        "lo": 12.753,
+        "bg": 12.687,
+        "cs": 12.502,
+        "tr": 12.356,
+        "uk": 11.813,
+        "ko": 11.347,
+        "vi": 11.314,
+        "pt-BR": 11.196,
+        "pt-PT": 11.196,
+        "ja": 10.582,
+        "zh": 10.483,
+        "fr": 10.472,
+        "ca": 10.472,
+        "es": 10.472,
+        "gl": 10.472,
+        "zh-TW": 10.449,
+        "nl": 10.035,
+        "it": 9.89,
+        "he": 9.708,
+        "de": 9.451,
+        "ka": 9.356,
+        "bs": 8.724,
+        "hr": 8.724,
+        "sr": 8.58,
+        "ar": 8.541,
+        "ro": 8.435,
+        "sv": 6.396,
+        "da": 5.524,
+        "nb": 5.524
+      },
+      "widest_label": {
+        "mm": 17.737,
+        "languages": [
+          "fi"
+        ],
+        "text": "Mitat yksikössä"
+      },
+      "english_label_mm": 16.431,
+      "min_width_for_all_labels_mm": 20.262,
+      "min_width_for_english_label_mm": 18.956,
+      "min_height_mm": 7.65,
+      "sample_width_mm": 6.054,
+      "min_width_for_sample_on_one_line_mm": 8.579,
+      "other_values_mm": {
+        "mm": 6.054,
+        "in": 2.828,
+        "mm [in]": 11.911
+      },
+      "labels_that_do_not_fit_now": {
+        "fi": 20.262
+      }
+    },
+    {
+      "id": "material",
+      "label": "Material",
+      "rect_mm": {
+        "x0": -160,
+        "y0": 22,
+        "x1": -108,
+        "y1": 31
+      },
+      "from_left_mm": {
+        "x0": 0,
+        "y0": 22,
+        "x1": 52,
+        "y1": 31
+      },
+      "sample": "Aluminium EN AW-6082 T6",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "centred in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 49.475,
+        "height": 3.85
+      },
+      "lines_taken_from_width_mm": 0.525,
+      "lines_taken_from_height_mm": 0.35,
+      "label_widths_mm": {
+        "sr": 12.767,
+        "ru": 12.186,
+        "bg": 12.186,
+        "fi": 11.342,
+        "uk": 11.306,
+        "de": 11.048,
+        "da": 10.76,
+        "eu": 10.76,
+        "it": 10.76,
+        "nb": 10.76,
+        "nl": 10.76,
+        "lv": 10.613,
+        "tr": 10.613,
+        "bs": 9.887,
+        "hr": 9.887,
+        "en": 9.305,
+        "ca": 9.305,
+        "cs": 9.305,
+        "es": 9.305,
+        "gl": 9.305,
+        "id": 9.305,
+        "pl": 9.305,
+        "pt-BR": 9.305,
+        "pt-PT": 9.305,
+        "ro": 9.305,
+        "sv": 9.305,
+        "ka": 8.801,
+        "vi": 8.727,
+        "fr": 8.724,
+        "lo": 7.573,
+        "ms": 7.565,
+        "hu": 7.418,
+        "hi": 6.6,
+        "ar": 6.296,
+        "he": 5.597,
+        "ja": 5.349,
+        "zh": 5.251,
+        "zh-TW": 5.216,
+        "ko": 5.194
+      },
+      "widest_label": {
+        "mm": 12.767,
+        "languages": [
+          "sr"
+        ],
+        "text": "Материјал"
+      },
+      "english_label_mm": 9.305,
+      "min_width_for_all_labels_mm": 15.292,
+      "min_width_for_english_label_mm": 11.83,
+      "min_height_mm": 7.65,
+      "sample_width_mm": 44.427,
+      "min_width_for_sample_on_one_line_mm": 46.952,
+      "labels_that_do_not_fit_now": {}
+    },
+    {
+      "id": "finish",
+      "label": "Finish",
+      "rect_mm": {
+        "x0": -108,
+        "y0": 22,
+        "x1": -64,
+        "y1": 31
+      },
+      "from_left_mm": {
+        "x0": 52,
+        "y0": 22,
+        "x1": 96,
+        "y1": 31
+      },
+      "sample": "Anodised 15 µm, black",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "centred in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 41.65,
+        "height": 3.85
+      },
+      "lines_taken_from_width_mm": 0.35,
+      "lines_taken_from_height_mm": 0.35,
+      "label_widths_mm": {
+        "bg": 30.772,
+        "ka": 29.706,
+        "nl": 28.364,
+        "id": 26.029,
+        "ms": 24.869,
+        "da": 24.146,
+        "nb": 23.418,
+        "sr": 22.329,
+        "vi": 21.38,
+        "cs": 21.088,
+        "eu": 20.652,
+        "lv": 20.357,
+        "bs": 19.343,
+        "hr": 19.343,
+        "lo": 17.11,
+        "hu": 16.724,
+        "hi": 15.637,
+        "pl": 15.559,
+        "fi": 15.414,
+        "sv": 15.275,
+        "uk": 15.003,
+        "pt-BR": 14.69,
+        "pt-PT": 14.69,
+        "tr": 14.685,
+        "ja": 13.198,
+        "de": 12.798,
+        "ko": 11.347,
+        "zh": 10.483,
+        "zh-TW": 10.449,
+        "ru": 10.341,
+        "es": 10.329,
+        "gl": 10.329,
+        "ar": 10.009,
+        "ro": 9.305,
+        "it": 8.724,
+        "fr": 8.434,
+        "ca": 8.145,
+        "en": 6.979,
+        "he": 5.661
+      },
+      "widest_label": {
+        "mm": 30.772,
+        "languages": [
+          "bg"
+        ],
+        "text": "Повърхностна обработка"
+      },
+      "english_label_mm": 6.979,
+      "min_width_for_all_labels_mm": 33.122,
+      "min_width_for_english_label_mm": 9.329,
+      "min_height_mm": 7.65,
+      "sample_width_mm": 36.836,
+      "min_width_for_sample_on_one_line_mm": 39.186,
+      "labels_that_do_not_fit_now": {}
+    },
+    {
+      "id": "mass",
+      "label": "Mass",
+      "rect_mm": {
+        "x0": -64,
+        "y0": 22,
+        "x1": -43,
+        "y1": 31
+      },
+      "from_left_mm": {
+        "x0": 96,
+        "y0": 22,
+        "x1": 117,
+        "y1": 31
+      },
+      "sample": "0.214 kg",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "centre",
+        "up": "centred in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 18.65,
+        "height": 3.85
+      },
+      "lines_taken_from_width_mm": 0.35,
+      "lines_taken_from_height_mm": 0.35,
+      "label_widths_mm": {
+        "vi": 12.922,
+        "cs": 11.196,
+        "hi": 8.227,
+        "hu": 8.143,
+        "de": 7.706,
+        "fr": 7.706,
+        "ru": 7.706,
+        "ca": 7.706,
+        "da": 7.706,
+        "fi": 7.706,
+        "id": 7.706,
+        "it": 7.706,
+        "nb": 7.706,
+        "nl": 7.706,
+        "pt-BR": 7.706,
+        "pt-PT": 7.706,
+        "sv": 7.706,
+        "bg": 6.398,
+        "bs": 6.398,
+        "es": 6.398,
+        "eu": 6.398,
+        "gl": 6.398,
+        "hr": 6.398,
+        "lv": 6.398,
+        "pl": 6.398,
+        "ro": 6.398,
+        "sr": 6.398,
+        "uk": 6.398,
+        "en": 6.251,
+        "tr": 5.963,
+        "ms": 5.958,
+        "ar": 5.859,
+        "ja": 5.349,
+        "zh": 5.251,
+        "zh-TW": 5.216,
+        "ko": 5.194,
+        "he": 5.171,
+        "ka": 5.164,
+        "lo": 5.114
+      },
+      "widest_label": {
+        "mm": 12.922,
+        "languages": [
+          "vi"
+        ],
+        "text": "Khối lượng"
+      },
+      "english_label_mm": 6.251,
+      "min_width_for_all_labels_mm": 15.272,
+      "min_width_for_english_label_mm": 8.601,
+      "min_height_mm": 7.65,
+      "sample_width_mm": 13.941,
+      "min_width_for_sample_on_one_line_mm": 16.291,
+      "longest_value_tried": {
+        "text": "1250.5 kg",
+        "mm": 15.962,
+        "min_width_mm": 18.312
+      },
+      "labels_that_do_not_fit_now": {}
+    },
+    {
+      "id": "scale",
+      "label": "Scale",
+      "rect_mm": {
+        "x0": -43,
+        "y0": 22,
+        "x1": -28,
+        "y1": 31
+      },
+      "from_left_mm": {
+        "x0": 117,
+        "y0": 22,
+        "x1": 132,
+        "y1": 31
+      },
+      "sample": "1:1",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "centre",
+        "up": "centred in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 12.65,
+        "height": 3.85
+      },
+      "lines_taken_from_width_mm": 0.35,
+      "lines_taken_from_height_mm": 0.35,
+      "label_widths_mm": {
+        "fi": 12.651,
+        "lo": 12.572,
+        "nb": 11.777,
+        "ka": 11.558,
+        "pl": 11.344,
+        "ru": 11.193,
+        "uk": 11.193,
+        "sr": 10.564,
+        "he": 10.532,
+        "da": 10.469,
+        "de": 10.178,
+        "ar": 8.917,
+        "bg": 8.741,
+        "lv": 8.724,
+        "cs": 8.723,
+        "fr": 8.581,
+        "nl": 8.0,
+        "hu": 7.855,
+        "ca": 7.853,
+        "es": 7.853,
+        "eu": 7.853,
+        "gl": 7.853,
+        "pt-BR": 7.853,
+        "pt-PT": 7.853,
+        "bs": 7.705,
+        "hr": 7.705,
+        "ro": 6.835,
+        "tr": 6.688,
+        "en": 6.545,
+        "id": 6.545,
+        "it": 6.545,
+        "ms": 6.545,
+        "sv": 6.545,
+        "hi": 6.248,
+        "vi": 5.67,
+        "ja": 5.349,
+        "zh": 5.251,
+        "zh-TW": 5.216,
+        "ko": 5.194
+      },
+      "widest_label": {
+        "mm": 12.651,
+        "languages": [
+          "fi"
+        ],
+        "text": "Mittakaava"
+      },
+      "english_label_mm": 6.545,
+      "min_width_for_all_labels_mm": 15.001,
+      "min_width_for_english_label_mm": 8.895,
+      "min_height_mm": 7.65,
+      "sample_width_mm": 5.051,
+      "min_width_for_sample_on_one_line_mm": 7.401,
+      "longest_value_tried": {
+        "text": "1:1000",
+        "mm": 11.114,
+        "min_width_mm": 13.464
+      },
+      "labels_that_do_not_fit_now": {
+        "fi": 15.001
+      }
+    },
+    {
+      "id": "language",
+      "label": "Lang.",
+      "rect_mm": {
+        "x0": -28,
+        "y0": 22,
+        "x1": -14,
+        "y1": 31
+      },
+      "from_left_mm": {
+        "x0": 132,
+        "y0": 22,
+        "x1": 146,
+        "y1": 31
+      },
+      "sample": "en-GB",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "centre",
+        "up": "centred in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 11.65,
+        "height": 3.85
+      },
+      "lines_taken_from_width_mm": 0.35,
+      "lines_taken_from_height_mm": 0.35,
+      "label_widths_mm": {
+        "eu": 11.487,
+        "de": 9.745,
+        "id": 8.874,
+        "ms": 8.874,
+        "fr": 8.73,
+        "lv": 8.147,
+        "it": 7.857,
+        "ca": 7.853,
+        "es": 7.853,
+        "gl": 7.853,
+        "pt-BR": 7.853,
+        "pt-PT": 7.853,
+        "ro": 7.126,
+        "da": 6.982,
+        "nb": 6.835,
+        "sv": 6.835,
+        "cs": 6.688,
+        "pl": 6.688,
+        "sr": 6.569,
+        "en": 6.547,
+        "vi": 6.545,
+        "hu": 6.542,
+        "uk": 6.479,
+        "ru": 6.114,
+        "bs": 5.961,
+        "hr": 5.961,
+        "lo": 5.797,
+        "bg": 5.551,
+        "ja": 5.349,
+        "zh": 5.251,
+        "zh-TW": 5.216,
+        "ar": 5.203,
+        "ko": 5.194,
+        "he": 5.164,
+        "nl": 5.09,
+        "fi": 4.944,
+        "hi": 4.784,
+        "ka": 3.933,
+        "tr": 3.052
+      },
+      "widest_label": {
+        "mm": 11.487,
+        "languages": [
+          "eu"
+        ],
+        "text": "Hizkuntza"
+      },
+      "english_label_mm": 6.547,
+      "min_width_for_all_labels_mm": 13.837,
+      "min_width_for_english_label_mm": 8.897,
+      "min_height_mm": 7.65,
+      "sample_width_mm": 10.502,
+      "min_width_for_sample_on_one_line_mm": 12.852,
+      "longest_value_tried": {
+        "text": "zh-TW",
+        "mm": 10.697,
+        "min_width_mm": 13.047
+      },
+      "labels_that_do_not_fit_now": {}
+    },
+    {
+      "id": "sheet",
+      "label": "Sheet",
+      "rect_mm": {
+        "x0": -14,
+        "y0": 22,
+        "x1": 0,
+        "y1": 31
+      },
+      "from_left_mm": {
+        "x0": 146,
+        "y0": 22,
+        "x1": 160,
+        "y1": 31
+      },
+      "sample": "1/1",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "centre",
+        "up": "centred in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 11.475,
+        "height": 3.85
+      },
+      "lines_taken_from_width_mm": 0.525,
+      "lines_taken_from_height_mm": 0.35,
+      "label_widths_mm": {
+        "ka": 12.632,
+        "ms": 8.872,
+        "id": 8.871,
+        "pl": 7.996,
+        "ja": 7.965,
+        "uk": 7.752,
+        "fr": 7.707,
+        "it": 7.126,
+        "en": 6.837,
+        "pt-BR": 6.545,
+        "pt-PT": 6.545,
+        "ro": 6.545,
+        "ar": 6.514,
+        "tr": 6.109,
+        "lv": 5.82,
+        "eu": 5.814,
+        "fi": 5.814,
+        "ru": 5.685,
+        "bg": 5.685,
+        "sr": 5.685,
+        "gl": 5.671,
+        "lo": 5.496,
+        "es": 5.381,
+        "zh": 5.251,
+        "nl": 5.236,
+        "sv": 5.236,
+        "de": 5.235,
+        "zh-TW": 5.216,
+        "he": 5.211,
+        "ko": 5.194,
+        "hu": 4.365,
+        "hi": 4.235,
+        "ca": 4.216,
+        "bs": 4.071,
+        "cs": 4.071,
+        "hr": 4.071,
+        "da": 3.924,
+        "nb": 3.924,
+        "vi": 3.314
+      },
+      "widest_label": {
+        "mm": 12.632,
+        "languages": [
+          "ka"
+        ],
+        "text": "ფურცელი"
+      },
+      "english_label_mm": 6.837,
+      "min_width_for_all_labels_mm": 15.157,
+      "min_width_for_english_label_mm": 9.362,
+      "min_height_mm": 7.65,
+      "sample_width_mm": 5.051,
+      "min_width_for_sample_on_one_line_mm": 7.576,
+      "longest_value_tried": {
+        "text": "12/12",
+        "mm": 9.093,
+        "min_width_mm": 11.618
+      },
+      "labels_that_do_not_fit_now": {
+        "ka": 15.157
+      }
+    },
+    {
+      "id": "legal_owner",
+      "label": "Legal owner",
+      "rect_mm": {
+        "x0": -160,
+        "y0": 31,
+        "x1": -104,
+        "y1": 45
+      },
+      "from_left_mm": {
+        "x0": 0,
+        "y0": 31,
+        "x1": 56,
+        "y1": 45
+      },
+      "sample": "Harbour Street Machine Works Ltd",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "first line's capitals at the top of the value box, more lines run down"
+      },
+      "wraps": true,
+      "value_box_mm": {
+        "width": 53.475,
+        "height": 8.675
+      },
+      "lines_taken_from_width_mm": 0.525,
+      "lines_taken_from_height_mm": 0.525,
+      "label_widths_mm": {
+        "ka": 31.577,
+        "de": 27.193,
+        "lv": 23.993,
+        "lo": 22.139,
+        "it": 21.233,
+        "nl": 21.233,
+        "fi": 20.07,
+        "fr": 19.778,
+        "pt-BR": 19.778,
+        "pt-PT": 19.778,
+        "es": 18.907,
+        "gl": 18.907,
+        "ro": 17.742,
+        "hu": 17.455,
+        "ca": 17.452,
+        "sv": 16.287,
+        "ar": 16.187,
+        "he": 14.733,
+        "en": 14.254,
+        "bg": 14.245,
+        "nb": 13.958,
+        "vi": 13.939,
+        "tr": 13.526,
+        "eu": 13.383,
+        "id": 13.377,
+        "ms": 13.377,
+        "hi": 13.244,
+        "ru": 12.189,
+        "da": 11.779,
+        "pl": 11.629,
+        "zh-TW": 10.449,
+        "sr": 10.086,
+        "uk": 10.086,
+        "cs": 9.307,
+        "bs": 8.434,
+        "hr": 8.434,
+        "ja": 7.965,
+        "zh": 7.867,
+        "ko": 7.811
+      },
+      "widest_label": {
+        "mm": 31.577,
+        "languages": [
+          "ka"
+        ],
+        "text": "იურიდიული მფლობელი"
+      },
+      "english_label_mm": 14.254,
+      "min_width_for_all_labels_mm": 34.102,
+      "min_width_for_english_label_mm": 16.779,
+      "min_height_mm": 7.825,
+      "sample_width_mm": 55.942,
+      "min_width_for_sample_on_one_line_mm": 58.467,
+      "min_height_by_lines_mm": {
+        "1": 7.825,
+        "2": 12.0035,
+        "3": 16.182
+      },
+      "labels_that_do_not_fit_now": {}
+    },
+    {
+      "id": "general_tolerances",
+      "label": "General tolerances",
+      "rect_mm": {
+        "x0": -104,
+        "y0": 31,
+        "x1": -20,
+        "y1": 45
+      },
+      "from_left_mm": {
+        "x0": 56,
+        "y0": 31,
+        "x1": 140,
+        "y1": 45
+      },
+      "sample": "ISO 2768-mK. Break sharp edges 0.2 to 0.5 mm.",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": 2.5,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "first line's capitals at the top of the value box, more lines run down"
+      },
+      "wraps": true,
+      "value_box_mm": {
+        "width": 81.65,
+        "height": 8.675
+      },
+      "lines_taken_from_width_mm": 0.35,
+      "lines_taken_from_height_mm": 0.525,
+      "label_widths_mm": {
+        "es": 25.742,
+        "fr": 25.16,
+        "eu": 24.72,
+        "cs": 24.582,
+        "nl": 24.579,
+        "ca": 24.287,
+        "ka": 23.989,
+        "sr": 23.917,
+        "de": 23.707,
+        "da": 23.705,
+        "nb": 23.705,
+        "lv": 23.415,
+        "sv": 23.268,
+        "it": 22.252,
+        "en": 22.106,
+        "ro": 21.963,
+        "pt-BR": 21.376,
+        "pt-PT": 21.376,
+        "gl": 21.23,
+        "pl": 20.799,
+        "uk": 20.708,
+        "hu": 20.07,
+        "hi": 20.016,
+        "tr": 19.924,
+        "lo": 19.165,
+        "ru": 18.95,
+        "bs": 18.906,
+        "hr": 18.906,
+        "id": 18.756,
+        "vi": 18.181,
+        "fi": 17.595,
+        "bg": 17.495,
+        "ar": 16.844,
+        "he": 15.873,
+        "ms": 15.122,
+        "ko": 11.347,
+        "ja": 10.582,
+        "zh": 10.483,
+        "zh-TW": 10.449
+      },
+      "widest_label": {
+        "mm": 25.742,
+        "languages": [
+          "es"
+        ],
+        "text": "Tolerancias generales"
+      },
+      "english_label_mm": 22.106,
+      "min_width_for_all_labels_mm": 28.092,
+      "min_width_for_english_label_mm": 24.456,
+      "min_height_mm": 7.825,
+      "sample_width_mm": 78.77,
+      "min_width_for_sample_on_one_line_mm": 81.12,
+      "min_height_by_lines_mm": {
+        "1": 7.825,
+        "2": 12.0035,
+        "3": 16.182
+      },
+      "labels_that_do_not_fit_now": {}
+    },
+    {
+      "id": "projection",
+      "label": "Projection",
+      "rect_mm": {
+        "x0": -20,
+        "y0": 31,
+        "x1": 0,
+        "y1": 45
+      },
+      "from_left_mm": {
+        "x0": 140,
+        "y0": 31,
+        "x1": 160,
+        "y1": 45
+      },
+      "sample": "(symbol)",
+      "label_cap_mm": 1.8,
+      "value_cap_mm": null,
+      "label_align": {
+        "across": "start (left; right in ar and he)",
+        "up": "top: baseline = inside top - 1.0 - 1.8"
+      },
+      "value_align": {
+        "across": "centre",
+        "up": "centred in the value box"
+      },
+      "wraps": false,
+      "value_box_mm": {
+        "width": 17.475,
+        "height": 8.675
+      },
+      "lines_taken_from_width_mm": 0.525,
+      "lines_taken_from_height_mm": 0.525,
+      "label_widths_mm": {
+        "lo": 13.796,
+        "pl": 13.671,
+        "vi": 13.092,
+        "sr": 12.968,
+        "es": 12.942,
+        "gl": 12.942,
+        "it": 12.362,
+        "eu": 12.215,
+        "nb": 12.215,
+        "ru": 11.767,
+        "bg": 11.767,
+        "ka": 11.726,
+        "en": 11.634,
+        "de": 11.634,
+        "fr": 11.634,
+        "da": 11.634,
+        "sv": 11.634,
+        "bs": 11.342,
+        "cs": 11.342,
+        "hr": 11.342,
+        "lv": 11.342,
+        "uk": 10.767,
+        "ca": 10.76,
+        "pt-BR": 10.326,
+        "pt-PT": 10.326,
+        "fi": 10.179,
+        "nl": 10.179,
+        "ro": 10.179,
+        "id": 10.032,
+        "tr": 9.888,
+        "ms": 9.162,
+        "ar": 8.48,
+        "hu": 8.145,
+        "ja": 7.965,
+        "ko": 7.811,
+        "hi": 6.929,
+        "he": 5.432,
+        "zh": 5.251,
+        "zh-TW": 5.216
+      },
+      "widest_label": {
+        "mm": 13.796,
+        "languages": [
+          "lo"
+        ],
+        "text": "ການສາຍພາບ"
+      },
+      "english_label_mm": 11.634,
+      "min_width_for_all_labels_mm": 16.321,
+      "min_width_for_english_label_mm": 14.159,
+      "min_height_mm": 11.575,
+      "min_width_mm": 16.321,
+      "labels_that_do_not_fit_now": {}
+    }
+  ],
+  "sizes": {
+    "all_are": "capital letter height, not font size. Font size (em) = height x 2048 / 1409 = height x 1.4535 for this font",
+    "label_mm": 1.8,
+    "value_mm": 2.5,
+    "title_and_reference_mm": 3.5,
+    "date_format": {
+      "mm": 1.75,
+      "colour": "#808080",
+      "note": "proposed: the app doesn't print this line yet. In the pictures it is drawn by hand, 1.8 mm high and about 0.3 mm lower than this rule gives"
+    },
+    "font": "Liberation Sans (Arial and Helvetica have the same widths); other scripts fall back to an installed font at the same capital height",
+    "line_pitch": {
+      "of_capital_height": 1.6714,
+      "mm_at_2.5": 4.1785,
+      "mm_at_3.5": 5.8499
+    },
+    "smallest_mm": {
+      "label": 1.8,
+      "value_on_one_line": 2.5,
+      "wrapped_value": 1.8
+    }
+  },
+  "spacing": {
+    "padding_mm": {
+      "left": 1.0,
+      "right": 1.0,
+      "top": 1.0,
+      "bottom": 1.0
+    },
+    "padding_is_from": "the inner edge of the cell's lines",
+    "label_baseline_to_value_box_mm": 1.0,
+    "outside_line_mm": 0.7,
+    "inside_line_mm": 0.35,
+    "lines_are": "centred on the cells' edges, so a line takes half its width from each side: 0.35 at the block's edge, 0.175 inside"
+  },
+  "projection_symbol": {
+    "fixed": true,
+    "size": "h, the largest of h_mm whose width_h x height_h box fits the value box; centred in it. It never scales in between",
+    "h_mm": [
+      2.5,
+      3.5,
+      5,
+      7,
+      10,
+      14,
+      20
+    ],
+    "h_now_mm": 2.5,
+    "width_h": 5.5,
+    "height_h": 2.5,
+    "min_value_box_mm": {
+      "2.5": [
+        13.75,
+        6.25
+      ],
+      "3.5": [
+        19.25,
+        8.75
+      ]
+    },
+    "shape_in_h_from_centre_third_angle": {
+      "circles": {
+        "centre": [
+          -1.5,
+          0
+        ],
+        "radii": [
+          1,
+          0.5
+        ]
+      },
+      "cone": [
+        [
+          0.5,
+          -0.5
+        ],
+        [
+          2.5,
+          -1
+        ],
+        [
+          2.5,
+          1
+        ],
+        [
+          0.5,
+          0.5
+        ]
+      ],
+      "outline_width": 0.1,
+      "centre_lines": [
+        [
+          [
+            -2.75,
+            0
+          ],
+          [
+            2.75,
+            0
+          ]
+        ],
+        [
+          [
+            -1.5,
+            -1.25
+          ],
+          [
+            -1.5,
+            1.25
+          ]
+        ]
+      ],
+      "centre_line_width_mm": "the sheet's narrow line (0.25 at the usual 0.5 line group)",
+      "centre_line_dashes_in_line_widths": [
+        24,
+        3,
+        1,
+        3
+      ],
+      "dashes_cross": "in the middle of a long dash"
+    },
+    "first_angle": "the circles on the right and the cone on the left"
+  },
+  "rules": {
+    "refused_by_the_app": [
+      "a cell whose value box is lower than one line of its value (see min_height_mm)",
+      "a projection cell with less room than the 2.5 symbol needs (13.75 x 6.25 mm)",
+      "a block wider or higher than the drawing border"
+    ],
+    "labels": "one line. A 1.8 mm label never shrinks: too wide, it is CUT with '...'. So min_width_for_all_labels_mm is a hard limit if no language may be cut",
+    "one_line_values": "too wide: set smaller, down to 2.5 mm; then broken onto more lines between words if the box is high enough; then cut with '...'. A 2.5 mm value can't shrink. A second line of 2.5 mm needs a value box 6.679 mm high",
+    "wrapped_values": {
+      "cells": [
+        "legal_owner",
+        "general_tolerances"
+      ],
+      "wraps": "between words, at the value box's width",
+      "too_many_lines_today": "printed over the row below",
+      "too_many_lines_proposed": "set smaller, down to 1.8 mm, then cut with '...'; on hold with the rest of the block's code"
+    },
+    "date_of_issue": "the date, then the grey format under it: 0.7 mm between them, at least 0.5. The pair is centred in the value box. A cell too low for both shows the date alone",
+    "smallest_heights_mm": {
+      "how": "lines + 1.0 + 1.8 + 1.0 + value + 1.0. Lines: 0.35 between two rows, 0.525 for the top or the bottom row",
+      "value 2.5, one line": {
+        "middle row": 7.65,
+        "top or bottom row": 7.825
+      },
+      "value 3.5, one line": {
+        "middle row": 8.65,
+        "top or bottom row": 8.825
+      },
+      "date with its format": {
+        "middle row": 9.9,
+        "top or bottom row": 10.075
+      },
+      "two wrapped lines of 2.5": {
+        "middle row": 11.828,
+        "top or bottom row": 12.003
+      },
+      "projection symbol 2.5": {
+        "middle row": 11.4,
+        "top or bottom row": 11.575
+      },
+      "projection symbol 3.5": {
+        "middle row": 13.9,
+        "top or bottom row": 14.075
+      }
+    },
+    "tall_letters": "Hindi and Arabic marks reach further than a capital: at 2.5 and 3.5 mm some touch the label above. A fix is written, on hold"
+  }
+}
