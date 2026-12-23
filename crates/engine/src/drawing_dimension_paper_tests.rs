@@ -1912,7 +1912,8 @@ fn a_cross_stands_at_the_lost_end_and_not_at_the_one_still_found() {
 #[test]
 fn a_lost_number_is_struck_out_over_the_word_at_every_text_height() {
     let d = dimension(length(LinearDirection::Horizontal), 20.0, TextPlace::Centred);
-    let metrics = TextMetrics::new(&font_data(None).unwrap(), &TextStyle::default()).unwrap();
+    let font = font_data(None).unwrap();
+    let metrics = TextMetrics::new(&font, &TextStyle::default()).unwrap();
     for height in [1.8, 2.5, 3.5, 7.0] {
         let on = lost_as(&d, &[[0.0, 0.0], [80.0, 0.0]], "80.00", &[], height, "en").unwrap();
         let [(from, to)] = solid_strokes(&on.group, 0.18 * height)[..] else { panic!("{height}: one strike") };
@@ -2616,7 +2617,7 @@ fn a_line_inside_a_longer_one_is_drawn_once_whichever_comes_first() {
     for order in [[long.clone(), short.clone()], [short, long.clone()]] {
         let mut drawn = Drawn::default();
         order.into_iter().for_each(|line| drawn.line(LineRole::Extension, line));
-        assert_eq!(drawn.lines, std::slice::from_ref(&long));
+        assert_eq!(drawn.lines, [(false, long.clone())]);
         assert_eq!(drawn.laid.lines, [(LineRole::Extension, long.clone())], "the layout keeps the longer line too");
     }
 }

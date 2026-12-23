@@ -1,6 +1,7 @@
 use solidcraft_derive::json;
 use solidcraft_doc::drawing::view::{View, ViewKind, ViewPlace};
 use solidcraft_doc::drawing_view::{ViewDirection, ViewOverrides};
+use solidcraft_geom::Vec2Geom;
 use solidcraft_geom::drawing_view::NamedView;
 use solidcraft_geom::table::BALLOONED;
 use solidcraft_kernel::api::Vec2;

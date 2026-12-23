@@ -65,8 +65,12 @@ pub(crate) fn strike(centre: Vec2, dir: Vec2, half: Vec2, level: bool, cap_mm: f
 /// under a text of its height ([`Text::struck`]): set there by the font's own line spacing. It is never
 /// part of what a text saves.
 pub(crate) fn word(lettering: &PaperFonts, cap_mm: f64) -> Text {
-    let word = solidcraft_ui_text::shared_text(lettering.language(), "drawing.lost").unwrap_or_default();
-    Text::set(Some(&format!("\n{word}")), cap_mm, lettering, &TextStyle::default())
+    Text::set(Some(&said(lettering)), cap_mm, lettering, &TextStyle::default())
+}
+
+/// What [`word`] sets: an empty first line, and the word under it.
+pub(crate) fn said(lettering: &PaperFonts) -> String {
+    format!("\n{}", solidcraft_ui_text::shared_text(lettering.language(), "drawing.lost").unwrap_or_default())
 }
 
 /// What an annotation whose own words are still true draws for the ends it has lost: a dashed line to

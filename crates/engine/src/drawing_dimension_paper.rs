@@ -490,7 +490,7 @@ pub fn paper_group(
 ) -> Option<OnPaper> {
     let set = |text: Option<&str>| Text::set(text, text_height_mm, lettering, &TextStyle::default());
     let text = || set_dimension_text(resolved, dimension.role, lettering, text_height_mm);
-    let word = resolved.status.is_lost().then(|| drawing_lost::word(lettering, text_height_mm));
+    let word = resolved.status.is_lost().then(|| set(Some(&drawing_lost::said(lettering))));
     laid_out(dimension, resolved, frame, rotation, breaks, group, ends, text_direction, shape, text_height_mm, &set, &text, word.as_ref())
 }
 
@@ -1840,6 +1840,7 @@ fn radial(centre: Vec2, arc: [Vec2; 3], diameter: bool, offset: f64, place: &Tex
         reach: [None, None],
         swapped: false,
         text,
+        found: false,
     })
 }
 
