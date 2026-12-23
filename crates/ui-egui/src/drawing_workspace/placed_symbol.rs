@@ -49,9 +49,7 @@ fn shown(value: f64) -> String {
 /// A typed number, an angle's with or without its degree sign: a finite one only, else the card's
 /// words.
 fn number(typed: &str) -> Result<f64, String> {
-    let typed = typed.trim();
-    let number = typed.strip_suffix('°').unwrap_or(typed).trim();
-    number.parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(|| solidcraft_ui_text::tr_label("Not a number").to_string())
+    super::typed::number(typed, "°").ok_or_else(|| solidcraft_ui_text::tr_label("Not a number").to_string())
 }
 
 /// Placement `selected`'s card. It closes when an undo or a delete takes the placement away.
@@ -117,5 +115,16 @@ fn save(app: &mut SolveApp, draft: Draft) {
             app.set_status(error, true);
             app.drawing_workspace.placed_symbol = Some(draft);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_placed_symbols_size_and_angle_take_a_decimal_comma() {
+        assert_eq!((number("1,5"), number("22,5\u{b0}")), (Ok(1.5), Ok(22.5)));
+        assert!(number("1.234,5").is_err() && number("").is_err());
     }
 }

@@ -178,8 +178,13 @@ pub fn parse_number(text: &str) -> Option<f64> {
         return parse_fraction(text);
     }
     let t: String = text.chars().filter(|c| !c.is_whitespace()).map(|c| if c == '\u{2212}' { '-' } else { c }).collect();
-    let t = if !t.contains('.') && t.matches(',').count() == 1 { t.replacen(',', ".", 1) } else { t };
-    t.parse::<f64>().ok().filter(|v| v.is_finite())
+    with_decimal_point(&t).parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// `text` with its decimal comma as a point, by [`parse_number`]'s rule: one comma and no point. For
+/// text around a number that has a reader of its own, such as a side of the scale "1:2,5".
+pub fn with_decimal_point(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('.') && text.matches(',').count() == 1 { text.replacen(',', ".", 1).into() } else { text.into() }
 }
 
 /// "a/b", "w a/b" or a signed one of those, each part a [`parse_number`]; a zero denominator or
