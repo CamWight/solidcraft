@@ -38,5 +38,10 @@
     "ui.drawing_settings.dimension_offset": "尺寸偏移",
     "ui.drawing_settings.dimension_offset_help": "新尺寸与零件之间的图纸距离。拖动尺寸时也会吸附到此处。",
     "ui.drawing_settings.dimension_offset_number": "请输入以 mm 为单位的数字，例如 10"
+  },
+  "hi": {
+    "ui.drawing_settings.dimension_offset": "डायमेंशन ऑफ़सेट",
+    "ui.drawing_settings.dimension_offset_help": "काग़ज़ पर नए डायमेंशन भाग से कितनी दूर रहते हैं। खींचा गया डायमेंशन भी वहीं स्नैप होता है।",
+    "ui.drawing_settings.dimension_offset_number": "mm में कोई संख्या टाइप करें, जैसे 10"
   }
 }

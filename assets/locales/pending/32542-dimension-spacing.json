@@ -22,5 +22,8 @@
   },
   "zh": {
     "cmd.drawing.dimension_spacing.set": "设置尺寸偏移"
+  },
+  "hi": {
+    "cmd.drawing.dimension_spacing.set": "डायमेंशन ऑफ़सेट सेट करें"
   }
 }

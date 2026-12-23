@@ -113,5 +113,19 @@
     "ui.drawing_dimension.tip_end": "拖到另一个角点、边或面上。右键单击可改用单击方式",
     "ui.drawing_dimension.tip_line": "拖动可移动尺寸线",
     "ui.drawing_dimension.tip_text": "拖动可移动文字，双击可编辑"
+  },
+  "hi": {
+    "ui.drawing_dimension.drop_edge": "यह सिरा किनारे पर लगता है",
+    "ui.drawing_dimension.drop_flat_face": "यह सिरा बगल से दिखने वाले समतल फ़ेस के किनारे पर लगता है",
+    "ui.drawing_dimension.drop_gone": "उस रेखा को मापा नहीं जा सकता: सिरे को किसी दूसरी रेखा पर छोड़ें",
+    "ui.drawing_dimension.drop_other_view": "वह रेखा किसी अन्य दृश्य पर है: सिरे को उसी दृश्य पर छोड़ें जिसे वह मापता है",
+    "ui.drawing_dimension.drop_outline": "यह सिरा गोल फ़ेस की रूपरेखा पर लगता है",
+    "ui.drawing_dimension.drop_point": "यह सिरा कोने, मध्यबिंदु या वृत्त के केंद्र पर लगता है",
+    "ui.drawing_dimension.reattach_end": "सिरा फिर से जोड़ें",
+    "ui.drawing_dimension.reattach_hint": "उस कोने, किनारे या फ़ेस पर क्लिक करें जिस पर यह सिरा लगता है। Esc इसे वापस रख देता है",
+    "ui.drawing_dimension.tip_arrow": "इस तीर का सिरा बदलने के लिए डबल-क्लिक करें",
+    "ui.drawing_dimension.tip_end": "किसी अन्य कोने, किनारे या फ़ेस पर खींचें। क्लिक करके ऐसा करने के लिए दायाँ क्लिक करें",
+    "ui.drawing_dimension.tip_line": "डायमेंशन रेखा खिसकाने के लिए खींचें",
+    "ui.drawing_dimension.tip_text": "पाठ खिसकाने के लिए खींचें। संपादित करने के लिए डबल-क्लिक करें"
   }
 }
