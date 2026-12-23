@@ -711,9 +711,15 @@ fn the_format_bar_inserts_a_live_field_at_the_caret() {
     h.frames(2);
     h.step(&json!({"text": " of 3"})).unwrap();
     h.frames(2);
+    // So do those typed after a style from the bar, in that style.
+    click(&mut h, "drawing:note:format:bold");
+    h.step(&json!({"text": " MAX"})).unwrap();
+    h.frames(2);
     click(&mut h, "dialog:button::OK");
     let note = h.app.session.drawing("drawing.inspect").unwrap().notes.by_id(id).unwrap().content.rich().clone();
     let parts: Vec<_> = note.paragraphs.iter().flat_map(|p| p.runs.iter().map(|run| run.content.clone())).collect();
+    let bold: Vec<bool> = note.paragraphs.iter().flat_map(|p| p.runs.iter().map(|run| run.style.bold)).collect();
+    assert_eq!(bold, [false, false, false, true]);
     assert_eq!(
         parts,
         [
@@ -723,7 +729,8 @@ fn the_format_bar_inserts_a_live_field_at_the_caret() {
                 key: "number".into(),
                 format: Default::default()
             },
-            solidcraft_engine::geom::cell::Part::Text(" of 3".into())
+            solidcraft_engine::geom::cell::Part::Text(" of 3".into()),
+            solidcraft_engine::geom::cell::Part::Text(" MAX".into())
         ]
     );
 }

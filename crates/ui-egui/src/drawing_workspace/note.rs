@@ -131,12 +131,16 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64
             let id = ui.scope_id().with("note_text");
             let done = draft.styled.steps();
             note_format::bar(ui, &mut draft.styled, height);
-            // A click on the bar goes on with the text: the next letters are typed in it.
-            if draft.styled.steps() != done && ui.input(|input| input.pointer.any_click()) {
-                ui.memory_mut(|memory| memory.request_focus(id));
+            // A click on the bar goes on with the text: the next letters are typed in it. The box gives up the
+            // keyboard as it is drawn in a frame with a click elsewhere, so it is asked for once it is drawn.
+            let goes_on = draft.styled.steps() != done && ui.input(|input| input.pointer.any_click());
+            if goes_on {
                 note_format::put_caret(ui, id, &draft.styled);
             }
             let field = note_format::text_box(ui, id, &mut draft.styled);
+            if goes_on {
+                field.request_focus();
+            }
             crate::scenario::publish_rect("drawing:note:text", field.rect);
             valid = ready(&draft.styled);
             let mut labels = ALIGNS.map(|(_, _, key, _)| solidcraft_ui_text::tr_by_id(key)).to_vec();
