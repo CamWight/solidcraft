@@ -1873,6 +1873,7 @@ fn copy_to_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         (&circled, &circle_copies),
         (&noted, &note_copies),
         (&framed, &frame_copies),
+        (&placed, &placed_copies),
     ];
     for (old, new) in annotations.into_iter().flat_map(|(old, new)| old.iter().zip(new)) {
         s.dimension_values.copied((&record, *old), (&after, *new));

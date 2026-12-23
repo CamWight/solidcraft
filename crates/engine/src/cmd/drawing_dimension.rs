@@ -2714,21 +2714,30 @@ pub fn attach_target_on(
     }
 }
 
-/// What a lost leader of note or balloon `object` goes onto when it is dropped on `line`, as [`attach_target_on`]
-/// says it for a dimension's end: a note's goes onto a corner or a centre the pointer is on, else the edge,
-/// whose middle it ends on; a balloon's onto an edge of the part it numbers. The pick is the `to` of
-/// `drawing.note.attach` or the `pick` of `drawing.balloon.repair`, which still checks what it is given.
+/// What a lost leader of `object`, a note, a balloon, a feature control frame, a datum feature or a placed symbol,
+/// goes onto when it is dropped on `line`, as [`attach_target_on`] says it for a dimension's end. A note's and a
+/// symbol's go onto a corner or a centre the pointer is on, else the edge, whose middle they end on; a balloon's
+/// onto an edge of the part it numbers; a frame's and a datum feature's onto an edge, or a round face's outline
+/// where the pointer is, as the tools that add them pick. The pick is the `to` of `drawing.note.attach` and
+/// `drawing.symbol.placed.attach`, the `pick` of `drawing.balloon.repair` or the `controls` a
+/// `drawing.gdt.frame.edit` or `drawing.gdt.datum.edit` sets, which still checks what it is given.
 pub fn leader_target_on(s: &Session, view: &AttachView, object: u64, line: &PointedLine) -> std::result::Result<AttachTarget, NoAttach> {
     let d = s.drawing(ATTACH).map_err(|_| NoAttach::Gone)?;
-    let balloon = d.balloons.by_id(object);
-    let on = balloon.map(|balloon| balloon.view).or_else(|| d.notes.by_id(object)?.anchor.view()).ok_or(NoAttach::Gone)?;
-    if on != line.view {
+    if d.view_under(object).ok_or(NoAttach::Gone)? != line.view {
         return Err(NoAttach::OtherView);
     }
+    let named = json!({"body": line.body, "index": line.index, "path": line.path});
+    let controls = d.feature_frame(object).is_some() || d.datum_feature(object).is_some();
     if line.outline {
-        return Err(NoAttach::Edge);
+        let centre = d.view_centre(line.view).ok().filter(|_| controls).ok_or(NoAttach::Edge)?;
+        let end = line.at_mm - centre;
+        return Ok(AttachTarget { pick: json!({"face": {"face": named, "end": [end.x, end.y]}}), at_mm: None });
     }
-    if let Some(balloon) = balloon {
+    let whole = || AttachTarget { pick: json!({"edge": named}), at_mm: None };
+    if controls {
+        return Ok(whole());
+    }
+    if let Some(balloon) = d.balloons.by_id(object) {
         // The part it numbers stays, so its repair takes no path.
         let own = balloon.edge.path == line.path;
         return if own {
@@ -2740,7 +2749,7 @@ pub fn leader_target_on(s: &Session, view: &AttachView, object: u64, line: &Poin
     // An edge's own middle is where a leader on the edge ends.
     let reached = |target: &AttachTarget| target.at_mm.is_some_and(|at| at.dist(line.at_mm) <= line.near_mm);
     let point = point_near(s, d, view, line).filter(|target| reached(target) && target.pick["corner"].get("midpoint").is_none());
-    Ok(point.unwrap_or_else(|| AttachTarget { pick: json!({"edge": {"body": line.body, "index": line.index, "path": line.path}}), at_mm: None }))
+    Ok(point.unwrap_or_else(whole))
 }
 
 /// The point of `line`, an edge, that a corner dropped on it goes onto: the nearest to the pointer of a

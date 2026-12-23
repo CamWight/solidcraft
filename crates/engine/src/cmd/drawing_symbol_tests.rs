@@ -382,6 +382,110 @@ fn inspect_reads_a_placement_on_its_views_configuration_row() {
     assert!(point.iter().zip([60.0, 0.0, 20.0]).all(|(a, b)| (a - b).abs() < 1e-6), "Long's edge middle: {point:?}");
 }
 
+/// [`viewed`]'s mark placed on the box's top front edge and drawn once, then that edge filleted away: the session,
+/// the sheet, the view, the occurrence, the mark and the placement.
+fn lost_placement() -> (Session, u64, u64, u64, Value, Value) {
+    use crate::drawing_scene::tests::in_the_model;
+    let (mut s, view, part, mark) = viewed();
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let edge = json!({"edge": {"view": ids::encode(view), "edge": {"point": [40, 0, 30], "path": [part]}}});
+    let placed = place_one(&mut s, json!({"symbol": mark, "anchor": edge, "at": [60, 40], "scale": 2, "angle": 30, "answers": {"rev": "C"}}));
+    run(&mut s, "drawing.scene", json!({"sheet": ids::encode(sheet)}));
+    in_the_model(&mut s, "component.activate", json!({"component": "Bracket"}));
+    in_the_model(&mut s, "solid.fillet", json!({"edges": [[40, 0, 30]], "radius": 2, "body": "Box"}));
+    in_the_model(&mut s, "component.activate", json!({"component": "root"}));
+    (s, sheet, view, part, mark, placed["placement"].clone())
+}
+
+/// A lost symbol dropped on an edge goes onto the corner the pointer is on, else onto the edge, and
+/// `drawing.symbol.placed.attach` takes it there (#36966): its place, scale, angle and answers stay, it is one undo
+/// step and none when nothing changes, and an undo loses it where it was.
+#[test]
+fn a_lost_symbol_is_put_back_onto_what_it_is_dropped_on() {
+    use crate::cmd::{DrawingAttachView, DrawingNoAttach, DrawingPointedLine, drawing_leader_target_on};
+    use cad_values::Vec2;
+    let (mut s, sheet, view, _, _, id) = lost_placement();
+    let object = ids::decode(id.as_str().unwrap()).unwrap();
+    let ends = |s: &mut Session| {
+        let d = s.drawing("test").unwrap().clone();
+        crate::drawing_scene::as_shown(s, &d, sheet).unwrap().lost_ends
+    };
+    let lost = inspect_placed(&mut s, &id);
+    assert_eq!(lost["status"], json!("lost"), "{lost}");
+    // The box's middle, (40, 15), is at (200, 150).
+    let was = ends(&mut s);
+    let [end] = was.as_slice() else { panic!("{was:?}") };
+    assert_eq!((end.object, end.view, end.end), (object, view, 0));
+    assert!(end.at_mm.dist(Vec2::new(200.0, 165.0)) < 1e-9, "{end:?}");
+
+    let (before, steps) = (saved(&s), s.undo.len());
+    // The fillet's front edge, 28 up, runs from (160, 163) to (240, 163).
+    for (x, point) in [(160.4, [0.0, 0.0, 28.0]), (180.0, [40.0, 0.0, 28.0]), (200.0, [40.0, 0.0, 28.0])] {
+        let at = Vec2::new(x, 163.0);
+        let hit = crate::drawing_scene::line_at(&mut s, sheet, at, 1.0).unwrap().unwrap_or_else(|| panic!("nothing at {x}"));
+        let solidcraft_kernel::hlr::Source::Edge { edge, .. } = hit.source else { panic!("an outline at {x}") };
+        let line = DrawingPointedLine { view, body: &hit.body.body, index: edge, path: &hit.body.path, outline: false, at_mm: at, near_mm: 1.0 };
+        let dropped = |line: &DrawingPointedLine| drawing_leader_target_on(&s, &DrawingAttachView::default(), object, line);
+        assert_eq!(dropped(&DrawingPointedLine { outline: true, ..line }).unwrap_err(), DrawingNoAttach::Edge);
+        assert_eq!(dropped(&DrawingPointedLine { view: view + 1, ..line }).unwrap_err(), DrawingNoAttach::OtherView);
+        let target = dropped(&line).unwrap();
+        assert_eq!(target.pick.get("corner").is_some(), x < 170.0, "{x}: {target:?}");
+        let p = json!({"placement": id, "to": target.pick});
+        let reply = run(&mut s, PLACED_ATTACH, p.clone());
+        let schema = output_schema_for::<PlacedResult>();
+        assert!(conforms(schema.as_value(), schema.as_value(), &reply), "{reply}");
+        let back = inspect_placed(&mut s, &id);
+        let got: Vec<f64> = back["point"].as_array().unwrap_or_else(|| panic!("{back}")).iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!(back["status"] == json!("ok") && got.iter().zip(point).all(|(a, b)| (a - b).abs() < 1e-6), "{x}: {back}");
+        for kept in ["symbol", "at", "scale", "angle", "answers"] {
+            assert_eq!(back["record"][kept], lost["record"][kept], "{kept}");
+        }
+        assert!(ends(&mut s).is_empty(), "nothing lost");
+        assert_eq!(s.undo.len(), steps + 1, "one undo step");
+        run(&mut s, PLACED_ATTACH, p);
+        assert_eq!(s.undo.len(), steps + 1, "no step when nothing changes");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((saved(&s), ends(&mut s)), (before.clone(), was.clone()), "lost where it was");
+    }
+}
+
+/// A symbol on nothing of a view's model, a missing one, a thing that isn't there and a part its view leaves out are
+/// each refused, saying why, and change nothing (#36966). A hostile value in any parameter never panics.
+#[test]
+fn a_symbol_goes_only_where_placing_it_would_put_it() {
+    let (mut s, _, view, part, mark, id) = lost_placement();
+    let v = ids::encode(view);
+    let on_view = place_one(&mut s, json!({"symbol": mark, "anchor": {"view": v}, "at": [0, 0]}))["placement"].clone();
+    let on_sheet = place_one(&mut s, json!({"symbol": mark, "anchor": {"sheet": "Sheet 1"}, "at": [10, 10]}))["placement"].clone();
+    let edge = json!({"edge": {"point": [40, 0, 28], "path": [part]}});
+    let before = saved(&s);
+    for (p, says) in [
+        (json!({"placement": on_view, "to": edge}), "is on nothing of a view's model"),
+        (json!({"placement": on_sheet, "to": edge}), "is on nothing of a view's model"),
+        (json!({"placement": ids::encode(99), "to": edge}), "the drawing has no placed symbol"),
+        (json!({"placement": id, "to": {"edge": {"point": [1e8, 0, 0], "path": [part]}}}), "edge"),
+        (json!({"placement": id, "to": {"sheet": "Sheet 1"}}), "sheet"),
+        (json!({"placement": id, "to": edge, "at": [0, 0]}), "at"),
+    ] {
+        let e = refused(&mut s, PLACED_ATTACH, p.clone());
+        assert!(e.contains(says), "{p}: {e}");
+        assert_eq!(saved(&s), before, "{p}");
+    }
+    run(&mut s, "drawing.view.edit", json!({"view": v, "set": {"hide": [[part]]}}));
+    let e = refused(&mut s, PLACED_ATTACH, json!({"placement": id, "to": edge}));
+    assert!(e.contains(&format!("view {v} doesn't draw that part")), "{e}");
+    run(&mut s, "edit.undo", json!({}));
+    for (key, value) in ["placement", "to"].iter().flat_map(|key| crate::tests::hostile_values().into_iter().map(move |v| (key, v))) {
+        let mut p = json!({"placement": id, "to": edge});
+        p[*key] = value;
+        let mut copy = s.scratch();
+        if let Err(EngineError::Internal(_, why)) = copy.execute(PLACED_ATTACH, &p) {
+            panic!("{p}: {why}");
+        }
+        copy.drawing("test").unwrap().validate().unwrap();
+    }
+}
+
 /// A placed symbol's delete is refused, naming its placements, unless they go too: then both go in
 /// one undo step.
 #[test]

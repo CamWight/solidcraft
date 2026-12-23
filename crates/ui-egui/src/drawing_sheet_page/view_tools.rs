@@ -11,7 +11,7 @@ use solidcraft_engine::{
     Sel,
     cmd::DimensionDrag,
     doc::{drawing::Drawing, ids::encode},
-    drawing_scene::{self, BalloonState, CentreState, CutState, NoteState, SheetObject},
+    drawing_scene::{self, BalloonState, CentreState, CutState, LostEnd, SheetObject},
     geom::{paper::ObjectKind, prelude::*},
 };
 use solidcraft_theme::Tokens;
@@ -212,7 +212,7 @@ pub(super) fn owns_drag(
     cuts: &[CutState],
     stale: &[u64],
     balloons: &[BalloonState],
-    notes: &[NoteState],
+    lost_ends: &[LostEnd],
     centres: &[CentreState],
 ) -> bool {
     // With the Dimension tool in hand what is placed on the sheet still drags, as a sketch's
@@ -232,7 +232,7 @@ pub(super) fn owns_drag(
         && !drawing_workspace::placing_parts_list(app)
         && ((!tool && app.drawing_workspace.page.view_tools.drag.is_some())
             || (!tool && app.drawing_workspace.page.view_tools.grip.is_some())
-            || (!tool && grips::owns(app, response, at, Sheet { drawing, objects, cuts, centres, notes, balloons, stale }))
+            || (!tool && grips::owns(app, response, at, Sheet { drawing, objects, cuts, centres, lost_ends, stale }))
             || dragging_dimension()
             || (response.dragged_by(PointerButton::Primary)
                 && ((!tool
@@ -535,7 +535,8 @@ pub(super) struct Canvas<'a> {
     /// The views drawn out of date ([`drawing_scene::SheetView::stale`]).
     pub stale: &'a [u64],
     pub balloons: &'a [BalloonState],
-    pub notes: &'a [NoteState],
+    /// Where each lost leader was last seen ([`drawing_scene::SheetView::lost_ends`]).
+    pub lost_ends: &'a [LostEnd],
     /// The manual centre marks and lines drawn, with their ends ([`drawing_scene::SheetView::centres`]).
     pub centres: &'a [CentreState],
     pub free: Rect,
@@ -543,15 +544,7 @@ pub(super) struct Canvas<'a> {
 
 impl Canvas<'_> {
     fn sheet(&self) -> Sheet<'_> {
-        Sheet {
-            drawing: self.drawing,
-            objects: self.objects,
-            cuts: self.cuts,
-            centres: self.centres,
-            notes: self.notes,
-            balloons: self.balloons,
-            stale: self.stale,
-        }
+        Sheet { drawing: self.drawing, objects: self.objects, cuts: self.cuts, centres: self.centres, lost_ends: self.lost_ends, stale: self.stale }
     }
 
     /// When `object` is a table, snap the drag just begun from it onto the drawing border's inside,

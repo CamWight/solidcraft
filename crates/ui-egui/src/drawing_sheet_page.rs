@@ -853,7 +853,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
             &view.cuts,
             &view.stale,
             &view.balloons,
-            &view.notes,
+            &view.lost_ends,
             &view.centres,
         )
     {
@@ -1060,7 +1060,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         cuts: &view.cuts,
         stale: &view.stale,
         balloons: &view.balloons,
-        notes: &view.notes,
+        lost_ends: &view.lost_ends,
         centres: &view.centres,
         free: free_area(app, canvas),
     }
@@ -1084,8 +1084,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         objects: &view.objects,
         cuts: &view.cuts,
         centres: &view.centres,
-        notes: &view.notes,
-        balloons: &view.balloons,
+        lost_ends: &view.lost_ends,
         stale: &view.stale,
     };
     let right_clicked = response.interact_pointer_pos().filter(|_| owns_tools && !placing && response.secondary_clicked());

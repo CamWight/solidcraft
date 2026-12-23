@@ -242,13 +242,7 @@ fn attach(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(ATTACH, "a hardware callout's own leader stays on the hole its text is read from: add a callout for another hole"));
         }
         None => {
-            let on = ViewIdParam(view);
-            let to = match request.to {
-                BranchParam::Edge(edge) => AnchorParam::Edge { view: on, edge },
-                BranchParam::Corner(corner) => AnchorParam::Corner { view: on, corner },
-                BranchParam::Centre(centre) => AnchorParam::Centre { view: on, centre },
-            };
-            note.anchor = anchor(s, &record, to, request.at_edge, ATTACH)?;
+            note.anchor = anchor(s, &record, request.to.on(ViewIdParam(view)), request.at_edge, ATTACH)?;
             alone.anchor = note.anchor.clone();
         }
         Some(at) => {

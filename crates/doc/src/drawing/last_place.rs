@@ -1,7 +1,7 @@
 //! Where the ends of a drawing's annotations were last found (#25795, #36966): what a dimension measured
-//! and read, a note's and a balloon's leaders, a frame's and a datum feature's, and what a centre mark, a
-//! centre line and a pitch circle stand on. A sheet draws one the model has lost since there, in a drawing
-//! opened again as before it was closed.
+//! and read, a note's and a balloon's leaders, a frame's and a datum feature's, what a placed symbol is on, and
+//! what a centre mark, a centre line and a pitch circle stand on. A sheet draws one the model has lost since
+//! there, in a drawing opened again as before it was closed.
 //!
 //! Every place is kept and not only a lost one's: a save reads nothing of the model, so it can't tell which
 //! are lost, and one lost while its drawing was closed has its place too. A place is as its sheet last drew
@@ -28,6 +28,7 @@ use super::centre_mark::{CentreMark, MAX_CENTRE_MARKS};
 use super::dimension::{Dimension, LastSeen, MAX_DIMENSIONS, VALUE_PARTS, rounded};
 use super::gdt::{Controls, MAX_DATUM_FEATURES, MAX_FEATURE_FRAMES};
 use super::note::{MAX_NOTES, Note};
+use super::symbol::{MAX_PLACEMENTS, PlacedSymbol};
 use crate::format::MAX_REAL;
 use crate::{Document, ids};
 
@@ -38,8 +39,15 @@ const MAX_PLACES: usize = 1024;
 /// The most points or numbers at one place: a pitch circle's centre and its holes'.
 const MAX_AT: usize = MAX_CIRCLE_HOLES + 1;
 /// The most annotations with places: as many as a drawing has of every kind that has any.
-const MAX_OBJECTS: usize =
-    MAX_DIMENSIONS + MAX_NOTES + MAX_BALLOONS + MAX_FEATURE_FRAMES + MAX_DATUM_FEATURES + MAX_CENTRE_MARKS + MAX_CENTRE_LINES + MAX_CENTRE_CIRCLES;
+const MAX_OBJECTS: usize = MAX_DIMENSIONS
+    + MAX_NOTES
+    + MAX_BALLOONS
+    + MAX_FEATURE_FRAMES
+    + MAX_DATUM_FEATURES
+    + MAX_CENTRE_MARKS
+    + MAX_CENTRE_LINES
+    + MAX_CENTRE_CIRCLES
+    + MAX_PLACEMENTS;
 /// How finely a place is kept, in millimetres on paper: far finer than any line is wide.
 const PAPER_STEP_MM: f64 = 0.001;
 
@@ -52,7 +60,7 @@ pub fn named(reference: &impl Serialize) -> String {
 
 /// To how many parts of a model millimetre a place is kept on a view drawn at `scale`: the fewest, by tens,
 /// that are within [`PAPER_STEP_MM`] of each other on paper.
-fn parts_of_mm(scale: f64) -> f64 {
+pub(super) fn parts_of_mm(scale: f64) -> f64 {
     let mut parts = 1.0;
     while parts < 1e6 && scale > PAPER_STEP_MM * parts {
         parts *= 10.0;
@@ -109,6 +117,13 @@ impl CentreCircle {
     /// What the place it stands at is called ([`named`]).
     pub fn end_named(&self) -> String {
         named(&self.holes)
+    }
+}
+
+impl PlacedSymbol {
+    /// What the end of its anchor is called ([`named`]).
+    pub fn end_named(&self) -> String {
+        named(&self.anchor)
     }
 }
 
@@ -237,6 +252,7 @@ impl Drawing {
             .or_else(|| one(self.centre_marks.by_id(object).map(CentreMark::end_named)))
             .or_else(|| one(self.centre_lines.by_id(object).map(CentreLine::end_named)))
             .or_else(|| one(self.centre_circles.by_id(object).map(CentreCircle::end_named)))
+            .or_else(|| one(self.placed_symbols.by_id(object).map(PlacedSymbol::end_named)))
             .unwrap_or_default()
     }
 

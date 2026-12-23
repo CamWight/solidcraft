@@ -114,6 +114,11 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
                 crate::drawing_workspace::rename_view(app, view);
             }
         }
+        "ui.drawingRepair" => {
+            if let Some(view) = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
+                crate::drawing_workspace::repair_view(app, view);
+            }
+        }
         "ui.drawingHideBody" => {
             if let Some(view) = p.get("view").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode)
                 && let Ok(body) =

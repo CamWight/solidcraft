@@ -1315,6 +1315,7 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
         if drawing.view(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit View", "edit").with(object.clone()));
             v.push(act("ui.drawingRenameView", "Rename", "rename").with(object.clone()));
+            v.push(act("ui.drawingRepair", tr!(app, "cmd.drawing.annotations.repair"), "edit").with(object.clone()));
             v.push(
                 tool(app, "drawing.view.projected.planned", "Projected View", drawing.can_project_from(*one).is_ok())
                     .with(json!({"parent": encode(*one)})),
