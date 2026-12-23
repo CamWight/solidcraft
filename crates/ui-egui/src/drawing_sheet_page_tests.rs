@@ -2414,6 +2414,36 @@ fn the_set_tool_shares_the_dimension_tools_direction_lock() {
     assert_eq!(counts(&h.app).0, 1, "Pick edge ended with the tool: the click picks");
 }
 
+/// With Pick edge on, a click that meets no line says what to click, as one on a circle does, in the
+/// Dimension, Ordinate and Baseline tools (#33833). It stays on and nothing is placed, so the next click
+/// still takes an edge's way.
+#[test]
+fn pick_edge_says_what_to_click_when_a_click_meets_no_line() {
+    use crate::drawing_workspace::dimension::{lock, set_rotated};
+    for command in ["drawing.dimension", "drawing.dimension.ordinate", "drawing.dimension.baseline"] {
+        let mut h = holes_in_a_row(command);
+        set_rotated(&mut h.app, "30");
+        h.frames(2);
+        let before = dimension_ids(&h);
+        h.step(&json!({"widget": tr!("ui.drawing_dimension_tool.pick_edge")})).unwrap();
+        h.frames(2);
+        let why = Some((tr!("ui.drawing_dimension_tool.not_straight").to_owned(), true));
+        // Empty paper below the plate, then the rim of its first hole.
+        for (what, x, y) in [("no line", 110.0, 160.0), ("a circle", 127.0, 180.0)] {
+            h.app.status = None;
+            click_paper(&mut h, x, y);
+            let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+            assert_eq!(status, why, "{command}, {what}");
+            assert_eq!(dimension_ids(&h), before, "{command}, {what}: nothing is placed");
+        }
+        // The plate's bottom edge: the way is along it, no longer at 30 degrees.
+        click_paper(&mut h, 118.0, 175.0);
+        let way = lock(&h.app).fixed(&h.app.session.doc).unwrap().expect("a way");
+        assert!(way["along"][1].as_f64().is_some_and(|up| up.abs() < 1e-9), "{command}: along the bottom edge: {way}");
+        assert_eq!(dimension_ids(&h), before, "{command}: Pick edge places nothing");
+    }
+}
+
 /// The panel's Finish button (#33833) places the set beside the part in one undo step and puts the tool
 /// down. With only an origin it says why and keeps it; with nothing picked it puts the tool down.
 #[test]
