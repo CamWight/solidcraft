@@ -252,6 +252,61 @@ fn a_note_on_an_edge_can_end_where_it_was_picked_and_follows_the_edge() {
     ends_at(&grown, [25.0, 0.0, 0.0]);
 }
 
+/// `along` gives the part of the edge's length itself (#36965): the same place `at_edge: picked` reads
+/// from a point. It is refused off an edge, out of 0 to 1, and beside `at_edge: picked`, adding nothing.
+#[test]
+fn a_notes_leader_can_end_a_given_part_along_its_edge() {
+    let (mut s, _, view, [bracket, _]) = placed();
+    let edge = json!({"edge": {"view": ids::encode(view), "edge": {"point": [20, 0, 0], "path": [bracket]}}});
+    let picked = run(&mut s, ADD, json!({"anchor": edge, "at": [60, 40], "content": "Here", "at_edge": "picked"}));
+    let part = picked["record"]["anchor"]["edge"]["along"].as_f64().unwrap();
+    let given = run(&mut s, ADD, json!({"anchor": edge, "at": [60, 40], "content": "Here", "along": part}));
+    ends_at(&given, [20.0, 0.0, 0.0]);
+    assert_eq!(given["record"]["anchor"], picked["record"]["anchor"]);
+
+    let before = saved(&s);
+    let with = |change: Value| {
+        let mut p = json!({"anchor": edge, "at": [60, 40], "content": "Here", "along": 0.5});
+        for (key, value) in change.as_object().unwrap() {
+            p[key] = value.clone();
+        }
+        p
+    };
+    assert!(refused(&mut s, ADD, with(json!({"along": 1.5}))).contains("0 to 1"));
+    assert!(refused(&mut s, ADD, with(json!({"along": -0.1}))).contains("0 to 1"));
+    assert!(refused(&mut s, ADD, with(json!({"at_edge": "picked"}))).contains("give one"));
+    assert!(refused(&mut s, ADD, with(json!({"anchor": {"sheet": "Sheet 1"}}))).contains("only an edge anchor"));
+    refused(&mut s, ADD, with(json!({"along": null})));
+    assert_eq!(saved(&s), before);
+}
+
+/// The Leader Note tool's pick (#36965): the part of an edge's length under a point of the sheet, a
+/// little off the edge as a click is; on a broken view, where the unbroken view has it.
+#[test]
+fn a_point_on_the_sheet_says_how_far_along_its_edge_it_is() {
+    use solidcraft_doc::drawing::dimension::EdgePick;
+    let (mut s, _, view, [bracket, _]) = placed();
+    let add = |s: &mut Session, x: f64| {
+        let anchor = json!({"edge": {"view": ids::encode(view), "edge": {"point": [x, 0.0, 0.0], "path": [bracket]}}});
+        run(s, ADD, json!({"anchor": anchor, "at": [60, 40], "content": "Here", "at_edge": "picked"}))
+    };
+    let part = |reply: &Value| reply["record"]["anchor"]["edge"]["along"].as_f64().unwrap();
+    let edge = s.doc.edge_reference(&s.model, &EdgePick::Point(cad_values::Vec3::new(40.0, 0.0, 0.0)), &[bracket]).unwrap();
+    let Some(EdgePick::Index { body, index }) = s.doc.edge_pick(&s.model, &edge) else { panic!("the edge has no index") };
+    let along = |s: &Session, at: Vec2| crate::cmd::drawing_along_edge(s, view, &body, index, &[bracket], at);
+    // The view is 1:1 with the edge's middle, 40 along it, at (150, 135).
+    let quarter = add(&mut s, 20.0);
+    let found = along(&s, Vec2::new(130.0, 135.8));
+    assert!(found.is_some_and(|f| (f - part(&quarter)).abs() < 1e-9), "{found:?}: {quarter}");
+
+    let cut = json!({"view": ids::encode(view), "angle_rad": -std::f64::consts::FRAC_PI_2, "breaks": [{"start": 20, "end": 60, "gap_mm": 5}]});
+    run(&mut s, "drawing.view.break", cut);
+    let beyond = add(&mut s, 70.0);
+    let tip = xy(&beyond["layout"]["arrows"][0]["tip"]);
+    let found = along(&s, tip + Vec2::new(0.0, 0.8));
+    assert!(found.is_some_and(|f| (f - part(&beyond)).abs() < 1e-6), "{found:?}: {beyond}");
+}
+
 /// An edit changes what it is told, once, and an edit with nothing new makes no step. What it belongs
 /// to stays. A view's note goes with its view's copy and delete; a sheet's stays, and is selected and
 /// deleted by its id.

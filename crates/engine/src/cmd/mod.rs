@@ -170,6 +170,7 @@ pub use control_net::NetOverlay;
 pub use design_link::LinkProblem;
 pub use design_link::LinkState;
 pub use design_link::component_link_open_warning;
+pub use drawing_balloon::along_picked_edge as drawing_along_edge;
 pub use drawing_dimension::DimensionDrag;
 pub use drawing_dimension::Outline as DrawingOutline;
 pub use drawing_dimension::edit_preview_scene as drawing_dimension_edit_preview;

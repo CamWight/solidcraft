@@ -3720,8 +3720,8 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         }
         // Escape as in the model: the tool or drag under way first, then the selection.
         if drawing && k == Key::Escape {
-            // As in a sketch: the first Esc drops the picks of the Dimension, Balloon or Center
-            // Line tool, the next leaves it.
+            // As in a sketch: the first Esc drops the picks of the Dimension, Balloon, Leader Note
+            // or Center Line tool, the next leaves it.
             if cancel_unfinished(app)
                 || crate::drawing_workspace::clear_picks(app)
                 || crate::drawing_workspace::escape_panel(app)
@@ -3744,7 +3744,8 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         {
             continue;
         }
-        // Tab takes the model line under a centre annotation the Dimension tool shades, and back (#32487).
+        // Tab takes the model line under a centre annotation the Dimension or Leader Note tool shades,
+        // and back (#32487).
         if drawing && k == Key::Tab && mods.is_none() && crate::drawing_workspace::dimension::cycle_pick(app) {
             continue;
         }

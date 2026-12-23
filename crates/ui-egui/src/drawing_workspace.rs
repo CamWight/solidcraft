@@ -27,6 +27,7 @@ mod format_row;
 pub(crate) mod gdt;
 pub(crate) mod insert_image;
 pub(crate) mod kinds;
+pub(crate) mod leader_note;
 mod margins;
 pub(crate) mod note;
 mod note_format;
@@ -84,6 +85,8 @@ pub struct State {
     edge_hover: Option<edge_pick::Hover>,
     dimension_edit: Option<panels::DimensionEdit>,
     balloon: Option<balloon::Draft>,
+    /// What the Leader Note tool picked for its leader to end on, and where its text goes (#36965).
+    leader: Option<leader_note::Draft>,
     balloon_edit: Option<balloon::Edit>,
     /// The picture Insert Image places next (#19031).
     image: Option<insert_image::Draft>,
@@ -189,6 +192,7 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.centre_align = None;
         app.drawing_workspace.auto_mark = None;
         app.drawing_workspace.balloon = None;
+        app.drawing_workspace.leader = None;
         app.drawing_workspace.balloon_edit = None;
         app.drawing_workspace.image = None;
         app.drawing_workspace.parts_list = None;
@@ -440,6 +444,10 @@ pub(crate) fn placing_note(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::Note(None))
 }
 
+pub(crate) fn placing_leader(app: &SolveApp) -> bool {
+    app.drawing_workspace.options == Some(Tool::Leader)
+}
+
 /// Whether a GD&T tool or editor is open: it takes the sheet's clicks while it picks or places.
 pub(crate) fn gdt_takes_clicks(app: &SolveApp) -> bool {
     matches!(app.drawing_workspace.options, Some(Tool::Gdt(_) | Tool::Datum(_))) && gdt::takes_clicks(app)
@@ -478,10 +486,10 @@ pub(crate) fn placing_balloon(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::Balloon(None))
 }
 
-/// Drops the picks of the tool in hand, Dimension's, Balloon's or Center Line's, and keeps the tool:
-/// the first Esc, as in a sketch. Whether there were any.
+/// Drops the picks of the tool in hand, Dimension's, Balloon's, Leader Note's or Center Line's, and
+/// keeps the tool: the first Esc, as in a sketch. Whether there were any.
 pub(crate) fn clear_picks(app: &mut SolveApp) -> bool {
-    dimension::clear_picks(app) || balloon::clear_picks(app) || centre_line::clear_picks(app)
+    dimension::clear_picks(app) || balloon::clear_picks(app) || leader_note::clear_picks(app) || centre_line::clear_picks(app)
 }
 
 /// The Drawing tool that does on a sheet what the sketch tool `command` does in a sketch, if
@@ -613,6 +621,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.centre_align = None;
     app.drawing_workspace.auto_mark = None;
     app.drawing_workspace.balloon = None;
+    app.drawing_workspace.leader = None;
     app.drawing_workspace.balloon_edit = None;
     app.drawing_workspace.image = None;
     app.drawing_workspace.parts_list = None;
@@ -661,11 +670,15 @@ pub(crate) fn hide_picked_auto_mark(app: &mut SolveApp) -> bool {
 
 /// Finish, from a placing tool's card or a right-click on the sheet (D08): the tool in hand keeps
 /// what it made and is put away. Center Line with a line or circle started keeps it and stays in
-/// hand for the next one ([`centre_line::finish_set`]). Only Cancel (Escape, the card's close
+/// hand for the next one ([`centre_line::finish_set`]). Leader Note with its text typed and its place
+/// clicked adds the note ([`leader_note::finish`]). Only Cancel (Escape, the card's close
 /// button) drops picks. Whether a panel closed.
 pub(crate) fn finish_tool(app: &mut SolveApp) -> bool {
     if placing_centre_line(app) && centre_line::finish_set(app) {
         return false;
+    }
+    if placing_leader(app) && leader_note::is_complete(app) {
+        return leader_note::finish(app);
     }
     close_panel(app)
 }
@@ -812,7 +825,7 @@ pub fn start_from(app: &mut SolveApp, id: &str, opener: Option<Rect>) -> bool {
         "drawing.view.base.planned" | "drawing.view.pictorial" => "drawing.view.base",
         "drawing.view.projected.planned" => "drawing.view.projected",
         "drawing.dimension" => "drawing.dimension.add",
-        "drawing.note" => "drawing.note.add",
+        "drawing.note" | "drawing.leader" => "drawing.note.add",
         "drawing.gdt" => "drawing.gdt.frame.add",
         "drawing.datum" => "drawing.gdt.datum.add",
         "drawing.parts_list" => "drawing.table.add",
@@ -1940,6 +1953,8 @@ fn panel_fields(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
     } else if let Some(Tool::Note(selected)) = app.drawing_workspace.options {
         note::editor(app, ui, selected);
+    } else if placing_leader(app) {
+        note::editor(app, ui, None);
     } else if let Some(Tool::Gdt(_) | Tool::Datum(_)) = app.drawing_workspace.options {
         gdt::panel(app, ui);
     } else if let Some(Tool::Edit(view)) = app.drawing_workspace.options {
@@ -3339,6 +3354,7 @@ mod tests {
             ("DRAWING ANNOTATE", "drawing.centre_mark", Tool::CentreMark),
             ("DRAWING ANNOTATE", "drawing.centre_line", Tool::CentreLine),
             ("DRAWING ANNOTATE", "drawing.note", Tool::Note(None)),
+            ("DRAWING ANNOTATE", "drawing.leader", Tool::Leader),
             ("DRAWING ANNOTATE", "drawing.gdt", Tool::Gdt(None)),
             ("DRAWING ANNOTATE", "drawing.datum", Tool::Datum(None)),
             ("DRAWING PARTS", "drawing.parts_list", Tool::PartsList(None)),

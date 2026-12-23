@@ -959,6 +959,12 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         let clicked = response.clicked() && !response.double_clicked();
         crate::drawing_workspace::balloon::on_sheet(app, &painter, at, sheet, point, band, clicked);
     }
+    let placing_leader = owns_tools && crate::drawing_workspace::placing_leader(app);
+    if placing_leader {
+        // Without the pointer too: the text keeps the place it was given while it is typed.
+        let clicked = response.clicked() && !response.double_clicked();
+        crate::drawing_workspace::leader_note::on_sheet(app, &painter, at, sheet, hover, band, clicked);
+    }
     let placing_image = owns_tools && crate::drawing_workspace::placing_image(app);
     if placing_image && let Some(point) = on_paper {
         let image_painter = painter.with_clip_rect(sheet_rect.intersect(painter.clip_rect()));
@@ -995,6 +1001,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         || placing_section
         || placing_break
         || placing_note
+        || placing_leader
         || placing_table
         || placing_dimension
         || placing_balloon

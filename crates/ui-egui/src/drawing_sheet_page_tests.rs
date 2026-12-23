@@ -4258,6 +4258,222 @@ fn balloon_tool_refuses_an_edge_of_the_designs_own_body_at_the_first_click() {
     assert!(crate::drawing_workspace::placing_balloon(&h.app), "the tool stays in hand");
 }
 
+/// The one note of the open drawing, as inspect reads it.
+fn only_note(h: &mut Harness) -> Value {
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap();
+    assert_eq!(drawing.notes.len(), 1, "one note");
+    let id = drawing.notes[0].id;
+    h.app.run("drawing.note.inspect", json!({"note": solidcraft_engine::doc::ids::encode(id)})).unwrap()
+}
+
+/// The Leader Note tool (#36965): the first click picks the edge the leader ends on, where it was
+/// clicked; the next gives the text its place and takes the typing; OK adds the note in one undo step,
+/// as `drawing.note.add` would, and puts the tool away.
+#[test]
+fn leader_note_tool_points_a_note_at_the_place_clicked_on_an_edge() {
+    use crate::drawing_workspace::{leader_note, placing_leader};
+    let (mut h, front) = plate_sheet();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.leader"));
+    h.frames(4);
+    assert_eq!(crate::drawing_workspace::inspector_title(&h.app), "Leader Note");
+    let undo = h.app.session.undo.len();
+    // The plate's bottom edge, 100 mm long, runs from x = 115 to 165 at y = 175: this is 20 mm along it.
+    click_paper(&mut h, 125.0, 175.0);
+    assert!(leader_note::has_pick(&h.app) && !leader_note::has_place(&h.app));
+    click_paper(&mut h, 100.0, 150.0);
+    assert!(leader_note::has_place(&h.app), "with no text yet the click keeps the place");
+    assert!(h.app.session.drawing("drawing.inspect").unwrap().notes.is_empty(), "and adds no empty note");
+    // The text box has the keyboard now.
+    h.step(&json!({"text": "DEBURR"})).unwrap();
+    h.frames(2);
+    click(&mut h, "dialog:button::OK");
+    h.frames(2);
+
+    let read = only_note(&mut h);
+    assert_eq!(read["status"], "ok", "{read}");
+    let end = [0, 1, 2].map(|i| number(&read["point"][i]));
+    assert!((end[0] - 20.0).abs() < 1.0 && end[2].abs() < 1e-6, "where the edge was clicked, not its middle: {end:?}");
+    let at = [0, 1].map(|i| number(&read["record"]["at"][i]));
+    assert!((at[0] + 40.0).abs() < 1.0 && (at[1] + 30.0).abs() < 1.0, "from its view's centre: {at:?}");
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+    assert!(!placing_leader(&h.app), "placed: the tool is put away, as the Note tool is");
+
+    let anchor = json!({"edge": {"view": front, "edge": end}});
+    let command = h.app.run("drawing.note.add", json!({"anchor": anchor, "at": at, "content": "DEBURR", "at_edge": "picked"})).unwrap();
+    let (mut tool, mut command) = (read["record"].clone(), command["record"].clone());
+    let along = [&tool, &command].map(|record| number(&record["anchor"]["edge"]["along"]));
+    assert!((along[0] - along[1]).abs() < 1e-6, "{along:?}");
+    for record in [&mut tool, &mut command] {
+        record["id"] = Value::Null;
+        record["anchor"]["edge"]["along"] = Value::Null;
+    }
+    assert_eq!(tool, command, "the command's own record");
+}
+
+/// With the text typed first, or typed after the place is clicked, the next click on the sheet adds the
+/// note: at the pointer, or at the place kept. Finish adds it at the place kept too.
+#[test]
+fn leader_note_tool_adds_by_a_click_or_finish_once_the_text_is_typed() {
+    use crate::drawing_workspace::{finish_tool, leader_note, start};
+    let (mut h, _) = plate_sheet();
+    // Where the note added is, from its view's centre; it is then undone.
+    let placed = |h: &mut Harness| {
+        let read = only_note(h);
+        h.app.run("edit.undo", json!({})).unwrap();
+        [0, 1].map(|i| number(&read["record"]["at"][i]))
+    };
+    let near = |at: [f64; 2], want: [f64; 2]| assert!((at[0] - want[0]).abs() < 1.0 && (at[1] - want[1]).abs() < 1.0, "{at:?}, not {want:?}");
+
+    assert!(start(&mut h.app, "drawing.leader"));
+    h.frames(4);
+    click(&mut h, "drawing:note:text");
+    h.step(&json!({"text": "FIRST"})).unwrap();
+    click_paper(&mut h, 125.0, 175.0);
+    assert!(h.app.session.drawing("drawing.inspect").unwrap().notes.is_empty(), "the click that picks adds nothing");
+    click_paper(&mut h, 100.0, 150.0);
+    near(placed(&mut h), [-40.0, -30.0]);
+
+    for by_click in [true, false] {
+        assert!(start(&mut h.app, "drawing.leader"));
+        h.frames(4);
+        click_paper(&mut h, 125.0, 175.0);
+        click_paper(&mut h, 90.0, 140.0);
+        h.step(&json!({"text": "AFTER"})).unwrap();
+        h.frames(2);
+        assert!(leader_note::has_place(&h.app));
+        if by_click {
+            click_paper(&mut h, 200.0, 120.0);
+        } else {
+            finish_tool(&mut h.app);
+        }
+        near(placed(&mut h), [-50.0, -40.0]);
+    }
+}
+
+/// Esc goes back one step at a time (#36965): the place, the pick, then the tool, and no empty note is
+/// left behind. Finish with no text only puts the tool away. A change of the drawing drops the pick, as
+/// the Balloon tool's.
+#[test]
+fn leader_note_tool_steps_back_with_escape_and_never_adds_an_empty_note() {
+    use crate::drawing_workspace::{finish_tool, leader_note, placing_leader, start};
+    let (mut h, _) = plate_sheet();
+    let undo = h.app.session.undo.len();
+    let escape = |h: &mut Harness| {
+        h.step(&json!({"key": "Escape"})).unwrap();
+        h.frames(2);
+    };
+    assert!(start(&mut h.app, "drawing.leader"));
+    h.frames(4);
+    click_paper(&mut h, 125.0, 175.0);
+    click_paper(&mut h, 100.0, 150.0);
+    assert!(leader_note::has_place(&h.app));
+    // The text box has the keyboard: an Esc that only leaves the box is a step of its own.
+    escape(&mut h);
+    if leader_note::has_place(&h.app) {
+        escape(&mut h);
+    }
+    assert!(leader_note::has_pick(&h.app) && !leader_note::has_place(&h.app), "back to placing");
+    escape(&mut h);
+    assert!(!leader_note::has_pick(&h.app) && placing_leader(&h.app), "back to picking");
+    escape(&mut h);
+    assert!(!placing_leader(&h.app), "and out of the tool");
+
+    assert!(start(&mut h.app, "drawing.leader"));
+    h.frames(4);
+    click_paper(&mut h, 125.0, 175.0);
+    click_paper(&mut h, 100.0, 150.0);
+    assert!(finish_tool(&mut h.app), "Finish with no text puts the tool away");
+    assert!(h.app.session.drawing("drawing.inspect").unwrap().notes.is_empty());
+    assert_eq!(h.app.session.undo.len(), undo, "nothing was added");
+
+    assert!(start(&mut h.app, "drawing.leader"));
+    h.frames(4);
+    click_paper(&mut h, 125.0, 175.0);
+    h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": [20, 20], "content": "OTHER"})).unwrap();
+    h.frames(4);
+    assert!(!leader_note::has_pick(&h.app), "the drawing changed: pick again");
+    assert!(placing_leader(&h.app));
+}
+
+/// What a leader can't end on says so on the status line and picks nothing (#36965): blank paper, and
+/// the outline of a curved face, which is no edge.
+#[test]
+fn leader_note_tool_says_what_to_click_on_blank_paper_and_on_an_outline() {
+    use crate::drawing_workspace::leader_note::{anchor, has_pick};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 900}));
+    h.app.run("solid.cylinder", json!({"radius": 20, "height": 40})).unwrap();
+    h.app.run("drawing.create", json!({})).unwrap();
+    h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:1", "position_mm": [140, 180]})).unwrap();
+    let beside = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:1", "position_mm": [240, 180]})).unwrap()["view"].clone();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.leader"));
+    h.frames(4);
+    click_paper(&mut h, 60.0, 60.0);
+    assert_eq!(status(&h), Some(tr!("ui.drawing_leader_note.pick")));
+    // Its left outline, from (120, 160) to (120, 200).
+    click_paper(&mut h, 120.0, 180.0);
+    assert_eq!(status(&h), Some(tr!("ui.drawing_leader_note.outline")));
+    assert!(!has_pick(&h.app));
+    click_paper(&mut h, 130.0, 160.0);
+    assert!(has_pick(&h.app), "its bottom rim, seen edge on, is an edge");
+    crate::drawing_workspace::clear_picks(&mut h.app);
+    click_paper(&mut h, 230.0, 160.0);
+    assert_eq!(anchor(&h.app).unwrap()["edge"]["view"], beside, "the view clicked, not the one beside it");
+}
+
+/// A leader ends on a centre mark: a placed one by its id, an automatic one as the centre of its hole's
+/// rim, which the model has. Tab takes the model line under a centre annotation instead, as in the
+/// Dimension tool.
+#[test]
+fn leader_note_tool_ends_on_centre_marks_and_tab_takes_the_line_under_one() {
+    use crate::drawing_workspace::{leader_note::anchor, start};
+    let (mut h, front) = holed_plate_dimensioning();
+    h.app.run("drawing.auto_center_mark.set", json!({"view": front, "enabled": true})).unwrap();
+    settle(&mut h);
+    let pick_centre = |h: &mut Harness| {
+        assert!(start(&mut h.app, "drawing.leader"));
+        h.frames(4);
+        click_paper(h, 140.0, 180.0);
+        anchor(&h.app).unwrap()
+    };
+    let automatic = pick_centre(&mut h);
+    let added = h.app.run("drawing.note.add", json!({"anchor": automatic, "at": [30, 30], "content": "HOLE"})).unwrap();
+    assert_eq!(added["status"], "ok", "{added}");
+    assert!((number(&added["point"][0]) - 50.0).abs() < 1e-6 && (number(&added["point"][2]) - 10.0).abs() < 1e-6, "{added}");
+
+    h.app.run("drawing.auto_center_mark.set", json!({"view": front, "enabled": false})).unwrap();
+    let mark = h.app.run("drawing.center_mark.add", json!({"view": front, "edge": [56, 0, 10], "overshoot_mm": 2.0})).unwrap()["mark"].clone();
+    settle(&mut h);
+    assert_eq!(pick_centre(&mut h), json!({"centre": {"view": front, "centre": {"mark": mark}}}));
+
+    let (mut h, _) = bolt_circle_plate();
+    for (x, y) in RIMS {
+        click_paper(&mut h, x, y);
+    }
+    crate::drawing_workspace::centre_line::apply(&mut h.app);
+    h.frames(2);
+    // Where the pitch circle crosses a hole's rim.
+    let crossing: (f32, f32) = (142.906_25, 180.744_12);
+    let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+    let over = [paper.left() + paper.width() * crossing.0 / 420.0, paper.bottom() - paper.height() * crossing.1 / 297.0];
+    for tab in [false, true] {
+        assert!(start(&mut h.app, "drawing.leader"));
+        h.frames(4);
+        h.step(&json!({"move": over})).unwrap();
+        h.frames(2);
+        if tab {
+            h.step(&json!({"key": "Tab"})).unwrap();
+            h.frames(2);
+        }
+        click_paper(&mut h, crossing.0, crossing.1);
+        let picked = anchor(&h.app).unwrap();
+        assert_eq!((picked["centre"]["centre"]["circle"].is_string(), picked["edge"].is_object()), (!tab, tab), "{picked}");
+    }
+}
+
 /// The Center Mark tool marks the centre of the circle or arc clicked (#25430): one mark in one undo
 /// step, on that edge of that view, with the automatic marks' overshoot, and the tool stays in hand
 /// for the next. A click on a straight edge adds nothing and says why. Its panel ends with Finish

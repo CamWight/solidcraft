@@ -1,0 +1,46 @@
+{
+  "en": {
+    "ui.drawing_leader_note.outline": "A leader can't end on the outline of a curved face. Click an edge or a center mark.",
+    "ui.drawing_leader_note.pick": "Click an edge or a center mark in a drawing view.",
+    "ui.drawing_leader_note.write": "Type the note, then click the sheet or OK to place it."
+  },
+  "ar": {
+    "ui.drawing_leader_note.outline": "لا يمكن أن ينتهي خط الإشارة عند الحد الظاهري لوجه منحنٍ. انقر على حافة أو علامة مركز.",
+    "ui.drawing_leader_note.pick": "انقر على حافة أو علامة مركز في مسقط.",
+    "ui.drawing_leader_note.write": "اكتب الملاحظة، ثم انقر على الورقة أو على موافق لوضعها."
+  },
+  "he": {
+    "ui.drawing_leader_note.outline": "קו הפניה לא יכול להסתיים בקו המתאר של פאה מעוקלת. לחצו על קצה או על סימון מרכז.",
+    "ui.drawing_leader_note.pick": "לחצו על קצה או על סימון מרכז בתצוגת השרטוט.",
+    "ui.drawing_leader_note.write": "הקלידו את ההערה, ואז לחצו על הגיליון או על אישור כדי למקם אותה."
+  },
+  "ja": {
+    "ui.drawing_leader_note.outline": "曲面の輪郭線には引出線を付けられません。エッジまたは中心マークをクリックしてください。",
+    "ui.drawing_leader_note.pick": "図面ビューでエッジまたは中心マークをクリックします。",
+    "ui.drawing_leader_note.write": "注記を入力し、シートまたは OK をクリックして配置します。"
+  },
+  "vi": {
+    "ui.drawing_leader_note.outline": "Đường dẫn không thể kết thúc trên đường bao của mặt cong. Hãy bấm vào một cạnh hoặc dấu tâm.",
+    "ui.drawing_leader_note.pick": "Bấm vào một cạnh hoặc dấu tâm trong hình chiếu.",
+    "ui.drawing_leader_note.write": "Nhập ghi chú, rồi bấm vào tờ bản vẽ hoặc Đồng ý để đặt."
+  },
+  "zh": {
+    "ui.drawing_leader_note.outline": "引线不能终止于曲面的轮廓线。请点击边或中心标记。",
+    "ui.drawing_leader_note.pick": "点击工程图视图中的边或中心标记。",
+    "ui.drawing_leader_note.write": "输入注释，然后点击图纸或“确定”进行放置。"
+  },
+  "en-GB": {
+    "ui.drawing_leader_note.outline": "A leader can't end on the outline of a curved face. Click an edge or a centre mark.",
+    "ui.drawing_leader_note.pick": "Click an edge or a centre mark in a drawing view."
+  },
+  "de": {
+    "ui.drawing_leader_note.outline": "Eine Bezugslinie kann nicht an der Umrisslinie einer gekrümmten Fläche enden. Klicken Sie auf eine Kante oder eine Mittelpunktmarkierung.",
+    "ui.drawing_leader_note.pick": "Klicken Sie auf eine Kante oder eine Mittelpunktmarkierung in einer Ansicht.",
+    "ui.drawing_leader_note.write": "Geben Sie die Notiz ein und klicken Sie dann auf das Blatt oder auf OK, um sie zu platzieren."
+  },
+  "ko": {
+    "ui.drawing_leader_note.outline": "지시선은 곡면의 윤곽선에서 끝날 수 없습니다. 모서리나 중심 마크를 클릭하세요.",
+    "ui.drawing_leader_note.pick": "도면 뷰에서 모서리나 중심 마크를 클릭하세요.",
+    "ui.drawing_leader_note.write": "주석을 입력한 다음 시트나 확인을 클릭하여 배치하세요."
+  }
+}

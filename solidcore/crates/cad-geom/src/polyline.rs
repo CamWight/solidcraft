@@ -2,10 +2,11 @@
 //! it the point nearest a given one lies (a drawing leader's end on an edge, #22195). Points are
 //! [`Vec3`].
 
-use cad_values::Vec3;
+use cad_values::{Plane, Vec2, Vec3};
 
 use crate::affine::distance_along;
-use crate::vec_geom::Vec3Geom;
+use crate::plane_geom::PlaneGeom;
+use crate::vec_geom::{Vec2Geom, Vec3Geom};
 
 /// The polyline's pieces, each from one point to the next.
 fn pieces(line: &[Vec3]) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
@@ -93,11 +94,43 @@ pub fn polyline_fraction_at(line: &[Vec3], at: Vec3) -> Option<f64> {
     best.map(|(_, f)| f.clamp(0.0, 1.0))
 }
 
+/// How far along polyline `line` the point of it lies that is seen nearest `at`, looking along
+/// `plane`'s normal (`at` in the plane's own coordinates), as a part of its length in space (0 to
+/// 1); `None` when the polyline has no length or a number isn't finite. The first of two places
+/// seen equally near is taken. A drawing leader picked on a view, which has no depth, keeps this
+/// fraction as it does [`polyline_fraction_at`]'s.
+#[must_use]
+pub fn polyline_fraction_seen(line: &[Vec3], plane: &Plane, at: Vec2) -> Option<f64> {
+    let total: f64 = pieces(line).map(|(a, b)| a.dist(b)).sum();
+    if !total.is_finite() || total <= 0.0 {
+        return None;
+    }
+    let (mut acc, mut best) = (0.0, None::<(f64, f64)>);
+    for (a, b) in pieces(line) {
+        let l = a.dist(b);
+        let (p, q) = (plane.to_local(a), plane.to_local(b));
+        let d = q - p;
+        let seen = d.dot(d);
+        // A piece seen end-on is one point there: its start.
+        let s = if seen > 0.0 {
+            ((at - p).dot(d) / seen).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let gap = (p + d * s).dist(at);
+        if l > 0.0 && gap.is_finite() && best.is_none_or(|(g, _)| gap < g) {
+            best = Some((gap, (acc + s * l) / total));
+        }
+        acc += l;
+    }
+    best.map(|(_, f)| f.clamp(0.0, 1.0))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{polyline_fraction_at, polyline_point_at};
+    use super::{polyline_fraction_at, polyline_fraction_seen, polyline_point_at};
     use crate::vec_geom::Vec3Geom;
-    use cad_values::Vec3;
+    use cad_values::{Plane, Vec2, Vec3};
 
     /// A drawing leader on an edge's polyline (#22195): the fraction of its length nearest a
     /// picked point, and the point a fraction along it, are each other's inverse and measure by
@@ -122,6 +155,43 @@ mod tests {
         assert_eq!(polyline_fraction_at(&still, Vec3::new(0.0, 0.0, 0.0)), None);
         assert_eq!(polyline_point_at(&still, 0.5), None);
         assert_eq!(polyline_point_at(&line, f64::NAN), None);
+    }
+
+    /// #36965: the fraction seen nearest a point on a view is a part of the length in space, however
+    /// much of it the view's direction hides; depth doesn't count; hostile numbers have none.
+    #[test]
+    fn a_polyline_fraction_seen_on_a_plane_measures_by_length_in_space() {
+        // Along x, then away from the viewer at a slope of 4 in 3, then straight away.
+        let line = [
+            Vec3::new(0.0, 0.0, 9.0),
+            Vec3::new(10.0, 0.0, 9.0),
+            Vec3::new(13.0, 0.0, 5.0),
+            Vec3::new(13.0, 0.0, 0.0),
+        ];
+        let seen = |x: f64, y: f64| polyline_fraction_seen(&line, &Plane::XY, Vec2::new(x, y));
+        for (x, want) in [(4.0, 0.2), (11.5, 0.625), (-3.0, 0.0)] {
+            let f = seen(x, 2.0).unwrap();
+            assert!((f - want).abs() < 1e-12, "{x}: {f}");
+        }
+        // The last piece is one point there: the first place seen there is taken.
+        assert!((seen(20.0, 0.0).unwrap() - 0.75).abs() < 1e-12);
+        let away = [line[2], line[3]];
+        assert_eq!(
+            polyline_fraction_seen(&away, &Plane::XY, Vec2::new(13.0, 0.0)),
+            Some(0.0)
+        );
+        assert_eq!(seen(f64::NAN, 0.0), None);
+        assert_eq!(seen(f64::INFINITY, 0.0), None);
+        assert_eq!(
+            polyline_fraction_seen(&[line[0]; 2], &Plane::XY, Vec2::ZERO),
+            None
+        );
+        assert_eq!(polyline_fraction_seen(&[], &Plane::XY, Vec2::ZERO), None);
+        let endless = [line[0], Vec3::new(f64::INFINITY, 0.0, 0.0)];
+        assert_eq!(
+            polyline_fraction_seen(&endless, &Plane::XY, Vec2::ZERO),
+            None
+        );
     }
 
     /// #33928: a point between two samples' planes is read linearly between them; one before

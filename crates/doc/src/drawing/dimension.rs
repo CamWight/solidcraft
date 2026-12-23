@@ -1667,6 +1667,13 @@ impl Document {
         found.pieces.first().and_then(|(_, line)| cad_geom::polyline::polyline_fraction_at(line, at))
     }
 
+    /// [`Document::along_edge`] for a point picked on a drawn view, which has no depth: how far along
+    /// `edge` it is seen nearest `at`, a point of `plane`, looking along the plane's normal.
+    pub fn along_edge_seen(&self, model: &Model, edge: &ModelEdge, plane: &Plane, at: Vec2) -> Option<f64> {
+        let found = Lookup::new(self, model).edges(edge).ok().filter(|found| found.whole)?;
+        found.pieces.first().and_then(|(_, line)| cad_geom::polyline::polyline_fraction_seen(line, plane, at))
+    }
+
     /// The face `pick` names, by its persistent name, as [`Document::edge_reference`] names an edge:
     /// a point must be on one face of one body (to the body's pick tolerance).
     pub fn face_reference(&self, model: &Model, pick: &EdgePick, path: &[u64]) -> Result<ModelFace> {

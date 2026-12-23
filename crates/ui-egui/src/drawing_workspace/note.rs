@@ -1,4 +1,5 @@
 //! Placement and editing of sheet notes: their styled text with the format bar ([`super::note_format`]).
+//! The Leader Note tool ([`super::leader_note`]) writes and places its note's text through here too.
 use cad_values::Vec2;
 use serde_json::json;
 use solidcraft_engine::{
@@ -17,6 +18,7 @@ use std::sync::Arc;
 
 use super::close_panel;
 use super::note_format::{self, Styled};
+use super::{leader_note, placing_leader};
 use crate::{
     SolveApp,
     ui_kit::{self, Button},
@@ -52,9 +54,21 @@ pub(super) struct Draft {
     wrap: String,
     /// Last record displayed, so only locally edited fields are written when the card closes.
     saved: Option<Arc<Note>>,
-    /// The preview last drawn: for this text, with the pointer here, on this sheet, aligned so, wrapped
-    /// to this width. Drawn again only when one of them changes.
-    shown: Option<(Rich<Part>, Vec2, u64, Option<HAlign>, Option<f64>, Option<crate::drawing_sheet_page::Marks>)>,
+    /// The preview last drawn: of the design as of this revision, for a note added with these
+    /// parameters. Drawn again only when one of them changes.
+    shown: Option<(u64, serde_json::Value, Option<crate::drawing_sheet_page::Marks>)>,
+    /// The text box is given the keyboard when it is next drawn ([`focus_text`]).
+    focus: bool,
+}
+
+/// What a note being placed belongs to.
+pub(super) struct Target {
+    /// `drawing.note.add`'s anchor.
+    pub(super) anchor: serde_json::Value,
+    /// How far along an edge anchor's edge its leader ends; none for the edge's middle.
+    pub(super) along: Option<f64>,
+    /// The point of the sheet the note's place is measured from.
+    pub(super) from: Vec2,
 }
 
 /// The wrap width typed in the Wrap width field: None when it is empty (lines as long as the text),
@@ -88,6 +102,26 @@ fn content(rich: &Rich<Part>) -> serde_json::Value {
 }
 
 impl Draft {
+    /// Whether it can be placed as it is: text the command takes, and a wrap width it takes or none.
+    fn placeable(&self) -> bool {
+        ready(&self.styled) && wrap_mm(&self.wrap).is_ok()
+    }
+
+    /// What `drawing.note.add` takes for the note with its place at `point` of the sheet. Dots stand in
+    /// for text not typed yet, for a preview.
+    fn params(&self, point: Vec2, target: &Target) -> serde_json::Value {
+        let at = point - target.from;
+        let content = if ready(&self.styled) { content(&self.styled.rich) } else { json!("...") };
+        let mut params = json!({"anchor": target.anchor, "at": [at.x, at.y], "content": content, "align": self.align.map(word)});
+        if let Ok(Some(width)) = wrap_mm(&self.wrap) {
+            params["wrap_mm"] = json!(width);
+        }
+        if let Some(along) = target.along {
+            params["along"] = json!(along);
+        }
+        params
+    }
+
     /// An untouched control follows each new record. A local edit stays until OK or Cancel.
     fn read(&mut self, note: &Arc<Note>) {
         if self.saved.as_ref().is_some_and(|last| Arc::ptr_eq(last, note)) {
@@ -121,6 +155,10 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64
     } else {
         app.drawing_workspace.note.get_or_insert_with(|| Draft { align: Some(HAlign::Left), ..Draft::default() });
     }
+    // The Leader Note tool says its own next step, and has an OK once the text's place is clicked.
+    let leader = placing_leader(app);
+    let step = if leader { leader_note::step(app) } else { tr!("ui.drawing_note.place") };
+    let keeps = selected.is_some() || (leader && leader_note::has_place(app));
     let (cancel, save) = super::inset(ui, |ui| {
         let mut valid = false;
         if let Some(draft) = app.drawing_workspace.note.as_mut() {
@@ -133,7 +171,8 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64
             note_format::bar(ui, &mut draft.styled, height);
             // A click on the bar goes on with the text: the next letters are typed in it. The box gives up the
             // keyboard as it is drawn in a frame with a click elsewhere, so it is asked for once it is drawn.
-            let goes_on = draft.styled.steps() != done && ui.input(|input| input.pointer.any_click());
+            let clicked = draft.styled.steps() != done && ui.input(|input| input.pointer.any_click());
+            let goes_on = std::mem::take(&mut draft.focus) || clicked;
             if goes_on {
                 note_format::put_caret(ui, id, &draft.styled);
             }
@@ -169,19 +208,21 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64
             }
             valid &= wrap.is_ok();
             if selected.is_none() {
-                ui_kit::text(ui, tr!("ui.drawing_note.place"), ui_kit::Text::Note("drawing_note_place"));
+                ui_kit::text(ui, step, ui_kit::Text::Note("drawing_note_place"));
             }
         }
         ui.separator();
         ui.horizontal(|ui| {
             let cancel = ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked();
-            let save = selected.is_some() && ui.add_enabled_ui(valid, |ui| ui_kit::button(ui, tr!("ui.heading_ok"), Button::Normal)).inner.clicked();
+            let save = keeps && ui.add_enabled_ui(valid, |ui| ui_kit::button(ui, tr!("ui.heading_ok"), Button::Normal)).inner.clicked();
             (cancel, save)
         })
         .inner
     });
     if cancel {
         close_panel(app);
+    } else if save && selected.is_none() {
+        leader_note::finish(app);
     } else if save
         && let Some(id) = selected
         && let Some(draft) = app.drawing_workspace.note.as_ref()
@@ -210,36 +251,60 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64
 }
 
 pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: crate::drawing_sheet_page::OnScreen, point: Vec2, sheet: u64, clicked: bool) {
-    if !app.drawing_workspace.note.as_ref().is_some_and(|draft| ready(&draft.styled) && wrap_mm(&draft.wrap).is_ok()) {
+    if !can_place(app) {
         return;
     }
-    let Some(mut draft) = app.drawing_workspace.note.take() else { return };
-    let wrap = wrap_mm(&draft.wrap).ok().flatten();
-    let mut params = json!({"anchor":{"sheet":ids::encode(sheet)}, "at":[point.x, point.y], "content":content(&draft.styled.rich), "align": draft.align.map(word)});
-    if let Some(width) = wrap {
-        params["wrap_mm"] = json!(width);
+    let target = Target { anchor: json!({"sheet": ids::encode(sheet)}), along: None, from: Vec2::ZERO };
+    preview(app, painter, at, point, &target);
+    if clicked {
+        add(app, point, &target);
     }
-    // The note as the sheet will draw it once placed: its own group, in the drawing's lettering, at
-    // its paper size, in the accent colour as every preview on the sheet is.
-    let fresh = draft.shown.as_ref().is_some_and(|(rich, at, on, align, width, _)| {
-        *rich == draft.styled.rich && *at == point && *on == sheet && *align == draft.align && *width == wrap
-    });
-    if !fresh {
+}
+
+/// Whether the new note's text is typed and its fields hold what the command takes.
+pub(super) fn can_place(app: &SolveApp) -> bool {
+    app.drawing_workspace.note.as_ref().is_some_and(Draft::placeable)
+}
+
+/// Gives the new note's text box the keyboard.
+pub(super) fn focus_text(app: &mut SolveApp) {
+    if let Some(draft) = app.drawing_workspace.note.as_mut() {
+        draft.focus = true;
+    }
+}
+
+/// The new note as the sheet will draw it once placed at `point` for `target`: its own group, in the
+/// drawing's lettering, at its paper size, in the accent colour as every preview on the sheet is.
+pub(super) fn preview(app: &mut SolveApp, painter: &egui::Painter, at: crate::drawing_sheet_page::OnScreen, point: Vec2, target: &Target) {
+    let Some(mut draft) = app.drawing_workspace.note.take() else { return };
+    let params = draft.params(point, target);
+    let revision = app.session.revision;
+    if !draft.shown.as_ref().is_some_and(|(drawn, of, _)| *drawn == revision && *of == params) {
         let marks = solidcraft_engine::drawing_scene::note_preview_scene(&app.session, &params)
             .ok()
             .map(|scene| crate::drawing_sheet_page::Marks::of(&scene, 0, PREVIEW_TOLERANCE_MM));
-        draft.shown = Some((draft.styled.rich.clone(), point, sheet, draft.align, wrap, marks));
+        draft.shown = Some((revision, params, marks));
     }
     if let Some((.., Some(marks))) = &draft.shown {
         at.paint_preview(painter, marks, Vec2::ZERO, Tokens::get().accent);
     }
     app.drawing_workspace.note = Some(draft);
-    if clicked {
-        match app.run("drawing.note.add", params) {
-            Ok(_) => {
-                close_panel(app);
-            }
-            Err(error) => app.set_status(error, true),
+}
+
+/// Adds the new note at `point` for `target`, in one undo step, and puts the tool away: whether it was
+/// added. A refusal goes on the status line and changes nothing.
+pub(super) fn add(app: &mut SolveApp, point: Vec2, target: &Target) -> bool {
+    let Some(params) = app.drawing_workspace.note.as_ref().filter(|draft| draft.placeable()).map(|draft| draft.params(point, target)) else {
+        return false;
+    };
+    match app.run("drawing.note.add", params) {
+        Ok(_) => {
+            close_panel(app);
+            true
+        }
+        Err(error) => {
+            app.set_status(error, true);
+            false
         }
     }
 }

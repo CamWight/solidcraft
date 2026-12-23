@@ -99,22 +99,7 @@ impl CentrePicked {
     /// anything else, which has no one point or line.
     fn end(&self, app: &SolveApp) -> Option<Value> {
         match self {
-            CentrePicked::Centre(hit) => match hit.object {
-                CentreObject::Mark(id) => Some(json!({"mark": ids::encode(id)})),
-                CentreObject::Line(id) => Some(json!({"line": ids::encode(id)})),
-                CentreObject::Circle(id) => Some(json!({"circle": ids::encode(id)})),
-                CentreObject::LineEnd(id, end) => {
-                    let end = solidcraft_engine::doc::drawing::centre_line::ENDS.get(usize::from(end))?;
-                    Some(json!({"line_end": {"line": ids::encode(id), "end": end}}))
-                }
-                // A radius measures only an angle.
-                CentreObject::Radius(..) => None,
-                CentreObject::Automatic(..) => {
-                    let rim = hit.rim.as_ref()?;
-                    let EdgePick::Index { body, index } = app.session.doc.edge_pick(&app.session.model, rim)? else { return None };
-                    Some(json!({"point": {"centre": {"body": body, "index": index}, "path": rim.path}}))
-                }
-            },
+            CentrePicked::Centre(hit) => centre_end(app, hit),
             CentrePicked::Model(picked) if picked.is_outline() => None,
             CentrePicked::Model(picked) => match picked.on_view() {
                 Shape::Straight(_) => Some(json!({"edge": picked.edge()})),
@@ -176,6 +161,27 @@ impl CentrePicked {
     }
 }
 
+/// The end a drawing command takes for centre annotation `hit`: by id, or an automatic mark's as the
+/// centre of its rim, a point of the model. None for a pitch circle's radius, which measures only an
+/// angle.
+pub(super) fn centre_end(app: &SolveApp, hit: &CentreHit) -> Option<Value> {
+    match hit.object {
+        CentreObject::Mark(id) => Some(json!({"mark": ids::encode(id)})),
+        CentreObject::Line(id) => Some(json!({"line": ids::encode(id)})),
+        CentreObject::Circle(id) => Some(json!({"circle": ids::encode(id)})),
+        CentreObject::LineEnd(id, end) => {
+            let end = solidcraft_engine::doc::drawing::centre_line::ENDS.get(usize::from(end))?;
+            Some(json!({"line_end": {"line": ids::encode(id), "end": end}}))
+        }
+        CentreObject::Radius(..) => None,
+        CentreObject::Automatic(..) => {
+            let rim = hit.rim.as_ref()?;
+            let EdgePick::Index { body, index } = app.session.doc.edge_pick(&app.session.model, rim)? else { return None };
+            Some(json!({"point": {"centre": {"body": body, "index": index}, "path": rim.path}}))
+        }
+    }
+}
+
 impl CentreDraft {
     /// What `drawing.dimension.add` takes for the picks with the pointer at `at`, or none while
     /// they make nothing yet. A pitch circle alone: its PCD, the text where the pointer is, its
@@ -232,7 +238,7 @@ const CENTRE_TIE_MM: f64 = 0.05;
 /// The centre annotation a click at `point` takes instead of the model line there (`line`, its
 /// stroke): the one under the pointer ([`nearest_centre`]), unless Tab asked for the line there
 /// ([`cycle_pick`]).
-fn centre_at(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, line: Option<&[Seg2]>) -> Option<CentreHit> {
+pub(super) fn centre_at(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, line: Option<&[Seg2]>) -> Option<CentreHit> {
     let hover = app.drawing_workspace.centre_hover.as_ref();
     if hover.is_some_and(|h| h.line_first && h.sheet == sheet && h.at.dist(point) <= band) {
         return None;
@@ -267,7 +273,7 @@ pub(super) struct CentreHover {
 /// The centre annotation a click at `point` would pick ([`centre_at`]), looked up once for each
 /// place the pointer rests. A miss isn't kept, as [`hovered`] keeps none; one Tab set aside is kept,
 /// for the next Tab to take back, and shades nothing.
-fn hovered_centre(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f64, line: Option<&[Seg2]>) -> Option<CentreHit> {
+pub(super) fn hovered_centre(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f64, line: Option<&[Seg2]>) -> Option<CentreHit> {
     let revision = app.session.revision;
     let drawn = solidcraft_engine::drawing_scene::drawn_serial(&app.session);
     let kept = app
@@ -284,8 +290,8 @@ fn hovered_centre(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, ban
 
 /// Tab (#32487): where the pointer rests on a centre annotation that lies over a model line, a click
 /// takes the line instead; Tab again takes the annotation back. Moving the pointer on forgets the
-/// choice. Whether the tool took the key: only while the Dimension tool shades such a pair, so
-/// otherwise Tab is left to the rest of the app.
+/// choice. Whether the tool took the key: only while the Dimension or Leader Note tool shades such a
+/// pair, so otherwise Tab is left to the rest of the app.
 pub(crate) fn cycle_pick(app: &mut SolveApp) -> bool {
     let line_under = app.drawing_workspace.edge_hover.as_ref().is_some_and(super::edge_pick::Hover::has_line);
     let Some(hover) = app.drawing_workspace.centre_hover.as_mut() else { return false };

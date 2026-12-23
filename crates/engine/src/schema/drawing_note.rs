@@ -157,6 +157,11 @@ pub struct AddParams {
     /// edge's `point`. Branches end on their edges' middles.
     #[serde(default)]
     pub at_edge: super::drawing_balloon::AtEdge,
+    /// Where an edge anchor's leader ends, as a part of the edge's length from its start (0 to 1), in
+    /// place of `at_edge`.
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "f64")]
+    pub along: Option<f64>,
 }
 
 /// What `drawing.note.inspect` takes.

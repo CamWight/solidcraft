@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use cad_values::Vec2;
 use serde_json::Value;
 use solidcraft_doc::bom::Unlisted;
 use solidcraft_doc::drawing::OnSheet;
@@ -130,6 +131,23 @@ pub(crate) fn leader_along(s: &Session, edge: &ModelEdge, pick: &EdgePick, at_ed
             .ok_or_else(|| bad(cmd, format!("`at_edge: picked` finds no one place on edge `{}` to end at", edge.name))),
         (AtEdge::Picked, EdgePick::Index { .. }) => Err(bad(cmd, "`at_edge: picked` ends where the edge's `point` is: pick the edge by a point")),
     }
+}
+
+/// How far along edge `index` of body `body`, placed through `path`, lies the point of it that view
+/// `view` shows nearest `at_mm`, a point of the sheet in paper mm from its lower-left corner: what a
+/// tool that picked the edge there gives `drawing.note.add` as `along`. The edge is named once, as the
+/// command names it, and read on the session its view draws
+/// ([`super::drawing_dimension::picked_outline`]). On a broken view the point is where the unbroken
+/// view has it. None when the edge isn't found as one edge, the view can't be placed, or the point is
+/// in a break's gap.
+pub fn along_picked_edge(s: &Session, view: u64, body: &str, index: usize, path: &[u64], at_mm: Vec2) -> Option<f64> {
+    let d = s.drawing(ADD).ok()?;
+    let on = crate::drawing_view::view_on_sheet(s, d, view, true, ADD).ok()?;
+    let edge = s.doc.edge_reference(&s.model, &EdgePick::Index { body: body.to_owned(), index }, path).ok()?;
+    let at = solidcraft_feature_drawing::view_break::model_point(&on.frame, on.breaks.as_ref(), at_mm - on.centre).ok()??;
+    let mut sessions = crate::drawing_view::ViewSessions::new(s);
+    let from = sessions.of_view(d, view);
+    from.doc.along_edge_seen(&from.model, &edge, &on.frame.basis(), at)
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {

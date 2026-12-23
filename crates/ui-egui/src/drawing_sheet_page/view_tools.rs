@@ -202,6 +202,7 @@ pub(super) fn owns_drag(app: &SolveApp, response: &egui::Response, at: OnScreen,
     !matches!(app.viewport.nav, Some(crate::viewport::NavMode::Pan | crate::viewport::NavMode::Zoom))
         && !drawing_workspace::placing_view(app)
         && !drawing_workspace::placing_note(app)
+        && !drawing_workspace::placing_leader(app)
         && !drawing_workspace::placing_balloon(app)
         && !drawing_workspace::placing_revision_tag(app)
         && !drawing_workspace::placing_centre_mark(app)

@@ -34,6 +34,8 @@ pub(super) enum Tool {
     Edit(Option<u64>),
     Dimension(Option<u64>),
     Note(Option<u64>),
+    /// The Leader Note tool: a note whose leader ends on what is picked first.
+    Leader,
     /// A feature control frame: the tool, or the editor of a placed one.
     Gdt(Option<u64>),
     /// A datum feature: the tool, or the editor of a placed one.
@@ -73,7 +75,15 @@ impl Tool {
     /// The placed object whose options these are, if they are one's.
     pub(super) fn object(self) -> Option<u64> {
         match self {
-            Self::Base | Self::Projected | Self::CentreMark | Self::CentreLine | Self::Image | Self::Export | Self::Section | Self::Break => None,
+            Self::Base
+            | Self::Projected
+            | Self::Leader
+            | Self::CentreMark
+            | Self::CentreLine
+            | Self::Image
+            | Self::Export
+            | Self::Section
+            | Self::Break => None,
             Self::Edit(object)
             | Self::Dimension(object)
             | Self::Note(object)
@@ -95,6 +105,7 @@ impl Tool {
             "drawing.view.edit" => Some(Self::Edit(None)),
             "drawing.dimension" => Some(Self::Dimension(None)),
             "drawing.note" => Some(Self::Note(None)),
+            "drawing.leader" => Some(Self::Leader),
             "drawing.gdt" => Some(Self::Gdt(None)),
             "drawing.datum" => Some(Self::Datum(None)),
             "drawing.parts_list" => Some(Self::PartsList(None)),
@@ -118,6 +129,8 @@ impl Tool {
             Self::Edit(_) => tr!("ui.drawing_panel.edit"),
             Self::Dimension(_) => tr!("ui.drawing_panel.dimension"),
             Self::Note(_) => tr!("ui.drawing_panel.note"),
+            // The command's own name, which the catalogs have.
+            Self::Leader => solidcraft_ui_text::tr_label("Leader Note"),
             Self::Gdt(_) => tr!("ui.drawing_gdt.frame_title"),
             Self::Datum(_) => tr!("ui.drawing_gdt.datum_title"),
             Self::PartsList(_) => tr!("ui.drawing_panel.parts_list"),
@@ -202,6 +215,7 @@ pub(super) fn tool_body(app: &SolveApp, ui: &mut egui::Ui, tool: Tool) {
         Tool::Edit(_) => {}
         Tool::Dimension(selected) => dimension(ui, drawing, sheet, selected),
         Tool::Note(_)
+        | Tool::Leader
         | Tool::Gdt(_)
         | Tool::Datum(_)
         | Tool::Balloon(_)

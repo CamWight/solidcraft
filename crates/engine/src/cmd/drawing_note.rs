@@ -58,7 +58,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "anchor: {sheet: id or name}, {view: id}, {edge: {view, edge}} or {corner: {view, corner}} (an edge or a corner as drawing.dimension.add \
              takes it; its leader ends there), or {centre: {view, centre: {mark}, {line}, {line_end: {line, end: a or b}} or {circle}}} (a centre \
              annotation of the view by id; its leader ends on the mark's or circle's centre, the line's own end, or the line's middle); at: [x, y] on paper in mm, from the sheet's lower-left corner or the view's centre; content: text, \
-             or [{text} or {field: {source: component|drawing|sheet|revision|parameter (key: the parameter's name), key, format?}}]; cap_mm?: 0.5..100, its text height; wrap_mm?: 1..5000, the width on paper its lines wrap to, broken between words, and between the characters of Japanese and Chinese text (a word wider than it stands alone; its own line breaks stay; default: none, each line as long as its text); align?: left (default: the text starts at `at`), centre (the text is centred on `at`) or right (the text ends at `at`), each line of several standing the same way; at_edge?: middle (default) or picked, where an edge anchor's leader ends: on the edge's middle, or at its `point`, kept as a part of the edge's length; branches?: [{edge}, \
+             or [{text} or {field: {source: component|drawing|sheet|revision|parameter (key: the parameter's name), key, format?}}]; cap_mm?: 0.5..100, its text height; wrap_mm?: 1..5000, the width on paper its lines wrap to, broken between words, and between the characters of Japanese and Chinese text (a word wider than it stands alone; its own line breaks stay; default: none, each line as long as its text); align?: left (default: the text starts at `at`), centre (the text is centred on `at`) or right (the text ends at `at`), each line of several standing the same way; at_edge?: middle (default) or picked, where an edge anchor's leader ends: on the edge's middle, or at its `point`, kept as a part of the edge's length; along?: 0 to 1, that part of the edge's length given itself, in place of at_edge; branches?: [{edge}, \
              {corner} or {centre: a centre annotation as the anchor names one}], more leaders of a note on a view, 16 leaders in all, its anchor's included → what drawing.note.inspect answers \
              for it. Saved by name, never the point picked; an edge or a corner on a part its view doesn't \
              draw is refused. One undo step; no model is evaluated.",
@@ -116,7 +116,10 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(ADD, why));
     }
     let record = s.drawing(ADD)?.clone();
-    let anchor = anchor(s, &record, request.anchor, request.at_edge, ADD)?;
+    let mut anchor = anchor(s, &record, request.anchor, request.at_edge, ADD)?;
+    if let Some(part) = request.along {
+        end_along(&mut anchor, part, request.at_edge)?;
+    }
     let branches = request.branches.iter().map(|pick| branch(s, &record, anchor.view(), pick, ADD)).collect::<Result<Vec<_>>>()?;
     let align = Some(request.align.unwrap_or(HAlign::Left));
     let mut note = Note {
@@ -166,6 +169,21 @@ pub(super) fn anchor(s: &Session, record: &Drawing, param: AnchorParam, at_edge:
             Anchor::Centre { view, on: centre_annotation(record, Some(view), &centre, cmd)? }
         }
     })
+}
+
+/// Ends `anchor`'s leader `part` of the way along its edge, as `along` asks.
+fn end_along(anchor: &mut Anchor, part: f64, at_edge: AtEdge) -> Result<()> {
+    let Anchor::Edge { along, .. } = anchor else {
+        return Err(bad(ADD, "`along` is how far along its edge a leader ends: only an edge anchor takes it"));
+    };
+    if at_edge == AtEdge::Picked {
+        return Err(bad(ADD, "`along` and `at_edge: picked` both say where the leader ends: give one"));
+    }
+    if !(0.0..=1.0).contains(&part) {
+        return Err(bad(ADD, "`along` is a part of the edge's length, 0 to 1"));
+    }
+    *along = Some(part);
+    Ok(())
 }
 
 /// Refuses a note whose intersection anchor or branch cannot be measured in its view (for example,
