@@ -46,7 +46,7 @@ Sources with links are in a local file, as commercial programs are not named on 
 
 Two tabs at the top of the window, **Text** (today's window) and **Layout**. One draft and one OK, Apply and Cancel for both.
 
-Layout has, top to bottom: the picture with its **Fit / 2x** switch; a line saying what a drag would do; the picked cell's name, **Width**, **Height** and **Remove**; **Cover row above / below** and **Move row up / down**; the **Cells to add**; the label warning with **Fit all languages**; **Use on: This sheet / Every sheet**.
+Layout has, top to bottom: the picture with its **Fit / 2x** switch; a line saying what a drag would do; the picked cell's name, **Width**, **Height** and **Remove**; **Extend up / Extend down** and **Move row up / down**; the **Cells to add**; the label warning with **Fit all languages**; **Use on: This sheet / Every sheet**.
 
 The picture shows **what prints**, not the names of the linked values as the Text tab does. In a small cell those names are longer than the values and would be cut, which says nothing about the layout.
 
@@ -77,7 +77,7 @@ The picture shows **what prints**, not the names of the linked values as the Tex
 They are asked in that order. The target is drawn while dragging, with the new cell's size. A place that can't take the cell is drawn in the error colour with the reason, and a drop there changes nothing.
 
 ### Rows
-- **Cover row above / below:** the picked cell gets as high as both rows. The cells beside it in the other row move together to make room, down to their least width; if they can't, the button is off and says why. Again on a cell that covers two rows: back to one.
+- **Extend up / Extend down** (Cam's yes to the names, 17:59Z): the cell grows into the next row. Tip: "Make this cell taller, into the row above. The cells there move over to make room.", and the same with "below". They move over down to their least width; if they can't, the button is off and says why. On a cell that already has two rows: back to one. In every language the name says that the cell grows, not that something is covered.
 - **Move row up / down:** the row changes places with its neighbour. Rows tied together by a cell that covers both move as one.
 
 ### Removing a cell
@@ -193,9 +193,9 @@ Cam: "the ability to lock a cell so other cells can't change its size". Pictures
 The badge draws its bow at a fixed size today. One small kit change lets it follow the size it's given; at 14 points it stays the same.
 
 **What a lock does**
-- **Its size stays, its place may move.** Nothing done to other cells, the block's size, Cover row or Fit all languages changes its width or height. In a row that gives or gets room it slides along, and the unlocked cells give or take.
+- **Its size stays, its place may move.** Nothing done to other cells, the block's size, Extend or Fit all languages changes its width or height. In a row that gives or gets room it slides along, and the unlocked cells give or take.
 - **Its own lines don't drag.** The pointer says so, the line turns red while pressed, and the text names the cell: "Finish is locked at 50 × 10 mm. Unlock it to move this line." A row's line belongs to every cell on it, so one locked cell holds its row's height.
-- **Width, Height and Cover row are off** for it, with the reason.
+- **Width, Height, Extend up and Extend down are off** for it, with the reason.
 - **Moving it:** along its row, or to a place that takes it at exactly its size. Swapping only with a cell of the same size. Else the drop is refused with the reason.
 - **Dropping one beside it:** the row's unlocked cells give the room. With none, it's refused as for no room. From the list onto a locked cell: refused, as it would put it out.
 - **Removing it** is allowed, and takes its lock off.
@@ -237,7 +237,7 @@ Read: `docs/ui-kit.md`, the gallery and the parts themselves, on main of 23 Dec.
 | Width and Height | hand-drawn fields in pictures 1 to 3 | two `number_field`s, each with its own word before it. `number_pair_preserving` has one word for both, so the reader has to guess which is which | **Change** |
 | Lock beside them | new | `painted_button` with the padlock badge, `SmallSelected` while on. `icon_toggle_at` wants an icon from the set, which has no padlock | New |
 | Lock on the cell | new | `bare_icon_button_at` is nearest (brightens, no box), but it's 22 points and wants an icon from the set | **Hand-made**, with the kit's badge |
-| Remove, Cover row, Move row | `button` | `button` with `Button::Enabled` for the ones that can be off | Keep |
+| Remove, Extend, Move row | `button` | `button` with `Button::Enabled` for the ones that can be off | Keep |
 | Cells to add: heading | text | `section_heading` | **Change** |
 | Cells to add: list | hand-drawn in pictures 1 to 3 | the tile of Preferences › Navigation (`navigation_tile`), with the kit's dotted drag mark (`panel_grip`) in place of its icon, and grey words after the name | **Change**, one small kit change |
 | Text under the picture | `Text::Note` | `Text::Note`; `status_line` in the warning tone for a refusal | **Change** |
@@ -280,6 +280,19 @@ The kit changes are small: the badge's size, the tile's words, and the text box'
 
 **Where it lands:** the Layout tab is made of these from the start. The Text tab's tools and the right-click menu are written, the menu in #27222 for the Note window first; neither has been compiled yet. The cells for screen readers come with the tab. The Note window's format bar has the kit's buttons already.
 
+### 5.11 Looking at the block in another language
+Cam, 17:58Z: "Next to the fit all languages button can we have a drop down to scroll through the languages to see what they look like and check them, this is only a check and doesn't change the Solidcraft setting". Pictures 9 (list open) and 10 (Arabic).
+
+- **The list:** `dropdown_icons`, beside Fit all languages, starting on the drawing's own language. Every language by its own name, in the order Drawing Settings has them. One with a cut label has the set's warning icon before its name.
+- **Picking one** draws the window's picture as that language prints: the labels, the built-in tolerances note, and words at their start side, which is the right in Arabic and Hebrew. The cells whose label is cut get a frame in the warning colour. What someone typed stays as typed.
+- **Document type stays English.** "Part drawing" and "Assembly" are saved as typed text by the templates, on #22084 too, so they print the same in every language. Making them follow the language would be a change to #22084, not to this window.
+- **Small words by the tabs:** "Preview: Suomi. The drawing stays in English."
+- **Going through them:** with the closed list focused, Up and Down go to the next language. The kit's lists don't do that by themselves, so the window does it. The mouse wheel over a closed list does nothing in the kit, and stays so: it would change the language by accident while the window is scrolled.
+- **A preview only.** It lives in the window and nowhere else. No command, no undo step, Apply stays as it was, and the drawing's language, the saved block and SolidCraft's own language are untouched. Closing the window, OK and Apply keep the drawing's language, and the window opens on it.
+- **Working while previewing:** moving, resizing, adding and locking go on as usual and show at once in that language. The Text tab always shows the drawing's own.
+- **Speed:** one pick lays out one language's 16 to 19 cells, the same work as one step of a drag, plus finding a font the first time a script is shown. Measured with the rest: under 16 ms warm; the first time for each script is reported by itself. While a font is still being looked for, the last picture stays.
+- **If #19012 lands before #22084:** the paper's labels exist in English only, so there's nothing to preview. The list, the warning row and Fit all languages aren't there at all, rather than greyed out. They come with the commit on #22084. If #22084 lands first, they're in #19012 from the start.
+
 ## 6. Speed
 - Pressing, following and drawing a drag uses only the draft: no command, no copy of the design, no redraw of the sheet. The sheet is drawn once, after OK.
 - The layout is worked out again only when the pointer reaches another 0.5 mm step. The furthest allowed step is found by halving, about 11 checks of at most 64 cells.
@@ -307,7 +320,7 @@ Open the window on a block → Layout → drag a line each way, to its stop, and
 - The PR text says that ISO 7200 calls some cells mandatory, and that the window doesn't stop anyone removing one.
 
 ## 10. Languages
-- About 42 new texts, in en-US, en-GB, ja, zh, ar, hi, de and the other locales by the usual lists.
+- About 50 new texts, in en-US, en-GB, ja, zh, ar, hi, de and the other locales by the usual lists.
 - In Arabic the window's rows and list are mirrored. **The block's picture is not:** paper keeps its left and right, so arrows and drags follow the screen.
 - Longest text at 100% and 150%: German "Every sheet" and the removed-with-text line, which wraps.
 - Cell names in the list are the labels in the drawing's language on #22084, the same words as on the paper.
@@ -328,9 +341,10 @@ Open the window on a block → Layout → drag a line each way, to its stop, and
 13. On #22084: a cell removed and put back changes its label with the drawing's language; the label check finds the one cut label of the 170 x 45 layout (Dimensions in, Finnish) and no others.
 
 14. **Lock:** over random steps every locked cell keeps its width and height to the last bit, wherever it goes. Undo in the window brings the lock back or takes it off.
-15. **Lock:** a drag of its line, a drop beside it with no unlocked cell in the row, a swap with another size, and Cover row each leave the block as it was and name the cell.
+15. **Lock:** a drag of its line, a drop beside it with no unlocked cell in the row, a swap with another size, and Extend each leave the block as it was and name the cell.
 16. **Lock:** the sheet's scene, PDF, SVG, DXF and the saved file are the same to the byte with and without locks.
 17. The symbol covers no letter: every cell of the built-in blocks in English, Finnish, Georgian, Arabic and Hebrew, at Fit and 2x.
+18. **Preview:** picking each of the 39 languages, with a move and a lock between, leaves the drawing the same to the byte, its undo history as long as it was, and Apply off when nothing else was edited. The picture is the one the sheet draws when its language is really set to that one.
 
 **Planted faults (4):** the quarter-of-the-cell rule taken out (2); each sheet's own logo not kept (6); text sent before the layout (5); the list not hiding a cell in the block (10).
 
@@ -341,7 +355,7 @@ Open the window on a block → Layout → drag a line each way, to its stop, and
 4. Every sheet.
 5. Own cells and labels.
 6. The Text tab's tools as kit buttons (written).
-7. On #22084, after its merge: the label check in all languages and Fit all languages.
+7. The language list with its preview, and on #22084, after its merge: the label check in all languages and Fit all languages.
 
 Then the app check on the shared app of #19012 and #27222, with section 7 as its list, and the 0.69.2 and 0.70.0 opening check.
 The build waits its turn: nothing here goes ahead of #36458, #18875 or #32741.
@@ -352,4 +366,4 @@ The look needs Cam's yes to the pictures before any of it is coded. Two choices 
 - **Use on:** This sheet at first, Every sheet one click away.
 - **Locks** stay while the drawing is open, and aren't saved in the file.
 
-Pictures 1 to 4 are the first round. 5 to 8 have the lock and the kit's own parts; where they differ, 5 to 8 count.
+Pictures 1 to 4 are the first round. 5 to 8 have the lock and the kit's own parts; where they differ, 5 to 10 count.
