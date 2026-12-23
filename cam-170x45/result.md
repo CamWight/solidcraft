@@ -35,7 +35,7 @@ The letters are worked out by the held code's own rule from the app's line break
 
 ## Dimensions in, Finnish
 
-*Mitat yksikössä* needs 20.26 mm; the cell has 20. The letters themselves would end 0.95 mm from the line instead of 1 mm, so there is nothing wrong to see, but the rule cuts the word to *Mitat yksik...*
+*Mitat yksikössä* needs 20.26 mm; the cell has 20. The letters themselves would end about 0.8 mm from the line instead of 1 mm, so there is nothing wrong to see, but the rule cuts the word to *Mitat yksik...*
 
 - **Smallest fix: the word *Mittayksikkö*** ("unit of measurement"). It needs 16.8 mm, 3.2 to spare. The app already says *Yksikkö* for Unit; that needs 11.5. Neither has had a native check.
 - **A smaller label:** #22084's code can't do that. A label is set smaller only down to 1.8 mm, which it already is, the smallest lettering ISO 3098 has.
