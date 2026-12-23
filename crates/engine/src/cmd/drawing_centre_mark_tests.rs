@@ -1534,6 +1534,30 @@ fn between_adds_in_one_undo_step_and_refuses_bad_pairs() {
     refused_without_change(&mut s, BETWEEN, json!({"view": v, "a": bottom.clone(), "b": [40, 0, 30], "overshoot_mm": -1.0}), "overshoot");
 }
 
+/// The centre commands that name a view take its label as well as its id (#35864): a centre mark, a
+/// centre line between two edges, a note's leader on that mark and automatic marks. Kinds are still
+/// refused with the marks off, and a label no view has is refused, with nothing changed.
+#[test]
+fn centre_commands_take_a_view_by_its_label() {
+    const AUTO: &str = "drawing.auto_center_mark.set";
+    let (mut s, view, rim) = fixture();
+    let id = json!(ids::encode(view));
+    let mark = run(&mut s, ADD, json!({"view": "Front", "edge": {"body": "Box", "index": rim}, "overshoot_mm": 2.0}));
+    assert_eq!(mark["record"]["view"], id, "{mark}");
+    let pair = |view: &str| json!({"view": view, "a": [40, 0, 0], "b": [40, 0, 30], "overshoot_mm": 2.0});
+    let line = run(&mut s, "drawing.center_line.between", pair("Front"));
+    assert_eq!(line["record"]["view"], id, "{line}");
+    let anchor = json!({"centre": {"view": "Front", "centre": {"mark": mark["mark"]}}});
+    let note = run(&mut s, "drawing.note.add", json!({"anchor": anchor, "at": [60, 40], "content": "Ream"}));
+    assert_eq!(note["record"]["anchor"]["centre"]["view"], id, "{note}");
+    let auto = run(&mut s, AUTO, json!({"view": "Front", "enabled": true, "kinds": {"axes": false}}));
+    assert_eq!((auto["view"].clone(), auto["own_kinds"]["axes"].clone()), (id, json!(false)), "{auto}");
+
+    refused_without_change(&mut s, AUTO, json!({"view": "Front", "enabled": false, "kinds": {"axes": true}}), "kinds belong");
+    refused_without_change(&mut s, AUTO, json!({"view": "Front", "enabled": true, "kinds": {"axes": true}, "inherit": true}), "not both");
+    refused_without_change(&mut s, "drawing.center_line.between", pair("Back"), "the drawing has no view Back");
+}
+
 /// `drawing.center_style.set` (#32487): with no length it changes nothing, adds no undo step and
 /// answers the default. Each length given replaces the drawing's own and the rest stay, in one undo
 /// step, and the reply names what changed. Set back to the default the drawing keeps no style and

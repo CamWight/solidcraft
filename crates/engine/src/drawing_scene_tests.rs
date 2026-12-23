@@ -13008,7 +13008,8 @@ fn new_and_dependent_views_take_the_automatic_rule() {
 /// A click on an automatic mark's arm hides that mark (#32487): `drawing.auto_center_mark.hide`
 /// excludes its first rim, in one undo step, and the mark stays hidden while the view's kinds
 /// change. The bolt circle stays while any of its holes' marks isn't hidden. A point on no mark,
-/// a band out of range, or a view without automatic marks is refused with the drawing unchanged.
+/// a band out of range, a label no view has, or a view without automatic marks is refused with the
+/// drawing unchanged. The view is named by its label or its id (#35864).
 #[test]
 fn reapplying_the_rule_keeps_marks_hidden_by_a_click_hidden() {
     let (mut s, sheet, front) = bolted(&[[75.0, 50.0], [50.0, 75.0], [25.0, 50.0], [50.0, 25.0]]);
@@ -13031,11 +13032,16 @@ fn reapplying_the_rule_keeps_marks_hidden_by_a_click_hidden() {
             .any(|item| matches!(item, Item::Stroke { path, .. } if path.iter().any(|seg| seg.point_at(seg.closest_param(arm)).dist(arm) < 1e-6)))
     );
     let before = s.drawing("test").unwrap().to_json().unwrap();
-    for bad in [json!({"view": view, "at": [5.0, 5.0]}), json!({"view": view, "at": [arm.x, arm.y], "band_mm": 60})] {
+    for bad in [
+        json!({"view": view, "at": [5.0, 5.0]}),
+        json!({"view": view, "at": [arm.x, arm.y], "band_mm": 60}),
+        json!({"view": "Back", "at": [arm.x, arm.y]}),
+    ] {
         assert!(s.execute("drawing.auto_center_mark.hide", &bad).is_err(), "{bad}");
         assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "{bad}");
     }
-    let reply = run(&mut s, "drawing.auto_center_mark.hide", json!({"view": view, "at": [arm.x, arm.y]}));
+    let reply = run(&mut s, "drawing.auto_center_mark.hide", json!({"view": "Front", "at": [arm.x, arm.y]}));
+    assert_eq!(reply["view"], json!(view), "{reply}");
     assert_eq!((reply["changed"].clone(), reply["exclusions"].as_array().map(Vec::len)), (json!(true), Some(1)), "{reply}");
     assert_eq!(counts(&mut s), (3, 1), "that mark only; the bolt circle stays");
     run(&mut s, "drawing.auto_center_mark.set", json!({"view": view, "enabled": true, "kinds": {"min_radius_mm": 1, "bolt_circles": true}}));
