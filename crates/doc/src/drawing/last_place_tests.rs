@@ -64,7 +64,8 @@ fn annotated() -> (Drawing, [u64; 8]) {
     d.balloons.add([Arc::new(Balloon {
         id: balloon,
         view,
-        edge: edge("F1:side|F2:top"),
+        // A balloon points at a part placed as a component.
+        edge: ModelEdge { path: vec![7], ..edge("F1:side|F2:top") },
         at: [30.0, 30.0],
         parts_list: None,
         along: None,
