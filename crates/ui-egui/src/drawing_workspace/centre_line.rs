@@ -445,12 +445,12 @@ fn overshoot_mm(doc: &Document, text: &str) -> Result<f64, String> {
     doc.eval(text, Kind::Length).map_err(|error| format!("{label}: {error}"))
 }
 
-/// What the set is on the sheet, or why its last change was refused.
+/// What the set is on the sheet, or why its last change was refused; with nothing picked, what to pick.
 fn result_line(draft: &Draft) -> String {
     if let Some(why) = &draft.refused {
         return why.clone();
     }
-    let Some(picks) = &draft.picks else { return tr!("ui.drawing_centre_line_tool.none").to_owned() };
+    let Some(picks) = &draft.picks else { return tr!("ui.drawing_centre_line_tool.start").to_owned() };
     let circle = picks.removes.iter().any(|(remove, _)| *remove == REMOVE_CIRCLE);
     // A set of edges waits with its one edge: the second places the line and ends the set.
     let key = match (picks.kind, circle, picks.picked.len()) {
@@ -465,7 +465,7 @@ fn result_line(draft: &Draft) -> String {
 
 /// The tool's card, drawn every frame while the tool is in hand ([`crate::drawing_center_line_tool_panel`]
 /// builds it). Apply keeps the set and starts the next; Finish does too, or puts the tool away with
-/// no set started; the Holes selector's × drops the set; Escape drops it first, then puts the tool
+/// no set started; the Holes or edges selector's × drops the set; Escape drops it first, then puts the tool
 /// away; the close button drops it and puts the tool away.
 pub(super) fn card(app: &mut SolveApp, ctx: &egui::Context) {
     drop_stale(app);
@@ -502,7 +502,7 @@ pub(super) fn card(app: &mut SolveApp, ctx: &egui::Context) {
     }
 }
 
-/// Drops the set being made, keeping the tool: the first Esc, or the Holes selector's ×. Its
+/// Drops the set being made, keeping the tool: the first Esc, or the Holes or edges selector's ×. Its
 /// records come off the sheet in one undo step. A removal the engine refuses (a save under way)
 /// keeps the set, so the next Esc tries again. Whether there was a set.
 pub(crate) fn clear_picks(app: &mut SolveApp) -> bool {

@@ -3444,6 +3444,84 @@ fn center_line_on_a_cylinder_outline_places_its_axis() {
     }
 }
 
+/// Hidden lines are picked as visible ones are: in a view that draws them dashed, one click on a side
+/// of a hole bored down through the plate places its axis, and a click on each of two walls of a
+/// pocket sunk behind the front face the line midway between them. With hidden lines off, there is
+/// nothing to pick at any of those points.
+#[test]
+fn center_line_tool_takes_a_hidden_hole_side_and_two_hidden_edges() {
+    let (mut h, front) = plate_sheet();
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    let hole = json!({"radius": 3, "height": 30, "base": [25, 40, -5], "axis": "Z", "operation": "cut", "targets": ["Plate"], "name": "Hole"});
+    h.app.run("solid.cylinder", hole).unwrap();
+    let pocket = json!({"length": 20, "width": 20, "height": 20, "corner": [70, 30, 5], "operation": "cut", "targets": ["Plate"], "name": "Pocket"});
+    h.app.run("solid.box", pocket).unwrap();
+    // On paper the hole's sides are x = 126 and 129, and the pocket's walls x = 150 and 160.
+    let (side, walls) = ((126.0, 180.0), [(150.0, 181.0), (160.0, 181.0)]);
+    let found = |h: &mut Harness, (x, y): (f32, f32)| {
+        let at = json!({"sheet": "Sheet 1", "point_mm": [x, y], "band_mm": 0.5});
+        h.app.run("drawing.scene.line", at).unwrap()["line"].clone()
+    };
+    for at in [side, walls[0], walls[1]] {
+        assert_eq!(found(&mut h, at), Value::Null, "no visible line at {at:?}");
+    }
+    h.app.run("drawing.view.edit", json!({"view": front, "set": {"visual_style": "visible_hidden"}})).unwrap();
+    assert_eq!(found(&mut h, side)["source"]["kind"], "silhouette", "the hole's side is drawn hidden");
+    for at in walls {
+        assert_eq!(found(&mut h, at)["source"]["kind"], "edge", "a wall of the pocket is drawn hidden at {at:?}");
+    }
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.centre_line"));
+    h.frames(4);
+    let near = |got: &[[f64; 2]], want: [[f64; 2]; 2]| got.iter().zip(want).all(|(g, w)| (g[0] - w[0]).abs() < 1e-6 && (g[1] - w[1]).abs() < 1e-6);
+
+    click_paper(&mut h, side.0, side.1);
+    assert_eq!(centre_records(&h), (0, 1, 0), "one click places the hole's axis: {:?}", status(&h));
+    let (ends, _) = only_centre_line(&mut h);
+    assert!(near(&ends, [[25.0, 0.0], [25.0, 20.0]]), "from one end of the hole to the other: {ends:?}");
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(30);
+
+    click_paper(&mut h, walls[0].0, walls[0].1);
+    assert_eq!(crate::drawing_workspace::centre_line::picked(&h.app), 1, "one hidden edge waits for another: {:?}", status(&h));
+    click_paper(&mut h, walls[1].0, walls[1].1);
+    assert_eq!(centre_records(&h), (0, 1, 0), "the second places the line: {:?}", status(&h));
+    let (ends, _) = only_centre_line(&mut h);
+    assert!(near(&ends, [[80.0, 5.0], [80.0, 20.0]]), "midway between the pocket's walls: {ends:?}");
+}
+
+/// Before any pick the card says what the tool takes, holes or edges. In German at 150% the hint
+/// wraps inside the card, and the row's label shows whole.
+#[test]
+fn center_line_card_says_what_to_pick_and_wraps_it_in_german() {
+    use crate::drawing_workspace::centre_line::result;
+    let (mut h, _) = plate_sheet();
+    crate::fonts::setup_fonts(&h.ctx);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.centre_line"));
+    h.frames(4);
+    assert_eq!(result(&h.app).as_deref(), Some("Pick holes to join, one side of a hole for its axis, or two edges for the line between them."));
+    assert!(crate::scenario::rect_of("dialog:row:Holes or edges").is_some(), "the row names both");
+
+    h.app.preferences.language = "de".into();
+    h.app.preferences.ui_scale = 1.5;
+    h.frames(6);
+    let hint = result(&h.app).unwrap();
+    assert!(hint.starts_with("Wählen Sie Bohrungen zum Verbinden"), "{hint}");
+    let tokens = solidcraft_theme::Tokens::get();
+    let one_line = |text: &str, size: f32| {
+        let font = egui::FontId::proportional(size);
+        h.ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE).size())
+    };
+    let card = crate::scenario::rect_of("dialog:card").unwrap();
+    let shown = crate::scenario::rect_of("dialog:hint:drawing:center_line:result").unwrap();
+    let line = one_line(&hint, tokens.font_body);
+    assert!(card.contains_rect(shown), "the hint {shown:?} is inside the card {card:?}");
+    assert!(line.x > shown.width() && shown.height() > line.y * 1.5, "it wraps: {shown:?}, {line:?} on one line");
+    let label = crate::scenario::rect_of("dialog:label:Löcher, Kanten").unwrap();
+    assert!(one_line("Löcher, Kanten", tokens.font_label).x <= label.width(), "the row's label is not cut off: {label:?}");
+}
+
 /// A click that would draw a centre line its view already has places nothing and says so (#32740):
 /// either outline of a rod whose axis has its line, and the same two edges picked the other way
 /// round. Before, each click put one more line on top. With the line undone, the click places it.
