@@ -35,6 +35,7 @@ mod cut_line;
 mod detail_region;
 mod dimension_grips;
 mod grips;
+mod leader_ends;
 mod symbol_grips;
 pub(crate) mod text_snap;
 mod view_tools;
@@ -843,7 +844,18 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let carried = view_tools::carrying(app);
     if !owns_tools
         || carried
-        || !view_tools::owns_drag(app, &response, before_navigation, &drawing, &view.objects, &view.cuts, &view.stale, &view.balloons, &view.centres)
+        || !view_tools::owns_drag(
+            app,
+            &response,
+            before_navigation,
+            &drawing,
+            &view.objects,
+            &view.cuts,
+            &view.stale,
+            &view.balloons,
+            &view.notes,
+            &view.centres,
+        )
     {
         with_sheet_camera(app, |app| {
             let input = crate::navigation::handle(app, ui, canvas, &response, crate::navigation::NavCaps { orbit: false, pick: false });
@@ -1048,6 +1060,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         cuts: &view.cuts,
         stale: &view.stale,
         balloons: &view.balloons,
+        notes: &view.notes,
         centres: &view.centres,
         free: free_area(app, canvas),
     }
@@ -1066,7 +1079,15 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     app.drawing_workspace.page.parts_list =
         hit.filter(|hit| hit.kind == ObjectKind::PartsList && hovered_object == Some(hit.object)).map(|hit| hit.object);
     app.drawing_workspace.page.drawn_at = Some((sheet, at));
-    let sheet_grips = grips::Sheet { drawing: &drawing, objects: &view.objects, cuts: &view.cuts, centres: &view.centres, stale: &view.stale };
+    let sheet_grips = grips::Sheet {
+        drawing: &drawing,
+        objects: &view.objects,
+        cuts: &view.cuts,
+        centres: &view.centres,
+        notes: &view.notes,
+        balloons: &view.balloons,
+        stale: &view.stale,
+    };
     let right_clicked = response.interact_pointer_pos().filter(|_| owns_tools && !placing && response.secondary_clicked());
     app.drawing_workspace.page.dimension_end = right_clicked.and_then(|screen| grips::dimension_end_at(app, at, sheet_grips, screen));
     // A right-click, as in the model and a sketch: it finishes the tool in hand, keeping its work as

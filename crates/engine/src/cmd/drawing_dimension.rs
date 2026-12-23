@@ -2636,6 +2636,8 @@ pub enum NoAttach {
     Outline,
     /// The edge of a flat face the view sees side on.
     FlatFace,
+    /// An edge of the part a balloon numbers ([`leader_target_on`]).
+    OwnPart,
     /// The dimension, the slot or the line isn't there any more, or the slot is a centre annotation's,
     /// which attach doesn't move.
     Gone,
@@ -2710,6 +2712,35 @@ pub fn attach_target_on(
         (Slot::Face(_) | Slot::Arm(AngleArm::Axis(_)), false) => Err(NoAttach::Outline),
         (Slot::Centre(_), _) => Err(NoAttach::Gone),
     }
+}
+
+/// What a lost leader of note or balloon `object` goes onto when it is dropped on `line`, as [`attach_target_on`]
+/// says it for a dimension's end: a note's goes onto a corner or a centre the pointer is on, else the edge,
+/// whose middle it ends on; a balloon's onto an edge of the part it numbers. The pick is the `to` of
+/// `drawing.note.attach` or the `pick` of `drawing.balloon.repair`, which still checks what it is given.
+pub fn leader_target_on(s: &Session, view: &AttachView, object: u64, line: &PointedLine) -> std::result::Result<AttachTarget, NoAttach> {
+    let d = s.drawing(ATTACH).map_err(|_| NoAttach::Gone)?;
+    let balloon = d.balloons.by_id(object);
+    let on = balloon.map(|balloon| balloon.view).or_else(|| d.notes.by_id(object)?.anchor.view()).ok_or(NoAttach::Gone)?;
+    if on != line.view {
+        return Err(NoAttach::OtherView);
+    }
+    if line.outline {
+        return Err(NoAttach::Edge);
+    }
+    if let Some(balloon) = balloon {
+        // The part it numbers stays, so its repair takes no path.
+        let own = balloon.edge.path == line.path;
+        return if own {
+            Ok(AttachTarget { pick: json!({"edge": {"body": line.body, "index": line.index}}), at_mm: None })
+        } else {
+            Err(NoAttach::OwnPart)
+        };
+    }
+    // An edge's own middle is where a leader on the edge ends.
+    let reached = |target: &AttachTarget| target.at_mm.is_some_and(|at| at.dist(line.at_mm) <= line.near_mm);
+    let point = point_near(s, d, view, line).filter(|target| reached(target) && target.pick["corner"].get("midpoint").is_none());
+    Ok(point.unwrap_or_else(|| AttachTarget { pick: json!({"edge": {"body": line.body, "index": line.index, "path": line.path}}), at_mm: None }))
 }
 
 /// The point of `line`, an edge, that a corner dropped on it goes onto: the nearest to the pointer of a

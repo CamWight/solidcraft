@@ -172,7 +172,7 @@ pub struct EditParams {
 }
 
 /// What `drawing.note.edit` changes, each only when given. What a note belongs to isn't one of them:
-/// to point at something else, add a new one.
+/// `drawing.note.attach` points a leader at something else.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
@@ -209,6 +209,20 @@ pub struct BranchesSet {
     pub remove: Vec<usize>,
     /// Branches added after those that stay.
     pub add: Vec<BranchParam>,
+}
+
+/// What `drawing.note.attach` takes: the note, which of its leaders, and what that one points at now.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct AttachParams {
+    pub note: NoteIdParam,
+    /// Which leader: 0 its anchor's, then its branches' in order, from 1.
+    pub leader: usize,
+    pub to: BranchParam,
+    /// Where leader 0 ends on an edge, as `drawing.note.add` takes it. The others end on their edges' middles.
+    #[serde(default)]
+    pub at_edge: super::drawing_balloon::AtEdge,
 }
 
 /// What `drawing.note.delete` takes.

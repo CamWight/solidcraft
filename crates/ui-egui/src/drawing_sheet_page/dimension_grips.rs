@@ -127,16 +127,43 @@ impl Over {
     }
 }
 
-fn refusal(why: DrawingNoAttach) -> String {
+/// Why a drawing's end dropped on a line goes onto nothing, for the status line: a dimension's, or a note's or a
+/// balloon's leader's.
+pub(super) fn refusal(why: DrawingNoAttach) -> String {
     match why {
         DrawingNoAttach::OtherView => tr!("ui.drawing_dimension.drop_other_view"),
         DrawingNoAttach::Point => tr!("ui.drawing_dimension.drop_point"),
         DrawingNoAttach::Edge => tr!("ui.drawing_dimension.drop_edge"),
         DrawingNoAttach::Outline => tr!("ui.drawing_dimension.drop_outline"),
         DrawingNoAttach::FlatFace => tr!("ui.drawing_dimension.drop_flat_face"),
+        DrawingNoAttach::OwnPart => tr!("ui.drawing_leader.drop_own_part"),
         DrawingNoAttach::Gone => tr!("ui.drawing_dimension.drop_gone"),
     }
     .to_string()
+}
+
+/// Whether an end dragged from `was` is back there, within the hover band: a hesitant press changes nothing.
+pub(super) fn back_home(at: OnScreen, was: Vec2, pointer: Vec2) -> bool {
+    pointer.dist(was) * at.scale <= HOVER_BAND
+}
+
+/// The line of a view under an end dragged to `pointer`, and that view. None over a panel: the line hidden
+/// under it is nothing to go onto.
+pub(super) fn line_under(app: &mut SolveApp, at: OnScreen, pointer: Vec2) -> Option<(u64, Picked)> {
+    if crate::shell::covered(app, at.screen(pointer)) {
+        return None;
+    }
+    let sheet = super::active_sheet(app)?;
+    edge_pick::hovered(app, at, sheet, pointer, HOVER_BAND / at.scale, true)
+}
+
+/// An end dragged from `was` to `end`: a dashed line between them, and `onto`, the line it goes onto, lit up.
+pub(super) fn paint_end(painter: &egui::Painter, at: OnScreen, was: Vec2, end: Vec2, onto: Option<&Picked>, colour: Color32) {
+    let tk = Tokens::get();
+    painter.extend(egui::Shape::dashed_line(&[at.screen(was), at.screen(end)], Stroke::new(1.5, colour), tk.space_8, tk.space_4));
+    if let Some(line) = onto {
+        edge_pick::paint_pick(painter, at, line.shape, &line.stroke);
+    }
 }
 
 fn point(value: &Value) -> Option<Vec2> {
@@ -317,20 +344,14 @@ impl GripSet for Dimension {
     /// would read there, worked out once, when the pointer rests.
     fn aim(&mut self, app: &mut SolveApp, ctx: &egui::Context, at: OnScreen, before: &Dimension) {
         let Some((end, was, pointer)) = self.dragged.as_ref().map(|drag| (drag.end, drag.was, drag.pointer)) else { return };
-        // Near where it was taken hold of it is back there: a hesitant press changes nothing.
-        if pointer.dist(was) * at.scale <= HOVER_BAND {
+        if back_home(at, was, pointer) {
             if let Some((_, place)) = self.ends.get_mut(end) {
                 *place = was;
             }
             return;
         }
-        // Over a panel, the line hidden under it is nothing to go onto.
-        if crate::shell::covered(app, at.screen(pointer)) {
-            return;
-        }
         let Some(slot) = self.ends.get(end).map(|(slot, _)| slot.clone()) else { return };
-        let Some(sheet) = super::active_sheet(app) else { return };
-        let Some((view, line)) = edge_pick::hovered(app, at, sheet, pointer, HOVER_BAND / at.scale, true) else { return };
+        let Some((view, line)) = line_under(app, at, pointer) else { return };
         let now = ctx.input(|input| input.time);
         let last = before.dragged.as_ref().and_then(|drag| drag.over.as_ref()).filter(|over| over.line.same(&line));
         let mut over = match last {
@@ -380,14 +401,10 @@ impl GripSet for Dimension {
     fn paint_live(&self, painter: &egui::Painter, at: OnScreen, colour: Color32) {
         let Some(drag) = &self.dragged else { return };
         let Some((_, end)) = self.ends.get(drag.end) else { return };
-        let tk = Tokens::get();
-        let end = at.screen(*end);
-        painter.extend(egui::Shape::dashed_line(&[at.screen(drag.was), end], Stroke::new(1.5, colour), tk.space_8, tk.space_4));
-        let Some(over) = &drag.over else { return };
-        if over.params.is_ok() {
-            edge_pick::paint_pick(painter, at, over.line.shape, &over.line.stroke);
-        }
-        if let Some(Ok(text)) = &over.reads {
+        let onto = drag.over.as_ref().filter(|over| over.params.is_ok()).map(|over| &over.line);
+        paint_end(painter, at, drag.was, *end, onto, colour);
+        if let Some(Ok(text)) = drag.over.as_ref().and_then(|over| over.reads.as_ref()) {
+            let (tk, end) = (Tokens::get(), at.screen(*end));
             painter.text(end + vec2(tk.space_8, tk.space_8), Align2::LEFT_TOP, text, FontId::proportional(tk.font_label), colour);
         }
     }

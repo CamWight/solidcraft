@@ -341,6 +341,128 @@ fn a_note_with_three_leaders_follows_the_model_and_loses_only_its_own() {
     assert!(ends.len() == 2 && ends[1].0 != "ok" && ends[1].1.is_none(), "{ends:?}");
 }
 
+/// A note on [`placed`]'s Box with three leaders, the bottom front edge's, a corner's and the top front edge's,
+/// drawn once, then the top edge filleted away: the session, the sheet, the view, the copy it points at and what
+/// its add answered.
+fn third_leader_lost() -> (Session, u64, u64, u64, Value) {
+    let (mut s, sheet, view, [bracket, _]) = placed();
+    let anchor = json!({"edge": {"view": ids::encode(view), "edge": {"point": [40, 0, 0], "path": [bracket]}}});
+    let branches = json!([{"corner": {"point": [80, 40, 0], "path": [bracket]}}, {"edge": {"point": [40, 0, 30], "path": [bracket]}}]);
+    let added = run(&mut s, ADD, json!({"anchor": anchor, "at": [60, 40], "content": "Deburr", "branches": branches}));
+    s.execute("drawing.scene", &json!({"sheet": ids::encode(sheet)})).unwrap();
+    in_the_model(&mut s, "component.activate", json!({"component": "Bracket"}));
+    in_the_model(&mut s, "solid.fillet", json!({"edges": [[40, 0, 30]], "radius": 2, "body": "Box"}));
+    in_the_model(&mut s, "component.activate", json!({"component": "root"}));
+    (s, sheet, view, bracket, added)
+}
+
+/// A lost leader's end is listed where it was last seen, by its number, and `drawing.note.attach` points it at
+/// something else (#36966): the note's text, place and other leaders stay, it is one undo step, and none when
+/// nothing changes. A leader that reads moves too, while another is lost.
+#[test]
+fn a_notes_lost_leader_is_put_back_alone() {
+    let (mut s, _, _, bracket, added) = third_leader_lost();
+    let id = added["note"].clone();
+    let lost = run(&mut s, INSPECT, json!({"note": id}));
+    // The view's middle, (90, 15) of the two copies, is at (200, 150).
+    let ends = state_of(&sheet_now(&s), &added).lost_ends.clone();
+    assert!(matches!(ends.as_slice(), [(2, at)] if at.dist(Vec2::new(150.0, 165.0)) < 1e-9), "{ends:?}");
+
+    let (before, steps) = (saved(&s), s.undo.len());
+    let on = |leader: usize, to: Value| json!({"note": id, "leader": leader, "to": to});
+    let edge = |p: [i32; 3]| json!({"edge": {"point": p, "path": [bracket]}});
+    let back = run(&mut s, ATTACH, on(2, edge([40, 0, 28])));
+    ends_at(&back, [40.0, 0.0, 0.0]);
+    ends_near(&branch_ends(&back), &[("ok", Some([80.0, 40.0, 0.0])), ("ok", Some([40.0, 0.0, 28.0]))]);
+    for kept in ["at", "content", "anchor"] {
+        assert_eq!(back["record"][kept], lost["record"][kept], "{kept}");
+    }
+    assert_eq!(back["record"]["branches"][0], lost["record"]["branches"][0]);
+    assert!(state_of(&sheet_now(&s), &added).lost_ends.is_empty(), "nothing lost");
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    run(&mut s, ATTACH, on(2, edge([40, 0, 28])));
+    assert_eq!(s.undo.len(), steps + 1, "no step when nothing changes");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(saved(&s), before);
+
+    let moved = run(&mut s, ATTACH, on(1, json!({"corner": {"point": [0, 40, 0], "path": [bracket]}})));
+    let ends = branch_ends(&moved);
+    ends_near(&ends[..1], &[("ok", Some([0.0, 40.0, 0.0]))]);
+    assert_eq!((ends[1].0.as_str(), ends[1].1), ("lost", None), "still lost");
+    let mut picked = on(0, edge([20, 0, 0]));
+    picked["at_edge"] = json!("picked");
+    ends_at(&run(&mut s, ATTACH, picked), [20.0, 0.0, 0.0]);
+    ends_at(&run(&mut s, ATTACH, on(0, json!({"corner": {"point": [80, 0, 0], "path": [bracket]}}))), [80.0, 0.0, 0.0]);
+}
+
+/// A leader the note hasn't got, one of a note on a view or a sheet that points at nothing, a part the view
+/// leaves out, a missing thing and a point picked along a branch's edge are each refused, saying why, and change
+/// nothing. A hostile value in any parameter never panics.
+#[test]
+fn a_leader_goes_only_where_an_add_would_put_it() {
+    let (mut s, _, view, bracket, added) = third_leader_lost();
+    let (id, v) = (added["note"].clone(), ids::encode(view));
+    let bare = run(&mut s, ADD, json!({"anchor": {"view": v}, "at": [0, 0], "content": "On the view"}))["note"].clone();
+    let sheet = run(&mut s, ADD, json!({"anchor": {"sheet": "Sheet 1"}, "at": [10, 10], "content": "On the sheet"}))["note"].clone();
+    let edge = json!({"edge": {"point": [40, 0, 28], "path": [bracket]}});
+    let before = saved(&s);
+    let refusals = [
+        (json!({"note": id, "leader": 3, "to": edge}), "no leader 3"),
+        (json!({"note": bare, "leader": 0, "to": edge}), "no leader 0"),
+        (json!({"note": bare, "leader": 1, "to": edge}), "no leader 1"),
+        (json!({"note": sheet, "leader": 0, "to": edge}), "no leader 0"),
+        (json!({"note": ids::encode(99), "leader": 0, "to": edge}), "no note"),
+        (json!({"note": id, "leader": 2, "to": {"edge": [1e8, 0, 0]}}), "edge"),
+        (json!({"note": id, "leader": 2, "to": edge, "at_edge": "picked"}), "at_edge"),
+        (json!({"note": id, "leader": 2, "to": edge, "extra": 1}), "extra"),
+    ];
+    for (p, says) in refusals {
+        let e = refused(&mut s, ATTACH, p.clone());
+        assert!(e.contains(says), "{p}: {e}");
+        assert_eq!(saved(&s), before, "{p}");
+    }
+    run(&mut s, "drawing.view.edit", json!({"view": v, "set": {"hide": [[bracket]]}}));
+    for leader in [0, 2] {
+        let e = refused(&mut s, ATTACH, json!({"note": id, "leader": leader, "to": edge}));
+        assert!(e.contains(&format!("view {v} doesn't draw that part")), "{leader}: {e}");
+    }
+    run(&mut s, "edit.undo", json!({}));
+    for (key, value) in ["note", "leader", "to", "at_edge"].iter().flat_map(|key| crate::tests::hostile_values().into_iter().map(move |v| (key, v))) {
+        let mut p = json!({"note": id, "leader": 2, "to": edge});
+        p[*key] = value;
+        let mut copy = s.scratch();
+        if let Err(EngineError::Internal(_, why)) = copy.execute(ATTACH, &p) {
+            panic!("{p}: {why}");
+        }
+        copy.drawing("test").unwrap().validate().unwrap();
+    }
+}
+
+/// A lost leader dropped on a line goes onto the corner the pointer is on, else the whole edge, whose middle it
+/// ends on (#36966), and the attach it names takes it there. An outline, or a line of another view, is nothing to
+/// go onto.
+#[test]
+fn a_dropped_leader_goes_onto_a_corner_or_the_edge() {
+    use crate::cmd::{DrawingAttachView, DrawingNoAttach, DrawingPointedLine, drawing_leader_target_on};
+    let (mut s, sheet, view, _, added) = third_leader_lost();
+    let object = ids::decode(added["note"].as_str().unwrap()).unwrap();
+    // The fillet's front edge, 28 up, runs from (110, 163) to (190, 163).
+    for (x, end) in [(110.4, [0.0, 0.0, 28.0]), (130.0, [40.0, 0.0, 28.0]), (150.0, [40.0, 0.0, 28.0])] {
+        let at = Vec2::new(x, 163.0);
+        let hit = crate::drawing_scene::line_at(&mut s, sheet, at, 1.0).unwrap().unwrap_or_else(|| panic!("nothing at {x}"));
+        let solidcraft_kernel::hlr::Source::Edge { edge, .. } = hit.source else { panic!("an outline at {x}") };
+        let line = DrawingPointedLine { view, body: &hit.body.body, index: edge, path: &hit.body.path, outline: false, at_mm: at, near_mm: 1.0 };
+        let dropped = |line: &DrawingPointedLine| drawing_leader_target_on(&s, &DrawingAttachView::default(), object, line);
+        assert_eq!(dropped(&DrawingPointedLine { outline: true, ..line }).unwrap_err(), DrawingNoAttach::Edge);
+        assert_eq!(dropped(&DrawingPointedLine { view: view + 1, ..line }).unwrap_err(), DrawingNoAttach::OtherView);
+        let target = dropped(&line).unwrap();
+        assert_eq!(target.pick.get("corner").is_some(), x < 120.0, "{x}: {target:?}");
+        let back = run(&mut s, ATTACH, json!({"note": added["note"], "leader": 2, "to": target.pick}));
+        ends_near(&branch_ends(&back)[1..], &[("ok", Some(end))]);
+        run(&mut s, "edit.undo", json!({}));
+    }
+}
+
 /// The branches edit takes out by number as the list is now, then adds after those that stay, in one
 /// undo step, keeping the note's id; one that changes nothing makes no step. A wrong number, a
 /// repeat or a 17th leader is refused before anything is looked up, and the note is left as it was.

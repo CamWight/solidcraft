@@ -1,8 +1,8 @@
-//! `drawing.note.add`, `.edit`, `.delete` and `.inspect` (W19e, #4896): a note on a sheet, a view, or an edge or
-//! corner of a view's model, and where it stands with the model now. What it points at is picked as
-//! a dimension's is and saved by name ([`solidcraft_doc::Document::edge_reference`]). Adding and
-//! editing are one undo step of the drawing each, and none of the commands evaluates the model. A
-//! note is deleted by `drawing.note.delete`, or as a drawing's other objects are (`selection.delete`).
+//! `drawing.note.add`, `.edit`, `.attach`, `.delete` and `.inspect` (W19e, #4896): a note on a sheet, a view,
+//! or an edge or corner of a view's model, and where it stands with the model now. What it points at is picked as
+//! a dimension's is and saved by name ([`solidcraft_doc::Document::edge_reference`]). Adding,
+//! editing and pointing a leader elsewhere are one undo step of the drawing each, and none of the
+//! commands evaluates the model. A note is deleted by `drawing.note.delete`, or as a drawing's other objects are (`selection.delete`).
 
 use std::sync::Arc;
 
@@ -30,14 +30,17 @@ use crate::params::bad;
 use crate::schema::drawing_balloon::AtEdge;
 use crate::schema::drawing_dimension::ArrowResult;
 use crate::schema::drawing_note::{
-    AddParams, AnchorParam, BranchParam, BranchResult, BranchesSet, DeleteParams, DeleteResult, EditParams, EditResult, FieldResult, InspectParams,
-    NoteLayoutResult, NoteResult,
+    AddParams, AnchorParam, AttachParams, BranchParam, BranchResult, BranchesSet, DeleteParams, DeleteResult, EditParams, EditResult, FieldResult,
+    InspectParams, NoteLayoutResult, NoteResult,
 };
+use crate::schema::drawing_view::ViewIdParam;
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
 
 const ADD: &str = "drawing.note.add";
 const ADD_CONTRACT: TypedContract<AddParams> = TypedContract::new();
+const ATTACH: &str = "drawing.note.attach";
+const ATTACH_CONTRACT: TypedContract<AttachParams> = TypedContract::new();
 const DELETE: &str = "drawing.note.delete";
 const DELETE_CONTRACT: TypedContract<DeleteParams> = TypedContract::new();
 const EDIT: &str = "drawing.note.edit";
@@ -61,6 +64,19 @@ pub static COMMANDS: &[CommandSpec] = &[
              for it. Saved by name, never the point picked; an edge or a corner on a part its view doesn't \
              draw is refused. One undo step; no model is evaluated.",
         ),
+    CommandSpec::new(ATTACH, "Attach Note Leader", crate::checked!("drawing.note.attach", attach)).begins_edit()
+        .icon("edit")
+        .in_drawing()
+        .doc_only()
+        .contract(&ATTACH_CONTRACT)
+        .output(output_schema_for::<NoteResult>)
+        .params(
+            "note: its id; leader: which of its leaders, 0 its anchor's, then its branches' from 1; to: {edge}, {corner} or {centre}, what \
+             that leader points at now, as add takes a branch; at_edge?: middle (default) or picked, for leader 0 on an edge, as add takes it → \
+             what drawing.note.inspect answers for it. A leader that reads moves as well as a lost or ambiguous one. The note's id, view, \
+             text, place and other leaders stay. Refused for a leader the note hasn't got, one on a part its view doesn't draw, and a hardware \
+             callout's own leader, which stays on its hole. Saved by name. One undo step, none when nothing changes; no model is evaluated.",
+        ),
     CommandSpec::new(DELETE, "Delete Note", crate::checked!("drawing.note.delete", delete)).begins_edit()
         .icon("delete")
         .in_drawing()
@@ -77,7 +93,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "note: its id; set: {at?: [x, y], content?, cap_mm?: a height, or null for the drawing's, wrap_mm?: a width, or null for lines as long as their text, align?: left, centre or right, branches?: {remove?: [numbers from 0 \
              as the list is now, each once], add?: [{edge}, {corner} or {centre}], after those that stay}} → {note, changed: [fields]}. What it \
-             belongs to stays: to point at something else, add a new one. One undo step, none when nothing changes; no model is evaluated.",
+             belongs to stays: drawing.note.attach points a leader at something else. One undo step, none when nothing changes; no model is evaluated.",
         ),
     CommandSpec::new(INSPECT, "Inspect Note", crate::checked!("drawing.note.inspect", inspect))
         .icon("inspect")
@@ -174,6 +190,7 @@ fn check_intersection_leaders(s: &Session, record: &Drawing, note: &Note, cmd: &
     }
     let Some(view) = note.anchor.view() else { return Ok(()) };
     let mut probe = record.clone();
+    probe.notes.retain(|one| one.id != note.id);
     probe.notes.add([Arc::new(note.clone())]);
     let resolved = crate::drawing_view::ViewSessions::new(s)
         .read_on(&probe, &[(note.id, view)], solidcraft_doc::Document::resolve_notes)
@@ -201,6 +218,57 @@ pub(super) fn check_on_view<'a>(
         Some(view) => check_drawn(s, record, view, references, cmd),
         None => Ok(()),
     }
+}
+
+/// Points one leader of a note at something else, checked as an add checks it and alone: what the note's other
+/// leaders point at may be lost.
+fn attach(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: AttachParams = crate::schema::read(ATTACH, p)?;
+    let id = request.note.0;
+    let record = s.drawing(ATTACH)?.clone();
+    let mut note = record.notes.by_id(id).ok_or_else(|| bad(ATTACH, format!("the drawing has no note {}", ids::encode(id))))?.clone();
+    refuse_format(&note, ATTACH)?;
+    let numbered = match note.branches.len() {
+        0 => "it has no branches".to_string(),
+        last => format!("its branches are 1 to {last}"),
+    };
+    let no_leader =
+        |leader: usize| bad(ATTACH, format!("this note has no leader {leader}: 0 is its anchor's, when that points at something, and {numbered}"));
+    let view = note.anchor.view().ok_or_else(|| no_leader(request.leader))?;
+    let mut alone = Note { anchor: Anchor::View(view), branches: Vec::new(), ..note.clone() };
+    match request.leader.checked_sub(1) {
+        None if !note.anchor.on_model() => return Err(no_leader(0)),
+        None if note.hardware.is_some() => {
+            return Err(bad(ATTACH, "a hardware callout's own leader stays on the hole its text is read from: add a callout for another hole"));
+        }
+        None => {
+            let on = ViewIdParam(view);
+            let to = match request.to {
+                BranchParam::Edge(edge) => AnchorParam::Edge { view: on, edge },
+                BranchParam::Corner(corner) => AnchorParam::Corner { view: on, corner },
+                BranchParam::Centre(centre) => AnchorParam::Centre { view: on, centre },
+            };
+            note.anchor = anchor(s, &record, to, request.at_edge, ATTACH)?;
+            alone.anchor = note.anchor.clone();
+        }
+        Some(at) => {
+            let slot = note.branches.get_mut(at).ok_or_else(|| no_leader(request.leader))?;
+            if request.at_edge != AtEdge::Middle {
+                return Err(bad(ATTACH, "`at_edge: picked` is for leader 0: a branch ends on its edge's middle"));
+            }
+            *slot = branch(s, &record, Some(view), &request.to, ATTACH)?;
+            alone.branches.push(slot.clone());
+        }
+    }
+    check_on_view(s, &record, &alone.anchor, alone.references(), ATTACH)?;
+    check_intersection_leaders(s, &record, &alone, ATTACH)?;
+    s.edit_drawing(ATTACH, |d| {
+        if let Some(kept) = d.notes.index_of(id).and_then(|at| d.notes.get_mut(at)) {
+            *kept = Arc::new(note);
+        }
+        Ok(())
+    })?;
+    answer(s, ATTACH, id)
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {

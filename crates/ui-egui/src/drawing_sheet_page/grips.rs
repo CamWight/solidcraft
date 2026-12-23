@@ -1,8 +1,8 @@
 //! Grips on a drawing sheet (#32740): the handles of what is selected alone, written once for every
 //! kind that has them: a section's cutting line ([`cut_line`]), a detail's region ([`detail_region`])
 //! a placed symbol's turn and scale ([`symbol_grips`]), a centre mark's or centre line's ends
-//! ([`centre_ends`]), and a dimension's text, line, arrowheads and ends ([`dimension_grips`]). A
-//! kind says where its handles are on paper, how a drag of each reshapes it, and what its release
+//! ([`centre_ends`]), a dimension's text, line, arrowheads and ends ([`dimension_grips`]), and the lost leaders
+//! of a note or a balloon ([`leader_ends`]). A kind says where its handles are on paper, how a drag of each reshapes it, and what its release
 //! sends or why the drawing would refuse it ([`GripSet`]). This module takes the press, follows the
 //! pointer with nothing sent, previews the shape (in the error colour, with the rule's words, while
 //! the drawing would refuse it) and on release runs the kind's one command: one undo step, or a status
@@ -16,11 +16,11 @@ use serde_json::Value;
 use solidcraft_engine::{
     Sel,
     doc::drawing::Drawing,
-    drawing_scene::{self, CentreState, CutState, SheetObject},
+    drawing_scene::{self, BalloonState, CentreState, CutState, NoteState, SheetObject},
 };
 use solidcraft_theme::Tokens;
 
-use super::{OnScreen, centre_ends, cut_line, detail_region, dimension_grips, symbol_grips, view_tools};
+use super::{OnScreen, centre_ends, cut_line, detail_region, dimension_grips, leader_ends, symbol_grips, view_tools};
 use crate::{SolveApp, drawing_workspace::kinds};
 
 /// How near the pointer must be to a handle to take it (screen points).
@@ -63,7 +63,7 @@ pub(super) trait GripSet: Clone + PartialEq {
     /// This shape as the pointer, pressed at `press` on `grip`, has moved `by` on paper, with `held` keys.
     fn reshape(&self, grip: Self::Grip, press: Vec2, by: Vec2, held: Modifiers) -> Self;
     /// Reads what lies under the grip dragged, for a kind whose drop goes onto something drawn: a
-    /// dimension's end. `before` is this shape as the last frame left it, so nothing is read twice.
+    /// dimension's end, a lost leader's. `before` is this shape as the last frame left it, so nothing is read twice.
     fn aim(&mut self, _app: &mut SolveApp, _ctx: &egui::Context, _at: OnScreen, _before: &Self) {}
     /// Whether a release here changes what `from` was, so its command runs.
     fn changed(&self, from: &Self) -> bool {
@@ -103,6 +103,7 @@ pub(super) enum Live {
     Centre(Drag<centre_ends::Ends>),
     /// Boxed, as it is far larger than the others.
     Dimension(Box<Drag<dimension_grips::Dimension>>),
+    Leaders(Box<Drag<leader_ends::Leaders>>),
 }
 
 impl Live {
@@ -119,6 +120,7 @@ impl Live {
             Self::Symbol(drag) => drag.revision = revision,
             Self::Centre(drag) => drag.revision = revision,
             Self::Dimension(drag) => drag.revision = revision,
+            Self::Leaders(drag) => drag.revision = revision,
         }
     }
 }
@@ -132,16 +134,19 @@ enum Shown {
     Centre(centre_ends::Ends),
     /// Boxed, as in [`Live`].
     Dimension(Box<dimension_grips::Dimension>),
+    Leaders(leader_ends::Leaders),
 }
 
 /// What of the sheet the grips read: the drawing, what the sheet draws (its objects, its sections'
-/// cutting lines, its centre marks' and lines' ends) and the views drawn out of date.
+/// cutting lines, its centre marks' and lines' ends, its notes and balloons) and the views drawn out of date.
 #[derive(Clone, Copy)]
 pub(super) struct Sheet<'a> {
     pub drawing: &'a Drawing,
     pub objects: &'a [SheetObject],
     pub cuts: &'a [CutState],
     pub centres: &'a [CentreState],
+    pub notes: &'a [NoteState],
+    pub balloons: &'a [BalloonState],
     pub stale: &'a [u64],
 }
 
@@ -157,6 +162,7 @@ fn shown(app: &SolveApp, sheet: Sheet) -> Option<Shown> {
         kinds::Grips::PlacedSymbol => symbol_grips::Placed::of(sheet, *object).map(Shown::Symbol),
         kinds::Grips::CentreEnds => centre_ends::Ends::of(sheet, *object).map(Shown::Centre),
         kinds::Grips::Dimension => dimension_grips::Dimension::of(app, sheet, *object).map(|set| Shown::Dimension(Box::new(set))),
+        kinds::Grips::LeaderEnds => leader_ends::Leaders::of(sheet, *object).map(Shown::Leaders),
     }
 }
 
@@ -217,6 +223,7 @@ fn taken(app: &SolveApp, response: &egui::Response, at: OnScreen, sheet: Sheet, 
         Some(Shown::Symbol(set)) => take(app, set, at, screen, press, placed_under).map(Live::Symbol),
         Some(Shown::Centre(set)) => take(app, set, at, screen, press, placed_under).map(Live::Centre),
         Some(Shown::Dimension(set)) => take(app, *set, at, screen, press, placed_under).map(|drag| Live::Dimension(Box::new(drag))),
+        Some(Shown::Leaders(set)) => take(app, set, at, screen, press, placed_under).map(|drag| Live::Leaders(Box::new(drag))),
         None => None,
     };
     if let Some(live) = selected {
@@ -263,6 +270,7 @@ pub(super) fn follow(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Respons
         Live::Symbol(drag) => follow_set(app, ui, response, at, drag).map(Live::Symbol),
         Live::Centre(drag) => follow_set(app, ui, response, at, drag).map(Live::Centre),
         Live::Dimension(drag) => follow_set(app, ui, response, at, *drag).map(|drag| Live::Dimension(Box::new(drag))),
+        Live::Leaders(drag) => follow_set(app, ui, response, at, *drag).map(|drag| Live::Leaders(Box::new(drag))),
     }
 }
 
@@ -323,11 +331,13 @@ pub(super) fn paint(
         (Shown::Symbol(set), Some(Live::Symbol(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
         (Shown::Centre(set), Some(Live::Centre(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
         (Shown::Dimension(set), Some(Live::Dimension(drag))) => paint_set(ui, painter, at, &*set, Some(&**drag), hover),
+        (Shown::Leaders(set), Some(Live::Leaders(drag))) => paint_set(ui, painter, at, &set, Some(&**drag), hover),
         (Shown::Cut(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Region(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Symbol(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Centre(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Dimension(set), _) => paint_set(ui, painter, at, &*set, None, hover),
+        (Shown::Leaders(set), _) => paint_set(ui, painter, at, &set, None, hover),
     }
 }
 

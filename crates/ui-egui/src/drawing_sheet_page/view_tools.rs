@@ -11,7 +11,7 @@ use solidcraft_engine::{
     Sel,
     cmd::DimensionDrag,
     doc::{drawing::Drawing, ids::encode},
-    drawing_scene::{self, BalloonState, CentreState, CutState, SheetObject},
+    drawing_scene::{self, BalloonState, CentreState, CutState, NoteState, SheetObject},
     geom::{paper::ObjectKind, prelude::*},
 };
 use solidcraft_theme::Tokens;
@@ -212,6 +212,7 @@ pub(super) fn owns_drag(
     cuts: &[CutState],
     stale: &[u64],
     balloons: &[BalloonState],
+    notes: &[NoteState],
     centres: &[CentreState],
 ) -> bool {
     // With the Dimension tool in hand what is placed on the sheet still drags, as a sketch's
@@ -231,7 +232,7 @@ pub(super) fn owns_drag(
         && !drawing_workspace::placing_parts_list(app)
         && ((!tool && app.drawing_workspace.page.view_tools.drag.is_some())
             || (!tool && app.drawing_workspace.page.view_tools.grip.is_some())
-            || (!tool && grips::owns(app, response, at, Sheet { drawing, objects, cuts, centres, stale }))
+            || (!tool && grips::owns(app, response, at, Sheet { drawing, objects, cuts, centres, notes, balloons, stale }))
             || dragging_dimension()
             || (response.dragged_by(PointerButton::Primary)
                 && ((!tool
@@ -534,6 +535,7 @@ pub(super) struct Canvas<'a> {
     /// The views drawn out of date ([`drawing_scene::SheetView::stale`]).
     pub stale: &'a [u64],
     pub balloons: &'a [BalloonState],
+    pub notes: &'a [NoteState],
     /// The manual centre marks and lines drawn, with their ends ([`drawing_scene::SheetView::centres`]).
     pub centres: &'a [CentreState],
     pub free: Rect,
@@ -541,7 +543,15 @@ pub(super) struct Canvas<'a> {
 
 impl Canvas<'_> {
     fn sheet(&self) -> Sheet<'_> {
-        Sheet { drawing: self.drawing, objects: self.objects, cuts: self.cuts, centres: self.centres, stale: self.stale }
+        Sheet {
+            drawing: self.drawing,
+            objects: self.objects,
+            cuts: self.cuts,
+            centres: self.centres,
+            notes: self.notes,
+            balloons: self.balloons,
+            stale: self.stale,
+        }
     }
 
     /// When `object` is a table, snap the drag just begun from it onto the drawing border's inside,
@@ -614,7 +624,7 @@ impl Canvas<'_> {
             && let Some(live) = grips::start(app, self.response, self.at, self.sheet(), placed_under)
         {
             // A grip of what is selected alone (a section's cutting line, a detail's region, a
-            // placed symbol, a centre mark's or line's end), or a section's cutting line, before what
+            // placed symbol, a centre mark's or line's end, a lost leader's end), or a section's cutting line, before what
             // lies under it.
             state.grip = Some(live);
         } else if !navigating

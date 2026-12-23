@@ -181,8 +181,8 @@ pub(crate) struct Ends {
     pub(crate) places: Places,
     /// Whether one is lost.
     pub(crate) lost: bool,
-    /// Where each lost one was last seen, when that is known.
-    pub(crate) last: Vec<Vec3>,
+    /// Where each lost one was last seen, when that is known, with its place among the ends.
+    pub(crate) last: Vec<(usize, Vec3)>,
 }
 
 impl Ends {
@@ -194,22 +194,22 @@ impl Ends {
         ends: impl IntoIterator<Item = (String, &'a Status, Option<Vec3>)>,
     ) -> Ends {
         let mut read = Ends::default();
-        for (name, status, point) in ends {
+        for (end, (name, status, point)) in ends.into_iter().enumerate() {
             if let Some(point) = point {
                 read.places.push((name, Stands::Found(LastSeen::at([point], []))));
             } else if status.is_lost() {
                 read.lost = true;
                 let last = values.last_place(drawing, object, &name);
-                read.last.extend(last.as_ref().and_then(|last| points(last).next()));
+                read.last.extend(last.as_ref().and_then(|last| points(last).next()).map(|point| (end, point)));
                 read.places.push((name, Stands::Lost(last)));
             }
         }
         read
     }
 
-    /// Where the lost ones were last seen, through `frame`.
-    pub(crate) fn last_on(&self, frame: &ViewFrame) -> Vec<Vec2> {
-        self.last.iter().map(|p| frame.to_paper(*p)).collect()
+    /// Where the lost ones were last seen, through `frame`, each with its place among the ends.
+    pub(crate) fn last_on(&self, frame: &ViewFrame) -> Vec<(usize, Vec2)> {
+        self.last.iter().map(|(end, p)| (*end, frame.to_paper(*p))).collect()
     }
 }
 

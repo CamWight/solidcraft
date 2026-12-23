@@ -1,0 +1,42 @@
+{
+  "en": {
+    "cmd.drawing.note.attach": "Attach Note Leader",
+    "ui.drawing_leader.drop_own_part": "This balloon goes onto an edge of the part it numbers",
+    "ui.drawing_leader.tip_end": "Drag onto an edge to put this leader back"
+  },
+  "ar": {
+    "cmd.drawing.note.attach": "ربط خط إشارة الملاحظة",
+    "ui.drawing_leader.drop_own_part": "يوضع هذا البالون على حافة من القطعة التي يرقّمها",
+    "ui.drawing_leader.tip_end": "اسحب إلى حافة لإعادة خط الإشارة هذا"
+  },
+  "de": {
+    "cmd.drawing.note.attach": "Bezugslinie des Hinweises anbinden",
+    "ui.drawing_leader.drop_own_part": "Diese Positionsnummer gehört auf eine Kante des Teils, das sie nummeriert",
+    "ui.drawing_leader.tip_end": "Auf eine Kante ziehen, um diese Bezugslinie wieder anzubinden"
+  },
+  "he": {
+    "cmd.drawing.note.attach": "חיבור קו ההפניה של הערה",
+    "ui.drawing_leader.drop_own_part": "הבלון הזה מתחבר לקצה של החלק שהוא ממספר",
+    "ui.drawing_leader.tip_end": "גררו אל קצה כדי להחזיר את קו ההפניה הזה"
+  },
+  "ja": {
+    "cmd.drawing.note.attach": "注記の引出線を関連付け",
+    "ui.drawing_leader.drop_own_part": "このバルーンは、番号を付けている部品のエッジに付きます",
+    "ui.drawing_leader.tip_end": "エッジにドラッグすると、この引出線が元に戻ります"
+  },
+  "ko": {
+    "cmd.drawing.note.attach": "주석 지시선 연결",
+    "ui.drawing_leader.drop_own_part": "이 벌룬은 번호를 매기는 부품의 모서리에 붙습니다",
+    "ui.drawing_leader.tip_end": "모서리로 끌면 이 지시선이 다시 연결됩니다"
+  },
+  "vi": {
+    "cmd.drawing.note.attach": "Gắn đường dẫn của ghi chú",
+    "ui.drawing_leader.drop_own_part": "Bóng chú thích này gắn vào một cạnh của chi tiết mà nó đánh số",
+    "ui.drawing_leader.tip_end": "Kéo lên một cạnh để gắn lại đường dẫn này"
+  },
+  "zh": {
+    "cmd.drawing.note.attach": "关联注释引线",
+    "ui.drawing_leader.drop_own_part": "此零件序号只能放到它所编号零件的边上",
+    "ui.drawing_leader.tip_end": "拖到一条边上，重新连接此引线"
+  }
+}

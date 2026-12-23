@@ -179,6 +179,7 @@ pub use drawing_dimension::Outline as DrawingOutline;
 pub use drawing_dimension::PointedLine as DrawingPointedLine;
 pub use drawing_dimension::attach_target as drawing_attach_target;
 pub use drawing_dimension::attach_target_on as drawing_attach_target_on;
+pub use drawing_dimension::leader_target_on as drawing_leader_target_on;
 pub use drawing_dimension::picked_centre as drawing_picked_centre;
 pub use drawing_dimension::picked_corner as drawing_picked_corner;
 pub use drawing_dimension::picked_outline as drawing_picked_outline;

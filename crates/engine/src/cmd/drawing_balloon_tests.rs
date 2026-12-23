@@ -3,6 +3,7 @@ use solidcraft_doc::drawing::view::{View, ViewKind, ViewPlace};
 use solidcraft_doc::drawing_view::{ViewDirection, ViewOverrides};
 use solidcraft_geom::drawing_view::NamedView;
 use solidcraft_geom::table::BALLOONED;
+use solidcraft_kernel::api::Vec2;
 use solidcraft_sketch::PaperFonts;
 
 use super::*;
@@ -311,6 +312,48 @@ fn a_lost_balloon_is_repaired_on_its_part() {
         assert!(e.contains(why), "{e}");
     }
     assert_eq!((saved(&s), s.undo.len()), (before, steps));
+}
+
+/// A balloon whose arrow was put somewhere, or part of the way along its edge, and whose edge is then lost: the
+/// sheet lists its end there, and a repair puts its arrow on the new edge's middle (#36966). Dropped on another
+/// part's edge it goes nowhere: it numbers its own.
+#[test]
+fn a_repaired_balloon_points_at_its_new_edge() {
+    use crate::cmd::{DrawingAttachView, DrawingNoAttach, DrawingPointedLine, drawing_leader_target_on};
+    for set in [json!({"tip": [10, 20]}), json!({"along": 0.25})] {
+        let (mut s, view, [component, bracket]) = placed();
+        let sheet = s.drawing("test").unwrap().sheets[0].id;
+        let id = add(&mut s, view, bracket)["balloon"].clone();
+        let object = ids::decode(id.as_str().unwrap()).unwrap();
+        run(&mut s, EDIT, json!({"balloon": id, "set": set}));
+        let state = |s: &mut Session| settled(s, sheet).balloons.iter().find(|b| b.balloon == object).cloned().unwrap();
+        let was = state(&mut s);
+        assert!(was.lost_ends.is_empty(), "{was:?}");
+        in_the_model(&mut s, "component.activate", json!({"component": component}));
+        in_the_model(&mut s, "solid.fillet", json!({"edges": [[40, 0, 0]], "radius": 5, "body": "Box"}));
+        in_the_model(&mut s, "component.activate", json!({"component": "root"}));
+        let lost = state(&mut s);
+        assert!(matches!(lost.lost_ends.as_slice(), [(0, at)] if at.dist(was.tip_mm.unwrap()) < 1e-9), "{set}: {lost:?} was {was:?}");
+        assert_eq!(lost.tip_mm, None, "{set}: no tip to drag");
+
+        // The view's middle, (105, 15), is at (200, 150): Base's top edge is 145 up, the fillet's front one 140.
+        let mut dropped = |x: f64, y: f64| {
+            let at = Vec2::new(x, y);
+            let hit = crate::drawing_scene::line_at(&mut s, sheet, at, 1.0).unwrap().unwrap_or_else(|| panic!("nothing at {at:?}"));
+            let solidcraft_kernel::hlr::Source::Edge { edge, .. } = hit.source else { panic!("an outline at {at:?}") };
+            let line = DrawingPointedLine { view, body: &hit.body.body, index: edge, path: &hit.body.path, outline: false, at_mm: at, near_mm: 1.0 };
+            drawing_leader_target_on(&s, &DrawingAttachView::default(), object, &line)
+        };
+        assert_eq!(dropped(300.0, 145.0).unwrap_err(), DrawingNoAttach::OwnPart);
+        let target = dropped(120.0, 140.0).unwrap();
+        let steps = s.undo.len();
+        let back = run(&mut s, REPAIR, json!({"balloon": id, "pick": target.pick}));
+        ends_at(&back, [40.0, 0.0, 5.0]);
+        assert!(back["record"].get("tip").is_none() && back["record"].get("along").is_none(), "{back}");
+        assert_eq!(s.undo.len(), steps + 1, "one undo step");
+        let now = state(&mut s);
+        assert!(now.lost_ends.is_empty() && now.tip_mm.unwrap().dist(Vec2::new(135.0, 140.0)) < 1e-9, "{now:?}");
+    }
 }
 
 /// Every place a value can go in `v`, as JSON pointers: `v` itself, then each member and item.

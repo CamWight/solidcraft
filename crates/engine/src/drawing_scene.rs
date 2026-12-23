@@ -342,6 +342,9 @@ pub struct NoteState {
     pub status: dimension::Status,
     /// Whether it is in the scene. A lost note keeps its text there, without a leader.
     pub drawn: bool,
+    /// Where each leader of it that is lost was last seen, on paper (sheet millimetres), with its number as
+    /// `drawing.note.attach` takes it: 0 the anchor's, then its branches'. None for one with no place known.
+    pub lost_ends: Vec<(usize, Vec2)>,
     /// Why not, or why its text or leader is left out.
     pub why: Option<String>,
 }
@@ -378,8 +381,12 @@ pub struct BalloonState {
     pub row: RowRead,
     /// Whether it is in the scene. A lost balloon keeps its circle and number, without a leader.
     pub drawn: bool,
-    /// Where its arrow tip sits on paper (sheet millimetres), when its view is drawn and it has a tip.
+    /// Where its arrow tip sits on paper (sheet millimetres), when its view is drawn and it has a tip. None
+    /// once it is lost.
     pub tip_mm: Option<Vec2>,
+    /// Where a lost one's leader ends on paper, where its edge was last seen or its tip was put: as a note's
+    /// ([`NoteState::lost_ends`]), its number always 0.
+    pub lost_ends: Vec<(usize, Vec2)>,
     /// Why not, or why its number or leader is left out.
     pub why: Option<String>,
 }
@@ -2015,6 +2022,9 @@ struct DrawnDimension {
     pending: bool,
     /// A balloon's arrow tip in millimetres from its view's centre; none for dimensions and notes.
     tip_mm: Option<Vec2>,
+    /// Where each lost leader of a note or a balloon ends, in millimetres from its view's centre
+    /// ([`NoteState::lost_ends`]); none for a dimension, whose inspect says where its ends are.
+    lost_ends: Vec<(usize, Vec2)>,
     layout: crate::drawing_dimension_paper::Layout,
     /// The other views' boxes an ordinate set was laid out to keep off ([`ViewShape::neighbours`]): when
     /// they move or change, it is laid out again. None for anything else.
@@ -2836,6 +2846,7 @@ fn draw_dimensions<'a>(
                 why,
                 pending,
                 tip_mm: None,
+                lost_ends: Vec::new(),
                 layout,
                 neighbours: neighbours.clone(),
                 seen: seen.clone(),
@@ -2864,6 +2875,7 @@ fn draw_dimensions<'a>(
                 why: None,
                 pending: false,
                 tip_mm: None,
+                lost_ends: Vec::new(),
                 layout: Default::default(),
                 neighbours: Vec::new(),
                 seen: None,
@@ -2982,6 +2994,7 @@ fn drawn_notes(
             why: None,
             pending: false,
             tip_mm: None,
+            lost_ends: Vec::new(),
             layout: Default::default(),
             neighbours: Vec::new(),
             seen: None,
@@ -2999,12 +3012,15 @@ fn drawn_notes(
         let end = d.sheet_of(&note.anchor).map(|at| d.sheet_terminator(at)).unwrap_or_default();
         let mut paper = crate::drawing_note_paper::note_group(note, &text, &tips, LineKind::Thin.width_mm(group), end, lettering);
         let ends = Ends::read(&s.dimension_values, d, note.id, crate::drawing_note_paper::note_ends(note, resolved));
+        let lost_ends = ends.last_on(&frame);
         let lost = if ends.lost {
-            crate::drawing_note_paper::lose(&mut paper, note, ends.last_on(&frame), tips.is_empty(), end, group, lettering)
+            let last = lost_ends.iter().map(|(_, at)| *at).collect();
+            crate::drawing_note_paper::lose(&mut paper, note, last, tips.is_empty(), end, group, lettering)
         } else {
             None
         };
         DrawnDimension {
+            lost_ends,
             places: ends.places,
             lost: lost.map(Arc::new),
             group: Some(Arc::new(paper.group)),
@@ -3063,6 +3079,7 @@ fn drawn_balloons(
             why,
             pending: false,
             tip_mm: None,
+            lost_ends: Vec::new(),
             layout: Default::default(),
             neighbours: Vec::new(),
             seen: None,
@@ -3076,20 +3093,15 @@ fn drawn_balloons(
         let (Some(resolved), Some((frame, group))) = (resolved, frame(view)) else { return DrawnDimension { row: Some(row), ..base } };
         let ends = Ends::read(&s.dimension_values, d, balloon.id, [(balloon.end_named(), &resolved.status, resolved.point)]);
         let put = balloon.tip.map(Vec2::from);
-        let tip = put.or_else(|| resolved.point.map(|p| frame.to_paper(p)));
+        let tip = put.or_else(|| resolved.point.map(|p| frame.to_paper(p))).filter(|_| !ends.lost);
         let end = d.view_terminator(view);
         // Centred on the view, as its frame is: the scene moves it to the view's centre.
-        let mut paper = crate::drawing_balloon_paper::balloon_group(
-            balloon,
-            row.item(),
-            tip.filter(|_| !ends.lost),
-            LineKind::Thin.width_mm(group),
-            end,
-            lettering,
-        );
+        let mut paper = crate::drawing_balloon_paper::balloon_group(balloon, row.item(), tip, LineKind::Thin.width_mm(group), end, lettering);
+        let mut lost_ends = Vec::new();
         if ends.lost {
-            let last = put.or_else(|| ends.last_on(&frame).first().copied());
+            let last = put.or_else(|| ends.last_on(&frame).first().map(|(_, at)| *at));
             crate::drawing_balloon_paper::lose(&mut paper, balloon, last, end, group, lettering);
+            lost_ends.extend(last.map(|at| (0, at)));
         }
         let why = base.why.clone().or(paper.why);
         DrawnDimension {
@@ -3099,6 +3111,7 @@ fn drawn_balloons(
             why,
             pending: paper.pending,
             tip_mm: tip,
+            lost_ends,
             layout: paper.layout,
             places: ends.places,
             ..base
@@ -3670,12 +3683,14 @@ impl Assembly {
                 (Some(_), None) => {}
             }
             let status = one.status.clone();
+            let on_sheet = |centre: Vec2| one.lost_ends.iter().map(|(end, at)| (*end, centre + *at)).collect();
+            let lost_ends: Vec<(usize, Vec2)> = placed_centre.map(on_sheet).unwrap_or_default();
             match one.kind {
-                ObjectKind::Note => self.notes.push(NoteState { note: one.dimension, view: Some(one.view), status, drawn, why }),
+                ObjectKind::Note => self.notes.push(NoteState { note: one.dimension, view: Some(one.view), status, drawn, lost_ends, why }),
                 ObjectKind::Balloon => {
                     let row = one.row.clone().unwrap_or(RowRead::NoList(Vec::new()));
                     let tip_mm = placed_centre.zip(one.tip_mm).map(|(centre, tip)| centre + tip);
-                    self.balloons.push(BalloonState { balloon: one.dimension, view: one.view, status, row, drawn, tip_mm, why })
+                    self.balloons.push(BalloonState { balloon: one.dimension, view: one.view, status, row, drawn, tip_mm, lost_ends, why })
                 }
                 _ => self.dimensions.push(DimensionState { dimension: one.dimension, view: one.view, status, drawn, why }),
             }
@@ -3706,7 +3721,7 @@ impl Assembly {
                 };
             match kind {
                 ObjectKind::RevisionTag => self.tags.push(TagState { tag: one.object, drawn, why }),
-                _ => self.notes.push(NoteState { note: one.object, view: None, status: dimension::Status::Ok, drawn, why }),
+                _ => self.notes.push(NoteState { note: one.object, view: None, status: dimension::Status::Ok, drawn, lost_ends: Vec::new(), why }),
             }
         }
     }

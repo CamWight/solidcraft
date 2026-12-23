@@ -6934,6 +6934,85 @@ fn a_lost_dimensions_grip_dropped_on_an_edge_puts_it_back_in_one_undo_step() {
     assert_eq!(text_of(&mut h, id).1["layout"], lost["layout"], "lost where it was");
 }
 
+/// Drags the lost leader of `object`, the one thing of `kind` (`note` or `balloon`) selected, off the paper's
+/// lines, which changes nothing, and then to `to` on the sheet: nothing runs while it is dragged, the release is
+/// one undo step and it reads again, and an undo loses it as it was.
+fn put_lost_leader_back(h: &mut Harness, kind: &str, object: u64, to: (f64, f64)) {
+    let mut p = json!({});
+    p[kind] = json!(solidcraft_engine::doc::ids::encode(object));
+    let status = |h: &mut Harness| h.app.run(&format!("drawing.{kind}.inspect"), p.clone()).unwrap()["status"].clone();
+    settle(h);
+    select_only(h, object);
+    h.frames(2);
+    assert_eq!(status(h), "lost", "{kind}");
+    assert_eq!(crate::scenario::handles("leader_end_").len(), 1, "{kind}: a grip on its end");
+    let from = crate::scenario::handle_at("leader_end_0").unwrap();
+    let (original, undo, revision) = (h.app.session.doc.to_json(), h.app.session.undo.len(), h.app.session.revision);
+    let empty = egui::Pos2::from(on_screen(60.0, 60.0));
+    drag_in_frames(h, from, empty - from, 20);
+    release(h, empty);
+    assert_eq!((h.app.session.undo.len(), h.app.session.doc.to_json()), (undo, original.clone()), "{kind}: dropped on nothing");
+    assert!(crate::scenario::handle_at("leader_end_0").unwrap().distance(from) < 1.0, "{kind}: back where it was");
+
+    let to = egui::Pos2::from(on_screen(to.0, to.1));
+    drag_in_frames(h, from, to - from, 20);
+    h.frames(3);
+    assert_eq!((h.app.session.undo.len(), h.app.session.revision), (undo, revision), "{kind}: nothing sent yet");
+    release(h, to);
+    assert_eq!((h.app.session.undo.len(), status(h)), (undo + 1, json!("ok")), "{kind}: one undo step");
+    settle(h);
+    assert!(crate::scenario::handles("leader_end_").is_empty(), "{kind}: nothing lost, no grip");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((h.app.session.doc.to_json(), status(h)), (original, json!("lost")), "{kind}: one undo");
+}
+
+/// The lost leader of a selected note has a grip where its end was last seen, and dropped on an edge of its view
+/// it points at that (#36966). The plate's top edge, chamfered 10 down, was at y 185; its front face now ends at
+/// y 180.
+#[test]
+fn a_notes_lost_leader_is_dragged_onto_an_edge() {
+    let (mut h, front) = plate_sheet();
+    let on = json!({"edge": {"view": front, "edge": [50, 0, 20]}});
+    let added = h.app.run("drawing.note.add", json!({"anchor": on, "at": [60, 60], "content": "Deburr"})).unwrap();
+    let note = solidcraft_engine::doc::ids::decode(added["note"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    select_only(&mut h, note);
+    assert!(crate::scenario::handles("leader_end_").is_empty(), "found, it has no grip");
+    h.app.run("select.clear", json!({})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.app.run("solid.chamfer", json!({"body": "Plate", "edges": [[50, 0, 20]], "distance": 10})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    put_lost_leader_back(&mut h, "note", note, (150.0, 180.0));
+}
+
+/// A lost balloon's end is dragged onto another edge of its part as a note's is (#36966), and a manual arrow tip
+/// it had doesn't take the press or stay. The box's top edge, chamfered 5 down, was at y 160; its front face now
+/// ends at y 155.
+#[test]
+fn a_lost_balloons_end_is_dragged_onto_an_edge() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 900}));
+    let made = h.app.run("component.create", json!({"name": "Bracket"})).unwrap();
+    h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 20, "body_name": "Box"})).unwrap();
+    h.app.run("component.activate", json!({"component": "root"})).unwrap();
+    h.app.run("drawing.create", json!({})).unwrap();
+    let view = json!({"sheet": "Sheet 1", "view": "front", "scale": "1:1", "position_mm": [140, 150]});
+    let view = h.app.run("drawing.view.base", view).unwrap()["view"].clone();
+    let edge = json!({"point": [20, 0, 20], "path": [made["occurrence"]]});
+    let added = h.app.run("drawing.balloon.add", json!({"view": view, "edge": edge, "at": [45, 35]})).unwrap();
+    let balloon = solidcraft_engine::doc::ids::decode(added["balloon"].as_str().unwrap()).unwrap();
+    h.app.run("drawing.balloon.edit", json!({"balloon": added["balloon"], "set": {"tip": [10, 12]}})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.app.run("component.activate", json!({"component": "Bracket"})).unwrap();
+    h.app.run("solid.chamfer", json!({"body": "Box", "edges": [[20, 0, 20]], "distance": 5})).unwrap();
+    h.app.run("component.activate", json!({"component": "root"})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    put_lost_leader_back(&mut h, "balloon", balloon, (130.0, 155.0));
+}
+
 /// A double-click on an arrowhead of the selected dimension opens that end's styles there (#32542). A
 /// pick changes that end alone, in one undo step; the one it has already changes nothing, and Esc closes
 /// the menu with nothing changed. The text's own editor doesn't open.

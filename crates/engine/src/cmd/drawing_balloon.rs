@@ -81,7 +81,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "balloon: its id, one that reads lost or ambiguous; pick: {edge}, the edge it points at now, as add takes it but without \
              path (it keeps its own, the part it numbers); an edge candidate inspect lists passes back as it stands → what \
-             drawing.balloon.inspect answers for it. Saved by the edge's name; its id, place and parts list stay. One undo step; no \
+             drawing.balloon.inspect answers for it. Saved by the edge's name; its id, place and parts list stay. Its arrow ends on the \
+             new edge's middle: a tip or a part of the way along it had is taken off, as it pointed at the lost edge. One undo step; no \
              model is evaluated.",
         ),
     CommandSpec::new(INSPECT, "Inspect Balloon", crate::checked!("drawing.balloon.inspect", inspect))
@@ -184,6 +185,8 @@ fn repair(s: &mut Session, p: &Value) -> Result<Value> {
     let now = read.into_iter().next().map(|r| r.status).ok_or_else(unknown)?;
     repair_reference(s, REPAIR, now, |s, copy| {
         let balloon = copy.balloons.index_of(id).and_then(|at| copy.balloons.get_mut(at)).map(Arc::make_mut).ok_or_else(unknown)?;
+        // Both were set for the edge it lost.
+        (balloon.tip, balloon.along) = (None, None);
         Slot::Edge(&mut balloon.edge).take(s, REPAIR, &request.pick, None)
     })?;
     answer(s, REPAIR, id)
