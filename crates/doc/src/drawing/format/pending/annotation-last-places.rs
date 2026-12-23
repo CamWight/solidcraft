@@ -1,7 +1,7 @@
 //! A drawing saves where the ends of its annotations were last found (#36966): `"last_places":
 //! {"on-<annotation id>": [{"of": "3f0c9a5be1d27788", "points": [[56.0, 0.0, 10.0]], "values": [80.0]}]}`,
 //! for a dimension, a note, a balloon, a frame, a datum feature, a centre mark, a centre line or a pitch
-//! circle: each place in the design's frame, to 0.001 mm on paper, with the radii there or what the
+//! circle: each place in the design's frame, to 0.001 mm of the model and on paper, with the radii there or what the
 //! dimension read there (`values`, in millimetres, or radians for an angle), and a digest of the reference
 //! it was found for. The sheet draws one that is lost there after the drawing is opened again. Every
 //! annotation a sheet has drawn saves its places, lost or not, and one not drawn since keeps those its file

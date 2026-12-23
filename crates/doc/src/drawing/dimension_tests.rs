@@ -1225,6 +1225,51 @@ fn a_lost_dimensions_found_end_is_read_where_it_is_now() {
     }
 }
 
+/// A lost dimension made to measure something else since it was seen reads that between the places its ends were,
+/// never the number it had (#36966): across, up and straight between two points, the other side of an angle, the
+/// radius of a diameter. One on faces has no number then: along another direction it is on other points of them.
+#[test]
+fn a_lost_dimension_changed_since_reads_what_it_measures_now() {
+    let (d, [linear, _, angle]) = measured();
+    let read = |of: &DimensionKind, kind: &DimensionKind, seen: &LastSeen| {
+        let read = read_lost(&d, linear, kind, &[], of, seen);
+        (read.measured.map(|m| m.value), read.label)
+    };
+    let close = |(value, label): (Option<f64>, Option<LabelKind>), want: f64, as_label: LabelKind| {
+        assert!(value.is_some_and(|value| (value - want).abs() < 1e-9) && label == Some(as_label), "{value:?} {label:?}, not {want}");
+    };
+    let across = d.dimension(linear).unwrap().kind.clone();
+    let along = |to: LinearDirection| {
+        let mut kind = across.clone();
+        if let DimensionKind::Linear { direction, .. } = &mut kind {
+            *direction = to;
+        }
+        kind
+    };
+    let apart = LastSeen { points: vec![[0.0; 3], [80.0, 0.0, 60.0]], values: vec![80.0] };
+    for (to, want) in [(LinearDirection::Horizontal, 80.0), (LinearDirection::Vertical, 60.0), (LinearDirection::Aligned, 100.0)] {
+        close(read(&across, &along(to), &apart), want, LabelKind::Length);
+    }
+
+    let one_side = d.dimension(angle).unwrap().kind.clone();
+    let mut other = one_side.clone();
+    if let DimensionKind::Angle { other_side, .. } = &mut other {
+        *other_side = !*other_side;
+    }
+    let square_off = LastSeen { points: vec![[0.0; 3], [40.0, 0.0, 0.0], [0.0; 3], [30.0, 0.0, 30.0]], values: vec![0.75 * PI] };
+    close(read(&one_side, &one_side, &square_off), 0.75 * PI, LabelKind::Angle);
+    close(read(&one_side, &other, &square_off), 0.25 * PI, LabelKind::Angle);
+
+    let [whole, half] = [true, false].map(|diameter| DimensionKind::Radial { edge: edge("F1:front|F1:top"), diameter, linear: None });
+    let round = LastSeen { points: vec![[5.0, 0.0, 5.0], [15.0, 0.0, 5.0], [5.0, 0.0, 15.0], [-5.0, 0.0, 5.0]], values: vec![20.0] };
+    close(read(&whole, &half, &round), 10.0, LabelKind::Radius);
+
+    let face = |name: &str| ModelFace { body: BODY.into(), origin_feature: FEATURE, name: name.into(), path: Vec::new() };
+    let faces = |direction| DimensionKind::Faces { a: face("F1:left"), b: face("F1:right"), direction };
+    let on_faces = read(&faces(LinearDirection::Horizontal), &faces(LinearDirection::Vertical), &apart);
+    assert_eq!(on_faces.0, None);
+}
+
 /// A chain, a baseline and an ordinate set's kind measuring `points` across the front view, a set from the
 /// first of them.
 fn sets(points: &[ModelPoint]) -> [DimensionKind; 3] {

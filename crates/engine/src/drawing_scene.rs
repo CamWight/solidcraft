@@ -83,7 +83,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cad_values::{Loop2, Region2, Seg2, Vec2};
+use cad_values::{Loop2, Region2, Seg2, Vec2, Vec3};
 use solidcraft_doc::bom::{Tree, Unlisted};
 use solidcraft_doc::drawing::balloon::{Balloon, RowRead, balloon_rows};
 use solidcraft_doc::drawing::centre_mark::{CentreBreaks, CentreStyle};
@@ -117,7 +117,7 @@ use solidcraft_sketch::PaperFonts;
 use solidcraft_viewport::surface::OpaqueSurface;
 
 use crate::drawing_dimension_paper::{OnPaper, TEXT_MM, ViewShape, text_box};
-use crate::drawing_lost::{Ends, Lost, Places, cross, dashed};
+use crate::drawing_lost::{Ends, Lost, Places, beside, cross, dashed, text_block};
 use crate::drawing_picture::{PictureRows, over_budget, picture_items, view_parts, view_pictures};
 use crate::drawing_table_paper::SheetTables;
 use crate::drawing_view::{
@@ -347,8 +347,8 @@ pub struct NoteState {
 }
 
 /// Where a lost leader of a note, a balloon, a feature control frame or a datum feature drawn on a sheet was last
-/// seen, or what a placed symbol was on: what a grip there puts back onto the model. None is listed for one with no
-/// place known. A dimension's ends are in its inspect's layout.
+/// seen, or what a placed symbol was on: what a grip there puts back onto the model. For one with no place known,
+/// where its cross stands beside it. A dimension's ends are in its inspect's layout.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LostEnd {
     pub object: u64,
@@ -3039,9 +3039,13 @@ fn drawn_notes(
         let end = d.sheet_of(&note.anchor).map(|at| d.sheet_terminator(at)).unwrap_or_default();
         let mut paper = crate::drawing_note_paper::note_group(note, &text, &tips, LineKind::Thin.width_mm(group), end, lettering);
         let ends = Ends::read(&s.dimension_values, d, note.id, crate::drawing_note_paper::note_ends(note, resolved));
-        let lost_ends = ends.last_on(&frame);
+        let mut lost_ends = ends.last_on(&frame);
         let lost = if ends.lost {
-            let last = lost_ends.iter().map(|(_, at)| *at).collect();
+            let last: Vec<Vec2> = lost_ends.iter().map(|(_, at)| *at).collect();
+            if last.is_empty() {
+                // The one cross beside it is the first lost end's, then the next one's when that is back.
+                lost_ends.extend(ends.unplaced.zip(text_block(&paper).map(beside)));
+            }
             crate::drawing_note_paper::lose(&mut paper, note, last, tips.is_empty(), end, group, lettering)
         } else {
             None
@@ -3127,8 +3131,8 @@ fn drawn_balloons(
         let mut lost_ends = Vec::new();
         if ends.lost {
             let last = put.or_else(|| ends.last_on(&frame).first().map(|(_, at)| *at));
+            lost_ends.extend(last.or_else(|| text_block(&paper).map(beside)).map(|at| (0, at)));
             crate::drawing_balloon_paper::lose(&mut paper, balloon, last, end, group, lettering);
-            lost_ends.extend(last.map(|at| (0, at)));
         }
         let why = base.why.clone().or(paper.why);
         DrawnDimension {
@@ -4054,7 +4058,8 @@ impl Assembly {
 
     /// Adds the placed `symbols` after the sketches: a sheet's as they are, a view's moved to its
     /// view's centre, as its dimensions are, each one of the sheet's objects, so the sheet can pick it. A lost
-    /// one has a cross where what it was on was last seen and a dashed line from there, unless it is drawn over that.
+    /// one has a cross where what it was on was last seen and a dashed line from there, unless it is drawn over that;
+    /// with no such place known, a cross beside it.
     /// One whose view isn't in the scene, or that would take the scene past a paper scene's limits, is
     /// left out and says why.
     fn add_symbols(&mut self, symbols: &[SymbolMark], texts: &[SheetText]) {
@@ -4087,11 +4092,13 @@ impl Assembly {
                 let frame = view.and_then(|view| self.placed.get(&view));
                 lost_end = text.last.zip(frame).map(|(at, (frame, centre))| *centre + frame.to_paper(at));
             }
-            if let Some(end) = lost_end {
+            if group.kind == ObjectKind::Lost {
                 let block = group_bounds(&group, &fonts);
-                let line = Some([end, gdt::nearest_side(block.min, block.max, end)]).filter(|_| !block.is_empty() && !block.contains(end));
+                let line = lost_end.map(|end| [end, gdt::nearest_side(block.min, block.max, end)]);
+                let line = line.filter(|[end, _]| !block.is_empty() && !block.contains(*end));
                 group.items.extend(line.and_then(|line| dashed(&line, mark.line_group)));
-                group.items.extend(cross(end, mark.line_group));
+                lost_end = lost_end.or_else(|| (!block.is_empty()).then(|| beside(block)));
+                group.items.extend(lost_end.into_iter().flat_map(|end| cross(end, mark.line_group)));
             }
             if group.items.is_empty() {
                 continue;

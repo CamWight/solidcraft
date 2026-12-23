@@ -2318,7 +2318,8 @@ impl Document {
     /// now) saying which of its ends are lost. A chain or a set reads member by member: one between two
     /// points still found as the model has it, so one lost hole doesn't take every other number with it
     /// (#36966). A linear dimension or an angle is drawn from its end still found where that is now, with
-    /// the number it last read.
+    /// the number it last read. One made to measure something else since (another direction, a radius for a
+    /// diameter) never read that number: it has the one its places say, or none.
     pub fn last_reading(&self, drawing: &Drawing, d: &Dimension, now: &Resolved, (kind, seen): (&DimensionKind, &LastSeen)) -> Resolved {
         if let Some(read) = self.read_by_member(drawing, d, now, (kind, seen)) {
             return read;
@@ -2327,7 +2328,12 @@ impl Document {
         let read = |value: &f64| Measured { value: *value, foreshortened: false };
         let points: Vec<Vec3> = seen.points.iter().map(|&[x, y, z]| Vec3::new(x, y, z)).collect();
         let points = ends_now(drawing, d, now, &points).unwrap_or(points);
-        let found = seen.values.split_first().map(|(value, members)| Found {
+        let values = if *kind == d.kind || !d.kind.points().is_empty() {
+            seen.values.clone()
+        } else {
+            read_between(drawing, d, &points).into_iter().collect()
+        };
+        let found = values.split_first().map(|(value, members)| Found {
             members: members.iter().map(read).collect(),
             label: seen_label(&d.kind, *value, &points),
             ..Found::new(read(value), points, now.exact)
@@ -2463,6 +2469,28 @@ fn ends_now(drawing: &Drawing, d: &Dimension, now: &Resolved, were: &[Vec3]) -> 
         _ => return None,
     };
     Some(at)
+}
+
+/// What `d` of `drawing` reads with its ends `at` those points: none for one measured on faces or on a flat, whose
+/// points are others when it measures something else.
+fn read_between(drawing: &Drawing, d: &Dimension, at: &[Vec3]) -> Option<f64> {
+    let basis = drawing.resolve_view(d.view).ok()?.basis;
+    match (&d.kind, at) {
+        (
+            DimensionKind::Linear { direction, reading, .. }
+            | DimensionKind::Length { direction, reading, .. }
+            | DimensionKind::Centres { direction, reading, .. },
+            &[a, b],
+        ) => measure::linear(&basis, a, b, *direction, *reading).ok().map(|read| read.value),
+        (DimensionKind::Angle { reading, .. } | DimensionKind::CentreAngle { reading, .. }, &[a0, a1, b0, b1]) => {
+            let between = measure::angle(&basis, (a0, a1), AngleFrom::Edge(b0, b1), *reading).ok()?;
+            Some(angle_read(&d.kind, between.value))
+        }
+        (DimensionKind::Radial { diameter, .. } | DimensionKind::Pitch { diameter, .. }, &[centre, on, ..]) => {
+            Some(centre.dist(on) * if *diameter { 2.0 } else { 1.0 })
+        }
+        _ => None,
+    }
 }
 
 /// Whether what was looked for is lost ([`Status::is_lost`]), rather than found or not to be read now.
@@ -3070,11 +3098,11 @@ impl<'a> Lookup<'a> {
                 let measured = measure::linear(basis, a, b, *direction, *reading).map_err(unmeasurable)?;
                 Ok(Found::new(measured, vec![a, b], found.exact))
             }
-            DimensionKind::Angle { a, b, reading, other_side } => {
+            DimensionKind::Angle { a, b, reading, .. } => {
                 let (a, exact_a) = self.arm(a, basis)?;
                 let (b, exact_b) = self.arm(b, basis)?;
                 let between = measure::angle(basis, (a[0], a[1]), AngleFrom::Edge(b[0], b[1]), *reading).map_err(unmeasurable)?;
-                let value = between_lines(between.value, *other_side);
+                let value = angle_read(&d.kind, between.value);
                 let points = vec![a[0], a[1], b[0], b[1]];
                 Ok(Found::new(Measured { value, ..between }, points, exact_a && exact_b))
             }
@@ -3123,18 +3151,11 @@ impl<'a> Lookup<'a> {
                     [(end_a, from), (end_b, to)].map(|(end, at)| self.centre_reach(drawing, d.view, end, at, across, basis).into_iter().collect());
                 Ok(Found { reach, ..Found::new(measured, vec![from, to], exact) })
             }
-            DimensionKind::CentreAngle { a, b, reading, other_side } => {
-                let rays = at_pitch_centre(a, b);
+            DimensionKind::CentreAngle { a, b, reading, .. } => {
                 let (a, exact_a) = self.angle_line(drawing, a, basis)?;
                 let (b, exact_b) = self.angle_line(drawing, b, basis)?;
                 let between = measure::angle(basis, (a[0], a[1]), AngleFrom::Edge(b[0], b[1]), *reading).map_err(unmeasurable)?;
-                // Two radii run out from the centre: the angle from one hole to the other, unfolded,
-                // or round the other side of the centre, the rest of the turn.
-                let value = match (rays, *other_side) {
-                    (true, false) => between.value,
-                    (true, true) => std::f64::consts::TAU - between.value,
-                    (false, _) => between_lines(between.value, *other_side),
-                };
+                let value = angle_read(&d.kind, between.value);
                 Ok(Found::new(Measured { value, ..between }, vec![a[0], a[1], b[0], b[1]], exact_a && exact_b))
             }
             DimensionKind::Chain { points, direction } => {
@@ -5014,6 +5035,23 @@ fn at(pick: &EdgePick) -> String {
 /// The pieces a name found, as candidates.
 pub(super) fn edge_candidates(body: &str, found: &Edges) -> Vec<Candidate> {
     found.pieces.iter().take(MAX_CANDIDATES).map(|(index, _)| Candidate::Edge { body: body.to_string(), index: *index }).collect()
+}
+
+/// What an angle of `kind` reads when it is `between` from one of its lines' directions to the other's.
+fn angle_read(kind: &DimensionKind, between: f64) -> f64 {
+    match kind {
+        // Two radii run out from the centre: the angle from one hole to the other, unfolded, or round the
+        // other side of the centre, the rest of the turn.
+        DimensionKind::CentreAngle { a, b, other_side, .. } if at_pitch_centre(a, b) => {
+            if *other_side {
+                TAU - between
+            } else {
+                between
+            }
+        }
+        DimensionKind::Angle { other_side, .. } | DimensionKind::CentreAngle { other_side, .. } => between_lines(between, *other_side),
+        _ => between,
+    }
 }
 
 /// The angle between two lines, from `between` (from one's direction to the other's, 0 to π): the

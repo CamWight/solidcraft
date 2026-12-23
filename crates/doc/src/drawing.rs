@@ -312,6 +312,9 @@ pub struct Drawing {
     pub load_warnings: Vec<String>,
 }
 
+/// The fields whose numbers aren't checked: other tools' data, and the last places, which drop a bad one themselves.
+const KEPT_NUMBERS: &[&str] = &["properties", last_place::FIELD];
+
 /// The fields a drawing's record has: anything else in a file is a newer build's.
 const RECORD_FIELDS: &[&str] = &[
     "format",
@@ -810,7 +813,7 @@ impl Drawing {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
                 while let Some(key) = map.next_key::<crate::json_budget::BorrowedKey<'de>>()? {
                     match key.0.as_ref() {
-                        "properties" => {
+                        key if KEPT_NUMBERS.contains(&key) => {
                             map.next_value::<IgnoredAny>()?;
                         }
                         "sketches" => {
@@ -891,7 +894,7 @@ impl Drawing {
     }
 
     fn decode(mut v: Value, version: u32, applied: Option<&[String]>) -> Result<Drawing> {
-        DRAWING.check_numbers(&v, "properties")?;
+        DRAWING.check_numbers(&v, KEPT_NUMBERS)?;
         DRAWING.upgrade(&mut v, version, applied)?;
         Self::decode_record(v)
     }
@@ -948,7 +951,7 @@ impl Drawing {
         let d = DRAWING
             .upgrade(&mut v, version, applied.as_deref())
             .and_then(|()| file.salvage(&mut v, text))
-            .and_then(|()| DRAWING.check_numbers(&v, "properties"))
+            .and_then(|()| DRAWING.check_numbers(&v, KEPT_NUMBERS))
             .and_then(|()| Self::decode_record(v))
             .map_err(|why| {
                 DocError::Invalid(format!(

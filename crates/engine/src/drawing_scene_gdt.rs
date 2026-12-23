@@ -81,14 +81,15 @@ pub(super) type DimensionLines = BTreeMap<u64, Vec<Vec<Vec2>>>;
 struct LeaderEnd {
     /// The end on its view's paper, view-local, when it has one.
     at: Option<Vec2>,
-    /// Whether what it points at is lost: `at` is then where it was last seen.
+    /// Whether what it points at is lost: `at` is then where it was last seen, or, drawn ([`lose`]), where its
+    /// cross stands.
     lost: bool,
     /// How the edge it is on stands, to remember.
     places: Places,
 }
 
 impl LeaderEnd {
-    /// Where it was last seen, when it is lost.
+    /// Where its cross stands, when it is lost.
     fn lost_at(&self) -> Option<Vec2> {
         self.at.filter(|_| self.lost)
     }
@@ -146,14 +147,15 @@ fn leader_end(
     LeaderEnd { at, lost, places }
 }
 
-/// `items`, a frame or a datum box in `block`, with what it draws for its lost leader: the `line` from where
-/// it last ended to the box, when that is known.
-fn lose(object: u64, items: Vec<Item>, block: Aabb2, line: Option<[Vec2; 2]>, group: LineGroup, lettering: &PaperFonts) -> OnPaper {
+/// `items`, a frame or a datum box in `block` on a view centred at `at`, with what it draws for its lost `leader`:
+/// a line from where it last ended to the box, when that is known. With the leader, which ends at its cross.
+fn lose(object: u64, items: Vec<Item>, block: Aabb2, leader: LeaderEnd, at: Vec2, group: LineGroup, lettering: &PaperFonts) -> (OnPaper, LeaderEnd) {
     let mut on = on_paper(object, ObjectKind::Lost, items);
-    let crosses = vec![line.map_or_else(|| beside(block), |[end, _]| end)];
-    let lines = line.into_iter().map(Vec::from).collect();
-    Lost { block, lines, crosses, group, lettering, cap_mm: TEXT_HEIGHT_MM }.draw(&mut on, true);
-    on
+    let last = leader.at.map(|end| end + at);
+    let end = last.unwrap_or_else(|| beside(block));
+    let lines = last.map(|end| vec![end, nearest_side(block.min, block.max, end)]).into_iter().collect();
+    Lost { block, lines, crosses: vec![end], group, lettering, cap_mm: TEXT_HEIGHT_MM }.draw(&mut on, true);
+    (on, LeaderEnd { at: Some(end - at), ..leader })
 }
 
 /// The point of the box `min`..`max` nearest `to`, on its outline: where a leader leaves it.
@@ -222,10 +224,10 @@ pub(super) fn groups(
             let block = Aabb2 { min: corner, max: corner + layout.size_mm };
             let mut items = shifted(layout.items, corner);
             let leader = leader_end(s, drawing, f.id, view, &f.controls, corner + layout.size_mm * 0.5 - *at, None);
-            let line = leader.at.map(|p| p + *at).map(|end| [end, nearest_side(block.min, block.max, end)]);
             if leader.lost {
-                return Ok((lose(f.id, items, block, line, view_line_group(drawing, f.view), lettering()), leader));
+                return Ok(lose(f.id, items, block, leader, *at, view_line_group(drawing, f.view), lettering()));
             }
+            let line = leader.at.map(|p| p + *at).map(|end| [end, nearest_side(block.min, block.max, end)]);
             if let Some([end, start]) = line {
                 let terminator = Terminator::Arrow { shape: ArrowShape::Filled, length_mm: ARROW_MM, angle: ARROW_ANGLE };
                 // A frame on top of what it controls takes no leader: one shorter than its arrowhead is refused.
@@ -245,10 +247,10 @@ pub(super) fn groups(
             let mut items = shifted(layout.items, corner);
             let lines = d.controls.dimension().and_then(|id| dimensions.get(&id)).map(Vec::as_slice);
             let leader = leader_end(s, drawing, d.id, view, &d.controls, corner + layout.size_mm * 0.5 - *at, lines);
-            let line = leader.at.map(|p| p + *at).map(|end| [end, nearest_side(block.min, block.max, end)]);
             if leader.lost {
-                return Ok((lose(d.id, items, block, line, view_line_group(drawing, d.view), lettering()), leader));
+                return Ok(lose(d.id, items, block, leader, *at, view_line_group(drawing, d.view), lettering()));
             }
+            let line = leader.at.map(|p| p + *at).map(|end| [end, nearest_side(block.min, block.max, end)]);
             if let Some([end, side]) = line {
                 let start = datum_box_point(block.min, block.max, end, side, TRIANGLE_MM);
                 items.extend(datum_triangle(end, start, TRIANGLE_MM, LEADER_MM).into_iter().flatten());

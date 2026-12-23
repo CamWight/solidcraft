@@ -3,7 +3,8 @@
 //! there, or none, the reference stays as it is and says why ([`Left`]).
 //!
 //! It looks only at bodies the view draws, placed through the same occurrences: at the body the reference
-//! names first, and at the others when nothing stands there on that one. A thing is read as its annotation
+//! names, while the design has it, else at every other. What another part has in the place of an edge that was
+//! rounded off isn't that edge. A thing is read as its annotation
 //! reads it, so a hole is found by the centre and the radius its mark stood at, and a corner by the place
 //! its edges meet. A dimension must also read what it last read: one whose other end has moved since would
 //! show another number that nobody has looked at.
@@ -380,7 +381,9 @@ impl Finder<'_> {
                 let mut ends = note.ends_named().into_iter().map(|named| Stood::of(end(drawing, named).as_ref(), 0..1, None));
                 let mut slots = Slots::new();
                 let stood = ends.next().flatten();
-                slots.extend(anchor_slot(&mut note.anchor).map(|slot| (slot, stood)));
+                // A hardware callout's own leader is on the hole its record names: an edge there wouldn't bring it back.
+                let own = if note.hardware.is_none() { anchor_slot(&mut note.anchor) } else { None };
+                slots.extend(own.map(|slot| (slot, stood)));
                 for (branch, stood) in note.branches.iter_mut().zip(ends) {
                     match branch {
                         Branch::Edge(edge) => slots.push((Slot::Edge(edge, Read::Tip(None)), stood)),
@@ -497,31 +500,31 @@ impl Finder<'_> {
         }
     }
 
-    /// The things like `was` that stand `at` its place, two at most: on the body it names, else on the others.
-    /// None at all for a thing that no one reference names.
+    /// The bodies `reference` may be found on: those it names, drawn or not, while the design has one, else all.
+    fn bodies_for(&self, reference: Reference<'_>) -> Vec<usize> {
+        let all = || self.lookup.state.bodies.iter().enumerate();
+        let own: Vec<usize> = all().filter(|(_, b)| names_body(reference, b)).map(|(i, _)| i).collect();
+        if own.is_empty() { all().map(|(i, _)| i).collect() } else { own }
+    }
+
+    /// The things like `was` that stand `at` its place, two at most, on the bodies it may be found on
+    /// ([`Finder::bodies_for`]). None at all for a thing that no one reference names.
     fn there(&mut self, was: &Thing, at: &Stood) -> Option<Vec<Thing>> {
         let of = was.reference()?;
         let state = Arc::clone(&self.lookup.state);
         let mut found = Vec::new();
-        for own in [true, false] {
-            for (i, b) in state.bodies.iter().enumerate() {
-                if names_body(of, b) != own {
-                    continue;
-                }
-                let Some(back) = self.back(b, of.path()) else { continue };
-                let mut here: Vec<Like> = Vec::new();
-                for like in self.like(was, at, i, b, &back) {
-                    let known = here.iter().any(|one| one.thing == like.thing || (like.edge.is_some() && one.edge == like.edge));
-                    if !known && here.len() < 2 && self.read(&like.thing).is_ok_and(|now| now.same(at, self.step)) {
-                        here.push(like);
-                    }
-                }
-                found.extend(here.into_iter().map(|one| one.thing));
-                if found.len() > 1 {
-                    return Some(found);
+        for i in self.bodies_for(of) {
+            let Some(b) = state.bodies.get(i) else { continue };
+            let Some(back) = self.back(b, of.path()) else { continue };
+            let mut here: Vec<Like> = Vec::new();
+            for like in self.like(was, at, i, b, &back) {
+                let known = here.iter().any(|one| one.thing == like.thing || (like.edge.is_some() && one.edge == like.edge));
+                if !known && here.len() < 2 && self.read(&like.thing).is_ok_and(|now| now.same(at, self.step)) {
+                    here.push(like);
                 }
             }
-            if !found.is_empty() {
+            found.extend(here.into_iter().map(|one| one.thing));
+            if found.len() > 1 {
                 break;
             }
         }
@@ -737,27 +740,20 @@ impl Finder<'_> {
         }
     }
 
-    /// The faces one of `points` lies on, on the body `face` names, else on the others, one of each curved
-    /// surface.
+    /// The faces one of `points` lies on, on the bodies `face` may be found on ([`Finder::bodies_for`]), one of
+    /// each curved surface.
     fn faces_holding(&mut self, face: &ModelFace, points: &[Vec3]) -> Vec<ModelFace> {
         let state = Arc::clone(&self.lookup.state);
         let mut found = Vec::new();
-        for own in [true, false] {
-            for (i, b) in state.bodies.iter().enumerate() {
-                if names_body(Reference::Face(face), b) != own {
-                    continue;
-                }
-                let Some(back) = self.back(b, &face.path) else { continue };
-                let slack = self.step + surface_tolerance(b);
-                let local: Vec<Vec3> = points.iter().map(|p| apply_point(&back, *p)).filter(|p| self.may_hold(b, *p)).collect();
-                let holds = |f: &usize| local.iter().any(|p| b.body.point_lies_on_face(*f, *p, slack).ok().flatten().is_some());
-                let faces: Vec<usize> = if local.is_empty() { Vec::new() } else { (0..b.body.face_count()).filter(holds).collect() };
-                let faces = self.one_of_each(i, b, &faces, |_| true);
-                found.extend(self.face_names(b, &faces, &face.path));
-            }
-            if !found.is_empty() {
-                break;
-            }
+        for i in self.bodies_for(Reference::Face(face)) {
+            let Some(b) = state.bodies.get(i) else { continue };
+            let Some(back) = self.back(b, &face.path) else { continue };
+            let slack = self.step + surface_tolerance(b);
+            let local: Vec<Vec3> = points.iter().map(|p| apply_point(&back, *p)).filter(|p| self.may_hold(b, *p)).collect();
+            let holds = |f: &usize| local.iter().any(|p| b.body.point_lies_on_face(*f, *p, slack).ok().flatten().is_some());
+            let faces: Vec<usize> = if local.is_empty() { Vec::new() } else { (0..b.body.face_count()).filter(holds).collect() };
+            let faces = self.one_of_each(i, b, &faces, |_| true);
+            found.extend(self.face_names(b, &faces, &face.path));
         }
         found
     }

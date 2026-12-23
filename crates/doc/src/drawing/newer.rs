@@ -8,6 +8,7 @@ use serde_json::{Value, value::RawValue};
 use solidcraft_geom::revision::{self, RevisionRow, Tag};
 
 use super::image::{self, ImageFile, SheetImage};
+use super::last_place;
 use super::table::{Kind, SheetTable};
 use super::view::{View, ViewKind};
 use super::{
@@ -31,6 +32,8 @@ pub struct NewerDrawing {
     pub not_understood: Vec<String>,
     fields: Vec<(String, Retained)>,
     elements: BTreeMap<&'static str, RetainedList>,
+    /// The last places of the annotations among `elements`, by their keys ([`last_place::key`]).
+    places: BTreeMap<String, Value>,
     protected: BTreeSet<u64>,
     pub(super) reserved: BTreeSet<u64>,
     parts: BTreeMap<String, Blob>,
@@ -128,6 +131,7 @@ impl NewerDrawing {
             not_understood: Vec::new(),
             fields: Vec::new(),
             elements: BTreeMap::new(),
+            places: BTreeMap::new(),
             protected: BTreeSet::new(),
             reserved: BTreeSet::new(),
             parts: BTreeMap::new(),
@@ -245,6 +249,7 @@ impl NewerDrawing {
         plan.follow_dependencies();
         plan.keep_unused_images(value);
         plan.take(value, &raw, self);
+        self.take_places(value);
 
         if let Some(revisions) = value.get("revisions")
             && RevisionRecord::deserialize(revisions).map_or(true, |record| record.per_sheet)
@@ -264,6 +269,14 @@ impl NewerDrawing {
             self.not_understood.push("revision record".into());
         }
         Ok(())
+    }
+
+    /// Takes the last places of the records set aside out of `value`: the drawing read from it has no such
+    /// annotations, and would drop them.
+    fn take_places(&mut self, value: &mut Value) {
+        let Some(places) = value.get_mut(last_place::FIELD).and_then(Value::as_object_mut) else { return };
+        let held = self.elements.values().flat_map(|list| &list.held).filter_map(|(_, record)| record_id(&record.value));
+        self.places.extend(held.filter_map(|id| places.remove_entry(&last_place::key(id))));
     }
 
     pub(super) fn remember_references(&mut self, drawing: &Drawing) {
@@ -364,6 +377,14 @@ impl NewerDrawing {
             restored.insert("revisions".into(), SavedValue::Object(saved_revisions));
         } else if let Some(revision) = value.get_mut("revisions") {
             *revision = revisions;
+        }
+        if !self.places.is_empty() {
+            let mut places = match value.get_mut(last_place::FIELD).map(Value::take) {
+                Some(Value::Object(places)) => places,
+                _ => Default::default(),
+            };
+            places.extend(self.places.clone());
+            restored.insert(last_place::FIELD.into(), SavedValue::Value(Value::Object(places)));
         }
         merge_fields(value, &mut restored);
         for (key, record) in &self.fields {
@@ -487,7 +508,7 @@ impl Salvage {
             {
                 self.ids.insert(position, id);
             }
-            let readable = DRAWING.check_numbers(raw, "properties").and_then(|()| {
+            let readable = DRAWING.check_numbers(raw, &["properties"]).and_then(|()| {
                 if path == "sketches" {
                     super::sketch::check_raw_support(raw).map_err(damaged)?;
                 }

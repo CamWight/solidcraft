@@ -2023,9 +2023,8 @@ fn a_partly_lost_set_draws_the_rest_as_it_was() {
                 let middle = run_box(number).center();
                 let through = |(a, b): &(Vec2, Vec2)| ((*a + *b) * 0.5).dist(middle) < TEXT_MM * 0.25;
                 assert!(strikes.iter().any(through), "{says}: {} struck: {strikes:?}", number.text);
-                // An ordinate's stays at the end of its own leader, the word past it.
                 let stays = was.iter().any(|run| run.text == number.text && run.origin.dist(number.origin) < 1e-6);
-                assert!(stays || !matches!(kind, DimensionKind::Ordinate { .. }), "{says}: {} moved off its leader", number.text);
+                assert!(stays, "{says}: {} moved", number.text);
             }
             let on = |[x, y]: [f64; 2]| view_at("1:1").to_paper(Vec3::new(x, 0.0, y));
             let (at, want) = (crosses(gone_group), gone.iter().map(|i| on(points[*i])).collect::<Vec<_>>());
@@ -2034,6 +2033,64 @@ fn a_partly_lost_set_draws_the_rest_as_it_was() {
             for other in runs(rest).into_iter().chain(runs(gone_group)).filter(|run| run.text != "LOST") {
                 assert!(!shares_area(&word, &run_box(other)), "{says}: the word is over {}", other.text);
             }
+        }
+    }
+}
+
+/// The word of a partly lost chain or baseline set stands outside it, over none of its lines and numbers, however
+/// long the word is in the drawing's language and however short the spans: along either axis, on either side, with
+/// the texts along their lines or all level, on a turned view too.
+#[test]
+fn the_word_of_a_partly_lost_set_is_clear_of_all_of_it() {
+    let wide = [0.0, 20.0, 45.0, 75.0, 110.0, 150.0];
+    let tight = [0.0, 3.0, 6.0, 9.0, 12.0, 15.0];
+    for (language, places, rotation, reads) in ["en", "id", "vi", "de"].into_iter().flat_map(|language| {
+        let turns = [wide, tight].into_iter().flat_map(|places| [0.0, 30.0].map(|rotation| (places, rotation)));
+        turns.flat_map(move |(places, rotation)| {
+            [TextDirection::Aligned, TextDirection::Unidirectional].map(|reads| (language, places, rotation, reads))
+        })
+    }) {
+        let lettering = PaperFonts::new("", language, true);
+        for (direction, offset, chain, gone) in [LinearDirection::Horizontal, LinearDirection::Vertical]
+            .into_iter()
+            .flat_map(|direction| [12.0, -12.0].map(|offset| (direction, offset)))
+            .flat_map(|(direction, offset)| [true, false].map(|chain| (direction, offset, chain)))
+            .flat_map(|(direction, offset, chain)| [1, 3, 5].map(|gone| (direction, offset, chain, gone)))
+        {
+            let says = format!("{language} {places:?} {rotation} {reads:?} {direction:?} {offset} chain {chain} {gone}");
+            let kind = if chain {
+                DimensionKind::Chain { points: Vec::new(), direction }
+            } else {
+                DimensionKind::Baseline { origin: corner(), targets: Vec::new(), direction }
+            };
+            let points = places.map(|along| if direction == LinearDirection::Horizontal { [along, 0.0] } else { [0.0, along] });
+            let mut resolved = read(&points, "");
+            (resolved.text, resolved.status) = (None, Status::Lost("gone".into(), Vec::new()));
+            let from = |i: usize| if chain { places[i] } else { places[0] };
+            let member = |value: f64| Member { measured: Measured { value, foreshortened: false }, text: format!("{value:.2}") };
+            resolved.members = (0..5).map(|i| member(places[i + 1] - from(i))).collect();
+            resolved.lost_ends = (0..6).map(|i| i == gone).collect();
+            let lost = |i: usize| i + 1 == gone || (chain && i == gone);
+            resolved.stands = (0..5).map(|i| if lost(i) { MemberStand::Lost } else { MemberStand::Found }).collect();
+            let (d, view, ends) = (dimension(kind, offset, TextPlace::Centred), view_at("1:1"), [EndStyle::default(); 2]);
+            let (group, shape) = (LineGroup::DEFAULT, ViewShape::default());
+            let paper = paper_group(&d, &resolved, &view, rotation, None, group, ends, reads, &lettering, shape, TEXT_MM).unwrap();
+            let (word, others) = paper.layout.text_boxes.split_last().unwrap();
+            assert_eq!(others.len(), 5, "{says}: a box for each number and the word's");
+            // Read level, so a box that runs along a slant is compared as it stands.
+            let along = word[1] - word[0];
+            let level = |p: Vec2| Vec2::new(p.dot(along), p.dot(along.perp())) * (1.0 / along.len());
+            let area = |corners: &[Vec2; 4]| corners.map(level).into_iter().collect::<Aabb2>();
+            for other in others {
+                assert!(!shares_area(&area(word), &area(other)), "{says}: the word is over a number");
+            }
+            for (_, line) in &paper.layout.lines {
+                let crossed = line.array_windows().any(|&[a, b]| crosses_inside(level(a), level(b), &area(word)));
+                assert!(!crossed, "{says}: a line runs through the word: {line:?} {word:?}");
+            }
+            let said = solidcraft_ui_text::shared_text(language, "drawing.lost").unwrap();
+            let drawn = paper.lost.as_ref().map(|lost| runs(lost).iter().filter(|run| said.contains(run.text.trim())).count());
+            assert!(drawn.is_some_and(|runs| runs > 0), "{says}: {said} is drawn as lost");
         }
     }
 }

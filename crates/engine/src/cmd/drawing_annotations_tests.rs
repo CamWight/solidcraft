@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 use solidcraft_doc::ids;
+use solidcraft_geom::{Seg2Geom, Vec2Geom};
 
 use super::*;
 use crate::drawing_scene::tests::{annotated_hole, delete_hole, front_and_top, in_the_model, settled};
@@ -135,6 +136,53 @@ fn of_two_things_in_one_place_neither_is_chosen() {
     let d = s.drawing("test").unwrap();
     assert!(d.dimensions[0].kind.references().iter().all(|on| on.body() == "First"), "{:?}", d.dimensions[0].kind);
     assert_eq!(text(&mut s), was, "it reads as it did");
+}
+
+/// An edge rounded off is gone though another part has one in its place: what was on it isn't moved to that part
+/// while its own body is there.
+#[test]
+fn another_parts_edge_in_the_same_place_isnt_taken() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let view = ids::encode(front);
+    run(&mut s, "drawing.dimension.add", json!({"view": view, "kind": {"length": {"edge": [50, 0, 20]}}}));
+    let edge = json!({"edge": {"view": view, "edge": [50, 0, 20]}});
+    run(&mut s, "drawing.note.add", json!({"anchor": edge, "at": [60, 40], "content": "Deburr"}));
+    settled(&mut s, sheet);
+    let lid = json!({"length": 100, "width": 50, "height": 10, "corner": [0, 0, 20], "operation": "new", "body_name": "Lid"});
+    in_the_model(&mut s, "solid.box", lid);
+    in_the_model(&mut s, "solid.fillet", json!({"edges": [[50, 0, 20]], "radius": 2, "body": "Block"}));
+    let (before, steps) = (record(&s), s.undo.len());
+    let reply = repaired(&mut s, front, false);
+    assert_eq!(counts(&reply), [0, 2, 0], "{reply}");
+    for item in reply["items"].as_array().unwrap() {
+        assert_eq!(item["reason"], json!("nothing"), "{item}");
+    }
+    assert_eq!((record(&s), s.undo.len()), (before, steps), "nothing changed");
+}
+
+/// One lost with nowhere known that it was has an end at the cross drawn beside it all the same: what a grip there
+/// puts back by hand. A centre mark has none.
+#[test]
+fn what_has_no_known_place_still_has_an_end_to_drag() {
+    let (mut s, sheet, drawing, [note, datum, frame, _, symbol]) = annotated_hole();
+    s.dimension_values = Default::default();
+    delete_hole(&mut s, &drawing);
+    let shown = settled(&mut s, sheet);
+    let mut ends: Vec<_> = shown.lost_ends.iter().map(|end| (end.object, end.end)).collect();
+    let mut want = vec![(note, 1), (datum, 0), (frame, 0), (symbol, 0)];
+    (ends.sort(), want.sort());
+    assert_eq!(ends, want);
+    for end in &shown.lost_ends {
+        let drawn = shown.scene.groups.iter().filter(|g| g.object == end.object && g.kind == solidcraft_geom::paper::ObjectKind::Lost);
+        let crossed = drawn.flat_map(|g| &g.items).any(|item| {
+            matches!(item, solidcraft_geom::paper::Item::Stroke { path, .. }
+                if path.first().zip(path.last()).is_some_and(|(a, b)| ((a.start() + b.end()) * 0.5).dist(end.at_mm) < 1e-9))
+        });
+        assert!(crossed, "a cross is drawn at {end:?}");
+    }
+    let view = s.drawing("test").unwrap().dimensions[0].view;
+    let reply = repaired(&mut s, view, true);
+    assert_eq!(counts(&reply), [0, 6, 0], "{reply}");
 }
 
 /// A dimension that would read another number is left lost, though its hole is back where it was: its other end

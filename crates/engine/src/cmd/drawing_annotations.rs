@@ -35,7 +35,8 @@ pub static COMMANDS: &[CommandSpec] =
              last seen, and puts it onto the thing of the same kind that stands there. Only when exactly one does: with two there, or none, or \
              where a dimension would read another number, it stays as it is and `reason` says so (unplaced, nothing, several, changed, or \
              other with `why`). Put those onto what they mean with drawing.dimension.attach, drawing.note.attach, drawing.balloon.repair, \
-             drawing.symbol.placed.attach or the edit of a frame or a datum feature. One undo step for them all, none when nothing is found. \
+             drawing.symbol.placed.attach or the edit of a frame or a datum feature; delete a centre annotation or a hardware \
+             callout and add it again. One undo step for them all, none when nothing is found. \
              Refused while the timeline is rolled back; no model is evaluated.",
         )];
 

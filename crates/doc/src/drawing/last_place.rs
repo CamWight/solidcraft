@@ -32,6 +32,8 @@ use super::symbol::{MAX_PLACEMENTS, PlacedSymbol};
 use crate::format::MAX_REAL;
 use crate::{Document, ids};
 
+/// The drawing's field they are saved in.
+pub(super) const FIELD: &str = "last_places";
 /// What an entry's key starts with, before its annotation's id.
 const KEY: &str = "on-";
 /// The most places one annotation has: a note's leaders or the ends of anything else.
@@ -48,7 +50,7 @@ const MAX_OBJECTS: usize = MAX_DIMENSIONS
     + MAX_CENTRE_LINES
     + MAX_CENTRE_CIRCLES
     + MAX_PLACEMENTS;
-/// How finely a place is kept, in millimetres on paper: far finer than any line is wide.
+/// How finely a place is kept at least, in millimetres on paper: far finer than any line is wide.
 const PAPER_STEP_MM: f64 = 0.001;
 
 /// What `reference` is called among an annotation's places: a digest of it as a drawing saves it, the
@@ -58,10 +60,11 @@ pub fn named(reference: &impl Serialize) -> String {
     Sha256::digest(&text).iter().take(8).map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// To how many parts of a model millimetre a place is kept on a view drawn at `scale`: the fewest, by tens,
-/// that are within [`PAPER_STEP_MM`] of each other on paper.
+/// To how many parts of a model millimetre a place is kept on a view drawn at `scale`: a thousand, or by tens as
+/// many as are within [`PAPER_STEP_MM`] of each other on paper. Never fewer on a reduced view: a number is read
+/// between places, and a lost reference is looked for at one.
 pub(super) fn parts_of_mm(scale: f64) -> f64 {
-    let mut parts = 1.0;
+    let mut parts = 1e3;
     while parts < 1e6 && scale > PAPER_STEP_MM * parts {
         parts *= 10.0;
     }
@@ -215,9 +218,14 @@ impl LastPlaces {
     }
 }
 
+/// What the entry of annotation `object` is under.
+pub(super) fn key(object: u64) -> String {
+    format!("{KEY}{}", ids::encode(object))
+}
+
 impl Serialize for LastPlaces {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_map(self.0.iter().map(|(object, places)| (format!("{KEY}{}", ids::encode(*object)), places)))
+        s.collect_map(self.0.iter().map(|(object, places)| (key(*object), places)))
     }
 }
 

@@ -9,7 +9,6 @@
 //! balloon is centred on its view, as the view's lines are, and the scene moves it to the view's centre.
 
 use solidcraft_doc::drawing::balloon::Balloon;
-use solidcraft_geom::Aabb2;
 use solidcraft_geom::paper::annotate::{EndStyle, Leader};
 use solidcraft_geom::paper::line::{LineGroup, LineKind};
 use solidcraft_geom::paper::{Group, Item, ObjectKind};
@@ -18,7 +17,7 @@ use solidcraft_kernel::api::record::{Loop2, Vec2};
 use solidcraft_sketch::{PaperFonts, TextStyle};
 
 use crate::drawing_dimension_paper::{GAP_MM, Layout, LineRole, OnPaper, TEXT_MM, Text, placed, terminator, text_box};
-use crate::drawing_lost::{Lost, beside};
+use crate::drawing_lost::{Lost, beside, text_block};
 
 /// A balloon's radius, or more when its number needs it.
 const RADIUS_MM: f64 = 5.0;
@@ -53,8 +52,8 @@ pub fn balloon_group(balloon: &Balloon, item: Option<&str>, tip: Option<Vec2>, l
 /// Draws `balloon`, `on` paper as [`balloon_group`] draws it with no leader, as lost: its leader to where its
 /// arrow last ended (`tip`), when that is known ([`Lost::draw`]).
 pub(crate) fn lose(on: &mut OnPaper, balloon: &Balloon, tip: Option<Vec2>, style: EndStyle, group: LineGroup, lettering: &PaperFonts) {
-    let Some(&[min, _, max, _]) = on.layout.text_boxes.first() else { return };
-    let (block, centre) = (Aabb2 { min, max }, Vec2::from(balloon.at));
+    let Some(block) = text_block(on) else { return };
+    let centre = Vec2::from(balloon.at);
     let radius = block.size().x * 0.5;
     let line = tip.and_then(|tip| leader(tip, centre, radius, LineKind::Thin.width_mm(group), style).map(|(_, rim, _)| vec![tip, rim]));
     let crosses = vec![tip.unwrap_or_else(|| beside(block))];

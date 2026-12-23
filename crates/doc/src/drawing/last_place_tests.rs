@@ -14,6 +14,7 @@ use crate::drawing::note::{Anchor, Branch};
 use crate::drawing::symbol::{Piece, Symbol};
 use crate::drawing::view::{View, ViewKind, ViewPlace};
 use crate::drawing_view::{ViewDirection, ViewOverrides};
+use crate::format::DRAWING;
 use crate::ids::IdSource;
 
 fn edge(name: &str) -> ModelEdge {
@@ -180,11 +181,11 @@ fn places_are_saved_and_read_back() {
     assert!(Arc::ptr_eq(&doc.drawings[0], &shared.drawings[0]), "none seen: the file's stay");
 }
 
-/// A place is kept as finely as its view shows it and no finer, by tens: a thousandth of a millimetre of paper
-/// is a tenth of a millimetre of a building at 1:100.
+/// A place is kept as finely as its view shows it, by tens, and never coarser than a thousandth of a millimetre of
+/// the model: a building at 1:100 has a number read between its places too.
 #[test]
 fn a_place_is_kept_as_finely_as_paper_shows_it() {
-    for (scale, parts) in [(1.0, 1e3), (0.5, 1e3), (2.0, 1e4), (0.01, 10.0), (1e-5, 1.0), (1e9, 1e6), (f64::NAN, 1.0)] {
+    for (scale, parts) in [(1.0, 1e3), (0.5, 1e3), (2.0, 1e4), (0.01, 1e3), (1e-5, 1e3), (1e9, 1e6), (f64::NAN, 1e3)] {
         assert_eq!(parts_of_mm(scale), parts, "{scale}");
     }
     let (d, on) = annotated();
@@ -283,6 +284,8 @@ fn a_bad_place_never_keeps_a_drawing_from_opening() {
         bad("points", json!([[1.0, 2.0]])),
         bad("points", json!(vec![[0.0, 0.0, 0.0]; MAX_AT + 1])),
         bad("values", json!("four")),
+        bad("values", json!([MAX_REAL * 2.0])),
+        bad("points", json!([[-MAX_REAL * 2.0, 0.0, 0.0]])),
     ] {
         let says = wrong.to_string();
         assert_eq!(with(wrong), on.len() - 1, "{}", &says[..says.len().min(80)]);
@@ -301,6 +304,33 @@ fn a_bad_place_never_keeps_a_drawing_from_opening() {
         unknown[format!("on-{}", ids::encode(id))] = json!([]);
     }
     assert_eq!(whole(unknown), 0, "far too many: none is read");
+}
+
+/// In a drawing a newer SolidCraft saved, a number out of range there keeps it from opening no more than here, and
+/// an annotation this version can't read is set aside with its place: a save puts both back as they were.
+#[test]
+fn an_annotation_set_aside_keeps_its_place() {
+    let (d, on) = annotated();
+    let kept = keeping(&d, &all_placed(&d, &on, 56.0));
+    let mut future: Value = serde_json::from_str(&kept.to_json().unwrap()).unwrap();
+    future["format"] = json!(DRAWING.format_string(DRAWING.current() + 1));
+    let key = |object: u64| format!("on-{}", ids::encode(object));
+    let mut broken = future.clone();
+    broken["last_places"][&key(on[1])][0]["values"] = json!([MAX_REAL * 2.0]);
+    assert_eq!(Drawing::from_json(&broken.to_string()).unwrap().last_places.objects().count(), on.len() - 1);
+
+    future["dimensions"][0]["role"] = json!("future_role");
+    let opened = Drawing::from_json(&future.to_string()).unwrap();
+    assert!(opened.dimension(on[6]).is_none() && opened.last_places.objects().all(|object| object != on[6]));
+    let saved = |d: &Drawing| serde_json::from_str::<Value>(&d.to_json().unwrap()).unwrap()["last_places"].clone();
+    assert_eq!(saved(&opened), future["last_places"]);
+
+    let moved = keeping(&opened, &all_placed(&d, &on[..1], 70.0));
+    let (now, was) = (saved(&moved), &future["last_places"]);
+    assert_eq!((&now[key(on[6])], now[key(on[0])] == was[key(on[0])]), (&was[key(on[6])], false), "beside one that moved");
+    let mut bare = opened.clone();
+    bare.last_places = Arc::default();
+    assert_eq!(saved(&bare), json!({key(on[6]): was[key(on[6])]}), "and alone");
 }
 
 /// A body renamed takes its annotations' places with it.

@@ -27,7 +27,7 @@ use solidcraft_geom::prelude::*;
 use solidcraft_sketch::{PaperFonts, TextAlign, TextStyle};
 
 use crate::drawing_dimension_paper::{GAP_MM, Layout, LineRole, OnPaper, TEXT_MM, Text, placed, terminator};
-use crate::drawing_lost::{Lost, beside};
+use crate::drawing_lost::{Lost, beside, text_block};
 
 /// `note`, reading `text` (its content with its fields read), at its place (from its sheet's corner,
 /// or from its view's centre as its view's lines are), in lines `line_mm` wide, a leader ending at
@@ -100,8 +100,7 @@ pub(crate) fn lose(
     group: LineGroup,
     lettering: &PaperFonts,
 ) -> Option<Group> {
-    let &[min, _, max, _] = on.layout.text_boxes.first()?;
-    let block = Aabb2 { min, max };
+    let block = text_block(on)?;
     let (centre, half) = (block.center(), block.size() * 0.5);
     let mut landed = [false; 2];
     let mut line = |tip: &Vec2| {

@@ -304,8 +304,8 @@ impl Text {
         Text { runs, fonts: merge_fonts([self.fonts, word.fonts.clone()]), half, why: self.why, pending: self.pending, number }
     }
 
-    /// [`Text::struck`] with `word` on the number's own line, after it or `before` it: where a line under
-    /// the number would run over the next one, which is still true.
+    /// [`Text::struck`] with `word` on the number's own line, after it or `before` it: where a line under an
+    /// ordinate set's number would run over the next one, which is still true.
     fn struck_in_line(self, word: Option<&Text>, before: bool, cap_mm: f64) -> Text {
         let number = self.struck(None, cap_mm);
         let Some(word) = word.filter(|word| !word.runs.is_empty()) else { return number.struck(word, cap_mm) };
@@ -423,6 +423,21 @@ impl Drawn {
         self.fonts.extend(text.fonts);
         self.why = self.why.take().or(text.why);
         self.pending |= text.pending;
+    }
+
+    /// `word` ([`drawing_lost::word`]) on its own, its line centred on `centre` and running along `dir`.
+    fn word(&mut self, word: &Text, centre: Vec2, dir: Vec2) {
+        let (centre, dir) = (self.turn.on(centre), self.turn.reading(dir));
+        let half = Vec2::new(word.half.x, self.text_mm * 0.5);
+        if !word.runs.is_empty() {
+            self.laid.text_boxes.push(text_box(centre, dir, half));
+        }
+        // It is set a line down in its own box.
+        let middle = centre + dir.perp() * (word.half.y - half.y);
+        self.texts.extend(placed(word.runs.clone(), word.half, self.text_mm, middle, dir).map(|item| (true, item)));
+        self.fonts.extend(word.fonts.iter().cloned());
+        self.why = self.why.take().or_else(|| word.why.clone());
+        self.pending |= word.pending;
     }
 
     /// A cap can enter the label box in the white space between glyphs.
@@ -564,25 +579,36 @@ pub(crate) fn laid_out(
         };
         let laid = pieces(dimension, resolved, &on, &reach, &centre_strokes, edges, &set, text, text_height_mm)?;
         let mut pieces: Vec<Piece> = laid.into_iter().map(|piece| if in_paper { turn_piece(turn, rotation, piece) } else { piece }).collect();
+        let (mut says, mut outward) = (None, None);
         if word.is_some() {
-            let says = says_lost(&pieces, &sizes);
-            // A baseline set's next line runs where the word would stand under a number.
-            let in_line = matches!(dimension.kind, DimensionKind::Baseline { .. }) && pieces.iter().any(|piece| piece.found);
+            says = says_lost(&pieces, &sizes);
+            // Some of it is still true, and beside it on both sides: the word stands outside it all.
+            if let Some(DimFrame::Linear { dir, .. }) = pieces.first().map(|piece| piece.frame)
+                && pieces.iter().any(|piece| piece.found)
+            {
+                outward = Some(dir.perp() * side_of(dimension.offset_mm));
+            }
             let struck = |(i, piece): (usize, Piece)| {
                 if piece.found {
                     return piece;
                 }
-                let word = word.filter(|_| Some(i) == says);
-                let text = if in_line { piece.text.struck_in_line(word, false, text_height_mm) } else { piece.text.struck(word, text_height_mm) };
-                Piece { text, ..piece }
+                let word = word.filter(|_| Some(i) == says && outward.is_none());
+                Piece { text: piece.text.struck(word, text_height_mm), ..piece }
             };
             pieces = pieces.into_iter().enumerate().map(struck).collect();
         }
-        for piece in pieces {
+        // The number of the member that says so and how it runs, and how far out the set comes.
+        let (mut number, mut furthest) = (None, f64::NEG_INFINITY);
+        for (i, piece) in pieces.into_iter().enumerate() {
             drawn.lost = word.is_some() && !piece.found;
             let swapped = piece.swapped;
             let half = piece.text.half;
             let mut layout = dim_layout_sized(&piece.frame, piece.at, &sizes, half, piece.reach);
+            if let Some(outward) = outward {
+                let stands = text_box(layout.text, layout.text_dir, half);
+                furthest = stands.iter().chain(layout.lines.iter().flatten()).map(|p| p.dot(outward)).fold(furthest, f64::max);
+                number = number.or_else(|| (Some(i) == says).then_some((layout.text, layout.text_dir)));
+            }
             drawn.text(piece.text, layout.text, layout.text_dir);
             if matches!(dimension.kind, DimensionKind::Torus { .. }) && layout.extensions != 0 {
                 round_stroke = point_at_round(piece.frame, &mut layout, half, line_mm, &drawn);
@@ -591,6 +617,11 @@ pub(crate) fn laid_out(
                 drawn.line(if i < layout.extensions { LineRole::Extension } else { LineRole::Dimension }, line);
             }
             drawn.arrows(layout.arrows, swapped);
+        }
+        if let (Some(word), Some(outward), Some((number, dir))) = (word, outward, number) {
+            let half = Vec2::new(word.half.x, text_height_mm * 0.5);
+            let deep = (dir * half.x).dot(outward).abs() + (dir.perp() * half.y).dot(outward).abs();
+            drawn.word(word, number + outward * (furthest + SIZES.gap + deep - number.dot(outward)), dir);
         }
     }
     let crosses = match (word, beside) {
@@ -669,7 +700,7 @@ pub(crate) fn laid_out(
     Some(OnPaper { group, lost, fonts, why, pending, layout: laid })
 }
 
-/// Which of a lost dimension's `pieces` says so under its number: the one whose text stands furthest out
+/// Which of a lost dimension's `pieces` says so at its number: the one whose text stands furthest out
 /// the way the texts are lifted off their lines, so a baseline set's second line has nothing of the set
 /// to run over; of a chain's, side by side on one line, the longest. Never one still found.
 fn says_lost(pieces: &[Piece], sizes: &DimSizes) -> Option<usize> {

@@ -152,6 +152,11 @@ fn word_place(block: Aabb2, word: &Text, cap_mm: f64, lines: &[&Vec<Vec2>]) -> (
     if clear(under.1) || !clear(over.1) { under } else { over }
 }
 
+/// The box of the text that `on` was laid out with first: an annotation's own.
+pub(crate) fn text_block(on: &OnPaper) -> Option<Aabb2> {
+    on.layout.text_boxes.first().map(|&[min, _, max, _]| Aabb2 { min, max })
+}
+
 /// Where the cross of an annotation in `block` stands when the place of its lost end isn't known: at the
 /// left of it, as a lost dimension's with no last place does.
 pub(crate) fn beside(block: Aabb2) -> Vec2 {
@@ -187,6 +192,8 @@ pub(crate) struct Ends {
     pub(crate) lost: bool,
     /// Where each lost one was last seen, when that is known, with its place among the ends.
     pub(crate) last: Vec<(usize, Vec3)>,
+    /// The first lost one with no such place, among the ends.
+    pub(crate) unplaced: Option<usize>,
 }
 
 impl Ends {
@@ -204,7 +211,10 @@ impl Ends {
             } else if status.is_lost() {
                 read.lost = true;
                 let last = values.last_place(drawing, object, &name);
-                read.last.extend(last.as_ref().and_then(|last| points(last).next()).map(|point| (end, point)));
+                match last.as_ref().and_then(|last| points(last).next()) {
+                    Some(point) => read.last.push((end, point)),
+                    None => read.unplaced = read.unplaced.or(Some(end)),
+                }
                 read.places.push((name, Stands::Lost(last)));
             }
         }

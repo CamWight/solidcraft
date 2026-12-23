@@ -2,8 +2,8 @@ use std::f64::consts::TAU;
 
 use solidcraft_derive::json;
 use solidcraft_doc::drawing::symbol::Piece;
-use solidcraft_geom::Seg2Geom;
 use solidcraft_geom::paper::MAX_SIDE_MM;
+use solidcraft_geom::{Seg2Geom, Vec2Geom};
 
 use super::*;
 use crate::schema::tests::conforms;
