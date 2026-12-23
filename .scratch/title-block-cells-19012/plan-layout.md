@@ -177,6 +177,89 @@ The page lists every label that gets cut and in which languages. The app does th
 - **To measure before it's called done:** the time for the 741 words, cold and warm, on this PC; the limit is no frame over 16 ms. Finding fonts for Georgian, Hindi and others is likely the slow part, not the measuring.
 - **A missing font** (a computer with none for Georgian): that language is named as not checked, never as fine.
 
+### 5.9 Locking a cell's size
+Cam: "the ability to lock a cell so other cells can't change its size". Pictures 5 to 8 in `title-block-editor/layout-tab/`.
+
+**The symbol:** the kit's padlock badge, the one locked bodies have in the Browser. There is no "unlocked" padlock in the icon set, so one symbol is used and its strength says the state.
+
+| State | Look |
+|---|---|
+| At rest | 11 points, 22% strong |
+| Pointer on the cell | full dark |
+| Pointer on the symbol | 14 points, tip "Lock its size" or "Unlock its size" |
+| Pressed | 12.5 points, darker accent |
+| Locked | accent blue, always clear |
+
+The badge draws its bow at a fixed size today. One small kit change lets it follow the size it's given; at 14 points it stays the same.
+
+**What a lock does**
+- **Its size stays, its place may move.** Nothing done to other cells, the block's size, Cover row or Fit all languages changes its width or height. In a row that gives or gets room it slides along, and the unlocked cells give or take.
+- **Its own lines don't drag.** The pointer says so, the line turns red while pressed, and the text names the cell: "Finish is locked at 50 × 10 mm. Unlock it to move this line." A row's line belongs to every cell on it, so one locked cell holds its row's height.
+- **Width, Height and Cover row are off** for it, with the reason.
+- **Moving it:** along its row, or to a place that takes it at exactly its size. Swapping only with a cell of the same size. Else the drop is refused with the reason.
+- **Dropping one beside it:** the row's unlocked cells give the room. With none, it's refused as for no room. From the list onto a locked cell: refused, as it would put it out.
+- **Removing it** is allowed, and takes its lock off.
+- **Removing another cell when everything beside it is locked:** the unlocked cells of the row take the room and the locked ones slide. With the whole row locked, the place stays empty and is drawn hatched.
+- **The 0.5 mm a row gets on the thicker outline** (section 4): with a locked cell in that row, the step is refused with the reason.
+- The Text tab isn't touched by it. A lock is about size, not text.
+- Every sheet: locks hold only for the layout being edited. The other sheets get the finished layout.
+
+**Where it's kept**
+
+| Way | Cost | Result |
+|---|---|---|
+| **In the open app, per drawing (picked)** | About 15 lines | Stays when the window is closed and opened again. Gone when the drawing is closed |
+| In the file | A new top-level field like the one #22084 has for its words, a step in the drawing's format, clearing up when a sheet or cell goes, a parameter so commands can set it, templates, and opening tests with 0.69.2 and 0.70.0. About 150 to 200 lines and an engine build | Stays for good. Locking a cell then changes the drawing and asks to be saved |
+| In the block's definition | Nothing works: older releases refuse the whole sheet for an unknown key | Not possible |
+
+I agree with the dispatcher's pick: it's a help while arranging, not a property of the drawing. The file way can come later without undoing anything.
+
+- **Undo in the window** takes a lock back like any other step. Undo of the drawing under the window doesn't touch locks; a lock whose cell is gone goes too.
+- **Never printed:** it's drawn by the window over the picture. The sheet's scene never hears of it.
+
+**Where the symbol goes**
+- Top right, its middle 11 points in from both sides, so the line's 4 points stay free.
+- **Clash:** when the label's or the value's letters reach it, it goes to the first free one of: bottom right, top left, bottom left. This happens in English too: "Dimensions in" fills its cell, as pictures 5 to 8 show.
+- **Arabic and Hebrew:** labels start top right, so there it's bottom right first. Asked for each cell by where its letters are, not by the language, so a mixed block is right too.
+- **Too small:** where no corner has room outside the cell's middle half, there's no symbol on the cell. A locked one then gets a 2 point accent frame, and the toggle does the locking.
+- **The toggle** beside Width and Height does the same for every cell, with the keyboard too (Space or Enter).
+
+**Others:** spreadsheets lock sizes for a whole row, column or sheet, and mostly by protecting the sheet; one program has no such lock at all and people ask for it. A lock per cell, on the cell, wasn't found.
+
+### 5.10 The window's controls against the UI kit
+Read: `docs/ui-kit.md`, the gallery and the parts themselves, on main of 23 Dec.
+
+| Control | Now | Best kit part | |
+|---|---|---|---|
+| Window, title, OK, Cancel, Apply | `Window` | `Window` | Keep |
+| Text and Layout | `segmented` in pictures 1 to 3 | `PageSwitch`: pages of one window, read out as tabs. The Parameters window has it | **Change** |
+| Fit and 2x | `segmented` | `segmented` | Keep |
+| Width and Height | hand-drawn fields in pictures 1 to 3 | `number_pair_preserving`: one row, two values, with "mm" | **Change** |
+| Lock beside them | new | `painted_button` with the padlock badge, `SmallSelected` while on. `icon_toggle_at` wants an icon from the set, which has no padlock | New |
+| Lock on the cell | new | `bare_icon_button_at` is nearest (brightens, no box), but it's 22 points and wants an icon from the set | **Hand-made**, with the kit's badge |
+| Remove, Cover row, Move row | `button` | `button` with `Button::Enabled` for the ones that can be off | Keep |
+| Cells to add: heading | text | `section_heading` | **Change** |
+| Cells to add: list | hand-drawn in pictures 1 to 3 | `navigation_tile`: a tile that drags, with a + to add it, faded while dragged. Its + reads "Add … to the bar"; it needs its words passed in | **Change**, one small kit change |
+| Text under the picture | `Text::Note` | `Text::Note`; `status_line` in the warning tone for a refusal | **Change** |
+| Label warning | a symbol and text in picture 1 | `status_line`, warning tone. It wraps, so long lists of languages fit | **Change** |
+| Use on | `segmented` in a `row` | the same | Keep |
+| Edit title block (Sheet settings) | `button` | `button`, as Edit border margins above it | Keep |
+| The block's picture | drawn by the window | none: paper has no kit part. Colours come from the theme | **Hand-made** |
+| Cells of the picture | clicks worked out from the picture | none, but each cell should be its own named, pickable thing for screen readers. Today they hear nothing | **Change**, both tabs |
+| Bold, italic, underline and the other text tools | **hand-made** (`format_row::tool_with`) | `painted_button` with the same drawings: it brings the kit's hover, pressed, focus and off looks. The icon set has none of these icons, and `text_emphasis` has only bold and italic | **Change** |
+| Lines between the tools | hand-made | none in the kit for an upright line in a row | Hand-made, keep |
+| Frame round the tools | plain egui frame in theme colours | none that fits: the kit's cards have a heading | Hand-made, keep |
+| Text colour | `mixed_color_field` | the same | Keep |
+| Text height, line spacing | `ValueCombo` | the same | Keep |
+| Design Info search | `DesignInfo` | the same | Keep |
+| The text itself | plain egui text box with our styles | none: `token_text_area` has linked values but no styles | Hand-made, **with one fault:** every kit text box has a right-click menu with Cut, Copy, Paste and Select All, and this one hasn't. The kit keeps that menu to itself; let it take a styled box, for the Note window (#27222) too |
+| Logo, Use its own content, For the whole drawing | `button`, small | the same | Keep |
+| Notes, errors | `Text::Note`, `Text::Report` | the same | Keep |
+
+So: 7 parts change, 4 stay hand-made with a reason, 1 is new. Three small kit changes: the badge's size, the tile's words, the text box's menu. `painted_button` came to main after #19012's code was written; the draft has it since its merge with main.
+
+**Where it lands:** the Layout tab is made of these from the start. The Text tab's changes (tools, right-click menu, cells for screen readers) are one commit of their own in #19012. The Note window's format bar in #27222 has the same hand-made tools; it takes the same change, in that PR.
+
 ## 6. Speed
 - Pressing, following and drawing a drag uses only the draft: no command, no copy of the design, no redraw of the sheet. The sheet is drawn once, after OK.
 - The layout is worked out again only when the pointer reaches another 0.5 mm step. The furthest allowed step is found by halving, about 11 checks of at most 64 cells.
@@ -194,7 +277,7 @@ Open the window on a block → Layout → drag a line each way, to its stop, and
 
 ## 8. Common sense
 - Nobody loses typed text without it being named first and one Undo bringing it back.
-- What is seen while dragging is what prints: the picture is drawn by the sheet's own code.
+- What is seen while dragging is what prints: the picture is drawn by the sheet's own code. Only the locks lie on top of it.
 - Nothing changes until OK or Apply. A drawing whose block isn't touched stays the same to the byte.
 - Changes a default: no.
 
@@ -204,7 +287,7 @@ Open the window on a block → Layout → drag a line each way, to its stop, and
 - The PR text says that ISO 7200 calls some cells mandatory, and that the window doesn't stop anyone removing one.
 
 ## 10. Languages
-- About 35 new texts, in en-US, en-GB, ja, zh, ar, hi, de and the other locales by the usual lists.
+- About 42 new texts, in en-US, en-GB, ja, zh, ar, hi, de and the other locales by the usual lists.
 - In Arabic the window's rows and list are mirrored. **The block's picture is not:** paper keeps its left and right, so arrows and drags follow the screen.
 - Longest text at 100% and 150%: German "Every sheet" and the removed-with-text line, which wraps.
 - Cell names in the list are the labels in the drawing's language on #22084, the same words as on the paper.
@@ -224,14 +307,21 @@ Open the window on a block → Layout → drag a line each way, to its stop, and
 12. Sheet settings: the button opens the Layout tab; standard brings back the built-in block, and the cells that lose text are named.
 13. On #22084: a cell removed and put back changes its label with the drawing's language; the label check finds the three cut labels of the 160 x 45 layout and no others.
 
+14. **Lock:** over random steps every locked cell keeps its width and height to the last bit, wherever it goes. Undo in the window brings the lock back or takes it off.
+15. **Lock:** a drag of its line, a drop beside it with no unlocked cell in the row, a swap with another size, and Cover row each leave the block as it was and name the cell.
+16. **Lock:** the sheet's scene, PDF, SVG, DXF and the saved file are the same to the byte with and without locks.
+17. The symbol covers no letter: every cell of the built-in blocks in English, Finnish, Georgian, Arabic and Hebrew, at Fit and 2x.
+
 **Planted faults (4):** the quarter-of-the-cell rule taken out (2); each sheet's own logo not kept (6); text sent before the layout (5); the list not hiding a cell in the block (10).
 
 ## 12. Commits, each one compiling
 1. `ready_made` and the layout functions with their tests. This one doesn't depend on the look, so it's written first.
-2. The tab: picture, lines, moving, removing, the list, sizes, undo in the window; the button and the lost-text line in Sheet settings.
-3. Every sheet.
-4. Own cells and labels.
-5. On #22084, after its merge: the label check in all languages and Fit all languages.
+2. The lock in the layout functions: which cells may not change, and which one said no. No look in it.
+3. The tab: picture, lines, moving, removing, the list, sizes, undo in the window; the button and the lost-text line in Sheet settings.
+4. Every sheet.
+5. Own cells and labels.
+6. The Text tab's kit parts (5.10).
+7. On #22084, after its merge: the label check in all languages and Fit all languages.
 
 Then the app check on the shared app of #19012 and #27222, with section 7 as its list, and the 0.69.2 and 0.70.0 opening check.
 The build waits its turn: nothing here goes ahead of #36458, #18875 or #32741.
@@ -240,3 +330,6 @@ The build waits its turn: nothing here goes ahead of #36458, #18875 or #32741.
 The look needs Cam's yes to the pictures before any of it is coded. Two choices are in them, with what I'd pick:
 - **Own cells with a typed label:** yes; a shop's "Customer" or "Order number" has no other way in.
 - **Use on:** This sheet at first, Every sheet one click away.
+- **Locks** stay while the drawing is open, and aren't saved in the file.
+
+Pictures 1 to 4 are the first round. 5 to 8 have the lock and the kit's own parts; where they differ, 5 to 8 count.
