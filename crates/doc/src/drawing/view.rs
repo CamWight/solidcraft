@@ -55,7 +55,7 @@ use solidcraft_render::VisualStyle;
 use super::cutting_line::{CuttingLine, PARALLEL};
 use super::dimension::{DimensionKind, ModelEdge, TextPlace, check_edge};
 use super::fold::{Axonometry, auxiliary_basis, looking_basis, pictorial_basis};
-use super::gdt::Controls;
+use super::gdt::{AxisPick, Controls};
 use super::{Drawing, add_by_id, in_id_order, require};
 use crate::drawing_view::{
     Exploded, HiddenBodies, HiddenBody, MAX_JOINT_VALUES, MAX_OVERLAYS, MAX_POSE_JOINTS, MAX_POSE_VALUE, MAX_REFERENCE_SHOWN_PERCENT,
@@ -1035,9 +1035,9 @@ impl Drawing {
             balloon.at = to(balloon.at);
             balloon.tip = balloon.tip.map(&to);
         }
-        // A face's leader ends at a place on paper from the view's centre too.
+        // A face's leader, and an axis's picked by its wall, ends at a place on paper from the view's centre too.
         let move_end = |controls: &mut Controls| {
-            if let Controls::Face { end, .. } = controls {
+            if let Controls::Face { end, .. } | Controls::Axis(AxisPick::Face { end, .. }) = controls {
                 *end = to(*end);
             }
         };

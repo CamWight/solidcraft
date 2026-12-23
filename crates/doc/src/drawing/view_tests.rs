@@ -2081,7 +2081,7 @@ fn a_flipped_section_keeps_the_sections_and_auxiliary_views_made_from_it() {
 
 /// What is placed on a section stays on the same part of its picture when the section is flipped (#32740),
 /// which mirrors the picture: every dimension reads the same number from the same side of the model, its
-/// text where it was beside it, and a balloon, its tip and a frame's leader end go with what they point
+/// text where it was beside it, and a balloon, its tip and a frame with its leader's end go with what they point
 /// at, on a view turned on its sheet too, on a detail of the section and on a section cut from it. So do
 /// chain, baseline and ordinate sets, but for the signs of a level or upright ordinate set, which grow
 /// rightward or up on its view as before. On a slanted cut, whose picture isn't mirrored about an axis, a
@@ -2092,9 +2092,10 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
     use crate::drawing::balloon::Balloon;
     use crate::drawing::centre_mark::CentreMark;
     use crate::drawing::dimension::{Dimension, ModelFace, ModelPoint, SetKind, TextPlace};
-    use crate::drawing::gdt::{Controls, DatumFeature};
+    use crate::drawing::gdt::{AxisPick, Controls, DatumFeature, FeatureFrame};
     use crate::drawing::line_maths::LineCoords;
     use crate::drawing::measure::{self, LinearDirection, Reading};
+    use solidcraft_geom::gdt::{Characteristic, Zone, ZoneShape};
     let mut seed = 32740u64;
     let mut next = |size: f64| {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -2193,6 +2194,15 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
             (view, balloon, datum, mark)
         });
         let [(_, balloon, ..), ..] = placed;
+        // A position frame on each view, on a hole's axis picked by its wall (#35507).
+        let on_axis = placed.map(|(view, ..)| {
+            let id = d.allocate_id(&mut id_source).unwrap();
+            let controls = Controls::Axis(AxisPick::Face { face: face.clone(), end: place() });
+            let zone = Zone { value_mm: 0.05, shape: ZoneShape::Diameter, material: None, projected_height_mm: None };
+            let characteristic = Characteristic::Position;
+            d.feature_frames.add([Arc::new(FeatureFrame { id, view, controls, at: place(), characteristic, zone, datums: Vec::new() })]);
+            (view, id)
+        });
         // What each says about the model: numbers, then places and directions in the design's frame.
         let said = |d: &Drawing| -> (Vec<f64>, Vec<Vec3>) {
             let (mut numbers, mut places) = (Vec::new(), Vec::new());
@@ -2218,6 +2228,12 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
                 let (balloon, datum) = (d.balloons.by_id(balloon).unwrap(), d.datum_features.by_id(datum).unwrap());
                 let Controls::Face { end, .. } = datum.controls else { panic!("on a face") };
                 places.extend([balloon.at, balloon.tip.unwrap(), datum.at, end].map(|at| drawn.dir_to_world(at.into())));
+            }
+            for (view, frame) in on_axis {
+                let drawn = d.resolve_view(view).unwrap().drawn();
+                let frame = d.feature_frames.by_id(frame).unwrap();
+                let Controls::Axis(AxisPick::Face { end, .. }) = frame.controls else { panic!("on an axis") };
+                places.extend([frame.at, end].map(|at| drawn.dir_to_world(at.into())));
             }
             (numbers, places)
         };
