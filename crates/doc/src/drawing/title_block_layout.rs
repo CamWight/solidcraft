@@ -286,6 +286,25 @@ pub fn grab(block: &TitleBlock, at: Vec2, point_mm: f64) -> Option<Grab> {
     nearest.map(|(_, line)| Grab::Line(line)).or_else(cell)
 }
 
+/// The locked cell that keeps `line` of `block` where it is, if one does.
+pub fn holds<'a>(block: &'a TitleBlock, locked: &Locks, line: &Line) -> Option<&'a Cell> {
+    block.cells.iter().find(|cell| line.touches(cell.rect_mm) && locked.contains(&cell.name))
+}
+
+/// The cell next to `name` across the paper (`across`) or up and down it, on the right or above when `forward`
+/// says so: the one nearest it, and of those the one that shares the most of its side.
+pub fn neighbour<'a>(block: &'a TitleBlock, name: &str, across: bool, forward: bool) -> Option<&'a Cell> {
+    let own = named(block, name)?.rect_mm;
+    let (axis, other) = if across { (X, Y) } else { (Y, X) };
+    let away = |rect: Rect| if forward { rect[axis] - own[axis + 2] } else { own[axis] - rect[axis + 2] };
+    let shared = |rect: Rect| rect[other + 2].min(own[other + 2]) - rect[other].max(own[other]);
+    let beside = block.cells.iter().filter(|cell| cell.name != name && facing(cell.rect_mm, own, axis) && away(cell.rect_mm) > -SAME_MM);
+    beside.min_by(|a, b| {
+        let (near, far) = (away(a.rect_mm), away(b.rect_mm));
+        if same(near, far) { shared(b.rect_mm).total_cmp(&shared(a.rect_mm)) } else { near.total_cmp(&far) }
+    })
+}
+
 /// The block with a line moved.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moved {
@@ -302,7 +321,7 @@ pub struct Moved {
 /// step, and no farther than its cells take: not at all when one of them is locked, which `stopped_by` then
 /// names. The block's own edge goes no farther than `room`, what its sheet's border has for the block.
 pub fn move_line(block: &TitleBlock, locked: &Locks, line: &Line, to: f64, catch_mm: f64, room: Vec2) -> Moved {
-    if let Some(cell) = block.cells.iter().find(|cell| line.touches(cell.rect_mm) && locked.contains(&cell.name)) {
+    if let Some(cell) = holds(block, locked, line) {
         return Moved { block: block.clone(), at: line.at, in_line: false, stopped_by: Some(cell.name.clone()) };
     }
     let axis = line.axis();

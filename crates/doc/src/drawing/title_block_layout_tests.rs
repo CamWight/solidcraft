@@ -392,6 +392,20 @@ fn an_empty_place_of_a_template_is_found_and_filled_and_stops_a_line() {
     assert!(same(empty_mm2(&with), 0.0));
 }
 
+/// The arrows go to the cell that shares the most of a side, over an empty place too, and nowhere off the block.
+#[test]
+fn a_cells_neighbours_are_the_ones_beside_most_of_it() {
+    let mut block = default_block();
+    let next = |block: &TitleBlock, name: &str, across, forward| neighbour(block, name, across, forward).map(|cell| cell.name.clone());
+    assert_eq!(next(&block, "finish", true, false).as_deref(), Some("material"));
+    assert_eq!(next(&block, "finish", true, true).as_deref(), Some("mass"));
+    // Finish is over Approved by for 38 mm and Date of issue for 32.
+    assert_eq!(next(&block, "finish", false, false).as_deref(), Some("approved_by"));
+    assert_eq!((next(&block, "title", true, false), next(&block, "title", false, false)), (None, None));
+    block.cells.retain(|cell| cell.name != "finish");
+    assert_eq!(next(&block, "material", true, true).as_deref(), Some("mass"));
+}
+
 /// The cells `names` locked.
 fn locks(names: &[&str]) -> Locks {
     names.iter().map(|name| (*name).to_owned()).collect()

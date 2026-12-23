@@ -8,25 +8,28 @@
 //!   line under its text names the property and offers to change it for the whole drawing instead.
 //! - **A cell's own content** comes back with one button: nothing is then saved for it.
 //! - **A cell can show a logo** in place of its text ([`logo`]).
+//! - **Its second tab, Layout**, moves, resizes, takes out and puts in the block's cells ([`layout`]).
 //!
-//! OK and Apply run `drawing.properties.set`, `drawing.title_block.logo` and `drawing.sheet.set` for what was
-//! edited, in one undo step; Cancel, the close button and Esc change nothing. The drawing is read when the
+//! OK and Apply run `drawing.sheet.set` for the layout, `drawing.properties.set`, `drawing.title_block.logo`
+//! and `drawing.sheet.set` for what was edited, in one undo step; Cancel, the close button and Esc change nothing. The drawing is read when the
 //! window opens, after Apply and when it changes under the window (an undo): a cell not edited then shows it
 //! as it now is.
 
 use serde_json::{Map, Value, json};
 use solidcraft_engine::Session;
 use solidcraft_engine::doc::bom::Tree;
-use solidcraft_engine::doc::drawing::Drawing;
+use solidcraft_engine::doc::drawing::{Drawing, Sheet};
 use solidcraft_engine::doc::drawing::cell_content::Typed;
 use solidcraft_engine::doc::drawing::design_info::{InfoGroup, parse_field_token};
 use solidcraft_engine::doc::drawing::fields::ParamGroup;
 use solidcraft_engine::doc::drawing::rich_content::RichContent;
+use solidcraft_engine::doc::drawing::title_block_layout::Locks;
 use solidcraft_engine::doc::ids::encode;
 use solidcraft_engine::doc::metadata::{Owner, keys};
 use solidcraft_engine::drawing_scene::{title_block_picture, with_logos};
 use solidcraft_engine::geom::Aabb2;
 use solidcraft_engine::geom::cell::{Content, HAlign, Part, Source, Warning};
+use solidcraft_engine::geom::paper::Item;
 use solidcraft_engine::geom::title_block::{self, CellKind};
 use solidcraft_engine::sketch::{LineBreaks, Paragraph, Rgb, Rich, Run, TextAlign};
 use solidcraft_engine::title_block_text::{self, CellText, Note};
@@ -37,7 +40,10 @@ use super::note_format::{self, Styled};
 use crate::drawing_sheet_page::{Marks, OnScreen};
 use crate::{SolveApp, ui_kit};
 
+mod layout;
 mod logo;
+
+pub(crate) use layout::KeptLocks;
 
 /// How a linked value's name shows in the picture.
 const LINKED: Rgb = Rgb([0x0b, 0x7a, 0x3b]);
@@ -114,9 +120,14 @@ struct Picture {
     marks: Marks,
     outline: Aabb2,
     cells: Vec<(String, Aabb2)>,
+    /// Where its letters are, line by line: nothing of the window's own is put on them.
+    letters: Vec<Aabb2>,
     /// What each cell's text says of itself once printed.
     notes: Vec<(String, Note)>,
 }
+
+/// What the picture was asked for: the cells' contents, the layout's changes, and for which tab.
+type Asked = (Vec<RichContent>, u64, bool);
 
 /// The open window: its sheet, what it edits, and where it opened. Every app window draws the
 /// drawing's cards, so like the Add Sheet card it paints only in the one it opened in.
@@ -125,7 +136,15 @@ pub(crate) struct Draft {
     drawing: u64,
     sheet: u64,
     window: solidcraft_views::WindowId,
+    /// The Layout tab is in front.
+    arranging: bool,
+    layout: layout::Layout,
+    /// The layout's changes `cells` and `kept` were last sorted by.
+    sorted: u64,
+    /// The text cells of the block, in its order.
     cells: Vec<Cell>,
+    /// The text cells taken out of it here, with what was typed in them.
+    kept: Vec<Cell>,
     /// The cell whose text is under the picture.
     picked: usize,
     /// Its text box takes the keyboard on the next frame.
@@ -136,7 +155,7 @@ pub(crate) struct Draft {
     picture: Option<Picture>,
     /// The contents the picture was last asked for: nothing while it is to be drawn again whatever they are
     /// (a logo chosen or removed, a text waiting for its font).
-    asked: Option<Vec<RichContent>>,
+    asked: Option<Asked>,
     pixels: logo::Pixels,
     /// The picked cell's logo is to be asked for, once this frame's window is drawn.
     choosing: bool,
@@ -275,6 +294,64 @@ impl Cell {
     }
 }
 
+/// The block's cell `cell` of sheet `record` as the window edits it, `shown` being what each cell shows: none
+/// for the projection symbol.
+fn read_cell(record: &Sheet, cell: &title_block::Cell, shown: &[CellText]) -> Option<Cell> {
+    let CellKind::Text(text) = &cell.kind else { return None };
+    let shown = shown.iter().find(|shown| shown.name == cell.name)?.clone();
+    let own = RichContent::plain(&text.content);
+    let read = match record.typed(&cell.name) {
+        Some(Typed::Text(typed)) => RichContent::plain(&Content(vec![Part::Text(typed.to_owned())])),
+        Some(Typed::Content(typed)) => typed.clone(),
+        None => own.clone(),
+    };
+    let align = match text.align {
+        HAlign::Left => TextAlign::Left,
+        HAlign::Centre => TextAlign::Center,
+        HAlign::Right => TextAlign::Right,
+    };
+    let property = match text.content.0.as_slice() {
+        [Part::Field { source: Source::Drawing, key, .. }] => property(key).and_then(property_label),
+        _ => None,
+    };
+    Some(Cell {
+        name: cell.name.clone(),
+        label: cell.label.as_ref().map_or_else(|| cell.name.clone(), |label| label.text.clone()),
+        styled: Styled::of(read.rich().clone()),
+        breaks: record.line_breaks(&cell.name),
+        logo: logo::Logo::read(text.image.is_some()),
+        own,
+        read,
+        shown,
+        text: (text.cap_mm, align),
+        sources: sources(&text.content),
+        property,
+    })
+}
+
+/// `drawing` with `block` on its sheet `sheet`, typed text and all: the drawing as the layout has it.
+fn arranged(drawing: &Drawing, sheet: u64, block: &title_block::TitleBlock) -> Drawing {
+    let mut drawing = drawing.clone();
+    if let Some(record) = drawing.sheets.iter_mut().find(|record| record.id == sheet) {
+        std::sync::Arc::make_mut(record).title_block = Some(block.clone());
+    }
+    drawing
+}
+
+/// Where the letters of `scene` are: each run's box, from below its descenders to its capitals' tops.
+fn letters(scene: &solidcraft_engine::geom::paper::Scene) -> Vec<Aabb2> {
+    /// A capital's height in font units, and how far below the line and above it letters reach of that.
+    const CAP_UNITS: f64 = 1409.0;
+    const REACH: [f64; 2] = [0.3, 1.3];
+    let runs = scene.groups.iter().flat_map(|group| &group.items).filter_map(|item| if let Item::Text(run) = item { Some(run) } else { None });
+    let of = |run: &solidcraft_engine::geom::paper::text::TextRun| {
+        let cap = run.scale * CAP_UNITS;
+        let end = run.glyphs.iter().map(|glyph| glyph.x + glyph.advance).fold(0.0, f64::max);
+        Aabb2 { min: run.origin - Vec2::new(0.0, cap * REACH[0]), max: run.origin + Vec2::new(end, cap * REACH[1]) }
+    };
+    runs.map(of).collect()
+}
+
 impl Draft {
     /// The window's cells for sheet `sheet` of the open drawing, as it is now: none without the sheet or
     /// its title block.
@@ -290,42 +367,9 @@ impl Draft {
         let logos = block.cells.iter().filter(has_logo).map(|cell| (cell.name.as_str(), None));
         let texts = with_logos(&drawing, sheet, logos).ok()?;
         let shown = title_block_text::shown(&app.session, &mut tree, &texts, at);
-        let cells: Vec<Cell> = block
-            .cells
-            .iter()
-            .filter_map(|cell| {
-                let CellKind::Text(text) = &cell.kind else { return None };
-                let shown = shown.iter().find(|shown| shown.name == cell.name)?.clone();
-                let own = RichContent::plain(&text.content);
-                let read = match record.typed(&cell.name) {
-                    Some(Typed::Text(typed)) => RichContent::plain(&Content(vec![Part::Text(typed.to_owned())])),
-                    Some(Typed::Content(typed)) => typed.clone(),
-                    None => own.clone(),
-                };
-                let align = match text.align {
-                    HAlign::Left => TextAlign::Left,
-                    HAlign::Centre => TextAlign::Center,
-                    HAlign::Right => TextAlign::Right,
-                };
-                let property = match text.content.0.as_slice() {
-                    [Part::Field { source: Source::Drawing, key, .. }] => property(key).and_then(property_label),
-                    _ => None,
-                };
-                Some(Cell {
-                    name: cell.name.clone(),
-                    label: cell.label.as_ref().map_or_else(|| cell.name.clone(), |label| label.text.clone()),
-                    styled: Styled::of(read.rich().clone()),
-                    breaks: record.line_breaks(&cell.name),
-                    logo: logo::Logo::read(text.image.is_some()),
-                    own,
-                    read,
-                    shown,
-                    text: (text.cap_mm, align),
-                    sources: sources(&text.content),
-                    property,
-                })
-            })
-            .collect();
+        let cells: Vec<Cell> = block.cells.iter().filter_map(|cell| read_cell(record, cell, &shown)).collect();
+        let resolved = drawing.resolved_sheet(record).ok()?;
+        let layout = layout::Layout::read(&drawing, &resolved, app.drawing_workspace.title_block_locks.get(&(app.session.uid, drawing.id, sheet)))?;
         let info = title_block_text::design_info(&app.session, &mut tree, &drawing, at)
             .into_iter()
             .filter_map(|row| {
@@ -339,7 +383,11 @@ impl Draft {
             drawing: drawing.id,
             sheet,
             window: app.view_windows.current_window(),
+            arranging: false,
+            sorted: layout.changes,
+            layout,
             cells,
+            kept: Vec::new(),
             picked: 0,
             focus: true,
             info,
@@ -358,6 +406,9 @@ impl Draft {
     fn reread(self, app: &mut SolveApp) -> Option<Draft> {
         let mut fresh = Draft::read(app, self.sheet)?;
         let picked = self.cells.get(self.picked).map(|cell| cell.name.clone());
+        fresh.layout = self.layout.follow(fresh.layout);
+        // A cell taken out here is in no block to read again: it waits as it is.
+        let gone: Vec<Cell> = self.kept.into_iter().filter(|cell| !fresh.cells.iter().any(|read| read.name == cell.name)).collect();
         for edited in self.cells {
             let Some(cell) = fresh.cells.iter_mut().find(|cell| cell.name == edited.name) else { continue };
             // One that reads as it did keeps its box too: its caret, and what an undo in it gives back.
@@ -368,8 +419,52 @@ impl Draft {
         }
         fresh.pick(picked.as_deref());
         (fresh.window, fresh.error, fresh.whole, fresh.focus) = (self.window, self.error, self.whole, self.focus);
-        (fresh.pixels, fresh.choosing) = (self.pixels, self.choosing);
+        (fresh.pixels, fresh.choosing, fresh.arranging) = (self.pixels, self.choosing, self.arranging);
+        fresh.kept = gone;
+        fresh.sort(app);
         Some(fresh)
+    }
+
+    /// Its cells sorted by the layout: the block's in its order, the ones taken out waiting with their text, and
+    /// one put in that the window hasn't had read from the drawing as the layout has it.
+    fn sort(&mut self, app: &SolveApp) {
+        let Some(drawing) = app.session.doc.drawing(self.drawing) else { return };
+        let picked = self.cells.get(self.picked).map(|cell| cell.name.clone());
+        let mut all: Vec<Cell> = std::mem::take(&mut self.cells).into_iter().chain(std::mem::take(&mut self.kept)).collect();
+        let block = &self.layout.now;
+        let is_new = |cell: &title_block::Cell| matches!(cell.kind, CellKind::Text(_)) && !all.iter().any(|known| known.name == cell.name);
+        if block.cells.iter().any(is_new) {
+            let arranged = arranged(drawing, self.sheet, block);
+            if let Some(at) = arranged.sheets.iter().position(|record| record.id == self.sheet) {
+                let state = app.session.model.state();
+                let mut tree = Tree::new(&app.session.doc, &state);
+                let shown = title_block_text::shown(&app.session, &mut tree, &arranged, at);
+                let new: Vec<Cell> = block.cells.iter().filter(|cell| is_new(cell)).filter_map(|cell| read_cell(&arranged.sheets[at], cell, &shown)).collect();
+                all.extend(new);
+            }
+        }
+        for cell in &block.cells {
+            if let Some(at) = all.iter().position(|known| known.name == cell.name) {
+                self.cells.push(all.remove(at));
+            }
+        }
+        self.kept = all;
+        self.picked = self.cells.iter().position(|cell| Some(&cell.name) == picked.as_ref()).unwrap_or(0);
+        self.sorted = self.layout.changes;
+    }
+
+    /// Goes to the other tab, on the cell picked in this one.
+    fn turn(&mut self, app: &SolveApp, arranging: bool) {
+        if arranging {
+            let picked = self.cells.get(self.picked).map(|cell| cell.name.clone());
+            self.layout.pick(picked.as_deref());
+        } else {
+            self.layout.end_drag();
+            self.sort(app);
+            let picked = self.layout.picked().map(str::to_owned);
+            self.pick(picked.as_deref());
+        }
+        self.arranging = arranging;
     }
 
     /// Picks the cell named `name`, else the first.
@@ -395,11 +490,11 @@ impl Draft {
         drawing.sheets.iter().any(|sheet| sheet.id == self.sheet && sheet.title_block.is_some())
     }
 
-    /// The commands that make the drawing what the window says: the properties set for the whole
-    /// drawing, the logos chosen and removed, then the cells edited, each its text, its styled content, or
+    /// The commands that make the drawing what the window says: the layout, as text and logos need their cells
+    /// to be there; the properties set for the whole drawing, the logos chosen and removed, then the cells edited, each its text, its styled content, or
     /// null for the block's own content. A cell not edited sends nothing. None when nothing changed.
     fn steps(&self, drawing: &Drawing) -> Vec<(&'static str, Value)> {
-        let mut steps = Vec::new();
+        let mut steps = self.layout_steps(drawing);
         let whole = self.whole.iter().filter(|(key, value)| value != drawing.properties.text(key).unwrap_or_default());
         let values: Map<String, Value> = whole.map(|(key, value)| ((*key).to_owned(), json!(value))).collect();
         if !values.is_empty() {
@@ -423,14 +518,21 @@ impl Draft {
     /// The block's picture for what the cells say now, drawn again only when one changes or while a text
     /// waits for its font.
     fn draw(&mut self, app: &SolveApp, drawing: &Drawing, ctx: &egui::Context) {
-        let of: Vec<RichContent> = self.cells.iter().map(Cell::content).collect();
+        let of: Asked = (self.cells.iter().map(Cell::content).collect(), self.layout.changes, self.arranging);
         if self.asked.as_ref() == Some(&of) {
             return;
         }
-        let texts = || self.cells.iter().zip(&of).filter(|(cell, _)| !cell.logo.shows());
-        let cells: Vec<CellText> = texts().map(|(cell, content)| named(cell, content)).collect();
+        let block = if self.arranging { self.layout.shown() } else { &self.layout.now };
+        let there = |cell: &Cell| block.cells.iter().any(|known| known.name == cell.name);
+        // Only a layout that changed needs a drawing of its own.
+        let arranged = (*block != self.layout.read).then(|| arranged(drawing, self.sheet, block));
+        let drawing = arranged.as_ref().unwrap_or(drawing);
+        let texts = || self.cells.iter().zip(&of.0).filter(|(cell, _)| there(cell) && !cell.logo.shows());
         let prints: Vec<CellText> = texts().map(|(cell, _)| printed(cell, &self.info)).collect();
-        let logos: Vec<_> = self.cells.iter().filter_map(|cell| Some((cell.name.as_str(), cell.logo.file()?))).collect();
+        // The Layout tab shows what prints: a linked value's name is longer than its value.
+        let cells: Vec<CellText> = if self.arranging { prints.clone() } else { texts().map(|(cell, content)| named(cell, content)).collect() };
+        let logos: Vec<_> =
+            self.cells.iter().filter(|cell| there(cell)).filter_map(|cell| Some((cell.name.as_str(), cell.logo.file()?))).collect();
         let drawn = if logos.is_empty() {
             title_block_picture(&app.session, drawing, self.sheet, &cells, &prints)
         } else {
@@ -445,7 +547,8 @@ impl Draft {
                 }
                 let marks = Marks::of(&drawn.scene, 0, super::note::PREVIEW_TOLERANCE_MM);
                 self.pixels.show(drawn.logos);
-                self.picture = Some(Picture { marks, outline: drawn.outline, cells: drawn.cells, notes: drawn.notes });
+                let letters = letters(&drawn.scene);
+                self.picture = Some(Picture { marks, outline: drawn.outline, cells: drawn.cells, letters, notes: drawn.notes });
             }
             Ok(None) => self.picture = None,
             // A text the paper can't take: the last picture stays, and OK says why.
@@ -478,11 +581,31 @@ pub(crate) fn open(app: &mut SolveApp, sheet: u64, cell: Option<&str>) -> bool {
     if !has_block || !super::prepare_editor_with(app, "drawing.sheet.set", &entry) {
         return false;
     }
+    // The locks of a drawing that isn't open any more go.
+    app.drawing_workspace.title_block_locks.retain(|(document, drawing, _), _| (*document, Some(*drawing)) == shown);
     let Some(mut draft) = Draft::read(app, sheet) else { return false };
     draft.pick(cell);
     super::close_panel(app);
     app.drawing_workspace.title_block = Some(draft);
     true
+}
+
+/// [`open`] on the Layout tab.
+pub(crate) fn open_layout(app: &mut SolveApp, sheet: u64) -> bool {
+    if !open(app, sheet, None) {
+        return false;
+    }
+    if let Some(mut draft) = app.drawing_workspace.title_block.take() {
+        draft.turn(app, true);
+        app.drawing_workspace.title_block = Some(draft);
+    }
+    true
+}
+
+/// Whether the window is open here on its Layout tab: Ctrl+Z and Ctrl+Y step through the layout then, not
+/// through the design under it.
+pub(crate) fn arranging(app: &SolveApp) -> bool {
+    editing(app) && app.drawing_workspace.title_block.as_ref().is_some_and(|draft| draft.arranging)
 }
 
 /// Whether `state`, `session`'s Drawing workspace, has the window with edits in it that OK would save: text
@@ -621,21 +744,34 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         let Some(now) = app.session.doc.drawing(draft.drawing).cloned() else { return };
         drawing = now;
     }
+    // Esc ends a drag, and only that: the window stays.
+    if draft.layout.dragging() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        draft.layout.end_drag();
+    }
+    if draft.sorted != draft.layout.changes && !draft.layout.dragging() {
+        draft.sort(app);
+    }
     draft.draw(app, &drawing, ctx);
     draft.pixels.tick(ctx);
     let can_choose = logo::can_choose(app);
-    let changed = !draft.steps(&drawing).is_empty();
+    let fits = draft.layout_fits(&drawing);
+    let changed = fits && !draft.steps(&drawing).is_empty();
+    let mut arranging = draft.arranging;
     let (closed, action) =
         ui_kit::Window::new(egui::Id::unique(("sc_drawing_title_block", draft.sheet)), "drawing_edit_table", tr!("ui.drawing_title_block.title"))
             .fields()
             .cards(CARDS)
             .actions(tr!("ui.heading_ok"), tr!("ui.cancel"), Some(tr!("ui.apply")))
             .apply_enabled(changed)
-            .show(ctx, true, |ui| body(ui, &mut draft, can_choose));
+            .show(ctx, fits, |ui| body(ui, &mut draft, &drawing, &mut arranging, can_choose));
     if closed || action == ui_kit::Action::Cancel {
         // Its Esc is taken: nothing behind the window acts on it too.
         ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         return;
+    }
+    keep_locks(app, &draft);
+    if arranging != draft.arranging {
+        draft.turn(app, arranging);
     }
     if matches!(action, ui_kit::Action::Ok | ui_kit::Action::Apply) {
         match app.run_as_one(&draft.steps(&drawing)) {
@@ -646,6 +782,8 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 if let Some(mut fresh) = Draft::read(app, draft.sheet) {
                     fresh.pick(picked.as_deref());
                     fresh.pixels = std::mem::take(&mut draft.pixels);
+                    fresh.arranging = draft.arranging;
+                    fresh.layout.go_on(&draft.layout);
                     draft = fresh;
                 }
             }
@@ -659,8 +797,38 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     }
 }
 
+/// The locks of the window's sheet, kept for the next time it opens.
+fn keep_locks(app: &mut SolveApp, draft: &Draft) {
+    let of = (draft.document, draft.drawing, draft.sheet);
+    let locks: &Locks = draft.layout.locks();
+    if locks.is_empty() {
+        app.drawing_workspace.title_block_locks.remove(&of);
+    } else if app.drawing_workspace.title_block_locks.get(&of) != Some(locks) {
+        app.drawing_workspace.title_block_locks.insert(of, locks.clone());
+    }
+}
+
+/// The two tabs, and the one in front.
+fn body(ui: &mut egui::Ui, draft: &mut Draft, drawing: &Drawing, arranging: &mut bool, can_choose: bool) {
+    ui.horizontal(|ui| {
+        let labels = [tr!("ui.drawing_title_layout.text_tab"), tr!("ui.drawing_title_layout.layout_tab")];
+        let mut page = usize::from(*arranging);
+        let targets = ["drawing:title_block:tab:text", "drawing:title_block:tab:layout"];
+        ui_kit::PageSwitch::new("drawing_title_block_pages", &labels).targets(&targets).show(ui, &mut page);
+        *arranging = page == 1;
+        if draft.arranging {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| draft.layout.zoom(ui));
+        }
+    });
+    if draft.arranging {
+        draft.show_layout(ui, drawing);
+    } else {
+        text_tab(ui, draft, can_choose);
+    }
+}
+
 /// The picture, then the picked cell: its text with the text tools, or its logo.
-fn body(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) {
+fn text_tab(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) {
     // Tab and Shift+Tab go to the next cell and the one before, but not from another box being typed in (the
     // size, Design Info's search). Shift+Tab is asked first: the plain key is found in it too.
     let ours = draft.cells.get(draft.picked).map(|cell| text_id(ui, cell));

@@ -3748,6 +3748,14 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         if drawing && k == Key::Tab && mods.is_none() && crate::drawing_workspace::dimension::cycle_pick(app) {
             continue;
         }
+        // The Title Block window's Layout tab has these keys for the cells it arranges.
+        if drawing
+            && (matches!(k, Key::Delete | Key::Backspace | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown)
+                || (mods.command && matches!(k, Key::Z | Key::Y)))
+            && crate::drawing_workspace::title_block::arranging(app)
+        {
+            continue;
+        }
         // Delete and Backspace hide the automatic centre mark a click picked (#32487), else delete the
         // selection through the model's own path.
         if drawing && matches!(k, Key::Delete | Key::Backspace) && !mods.command && !mods.alt && crate::drawing_workspace::hide_picked_auto_mark(app)

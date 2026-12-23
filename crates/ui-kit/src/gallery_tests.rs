@@ -283,6 +283,7 @@ pub const ELEMENTS: &[Element] = &[
                 text(ui, "Action · Runs once and never stays lit.", Text::Hint("gallery_navigation_action"));
             });
             navigation_tile(ui, "grid", "Grid", "style", false);
+            grip_tile(ui, "scale", "Scale", "from the sheet", false);
             row(ui, "Position", |ui| {
                 segmented(ui, &mut state.selected, &["Left", "Center", "Right"], Default::default());
             });

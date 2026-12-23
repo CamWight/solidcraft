@@ -1642,9 +1642,24 @@ fn change_sheet(app: &mut SolveApp, sheet: u64, key: &str, value: Value) {
 
 pub(super) fn set_sheet(app: &mut SolveApp, sheet: u64, mut params: Value) -> bool {
     params["sheet"] = json!(ids::encode(sheet));
+    // What its block calls each cell, for a reply that names cells the next block hasn't got.
+    let record = app.session.drawing("drawing.inspect").ok().and_then(|drawing| drawing.sheets.iter().find(|record| record.id == sheet));
+    let cells = record.and_then(|record| record.title_block.as_ref()).map(|block| block.cells.clone()).unwrap_or_default();
     match app.run("drawing.sheet.set", params) {
         Ok(reply) => {
             note_outside(app, sheet, &reply);
+            // Another title block takes the text typed in the cells it hasn't got.
+            let called = |name: &str| cells.iter().find(|cell| cell.name == name)?.label.as_ref().map(|label| label.text.clone());
+            let lost: Vec<String> = reply["lost"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|name| called(name).unwrap_or_else(|| name.to_owned()))
+                .collect();
+            if !lost.is_empty() {
+                app.set_localized_status(tr!("ui.drawing_title_layout.lost_undo", cells = &lost.join(", ")), false);
+            }
             true
         }
         Err(error) => {
@@ -1998,6 +2013,12 @@ fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u6
     });
     if let Some(value) = replacement {
         change_sheet(app, sheet.id, "title_block", value);
+    }
+    let edit = ui_kit::button(ui, tr!("ui.drawing_title_layout.edit_block"), Button::Enabled(sheet.title_block.is_some()));
+    crate::scenario::publish_target("drawing:title_block:edit_block", edit.rect);
+    let edit = edit.on_disabled_hover_text(tr!("ui.drawing_title_layout.no_block"));
+    if edit.clicked() {
+        super::title_block::open_layout(app, sheet.id);
     }
     let template = tr!("ui.drawing_panel.template");
     ui.add_enabled_ui(false, |ui| choice(ui, template, 0, &[none]));

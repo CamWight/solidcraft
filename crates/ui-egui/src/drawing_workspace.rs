@@ -105,6 +105,8 @@ pub struct State {
     add_sheet: Option<panels::AddSheet>,
     /// The Title Block window, while it is open.
     title_block: Option<title_block::Draft>,
+    /// The cells whose size the Title Block window keeps, while the drawing is open.
+    title_block_locks: title_block::KeptLocks,
     drawing_settings: Option<drawing_settings::Settings>,
     apply_template: Option<templates::ApplyTemplate>,
     rename_sheet: Option<u64>,
