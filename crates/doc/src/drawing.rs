@@ -1434,6 +1434,9 @@ pub(crate) fn serialize_inline<S: serde::Serializer>(drawings: &[Arc<Drawing>], 
         if drawing.newer_file.is_some() {
             drawing.validate().map_err(S::Error::custom)?;
             seq.serialize_element(&drawing.saved_record().map_err(S::Error::custom)?)?;
+        } else if cell_content::any(drawing) {
+            // Beside the sheets here too, where a release from before styled cells leaves them be.
+            seq.serialize_element(&drawing.saved_record().map_err(S::Error::custom)?)?;
         } else {
             seq.serialize_element(drawing)?;
         }

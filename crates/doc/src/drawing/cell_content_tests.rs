@@ -94,6 +94,19 @@ fn styled_cells_save_beside_the_sheets_and_read_back() {
     assert!(!drawing(&[]).to_json().unwrap().contains("title_block_overrides"));
 }
 
+/// A plain JSON design keeps its drawings' styled cells and their breaks beside the sheets too, where a
+/// release from before them leaves them be, and reads them back.
+#[test]
+fn a_plain_json_design_keeps_styled_cells_beside_the_sheets() {
+    let d = drawing(&[("material", bold()), ("title", plain(JAPANESE))]);
+    let mut design = crate::Document::new("Bracket");
+    design.drawings = vec![Arc::new(d.clone())];
+    let saved: Value = serde_json::from_str(&design.to_json()).unwrap();
+    let inline = &saved["drawings"][0];
+    assert!([FIELD, BREAKS].iter().all(|field| inline["sheets"][0].get(field).is_none() && inline[field].is_array()), "{inline}");
+    assert_eq!(Drawing::from_json(&inline.to_string()).unwrap(), d);
+}
+
 /// What an older release leaves behind reads: text it typed over a styled cell wins, and a styled cell
 /// on a sheet it removed, or in a cell its block no longer has, is left out.
 #[test]

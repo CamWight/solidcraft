@@ -166,6 +166,11 @@ pub(super) struct SavedBreaks {
     text: String,
 }
 
+/// Whether a sheet of `drawing` has something [`set_aside`] moves.
+pub(super) fn any(drawing: &Drawing) -> bool {
+    drawing.sheets.iter().any(|sheet| !sheet.title_block_content.is_empty() || !sheet.title_block_breaks.is_empty())
+}
+
 /// Moves the styled cells of a drawing's record out of its sheets, to [`FIELD`] at its top, and which
 /// cells' plain text breaks inside Japanese and Chinese text to [`BREAKS`].
 pub(super) fn set_aside(record: &mut Value) {
