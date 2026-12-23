@@ -8966,11 +8966,11 @@ fn a_drawn_sheets_dimension_follows_a_changed_field() {
     run(&mut s, "drawing.properties.set", json!({"key": "part_number", "value": "D-2"}));
     edit(&mut s, &added["dimension"], json!({"override_text": "{value} DWG {drawing.number}"}));
     let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
     let shown = |s: &mut Session| {
         while crate::drawing_scene::step(s) {}
         let view = crate::drawing_scene::extract(s, sheet).unwrap();
-        let scene = serde_json::to_value(&view.scene).unwrap();
-        scene["groups"].as_array().unwrap().iter().find(|group| group["object"] == added["dimension"]).cloned().unwrap()
+        serde_json::to_value(view.scene.groups.iter().find(|group| group.object == id).expect("the dimension is drawn")).unwrap()
     };
     let first = shown(&mut s);
     assert!(sets_lines(&first, &["Ø12.00 DWG D-2"]), "{first}");
