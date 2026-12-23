@@ -8388,7 +8388,7 @@ fn an_end_dropped_on_a_cut_circle_takes_it() {
     let hole = 22.5 * std::f64::consts::FRAC_1_SQRT_2;
     let centre = |x: f64| json!({"centre": [x + 4.5, hole, 8.0]});
     let linear = add(&mut s, view, json!({"linear": {"a": centre(hole), "b": centre(-hole), "direction": "horizontal"}}))["dimension"].clone();
-    let radial = add(&mut s, view, json!({"radial": {"edge": [30.0, 0.0, 8.0]}}))["dimension"].clone();
+    let radial = add(&mut s, view, json!({"radial": {"edge": [30.0, 0.0, 8.0], "diameter": false}}))["dimension"].clone();
     for radius in [15.0, 6.0] {
         for degrees in [20.0_f64, 110.0, 200.0, 290.0] {
             let turn = degrees.to_radians();
@@ -8441,14 +8441,15 @@ fn an_end_dropped_on_a_cut_circle_takes_only_a_point_the_view_draws() {
     }
 }
 
-/// A disc of radius 20 with a quarter cut out from 5 mm past its axis both ways, drawn from the top, its axis
-/// at (200, 150), and a horizontal dimension between the ends of the arc left: the session and the dimension.
-/// The arc runs 299° round from the cut's upper end, so its middle is at 225°, and the round side's seam, at
-/// some quarter of a turn, cuts it in two away from there.
+/// A disc of radius 20 with a quarter of its top half cut out from 5 mm past its axis both ways, drawn from
+/// the top, its axis at (200, 150), and a horizontal dimension between the ends of the top's arc: the session
+/// and the dimension. The arc runs 299° round from the cut's upper end, so its middle is at 225°, and the round
+/// side's seam, at some quarter of a turn, cuts it in two away from there: a cut right through the disc would
+/// leave that side no seam.
 fn notched_disc() -> (Session, Value) {
     let mut s = Session::default();
     run(&mut s, "solid.cylinder", json!({"radius": 20, "height": 10, "base": [0, 0, 0], "axis": "Z", "body_name": "Disc"}));
-    let quarter = json!({"length": 20, "width": 20, "height": 12, "corner": [5, 5, -1], "operation": "cut", "targets": ["Disc"]});
+    let quarter = json!({"length": 20, "width": 20, "height": 6, "corner": [5, 5, 5], "operation": "cut", "targets": ["Disc"]});
     run(&mut s, "solid.box", quarter);
     let model = s.model.state();
     let disc = model.bodies.first().unwrap();
