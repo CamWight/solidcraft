@@ -8,6 +8,9 @@
 //!   to a neighbour, and one put in takes its room from the cells beside it or makes the block higher. A
 //!   place stays empty only when no neighbour could take it and stay a rectangle: each of its sides is on a
 //!   longer one, which blocks made of rows and columns seldom come to.
+//! - **A locked cell keeps its size.** Every step takes the [`Locks`]: a locked cell may slide, and the
+//!   cells beside it give or take the room; a step that could only be done by its size is refused in its
+//!   name. A step on any other cell never asks for its lock.
 //! - **The ready-made cells are the built-in block's** ([`ready_made`]): their names, labels and fields
 //!   are written there alone.
 //!
@@ -16,6 +19,8 @@
 //! cell are as easy to take at every size of the picture.
 //!
 //! **Cost:** at most 64 cells, each looked at a few times; a check is every pair of them.
+
+use std::collections::BTreeSet;
 
 use cad_values::Vec2;
 use solidcraft_geom::title_block::{self, Cell, CellKind, Invalid, TitleBlock};
@@ -45,6 +50,9 @@ const Y: usize = 1;
 
 type Rect = [f64; 4];
 
+/// The cells whose size nothing changes, by name.
+pub type Locks = BTreeSet<String>;
+
 /// Why a step can't be taken.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refused {
@@ -54,6 +62,21 @@ pub enum Refused {
     Check(Invalid),
     /// The block has no such cell, or none the step is for.
     NoCell,
+    /// It would change the size of this cell, which is locked.
+    Locked(String),
+}
+
+/// `to` when each of `locked` it still has is as wide and as high as in `was`.
+fn kept(to: TitleBlock, was: &TitleBlock, locked: &Locks) -> Result<TitleBlock, Refused> {
+    let size = |rect: Rect| [side(rect, X), side(rect, Y)];
+    let changed = locked.iter().find(|name| match (named(was, name), named(&to, name)) {
+        (Some(was), Some(is)) => size(was.rect_mm).into_iter().zip(size(is.rect_mm)).any(|(was, is)| !same(was, is)),
+        _ => false,
+    });
+    match changed {
+        Some(name) => Err(Refused::Locked(name.clone())),
+        None => Ok(to),
+    }
 }
 
 /// The cells a title block can be given, each as the built-in block has it (the compact one's are
@@ -276,9 +299,12 @@ pub struct Moved {
 }
 
 /// `line` of `block` moved to `to`: to another line of the block within `catch_mm`, else to the nearest
-/// step, and no farther than its cells take. The block's own edge goes no farther than `room`, what its
-/// sheet's border has for the block.
-pub fn move_line(block: &TitleBlock, line: &Line, to: f64, catch_mm: f64, room: Vec2) -> Moved {
+/// step, and no farther than its cells take: not at all when one of them is locked, which `stopped_by` then
+/// names. The block's own edge goes no farther than `room`, what its sheet's border has for the block.
+pub fn move_line(block: &TitleBlock, locked: &Locks, line: &Line, to: f64, catch_mm: f64, room: Vec2) -> Moved {
+    if let Some(cell) = block.cells.iter().find(|cell| line.touches(cell.rect_mm) && locked.contains(&cell.name)) {
+        return Moved { block: block.clone(), at: line.at, in_line: false, stopped_by: Some(cell.name.clone()) };
+    }
     let axis = line.axis();
     let edge = line.is_edge(block);
     let others: Vec<&Cell> = block.cells.iter().filter(|cell| !line.touches(cell.rect_mm)).collect();
@@ -330,14 +356,14 @@ pub fn move_line(block: &TitleBlock, line: &Line, to: f64, catch_mm: f64, room: 
 
 /// Cell `name` made `mm` wide (`width` true) or high, as far as [`move_line`] goes: by its right line, or
 /// its left one at the block's right edge; its height by its top line.
-pub fn set_side(block: &TitleBlock, name: &str, width: bool, mm: f64, room: Vec2) -> Option<Moved> {
+pub fn set_side(block: &TitleBlock, locked: &Locks, name: &str, width: bool, mm: f64, room: Vec2) -> Option<Moved> {
     let [x0, y0, x1, y1] = named(block, name)?.rect_mm;
     let (line, to) = match (width, same(x1, 0.0)) {
         (true, false) => (line(block, X, x1, [y0, y1])?, x0 + mm),
         (true, true) => (line(block, X, x0, [y0, y1])?, x1 - mm),
         (false, _) => (line(block, Y, y1, [x0, x1])?, y0 + mm),
     };
-    Some(move_line(block, &line, to, 0.0, room))
+    Some(move_line(block, locked, &line, to, 0.0, room))
 }
 
 /// Where a cell is dropped.
@@ -466,12 +492,16 @@ fn shared(wide: Vec<f64>, least: &[f64], total: f64) -> Option<Vec<f64>> {
     Some(widths)
 }
 
-/// Sets `cells` of `block` side by side from `x0` to `x1`, in the widths [`shared`] gives them.
-fn set_beside(block: &mut TitleBlock, cells: &[usize], [x0, x1]: [f64; 2]) -> Result<(), Refused> {
+/// Sets `cells` of `block` side by side from `x0` to `x1`: the locked ones as wide as they are, the others
+/// in the widths [`shared`] gives them of the rest.
+fn set_beside(block: &mut TitleBlock, locked: &Locks, cells: &[usize], [x0, x1]: [f64; 2]) -> Result<(), Refused> {
     let of = || cells.iter().filter_map(|i| block.cells.get(*i));
-    let wide = of().map(|cell| side(cell.rect_mm, X)).collect();
-    let floor: Vec<f64> = of().map(|cell| least(block, cell, X)).collect();
-    let widths = shared(wide, &floor, x1 - x0).ok_or(Refused::NoRoom)?;
+    let holds = |cell: &&Cell| locked.contains(&cell.name);
+    let held: f64 = of().filter(holds).map(|cell| side(cell.rect_mm, X)).sum();
+    let wide = of().filter(|cell| !holds(cell)).map(|cell| side(cell.rect_mm, X)).collect();
+    let floor: Vec<f64> = of().filter(|cell| !holds(cell)).map(|cell| least(block, cell, X)).collect();
+    let mut free = shared(wide, &floor, x1 - x0 - held).ok_or(Refused::NoRoom)?.into_iter();
+    let widths: Vec<f64> = of().map(|cell| if holds(&cell) { side(cell.rect_mm, X) } else { free.next().unwrap_or_default() }).collect();
     let mut left = x0;
     for (n, (i, width)) in cells.iter().zip(widths).enumerate() {
         // The last ends where the row does, to the bit.
@@ -500,10 +530,16 @@ fn heighten(block: &mut TitleBlock, y: f64, by: f64, ending: bool) {
 }
 
 /// The block with `cell` put in at `place`, and the cell it put out, if any. `cell`'s own rectangle says
-/// how wide it would like to be. `room` is what its sheet's border has for the block.
-pub fn put(block: &TitleBlock, cell: Cell, place: &Place, room: Vec2) -> Result<(TitleBlock, Option<Cell>), Refused> {
-    let (to, out) = put_in(block, cell, place)?;
-    Ok((roomy(to, block, room)?, out))
+/// how wide it would like to be. `room` is what its sheet's border has for the block. A locked cell isn't
+/// put out.
+pub fn put(block: &TitleBlock, locked: &Locks, cell: Cell, place: &Place, room: Vec2) -> Result<(TitleBlock, Option<Cell>), Refused> {
+    if let Place::On(name) = place
+        && locked.contains(name)
+    {
+        return Err(Refused::Locked(name.clone()));
+    }
+    let (to, out) = put_in(block, locked, cell, place)?;
+    Ok((kept(roomy(to, block, room)?, block, locked)?, out))
 }
 
 /// `to` when the block's rule takes it and it is no higher than `room`, or than it was.
@@ -514,13 +550,16 @@ fn roomy(to: TitleBlock, was: &TitleBlock, room: Vec2) -> Result<TitleBlock, Ref
     checked(to)
 }
 
-/// [`put`] before its answer is checked.
-fn put_in(block: &TitleBlock, mut cell: Cell, place: &Place) -> Result<(TitleBlock, Option<Cell>), Refused> {
+/// [`put`] before its answer is checked. A `cell` that is locked itself takes its own size, or as near as
+/// `place` has.
+fn put_in(block: &TitleBlock, locked: &Locks, mut cell: Cell, place: &Place) -> Result<(TitleBlock, Option<Cell>), Refused> {
     let mut to = block.clone();
     // As small as the rule takes it, whatever size it came in.
-    let width = side(cell.rect_mm, X);
+    let (width, own) = (side(cell.rect_mm, X), [side(cell.rect_mm, X), side(cell.rect_mm, Y)]);
     cell.rect_mm = [-1000.0, 0.0, 0.0, 1000.0];
-    let needs = [least(block, &cell, X), least(block, &cell, Y)];
+    let needs = if locked.contains(&cell.name) { own } else { [least(block, &cell, X), least(block, &cell, Y)] };
+    // What the cell beside it can't give.
+    let floor = |host: &Cell, axis: usize| if locked.contains(&host.name) { side(host.rect_mm, axis) } else { least(block, host, axis) };
     match place {
         Place::Row(y) => {
             let rows = levels(block);
@@ -535,7 +574,7 @@ fn put_in(block: &TitleBlock, mut cell: Cell, place: &Place) -> Result<(TitleBlo
             let [x0, y0, x1, y1] = host.rect_mm;
             // Half of its neighbour at most, unless it needs more.
             let wide = width.min(steps((x1 - x0) / 2.0)).max(needs[X]);
-            if x1 - x0 - wide >= least(block, host, X) - SAME_MM {
+            if x1 - x0 - wide >= floor(host, X) - SAME_MM {
                 let line = if left { x0 + wide } else { x1 - wide };
                 let (theirs, ours) = if left { ([line, x1], [x0, line]) } else { ([x0, line], [line, x1]) };
                 to.cells[at].rect_mm = [theirs[0], y0, theirs[1], y1];
@@ -548,7 +587,7 @@ fn put_in(block: &TitleBlock, mut cell: Cell, place: &Place) -> Result<(TitleBlo
                 row.insert(after, to.cells.len());
                 cell.rect_mm = [-needs[X], y0, 0.0, y1];
                 to.cells.push(cell);
-                set_beside(&mut to, &row, whole)?;
+                set_beside(&mut to, locked, &row, whole)?;
                 return Ok((to, None));
             }
         }
@@ -556,7 +595,7 @@ fn put_in(block: &TitleBlock, mut cell: Cell, place: &Place) -> Result<(TitleBlo
             let (at, above) = (index(block, name)?, matches!(place, Place::Above(_)));
             let host = &block.cells[at];
             let [x0, y0, x1, y1] = host.rect_mm;
-            let floor = least(block, host, Y);
+            let floor = floor(host, Y);
             // Two cells need more than one: the rest of the row gets as high as both.
             let short = floor + needs[Y] - (y1 - y0);
             if short > SAME_MM {
@@ -588,8 +627,8 @@ fn put_in(block: &TitleBlock, mut cell: Cell, place: &Place) -> Result<(TitleBlo
 
 /// The block with its cell `name` moved to `place`: on another cell the two swap; beside a cell of its own
 /// row it goes there as wide as it is; else its room goes to a neighbour ([`remove`]) and it takes its new
-/// place as one put in does.
-pub fn move_cell(block: &TitleBlock, name: &str, place: &Place, room: Vec2) -> Result<TitleBlock, Refused> {
+/// place as one put in does. A locked cell goes only where it keeps its size.
+pub fn move_cell(block: &TitleBlock, locked: &Locks, name: &str, place: &Place, room: Vec2) -> Result<TitleBlock, Refused> {
     let at = index(block, name)?;
     let mut to = block.clone();
     match place {
@@ -599,7 +638,7 @@ pub fn move_cell(block: &TitleBlock, name: &str, place: &Place, room: Vec2) -> R
         Place::On(host) => {
             let host = index(block, host)?;
             (to.cells[at].rect_mm, to.cells[host].rect_mm) = (block.cells[host].rect_mm, block.cells[at].rect_mm);
-            return checked(to);
+            return kept(checked(to)?, block, locked);
         }
         Place::Left(host) | Place::Right(host) => {
             let host = index(block, host)?;
@@ -609,7 +648,7 @@ pub fn move_cell(block: &TitleBlock, name: &str, place: &Place, room: Vec2) -> R
                 row.retain(|i| *i != at);
                 let slot = row.iter().position(|i| *i == host).ok_or(Refused::NoCell)?;
                 row.insert(slot + usize::from(matches!(place, Place::Right(_))), at);
-                set_beside(&mut to, &row, whole)?;
+                set_beside(&mut to, locked, &row, whole)?;
                 return checked(to);
             }
         }
@@ -618,24 +657,35 @@ pub fn move_cell(block: &TitleBlock, name: &str, place: &Place, room: Vec2) -> R
     // Put in under a name no cell has, so that the old one can then be taken out by its own.
     let new = Cell { name: free_name(block), ..block.cells[at].clone() };
     let under = new.name.clone();
-    let (with, _) = put_in(block, new, place)?;
-    let (mut to, _) = remove(&with, name).ok_or(Refused::NoCell)?;
+    let mut held = locked.clone();
+    if held.remove(name) {
+        held.insert(under.clone());
+    }
+    let (with, _) = put_in(block, &held, new, place)?;
+    let (mut to, _) = taken_out(&with, &held, name)?;
     // The order cells are kept in is the one Tab goes in: it keeps its place there, and its name.
     let last = index(&to, &under)?;
     let moved = Cell { name: name.to_owned(), ..to.cells.remove(last) };
     to.cells.insert(at.min(to.cells.len()), moved);
-    roomy(to, block, room)
+    kept(roomy(to, block, room)?, block, locked)
 }
 
 /// The block without its cell `name`, and that cell as it was. Its room goes to the cells on its left
 /// that share its whole side, else on its right, below or above; a row of one cell goes and the block
-/// gets lower. None when the block has no such cell.
-pub fn remove(block: &TitleBlock, name: &str) -> Option<(TitleBlock, Cell)> {
-    let at = index(block, name).ok()?;
+/// gets lower. Locked neighbours slide along the row and its other cells take the room; with none, the place
+/// stays empty. Refused when a locked cell would have to get higher for the block's outline ([`settled`]).
+pub fn remove(block: &TitleBlock, locked: &Locks, name: &str) -> Result<(TitleBlock, Cell), Refused> {
+    let (to, cell) = taken_out(block, locked, name)?;
+    Ok((kept(to, block, locked)?, cell))
+}
+
+/// [`remove`] before the locks are asked.
+fn taken_out(block: &TitleBlock, locked: &Locks, name: &str) -> Result<(TitleBlock, Cell), Refused> {
+    let at = index(block, name)?;
     let mut to = block.clone();
     let cell = to.cells.remove(at);
-    fill(&mut to, cell.rect_mm);
-    Some((settled(to), cell))
+    fill(&mut to, locked, cell.rect_mm);
+    Ok((settled(to), cell))
 }
 
 /// `block` with its top or its bottom row, or both, a step higher when its rule wants that: a row that
@@ -655,7 +705,7 @@ fn settled(block: TitleBlock) -> TitleBlock {
 }
 
 /// Gives the empty place `hole` of `block` to its neighbours, or takes it out as a row ([`remove`]).
-fn fill(block: &mut TitleBlock, hole: Rect) {
+fn fill(block: &mut TitleBlock, locked: &Locks, hole: Rect) {
     if same(side(hole, X), block.size_mm.x) {
         // The last cell leaves its place empty: a block has a size.
         if !block.cells.is_empty() {
@@ -677,11 +727,24 @@ fn fill(block: &mut TitleBlock, hole: Rect) {
         };
         let neighbours: Vec<&mut Cell> = block.cells.iter_mut().filter(shares).collect();
         let shared: f64 = neighbours.iter().map(|cell| side(cell.rect_mm, other)).sum();
-        if same(shared, side(hole, other)) {
+        if same(shared, side(hole, other)) && !neighbours.iter().any(|cell| locked.contains(&cell.name)) {
             for cell in neighbours {
                 cell.rect_mm[theirs] = hole[theirs];
             }
             return;
+        }
+        // Its row on both sides, once neither side takes it alone: the locked ones slide.
+        if axis == X && theirs == X && !locked.is_empty() {
+            let level = |rect: Rect| same(rect[1], hole[1]) && same(rect[3], hole[3]);
+            let run = |ends: fn(Rect) -> f64, at: f64| {
+                let next = block.cells.iter().find(|cell| level(cell.rect_mm) && same(ends(cell.rect_mm), at));
+                next.map(|cell| row_of(block, cell.rect_mm)).unwrap_or_default()
+            };
+            let row = [run(|rect| rect[2], hole[0]), run(|rect| rect[0], hole[2])].concat();
+            let [left, right] = ends(block, &row);
+            if set_beside(block, locked, &row, [left.min(hole[0]), right.max(hole[2])]).is_ok() {
+                return;
+            }
         }
     }
 }
@@ -697,8 +760,11 @@ pub fn covers(block: &TitleBlock, name: &str) -> Option<f64> {
 
 /// The block with its cell `name` as high as its row and the one above it (`up` true) or below together,
 /// that row's cells moved together beside it.
-pub fn cover(block: &TitleBlock, name: &str, up: bool) -> Result<TitleBlock, Refused> {
+pub fn cover(block: &TitleBlock, locked: &Locks, name: &str, up: bool) -> Result<TitleBlock, Refused> {
     let at = index(block, name)?;
+    if locked.contains(name) {
+        return Err(Refused::Locked(name.to_owned()));
+    }
     let ours = block.cells[at].rect_mm;
     let [x0, y0, x1, y1] = ours;
     let next_to = |cell: &&Cell| {
@@ -722,7 +788,7 @@ pub fn cover(block: &TitleBlock, name: &str, up: bool) -> Result<TitleBlock, Ref
         }
         let mut to = block.clone();
         let sides = [(to_left, [left, x0]), (to_right, [x1, right])];
-        if sides.into_iter().filter(|(cells, _)| !cells.is_empty()).any(|(cells, at)| set_beside(&mut to, cells, at).is_err()) {
+        if sides.into_iter().filter(|(cells, _)| !cells.is_empty()).any(|(cells, at)| set_beside(&mut to, locked, cells, at).is_err()) {
             continue;
         }
         to.cells[at].rect_mm = if up { [x0, y0, x1, over[3]] } else { [x0, over[1], x1, y1] };
@@ -737,19 +803,20 @@ pub fn cover(block: &TitleBlock, name: &str, up: bool) -> Result<TitleBlock, Ref
 
 /// The block with its cell `name`, which [`covers`] more than one row, without the uppermost: that goes to
 /// the cells beside it.
-pub fn uncover(block: &TitleBlock, name: &str) -> Result<TitleBlock, Refused> {
+pub fn uncover(block: &TitleBlock, locked: &Locks, name: &str) -> Result<TitleBlock, Refused> {
     let line = covers(block, name).ok_or(Refused::NoCell)?;
     let at = index(block, name)?;
     let [x0, y0, x1, y1] = block.cells[at].rect_mm;
     let mut to = block.clone();
     to.cells[at].rect_mm = [x0, y0, x1, line];
-    fill(&mut to, [x0, line, x1, y1]);
-    checked(to)
+    fill(&mut to, locked, [x0, line, x1, y1]);
+    kept(checked(to)?, block, locked)
 }
 
 /// The block with the row of its cell `name` and the one above it (`up` true) or below in each other's
-/// place: rows that a cell covers move together. None at the block's edge.
-pub fn move_row(block: &TitleBlock, name: &str, up: bool) -> Option<TitleBlock> {
+/// place: rows that a cell covers move together. None at the block's edge, and where a locked cell would
+/// have to get higher for the block's outline ([`settled`]).
+pub fn move_row(block: &TitleBlock, locked: &Locks, name: &str, up: bool) -> Option<TitleBlock> {
     let bottom = named(block, name)?.rect_mm[1];
     let rows = levels(block);
     let row = rows.iter().rposition(|y| *y < bottom + SAME_MM)?;
@@ -765,7 +832,7 @@ pub fn move_row(block: &TitleBlock, name: &str, up: bool) -> Option<TitleBlock> 
         cell.rect_mm[1] += by;
         cell.rect_mm[3] += by;
     }
-    checked(settled(to)).ok()
+    kept(checked(settled(to)).ok()?, block, locked).ok()
 }
 
 #[cfg(test)]
