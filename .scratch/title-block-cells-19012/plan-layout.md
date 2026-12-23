@@ -199,7 +199,7 @@ The badge draws its bow at a fixed size today. One small kit change lets it foll
 - **Moving it:** along its row, or to a place that takes it at exactly its size. Swapping only with a cell of the same size. Else the drop is refused with the reason.
 - **Dropping one beside it:** the row's unlocked cells give the room. With none, it's refused as for no room. From the list onto a locked cell: refused, as it would put it out.
 - **Removing it** is allowed, and takes its lock off.
-- **Removing another cell when everything beside it is locked:** the unlocked cells of the row take the room and the locked ones slide. With the whole row locked, the place stays empty and is drawn hatched.
+- **Removing another cell when everything beside it is locked:** the unlocked cells of the row take the room and the locked ones slide. With the whole row locked, the cell below or above takes the place; with those locked too, it stays empty and is drawn hatched.
 - **The 0.5 mm a row gets on the thicker outline** (section 4): with a locked cell in that row, the step is refused with the reason.
 - The Text tab isn't touched by it. A lock is about size, not text.
 - Every sheet: locks hold only for the layout being edited. The other sheets get the finished layout.
@@ -294,6 +294,43 @@ Cam, 17:58Z: "Next to the fit all languages button can we have a drop down to sc
 - **Speed:** one pick lays out one language's 16 to 19 cells, the same work as one step of a drag, plus finding a font the first time a script is shown. Measured with the rest: under 16 ms warm; the first time for each script is reported by itself. While a font is still being looked for, the last picture stays.
 - **Landing order** (dispatcher, 23 Dec): #27222 and #22084 first, then #19012, which takes both in. So the list, the warning row and Fit all languages are in #19012 from the start. Should #19012 land first after all, they aren't there at all, rather than greyed out, as the paper's labels exist in English only.
 
+### 5.12 Text that is too long for its cell
+Cam, 19:35Z: "Yes, no "…" on the title block, always go to 2 rows and drop font size. just make the block go red with a warning if it's too long. And a warning prompt when the user tries to export while any cell is like this". Pictures 11 (sheet), 12 (window) and 13 (prompt).
+
+**The rule itself is written, in #22084:** every text of the block is whole, in the largest letters that fit on one row or two, 1.8 mm at the least. What doesn't fit even then is "too long": it gets smaller until it does, and `drawing.inspect` and Check Drawing say so. Drawings saved before print as they did.
+
+**On the sheet and in the window's picture**
+- The cell has a red fill and frame in the kit's error colour, and a warning triangle in its label's row. So it's never colour alone.
+- **The sign covers no letters:** it's as high as the label's row and stands at its right end, or its left end in Arabic and Hebrew. A label that fills its row: the sign stands on the cell's upper line. Zoomed out so far that the cell is under 16 points high, the sign stands above the block's corner instead, once for all of them.
+- **Tooltip:** "Too long for this cell. Shorten the text or make the cell bigger." Under it, as today, "Click to edit the title block". A click opens the window on that cell.
+- In the window a line says the same with the cell's name, on both tabs. In the Layout tab that line takes the place of the warning about languages while there is one of these; the padlock isn't drawn on such a cell, and the lock button beside Height does it.
+- **On screen only.** It's drawn by the page over the sheet, as the selection is, and never put in the sheet's scene. So no export or print can have it. A test compares every format with and without.
+
+**The prompt before an export or a print**
+- **Today nothing asks.** Export opens the save window at once, and Print the PDF. Afterwards the status line says how many objects are outside the sheet. So there is no prompt to join; that line stays as it is.
+- **Where it comes:** after the click on Export or Print and before the save window: one sheet, all sheets and picked sheets as PDF, SVG, PNG and DXF, and Print from the ribbon, the File menu and Ctrl+P. One check in front of these three ways out.
+- **What it names:** only the sheets that are exported, each with its cells. More than six lines scroll.
+- **Go back** (Enter, Esc, the cross) changes nothing, and the Export panel is as it was. **Export anyway** goes on, and says **Print anyway** for a print. It asks each time: there's no "don't ask again", as this is what Cam wants it for.
+- **Never from a command or a script:** `drawing.export` and `drawing.print` open nothing. Their reply gets `too_long: [{sheet, cell}]`, beside `outside_sheet`.
+
+**The kit's parts:** `Confirm` with its warning tone, as "Save changes?" has; `status_line` in the error tone; the set's `status_warning` icon; the page's own tooltip. Nothing new in the kit.
+
+**Speed**
+- Which cells are too long comes out of laying out the block's text, which already happens only when the text, the layout, the language or the model changes. Kept with the sheet, nothing is worked out in a frame.
+- The prompt lays out the block of each sheet it exports, once, at the click. To be measured with 20 sheets; limit 50 ms, else it's done beside the window.
+
+**Words:** six, in the nine languages of the window's other words, looked at in en-US, en-GB, ja, zh, ar, hi and de, the prompt's buttons in German and the sign's place in Arabic first. No native check.
+
+**Tests**
+1. A text made longer letter by letter: the cell is red from exactly where the drawing says "too long", and no longer once it's shortened or the cell is made larger. Undo too.
+2. SVG, PDF, PNG and DXF of a sheet with a red cell are the same to the byte with the window open or closed, and hold nothing red.
+3. The sign covers no letters, in English, German, Finnish, Arabic and Hebrew, with the built-in blocks.
+4. Each way out asks once: Go back writes nothing and opens no save window, Export anyway writes. With nothing too long, none asks.
+5. Commands and scripts never ask, and their reply names the cells.
+6. A drawing saved before, with a cut text, asks too: it's cut there, and the prompt says so ("cut" in place of "in letters too small").
+
+**Size:** about 200 lines and 40 of words. In #19012, after the tab. The reply's `too_long` alone is about 20 lines and could go in #22084; my pick is to keep it with the prompt.
+
 ## 6. Speed
 - Pressing, following and drawing a drag uses only the draft: no command, no copy of the design, no redraw of the sheet. The sheet is drawn once, after OK.
 - The layout is worked out again only when the pointer reaches another 0.5 mm step. The furthest allowed step is found by halving, about 11 checks of at most 64 cells.
@@ -367,4 +404,4 @@ The look needs Cam's yes to the pictures before any of it is coded. Two choices 
 - **Use on:** This sheet at first, Every sheet one click away.
 - **Locks** stay while the drawing is open, and aren't saved in the file.
 
-Pictures 1 to 4 are the first round. 5 to 8 have the lock and the kit's own parts; where they differ, 5 to 10 count.
+Pictures 1 to 4 are the first round. 5 to 8 have the lock and the kit's own parts; where they differ, 5 to 13 count.
