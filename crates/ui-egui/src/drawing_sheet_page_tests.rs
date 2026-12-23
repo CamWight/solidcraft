@@ -2370,10 +2370,18 @@ fn the_set_tool_shares_the_dimension_tools_direction_lock() {
         assert_eq!(place(&mut h, at), (json!(want.0), vec![want.1.to_owned()]), "{choice:?} at {at:?}");
     }
 
-    // 20 along and 10 up, read along 30 deg: 20 cos 30 + 10 sin 30.
+    // 20 along and 10 up, read along 30 deg: 20 cos 30 + 10 sin 30. The set's line stands clear of all
+    // its view draws, square to the way it measures: 15 below the plate's left corner is level with the
+    // plate that way, and the status bar says so; further along it is clear.
     set_rotated(&mut h.app, "30");
     pick(&mut h);
-    let (direction, reads) = place(&mut h, (110.0, 160.0));
+    let before = dimension_ids(&h);
+    h.app.status = None;
+    click_paper(&mut h, 110.0, 160.0);
+    let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+    assert!(status.as_ref().is_some_and(|(text, error)| *error && text.contains("outside what it measures")), "{status:?}");
+    assert_eq!((dimension_ids(&h), counts(&h.app).0), (before, 2), "level with the plate: nothing placed, the picks stay");
+    let (direction, reads) = place(&mut h, (140.0, 145.0));
     assert_eq!((direction["along"].is_array(), reads), (true, vec!["22.32".to_owned()]), "{direction}");
 
     set_rotated(&mut h.app, "thirty");
@@ -2745,12 +2753,8 @@ fn a_placed_sets_points_are_added_removed_and_its_origin_changed_in_its_options(
     h.frames(2);
     assert_eq!(set_reads(&mut h, set), ["20.00", "50.00", "80.00"]);
     assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
-    // The same hole again, then the projected view's bottom edge, level with the front view's.
-    let right = solidcraft_engine::doc::ids::encode(h.app.session.drawing("test").unwrap().views[1].id);
-    let scene = h.app.run("drawing.scene", json!({"sheet": "Sheet 1"})).unwrap();
-    let view = scene["objects"].as_array().unwrap().iter().find(|o| o["object"] == right).unwrap()["bounds_mm"].clone();
-    let middle = (view["min"][0].as_f64().unwrap() + view["max"][0].as_f64().unwrap()) as f32 / 2.0;
-    for (x, y, why) in [(157.0, 180.0, tr!("ui.drawing_set_tool.twice")), (middle, 175.0, tr!("ui.drawing_set_tool.other_view"))] {
+    // The same hole again, then the bottom edge of the view right of it, from (185, 175) to (225, 175).
+    for (x, y, why) in [(157.0, 180.0, tr!("ui.drawing_set_tool.twice")), (205.0, 175.0, tr!("ui.drawing_set_tool.other_view"))] {
         h.app.status = None;
         // A click is tested against the frame before it: the last message must be off the screen.
         h.frames(30);
@@ -2790,17 +2794,6 @@ fn a_placed_sets_points_are_added_removed_and_its_origin_changed_in_its_options(
     assert_eq!((set_reads(&mut h, set), h.app.session.undo.len()), (vec!["30.00".to_owned()], steps), "and stays");
     let told: u32 = h.app.messages.iter().filter(|m| m.text.contains("1 to 64 targets")).map(|m| m.count).sum();
     assert_eq!(told, 1, "said once");
-
-    // While a file dialog is open every command waits: the bin says so, not nothing.
-    h.app.services.pick_open = Some(Box::new(|_| Box::pin(std::future::pending())));
-    h.app.pick_open(|_, _| {});
-    assert!(h.app.file_picker_busy());
-    h.app.status = None;
-    h.frames(30);
-    h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
-    h.frames(3);
-    let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
-    assert!(status.as_ref().is_some_and(|(text, error)| *error && text.contains("a file operation is in progress")), "{status:?}");
 }
 
 /// While Add Points is on (#33833), Esc, a right-click and Backspace leave the drawing as it was, and

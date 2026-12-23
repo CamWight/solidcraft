@@ -625,6 +625,22 @@ pub(crate) fn offered(app: &SolveApp) -> (Option<String>, Vec<bool>) {
 mod tests {
     use super::*;
 
+    /// While a file is being saved the buttons still work and every command waits: a change to a set's
+    /// points says so in the status bar, where `run` alone says nothing. An open file dialog takes the
+    /// window's clicks, so none gets here.
+    #[test]
+    fn a_change_refused_while_a_file_is_saved_says_why() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        let path = h.dir.join("Plate.solidcraft");
+        assert!(crate::save_job::start(&mut h.app, "file.save_as", json!({"path": path.to_string_lossy()})), "under way on a worker");
+        h.app.status = None;
+        change(&mut h.app, 1, json!({"targets": {"remove": [0]}}));
+        let status = h.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error));
+        assert_eq!(status, Some(("a file operation is in progress", true)));
+        h.settle();
+    }
+
     /// Any target of an ordinate set can be made its origin; of a baseline set only the farthest, and none
     /// when two are as far.
     #[test]
