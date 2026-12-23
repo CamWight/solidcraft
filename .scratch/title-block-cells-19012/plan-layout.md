@@ -303,7 +303,10 @@ Cam, 19:35Z: "Yes, no "…" on the title block, always go to 2 rows and drop fon
 - The cell has a red fill and frame in the kit's error colour, and a warning triangle in its label's row. So it's never colour alone.
 - **The sign covers no letters:** it's as high as the label's row and stands at its right end, or its left end in Arabic and Hebrew. A label that fills its row: the sign stands on the cell's upper line. Zoomed out so far that the cell is under 16 points high, the sign stands above the block's corner instead, once for all of them.
 - **Tooltip:** "Too long for this cell. Shorten the text or make the cell bigger." Under it, as today, "Click to edit the title block". A click opens the window on that cell.
-- In the window a line says the same with the cell's name, on both tabs. In the Layout tab that line takes the place of the warning about languages while there is one of these; the padlock isn't drawn on such a cell, and the lock button beside Height does it.
+- In the window a line says the same with the cell's name, on both tabs. In the Layout tab that line takes the place of the warning about languages while there is one of these.
+- **Sign and padlock together** (Layout tab): both stand in the label's row, the padlock at its end as on the other cells, the sign beside it, towards the label. Mirrored in Arabic and Hebrew. The label itself is never shortened for them, as the picture shows what prints.
+- **Too little room for both beside the label:** the sign stays and the padlock gives way, but it's back while the pointer is on the cell, over the sign. Under 44 points wide neither the padlock nor the sign is on the cell: the red frame stays, the sign stands above the block's corner, and the lock button beside Height always works.
+- **A drawing saved before** has its text cut with "...", and it's red as well. Its tooltip says: "This text is cut. Shorten it, make the cell bigger, or set the drawing's language again to print it whole."
 - **On screen only.** It's drawn by the page over the sheet, as the selection is, and never put in the sheet's scene. So no export or print can have it. A test compares every format with and without.
 
 **The prompt before an export or a print**
@@ -319,7 +322,7 @@ Cam, 19:35Z: "Yes, no "…" on the title block, always go to 2 rows and drop fon
 - Which cells are too long comes out of laying out the block's text, which already happens only when the text, the layout, the language or the model changes. Kept with the sheet, nothing is worked out in a frame.
 - The prompt lays out the block of each sheet it exports, once, at the click. To be measured with 20 sheets; limit 50 ms, else it's done beside the window.
 
-**Words:** six, in the nine languages of the window's other words, looked at in en-US, en-GB, ja, zh, ar, hi and de, the prompt's buttons in German and the sign's place in Arabic first. No native check.
+**Words:** eight, in the nine languages of the window's other words, looked at in en-US, en-GB, ja, zh, ar, hi and de, the prompt's buttons in German and the sign's place in Arabic first. No native check.
 
 **Tests**
 1. A text made longer letter by letter: the cell is red from exactly where the drawing says "too long", and no longer once it's shortened or the cell is made larger. Undo too.
