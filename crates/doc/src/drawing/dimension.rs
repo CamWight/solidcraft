@@ -1376,7 +1376,7 @@ impl Document {
             return Ok([Some(start), Some(end)]);
         }
         let joins = b.running_on();
-        Ok([Some(start).filter(|_| !joins.at(edge, 0)), Some(end).filter(|_| !joins.at(edge, 1))])
+        Ok([(!joins.at(edge, 0)).then_some(start), (!joins.at(edge, 1)).then_some(end)])
     }
 
     /// The centre of the circle the edge `pick` names lies on, exactly, in the design's frame. None for
