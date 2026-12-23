@@ -108,6 +108,7 @@ pub mod symbol;
 pub mod table;
 pub mod template;
 pub mod thread_lines;
+pub mod title_block_layout;
 pub mod view;
 
 pub use fill::{
