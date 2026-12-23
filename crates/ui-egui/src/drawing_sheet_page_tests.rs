@@ -2853,6 +2853,53 @@ fn dimension_tool_measures_between_a_centre_mark_a_centre_line_and_an_edge() {
     let added = added_dimension(&mut h, &before);
     assert_eq!(added["text"], "10.00", "between the parallel edge and line: {added}");
 }
+
+/// After a centre line, "Prefer hidden lines" chooses the second end as it chooses the first (#35591).
+/// A cover's top edge hides part of the plate's. Unticked, the cover's is shaded and picked. Ticked,
+/// the plate's is, and the placed dimension names it.
+#[test]
+fn dimension_tool_takes_a_covered_edge_after_a_centre_line() {
+    use crate::drawing_workspace::dimension::{picked_centres, set_prefer_hidden};
+    use crate::drawing_workspace::edge_pick::hovered_body;
+    use solidcraft_engine::drawing_scene::CentreObject;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 900}));
+    h.app.run("solid.box", json!({"length": 100, "width": 80, "height": 20, "body_name": "Plate"})).unwrap();
+    let cover = json!({"corner": [15, -10, 0], "length": 45, "width": 5, "height": 20, "body_name": "Cover", "operation": "new"});
+    h.app.run("solid.box", cover).unwrap();
+    h.app.run("drawing.create", json!({"first_sheet_paper": {"size": {"standard": "a3"}, "orientation": "landscape", "dpi": 300}})).unwrap();
+    // On paper the plate is 115 to 165 across and 175 to 185 high, and the cover hides 122.5 to 145 of it.
+    let base = json!({"sheet": "Sheet 1", "view": "front", "scale": "1:2", "position_mm": [140, 180], "visual_style": "visible_hidden"});
+    let front = h.app.run("drawing.view.base", base).unwrap()["view"].clone();
+    let sides = json!({"view": front, "a": [80, 0, 0], "b": [80, 0, 20], "overshoot_mm": 2.0});
+    h.app.run("drawing.center_line.between", sides).unwrap();
+    let line = h.app.session.drawing("drawing.inspect").unwrap().centre_lines[0].id;
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    for (ticked, body) in [(false, "Cover"), (true, "Plate")] {
+        set_prefer_hidden(&mut h.app, ticked);
+        click_paper(&mut h, 155.0, 180.0);
+        assert_eq!(picked_centres(&h.app), vec![Some(CentreObject::Line(line))], "ticked {ticked}");
+        let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+        let edge = [paper.left() + paper.width() * 130.0 / 420.0, paper.bottom() - paper.height() * 185.0 / 297.0];
+        h.step(&json!({"move": edge})).unwrap();
+        h.frames(2);
+        assert_eq!(hovered_body(&h.app), Some(body), "shaded, ticked {ticked}");
+        click_paper(&mut h, 130.0, 185.0);
+        assert_eq!(picked_centres(&h.app).len(), 2, "ticked {ticked}");
+        let before: Vec<u64> = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect();
+        click_paper(&mut h, 180.0, 183.0);
+        let added = added_dimension(&mut h, &before);
+        assert_eq!(added["record"]["kind"]["centres"]["b"]["edge"]["body"], body, "{added}");
+        assert_eq!(added["text"], "10.00", "{added}");
+        h.app.run("edit.undo", json!({})).unwrap();
+        settle(&mut h);
+    }
+}
+
 /// On a centre line's own end, its point at a hole's centre and not where its overshoot ends, the
 /// Dimension tool picks that end, and the distance from it to a centre mark is placed from the line's
 /// end (#32487).
