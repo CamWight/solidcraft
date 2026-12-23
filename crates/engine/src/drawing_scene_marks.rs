@@ -131,26 +131,6 @@ fn circle_now(found: &centre_circle::Resolved) -> Option<LastSeen> {
     Some(LastSeen::at(std::iter::once(round.centre).chain(centres), std::iter::once(round.radius_mm).chain(radii)))
 }
 
-/// How each centre mark, centre line and pitch circle of `objects` stands now: not one on a view that draws
-/// none ([`drawing_view::unsupported_centre_view`]).
-pub(super) fn ends_now(s: &Session, drawing: &Drawing, objects: &BTreeSet<u64>) -> Vec<(u64, Places)> {
-    let here = |view: u64| drawing_view::unsupported_centre_view(drawing, view).is_none();
-    let marks: Vec<_> = objects.iter().filter_map(|id| drawing.centre_mark(*id)).filter(|mark| here(mark.view)).collect();
-    let lines: Vec<_> = objects.iter().filter_map(|id| drawing.centre_line(*id)).filter(|line| here(line.view)).collect();
-    let circles: Vec<_> = objects.iter().filter_map(|id| drawing.centre_circle(*id)).filter(|circle| here(circle.view)).collect();
-    let ids: Vec<u64> = marks.iter().map(|mark| mark.id).collect();
-    let found_marks = s.doc.resolve_centre_marks(&s.model, drawing, &ids).unwrap_or_default();
-    let ids: Vec<u64> = lines.iter().map(|line| line.id).collect();
-    let found_lines = s.doc.resolve_centre_lines(&s.model, drawing, &ids).unwrap_or_default();
-    let ids: Vec<u64> = circles.iter().map(|circle| circle.id).collect();
-    let found_circles = s.doc.resolve_centre_circles(&s.model, drawing, &ids).unwrap_or_default();
-    let of = |id: u64, name: String, now: Option<LastSeen>, status: &Status| (id, ends(s, drawing, id, name, now, status));
-    let marks = marks.iter().zip(&found_marks).map(|(mark, found)| of(mark.id, mark.end_named(), mark_now(found), &found.status));
-    let lines = lines.iter().zip(&found_lines).map(|(line, found)| of(line.id, line.end_named(), line_now(found), &found.status));
-    let circles = circles.iter().zip(&found_circles).map(|(one, found)| of(one.id, one.end_named(), circle_now(found), &found.status));
-    marks.chain(lines).chain(circles).collect()
-}
-
 /// Why one isn't drawn when its remembered place isn't the points and radii its kind keeps.
 const NO_SHAPE: &str = "its last place can't be drawn";
 

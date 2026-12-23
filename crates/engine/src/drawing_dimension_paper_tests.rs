@@ -35,7 +35,6 @@ fn dimension(kind: DimensionKind, offset_mm: f64, text: TextPlace) -> Dimension 
         tolerance: None,
         role: Default::default(),
         last_good: None,
-        last_seen: None,
         from_model: None,
         extension_from_point: false,
     }

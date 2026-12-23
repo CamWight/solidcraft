@@ -289,7 +289,7 @@ pub struct Drawing {
     /// Its datum features, by id ([`gdt`]).
     #[serde(default, skip_serializing_if = "ById::is_empty")]
     pub datum_features: ById<gdt::DatumFeature>,
-    /// Where the ends of its lost annotations were last found, as of its last save ([`last_place`]).
+    /// Where the ends of its annotations were last found, as of its last save ([`last_place`]).
     #[serde(default, skip_serializing_if = "no_places")]
     pub last_places: Arc<LastPlaces>,
     /// Behind an `Arc` as the sheets are, so an undo step shares it while it doesn't change.

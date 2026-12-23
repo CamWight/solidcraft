@@ -1863,6 +1863,20 @@ fn copy_to_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         d.feature_frames.add(copied);
         Ok(sheet)
     })?;
+    // A lost one's copy is drawn where its original was last seen.
+    let after = s.drawing(COPY)?.clone();
+    let annotations = [
+        (&measured, &dimension_copies),
+        (&ballooned, &balloon_copies),
+        (&marked, &mark_copies),
+        (&lined, &line_copies),
+        (&circled, &circle_copies),
+        (&noted, &note_copies),
+        (&framed, &frame_copies),
+    ];
+    for (old, new) in annotations.into_iter().flat_map(|(old, new)| old.iter().zip(new)) {
+        s.dimension_values.copied((&record, *old), (&after, *new));
+    }
     let first = copies.first().copied().unwrap_or_default();
     let outside = crate::drawing_view::outside(s, s.drawing(COPY)?, &copies, COPY)?;
     to_sheet_answer(first, sheet, &copies, outside)

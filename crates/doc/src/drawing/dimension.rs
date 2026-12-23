@@ -374,10 +374,6 @@ pub struct Dimension {
     /// What it last read (model millimetres, or radians for an angle), as of the last save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_good: Option<f64>,
-    /// What it read and where, the last time all of it was found: only on a dimension that was lost
-    /// when its drawing was last saved ([`Document::keep_last_seen`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_seen: Option<Arc<LastSeen>>,
     /// The model dimension it shows, when it was brought in from the model: each shows once on the
     /// drawing ([`Drawing::showing`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -400,13 +396,12 @@ pub struct Dimension {
 /// What a dimension read, and where, the last time everything it measures was found: what its sheet
 /// draws once it is lost ([`Document::last_reading`]). Its text isn't here: it is worked out from the
 /// numbers, so it follows the drawing's units, decimals and language as any dimension's does, and its
-/// place follows its view.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// place follows its view. A drawing saves it among its [`super::last_place`]s, where the ends of
+/// everything else that points at the model are kept the same way.
+#[derive(Clone, Debug, PartialEq)]
 pub struct LastSeen {
     /// The points it measured, in the design's frame, as [`Resolved::points`] orders them. None for one
     /// that only its last good value is known of.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<[f64; 3]>,
     /// What it read, in model millimetres or radians, then what each of its members read.
     pub values: Vec<f64>,
@@ -424,24 +419,20 @@ impl LastSeen {
 
     /// `points` and `values` as [`LastSeen::of`] keeps them.
     pub fn at(points: impl IntoIterator<Item = Vec3>, values: impl IntoIterator<Item = f64>) -> LastSeen {
-        let to = |value: f64, parts: f64| (value * parts).round() / parts;
         LastSeen {
-            points: points.into_iter().map(|p| [p.x, p.y, p.z].map(|c| to(c, 1e6))).collect(),
-            values: values.into_iter().map(|value| to(value, 1e9)).collect(),
+            points: points.into_iter().map(|p| [p.x, p.y, p.z].map(|c| rounded(c, 1e6))).collect(),
+            values: values.into_iter().map(|value| rounded(value, VALUE_PARTS)).collect(),
         }
     }
+}
 
-    /// Refused when a saved dimension can't hold it: a number no design holds, or more of them than any
-    /// kind measures.
-    fn check(&self) -> Result<()> {
-        // An ordinate set's or a chain's points, and the four a line at each end takes.
-        let most = MAX_CHAIN_POINTS.max(MAX_SET_TARGETS + 1);
-        let known = |value: &f64| value.abs() <= MAX_REAL;
-        require(self.points.len() <= most && (1..=most).contains(&self.values.len()), || {
-            format!("what it last read is 1 to {most} numbers at up to {most} points")
-        })?;
-        require(self.points.iter().flatten().chain(&self.values).all(known), || format!("what it last read is within {MAX_REAL} of 0"))
-    }
+/// How finely a reading is kept: to this part of a millimetre or a radian.
+pub const VALUE_PARTS: f64 = 1e9;
+
+/// `value` to the nearest of `parts` to one; a zero has no sign, which would be another number in a file.
+pub(super) fn rounded(value: f64, parts: f64) -> f64 {
+    let nearest = (value * parts).round() / parts;
+    if nearest == 0.0 { 0.0 } else { nearest }
 }
 
 /// One of the model's own dimensions, by what defines it: ids, so it is still the same one after
@@ -1015,7 +1006,6 @@ impl Drawing {
             "its length format rounds to 1/2, 1/4, 1/8, 1/16, 1/32 or 1/64".into()
         })?;
         require(d.last_good.is_none_or(is_last_good), || format!("its last good value is from 0 to {MAX_REAL}"))?;
-        d.last_seen.as_ref().map_or(Ok(()), |seen| seen.check())?;
         let name_fits = |model: &ModelDimension| {
             let name = model.name();
             !name.is_empty() && name.len() <= MAX_MODEL_NAME_BYTES && !name.chars().any(char::is_control)
@@ -2313,27 +2303,6 @@ impl Document {
                 if new && let Some(record) = Arc::make_mut(drawing).dimensions.get_mut(at) {
                     Arc::make_mut(record).last_good = Some(value);
                 }
-            }
-        }
-    }
-
-    /// Keeps what each dimension of `seen`, by drawing and dimension id, last read and where in its
-    /// record, as a design's file does, when it is lost now, with its number as its last good value; and
-    /// takes that off one found again (`None`). One no longer there is passed over, and one whose numbers
-    /// no record may hold keeps none, so the file still opens. A drawing with nothing new stays shared.
-    pub fn keep_last_seen<'s>(&mut self, seen: impl IntoIterator<Item = ((u64, u64), Option<&'s Arc<LastSeen>>)>) {
-        for ((of, dimension), last) in seen {
-            let Some(drawing) = self.drawings.iter_mut().find(|drawing| drawing.id == of) else { continue };
-            let Some(at) = drawing.dimension_index(dimension) else { continue };
-            let last = last.filter(|last| last.check().is_ok());
-            if drawing.dimensions.get(at).is_none_or(|record| record.last_seen.as_ref() == last) {
-                continue;
-            }
-            if let Some(record) = Arc::make_mut(drawing).dimensions.get_mut(at) {
-                let record = Arc::make_mut(record);
-                record.last_seen = last.cloned();
-                let value = last.and_then(|last| last.values.first()).copied().filter(|value| is_last_good(*value));
-                record.last_good = value.or(record.last_good);
             }
         }
     }

@@ -11,17 +11,18 @@
 //! rest of the look for each of them. A centre mark, centre line or pitch circle is drawn as it last
 //! stood ([`restroked`]), with the crosses and the word that [`Lost`] draws.
 //!
-//! [`DimensionValues`] is what this session has read of each dimension, so a lost one has a last place,
-//! and where it last found the ends of everything else.
+//! [`DimensionValues`] is what this session has read of each dimension and where, and where it last found the
+//! ends of everything else, so a lost one has a last place. A saved file keeps every one of them, lost or not
+//! ([`solidcraft_doc::drawing::last_place`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cad_values::{Seg2, Vec2, Vec3};
 use solidcraft_doc::Document;
 use solidcraft_doc::drawing::Drawing;
-use solidcraft_doc::drawing::dimension::{Dimension, DimensionKind, LastSeen, Resolved, Status};
-use solidcraft_doc::drawing::last_place::LastPlace;
+use solidcraft_doc::drawing::dimension::{Dimension, DimensionKind, LastSeen, Resolved, Status, VALUE_PARTS};
+use solidcraft_doc::drawing::last_place::{LastPlace, named};
 use solidcraft_geom::Aabb2;
 use solidcraft_geom::drawing_view::ViewFrame;
 use solidcraft_geom::paper::line::{LineGroup, LineKind};
@@ -212,51 +213,27 @@ impl Ends {
     }
 }
 
-/// What the drawings' dimensions last read this session, by drawing and dimension id. Only the file's
-/// copy of the document keeps any of it ([`crate::as_saved`]).
+/// What the drawings' dimensions last read this session, by drawing and dimension id, and where, and where
+/// every other annotation was last found. Only the file's copy of the document keeps any of it
+/// ([`crate::as_saved`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct DimensionValues {
     /// Each number a command read: the file's last good value.
     read: BTreeMap<(u64, u64), f64>,
-    /// How each dimension stood when a sheet last drew it or a command last read it.
-    seen: BTreeMap<(u64, u64), Seen>,
+    /// What each dimension read and where, as a sheet last drew it or a command last read it, for each thing
+    /// it has measured, the newest last: a repair undone goes back to where the dimension stood before it.
+    seen: BTreeMap<(u64, u64), Vec<(DimensionKind, Arc<LastSeen>)>>,
     /// Where the ends of everything else were last found, by drawing, object and end.
     places: BTreeMap<(u64, u64, String), LastSeen>,
-    /// How the ends of each object stood when they were last read, by drawing and object.
-    ends: BTreeMap<(u64, u64), SeenEnds>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct SeenEnds {
-    /// The document's revision they were read at.
-    revision: u64,
-    /// The lost ones, each with its last place when that is known: what the file keeps.
-    lost: Vec<(String, Option<LastSeen>)>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Seen {
-    lost: bool,
-    /// Whether the newest of `last` is what it measures now: not when it has no place measuring that.
-    placed: bool,
-    /// The document's revision it was read at.
-    revision: u64,
-    /// What it read and where, for each thing it has measured, the newest last: a repair undone goes
-    /// back to where the dimension stood before it.
-    last: Vec<(DimensionKind, Arc<LastSeen>)>,
 }
 
 impl DimensionValues {
     pub(crate) fn is_empty(&self) -> bool {
-        self.read.is_empty() && self.seen.is_empty() && self.ends.is_empty()
+        self.read.is_empty() && self.seen.is_empty() && self.places.is_empty()
     }
 
     pub(crate) fn insert(&mut self, key: (u64, u64), value: f64) {
         self.read.insert(key, value);
-    }
-
-    pub(crate) fn get(&self, key: &(u64, u64)) -> Option<&f64> {
-        self.read.get(key)
     }
 
     /// Each number a command read, for [`solidcraft_doc::Document::keep_last_good`].
@@ -264,21 +241,13 @@ impl DimensionValues {
         &self.read
     }
 
-    /// The ends of object `key` (its drawing's id and its own) stood as `places` has them at `revision`.
-    pub(crate) fn keep_places(&mut self, key: (u64, u64), places: &Places, revision: u64) {
-        if places.is_empty() && !self.ends.contains_key(&key) {
-            return;
-        }
-        let mut lost = Vec::new();
+    /// The ends of object `key` (its drawing's id and its own) stand as `places` has them.
+    pub(crate) fn keep_places(&mut self, key: (u64, u64), places: &Places) {
         for (name, stands) in places {
-            match stands {
-                Stands::Found(at) => {
-                    self.places.insert((key.0, key.1, name.clone()), at.clone());
-                }
-                Stands::Lost(last) => lost.push((name.clone(), last.clone())),
+            if let Stands::Found(at) = stands {
+                self.places.insert((key.0, key.1, name.clone()), at.clone());
             }
         }
-        self.ends.insert(key, SeenEnds { revision, lost });
     }
 
     /// Where end `name` of `object` of `drawing` was last found: this session, else as its file saved it.
@@ -287,44 +256,32 @@ impl DimensionValues {
         seen.or_else(|| drawing.last_places.get(object, name).map(LastPlace::at))
     }
 
-    /// Each object whose ends were read this session, for [`solidcraft_doc::Document::keep_last_places`]:
-    /// the last places of those lost, none for one with nothing lost.
-    pub(crate) fn lost_places(&self) -> BTreeMap<(u64, u64), Vec<LastPlace>> {
-        let places = |seen: &SeenEnds| {
-            let known = seen.lost.iter().filter_map(|(name, last)| Some((name.clone(), last.as_ref()?)));
-            known.map(|(name, last)| LastPlace::new(name, last)).collect()
-        };
-        self.ends.iter().map(|(key, seen)| (*key, places(seen))).collect()
+    /// Where every annotation this session has read was last found, by drawing and annotation, for
+    /// [`solidcraft_doc::Document::keep_last_places`].
+    pub(crate) fn last_places(&self) -> BTreeMap<(u64, u64), Vec<LastPlace>> {
+        let mut all: BTreeMap<(u64, u64), Vec<LastPlace>> = BTreeMap::new();
+        for ((drawing, object, name), at) in &self.places {
+            all.entry((*drawing, *object)).or_default().push(LastPlace::new(name.clone(), at));
+        }
+        for (key, seen) in &self.seen {
+            all.entry(*key).or_default().extend(seen.iter().map(|(kind, last)| LastPlace::new(named(kind), last)));
+        }
+        all
     }
 
-    /// The objects of `drawing` whose ends a file saved at `revision` needs read again: those last read at
-    /// another, and those its file keeps a place of that this session hasn't read.
-    pub(crate) fn ends_behind(&self, drawing: &Drawing, revision: u64) -> BTreeSet<u64> {
-        let of = drawing.id;
-        let read = self.ends.range((of, 0)..=(of, u64::MAX)).filter(|(_, seen)| seen.revision != revision).map(|(key, _)| key.1);
-        read.chain(drawing.last_places.objects().filter(|object| !self.ends.contains_key(&(of, *object)))).collect()
+    /// Dimension `key`, measuring `kind`, was read, with the `last` place it was found at, when it has one.
+    pub(crate) fn saw(&mut self, key: (u64, u64), kind: &DimensionKind, last: Option<Arc<LastSeen>>) {
+        let Some(last) = last else { return };
+        let seen = self.seen.entry(key).or_default();
+        seen.retain(|(of, _)| of != kind);
+        seen.push((kind.clone(), last));
     }
 
-    /// Dimension `key`, measuring `kind`, was read at `revision`: `lost` or not, and with the `last` place
-    /// it was found at, when it has one.
-    pub(crate) fn saw(&mut self, key: (u64, u64), kind: &DimensionKind, lost: bool, last: Option<Arc<LastSeen>>, revision: u64) {
-        let seen = self.seen.entry(key).or_insert_with(|| Seen { lost, placed: false, revision, last: Vec::new() });
-        (seen.lost, seen.revision) = (lost, revision);
-        let was = seen.last.iter().position(|(of, _)| of == kind).map(|at| seen.last.remove(at));
-        let now = match (was, last) {
-            (Some((of, _)), Some(last)) => Some((of, last)),
-            (None, Some(last)) => Some((kind.clone(), last)),
-            (was, None) => was,
-        };
-        seen.placed = now.is_some();
-        seen.last.extend(now);
-    }
-
-    /// Dimension `id` of `drawing` was read as `resolved` has it at `revision` ([`DimensionValues::saw`]).
-    pub(crate) fn saw_now(&mut self, doc: &Document, drawing: &Drawing, id: u64, resolved: &Resolved, revision: u64) {
+    /// Dimension `id` of `drawing` was read as `resolved` has it ([`DimensionValues::saw`]).
+    pub(crate) fn saw_now(&mut self, doc: &Document, drawing: &Drawing, id: u64, resolved: &Resolved) {
         let Some(record) = drawing.dimension(id) else { return };
         let last = self.last_read(doc, drawing, record, resolved).map_or_else(|| LastSeen::of(resolved).map(Arc::new), |(_, last)| last);
-        self.saw((drawing.id, id), &record.kind, resolved.status.is_lost(), last, revision);
+        self.saw((drawing.id, id), &record.kind, last);
     }
 
     /// `record` of `drawing`, one of `doc`'s, read `now`, as it was last seen when it is lost and has been
@@ -340,48 +297,58 @@ impl DimensionValues {
         if !now.status.is_lost() {
             return None;
         }
-        let (kind, last) = self.last_seen(drawing.id, record)?;
-        let read = doc.last_reading(drawing, record, now, (kind, last));
-        let keep =
-            if !read.stands.is_empty() { LastSeen::of(&read).map(Arc::new) } else { (kind.points() == record.kind.points()).then(|| last.clone()) };
+        let (kind, last) = self.last_seen(drawing, record)?;
+        let read = doc.last_reading(drawing, record, now, (kind, &last));
+        let keep = if !read.stands.is_empty() { LastSeen::of(&read).map(Arc::new) } else { (kind.points() == record.kind.points()).then_some(last) };
         Some((read, keep))
     }
 
-    /// Where `record` of drawing `drawing` was last found and what it read there, with what it measured
-    /// then: this session, else as its file saved it, else this session measuring something else (a changed
-    /// direction, a set's other targets).
-    fn last_seen<'a>(&'a self, drawing: u64, record: &'a Dimension) -> Option<(&'a DimensionKind, &'a Arc<LastSeen>)> {
-        let seen = self.seen.get(&(drawing, record.id)).map_or(&[][..], |seen| &seen.last);
-        let same = seen.iter().find(|(of, _)| *of == record.kind);
-        let kept = same.map(|(of, last)| (of, last)).or(record.last_seen.as_ref().map(|last| (&record.kind, last)));
-        kept.or(seen.last().map(|(of, last)| (of, last)))
+    /// Where `record` of `drawing` was last found and what it read there, with what it measured then: this
+    /// session, else as its file saved it, else this session measuring something else (a changed direction, a
+    /// set's other targets).
+    fn last_seen<'a>(&'a self, drawing: &Drawing, record: &'a Dimension) -> Option<(&'a DimensionKind, Arc<LastSeen>)> {
+        let seen = self.seen.get(&(drawing.id, record.id)).map_or(&[][..], Vec::as_slice);
+        let same = seen.iter().find(|(of, _)| *of == record.kind).map(|(of, last)| (of, last.clone()));
+        let other = || seen.last().map(|(of, last)| (of, last.clone()));
+        same.or_else(|| Some((&record.kind, Self::saved(drawing, record)?))).or_else(other)
     }
 
-    /// Takes over the place the file of drawing `drawing` keeps of `record`, before an edit changes what it
-    /// measures: that place is of what it measures now.
-    pub(crate) fn take_over(&mut self, drawing: u64, record: &Dimension, revision: u64) {
-        let seen = self.seen.get(&(drawing, record.id)).is_some_and(|seen| seen.last.iter().any(|(of, _)| *of == record.kind));
-        if let Some(last) = record.last_seen.clone().filter(|_| !seen) {
-            self.saw((drawing, record.id), &record.kind, true, Some(last), revision);
+    /// The place `drawing`'s file keeps of `record`, for what it measures now.
+    fn saved(drawing: &Drawing, record: &Dimension) -> Option<Arc<LastSeen>> {
+        drawing.last_places.get(record.id, &record.end_named()).map(|last| Arc::new(last.at()))
+    }
+
+    /// The number `record` of `drawing` last read: where it was last seen, to all the digits a command read
+    /// there, else what a command or its file last had.
+    pub(crate) fn last_good(&self, drawing: &Drawing, record: &Dimension) -> Option<f64> {
+        let read = self.read.get(&(drawing.id, record.id)).copied().or(record.last_good);
+        let seen = self.last_seen(drawing, record).filter(|(kind, _)| **kind == record.kind).and_then(|(_, last)| last.values.first().copied());
+        let same = |seen: f64| read.filter(|read| (read - seen).abs() <= 1.0 / VALUE_PARTS).unwrap_or(seen);
+        seen.map(same).or(read)
+    }
+
+    /// Takes over the place `drawing`'s file keeps of `record`, before an edit changes what it measures: that
+    /// place is of what it measures now.
+    pub(crate) fn take_over(&mut self, drawing: &Drawing, record: &Dimension) {
+        let key = (drawing.id, record.id);
+        if !self.seen.get(&key).is_some_and(|seen| seen.iter().any(|(of, _)| *of == record.kind)) {
+            self.saw(key, &record.kind, Self::saved(drawing, record));
         }
     }
 
-    /// Each dimension seen this session, for [`solidcraft_doc::Document::keep_last_seen`]: a lost one with
-    /// its last place, any other with none. A lost one this session has no place of keeps its file's.
-    pub(crate) fn lost(&self) -> impl Iterator<Item = ((u64, u64), Option<&Arc<LastSeen>>)> {
-        self.seen.iter().filter_map(|(key, seen)| match seen.last.last() {
-            Some((_, last)) if seen.lost && seen.placed => Some((*key, Some(last))),
-            _ if seen.lost => None,
-            _ => Some((*key, None)),
-        })
-    }
-
-    /// The dimensions last read at another `revision`, by drawing.
-    pub(crate) fn behind(&self, revision: u64) -> BTreeMap<u64, Vec<u64>> {
-        let mut behind: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        for ((drawing, dimension), _) in self.seen.iter().filter(|(_, seen)| seen.revision != revision) {
-            behind.entry(*drawing).or_default().push(*dimension);
+    /// The annotation `new` of `after` is a copy of `old` of `before`, made with its view: it points at the
+    /// same things, so it was last seen where that was.
+    pub(crate) fn copied(&mut self, (before, old): (&Drawing, u64), (after, new): (&Drawing, u64)) {
+        let key = (after.id, new);
+        if let (Some(was), Some(now)) = (before.dimension(old), after.dimension(new)) {
+            let last = self.last_seen(before, was).filter(|(kind, _)| **kind == was.kind).map(|(_, last)| last);
+            self.saw(key, &now.kind, last);
+            return;
         }
-        behind
+        for (was, now) in before.ends_named(old).iter().zip(after.ends_named(new)) {
+            if let Some(at) = self.last_place(before, old, was) {
+                self.places.insert((key.0, key.1, now), at);
+            }
+        }
     }
 }

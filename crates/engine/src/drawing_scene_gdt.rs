@@ -14,7 +14,7 @@
 //!   dimension says it for both.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use solidcraft_doc::display_units::unit_scale;
 use solidcraft_doc::drawing::Drawing;
@@ -105,13 +105,6 @@ fn edge_seen(s: &Session, drawing: &Drawing, object: u64, controls: &Controls) -
     }
     let last = s.dimension_values.last_place(drawing, object, &name);
     (last.clone(), vec![(name, Stands::Lost(last))])
-}
-
-/// How the edge that the leader of each frame and datum feature of `objects` ends on stands now.
-pub(super) fn ends_now(s: &Session, drawing: &Drawing, objects: &BTreeSet<u64>) -> Vec<(u64, Places)> {
-    let frames = objects.iter().filter_map(|id| drawing.feature_frame(*id).map(|f| (f.id, &f.controls)));
-    let datums = objects.iter().filter_map(|id| drawing.datum_feature(*id).map(|d| (d.id, &d.controls)));
-    frames.chain(datums).map(|(id, controls)| (id, edge_seen(s, drawing, id, controls).1)).collect()
 }
 
 /// Where the leader of `controls`, on `object` of `drawing`, ends on view `view`'s paper, view-local: on a

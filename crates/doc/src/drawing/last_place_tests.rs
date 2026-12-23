@@ -8,7 +8,7 @@ use solidcraft_geom::drawing_view::NamedView;
 
 use super::*;
 use crate::drawing::Source;
-use crate::drawing::dimension::ModelEdge;
+use crate::drawing::dimension::{DimensionKind, ModelEdge, TextPlace};
 use crate::drawing::fields::{Content, Part};
 use crate::drawing::note::{Anchor, Branch};
 use crate::drawing::view::{View, ViewKind, ViewPlace};
@@ -20,8 +20,9 @@ fn edge(name: &str) -> ModelEdge {
 }
 
 /// A drawing with one of each annotation that has places: a note with a branch, a balloon, a datum
-/// feature, a centre mark, a centre line and a pitch circle. Their ids, in that order.
-fn annotated() -> (Drawing, [u64; 6]) {
+/// feature, a centre mark, a centre line, a pitch circle and a dimension, on a view at 1:1. Their ids, in that
+/// order.
+fn annotated() -> (Drawing, [u64; 7]) {
     let mut ids = IdSource::seeded(36_966);
     let a3 = drawing_sheet::Sheet::standard(PaperSize::A3, Orientation::Landscape);
     let mut d = Drawing::new("Plate", "en", "Sheet 1", a3, None, &BTreeSet::new(), &mut ids).unwrap();
@@ -41,11 +42,11 @@ fn annotated() -> (Drawing, [u64; 6]) {
         rotation: 0.0,
         name: String::new(),
     })]);
-    let mut on = [0; 6];
+    let mut on = [0; 7];
     for id in &mut on {
         *id = d.allocate_id(&mut ids).unwrap();
     }
-    let [note, balloon, datum, mark, line, circle] = on;
+    let [note, balloon, datum, mark, line, circle, dimension] = on;
     d.notes.add([Arc::new(Note {
         id: note,
         anchor: Anchor::Edge { view, edge: edge("F1:side|F2:top"), along: None },
@@ -81,6 +82,25 @@ fn annotated() -> (Drawing, [u64; 6]) {
     d.centre_lines.add([Arc::new(CentreLine { id: line, view, runs, overshoot_mm: 2.0, end_overshoot_mm: None })]);
     let holes = ["F1:side|F2:top", "F3:side|F2:top", "F5:side|F2:top"].map(edge).to_vec();
     d.centre_circles.add([Arc::new(CentreCircle { id: circle, view, holes, overshoot_mm: 2.0 })]);
+    d.add_dimensions([Arc::new(Dimension {
+        id: dimension,
+        view,
+        kind: DimensionKind::Radial { edge: edge("F1:side|F2:top"), diameter: true, linear: None },
+        offset_mm: 10.0,
+        text: TextPlace::Centred,
+        decimals: 2,
+        override_text: None,
+        text_height: None,
+        text_direction: None,
+        length_format: None,
+        tolerance: None,
+        role: Default::default(),
+        last_good: None,
+        from_model: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+    })]);
     d.validate().unwrap();
     (d, on)
 }
@@ -111,14 +131,15 @@ fn strings(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Every kind's places are saved and read back, the same bytes again; a drawing with none has no field; and
-/// nothing in the field is an id, which would keep the last release from deleting the annotation.
+/// Every kind's places are saved and read back, the same bytes again; a drawing with none has no field; one not
+/// seen again keeps what its file has; and nothing in the field is an id, which would keep the last release
+/// from deleting the annotation.
 #[test]
 fn places_are_saved_and_read_back() {
     let (d, on) = annotated();
     let plain = d.to_json().unwrap();
     assert!(!plain.contains("last_places"));
-    assert_eq!(on.map(|object| d.ends_named(object).len()), [2, 1, 1, 1, 1, 1]);
+    assert_eq!(on.map(|object| d.ends_named(object).len()), [2, 1, 1, 1, 1, 1, 1]);
 
     let kept = keeping(&d, &all_placed(&d, &on, 56.0));
     let json = kept.to_json().unwrap();
@@ -134,8 +155,51 @@ fn places_are_saved_and_read_back() {
     strings(&serde_json::from_str::<Value>(&json).unwrap()["last_places"], &mut held);
     assert!(held.len() > on.len() && held.iter().all(|text| ids::decode(text).is_none()), "{held:?}");
 
-    let none: BTreeMap<_, _> = on.iter().map(|&object| ((d.id, object), Vec::new())).collect();
-    assert_eq!(keeping(&read, &none).to_json().unwrap(), plain, "found again, nothing is left of it");
+    let mut doc = Document::default();
+    doc.put_drawing(Arc::new(read.clone()));
+    let shared = doc.clone();
+    let of_one = all_placed(&d, &on[..1], 56.0);
+    doc.keep_last_places(&of_one);
+    assert!(Arc::ptr_eq(&doc.drawings[0], &shared.drawings[0]), "the same again: still shared");
+    let none = on.iter().map(|&object| ((d.id, object), Vec::new())).chain([((d.id + 1, on[0]), Vec::new())]).collect();
+    doc.keep_last_places(&none);
+    assert!(Arc::ptr_eq(&doc.drawings[0], &shared.drawings[0]), "none seen: the file's stay");
+}
+
+/// A place is kept as finely as its view shows it and no finer, by tens: a thousandth of a millimetre of paper
+/// is a tenth of a millimetre of a building at 1:100.
+#[test]
+fn a_place_is_kept_as_finely_as_paper_shows_it() {
+    for (scale, parts) in [(1.0, 1e3), (0.5, 1e3), (2.0, 1e4), (0.01, 10.0), (1e-5, 1.0), (1e9, 1e6), (f64::NAN, 1.0)] {
+        assert_eq!(parts_of_mm(scale), parts, "{scale}");
+    }
+    let (d, on) = annotated();
+    let at = |x: f64| keeping(&d, &all_placed(&d, &on, x)).to_json().unwrap();
+    let saved: Value = serde_json::from_str(&at(12.345_678)).unwrap();
+    assert_eq!(saved["last_places"][format!("on-{}", ids::encode(on[6]))][0]["points"], json!([[12.346, 0.0, 10.0]]));
+    assert_eq!(at(-1e-9), at(0.0), "a zero has no sign");
+}
+
+/// A model built again differs in its last digits: the file keeps the place it has, also where the new one
+/// would round the other way, and never drifts from it. A place really moved is saved.
+#[test]
+fn a_place_that_says_the_same_leaves_the_file_as_it_was() {
+    let (d, on) = annotated();
+    let first = keeping(&d, &all_placed(&d, &on, 12.345_499));
+    let saved = first.to_json().unwrap();
+    assert!(saved.contains("12.345,"));
+    let mut again = first;
+    for x in [12.345_501, 12.345_498, 12.345_502] {
+        again = keeping(&again, &all_placed(&d, &on, x));
+        assert_eq!(again.to_json().unwrap(), saved, "{x}");
+    }
+    let moved = keeping(&again, &all_placed(&d, &on, 12.348)).to_json().unwrap();
+    assert!(moved != saved && moved.contains("12.348,"));
+    let of = d.ends_named(on[6]).remove(0);
+    let read = |value: f64| LastPlace::new(of.clone(), &LastSeen::at([Vec3::new(12.345, 0.0, 10.0)], [value]));
+    let value = |d: &Drawing| d.last_places.get(on[6], &of).unwrap().values.clone();
+    let longer = keeping(&again, &BTreeMap::from([((d.id, on[6]), vec![read(4.000_001)])]));
+    assert_eq!((value(&again), value(&longer)), (vec![4.0], vec![4.000_001]), "a number that changed is saved, wherever it is");
 }
 
 /// A name is a file's: the same in every build. It changes with the reference and with nothing else.
@@ -209,9 +273,20 @@ fn a_bad_place_never_keeps_a_drawing_from_opening() {
         let says = wrong.to_string();
         assert_eq!(with(wrong), on.len() - 1, "{}", &says[..says.len().min(80)]);
     }
-    let mut whole = file.clone();
-    whole["last_places"] = json!("none");
-    assert!(Drawing::from_json(&whole.to_string()).unwrap().last_places.is_empty());
+    let whole = |places: Value| {
+        let mut whole = file.clone();
+        whole["last_places"] = places;
+        Drawing::from_json(&whole.to_string()).unwrap().last_places.objects().count()
+    };
+    assert_eq!(whole(json!("none")), 0);
+    let mut unknown = file["last_places"].clone();
+    unknown[format!("on-{}", ids::encode(1))] = json!([good]);
+    unknown["not a key"] = json!([good]);
+    assert_eq!(whole(unknown.clone()), on.len(), "one for nothing in the drawing goes");
+    for id in 0..=MAX_OBJECTS as u64 {
+        unknown[format!("on-{}", ids::encode(id))] = json!([]);
+    }
+    assert_eq!(whole(unknown), 0, "far too many: none is read");
 }
 
 /// A body renamed takes its annotations' places with it.
@@ -227,8 +302,8 @@ fn a_renamed_body_keeps_its_places() {
     assert_eq!(back.to_json().unwrap(), kept.to_json().unwrap());
 }
 
-/// Fuzz (#36966): whatever places are kept, in whatever order, a save and a read give them back, a second
-/// save gives the same bytes, and only those a drawing may hold are in it.
+/// Fuzz (#36966): whatever places are kept, a save and a read give them back to what paper shows, a second
+/// save, a hair off or not, gives the same bytes, and only those a drawing may hold are in it.
 #[test]
 fn any_places_are_read_back_as_they_were_saved() {
     let (d, on) = annotated();
@@ -268,9 +343,18 @@ fn any_places_are_read_back_as_they_were_saved() {
         for ((_, object), of_one) in &places {
             for place in of_one {
                 let whole = !place.points.is_empty() && place.points.iter().flatten().chain(&place.values).all(known);
-                assert_eq!(read.last_places.get(*object, &place.of), whole.then_some(place), "case {case}");
+                let kept = read.last_places.get(*object, &place.of);
+                assert_eq!(kept.is_some(), whole, "case {case}");
+                let Some(kept) = kept else { continue };
+                assert!((kept.points.len(), &kept.values) == (place.points.len(), &place.values), "case {case}");
+                let apart = kept.points.iter().flatten().zip(place.points.iter().flatten()).map(|(a, b)| (a - b).abs());
+                assert!(apart.fold(0.0, f64::max) <= 0.5 / parts_of_mm(1.0) + 1e-9, "case {case}: {kept:?} for {place:?}");
             }
         }
+        for place in places.values_mut().flatten() {
+            place.points.iter_mut().flatten().for_each(|c| *c += 1e-8);
+        }
+        assert_eq!(keeping(&read, &places).to_json().unwrap(), json, "case {case}: a hair off");
     }
     assert!((200..3_000).contains(&refused), "{refused}");
 }

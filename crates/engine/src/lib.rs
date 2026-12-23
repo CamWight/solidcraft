@@ -3428,7 +3428,7 @@ impl Session {
 
     /// Whether the model is the whole design as it stands: not with the timeline rolled back (an earlier
     /// sketch open, say), nor with an evaluation put off. What a drawing's annotations point at is lost, or
-    /// is where it is, only against that ([`drawing_scene::see_what_is_lost`]).
+    /// is where it is, only against that.
     pub(crate) fn has_finished_model(&self) -> bool {
         !(self.doc.rolled_back() || self.sketch_finish_pending || self.model.is_stale())
     }
@@ -8610,8 +8610,7 @@ pub(crate) fn as_saved<'a>(
         copy.visibility = visibility.clone();
     }
     copy.keep_last_good(dimension_values.read());
-    copy.keep_last_seen(dimension_values.lost());
-    copy.keep_last_places(&dimension_values.lost_places());
+    copy.keep_last_places(&dimension_values.last_places());
     std::borrow::Cow::Owned(copy)
 }
 

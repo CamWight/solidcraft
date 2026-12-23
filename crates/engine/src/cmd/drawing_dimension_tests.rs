@@ -4635,10 +4635,10 @@ fn same_box(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
 
 /// The bore's two dimensions of [`plate_with_five`] once Bore1 is deleted, drawn, saved and drawn in the
 /// file opened again: at the place and with the number they had, crossed at the bore alone. The file keeps
-/// that for those two only, and it is there although no sheet was drawn between the delete and the save
-/// (#36966). Suppressed instead, they aren't lost and draw nothing.
+/// every dimension's last place, and theirs is there although no sheet was drawn between the delete and the
+/// save (#36966). Suppressed instead, they aren't lost and draw nothing.
 #[test]
-fn a_lost_dimensions_last_place_is_saved_and_no_others() {
+fn every_dimensions_last_place_is_saved_and_a_lost_one_is_drawn_there() {
     let (mut s, _, five) = plate_with_five();
     let id = s.drawing("test").unwrap().id;
     in_the_model(&mut s, "timeline.suppress", json!({"feature": "Bore1", "suppressed": true}));
@@ -4648,9 +4648,10 @@ fn a_lost_dimensions_last_place_is_saved_and_no_others() {
     in_the_model(&mut s, "timeline.delete", json!({"feature": "Bore1"}));
     let mut opened = reopened(&mut s, id, "lost.solidcraft");
     let kept = |d: &solidcraft_doc::drawing::Drawing| -> Vec<bool> {
-        five.iter().map(|added| d.dimension(ids::decode(added["dimension"].as_str().unwrap()).unwrap()).unwrap().last_seen.is_some()).collect()
+        let has = |id: &Value| d.last_places.objects().any(|object| ids::encode(object) == id.as_str().unwrap());
+        five.iter().map(|added| has(&added["dimension"])).collect()
     };
-    assert_eq!(kept(opened.drawing("test").unwrap()), [true, false, false, false, true], "only a lost one's last place is saved");
+    assert_eq!(kept(opened.drawing("test").unwrap()), [true; 5], "lost or not");
     assert_eq!(kept(s.drawing("test").unwrap()), [false; 5], "and only in the file");
 
     let (here, there) = (sheet_now(&s), sheet_now(&opened));
@@ -4669,7 +4670,7 @@ fn a_lost_dimensions_last_place_is_saved_and_no_others() {
     assert_eq!(solid(lines_of(&there, &five[4]).unwrap()), 3, "Bore2, still found, has no cross");
     // Saved again unread, it keeps what its file has.
     let again = reopened(&mut opened, id, "lost-again.solidcraft");
-    assert_eq!(kept(again.drawing("test").unwrap()), [true, false, false, false, true]);
+    assert_eq!(again.drawing("test").unwrap().last_places, opened.drawing("test").unwrap().last_places);
 }
 
 /// The numbers `sheet` draws of `added`, or the word, as `kind` ("dimension" or "lost"): each its text and
@@ -4756,18 +4757,26 @@ fn a_set_keeps_its_other_numbers_when_a_hole_is_deleted() {
     }
 }
 
-/// A drawing with nothing lost is saved byte for byte as it was before a sheet drawn could be remembered,
-/// and drawing its sheet changes neither the design nor its undo steps (#36966).
+/// A drawing with no change is saved as the same bytes, however often its sheet is drawn and also from the file
+/// opened again, and drawing its sheet changes neither the design nor its undo steps (#36966).
 #[test]
-fn a_drawing_with_nothing_lost_saves_the_same_bytes() {
+fn a_drawing_with_no_change_saves_the_same_bytes() {
     let (mut s, _, _) = plate_with_five();
-    let bytes = solidcraft_io::write_design(&s.design()).unwrap();
+    let drawing = s.drawing("test").unwrap().id;
+    let file = |s: &Session| solidcraft_io::write_design(&s.design()).unwrap();
+    run(&mut s, "drawing.export", json!({"sheet": "Sheet 1"}));
+    let bytes = file(&s);
     let (doc, steps) = (s.doc.clone(), s.undo.len());
     run(&mut s, "drawing.export", json!({"sheet": "Sheet 1"}));
-    crate::drawing_scene::see_what_is_lost(&mut s);
     assert!(Arc::ptr_eq(&s.doc, &doc) && s.undo.len() == steps, "drawing a sheet changes nothing");
-    assert!(solidcraft_io::write_design(&s.design()).unwrap() == bytes, "nothing lost: the file is as it was");
-    assert!(s.design().drawings.iter().all(|d| !d.to_json().unwrap().contains("last_seen")));
+    assert!(file(&s) == bytes, "drawn again");
+
+    let places = |s: &Session| s.design().drawing(drawing).unwrap().to_json().unwrap();
+    let mut opened = reopened(&mut s, drawing, "same-bytes.solidcraft");
+    let saved = places(&opened);
+    assert!(saved.contains("last_places"));
+    run(&mut opened, "drawing.export", json!({"sheet": "Sheet 1"}));
+    assert_eq!(places(&opened), saved, "opened again and drawn");
 }
 
 /// The plate's sheet as the model has it (#8288 E2E-01 to E2E-04 on paper; no text yet): its top
@@ -7667,7 +7676,9 @@ fn repaired_dimension_survives_save_reopen_and_svg_export() {
     exec(&mut opened, "drawing.open", json!({"drawing": ids::encode(drawing_id)}));
     assert_eq!(s.doc.name, "W23 Repair Roundtrip");
     assert_eq!(opened.doc.name, s.doc.name);
-    let actual: Value = serde_json::from_str(&opened.drawing("test").unwrap().to_json().unwrap()).unwrap();
+    let mut actual: Value = serde_json::from_str(&opened.drawing("test").unwrap().to_json().unwrap()).unwrap();
+    let places = actual.as_object_mut().and_then(|drawing| drawing.remove("last_places")).unwrap();
+    assert_eq!(places.as_object().unwrap().len(), 1, "where the dimension was last seen: {places}");
     assert_eq!(actual, record, "saved drawing must preserve every field and persist last_good");
     let read = exec(&mut opened, "drawing.dimension.inspect", json!({"dimension": id}));
     assert_eq!(read["status"], "ok");

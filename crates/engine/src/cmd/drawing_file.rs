@@ -167,7 +167,6 @@ fn save_file(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some((other, _)) = s.drawing_files.iter().find(|(other, path)| **other != id && same_file(Path::new(path), Path::new(&whole_file))) {
         return Err(bad(cmd, format!("{file} is the file of another drawing of this design ({})", ids::encode(*other))));
     }
-    crate::drawing_scene::see_what_is_lost(s);
     let bytes = file_bytes(s, id, &design, &whole_file).map_err(|e| bad(cmd, e))?;
     solidcraft_io::vfs::check(file).map_err(|e| EngineError::Other(e.to_string()))?;
     solidcraft_io::write_atomic(Path::new(&whole_file), &bytes, false).map_err(|e| EngineError::Other(format!("{file}: {e}")))?;

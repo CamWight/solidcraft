@@ -94,7 +94,6 @@ fn measured() -> (Drawing, [u64; 3]) {
             tolerance: None,
             role: Default::default(),
             last_good: None,
-            last_seen: None,
             from_model: None,
             text_height: None,
             text_direction: None,
@@ -494,7 +493,6 @@ fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
         tolerance: None,
         role: Default::default(),
         last_good: None,
-        last_seen: None,
         from_model: None,
         text_height: None,
         text_direction: None,
@@ -538,7 +536,6 @@ fn a_linear_diameter_saves_its_way_and_keeps_its_rules() {
         override_text: None,
         tolerance: None,
         last_good: None,
-        last_seen: None,
         from_model: None,
         text_height: None,
         text_direction: None,
@@ -579,7 +576,6 @@ fn a_dimensions_own_text_direction_is_saved_and_an_old_one_follows_its_drawing()
         override_text: None,
         tolerance: None,
         last_good: None,
-        last_seen: None,
         from_model: None,
         text_height: None,
         text_direction: Some(TextDirection::Unidirectional),
@@ -625,7 +621,6 @@ fn a_chain_saves_its_points_in_order_and_keeps_its_rules() {
         tolerance: None,
         role: Default::default(),
         last_good: None,
-        last_seen: None,
         from_model: None,
         text_height: None,
         text_direction: None,
@@ -690,7 +685,6 @@ fn a_baseline_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         tolerance: None,
         role: Default::default(),
         last_good: None,
-        last_seen: None,
         from_model: None,
         text_height: None,
         text_direction: None,
@@ -758,7 +752,6 @@ fn an_ordinate_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         tolerance: None,
         role: Default::default(),
         last_good: None,
-        last_seen: None,
         from_model: None,
         text_height: None,
         text_direction: None,
@@ -817,7 +810,6 @@ fn a_cylinder_sphere_or_cone_dimension_saves_its_face() {
             tolerance: None,
             role: Default::default(),
             last_good: None,
-            last_seen: None,
             from_model: None,
             text_height: None,
             text_direction: None,
@@ -979,7 +971,6 @@ fn a_silhouettes_dimension_saves_each_face_and_side() {
         tolerance: None,
         role: Default::default(),
         last_good: None,
-        last_seen: None,
         from_model: None,
         text_height: None,
         text_direction: None,
@@ -1161,74 +1152,6 @@ fn keep_last_good_keeps_only_what_a_record_may_save() {
     let kept = doc.clone();
     doc.keep_last_good(&values);
     assert!(Arc::ptr_eq(&doc.drawings[0], &kept.drawings[0]), "the same values again: still shared");
-}
-
-/// What a dimension last read and where goes into its record while it is lost, with its number as its
-/// last good value, and comes off it once it is found again. One neither lost nor found again, one no
-/// longer there and one whose numbers no record may hold keep nothing, and a drawing with nothing new
-/// stays shared: a drawing with nothing lost saves the same bytes.
-#[test]
-fn keep_last_seen_keeps_only_what_is_lost() {
-    let (first, [a, b, c]) = measured();
-    let of = first.id;
-    let mut doc = Document::new("Box");
-    doc.drawings = vec![Arc::new(first)];
-    let before = doc.clone();
-    let seen = |points: Vec<[f64; 3]>, values: Vec<f64>| Arc::new(LastSeen { points, values });
-    let whole = seen(vec![[0.0, 0.0, 0.0], [80.0, 0.0, 0.0]], vec![80.0]);
-    doc.keep_last_seen([((of, a), None), ((of, b), None), ((of, 1), Some(&whole)), ((of + 1, a), Some(&whole))]);
-    assert!(Arc::ptr_eq(&doc.drawings[0], &before.drawings[0]), "nothing lost: still shared");
-    assert!(!before.drawings[0].to_json().unwrap().contains("last_seen"));
-
-    let bad = [
-        seen(vec![], vec![]),
-        seen(vec![], vec![f64::NAN]),
-        seen(vec![[0.0, f64::INFINITY, 0.0]], vec![1.0]),
-        seen(vec![[0.0, MAX_REAL * 2.0, 0.0]], vec![1.0]),
-        seen(vec![[0.0; 3]; 66], vec![1.0]),
-        seen(vec![], vec![1.0; 66]),
-    ];
-    for last in &bad {
-        doc.keep_last_seen([((of, b), Some(last))]);
-        assert_eq!(doc.drawings[0].dimension(b).unwrap().last_seen, None, "{last:?}");
-    }
-    doc.keep_last_seen([((of, a), Some(&whole))]);
-    let kept = |doc: &Document, id| doc.drawings[0].dimension(id).unwrap().last_seen.clone();
-    assert_eq!([kept(&doc, a), kept(&doc, b), kept(&doc, c)], [Some(whole.clone()), None, None]);
-    assert_eq!(doc.drawings[0].dimension(a).unwrap().last_good, Some(80.0));
-    let saved = doc.drawings[0].to_json().unwrap();
-    let mut v: Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(dim(&mut v, &ids::encode(a))["last_seen"], json!({"points": [[0.0, 0.0, 0.0], [80.0, 0.0, 0.0]], "values": [80.0]}));
-    let read = Drawing::from_json(&saved).unwrap();
-    assert_eq!((read.to_json().unwrap(), kept(&doc, a)), (saved, read.dimension(a).unwrap().last_seen.clone()), "the same bytes again");
-    let shared = doc.clone();
-    doc.keep_last_seen([((of, a), Some(&whole))]);
-    assert!(Arc::ptr_eq(&doc.drawings[0], &shared.drawings[0]), "the same again: still shared");
-    doc.keep_last_seen([((of, a), None)]);
-    assert_eq!(kept(&doc, a), None, "found again");
-}
-
-/// A file whose last seen place holds a number or a count no dimension has is refused, as any other
-/// damaged record is.
-#[test]
-fn a_last_seen_place_keeps_its_rule() {
-    let (d, [linear, ..]) = measured();
-    let id = ids::encode(linear);
-    let with = |value: Value| refused(&d, |v| dim(v, &id)["last_seen"] = value);
-    for good in [json!({"values": [80.0]}), json!({"points": [[0, 0, 0]], "values": [0.0, 1.0]}), json!({"values": vec![1.0; 65]})] {
-        assert_eq!(with(good.clone()), "read", "{good}");
-    }
-    for bad in [
-        json!({}),
-        json!({"values": []}),
-        json!({"values": vec![1.0; 66]}),
-        json!({"points": vec![[0.0; 3]; 66], "values": [1.0]}),
-        json!({"points": [[0.0, 0.0]], "values": [1.0]}),
-        json!({"values": [MAX_REAL * 2.0]}),
-        json!({"values": [1.0], "text": "80"}),
-    ] {
-        assert!(with(bad.clone()).starts_with("damaged drawing"), "{bad}: {}", with(bad.clone()));
-    }
 }
 
 /// Only a reference that is gone is lost: a suppressed or a failed feature gives it back, and an
@@ -2198,7 +2121,6 @@ fn a_line_intersection_point_saves_validates_and_exposes_both_references() {
         tolerance: None,
         role: Default::default(),
         last_good: None,
-        last_seen: None,
         from_model: None,
         text_height: None,
         text_direction: None,
@@ -2282,7 +2204,6 @@ fn a_pitch_dimension_saves_its_circle_by_id_and_whether_it_is_a_diameter() {
         tolerance: None,
         role: Default::default(),
         last_good: None,
-        last_seen: None,
         from_model: None,
         text_height: None,
         length_format: None,
@@ -2380,7 +2301,6 @@ fn a_centres_dimension_saves_its_ends_by_id_and_refuses_a_slanted_line() {
         tolerance: None,
         role: Default::default(),
         last_good: None,
-        last_seen: None,
         from_model: None,
         text_height: None,
         length_format: None,
@@ -2453,7 +2373,6 @@ fn a_chain_saves_a_centre_point_by_id_and_a_linear_corner_refuses_one() {
         tolerance: None,
         role: Default::default(),
         last_good: None,
-        last_seen: None,
         from_model: None,
         text_height: None,
         length_format: None,
@@ -2510,7 +2429,6 @@ fn a_centre_angle_saves_its_radii_by_circle_and_hole() {
         tolerance: None,
         role: Default::default(),
         last_good: None,
-        last_seen: None,
         from_model: None,
         text_height: None,
         length_format: None,

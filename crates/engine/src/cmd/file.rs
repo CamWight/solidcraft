@@ -3710,7 +3710,6 @@ fn write_bytes(
         s.pin_body_names();
         s.pin_dropped_link_names();
     }
-    crate::drawing_scene::see_what_is_lost(s);
     // A rebuild still pending (a live link edit holds it): the model shown is another build's,
     // which a save never keeps as this build's. The design is saved without it, and opening it
     // evaluates the design.
