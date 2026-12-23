@@ -11050,7 +11050,8 @@ fn a_half_sections_cutting_line_has_its_arrow_and_letter_at_its_first_end_only()
 
 /// A section whose letter is hidden still draws its cutting line on its parent (#32740): the same
 /// chain line and an arrow at each end, with no letter past them, and no label of its own (it reads
-/// nothing else). Shown again, the cut is drawn as it was, letters and all.
+/// nothing else). Where its letters would stand there is nothing to click or to break a line for (#32741).
+/// Shown again, the cut is drawn as it was, letters and all.
 #[test]
 fn a_section_whose_letter_is_hidden_still_draws_its_cutting_line_and_arrows() {
     let (mut s, sheet, [front, _]) = front_and_top();
@@ -11068,7 +11069,10 @@ fn a_section_whose_letter_is_hidden_still_draws_its_cutting_line_and_arrows() {
             .find(|g| g.object == section && g.kind == ObjectKind::ViewLabel && g.items.iter().any(|i| matches!(i, Item::Fill { .. })))
             .cloned()
     };
-    let lettered = cut_of(&built(&s, sheet)).expect("the cutting line on the parent");
+    let first = built(&s, sheet);
+    let lettered = cut_of(&first).expect("the cutting line on the parent");
+    let boxes = |scene: &SheetScene| scene.cuts.iter().map(|cut| cut.letters_mm().len()).collect::<Vec<_>>();
+    assert_eq!(boxes(&first), [2], "a letter past each arrow");
     let letter = |s: &mut Session, set: Value| run(s, "drawing.view.edit", json!({"view": ids::encode(section), "set": {"label": set}}));
     letter(&mut s, json!({"show_letter": false}));
     let scene = built(&s, sheet);
@@ -11078,6 +11082,7 @@ fn a_section_whose_letter_is_hidden_still_draws_its_cutting_line_and_arrows() {
     assert_eq!(ends, chain_of(&lettered).0.iter().map(|seg| (seg.start(), seg.end())).collect::<Vec<_>>(), "the same line");
     assert_eq!(cut.items.iter().filter(|i| matches!(i, Item::Fill { .. })).count(), 2, "an arrow at each end");
     assert!(!cut.items.iter().any(|i| matches!(i, Item::Text(_))), "no letter: {:?}", cut.items);
+    assert_eq!(boxes(&scene), [0], "no letter, so no box where one would stand");
     let label = scene.views.iter().find(|v| v.view == section).and_then(|v| v.label.clone());
     assert_eq!(label, None, "it reads nothing, so it draws no label");
     letter(&mut s, json!({"show_letter": true}));
