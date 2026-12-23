@@ -354,7 +354,8 @@ rules. Its compass is 110 pt; the 48 pt Shots strip clears the docks by 8 pt.
   read-only or a password, or the clipboard holds no text (always in the web app,
   where Ctrl+V pastes). A kit helper calls it right after adding its `TextEdit`;
   the edit marks the response changed and gives the focus back, so owners that
-  commit on lost focus keep the field. Filters inside menus and drop-downs have no
+  commit on lost focus keep the field. A host's own `TextEdit`, where the kit has no
+  field for it (a drawing's styled text), calls it as `text_field_menu`. Filters inside menus and drop-downs have no
   menu of their own. Rows publish `menu:text_cut`, `menu:text_copy`,
   `menu:text_paste` and `menu:text_select_all`.
 - Scenario handles and accessible labels are API. Consolidated options preserve

@@ -386,7 +386,8 @@ fn layout(text: &str, shown: &str, spans: &[rich_editor::Span], size: f32, wrap:
     job
 }
 
-/// The note's text in a box that shows its styles; the selection is read back into `styled`.
+/// The note's text in a box that shows its styles, with every text field's right-click menu; the selection
+/// is read back into `styled`.
 pub(super) fn text_box(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled) -> egui::Response {
     let size = Tokens::get().font_label;
     let shown = styled.text.clone();
@@ -402,11 +403,16 @@ pub(super) fn text_box(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled) -> 
     }
     let mut now = styled.text.clone();
     let output = egui::TextEdit::multiline(&mut now).id(id).desired_rows(4).desired_width(f32::INFINITY).layouter(&mut layouter).show(ui);
-    let range = output.cursor_range.map(|r| {
+    let mut response = output.response.response;
+    ui_kit::text_field_menu(ui, &mut response, &mut now, ui_kit::TextFieldMenu::LINES);
+    // As the menu leaves it: a right click in the selection keeps it, and Cut, Paste and Select All set it.
+    let selected = output.cursor_range.is_some() || response.has_focus() || response.changed();
+    let state = selected.then(|| egui::TextEdit::load_state(ui.ctx(), id)).flatten();
+    let range = state.and_then(|state| state.cursor.char_range()).map(|r| {
         let (a, b) = (r.primary.index.0, r.secondary.index.0);
         a.min(b)..a.max(b)
     });
-    if output.response.changed() {
+    if response.changed() {
         let caret = range.as_ref().map_or(now.chars().count(), |r| r.end);
         styled.typed(&now, caret);
         // The box shows the rich text's own text (a field taken whole), the caret where it lands.
@@ -418,7 +424,7 @@ pub(super) fn text_box(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled) -> 
         styled.typing = None;
         styled.history.typing = false;
     }
-    output.response.response
+    response
 }
 
 /// The undo (false) or redo (true) pressed now, taken so that nothing else acts on it.
