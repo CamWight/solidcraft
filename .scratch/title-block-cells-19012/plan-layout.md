@@ -305,7 +305,7 @@ Open the window on a block → Layout → drag a line each way, to its stop, and
 10. The list and the block together always hold each ready-made cell exactly once.
 11. A drag of 200 steps sends no command and draws the sheet no time.
 12. Sheet settings: the button opens the Layout tab; standard brings back the built-in block, and the cells that lose text are named.
-13. On #22084: a cell removed and put back changes its label with the drawing's language; the label check finds the three cut labels of the 160 x 45 layout and no others.
+13. On #22084: a cell removed and put back changes its label with the drawing's language; the label check finds the one cut label of the 170 x 45 layout (Dimensions in, Finnish) and no others.
 
 14. **Lock:** over random steps every locked cell keeps its width and height to the last bit, wherever it goes. Undo in the window brings the lock back or takes it off.
 15. **Lock:** a drag of its line, a drop beside it with no unlocked cell in the row, a swap with another size, and Cover row each leave the block as it was and name the cell.
