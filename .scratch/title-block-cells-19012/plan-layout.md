@@ -234,14 +234,14 @@ Read: `docs/ui-kit.md`, the gallery and the parts themselves, on main of 23 Dec.
 | Window, title, OK, Cancel, Apply | `Window` | `Window` | Keep |
 | Text and Layout | `segmented` in pictures 1 to 3 | `PageSwitch`: pages of one window, read out as tabs. The Parameters window has it | **Change** |
 | Fit and 2x | `segmented` | `segmented` | Keep |
-| Width and Height | hand-drawn fields in pictures 1 to 3 | `number_pair_preserving`: one row, two values, with "mm" | **Change** |
+| Width and Height | hand-drawn fields in pictures 1 to 3 | two `number_field`s, each with its own word before it. `number_pair_preserving` has one word for both, so the reader has to guess which is which | **Change** |
 | Lock beside them | new | `painted_button` with the padlock badge, `SmallSelected` while on. `icon_toggle_at` wants an icon from the set, which has no padlock | New |
 | Lock on the cell | new | `bare_icon_button_at` is nearest (brightens, no box), but it's 22 points and wants an icon from the set | **Hand-made**, with the kit's badge |
 | Remove, Cover row, Move row | `button` | `button` with `Button::Enabled` for the ones that can be off | Keep |
 | Cells to add: heading | text | `section_heading` | **Change** |
-| Cells to add: list | hand-drawn in pictures 1 to 3 | `navigation_tile`: a tile that drags, with a + to add it, faded while dragged. Its + reads "Add … to the bar"; it needs its words passed in | **Change**, one small kit change |
+| Cells to add: list | hand-drawn in pictures 1 to 3 | the tile of Preferences › Navigation (`navigation_tile`), with the kit's dotted drag mark (`panel_grip`) in place of its icon, and grey words after the name | **Change**, one small kit change |
 | Text under the picture | `Text::Note` | `Text::Note`; `status_line` in the warning tone for a refusal | **Change** |
-| Label warning | a symbol and text in picture 1 | `status_line`, warning tone. It wraps, so long lists of languages fit | **Change** |
+| Label warning | a symbol and text in picture 1 | `status_line`, warning tone, with the set's `status_warning` icon before it: colour alone isn't enough. It wraps, so long lists of languages fit | **Change** |
 | Use on | `segmented` in a `row` | the same | Keep |
 | Edit title block (Sheet settings) | `button` | `button`, as Edit border margins above it | Keep |
 | The block's picture | drawn by the window | none: paper has no kit part. Colours come from the theme | **Hand-made** |
@@ -257,6 +257,26 @@ Read: `docs/ui-kit.md`, the gallery and the parts themselves, on main of 23 Dec.
 | Notes, errors | `Text::Note`, `Text::Report` | the same | Keep |
 
 The kit changes are small: the badge's size, the tile's words, and the text box's menu. `painted_button` isn't on main yet: it's in #27222, which lands before #19012. If the text tools don't fit a language's row, the row gets a second line; the buttons keep their size.
+
+**The Cells to add list** (Cam, 17:57Z: "Why is there a T on the cells to add, where has their dragging mark gone?")
+- Each cell has the dotted drag mark on its left, the one the panels' and the Browser's headers have (`panel_grip`). No T and no link icon.
+- A cell that fills in by itself says from where in small grey words: "from the model", "from the drawing", "from the sheet", "from the revision table". A cell for one's own text says nothing.
+- The + is for a click. New cell has the + and no drag mark, as it isn't dragged.
+- **In the kit:** `navigation_tile` has one user, the navigation bar's page in Preferences, and one gallery picture. It stays as it is, to the pixel. A second function beside it draws the same tile with a drag mark and grey words; the two share their painting. The gallery gets a picture of it.
+- **Long names:** checked with the German and the Finnish names. The tiles wrap, and the window fits 1280 x 720 with these five. With nine German tiles it would be a few points too high, so the list shows three rows at most and scrolls by itself. OK stays in sight.
+
+**What the kit's parts had lost.** Each of the changes compared once more, pictures 1 to 3 against 5 to 8 as they first were:
+
+| Change | Lost or less clear | Now |
+|---|---|---|
+| Cells to add: list | The drag mark, and where a value comes from | Both back |
+| Width and Height | The two words. Nothing said which was which | Back |
+| Text under the picture | "Drop a cell on another to swap them" | Back |
+| Cells to add: heading | The line that says how: drag it in, or click | Back |
+| Label warning | The warning symbol: only the colour was left | Back, with the set's own icon |
+| Use on (not one of the changes) | The block's size and the sheet's room | Back |
+| Text and Layout | Nothing lost. The chosen page is grey, not blue, so it stands out a little less. It's how the Parameters window looks | As the kit has it |
+| Text tools (Text tab) | Nothing lost by the code: same tips, same lit state. The gaps are 1 point instead of 2. No picture yet, so not seen | To be looked at in the first build |
 
 **Where it lands:** the Layout tab is made of these from the start. The Text tab's tools and the right-click menu are written, the menu in #27222 for the Note window first; neither has been compiled yet. The cells for screen readers come with the tab. The Note window's format bar has the kit's buttons already.
 
