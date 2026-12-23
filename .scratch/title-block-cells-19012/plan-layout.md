@@ -256,7 +256,7 @@ Read: `docs/ui-kit.md`, the gallery and the parts themselves, on main of 23 Dec.
 | Logo, Use its own content, For the whole drawing | `button`, small | the same | Keep |
 | Notes, errors | `Text::Note`, `Text::Report` | the same | Keep |
 
-The kit changes are small: the badge's size, the tile's words, and the text box's menu. `painted_button` isn't on main yet: it's #32091's, which #27222 and so #19012 stand on.
+The kit changes are small: the badge's size, the tile's words, and the text box's menu. `painted_button` isn't on main yet: it's in #27222, which lands before #19012. If the text tools don't fit a language's row, the row gets a second line; the buttons keep their size.
 
 **Where it lands:** the Layout tab is made of these from the start. The Text tab's tools and the right-click menu are written, the menu in #27222 for the Note window first; neither has been compiled yet. The cells for screen readers come with the tab. The Note window's format bar has the kit's buttons already.
 
