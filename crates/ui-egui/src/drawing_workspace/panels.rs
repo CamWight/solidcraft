@@ -586,7 +586,7 @@ fn marks_rows(ui: &mut egui::Ui, marks: &mut MarksEdit) -> bool {
     ui_kit::checkbox(ui, tr!("ui.drawing_panel.auto_bolt_circles"), &mut marks.bolt_circles);
     ui_kit::checkbox(ui, tr!("ui.drawing_panel.auto_patterns"), &mut marks.patterns);
     ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_min_radius"), &mut marks.min_radius, "0");
-    ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_max_radius"), &mut marks.max_radius, "");
+    ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_max_radius"), &mut marks.max_radius, tr!("ui.drawing_panel.auto_max_radius_none"));
     ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_min_arc"), &mut marks.min_arc, "360");
     let kinds = marks.kinds();
     if kinds.is_none() {
@@ -2087,5 +2087,53 @@ fn clip_to_bytes(text: &mut String, most: usize) {
     if text.len() > most {
         let end = (0..=most).rev().find(|&at| text.is_char_boundary(at)).unwrap_or_default();
         text.truncate(end);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::{Harness, rect_of};
+
+    /// The limits of a view's automatic centre marks are named in full in every language, in the panel
+    /// as it is in a 1280 x 720 window (#32488's review: "Largest radius (e..."), and an empty largest
+    /// radius says there is none.
+    #[test]
+    fn the_centre_mark_limits_are_named_in_full() {
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": 1280, "height": 720}));
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        let view = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:1", "position_mm": [150, 150]})).unwrap();
+        crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+        h.frames(4);
+        crate::drawing_workspace::edit(&mut h.app, ids::decode(view["view"].as_str().unwrap()).unwrap(), egui::Pos2::ZERO);
+        h.frames(4);
+        let width = rect_of("drawing:panel:body").expect("Edit View is docked").width();
+        for language in ["en", "ar", "he", "ja", "vi", "zh", "de", "ko"] {
+            let _language = solidcraft_ui_text::scope(language);
+            let ctx = crate::fonts::test_context();
+            let mut marks = MarksEdit::of((true, false, AutoKinds::default(), AutoKinds::default()));
+            let mut output = None;
+            for _ in 0..3 {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 720.0));
+                output = Some(ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                    ui.set_max_width(width);
+                    marks_rows(ui, &mut marks);
+                }));
+            }
+            let output = output.unwrap();
+            for name in [
+                tr!("ui.drawing_panel.auto_min_radius"),
+                tr!("ui.drawing_panel.auto_max_radius"),
+                tr!("ui.drawing_panel.auto_max_radius_none"),
+                tr!("ui.drawing_panel.auto_min_arc"),
+            ] {
+                let shown = crate::test_support::text_shapes(&output).find(|text| text.galley.text() == name);
+                let shown = shown.unwrap_or_else(|| panic!("{language}: {name} isn't shown"));
+                assert!(!shown.galley.elided, "{language}: {name} is cut off in {width} points");
+            }
+        }
     }
 }
