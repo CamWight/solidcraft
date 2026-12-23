@@ -1003,7 +1003,7 @@ mod tests {
                 "diagnostic.drawing_point_outside_detail",
             ),
             (
-                "a set's lines stand outside what it measures: drag past its outermost point on one side".to_owned(),
+                "a set's lines stand outside what it measures: place them past everything the view draws".to_owned(),
                 "diagnostic.drawing_set_lines_outside",
             ),
             ("the line's first and last points are one point in this view".to_owned(), "diagnostic.drawing_dimension_line_one_point"),
