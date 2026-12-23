@@ -1,7 +1,7 @@
 {
   "en": {
     "ui.drawing_dimension_window.gap": "Gap to line",
-    "ui.drawing_dimension_window.gap_hint": "The space between the text and its dimension line, in millimetres on paper.",
+    "ui.drawing_dimension_window.gap_hint": "The space between the text and its dimension line, in millimeters on paper.",
     "ui.drawing_dimension_window.geometric_characteristics": "GD&T",
     "ui.drawing_dimension_window.members": "Each member of a chain or a set shows its own measured number, so it has no text to edit. These settings apply to every member.",
     "ui.drawing_dimension_window.menu": "Edit Dimension…",
@@ -18,6 +18,9 @@
     "ui.drawing_dimension_window.title": "Edit Dimension",
     "ui.drawing_dimension_window.tolerance_precision": "Tolerance precision",
     "ui.drawing_dimension_window.value": "Value"
+  },
+  "en-GB": {
+    "ui.drawing_dimension_window.gap_hint": "The space between the text and its dimension line, in millimetres on paper."
   },
   "ar": {
     "ui.drawing_dimension_window.gap": "الفجوة حتى الخط",

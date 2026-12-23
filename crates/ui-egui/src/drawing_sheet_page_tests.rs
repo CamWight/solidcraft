@@ -1640,6 +1640,8 @@ fn double_click_on_a_styled_note_opens_its_window_and_keeps_its_styles() {
         let record = |h: &mut Harness| h.app.run("drawing.note.inspect", json!({"note": note})).unwrap()["record"]["content"].clone();
         let (before, undo) = (record(&mut h), h.app.session.undo.len());
         for close in ["dialog:button::OK", "dialog:button::Cancel"] {
+            // Clear of the button clicked before, so egui reads two clicks, not three.
+            h.frames(60);
             h.step(&json!({"click": on_screen(at[0] + 4.0, at[1]), "double": true})).unwrap();
             h.frames(4);
             assert!(!crate::dim_view::editing(), "{paragraph}: no box of plain words opens");
