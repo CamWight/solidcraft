@@ -411,19 +411,16 @@ fn fields_and_rows(s: &Session, d: &Drawing, sheets: &[u64]) -> Vec<Finding> {
     for (at, sheet) in d.sheets.iter().enumerate().filter(|(_, sheet)| sheets.contains(&sheet.id)) {
         title_block_text::shown_with(s, &mut tree, d, at, |cell, content, values| {
             let block = object(CheckedKind::TitleBlock, sheet.id);
-            match cell.replaced {
-                // Typed text over an empty value fills the cell: nothing is hidden.
-                Some(hidden) if !hidden.is_empty() => {
-                    let why = format!("its typed text \"{}\" hides its value \"{hidden}\"", cell.text);
-                    out.push(Finding { cell: Some(cell.name), ..finding(FindingKind::Overridden, sheet.id, block, why) });
-                }
-                Some(_) => {}
-                // Read only here: the sheet itself never needs them.
-                None => out.extend(values.empty_fields(content).into_iter().map(|field| {
-                    let why = format!("{field} has no value");
-                    Finding { cell: Some(cell.name.clone()), field: Some(field), ..finding(FindingKind::EmptyField, sheet.id, block.clone(), why) }
-                })),
+            // Typed text over an empty value fills the cell: nothing is hidden.
+            if let Some(hidden) = cell.replaced.filter(|hidden| !hidden.is_empty()) {
+                let why = format!("its typed text \"{}\" hides its value \"{hidden}\"", cell.text);
+                out.push(Finding { cell: Some(cell.name.clone()), ..finding(FindingKind::Overridden, sheet.id, block.clone(), why) });
             }
+            // Read only here: the sheet itself never needs them.
+            out.extend(values.empty_fields(content).into_iter().map(|field| {
+                let why = format!("{field} has no value");
+                Finding { cell: Some(cell.name.clone()), field: Some(field), ..finding(FindingKind::EmptyField, sheet.id, block.clone(), why) }
+            }));
         });
     }
     // A placement's texts read their sheet's fields as a note's do, and its prompts from its answers:

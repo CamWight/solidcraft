@@ -3574,9 +3574,13 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         || crate::hole_presets::name_prompt_open(app.dialog.as_ref())
         || crate::personal_sheet_rules::name_prompt_open(app.dialog.as_ref())
         || crate::thread_sizes::name_prompt_open(app.dialog.as_ref());
-    // An inline editor, or a cell edit in a drawing table's window, owns the keyboard. egui takes
-    // the focus from a field when Esc arrives, so the grid's own edit is asked, not the focus.
-    let inline_editor = crate::dim_view::editing() || crate::drawing_workspace::table_window::editing(app, ctx);
+    // An inline editor, a cell edit in a drawing table's window, or an Edit Dimension or Title Block
+    // window owns the keyboard. egui takes the focus from a field when Esc arrives, so the grid's own
+    // edit is asked, not the focus; the window takes Esc after a list it opened (#32090).
+    let inline_editor = crate::dim_view::editing()
+        || crate::drawing_workspace::table_window::editing(app, ctx)
+        || crate::drawing_workspace::dimension_window::editing(app)
+        || crate::drawing_workspace::title_block::editing(app);
     if !popup_owner
         && app.viewport_status.open_key.is_some()
         && crate::ui_kit::details_field_owned_escape(ctx)
@@ -3741,7 +3745,16 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         {
             continue;
         }
-        // Delete and Backspace delete the selection through the model's own path.
+        // Tab takes the model line under a centre annotation the Dimension tool shades, and back (#32487).
+        if drawing && k == Key::Tab && mods.is_none() && crate::drawing_workspace::dimension::cycle_pick(app) {
+            continue;
+        }
+        // Delete and Backspace hide the automatic centre mark a click picked (#32487), else delete the
+        // selection through the model's own path.
+        if drawing && matches!(k, Key::Delete | Key::Backspace) && !mods.command && !mods.alt && crate::drawing_workspace::hide_picked_auto_mark(app)
+        {
+            continue;
+        }
         if drawing_history && matches!(k, Key::Delete | Key::Backspace) && !mods.command && !mods.alt {
             crate::viewport::delete_selection(app);
             continue;

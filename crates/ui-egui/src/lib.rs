@@ -327,6 +327,7 @@ mod drawing_check_job;
 mod drawing_detail_tool_panel;
 pub mod drawing_jobs;
 mod drawing_parts_list_tool_panel;
+mod drawing_placed_symbol_tool_panel;
 mod drawing_revision_tag_tool_panel;
 pub mod drawing_sheet_page;
 mod drawing_tool_panel;
@@ -430,6 +431,7 @@ mod revolve_edit_tests;
 #[cfg(test)]
 mod revolve_manipulator_tests;
 pub use solidcraft_ui_kit::ribbon;
+pub(crate) mod rich_editor;
 #[cfg(test)]
 mod round_pick_tests;
 mod row_rename;

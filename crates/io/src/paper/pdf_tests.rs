@@ -413,6 +413,28 @@ fn real_text_is_filled_in_the_text_colour() {
     assert!(!painted(Lines::Black).iter().any(|(op, _)| op == "rg" || op == "RG"));
 }
 
+/// Words in a colour of their own (#27222) are filled in it, and the line under them stroked in it,
+/// before the text itself; in an all-black file nothing sets a colour.
+#[test]
+fn words_with_their_own_colour_are_filled_and_ruled_in_it() {
+    use solidcraft_geom::paper::Rgb;
+    use solidcraft_sketch::{TextStyle, paper_text};
+    let red = [200u8, 16, 16];
+    let (runs, fonts) = paper_text("HOLE A", None, "", p(20.0, 30.0), 3.5, 0.0, &TextStyle::default()).unwrap().unwrap();
+    let mut items: Vec<Item> = runs.into_iter().map(|run| Item::Text(solidcraft_geom::paper::text::TextRun { ink: Some(Rgb(red)), ..run })).collect();
+    items.push(Item::Rule { a: p(20.0, 29.0), b: p(35.0, 29.0), width_mm: 0.3, ink: Some(Rgb(red)) });
+    let sheet = Scene { fonts, ..Scene::new(p(210.0, 297.0), vec![Group { object: 1, kind: ObjectKind::Note, items }]) };
+    let want = red.map(|v| f64::from(v) / 255.0);
+    let painted = |lines| ops(&content(&paper_pdf_pages_with(&[sheet.prepare().unwrap()], &PdfOptions::default(), lines, None).unwrap().0));
+    let kinds = painted(Lines::Kinds(SheetLines::LIGHT));
+    let first_text = kinds.iter().position(|(op, _)| op == "Tj").expect("real text");
+    for (name, before) in [("rg", first_text), ("RG", kinds.len())] {
+        let set = kinds[..before].iter().rev().find(|(op, _)| op == name).unwrap_or_else(|| panic!("no {name}"));
+        assert!(set.1.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3), "{name} {:?} is not {want:?}", set.1);
+    }
+    assert!(!painted(Lines::Black).iter().any(|(op, _)| op == "rg" || op == "RG"));
+}
+
 /// A page under 3 pt a side, a title over 1,000 characters and a date past the year 9999 are
 /// refused.
 #[test]
@@ -1306,6 +1328,7 @@ fn synthetic_sheet(mut font: solidcraft_geom::paper::text::Font, runs: &[(&[u16]
                 text: (*text).to_string(),
                 clusters: clusters.iter().map(|(g0, g1, t0, t1)| Cluster { glyphs: *g0..*g1, text: *t0..*t1 }).collect(),
                 rtl: *rtl,
+                ink: None,
             })
         })
         .collect();

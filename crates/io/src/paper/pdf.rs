@@ -58,7 +58,7 @@ use solidcraft_geom::prelude::*;
 use self::text::{PageFonts, RunText, TextBook};
 use super::flatten::{seg, vec};
 use super::png::{BAND_BYTES, PICTURE_DPI, ask};
-use super::{Lines, TEN_NANOMETRES, line_role, push_mm};
+use super::{BLACK, Lines, TEN_NANOMETRES, mark_colour, push_mm};
 use crate::{IoError, MAX_DRAWING_BYTES, Result};
 
 mod text;
@@ -428,7 +428,7 @@ fn collect_layers(kinds: impl IntoIterator<Item = ObjectKind>, refs: &mut Refs) 
 /// of the prepared scene, whose items each stay one on the grid.
 fn painted(group: &Group, draws_pictures: bool) -> bool {
     group.items.iter().any(|item| match item {
-        Item::Stroke { .. } | Item::Fill { .. } | Item::Text(_) => true,
+        Item::Stroke { .. } | Item::Fill { .. } | Item::Text(_) | Item::Rule { .. } => true,
         Item::Picture(_) => draws_pictures,
     })
 }
@@ -506,23 +506,9 @@ fn page_content<'a>(
             }
         }
         for item in &group.items {
-            let colour = lines.map_or(BLACK, |lines| line_role(group.kind, item.into()).colour(BLACK, lines));
+            let colour = mark_colour(group.kind, item, lines);
             match item {
-                GridItem::Stroke { width, path, dashes } => {
-                    w.colour(colour, Paint::Stroke)?;
-                    if w.width != Some(*width) {
-                        w.number(*width)?;
-                        w.append(" w\n")?;
-                        w.width = Some(*width);
-                    }
-                    if w.dashes.as_ref() != dashes.as_ref() {
-                        w.dashes(dashes.as_ref())?;
-                        w.dashes.clone_from(dashes);
-                    }
-                    w.path(path)?;
-                    // A closed path's closing line, then the stroke: `s`.
-                    w.append(if path.closed { "s\n" } else { "S\n" })?;
-                }
+                GridItem::Stroke { width, path, dashes } => w.stroke(colour, *width, path, dashes.as_ref())?,
                 GridItem::Fill { loops } => {
                     w.colour(colour, Paint::Fill)?;
                     for l in loops {
@@ -531,7 +517,7 @@ fn page_content<'a>(
                     }
                     w.append("f*\n")?;
                 }
-                GridItem::Text { item, loops } => {
+                GridItem::Text { item, loops, .. } => {
                     // Outlines and real text alike fill in the current colour.
                     w.colour(colour, Paint::Fill)?;
                     let set = runs.and_then(|runs| runs.get(&(gi, *item)));
@@ -546,6 +532,7 @@ fn page_content<'a>(
                         w.append(&set.content)?;
                     }
                 }
+                GridItem::Rule { width, path, .. } => w.stroke(colour, *width, path, None)?,
                 GridItem::Picture { picture, clip, visible } => {
                     let Some((source, dpi)) = pictures else { continue };
                     let room = w.max_bytes.saturating_sub(w.out.len()).saturating_sub(images.iter().map(Image::bytes).sum());
@@ -639,9 +626,6 @@ struct Content {
     colours: [[u8; 3]; 2],
 }
 
-/// PDF's starting colour, and a mark's when its lines are one ink.
-const BLACK: [u8; 3] = [0, 0, 0];
-
 /// Which of a PDF's two colours an operator sets.
 #[derive(Clone, Copy)]
 enum Paint {
@@ -658,6 +642,23 @@ impl Content {
 
     fn append(&mut self, text: &str) -> Result<()> {
         append_bounded(&mut self.out, text, self.max_bytes)
+    }
+
+    /// Strokes `path` in `colour`, `width` steps wide, in `dashes`: what changes is written first.
+    fn stroke(&mut self, colour: [u8; 3], width: i64, path: &GridPath, dashes: Option<&GridDashes>) -> Result<()> {
+        self.colour(colour, Paint::Stroke)?;
+        if self.width != Some(width) {
+            self.number(width)?;
+            self.append(" w\n")?;
+            self.width = Some(width);
+        }
+        if self.dashes.as_ref() != dashes {
+            self.dashes(dashes)?;
+            self.dashes = dashes.cloned();
+        }
+        self.path(path)?;
+        // A closed path's closing line, then the stroke: `s`.
+        self.append(if path.closed { "s\n" } else { "S\n" })
     }
 
     /// `colour` as the stroke (`RG`) or fill (`rg`) colour, written only when it changes: each

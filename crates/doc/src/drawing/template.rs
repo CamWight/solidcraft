@@ -244,6 +244,8 @@ pub fn from_drawing(drawing: &Drawing) -> Result<Drawing> {
             )
         };
         sheet.title_block_overrides.retain(|name, _| !shows_a_field(name));
+        sheet.title_block_content.retain(|name, _| !shows_a_field(name));
+        sheet.title_block_breaks.retain(|name| !shows_a_field(name));
     }
     check(&template)?;
     Ok(template)
@@ -371,7 +373,7 @@ fn same_format(d: &Drawing, on: u64, template: &Drawing, from: u64) -> Result<bo
 fn restore_properties(d: &mut Drawing, template: &Drawing, from: u64) {
     let (_, notes) = format_of(template, from);
     for note in notes {
-        for part in &note.content.0 {
+        for part in &note.content.joined().0 {
             if let Part::Field { source: Source::Drawing, key, .. } = part
                 && let Some(name) = key.strip_prefix("properties.")
                 && let Some(value) = template.properties.get(name)

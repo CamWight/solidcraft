@@ -2446,6 +2446,45 @@ fn dxf_entities(text: &str) -> (Vec<(String, String, Option<i32>)>, Vec<(String,
     (entities, layers)
 }
 
+/// A drawing saved while a hidden letter hid its section's cutting line too (#32740) exports as it
+/// did, SVG, DXF and PDF page alike: neither line nor label, as with the whole label hidden. Showing
+/// the line adds it, as in a drawing made now; an undo takes it back; saved and opened again it is
+/// still hidden. Only a section view has a cutting line to show.
+#[test]
+fn an_older_section_with_its_letter_hidden_exports_as_it_did_until_its_line_is_shown() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let open = s.open_drawing.unwrap();
+    let line = json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"});
+    let section =
+        run(&mut s, "drawing.view.section", json!({"parent": ids::encode(front), "line": line, "place": {"at": [300.0, 60.0]}}))["view"].clone();
+    let label = |s: &mut Session, set: Value| run(s, "drawing.view.edit", json!({"view": section, "set": {"label": set}}));
+    let drawn = |s: &mut Session| {
+        let mut text = |format: &str| run(s, CMD, json!({"sheet": ids::encode(sheet), "format": format}))[format].as_str().unwrap().to_owned();
+        let texts = (text("svg"), text("dxf"));
+        (texts, pdf_pages(&exported(s, json!({"sheet": ids::encode(sheet), "format": "pdf", "stamp": false}))))
+    };
+    label(&mut s, json!({"shown": false}));
+    let before = drawn(&mut s);
+    label(&mut s, json!({"shown": true, "show_letter": false}));
+    let with_line = drawn(&mut s);
+    assert_ne!(with_line, before, "in a drawing made now the line stays without its letter");
+
+    let mut saved: Value = serde_json::from_str(&s.doc.to_json()).unwrap();
+    saved["drawings"][0]["format_pending"] = json!([]);
+    let mut older = Session::new(solidcraft_doc::Document::from_json(&saved.to_string()).unwrap());
+    run(&mut older, "drawing.open", json!({"drawing": ids::encode(open)}));
+    assert_eq!(drawn(&mut older), before, "it opens and exports as it did");
+    assert_eq!(drawn(&mut reopened(&mut older, open, "older.sc")), before, "and again once saved");
+    assert_eq!(label(&mut older, json!({"show_cutting_line": true}))["changed"], json!(["label"]));
+    assert_eq!(drawn(&mut older), with_line, "shown, it is the line a drawing made now has");
+    run(&mut older, "edit.undo", json!({}));
+    assert_eq!(drawn(&mut older), before, "one undo takes it back");
+
+    let on_front = json!({"view": ids::encode(front), "set": {"label": {"show_cutting_line": false}}});
+    let why = s.execute("drawing.view.edit", &on_front).err().map(|e| e.to_string()).expect("refused on a view that isn't a section");
+    assert!(why.contains("a section view's"), "{why}");
+}
+
 /// A sheet's DXF: its views' visible edges on VISIBLE at the wide line's weight (0.5 mm, 50), its
 /// hidden edges on HIDDEN with the HIDDEN linetype at the narrow line's (0.25 mm, 25), the title
 /// block's lines and text on their layers, the borders too. In the reply as text, or written to a
@@ -2485,6 +2524,32 @@ fn a_sheet_exports_as_dxf_with_a_layer_for_each_kind_of_line() {
     run(&mut s, "drawing.view.edit", json!({"view": ids::encode(top), "set": {"visual_style": "shaded"}}));
     let shaded = run(&mut s, CMD, json!({"sheet": ids::encode(sheet), "format": "dxf"}));
     assert_eq!(shaded["report"]["pictures_left_out"], json!(1), "{}", shaded["report"]);
+}
+
+/// A GD&T symbol in a dimension's text (#32090) exports as strokes, as a feature control frame's
+/// symbol does, in every format: position's circle and two lines are three more stroked paths in
+/// the PDF, with no text set for it (the words stay real text), three more polylines on
+/// the DXF's THIN layer (0.35 mm at a 3.5 mm text) and three more paths in the SVG.
+#[test]
+fn a_gdt_symbol_in_a_dimension_exports_as_the_same_strokes_to_pdf_dxf_and_svg() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let added = run(&mut s, "drawing.dimension.add", json!({"view": ids::encode(front), "kind": {"length": {"edge": [50, 0, 20]}}}));
+    let exports = |s: &mut Session| {
+        let pdf = pdf_pages(&exported(s, json!({"sheet": ids::encode(sheet), "format": "pdf"})))[0].1.clone();
+        let dxf = run(s, CMD, json!({"sheet": ids::encode(sheet), "format": "dxf"}))["dxf"].as_str().unwrap().to_owned();
+        (pdf, dxf, String::from_utf8(scene_svg(s, sheet)).unwrap())
+    };
+    let (pdf, dxf, svg) = exports(&mut s);
+    run(&mut s, "drawing.dimension.edit", json!({"dimension": added["dimension"], "set": {"override_text": "{position} {value}"}}));
+    let (pdf_with, dxf_with, svg_with) = exports(&mut s);
+    let ops = |content: &str, op: &str| content.split_whitespace().filter(|t| *t == op).count();
+    let strokes = |content: &str| ops(content, "S") + ops(content, "s");
+    assert!(strokes(&pdf_with) >= strokes(&pdf) + 3, "{} and {}", strokes(&pdf_with), strokes(&pdf));
+    // Each glyph is set by its own `Tj`.
+    assert_eq!(ops(&pdf_with, "Tj"), ops(&pdf, "Tj") + 1, "the space after the symbol, and no letter for the symbol itself");
+    let thin = |text: &str| dxf_entities(text).0.iter().filter(|(_, layer, _)| layer == "THIN").count();
+    assert!(thin(&dxf_with) >= thin(&dxf) + 3, "{} and {}", thin(&dxf_with), thin(&dxf));
+    assert!(svg_with.matches("<path").count() >= svg.matches("<path").count() + 3, "{svg_with}");
 }
 
 /// `drawing.print` is the whole drawing's PDF, as `drawing.export` makes it with no sheet named:

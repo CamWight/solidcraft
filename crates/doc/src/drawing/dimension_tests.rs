@@ -96,6 +96,10 @@ fn measured() -> (Drawing, [u64; 3]) {
             last_good: None,
             from_model: None,
             text_height: None,
+            text_gap_mm: None,
+            text_along: None,
+            text_line: None,
+            text_direction: None,
             length_format: None,
             alternate_unit: None,
             first_end: None,
@@ -147,6 +151,116 @@ fn a_dimensions_text_height_is_saved_only_when_it_sets_one() {
     }
 }
 
+/// A dimension saves its own gap between its text and its line (#32090) only when it sets one, and
+/// reads it back; an older dimension has no key. A gap outside 0.1 to 10 mm, one that isn't a
+/// number, and an ordinate set's are refused, from a file or an edit alike.
+#[test]
+fn a_dimensions_text_gap_is_saved_only_when_it_sets_one_and_kept_in_range() {
+    let (d, added) = measured();
+    let id = ids::encode(added[0]);
+    // The drawing keeps its dimensions in id order, so the first one added needn't be first.
+    let at = d.dimensions.iter().position(|x| x.id == added[0]).unwrap();
+    assert!(dim(&mut file(&d), &id).get("text_gap_mm").is_none(), "unset keeps the usual gap");
+    for gap in [0.1, 2.5, 10.0] {
+        let mut own = d.clone();
+        Arc::make_mut(&mut own.dimensions[at]).text_gap_mm = Some(gap);
+        let mut v = file(&own);
+        assert_eq!(dim(&mut v, &id)["text_gap_mm"], json!(gap));
+        assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), own, "{gap} reads back");
+    }
+    let range = format!("damaged drawing: dimension {id}: its text gap is 0.1 to 10 mm");
+    for hostile in [json!(0.0), json!(0.09), json!(-1.0), json!(10.01)] {
+        assert_eq!(refused(&d, |v| dim(v, &id)["text_gap_mm"] = hostile.clone()), range, "{hostile}");
+    }
+    // A huge number may meet the file's number budget first; refused either way.
+    for hostile in [json!(1e300), json!("2"), json!([2.0])] {
+        assert_ne!(refused(&d, |v| dim(v, &id)["text_gap_mm"] = hostile.clone()), "read", "{hostile}");
+    }
+    // A file can't hold NaN or infinity, but an edit could ask for them.
+    for hostile in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut own = d.clone();
+        Arc::make_mut(&mut own.dimensions[at]).text_gap_mm = Some(hostile);
+        let why = own.validate().map_or_else(|e| e.to_string(), |()| "valid".into());
+        assert!(why.contains("its text gap is 0.1 to 10 mm"), "{hostile}: {why}");
+    }
+    let mut set = d.clone();
+    let ordinate = Arc::make_mut(&mut set.dimensions[0]);
+    ordinate.kind = DimensionKind::Ordinate {
+        origin: corner(&["F1:front|F1:bottom", "F1:front|F1:left"]),
+        targets: vec![corner(&["F1:front|F1:bottom", "F1:front|F1:right"])],
+        direction: LinearDirection::Horizontal,
+    };
+    set.validate().unwrap();
+    Arc::make_mut(&mut set.dimensions[0]).text_gap_mm = Some(2.0);
+    let why = set.validate().map_or_else(|e| e.to_string(), |()| "valid".into());
+    assert!(why.contains("an ordinate set's numbers stand at their leaders' ends"), "{why}");
+}
+
+/// A dimension saves where its text sits along its line and whether above or in it (#27222) only
+/// when it chooses, and reads them back; an older dimension has no keys and keeps the middle and its
+/// standard's choice. A radius takes neither, an angle its place along its arc alone, and a value
+/// this build doesn't know is refused from its own file and set aside from a newer one.
+#[test]
+fn a_dimensions_text_position_is_saved_only_when_it_chooses_one() {
+    use crate::drawing::dimension::{TextAlong, TextLine};
+    let (d, [linear, _, angle]) = measured();
+    let (lin, ang) = (ids::encode(linear), ids::encode(angle));
+    // The drawing keeps its dimensions in id order, not the order they were added.
+    let at = |id: u64| d.dimensions.iter().position(|x| x.id == id).unwrap();
+    let (lin_at, ang_at) = (at(linear), at(angle));
+    let mut v = file(&d);
+    for key in ["text_along", "text_line"] {
+        assert!(dim(&mut v, &lin).get(key).is_none(), "{key}: unset keeps today's place");
+    }
+    let alongs = [
+        (TextAlong::NearLeft, "near_left"),
+        (TextAlong::NearRight, "near_right"),
+        (TextAlong::BeyondLeft, "beyond_left"),
+        (TextAlong::BeyondRight, "beyond_right"),
+    ];
+    for ((along, saved), (line, line_saved)) in
+        alongs.into_iter().zip([(TextLine::Above, "above"), (TextLine::InLine, "in_line")].into_iter().cycle())
+    {
+        let mut own = d.clone();
+        let first = Arc::make_mut(&mut own.dimensions[lin_at]);
+        first.text_along = Some(along);
+        first.text_line = Some(line);
+        own.validate().unwrap();
+        let mut v = file(&own);
+        let record = dim(&mut v, &lin).clone();
+        assert_eq!((&record["text_along"], &record["text_line"]), (&json!(saved), &json!(line_saved)));
+        assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), own, "{saved}, {line_saved} read back");
+    }
+    // An angle takes a place along its arc, never above or in its line.
+    let mut own = d.clone();
+    Arc::make_mut(&mut own.dimensions[ang_at]).text_along = Some(TextAlong::BeyondRight);
+    own.validate().unwrap();
+    assert_eq!(dim(&mut file(&own), &ang)["text_along"], json!("beyond_right"));
+    let why = refused(&d, |v| dim(v, &ang)["text_line"] = json!("above"));
+    assert!(why.contains("its text above or in its line is a linear dimension's"), "{why}");
+    // A radius takes neither.
+    let mut radius = d.clone();
+    let r = Arc::make_mut(&mut radius.dimensions[1]);
+    r.kind = DimensionKind::Radial { edge: edge("F1:front|F1:top"), diameter: false, linear: None };
+    r.text_along = Some(TextAlong::NearLeft);
+    let why = radius.validate().map_or_else(|e| e.to_string(), |()| "valid".into());
+    assert!(why.contains("near or beyond an end is a linear dimension's or an angle's"), "{why}");
+    for hostile in [json!("over_left"), json!("below"), json!(1), json!(null)] {
+        let along = refused(&d, |v| dim(v, &lin)["text_along"] = hostile.clone());
+        let line = refused(&d, |v| dim(v, &lin)["text_line"] = hostile.clone());
+        // `null` reads as no choice.
+        assert_eq!((along == "read", line == "read"), (hostile.is_null(), hostile.is_null()), "{hostile}: {along} / {line}");
+    }
+    // A newer build's choice this one doesn't know sets the dimension aside and keeps it.
+    let mut future = file(&d);
+    dim(&mut future, &lin)["text_along"] = json!("over_left");
+    future["format"] = json!(DRAWING.format_string(DRAWING.current() + 1));
+    let opened = Drawing::from_value(future.clone()).unwrap_or_else(|why| panic!("{why}"));
+    assert!(opened.dimension(linear).is_none(), "the dimension is set aside");
+    let saved: Value = serde_json::from_str(&opened.to_json().unwrap()).unwrap();
+    assert_eq!(saved["dimensions"], future["dimensions"], "the dimension goes back as it was");
+}
+
 /// A dimension saves its length format only when it sets one of its own (#27833), as the drawing
 /// writes its own; otherwise it follows the drawing's, an older dimension having no key reads the
 /// same, and a fraction no drawing rounds to, or anything but a format, is refused.
@@ -194,7 +308,7 @@ fn broken_views_keep_linear_and_angle_dimensions_and_refuse_unmapped_dimension_k
     assert_eq!(Drawing::from_json(&drawing.to_json().unwrap()).unwrap(), drawing);
     let mut radial = drawing.clone();
     let angle = radial.dimensions.iter().position(|dimension| matches!(dimension.kind, DimensionKind::Angle { .. })).unwrap();
-    Arc::make_mut(&mut radial.dimensions[angle]).kind = DimensionKind::Radial { edge: edge("F3:hole"), diameter: false };
+    Arc::make_mut(&mut radial.dimensions[angle]).kind = DimensionKind::Radial { edge: edge("F3:hole"), diameter: false, linear: None };
     let why = radial.validate().unwrap_err().to_string();
     assert!(why.contains("a radial, sphere, cone, chain, baseline or ordinate dimension on a broken view"), "{why}");
 }
@@ -480,7 +594,7 @@ fn an_angle_between_lines_reads_the_same_whichever_way_they_run() {
 fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
     let (mut d, _) = measured();
     let (view, id) = (d.views[0].id, d.allocate_id(&mut IdSource::seeded(SEED + 1)).unwrap());
-    let radial = |diameter| DimensionKind::Radial { edge: edge("F3:hole|F1:front"), diameter };
+    let radial = |diameter| DimensionKind::Radial { edge: edge("F3:hole|F1:front"), diameter, linear: None };
     let kind = radial(true);
     d.add_dimensions([Arc::new(Dimension {
         id,
@@ -495,6 +609,10 @@ fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
+        text_direction: None,
         length_format: None,
         alternate_unit: None,
         first_end: None,
@@ -515,6 +633,94 @@ fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
         format!("damaged drawing: dimension {radial_id}: an edge's name in a reference is 1 to {MAX_NAME_LEN} bytes, without control characters");
     assert_eq!(refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["edge"]["name"] = json!("")), names);
     assert!(refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["reading"] = json!("true")).starts_with("damaged drawing: "));
+}
+
+/// A diameter shown as a linear dimension saves the way it runs, and reads back the same. Only a
+/// diameter is shown so, never `aligned` (a circle has no segment to align with), and a way to
+/// run along keeps a direction's rules.
+#[test]
+fn a_linear_diameter_saves_its_way_and_keeps_its_rules() {
+    let (mut d, _) = measured();
+    let (view, id) = (d.views[0].id, d.allocate_id(&mut IdSource::seeded(SEED + 1)).unwrap());
+    let edge = edge("F3:hole|F1:front");
+    let kind = DimensionKind::Radial { edge, diameter: true, linear: Some(LinearDirection::Vertical) };
+    d.add_dimensions([Arc::new(Dimension {
+        id,
+        view,
+        kind,
+        offset_mm: 5.0,
+        text: TextPlace::Centred,
+        decimals: 1,
+        override_text: None,
+        tolerance: None,
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
+        text_direction: None,
+        length_format: None,
+        alternate_unit: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        role: Default::default(),
+    })]);
+    d.validate().unwrap();
+    let radial_id = ids::encode(id);
+    let mut v = file(&d);
+    assert_eq!(dim(&mut v, &radial_id)["kind"]["radial"]["linear"], json!("vertical"));
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+    let at = |what: &str| format!("damaged drawing: dimension {radial_id}: {what}");
+    let radius = refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["diameter"] = json!(false));
+    assert_eq!(radius, at("a radius is never shown as a linear dimension: only a diameter is"));
+    let aligned = refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["linear"] = json!("aligned"));
+    let no_segment = "a linear diameter runs horizontal, vertical or along a way: a circle has no segment to align with";
+    assert_eq!(aligned, at(no_segment));
+    let zero = refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["linear"] = json!({"along": [0.0, 0.0]}));
+    assert_eq!(zero, at("the direction to measure along is zero or not finite"));
+}
+
+/// A dimension's own text direction is saved and read back; one saved without it follows its
+/// drawing (none of its own), and a direction it doesn't know is refused.
+#[test]
+fn a_dimensions_own_text_direction_is_saved_and_an_old_one_follows_its_drawing() {
+    let (mut d, _) = measured();
+    let (view, id) = (d.views[0].id, d.allocate_id(&mut IdSource::seeded(SEED + 1)).unwrap());
+    d.add_dimensions([Arc::new(Dimension {
+        id,
+        view,
+        kind: DimensionKind::Radial { edge: edge("F3:hole|F1:front"), diameter: true, linear: None },
+        offset_mm: 5.0,
+        text: TextPlace::Centred,
+        decimals: 1,
+        override_text: None,
+        tolerance: None,
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
+        text_direction: Some(TextDirection::Unidirectional),
+        length_format: None,
+        alternate_unit: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        role: Default::default(),
+    })]);
+    d.validate().unwrap();
+    let key = ids::encode(id);
+    let mut v = file(&d);
+    assert_eq!(dim(&mut v, &key)["text_direction"], json!("unidirectional"));
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+    dim(&mut v, &key).as_object_mut().unwrap().remove("text_direction");
+    let old = Drawing::from_json(&v.to_string()).unwrap();
+    assert_eq!(old.dimension(id).and_then(|r| r.text_direction), None, "follows its drawing");
+    assert_eq!(dim(&mut file(&old), &key).get("text_direction"), None, "none of its own, not written");
+    assert!(refused(&d, |v| dim(v, &key)["text_direction"] = json!("sideways")).starts_with("damaged drawing"));
 }
 
 /// A chain saves its points in order and its direction, and keeps its rules on reading: 3 to
@@ -543,6 +749,10 @@ fn a_chain_saves_its_points_in_order_and_keeps_its_rules() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
+        text_direction: None,
         length_format: None,
         alternate_unit: None,
         first_end: None,
@@ -607,6 +817,10 @@ fn a_baseline_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
+        text_direction: None,
         length_format: None,
         alternate_unit: None,
         first_end: None,
@@ -674,6 +888,10 @@ fn an_ordinate_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
+        text_direction: None,
         length_format: None,
         alternate_unit: None,
         first_end: None,
@@ -732,6 +950,10 @@ fn a_cylinder_sphere_or_cone_dimension_saves_its_face() {
             last_good: None,
             from_model: None,
             text_height: None,
+            text_gap_mm: None,
+            text_along: None,
+            text_line: None,
+            text_direction: None,
             length_format: None,
             alternate_unit: None,
             first_end: None,
@@ -893,6 +1115,10 @@ fn a_silhouettes_dimension_saves_each_face_and_side() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
+        text_direction: None,
         length_format: None,
         alternate_unit: None,
         first_end: None,
@@ -1191,6 +1417,114 @@ fn a_text_template_fills_its_value_and_keeps_literal_braces() {
         assert_eq!(text_shown(&kept, Some("9")), old, "an older text shows what it showed");
         assert!(!text_shows_value(&kept), "{old}: and stays words");
     }
+}
+
+/// `{qty}` is the second name a text can hold (#32090): the count of the hole it measures, written
+/// in with [`text_with_quantity`] (a `?` while it can't be counted) with the rest kept a template,
+/// so `{value}` and doubled braces read as before. Every other name is still refused, and a text
+/// of lines keeps them: notes above and below the value's line.
+#[test]
+fn a_text_template_holds_its_holes_quantity_and_keeps_its_lines() {
+    assert_eq!(text_with_quantity("{qty}× {value} THRU", Some(4)), "4× {value} THRU");
+    assert_eq!(text_shown(&text_with_quantity("{qty}× {value} THRU", Some(4)), Some("Ø6.00")), "4× Ø6.00 THRU");
+    assert_eq!(text_shown(&text_with_quantity("{value} ({qty}X) {{qty}}", Some(12)), Some("6")), "6 (12X) {qty}");
+    assert_eq!(text_with_quantity("{qty}× {value}", None), "?× {value}", "nothing counted to show");
+    assert_eq!(text_shown("{qty}× {value}", Some("6")), "?× 6", "a count not written in reads ?");
+    assert!(text_shows_quantity("{qty}X {value}") && !text_shows_quantity("{{qty}}") && !text_shows_quantity("TYP {value}"));
+    assert!(!text_shows_value("{qty}× THRU"), "a count alone still hides the number");
+    assert_eq!(text_with_quantity("SEE {{NOTE}}", Some(3)), "SEE {{NOTE}}", "a text without it is kept");
+    for name in ["count", "Qty", "qty ", " qty", "quantity", "value qty"] {
+        let text = format!("{{{name}}} {{value}}");
+        assert!(text_pieces(&text).is_err(), "{text}");
+    }
+    let noted = "TYP\n{qty}× {value}\nSEE NOTE 2";
+    assert!(text_pieces(noted).is_ok());
+    assert_eq!(text_shown(&text_with_quantity(noted, Some(2)), Some("Ø6.00")), "TYP\n2× Ø6.00\nSEE NOTE 2");
+}
+
+/// The mark a shown text holds `c`'s symbol by, as [`text_shown`] writes it.
+fn mark_of(c: Characteristic) -> String {
+    text_shown(&format!("{{{}}}", symbol_name(c)), None)
+}
+
+/// A dimension's text holds a GD&T symbol by its feature control frame's own saved name (#32090):
+/// `{flatness}` and the other 13. Any other spelling is refused as an unknown name is. The shown
+/// text holds the symbol as one mark, which a reader turns back into its character; ⌒ typed is
+/// still words (an arc length). The token is what the drawing saves, and it reads back.
+#[test]
+fn a_dimensions_text_holds_a_gdt_symbol_by_its_frame_name() {
+    assert_eq!(TEXT_TOKENS.len(), SYMBOLS_FROM + Characteristic::ALL.len());
+    for c in Characteristic::ALL.iter().copied() {
+        let name = symbol_name(c);
+        assert_eq!(serde_json::to_value(c).unwrap(), json!(name), "the frame's own name");
+        assert!(TEXT_TOKENS.contains(&name), "{name}: a token the text field keeps whole");
+        assert_eq!(text_pieces(&format!("{{{name}}}")), Ok(vec![TextPiece::Symbol(c)]), "{name}");
+        let shown = mark_of(c);
+        assert_eq!((shown.chars().count(), shown_pieces(&shown)), (1, vec![Shown::Symbol(c)]), "{name}: one mark");
+        assert_eq!(readable(&shown), c.text(), "{name}");
+    }
+    for name in ["Flatness", "flat", "gdt.flatness", " flatness", "flatness ", "FLATNESS"] {
+        let why = text_pieces(&format!("{{{name}}} {{value}}")).unwrap_err();
+        assert!(why.starts_with(&format!("`{{{name}}}` is not something a dimension's text can show")), "{name}: {why}");
+    }
+    assert_eq!(text_shown("⌒{value}", Some("12.00")), "⌒12.00", "⌒ typed is an arc length's words");
+    assert!(!holds_symbol(&text_shown("⌒ ○ ⟂ {value}", Some("1"))));
+    let shown = text_shown("{position} {value}", Some("Ø20.00"));
+    assert_eq!(shown_pieces(&shown), vec![Shown::Symbol(Characteristic::Position), Shown::Words(" Ø20.00")]);
+    assert_eq!(readable(&shown), "⌖ Ø20.00");
+    assert_eq!(text_with_quantity("{position} {qty}× {value}", Some(2)), "{position} 2× {value}", "the count written in, the symbol kept");
+
+    let (mut d, [linear, ..]) = measured();
+    let id = ids::encode(linear);
+    let i = d.dimension_index(linear).unwrap();
+    Arc::make_mut(&mut d.dimensions[i]).override_text = Some("{position} {value}".into());
+    d.validate().unwrap();
+    let mut v = file(&d);
+    assert_eq!(dim(&mut v, &id)["override_text"], json!("{position} {value}"), "the token is saved");
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d, "and reads back");
+    assert!(refused(&d, |v| dim(v, &id)["override_text"] = json!("{flatnes} {value}")).contains("`{flatnes}` is not something"));
+}
+
+/// A mark typed among a text's words (U+FDD0 to U+FDDD, which only a symbol's token puts there)
+/// shows as U+FFFD, so it never draws a symbol: in a template, beside a stacked tolerance, and in
+/// a text that isn't a template.
+#[test]
+fn a_typed_internal_mark_never_draws_a_symbol() {
+    for code in 0xFDD0..=0xFDDD {
+        let typed = char::from_u32(code).unwrap();
+        let text = format!("A{typed}B {{value}}");
+        let shown = text_shown(&text, Some("1"));
+        assert_eq!(shown, "A\u{FFFD}B 1", "U+{code:04X}");
+        assert!(!holds_symbol(&shown) && shown_pieces(&shown) == vec![Shown::Words(&shown)], "U+{code:04X}");
+        assert_eq!(split_single_value_template(&text), Some(("A\u{FFFD}B ".to_owned(), String::new())), "U+{code:04X}");
+        assert_eq!(text_shown(&format!("{typed} {{"), None), "\u{FFFD} {", "U+{code:04X}: not a template");
+    }
+}
+
+/// A symbol beside a stacked tolerance (#32090) goes with the words before or after the number,
+/// as its mark: before the nominal in `before`, after the stack in `after`, never in the
+/// deviations; with limits, before the diameter sign.
+#[test]
+fn a_symbol_beside_a_stacked_tolerance_goes_in_its_before_or_after() {
+    let (d, [linear, ..]) = measured();
+    let mut dimension = Dimension::clone(d.dimension(linear).unwrap());
+    let read = |dimension: &Dimension, label| {
+        let measured = Some(Measured { value: 40.0, foreshortened: false });
+        resolve_display(dimension, Some("{position} {value} {flatness}"), measured, Some(label), Some("40.00"), "mm", LengthFormat::Decimal)
+    };
+    let (position, flatness) = (mark_of(Characteristic::Position), mark_of(Characteristic::Flatness));
+    dimension.tolerance = Some(DimensionTolerance::PlusMinus { plus: 0.2, minus: 0.1 });
+    let (text, tolerance, _) = read(&dimension, LabelKind::Length);
+    let Some(ResolvedTolerance::Stacked { before, upper, lower, after }) = tolerance else { panic!("stacked: {tolerance:?}") };
+    assert_eq!((before, after), (format!("{position} 40.00"), format!(" {flatness}")));
+    assert!(!holds_symbol(&upper) && !holds_symbol(&lower), "{upper} {lower}");
+    assert_eq!(text.map(|text| readable(&text)), Some(format!("⌖ 40.00 {upper}/{lower} {}", Characteristic::Flatness.text())));
+
+    dimension.tolerance = Some(DimensionTolerance::Limits { upper: 40.1, lower: 39.9 });
+    let (_, tolerance, _) = read(&dimension, LabelKind::Diameter);
+    let Some(ResolvedTolerance::Limits { before, upper, lower, after }) = tolerance else { panic!("limits: {tolerance:?}") };
+    assert_eq!((before, after), (format!("{position} Ø"), format!(" {flatness}")));
+    assert!(!holds_symbol(&upper) && !holds_symbol(&lower), "{upper} {lower}");
 }
 
 // A sphere's contour and a cone's silhouette end where the faces do, whatever curves the faces'
@@ -1806,8 +2140,12 @@ fn a_line_intersection_point_saves_validates_and_exposes_both_references() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         first_end: None,
         second_end: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
         extension_from_point: false,
         length_format: None,
         alternate_unit: None,
@@ -1959,6 +2297,468 @@ fn a_second_unit_rounds_a_tolerance_inward() {
     let mut text = "25 ±0.1".to_owned();
     shown.push_to(&mut text);
     assert_eq!(text, "25 ±0.1 [0.988/0.981 in]");
+}
+
+/// With a tolerance the second unit in brackets ends the line its number is on, a note on the lines under
+/// it staying there; below, it goes under the whole text (#22084, #32090).
+#[test]
+fn a_toleranced_second_unit_ends_its_numbers_line() {
+    let inch = |place| second_value(25.0, "mm", &AlternateUnit { unit: "in".into(), decimals: 3, place }, &NumberFormat::default()).unwrap();
+    let (after, below) = (inch(AlternatePlacement::Brackets), inch(AlternatePlacement::Below));
+    let toleranced = "4X 25 H7 THRU\nDEBURR";
+    assert_eq!(with_second_after(toleranced.into(), " THRU\nDEBURR", &after), "4X 25 H7 THRU [0.984 in]\nDEBURR");
+    assert_eq!(with_second_after(toleranced.into(), " THRU\nDEBURR", &below), "4X 25 H7 THRU\nDEBURR\n0.984 in");
+    assert_eq!(with_second_after("NOTE\n25 H7".into(), "", &after), "NOTE\n25 H7 [0.984 in]");
+    assert_eq!(with_second_after(" THRU".into(), " THRU", &after), " THRU [0.984 in]", "the words after a stacked tolerance alone");
+}
+
+/// A dimension's text may name a field of its sheet as `{source.key}` (#32090), checked by the one
+/// rule a note's fields are ([`fields::sheet_field`]): a key its source lacks, a source no text on a
+/// sheet reads (a placed symbol's prompt, a table's row) and a source there is none of are refused,
+/// naming it, and so is a drawing whose file holds one. A name with no dot is refused as before.
+#[test]
+fn a_dimensions_text_names_only_fields_its_sheet_has() {
+    for (name, why) in [
+        ("sheet.nmber", "the sheet has no field `nmber`"),
+        ("sheet.", "the sheet has no field ``"),
+        ("drawing.properties.", "the drawing has no field `properties.`"),
+        ("prompt.size", "not `prompt`"),
+        ("row.qty", "not `row`"),
+        ("part.name", "not `part`"),
+    ] {
+        let text = format!("{{value}} {{{name}}}");
+        let e = text_pieces(&text).unwrap_err();
+        assert!(e.contains(&format!("`{{{name}}}` is not something a dimension's text can show")) && e.contains(why), "{text}: {e}");
+        assert!(!is_text_token(name), "{name}");
+    }
+    assert!(text_pieces("{count} {value}").unwrap_err().contains("`{count}` is not something a dimension's text can show"));
+    let (d, [linear, ..]) = measured();
+    let id = ids::encode(linear);
+    let why = refused(&d, |v| dim(v, &id)["override_text"] = json!("{value} {sheet.nmber}"));
+    assert!(why.contains(&id) && why.contains("the sheet has no field `nmber`"), "{why}");
+}
+
+/// The fields a dimension's text names are written in as its sheet reads them
+/// ([`text_with_fields`]), the rest kept a template: `{value}` and `{qty}` still fill after, a
+/// value's braces stay braces and doubled braces stay words. Not written in, a field reads `?`, as
+/// an uncounted `{qty}` does. [`text_fields`] lists them for the sheet's values to read.
+#[test]
+fn a_dimensions_text_writes_in_the_fields_it_names() {
+    let read = |source: FieldSource, key: &str| match (source, key) {
+        (FieldSource::Sheet, "number") => "2".to_owned(),
+        (FieldSource::Drawing, "number") => "D-{7}".to_owned(),
+        _ => String::new(),
+    };
+    let text = "SHEET {sheet.number} {{sheet.number}}\n{qty}× {value} ({drawing.number})";
+    let filled = text_with_fields(text, read);
+    assert_eq!(filled, "SHEET 2 {{sheet.number}}\n{qty}× {value} (D-{{7}})");
+    assert_eq!(text_shown(&text_with_quantity(&filled, Some(3)), Some("Ø6.00")), "SHEET 2 {sheet.number}\n3× Ø6.00 (D-{7})");
+    assert_eq!(text_shown(text, Some("6")), "SHEET ? {sheet.number}\n?× 6 (?)", "nothing written in");
+    assert_eq!(text_with_quantity(text, Some(3)), "SHEET {sheet.number} {{sheet.number}}\n3× {value} ({drawing.number})", "a count keeps the fields");
+    let field = |source, key: &str| Part::Field { source, key: key.into(), format: Default::default() };
+    assert_eq!(text_fields(text), Content(vec![field(FieldSource::Sheet, "number"), field(FieldSource::Drawing, "number")]));
+    assert_eq!(text_fields("{value} {{sheet.number}}"), Content::default());
+    assert_eq!(text_fields("{value} {sheet.nmber}"), Content::default(), "a text that can't be read names none");
+    for name in ["value", "qty", "sheet.number", "drawing.name", "component.material", "component.properties.Finish", "revision.revision"] {
+        assert!(is_text_token(name), "{name}");
+    }
+    assert!(!text_shows_value("{sheet.number}"), "a field alone still hides the number");
+}
+
+/// One text can hold a field of its sheet, `{qty}` and a GD&T symbol together (#32090): the one
+/// token scheme reads all three. The pieces come in the order written; shown, the field's value,
+/// then the count, then the symbol's mark stand where they were written. The drawing saves the
+/// text as written and reads it back unchanged.
+#[test]
+fn a_dimensions_text_holds_a_field_its_quantity_and_a_gdt_symbol_together() {
+    let text = "SHEET {sheet.number} {qty}X {position} {value}";
+    let pieces = text_pieces(text).unwrap();
+    assert_eq!(
+        pieces,
+        vec![
+            TextPiece::Words("SHEET ".into()),
+            TextPiece::Field { source: FieldSource::Sheet, name: "sheet.number".into() },
+            TextPiece::Words(" ".into()),
+            TextPiece::Quantity,
+            TextPiece::Words("X ".into()),
+            TextPiece::Symbol(Characteristic::Position),
+            TextPiece::Words(" ".into()),
+            TextPiece::Value,
+        ]
+    );
+    let mark = mark_of(Characteristic::Position);
+    assert_eq!(shown_text(&pieces, Some("Ø6.00")), format!("SHEET ? ?X {mark} Ø6.00"), "nothing written in: the field and the count read ?");
+    let read = |source: FieldSource, key: &str| match (source, key) {
+        (FieldSource::Sheet, "number") => "2".to_owned(),
+        _ => String::new(),
+    };
+    let filled = text_with_quantity(&text_with_fields(text, read), Some(4));
+    assert_eq!(filled, "SHEET 2 4X {position} {value}", "the field's value and the count written in, the symbol kept");
+    let shown = shown_text(&text_pieces(&filled).unwrap(), Some("Ø6.00"));
+    assert_eq!(shown, format!("SHEET 2 4X {mark} Ø6.00"));
+    assert_eq!(shown_pieces(&shown), vec![Shown::Words("SHEET 2 4X "), Shown::Symbol(Characteristic::Position), Shown::Words(" Ø6.00")]);
+    assert_eq!(readable(&shown), "SHEET 2 4X ⌖ Ø6.00");
+
+    let (mut d, [linear, ..]) = measured();
+    let id = ids::encode(linear);
+    let i = d.dimension_index(linear).unwrap();
+    Arc::make_mut(&mut d.dimensions[i]).override_text = Some(text.into());
+    d.validate().unwrap();
+    let mut v = file(&d);
+    assert_eq!(dim(&mut v, &id)["override_text"], json!(text), "saved as written");
+    let back = Drawing::from_json(&v.to_string()).unwrap();
+    assert_eq!(back, d, "and read back unchanged");
+    assert_eq!(back.dimension(linear).and_then(|d| d.override_text.as_deref()), Some(text));
+}
+
+/// A dimension whose text names something only a newer build knows sets that dimension aside
+/// (#32090): the drawing still opens, says what it couldn't read, and saves the dimension back as
+/// it was. So this build reads a text naming a field a later build adds.
+#[test]
+fn a_newer_dimension_text_is_set_aside_and_kept() {
+    let (d, [linear, ..]) = measured();
+    let mut future = file(&d);
+    dim(&mut future, &ids::encode(linear))["override_text"] = json!("{value} {sheet.future_key}");
+    assert!(Drawing::from_value(future.clone()).is_err(), "this build's own file refuses a name it doesn't know");
+    future["format"] = json!(DRAWING.format_string(DRAWING.current() + 1));
+    let opened = Drawing::from_value(future.clone()).unwrap_or_else(|why| panic!("{why}"));
+    assert!(opened.dimension(linear).is_none(), "the dimension is set aside");
+    let notice = &opened.newer_file.as_ref().unwrap().not_understood;
+    assert!(notice.iter().any(|entry| entry.starts_with("dimension")), "{notice:?}");
+    let saved: Value = serde_json::from_str(&opened.to_json().unwrap()).unwrap();
+    assert_eq!(saved["dimensions"], future["dimensions"], "the dimension goes back as it was");
+}
+
+/// A pitch circle dimension saves its circle by id, and `diameter` only when true, and reads back as
+/// saved; a drawing without one saves byte for byte as before. Its circle deleted, it still reads
+/// (lost, not damaged); its circle on another view is refused. The drawing's text for new ones is
+/// saved only when it isn't the default `{value} PCD`, goes into a template, and keeps the rules of
+/// a dimension's own text; a dimension placed before keeps its own copy.
+#[test]
+fn a_pitch_dimension_saves_its_circle_by_id_and_whether_it_is_a_diameter() {
+    use crate::drawing::centre_circle::{CentreCircle, DEFAULT_PITCH_TEXT};
+    use crate::drawing::template;
+    use crate::{Document, Model};
+
+    let (mut d, _) = measured();
+    let before = d.to_json().unwrap();
+    assert!(!before.contains("pitch"), "{before}");
+    assert_eq!(Drawing::from_json(&before).unwrap().to_json().unwrap(), before, "an older drawing saves as it was");
+
+    let mut id_source = IdSource::seeded(SEED + 2);
+    let view = d.views[0].id;
+    let circle = d.allocate_id(&mut id_source).unwrap();
+    let holes = ["F4:hole|F1:front", "F5:hole|F1:front", "F6:hole|F1:front"].map(edge).to_vec();
+    d.add_centre_circles([Arc::new(CentreCircle { id: circle, view, holes, overshoot_mm: 2.0 })]);
+    let id = d.allocate_id(&mut id_source).unwrap();
+    d.add_dimensions([Arc::new(Dimension {
+        id,
+        view,
+        kind: DimensionKind::Pitch { circle, diameter: true },
+        offset_mm: 5.0,
+        text: TextPlace::Centred,
+        decimals: 2,
+        override_text: Some(d.pitch_text().into()),
+        tolerance: None,
+        role: Default::default(),
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        length_format: None,
+        alternate_unit: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        text_direction: None,
+        text_along: Default::default(),
+        text_line: Default::default(),
+        text_gap_mm: None,
+    })]);
+    d.validate().unwrap();
+    let (circle_id, pitch_id) = (ids::encode(circle), ids::encode(id));
+    let mut v = file(&d);
+    assert_eq!(dim(&mut v, &pitch_id)["kind"], json!({"pitch": {"circle": circle_id, "diameter": true}}));
+    assert_eq!(dim(&mut v, &pitch_id)["override_text"], "{value} PCD");
+    assert_eq!(v.get("pitch_text"), None, "the default text is saved as nothing");
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+    dim(&mut v, &pitch_id)["kind"]["pitch"].as_object_mut().unwrap().remove("diameter");
+    let radius = Drawing::from_json(&v.to_string()).unwrap();
+    assert_eq!(radius.dimension(id).map(|r| &r.kind), Some(&DimensionKind::Pitch { circle, diameter: false }));
+    assert_eq!(dim(&mut file(&radius), &pitch_id)["kind"]["pitch"].get("diameter"), None, "a radius, not written");
+
+    let mut deleted = d.clone();
+    deleted.centre_circles.retain(|c| c.id != circle);
+    deleted.validate().unwrap();
+    assert_eq!(Drawing::from_json(&deleted.to_json().unwrap()).unwrap(), deleted, "a deleted circle leaves it lost, not damaged");
+    let lost = Document::default().resolve_dimensions(&Model::default(), &deleted, &[id]).unwrap();
+    assert_eq!(lost[0].status, Status::lost(format!("pitch circle `{circle_id}` no longer exists")));
+    assert_eq!((lost[0].number.as_deref(), lost[0].label), (None, None), "nothing measured to show");
+
+    let other = d.allocate_id(&mut id_source).unwrap();
+    d.add_views([Arc::new(View { id: other, place: ViewPlace::At([300.0, 150.0]), ..(*d.views[0]).clone() })]);
+    d.validate().unwrap();
+    let elsewhere = format!("damaged drawing: dimension {pitch_id}: pitch circle {circle_id} is on another view");
+    let circle_record = |v: &mut Value| v["centre_circles"].as_array_mut().unwrap()[0]["view"] = json!(ids::encode(other));
+    assert_eq!(refused(&d, circle_record), elsewhere);
+    assert!(refused(&d, |v| dim(v, &pitch_id)["kind"]["pitch"]["circle"] = json!("view")).starts_with("damaged drawing: "));
+
+    d.set_pitch_text("{value} B.C.");
+    let mut v = file(&d);
+    assert_eq!(v["pitch_text"], "{value} B.C.");
+    assert_eq!(dim(&mut v, &pitch_id)["override_text"], "{value} PCD", "a dimension placed before keeps its own text");
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap().pitch_text(), "{value} B.C.");
+    assert_eq!(template::from_drawing(&d).unwrap().pitch_text(), "{value} B.C.", "the template keeps it");
+    let sized = "damaged drawing: the text of a new pitch circle dimension is 1 to 1024 bytes";
+    assert_eq!(refused(&d, |v| v["pitch_text"] = json!("")), sized);
+    assert_eq!(refused(&d, |v| v["pitch_text"] = json!("x".repeat(MAX_TEXT_BYTES + 1))), sized);
+    assert!(refused(&d, |v| v["pitch_text"] = json!("{count} PCD")).contains("`{count}` is not something a dimension's text can show"));
+    d.set_pitch_text(DEFAULT_PITCH_TEXT);
+    assert_eq!(d.pitch_text, None, "back to the default: saved as nothing");
+}
+
+/// A dimension between centres saves each end by what it is, centre annotations by id, and reads
+/// back as saved; an older drawing saves as before. An end deleted since leaves it lost, by the end's
+/// id; an end on another view, a line end that is neither `a` nor `b`, one end named twice, or a
+/// direction other than square to a line is refused.
+#[test]
+fn a_centres_dimension_saves_its_ends_by_id_and_refuses_a_slanted_line() {
+    use crate::drawing::centre_line::{CentreLine, LineEnds};
+    use crate::drawing::centre_mark::CentreMark;
+    use crate::{Document, Model};
+
+    let (mut d, _) = measured();
+    let before = d.to_json().unwrap();
+    assert!(!before.contains("centres"), "{before}");
+
+    let mut id_source = IdSource::seeded(SEED + 3);
+    let view = d.views[0].id;
+    let mark = d.allocate_id(&mut id_source).unwrap();
+    d.add_centre_marks([Arc::new(CentreMark {
+        id: mark,
+        view,
+        edge: edge("F4:hole|F1:front"),
+        overshoot_mm: 2.0,
+        end_overshoot_mm: None,
+        along: None,
+    })]);
+    let line = d.allocate_id(&mut id_source).unwrap();
+    let hole = |name: &str| ModelPoint::Body(BodyPoint { centre: true, ..body_corner(&[name]) });
+    let runs = LineEnds::Points { a: hole("F5:hole|F1:front"), b: hole("F6:hole|F1:front") };
+    d.add_centre_lines([Arc::new(CentreLine { id: line, view, runs, overshoot_mm: 2.0, end_overshoot_mm: None })]);
+    let id = d.allocate_id(&mut id_source).unwrap();
+    let kind = DimensionKind::Centres {
+        a: CentreEnd::Mark(mark),
+        b: CentreEnd::Line(line),
+        direction: LinearDirection::Aligned,
+        reading: Reading::Projected,
+    };
+    d.add_dimensions([Arc::new(Dimension {
+        id,
+        view,
+        kind,
+        offset_mm: 5.0,
+        text: TextPlace::Centred,
+        decimals: 2,
+        override_text: None,
+        tolerance: None,
+        role: Default::default(),
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        length_format: None,
+        alternate_unit: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        text_direction: None,
+        text_along: Default::default(),
+        text_line: Default::default(),
+        text_gap_mm: None,
+    })]);
+    d.validate().unwrap();
+    let (mark_id, line_id, centres_id) = (ids::encode(mark), ids::encode(line), ids::encode(id));
+    let mut v = file(&d);
+    let saved = json!({"centres": {"a": {"mark": mark_id}, "b": {"line": line_id}, "direction": "aligned", "reading": "projected"}});
+    assert_eq!(dim(&mut v, &centres_id)["kind"], saved);
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+    dim(&mut v, &centres_id)["kind"]["centres"]["b"] = json!({"line_end": {"line": line_id, "end": 1}});
+    let to_end = Drawing::from_json(&v.to_string()).unwrap();
+    let DimensionKind::Centres { b, .. } = &to_end.dimension(id).unwrap().kind else { panic!("a dimension between centres") };
+    assert_eq!(b, &CentreEnd::LineEnd { line, end: 1 });
+    assert!(b.references().is_empty(), "an annotation's references are its own");
+    assert_eq!(CentreEnd::Point(hole("F5:hole|F1:front")).references().len(), 1);
+
+    let mut deleted = d.clone();
+    deleted.centre_marks.retain(|m| m.id != mark);
+    deleted.validate().unwrap();
+    let lost = Document::default().resolve_dimensions(&Model::default(), &deleted, &[id]).unwrap();
+    assert_eq!(lost[0].status, Status::lost(format!("centre mark `{mark_id}` no longer exists")));
+
+    let damaged = |why: &str| format!("damaged drawing: dimension {centres_id}: {why}");
+    let slanted = "a distance to a line is measured square to it as the view shows it: `aligned` and `projected`";
+    assert_eq!(refused(&d, |v| dim(v, &centres_id)["kind"]["centres"]["direction"] = json!("horizontal")), damaged(slanted));
+    assert_eq!(refused(&d, |v| dim(v, &centres_id)["kind"]["centres"]["reading"] = json!("true")), damaged(slanted));
+    let twice = |v: &mut Value| dim(v, &centres_id)["kind"]["centres"]["b"] = json!({"mark": mark_id});
+    assert_eq!(refused(&d, twice), damaged("it names one end twice"));
+    let third = |v: &mut Value| dim(v, &centres_id)["kind"]["centres"]["b"] = json!({"line_end": {"line": line_id, "end": 2}});
+    assert_eq!(refused(&d, third), damaged("a centre line's end is 0 (`a`) or 1 (`b`)"));
+    let other = d.allocate_id(&mut id_source).unwrap();
+    d.add_views([Arc::new(View { id: other, place: ViewPlace::At([300.0, 150.0]), ..(*d.views[0]).clone() })]);
+    d.validate().unwrap();
+    let moved = |v: &mut Value| v["centre_marks"].as_array_mut().unwrap()[0]["view"] = json!(ids::encode(other));
+    assert_eq!(refused(&d, moved), damaged(&format!("centre mark {mark_id} is on another view")));
+    assert!(check_centres(&CentreEnd::Mark(mark), &CentreEnd::Circle(line), LinearDirection::Horizontal, Reading::Projected).is_ok());
+}
+/// A chain's point can be a centre annotation (#32487), saved by id as a distance between centres
+/// saves the same end, and read back as saved; the chain measures that annotation. As a linear
+/// dimension's corner, or with its mark on another view, the drawing refuses it.
+#[test]
+fn a_chain_saves_a_centre_point_by_id_and_a_linear_corner_refuses_one() {
+    use crate::drawing::centre_mark::CentreMark;
+    use crate::model_ref::CentrePoint;
+
+    let (mut d, _) = measured();
+    let mut id_source = IdSource::seeded(SEED + 4);
+    let view = d.views[0].id;
+    let mark = d.allocate_id(&mut id_source).unwrap();
+    let edge = edge("F4:hole|F1:front");
+    d.add_centre_marks([Arc::new(CentreMark { id: mark, view, edge, overshoot_mm: 2.0, end_overshoot_mm: None, along: None })]);
+    let hole = |name: &str| ModelPoint::Body(BodyPoint { centre: true, ..body_corner(&[name]) });
+    let points = vec![ModelPoint::Centre(CentrePoint::Mark(mark)), hole("F5:hole|F1:front"), hole("F6:hole|F1:front")];
+    let kind = DimensionKind::Chain { points, direction: LinearDirection::Horizontal };
+    assert_eq!(kind.centre_annotations(), [mark], "the chain measures the mark");
+    let id = d.allocate_id(&mut id_source).unwrap();
+    let record = Dimension {
+        id,
+        view,
+        kind,
+        offset_mm: 5.0,
+        text: TextPlace::Centred,
+        decimals: 2,
+        override_text: None,
+        tolerance: None,
+        role: Default::default(),
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        length_format: None,
+        alternate_unit: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        text_direction: None,
+        text_along: Default::default(),
+        text_line: Default::default(),
+        text_gap_mm: None,
+    };
+    d.add_dimensions([Arc::new(record)]);
+    d.validate().unwrap();
+    let (mark_id, chain_id) = (ids::encode(mark), ids::encode(id));
+    let mut v = file(&d);
+    let saved = dim(&mut v, &chain_id)["kind"]["chain"]["points"].clone();
+    assert_eq!(saved[0], json!({"mark": mark_id}), "{saved}");
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+
+    let damaged = |why: &str| format!("damaged drawing: dimension {chain_id}: {why}");
+    let linear = json!({"linear": {"a": {"mark": mark_id}, "b": saved[1], "direction": "aligned", "reading": "projected"}});
+    let as_corner = |v: &mut Value| dim(v, &chain_id)["kind"] = linear.clone();
+    let why = "a centre annotation is a point of a chain or a set only: between two centres, use a `centres` dimension";
+    assert_eq!(refused(&d, as_corner), damaged(why));
+    let other = d.allocate_id(&mut id_source).unwrap();
+    d.add_views([Arc::new(View { id: other, place: ViewPlace::At([300.0, 150.0]), ..(*d.views[0]).clone() })]);
+    let moved = |v: &mut Value| v["centre_marks"].as_array_mut().unwrap()[0]["view"] = json!(ids::encode(other));
+    assert_eq!(refused(&d, moved), damaged(&format!("centre mark {mark_id} is on another view")));
+}
+
+/// An angle between centre lines saves each line by what it is, a radius by its circle's id and its
+/// hole, and reads back as saved. A radius whose circle no longer goes through its hole is lost,
+/// naming the hole. Round the other side of two radii it saves as the reflex angle; radii of two
+/// circles and one line twice are refused.
+#[test]
+fn a_centre_angle_saves_its_radii_by_circle_and_hole() {
+    use crate::drawing::centre_circle::CentreCircle;
+    use crate::{Document, Model};
+
+    let (mut d, _) = measured();
+    let mut id_source = IdSource::seeded(SEED + 4);
+    let view = d.views[0].id;
+    let holes = ["F4:hole|F1:front", "F5:hole|F1:front", "F6:hole|F1:front", "F7:hole|F1:front"].map(edge).to_vec();
+    let circle = d.allocate_id(&mut id_source).unwrap();
+    d.add_centre_circles([Arc::new(CentreCircle { id: circle, view, holes: holes.clone(), overshoot_mm: 2.0 })]);
+    let id = d.allocate_id(&mut id_source).unwrap();
+    let radius = |hole: usize| AngleLine::Radius { circle, hole: holes[hole].clone() };
+    let kind = DimensionKind::CentreAngle { a: radius(0), b: radius(1), reading: Reading::Projected, other_side: false };
+    d.add_dimensions([Arc::new(Dimension {
+        id,
+        view,
+        kind,
+        offset_mm: 10.0,
+        text: TextPlace::Centred,
+        decimals: 1,
+        override_text: None,
+        tolerance: None,
+        role: Default::default(),
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        length_format: None,
+        alternate_unit: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        text_direction: None,
+        text_along: Default::default(),
+        text_line: Default::default(),
+        text_gap_mm: None,
+    })]);
+    d.validate().unwrap();
+    let (circle_id, angle_id) = (ids::encode(circle), ids::encode(id));
+    let mut v = file(&d);
+    let saved = dim(&mut v, &angle_id)["kind"]["centre_angle"].clone();
+    assert_eq!(saved["a"]["radius"]["circle"], json!(circle_id), "{saved}");
+    assert_eq!(saved["b"]["radius"]["hole"], file(&d)["centre_circles"][0]["holes"][1], "{saved}");
+    assert_eq!(saved.get("other_side"), None, "written only when true");
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+    assert!(d.dimension(id).unwrap().kind.is_angle(), "it reads in degrees");
+    assert!(at_pitch_centre(&radius(0), &radius(1)) && !at_pitch_centre(&radius(0), &AngleLine::Edge(holes[2].clone())));
+
+    let mut fewer = d.clone();
+    let mut through = (*fewer.centre_circles[0]).clone();
+    through.holes.remove(0);
+    fewer.centre_circles.retain(|c| c.id != circle);
+    fewer.add_centre_circles([Arc::new(through)]);
+    fewer.validate().unwrap();
+    let lost = Document::default().resolve_dimensions(&Model::default(), &fewer, &[id]).unwrap();
+    assert_eq!(lost[0].status, Status::lost(format!("pitch circle `{circle_id}` no longer goes through hole `F4:hole|F1:front`")));
+
+    let damaged = |why: &str| format!("damaged drawing: dimension {angle_id}: {why}");
+    let mut reflex = file(&d);
+    dim(&mut reflex, &angle_id)["kind"]["centre_angle"]["other_side"] = json!(true);
+    assert!(Drawing::from_json(&reflex.to_string()).is_ok(), "round the other side of the centre: the reflex angle");
+    let twice = |v: &mut Value| {
+        let a = dim(v, &angle_id)["kind"]["centre_angle"]["a"].clone();
+        dim(v, &angle_id)["kind"]["centre_angle"]["b"] = a;
+    };
+    assert_eq!(refused(&d, twice), damaged("it names one line twice"));
+    let second = d.allocate_id(&mut id_source).unwrap();
+    d.add_centre_circles([Arc::new(CentreCircle { id: second, view, holes: holes.clone(), overshoot_mm: 2.0 })]);
+    d.validate().unwrap();
+    let apart = |v: &mut Value| dim(v, &angle_id)["kind"]["centre_angle"]["b"]["radius"]["circle"] = json!(ids::encode(second));
+    assert_eq!(refused(&d, apart), damaged("an angle between radii is at the centre of one pitch circle"));
+}
+
+/// A parameter renamed is followed by a dimension's text wherever it reads it, and by nothing else in it: words
+/// that say the name, another parameter, the same key of another source, braces and symbols stay. A text that
+/// doesn't read it is given back as it is written.
+#[test]
+fn a_text_follows_a_parameters_rename() {
+    let text = "Width {{{parameter.Width}}} {parameter.Width2} {drawing.properties.Width}\n{value} {position} {parameter.Width}";
+    assert!(text_reads_parameter(text, "Width") && !text_reads_parameter(text, "Height"));
+    let want = "Width {{{parameter.Breadth}}} {parameter.Width2} {drawing.properties.Width}\n{value} {position} {parameter.Breadth}";
+    assert_eq!(text_with_parameter_renamed(text, "Width", "Breadth"), (want.to_owned(), 2));
+    for other in ["{value} Width", "a } on its own", ""] {
+        assert_eq!(text_with_parameter_renamed(other, "Width", "Breadth"), (other.to_owned(), 0));
+    }
 }
 
 /// An angle's line (#33251) is saved as an angle's edge always was, bare, or as `{"axis": face}`

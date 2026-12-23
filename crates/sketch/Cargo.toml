@@ -35,11 +35,14 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 ttf-parser = { workspace = true }
 unicode-bidi = { workspace = true }
+unicode-general-category = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 # Installed font files outside the standard folders (MIT; already in Cargo.lock).
 winreg = { workspace = true }
 
 [dev-dependencies]
+# Random inputs for the property tests (kernel-solidcore takes it the same way).
+proptest = { workspace = true, default-features = false, features = ["std"] }
 serde_json = { workspace = true }
 solidcraft-testkit = { workspace = true }

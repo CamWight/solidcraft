@@ -575,6 +575,127 @@ fn a_dimensions_first_end_is_at_the_point_given_first() {
     assert_eq!(first_tip([80, 0, 0], [0, 0, 0]), (second, first));
 }
 
+/// A dimension's own gap between its text and its line (#32090) is set as one undo step, kept
+/// through a save and reopen, and taken off by `null`. A gap of 0, below 0, over 10 mm or huge is
+/// refused in words that say the range, and the drawing stays as it was.
+#[test]
+fn an_edit_sets_a_dimensions_text_gap_and_refuses_one_out_of_range() {
+    let (mut s, view) = front_view();
+    let drawing = s.drawing("test").unwrap().id;
+    let id = add(&mut s, view, json!({"length": {"edge": [40, 0, 30]}}))["dimension"].clone();
+    let gap = |s: &mut Session| run(s, INSPECT, json!({"dimension": id}))["record"].get("text_gap_mm").cloned();
+    assert_eq!(gap(&mut s), None, "a new dimension keeps the usual gap and saves no key");
+    let steps = s.undo.len();
+    assert_eq!(edit(&mut s, &id, json!({"text_gap_mm": 2.5}))["changed"], json!(["text_gap_mm"]));
+    assert_eq!((s.undo.len(), gap(&mut s)), (steps + 1, Some(json!(2.5))), "one undo step");
+    let mut opened = reopened(&mut s, drawing, "text-gap.sc");
+    assert_eq!(gap(&mut opened), Some(json!(2.5)), "kept through a save and reopen");
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    for bad in [json!(0.0), json!(-1.0), json!(10.01)] {
+        let p = json!({"dimension": id, "set": {"text_gap_mm": bad}});
+        let e = s.execute(EDIT, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
+        assert!(e.contains("its text gap is 0.1 to 10 mm"), "{p}: {e}");
+    }
+    // A huge number may meet the parameters' number budget first; refused either way.
+    for bad in [json!(1e300), json!("2.5")] {
+        assert!(s.execute(EDIT, &json!({"dimension": id, "set": {"text_gap_mm": bad}})).is_err(), "{bad}");
+    }
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "nothing refused was kept");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(gap(&mut s), None, "undo takes the gap off again");
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(edit(&mut s, &id, json!({"text_gap_mm": null}))["changed"], json!(["text_gap_mm"]));
+    assert_eq!(gap(&mut s), None, "null keeps the usual gap again");
+}
+
+/// Where a dimension's text sits along its line and whether above or in it (#27222) are set in one
+/// edit and one undo step, kept through a save and reopen, and taken off by `null`. A place along
+/// its line puts a text with a place of its own back on its line; a place of its own takes it off,
+/// and asking for both at once is refused. An angle takes a place along its arc but not a line, a
+/// radius neither, and a word this build doesn't know is refused; the drawing stays as it was.
+#[test]
+fn an_edit_sets_where_a_dimensions_text_sits() {
+    let (mut s, view) = front_view();
+    let drawing = s.drawing("test").unwrap().id;
+    let id = add(&mut s, view, json!({"length": {"edge": [40, 0, 30]}}))["dimension"].clone();
+    let record = |s: &mut Session| run(s, INSPECT, json!({"dimension": id}))["record"].clone();
+    let saved = record(&mut s);
+    assert_eq!((saved.get("text_along"), saved.get("text_line")), (None, None), "a new dimension saves no keys");
+    let steps = s.undo.len();
+    let changed = edit(&mut s, &id, json!({"text_along": "beyond_right", "text_line": "in_line"}))["changed"].clone();
+    assert_eq!(changed, json!(["text_along", "text_line"]));
+    let now = record(&mut s);
+    assert_eq!((s.undo.len(), &now["text_along"], &now["text_line"]), (steps + 1, &json!("beyond_right"), &json!("in_line")), "one undo step");
+    let mut opened = reopened(&mut s, drawing, "text-position.sc");
+    let back = run(&mut opened, INSPECT, json!({"dimension": id}))["record"].clone();
+    assert_eq!((&back["text_along"], &back["text_line"]), (&json!("beyond_right"), &json!("in_line")), "kept through a save and reopen");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(record(&mut s), saved, "undo takes both off again");
+    run(&mut s, "edit.redo", json!({}));
+    // A place of its own takes the text off its line, and a place along it puts it back.
+    edit(&mut s, &id, json!({"text": {"at": [30, 20]}}));
+    assert_eq!(record(&mut s).get("text_along"), None, "a place of its own is no longer near an end");
+    assert_eq!(record(&mut s)["text_line"], json!("in_line"), "and keeps its line");
+    edit(&mut s, &id, json!({"text_along": "near_left"}));
+    let now = record(&mut s);
+    assert_eq!((&now["text"], &now["text_along"]), (&json!("centred"), &json!("near_left")), "back on its line");
+    // Moved on the sheet, it goes to a place of its own too.
+    run(&mut s, "drawing.object.move", json!({"objects": [id], "by_mm": [3, 0]}));
+    let now = record(&mut s);
+    assert!(now["text"].get("at").is_some() && now.get("text_along").is_none(), "moved off its end: {now}");
+    edit(&mut s, &id, json!({"text_along": "near_left"}));
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    let both = s.execute(EDIT, &json!({"dimension": id, "set": {"text_along": "near_right", "text": {"at": [5, 5]}}})).unwrap_err().to_string();
+    assert!(both.contains("text_along puts its text back on its line"), "{both}");
+    for bad in [json!({"text_along": "over_left"}), json!({"text_line": "below"}), json!({"text_along": 2})] {
+        assert!(s.execute(EDIT, &json!({"dimension": id, "set": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "nothing refused was kept");
+    assert_eq!(edit(&mut s, &id, json!({"text_along": null, "text_line": null}))["changed"], json!(["text_along", "text_line"]));
+    let now = record(&mut s);
+    assert_eq!((now.get("text_along"), now.get("text_line")), (None, None), "null takes both off");
+    // An angle takes a place along its arc but not a line.
+    let angle = add(&mut s, view, json!({"angle": {"a": [40, 0, 30], "b": [0, 0, 15]}}))["dimension"].clone();
+    assert_eq!(edit(&mut s, &angle, json!({"text_along": "near_right"}))["changed"], json!(["text_along"]));
+    let e = s.execute(EDIT, &json!({"dimension": angle, "set": {"text_line": "above"}})).unwrap_err().to_string();
+    assert!(e.contains("its text above or in its line is a linear dimension's"), "{e}");
+}
+
+/// A GD&T symbol goes in a dimension's text by its feature control frame's name (#32090), in one
+/// edit and one undo step. Inspect reads it as its character, and the sheet draws it with the
+/// frame's strokes at the text's height, never as text. A misspelt name is refused, and the
+/// drawing stays as it was.
+#[test]
+fn an_edit_puts_a_gdt_symbol_in_a_dimensions_text_and_inspect_reads_it() {
+    use cad_values::Seg2;
+    use solidcraft_geom::paper::Item;
+    let (mut s, view) = front_view();
+    let id = add(&mut s, view, json!({"length": {"edge": [40, 0, 30]}}))["dimension"].clone();
+    let steps = s.undo.len();
+    assert_eq!(edit(&mut s, &id, json!({"override_text": "{position} {value}"}))["changed"], json!(["override_text"]));
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    let read = run(&mut s, INSPECT, json!({"dimension": id}));
+    assert_eq!((read["text"].as_str(), &read["record"]["override_text"]), (Some("⌖ 80.00"), &json!("{position} {value}")), "{read}");
+    // Position's circle: 0.4 of the 3.5 mm text height across, its line a tenth of that height.
+    let sheet = shown_now(&mut s);
+    let dimension = ids::decode(id.as_str().unwrap()).unwrap();
+    let group = sheet.scene.groups.iter().find(|g| g.object == dimension).unwrap();
+    let circle = |item: &Item| match item {
+        Item::Stroke { path, width_mm, .. } => {
+            (width_mm - 0.35).abs() < 1e-12 && matches!(path.as_slice(), [Seg2::Arc { radius, .. }] if (radius - 1.4).abs() < 1e-9)
+        }
+        _ => false,
+    };
+    assert!(group.items.iter().any(circle), "{:?}", group.items);
+    let marked = |text: &str| text.chars().any(|c| c == '⌖' || ('\u{FDD0}'..='\u{FDDD}').contains(&c));
+    assert!(!group.items.iter().any(|item| matches!(item, Item::Text(run) if marked(&run.text))), "strokes, not text: {:?}", group.items);
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    let p = json!({"dimension": id, "set": {"override_text": "{flatnes} {value}"}});
+    let e = s.execute(EDIT, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
+    assert!(e.contains("`{flatnes}` is not something a dimension's text can show"), "{p}: {e}");
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "nothing refused was kept");
+}
+
 /// A radial dimension on a hole through the box is a diameter by default (its rim is two halves,
 /// each half a turn), and on a fillet's quarter arc a radius; as asked, the hole reads its radius,
 /// and an edit turns one into the other and back. It takes no direction, reading or side.
@@ -608,6 +729,106 @@ fn a_radial_dimension_reads_a_hole_and_an_edit_makes_it_a_diameter() {
         let e = s.execute(EDIT, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
         assert!(e.contains("a radial dimension has only `diameter`"), "{p}: {e}");
     }
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+}
+
+/// A hole's diameter shown as a linear dimension: added so, it is a diameter without asking; an
+/// edit turns a leader into a horizontal one and back, one undo step each, and it reads the same
+/// number. Only a diameter is shown so, never `aligned`, and no other kind takes `linear`.
+#[test]
+fn a_hole_diameter_is_shown_as_a_linear_dimension_and_back() {
+    let (mut s, view) = front_view();
+    let drawing = s.drawing("test").unwrap().id;
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "solid.cylinder", json!({"radius": 6, "height": 42, "base": [40, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    run(&mut s, "drawing.open", json!({"drawing": ids::encode(drawing)}));
+    let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 6.0)});
+    let upright = add(&mut s, view, json!({"radial": {"edge": hole, "linear": "vertical"}}));
+    reads(&upright, 12.0, "\u{d8}12.00");
+    let kind = &upright["record"]["kind"]["radial"];
+    assert_eq!((&kind["diameter"], &kind["linear"]), (&json!(true), &json!("vertical")), "{upright}");
+
+    let id = add(&mut s, view, json!({"radial": {"edge": hole}}))["dimension"].clone();
+    let steps = s.undo.len();
+    assert_eq!(edit(&mut s, &id, json!({"linear": "horizontal"}))["changed"], json!(["offset_mm", "linear"]));
+    let inspected = run(&mut s, INSPECT, json!({"dimension": id}));
+    reads(&inspected, 12.0, "\u{d8}12.00");
+    assert_eq!(inspected["record"]["kind"]["radial"]["linear"], json!("horizontal"), "{inspected}");
+    assert_eq!(edit(&mut s, &id, json!({"linear": null}))["changed"], json!(["offset_mm", "linear"]));
+    assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["record"]["kind"]["radial"].get("linear"), None);
+    assert_eq!(s.undo.len(), steps + 2, "one undo step each");
+
+    let radius = add(&mut s, view, json!({"radial": {"edge": hole, "diameter": false}}))["dimension"].clone();
+    let length = add(&mut s, view, json!({"length": {"edge": [40, 0, 30]}}))["dimension"].clone();
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    for (id, set, why) in [
+        (&id, json!({"linear": "aligned"}), "a circle has no segment to align with"),
+        (&radius, json!({"linear": "horizontal"}), "a radius is never shown as a linear dimension"),
+        (&length, json!({"linear": "horizontal"}), "`linear` is a radial diameter's"),
+    ] {
+        let p = json!({"dimension": id, "set": set});
+        let e = s.execute(EDIT, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
+        assert!(e.contains(why), "{p}: {e}");
+    }
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+}
+
+/// A linear diameter's line lies outside its circle, however large: one added so is 10 mm past the
+/// rim, a leader turned into one keeps how far past the rim it was, and turned back it is as it was.
+/// An offset given with the change is kept as given, and text placed on the sheet stays where it is.
+#[test]
+fn a_linear_diameters_line_lies_outside_a_large_hole() {
+    let (mut s, view) = front_view();
+    let drawing = s.drawing("test").unwrap().id;
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "solid.cylinder", json!({"radius": 13, "height": 42, "base": [40, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    run(&mut s, "drawing.open", json!({"drawing": ids::encode(drawing)}));
+    let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 13.0)});
+    let offset = |s: &mut Session, id: &Value| run(s, INSPECT, json!({"dimension": id}))["record"]["offset_mm"].as_f64().unwrap();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+    let added = add(&mut s, view, json!({"radial": {"edge": hole, "linear": "horizontal"}}))["dimension"].clone();
+    assert!(near(offset(&mut s, &added).abs(), 23.0), "added 10 mm past the rim: {}", offset(&mut s, &added));
+
+    let id = add(&mut s, view, json!({"radial": {"edge": hole}}))["dimension"].clone();
+    edit(&mut s, &id, json!({"offset_mm": 4}));
+    edit(&mut s, &id, json!({"linear": "vertical"}));
+    assert!(near(offset(&mut s, &id), 17.0), "as far past the rim as the leader was: {}", offset(&mut s, &id));
+    edit(&mut s, &id, json!({"linear": "horizontal"}));
+    assert!(near(offset(&mut s, &id), 17.0), "another way moves nothing: {}", offset(&mut s, &id));
+    edit(&mut s, &id, json!({"linear": null}));
+    assert!(near(offset(&mut s, &id), 4.0), "back as it was: {}", offset(&mut s, &id));
+    edit(&mut s, &id, json!({"linear": "horizontal", "offset_mm": 5}));
+    assert!(near(offset(&mut s, &id), 5.0), "a given offset is kept: {}", offset(&mut s, &id));
+
+    let placed = add(&mut s, view, json!({"radial": {"edge": hole}}))["dimension"].clone();
+    edit(&mut s, &placed, json!({"text": {"at": [6, 40]}}));
+    edit(&mut s, &placed, json!({"linear": "horizontal"}));
+    let text = run(&mut s, INSPECT, json!({"dimension": placed}))["record"]["text"]["at"].clone();
+    assert!(near(text[0].as_f64().unwrap(), 6.0) && near(text[1].as_f64().unwrap(), 40.0), "placed text stays: {text}");
+    assert!(offset(&mut s, &placed) > 30.0, "its line runs under the text: {}", offset(&mut s, &placed));
+}
+
+/// A dimension's text direction: a new one follows its drawing (none of its own); an edit sets it
+/// level or aligned and clears it with `null`, one undo step each; a direction it doesn't know is
+/// refused and changes nothing.
+#[test]
+fn an_edit_sets_a_dimensions_own_text_direction_and_clears_it() {
+    let (mut s, view) = front_view();
+    let added = add(&mut s, view, json!({"length": {"edge": [40, 0, 30]}}));
+    assert_eq!(added["record"].get("text_direction"), None, "{added}");
+    let id = added["dimension"].clone();
+    let steps = s.undo.len();
+    let own = |s: &mut Session| run(s, INSPECT, json!({"dimension": id}))["record"].get("text_direction").cloned();
+    assert_eq!(edit(&mut s, &id, json!({"text_direction": "unidirectional"}))["changed"], json!(["text_direction"]));
+    assert_eq!(own(&mut s), Some(json!("unidirectional")));
+    assert_eq!(edit(&mut s, &id, json!({"text_direction": "aligned"}))["changed"], json!(["text_direction"]));
+    assert_eq!(own(&mut s), Some(json!("aligned")));
+    assert_eq!(edit(&mut s, &id, json!({"text_direction": null}))["changed"], json!(["text_direction"]));
+    assert_eq!(own(&mut s), None);
+    assert_eq!(s.undo.len(), steps + 3, "one undo step each");
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    assert!(s.execute(EDIT, &json!({"dimension": id, "set": {"text_direction": "sideways"}})).is_err());
     assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
 }
 
@@ -3412,7 +3633,7 @@ fn each_slot_reaches_its_own_reference() {
         (DimensionKind::Linear { a: point("a"), b: point("b"), direction, reading }, vec![(a, "corner a"), (b, "corner b")]),
         (DimensionKind::Length { edge: edge("e"), direction, reading }, vec![(SlotParam::Edge, "edge e")]),
         (DimensionKind::Angle { a: edge("a").into(), b: AngleArm::axis(face("b")), reading, other_side: false }, vec![(a, "edge a"), (b, "face b")]),
-        (DimensionKind::Radial { edge: edge("e"), diameter: false }, vec![(SlotParam::Edge, "edge e")]),
+        (DimensionKind::Radial { edge: edge("e"), diameter: false, linear: None }, vec![(SlotParam::Edge, "edge e")]),
         (
             DimensionKind::Chain { points: vec![point("0"), point("1")], direction },
             vec![(SlotParam::Point(0), "corner 0"), (SlotParam::Point(1), "corner 1")],
@@ -3431,7 +3652,9 @@ fn each_slot_reaches_its_own_reference() {
                 Ok(Slot::Point(ModelPoint::Body(p))) => Some(p.edges.concat()),
                 Ok(Slot::Point(ModelPoint::Intersection(_))) => Some("intersection".into()),
                 Ok(Slot::Point(ModelPoint::Crossing(c))) => Some(c.crossing.edge.name.clone()),
+                Ok(Slot::Point(ModelPoint::Centre(_))) => Some("centre point".into()),
                 Ok(Slot::Face(f)) => Some(f.name.clone()),
+                Ok(Slot::Centre(_)) => Some("centre annotation".into()),
                 Ok(Slot::Arm(AngleArm::Edge(e))) => Some(e.name.clone()),
                 Ok(Slot::Arm(AngleArm::Axis(line))) => Some(line.axis.name.clone()),
                 Err(e) => {
@@ -3443,6 +3666,46 @@ fn each_slot_reaches_its_own_reference() {
             assert_eq!(reached, expected, "{wanted:?} of {kind:?}");
         }
     }
+}
+/// A centre kind's slots (#32487): a pitch circle's dimension's `circle`, and `a` and `b` of a
+/// dimension between centres or of an angle between centre lines. A centre annotation there is a
+/// centre slot; a model point or edge among them is the model slot a linear or angle dimension has.
+#[test]
+fn each_centre_slot_reaches_its_own_reference() {
+    use solidcraft_doc::drawing::dimension::{AngleLine, CentreEnd};
+
+    let edge = ModelEdge { body: "Box".into(), origin_feature: 1, name: "edge e".into(), path: Vec::new() };
+    let point = ModelPoint::Body(solidcraft_doc::drawing::dimension::BodyPoint {
+        body: "Box".into(),
+        origin_feature: 1,
+        edges: vec!["corner p".into()],
+        centre: false,
+        end_of_first: None,
+        extreme: None,
+        path: Vec::new(),
+    });
+    let (direction, reading) = (LinearDirection::Aligned, Reading::Projected);
+    let reached = |kind: &mut DimensionKind, wanted: SlotParam| match slot(kind, wanted) {
+        Ok(Slot::Centre(_)) => Some("centre annotation".to_string()),
+        Ok(Slot::Point(ModelPoint::Body(p))) => Some(p.edges.concat()),
+        Ok(Slot::Edge(e)) => Some(e.name.clone()),
+        Ok(_) => Some("another slot".into()),
+        Err(e) => {
+            assert!(e.to_string().contains("this dimension's slots are"), "{e}");
+            None
+        }
+    };
+    let mut pitch = DimensionKind::Pitch { circle: 7, diameter: true };
+    assert_eq!(reached(&mut pitch, SlotParam::Circle).as_deref(), Some("centre annotation"));
+    assert_eq!(reached(&mut pitch, SlotParam::A), None);
+    let mut centres = DimensionKind::Centres { a: CentreEnd::Mark(7), b: CentreEnd::Point(point), direction, reading };
+    assert_eq!(reached(&mut centres, SlotParam::A).as_deref(), Some("centre annotation"));
+    assert_eq!(reached(&mut centres, SlotParam::B).as_deref(), Some("corner p"));
+    assert_eq!(reached(&mut centres, SlotParam::Circle), None);
+    let mut angle =
+        DimensionKind::CentreAngle { a: AngleLine::Edge(edge.clone()), b: AngleLine::Radius { circle: 7, hole: edge }, reading, other_side: false };
+    assert_eq!(reached(&mut angle, SlotParam::A).as_deref(), Some("edge e"));
+    assert_eq!(reached(&mut angle, SlotParam::B).as_deref(), Some("centre annotation"), "a radius is named by its circle");
 }
 
 /// A read changes nothing in the document: no undo step, nothing to save, the same document. Only
@@ -4293,7 +4556,7 @@ fn drawn_parts(sheet: &crate::drawing_scene::SheetScene, added: &Value) -> (Vec<
             Item::Stroke { path, .. } => strokes.push(std::iter::once(path[0].start()).chain(path.iter().map(|seg| seg.end())).collect()),
             Item::Fill { region } => tips.push(region.outer.segs[0].start()),
             Item::Text(text) => origins.push(text.origin),
-            Item::Picture(_) => {}
+            Item::Rule { .. } | Item::Picture(_) => {}
         }
     }
     (strokes, tips, origins)
@@ -4812,6 +5075,119 @@ fn a_dimensions_text_with_value_in_it_follows_the_model() {
     assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "a refused text changes nothing");
 }
 
+/// A 100 x 30 x 8 plate called Plate (x from -50 to 50, top at z 8) with a Ø6 hole `H` through it at
+/// (-40, 15), a pattern `P` of it along X 20 apart, `copies` holes in all, and a drawing of it from the
+/// top, open: the session and the view's id.
+fn patterned_plate(copies: u32) -> (Session, u64) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 30, "height": 8, "corner": [-50, 0, 0], "body_name": "Plate"}));
+    run(&mut s, "solid.hole", json!({"position": [-40, 15, 8], "diameter": 6, "name": "H"}));
+    run(&mut s, "solid.pattern.rectangular", json!({"features": ["H"], "dir1": [1, 0, 0], "count1": copies, "spacing1": 20, "name": "P"}));
+    drawn_from(s, NamedView::Top)
+}
+
+/// `{qty}` in a dimension's text is how many holes alike the hole it measures is (#32090), as its hole
+/// callout counts them: on the Hole feature's own rim or on a pattern's copy of it, it follows an
+/// edit of the pattern's count and its undo. On a rim of no Hole feature (a fillet's) it is refused,
+/// saying why, by edit and by add; and where the callout can't count (the hole's body copied by a
+/// pattern) it reads `?` and the status says why, as a number that can't be measured does.
+#[test]
+fn a_dimensions_quantity_follows_its_holes_pattern() {
+    let (mut s, view) = patterned_plate(4);
+    let on_hole = add(&mut s, view, json!({"radial": {"edge": [-37, 15, 8]}}))["dimension"].clone();
+    let on_copy = add(&mut s, view, json!({"radial": {"edge": [-17, 15, 8]}}))["dimension"].clone();
+    let steps = s.undo.len();
+    for id in [&on_hole, &on_copy] {
+        assert_eq!(edit(&mut s, id, json!({"override_text": "{qty}× {value} THRU"}))["changed"], json!(["override_text"]));
+        let read = run(&mut s, INSPECT, json!({"dimension": id}));
+        assert_eq!((read["status"].as_str(), read["text"].as_str()), (Some("ok"), Some("4× Ø6.00 THRU")), "{read}");
+        assert_eq!(read["record"]["override_text"], "{qty}× {value} THRU", "the template is what is saved");
+    }
+    assert_eq!(s.undo.len(), steps + 2, "one undo step each");
+
+    // Two holes in the pattern: the count follows; the edit undone, it follows back.
+    let drawing = s.drawing("test").unwrap().id;
+    let text = |s: &mut Session, id: &Value| run(s, INSPECT, json!({"dimension": id}))["text"].clone();
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "timeline.edit", json!({"feature": "P", "set": {"pattern.count1": 2}}));
+    run(&mut s, "drawing.open", json!({"drawing": ids::encode(drawing)}));
+    assert_eq!((text(&mut s, &on_hole), text(&mut s, &on_copy)), (json!("2× Ø6.00 THRU"), json!("2× Ø6.00 THRU")));
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "drawing.open", json!({"drawing": ids::encode(drawing)}));
+    assert_eq!(text(&mut s, &on_hole), "4× Ø6.00 THRU");
+
+    // A fillet's arc, seen face on from the top, is no hole: `{qty}` is refused and changes nothing.
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "solid.fillet", json!({"edges": [[50, 30, 4]], "radius": 5, "body": "Plate"}));
+    run(&mut s, "drawing.open", json!({"drawing": ids::encode(drawing)}));
+    let r = 5.0 / 2f64.sqrt();
+    let fillet = json!({"radial": {"edge": [45.0 + r, 25.0 + r, 8.0]}});
+    let arc = add(&mut s, view, fillet.clone())["dimension"].clone();
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    let why = "its text can't show `{qty}`: the quantity counts a Hole feature's holes, and this dimension measures none";
+    let p = json!({"dimension": arc, "set": {"override_text": "{qty}× {value}"}});
+    let e = s.execute(EDIT, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
+    assert!(e.contains(why), "{e}");
+    let e = refused(&mut s, json!({"view": ids::encode(view), "kind": fillet, "override_text": "{qty}× {value}"}));
+    assert!(e.contains(why), "{e}");
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "a refused text changes nothing");
+
+    // The plate's body copied by a pattern: the callout can't count its hole, so neither can the text.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 30, "height": 8, "corner": [-50, 0, 0], "body_name": "Plate"}));
+    run(&mut s, "solid.hole", json!({"position": [-40, 15, 8], "diameter": 6, "name": "H"}));
+    run(&mut s, "solid.pattern.rectangular", json!({"bodies": ["Plate"], "dir1": [0, 1, 0], "count1": 2, "spacing1": 40}));
+    let (mut s, view) = drawn_from(s, NamedView::Top);
+    let id = add(&mut s, view, json!({"radial": {"edge": [-37, 15, 8]}}))["dimension"].clone();
+    edit(&mut s, &id, json!({"override_text": "{qty}× {value} THRU"}));
+    let read = run(&mut s, INSPECT, json!({"dimension": id}));
+    assert_eq!((read["status"].as_str(), read["text"].as_str()), (Some("failed"), Some("?× Ø6.00 THRU")), "{read}");
+    let why = read["why"].as_str().unwrap_or_default();
+    assert!(why.starts_with("its quantity can't be counted: not supported yet") && why.contains("pattern or mirror"), "{read}");
+    assert_eq!(read["measured_text"], "Ø6.00", "its number is still measured: {read}");
+}
+
+/// An edit's preview (#32090), what an Edit Dimension window shows while its draft changes, is the
+/// dimension as the sheet draws it once the edit is made, and changes nothing: not the design, the
+/// drawing, its undo steps, whether it needs saving or the values read. A hole's diameter given a
+/// note above, a count's words, one decimal, a stacked tolerance and a new place for its text: the
+/// preview is the scene the edit then leaves, where the sheet draws it. An edit refused (a name the
+/// text can't show, `{qty}` on a cut that is no Hole feature) is refused in the edit's words.
+#[test]
+fn an_edit_preview_draws_what_the_edit_makes_and_changes_nothing() {
+    let (mut s, view) = holed_front_view();
+    let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 6.0)});
+    let added = add(&mut s, view, json!({"radial": {"edge": hole}}));
+    let first = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    run(&mut s, "drawing.scene", json!({"sheet": first}));
+    let set = json!({"override_text": "TYP\n2× {value} THRU", "decimals": 1, "tolerance": {"plus": 0.2, "minus": 0.1}, "text_to_mm": [130, 190]});
+    let p = json!({"dimension": added["dimension"], "set": set.clone()});
+    let request: EditParams = crate::schema::read(EDIT, &p).unwrap();
+    let (doc, steps, dirty, values) = (s.doc.clone(), s.undo.len(), s.is_dirty(), s.dimension_values.clone());
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    let preview = edit_preview_scene(&s, &request).unwrap_or_else(|e| panic!("edit_preview_scene: {e}"));
+    assert!(Arc::ptr_eq(&s.doc, &doc), "the same design");
+    assert_eq!((s.drawing("test").unwrap().to_json().unwrap(), s.undo.len(), s.is_dirty()), (before, steps, dirty));
+    assert_eq!(s.dimension_values, values, "no last good value kept");
+
+    edit(&mut s, &added["dimension"], set);
+    let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
+    let left = scene_alone(&s, EDIT, id).unwrap();
+    assert!(near_json(&serde_json::to_value(&preview).unwrap(), &serde_json::to_value(&left).unwrap()), "the scene the edit leaves");
+    let drawn = drawn_box(&sheet_now(&s), &added);
+    let previewed = crate::drawing_scene::group_bounds(&preview.groups[0], &preview.fonts);
+    assert!(previewed.min.dist(drawn.min) < 1e-6 && previewed.max.dist(drawn.max) < 1e-6, "previewed {previewed:?}, drawn {drawn:?}");
+
+    for text in ["{count}× {value}", "{qty}× {value}"] {
+        let p = json!({"dimension": added["dimension"], "set": {"override_text": text}});
+        let request: EditParams = crate::schema::read(EDIT, &p).unwrap();
+        let previewed = edit_preview_scene(&s, &request).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("previewed: {p}"));
+        let edit_says = s.execute(EDIT, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
+        assert_eq!(previewed, edit_says, "{text}");
+    }
+}
+
 /// A dimension's line dragged through a point of its sheet (`line_through_mm`, in paper mm from the
 /// sheet's lower-left corner) passes through it, where inspect's layout and so the sheet draw it. The
 /// top front edge's length (the edge at y 165 from x 160 to 240, its line 10 above it at 175) through
@@ -4923,6 +5299,29 @@ fn a_text_dragged_to_a_sheet_point_is_centred_there() {
     let (_, read) = drag_to(&mut s, &two_lines, json!({"text_to_mm": [p.x, p.y]}));
     let corners = &layout_boxes(&read)[0];
     assert!(corners[3].dist(corners[0]) > 5.0 && box_centre(&read).dist(p) < 1e-9, "{read}");
+}
+
+/// Notes above and below a dimension's value are lines of its text (#32090), and beside a stacked
+/// tolerance they stay lines of their own: a note above and one below a length with +0.2/-0.1 make
+/// its box two lines and their gaps taller than the length's alone, and the box is still centred
+/// where its text is dragged.
+#[test]
+fn notes_beside_a_stacked_tolerance_make_its_text_lines_taller() {
+    let (mut s, view) = front_view();
+    let height = |read: &Value| layout_boxes(read)[0][3].dist(layout_boxes(read)[0][0]);
+    let mut heights = Vec::new();
+    for text in ["{value}", "SEE NOTE 2\n{value}\nTYP"] {
+        let added = add(&mut s, view, json!({"length": {"edge": [40, 0, 30]}}));
+        edit(&mut s, &added["dimension"], json!({"override_text": text, "tolerance": {"plus": 0.2, "minus": 0.1}}));
+        let p = Vec2::new(170.0, 120.0);
+        let (_, read) = drag_to(&mut s, &added, json!({"text_to_mm": [p.x, p.y]}));
+        let shown = read["text"].as_str().unwrap_or_default();
+        assert!(shown.lines().count() == text.lines().count() && shown.contains("80.00 "), "{read}");
+        assert!(box_centre(&read).dist(p) < 1e-9, "{read}");
+        heights.push(height(&read));
+    }
+    let cap = s.drawing("test").unwrap().text_height;
+    assert!(heights[1] > heights[0] + 2.0 * cap, "two lines more: {heights:?}");
 }
 
 /// A dragged text's place is kept from its view's centre, so it moves with its view: the view moved from
@@ -7436,6 +7835,62 @@ fn a_section_views_lines_name_the_parts_own_faces_and_edges() {
     reads(&add(&mut s, section, json!({"length": {"edge": named(edge)}})), 60.0, "60.00");
 }
 
+/// A cut straight across a round part names the part's own round edges (#33758): on a section of the
+/// bush across its shaft at z = 20, seen from either side, and on a half section, whose other half is
+/// not cut, the shaft's circle is Ø30 and the bore's Ø12 all the way round. Before, the cut circles
+/// were named as the surfaces' outlines and refused, as a cylinder seen end-on has none.
+#[test]
+fn a_cut_straight_across_a_round_part_names_its_round_edges() {
+    for (kind, points, arrows) in [
+        ("full", json!([[-40.0, 20.0], [40.0, 20.0]]), "right"),
+        ("full", json!([[-40.0, 20.0], [40.0, 20.0]]), "left"),
+        ("half", json!([[-40.0, 20.0], [0.0, 20.0], [0.0, 60.0]]), "right"),
+    ] {
+        let (mut s, _, sheet) = sectioned_bush();
+        let front =
+            run(&mut s, "drawing.view.base", json!({"sheet": ids::encode(sheet), "view": "front", "scale": "1:1", "position_mm": [100.0, 80.0]}));
+        let line = json!({"kind": kind, "points": points, "arrows": arrows});
+        let made = run(&mut s, "drawing.view.section", json!({"parent": front["view"], "line": line, "place": {"at": [280.0, 60.0]}}));
+        let section = ids::decode(made["view"].as_str().unwrap()).unwrap();
+        for (radius, text) in [(15.0, "Ø30.00"), (6.0, "Ø12.00")] {
+            for degrees in [20.0_f64, 110.0, 200.0, 290.0] {
+                let turn = degrees.to_radians();
+                let at = Vec2::new(280.0 + radius * turn.det_cos(), 60.0 + radius * turn.det_sin());
+                let hit =
+                    crate::drawing_scene::line_at(&mut s, sheet, at, 0.5).unwrap().unwrap_or_else(|| panic!("{kind} {arrows}: nothing at {at:?}"));
+                assert_eq!(hit.view, section, "{kind} {arrows}: {at:?}");
+                let solidcraft_kernel::hlr::Source::Edge { edge, .. } = hit.source else {
+                    panic!("{kind} {arrows}: {at:?} isn't a round edge: {:?}", hit.source)
+                };
+                let named = json!({"body": "Bush", "index": edge, "path": []});
+                reads(&add(&mut s, section, json!({"radial": {"edge": named, "diameter": true}})), 2.0 * radius, text);
+            }
+        }
+    }
+}
+
+/// The round edge is found on the whole part (#33758): a Ø6 port from a block's front face into its
+/// Ø20 bore has its one round edge on that face, which the cut takes away. The port's circle on the
+/// cut face is that edge still, not the port's end in the bore, which is no circle.
+#[test]
+fn a_cut_across_a_port_names_the_round_edge_the_cut_took_away() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 40, "corner": [-20, -20, 0], "body_name": "Block"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 42, "base": [-21, 0, 20], "axis": "X", "operation": "cut", "targets": ["Block"]}));
+    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 21, "base": [0, -21, 20], "axis": "Y", "operation": "cut", "targets": ["Block"]}));
+    run(&mut s, "drawing.create", json!({}));
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let top = run(&mut s, "drawing.view.base", json!({"sheet": ids::encode(sheet), "view": "top", "scale": "1:1", "position_mm": [100.0, 230.0]}));
+    let line = json!({"kind": "full", "points": [[-40.0, -15.0], [40.0, -15.0]], "arrows": "left"});
+    let made = run(&mut s, "drawing.view.section", json!({"parent": top["view"], "line": line, "place": {"at": [280.0, 145.0]}}));
+    let section = ids::decode(made["view"].as_str().unwrap()).unwrap();
+    let hit = crate::drawing_scene::line_at(&mut s, sheet, Vec2::new(283.0, 145.0), 0.5).unwrap().expect("the port's circle");
+    let solidcraft_kernel::hlr::Source::Edge { edge, .. } = hit.source else { panic!("not a round edge: {:?}", hit.source) };
+    let circle = solidcraft_kernel::edge_circle(&s.model.state().body("Block").unwrap().body, edge).expect("a circle");
+    assert!((circle.center.y + 20.0).abs() < 1e-9 && (circle.radius - 3.0).abs() < 1e-9, "the edge on the front face: {circle:?}");
+    reads(&add(&mut s, section, json!({"radial": {"edge": {"body": "Block", "index": edge, "path": []}, "diameter": true}})), 6.0, "Ø6.00");
+}
+
 /// An edge the cut leaves whole, behind it, names the part's edge whole (#33758; adapted from
 /// @anonymouze's test in 45f5d81650): a 10 mm boss on the back of a plate, off the cut, its top edge
 /// seen 10 above the section's centre, is the plate's edge at z = 20 from end to end.
@@ -8492,4 +8947,117 @@ fn a_dimension_shows_the_drawings_second_unit_or_its_own() {
     let own = json!({"unit": "in", "decimals": 2, "place": "brackets"});
     let angle = run(&mut s, ADD, json!({"view": view, "kind": {"angle": {"a": [40, 0, 30], "b": [0, 0, 15]}}, "decimals": 1, "alternate_unit": own}));
     assert_eq!(run(&mut s, INSPECT, json!({"dimension": angle["dimension"]}))["text"], json!("90.0°"), "an angle shows none");
+}
+
+/// Whether a dimension's group (as JSON) sets each of `lines` on paper, whatever runs set them and
+/// in whatever order its lines come, and no token or `?` besides.
+fn sets_lines(group: &Value, lines: &[&str]) -> bool {
+    let words: String = group["items"].as_array().into_iter().flatten().filter_map(|item| item["text"].as_str()).collect::<String>().replace(' ', "");
+    lines.iter().all(|line| words.contains(&line.replace(' ', ""))) && !words.contains(['{', '}', '?'])
+}
+
+/// A field of its sheet a dimension's text names (#32090), `{sheet.name}` and `{drawing.number}`
+/// here, reads as a note on that sheet reads it: in inspect's text, on the sheet and in an edit's
+/// preview, and it follows a change of the sheet's name and of the drawing's part number. The
+/// template is what is saved. (With parameters as a field source, the same for `{value}` beside a
+/// parameter's field, following the parameter's edit.)
+#[test]
+fn a_dimensions_text_shows_the_fields_of_its_sheet_and_follows_them() {
+    let (mut s, view) = holed_front_view();
+    let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 6.0)});
+    let added = add(&mut s, view, json!({"radial": {"edge": hole}}));
+    run(&mut s, "drawing.properties.set", json!({"key": "part_number", "value": "D-2"}));
+    let text = "DWG {drawing.number}\n{value} ({sheet.name})";
+    let p = json!({"dimension": added["dimension"], "set": {"override_text": text}});
+    let request: EditParams = crate::schema::read(EDIT, &p).unwrap();
+    let preview = edit_preview_scene(&s, &request).unwrap_or_else(|e| panic!("edit_preview_scene: {e}"));
+    let previewed = serde_json::to_value(&preview.groups[0]).unwrap();
+    assert!(sets_lines(&previewed, &["DWG D-2", "Ø12.00 (Sheet 1)"]), "the preview reads the fields: {previewed}");
+    let steps = s.undo.len();
+    assert_eq!(edit(&mut s, &added["dimension"], json!({"override_text": text}))["changed"], json!(["override_text"]));
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    let read = run(&mut s, INSPECT, json!({"dimension": added["dimension"]}));
+    assert_eq!((read["status"].as_str(), read["text"].as_str()), (Some("ok"), Some("DWG D-2\nØ12.00 (Sheet 1)")), "{read}");
+    assert_eq!(read["record"]["override_text"], text, "the template is what is saved");
+    let drawn = lines_of(&sheet_now(&s), &added).unwrap_or_else(|| panic!("{added} isn't drawn"));
+    assert!(sets_lines(&drawn, &["DWG D-2", "Ø12.00 (Sheet 1)"]), "the sheet reads the fields: {drawn}");
+
+    // The sheet renamed and the part number changed: the text follows both, on paper too.
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "name": "Plan"}));
+    run(&mut s, "drawing.properties.set", json!({"key": "part_number", "value": "D-3"}));
+    assert_eq!(run(&mut s, INSPECT, json!({"dimension": added["dimension"]}))["text"], "DWG D-3\nØ12.00 (Plan)");
+    let drawn = lines_of(&sheet_now(&s), &added).unwrap_or_else(|| panic!("{added} isn't drawn"));
+    assert!(sets_lines(&drawn, &["DWG D-3", "Ø12.00 (Plan)"]), "{drawn}");
+}
+
+/// A parameter a dimension's text reads (#19010) is followed through a rename, as a title block's cell and a
+/// note follow it, and one undo gives both back; so does the text new pitch circles start with.
+#[test]
+fn a_dimensions_text_follows_a_parameters_rename() {
+    let (mut s, view) = holed_front_view();
+    run(&mut s, "parameters.add", json!({"name": "Width", "expression": "45 mm"}));
+    let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 6.0)});
+    let added = add(&mut s, view, json!({"radial": {"edge": hole}}));
+    edit(&mut s, &added["dimension"], json!({"override_text": "{value} OF {parameter.Width}"}));
+    s.edit_drawing(EDIT, |d| {
+        d.pitch_text = Some("{value} ON {parameter.Width}".into());
+        Ok(())
+    })
+    .unwrap();
+    let text = |s: &mut Session| {
+        let read = run(s, INSPECT, json!({"dimension": added["dimension"]}));
+        (read["text"].as_str().unwrap_or_default().to_owned(), read["record"]["override_text"].as_str().unwrap_or_default().to_owned())
+    };
+    let before = text(&mut s);
+    assert_eq!(before, ("Ø12.00 OF 45 mm".to_owned(), "{value} OF {parameter.Width}".to_owned()));
+    run(&mut s, "parameters.rename", json!({"name": "Width", "new_name": "Breadth"}));
+    assert_eq!(text(&mut s), ("Ø12.00 OF 45 mm".to_owned(), "{value} OF {parameter.Breadth}".to_owned()));
+    assert_eq!(s.doc.drawings[0].pitch_text.as_deref(), Some("{value} ON {parameter.Breadth}"));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(text(&mut s), before);
+}
+
+/// A sheet already drawn follows the fields a dimension's text names, as the window and a deferred drawing's
+/// export read it: the part number changed in the drawing's properties, with no change to the dimension, its
+/// view or the model.
+#[test]
+fn a_drawn_sheets_dimension_follows_a_changed_field() {
+    let (mut s, view) = holed_front_view();
+    let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 6.0)});
+    let added = add(&mut s, view, json!({"radial": {"edge": hole}}));
+    run(&mut s, "drawing.properties.set", json!({"key": "part_number", "value": "D-2"}));
+    edit(&mut s, &added["dimension"], json!({"override_text": "{value} DWG {drawing.number}"}));
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
+    let shown = |s: &mut Session| {
+        while crate::drawing_scene::step(s) {}
+        let view = crate::drawing_scene::extract(s, sheet).unwrap();
+        serde_json::to_value(view.scene.groups.iter().find(|group| group.object == id).expect("the dimension is drawn")).unwrap()
+    };
+    let first = shown(&mut s);
+    assert!(sets_lines(&first, &["Ø12.00 DWG D-2"]), "{first}");
+    run(&mut s, "drawing.properties.set", json!({"key": "part_number", "value": "D-3"}));
+    let then = shown(&mut s);
+    assert!(sets_lines(&then, &["Ø12.00 DWG D-3"]), "{then}");
+}
+
+/// A field its sheet doesn't have is refused by edit, add and an edit's preview alike, naming the
+/// key or the source (#32090), and changes nothing.
+#[test]
+fn a_field_its_sheet_doesnt_have_is_refused_naming_it() {
+    let (mut s, view) = holed_front_view();
+    let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 6.0)});
+    let added = add(&mut s, view, json!({"radial": {"edge": hole.clone()}}));
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    for (text, why) in [("{value} {sheet.nmber}", "the sheet has no field `nmber`"), ("{value} {prompt.size}", "not `prompt`")] {
+        let p = json!({"dimension": added["dimension"], "set": {"override_text": text}});
+        let e = s.execute(EDIT, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
+        assert!(e.contains("is not something a dimension's text can show") && e.contains(why), "{text}: {e}");
+        let request: EditParams = crate::schema::read(EDIT, &p).unwrap();
+        let previewed = edit_preview_scene(&s, &request).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("previewed: {p}"));
+        assert_eq!(previewed, e, "{text}");
+        let e = refused(&mut s, json!({"view": ids::encode(view), "kind": {"radial": {"edge": hole.clone()}}, "override_text": text}));
+        assert!(e.contains(why), "{text}: {e}");
+    }
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "a refused text changes nothing");
 }

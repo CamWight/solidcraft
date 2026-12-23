@@ -252,7 +252,7 @@ fn shapes(painter: &Painter, drawing: &weld::Drawing, color: Color32, family: &F
             }
             // Weld::draw currently emits only a convex triangular field flag, without holes.
             Item::Fill { region } => shapes.push(Shape::convex_polygon(points(&region.outer.segs), color, Stroke::NONE)),
-            Item::Text(_) | Item::Picture(_) => {}
+            Item::Text(_) | Item::Rule { .. } | Item::Picture(_) => {}
         }
     }
     for label in &drawing.text {

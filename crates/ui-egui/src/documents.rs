@@ -3534,6 +3534,9 @@ pub(crate) fn tab_assistant_busy(app: &SolveApp, i: usize) -> bool {
 /// Close tab `i`: asks first when an assistant is busy on it or when it has unsaved changes
 /// (`force`: close anyway).
 pub fn close(app: &mut SolveApp, i: usize, force: bool) {
+    if !force && title_block_comes_first(app, &[i]) {
+        return;
+    }
     close_with_next(app, i, force, force, None);
 }
 
@@ -3854,6 +3857,9 @@ pub fn close_many(app: &mut SolveApp, mut tabs: Vec<usize>) {
     tabs.sort_unstable();
     tabs.dedup();
     tabs.retain(|i| *i < app.docs.count());
+    if title_block_comes_first(app, &tabs) {
+        return;
+    }
     app.docs.batch = Some(tabs.clone());
     if !start_group(app, &tabs) {
         batch_step(app);
@@ -3891,6 +3897,9 @@ pub fn request_quit(app: &mut SolveApp) {
         return;
     }
     if app.docs.quitting.is_none() {
+        if title_block_comes_first(app, &(0..app.docs.count()).collect::<Vec<_>>()) {
+            return;
+        }
         // Quit replaces a pending tab-close group with this window's complete set. The
         // legacy preference keeps an existing individual question before moving on.
         if app.docs.group.take().is_some() || !app.preferences.save_prompt_one_at_a_time {
@@ -3981,9 +3990,31 @@ pub fn open_sessions(app: &SolveApp) -> Vec<&Session> {
     app.docs.slots.iter().map(|s| s.as_ref().map_or(&app.session, |d| &d.session)).collect()
 }
 
+/// Whether one of `tabs` has edits in its Title Block window that aren't in its design yet, so no "Save
+/// changes?" would hold them. That design is shown, its window in front, and the status line says to finish it.
+fn title_block_comes_first(app: &mut SolveApp, tabs: &[usize]) -> bool {
+    let Some(i) = tabs.iter().copied().find(|i| holds_title_block(app, *i)) else { return false };
+    switch(app, i);
+    crate::drawing_workspace::title_block::finish_first(app);
+    true
+}
+
+/// Whether the design of tab `i` has edits in its Title Block window that aren't in it yet.
+fn holds_title_block(app: &SolveApp, i: usize) -> bool {
+    use crate::drawing_workspace::title_block::holds;
+    match app.docs.slot(i) {
+        Some(slot) => holds(&slot.session, &slot.view.drawing),
+        None => i < app.docs.count() && holds(&app.session, &app.drawing_workspace),
+    }
+}
+
 /// Closing tab `i` asks to save first: it has changes, and is not a STEP, IGES or mesh file
-/// opened and only looked at (#15111), whose file still holds all of it.
+/// opened and only looked at (#15111), whose file still holds all of it. Edits waiting in its Title Block
+/// window count as changes: a person is shown them first ([`title_block_comes_first`]).
 fn dirty(app: &SolveApp, i: usize) -> bool {
+    if holds_title_block(app, i) {
+        return true;
+    }
     let asks = |s: &Session| s.is_dirty() && !s.unchanged_import();
     if i == app.docs.active || app.docs.slots.is_empty() {
         return asks(&app.session);
@@ -4288,7 +4319,7 @@ pub(crate) fn check_close_without_prompt(app: &SolveApp, index: Option<&Value>, 
     if !force && tab_assistant_busy(app, index) {
         return Err(format!("an assistant is working on `{name}`; stop it or use force: true to close it"));
     }
-    if *dirty && !force {
+    if (*dirty || holds_title_block(app, index)) && !force {
         return Err(format!("design `{name}` has unsaved changes; save it first or use force: true to discard them"));
     }
     Ok(())
@@ -4298,7 +4329,8 @@ pub(crate) fn check_close_without_prompt(app: &SolveApp, index: Option<&Value>, 
 pub(crate) fn check_quit_without_prompt(app: &SolveApp, force: bool) -> Result<(), String> {
     check_noninteractive_idle(app)?;
     if !force {
-        let names: Vec<String> = tabs_info(app).into_iter().filter(|(_, dirty)| *dirty).map(|(name, _)| format!("`{name}`")).collect();
+        let unsaved = |(i, (name, dirty)): (usize, (String, bool))| (dirty || holds_title_block(app, i)).then(|| format!("`{name}`"));
+        let names: Vec<String> = tabs_info(app).into_iter().enumerate().filter_map(unsaved).collect();
         if !names.is_empty() {
             return Err(format!("designs with unsaved changes: {}; save them first or use force: true to discard them", names.join(", ")));
         }

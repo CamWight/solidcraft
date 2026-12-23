@@ -175,13 +175,14 @@ fn a_lost_property_a_formats_note_reads_comes_back() {
         id: 9001,
         anchor: Anchor::Sheet(on),
         at: [20.0, 20.0],
-        content: Content(vec![field]),
+        content: Content(vec![field]).into(),
         cap_mm: Some(5.0),
         wrap_mm: None,
         align: None,
         branches: Vec::new(),
         hardware: None,
         format: true,
+        line_breaks: Default::default(),
     };
     chosen.notes.add([Arc::new(note)]);
     Arc::make_mut(&mut chosen.properties).set(crate::metadata::Owner::Design, "project", serde_json::json!("J-17")).unwrap();
@@ -338,7 +339,7 @@ fn a_template_drops_centre_annotations_with_their_views() {
     let mut ids = IdSource::seeded(9419);
     let edge = ModelEdge { body: "Part".into(), origin_feature: 1, name: "rim".into(), path: Vec::new() };
     let mark = d.allocate_id(&mut ids).unwrap();
-    d.add_centre_marks([Arc::new(CentreMark { id: mark, view, edge, overshoot_mm: 2.0, end_overshoot_mm: None })]);
+    d.add_centre_marks([Arc::new(CentreMark { id: mark, view, edge, overshoot_mm: 2.0, end_overshoot_mm: None, along: None })]);
     let point = |name: &str| {
         ModelPoint::Body(BodyPoint {
             body: "Part".into(),
@@ -351,7 +352,13 @@ fn a_template_drops_centre_annotations_with_their_views() {
         })
     };
     let line = d.allocate_id(&mut ids).unwrap();
-    d.add_centre_lines([Arc::new(CentreLine { id: line, view, a: point("a"), b: point("b"), overshoot_mm: 2.0, end_overshoot_mm: None })]);
+    d.add_centre_lines([Arc::new(CentreLine {
+        id: line,
+        view,
+        runs: crate::drawing::centre_line::LineEnds::Points { a: point("a"), b: point("b") },
+        overshoot_mm: 2.0,
+        end_overshoot_mm: None,
+    })]);
     d.validate().unwrap();
     let refusal = check(&d).unwrap_err().to_string();
     assert!(refusal.contains("centre marks") && refusal.contains("centre lines"), "{refusal}");

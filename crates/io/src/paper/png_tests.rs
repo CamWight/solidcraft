@@ -711,6 +711,7 @@ fn made_up_run(origin: Vec2, scale: f64, count: usize) -> TextRun {
         text: "A".into(),
         clusters: vec![Cluster { glyphs: 0..count as u32, text: 0..1 }],
         rtl: false,
+        ink: None,
     }
 }
 

@@ -43,6 +43,7 @@ pub mod extrude;
 pub mod facing;
 pub mod forms;
 pub mod frame;
+pub mod glyph_weight;
 pub mod hash;
 pub mod helix;
 pub mod helix_mesh;
@@ -50,6 +51,7 @@ pub mod in_line;
 pub mod interval;
 pub mod junction;
 pub mod lean_geom;
+pub mod line_pair;
 pub mod loop_close;
 pub mod loop_corner;
 pub mod loop_flatten;
@@ -58,6 +60,7 @@ pub mod mass;
 pub mod mesh_qualification;
 pub mod mesh_radius;
 pub mod numbered;
+pub mod paper_snap;
 pub mod path;
 pub mod placed_copy;
 pub mod placement3;
@@ -76,6 +79,7 @@ pub mod rigid;
 pub mod ring;
 pub mod rolling_circle;
 pub mod run;
+pub mod section_line;
 pub mod sheet_crossing;
 pub mod simple_region;
 pub mod simplify;
@@ -95,6 +99,8 @@ mod plate_layout_tests;
 #[cfg(test)]
 mod space_section_tests;
 #[cfg(test)]
+mod test_rng;
+#[cfg(test)]
 mod unit_vec3_tests;
 
 /// The vector maths traits ([`vec_geom`]), for a glob import.
@@ -105,7 +111,7 @@ pub mod prelude {
     pub use crate::vec_geom::Vec3Geom as _;
 }
 
-pub use aabb2::Aabb2;
+pub use aabb2::{Aabb2, EdgeSnap, Snapped};
 pub use box2::Box2;
 pub use values::{Aabb3, UnitVec3};
 

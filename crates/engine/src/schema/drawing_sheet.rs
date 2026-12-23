@@ -91,14 +91,15 @@ fn excluded<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Map<String, Value>
     Ok(Some(o))
 }
 
-/// Text over a title block's cells: `{cell: text or null}`, or `null` for none. A cell's text can also
-/// be the `{"message": id}` `drawing.inspect` gives for a built-in template's words.
+/// What is typed over a title block's cells: `{cell: text, content or null}`, or `null` for none. A cell's
+/// text can also be the `{"message": id}` `drawing.inspect` gives for a built-in template's words.
 fn overrides<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     let v = Value::deserialize(d)?;
-    let shape = |text: &Value| text.is_null() || solidcraft_geom::cell::PaperText::deserialize(text).is_ok();
+    let message = |typed: &Value| typed.is_object() && solidcraft_geom::cell::PaperText::deserialize(typed).is_ok();
+    let shape = |typed: &Value| typed.is_null() || typed.is_string() || typed.is_array() || message(typed);
     let shaped = v.is_null() || v.as_object().is_some_and(|o| o.values().all(shape));
     if !shaped {
-        return Err(serde::de::Error::custom(whole("`title_block_overrides` is {cell: text or null} or null")));
+        return Err(serde::de::Error::custom(whole("`title_block_overrides` is {cell: text, content or null} or null")));
     }
     Ok(Some(v))
 }
@@ -228,10 +229,11 @@ pub struct SheetSettings {
     /// its block; the built-in block's are `title`, `identification_number`, `created_by`,
     /// `approved_by`, `date_of_issue`, `sheet`, `material`, `finish`, `mass`, `legal_owner`,
     /// `general_tolerances`, and ISO 7200's `scale`, `document_type`, `document_status`,
-    /// `language`, `revision`, `units` and `department`): `{cell: text}`, merged into the ones it
-    /// has, a text also as the `{"message": id}` `drawing.inspect` gives for a built-in template's
-    /// words; `null` for a cell drops its override, `null` for all of them drops them all. The values
-    /// are still worked out, and `drawing.inspect` shows them beside.
+    /// `language`, `revision`, `units` and `department`): `{cell: text}`, or a cell's styled content with fields as
+    /// `drawing.note.add` takes it, or the `{"message": id}` `drawing.inspect` gives for a built-in template's
+    /// words, merged into the ones it has; `null` for a cell drops its override, `null` for
+    /// all of them drops them all. The values are still worked out, and
+    /// `drawing.inspect` shows them beside.
     #[serde(default, deserialize_with = "overrides", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Value")]
     pub title_block_overrides: Option<Value>,
