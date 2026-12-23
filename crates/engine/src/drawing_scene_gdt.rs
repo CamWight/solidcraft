@@ -14,10 +14,11 @@
 //!   dimension says it for both.
 
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use solidcraft_doc::display_units::unit_scale;
 use solidcraft_doc::drawing::Drawing;
+use solidcraft_doc::drawing::dimension::LastSeen;
 use solidcraft_doc::drawing::gdt::{Controls, DatumFeature, FeatureFrame};
 use solidcraft_feature_drawing::gdt_leader::{datum_box_point, datum_triangle, foot_on_dimension, foot_on_line};
 use solidcraft_geom::Aabb2;
@@ -32,7 +33,7 @@ use solidcraft_sketch::PaperFonts;
 use super::marks::{Mark, Set, view_line_group};
 use crate::Session;
 use crate::drawing_dimension_paper::{Layout, OnPaper, text_box};
-use crate::drawing_lost::{Lost, Places, beside, kept, names, points};
+use crate::drawing_lost::{Lost, Places, Stands, beside, points};
 
 /// The lettering height of frames and datum boxes, in millimetres of paper: the drawing's text height
 /// (D27), so a frame is 7 mm high.
@@ -82,8 +83,35 @@ struct LeaderEnd {
     at: Option<Vec2>,
     /// Whether what it points at is lost: `at` is then where it was last seen.
     lost: bool,
-    /// Where the edge it is on was found, to remember.
+    /// How the edge it is on stands, to remember.
     places: Places,
+}
+
+/// Where the edge that the leader of `controls`, on `object` of `drawing`, ends on is, or, lost, was last
+/// seen: the place the leader ends at, then the edge's two ends when it may end anywhere along it. With how
+/// that stands, to remember. Neither for a leader that ends on no edge.
+fn edge_seen(s: &Session, drawing: &Drawing, object: u64, controls: &Controls) -> (Option<LastSeen>, Places) {
+    let Controls::Edge { edge, along } = controls else { return (None, Places::new()) };
+    let read = |along| s.doc.edge_along(&s.model, edge, along);
+    let (status, found) = read(*along);
+    let name = controls.end_named();
+    if let Some(place) = found {
+        let ends = along.is_none().then(|| read(Some(0.0)).1.zip(read(Some(1.0)).1)).flatten();
+        let seen = LastSeen::at(std::iter::once(place).chain(ends.into_iter().flat_map(|(a, b)| [a, b])), []);
+        return (Some(seen.clone()), vec![(name, Stands::Found(seen))]);
+    }
+    if !status.is_lost() {
+        return (None, Places::new());
+    }
+    let last = s.dimension_values.last_place(drawing, object, &name);
+    (last.clone(), vec![(name, Stands::Lost(last))])
+}
+
+/// How the edge that the leader of each frame and datum feature of `objects` ends on stands now.
+pub(super) fn ends_now(s: &Session, drawing: &Drawing, objects: &BTreeSet<u64>) -> Vec<(u64, Places)> {
+    let frames = objects.iter().filter_map(|id| drawing.feature_frame(*id).map(|f| (f.id, &f.controls)));
+    let datums = objects.iter().filter_map(|id| drawing.datum_feature(*id).map(|d| (d.id, &d.controls)));
+    frames.chain(datums).map(|(id, controls)| (id, edge_seen(s, drawing, id, controls).1)).collect()
 }
 
 /// Where the leader of `controls`, on `object` of `drawing`, ends on view `view`'s paper, view-local: on a
@@ -100,32 +128,19 @@ fn leader_end(
     toward: Vec2,
     dimension: Option<&[Vec<Vec2>]>,
 ) -> LeaderEnd {
-    let read = |c: &Controls| s.doc.resolve_controls(&s.model, drawing, c);
-    let (status, found) = read(controls);
-    let lost = status.is_lost();
-    let mut places = Places::new();
-    let at = match controls {
-        Controls::Face { end, .. } => Some(Vec2::new(end[0], end[1])),
-        Controls::Dimension(_) => dimension.and_then(|lines| foot_on_dimension(lines, toward)),
-        Controls::Edge { edge, along } => {
-            let name = names(controls);
-            // The place its leader ends at, then the edge's two ends when it may end anywhere along it.
-            let seen = match found {
-                Some(place) => {
-                    let end = |t: f64| read(&Controls::Edge { edge: edge.clone(), along: Some(t) }).1;
-                    let ends = along.is_none().then(|| end(0.0).zip(end(1.0))).flatten();
-                    let seen = kept(std::iter::once(place).chain(ends.into_iter().flat_map(|(a, b)| [a, b])), Vec::new());
-                    places.push((name, seen.clone()));
-                    Some(seen)
-                }
-                None => s.dimension_values.place((drawing.id, object), &name).filter(|_| lost).cloned(),
-            };
+    let gone = || s.doc.resolve_controls(&s.model, drawing, controls).0.is_lost();
+    let (seen, places) = edge_seen(s, drawing, object, controls);
+    let (at, lost) = match controls {
+        Controls::Face { end, .. } => (Some(Vec2::new(end[0], end[1])), gone()),
+        Controls::Dimension(_) => (dimension.and_then(|lines| foot_on_dimension(lines, toward)), gone()),
+        Controls::Edge { .. } => {
             let on: Vec<Vec2> = seen.iter().flat_map(points).map(|p| frame.to_paper(p)).collect();
-            match on.as_slice() {
+            let at = match on.as_slice() {
                 // Kept off the edge's very ends, where it would read as pointing at the next face.
                 &[middle, a, b] => Some(foot_on_line(a, b, middle, toward, 0.05).unwrap_or(middle)),
                 others => others.first().copied(),
-            }
+            };
+            (at, places.iter().any(|(_, stands)| matches!(stands, Stands::Lost(_))))
         }
     };
     LeaderEnd { at, lost, places }

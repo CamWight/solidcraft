@@ -14,14 +14,14 @@
 //! [`DimensionValues`] is what this session has read of each dimension, so a lost one has a last place,
 //! and where it last found the ends of everything else.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cad_values::{Seg2, Vec2, Vec3};
-use serde::Serialize;
 use solidcraft_doc::Document;
 use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::dimension::{Dimension, DimensionKind, LastSeen, Resolved, Status};
+use solidcraft_doc::drawing::last_place::LastPlace;
 use solidcraft_geom::Aabb2;
 use solidcraft_geom::drawing_view::ViewFrame;
 use solidcraft_geom::paper::line::{LineGroup, LineKind};
@@ -154,19 +154,19 @@ pub(crate) fn beside(block: Aabb2) -> Vec2 {
     Vec2::new(block.min.x - (GAP_MM + CROSS_MM * 0.5), middle.y)
 }
 
-/// Where each end of something other than a dimension was found, by what names it ([`names`]).
-pub(crate) type Places = Vec<(String, LastSeen)>;
-
-/// What `reference` is called among an annotation's [`Places`]: itself as it is saved, so an end put onto
-/// something else has no place until it is found there.
-pub(crate) fn names(reference: &impl Serialize) -> String {
-    serde_json::to_string(reference).unwrap_or_default()
+/// How an end of something other than a dimension stands.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Stands {
+    /// Found, there.
+    Found(LastSeen),
+    /// Lost, and where it was last found when that is known.
+    Lost(Option<LastSeen>),
 }
 
-/// `point` as a place to keep.
-pub(crate) fn kept(points: impl IntoIterator<Item = Vec3>, values: Vec<f64>) -> LastSeen {
-    LastSeen { points: points.into_iter().map(|p| [p.x, p.y, p.z]).collect(), values }
-}
+/// How each end of something other than a dimension stands, by what it is called
+/// ([`solidcraft_doc::drawing::last_place::named`]): an end put onto something else is called something
+/// else, so it has no place until it is found there. One neither found nor lost isn't listed.
+pub(crate) type Places = Vec<(String, Stands)>;
 
 /// The points of `last`, in the design's frame.
 pub(crate) fn points(last: &LastSeen) -> impl Iterator<Item = Vec3> + '_ {
@@ -176,24 +176,31 @@ pub(crate) fn points(last: &LastSeen) -> impl Iterator<Item = Vec3> + '_ {
 /// How the ends an annotation's leaders point at stand.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Ends {
-    /// Where each one found is, to keep.
+    /// How each stands, to keep.
     pub(crate) places: Places,
     /// Whether one is lost.
     pub(crate) lost: bool,
-    /// Where each lost one was last seen, when this session has seen it.
+    /// Where each lost one was last seen, when that is known.
     pub(crate) last: Vec<Vec3>,
 }
 
 impl Ends {
-    /// The `ends` of object `key` (its drawing's id and its own), each by its name, as it was just read.
-    pub(crate) fn read<'a>(values: &DimensionValues, key: (u64, u64), ends: impl IntoIterator<Item = (String, &'a Status, Option<Vec3>)>) -> Ends {
+    /// The `ends` of `object` of `drawing`, each by its name, as it was just read.
+    pub(crate) fn read<'a>(
+        values: &DimensionValues,
+        drawing: &Drawing,
+        object: u64,
+        ends: impl IntoIterator<Item = (String, &'a Status, Option<Vec3>)>,
+    ) -> Ends {
         let mut read = Ends::default();
         for (name, status, point) in ends {
             if let Some(point) = point {
-                read.places.push((name, kept([point], Vec::new())));
+                read.places.push((name, Stands::Found(LastSeen::at([point], []))));
             } else if status.is_lost() {
                 read.lost = true;
-                read.last.extend(values.place(key, &name).and_then(|last| points(last).next()));
+                let last = values.last_place(drawing, object, &name);
+                read.last.extend(last.as_ref().and_then(|last| points(last).next()));
+                read.places.push((name, Stands::Lost(last)));
             }
         }
         read
@@ -213,8 +220,18 @@ pub(crate) struct DimensionValues {
     read: BTreeMap<(u64, u64), f64>,
     /// How each dimension stood when a sheet last drew it or a command last read it.
     seen: BTreeMap<(u64, u64), Seen>,
-    /// Where the ends of everything else were last found, by drawing, object and end. No file keeps them.
+    /// Where the ends of everything else were last found, by drawing, object and end.
     places: BTreeMap<(u64, u64, String), LastSeen>,
+    /// How the ends of each object stood when they were last read, by drawing and object.
+    ends: BTreeMap<(u64, u64), SeenEnds>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SeenEnds {
+    /// The document's revision they were read at.
+    revision: u64,
+    /// The lost ones, each with its last place when that is known: what the file keeps.
+    lost: Vec<(String, Option<LastSeen>)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -231,7 +248,7 @@ struct Seen {
 
 impl DimensionValues {
     pub(crate) fn is_empty(&self) -> bool {
-        self.read.is_empty() && self.seen.is_empty()
+        self.read.is_empty() && self.seen.is_empty() && self.ends.is_empty()
     }
 
     pub(crate) fn insert(&mut self, key: (u64, u64), value: f64) {
@@ -247,14 +264,45 @@ impl DimensionValues {
         &self.read
     }
 
-    /// Object `key` (its drawing's id and its own) has its ends at `places` now.
-    pub(crate) fn keep_places(&mut self, key: (u64, u64), places: &Places) {
-        self.places.extend(places.iter().map(|(name, at)| ((key.0, key.1, name.clone()), at.clone())));
+    /// The ends of object `key` (its drawing's id and its own) stood as `places` has them at `revision`.
+    pub(crate) fn keep_places(&mut self, key: (u64, u64), places: &Places, revision: u64) {
+        if places.is_empty() && !self.ends.contains_key(&key) {
+            return;
+        }
+        let mut lost = Vec::new();
+        for (name, stands) in places {
+            match stands {
+                Stands::Found(at) => {
+                    self.places.insert((key.0, key.1, name.clone()), at.clone());
+                }
+                Stands::Lost(last) => lost.push((name.clone(), last.clone())),
+            }
+        }
+        self.ends.insert(key, SeenEnds { revision, lost });
     }
 
-    /// Where end `name` of object `key` was last found this session.
-    pub(crate) fn place(&self, key: (u64, u64), name: &str) -> Option<&LastSeen> {
-        self.places.get(&(key.0, key.1, name.to_string()))
+    /// Where end `name` of `object` of `drawing` was last found: this session, else as its file saved it.
+    pub(crate) fn last_place(&self, drawing: &Drawing, object: u64, name: &str) -> Option<LastSeen> {
+        let seen = self.places.get(&(drawing.id, object, name.to_string())).cloned();
+        seen.or_else(|| drawing.last_places.get(object, name).map(LastPlace::at))
+    }
+
+    /// Each object whose ends were read this session, for [`solidcraft_doc::Document::keep_last_places`]:
+    /// the last places of those lost, none for one with nothing lost.
+    pub(crate) fn lost_places(&self) -> BTreeMap<(u64, u64), Vec<LastPlace>> {
+        let places = |seen: &SeenEnds| {
+            let known = seen.lost.iter().filter_map(|(name, last)| Some((name.clone(), last.as_ref()?)));
+            known.map(|(name, last)| LastPlace::new(name, last)).collect()
+        };
+        self.ends.iter().map(|(key, seen)| (*key, places(seen))).collect()
+    }
+
+    /// The objects of `drawing` whose ends a file saved at `revision` needs read again: those last read at
+    /// another, and those its file keeps a place of that this session hasn't read.
+    pub(crate) fn ends_behind(&self, drawing: &Drawing, revision: u64) -> BTreeSet<u64> {
+        let of = drawing.id;
+        let read = self.ends.range((of, 0)..=(of, u64::MAX)).filter(|(_, seen)| seen.revision != revision).map(|(key, _)| key.1);
+        read.chain(drawing.last_places.objects().filter(|object| !self.ends.contains_key(&(of, *object)))).collect()
     }
 
     /// Dimension `key`, measuring `kind`, was read at `revision`: `lost` or not, and with the `last` place

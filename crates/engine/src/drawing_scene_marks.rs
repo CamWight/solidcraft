@@ -1,21 +1,21 @@
 //! Manual centre marks, lines and pitch circles on a sheet. References are resolved from the current
-//! model. One that has lost a reference is drawn where this session last saw it, as [`Lost`] says, and
-//! still says why; one this session never saw found has no strokes. It has no grips and gives a dimension
+//! model. One that has lost a reference is drawn where it was last seen, this session or as its file saved
+//! it, as [`Lost`] says, and still says why; one never seen found has no strokes. It has no grips and gives a dimension
 //! nothing to end on, and it remains inspectable through its command.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cad_values::{Seg2, Vec2, Vec3};
-use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::auto_marks::{
     CircularEdge, LineCandidate, MAX_GROUP_EDGES, MarkCandidate, arc_candidates, axis_lines, bolt_circles, circular_edges, grid_lines,
     group_candidates, hole_marks, resolve_exclusions,
 };
-use solidcraft_doc::drawing::centre_line::{ENDS, LineEnds};
+use solidcraft_doc::drawing::centre_line::ENDS;
 use solidcraft_doc::drawing::centre_mark::{ARMS, CentreStyle};
 use solidcraft_doc::drawing::dimension::{LastSeen, ModelEdge, Status};
 use solidcraft_doc::drawing::view::ResolvedView;
+use solidcraft_doc::drawing::{Drawing, centre_circle, centre_line, centre_mark};
 use solidcraft_feature_drawing::{detail_window, drawing_centre_mark};
 use solidcraft_geom::drawing_view::ViewFrame;
 use solidcraft_geom::paper::line::{LineGroup, LineKind};
@@ -25,7 +25,7 @@ use solidcraft_sketch::PaperFonts;
 
 use super::{CMD, CentreEnd, CentreState, is_iso_a_sheet};
 use crate::drawing_dimension_paper::TEXT_MM;
-use crate::drawing_lost::{Lost, Places, kept, names, points, restroked};
+use crate::drawing_lost::{Lost, Places, Stands, points, restroked};
 use crate::drawing_view::{self, ShownSet, Unmeasured};
 use crate::params::bad;
 use crate::{Result, Session};
@@ -66,37 +66,89 @@ pub(super) struct Set {
     pub fonts: Vec<solidcraft_geom::paper::text::Font>,
     /// Whether that word waits for a font to fall back to.
     pub pending: bool,
-    /// Where each thing it points at was found, to remember ([`super::remember_marks`]).
+    /// How each thing it points at stands, to remember ([`super::remember_marks`]).
     pub places: Places,
 }
 
 /// A manual centre annotation on its view's paper.
 struct Drawn {
     group: Group,
-    /// Where it was found, to remember.
+    /// How what it is on stands, to remember.
     places: Places,
     /// For a lost one, drawn where it was last seen: why it is lost, and where its lost ends were.
     lost: Option<(String, Vec<Vec2>)>,
 }
 
-/// Where centre annotation `key` (its drawing's id and its own), pointing at what `name` names, stands: as
-/// it is found `now`, or, when it is lost, where it was last seen. With what to remember of it, and why it
-/// is lost when it is; else why it has no place.
+/// How centre annotation `object` of `drawing`, on what `name` names, stands: as it is found `now`, or, when
+/// it is lost, where it was last seen; nothing for one that is neither.
+fn ends(s: &Session, drawing: &Drawing, object: u64, name: String, now: Option<LastSeen>, status: &Status) -> Places {
+    match now {
+        Some(now) => vec![(name, Stands::Found(now))],
+        None if status.is_lost() => {
+            let last = s.dimension_values.last_place(drawing, object, &name);
+            vec![(name, Stands::Lost(last))]
+        }
+        None => Places::new(),
+    }
+}
+
+/// Where centre annotation `object` stands ([`ends`]), with what to remember of it, and why it is lost when
+/// it is; else why it has no place.
 fn stands(
     s: &Session,
-    key: (u64, u64),
+    drawing: &Drawing,
+    object: u64,
     name: String,
     now: Option<LastSeen>,
     status: &Status,
 ) -> std::result::Result<(LastSeen, Places, Option<String>), String> {
-    if let Some(now) = now {
-        return Ok((now.clone(), vec![(name, now)], None));
-    }
-    let why = missing(status.clone());
-    match s.dimension_values.place(key, &name).filter(|_| status.is_lost()) {
-        Some(last) => Ok((last.clone(), Places::new(), Some(why))),
-        None => Err(why),
-    }
+    let places = ends(s, drawing, object, name, now, status);
+    let (at, lost) = match places.first() {
+        Some((_, Stands::Found(at))) => (at.clone(), false),
+        Some((_, Stands::Lost(Some(at)))) => (at.clone(), true),
+        _ => return Err(missing(status.clone())),
+    };
+    Ok((at, places, lost.then(|| missing(status.clone()))))
+}
+
+/// Where a mark is found: its centre, then the ends of the edge it lies along: one lost or not a line there
+/// leaves it on the sheet's axes. With its circle's radius.
+fn mark_now(found: &centre_mark::Resolved) -> Option<LastSeen> {
+    let along = found.along.iter().flatten().flatten().copied();
+    let (centre, radius) = found.centre.zip(found.radius_mm)?;
+    Some(LastSeen::at(std::iter::once(centre).chain(along), [radius]))
+}
+
+/// Where a centre line is found: its two ends.
+fn line_now(found: &centre_line::Resolved) -> Option<LastSeen> {
+    found.points.map(|ends| LastSeen::at(ends, []))
+}
+
+/// Where a pitch circle is found: its centre and radius, then each hole's.
+fn circle_now(found: &centre_circle::Resolved) -> Option<LastSeen> {
+    let round = found.circle.as_ref()?;
+    let (centres, radii): (Vec<Vec3>, Vec<f64>) = round.holes.iter().copied().unzip();
+    Some(LastSeen::at(std::iter::once(round.centre).chain(centres), std::iter::once(round.radius_mm).chain(radii)))
+}
+
+/// How each centre mark, centre line and pitch circle of `objects` stands now: not one on a view that draws
+/// none ([`drawing_view::unsupported_centre_view`]).
+pub(super) fn ends_now(s: &Session, drawing: &Drawing, objects: &BTreeSet<u64>) -> Vec<(u64, Places)> {
+    let here = |view: u64| drawing_view::unsupported_centre_view(drawing, view).is_none();
+    let marks: Vec<_> = objects.iter().filter_map(|id| drawing.centre_mark(*id)).filter(|mark| here(mark.view)).collect();
+    let lines: Vec<_> = objects.iter().filter_map(|id| drawing.centre_line(*id)).filter(|line| here(line.view)).collect();
+    let circles: Vec<_> = objects.iter().filter_map(|id| drawing.centre_circle(*id)).filter(|circle| here(circle.view)).collect();
+    let ids: Vec<u64> = marks.iter().map(|mark| mark.id).collect();
+    let found_marks = s.doc.resolve_centre_marks(&s.model, drawing, &ids).unwrap_or_default();
+    let ids: Vec<u64> = lines.iter().map(|line| line.id).collect();
+    let found_lines = s.doc.resolve_centre_lines(&s.model, drawing, &ids).unwrap_or_default();
+    let ids: Vec<u64> = circles.iter().map(|circle| circle.id).collect();
+    let found_circles = s.doc.resolve_centre_circles(&s.model, drawing, &ids).unwrap_or_default();
+    let of = |id: u64, name: String, now: Option<LastSeen>, status: &Status| (id, ends(s, drawing, id, name, now, status));
+    let marks = marks.iter().zip(&found_marks).map(|(mark, found)| of(mark.id, mark.end_named(), mark_now(found), &found.status));
+    let lines = lines.iter().zip(&found_lines).map(|(line, found)| of(line.id, line.end_named(), line_now(found), &found.status));
+    let circles = circles.iter().zip(&found_circles).map(|(one, found)| of(one.id, one.end_named(), circle_now(found), &found.status));
+    marks.chain(lines).chain(circles).collect()
 }
 
 /// Why one isn't drawn when its remembered place isn't the points and radii its kind keeps.
@@ -197,23 +249,15 @@ pub(super) fn centre_groups(
         } else {
             match (frames.get(&mark.view), &resolved) {
                 (Some((frame, at)), Ok(found)) => match found.get(i) {
-                    Some(found) => {
-                        // Its centre, then the ends of the edge it lies along: one lost or not a line there leaves it
-                        // on the sheet's axes.
-                        let along = found.along.iter().flatten().flatten().copied();
-                        let now = found.centre.zip(found.radius_mm).map(|(centre, radius)| kept(std::iter::once(centre).chain(along), vec![radius]));
-                        let name = names(&(&mark.edge, &mark.along));
-                        stands(s, (drawing.id, mark.id), name, now, &found.status).and_then(|(place, places, why)| {
-                            let on: Vec<Vec2> = points(&place).map(|p| frame.to_paper(p) + *at).collect();
-                            let (Some((&centre, along)), Some(radius)) = (on.split_first(), place.values.first()) else {
-                                return Err(NO_SHAPE.to_owned());
-                            };
-                            let (radius, along) = (radius * frame.scale().factor(), <[Vec2; 2]>::try_from(along).ok());
-                            let group =
-                                group_ends(mark.id, centre, radius, mark.ends(), line_group, iso, &style, along).map_err(|e| e.to_string())?;
-                            Ok(Drawn { group, places, lost: why.map(|why| (why, vec![centre])) })
-                        })
-                    }
+                    Some(found) => stands(s, drawing, mark.id, mark.end_named(), mark_now(found), &found.status).and_then(|(place, places, why)| {
+                        let on: Vec<Vec2> = points(&place).map(|p| frame.to_paper(p) + *at).collect();
+                        let (Some((&centre, along)), Some(radius)) = (on.split_first(), place.values.first()) else {
+                            return Err(NO_SHAPE.to_owned());
+                        };
+                        let (radius, along) = (radius * frame.scale().factor(), <[Vec2; 2]>::try_from(along).ok());
+                        let group = group_ends(mark.id, centre, radius, mark.ends(), line_group, iso, &style, along).map_err(|e| e.to_string())?;
+                        Ok(Drawn { group, places, lost: why.map(|why| (why, vec![centre])) })
+                    }),
                     None => Err("centre mark resolution returned no result".into()),
                 },
                 (_, Err(e)) => Err(e.to_string()),
@@ -229,20 +273,13 @@ pub(super) fn centre_groups(
         } else {
             match (frames.get(&line.view), &resolved_lines) {
                 (Some((frame, at)), Ok(found)) => match found.get(i) {
-                    Some(found) => {
-                        let name = match &line.runs {
-                            LineEnds::Points { a, b } => names(&(a, b)),
-                            LineEnds::Between { a, b } => names(&(a, b)),
-                        };
-                        let now = found.points.map(|ends| kept(ends, Vec::new()));
-                        stands(s, (drawing.id, line.id), name, now, &found.status).and_then(|(place, places, why)| {
-                            let on: Vec<Vec2> = points(&place).map(|p| frame.to_paper(p) + *at).collect();
-                            let &[a, b] = on.as_slice() else { return Err(NO_SHAPE.to_owned()) };
-                            let segment = drawing_centre_mark::centre_line_ends(a, b, line.ends()).map_err(|e| e.to_string())?;
-                            let group = Group { object: line.id, kind: ObjectKind::CentreLine, items: vec![stroke(segment, line_group, iso)] };
-                            Ok(Drawn { group, places, lost: why.map(|why| (why, lost_of([a, b], found.lost_ends))) })
-                        })
-                    }
+                    Some(found) => stands(s, drawing, line.id, line.end_named(), line_now(found), &found.status).and_then(|(place, places, why)| {
+                        let on: Vec<Vec2> = points(&place).map(|p| frame.to_paper(p) + *at).collect();
+                        let &[a, b] = on.as_slice() else { return Err(NO_SHAPE.to_owned()) };
+                        let segment = drawing_centre_mark::centre_line_ends(a, b, line.ends()).map_err(|e| e.to_string())?;
+                        let group = Group { object: line.id, kind: ObjectKind::CentreLine, items: vec![stroke(segment, line_group, iso)] };
+                        Ok(Drawn { group, places, lost: why.map(|why| (why, lost_of([a, b], found.lost_ends))) })
+                    }),
                     None => Err("centre line resolution returned no result".into()),
                 },
                 (_, Err(e)) => Err(e.to_string()),
@@ -261,13 +298,7 @@ pub(super) fn centre_groups(
             match (frames.get(&circle.view), &resolved_circles) {
                 (Some((frame, at)), Ok(found)) => match found.get(i) {
                     Some(found) => {
-                        // The circle's centre and radius, then each hole's.
-                        let now = found.circle.as_ref().map(|round| {
-                            let (centres, radii): (Vec<Vec3>, Vec<f64>) = round.holes.iter().copied().unzip();
-                            let radii = std::iter::once(round.radius_mm).chain(radii).collect();
-                            kept(std::iter::once(round.centre).chain(centres), radii)
-                        });
-                        stands(s, (drawing.id, circle.id), names(&circle.holes), now, &found.status).and_then(|(place, places, why)| {
+                        stands(s, drawing, circle.id, circle.end_named(), circle_now(found), &found.status).and_then(|(place, places, why)| {
                             let on = points(&place).map(|p| frame.to_paper(p) + *at);
                             let mut on = on.zip(place.values.iter().map(|radius| radius * frame.scale().factor()));
                             let Some((centre, radius)) = on.next() else { return Err(NO_SHAPE.to_owned()) };

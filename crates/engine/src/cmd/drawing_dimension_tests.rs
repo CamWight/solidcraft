@@ -12,7 +12,7 @@ use solidcraft_geom::drawing_view::NamedView;
 use super::*;
 use crate::drawing_dimension_paper::GAP_MM;
 use crate::drawing_dimension_paper::tests::measured;
-use crate::drawing_scene::tests::{in_the_model, milestone_plate_script, reopened};
+use crate::drawing_scene::tests::{in_the_model, milestone_plate_script, near_json, reopened};
 use crate::schema::tests::conforms;
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
@@ -4584,20 +4584,6 @@ fn sheet_now(s: &Session) -> crate::drawing_scene::SheetScene {
 fn lines_of(sheet: &crate::drawing_scene::SheetScene, added: &Value) -> Option<Value> {
     let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
     sheet.scene.groups.iter().find(|g| g.object == id).map(|g| serde_json::to_value(g).unwrap())
-}
-
-/// Whether `a` and `b` are the same JSON, every whole number exactly and every other within 1e-9:
-/// a model evaluated again can move a point by a rounding.
-fn near_json(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => match (x.as_u64(), y.as_u64()) {
-            (Some(x), Some(y)) => x == y,
-            _ => x.as_f64().zip(y.as_f64()).is_some_and(|(x, y)| (x - y).abs() < 1e-9),
-        },
-        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| near_json(x, y)),
-        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| near_json(v, w))),
-        _ => a == b,
-    }
 }
 
 /// Whether two of [`lines_of`]'s answers are the same lines, as [`near_json`] has it.

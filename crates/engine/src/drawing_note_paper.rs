@@ -27,7 +27,7 @@ use solidcraft_geom::prelude::*;
 use solidcraft_sketch::{PaperFonts, TextAlign, TextStyle};
 
 use crate::drawing_dimension_paper::{GAP_MM, Layout, LineRole, OnPaper, TEXT_MM, Text, placed, terminator};
-use crate::drawing_lost::{Lost, beside, names};
+use crate::drawing_lost::{Lost, beside};
 
 /// `note`, reading `text` (its content with its fields read), at its place (from its sheet's corner,
 /// or from its view's centre as its view's lines are), in lines `line_mm` wide, a leader ending at
@@ -81,12 +81,11 @@ pub fn note_tips(s: &crate::Session, d: &Drawing, note: &Note, r: &Resolved, fra
     tips
 }
 
-/// Each end `note`, read as `r`, points at, by its name ([`names`]), and how it stands: its anchor's, then
+/// Each end `note`, read as `r`, points at, by its name ([`Note::ends_named`]), and how it stands: its anchor's, then
 /// its branches'.
 pub(crate) fn note_ends<'a>(note: &'a Note, r: &'a Resolved) -> impl Iterator<Item = (String, &'a Status, Option<Vec3>)> {
-    let named = std::iter::once(names(&note.anchor)).chain(note.branches.iter().map(names));
     let ends = std::iter::once(&r.anchor).chain(&r.branches);
-    named.zip(ends).map(|(name, End { status, point, .. })| (name, status, *point))
+    note.ends_named().into_iter().zip(ends).map(|(name, End { status, point, .. })| (name, status, *point))
 }
 
 /// Draws the lost leaders of `note` with it, `on` paper as [`note_group`] draws it: each to where its end

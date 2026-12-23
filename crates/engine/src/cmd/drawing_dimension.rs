@@ -2394,7 +2394,9 @@ fn answer(s: &mut Session, cmd: &str, id: u64) -> Result<Value> {
         .map_err(|e| bad(cmd, e.to_string()))?;
     let r = resolved.into_iter().next().ok_or_else(|| bad(cmd, format!("dimension {} wasn't read", ids::encode(id))))?;
     let revision = s.revision;
-    s.dimension_values.saw_now(&s.doc, &d, id, &r, revision);
+    if s.has_finished_model() {
+        s.dimension_values.saw_now(&s.doc, &d, id, &r, revision);
+    }
     let last_good = match r.measured {
         Some(m) => {
             s.dimension_values.insert((d.id, id), m.value);

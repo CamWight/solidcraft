@@ -117,7 +117,7 @@ use solidcraft_sketch::PaperFonts;
 use solidcraft_viewport::surface::OpaqueSurface;
 
 use crate::drawing_dimension_paper::{OnPaper, TEXT_MM, ViewShape, text_box};
-use crate::drawing_lost::{Ends, Lost, Places, names};
+use crate::drawing_lost::{Ends, Lost, Places};
 use crate::drawing_picture::{PictureRows, over_budget, picture_items, view_parts, view_pictures};
 use crate::drawing_table_paper::SheetTables;
 use crate::drawing_view::{
@@ -1721,9 +1721,11 @@ fn record_built(s: &mut Session, d: &Drawing, recorded: Vec<RecordedView>) {
         return;
     }
     catch_up(s, d, recorded.iter().map(|view| view.id), &state);
-    let (lettering, revision) = (Lettering::of(s, d), s.revision);
+    let (lettering, revision, finished) = (Lettering::of(s, d), s.revision, s.has_finished_model());
     for RecordedView { id, view, drawn, shows, marks, records, lines } in recorded {
-        remember_marks(&mut s.dimension_values, d.id, &marks);
+        if finished {
+            remember_marks(&mut s.dimension_values, d.id, &marks, revision);
+        }
         let cache = &mut s.drawing_scenes;
         let centre_key = ViewCentreKey::of(d, id);
         if !cache.fresh(id, &state, &view) {
@@ -2909,31 +2911,83 @@ fn as_last_seen(
 
 /// Keeps for this session where each dimension of `records` stood as `drawn` read it at `revision`, and
 /// where each note and balloon points, so one that loses its reference later has a last place. Only a file
-/// saved while a dimension is lost keeps its place ([`crate::as_saved`]): a drawing drawn is no change to it.
+/// saved while one is lost keeps its place ([`crate::as_saved`]): a drawing drawn is no change to it.
+/// Nothing is kept of a model that isn't the whole design ([`Session::has_finished_model`]), nor of one
+/// not read, as on a view that isn't drawn: a save reads that one again ([`see_what_is_lost`]).
 fn remember(s: &mut Session, d: &Drawing, records: &[Annotation], drawn: &[DrawnDimension], revision: u64) {
+    if !s.has_finished_model() {
+        return;
+    }
     for (record, drawn) in records.iter().zip(drawn) {
         if let Annotation::Dimension(record) = record {
             s.dimension_values.saw((d.id, record.id), &record.kind, drawn.status.is_lost(), drawn.seen.clone(), revision);
         }
-        s.dimension_values.keep_places((d.id, drawn.dimension), &drawn.places);
+        if !drawn.places.is_empty() {
+            s.dimension_values.keep_places((d.id, drawn.dimension), &drawn.places, revision);
+        }
     }
 }
 
-/// [`remember`] for `marks` of drawing `drawing`.
-fn remember_marks(values: &mut crate::drawing_lost::DimensionValues, drawing: u64, marks: &[Mark]) {
-    for mark in marks {
-        values.keep_places((drawing, mark.object), &mark.set.places);
+/// [`remember`] for `marks` of drawing `drawing`, read at `revision` from the whole design's model.
+fn remember_marks(values: &mut crate::drawing_lost::DimensionValues, drawing: u64, marks: &[Mark], revision: u64) {
+    for mark in marks.iter().filter(|mark| !mark.set.places.is_empty()) {
+        values.keep_places((drawing, mark.object), &mark.set.places, revision);
     }
 }
 
-/// Reads again, before a file is saved, each dimension this session has seen but not since its last
-/// change: one the model lost since its sheet was drawn is saved with its last place. Not on a view whose
-/// copy evaluates the design ([`Choice::evaluates`]), which a save doesn't wait for, nor from a model
-/// that isn't up to date.
+/// How the ends of each note, balloon, frame, datum feature and centre annotation of `objects` stand now,
+/// each read as its sheet reads it, but for one on a view whose copy evaluates the design.
+fn ends_now(s: &Session, d: &Drawing, objects: &BTreeSet<u64>) -> Vec<(u64, Places)> {
+    let mut sessions = ViewSessions::new(s);
+    let here = |view: u64| {
+        d.view(view).is_some_and(|view| crate::drawing_view::no_model_edges(view).is_none())
+            && d.resolve_view(view).is_ok_and(|view| !sessions.choice(&view).evaluates())
+    };
+    let notes: Vec<(&Note, u64)> = objects
+        .iter()
+        .filter_map(|id| d.notes.by_id(*id))
+        .filter(|note| note.on_model())
+        .filter_map(|note| Some((note, note.anchor.view().filter(|view| here(*view))?)))
+        .collect();
+    let balloons: Vec<&Balloon> = objects.iter().filter_map(|id| d.balloons.by_id(*id)).filter(|balloon| here(balloon.view)).collect();
+    let on: Vec<(u64, u64)> = notes.iter().map(|(note, view)| (note.id, *view)).collect();
+    let read = sessions.read_on(d, &on, solidcraft_doc::Document::resolve_notes).unwrap_or_default();
+    let mut out: Vec<(u64, Places)> = Vec::new();
+    out.extend(
+        notes
+            .iter()
+            .zip(&read)
+            .map(|((note, _), read)| (note.id, Ends::read(&s.dimension_values, d, note.id, crate::drawing_note_paper::note_ends(note, read)).places)),
+    );
+    let on: Vec<(u64, u64)> = balloons.iter().map(|balloon| (balloon.id, balloon.view)).collect();
+    let read = sessions.read_on(d, &on, solidcraft_doc::Document::resolve_balloons).unwrap_or_default();
+    out.extend(balloons.iter().zip(&read).map(|(balloon, read)| {
+        (balloon.id, Ends::read(&s.dimension_values, d, balloon.id, [(balloon.end_named(), &read.status, read.point)]).places)
+    }));
+    out.extend(gdt::ends_now(s, d, objects));
+    out.extend(marks::ends_now(s, d, objects));
+    out
+}
+
+/// Reads again, before a file is saved, each dimension and annotation this session has seen but not since
+/// its last change, and each its file keeps a last place of: one the model lost since its sheet was drawn is
+/// saved with its last place, and one found again without. Not on a view whose copy evaluates the design
+/// ([`Choice::evaluates`]), which a save doesn't wait for, nor from a model that isn't the whole design
+/// ([`Session::has_finished_model`]).
 pub(crate) fn see_what_is_lost(s: &mut Session) {
     let revision = s.revision;
-    if s.model.is_stale() {
+    if !s.has_finished_model() {
         return;
+    }
+    let drawings = s.doc.drawings.clone();
+    for d in &drawings {
+        let behind = s.dimension_values.ends_behind(d, revision);
+        if behind.is_empty() {
+            continue;
+        }
+        for (object, places) in ends_now(s, d, &behind) {
+            s.dimension_values.keep_places((d.id, object), &places, revision);
+        }
     }
     for (of, ids) in s.dimension_values.behind(revision) {
         let Some(d) = s.doc.drawing(of).cloned() else { continue };
@@ -3016,7 +3070,7 @@ fn drawn_notes(
         // Centred on the view, as its frame is: the scene moves it to the view's centre.
         let end = d.sheet_of(&note.anchor).map(|at| d.sheet_terminator(at)).unwrap_or_default();
         let mut paper = crate::drawing_note_paper::note_group(note, &text, &tips, LineKind::Thin.width_mm(group), end, lettering);
-        let ends = Ends::read(&s.dimension_values, (d.id, note.id), crate::drawing_note_paper::note_ends(note, resolved));
+        let ends = Ends::read(&s.dimension_values, d, note.id, crate::drawing_note_paper::note_ends(note, resolved));
         let lost = if ends.lost {
             crate::drawing_note_paper::lose(&mut paper, note, ends.last_on(&frame), tips.is_empty(), end, group, lettering)
         } else {
@@ -3092,7 +3146,7 @@ fn drawn_balloons(
             return DrawnDimension { row: Some(row), why: Some(NO_PLACE.to_string()), ..base };
         }
         let (Some(resolved), Some((frame, group))) = (resolved, frame(view)) else { return DrawnDimension { row: Some(row), ..base } };
-        let ends = Ends::read(&s.dimension_values, (d.id, balloon.id), [(names(&(&balloon.edge, balloon.along)), &resolved.status, resolved.point)]);
+        let ends = Ends::read(&s.dimension_values, d, balloon.id, [(balloon.end_named(), &resolved.status, resolved.point)]);
         let put = balloon.tip.map(Vec2::from);
         let tip = put.or_else(|| resolved.point.map(|p| frame.to_paper(p)));
         let end = d.view_terminator(view);
@@ -5580,11 +5634,14 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
             let (mark_groups, fresh_marks) = provider_marks(s, &d, &on, &state, &assembly.placed, &assembly.states, &datum_lines);
             assembly.add_text_obstacles(s, &d, &notes, &labels);
             assembly.add_centre_annotations(mark_groups);
+            let finished = s.has_finished_model();
             let cache = &mut s.drawing_scenes;
             // A lost one's word waits for its font as a text does.
             marks_wait = fresh_marks.values().flatten().any(|mark| mark.set.pending);
             for (view, marks) in fresh_marks {
-                remember_marks(&mut s.dimension_values, d.id, &marks);
+                if finished {
+                    remember_marks(&mut s.dimension_values, d.id, &marks, s.revision);
+                }
                 if let Some(entry) = cache.views.get_mut(&view) {
                     entry.marks = marks;
                     entry.centre_key = ViewCentreKey::of(&d, view);
@@ -6252,7 +6309,9 @@ fn finish_view(s: &mut Session, done: ViewDone) -> bool {
     };
     let centre_key = ViewCentreKey::of(&drawing, ticket.view);
     remember(s, &drawing, &dimensions, &lines, ticket.revision);
-    remember_marks(&mut s.dimension_values, drawing.id, &marks);
+    if s.has_finished_model() {
+        remember_marks(&mut s.dimension_values, drawing.id, &marks, ticket.revision);
+    }
     let cache = &mut s.drawing_scenes;
     if shown.is_some() {
         cache.shown = shown;

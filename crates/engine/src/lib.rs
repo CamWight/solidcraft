@@ -3426,6 +3426,13 @@ impl Session {
         }
     }
 
+    /// Whether the model is the whole design as it stands: not with the timeline rolled back (an earlier
+    /// sketch open, say), nor with an evaluation put off. What a drawing's annotations point at is lost, or
+    /// is where it is, only against that ([`drawing_scene::see_what_is_lost`]).
+    pub(crate) fn has_finished_model(&self) -> bool {
+        !(self.doc.rolled_back() || self.sketch_finish_pending || self.model.is_stale())
+    }
+
     /// The marker an active temporary sketch edit returns to. `Some(None)` means the end of
     /// the timeline; `None` means this sketch was opened without a temporary rollback.
     pub fn sketch_restore_marker(&self) -> Option<Option<usize>> {
@@ -8595,7 +8602,7 @@ pub(crate) fn as_saved<'a>(
     visibility: &Visibility,
     dimension_values: &drawing_lost::DimensionValues,
 ) -> std::borrow::Cow<'a, Document> {
-    if visibility.is_empty() && dimension_values.is_empty() {
+    if visibility.is_empty() && dimension_values.is_empty() && !doc.drawings.iter().any(|drawing| drawing.has_stray_places()) {
         return std::borrow::Cow::Borrowed(doc);
     }
     let mut copy = doc.clone();
@@ -8604,6 +8611,7 @@ pub(crate) fn as_saved<'a>(
     }
     copy.keep_last_good(dimension_values.read());
     copy.keep_last_seen(dimension_values.lost());
+    copy.keep_last_places(&dimension_values.lost_places());
     std::borrow::Cow::Owned(copy)
 }
 

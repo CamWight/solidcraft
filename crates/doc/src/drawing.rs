@@ -93,6 +93,7 @@ pub mod hardware_callout;
 pub mod hatch;
 pub mod hole_callout;
 pub mod image;
+pub mod last_place;
 pub mod length_format;
 pub mod line_maths;
 pub mod measure;
@@ -121,6 +122,7 @@ use centre_line::CentreLine;
 use centre_mark::{CentreMark, CentreStyle};
 use dimension::{Dimension, DimensionSpacing};
 use image::{ImageFile, SheetImage};
+use last_place::LastPlaces;
 use length_format::LengthFormat;
 use note::{Anchor, Note};
 use symbol::{PlacedSymbol, Symbol};
@@ -287,6 +289,9 @@ pub struct Drawing {
     /// Its datum features, by id ([`gdt`]).
     #[serde(default, skip_serializing_if = "ById::is_empty")]
     pub datum_features: ById<gdt::DatumFeature>,
+    /// Where the ends of its lost annotations were last found, as of its last save ([`last_place`]).
+    #[serde(default, skip_serializing_if = "no_places")]
+    pub last_places: Arc<LastPlaces>,
     /// Behind an `Arc` as the sheets are, so an undo step shares it while it doesn't change.
     #[serde(default, skip_serializing_if = "no_revisions")]
     pub revisions: Arc<RevisionRecord>,
@@ -349,6 +354,7 @@ const RECORD_FIELDS: &[&str] = &[
     "gdt_standard",
     "feature_frames",
     "datum_features",
+    "last_places",
     "revisions",
     // Where image files, placements and logos are set aside (`image::set_aside`).
     "image_files",
@@ -712,6 +718,7 @@ impl Drawing {
             gdt_standard: None,
             feature_frames: ById::default(),
             datum_features: ById::default(),
+            last_places: Arc::default(),
             revisions: Arc::default(),
             newer_file: None,
             load_warnings: Vec::new(),
@@ -917,6 +924,9 @@ impl Drawing {
         d.placed_symbols.put_in_order();
         d.feature_frames.put_in_order();
         d.datum_features.put_in_order();
+        if d.has_stray_places() {
+            d.drop_stray_places();
+        }
         d.validate().map_err(damaged)?;
         for index in 0..d.sketches.len() {
             let sheet = d.sketch_sheet(&d.sketches[index]).and_then(|id| d.sheets.iter().find(|sheet| sheet.id == id));
@@ -1489,6 +1499,10 @@ fn no_revisions(revisions: &Arc<RevisionRecord>) -> bool {
     **revisions == RevisionRecord::default()
 }
 
+fn no_places(places: &Arc<LastPlaces>) -> bool {
+    places.is_empty()
+}
+
 /// `doc` without the drawings that break a rule, and a line naming each one left out and the
 /// rule. Reading refuses a design whole for one such drawing, so a copy that must open again (an
 /// autosave, a crash report's design) keeps the rest: the first [`MAX_DRAWINGS`], the first of
@@ -1660,6 +1674,8 @@ struct DrawingWire<'a> {
     #[serde(default)]
     datum_features: ById<gdt::DatumFeature>,
     #[serde(default)]
+    last_places: Arc<LastPlaces>,
+    #[serde(default)]
     revisions: Arc<RevisionRecord>,
     #[serde(default)]
     sketches: Vec<Arc<SheetSketch>>,
@@ -1715,6 +1731,7 @@ impl DrawingWire<'_> {
             gdt_standard: self.gdt_standard,
             feature_frames: self.feature_frames,
             datum_features: self.datum_features,
+            last_places: self.last_places,
             revisions: self.revisions,
             sketches: self.sketches,
             fills: self.fills,
@@ -1800,6 +1817,7 @@ impl Drawing {
                 gdt::Controls::Dimension(_) => {}
             }
         }
+        let places = self.places_named();
         for view in &mut self.views {
             let v = Arc::make_mut(view);
             if let Some(marks) = &mut v.centre_marks {
@@ -1908,6 +1926,7 @@ impl Drawing {
         for d in self.datum_features.iter_mut() {
             controls(&mut Arc::make_mut(d).controls, renames);
         }
+        self.rename_places(places);
     }
 }
 

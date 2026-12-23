@@ -154,6 +154,20 @@ pub(crate) fn reopened(s: &mut Session, drawing: u64, file: &str) -> Session {
     opened
 }
 
+/// Whether `a` and `b` are the same JSON, every whole number exactly and every other within 1e-9:
+/// a model evaluated again can move a point by a rounding.
+pub(crate) fn near_json(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (x.as_u64(), y.as_u64()) {
+            (Some(x), Some(y)) => x == y,
+            _ => x.as_f64().zip(y.as_f64()).is_some_and(|(x, y)| (x - y).abs() < 1e-9),
+        },
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| near_json(x, y)),
+        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| near_json(v, w))),
+        _ => a == b,
+    }
+}
+
 /// The drawing milestone's plate (acceptance case 84, #4894) by its script: 100 x 80 x 20 mm with
 /// two bores of 10, sized from its parameters, and a drawing of it, open, with a top view at 1:2 on
 /// its A3 sheet. The session and the top view's reply.
@@ -5694,6 +5708,104 @@ fn a_frame_and_a_datum_on_a_lost_edge_are_dashed_to_where_it_was() {
     assert_eq!(bytes(&lost.scene), bytes(&built(&s, sheet).scene));
 }
 
+/// The drawing open in `s` as its file would have it, saved now.
+fn in_its_file(s: &mut Session) -> Drawing {
+    see_what_is_lost(s);
+    let drawing = s.open_drawing.unwrap();
+    Drawing::clone(s.design().drawing(drawing).unwrap())
+}
+
+/// [`holed`] with more on the hole's rim: a note's first branch (its second is on the block's bottom edge), a
+/// datum feature, a feature control frame and a centre mark. The session, the sheet, the drawing's id and
+/// those four's, in that order.
+fn annotated_hole() -> (Session, u64, String, [u64; 4]) {
+    let (mut s, sheet, front, _, drawing) = holed();
+    let view = ids::encode(front);
+    let branches = json!([{"edge": [56, 0, 10]}, {"edge": [50, 0, 0]}]);
+    let note = json!({"anchor": {"view": view}, "at": [60, 40], "content": "Ream", "branches": branches});
+    let note = id_in(run(&mut s, "drawing.note.add", note), "note");
+    let on = |at: [f64; 2]| json!({"view": view, "controls": {"edge": [56, 0, 10]}, "at": at});
+    let datum = id_in(run(&mut s, "drawing.gdt.datum.add", on([-60.0, 20.0])), "datum");
+    let mut frame = on([50.0, 20.0]);
+    (frame["characteristic"], frame["tolerance_mm"]) = (json!("flatness"), json!(0.1));
+    let frame = id_in(run(&mut s, "drawing.gdt.frame.add", frame), "frame");
+    let mark = id_in(run(&mut s, "drawing.center_mark.add", json!({"view": view, "edge": [56, 0, 10], "overshoot_mm": 2.0})), "mark");
+    (s, sheet, drawing, [note, datum, frame, mark])
+}
+
+/// Checks that `on`, all lost in `s` since `sheet` was last drawn, are drawn in its file opened again as they
+/// are drawn here, by the page and by an export; that the file keeps the places of those alone, and the same
+/// ones once saved again; and that this session's own drawing keeps none. The file's session.
+pub(crate) fn check_lost_reopened(s: &mut Session, sheet: u64, on: &[u64]) -> Session {
+    let drawing = s.open_drawing.unwrap();
+    let mut opened = reopened(s, drawing, "lost-places.solidcraft");
+    assert!(s.drawing("test").unwrap().last_places.is_empty(), "only the file has them");
+    let kept = opened.drawing("test").unwrap().last_places.clone();
+    let mut want = on.to_vec();
+    want.sort_unstable();
+    assert_eq!(kept.objects().collect::<Vec<_>>(), want, "the lost ones and no others");
+    let again = reopened(&mut opened, drawing, "lost-places-again.solidcraft");
+    assert_eq!(again.drawing("test").unwrap().last_places, kept, "saved again unread");
+
+    let (here, there) = (built(s, sheet), built(&opened, sheet));
+    for id in on {
+        let lines = |scene: &SheetScene| serde_json::to_value(lost_of(&scene.scene, *id).expect("drawn as lost")).unwrap();
+        assert!(near_json(&lines(&here), &lines(&there)), "{id}: {} {}", lines(&here), lines(&there));
+    }
+    assert_eq!(bytes(&settled(&mut opened, sheet).scene), bytes(&there.scene), "the page and an export alike");
+    assert_eq!(in_its_file(&mut opened).last_places, kept, "saved again once drawn");
+    opened
+}
+
+/// What has lost its hole is drawn the same in the file opened again, though no sheet was drawn between the
+/// delete and the save (#36966): the hole's end of a note, a datum feature, a frame and a centre mark. Undone,
+/// the file is as it was before, also when it had their places; deleted or copied, one leaves none behind.
+#[test]
+fn what_is_lost_is_drawn_the_same_in_the_file_opened_again() {
+    let (mut s, sheet, drawing, on) = annotated_hole();
+    settled(&mut s, sheet);
+    let plain = in_its_file(&mut s).to_json().unwrap();
+    assert!(!plain.contains("last_places"));
+    delete_hole(&mut s, &drawing);
+    let mut opened = check_lost_reopened(&mut s, sheet, &on);
+
+    in_the_model(&mut s, "edit.undo", json!({}));
+    assert_eq!(in_its_file(&mut s).to_json().unwrap(), plain, "undone");
+    let with_places = opened.drawing("test").unwrap().clone();
+    let mut back = reopened(&mut s, ids::decode(&drawing).unwrap(), "back.solidcraft");
+    back.doc_mut().put_drawing(with_places);
+    assert_eq!(in_its_file(&mut back).to_json().unwrap(), plain, "found again, in a file that had their places");
+
+    let view = opened.drawing("test").unwrap().centre_mark(on[3]).unwrap().view;
+    let second = run(&mut opened, "drawing.sheet.add", json!({}))["sheet"].clone();
+    run(&mut opened, "drawing.view.copy_to_sheet", json!({"view": ids::encode(view), "sheet": second}));
+    settled(&mut opened, ids::decode(second.as_str().unwrap()).unwrap());
+    run(&mut opened, "drawing.note.delete", json!({"note": ids::encode(on[0])}));
+    let mut left = on[1..].to_vec();
+    left.sort_unstable();
+    assert_eq!(in_its_file(&mut opened).last_places.objects().collect::<Vec<_>>(), left, "nothing of a copy or of one deleted");
+}
+
+/// A hole the history is rolled back before isn't lost (#36966): drawn and saved then, the file keeps no place
+/// and stays as it was. Lost for good, its places stay in the file through a save with the history rolled back.
+#[test]
+fn a_rolled_back_history_loses_nothing_and_keeps_what_is_saved() {
+    let (mut s, sheet, drawing, on) = annotated_hole();
+    settled(&mut s, sheet);
+    let plain = in_its_file(&mut s).to_json().unwrap();
+    in_the_model(&mut s, "timeline.roll_to", json!({"position": 1}));
+    settled(&mut s, sheet);
+    assert_eq!(in_its_file(&mut s).to_json().unwrap(), plain, "rolled back");
+    in_the_model(&mut s, "timeline.roll_to_end", json!({}));
+    delete_hole(&mut s, &drawing);
+
+    let mut opened = check_lost_reopened(&mut s, sheet, &on);
+    let kept = in_its_file(&mut opened).to_json().unwrap();
+    in_the_model(&mut opened, "timeline.roll_to", json!({"position": 1}));
+    settled(&mut opened, sheet);
+    assert_eq!(in_its_file(&mut opened).to_json().unwrap(), kept, "rolled back");
+}
+
 /// A placed symbol whose edge is lost and a revision tag whose row is deleted are drawn as lost, where they
 /// were, with the word: neither has a leader, so neither has a cross. A symbol on the sheet reads no model.
 #[test]
@@ -6021,7 +6133,8 @@ fn a_centre_line_between_edges_follows_a_model_change() {
 
 /// A centre line and a pitch circle that lose one of their holes stand where they were, dashed, with a cross
 /// at that hole and none at those still found; in a detail view cut to its window, one whose lost hole is
-/// outside has the word and no cross. They have no grips, nothing of them is saved, and undone they are back.
+/// outside has the word and no cross. They have no grips, nothing of them is saved, and undone they are
+/// back. Their file opened again draws them the same.
 #[test]
 fn a_centre_line_and_a_pitch_circle_are_crossed_at_the_lost_hole_alone() {
     let (mut s, sheet, [_, top], rims) = holed_plate(&[(-20.0, -12.0, 8.0), (20.0, -12.0, 12.0), (20.0, 12.0, 8.0), (-20.0, 12.0, 6.0)]);
@@ -6057,6 +6170,7 @@ fn a_centre_line_and_a_pitch_circle_are_crossed_at_the_lost_hole_alone() {
     }
     assert_eq!(bytes(&lost.scene), bytes(&built(&s, sheet).scene));
     assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), record, "nothing of them is saved");
+    check_lost_reopened(&mut s, sheet, &[line, circle, cut]);
     in_the_model(&mut s, "edit.undo", json!({}));
     assert_eq!(bytes(&settled(&mut s, sheet).scene), bytes(&before.scene));
 }

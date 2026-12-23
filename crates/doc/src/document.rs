@@ -9303,6 +9303,11 @@ impl Document {
         st
     }
 
+    /// Whether the timeline is rolled back: features after its marker are left out of the model.
+    pub fn rolled_back(&self) -> bool {
+        self.marker.is_some_and(|marker| marker < self.features.len())
+    }
+
     /// The active timeline [`BodyCreators`] reads: the features before the marker.
     fn lineage_features(&self) -> &[Feature] {
         let limit = self.marker.unwrap_or(self.features.len()).min(self.features.len());

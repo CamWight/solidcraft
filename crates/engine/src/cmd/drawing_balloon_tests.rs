@@ -831,6 +831,25 @@ fn a_lost_balloon_keeps_its_circle_and_number() {
     assert_eq!(items_of(&on_sheet(&mut s, &balloon).0, "fill").len(), 1, "back");
 }
 
+/// A balloon on the rim of a hole that is deleted keeps its leader, dashed to where the rim was, and so does
+/// its file opened again (#36966).
+#[test]
+fn a_lost_balloon_is_drawn_the_same_in_the_file_opened_again() {
+    let (mut s, view, [bracket, occurrence]) = placed();
+    in_the_model(&mut s, "component.activate", json!({"component": bracket}));
+    let cut = json!({"radius": 6, "height": 42, "base": [40, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": "Hole"});
+    in_the_model(&mut s, "solid.cylinder", cut);
+    in_the_model(&mut s, "component.activate", json!({"component": "root"}));
+    let on = json!({"view": ids::encode(view), "edge": {"point": [46, 0, 15], "path": [occurrence]}, "at": [60, 40]});
+    let balloon = run(&mut s, ADD, on)["balloon"].as_str().unwrap().to_string();
+    assert_eq!(items_of(&on_sheet(&mut s, &balloon).0, "fill").len(), 1, "its arrowhead");
+    in_the_model(&mut s, "timeline.delete", json!({"feature": "Hole"}));
+    let group = on_sheet(&mut s, &balloon).0;
+    assert_eq!((&group["kind"], items_of(&group, "stroke").len()), (&json!("lost"), 4), "its circle, its leader and its cross: {group}");
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    crate::drawing_scene::tests::check_lost_reopened(&mut s, sheet, &[ids::decode(&balloon).unwrap()]);
+}
+
 /// The sheet reads a balloon's row by the rule `drawing.balloon.inspect` reads it by: the same word
 /// and number for no list, a list's row, a reference, a part deleted and a list with no row for it.
 #[test]

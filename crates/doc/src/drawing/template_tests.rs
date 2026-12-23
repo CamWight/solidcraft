@@ -423,6 +423,9 @@ fn a_template_drops_gdt_and_symbols_with_their_views() {
         })]);
         placed.push(id);
     }
+    let seen = crate::drawing::dimension::LastSeen { points: vec![[0.0; 3]], values: Vec::new() };
+    let of = d.ends_named(datum).remove(0);
+    Arc::make_mut(&mut d.last_places).set(datum, [crate::drawing::last_place::LastPlace::new(of, &seen)]);
     d.validate().unwrap();
     let refusal = check(&d).unwrap_err().to_string();
     assert!(refusal.contains("feature control frames") && refusal.contains("datum features"), "{refusal}");
@@ -431,6 +434,7 @@ fn a_template_drops_gdt_and_symbols_with_their_views() {
     let created = instantiate(&reopened, "New plate", &BTreeSet::new(), &mut IdSource::seeded(26614)).unwrap();
     for drawing in [&template, &reopened, &created] {
         assert!(drawing.views.is_empty() && drawing.feature_frames.is_empty() && drawing.datum_features.is_empty());
+        assert!(drawing.last_places.is_empty(), "nothing of what the views' annotations pointed at");
         assert_eq!(drawing.placed_symbols.len(), 1, "only the symbol on the sheet stays");
         check(drawing).unwrap();
     }

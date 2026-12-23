@@ -417,12 +417,18 @@ impl LastSeen {
     /// millimetre for a place and a thousandth of that for a reading, far finer than paper shows, so a
     /// file doesn't grow by digits that say nothing and a sheet draws the same after it is reopened.
     pub fn of(resolved: &Resolved) -> Option<LastSeen> {
-        let to = |value: f64, parts: f64| (value * parts).round() / parts;
         let measured = resolved.measured?;
-        Some(LastSeen {
-            points: resolved.points.iter().map(|p| [p.x, p.y, p.z].map(|c| to(c, 1e6))).collect(),
-            values: std::iter::once(measured).chain(resolved.members.iter().map(|m| m.measured)).map(|m| to(m.value, 1e9)).collect(),
-        })
+        let read = std::iter::once(measured).chain(resolved.members.iter().map(|m| m.measured)).map(|m| m.value);
+        Some(Self::at(resolved.points.iter().copied(), read))
+    }
+
+    /// `points` and `values` as [`LastSeen::of`] keeps them.
+    pub fn at(points: impl IntoIterator<Item = Vec3>, values: impl IntoIterator<Item = f64>) -> LastSeen {
+        let to = |value: f64, parts: f64| (value * parts).round() / parts;
+        LastSeen {
+            points: points.into_iter().map(|p| [p.x, p.y, p.z].map(|c| to(c, 1e6))).collect(),
+            values: values.into_iter().map(|value| to(value, 1e9)).collect(),
+        }
     }
 
     /// Refused when a saved dimension can't hold it: a number no design holds, or more of them than any
