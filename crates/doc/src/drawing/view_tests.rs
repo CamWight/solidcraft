@@ -2247,10 +2247,14 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
         cut_along(&mut d, line.flipped().unwrap());
         assert!(same(&said(&d), &before), "{a:?} to {b:?}: flipped: {before:?} became {:?}", said(&d));
         assert_ne!(d.balloons.by_id(balloon).unwrap().tip, tip, "{a:?} to {b:?}: the tip moved on the sheet");
-        // On a view not turned, each arm of an uneven mark is as long as it was on its side of the circle.
+        // Each arm of an uneven mark runs as far as it did, on the arm nearest to where it pointed. On a view
+        // whose picture is mirrored about an axis that is where it was: not on one turned on its sheet, nor on
+        // a section cut across at a slant, whose picture the flip turns.
         for ((view, _, _, mark), pointed) in placed.into_iter().zip(&pointed) {
-            if turn % 3 != 2 && d.view(view).unwrap().rotation == 0.0 {
-                let now = arms_of(&d, view, mark);
+            let now = arms_of(&d, view, mark);
+            let nearest = |(a, b): (&Vec3, &Vec3)| (a.len() - b.len()).abs() < 1e-6 && a.dot(*b) > (0.5f64.sqrt() - 1e-6) * a.len() * b.len();
+            assert!(now.iter().zip(pointed).all(nearest), "{a:?} to {b:?}: {pointed:?} became {now:?}");
+            if turn % 3 != 2 && view != below && d.view(view).unwrap().rotation == 0.0 {
                 assert!(now.iter().zip(pointed).all(|(a, b)| near(*a, *b)), "{a:?} to {b:?}: {pointed:?} became {now:?}");
             }
         }
