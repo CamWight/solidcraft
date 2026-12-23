@@ -134,7 +134,7 @@ enum Shown {
     Centre(centre_ends::Ends),
     /// Boxed, as in [`Live`].
     Dimension(Box<dimension_grips::Dimension>),
-    Leaders(leader_ends::Leaders),
+    Leaders(Box<leader_ends::Leaders>),
 }
 
 /// What of the sheet the grips read: the drawing, what the sheet draws (its objects, its sections'
@@ -155,16 +155,15 @@ fn shown(app: &SolveApp, sheet: Sheet) -> Option<Shown> {
     if *drawing != sheet.drawing.id {
         return None;
     }
+    let leaders = || leader_ends::Leaders::of(sheet, *object).map(|set| Shown::Leaders(Box::new(set)));
     match kinds::grips(sheet.drawing, *object)? {
         kinds::Grips::CuttingLine => cut_line::Cut::of(sheet, *object).map(Shown::Cut),
         kinds::Grips::DetailRegion => detail_region::Region::of(sheet, *object).map(Shown::Region),
         // What it was on comes first: its turn and scale are back once it is on something.
-        kinds::Grips::PlacedSymbol => {
-            leader_ends::Leaders::of(sheet, *object).map(Shown::Leaders).or_else(|| symbol_grips::Placed::of(sheet, *object).map(Shown::Symbol))
-        }
+        kinds::Grips::PlacedSymbol => leaders().or_else(|| symbol_grips::Placed::of(sheet, *object).map(Shown::Symbol)),
         kinds::Grips::CentreEnds => centre_ends::Ends::of(sheet, *object).map(Shown::Centre),
         kinds::Grips::Dimension => dimension_grips::Dimension::of(app, sheet, *object).map(|set| Shown::Dimension(Box::new(set))),
-        kinds::Grips::LeaderEnds => leader_ends::Leaders::of(sheet, *object).map(Shown::Leaders),
+        kinds::Grips::LeaderEnds => leaders(),
     }
 }
 
@@ -225,7 +224,7 @@ fn taken(app: &SolveApp, response: &egui::Response, at: OnScreen, sheet: Sheet, 
         Some(Shown::Symbol(set)) => take(app, set, at, screen, press, placed_under).map(Live::Symbol),
         Some(Shown::Centre(set)) => take(app, set, at, screen, press, placed_under).map(Live::Centre),
         Some(Shown::Dimension(set)) => take(app, *set, at, screen, press, placed_under).map(|drag| Live::Dimension(Box::new(drag))),
-        Some(Shown::Leaders(set)) => take(app, set, at, screen, press, placed_under).map(|drag| Live::Leaders(Box::new(drag))),
+        Some(Shown::Leaders(set)) => take(app, *set, at, screen, press, placed_under).map(|drag| Live::Leaders(Box::new(drag))),
         None => None,
     };
     if let Some(live) = selected {
@@ -333,13 +332,13 @@ pub(super) fn paint(
         (Shown::Symbol(set), Some(Live::Symbol(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
         (Shown::Centre(set), Some(Live::Centre(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
         (Shown::Dimension(set), Some(Live::Dimension(drag))) => paint_set(ui, painter, at, &*set, Some(&**drag), hover),
-        (Shown::Leaders(set), Some(Live::Leaders(drag))) => paint_set(ui, painter, at, &set, Some(&**drag), hover),
+        (Shown::Leaders(set), Some(Live::Leaders(drag))) => paint_set(ui, painter, at, &*set, Some(&**drag), hover),
         (Shown::Cut(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Region(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Symbol(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Centre(set), _) => paint_set(ui, painter, at, &set, None, hover),
         (Shown::Dimension(set), _) => paint_set(ui, painter, at, &*set, None, hover),
-        (Shown::Leaders(set), _) => paint_set(ui, painter, at, &set, None, hover),
+        (Shown::Leaders(set), _) => paint_set(ui, painter, at, &*set, None, hover),
     }
 }
 
