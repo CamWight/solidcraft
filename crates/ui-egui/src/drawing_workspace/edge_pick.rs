@@ -38,6 +38,7 @@ pub(super) struct Hover {
     drawn: u64,
     at: Vec2,
     from: Among,
+    prefer_hidden: bool,
     hit: Option<(u64, Picked)>,
 }
 
@@ -245,8 +246,18 @@ impl Picked {
 /// a hover reads the sheet as it shows, so moving the pointer never draws a view on the window's
 /// thread.
 pub(super) fn pick(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draw: bool) -> Result<Option<(u64, Picked)>, String> {
-    let line = if draw { drawing_scene::line_at } else { drawing_scene::line_shown_at };
-    let hit = line(&mut app.session, sheet, point, band).map_err(|error| error.to_string())?;
+    pick_line(app, sheet, point, band, draw, false)
+}
+
+fn pick_line(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draw: bool, prefer_hidden: bool) -> Result<Option<(u64, Picked)>, String> {
+    let line = if prefer_hidden {
+        drawing_scene::line_preferring_hidden(&mut app.session, sheet, point, band, draw)
+    } else if draw {
+        drawing_scene::line_at(&mut app.session, sheet, point, band)
+    } else {
+        drawing_scene::line_shown_at(&mut app.session, sheet, point, band)
+    };
+    let hit = line.map_err(|error| error.to_string())?;
     Ok(hit.map(|hit| (hit.view, of_line(hit))))
 }
 
@@ -293,7 +304,8 @@ pub(super) fn pick_on_last_cut(app: &mut SolveApp, sheet: u64, point: Vec2, band
 }
 
 fn line_on_last_cut(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64) -> Result<Option<LineHit>, String> {
-    drawing_scene::line_on_last_cut(&mut app.session, sheet, point, band).map_err(|error| error.to_string())
+    let prefer_hidden = app.drawing_workspace.prefer_hidden_dimension;
+    drawing_scene::line_on_last_cut(&mut app.session, sheet, point, band, prefer_hidden).map_err(|error| error.to_string())
 }
 
 /// `pick` as its view draws that edge, face or place now, or why it can't be told.
@@ -317,7 +329,8 @@ pub(super) fn pick_again(app: &SolveApp, pick: &LastPick) -> Result<Picked, Stri
 /// [`pick`], and on a flat pattern view, which draws no model lines, a place of its body's flat
 /// (#19754): what the Dimension tool picks. The other tools never pick a flat's place.
 pub(super) fn pick_with_flat(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draw: bool) -> Result<Option<(u64, Picked)>, String> {
-    if let Some(hit) = pick(app, sheet, point, band, draw)? {
+    let prefer_hidden = app.drawing_workspace.prefer_hidden_dimension;
+    if let Some(hit) = pick_line(app, sheet, point, band, draw, prefer_hidden)? {
         return Ok(Some(hit));
     }
     flat_pick(app, sheet, point, band, draw)
@@ -405,6 +418,7 @@ fn hovered_in(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f
     }
     let revision = app.session.revision;
     let drawn = drawing_scene::drawn_serial(&app.session);
+    let prefer_hidden = from != Among::Lines && app.drawing_workspace.prefer_hidden_dimension;
     let kept = app
         .drawing_workspace
         .edge_hover
@@ -418,6 +432,7 @@ fn hovered_in(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f
                 && h.revision == revision
                 && h.drawn == drawn
                 && h.from == from
+                && h.prefer_hidden == prefer_hidden
                 && (h.hit.is_some() || from == Among::LastCut)
                 && h.at.dist(point) * at_scale(at) <= RELAYOUT_PX
         });
@@ -429,7 +444,7 @@ fn hovered_in(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f
             None => flat_pick(app, sheet, point, band, false),
         },
     };
-    let hover = kept.unwrap_or_else(|| Hover { sheet, revision, drawn, at: point, from, hit: looked_up(app).ok().flatten() });
+    let hover = kept.unwrap_or_else(|| Hover { sheet, revision, drawn, at: point, from, prefer_hidden, hit: looked_up(app).ok().flatten() });
     let hit = hover.hit.clone();
     app.drawing_workspace.edge_hover = Some(hover);
     hit

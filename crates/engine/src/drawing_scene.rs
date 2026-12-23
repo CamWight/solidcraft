@@ -618,14 +618,21 @@ pub struct LineHit {
 /// can't be drawn, or isn't in the scene, has no lines. A view of another configuration evaluates a
 /// copy of the design; the design is unchanged.
 pub fn line_at(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64) -> Result<Option<LineHit>> {
-    line_in(s, sheet, point_mm, band_mm, PickFrom::Drawn)
+    line_in(s, sheet, point_mm, band_mm, PickFrom::Drawn, false)
 }
 
 /// [`line_at`] as the sheet shows it now, drawing nothing: a view out of date has no lines until
 /// the provider has drawn it beside the window. For a pick that follows the pointer, which must
 /// not draw a view on the window's thread each time the pointer moves.
 pub fn line_shown_at(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64) -> Result<Option<LineHit>> {
-    line_in(s, sheet, point_mm, band_mm, PickFrom::Shown)
+    line_in(s, sheet, point_mm, band_mm, PickFrom::Shown, false)
+}
+
+/// A dimension pick on a non-section view. Prefer the nearest hidden stroke in the band,
+/// then a hidden edge covered by a different body. Otherwise use the normal pick.
+/// A hover (draw = false) reads only the sheet as it currently shows.
+pub fn line_preferring_hidden(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool) -> Result<Option<LineHit>> {
+    line_in(s, sheet, point_mm, band_mm, if draw { PickFrom::Drawn } else { PickFrom::Shown }, true)
 }
 
 /// Whether every view of sheet `sheet` out of date, as last extracted, is a section being cut again
@@ -649,9 +656,10 @@ pub fn recutting(s: &Session, sheet: u64) -> bool {
 }
 
 /// The line under `point_mm` as the sheet shows it, a section being cut again too ([`recutting`]),
-/// drawing nothing. It names its edge or face on the model it was drawn from ([`keep_line`]).
-pub fn line_on_last_cut(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64) -> Result<Option<LineHit>> {
-    line_in(s, sheet, point_mm, band_mm, PickFrom::LastCut)
+/// drawing nothing. It names its edge or face on the model it was drawn from ([`keep_line`]). With
+/// `prefer_hidden` a view that isn't a section gives its hidden lines first ([`line_preferring_hidden`]).
+pub fn line_on_last_cut(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, prefer_hidden: bool) -> Result<Option<LineHit>> {
+    line_in(s, sheet, point_mm, band_mm, PickFrom::LastCut, prefer_hidden)
 }
 
 /// How a view was last drawn on its sheet ([`drawn_as`]): [`DrawnAs::carry`] says where a point of it
@@ -742,7 +750,20 @@ pub fn line_again(s: &Session, line: &KeptLine) -> Result<Again> {
         |body: &Shown, of: Source, path: &[Seg2]| body.body == picked.body && body.path == picked.path && same_source(of) && same_side(body, path);
     let d = s.drawing(CMD)?;
     let Some(sheet) = d.view(view).map(|view| view.sheet) else { return Ok(Again::Gone) };
-    Ok(line_of(s, d, sheet, view, near, f64::INFINITY, same)?.map_or(Again::Gone, Again::Line))
+    let shown = line_of(s, d, sheet, view, near, f64::INFINITY, false, same)?;
+    // What was picked under another body's edge ([`line_preferring_hidden`]) has no stroke there, though
+    // the rest of its edge may.
+    let covered = entry.drawn.owners.as_ref().and_then(|owners| owners.covered_like(near - now.centre, same));
+    let covered = covered.filter(|(.., distance)| shown.as_ref().is_none_or(|shown| *distance < shown.distance_mm));
+    let again = |(body, source, seg, distance_mm): (&Shown, Source, Seg2, f64)| LineHit {
+        view,
+        body: body.clone(),
+        source,
+        distance_mm,
+        path: shifted(&[seg], now.centre),
+        turn: crate::drawing_dimension_paper::Turn::of(entry.view.rotation),
+    };
+    Ok(covered.map(again).or(shown).map_or(Again::Gone, Again::Line))
 }
 
 /// The edge or face `hit` names on `was`, on `now`, the model now, found by its persistent name; none
@@ -800,8 +821,9 @@ enum PickFrom {
     LastCut,
 }
 
-/// The line under `point_mm`, of those `from` takes.
-fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, from: PickFrom) -> Result<Option<LineHit>> {
+/// The line under `point_mm`, of those `from` takes, a hidden one first when
+/// `prefer_hidden` ([`line_preferring_hidden`]).
+fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, from: PickFrom, prefer_hidden: bool) -> Result<Option<LineHit>> {
     let d = s.drawing(CMD)?.clone();
     let answer = if from == PickFrom::Drawn {
         extract(s, sheet)?;
@@ -819,11 +841,11 @@ fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, from: Pick
     if drawing_soon || !answer.views.iter().any(|v| v.view == view && v.status == Status::Drawn) {
         return Ok(None);
     }
-    line_of(s, &d, sheet, view, point_mm, band_mm, |_, _, _| true)
+    line_of(s, &d, sheet, view, point_mm, band_mm, prefer_hidden, |_, _, _| true)
 }
 
 /// The line of view `view` nearest `point_mm`, within `band_mm`, as last drawn, of those whose body,
-/// source and stroke, from the view's centre, `wanted` takes.
+/// source and stroke, from the view's centre, `wanted` takes; a hidden one first when `prefer_hidden`.
 fn line_of(
     s: &Session,
     d: &Drawing,
@@ -831,6 +853,7 @@ fn line_of(
     view: u64,
     point_mm: Vec2,
     band_mm: f64,
+    prefer_hidden: bool,
     wanted: impl Fn(&Shown, Source, &[Seg2]) -> bool,
 ) -> Result<Option<LineHit>> {
     let centre = views_on(s, d, sheet)?.into_iter().find(|(id, ..)| *id == view).map(|(.., centre)| centre);
@@ -839,20 +862,38 @@ fn line_of(
     // The group is centred on the view, as it was drawn.
     // Break marks and section outlines can touch a genuine model edge. Only strokes with a
     // model source compete for a model pick, even when a decoration is painted over that edge.
-    let owner = |at: usize| owners.items.get(at).copied().flatten().and_then(|(shown, source)| Some((owners.bodies.get(shown)?, source)));
-    let pickable = group.items.iter().enumerate().filter(|(at, item)| match (owner(*at), item) {
-        (Some((body, source)), Item::Stroke { path, .. }) => wanted(body, source, path),
-        _ => false,
-    });
-    let Some((at, distance_mm)) = nearest_indexed_stroke(pickable, point_mm - centre, band_mm) else { return Ok(None) };
-    let Some((body, source)) = owner(at) else { return Ok(None) };
-    let path = match group.items.get(at) {
-        // Moved as the sheet draws it ([`moved`]).
-        Some(Item::Stroke { path, .. }) => shifted(path, centre),
-        _ => Vec::new(),
+    let owner = |at: usize| owners.items.get(at).copied().flatten().and_then(|(shown, source)| Some((shown, owners.bodies.get(shown)?, source)));
+    let pickable = || {
+        group.items.iter().enumerate().filter(|(at, item)| match (owner(*at), item) {
+            (Some((_, body, source)), Item::Stroke { path, .. }) => wanted(body, source, path),
+            _ => false,
+        })
     };
+    let point = point_mm - centre;
+    // Section edges belong to the cut solid, not necessarily the original model.
+    let prefer_hidden = prefer_hidden && entry.view.cut.is_none();
+    let hidden = if prefer_hidden {
+        // A dashed model stroke has one continuous path, including its gaps.
+        let dashed = pickable().filter(|(_, item)| matches!(item, Item::Stroke { pattern: Some(_), .. }));
+        nearest_indexed_stroke(dashed, point, band_mm)
+    } else {
+        None
+    };
+    let Some((at, distance_mm)) = hidden.or_else(|| nearest_indexed_stroke(pickable(), point, band_mm)) else { return Ok(None) };
+    let Some((shown, _, source)) = owner(at) else { return Ok(None) };
+    let Some(Item::Stroke { path, .. }) = group.items.get(at) else { return Ok(None) };
+    let (shown, source, distance_mm, path) = if prefer_hidden
+        && hidden.is_none()
+        && let Some((back, edge, seg, distance)) = owners.covered_under(shown, point, band_mm, distance_mm)
+    {
+        (back, edge, distance, shifted(&[seg], centre))
+    } else {
+        // Moved as the sheet draws it ([`moved`]).
+        (shown, source, distance_mm, shifted(path, centre))
+    };
+    let Some(body) = owners.bodies.get(shown).cloned() else { return Ok(None) };
     let turn = crate::drawing_dimension_paper::Turn::of(entry.view.rotation);
-    Ok(Some(LineHit { view, body: body.clone(), source, distance_mm, path, turn }))
+    Ok(Some(LineHit { view, body, source, distance_mm, path, turn }))
 }
 
 /// A place of a flat pattern view's flat under a point (#19754): a straight edge, a bend line or a
@@ -1682,6 +1723,34 @@ impl Drawn {
 struct Owners {
     bodies: Vec<Shown>,
     items: Vec<Option<(usize, Source)>>,
+    covered_edges: Vec<(usize, Source, Seg2)>,
+}
+
+impl Owners {
+    /// The nearest exact edge behind the ordinary pick. Do not swap a body's front and
+    /// rear rims or reach past the selected stroke to another edge nearby.
+    fn covered_under(&self, front: usize, point: Vec2, band: f64, distance: f64) -> Option<(usize, Source, Seg2, f64)> {
+        let mut best = None;
+        for &(shown, source, seg) in &self.covered_edges {
+            if shown == front || !seg.bounds().inflated(band).contains(point) {
+                continue;
+            }
+            let d = seg.point_at(seg.closest_param(point)).dist(point);
+            if d <= band && d <= distance + solidcraft_geom::EPS && best.is_none_or(|(_, _, _, nearest)| d < nearest) {
+                best = Some((shown, source, seg, d));
+            }
+        }
+        best
+    }
+
+    /// The covered edge nearest `point` of those `wanted` takes, by its body, source and piece.
+    fn covered_like(&self, point: Vec2, wanted: impl Fn(&Shown, Source, &[Seg2]) -> bool) -> Option<(&Shown, Source, Seg2, f64)> {
+        let of = |&(shown, source, seg): &(usize, Source, Seg2)| {
+            let body = self.bodies.get(shown).filter(|body| wanted(body, source, &[seg]))?;
+            Some((body, source, seg, seg.point_at(seg.closest_param(point)).dist(point)))
+        };
+        self.covered_edges.iter().filter_map(of).min_by(|a, b| a.3.total_cmp(&b.3))
+    }
 }
 
 /// A dimension's lines for a sheet scene, centred on its view, and how it read; or a note's or a
@@ -2012,7 +2081,8 @@ fn draw(
                 }
                 Err(why) => return none(Status::Failed(why)),
             };
-            let owner = |at: usize| lines.lines.get(at).map(|line| (line.shown, line.source));
+            // Each stroke names what it draws of the part, which a section's cut body numbers afresh.
+            let owner = |at: usize| lines.lines.get(at).and_then(|line| Some((line.shown, set.part_source(line.shown, line.source)?)));
             let items = std::iter::repeat_n(None, under.len()).chain(drew.into_iter().map(|at| at.and_then(owner))).collect();
             group.items.splice(0..0, under);
             // A body the hatcher refused is drawn unhatched, and the view says so.
@@ -2044,7 +2114,13 @@ fn draw(
             if group.records() > MAX_RECORDS {
                 return none(Status::Failed(format!("its lines are more than a paper scene's {MAX_RECORDS} records: choose a smaller scale")));
             }
-            let owners = Some(Arc::new(Owners { bodies: set.into_owned().bodies, items }));
+            // These paths have not been clipped to a detail or shortened at a break.
+            let covered_edges = if request.hidden && view.cut.is_none() && view.detail.is_none() && view.breaks.is_none() {
+                lines.made.covered_edges
+            } else {
+                Vec::new()
+            };
+            let owners = Some(Arc::new(Owners { bodies: set.into_owned().bodies, items, covered_edges }));
             Drawn {
                 group: Some(Arc::new(group)),
                 status: Status::Drawn,
