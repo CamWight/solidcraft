@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use cad_values::Vec3;
 use serde_json::{Value, json};
+use solidcraft_geom::cell::{Content, Part};
 use solidcraft_geom::drawing_sheet::{self, Orientation, PaperSize};
 use solidcraft_geom::drawing_view::NamedView;
 
 use super::*;
 use crate::drawing::Source;
 use crate::drawing::dimension::{DimensionKind, ModelEdge, TextPlace};
-use crate::drawing::fields::{Content, Part};
 use crate::drawing::note::{Anchor, Branch};
 use crate::drawing::view::{View, ViewKind, ViewPlace};
 use crate::drawing_view::{ViewDirection, ViewOverrides};
