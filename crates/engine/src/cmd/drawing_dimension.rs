@@ -1654,7 +1654,7 @@ impl Ready {
                     NotDragged::NoPlace => NO_PLACE,
                     NotDragged::MemberTexts => "a chain's or a set's texts sit on their members: drag its line",
                     NotDragged::BetweenEnds => "the dimension line cannot be placed between the measured ends. Place it past an end.",
-                    NotDragged::WithinSet => "a set's lines stand outside what it measures: drag past its outermost point on one side",
+                    NotDragged::WithinSet => "a set's lines stand outside what it measures: place them past everything the view draws",
                     NotDragged::TextWaits => TEXT_WAITS,
                 };
                 bad(self.cmd, words)

@@ -2379,7 +2379,7 @@ fn the_set_tool_shares_the_dimension_tools_direction_lock() {
     h.app.status = None;
     click_paper(&mut h, 110.0, 160.0);
     let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
-    assert!(status.as_ref().is_some_and(|(text, error)| *error && text.contains("outside what it measures")), "{status:?}");
+    assert!(status.as_ref().is_some_and(|(text, error)| *error && text.contains("past everything the view draws")), "{status:?}");
     assert_eq!((dimension_ids(&h), counts(&h.app).0), (before, 2), "level with the plate: nothing placed, the picks stay");
     let (direction, reads) = place(&mut h, (140.0, 145.0));
     assert_eq!((direction["along"].is_array(), reads), (true, vec!["22.32".to_owned()]), "{direction}");

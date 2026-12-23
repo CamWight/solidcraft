@@ -895,7 +895,8 @@ pub(crate) enum NotDragged {
     MemberTexts,
     /// Between the ends of two silhouettes or faces: a line across them runs beyond one of them.
     BetweenEnds,
-    /// Between a set's outermost points on its two sides: its lines stand outside what it measures.
+    /// Between a set's outermost points on its two sides, or for an ordinate set between the sides of what
+    /// its view draws: its lines stand outside them.
     WithinSet,
     /// Its text's size waits for a font to fall back to, and the drag needs it.
     TextWaits,
