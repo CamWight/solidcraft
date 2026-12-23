@@ -45,6 +45,9 @@ pub trait PlaneGeom {
     /// The plane turned about its normal by `angle` (radians, from its x axis towards its y axis):
     /// the same origin and normal.
     fn turned(&self, angle: f64) -> Plane;
+    /// The plane turned about its normal so its x axis runs along `way`, a unit direction on the
+    /// plane: the same origin and normal, and no angle worked out.
+    fn turned_to(&self, way: Vec2) -> Plane;
     /// Intersection of the ray `o + t·dir` with the plane (t may be negative).
     fn intersect_ray(&self, o: Vec3, dir: Vec3) -> Option<Vec3>;
 }
@@ -112,10 +115,13 @@ impl PlaneGeom for Plane {
     }
     fn turned(&self, angle: f64) -> Plane {
         let (s, c) = crate::det::DetMath::det_sin_cos(angle);
+        self.turned_to(Vec2::new(c, s))
+    }
+    fn turned_to(&self, way: Vec2) -> Plane {
         Plane {
             origin: self.origin,
-            x: self.x * c + self.y * s,
-            y: self.y * c - self.x * s,
+            x: self.x * way.x + self.y * way.y,
+            y: self.y * way.x - self.x * way.y,
         }
     }
     fn intersect_ray(&self, o: Vec3, dir: Vec3) -> Option<Vec3> {
@@ -747,6 +753,31 @@ mod turned_tests {
         assert!(near(third.x, Vec3::new(h, 0.5, 0.0)), "{:?}", third.x);
         assert!(near(third.y, Vec3::new(-0.5, h, 0.0)), "{:?}", third.y);
         assert!(near(third.normal(), Vec3::Z));
+    }
+
+    /// `turned_to(way)` runs x along `way`: on XY, (3/5, 4/5) gives x' = (3/5, 4/5, 0) and
+    /// y' = (-4/5, 3/5, 0), and the plane's own +x leaves it as it was. On a plane that lies along
+    /// no world axis, x' is the world direction of `way`, and the origin and normal stay.
+    #[test]
+    fn a_plane_turned_to_a_way_runs_its_x_along_it() {
+        let near = |a: Vec3, b: Vec3| {
+            (a.x - b.x).abs() < 1e-12 && (a.y - b.y).abs() < 1e-12 && (a.z - b.z).abs() < 1e-12
+        };
+        let way = Vec2::new(0.6, 0.8);
+        let turned = Plane::XY.turned_to(way);
+        assert!(near(turned.x, Vec3::new(0.6, 0.8, 0.0)), "{:?}", turned.x);
+        assert!(near(turned.y, Vec3::new(-0.8, 0.6, 0.0)), "{:?}", turned.y);
+        assert_eq!(Plane::XY.turned_to(Vec2::X), Plane::XY);
+
+        let tilted = Plane::from_normal(Vec3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 1.0, 1.0))
+            .expect("a plane");
+        let turned = tilted.turned_to(way);
+        assert!(near(turned.x, tilted.dir_to_world(way)), "{turned:?}");
+        assert!(turned.x.dot(turned.y).abs() < 1e-12, "{turned:?}");
+        assert!(
+            near(turned.origin, tilted.origin) && near(turned.normal(), tilted.normal()),
+            "{turned:?}"
+        );
     }
 }
 
