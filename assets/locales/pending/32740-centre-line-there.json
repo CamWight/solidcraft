@@ -25,5 +25,8 @@
   },
   "ko": {
     "ui.drawing_centre_line_tool.already": "이 뷰에는 이 중심선이 이미 있습니다."
+  },
+  "hi": {
+    "ui.drawing_centre_line_tool.already": "इस दृश्य में यह केंद्र रेखा पहले से है।"
   }
 }

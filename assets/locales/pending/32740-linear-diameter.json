@@ -68,5 +68,12 @@
     "ui.drawing_panel.shown_as_horizontal": "水平",
     "ui.drawing_panel.shown_as_leader": "引线",
     "ui.drawing_panel.shown_as_vertical": "竖直"
+  },
+  "hi": {
+    "diagnostic.drawing_dimension_linear_is_radial": "`linear` केवल रेडियल व्यास डायमेंशन के लिए है",
+    "ui.drawing_panel.shown_as": "इस रूप में दिखाएँ",
+    "ui.drawing_panel.shown_as_horizontal": "क्षैतिज",
+    "ui.drawing_panel.shown_as_leader": "लीडर",
+    "ui.drawing_panel.shown_as_vertical": "ऊर्ध्वाधर"
   }
 }

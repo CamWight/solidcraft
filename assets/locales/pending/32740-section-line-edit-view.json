@@ -38,5 +38,10 @@
     "ui.drawing_panel.cutting_line": "剖切线",
     "ui.drawing_panel.flip_direction": "反转方向",
     "ui.drawing_panel.show_cutting_line": "显示剖切线"
+  },
+  "hi": {
+    "ui.drawing_panel.cutting_line": "कटान रेखा",
+    "ui.drawing_panel.flip_direction": "दिशा उलटें",
+    "ui.drawing_panel.show_cutting_line": "कटान रेखा दिखाएँ"
   }
 }

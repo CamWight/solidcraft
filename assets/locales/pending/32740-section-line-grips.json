@@ -78,5 +78,15 @@
     "ui.drawing_section.out_of_date": "剖视图不是最新的。视图更新后即可移动其剖切线。",
     "ui.drawing_section.refused": "不会保留：{why}",
     "ui.drawing_section.too_short": "剖切线的每一段在图纸上至少长 0.5 mm"
+  },
+  "hi": {
+    "diagnostic.cutting_line_half_turn": "अर्ध अनुभाग की कटान रेखा अपने तीरों से दूर की ओर मुड़ती है",
+    "diagnostic.cutting_line_legs": "ऑफ़सेट अनुभाग के सभी खंड उसके पहले खंड की दिशा में ही चलते हैं",
+    "diagnostic.cutting_line_no_other_view": "`show_cutting_line` अनुभाग दृश्य का है: किसी अन्य दृश्य में कटान रेखा नहीं होती",
+    "diagnostic.cutting_line_none_to_line_up": "संरेखित करने योग्य कटान रेखा केवल अनुभाग दृश्य में होती है",
+    "diagnostic.cutting_line_only_full_lines_up": "अभी केवल पूर्ण अनुभाग की सीधी कटान रेखा संरेखित की जा सकती है",
+    "ui.drawing_section.out_of_date": "अनुभाग अद्यतन नहीं है। दृश्य अपडेट होने के बाद इसकी कटान रेखा खिसकाई जा सकती है।",
+    "ui.drawing_section.refused": "लागू नहीं होगा: {why}",
+    "ui.drawing_section.too_short": "शीट पर कटान रेखा का प्रत्येक भाग कम से कम 0.5 mm लंबा होता है"
   }
 }

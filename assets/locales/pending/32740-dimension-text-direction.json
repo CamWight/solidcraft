@@ -58,5 +58,11 @@
     "ui.drawing_panel.text_way_aligned": "对齐",
     "ui.drawing_panel.text_way_drawing": "按图纸",
     "ui.drawing_panel.text_way_horizontal": "水平"
+  },
+  "hi": {
+    "ui.drawing_panel.text_way": "पाठ की दिशा",
+    "ui.drawing_panel.text_way_aligned": "संरेखित",
+    "ui.drawing_panel.text_way_drawing": "ड्राइंग के अनुसार",
+    "ui.drawing_panel.text_way_horizontal": "क्षैतिज"
   }
 }
