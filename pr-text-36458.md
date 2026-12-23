@@ -14,6 +14,10 @@ Since #32725 the still sheet is one picture on the graphics card. Every step of 
 
 **The lines and letters are a little soft while the wheel turns.** At rest the sheet looks as it does on `main`.
 
+![The same title block on main and with this PR, while zooming and at rest](https://raw.githubusercontent.com/CamWight/solidcraft/88efdd25c8dd475da1a674fbc175bea64784f8ce/zoom-main-and-this-pr.png)
+
+*A title block, enlarged three times: `main`, this PR while the wheel turns, and this PR 0.2 s after the last step.*
+
 ## Numbers
 
 Release builds, 1280 x 720, a computer with a graphics card, nothing else running. The sample rover with four views. The middle frame time in ms, two runs each, the steps sent by a script.
