@@ -3630,6 +3630,7 @@ fn each_centre_slot_reaches_its_own_reference() {
         centre: false,
         end_of_first: None,
         extreme: None,
+        extreme_along: None,
         path: Vec::new(),
     });
     let (direction, reading) = (LinearDirection::Aligned, Reading::Projected);

@@ -284,6 +284,7 @@ fn a_note_points_at_a_centre_annotation_of_its_view() {
             centre: true,
             end_of_first: None,
             extreme: None,
+            extreme_along: None,
             path: vec![],
         })
     };
