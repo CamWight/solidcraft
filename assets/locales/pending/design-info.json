@@ -46,5 +46,11 @@
     "design_info.count": "{shown} / {total}",
     "design_info.hover": "搜索要在光标处插入的设计属性和参数",
     "design_info.search": "搜索设计信息"
+  },
+  "hi": {
+    "design_info.button": "डिज़ाइन जानकारी",
+    "design_info.count": "{total} में से {shown}",
+    "design_info.hover": "कर्सर पर डालने के लिए डिज़ाइन के गुण और पैरामीटर खोजें",
+    "design_info.search": "डिज़ाइन जानकारी खोजें"
   }
 }
