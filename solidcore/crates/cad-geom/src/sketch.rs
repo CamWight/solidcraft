@@ -1059,7 +1059,7 @@ mod tests {
             let size = [1e-3, 1.0, 1e3][rng.pick(3)];
             let points: Vec<Vec2> = (0..case % 7).map(|_| rng.point(size)).collect();
             let mut ways: Vec<Vec2> = Vec::new();
-            for _ in 0..1 + rng.pick(6) {
+            for _ in 0..=rng.pick(6) {
                 let given = ways.get(rng.pick(8)).copied();
                 let way = given.unwrap_or_else(|| Vec2::from_angle(rng.range(-3.0, 3.0)));
                 ways.push(if rng.pick(2) == 0 { way } else { -way });
@@ -1095,7 +1095,7 @@ mod tests {
         let mut rng = crate::test_rng::Rng::new(0x3383_4001);
         for case in 0..4000 {
             let line = Vec2::from_angle(rng.range(-3.0, 3.0));
-            let offsets: Vec<Vec2> = (0..1 + case % 6).map(|_| rng.point(100.0)).collect();
+            let offsets: Vec<Vec2> = (0..=case % 6).map(|_| rng.point(100.0)).collect();
             let far = offsets
                 .iter()
                 .map(|v| v.dot(line).abs())
