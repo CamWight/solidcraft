@@ -1413,8 +1413,8 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // The numbers of an ordinate set along a direction keep their signs: one of its targets may
             // go last for it.
-            if let DimensionKind::Ordinate { direction, targets: kept, .. } = &dimension.kind
-                && let Some(last) = staged.resolve_view(view).ok().and_then(|v| last_to_keep_way(&v.basis, &was.points, &now.points, *direction))
+            if let DimensionKind::Ordinate { direction: along, targets: kept, .. } = &dimension.kind
+                && let Some(last) = staged.resolve_view(view).ok().and_then(|v| last_to_keep_way(&v.basis, &was.points, &now.points, *along))
             {
                 let mut kept = kept.clone();
                 if let Some(turned) = kept.get_mut(last..) {
