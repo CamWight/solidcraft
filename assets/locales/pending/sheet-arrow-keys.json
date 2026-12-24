@@ -1,0 +1,65 @@
+{
+  "en": {
+    "diagnostic.drawing_move_sheet_format": "it is part of its sheet's format: apply another template to change it",
+    "diagnostic.drawing_move_sits_on_mark": "it sits on what it marks: it moves with its view",
+    "ui.sheet_move.lined_up": "it is lined up with its parent view and moves only along that line",
+    "ui.sheet_move.stayed": "Not moved: {why}",
+    "ui.sheet_move.stayed_more": "Not moved: {why} ({n} more stayed)"
+  },
+  "ar": {
+    "diagnostic.drawing_move_sheet_format": "إنه جزء من تنسيق ورقته: طبِّق قالبًا آخر لتغييره",
+    "diagnostic.drawing_move_sits_on_mark": "إنه يقع على ما يشير إليه: يتحرك مع مسقطه",
+    "ui.sheet_move.lined_up": "إنه محاذى للمسقط الأصل ولا يتحرك إلا على امتداد ذلك الخط",
+    "ui.sheet_move.stayed": "لم يُنقل: {why}",
+    "ui.sheet_move.stayed_more": "لم يُنقل: {why} (بقي {n} غيره في مكانه)"
+  },
+  "de": {
+    "diagnostic.drawing_move_sheet_format": "es gehört zum Format seines Blatts: Wenden Sie eine andere Vorlage an, um es zu ändern",
+    "diagnostic.drawing_move_sits_on_mark": "es sitzt auf dem, was es markiert: Es bewegt sich mit seiner Ansicht",
+    "ui.sheet_move.lined_up": "an der übergeordneten Ansicht ausgerichtet und nur entlang dieser Linie verschiebbar",
+    "ui.sheet_move.stayed": "Nicht verschoben: {why}",
+    "ui.sheet_move.stayed_more": "Nicht verschoben: {why} ({n} weitere blieben stehen)"
+  },
+  "he": {
+    "diagnostic.drawing_move_sheet_format": "הוא חלק מתבנית הגיליון שלו: כדי לשנות אותו יש להחיל תבנית אחרת",
+    "diagnostic.drawing_move_sits_on_mark": "הוא יושב על מה שהוא מסמן: הוא זז עם המבט שלו",
+    "ui.sheet_move.lined_up": "הוא מיושר למבט האב וזז רק לאורך הקו הזה",
+    "ui.sheet_move.stayed": "לא הוזז: {why}",
+    "ui.sheet_move.stayed_more": "לא הוזז: {why} (עוד {n} נשארו במקומם)"
+  },
+  "hi": {
+    "diagnostic.drawing_move_sheet_format": "यह अपनी शीट के प्रारूप का हिस्सा है: इसे बदलने के लिए कोई दूसरा टेम्पलेट लागू करें",
+    "diagnostic.drawing_move_sits_on_mark": "यह उसी पर टिका है जिसे यह चिह्नित करता है: यह अपने दृश्य के साथ चलता है",
+    "ui.sheet_move.lined_up": "यह अपने मूल दृश्य की सीध में है और केवल उसी रेखा पर चलता है",
+    "ui.sheet_move.stayed": "नहीं खिसका: {why}",
+    "ui.sheet_move.stayed_more": "नहीं खिसका: {why} ({n} और अपनी जगह पर रहे)"
+  },
+  "ja": {
+    "diagnostic.drawing_move_sheet_format": "シートの書式の一部です。変更するには別のテンプレートを適用してください",
+    "diagnostic.drawing_move_sits_on_mark": "マークする対象の上にあるため、ビューと一緒に移動します",
+    "ui.sheet_move.lined_up": "親ビューに整列しているため、その線に沿ってのみ移動できます",
+    "ui.sheet_move.stayed": "移動していません: {why}",
+    "ui.sheet_move.stayed_more": "移動していません: {why} (ほかに {n} 個もそのままです)"
+  },
+  "ko": {
+    "diagnostic.drawing_move_sheet_format": "시트 서식의 일부입니다. 변경하려면 다른 템플릿을 적용하세요",
+    "diagnostic.drawing_move_sits_on_mark": "표시하는 대상 위에 있으므로 뷰와 함께 이동합니다",
+    "ui.sheet_move.lined_up": "상위 뷰에 정렬되어 있어 그 선을 따라서만 이동합니다",
+    "ui.sheet_move.stayed": "이동하지 않음: {why}",
+    "ui.sheet_move.stayed_more": "이동하지 않음: {why} (그 외 {n}개도 그대로 있음)"
+  },
+  "vi": {
+    "diagnostic.drawing_move_sheet_format": "nó thuộc định dạng của tờ: hãy áp dụng mẫu khác để thay đổi",
+    "diagnostic.drawing_move_sits_on_mark": "nó nằm trên đối tượng mà nó đánh dấu: nó di chuyển cùng hình chiếu",
+    "ui.sheet_move.lined_up": "nó được căn theo hình chiếu gốc và chỉ di chuyển dọc theo đường đó",
+    "ui.sheet_move.stayed": "Không di chuyển: {why}",
+    "ui.sheet_move.stayed_more": "Không di chuyển: {why} ({n} đối tượng khác cũng giữ nguyên)"
+  },
+  "zh": {
+    "diagnostic.drawing_move_sheet_format": "它是图纸格式的一部分：要更改它，请应用其他模板",
+    "diagnostic.drawing_move_sits_on_mark": "它位于所标记的对象上：随其视图一起移动",
+    "ui.sheet_move.lined_up": "它与父视图对齐，只能沿该线移动",
+    "ui.sheet_move.stayed": "未移动：{why}",
+    "ui.sheet_move.stayed_more": "未移动：{why}（另有 {n} 个也未移动）"
+  }
+}

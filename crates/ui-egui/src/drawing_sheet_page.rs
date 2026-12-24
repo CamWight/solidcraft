@@ -35,6 +35,7 @@ mod centre_ends;
 mod cut_line;
 mod detail_region;
 mod grips;
+pub(crate) mod nudge;
 mod symbol_grips;
 pub(crate) mod text_snap;
 mod view_tools;

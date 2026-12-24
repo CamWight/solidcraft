@@ -306,9 +306,11 @@ fn views_moved(drawing: &Drawing, owners: &[u64], way: Vec2) -> BTreeMap<u64, Ve
 pub(super) fn preview_moves(drawing: &Drawing, objects: &[SheetObject], owners: &[u64], way: Vec2) -> Vec<(Vec2, Vec<u64>)> {
     let dragged: BTreeSet<u64> = owners.iter().copied().collect();
     let listed: BTreeSet<u64> = dragged.iter().copied().filter(|id| drawing.view(*id).is_some()).collect();
-    // With no view in it, everything dragged goes the whole way and nothing else moves.
+    // What a move never takes by itself: a centre mark, a sketch, a note of the sheet's format.
+    let never_alone = |object: u64| drawing.never_moved_alone(object) || drawing.notes.by_id(object).is_some_and(|note| note.format);
+    // With no view in it, everything else dragged goes the whole way and nothing else moves.
     if listed.is_empty() {
-        return vec![(way, dragged.into_iter().collect())];
+        return vec![(way, dragged.into_iter().filter(|object| !never_alone(*object)).collect())];
     }
     let went = views_moved(drawing, owners, way);
     let mut whole = Vec::new();
@@ -322,8 +324,8 @@ pub(super) fn preview_moves(drawing: &Drawing, objects: &[SheetObject], owners: 
         }
         // What sits on a view that moved goes with it, unless it is dragged itself and its view only
         // followed: then it goes the whole way, as the move makes up the rest. What a move never
-        // takes by itself (a centre mark, a sketch) only ever goes as its view goes.
-        let alone = drawing.never_moved_alone(object);
+        // takes by itself only ever goes as its view goes.
+        let alone = never_alone(object);
         let under = drawing.view_under(object).filter(|view| went.contains_key(view));
         let goes_with =
             if went.contains_key(&object) { Some(object) } else { under.filter(|view| alone || !dragged.contains(&object) || listed.contains(view)) };
@@ -354,10 +356,13 @@ fn dragged(hit: &drawing_scene::Hit) -> crate::dim_view::Dragged {
     }
 }
 
-/// Whether something on the sheet is being dragged by the drag sketch dimensions use: a
-/// dimension's text, a note, or a selection of things together.
+/// Whether the pointer drags something on the sheet by the drag sketch dimensions use: a
+/// dimension's text, a note, or a selection of things together. Not what the arrow keys move
+/// ([`super::nudge`]), which no pointer lets go of.
 pub(super) fn dragging_dimension() -> bool {
-    crate::dim_view::dragged().is_some_and(|item| !matches!(item, crate::dim_view::Dragged::Sketch(_) | crate::dim_view::Dragged::Plane { .. }))
+    !crate::dim_view::led_by_keys()
+        && crate::dim_view::dragged()
+            .is_some_and(|item| !matches!(item, crate::dim_view::Dragged::Sketch(_) | crate::dim_view::Dragged::Plane { .. }))
 }
 
 /// A selected object of the sheet a drag starts on, by its line (a section's cutting line on its
@@ -747,6 +752,9 @@ impl Canvas<'_> {
                     self.preview_placed(app, &mut state.live, &items, way, whole);
                 }
             }
+        } else if let Some((items, way, whole)) = crate::dim_view::preview() {
+            // The arrow keys' (above): shown as a drag's is, and ended by the keys.
+            self.preview_placed(app, &mut state.live, &items, way, whole);
         } else if let Some(drag) = state.drag {
             if drag.revision != app.session.revision || !selected(app, self.drawing.id).contains(&drag.view) {
                 state.drag = None;
