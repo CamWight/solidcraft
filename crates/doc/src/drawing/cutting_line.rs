@@ -11,6 +11,7 @@
 //!   tool is extruded from.
 
 use cad_geom::det::DetMath;
+use cad_geom::section_line;
 use cad_geom::vec_geom::turned_quarters;
 use cad_values::{Loop2, Plane, Region2, Seg2, Vec2};
 use serde::{Deserialize, Serialize};
@@ -238,6 +239,37 @@ impl CuttingLine {
             _ => return Err(DocError::Invalid("only a full or a half section's cutting line switches between the two".into())),
         };
         CuttingLine::new(kind, points, self.arrows)
+    }
+
+    /// The line with a step put into the leg nearest `at` (#36886): the leg jogs out by `deep`, away from
+    /// the arrows (towards them when negative), along for `wide` and back round that place, as an offset
+    /// line's square steps ([`section_line::jogged`]). Both ends stay, and so does the way the section
+    /// looks. The jog is at most a third of its leg wide. A full or an offset line only, and at most
+    /// [`MAX_POINTS`] points. Checked as a new line is.
+    pub fn with_step(&self, at: Vec2, wide: f64, deep: f64) -> Result<CuttingLine> {
+        self.takes_steps()?;
+        // Left of the walk is the arrows' side when they are on its left.
+        let left = if self.arrows == ArrowSide::Left { -deep } else { deep };
+        let points = section_line::jogged(&self.points, at, wide, left)
+            .ok_or_else(|| DocError::Invalid("a step goes at a point of the cutting line and has a width and a depth".into()))?;
+        CuttingLine::new(SectionKind::Offset, points, self.arrows)
+    }
+
+    /// The line without its step nearest `at` (#36886): the leg after it slides level with the leg before
+    /// it, and a jog goes whole ([`section_line::step_removed`]). With no step left it is a full line
+    /// again. Checked as a new line is.
+    pub fn without_step(&self, at: Vec2) -> Result<CuttingLine> {
+        self.takes_steps()?;
+        let points = section_line::step_removed(&self.points, at, MIN_LENGTH)
+            .ok_or_else(|| DocError::Invalid("this cutting line has no step to take out".into()))?;
+        let kind = if points.len() == 2 { SectionKind::Full } else { SectionKind::Offset };
+        CuttingLine::new(kind, points, self.arrows)
+    }
+
+    /// Whether steps go into the line and come out of it: a half line's turn and an aligned line's arms
+    /// are no legs of a stepped line.
+    fn takes_steps(&self) -> Result<()> {
+        require(matches!(self.kind, SectionKind::Full | SectionKind::Offset), || "only a full or an offset section's cutting line has steps".into())
     }
 
     /// The section view's basis, looking the arrows' way across the first segment: the parent's
