@@ -1053,6 +1053,9 @@ pub struct SheetSketchEdit {
     pub(crate) begun: Option<HistoryPlace>,
     /// Entered by a person from the UI ([`Session::mark_sketch_entered_by_person`]).
     pub(crate) by_person: bool,
+    /// The newest undo step when it was opened, none with no step then: a finished cutting line's sketch makes
+    /// the drawing's steps after it one (`cmd::finish_cutting_line`).
+    pub(crate) since: Option<StepId>,
 }
 
 impl SheetSketchEdit {

@@ -692,19 +692,27 @@ fn drawing_from(doc: &Arc<Document>, step: &Document, id: u64, explicit: &[(&str
 /// The model's step `step` with each of its drawings as `now` has it, naming the bodies as the
 /// step does. A view sketch that is still as the step left it (`after`, for a step undone) goes back
 /// to how the step found it: only following the model changed it, and following back doesn't return a
-/// constraint that went with an edge.
+/// constraint that went with an edge. A section whose cutting line followed with its sketch gets its line
+/// back too.
 fn drawings_from(mut step: Arc<Document>, now: &Document, after: Option<&Document>, explicit: &[(&str, &str)]) -> Arc<Document> {
     let current = |d: &Arc<Drawing>| {
         let n = now.drawing(d.id).filter(|n| !Arc::ptr_eq(d, n))?;
         let left = after.and_then(|after| after.drawing(d.id));
         let mut changed = now.drawing_as_named_in_with(n, &step, explicit);
-        for found in d.sketches.iter().filter(|record| !record.sketch.links.is_empty()) {
+        for found in d.sketches.iter().filter(|record| !record.sketch.links.is_empty() || record.cuts.is_some()) {
             let is = n.sheet_sketch(found.id).filter(|is| !Arc::ptr_eq(is, found));
             if is.is_some()
                 && is == left.and_then(|left| left.sheet_sketch(found.id))
                 && let Some(slot) = changed.get_or_insert_with(|| (**n).clone()).sketches.iter_mut().find(|slot| slot.id == found.id)
             {
                 *slot = found.clone();
+                let line = |d: &Arc<Drawing>| Some(d.cutting_line(found.cuts?)?.1.clone());
+                if let (Some(section), Some(then)) = (found.cuts, line(d))
+                    && left.and_then(line) == line(n)
+                    && let Some(changed) = changed.as_mut()
+                {
+                    changed.set_cutting_line(section, then);
+                }
             }
         }
         match changed {

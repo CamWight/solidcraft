@@ -9,6 +9,10 @@ pub struct Create {
     /// Exact sheet or view id in the open drawing, as returned by drawing.inspect.
     pub owner: String,
     pub name: Option<String>,
+    /// True with a section view as `owner`: the sketch of its cutting line, on the view it cuts, opened again
+    /// when it has one.
+    #[serde(default)]
+    pub cutting_line: Option<bool>,
     /// Host Sheet tile displaying the owner's sheet; omitted in a headless session.
     #[serde(default)]
     #[schemars(range(min = 1, max = 9007199254740992_u64))]
