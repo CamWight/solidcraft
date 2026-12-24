@@ -212,9 +212,6 @@ pub struct TextStyle {
     pub language: String,
     /// Where the count of holes alike goes.
     pub count: CountPlace,
-    /// The drawing's number format ([`super::Drawing::dimension_number_format`]), so a callout has the
-    /// decimal mark of the dimensions beside it.
-    pub number: NumberFormat,
 }
 
 /// Where a callout writes how many holes it describes, when more than one.
@@ -2228,7 +2225,7 @@ pub fn text(c: &HoleCallout, style: &TextStyle) -> Result<Vec<String>> {
     match c.form {
         Form::Simple | Form::Drilled { .. } => {}
         Form::Counterbore { diameter, depth } => lines.push(format!("⌴ {DIAMETER_SIGN}{} ↧ {}", len(diameter)?, len(depth)?)),
-        Form::Countersink { diameter, angle } => lines.push(format!("⌵ {DIAMETER_SIGN}{} × {}°", len(diameter)?, degrees(angle, style.number)?)),
+        Form::Countersink { diameter, angle } => lines.push(format!("⌵ {DIAMETER_SIGN}{} × {}°", len(diameter)?, degrees(angle)?)),
     }
     if let Some(first) = lines.first_mut() {
         first.push_str(&after);
@@ -2260,7 +2257,7 @@ fn designation(thread: &str, class: Option<&str>, hand: Option<ThreadHand>) -> S
 /// too small to show even with [`MAX_DECIMALS`] is refused.
 fn length(mm: f64, style: &TextStyle) -> Result<String> {
     let nonzero = |s: &str| s.bytes().any(|b| (b'1'..=b'9').contains(&b));
-    let shown = display_units::length_number_in(mm, &style.units, style.decimals, style.number);
+    let shown = display_units::length_number(mm, &style.units, style.decimals);
     if mm.is_nan() || mm <= 0.0 || nonzero(&shown) {
         return Ok(shown);
     }
@@ -2271,7 +2268,7 @@ fn length(mm: f64, style: &TextStyle) -> Result<String> {
     if first.is_finite() && first <= f64::from(MAX_DECIMALS) {
         let first = (first.max(0.0) as u8).max(style.decimals);
         for decimals in [first, first.saturating_add(1).min(MAX_DECIMALS)] {
-            let shown = display_units::length_number_in(mm, &style.units, decimals, style.number);
+            let shown = display_units::length_number(mm, &style.units, decimals);
             if nonzero(&shown) {
                 return Ok(shown);
             }
@@ -2286,9 +2283,9 @@ fn length(mm: f64, style: &TextStyle) -> Result<String> {
 /// its lengths take (ISO 129-1 writes angles in degrees).
 const ANGLE_DECIMALS: u8 = 2;
 
-/// An angle in radians, in degrees as the callout shows it in the number format `number`.
-fn degrees(radians: f64, number: NumberFormat) -> Result<String> {
-    let f = NumberFormat { trailing_zeros: false, ..number };
+/// An angle in radians, in degrees as the callout shows it.
+fn degrees(radians: f64) -> Result<String> {
+    let f = NumberFormat { trailing_zeros: false, ..NumberFormat::default() };
     let text = display_units::format_number(radians.to_degrees(), ANGLE_DECIMALS, &f)?.text;
     // Trailing zeros dropped leave a whole number's point behind (`90.`).
     Ok(text.trim_end_matches('.').to_string())
@@ -2314,7 +2311,7 @@ mod tests {
     use cad_geom::det::DetMath;
 
     fn style(units: &str, decimals: u8, language: &str) -> TextStyle {
-        TextStyle { units: units.into(), decimals, language: language.into(), count: CountPlace::Before, number: NumberFormat::default() }
+        TextStyle { units: units.into(), decimals, language: language.into(), count: CountPlace::Before }
     }
 
     fn callout(count: usize, extent: Extent, form: Form) -> HoleCallout {
@@ -2417,7 +2414,7 @@ mod tests {
         assert_eq!(text(&cs(82.5), &style("mm", 0, "en")).unwrap(), ["Ø7 THRU", "⌵ Ø12 × 82.5°"]);
         assert_eq!(ANGLE_DECIMALS, crate::drafting_profile::DraftingProfile::default().angle_decimals);
         // 90° made from radians and back is not exactly 90.
-        assert_eq!(degrees(std::f64::consts::FRAC_PI_2, NumberFormat::default()).unwrap(), "90");
+        assert_eq!(degrees(std::f64::consts::FRAC_PI_2).unwrap(), "90");
         let mut tiny = callout(1, Extent::Blind { depth: 0.2 }, Form::Simple);
         tiny.diameter = 0.05;
         assert_eq!(text(&tiny, &style("mm", 0, "en")).unwrap(), ["Ø0.05 ↧ 0.2"]);
@@ -2432,29 +2429,6 @@ mod tests {
         let dimension = super::super::dimension::reading_label(super::super::dimension::LabelKind::Diameter, 6.6, "mm", 2);
         assert_eq!(text(&c, &style("mm", 2, "de-DE")).unwrap(), [format!("{dimension} DURCH")]);
         assert_eq!(dimension, "Ø6.60");
-    }
-
-    /// Every number of a callout has the drawing's decimal mark, an angle and a length too small for its
-    /// decimals too; the thread's designation is a name and keeps its own.
-    #[test]
-    fn a_comma_profile_writes_a_callouts_numbers_with_a_comma() {
-        let number = NumberFormat { marker: display_units::DecimalMarker::Comma, ..NumberFormat::default() };
-        let comma = |decimals: u8| TextStyle { number, ..style("mm", decimals, "en") };
-        let cb = callout(2, Extent::Blind { depth: 4.5 }, Form::Counterbore { diameter: 11.0, depth: 6.8 });
-        assert_eq!(text(&cb, &comma(2)).unwrap(), ["2× Ø6,60 ↧ 4,50", "⌴ Ø11,00 ↧ 6,80"]);
-        let cs = callout(1, Extent::Through, Form::Countersink { diameter: 12.0, angle: 82.5f64.to_radians() });
-        assert_eq!(text(&cs, &comma(0)).unwrap(), ["Ø7 THRU", "⌵ Ø12 × 82,5°"]);
-        let whole = callout(1, Extent::Through, Form::Countersink { diameter: 12.0, angle: 90f64.to_radians() });
-        assert_eq!(text(&whole, &comma(0)).unwrap(), ["Ø7 THRU", "⌵ Ø12 × 90°"]);
-        let mut tiny = callout(1, Extent::Blind { depth: 0.2 }, Form::Simple);
-        tiny.diameter = 0.05;
-        assert_eq!(text(&tiny, &comma(0)).unwrap(), ["Ø0,05 ↧ 0,2"]);
-        let mut tapped = callout(1, Extent::Blind { depth: 12.5 }, Form::Simple);
-        tapped.thread = Some("M8x0.75".into());
-        assert_eq!(text(&tapped, &comma(1)).unwrap(), ["M8x0.75 ↧ 12,5"]);
-        // A profile that drops a dimension's trailing zeros keeps a callout's, as it always read.
-        let short = TextStyle { number: NumberFormat { trailing_zeros: false, ..NumberFormat::default() }, ..style("mm", 2, "en") };
-        assert_eq!(text(&callout(1, Extent::Through, Form::Simple), &short).unwrap(), ["Ø6.60 THRU"]);
     }
 
     #[test]

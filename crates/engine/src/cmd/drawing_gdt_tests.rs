@@ -652,34 +652,6 @@ fn the_sheet_writes_a_frames_tolerance_in_the_drawings_units() {
     assert_ne!(drawn(0.127, "in"), drawn(0.127, "mm"), "not 0.127");
 }
 
-/// A frame on the sheet writes its tolerance with the decimal mark of the drawing's
-/// profile, as the dimensions beside it do. The record keeps the number it was given, a saved one opens the
-/// same, and a profile with a point draws what it drew.
-#[test]
-fn a_comma_profile_reaches_a_frames_tolerance() {
-    use solidcraft_geom::paper::{Item, ObjectKind};
-    let (mut s, view, top, _) = fixture();
-    run(&mut s, DATUM_ADD, json!({"view": view, "controls": edge(top), "at": [0, 30]}));
-    let frame = json!({"view": view, "controls": edge(top), "at": [10, 40], "characteristic": "parallelism", "tolerance_mm": 0.05, "datums": [{"letters": "A"}]});
-    run(&mut s, FRAME_ADD, frame);
-    let drawn = |s: &Session| -> Vec<Item> {
-        let d = s.drawing("test").unwrap().clone();
-        let built = crate::drawing_scene::build(s, &d, d.sheets[0].id).unwrap();
-        built.scene.groups.iter().find(|g| g.kind == ObjectKind::FeatureFrame).expect("the frame is drawn").items.clone()
-    };
-    let point = drawn(&s);
-    run(&mut s, "drawing.set", json!({"profile": "asme_y14_5"}));
-    assert_eq!(drawn(&s), point, "a point, as before");
-    run(&mut s, "drawing.set", json!({"profile": "iso_129_1"}));
-    let comma = drawn(&s);
-    // A comma is the point with a tail: one stroke more.
-    assert_eq!(comma.len(), point.len() + 1);
-    let d = s.drawing("test").unwrap().clone();
-    assert_eq!(d.feature_frames[0].zone.value_mm, 0.05);
-    let again = solidcraft_doc::drawing::Drawing::from_json(&d.to_json().unwrap()).unwrap();
-    assert_eq!(again.feature_frames, d.feature_frames);
-}
-
 /// A view copied to a sheet brings its feature control frames, as it brings its dimensions, each on
 /// the copy and a frame on a size on the copy's dimension. A datum feature isn't copied: its letter
 /// names one feature on the drawing, and the copied frames still name it.

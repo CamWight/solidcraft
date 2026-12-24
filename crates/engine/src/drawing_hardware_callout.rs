@@ -14,14 +14,13 @@ use std::sync::{Arc, Weak};
 use crate::Session;
 
 /// How a callout's numbers and words are written: in the drawing's fixed unit (else the design's), as a
-/// hole callout's are, with its number format and its language.
+/// hole callout's are, and its language.
 pub(crate) fn style(s: &Session, d: &Drawing) -> TextStyle {
     let units = match &d.units {
         Units::Fixed { unit } => unit.clone(),
         _ => expr::length_unit_or_mm(&s.doc.units).to_string(),
     };
-    let number = d.dimension_number_format(&units);
-    TextStyle { units, decimals: DEFAULT_DECIMALS, language: d.language.clone(), count: Default::default(), number }
+    TextStyle { units, decimals: DEFAULT_DECIMALS, language: d.language.clone(), count: Default::default() }
 }
 
 /// What `note` says now when it reads a hardware hole that is still there, in the drawing's fixed unit

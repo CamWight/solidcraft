@@ -1,7 +1,7 @@
 //! Hole callouts (W29a, #7605): what a drawing's callout of one hole says, worked out from the
 //! model's Hole feature ([`solidcraft_doc::drawing::hole_callout`]). Read-only: nothing is saved
 //! and nothing is placed on a sheet. It works with a drawing open or with none; with one open,
-//! the drawing's fixed unit and its content language are the defaults, and its profile writes the numbers.
+//! the drawing's fixed unit and its content language are the defaults.
 
 use serde_json::Value;
 use solidcraft_doc::drawing::Units;
@@ -47,9 +47,7 @@ fn callout(s: &mut Session, p: &Value) -> Result<Value> {
         (None, _) => expr::length_unit_or_mm(&s.doc.units).to_string(),
     };
     let language = request.language.or_else(|| drawing.map(|d| d.language.clone())).unwrap_or_else(|| "en".to_string());
-    let number = drawing.map(|d| d.dimension_number_format(&units)).unwrap_or_default();
-    let decimals = request.decimals.map_or(DEFAULT_DECIMALS, |d| d.0);
-    let style = TextStyle { units, decimals, language, count: request.count.into(), number };
+    let style = TextStyle { units, decimals: request.decimals.map_or(DEFAULT_DECIMALS, |d| d.0), language, count: request.count.into() };
     style.validate().map_err(|e| bad(CMD, e.to_string()))?;
     let hole = HoleRef { feature: request.feature.0, point: request.point };
     let resolution = hole_callout::resolve(&s.doc, &s.model, &hole).map_err(|e| bad(CMD, e.to_string()))?;

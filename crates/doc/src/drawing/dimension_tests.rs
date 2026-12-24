@@ -948,69 +948,6 @@ fn a_profile_formats_half_way_dimensions_on_their_decimal_digits() {
     assert_eq!(label(LabelKind::Angle, 22.5_f64.to_radians(), 2), "22,50°");
 }
 
-/// The linear dimension of [`measured`] at 62.5 mm in a drawing with the built-in profile `profile`, with
-/// `tolerance` and a text of its own: what it says, and the tolerance as the sheet stacks it.
-fn read_in_profile(profile: &str, tolerance: Option<DimensionTolerance>, own_text: Option<&str>) -> (String, Option<ResolvedTolerance>) {
-    let (mut d, [linear, ..]) = measured();
-    d.drafting_profile = crate::drafting_profile::DraftingProfile::library().into_iter().find(|p| p.id == profile);
-    assert!(d.drafting_profile.is_some(), "no built-in profile {profile}");
-    let at = d.dimension_index(linear).unwrap();
-    let record = Arc::make_mut(&mut d.dimensions[at]);
-    (record.tolerance, record.override_text) = (tolerance, own_text.map(String::from));
-    let found = Found::new(Measured { value: 62.5, foreshortened: false }, Vec::new(), true);
-    let read = shown(&d.dimensions[at], Status::Ok, Some(found), "mm", d.length_format, d.dimension_number_format("mm"));
-    (read.text.unwrap(), read.tolerance)
-}
-
-#[test]
-fn a_comma_profile_writes_a_dimensions_value_with_a_comma() {
-    assert_eq!(read_in_profile("iso_129_1", None, None), ("62,50".into(), None));
-}
-
-/// The tolerance has the decimal mark of the value beside it.
-#[test]
-fn a_comma_profile_writes_a_symmetric_tolerance_with_a_comma() {
-    let same = DimensionTolerance::PlusMinus { plus: 0.05, minus: 0.05 };
-    assert_eq!(read_in_profile("iso_129_1", Some(same), None), ("62,50 ±0,05".into(), Some(ResolvedTolerance::Inline("±0,05".into()))));
-}
-
-#[test]
-fn a_comma_profile_writes_unequal_deviations_with_a_comma() {
-    let unequal = DimensionTolerance::PlusMinus { plus: 0.1, minus: 0.05 };
-    let stacked = ResolvedTolerance::Stacked { before: "62,50".into(), upper: "+0,10".into(), lower: "−0,05".into(), after: String::new() };
-    assert_eq!(read_in_profile("iso_129_1", Some(unequal), None), ("62,50 +0,10/−0,05".into(), Some(stacked)));
-}
-
-#[test]
-fn a_comma_profile_writes_limits_with_a_comma() {
-    let limits = DimensionTolerance::Limits { upper: 62.6, lower: 62.45 };
-    let stacked = ResolvedTolerance::Limits { before: String::new(), upper: "62,60".into(), lower: "62,45".into(), after: String::new() };
-    assert_eq!(read_in_profile("iso_129_1", Some(limits), None), ("62,60/62,45".into(), Some(stacked)));
-}
-
-/// Words a user typed around the value, or in its place, stay as they typed them.
-#[test]
-fn a_comma_profile_leaves_a_dimensions_typed_text_alone() {
-    let same = || Some(DimensionTolerance::PlusMinus { plus: 0.05, minus: 0.05 });
-    assert_eq!(read_in_profile("iso_129_1", same(), Some("1.5 mm lip, {value}")).0, "1.5 mm lip, 62,50 ±0,05");
-    assert_eq!(read_in_profile("iso_129_1", same(), Some("62.50 REF")), ("62.50 REF".into(), None));
-}
-
-/// The profiles with a decimal point write a tolerance as they did: one that drops a value's trailing zeros
-/// keeps a tolerance's, so both deviations and both limits show the decimals they are given to.
-#[test]
-fn a_point_profile_keeps_a_tolerances_zeros() {
-    let unequal = || Some(DimensionTolerance::PlusMinus { plus: 0.1, minus: 0.05 });
-    let limits = || Some(DimensionTolerance::Limits { upper: 62.6, lower: 62.4 });
-    let same = || Some(DimensionTolerance::PlusMinus { plus: 0.1, minus: 0.1 });
-    let said = |profile, tolerance| read_in_profile(profile, tolerance, None).0;
-    assert_eq!(said("iso_decimal_point", unequal()), "62.50 +0.10/−0.05");
-    assert_eq!(said("iso_decimal_point", limits()), "62.60/62.40");
-    assert_eq!(said("asme_y14_5", unequal()), "62.5 +0.10/−0.05");
-    assert_eq!(said("asme_y14_5", same()), "62.5 ±0.10");
-    assert_eq!(said("asme_y14_5", limits()), "62.60/62.40");
-}
-
 /// Fractional inches change a length only where the unit is the inch. The decimal format, and
 /// every other unit and an angle under the fractional one, read exactly as `reading_label` does.
 #[test]
