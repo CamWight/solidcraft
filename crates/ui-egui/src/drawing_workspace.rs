@@ -2875,8 +2875,8 @@ mod tests {
         assert_eq!(marks(&h), None, "undone in one step");
         h.app.run("edit.redo", json!({})).unwrap();
         h.frames(2);
-        // In a window that shows the whole panel, and in one where it scrolls.
-        for height in [1600, 1000] {
+        // First in the window the panel was last scrolled in, then in one that shows the whole panel.
+        for height in [1000, 1600, 1000] {
             h.call("ui.resize", json!({"width": 1600, "height": height}));
             h.frames(4);
             edit(&mut h.app, view, egui::pos2(400.0, 300.0));
