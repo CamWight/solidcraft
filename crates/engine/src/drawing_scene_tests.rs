@@ -7415,6 +7415,31 @@ fn excluding_a_shafts_rim_drops_its_centre_line_only() {
     assert_eq!(automatic_lines(&settled(&mut s, sheet).scene, front).len(), 2);
 }
 
+/// Included without a reference, every mark and line the view hides shows again in one undo step; a
+/// null reference is refused, not read as all of them.
+#[test]
+fn including_without_a_reference_shows_everything_the_view_hides() {
+    let mut s = shaft();
+    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 60, "base": [0, 0, 40], "axis": "X", "body_name": "Pin", "operation": "new"}));
+    let (mut s, sheet, [front, _]) = front_and_top_of(s);
+    let view = ids::encode(front);
+    run(&mut s, "drawing.auto_center_mark.set", json!({"view": view, "enabled": true}));
+    for ends_on in [[0.0, 7.0710678118654755, 7.0710678118654755], [0.0, 3.5355339059327378, 43.53553390593274]] {
+        run(&mut s, "drawing.auto_center_mark.exclude", json!({"view": view, "edge": ends_on}));
+    }
+    assert!(automatic_lines(&settled(&mut s, sheet).scene, front).is_empty(), "both lines are hidden");
+    assert!(s.execute("drawing.auto_center_mark.include", &json!({"view": view, "reference": null})).is_err());
+
+    let steps = s.undo.len();
+    let answer = run(&mut s, "drawing.auto_center_mark.include", json!({"view": view}));
+    assert_eq!((&answer["changed"], &answer["exclusions"]), (&json!(true), &json!([])), "{answer}");
+    assert_eq!(s.undo.len(), steps + 1, "one undo step for both");
+    assert_eq!(automatic_lines(&settled(&mut s, sheet).scene, front).len(), 2);
+
+    run(&mut s, "edit.undo", json!({}));
+    assert!(automatic_lines(&settled(&mut s, sheet).scene, front).is_empty(), "undone together");
+}
+
 /// A turned view turns the centre line with its shaft: it stays on the axis as the view draws it.
 #[test]
 fn a_turned_view_keeps_its_centre_line_on_the_axis() {

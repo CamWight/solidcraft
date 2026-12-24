@@ -1347,6 +1347,13 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                         .with(json!({"view": encode(*view), "path": shown.path, "body": shown.body})),
                 );
             }
+            // Centre marks and lines hidden by a click and Delete all show again, in one undo step.
+            if drawing.view(*one).and_then(|view| view.centre_marks.as_ref()).is_some_and(|rule| !rule.exclude.is_empty()) {
+                let mut item = cmd(app, "drawing.auto_center_mark.include", tr!(app, "ui.drawing_centre_mark_tool.show_hidden"))
+                    .with(json!({"view": encode(*one)}));
+                item.icon = "eye".into();
+                v.push(item);
+            }
             for (copy, id, label) in [(false, MOVE_TO_SHEET, "Move View to Sheet"), (true, COPY_TO_SHEET, "Copy View to Sheet")] {
                 let mut flyout = cmd(app, id, label);
                 flyout.children = to_sheet_rows(app, *one, copy);

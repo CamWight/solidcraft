@@ -11928,6 +11928,37 @@ fn a_click_picks_an_automatic_centre_mark_and_delete_hides_it() {
     assert_eq!(crate::drawing_workspace::selected_objects(&h.app), vec![top], "away from its marks, the view");
 }
 
+/// A view that hides an automatic centre mark offers Show Hidden Center Marks in its menu, which
+/// shows it again in one undo step (#38701). A view that hides none has no such row.
+#[test]
+fn a_views_menu_shows_its_hidden_centre_marks_again() {
+    const SHOW: &str = "Show Hidden Center Marks";
+    let (mut h, top, c) = flat_plate_with_through_holes();
+    let view = solidcraft_engine::doc::ids::encode(top);
+    h.app.run("drawing.auto_center_mark.set", json!({"view": view, "enabled": true})).unwrap();
+    settle(&mut h);
+    let hidden = |h: &Harness| {
+        let rule = h.app.session.drawing("drawing.inspect").unwrap().view(top).unwrap().centre_marks.clone();
+        rule.expect("the view's marks stay on").exclude.len()
+    };
+    select_drawing_objects(&mut h, &[top]);
+    right_click_paper(&mut h);
+    let rows = menu_labels(&h);
+    assert!(rows.iter().any(|row| row == "Edit View") && !rows.iter().any(|row| row == SHOW), "nothing is hidden: {rows:?}");
+
+    h.app.run("drawing.auto_center_mark.hide", json!({"view": view, "at": [c.x + 2.5, c.y]})).unwrap();
+    settle(&mut h);
+    assert_eq!(hidden(&h), 1);
+    let undo = h.app.session.undo.len();
+    select_drawing_objects(&mut h, &[top]);
+    right_click_paper(&mut h);
+    crate::context_menu::pick(&mut h.app, SHOW).unwrap();
+    h.frames(2);
+    assert_eq!((hidden(&h), h.app.session.undo.len()), (0, undo + 1), "shown again in one undo step");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(hidden(&h), 1, "and undone in one");
+}
+
 /// Ideal width is the paper width at 100 % true size, at least one pixel. Above 100 % it stays
 /// there; below 100 % it thins with the zoom, down to one pixel. Real width follows the zoom.
 /// 1 mm stays twice 0.5 mm once both are above the pixel floor.

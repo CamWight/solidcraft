@@ -111,7 +111,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .contract(&INCLUDE_CONTRACT)
         .output(output_schema_for::<RuleResult>)
-        .params("view: id or unambiguous saved Browser name, printed label text, or structural label (trimmed, case-sensitive; ids take priority); reference: saved exclusion as returned by inspect, even when lost; allowed on a view that draws another configuration or position, to clean up a saved rule. One undo step."),
+        .params("view: id or unambiguous saved Browser name, printed label text, or structural label (trimmed, case-sensitive; ids take priority); reference?: saved exclusion as returned by inspect, even when lost; left out, every exclusion of the view, so all its hidden marks and lines show again; allowed on a view that draws another configuration or position, to clean up a saved rule. One undo step."),
 ];
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -299,14 +299,21 @@ fn exclude(s: &mut Session, p: &Value) -> Result<Value> {
 fn include(s: &mut Session, p: &Value) -> Result<Value> {
     let request: IncludeParams = crate::schema::read(INCLUDE, p)?;
     let id = request.view.resolve(s, INCLUDE)?;
-    let reference: ModelEdge = serde_json::from_value(request.reference).map_err(|e| bad(INCLUDE, e.to_string()))?;
+    let reference: Option<ModelEdge> = request.reference.map(serde_json::from_value).transpose().map_err(|e| bad(INCLUDE, e.to_string()))?;
     let changed = s.edit_drawing(INCLUDE, |d| {
         let i = d.view_index(id).ok_or_else(|| bad(INCLUDE, "the drawing has no such view"))?;
         let view = d.views.get_mut(i).map(Arc::make_mut).ok_or_else(|| bad(INCLUDE, "the view no longer exists"))?;
         let rule = view.centre_marks.as_mut().ok_or_else(|| bad(INCLUDE, "automatic centre marks are disabled on this view"))?;
-        let Some(index) = rule.exclude.iter().position(|item| *item == reference) else { return Ok(false) };
-        rule.exclude.remove(index);
-        Ok(true)
+        let before = rule.exclude.len();
+        match &reference {
+            Some(reference) => {
+                if let Some(index) = rule.exclude.iter().position(|item| item == reference) {
+                    rule.exclude.remove(index);
+                }
+            }
+            None => rule.exclude.clear(),
+        }
+        Ok(rule.exclude.len() != before)
     })?;
     answer(s, INCLUDE, id, changed)
 }
