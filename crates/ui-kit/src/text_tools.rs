@@ -138,7 +138,7 @@ pub fn tool_box<A, B>(ui: &mut Ui, tools: impl FnOnce(&mut Ui) -> A, content: im
         ui.set_min_width(ui.available_width().max(0.0));
         ui.spacing_mut().item_spacing.y = 0.0;
         let above = egui::CornerRadius { nw: t.radius_lg, ne: t.radius_lg, sw: 0, se: 0 };
-        let strip = egui::Frame::NONE.fill(t.hover).corner_radius(above).inner_margin(t.space_4);
+        let strip = egui::Frame::NONE.fill(t.hover.gamma_multiply(0.5)).corner_radius(above).inner_margin(t.space_4);
         let tools = strip
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width().max(0.0));
@@ -167,10 +167,11 @@ pub fn tool_box<A, B>(ui: &mut Ui, tools: impl FnOnce(&mut Ui) -> A, content: im
     .inner
 }
 
-/// A darker bed under a picture as wide as its column. Tokens: input fill, radius_lg, space_14.
+/// A bed under a picture as wide as its column, with a fine line round it: in a light theme it is as white as paper.
+/// Tokens: input fill, border, radius_lg, space_14.
 pub fn picture_bed<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let t = Tokens::get();
-    let frame = egui::Frame::NONE.fill(t.input_fill()).corner_radius(t.radius_lg).inner_margin(t.space_14);
+    let frame = egui::Frame::NONE.fill(t.input_fill()).stroke(t.container_border(t.border)).corner_radius(t.radius_lg).inner_margin(t.space_14);
     crate::Container::show_backing(ui, frame, |ui| {
         ui.set_min_width(ui.available_width().max(0.0));
         add(ui)
