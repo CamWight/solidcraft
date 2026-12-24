@@ -846,7 +846,7 @@ impl Draft {
         let [width, height, across, up] = [layout.now.size_mm.x, layout.now.size_mm.y, layout.room.x, layout.room.y].map(mm);
         let mut chosen = usize::from(layout.every);
         ui.horizontal(|ui| {
-            ui_kit::row_label(ui, tr!("ui.drawing_title_layout.use_on"), "drawing_title_layout_use_on", false);
+            ui_kit::named_label(ui, tr!("ui.drawing_title_layout.use_on"), "drawing_title_layout_use_on", false);
             let labels = [tr!("ui.drawing_title_layout.this_sheet"), tr!("ui.drawing_title_layout.every_sheet")];
             let targets = ["drawing:title_layout:this_sheet", "drawing:title_layout:every_sheet"];
             let segments = ui_kit::Segments { targets: &targets, intrinsic: true, compact: true, ..Default::default() };
@@ -1199,7 +1199,7 @@ impl Layout {
             }
         }
         let Some((name, mut text)) = self.naming.take() else {
-            let heading = ui_kit::row_label(ui, &self.called(cell), "drawing_title_layout_cell", true).interact(Sense::click());
+            let heading = ui_kit::named_label(ui, &self.called(cell), "drawing_title_layout_cell", true).interact(Sense::click());
             crate::scenario::publish_target("drawing:title_layout:label", heading.rect);
             if cell.label.is_some() {
                 let heading = heading.on_hover_cursor(CursorIcon::Text);

@@ -1225,7 +1225,7 @@ fn heading(ui: &mut egui::Ui, draft: &mut Draft) -> bool {
             }
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui_kit::row_label(ui, &cell.label, "drawing_title_block_cell", true);
+            ui_kit::named_label(ui, &cell.label, "drawing_title_block_cell", true);
             ui.add_space(solidcraft_theme::Tokens::get().space_4);
             // With text typed over it, its value comes from nowhere.
             if !cell.overridden() {

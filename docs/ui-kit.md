@@ -734,7 +734,7 @@ state, `list_frame` the border for virtualised library rows, and `tool_row_frame
 row of small tools (`border`, `space_4`). A text box with its tools is one `tool_box`: `text_tool`
 squares and `quiet_button` words with no border, `text_color_tool` for the text's colour, and
 `ValueCombo::flat` with a `mark` before its number, on a strip over the box, which draws no frame of
-its own there. Before a control in a row stand `row_label`, strong for the name of what is picked, and the
+its own there. Before a control in a row stand `named_label`, strong for the name of what is picked, and the
 quieter `quiet_label`. `arrow_pair` is an up and a down arrow in one frame, `picture_bed` the darker bed under a
 picture, and `width_kept` with `kept_width` tell, before a group is drawn, whether it fits beside another.
 Report viewports publish

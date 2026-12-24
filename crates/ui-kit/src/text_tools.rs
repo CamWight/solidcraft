@@ -90,7 +90,7 @@ pub fn quiet_label(ui: &mut Ui, text: &str, key: &str) -> Response {
 /// The word that names what a row's controls are for, as `quiet_label` stands in it: in the text's own ink, and
 /// `strong` for the name of what is picked. `text` is already in the user's language. Tokens: font_label/button,
 /// form_ink, control_height.
-pub fn row_label(ui: &mut Ui, text: &str, key: &str, strong: bool) -> Response {
+pub fn named_label(ui: &mut Ui, text: &str, key: &str, strong: bool) -> Response {
     let t = Tokens::get();
     let font = if strong { crate::type_face::semibold(t.font_button) } else { egui::FontId::proportional(t.font_label) };
     row_words(ui, text, key, font, t.form_ink)
