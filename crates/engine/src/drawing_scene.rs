@@ -162,39 +162,17 @@ pub(crate) fn excludable_automatic_marks(s: &Session, view: u64) -> Result<Vec<V
 /// command or a click far zoomed out may ask for.
 pub const MAX_AUTO_MARK_BAND_MM: f64 = 50.0;
 
-/// One automatic mark or centre line of a view on its sheet ([`automatic_mark_at`]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct AutoMarkHit {
-    pub view: u64,
-    /// The rims whose exclusion hides it.
-    pub sources: Vec<solidcraft_doc::drawing::dimension::ModelEdge>,
-    /// Its strokes, in paper millimetres from the sheet's lower-left corner, to mark it picked.
-    pub strokes: Vec<Item>,
-}
-
 /// The automatic mark or centre line of view `view` drawn nearest `point_mm` on its sheet, within
-/// `band_mm` ([`nearest_stroke`]): of the view as the sheet last drew it, so none while it is out of
-/// date or failed. A bolt circle, which goes when its holes' marks are hidden, is never one.
-/// Reads the view's marks again from the model, as the sheet draws them; one click's work.
-pub fn automatic_mark_at(s: &mut Session, view: u64, point_mm: Vec2, band_mm: f64) -> Result<Option<AutoMarkHit>> {
-    if !point_mm.is_finite() || !band_mm.is_finite() || band_mm < 0.0 {
+/// `band_mm` ([`auto_mark_hit`]): of the view as the sheet last drew it, so none while it is out of
+/// date or failed.
+pub(crate) fn automatic_mark_at(s: &mut Session, view: u64, point_mm: Vec2, band_mm: f64) -> Result<Option<AutoMarkState>> {
+    let Some(sheet) = s.drawing(CMD)?.view(view).map(|record| record.sheet) else { return Ok(None) };
+    let answer = extract(s, sheet)?;
+    if answer.stale.contains(&view) {
         return Ok(None);
     }
-    let Some((centre, drawn)) = automatic_drawn(s, view)? else { return Ok(None) };
-    let mut nearest: Option<(f64, marks::AutoDrawn)> = None;
-    for one in drawn.into_iter().filter(|one| !one.sources.is_empty()) {
-        let Some(group) = &one.mark.group else { continue };
-        // `<=`: of two as near, the one drawn later, as the sheet paints them.
-        if let Some((_, distance)) = nearest_stroke(&group.items, point_mm - centre, band_mm)
-            && nearest.as_ref().is_none_or(|(best, _)| distance <= *best)
-        {
-            nearest = Some((distance, one));
-        }
-    }
-    Ok(nearest.and_then(|(_, one)| {
-        let strokes = moved(one.mark.group.as_ref()?, centre).items;
-        Some(AutoMarkHit { view, sources: one.sources, strokes })
-    }))
+    let marks: Vec<_> = answer.auto_marks.iter().filter(|mark| mark.view == view).cloned().collect();
+    Ok(auto_mark_hit(&marks, point_mm, band_mm).and_then(|at| marks.get(at)).cloned())
 }
 
 /// View `view`'s automatic marks, lines and bolt circles as its sheet last drew them, centred on the
@@ -355,6 +333,39 @@ pub struct AnnotationFailure {
     pub reason: String,
 }
 
+/// One automatic centre mark or centre line drawn on the sheet (#34859): the rim that names it to
+/// `drawing.auto_center_mark.exclude` and `include`, and its strokes on paper, for picking it and
+/// showing it picked. A bolt circle or a hole grid's line has none: it goes once all its holes'
+/// marks are hidden.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoMarkState {
+    pub view: u64,
+    /// Whether it is a centre line along a round feature's axis, not a mark across a circle.
+    pub line: bool,
+    pub reference: solidcraft_doc::drawing::dimension::ModelEdge,
+    pub bounds_mm: Aabb2,
+    /// Its strokes on the sheet, as drawn after their gaps were cut.
+    pub items: Vec<Item>,
+}
+
+/// The automatic centre mark or centre line of `marks` whose stroke is nearest `point_mm`, within
+/// `band_mm`, by its index: of two as near, the one drawn later. A point that isn't a finite number
+/// is near nothing.
+pub fn auto_mark_hit(marks: &[AutoMarkState], point_mm: Vec2, band_mm: f64) -> Option<usize> {
+    if !point_mm.is_finite() || !band_mm.is_finite() || band_mm < 0.0 {
+        return None;
+    }
+    let mut found: Option<(usize, f64)> = None;
+    for (at, mark) in marks.iter().enumerate().filter(|(_, mark)| mark.bounds_mm.inflated(band_mm).contains(point_mm)) {
+        if let Some((_, distance)) = nearest_stroke(&mark.items, point_mm, band_mm)
+            && found.is_none_or(|(_, nearest)| distance <= nearest)
+        {
+            found = Some((at, distance));
+        }
+    }
+    found.map(|(at, _)| at)
+}
+
 /// One table on the sheet: drawn, or why not.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableState {
@@ -510,6 +521,8 @@ pub struct SheetScene {
     pub notes: Vec<NoteState>,
     /// Centre annotations omitted and why.
     pub annotation_failures: Vec<AnnotationFailure>,
+    /// Each automatic centre mark and centre line drawn, in paint order.
+    pub auto_marks: Vec<AutoMarkState>,
     /// Each manual centre mark and centre line drawn, with its ends.
     pub centres: Vec<CentreState>,
     /// The middle of each centre mark drawn, manual and automatic, on the sheet in millimetres.
@@ -584,6 +597,8 @@ pub struct SheetView {
     pub waiting_for_fonts: bool,
     /// Centre annotations omitted and why, as last shown.
     pub annotation_failures: Vec<AnnotationFailure>,
+    /// Each automatic centre mark and centre line drawn, as last shown.
+    pub auto_marks: Arc<[AutoMarkState]>,
     /// Each manual centre mark and centre line drawn, with its ends, as last shown.
     pub centres: Vec<CentreState>,
     /// The middle of each centre mark drawn, manual and automatic, as last shown.
@@ -1643,6 +1658,7 @@ fn built_sheet(
     let tags = std::mem::take(&mut assembly.tags);
     let annotation_failures = std::mem::take(&mut assembly.annotation_failures);
     let cuts = assembly.take_cuts();
+    let auto_marks = std::mem::take(&mut assembly.auto_marks);
     let centres = std::mem::take(&mut assembly.centres);
     let mark_middles = std::mem::take(&mut assembly.mark_middles);
     let (scene, views, objects, dimensions, notes, balloons) = assembly.finish()?;
@@ -1678,6 +1694,7 @@ fn built_sheet(
         tables,
         tags,
         annotation_failures,
+        auto_marks,
         centres,
         mark_middles,
         out_of_date,
@@ -1802,6 +1819,7 @@ pub fn as_shown(s: &mut Session, d: &Drawing, sheet: u64) -> Result<SheetScene> 
         tables,
         tags: shown.tags,
         annotation_failures: shown.annotation_failures,
+        auto_marks: shown.auto_marks.to_vec(),
         centres: shown.centres,
         mark_middles: shown.mark_middles,
         out_of_date,
@@ -3460,6 +3478,7 @@ struct Assembly {
     dimensions: Vec<DimensionState>,
     notes: Vec<NoteState>,
     annotation_failures: Vec<AnnotationFailure>,
+    auto_marks: Vec<AutoMarkState>,
     /// Each manual centre mark, centre line and pitch circle that joined, with its ends or rays.
     centres: Vec<CentreState>,
     /// The middle of each centre mark that joined.
@@ -3690,6 +3709,10 @@ impl Assembly {
                 Ok(bounds_mm) => {
                     if mark.object != mark.view {
                         self.objects.extend(SheetObject::on_paper(mark.object, mark.kind, bounds_mm, None).map(banded(DrawnFor::View)));
+                    } else if let Some((reference, line)) = mark.rim
+                        && !bounds_mm.is_empty()
+                    {
+                        self.auto_marks.push(AutoMarkState { view: mark.view, line, reference, bounds_mm, items: group.items });
                     }
                     self.centres.extend(ends);
                     self.mark_middles.extend(middle);
@@ -4049,6 +4072,7 @@ fn assemble<D: Borrow<Drawn>>(
         sketches,
         fills,
         annotation_failures: Vec::new(),
+        auto_marks: Vec::new(),
         centres: Vec::new(),
         mark_middles: Vec::new(),
         gap_obstacles: Default::default(),
@@ -5416,6 +5440,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
         fills,
         annotation_failures,
         cuts,
+        auto_marks,
         centres,
         mark_middles,
         generation,
@@ -5452,6 +5477,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
                 answer.fills,
                 answer.annotation_failures,
                 answer.cuts,
+                answer.auto_marks,
                 answer.centres,
                 answer.mark_middles,
                 answer.generation,
@@ -5491,6 +5517,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
             let tags = std::mem::take(&mut assembly.tags);
             let annotation_failures = std::mem::take(&mut assembly.annotation_failures);
             let cuts = assembly.take_cuts();
+            let auto_marks = std::mem::take(&mut assembly.auto_marks);
             let centres = std::mem::take(&mut assembly.centres);
             let mark_middles = std::mem::take(&mut assembly.mark_middles);
             let (scene, views, objects, dimensions, notes, balloons) = assembly.finish()?;
@@ -5508,6 +5535,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
                 fills,
                 annotation_failures,
                 cuts.into(),
+                auto_marks.into(),
                 centres,
                 mark_middles,
                 generation,
@@ -5531,6 +5559,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
         tags,
         waiting_for_fonts,
         annotation_failures,
+        auto_marks,
         centres,
         mark_middles,
         sketches,
