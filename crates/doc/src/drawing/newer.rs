@@ -207,7 +207,7 @@ impl NewerDrawing {
         })?;
         plan.read(value, "sketches", "sketch", super::MAX_SHEET_SKETCHES, |sketch: SheetSketch| {
             let (Owner::Sheet(owner) | Owner::View(owner)) = sketch.owner;
-            [Some(owner), None]
+            [Some(owner), sketch.cuts]
         })?;
         plan.read(value, "fills", "fill", super::MAX_SKETCH_FILLS, |fill: SketchFill| {
             let pattern = match fill.paint {

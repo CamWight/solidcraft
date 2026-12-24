@@ -1943,6 +1943,7 @@ fn sheet_records_do_not_redirect_the_shared_model_sketch_store() {
                 name: "Sheet sketch".into(),
                 sketch: sheet_sketch.clone(),
                 format: false,
+                cuts: None,
             }));
         }
         Ok(())
@@ -3473,6 +3474,7 @@ fn sheet_editor_same_numeric_id_in_two_drawings_and_model_never_retargets_geomet
             name: "Same id".into(),
             sketch: Sketch::new(),
             format: false,
+            cuts: None,
         }));
         Ok(())
     })
@@ -3896,7 +3898,14 @@ fn a_sheet_drag_never_touches_a_model_sketch_with_the_same_id() {
     run(&mut s, "drawing.create", json!({}));
     s.edit_drawing("test", |drawing| {
         let sketch = solidcraft_sketch::Sketch::new();
-        drawing.sketches.push(Arc::new(SheetSketch { id, owner: Owner::Sheet(drawing.sheets[0].id), name: "Same id".into(), sketch, format: false }));
+        drawing.sketches.push(Arc::new(SheetSketch {
+            id,
+            owner: Owner::Sheet(drawing.sheets[0].id),
+            name: "Same id".into(),
+            sketch,
+            format: false,
+            cuts: None,
+        }));
         Ok(())
     })
     .unwrap();
