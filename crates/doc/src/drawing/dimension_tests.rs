@@ -2754,7 +2754,12 @@ fn any_inspection_text_is_refused_or_read_back() {
     let of = ['A', '1', ' ', '%', '\n', '\t', '\0', '"', '\\', '検', '\u{202e}', '\u{1f600}', '\u{85}', '\u{3000}'];
     let (mut kept, mut turned_down) = (0, 0);
     for _ in 0..2_000 {
-        let text: String = (0..random(40)).map(|_| of[random(if random(2) == 0 { 4 } else { of.len() as u64 }) as usize]).collect();
+        let length = random(40);
+        let mut letter = |_| {
+            let from = if random(2) == 0 { 4 } else { of.len() as u64 };
+            of[random(from) as usize]
+        };
+        let text: String = (0..length).map(&mut letter).collect();
         let mut own = d.clone();
         Arc::make_mut(&mut own.dimensions[at]).inspection = Some(Inspection { label: Some(text.clone()), rate: None });
         let fits = text.chars().count() <= MAX_INSPECTION_CHARS && !text.trim().is_empty() && !text.contains(char::is_control);
