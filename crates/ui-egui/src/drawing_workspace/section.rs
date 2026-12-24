@@ -690,6 +690,29 @@ mod tests {
         assert!(rows(&mut h, front).iter().all(|row| !lines_up.contains(&row.label.as_str())), "a base view has none");
     }
 
+    /// The steps a line's menu offers (#36886): Add Step on a full or an offset line, sized on paper, off on
+    /// a line too short on the sheet to show one; Remove Step beside it once there is a step; neither on a half
+    /// line.
+    #[test]
+    fn the_menus_steps_fit_the_line() {
+        let line =
+            |kind, points: &[(f64, f64)]| CuttingLine::new(kind, points.iter().map(|p| Vec2::new(p.0, p.1)).collect(), ArrowSide::Left).unwrap();
+        // On a view at 1:2.
+        let rows = |line: &CuttingLine| step_rows(line, CutPress { view: 7, at: Vec2::new(60.0, 0.0), scale: 0.5 });
+        let long = line(SectionKind::Full, &[(0.0, 0.0), (120.0, 0.0)]);
+        let one = rows(&long);
+        let [("ui.drawing_section.add_step", _, Some(stepped))] = one.as_slice() else { panic!("one row, on: {one:?}") };
+        let points: Vec<[f64; 2]> = stepped.points().iter().map(|p| [p.x, p.y]).collect();
+        assert_eq!(points, [[0.0, 0.0], [50.0, 0.0], [50.0, -10.0], [70.0, -10.0], [70.0, 0.0], [120.0, 0.0]], "10 mm wide and 5 mm deep on paper");
+        let two = rows(stepped);
+        let [(_, _, Some(_)), ("ui.drawing_section.remove_step", _, Some(removed))] = two.as_slice() else { panic!("two rows, on: {two:?}") };
+        assert_eq!(*removed, long);
+        // 1 mm long on the sheet: no part of a step in it could be seen.
+        let short = rows(&line(SectionKind::Full, &[(0.0, 0.0), (2.0, 0.0)]));
+        assert!(matches!(short.as_slice(), [(_, _, None)]), "{short:?}");
+        assert!(rows(&line(SectionKind::Half, &[(0.0, 0.0), (60.0, 0.0), (60.0, -60.0)])).is_empty());
+    }
+
     /// The arrows look away from the clicked side in third angle and towards it in first, whichever
     /// way the line was drawn; Shift keeps the line along the nearer paper axis.
     #[test]
