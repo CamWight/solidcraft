@@ -664,6 +664,7 @@ impl Finder<'_> {
                 centre: false,
                 end_of_first: *end,
                 extreme: None,
+                extreme_along: None,
                 path: path.to_vec(),
             };
             Thing::Point(ModelPoint::Body(point))
