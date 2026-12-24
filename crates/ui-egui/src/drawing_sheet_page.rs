@@ -1699,6 +1699,8 @@ struct GroupMarks {
     roles: Vec<LineRole>,
     /// The colour a person gave the words each mark is part of, by index.
     own: Vec<Option<Rgb>>,
+    /// Whether those colours show among marks all in one ink too ([`Marks::in_own_colours`]).
+    own_in_one_ink: bool,
     /// Reused marks still take the same share of the sheet's point budget.
     points: usize,
 }
@@ -1710,11 +1712,12 @@ impl GroupMarks {
     }
 
     /// The colour of mark `index` of `colours`: its words' own, where a person gave them one, else by
-    /// its role. When all five are one ink (a highlight, a preview, a one-ink sheet) every mark is in it.
+    /// its role. When all five are one ink (a highlight, a preview, a one-ink sheet) every mark is in it, but
+    /// for words of [`Marks::in_own_colours`].
     fn ink_of(&self, index: usize, colours: [Color32; 5]) -> Color32 {
         let [base, hidden, centre, line, text] = colours;
         if let Some(Rgb([r, g, b])) = self.own.get(index).copied().flatten()
-            && colours.iter().any(|colour| *colour != base)
+            && (self.own_in_one_ink || colours.iter().any(|colour| *colour != base))
         {
             return shown_own(Color32::from_rgb(r, g, b), base);
         }
@@ -1825,6 +1828,13 @@ impl Marks {
     /// [`MAX_POINTS`]; a scene that can't be checked draws nothing and says why.
     pub(crate) fn of(scene: &Scene, generation: u64, tolerance: f64) -> Marks {
         Self::build(scene, generation, tolerance, true, None)
+    }
+
+    /// These marks with the colours a person gave words kept where the rest is painted in one ink: an editor's
+    /// picture, which shows what it edits.
+    pub(crate) fn in_own_colours(mut self) -> Marks {
+        self.groups.iter_mut().for_each(|group| group.own_in_one_ink = true);
+        self
     }
 
     fn for_sheet(scene: &Arc<Scene>, generation: u64, tolerance: f64, detail: bool, previous: Option<Self>) -> Self {
@@ -2955,7 +2965,16 @@ fn mark_group(
     // A detail view's callout on its parent is the one label group that strokes an outline.
     let callout = group.kind == ObjectKind::ViewLabel && group.items.iter().any(|item| matches!(item, Item::Stroke { .. }));
     if !detail && group.kind == ObjectKind::Fill {
-        return Ok(GroupMarks { owner: group.object, kind: group.kind, callout, marks, roles: Vec::new(), own: Vec::new(), points: 0 });
+        return Ok(GroupMarks {
+            owner: group.object,
+            kind: group.kind,
+            callout,
+            marks,
+            roles: Vec::new(),
+            own: Vec::new(),
+            own_in_one_ink: false,
+            points: 0,
+        });
     }
     for item in &group.items {
         match item {
@@ -3024,7 +3043,7 @@ fn mark_group(
         roles.resize(marks.len(), line_role(group.kind, item.into()));
         own.resize(marks.len(), item.ink());
     }
-    Ok(GroupMarks { owner: group.object, kind: group.kind, callout, marks, roles, own, points: before - *budget })
+    Ok(GroupMarks { owner: group.object, kind: group.kind, callout, marks, roles, own, own_in_one_ink: false, points: before - *budget })
 }
 
 fn bounds_of(points: &[Vec2]) -> Aabb2 {

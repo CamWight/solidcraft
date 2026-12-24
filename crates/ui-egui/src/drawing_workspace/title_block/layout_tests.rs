@@ -384,6 +384,16 @@ fn the_language_list_takes_its_keys() {
     assert_eq!(draft(&h).layout.picked, picked);
 }
 
+/// The languages stand right under the cells to add, in a window with room to spare too.
+#[test]
+fn the_languages_stand_under_the_cells_to_add() {
+    let _h = opened();
+    let at = |target: &str| -> Rect { rect_of(target).unwrap_or_else(|| panic!("no {target}")).into() };
+    let (tile, list) = (at("drawing:title_layout:new_cell"), at("drawing:title_layout:language"));
+    let gap = list.top() - tile.bottom();
+    assert!((0.0..=24.0).contains(&gap), "{gap} points between them");
+}
+
 /// A click on a cell of the sheet goes to it on the Layout tab too.
 #[test]
 fn a_cell_clicked_on_the_sheet_is_picked_on_the_layout_tab() {

@@ -8451,6 +8451,9 @@ fn coloured_words_show_in_their_own_colour() {
     assert!(dark[0].r() > dark[0].g(), "and red still looks red: {dark:?}");
     let yellow = Color32::from_rgb(255, 220, 0);
     assert_eq!(shown_own(yellow, light), yellow, "one that reads is itself");
+    let edited = Marks::of(&scene, 1, 0.01).in_own_colours();
+    let picture: Vec<Color32> = edited.groups[0].inked([ink; 5]).map(|(_, colour)| colour).collect();
+    assert_eq!(picture, [own, ink, Color32::BLACK], "the picture of a window that edits them, all else in one ink (#19012)");
     // Too small on screen to read, neither the words nor their lines are drawn.
     assert!(mark_groups(&scene, 0.01, false, None).unwrap().iter().all(|group| group.marks.is_empty()));
 }

@@ -202,6 +202,7 @@ fn a_field_goes_in_at_the_caret_whole() {
     for (source, name, keys) in FIELDS {
         for key in keys {
             assert!(solidcraft_engine::doc::drawing::fields::has_key(source, key), "{name}.{key}");
+            assert!(!field_label(source, key).starts_with("ui."), "{name}.{key} has no word");
         }
     }
 }

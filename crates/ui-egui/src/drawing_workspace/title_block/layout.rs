@@ -860,8 +860,9 @@ impl Draft {
     /// What is too long, in the drawing or in another language, and beside it the languages to look at the block in.
     fn languages(&mut self, ui: &mut egui::Ui, long: bool) {
         let locales = crate::i18n::LOCALES;
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.set_max_height(ui.spacing().interact_size.y.max(2.0 * ui.text_style_height(&egui::TextStyle::Body)));
+        // Two lines high from the start: a row centred in all the room left would stand off the cells above it.
+        let height = ui.spacing().interact_size.y.max(2.0 * ui.text_style_height(&egui::TextStyle::Body));
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let fits = self.layout.labels.done.too_long.is_empty();
             let fit = ui_kit::button(ui, tr!("ui.drawing_title_layout.fit_languages"), Button::Enabled(!fits));
             crate::scenario::publish_target("drawing:title_layout:fit_languages", fit.rect);

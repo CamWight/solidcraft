@@ -646,7 +646,7 @@ impl Draft {
                     self.asked = None;
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
-                let marks = Marks::of(&drawn.scene, 0, super::note::PREVIEW_TOLERANCE_MM);
+                let marks = Marks::of(&drawn.scene, 0, super::note::PREVIEW_TOLERANCE_MM).in_own_colours();
                 self.pixels.show(drawn.logos);
                 let letters = letters(&drawn.scene.groups);
                 self.picture = Some(Picture { marks, outline: drawn.outline, cells: drawn.cells, letters, notes: drawn.notes });
