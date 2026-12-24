@@ -32,12 +32,13 @@ use cad_geom::det::DetMath;
 
 mod centre_ends;
 mod detail_region;
+mod ink_job;
 pub(crate) mod text_snap;
 mod view_tools;
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
@@ -828,9 +829,6 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let wanted = (TOLERANCE_PX / (at.scale * ppp)).max(1e-5);
     let tolerance = 2f64.det_powi(wanted.det_log2().floor() as i32);
     let detail = canvas.width() >= 160.0;
-    if page.marks.as_ref().is_none_or(|m| m.generation != view.generation || m.tolerance != tolerance || m.detail != detail) {
-        page.marks = Some(Marks::for_sheet(&view.scene, view.generation, tolerance, detail, page.marks.take()));
-    }
     let max_side = ui.ctx().input(|i| i.max_texture_side);
     page.pictures.sync(ui.ctx(), &view.pictures, max_side);
     let painter = ui.painter().with_clip_rect(canvas.intersect(ui.clip_rect()));
@@ -848,8 +846,11 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let ideal = page.line_width == LineWidthDisplay::Ideal;
     let pen_scale = line_width_scale(page.line_width_scale);
     set_ideal_pen(ideal.then(|| true_size_now(app, ui.ctx()) * pen_scale));
+    let (page, gpu) = (&mut app.drawing_workspace.page, app.mesh_pictures.as_ref());
+    let key = InkKey::new(&painter, &at, colours, ppp as f32, None, &live, KeptAs::Meshes);
+    Marks::bring_to(&mut page.marks, &view.scene, view.generation, tolerance, detail, &painter, &at, &key, gpu);
     if let Some(marks) = &page.marks {
-        marks.paint_with(&painter, &at, visible, colours, ppp as f32, &page.pictures, &live, app.mesh_pictures.as_ref());
+        marks.paint_with(&painter, &at, visible, colours, ppp as f32, &page.pictures, &live, gpu);
     }
     crate::scenario::publish_rect("sheet:paper", sheet_rect);
     if app.drawing_workspace.page_view != 0 {
@@ -1423,8 +1424,12 @@ pub(crate) fn calibration_bar(app: &SolveApp, ui: &mut egui::Ui) {
 pub(crate) struct Marks {
     generation: u64,
     tolerance: f64,
+    /// The tolerance the zoom asks for now. It differs from [`Marks::tolerance`] while a worker cuts the
+    /// sheet's curves anew and the last picture shows, stretched ([`Marks::bring_to`]).
+    wanted: f64,
     detail: bool,
-    groups: Vec<GroupMarks>,
+    /// Each shared with the worker that makes the sheet's ink ([`Marks::beside`]).
+    groups: Vec<Arc<GroupMarks>>,
     /// The exact source to compare with the next sheet scene. Previews don't need to retain it.
     source: Option<Arc<Scene>>,
     /// Why the sheet is drawn coarser than asked, or not at all.
@@ -1440,6 +1445,8 @@ pub(crate) struct Marks {
     ink_before: std::sync::Mutex<Vec<KeptInk>>,
     /// The GPU's last picture of the whole sheet, for a zoom ([`WholePicture`]).
     whole: std::sync::Mutex<Option<WholePicture>>,
+    /// The worker that makes the ink of a zoomed sheet beside the window.
+    beside: std::sync::Mutex<ink_job::Beside>,
     /// What a sheet drag moves, kept the same way ([`Marks::paint_dragged`]): the frames after the
     /// first move the same meshes as far as the drag has gone (#30731).
     dragged: std::sync::Mutex<Option<KeptInk>>,
@@ -1601,8 +1608,33 @@ struct KeptInk {
     canvas: egui::Vec2,
 }
 
-/// How long the scale stays as it is before a sheet shown as a stretched picture is drawn sharp again, in
-/// seconds (#37713).
+impl KeptInk {
+    /// The ink of `runs` for `key`, none of them made yet, for the sheet at `at` on a canvas of size `canvas`
+    /// at the time `now`.
+    fn new(key: InkKey, at: OnScreen, runs: Vec<InkRun>, now: f64, canvas: egui::Vec2) -> Self {
+        let (moved, zoomed) = ((at.screen(Vec2::ZERO), now), (key.scale, now));
+        KeptInk { key, made_at: at, runs, meshes: Vec::new(), picture: None, moved, refused: false, zoomed, canvas }
+    }
+
+    /// Made elsewhere, and shown from `now` on, for the sheet at `at` on a canvas of size `canvas`.
+    fn first_shown(&mut self, at: &OnScreen, now: f64, canvas: egui::Vec2) {
+        (self.moved, self.zoomed, self.canvas) = ((at.screen(Vec2::ZERO), now), (self.key.scale, now), canvas);
+    }
+
+    /// Where its marks reach on the screen as at [`KeptInk::made_at`]; none without marks.
+    fn bounds(&self) -> Option<Rect> {
+        self.runs.iter().map(|run| run.area).reduce(|a, b| a.union(b))
+    }
+
+    /// How far the sheet at `at` has moved since it was made: whole physical pixels, so lines the
+    /// tessellator put on pixels stay on them.
+    fn way(&self, at: &OnScreen, ppp: f32) -> egui::Vec2 {
+        ((at.screen(Vec2::ZERO) - self.made_at.screen(Vec2::ZERO)) * ppp).round() / ppp
+    }
+}
+
+/// How long the scale stays as it is before a sheet shown as a stretched picture is drawn sharp again in the
+/// window's own frame, in seconds (#37713), where no worker draws it beside the window ([`ink_job`]).
 const ZOOM_REST: f64 = 0.08;
 
 /// The scales a picture is stretched to, as parts of its own: past them it would show as blocks, or lose thin
@@ -1636,6 +1668,9 @@ struct InkPicture {
     size: [usize; 2],
     texture: PictureTexture,
 }
+
+/// A picture's texture, and where on the screen it lies.
+type PlacedPicture = (egui::TextureId, Rect);
 
 /// Where an [`InkPicture`] was drawn: on the CPU ([`picture_of`]) and uploaded, or on the window's GPU
 /// (#32723).
@@ -1790,43 +1825,57 @@ struct ScaledDashes {
 /// Geometry stays cached per octave; only below-pixel dashes need an exact-width
 /// cache. Normal, highlighted, moving and preview paint all reuse these runs.
 #[derive(Debug)]
-#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct DashedStroke {
     points: Vec<Vec2>,
     closed: bool,
     pattern: Dashes,
     ordinary: Vec<DashRun>,
-    scaled: RefCell<Option<ScaledDashes>>,
+    /// Shared by the window's thread and the sheet's worker, so locked only to read or replace the runs,
+    /// never while they are worked out or drawn: neither waits for the other's work, nor goes without.
+    scaled: Mutex<Option<Arc<ScaledDashes>>>,
+}
+
+/// The same stroke, whichever width was last painted.
+#[cfg(test)]
+impl PartialEq for DashedStroke {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.points, self.closed, &self.pattern, &self.ordinary) == (&other.points, other.closed, &other.pattern, &other.ordinary)
+    }
 }
 
 impl DashedStroke {
-    fn with_runs(&self, paper_width: f64, painted_width: f64, budget: &mut usize, mut draw: impl FnMut(&DashRun)) -> Result<(), Fault> {
+    /// The kept runs, to read or replace. What a thread that panicked left there is whole.
+    fn kept(&self) -> std::sync::MutexGuard<'_, Option<Arc<ScaledDashes>>> {
+        self.scaled.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn with_runs(&self, paper_width: f64, painted_width: f64, budget: &mut usize, draw: impl FnMut(&DashRun)) -> Result<(), Fault> {
         if painted_width <= paper_width {
-            for run in &self.ordinary {
-                draw(run);
-            }
+            self.ordinary.iter().for_each(draw);
             return Ok(());
         }
-        let mut cache = self.scaled.try_borrow_mut().map_err(|_| Fault::Invalid("the sheet's dash cache is already in use".into()))?;
-        if cache.as_ref().is_none_or(|cached| cached.width_mm != painted_width) {
-            // Wider caps only shrink the original centreline intervals. Limit each
-            // cache to its prevalidated ordinary point count, so all cached runs
-            // together stay within the original aggregate MAX_POINTS budget.
-            let ordinary_count: usize = self.ordinary.iter().map(|run| run.points.len()).sum();
-            let allowed = (*budget).min(ordinary_count);
-            let mut left = allowed;
-            let runs = dashed(&self.points, self.closed, &self.pattern.under_round_caps(painted_width), &mut left)?;
-            *budget = budget.checked_sub(allowed - left).ok_or(Fault::TooMany)?;
-            *cache = Some(ScaledDashes { width_mm: painted_width, runs: runs.into_iter().map(DashRun::new).collect() });
-        } else if let Some(cached) = cache.as_ref() {
-            let count: usize = cached.runs.iter().map(|run| run.points.len()).sum();
-            *budget = budget.checked_sub(count).ok_or(Fault::TooMany)?;
-        }
-        if let Some(cached) = cache.as_ref() {
-            for run in &cached.runs {
-                draw(run);
+        let kept = self.kept().as_ref().filter(|kept| kept.width_mm == painted_width).cloned();
+        let scaled = match kept {
+            Some(kept) => {
+                let count: usize = kept.runs.iter().map(|run| run.points.len()).sum();
+                *budget = budget.checked_sub(count).ok_or(Fault::TooMany)?;
+                kept
             }
-        }
+            None => {
+                // Wider caps only shrink the original centreline intervals. Limit each
+                // cache to its prevalidated ordinary point count, so all cached runs
+                // together stay within the original aggregate MAX_POINTS budget.
+                let ordinary_count: usize = self.ordinary.iter().map(|run| run.points.len()).sum();
+                let allowed = (*budget).min(ordinary_count);
+                let mut left = allowed;
+                let runs = dashed(&self.points, self.closed, &self.pattern.under_round_caps(painted_width), &mut left)?;
+                *budget = budget.checked_sub(allowed - left).ok_or(Fault::TooMany)?;
+                let made = Arc::new(ScaledDashes { width_mm: painted_width, runs: runs.into_iter().map(DashRun::new).collect() });
+                *self.kept() = Some(Arc::clone(&made));
+                made
+            }
+        };
+        scaled.runs.iter().for_each(draw);
         Ok(())
     }
 }
@@ -1844,6 +1893,116 @@ impl Marks {
         marks
     }
 
+    /// No marks yet, and nothing kept.
+    fn empty(generation: u64, tolerance: f64, detail: bool) -> Self {
+        Self {
+            generation,
+            tolerance,
+            wanted: tolerance,
+            detail,
+            groups: Vec::new(),
+            source: None,
+            error: None,
+            ink: Default::default(),
+            ink_before: Default::default(),
+            whole: Default::default(),
+            beside: Default::default(),
+            dragged: Default::default(),
+            dragged_more: Default::default(),
+            lit: Default::default(),
+            lit_before: Default::default(),
+        }
+    }
+
+    /// The same marks for a worker to make ink of: their geometry is shared, not copied, and what is kept of
+    /// them on screen stays behind.
+    fn shared(&self) -> Self {
+        Self { groups: self.groups.clone(), ..Self::empty(self.generation, self.tolerance, self.detail) }
+    }
+
+    /// Brings `slot` to `scene`, the sheet's `generation`, its curves cut within `tolerance`, for the sheet
+    /// painted next at `at` with `key`. A zoom that only asks for other curves than the marks have shows
+    /// their last picture, stretched, until a worker has cut them ([`ink_job`]); everything else, and a zoom
+    /// no worker or picture can serve, makes the marks here and now.
+    #[allow(clippy::too_many_arguments)]
+    fn bring_to(
+        slot: &mut Option<Self>,
+        scene: &Arc<Scene>,
+        generation: u64,
+        tolerance: f64,
+        detail: bool,
+        painter: &egui::Painter,
+        at: &OnScreen,
+        key: &InkKey,
+        gpu: Option<&crate::gpu::mesh_picture::MeshPictures>,
+    ) {
+        let mut made = None;
+        if let Some(marks) = slot.as_mut().filter(|marks| marks.generation == generation && marks.detail == detail) {
+            marks.wanted = tolerance;
+            if marks.tolerance == tolerance {
+                return;
+            }
+            if let Some(gpu) = gpu.filter(|_| marks.error.is_none()) {
+                made = marks.made_beside(painter, at, key, gpu);
+                if made.is_none() && marks.waits_beside(painter, at, key, gpu) {
+                    return;
+                }
+            }
+        }
+        *slot = Some(made.unwrap_or_else(|| Self::for_sheet(scene, generation, tolerance, detail, slot.take())));
+    }
+
+    /// The marks and their ink a worker has made at the tolerance the zoom asks for, when it has, with the
+    /// picture of the whole sheet these marks kept.
+    fn made_beside(&self, painter: &egui::Painter, at: &OnScreen, key: &InkKey, gpu: &crate::gpu::mesh_picture::MeshPictures) -> Option<Self> {
+        let (ink, marks) = self.beside.lock().ok()?.take(painter, at, key, self.wanted, gpu)?;
+        let mut marks = marks?;
+        self.keep_whole(&mut self.ink.lock().ok()?, key, f32::from_bits(key.ppp));
+        marks.whole = Mutex::new(self.whole.lock().ok()?.take());
+        marks.ink = Mutex::new(Some(ink));
+        Some(marks)
+    }
+
+    /// Whether these marks' last picture can show the sheet, stretched, while a worker makes `key`'s ink.
+    fn waits_beside(&self, painter: &egui::Painter, at: &OnScreen, key: &InkKey, gpu: &crate::gpu::mesh_picture::MeshPictures) -> bool {
+        let refused = self.beside.lock().is_ok_and(|beside| beside.refuses(key, self.wanted));
+        let stretched = |ink: &KeptInk| self.stretched(ink, painter.clip_rect(), at, key, gpu).is_some();
+        !refused && self.ink.lock().is_ok_and(|ink| ink.as_ref().is_some_and(stretched))
+    }
+
+    /// Whether a worker makes `key`'s ink for the sheet at `at`, asked for it now or at it already
+    /// ([`ink_job::Beside::ask`]).
+    fn ask_beside(&self, painter: &egui::Painter, at: &OnScreen, key: &InkKey, gpu: &crate::gpu::mesh_picture::MeshPictures) -> bool {
+        self.beside.lock().is_ok_and(|mut beside| beside.ask(self, painter, at, key, gpu))
+    }
+
+    /// Puts the ink a worker has made for `key` in `kept`'s place, between two frames' painting. A job for
+    /// ink `kept` holds by now, or for no GPU to show, is told to stop.
+    fn take_beside(
+        &self,
+        kept: &mut Option<KeptInk>,
+        painter: &egui::Painter,
+        at: &OnScreen,
+        key: &InkKey,
+        gpu: Option<&crate::gpu::mesh_picture::MeshPictures>,
+    ) {
+        let Ok(mut beside) = self.beside.lock() else { return };
+        let Some(gpu) = gpu.filter(|_| kept.as_ref().is_some_and(|ink| ink.key != *key)) else {
+            beside.stop();
+            return;
+        };
+        // Marks cut anew come with their ink: `bring_to` takes both.
+        if self.wanted != self.tolerance {
+            return;
+        }
+        let Some((ink, _)) = beside.take(painter, at, key, self.tolerance, gpu) else { return };
+        self.keep_whole(kept, key, f32::from_bits(key.ppp));
+        if let Ok(mut before) = self.ink_before.lock() {
+            before.retain(|old| old.key.looks_like(&ink.key));
+        }
+        *kept = Some(ink);
+    }
+
     fn build(scene: &Scene, generation: u64, tolerance: f64, detail: bool, previous: Option<Self>) -> Self {
         // The same drawing with its curves cut finer or coarser, as a zoom asks: its last pictures still show
         // it, stretched, until it rests. The ink they come with is never this one's, as the scale it was made
@@ -1858,6 +2017,7 @@ impl Marks {
             }
             _ => (None, None),
         };
+        let beside = previous.as_ref().and_then(|marks| marks.beside.lock().ok().map(|mut beside| beside.handed_on()));
         let previous = previous.filter(|marks| marks.tolerance == tolerance && marks.detail == detail && marks.error.is_none());
         // Which groups draw what they drew before, and the sheet's ink kept for them then.
         let same = previous.as_ref().map(|marks| unchanged(marks, scene)).unwrap_or_default();
@@ -1866,19 +2026,10 @@ impl Marks {
             None => (None, None),
         };
         let mut marks = Self {
-            generation,
-            tolerance,
-            detail,
-            groups: Vec::new(),
-            source: None,
-            error: None,
-            ink: std::sync::Mutex::new(pictures.0),
-            whole: std::sync::Mutex::new(pictures.1),
-            ink_before: Default::default(),
-            dragged: Default::default(),
-            dragged_more: Default::default(),
-            lit: Default::default(),
-            lit_before: Default::default(),
+            ink: Mutex::new(pictures.0),
+            whole: Mutex::new(pictures.1),
+            beside: Mutex::new(beside.unwrap_or_default()),
+            ..Self::empty(generation, tolerance, detail)
         };
         let mut tol = tolerance;
         for _ in 0..8 {
@@ -1950,7 +2101,8 @@ impl Marks {
         // Ink that has only moved within a pixel is left to `paint_kept`: a GPU picture of it stays
         // while the sheet pans.
         let key = InkKey::new(painter, at, colours, ppp, None, except, KeptAs::Meshes);
-        if gpu.is_some_and(|gpu| self.paint_stretched(&mut kept, painter, at, &key, ppp, gpu)) {
+        self.take_beside(&mut kept, painter, at, &key, gpu);
+        if gpu.is_some_and(|gpu| self.paint_stretched(&mut kept, painter, at, &key, gpu)) {
             return;
         }
         self.keep_whole(&mut kept, &key, ppp);
@@ -1966,52 +2118,43 @@ impl Marks {
 
     /// While the sheet zooms, paints the GPU's last picture of its ink stretched to the scale `at` has now,
     /// so a step of the wheel sends a few corners rather than making every line again (#37713). The first
-    /// frame [`ZOOM_REST`] after the last change of scale draws the ink sharp, as [`Marks::paint_kept`] does.
-    /// Where the picture doesn't reach, the picture of the whole sheet shows ([`WholePicture`]). False,
-    /// painting nothing, when the sheet isn't zooming, a canvas of another size is what changed its scale, or its
-    /// pictures don't hold all the ink on screen.
+    /// frame at the scale of the one before asks a worker for the sharp ink, and the stretched picture stays
+    /// up until it is there (#38658). Where no worker can make it, the first frame [`ZOOM_REST`] after the
+    /// last change of scale draws it, as [`Marks::paint_kept`] does. False, painting nothing, when the ink is
+    /// to be drawn now: then, and when [`Marks::stretched`] has no picture to show.
     fn paint_stretched(
         &self,
         kept: &mut Option<KeptInk>,
         painter: &egui::Painter,
         at: &OnScreen,
         key: &InkKey,
-        ppp: f32,
         gpu: &crate::gpu::mesh_picture::MeshPictures,
     ) -> bool {
         let Some(ink) = kept.as_mut() else { return false };
         let now = painter.ctx().input(|i| i.time);
-        if ink.zoomed.0 != key.scale {
+        let stepped = ink.zoomed.0 != key.scale;
+        if stepped {
             ink.zoomed = (key.scale, now);
         }
-        let canvas = painter.clip_rect().size();
         if ink.key.scale == key.scale {
-            ink.canvas = canvas;
+            ink.canvas = painter.clip_rect().size();
             return false;
         }
-        if ink.canvas != canvas || !ink.key.zoomed_from(key) || now - ink.zoomed.1 >= ZOOM_REST {
-            return false;
+        let Some((sharp, soft)) = self.stretched(ink, painter.clip_rect(), at, key, gpu) else { return false };
+        if stepped {
+            // The next frame tells whether the zoom goes on.
+            painter.ctx().request_repaint();
+        } else if !self.ask_beside(painter, at, key, gpu) {
+            if self.wanted != self.tolerance {
+                // These marks' curves aren't the ones for this scale: the next frame's `bring_to` cuts them.
+                painter.ctx().request_repaint();
+            } else if now - ink.zoomed.1 >= ZOOM_REST {
+                return false;
+            } else {
+                painter.ctx().request_repaint_after(Duration::from_secs_f64(ZOOM_REST));
+            }
         }
-        let Some(bounds) = ink.runs.iter().map(|run| run.area).reduce(|a, b| a.union(b)) else { return false };
-        let moved = |from: &OnScreen, area: Rect| Rect::from_two_pos(at.screen(from.paper(area.min)), at.screen(from.paper(area.max)));
-        let need = moved(&ink.made_at, bounds).intersect(painter.clip_rect());
-        // Where a picture made at `from` lies now, while it is this maker's, drawn, and not stretched too far.
-        let shown = |picture: &InkPicture, from: &OnScreen, stretch: &std::ops::RangeInclusive<f64>| {
-            let usable = picture.texture.shown_by(Some(gpu)) && stretch.contains(&(at.scale / from.scale));
-            usable.then(|| moved(from, picture_area(picture.origin, picture.size, ppp)))
-        };
-        let near = ink.picture.as_ref().and_then(|picture| Some((picture.texture.id(), shown(picture, &ink.made_at, &STRETCH)?)));
-        // A hair of a pixel's rounding between the two placings of one edge is no gap.
-        let covers = |area: Rect| area.expand(0.5 / ppp).contains_rect(need);
-        let whole = self.whole.lock().ok();
-        let whole = whole.as_deref().and_then(Option::as_ref).filter(|whole| whole.key.zoomed_from(key) && key.except.is_empty());
-        let far = whole.and_then(|whole| Some((whole.picture.texture.id(), shown(&whole.picture, &whole.made_at, &STRETCH_WHOLE)?)));
-        let (sharp, soft) = match (near, far) {
-            (Some(near), _) if covers(near.1) => (Some(near), None),
-            (near, Some(far)) if covers(far.1) => (near, Some(far)),
-            _ => return false,
-        };
-        let paint = |(texture, area): (egui::TextureId, Rect), part: Rect| {
+        let paint = |(texture, area): PlacedPicture, part: Rect| {
             let part = part.intersect(area);
             if part.is_positive() {
                 let picture = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
@@ -2036,15 +2179,51 @@ impl Marks {
                 paint(soft, soft.1);
             }
         }
-        painter.ctx().request_repaint_after(Duration::from_secs_f64(ZOOM_REST));
         true
+    }
+
+    /// The pictures that show `ink`'s sheet stretched to the scale of `key`, at `at` within `clip`: each one's
+    /// texture and where it lies. The last picture of the ink, and where that doesn't reach, the picture of
+    /// the whole sheet ([`WholePicture`]) round it. None when the sheet isn't zoomed, a canvas of another size
+    /// is what changed its scale, or the pictures don't hold all the ink on screen.
+    fn stretched(
+        &self,
+        ink: &KeptInk,
+        clip: Rect,
+        at: &OnScreen,
+        key: &InkKey,
+        gpu: &crate::gpu::mesh_picture::MeshPictures,
+    ) -> Option<(Option<PlacedPicture>, Option<PlacedPicture>)> {
+        if ink.key.scale == key.scale || ink.canvas != clip.size() || !ink.key.zoomed_from(key) {
+            return None;
+        }
+        let ppp = f32::from_bits(key.ppp);
+        let bounds = ink.bounds()?;
+        let moved = |from: &OnScreen, area: Rect| Rect::from_two_pos(at.screen(from.paper(area.min)), at.screen(from.paper(area.max)));
+        let need = moved(&ink.made_at, bounds).intersect(clip);
+        // Where a picture made at `from` lies now, while it is this maker's, drawn, and not stretched too far.
+        let shown = |picture: &InkPicture, from: &OnScreen, stretch: &std::ops::RangeInclusive<f64>| {
+            let usable = picture.texture.shown_by(Some(gpu)) && stretch.contains(&(at.scale / from.scale));
+            usable.then(|| moved(from, picture_area(picture.origin, picture.size, ppp)))
+        };
+        let near = ink.picture.as_ref().and_then(|picture| Some((picture.texture.id(), shown(picture, &ink.made_at, &STRETCH)?)));
+        // A hair of a pixel's rounding between the two placings of one edge is no gap.
+        let covers = |area: Rect| area.expand(0.5 / ppp).contains_rect(need);
+        let whole = self.whole.lock().ok();
+        let whole = whole.as_deref().and_then(Option::as_ref).filter(|whole| whole.key.zoomed_from(key) && key.except.is_empty());
+        let far = whole.and_then(|whole| Some((whole.picture.texture.id(), shown(&whole.picture, &whole.made_at, &STRETCH_WHOLE)?)));
+        match (near, far) {
+            (Some(near), _) if covers(near.1) => Some((Some(near), None)),
+            (near, Some(far)) if covers(far.1) => Some((near, Some(far))),
+            _ => None,
+        }
     }
 
     /// Before `kept` is drawn at another scale (`key`), keeps its GPU picture as the sheet's whole one when it
     /// holds all of the sheet's ink ([`WholePicture`]).
     fn keep_whole(&self, kept: &mut Option<KeptInk>, key: &InkKey, ppp: f32) {
         let Some(ink) = kept.as_mut().filter(|ink| ink.key.scale != key.scale && ink.key.except.is_empty()) else { return };
-        let bounds = ink.runs.iter().map(|run| run.area).reduce(|a, b| a.union(b));
+        let bounds = ink.bounds();
         let whole = |picture: &InkPicture| {
             matches!(&picture.texture, PictureTexture::Gpu(gpu) if gpu.landed())
                 && picture.size[0].saturating_mul(picture.size[1]) <= WHOLE_PIXELS
@@ -2133,7 +2312,6 @@ impl Marks {
         gpu: Option<&crate::gpu::mesh_picture::MeshPictures>,
     ) {
         let key = InkKey::new(painter, at, colours, ppp, only, except, kept_as);
-        let options = key.options;
         let (origin, now) = (at.screen(Vec2::ZERO), painter.ctx().input(|i| i.time));
         // A GPU picture moving within a pixel keeps the ink made at its last phase until it rests.
         let resting = |ink: &mut KeptInk| {
@@ -2148,23 +2326,20 @@ impl Marks {
             painter.ctx().request_repaint_after(std::time::Duration::from_secs_f64(PHASE_REST));
         } else if kept.as_ref().is_none_or(|ink| ink.key != key) {
             let runs = self.ink_runs(Vec::new(), at, ppp, only, except, skip_callouts);
-            let (zoomed, canvas) = ((key.scale, now), painter.clip_rect().size());
-            *kept =
-                Some(KeptInk { runs, key, made_at: *at, meshes: Vec::new(), picture: None, moved: (origin, now), refused: false, zoomed, canvas });
+            *kept = Some(KeptInk::new(key, *at, runs, now, painter.clip_rect().size()));
         }
         let Some(ink) = kept.as_mut() else { return };
         compact(ink);
-        // Whole physical pixels, so lines the tessellator put on pixels stay on them.
-        let by = ((at.screen(Vec2::ZERO) - ink.made_at.screen(Vec2::ZERO)) * ppp).round() / ppp;
+        let by = ink.way(at, ppp);
         let clip = painter.clip_rect().translate(-by);
         if kept_as == KeptAs::Picture || (kept_as == KeptAs::Meshes && gpu.is_some()) {
-            ink.refused = !self.paint_picture(ink, painter, clip, by, colours, ppp, options, gpu);
+            ink.refused = !self.paint_picture(ink, painter, clip, by, ppp, gpu);
             if !ink.refused {
                 return;
             }
             ink.picture = None;
         }
-        let shown = self.made_runs(ink, at.rect(&visible).translate(-by), clip, colours, ppp, options);
+        let shown = self.made_runs(ink, at.rect(&visible).translate(-by), clip, None);
         let painted = in_order(&ink.meshes, &shown);
         if by == egui::Vec2::ZERO {
             painter.extend(painted.cloned());
@@ -2179,22 +2354,18 @@ impl Marks {
     /// The runs of `ink` that meet `area`, each tessellated within `clip` the first time it shows, or
     /// again when its meshes were made within another clip that cut it (both on the screen as at
     /// [`KeptInk::made_at`]). A key not [`InkKey::tessellated`] keeps the shapes as stroked, which
-    /// no clip cuts, so they serve every clip.
-    fn made_runs(
-        &self,
-        ink: &mut KeptInk,
-        area: Rect,
-        clip: Rect,
-        colours: [Color32; 5],
-        ppp: f32,
-        options: egui::epaint::TessellationOptions,
-    ) -> Vec<MadeRun> {
+    /// no clip cuts, so they serve every clip. A worker's `stop` ends it between two runs.
+    fn made_runs(&self, ink: &mut KeptInk, area: Rect, clip: Rect, stop: Option<&AtomicBool>) -> Vec<MadeRun> {
+        let (colours, ppp, options) = (ink.key.colours, f32::from_bits(ink.key.ppp), ink.key.options);
         let hair = 1.0 / ppp.max(0.1);
         let tessellate = ink.key.tessellated;
         // One budget for every run this paint strokes, as `paint_some` has one for the whole sheet.
         let mut dash_budget = MAX_POINTS;
         let mut shown = Vec::new();
         for run in &mut ink.runs {
+            if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                break;
+            }
             if !run.area.intersects(area) {
                 continue;
             }
@@ -2228,37 +2399,29 @@ impl Marks {
     /// given (#32723) and else as the GPU draws them ([`picture_of`]), over the ink that `clip` shows
     /// grown a quarter of the clip each way, and drawn again once the drag shows ink outside it. False,
     /// painting nothing, when the GPU or [`PICTURE_PIXELS`] takes no picture of even what `clip` shows.
-    #[allow(clippy::too_many_arguments)]
     fn paint_picture(
         &self,
         ink: &mut KeptInk,
         painter: &egui::Painter,
         clip: Rect,
         by: egui::Vec2,
-        colours: [Color32; 5],
         ppp: f32,
-        options: egui::epaint::TessellationOptions,
         gpu: Option<&crate::gpu::mesh_picture::MeshPictures>,
     ) -> bool {
-        let Some(bounds) = ink.runs.iter().map(|run| run.area).reduce(|a, b| a.union(b)) else { return true };
-        let need = bounds.intersect(clip);
-        if !need.is_positive() {
-            return true;
-        }
+        let Some(bounds) = ink.bounds().filter(|bounds| bounds.intersect(clip).is_positive()) else { return true };
         let max_side = painter.ctx().input(|i| i.max_texture_side);
-        let Some(needed) = pixel_window(need, ppp, max_side) else { return false };
+        let Some((needed, (origin, size))) = picture_windows(bounds, clip, ppp, max_side) else { return false };
         if ink.picture.as_ref().is_none_or(|picture| !holds(picture.origin, picture.size, needed) || !picture.texture.shown_by(gpu)) {
-            let grown = need.expand2(clip.size() * 0.25).intersect(bounds);
-            let (origin, size) = pixel_window(grown, ppp, max_side).unwrap_or(needed);
-            let pixels = size.map(|side| u32::try_from(side).unwrap_or(u32::MAX));
+            let pixels = in_pixels(size);
             // A picture the GPU won't take, as after it refused a draw this size, falls back before
             // anything is made for it, or painted: the meshes show the current ink.
             if gpu.is_some_and(|maker| !maker.fits(pixels)) {
                 return false;
             }
+            let began = web_time::Instant::now();
             let area = picture_area(origin, size, ppp);
-            let shown = self.made_runs(ink, area, area, colours, ppp, options);
-            let meshes = in_order(&ink.meshes, &shown).filter_map(|shape| if let egui::Shape::Mesh(mesh) = shape { Some(&**mesh) } else { None });
+            let shown = self.made_runs(ink, area, area, None);
+            let meshes = meshes_of(&ink.meshes, &shown);
             let texture = match gpu {
                 Some(maker) => {
                     // The texture is kept while the picture's size stays.
@@ -2278,6 +2441,7 @@ impl Marks {
                 }
             };
             ink.picture = Some(InkPicture { origin, size, texture });
+            log::debug!("sheet ink in the window's frame: {:.1} ms", began.elapsed().as_secs_f64() * 1e3);
         }
         if let Some(picture) = &ink.picture {
             let mut mesh = egui::Mesh::with_texture(picture.texture.id());
@@ -2365,7 +2529,7 @@ impl Marks {
     /// with `skip_callouts`.
     fn picked<'a>(&'a self, only: Option<Only<'a>>, skip_callouts: bool) -> impl Iterator<Item = (usize, &'a GroupMarks)> {
         let keeps = move |group: &GroupMarks| !(skip_callouts && group.callout) && only.is_none_or(|only| only.keeps(group));
-        self.groups.iter().enumerate().filter(move |(_, group)| keeps(group))
+        self.groups.iter().map(|group| &**group).enumerate().filter(move |(_, group)| keeps(group))
     }
 
     /// The shapes of `marks` (by group and mark index) that meet `visible`, each in its role's
@@ -2729,7 +2893,7 @@ fn ink_mark(
                 round_line(shapes, &points, false, Stroke::new(width, ink));
             };
             if stroke.with_runs(*width_mm, cap_width, dash_budget, &mut draw).is_err() {
-                // A busy or over-budget cache must not remove existing paint.
+                // An over-budget cache must not remove existing paint.
                 // These ordinary runs were already checked when the marks were built.
                 stroke.ordinary.iter().for_each(draw);
             }
@@ -2781,9 +2945,32 @@ fn in_order<'a>(meshes: &'a [egui::Shape], shown: &'a [MadeRun]) -> impl Iterato
     order.flat_map(|range| meshes.get(range).unwrap_or_default())
 }
 
+/// The kept meshes of `shown`, for a picture of them, [`in_order`].
+fn meshes_of<'a>(meshes: &'a [egui::Shape], shown: &'a [MadeRun]) -> impl Iterator<Item = &'a egui::Mesh> {
+    in_order(meshes, shown).filter_map(|shape| if let egui::Shape::Mesh(mesh) = shape { Some(&**mesh) } else { None })
+}
+
+/// The pixels a picture of ink that lies in `bounds` must hold to cover what `clip` shows of it, and the ones
+/// to draw it over: a quarter of the clip further each way, where that fits, so a small pan stays within it.
+/// Each as [`pixel_window`] gives them; none when not even the first fit.
+fn picture_windows(bounds: Rect, clip: Rect, ppp: f32, max_side: usize) -> Option<(PixelWindow, PixelWindow)> {
+    let need = bounds.intersect(clip);
+    let needed = pixel_window(need, ppp, max_side)?;
+    let grown = need.expand2(clip.size() * 0.25).intersect(bounds);
+    Some((needed, pixel_window(grown, ppp, max_side).unwrap_or(needed)))
+}
+
+/// A picture's size as the GPU counts it.
+fn in_pixels(size: [usize; 2]) -> [u32; 2] {
+    size.map(|side| u32::try_from(side).unwrap_or(u32::MAX))
+}
+
+/// Physical pixels of the screen: the top-left one, and how many across and down.
+type PixelWindow = ([i32; 2], [usize; 2]);
+
 /// The physical pixels `area` (points) touches at `ppp`: the top-left pixel and the size. None when
 /// a side is longer than `max_side` or the whole is over [`PICTURE_PIXELS`].
-fn pixel_window(area: Rect, ppp: f32, max_side: usize) -> Option<([i32; 2], [usize; 2])> {
+fn pixel_window(area: Rect, ppp: f32, max_side: usize) -> Option<PixelWindow> {
     let (min, max) = ((area.min.to_vec2() * ppp).floor(), (area.max.to_vec2() * ppp).ceil());
     let size = max - min;
     if !(min.x.is_finite() && min.y.is_finite() && size.x >= 1.0 && size.y >= 1.0) {
@@ -2794,7 +2981,7 @@ fn pixel_window(area: Rect, ppp: f32, max_side: usize) -> Option<([i32; 2], [usi
 }
 
 /// Whether the pixels from `origin` of `size` hold the window `inner` (a [`pixel_window`]).
-fn holds(origin: [i32; 2], size: [usize; 2], inner: ([i32; 2], [usize; 2])) -> bool {
+fn holds(origin: [i32; 2], size: [usize; 2], inner: PixelWindow) -> bool {
     let (o, s) = inner;
     (0..2).all(|i| o[i] >= origin[i] && i64::from(o[i]) + s[i] as i64 <= i64::from(origin[i]) + size[i] as i64)
 }
@@ -3062,7 +3249,7 @@ enum Fault {
 
 #[cfg(test)]
 fn marks_detail(scene: &Scene, tol: f64, detail: bool) -> Result<Vec<Mark>, Fault> {
-    mark_groups(scene, tol, detail, None).map(|groups| groups.into_iter().flat_map(|group| group.marks).collect())
+    mark_groups(scene, tol, detail, None).map(|groups| groups.into_iter().filter_map(Arc::into_inner).flat_map(|group| group.marks).collect())
 }
 
 /// Which of `scene`'s groups draw what the group at the same place in `previous`'s scene drew, by
@@ -3076,7 +3263,7 @@ fn unchanged(previous: &Marks, scene: &Scene) -> Vec<bool> {
 
 /// Reuse an unchanged group's marks when a new scene arrives at the same zoom and detail level:
 /// `previous` holds the marks before and which groups are [`unchanged`].
-fn mark_groups(scene: &Scene, tol: f64, detail: bool, previous: Option<(Vec<GroupMarks>, &[bool])>) -> Result<Vec<GroupMarks>, Fault> {
+fn mark_groups(scene: &Scene, tol: f64, detail: bool, previous: Option<(Vec<Arc<GroupMarks>>, &[bool])>) -> Result<Vec<Arc<GroupMarks>>, Fault> {
     let prepared = scene.prepare().map_err(|e| Fault::Invalid(e.to_string()))?;
     let mut budget = MAX_POINTS;
     let mut groups = Vec::with_capacity(prepared.groups().len());
@@ -3090,7 +3277,7 @@ fn mark_groups(scene: &Scene, tol: f64, detail: bool, previous: Option<(Vec<Grou
             budget = budget.checked_sub(cached.points).ok_or(Fault::TooMany)?;
             groups.push(cached);
         } else {
-            groups.push(mark_group(group, &prepared, clips.get(&group.object).copied(), sheet, tol, detail, &mut budget)?);
+            groups.push(Arc::new(mark_group(group, &prepared, clips.get(&group.object).copied(), sheet, tol, detail, &mut budget)?));
         }
     }
     Ok(groups)
@@ -3129,7 +3316,7 @@ fn mark_group(
                             closed: *closed,
                             pattern: dashes.clone(),
                             ordinary: ordinary.into_iter().map(DashRun::new).collect(),
-                            scaled: RefCell::new(None),
+                            scaled: Mutex::new(None),
                         };
                         marks.push(Mark::Dashed { stroke, width_mm: *width_mm, bounds });
                     }
