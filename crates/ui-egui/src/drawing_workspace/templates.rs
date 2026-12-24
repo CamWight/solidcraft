@@ -215,8 +215,12 @@ fn import_lines(reply: &Value) -> Vec<String> {
             *count = count.saturating_add(skipped["count"].as_u64().unwrap_or_default());
         }
     }
-    let left: Vec<String> =
-        kinds.iter().zip(counts).filter(|(_, count)| *count > 0).map(|((id, _), count)| format!("{} ({count})", tr(id))).collect();
+    let left: Vec<String> = kinds
+        .iter()
+        .zip(counts)
+        .filter(|(_, count)| *count > 0)
+        .map(|((id, _), count)| format!("{} ({count})", solidcraft_ui_text::tr_by_id(id)))
+        .collect();
     if !left.is_empty() {
         lines.push(solidcraft_ui_text::format("ui.drawing_template.left_out", &[("items", &left.join(", "))]));
     }
@@ -242,8 +246,8 @@ fn body(ui: &mut egui::Ui, form: &ApplyTemplate, drawing: &Drawing, revision: u6
             ("ui.drawing_template.file", "drawing:template:file", &mut asked.file),
             ("ui.drawing_template.import", "drawing:template:import", &mut asked.import),
         ] {
-            let button =
-                ui_kit::button(ui, tr(id), ui_kit::Button::Enabled(picker)).backing_on_disabled_hover_text(tr("ui.drawing_first.unavailable"));
+            let button = ui_kit::button(ui, solidcraft_ui_text::tr_by_id(id), ui_kit::Button::Enabled(picker))
+                .backing_on_disabled_hover_text(tr!("ui.drawing_first.unavailable"));
             crate::scenario::publish_target(handle, button.rect);
             *clicked = button.clicked();
         }

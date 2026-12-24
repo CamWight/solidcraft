@@ -41,10 +41,6 @@ fn field(col: usize) -> Option<Field> {
     col.checked_sub(TEXTS).and_then(|i| Field::ALL.get(i)).copied()
 }
 
-fn tr(key: &'static str) -> &'static str {
-    solidcraft_ui_text::tr(key)
-}
-
 /// What became of a row: whether the drawing keeps an issued copy of it, and whether it still reads as that does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Standing {
@@ -82,11 +78,11 @@ fn heading(field: Field, printed: &str) -> String {
         return printed.to_owned();
     }
     let word = match field {
-        Field::Revision => tr("ui.drawing_revision_table.rev"),
-        Field::Description => tr("revision.description"),
-        Field::Designer => tr("revision.drawn"),
-        Field::Checker => tr("revision.checked"),
-        Field::Date => tr("revision.date"),
+        Field::Revision => tr!("ui.drawing_revision_table.rev"),
+        Field::Description => tr!("revision.description"),
+        Field::Designer => tr!("revision.drawn"),
+        Field::Checker => tr!("revision.checked"),
+        Field::Date => tr!("revision.date"),
     };
     word.to_owned()
 }
@@ -116,7 +112,7 @@ struct Rows<'a> {
 
 impl GridSource for Rows<'_> {
     fn columns(&self) -> Vec<GridColumn> {
-        let mut columns = vec![GridColumn::new("shown", tr("ui.drawing_revision_table.shown"), 0.6, CellKind::Check)];
+        let mut columns = vec![GridColumn::new("shown", tr!("ui.drawing_revision_table.shown"), 0.6, CellKind::Check)];
         // The other texts are fixed at their content (weight 0: the larger of the heading and the
         // floor). Description is the one flexible column, so it takes all the width they leave.
         columns.extend(Field::ALL.iter().zip(&self.headings).zip(self.floors).map(|((field, heading), floor)| {
@@ -128,7 +124,7 @@ impl GridSource for Rows<'_> {
                 _ => GridColumn::new(field.key(), heading, 0.0, CellKind::Text).min_content_width(floor).edit_on_click(),
             }
         }));
-        columns.push(GridColumn::new("issued", tr("ui.drawing_revision_table.issued"), 0.0, CellKind::Custom).min_content_width(self.issued_floor));
+        columns.push(GridColumn::new("issued", tr!("ui.drawing_revision_table.issued"), 0.0, CellKind::Custom).min_content_width(self.issued_floor));
         columns.push(GridColumn::new("actions", "", 0.0, CellKind::Custom).min_content_width(ui_kit::table_row_height() * 1.2));
         columns
     }
@@ -157,7 +153,7 @@ impl GridSource for Rows<'_> {
     }
 
     fn add_row(&self) -> Option<Cow<'_, str>> {
-        Some(Cow::Borrowed(tr("ui.drawing_revision_table.add_row")))
+        Some(Cow::Borrowed(tr!("ui.drawing_revision_table.add_row")))
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, row: usize, col: usize) -> Option<egui::Response> {
@@ -189,18 +185,18 @@ impl GridSource for Rows<'_> {
                 let id = ids::encode(r.id);
                 let shown = match standing(self.record, r) {
                     Standing::Draft => {
-                        let issue = ui_kit::button(ui, tr("ui.drawing_revision_table.issue"), ui_kit::Button::Small);
+                        let issue = ui_kit::button(ui, tr!("ui.drawing_revision_table.issue"), ui_kit::Button::Small);
                         crate::scenario::publish_target(&format!("drawing:revision:issue:{id}"), issue.rect);
                         if issue.clicked() || pressed(ui) {
                             self.issue = Some(r.id);
                         }
-                        issue.on_hover_text(tr("ui.drawing_revision_table.issue_hint"))
+                        issue.on_hover_text(tr!("ui.drawing_revision_table.issue_hint"))
                     }
-                    Standing::Issued => ui_kit::cell_status(ui, tr("ui.drawing_revision_table.issued"), ui_kit::CheckStatus::Ok),
+                    Standing::Issued => ui_kit::cell_status(ui, tr!("ui.drawing_revision_table.issued"), ui_kit::CheckStatus::Ok),
                     Standing::Changed => {
                         let was = copy_of(self.record, r.id).map(reads).unwrap_or_default();
                         let says = crate::tr!("ui.drawing_revision_table.issued_as", was = &was);
-                        ui_kit::cell_status(ui, tr("ui.drawing_revision_table.changed"), ui_kit::CheckStatus::Warning).on_hover_text(says)
+                        ui_kit::cell_status(ui, tr!("ui.drawing_revision_table.changed"), ui_kit::CheckStatus::Warning).on_hover_text(says)
                     }
                 };
                 Some(shown)
@@ -214,7 +210,7 @@ impl GridSource for Rows<'_> {
                 let remove = ui
                     .scope(|ui| {
                         ui.set_opacity(if shows { 1.0 } else { 0.0 });
-                        ui_kit::bin_button(ui, tr("ui.drawing_revision_table.remove"))
+                        ui_kit::bin_button(ui, tr!("ui.drawing_revision_table.remove"))
                     })
                     .inner;
                 crate::scenario::publish_handle(&format!("drawing:revision:remove:{}", ids::encode(r.id)), remove.rect.center());
@@ -299,15 +295,15 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, table: Option<u64>, 
             _ => heading.max(text.min(TEXT_WIDEST)),
         }
     });
-    let words = [tr("ui.drawing_revision_table.issued"), tr("ui.drawing_revision_table.changed")];
+    let words = [tr!("ui.drawing_revision_table.issued"), tr!("ui.drawing_revision_table.changed")];
     let issued_floor = words.map(|words| ui_kit::cell_status_width(ui, words)).into_iter().fold(0.0, f32::max);
-    let issued_floor = issued_floor.max(ui_kit::ContentWidth::button(ui, tr("ui.drawing_revision_table.issue")));
+    let issued_floor = issued_floor.max(ui_kit::ContentWidth::button(ui, tr!("ui.drawing_revision_table.issue")));
     let state = ui_kit::Grid::state_of(GRID);
     let keys_here = ui_kit::grid_has_keyboard(ui.ctx()) || editing(ui.ctx());
     let keyboard = ui_kit::Grid::selection(ui.ctx(), state).filter(|_| keys_here).map(|(row, col, ..)| (row, col));
     let across = ui.max_rect().x_range();
     let mut rows = Rows { record: &record, rows, headings, floors, issued_floor, across, keyboard, removed: None, issue: None, dated: None };
-    let out = ui_kit::Grid::new(GRID).quiet().empty(tr("ui.drawing_revision_table.empty")).show(ui, &mut rows);
+    let out = ui_kit::Grid::new(GRID).quiet().empty(tr!("ui.drawing_revision_table.empty")).show(ui, &mut rows);
     let overflow = out.overflow;
     let steps = steps(&rows.rows, &out.edits);
     let issue = rows.issue;

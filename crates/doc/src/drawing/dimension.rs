@@ -3818,9 +3818,7 @@ impl<'a> Lookup<'a> {
     pub(super) fn rim(&mut self, edge: &ModelEdge) -> Option<[Vec3; 3]> {
         let found = self.edges(edge).ok().filter(|found| found.whole)?;
         let circle = self.exact_circle(&found).filter(|circle| circle.angle >= TAU - 1e-9)?;
-        let axis = Vec3::from(circle.axis);
-        let u = axis.any_perp() * circle.radius;
-        let v = axis.cross(u);
+        let [u, v] = cad_geom::rim::half_diameters(Vec3::from(circle.axis), circle.radius);
         Some([apply_point(&found.frame, circle.center), apply_vector(&found.frame, u), apply_vector(&found.frame, v)])
     }
 

@@ -77,7 +77,7 @@ pub(super) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     if !super::active(app) {
         return;
     }
-    let title = solidcraft_ui_text::tr("ui.drawing_panel.revision_table");
+    let title = tr!("ui.drawing_panel.revision_table");
     let icon = solidcraft_engine::find_command("drawing.revision_table").map_or("", |c| c.icon);
     // A table an undo took away keeps the window, which says so; its close button closes it.
     let here = open.table.is_none_or(|table| is_revision_table(app, table));
@@ -88,7 +88,7 @@ pub(super) fn show(app: &mut SolveApp, ctx: &egui::Context) {
             if here {
                 overflow = super::revision_table::editor(app, ui, open.table, &mut open.asks);
             } else {
-                ui_kit::text(ui, solidcraft_ui_text::tr("ui.drawing_table_window.gone"), ui_kit::Text::Note("drawing_table_window_gone"));
+                ui_kit::text(ui, tr!("ui.drawing_table_window.gone"), ui_kit::Text::Note("drawing_table_window_gone"));
             }
         });
     if let Some(row) = open.asks {
@@ -120,10 +120,10 @@ fn ask_about(app: &mut SolveApp, ctx: &egui::Context, row: u64) -> bool {
     let title = crate::tr!("ui.drawing_revision_table.remove_issued", revision = &revision);
     let (closed, action) = ui_kit::Confirm::new(egui::Id::unique("sc_remove_issued_revision"), "delete", &title)
         .tone(ui_kit::Tone::Danger)
-        .actions(solidcraft_ui_text::tr("ui.drawing_revision_table.remove"), solidcraft_ui_text::tr("ui.cancel"), None)
+        .actions(tr!("ui.drawing_revision_table.remove"), tr!("ui.cancel"), None)
         .selected(ui_kit::Action::Cancel)
         .show(ctx, true, |ui| {
-            ui_kit::text(ui, solidcraft_ui_text::tr("ui.drawing_revision_table.remove_issued_detail"), ui_kit::Text::Report("remove_issued", false));
+            ui_kit::text(ui, tr!("ui.drawing_revision_table.remove_issued_detail"), ui_kit::Text::Report("remove_issued", false));
         });
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         app.esc_handled = true;
