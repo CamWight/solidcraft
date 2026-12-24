@@ -245,10 +245,52 @@ enum TextPiece {
     Value,
 }
 
-/// A dimension's text read as a template: `{value}` is the measured number, `{{` and `}}` are a
-/// brace each, everything else is itself. A brace on its own, or a name in braces other than
-/// `value`, is refused, saying which.
+/// What a typed text can show of the model: a dimension's its measured number, a callout's what its
+/// feature says ([`super::callout`]). One rule reads both.
+pub(super) struct Template {
+    /// The name in braces that stands for it.
+    pub(super) token: &'static str,
+    /// Whose text it is, and what the name is there, as a refusal says them.
+    pub(super) of: &'static str,
+    pub(super) is: &'static str,
+}
+
+const DIMENSION_TEXT: Template = Template { token: "value", of: "a dimension's text", is: "measured number" };
+
+impl Template {
+    /// Refuses a text that can't be read as this template, saying why.
+    pub(super) fn check(&self, text: &str) -> std::result::Result<(), String> {
+        template_pieces(text, self).map(|_| ())
+    }
+
+    /// Whether `text` shows what the model says somewhere, so it follows the model.
+    pub(super) fn follows(&self, text: &str) -> bool {
+        template_pieces(text, self).is_ok_and(|pieces| pieces.contains(&TextPiece::Value))
+    }
+
+    /// `text` with `value` where it says the name in braces. A text that can't be read is shown as typed.
+    pub(super) fn shown(&self, text: &str, value: &str) -> String {
+        let Ok(pieces) = template_pieces(text, self) else { return text.to_owned() };
+        pieces
+            .iter()
+            .map(|piece| match piece {
+                TextPiece::Words(words) => words.as_str(),
+                TextPiece::Value => value,
+            })
+            .collect()
+    }
+}
+
+/// A dimension's text read as a template ([`template_pieces`]).
 fn text_pieces(text: &str) -> std::result::Result<Vec<TextPiece>, String> {
+    template_pieces(text, &DIMENSION_TEXT)
+}
+
+/// A text read as a template: the `template`'s name in braces is what the model says, `{{` and `}}`
+/// are a brace each, everything else is itself. A brace on its own, or another name in braces, is
+/// refused, saying which.
+fn template_pieces(text: &str, template: &Template) -> std::result::Result<Vec<TextPiece>, String> {
+    let Template { token, of, is } = template;
     let mut pieces = Vec::new();
     let mut words = String::new();
     let mut rest = text;
@@ -261,10 +303,10 @@ fn text_pieces(text: &str) -> std::result::Result<Vec<TextPiece>, String> {
         } else if tail.starts_with('}') {
             return Err("a `}` on its own: write `}}` for a brace".into());
         } else {
-            let end = tail.find('}').ok_or("a `{` on its own: write `{{` for a brace, or `{value}` for the measured number")?;
+            let end = tail.find('}').ok_or_else(|| format!("a `{{` on its own: write `{{{{` for a brace, or `{{{token}}}` for the {is}"))?;
             let name = &tail[1..end];
-            if name != "value" {
-                return Err(format!("`{{{name}}}` is not something a dimension's text can show: `{{value}}` is its measured number"));
+            if name != *token {
+                return Err(format!("`{{{name}}}` is not something {of} can show: `{{{token}}}` is its {is}"));
             }
             if !words.is_empty() {
                 pieces.push(TextPiece::Words(std::mem::take(&mut words)));
@@ -283,20 +325,13 @@ fn text_pieces(text: &str) -> std::result::Result<Vec<TextPiece>, String> {
 /// Whether `text` shows the measured number somewhere ([`VALUE_TOKEN`]): it then follows the model.
 /// A text without it is shown instead of the number. A text that can't be read shows none.
 pub fn text_shows_value(text: &str) -> bool {
-    text_pieces(text).is_ok_and(|pieces| pieces.contains(&TextPiece::Value))
+    DIMENSION_TEXT.follows(text)
 }
 
 /// `text` as a dimension shows it, with `number` where it says `{value}` (a question mark while
 /// there is nothing measured to show). A text that can't be read as a template is shown as typed.
 pub fn text_shown(text: &str, number: Option<&str>) -> String {
-    let Ok(pieces) = text_pieces(text) else { return text.to_owned() };
-    pieces
-        .iter()
-        .map(|piece| match piece {
-            TextPiece::Words(words) => words.as_str(),
-            TextPiece::Value => number.unwrap_or("?"),
-        })
-        .collect()
+    DIMENSION_TEXT.shown(text, number.unwrap_or("?"))
 }
 
 /// `text` written so that a template reads it back as these very characters: each brace doubled.
@@ -1396,6 +1431,15 @@ impl Document {
     pub fn along_edge(&self, model: &Model, edge: &ModelEdge, at: Vec3) -> Option<f64> {
         let found = Lookup::new(self, model).edges(edge).ok().filter(|found| found.whole)?;
         found.pieces.first().and_then(|(_, line)| cad_geom::polyline::polyline_fraction_at(line, at))
+    }
+
+    /// [`Document::along_edge`] of the place on `edge` that a view draws nearest `at`, on paper: `seen` says
+    /// where the view draws a point of the model. Where a leader's end let go of on a sheet lands.
+    pub fn along_edge_seen(&self, model: &Model, edge: &ModelEdge, seen: impl Fn(Vec3) -> Vec2, at: Vec2) -> Option<f64> {
+        let found = Lookup::new(self, model).edges(edge).ok().filter(|found| found.whole)?;
+        let (_, line) = found.pieces.first()?;
+        let drawn: Vec<Vec2> = line.iter().map(|p| seen(*p)).collect();
+        cad_geom::polyline::polyline_fraction_seen_at(line, &drawn, at)
     }
 
     /// The face `pick` names, by its persistent name, as [`Document::edge_reference`] names an edge:
@@ -3766,6 +3810,18 @@ impl<'a> Lookup<'a> {
             None if found.whole => Err(Status::Unmeasurable(format!("edge `{name}` isn't a circle or an arc"))),
             None => Err(Status::Ambiguous(edge_candidates(&edge.body, &found))),
         }
+    }
+
+    /// The rim of the round edge `edge` names, seen from its centre: the centre, and two half-diameters
+    /// square to each other, in the design's frame. None unless it is found as one edge that is a whole
+    /// circle.
+    pub(super) fn rim(&mut self, edge: &ModelEdge) -> Option<[Vec3; 3]> {
+        let found = self.edges(edge).ok().filter(|found| found.whole)?;
+        let circle = self.exact_circle(&found).filter(|circle| circle.angle >= TAU - 1e-9)?;
+        let axis = Vec3::from(circle.axis);
+        let u = axis.any_perp() * circle.radius;
+        let v = axis.cross(u);
+        Some([apply_point(&found.frame, circle.center), apply_vector(&found.frame, u), apply_vector(&found.frame, v)])
     }
 
     /// The one exact circle `found`'s pieces lie on, in its body's own frame: its first piece's,

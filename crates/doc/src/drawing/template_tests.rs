@@ -174,6 +174,7 @@ fn a_lost_property_a_formats_note_reads_comes_back() {
         align: None,
         branches: Vec::new(),
         hardware: None,
+        callout: None,
         format: true,
     };
     chosen.notes.add([Arc::new(note)]);

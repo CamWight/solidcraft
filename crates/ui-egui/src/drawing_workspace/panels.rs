@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 use solidcraft_engine::doc::drawing::auto_marks::AutoKinds;
+use solidcraft_engine::doc::drawing::callout::CalloutKind;
 use solidcraft_engine::doc::drawing::view::{MAX_VIEW_NAME_BYTES, SetBy, ViewKind};
 use solidcraft_engine::doc::drawing::{
     Drawing, MAX_DPI, MAX_NAME_BYTES, MIN_DPI, Sheet,
@@ -41,6 +42,8 @@ pub(super) enum Tool {
     Datum(Option<u64>),
     PartsList(Option<u64>),
     Balloon(Option<u64>),
+    /// The Hole Callout or Chamfer Note tool, or the card of a placed callout.
+    Callout(CalloutKind, Option<u64>),
     RevisionTag(Option<u64>),
     /// The card of a placed symbol.
     PlacedSymbol(u64),
@@ -63,6 +66,7 @@ impl Tool {
             Self::PartsList(_)
                 | Self::Detail(_)
                 | Self::Balloon(_)
+                | Self::Callout(..)
                 | Self::RevisionTag(_)
                 | Self::PlacedSymbol(_)
                 | Self::CentreMark
@@ -82,6 +86,7 @@ impl Tool {
             | Self::Datum(object)
             | Self::PartsList(object)
             | Self::Balloon(object)
+            | Self::Callout(_, object)
             | Self::RevisionTag(object)
             | Self::Detail(object) => object,
             Self::PlacedSymbol(object) => Some(object),
@@ -100,6 +105,8 @@ impl Tool {
             "drawing.datum" => Some(Self::Datum(None)),
             "drawing.parts_list" => Some(Self::PartsList(None)),
             "drawing.balloon" => Some(Self::Balloon(None)),
+            "drawing.hole_callout.planned" => Some(Self::Callout(CalloutKind::Hole, None)),
+            "drawing.note.chamfer" => Some(Self::Callout(CalloutKind::Chamfer, None)),
             "drawing.revision.tag.add.planned" => Some(Self::RevisionTag(None)),
             "drawing.centre_mark" => Some(Self::CentreMark),
             "drawing.centre_line" => Some(Self::CentreLine),
@@ -123,6 +130,7 @@ impl Tool {
             Self::Datum(_) => tr!("ui.drawing_gdt.datum_title"),
             Self::PartsList(_) => tr!("ui.drawing_panel.parts_list"),
             Self::Balloon(_) => tr!("ui.drawing_panel.balloon"),
+            Self::Callout(kind, _) => super::callout::title(kind),
             Self::RevisionTag(_) => tr!("ui.drawing_panel.revision_tag"),
             Self::PlacedSymbol(_) => tr!("ui.drawing_panel.placed_symbol"),
             Self::CentreMark => tr!("ui.drawing_panel.center_mark"),
@@ -206,6 +214,7 @@ pub(super) fn tool_body(app: &SolveApp, ui: &mut egui::Ui, tool: Tool) {
         | Tool::Gdt(_)
         | Tool::Datum(_)
         | Tool::Balloon(_)
+        | Tool::Callout(..)
         | Tool::RevisionTag(_)
         | Tool::PlacedSymbol(_)
         | Tool::CentreMark

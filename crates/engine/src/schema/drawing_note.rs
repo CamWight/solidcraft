@@ -70,7 +70,7 @@ impl JsonSchema for ContentParam {
 
 /// A note's alignment as a command takes it: `left`, `centre` (or `center`) or `right`, the title
 /// block's [`HAlign`]. Present when the key is.
-fn align<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HAlign>, D::Error> {
+pub(super) fn align<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HAlign>, D::Error> {
     match String::deserialize(d)?.as_str() {
         "left" => Ok(Some(HAlign::Left)),
         "centre" | "center" => Ok(Some(HAlign::Centre)),
@@ -80,7 +80,7 @@ fn align<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HAlign>, D::Error> {
 }
 
 /// The schema of an alignment: a word.
-fn align_schema(_: &mut SchemaGenerator) -> Schema {
+pub(super) fn align_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({"type": "string", "enum": ["left", "centre", "center", "right"]})
 }
 
@@ -198,6 +198,10 @@ pub struct NoteSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "BranchesSet")]
     pub branches: Option<BranchesSet>,
+    /// What a callout of a hole or a chamfer reads and how it is written; refused for any other note.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "super::drawing_callout::CalloutSet")]
+    pub callout: Option<super::drawing_callout::CalloutSet>,
 }
 
 /// The branches an edit takes out and adds, as a dimension set's targets edit does.
@@ -263,6 +267,9 @@ pub struct NoteResult {
     pub branches: Vec<BranchResult>,
     /// What it says now, each field read for its sheet: a field with no value says nothing.
     pub text: String,
+    /// What a callout of a hole or a chamfer reads; none for any other note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callout: Option<super::drawing_callout::CalloutResult>,
     /// Each field it reads, in order, as its sheet reads it now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<FieldResult>,

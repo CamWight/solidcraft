@@ -78,8 +78,8 @@ pub struct CalloutParams {
     /// else `en`.
     #[serde(default)]
     pub language: Option<String>,
-    /// Where the count of holes alike goes: `before` (the default, `2× Ø6 THRU`) or `after`
-    /// (`Ø6 THRU (x2)`).
+    /// Where the count of holes alike goes: `before` (the default, `2× Ø6 THRU`), `after`
+    /// (`Ø6 THRU (x2)`) or `none` (`Ø6 THRU`).
     #[serde(default)]
     pub count: CountPlaceParam,
 }
@@ -93,6 +93,9 @@ pub enum CountPlaceParam {
     Before,
     /// After its first line: `Ø6 THRU (x2)`.
     After,
+    /// Not written: `Ø6 THRU`.
+    #[serde(rename = "none")]
+    Omitted,
 }
 
 impl From<CountPlaceParam> for doc::CountPlace {
@@ -100,6 +103,7 @@ impl From<CountPlaceParam> for doc::CountPlace {
         match count {
             CountPlaceParam::Before => doc::CountPlace::Before,
             CountPlaceParam::After => doc::CountPlace::After,
+            CountPlaceParam::Omitted => doc::CountPlace::Omitted,
         }
     }
 }

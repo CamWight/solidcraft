@@ -1286,7 +1286,7 @@ fn tool(app: &SolveApp, id: &str, label: &str, enabled: bool) -> Item {
 /// The sheet's menu in the Drawing workspace, laid out as a sketch's: what the selection takes
 /// (Edit, Delete), the tools, then Undo and Redo.
 fn drawing_items(app: &SolveApp) -> Vec<Item> {
-    use solidcraft_engine::doc::drawing::view::ViewKind;
+    use solidcraft_engine::doc::drawing::{note::Anchor, view::ViewKind};
     use solidcraft_engine::doc::ids::encode;
     let mut v = Vec::new();
     if app.session.sheet_sketching() {
@@ -1361,6 +1361,14 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
             }
         } else if drawing.dimension(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit Text", "edit").with(object));
+        } else if let Some(callout) = drawing.notes.by_id(*one).filter(|note| note.callout.is_some()) {
+            v.push(act("ui.drawingEdit", tr!(app, "ui.drawing_callout.edit"), "edit").with(object));
+            if matches!(callout.anchor, Anchor::Edge { along: Some(_), .. }) {
+                let mut item = cmd(app, "drawing.note.edit", tr!(app, "ui.drawing_balloon.reset_arrow_tip"))
+                    .with(json!({"note": encode(*one), "set": {"callout": {"at_edge": "middle"}}}));
+                item.icon = "restore".into();
+                v.push(item);
+            }
         } else if drawing.notes.by_id(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit Note", "edit").with(object));
         } else if let Some(balloon) = drawing.balloons.by_id(*one) {

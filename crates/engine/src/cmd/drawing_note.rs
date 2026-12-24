@@ -23,7 +23,7 @@ use super::CommandSpec;
 use super::drawing_dimension::{alone_scene, centre_annotation, status_words};
 use super::drawing_view::{check_drawn, drawn_warning};
 use crate::drawing_dimension_paper::OnPaper;
-use crate::drawing_note_paper::{note_group, note_tips};
+use crate::drawing_note_paper::{note_group, note_group_at, note_tips};
 use crate::drawing_scene::sheet_note_line_mm;
 use crate::drawing_view::view_on_sheet;
 use crate::params::bad;
@@ -76,7 +76,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<EditResult>)
         .params(
             "note: its id; set: {at?: [x, y], content?, cap_mm?: a height, or null for the drawing's, wrap_mm?: a width, or null for lines as long as their text, align?: left, centre or right, branches?: {remove?: [numbers from 0 \
-             as the list is now, each once], add?: [{edge}, {corner} or {centre}], after those that stay}} → {note, changed: [fields]}. What it \
+             as the list is now, each once], add?: [{edge}, {corner} or {centre}], after those that stay}, \
+             callout?: for a callout of a hole or a chamfer, {edge?: another edge for its leader, whose hole or chamfer it then reads, at_edge?: middle \
+             or picked, text?: with {callout} where the model's goes, or null, decimals?: 0…6 or null, count?: before, after or none}} → {note, \
+             changed: [fields]}. A callout takes no `content`. What another note \
              belongs to stays: to point at something else, add a new one. One undo step, none when nothing changes; no model is evaluated.",
         ),
     CommandSpec::new(INSPECT, "Inspect Note", crate::checked!("drawing.note.inspect", inspect))
@@ -90,6 +93,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "note: its id → {note, align?: left, centre or right (none for a note saved before alignments, whose block is centred on at), record: as saved, status: ok, ambiguous, suppressed or lost, why?, point?: where its leader ends, in the \
              design's frame, exact, candidates?: [{edge: {body, index}}], branches?: [{status, why?, point?, exact, candidates?}] \
              (a lost one loses only its own leader), text: what it says now, its fields read for its sheet, \
+             callout?: {kind: hole or chamfer, feature, count?, follows_model}, \
              fields?: [{source, key, state: shown, empty, lost (its sheet documents a component the design no longer has) or unknown \
              (its source has no such field), value?, why?}], \
              warnings?: its view edited since to leave out a part a leader points at, or its text, by its alignment at `at`, running off the paper, layout?: where it sits on its sheet now, in \
@@ -127,6 +131,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         align,
         branches,
         hardware: None,
+        callout: None,
         format: false,
     };
     check_on_view(s, &record, &note.anchor, note.references(), ADD)?;
@@ -218,7 +223,8 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let request: EditParams = crate::schema::read(EDIT, p)?;
     let id = request.note.0;
-    let branches = request.set.branches.map(|set| new_branches(s, id, set)).transpose()?;
+    let callout = request.set.callout.map(|set| super::drawing_callout::edited(s, id, set, EDIT)).transpose()?;
+    let branches = request.set.branches.map(|set| new_branches(s, id, callout.as_ref(), set)).transpose()?;
     let changed = s.edit_drawing(EDIT, |d| {
         let at = d.notes.index_of(id).ok_or_else(|| bad(EDIT, format!("the drawing has no note {}", ids::encode(id))))?;
         let Some(note) = d.notes.get_mut(at).map(Arc::make_mut) else { return Ok(Vec::new()) };
@@ -227,6 +233,27 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(place) = request.set.at.filter(|place| *place != note.at) {
             note.at = place;
             changed.push("at".to_string());
+        }
+        if let Some(new) = callout {
+            if new.anchor != note.anchor {
+                note.anchor = new.anchor;
+                changed.push("anchor".to_string());
+            }
+            if new.callout != note.callout {
+                note.callout = new.callout;
+                changed.push("callout".to_string());
+            }
+            if new.branches != note.branches {
+                note.branches = new.branches;
+                changed.push("branches".to_string());
+            }
+            // The text it has now, for its last: a change of its own is none to tell of.
+            if !changed.is_empty() {
+                note.content = new.content;
+            }
+        }
+        if note.callout.is_some() && request.set.content.is_some() {
+            return Err(bad(EDIT, "a callout's text is the model's: set `callout.text` for text round it"));
         }
         if let Some(content) = request.set.content.map(|content| content.0).filter(|content| *content != note.content) {
             note.content = content;
@@ -246,7 +273,9 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(branches) = branches.filter(|branches| *branches != note.branches) {
             note.branches = branches;
-            changed.push("branches".to_string());
+            if !changed.iter().any(|field| field == "branches") {
+                changed.push("branches".to_string());
+            }
         }
         Ok(changed)
     })?;
@@ -283,10 +312,11 @@ fn branch(s: &Session, record: &Drawing, view: Option<u64>, pick: &BranchParam, 
 /// then those it adds, found as an add finds them. The numbers and the count are checked before
 /// anything is looked up, as a dimension set's targets edit checks them ([`kept_by_number`]), and
 /// each branch it adds is on a part its view draws (one kept from before may not be, and can be
-/// taken out).
-fn new_branches(s: &Session, id: u64, set: BranchesSet) -> Result<Vec<Branch>> {
+/// taken out). `moved` is the note as the same edit moved its callout, whose branches are then its own.
+fn new_branches(s: &Session, id: u64, moved: Option<&Note>, set: BranchesSet) -> Result<Vec<Branch>> {
     let record = s.drawing(EDIT)?;
-    let note = record.notes.by_id(id).ok_or_else(|| bad(EDIT, format!("the drawing has no note {}", ids::encode(id))))?;
+    let kept = record.notes.by_id(id).ok_or_else(|| bad(EDIT, format!("the drawing has no note {}", ids::encode(id))))?;
+    let note = moved.unwrap_or(kept);
     let (on_view, own) = (note.anchor.view().is_some(), usize::from(note.anchor.on_model()));
     let count = |n: usize| leaders_refused(on_view, n, own.saturating_add(n)).map_or(Ok(()), |why| Err(DocError::Invalid(why)));
     let kept = kept_by_number(&note.branches, &set.remove, set.add.len(), count).map_err(|why| match why {
@@ -299,6 +329,9 @@ fn new_branches(s: &Session, id: u64, set: BranchesSet) -> Result<Vec<Branch>> {
     if let Some(view) = note.anchor.view() {
         check_drawn(s, record, view, added.iter().flat_map(Branch::references), EDIT)?;
     }
+    if let Some(callout) = &note.callout {
+        super::drawing_callout::check_leaders(s, callout, &added, EDIT)?;
+    }
     Ok(kept.into_iter().chain(added).collect())
 }
 
@@ -307,9 +340,10 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     answer(s, INSPECT, request.note.0)
 }
 
-/// Note `id` of the open drawing as the model has it now.
-pub(super) fn answer(s: &Session, cmd: &str, id: u64) -> Result<Value> {
-    let d = s.drawing(cmd)?;
+/// Note `id` of the open drawing as the model has it now. What a callout says is kept as its last text, as a
+/// dimension's value read is ([`Session::dimension_values`]).
+pub(super) fn answer(s: &mut Session, cmd: &str, id: u64) -> Result<Value> {
+    let d = &s.drawing(cmd)?.clone();
     let note = d.notes.by_id(id).ok_or_else(|| bad(cmd, format!("the drawing has no note {}", ids::encode(id))))?;
     let resolved = crate::drawing_view::ViewSessions::new(s)
         .read_on(d, &[(id, note.anchor.view().unwrap_or_default())], solidcraft_doc::Document::resolve_notes)
@@ -319,13 +353,21 @@ pub(super) fn answer(s: &Session, cmd: &str, id: u64) -> Result<Value> {
     let read = |values: &Values| (values.text(&note.content), fields(values, &note.content));
     let at = d.sheet_of(&note.anchor).ok_or_else(|| bad(cmd, format!("note {} is on no sheet", ids::encode(id))))?;
     let (text, fields) = crate::title_block_text::with_values(s, &mut Tree::new(&s.doc, &state), d, at, std::iter::once(&note.content), read);
-    // A hardware callout says what its hole's record says now.
+    // A hardware callout says what its hole's record says now, and a hole's or a chamfer's what the model does.
     let text = crate::drawing_hardware_callout::text(s, d, note).unwrap_or(text);
+    let (text, said, unsaid) = match crate::drawing_callout::says(s, d, note, &r) {
+        Some(Ok(said)) => (said.clone(), Some(said), None),
+        unsaid => (crate::drawing_callout::last(s, d, note).map_or(text, str::to_string), None, unsaid.and_then(std::result::Result::err)),
+    };
+    let callout = super::drawing_callout::result(note, &r);
+    let callout_warnings = super::drawing_callout::warnings(note, &r);
     // Before `status_words` takes the status: the layout reads the whole reading.
     let (layout, layout_why) = layout_on_sheet(s, d, note, &r, &text, at);
     let (status, why, candidates) = status_words(r.anchor.status);
     let mut warnings = note.anchor.view().map(|view| drawn_warning(s, d, view, note.references())).unwrap_or_default();
     warnings.extend(off_paper(d, note, &text, at));
+    warnings.extend(unsaid);
+    warnings.extend(callout_warnings);
     let reply = NoteResult {
         note: ids::encode(id),
         align: note.align,
@@ -337,12 +379,16 @@ pub(super) fn answer(s: &Session, cmd: &str, id: u64) -> Result<Value> {
         candidates,
         branches: r.branches.into_iter().map(branch_result).collect(),
         text,
+        callout,
         fields,
         layout,
         layout_why,
         warnings,
         param_warnings: Vec::new(),
     };
+    if let Some(said) = said {
+        s.dimension_values.keep_text(d.id, id, &said);
+    }
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
 }
 
@@ -391,12 +437,32 @@ pub(crate) fn alone_on_view(
     view: u64,
 ) -> std::result::Result<(OnPaper, Vec2, Scene), String> {
     let on = view_on_sheet(s, d, view, note.paths().next().is_some(), INSPECT).map_err(|why| why.to_string())?;
+    let (paper, alone) = laid_out(s, d, note, r, text, view, &on)?;
+    Ok((paper, on.centre, alone))
+}
+
+/// [`alone_on_view`] once its view is measured (`on`): the note's group, and the note alone on its sheet.
+pub(crate) fn laid_out(
+    s: &Session,
+    d: &Drawing,
+    note: &Note,
+    r: &Resolved,
+    text: &str,
+    view: u64,
+    on: &crate::drawing_view::ViewOnSheet,
+) -> std::result::Result<(OnPaper, Scene), String> {
     let tips = note_tips(s, d, note, r, &on.frame, INSPECT);
     // Asks for a font to fall back to and doesn't wait: add and its dry run run on the window thread.
-    let paper =
-        note_group(note, text, &tips, LineKind::Thin.width_mm(on.line_group), d.view_terminator(view), &PaperFonts::new(&d.font, &d.language, false));
+    let paper = note_group_at(
+        note,
+        text,
+        &tips,
+        LineKind::Thin.width_mm(on.line_group),
+        d.view_terminator(view),
+        &PaperFonts::new(&d.font, &d.language, false),
+    );
     let alone = alone_scene(&paper, on.centre, on.size)?;
-    Ok((paper, on.centre, alone))
+    Ok((paper, alone))
 }
 
 /// Where `note` of `d`, read as `r` and saying `text`, sits on its sheet now (sheet `at` of `d`), as

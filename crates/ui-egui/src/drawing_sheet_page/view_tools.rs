@@ -10,7 +10,7 @@ use solidcraft_engine::{
     Sel,
     cmd::DimensionDrag,
     doc::{drawing::Drawing, ids::encode},
-    drawing_scene::{self, BalloonState, CentreState, CutState, SheetObject},
+    drawing_scene::{self, BalloonState, CentreState, CutState, NoteState, SheetObject},
     geom::{Aabb2, paper::ObjectKind, prelude::*},
 };
 use solidcraft_theme::Tokens;
@@ -24,7 +24,7 @@ use crate::{SolveApp, drawing_workspace};
 pub(super) struct State {
     drag: Option<Drag>,
     /// A grip of the record selected alone being dragged ([`grips`]): a section's cutting line, a
-    /// detail's region, a placed symbol, a centre mark's or line's end.
+    /// detail's region, a placed symbol, a centre mark's or line's end, a callout's arrow tip.
     grip: Option<grips::Live>,
     /// The box round a dimension's text on paper, as of a revision: looked up once while the
     /// pointer stays over that dimension with the Dimension tool in hand ([`over_text`]).
@@ -200,6 +200,7 @@ pub(super) fn owns_drag(
     stale: &[u64],
     balloons: &[BalloonState],
     centres: &[CentreState],
+    notes: &[NoteState],
 ) -> bool {
     // With the Dimension tool in hand what is placed on the sheet still drags, as a sketch's
     // dimension text does; a view does not.
@@ -208,6 +209,7 @@ pub(super) fn owns_drag(
         && !drawing_workspace::placing_view(app)
         && !drawing_workspace::placing_note(app)
         && !drawing_workspace::placing_balloon(app)
+        && !drawing_workspace::placing_callout(app)
         && !drawing_workspace::placing_revision_tag(app)
         && !drawing_workspace::placing_centre_mark(app)
         && !drawing_workspace::placing_centre_line(app)
@@ -216,7 +218,7 @@ pub(super) fn owns_drag(
         && !drawing_workspace::placing_parts_list(app)
         && ((!tool && app.drawing_workspace.page.view_tools.drag.is_some())
             || (!tool && app.drawing_workspace.page.view_tools.grip.is_some())
-            || (!tool && grips::owns(app, response, at, Sheet { drawing, objects, cuts, centres, stale }))
+            || (!tool && grips::owns(app, response, at, Sheet { drawing, objects, cuts, centres, notes, stale }))
             || dragging_dimension()
             || (response.dragged_by(PointerButton::Primary)
                 && ((!tool
@@ -519,12 +521,14 @@ pub(super) struct Canvas<'a> {
     pub balloons: &'a [BalloonState],
     /// The manual centre marks and lines drawn, with their ends ([`drawing_scene::SheetView::centres`]).
     pub centres: &'a [CentreState],
+    /// The notes, with where each of their leaders is drawn ([`drawing_scene::SheetView::notes`]).
+    pub notes: &'a [NoteState],
     pub free: Rect,
 }
 
 impl Canvas<'_> {
     fn sheet(&self) -> Sheet<'_> {
-        Sheet { drawing: self.drawing, objects: self.objects, cuts: self.cuts, centres: self.centres, stale: self.stale }
+        Sheet { drawing: self.drawing, objects: self.objects, cuts: self.cuts, centres: self.centres, notes: self.notes, stale: self.stale }
     }
 
     /// When `object` is a table, snap the drag just begun from it onto the drawing border's inside,

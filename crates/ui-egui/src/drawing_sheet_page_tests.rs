@@ -2030,17 +2030,19 @@ fn in_a_card(h: &Harness) -> bool {
     crate::scenario::rect_of("dialog:card").is_some() && !crate::drawing_workspace::inspector_visible(&h.app)
 }
 
-/// The placing tools this branch adds (Center Mark, Insert Image, Balloon, Revision Tag) and a placed
+/// The placing tools (Center Mark, Insert Image, Balloon, Hole Callout, Chamfer Note, Revision Tag) and a placed
 /// balloon's and revision tag's options open as tool cards. Each placing card ends with Finish (D08),
 /// which puts the tool away; an editor's Cancel closes it.
 #[test]
 fn the_new_drawing_tools_open_as_tool_cards() {
     let (mut h, [_, newest]) = revised_sheet();
     h.step(&json!({"make_image": "pic.png"})).unwrap();
-    let placing: [(&str, fn(&crate::SolveApp) -> bool); 4] = [
+    let placing: [(&str, fn(&crate::SolveApp) -> bool); 6] = [
         ("drawing.centre_mark", crate::drawing_workspace::placing_centre_mark),
         ("drawing.image", crate::drawing_workspace::placing_image),
         ("drawing.balloon", crate::drawing_workspace::placing_balloon),
+        ("drawing.hole_callout.planned", crate::drawing_workspace::placing_callout),
+        ("drawing.note.chamfer", crate::drawing_workspace::placing_callout),
         ("drawing.revision.tag.add.planned", crate::drawing_workspace::placing_revision_tag),
     ];
     for (command, in_hand) in placing {
@@ -3673,6 +3675,164 @@ fn balloon_tool_points_a_balloon_at_the_part_clicked_and_stays_in_hand() {
     assert!(crate::drawing_workspace::start(&mut h.app, "drawing.balloon"));
     h.frames(4);
     finish_leaves(&mut h, crate::drawing_workspace::placing_balloon);
+}
+
+/// A block 100 x 60 x 20 mm in a 1:1 top view centred at (200, 150) on A3, in the Drawing workspace. On paper, a
+/// row of three 6 mm holes of one feature, `Row`, stands at y = 150 and x = 170, 200 and 230, an 8 mm hole, `Big`, at
+/// (200, 170), and the block's lower edge, y = 120, is chamfered by 2 mm, `C`. The harness and the view.
+fn callout_sheet() -> (Harness, String) {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 900}));
+    h.app.run("solid.box", json!({"length": 100, "width": 60, "height": 20})).unwrap();
+    h.app.run("sketch.create", json!({"plane": {"origin": [0, 0, 20], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "Pts"})).unwrap();
+    for (id, x) in [("a", 20), ("b", 50), ("c", 80)] {
+        h.app.run("sketch.point", json!({"point": [x, 30], "id": id})).unwrap();
+    }
+    h.app.run("sketch.finish", json!({})).unwrap();
+    h.app.run("solid.hole", json!({"sketch": "Pts", "points": ["a", "b", "c"], "diameter": 6, "name": "Row"})).unwrap();
+    h.app.run("solid.hole", json!({"position": [50, 50, 20], "diameter": 8, "depth": 10, "name": "Big"})).unwrap();
+    h.app.run("solid.chamfer", json!({"edges": [[50, 0, 20]], "distance": 2, "name": "C"})).unwrap();
+    h.app.run("drawing.create", json!({"first_sheet_paper": {"size": {"standard": "a3"}, "orientation": "landscape", "dpi": 300}})).unwrap();
+    let view = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1", "position_mm": [200, 150]})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    (h, view["view"].as_str().unwrap().to_owned())
+}
+
+/// The sheet's notes.
+fn notes(h: &Harness) -> Vec<solidcraft_engine::doc::drawing::note::Note> {
+    h.app.session.drawing("drawing.inspect").unwrap().notes.iter().map(|note| (**note).clone()).collect()
+}
+
+/// What note `id` says, as inspect reads it.
+fn note_text(h: &mut Harness, id: u64) -> String {
+    let read = h.app.run("drawing.note.inspect", json!({"note": solidcraft_engine::doc::ids::encode(id)})).unwrap();
+    read["text"].as_str().unwrap().to_owned()
+}
+
+/// The Hole Callout tool (#36468): a click on a hole picks it, a click on another of the same feature adds a leader
+/// and one more takes it away, one of another feature is refused, and a click on empty paper places the callout in one
+/// undo step. The tool stays in hand; Esc drops the picks, then leaves it.
+#[test]
+fn hole_callout_tool_places_one_callout_for_the_holes_picked() {
+    use crate::drawing_workspace::callout::leaders_picked;
+    let (mut h, _) = callout_sheet();
+    let row = h.app.session.doc.find_feature("Row").unwrap().id;
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.hole_callout.planned"));
+    h.frames(4);
+    assert_eq!(crate::drawing_workspace::inspector_title(&h.app), "Hole Callout");
+    let undo = h.app.session.undo.len();
+    click_paper(&mut h, 200.0, 120.0);
+    assert_eq!(leaders_picked(&h.app), 0, "the block's edge is no hole's");
+    assert_eq!(status(&h), Some("This line is not an edge of a Hole feature."));
+    click_paper(&mut h, 173.0, 150.0);
+    assert_eq!((leaders_picked(&h.app), notes(&h).len()), (1, 0), "the first click picks the hole and places nothing");
+    click_paper(&mut h, 203.0, 150.0);
+    assert_eq!(leaders_picked(&h.app), 2, "another hole of the feature");
+    click_paper(&mut h, 233.0, 150.0);
+    click_paper(&mut h, 203.0, 150.0);
+    assert_eq!(leaders_picked(&h.app), 2, "a hole picked again loses its leader");
+    click_paper(&mut h, 204.0, 170.0);
+    assert_eq!(leaders_picked(&h.app), 2, "a hole of another feature");
+    assert_eq!(status(&h), Some("Pick another one of the same feature. The callout reads one feature."));
+    assert_eq!(h.app.session.undo.len(), undo, "nothing is saved yet");
+    click_paper(&mut h, 120.0, 220.0);
+    let placed = notes(&h);
+    let [note] = &placed[..] else { panic!("one callout: {placed:?}") };
+    assert_eq!(h.app.session.undo.len(), undo + 1, "in one undo step");
+    assert_eq!((note.callout.as_ref().unwrap().of.feature(), note.branches.len()), (row, 1));
+    assert!((note.at[0] + 80.0).abs() < 1.0 && (note.at[1] - 70.0).abs() < 1.0, "its text is where the click was: {:?}", note.at);
+    assert_eq!(note_text(&mut h, note.id), "3× Ø6.00 THRU");
+    assert_eq!(leaders_picked(&h.app), 0, "the tool starts again");
+    assert!(crate::drawing_workspace::placing_callout(&h.app), "and stays in hand");
+
+    click_paper(&mut h, 204.0, 170.0);
+    assert_eq!(leaders_picked(&h.app), 1);
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert!(leaders_picked(&h.app) == 0 && crate::drawing_workspace::placing_callout(&h.app), "the first Esc drops the pick");
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert!(!crate::drawing_workspace::placing_callout(&h.app), "the next leaves the tool");
+}
+
+/// The Chamfer Note tool is the same tool on a chamfer's edges (#13028).
+#[test]
+fn chamfer_note_tool_places_a_note_of_the_chamfer_picked() {
+    let (mut h, _) = callout_sheet();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.note.chamfer"));
+    h.frames(4);
+    assert_eq!(crate::drawing_workspace::inspector_title(&h.app), "Chamfer Note");
+    click_paper(&mut h, 173.0, 150.0);
+    assert_eq!(status(&h), Some("This line is not an edge of a Chamfer feature."));
+    click_paper(&mut h, 180.0, 122.0);
+    click_paper(&mut h, 120.0, 90.0);
+    let placed = notes(&h);
+    let [note] = &placed[..] else { panic!("one note: {placed:?}") };
+    assert_eq!(note_text(&mut h, note.id), "2.00 × 45°");
+}
+
+/// A placed callout's card: a choice and Apply change it in one undo step and keep the card; its leaders selector adds
+/// and removes leaders on the sheet; Cancel closes it.
+#[test]
+fn a_placed_callouts_card_edits_it() {
+    let (mut h, view) = callout_sheet();
+    let placed = h.app.run("drawing.hole_callout.add", json!({"view": view, "edge": {"point": [20, 33, 20]}, "at": [-80, 70]})).unwrap();
+    let id = solidcraft_engine::doc::ids::decode(placed["note"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    crate::drawing_workspace::edit_object(&mut h.app, "note", id);
+    h.frames(4);
+    assert!(in_a_card(&h), "a tool card");
+    let undo = h.app.session.undo.len();
+    h.step(&json!({"click": {"handle": "drawing:callout:count:none"}})).unwrap();
+    h.frames(2);
+    assert_eq!(note_text(&mut h, id), "3× Ø6.00 THRU", "nothing is sent before Apply");
+    let apply = h.widget("Apply").unwrap();
+    h.step(&json!({"click": apply})).unwrap();
+    h.frames(3);
+    assert_eq!((note_text(&mut h, id).as_str(), h.app.session.undo.len()), ("Ø6.00 THRU", undo + 1));
+    assert!(in_a_card(&h), "Apply keeps the card");
+
+    h.step(&json!({"click": {"handle": "drawing:callout:leaders"}})).unwrap();
+    h.frames(2);
+    assert!(crate::drawing_workspace::placing_callout(&h.app), "the sheet's clicks pick leaders");
+    click_paper(&mut h, 233.0, 150.0);
+    assert_eq!(notes(&h)[0].branches.len(), 1, "a leader to the hole clicked");
+    // Later than a double-click.
+    h.frames(60);
+    click_paper(&mut h, 233.0, 150.0);
+    assert!(notes(&h)[0].branches.is_empty(), "and none to it once clicked again");
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert!(!crate::drawing_workspace::placing_callout(&h.app) && in_a_card(&h), "Esc turns the selector off and keeps the card");
+    h.step(&json!({"widget": tr!("ui.cancel")})).unwrap();
+    h.frames(2);
+    assert!(crate::scenario::rect_of("dialog:card").is_none(), "Cancel closes it");
+}
+
+/// A callout's arrow tip drags to another hole, which it then reads and points at where it was let go of, in one undo
+/// step; let go of over no hole, it goes back and says why.
+#[test]
+fn a_callouts_arrow_tip_drags_to_another_hole() {
+    let (mut h, view) = callout_sheet();
+    let placed = h.app.run("drawing.hole_callout.add", json!({"view": view, "edge": {"point": [20, 33, 20]}, "at": [-80, 70]})).unwrap();
+    let id = solidcraft_engine::doc::ids::decode(placed["note"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    select_only(&mut h, id);
+    let grips = || crate::scenario::handles("callout_tip_").into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    assert_eq!(grips(), ["callout_tip_0"]);
+    let (before, undo) = (notes(&h), h.app.session.undo.len());
+    h.step(&json!({"drag": [{"handle": "callout_tip_0"}, on_screen(120.0, 100.0)], "steps": 6})).unwrap();
+    h.frames(3);
+    assert_eq!((notes(&h), h.app.session.undo.len()), (before, undo), "over no hole nothing is sent");
+    assert!(status(&h).is_some_and(|said| said.contains("Drop the arrow on an edge of a hole.")), "{:?}", status(&h));
+    h.step(&json!({"drag": [{"handle": "callout_tip_0"}, on_screen(204.0, 170.0)], "steps": 6})).unwrap();
+    h.frames(3);
+    let note = notes(&h)[0].clone();
+    assert_eq!(note.callout.as_ref().unwrap().of.feature(), h.app.session.doc.find_feature("Big").unwrap().id);
+    assert!(matches!(note.anchor, solidcraft_engine::doc::drawing::note::Anchor::Edge { along: Some(_), .. }), "{:?}", note.anchor);
+    assert_eq!((note_text(&mut h, id).as_str(), h.app.session.undo.len()), ("Ø8.00 ↧ 10.00", undo + 1));
 }
 
 /// In a drawing of a plain part, with no components, the Balloon tool refuses the edge at the first

@@ -4912,6 +4912,8 @@ pub struct Model {
     pub last_restored: usize,
     /// Results by inputs, shared with this model's copies.
     pub cache: Arc<std::sync::Mutex<EvalCache>>,
+    /// What the drawings' callouts were found to say on this model's states, shared with its copies.
+    pub(crate) callouts: Arc<crate::drawing::callout::Kept>,
     /// Evaluate everything from scratch (no reuse; tests compare the two).
     pub no_cache: bool,
     /// Results kept besides the cache ([`Model::keep`]).

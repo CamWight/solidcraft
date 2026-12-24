@@ -25,6 +25,7 @@ pub mod crash_share;
 #[cfg(not(target_arch = "wasm32"))]
 mod crash_symbols;
 pub mod drawing_balloon_paper;
+pub mod drawing_callout;
 pub mod drawing_dimension_paper;
 pub mod drawing_hardware_callout;
 pub mod drawing_note_paper;
@@ -44,6 +45,7 @@ pub mod generator;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gpg;
 pub mod kernel_case;
+mod last_read;
 pub mod licences;
 mod mesh_lines;
 pub mod occurrences;
@@ -2111,7 +2113,7 @@ pub struct Session {
     #[cfg(feature = "usage-stats")]
     pub count_usage: bool,
     /// The last value each drawing dimension read this session, by drawing and dimension: what a
-    /// dimension that can't be measured now last measured. Only the file's copy of the document
+    /// dimension that can't be measured now last measured; and each callout's last text. Only the file's copy of the document
     /// keeps it ([`as_saved`]): a read is no change to undo or to ask about saving.
     pub(crate) dimension_values: DimensionValues,
     /// Live-model evaluations after this session's initialization; never serialized.
@@ -8744,8 +8746,7 @@ pub(crate) enum Unsolvable {
     Keep,
 }
 
-/// What each drawing dimension last read, by drawing and dimension.
-pub(crate) type DimensionValues = std::collections::BTreeMap<(u64, u64), f64>;
+pub(crate) use last_read::DimensionValues;
 
 /// A design as its file holds it: `doc` with what is hidden in it and what its dimensions last read.
 /// `live` with what a computation that began at `start` and ended at `ran` hid (in `ran`, not
@@ -8811,7 +8812,7 @@ pub(crate) fn as_saved<'a>(doc: &'a Document, visibility: &Visibility, dimension
     if !visibility.is_empty() {
         copy.visibility = visibility.clone();
     }
-    copy.keep_last_good(dimension_values);
+    dimension_values.write(&mut copy);
     std::borrow::Cow::Owned(copy)
 }
 
