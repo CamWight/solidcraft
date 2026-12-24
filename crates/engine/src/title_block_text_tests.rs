@@ -435,7 +435,6 @@ fn a_wrapped_value_breaks_to_its_box_and_what_doesnt_fit_is_noted() {
     for text in ["One", "Two", "Three", "Four", &"i".repeat(26), &"W".repeat(40), &"Supercalifragilistic".repeat(4)] {
         find(&drawn, text);
     }
-    assert!(drawn.iter().all(|r| !["Three", "Four"].contains(&r.text.as_str())), "the lines past the cell aren't drawn");
 }
 
 /// A text of any length is there whole in its cell (#22084), in the largest letters that fit it, on one row or
@@ -1955,24 +1954,24 @@ fn a_styled_cell_draws_its_styles_inside_its_box() {
     assert_eq!(build(&s, &again, sheet).unwrap().scene.groups, build(&s, &d, sheet).unwrap().scene.groups);
 }
 
-/// A styled value too wide is set smaller as a whole, its own sizes with it, then clipped with dots in
-/// the style of its last letter; what it does is noted as a plain value's is (#19010).
+/// A styled value too wide is set smaller as a whole, its own sizes with it, and never cut (#22084): from where not
+/// even the smallest letters fit, its notes say that it is too long, as a plain value's do (#19010).
 #[test]
-fn a_styled_value_too_wide_shrinks_as_a_whole_then_clips() {
+fn a_styled_value_too_wide_shrinks_as_a_whole_and_is_never_cut() {
     let (mut s, sheet) = drawing();
     let long = |words: &str| json!([{"runs": [{"content": {"text": words}}, {"content": {"text": "TAIL"}, "style": {"colour": "#c01020", "size_mm": 3.0}}]}]);
     let boxed = placed(&s, "title").value_box;
-    let own = width("W", 5.0) / 5.0;
-    let fits = (boxed.size().x / (own * 5.0)).floor() as usize;
+    let fits = (boxed.size().x / width("W", 3.5)).floor() as usize;
     typed(&mut s, json!({"title": long(&"W".repeat(fits))}));
     assert_eq!(notes(&mut s, "title"), json!([{"fit": "width"}]));
     let runs_now = runs(&s, sheet);
     let end = |r: &TextRun| r.origin.x + r.reach();
     assert!(end(find(&runs_now, "TAIL")) <= boxed.max.x + 1e-6);
     typed(&mut s, json!({"title": long(&"W".repeat(400))}));
-    assert_eq!(notes(&mut s, "title"), json!([{"fit": "width"}, {"fit": "clipped"}]));
-    let clipped = runs(&s, sheet).into_iter().find(|r| r.text.ends_with("W...")).unwrap();
-    assert!(end(&clipped) <= boxed.max.x + 1e-6 && clipped.ink.is_none());
+    assert_eq!(notes(&mut s, "title"), json!([{"fit": "width"}, {"fit": "too_long"}]));
+    let runs_now = runs(&s, sheet);
+    assert!(end(find(&runs_now, "TAIL")) <= boxed.max.x + 1e-6 && runs_now.iter().all(|r| !r.text.contains(ELLIPSIS)));
+    assert_eq!(runs_now.iter().map(|r| r.text.matches('W').count()).max(), Some(400), "all of it is there");
 }
 
 /// Japanese typed over a cell now breaks between its characters to the cell's width. The same text in a
@@ -1998,6 +1997,7 @@ fn japanese_typed_over_a_cell_breaks_in_it_and_an_older_cells_line_stays() {
     // As a drawing saved before has it.
     s.edit_drawing("drawing.sheet.set", |d| {
         std::sync::Arc::make_mut(&mut d.sheets[0]).title_block_breaks.clear();
+        d.prints_as_saved = true;
         Ok(())
     })
     .unwrap();

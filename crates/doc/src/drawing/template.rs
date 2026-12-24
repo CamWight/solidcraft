@@ -72,6 +72,15 @@ pub const PART_TYPE: &str = "drawing.paper.template.part_type";
 pub const ASSEMBLY_TYPE: &str = "drawing.paper.template.assembly_type";
 const TYPE_CELL: &str = "document_type";
 
+/// The built-in messages the built-in templates give over title block cell `cell`: none for most.
+pub fn cell_words(cell: &str) -> &'static [&'static str] {
+    match cell {
+        TOLERANCES_CELL => &[PART_NOTE, ASSEMBLY_NOTE],
+        TYPE_CELL => &[PART_TYPE, ASSEMBLY_TYPE],
+        _ => &[],
+    }
+}
+
 /// The built-in a new drawing starts from when nothing else is chosen: ISO A3 for a part, ISO A2 for
 /// an assembly.
 pub fn default_for(assembly: bool) -> &'static str {

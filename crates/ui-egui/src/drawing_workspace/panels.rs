@@ -961,6 +961,9 @@ pub(super) struct DimensionEdit {
     /// Its second unit (#22084): 0 the drawing's, 1 none, else one of [`second_unit_names`] two past
     /// its place.
     second: usize,
+    /// Its own second unit's decimals, and whether it stands under the value.
+    second_decimals: usize,
+    second_below: bool,
 }
 
 /// A dimension's own second unit as the editor lists it ([`DimensionEdit::second`]).
@@ -1139,7 +1142,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
             DimensionRole::Exact => 2,
         };
         let ends = [item.first_end, item.second_end].map(ends_choice);
-        let own_unit = if let Some(SecondUnit::Unit(unit)) = &item.alternate_unit { Some(unit.unit.clone()) } else { None };
+        let own_unit = if let Some(SecondUnit::Unit(unit)) = &item.alternate_unit { Some(unit.clone()) } else { None };
         let second = (second_choice(item.alternate_unit.as_ref()), own_unit, drawing.alternate_unit.as_ref().map(|unit| unit.place));
         let shown = (kind, item.offset_mm, usize::from(item.decimals), choices, text_way, item.override_text.clone().unwrap_or_default());
         Some((shown, single, suffix, role, tolerance_fields(item.tolerance.as_ref(), kind == 2, units), ends, ends_shown(&item.kind), second))
@@ -1160,6 +1163,8 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         tolerance: tolerance.clone(),
         ends,
         second,
+        second_decimals: own_unit.as_ref().map_or(0, |unit| usize::from(unit.decimals)),
+        second_below: own_unit.as_ref().map(|unit| unit.place).or(drawings_place) == Some(AlternatePlacement::Below),
     });
     let (cancel, apply, ok) = super::inset(ui, |ui| {
         ui.add_enabled_ui(false, |ui| {
@@ -1189,8 +1194,17 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         ui_kit::text_row(ui, tr!("ui.drawing_panel.text"), &mut edit.text, solidcraft_engine::doc::drawing::dimension::VALUE_TOKEN);
         if kind != 2 {
             let mut seconds = vec![tr!("ui.drawing_panel.as_drawing"), tr!("ui.drawing_panel.none")];
-            seconds.extend(second_unit_names(own_unit.as_deref()));
+            seconds.extend(second_unit_names(own_unit.as_ref().map(|unit| unit.unit.as_str())));
+            let was = edit.second;
             ui_kit::choice_row(ui, tr!("ui.drawing_panel.second_unit"), "drawing:dimension:second_unit", &mut edit.second, &seconds);
+            if let Some(at) = edit.second.checked_sub(2) {
+                if edit.second != was {
+                    // Another unit starts at its own decimals, as the drawing's does.
+                    edit.second_decimals = SECOND_UNITS.get(at).map_or(edit.second_decimals, |(_, decimals)| usize::from(*decimals));
+                }
+                (edit.second_decimals, edit.second_below) =
+                    second_unit_rows(ui, "drawing:dimension:second_decimals", edit.second_decimals, edit.second_below);
+            }
         }
         let mut ends_labels = vec![tr!("ui.drawing_panel.as_sheet")];
         ends_labels.extend(end_style_labels());
@@ -1274,13 +1288,20 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
     if typed != text {
         set.insert("override_text".into(), if typed.is_empty() { Value::Null } else { json!(typed) });
     }
-    if edit.second != second {
-        let own = match edit.second {
-            0 => json!("drawing"),
-            1 => json!("none"),
-            at => SECOND_UNITS
-                .get(at - 2)
-                .map_or_else(|| json!("drawing"), |unit| second_unit_record(*unit, drawings_place.unwrap_or(AlternatePlacement::Brackets))),
+    let own = match edit.second {
+        0 => None,
+        1 => Some(SecondUnit::None),
+        at => second_unit_names(own_unit.as_ref().map(|unit| unit.unit.as_str())).nth(at - 2).map(|unit| {
+            let place = if edit.second_below { AlternatePlacement::Below } else { AlternatePlacement::Brackets };
+            SecondUnit::Unit(AlternateUnit { unit: unit.to_owned(), decimals: u8::try_from(edit.second_decimals).unwrap_or_default(), place })
+        }),
+    };
+    let was = if second == 1 { Some(SecondUnit::None) } else { own_unit.clone().map(SecondUnit::Unit) };
+    if own != was {
+        let own = match own {
+            None => json!("drawing"),
+            Some(SecondUnit::None) => json!("none"),
+            Some(SecondUnit::Unit(unit)) => json!(unit),
         };
         set.insert("alternate_unit".into(), own);
     }
@@ -1891,7 +1912,7 @@ fn length_format_fields(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing
 
 /// The second units the panels offer (#22084), each with the decimals it starts with: three for an
 /// inch keeps about a hundredth of a millimetre, one for a millimetre about a thousandth of an inch.
-const SECOND_UNITS: [(&str, u8); 2] = [("in", 3), ("mm", 1)];
+const SECOND_UNITS: [(&str, u8); 5] = [("in", 3), ("mm", 1), ("cm", 2), ("m", 3), ("ft", 3)];
 
 /// The second units a list offers, by name: [`SECOND_UNITS`], and `now`, the one it shows, when a
 /// command gave it another, so it is read and can be taken away.
@@ -1911,7 +1932,24 @@ fn second_unit_record(unit: (&str, u8), place: AlternatePlacement) -> Value {
     json!(AlternateUnit { unit: unit.0.into(), decimals: unit.1, place })
 }
 
-/// The second unit the drawing's dimensions show (#22084): none, inches or millimetres, then its
+/// A second unit's rows: its decimals, by `id`, and whether it goes after the first value or under it. What they
+/// say now.
+fn second_unit_rows(ui: &mut egui::Ui, id: &str, decimals: usize, below: bool) -> (usize, bool) {
+    let labels = ["0", "1", "2", "3", "4", "5", "6", "7", "8"];
+    let (mut decimals, mut below) = (decimals.min(labels.len() - 1), usize::from(below));
+    ui_kit::choice_row(ui, tr!("ui.drawing_panel.decimals"), id, &mut decimals, &labels);
+    ui_kit::row(ui, tr!("ui.drawing_panel.second_unit_place"), |ui| {
+        ui_kit::segmented(
+            ui,
+            &mut below,
+            &[tr!("ui.drawing_panel.second_unit_after"), tr!("ui.drawing_panel.second_unit_below")],
+            ui_kit::Segments { workspace_accent: true, ..Default::default() },
+        )
+    });
+    (decimals, below == 1)
+}
+
+/// The second unit the drawing's dimensions show (#22084): none or a unit of length, then its
 /// decimals and whether it goes after the first value or under it. `drawing.set`, one undo step.
 fn second_unit_fields(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing) {
     let now = drawing.alternate_unit.as_ref();
@@ -1927,21 +1965,10 @@ fn second_unit_fields(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing) 
         return;
     }
     let Some(unit) = now else { return };
-    let labels = ["0", "1", "2", "3", "4", "5", "6", "7", "8"];
-    let mut decimals = usize::from(unit.decimals).min(labels.len() - 1);
-    let before = decimals;
-    ui_kit::choice_row(ui, tr!("ui.drawing_panel.decimals"), "drawing:settings:second_decimals", &mut decimals, &labels);
-    let mut below = usize::from(unit.place == AlternatePlacement::Below);
-    let moved = ui_kit::row(ui, tr!("ui.drawing_panel.second_unit_place"), |ui| {
-        ui_kit::segmented(
-            ui,
-            &mut below,
-            &[tr!("ui.drawing_panel.second_unit_after"), tr!("ui.drawing_panel.second_unit_below")],
-            ui_kit::Segments { workspace_accent: true, ..Default::default() },
-        )
-    });
-    if decimals != before || moved {
-        let place = if below == 1 { AlternatePlacement::Below } else { AlternatePlacement::Brackets };
+    let was = (usize::from(unit.decimals), unit.place == AlternatePlacement::Below);
+    let (decimals, below) = second_unit_rows(ui, "drawing:settings:second_decimals", was.0, was.1);
+    if (decimals, below) != was {
+        let place = if below { AlternatePlacement::Below } else { AlternatePlacement::Brackets };
         let decimals = u8::try_from(decimals).unwrap_or(unit.decimals);
         change_drawing(app, "alternate_unit", json!(AlternateUnit { unit: unit.unit.clone(), decimals, place }));
     }

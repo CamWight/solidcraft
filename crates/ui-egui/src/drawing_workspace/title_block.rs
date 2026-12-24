@@ -24,6 +24,7 @@ use solidcraft_engine::doc::drawing::cell_content::Typed;
 use solidcraft_engine::doc::drawing::design_info::{InfoGroup, parse_field_token};
 use solidcraft_engine::doc::drawing::fields::ParamGroup;
 use solidcraft_engine::doc::drawing::rich_content::RichContent;
+use solidcraft_engine::doc::drawing::template::cell_words;
 use solidcraft_engine::doc::drawing::title_block_layout::Locks;
 use solidcraft_engine::doc::drawing::{Drawing, Sheet};
 use solidcraft_engine::doc::ids::encode;
@@ -53,6 +54,8 @@ const LINKED: Rgb = Rgb([0x0b, 0x7a, 0x3b]);
 const PICTURE_HEIGHT: f32 = 220.0;
 /// The window's width, in form cards: the text tools on one row with the longest word a language has.
 const CARDS: f32 = 2.6;
+/// How wide the list of a template's words is.
+const BUILT_IN_WIDTH: f32 = 150.0;
 
 /// A text cell as the window edits it.
 struct Cell {
@@ -66,6 +69,10 @@ struct Cell {
     styled: Styled,
     /// Where the plain text it had when the window read it breaks: text typed since breaks by its script.
     breaks: LineBreaks,
+    /// The built-in message it showed when the window read it, and one picked here since: a template's words, which
+    /// follow the drawing's language.
+    message: Option<String>,
+    given: Option<(&'static str, RichContent)>,
     /// The logo it shows in place of its text.
     logo: logo::Logo,
     /// What it showed on the sheet when the window read it, or would without its logo.
@@ -83,7 +90,21 @@ impl Cell {
     }
 
     fn edited(&self) -> bool {
-        self.content() != self.read
+        self.content() != self.read || self.gives().is_some_and(|id| self.message.as_deref() != Some(id))
+    }
+
+    /// The built-in message picked here, while nothing else is typed over it.
+    fn gives(&self) -> Option<&'static str> {
+        self.given.as_ref().filter(|(_, words)| *words == self.content()).map(|(id, _)| *id)
+    }
+
+    /// The built-in message `id`, in `words`, in its text box: one step of its undo, as an edit is.
+    fn give(&mut self, id: &'static str, words: String) {
+        self.styled.insert("");
+        let content = RichContent::plain(&Content(vec![Part::Text(words)]));
+        let given = Styled::of(content.rich().clone());
+        (self.styled.rich, self.styled.text, self.styled.selection) = (given.rich, given.text, given.selection);
+        self.given = Some((id, content));
     }
 
     /// Whether something is typed over the block's own content.
@@ -327,6 +348,8 @@ fn read_cell(drawing: &Drawing, record: &Sheet, cell: &title_block::Cell, shown:
         own,
         read,
         shown,
+        message: record.title_block_overrides.get(&cell.name).and_then(|text| text.message()).map(str::to_owned),
+        given: None,
         text: (text.cap_mm, align),
         sources: sources(&text.content),
         property,
@@ -430,7 +453,7 @@ impl Draft {
             let Some(cell) = fresh.cells.iter_mut().find(|cell| cell.name == edited.name) else { continue };
             // One that reads as it did keeps its box too: its caret, and what an undo in it gives back.
             if edited.edited() || edited.read == cell.read {
-                cell.styled = edited.styled;
+                (cell.styled, cell.given) = (edited.styled, edited.given);
             }
             cell.logo.follow(edited.logo);
         }
@@ -528,6 +551,7 @@ impl Draft {
             steps.push(("drawing.title_block.logo", json!({"cell": cell.name, "file": file, "sheets": [encode(self.sheet)]})));
         }
         let typed = |cell: &Cell| match cell.plain() {
+            _ if cell.gives().is_some() => json!({"message": cell.gives()}),
             _ if !cell.overridden() => Value::Null,
             Some(text) => json!(text),
             None => serde_json::to_value(cell.content()).unwrap_or_default(),
@@ -952,8 +976,10 @@ fn text(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) -> Option<logo::
     let mut ask = None;
     let items: Vec<ui_kit::InfoItem> =
         draft.info.iter().map(|info| ui_kit::InfoItem { group: &info.group, token: &info.name, value: &info.value }).collect();
+    let language = draft.layout.language().to_owned();
     let cell = draft.cells.get_mut(draft.picked)?;
     let id = text_id(ui, cell);
+    let id_of_box = id;
     let (over, done) = (cell.overridden(), cell.styled.steps());
     let t = solidcraft_theme::Tokens::get();
     let floor = ui.clip_rect().bottom();
@@ -983,6 +1009,27 @@ fn text(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) -> Option<logo::
                 crate::scenario::publish_target("drawing:title_block:logo", choose.rect);
                 if choose.clicked() {
                     ask = Some(logo::Ask::Choose);
+                }
+            }
+            // A template's words, in the drawing's language, for a cell that has any.
+            let words = cell_words(&cell.name);
+            if !words.is_empty() {
+                let texts: Vec<String> = words.iter().map(|id| solidcraft_engine::paper_words::word(&language, id).into()).collect();
+                let shown: Vec<String> = texts.iter().map(|text| solidcraft_ui_text::bidi::visual(text).into_owned()).collect();
+                let mut options = vec![tr!("ui.drawing_title_block.built_in")];
+                options.extend(shown.iter().map(String::as_str));
+                let mut picked = 0;
+                let list = ui
+                    .scope(|ui| {
+                        ui.set_max_width(BUILT_IN_WIDTH);
+                        ui_kit::dropdown(ui, "drawing_title_block_built_in", &mut picked, &options)
+                    })
+                    .inner;
+                crate::scenario::publish_target("drawing:title_block:built_in", list.rect);
+                if let Some((id, text)) = picked.checked_sub(1).and_then(|at| words.get(at).copied().zip(texts.into_iter().nth(at))) {
+                    cell.give(id, text);
+                    put_caret(ui, id_of_box, &cell.styled);
+                    draft.focus = true;
                 }
             }
             if cell.overridden() {

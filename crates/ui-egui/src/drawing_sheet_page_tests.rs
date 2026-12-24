@@ -2099,6 +2099,35 @@ fn the_title_block_window_keeps_a_built_in_note_until_it_is_typed_over() {
     assert_eq!(over(&h), note);
 }
 
+/// A template's words, gone from their cell, come back from the window's list: as the built-in message, which
+/// follows the drawing's language, in one undo step. Changed by hand after that, they are plain text.
+#[test]
+fn a_templates_words_come_back_from_the_title_block_windows_list() {
+    use solidcraft_engine::doc::drawing::template::PART_NOTE;
+    let (mut h, _) = plate_sheet();
+    let words = solidcraft_engine::paper_words::word("en", PART_NOTE);
+    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"general_tolerances": "ISO 2768-m"}})).unwrap();
+    let undo = h.app.session.undo.len();
+    let over = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().sheets[0].title_block_overrides.get("general_tolerances").cloned();
+    let pick = |h: &mut Harness| {
+        click_title_block(h, Some("general_tolerances"));
+        click_in_window(h, "drawing:title_block:built_in");
+        h.step(&json!({"widget": words})).unwrap();
+        h.frames(4);
+    };
+    pick(&mut h);
+    click_in_window(&mut h, "dialog:OK");
+    assert_eq!(over(&h).unwrap().message(), Some(PART_NOTE));
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+    h.app.run("edit.undo", json!({})).unwrap();
+    pick(&mut h);
+    type_in_title_cell(&mut h, "general_tolerances", "By hand");
+    click_in_window(&mut h, "dialog:OK");
+    assert_eq!(over(&h).unwrap().typed_text(), Some("By hand"));
+    click_title_block(&mut h, Some("title"));
+    assert!(crate::scenario::rect_of("drawing:title_block:built_in").is_none(), "no template gives Title words");
+}
+
 /// Text typed over a cell that shows a property of the whole drawing can go to the drawing instead: the
 /// property gets it, and the cell shows the property again.
 #[test]

@@ -4635,7 +4635,7 @@ mod tests {
     }
 
     /// The settings panel's Second unit, Decimals and Place rows (#22084) each set the drawing's second
-    /// unit in one undo step. A unit only a command gives, centimetres, is listed while the drawing has it,
+    /// unit in one undo step. A unit only a file gives, yards, is listed while the drawing has it,
     /// so it reads as itself and None takes it away.
     #[test]
     fn the_settings_panel_sets_the_second_unit() {
@@ -4662,16 +4662,16 @@ mod tests {
         assert_eq!(now(&h), unit("mm", 1, AlternatePlacement::Below), "the place stays, the decimals start again");
         assert_eq!(h.app.session.undo.len(), steps + 4);
 
-        h.app.run("drawing.set", json!({"alternate_unit": {"unit": "cm", "decimals": 1, "place": "brackets"}})).unwrap();
+        h.app.run("drawing.set", json!({"alternate_unit": {"unit": "yd", "decimals": 1, "place": "brackets"}})).unwrap();
         h.frames(3);
-        assert!(h.widget("cm").is_some(), "the row shows the unit it has");
+        assert!(h.widget("yd").is_some(), "the row shows the unit it has");
         pick(&mut h, "Second unit", "None");
         assert_eq!(now(&h), None);
-        assert!(h.widget("cm").is_none(), "gone, it isn't offered");
+        assert!(h.widget("yd").is_none(), "gone, it isn't offered");
     }
 
     /// The dimension panel's Second unit row (#22084) gives a dimension its own, or none, over the
-    /// drawing's, and shows one only a command gives, centimetres, as itself.
+    /// drawing's, with its own decimals and place, and shows one only a file gives, yards, as itself.
     #[test]
     fn the_dimension_panel_sets_its_own_second_unit() {
         use serde_json::json;
@@ -4694,18 +4694,30 @@ mod tests {
             h.app.drawing_workspace.options = Some(Tool::Dimension(Some(id)));
             h.frames(4);
         }
-        let cm = json!({"unit": "cm", "decimals": 1, "place": "brackets"});
-        h.app.run("drawing.dimension.edit", json!({"dimension": ids::encode(id), "set": {"alternate_unit": cm}})).unwrap();
+        // Its own decimals and place, in one step with the unit.
+        let steps = h.app.session.undo.len();
+        pick(&mut h, "Second unit", "ft");
+        let decimals = h.widget_near("3", "Place").expect("feet start at three decimals, in the row above their place");
+        h.step(&json!({"click": decimals})).unwrap();
+        h.frames(2);
+        h.step(&json!({"widget": "4"})).unwrap();
+        h.step(&json!({"widget": "Below"})).unwrap();
+        h.step(&json!({"widget": "OK"})).unwrap();
+        h.frames(3);
+        assert_eq!(own(&h), Some(SecondUnit::Unit(AlternateUnit { unit: "ft".into(), decimals: 4, place: AlternatePlacement::Below })));
+        assert_eq!(h.app.session.undo.len(), steps + 1);
+        let yards = json!({"unit": "yd", "decimals": 1, "place": "brackets"});
+        h.app.run("drawing.dimension.edit", json!({"dimension": ids::encode(id), "set": {"alternate_unit": yards}})).unwrap();
         h.app.drawing_workspace.options = None;
         h.frames(2);
         h.app.drawing_workspace.options = Some(Tool::Dimension(Some(id)));
         h.frames(4);
-        assert!(h.widget("cm").is_some(), "the row shows the unit it has");
+        assert!(h.widget("yd").is_some(), "the row shows the unit it has");
         let steps = h.app.session.undo.len();
         h.step(&json!({"widget": "OK"})).unwrap();
         h.frames(3);
         assert_eq!(h.app.session.undo.len(), steps, "OK with nothing picked keeps it");
-        assert!(matches!(own(&h), Some(SecondUnit::Unit(unit)) if unit.unit == "cm"));
+        assert!(matches!(own(&h), Some(SecondUnit::Unit(unit)) if unit.unit == "yd"));
     }
 
     /// The dimension panel shows and takes a tolerance in the drawing's units: 0.01 typed in an
