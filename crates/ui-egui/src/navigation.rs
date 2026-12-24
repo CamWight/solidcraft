@@ -676,8 +676,8 @@ pub(crate) struct KeyHold {
 }
 
 /// A menu, the command box, an open window or modal, or a focused widget has the keyboard, so
-/// the view keys are not ours.
-fn view_keys_blocked(app: &SolveApp, ctx: &egui::Context, canvas: Option<egui::Id>) -> bool {
+/// the view keys are not ours, nor are the arrows a drawing sheet's.
+pub(crate) fn view_keys_blocked(app: &SolveApp, ctx: &egui::Context, canvas: Option<egui::Id>) -> bool {
     (app.prefs_window.shell.open && app.prefs_window.shell.section == crate::prefs::PAGE_LAYOUT)
         || crate::ui_kit::Window::holds_keyboard(ctx)
         || ctx.memory(|m| m.top_modal_layer().is_some())

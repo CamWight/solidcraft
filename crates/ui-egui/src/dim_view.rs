@@ -1865,6 +1865,8 @@ struct Drag {
     owned: (usize, usize),
     /// The preview drag has an undo step of its own.
     stepped: bool,
+    /// Whether the pointer or the arrow keys lead it.
+    led_by: LedBy,
     /// The view the drag started in and its camera at the drag's last step: a camera that
     /// differs at the next step moved the view, not the value.
     view: Option<(View, solidcraft_viewport::Camera)>,
@@ -1880,6 +1882,42 @@ struct Drag {
     /// the new view, so a value the pointer did not move stays where it is on screen (#29997
     /// review).
     screen: Option<Pos2>,
+}
+
+/// What leads a drag: the pointer, which ends it by letting go, or the arrow keys on a drawing's sheet
+/// ([`crate::drawing_sheet_page::nudge`]), which end it themselves: the pointer is up all the while.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LedBy {
+    Pointer,
+    Keys,
+}
+
+/// What a run of arrow presses has moved so far: its next press carries on from here, in the run's one
+/// undo step.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Landed {
+    /// The way moved, on paper.
+    pub(crate) way: Vec2,
+    /// As a drag's `owned` and `stepped`.
+    owned: (usize, usize),
+    stepped: bool,
+}
+
+impl Landed {
+    /// A run that has moved nothing yet.
+    pub(crate) fn nothing(app: &SolveApp) -> Landed {
+        Landed { way: Vec2::ZERO, owned: undo_top(app), stepped: false }
+    }
+
+    /// No undo step was made or taken back since the run's own last one (or its start).
+    pub(crate) fn on_top(&self, app: &SolveApp) -> bool {
+        self.owned == undo_top(app)
+    }
+
+    /// The run's undo step is no longer in the history: an undo took it back.
+    pub(crate) fn undone(&self, app: &SolveApp) -> bool {
+        self.stepped && !app.session.undo.iter().any(|step| Arc::as_ptr(&step.doc) as usize == self.owned.1)
+    }
 }
 
 /// Whether the Dimension tool `tool` lets a press on an existing dimension edit or move it: only
@@ -2194,12 +2232,68 @@ fn begin(app: &SolveApp, items: Vec<(Dragged, Vec2)>, press: Vec2, preview: bool
             still: 0,
             owned,
             stepped: false,
+            led_by: LedBy::Pointer,
             view: None,
             tile: None,
             relaid: false,
             screen: None,
         })
     });
+}
+
+/// Start showing `items` where the arrow keys take them, as a preview drag shows what the pointer
+/// drags, carrying on from what the keys' run has `landed`. [`keys_drag_to`] leads it, and
+/// [`land_keys_drag`] or [`cancel_keys_drag`] ends it.
+pub(crate) fn begin_keys_drag(app: &SolveApp, items: Vec<(Dragged, Vec2)>, landed: &Landed) {
+    begin(app, items, Vec2::ZERO, true, false);
+    DRAG.with(|g| {
+        if let Some(drag) = g.borrow_mut().as_mut() {
+            drag.led_by = LedBy::Keys;
+            (drag.moved, drag.applied, drag.owned, drag.stepped) = (landed.way, landed.way, landed.owned, landed.stepped);
+        }
+    });
+}
+
+/// Whether the drag under way is the arrow keys'.
+pub(crate) fn led_by_keys() -> bool {
+    DRAG.with(|g| g.borrow().as_ref().is_some_and(|drag| drag.led_by == LedBy::Keys))
+}
+
+/// Show what the arrow keys move `way` from where their run began. Nothing runs.
+pub(crate) fn keys_drag_to(way: Vec2) {
+    DRAG.with(|g| {
+        if let Some(drag) = g.borrow_mut().as_mut().filter(|drag| drag.led_by == LedBy::Keys) {
+            drag.moved = way;
+        }
+    });
+}
+
+/// End the arrow keys' drag where it shows what it moves: the rest of the way moves now, in the run's
+/// one undo step. None when there is no such drag, or when the move was refused (the status bar says why).
+pub(crate) fn land_keys_drag(app: &mut SolveApp) -> Option<Landed> {
+    if !led_by_keys() {
+        return None;
+    }
+    let mut drag = DRAG.with(|g| g.borrow_mut().take())?;
+    let way = drag.moved;
+    if way != drag.applied && !move_sheet_items(app, &mut drag, way, true) {
+        return None;
+    }
+    Some(Landed { way, owned: drag.owned, stepped: drag.stepped })
+}
+
+/// End the arrow keys' run where it began (Esc): what is shown but not moved is dropped, and what has
+/// `landed` goes back, by undoing the run's one step while no other came after it.
+pub(crate) fn cancel_keys_drag(app: &mut SolveApp, landed: &Landed) {
+    if led_by_keys() {
+        drag_end();
+    }
+    if landed.stepped
+        && landed.on_top(app)
+        && let Err(error) = app.run("edit.undo", json!({}))
+    {
+        app.set_status(error, true);
+    }
 }
 
 /// The view moved under a value drag (a trackpad pan or zoom, which leaves the pointer and the
@@ -2466,22 +2560,22 @@ pub(crate) fn drag_finish(app: &mut SolveApp) {
 }
 
 /// Moves what a sheet drag shown as a preview drags to the pointer's way `to`, from the way already
-/// moved, in the drag's one undo step (true: it moved). `report` puts a refusal in the status bar:
-/// on release, not while the pointer rests. When another command ran since the drag's own last
-/// step, that step is no longer on top: this move is a step of its own, and the other command's
-/// stays.
+/// moved, in the drag's one undo step (true: it moved). `report` puts a refusal, and why anything
+/// stayed ([`say_what_stayed`]), in the status bar: on release, not while the pointer rests. When another
+/// command ran since the drag's own last step, that step is no longer on top: this move is a step of
+/// its own, and the other command's stays.
 fn move_sheet_items(app: &mut SolveApp, drag: &mut Drag, to: Vec2, report: bool) -> bool {
     // Where this move's steps fold to, keeping one step for the drag.
     let before = undo_top(app);
     let (design, keep) = drag.fold_point(app);
     let encode = solidcraft_engine::doc::ids::encode;
     let run = |app: &mut SolveApp, id: &str, params: serde_json::Value| match app.run(id, params) {
-        Ok(_) => true,
+        Ok(reply) => Some(reply),
         Err(error) => {
             if report {
                 app.set_status(error, true);
             }
-            false
+            None
         }
     };
     let (mut objects, mut labels, mut moved) = (Vec::new(), Vec::new(), true);
@@ -2491,7 +2585,7 @@ fn move_sheet_items(app: &mut SolveApp, drag: &mut Drag, to: Vec2, report: bool)
             Dragged::Label(view) => labels.push(encode(*view)),
             Dragged::BalloonTip(id) => {
                 let at = *from + to;
-                moved &= run(app, "drawing.balloon.edit", json!({"balloon": encode(*id), "set": {"tip": [at.x, at.y]}}));
+                moved &= run(app, "drawing.balloon.edit", json!({"balloon": encode(*id), "set": {"tip": [at.x, at.y]}})).is_some();
             }
             // Never shown as a preview: they move as the pointer goes ([`drag_to`]).
             Dragged::Sketch(_) | Dragged::Plane { .. } | Dragged::Annotation { .. } | Dragged::Weld { .. } | Dragged::WeldArrow { .. } => {}
@@ -2499,13 +2593,58 @@ fn move_sheet_items(app: &mut SolveApp, drag: &mut Drag, to: Vec2, report: bool)
     }
     let step = to - drag.applied;
     if !objects.is_empty() || !labels.is_empty() {
-        moved &= run(app, "drawing.object.move", json!({"objects": objects, "labels": labels, "by_mm": [step.x, step.y]}));
+        let was = app.session.drawing("drawing.object.move").ok().cloned();
+        let reply = run(app, "drawing.object.move", json!({"objects": objects, "labels": labels, "by_mm": [step.x, step.y]}));
+        moved &= reply.is_some();
+        if report && let (Some(was), Some(reply)) = (was, reply) {
+            say_what_stayed(app, &was, &drag.items, &reply);
+        }
     }
     // Each move keeps the design as it was before the drag: one undo step for the whole drag.
     fold_above(app, design, keep);
     drag.stepped |= undo_top(app) != before;
     drag.owned = undo_top(app);
     moved
+}
+
+/// Says on the status line why what a sheet move left where it was stayed, by `drawing.object.move`'s
+/// `reply` and the drawing as it `was`: the first reason, and how many more stayed. A view asked for
+/// that didn't go is lined up with its parent, and the way was across its line. What goes with a view
+/// that moved (its center marks, its sketches) didn't stay.
+fn say_what_stayed(app: &mut SolveApp, was: &solidcraft_engine::doc::drawing::Drawing, items: &[(Dragged, Vec2)], reply: &serde_json::Value) {
+    // On a provisional design the move waits for the rebuild and has no answer yet.
+    if reply.get("moved").is_none() {
+        return;
+    }
+    let mut reasons: Vec<String> = Vec::new();
+    if let Ok(now) = app.session.drawing("drawing.object.move") {
+        let went = |view: u64| match (was.view_centre(view), now.view_centre(view)) {
+            (Ok(before), Ok(after)) => before != after,
+            _ => false,
+        };
+        for stayed in reply["not_moved"].as_array().into_iter().flatten() {
+            let object = stayed["object"].as_str().and_then(solidcraft_engine::doc::ids::decode);
+            if object.and_then(|object| was.view_under(object)).is_some_and(went) {
+                continue;
+            }
+            reasons.extend(stayed["why"].as_str().map(crate::i18n::tr_diagnostic));
+        }
+        for (item, _) in items {
+            if let Dragged::Drawing(id) = item
+                && was.view(*id).is_some()
+                && !went(*id)
+            {
+                reasons.push(tr!("ui.sheet_move.lined_up").to_owned());
+            }
+        }
+    }
+    let Some(why) = reasons.first() else { return };
+    let text = match reasons.len() - 1 {
+        0 => tr!("ui.sheet_move.stayed", why = why),
+        more => tr!("ui.sheet_move.stayed_more", why = why, n = &more.to_string()),
+    };
+    // Nothing went: a refusal. Else a note beside what did.
+    app.set_localized_status(text, reasons.len() >= items.len());
 }
 
 /// [`label`] for a dimension drawn as `frame`: an ellipse's minor half-axis is a length, as

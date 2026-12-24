@@ -107,6 +107,8 @@ pub struct State {
     selection_all_away: bool,
     /// The session's selection is Drawing's (else Design's).
     selection_is_drawings: bool,
+    /// The arrow presses moving what is selected on the sheet.
+    pub(crate) nudge: Option<crate::drawing_sheet_page::nudge::Run>,
     /// The sheet page's camera, zoom and drawn marks: screen only, never saved.
     pub(crate) page: crate::drawing_sheet_page::Page,
     /// Camera and paint caches follow stable view identities, including hidden and moved views.
@@ -444,6 +446,15 @@ pub(crate) fn placing_centre_line(app: &SolveApp) -> bool {
 
 pub(crate) fn placing_balloon(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::Balloon(None))
+}
+
+/// Whether a tool is in hand on the sheet, not the options of something already placed there nor the
+/// Export form.
+pub(crate) fn tool_in_hand(app: &SolveApp) -> bool {
+    app.tool.is_some()
+        || placing_view(app)
+        || gdt_takes_clicks(app)
+        || app.drawing_workspace.options.is_some_and(|tool| tool.object().is_none() && !matches!(tool, Tool::Edit(None) | Tool::Export))
 }
 
 /// Drops the picks of the tool in hand, Dimension's, Balloon's or Center Line's, and keeps the tool:

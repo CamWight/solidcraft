@@ -1069,7 +1069,7 @@ fn sheet_tool(app: &SolveApp, on_sheet: bool, key: &str) -> Option<&'static str>
 
 /// Whether an open drawing takes the keys (its selection keys and its own history), not the design
 /// behind it.
-fn drawing_keys(app: &SolveApp) -> bool {
+pub(crate) fn drawing_keys(app: &SolveApp) -> bool {
     crate::drawing_workspace::active(app) && app.bom.is_none() && app.design_properties.is_none() && !crate::dialogs_sheet::flat_active(app)
 }
 
@@ -3547,6 +3547,7 @@ pub fn shortcuts(app: &mut SolveApp, ctx: &egui::Context) {
     let sketch = (app.session.active_sketch, app.session.active_sheet_sketch.as_ref().map(|entry| (entry.drawing, entry.sketch)));
     let held = if !crate::workspace::tool_receives_input(app) { app.tool.take() } else { None };
     shortcuts_focused(app, ctx);
+    crate::drawing_sheet_page::nudge::on_frame(app, ctx);
     if let Some(tool) = held
         && (app.session.active_sketch, app.session.active_sheet_sketch.as_ref().map(|entry| (entry.drawing, entry.sketch))) == sketch
         && app.tool.is_none()
@@ -3827,6 +3828,11 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         }
         // Escape as in the model: the tool or drag under way first, then the selection.
         if drawing && k == Key::Escape {
+            // Arrow keys held down put back what they moved.
+            if crate::drawing_sheet_page::nudge::cancel(app) {
+                app.esc_handled = true;
+                continue;
+            }
             // As in a sketch: the first Esc drops the picks of the Dimension, Balloon or Center
             // Line tool, the next leaves it.
             if cancel_unfinished(app)
@@ -3854,6 +3860,10 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         // Delete and Backspace delete the selection through the model's own path.
         if drawing_history && matches!(k, Key::Delete | Key::Backspace) && !mods.command && !mods.alt {
             crate::viewport::delete_selection(app);
+            continue;
+        }
+        // The arrows move what is selected on the sheet.
+        if drawing_history && crate::drawing_sheet_page::nudge::key(app, ctx, k, mods, repeat) {
             continue;
         }
         // Only Esc pressed twice in a row finishes a sketch: any other key in between resets it.

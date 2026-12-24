@@ -32,6 +32,7 @@ use cad_geom::det::DetMath;
 
 mod centre_ends;
 mod detail_region;
+pub(crate) mod nudge;
 pub(crate) mod text_snap;
 mod view_tools;
 
