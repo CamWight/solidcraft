@@ -22,9 +22,7 @@
     "ui.drawing_template.skipped_runs": "text after a change of style",
     "ui.drawing_template.skipped_text": "text that is empty or can't be printed",
     "ui.drawing_template.skipped_points": "points",
-    "ui.drawing_template.skipped_curves": "lines too short or doubled",
-    "ui.drawing_patterns.lines_45": "45° lines",
-    "ui.drawing_patterns.cross_hatch": "Cross hatch"
+    "ui.drawing_template.skipped_curves": "lines too short or doubled"
   },
   "de": {
     "ui.drawing_panel.line_group_drawing": "Wie die Zeichnung · {width} mm",
@@ -49,9 +47,7 @@
     "ui.drawing_template.skipped_runs": "Text nach einem Stilwechsel",
     "ui.drawing_template.skipped_text": "leerer oder nicht druckbarer Text",
     "ui.drawing_template.skipped_points": "Punkte",
-    "ui.drawing_template.skipped_curves": "zu kurze oder doppelte Linien",
-    "ui.drawing_patterns.lines_45": "45°-Linien",
-    "ui.drawing_patterns.cross_hatch": "Kreuzschraffur"
+    "ui.drawing_template.skipped_curves": "zu kurze oder doppelte Linien"
   },
   "ar": {
     "ui.drawing_panel.line_group_drawing": "كما في الرسم · {width} مم",
@@ -76,9 +72,7 @@
     "ui.drawing_template.skipped_runs": "نص بعد تغيّر النمط",
     "ui.drawing_template.skipped_text": "نص فارغ أو لا يمكن طباعته",
     "ui.drawing_template.skipped_points": "نقاط",
-    "ui.drawing_template.skipped_curves": "خطوط قصيرة جدًا أو مكررة",
-    "ui.drawing_patterns.lines_45": "خطوط 45°",
-    "ui.drawing_patterns.cross_hatch": "تهشير متقاطع"
+    "ui.drawing_template.skipped_curves": "خطوط قصيرة جدًا أو مكررة"
   },
   "he": {
     "ui.drawing_panel.line_group_drawing": "כמו השרטוט · {width} mm",
@@ -103,9 +97,7 @@
     "ui.drawing_template.skipped_runs": "טקסט אחרי שינוי סגנון",
     "ui.drawing_template.skipped_text": "טקסט ריק או שאי אפשר להדפיס",
     "ui.drawing_template.skipped_points": "נקודות",
-    "ui.drawing_template.skipped_curves": "קווים קצרים מדי או כפולים",
-    "ui.drawing_patterns.lines_45": "קווים ב-45°",
-    "ui.drawing_patterns.cross_hatch": "קווקוו מוצלב"
+    "ui.drawing_template.skipped_curves": "קווים קצרים מדי או כפולים"
   },
   "ja": {
     "ui.drawing_panel.line_group_drawing": "図面と同じ · {width} mm",
@@ -130,9 +122,7 @@
     "ui.drawing_template.skipped_runs": "書式が変わった後の文字",
     "ui.drawing_template.skipped_text": "空または印刷できない文字",
     "ui.drawing_template.skipped_points": "点",
-    "ui.drawing_template.skipped_curves": "短すぎる線または重複した線",
-    "ui.drawing_patterns.lines_45": "45° の線",
-    "ui.drawing_patterns.cross_hatch": "クロスハッチ"
+    "ui.drawing_template.skipped_curves": "短すぎる線または重複した線"
   },
   "ko": {
     "ui.drawing_panel.line_group_drawing": "도면과 같음 · {width} mm",
@@ -157,9 +147,7 @@
     "ui.drawing_template.skipped_runs": "서식이 바뀐 뒤의 텍스트",
     "ui.drawing_template.skipped_text": "비어 있거나 인쇄할 수 없는 텍스트",
     "ui.drawing_template.skipped_points": "점",
-    "ui.drawing_template.skipped_curves": "너무 짧거나 중복된 선",
-    "ui.drawing_patterns.lines_45": "45° 선",
-    "ui.drawing_patterns.cross_hatch": "교차 해칭"
+    "ui.drawing_template.skipped_curves": "너무 짧거나 중복된 선"
   },
   "vi": {
     "ui.drawing_panel.line_group_drawing": "Theo bản vẽ · {width} mm",
@@ -184,9 +172,7 @@
     "ui.drawing_template.skipped_runs": "chữ sau khi đổi kiểu",
     "ui.drawing_template.skipped_text": "chữ trống hoặc không in được",
     "ui.drawing_template.skipped_points": "điểm",
-    "ui.drawing_template.skipped_curves": "nét quá ngắn hoặc trùng",
-    "ui.drawing_patterns.lines_45": "Nét nghiêng 45°",
-    "ui.drawing_patterns.cross_hatch": "Gạch chéo ô"
+    "ui.drawing_template.skipped_curves": "nét quá ngắn hoặc trùng"
   },
   "zh": {
     "ui.drawing_panel.line_group_drawing": "与图纸相同 · {width} mm",
@@ -211,9 +197,7 @@
     "ui.drawing_template.skipped_runs": "样式改变后的文字",
     "ui.drawing_template.skipped_text": "空白或无法打印的文字",
     "ui.drawing_template.skipped_points": "点",
-    "ui.drawing_template.skipped_curves": "过短或重复的线",
-    "ui.drawing_patterns.lines_45": "45° 线",
-    "ui.drawing_patterns.cross_hatch": "交叉剖面线"
+    "ui.drawing_template.skipped_curves": "过短或重复的线"
   },
   "hi": {
     "ui.drawing_panel.line_group_drawing": "ड्रॉइंग जैसा · {width} mm",
@@ -238,8 +222,6 @@
     "ui.drawing_template.skipped_runs": "शैली बदलने के बाद का पाठ",
     "ui.drawing_template.skipped_text": "खाली या न छपने वाला पाठ",
     "ui.drawing_template.skipped_points": "बिंदु",
-    "ui.drawing_template.skipped_curves": "बहुत छोटी या दोहरी रेखाएँ",
-    "ui.drawing_patterns.lines_45": "45° रेखाएँ",
-    "ui.drawing_patterns.cross_hatch": "आड़ी-तिरछी हैच"
+    "ui.drawing_template.skipped_curves": "बहुत छोटी या दोहरी रेखाएँ"
   }
 }

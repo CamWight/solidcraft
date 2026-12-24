@@ -21,7 +21,6 @@ pub(crate) mod dimension;
 pub(crate) mod drawing_settings;
 pub(crate) mod edge_pick;
 pub(crate) mod export;
-mod fill_patterns;
 mod first_sheet;
 pub(crate) mod gdt;
 pub(crate) mod insert_image;
@@ -65,8 +64,6 @@ pub struct State {
     /// The choices of the last export in this session: the panel opens with them. Kept when the
     /// drawing workspace closes, unlike `export`.
     export_last: Option<export::ExportForm>,
-    /// Print each kind of line in its color, not all black: kept for the session, as `export_last`.
-    print_line_kinds: bool,
     dimension: Option<dimension::Draft>,
     edge_hover: Option<edge_pick::Hover>,
     dimension_edit: Option<panels::DimensionEdit>,

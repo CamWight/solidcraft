@@ -80,23 +80,13 @@ fn params(form: &ExportForm, sheet: Option<u64>) -> Value {
     params
 }
 
-/// `params` for `drawing.export` or `drawing.print` with the line colours you chose, when the file draws each kind of
+/// `params` for `drawing.export` with the line colours you chose, when the file draws each kind of
 /// line in its colour and you chose any: yours, and SolidCraft's for the rest. A black file has none.
 pub(crate) fn add_line_colours(app: &SolveApp, params: &mut Value) {
     let chosen = crate::drawing_sheet_page::chosen_line_colours(&app.preferences);
     if params["lines"] == "kinds" && chosen != LineColours::default() {
         params["line_colours"] = json!(chosen);
     }
-}
-
-/// The row that chooses how a file's lines are drawn: every one black, or each kind in its color.
-/// `id` names the row for scripts. Export and Print offer the same choice.
-pub(super) fn lines_row(ui: &mut egui::Ui, id: &str, line_kinds: &mut bool) {
-    let mut lines = usize::from(*line_kinds);
-    let options = [tr!("ui.drawing_export.lines_black"), tr!("ui.drawing_export.lines_kinds")];
-    let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.lines"), id, &mut lines, &options);
-    crate::scenario::publish_handle(id, r.rect.center());
-    *line_kinds = lines == 1;
 }
 
 /// The name an export starts from. A saved design with one drawing gives its file's name, so a
@@ -324,7 +314,11 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
             }
         }
         if shows_line_colours(FORMATS[form.format.min(FORMATS.len() - 1)].1) {
-            lines_row(ui, "drawing:export:lines", &mut form.line_kinds);
+            let mut lines = usize::from(form.line_kinds);
+            let options = [tr!("ui.drawing_export.lines_black"), tr!("ui.drawing_export.lines_kinds")];
+            let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.lines"), "drawing:export:lines", &mut lines, &options);
+            crate::scenario::publish_handle("drawing:export:lines", r.rect.center());
+            form.line_kinds = lines == 1;
         }
         if FORMATS[form.format.min(FORMATS.len() - 1)].1 != "dxf" {
             let shown = usize::from(form.stamped());
