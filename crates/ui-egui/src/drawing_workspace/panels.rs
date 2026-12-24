@@ -36,8 +36,6 @@ pub(super) enum Tool {
     /// The Ordinate and Baseline tools: a set of dimensions from one origin (#33833).
     Ordinate,
     Baseline,
-    /// The Model Dimensions card (#36966).
-    ModelDimensions,
     Note(Option<u64>),
     /// A feature control frame: the tool, or the editor of a placed one.
     Gdt(Option<u64>),
@@ -72,7 +70,6 @@ impl Tool {
                 | Self::CentreMark
                 | Self::CentreLine
                 | Self::Image
-                | Self::ModelDimensions
         )
     }
 
@@ -83,7 +80,6 @@ impl Tool {
             | Self::Projected
             | Self::Ordinate
             | Self::Baseline
-            | Self::ModelDimensions
             | Self::CentreMark
             | Self::CentreLine
             | Self::Image
@@ -112,7 +108,6 @@ impl Tool {
             "drawing.dimension" => Some(Self::Dimension(None)),
             "drawing.dimension.ordinate" => Some(Self::Ordinate),
             "drawing.dimension.baseline" => Some(Self::Baseline),
-            "drawing.dimension.from_model.planned" => Some(Self::ModelDimensions),
             "drawing.note" => Some(Self::Note(None)),
             "drawing.gdt" => Some(Self::Gdt(None)),
             "drawing.datum" => Some(Self::Datum(None)),
@@ -138,7 +133,6 @@ impl Tool {
             Self::Dimension(_) => tr!("ui.drawing_panel.dimension"),
             Self::Ordinate => tr!("cmd.drawing.dimension.ordinate"),
             Self::Baseline => tr!("cmd.drawing.dimension.baseline"),
-            Self::ModelDimensions => tr!("cmd.drawing.dimension.from_model.planned"),
             Self::Note(_) => tr!("ui.drawing_panel.note"),
             Self::Gdt(_) => tr!("ui.drawing_gdt.frame_title"),
             Self::Datum(_) => tr!("ui.drawing_gdt.datum_title"),
@@ -232,7 +226,6 @@ pub(super) fn tool_body(app: &SolveApp, ui: &mut egui::Ui, tool: Tool) {
         Tool::Dimension(selected) => dimension(ui, drawing, sheet, selected),
         Tool::Ordinate
         | Tool::Baseline
-        | Tool::ModelDimensions
         | Tool::Note(_)
         | Tool::Gdt(_)
         | Tool::Datum(_)

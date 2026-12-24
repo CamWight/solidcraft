@@ -2,7 +2,7 @@
 
 use crate::SolveApp;
 use crate::context_menu::{
-    ALIGN_MARKS, COPY_TO_SHEET, MOVE_TO_SHEET, TITLE_LOGO, TITLE_LOGO_REMOVE, id_of, restore_picked, strs, title_logo, to_sheet,
+    ALIGN_MARKS, COPY_TO_SHEET, MODEL_DIMENSIONS, MOVE_TO_SHEET, TITLE_LOGO, TITLE_LOGO_REMOVE, id_of, restore_picked, strs, title_logo, to_sheet,
 };
 use crate::ui_kit::Item;
 use egui::Pos2;
@@ -123,6 +123,7 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
             let views = strs(p, "views").iter().filter_map(|view| solidcraft_engine::doc::ids::decode(view)).collect();
             crate::drawing_workspace::repair_views(app, views);
         }
+        MODEL_DIMENSIONS => crate::drawing_workspace::bring_in_model_dimensions(app, p.clone()),
         "ui.drawingHideBody" => {
             if let Some(view) = p.get("view").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode)
                 && let Ok(body) =

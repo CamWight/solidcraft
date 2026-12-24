@@ -104,7 +104,7 @@ fn click(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Option<u64>
     match drawing_picked_crossing(&app.session, view, edge(&first.line), edge(&line)) {
         Ok((corner, at)) => {
             let to = [&first.line, &line].into_iter().filter_map(|line| reach(line.shape, at)).collect();
-            Ok(Some((view, Picked { of: Of::Point(corner), shape: Shape::Point(at), stroke: to, ..line })))
+            Ok(Some((view, Picked { of: Of::Crossing(corner), shape: Shape::Point(at), stroke: to, ..line })))
         }
         Err(why) => {
             app.drawing_workspace.crossing = Some(Crossing { first: Some(first) });

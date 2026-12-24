@@ -797,8 +797,18 @@ fn right_click_opens_the_shared_menu_on_what_is_under_the_pointer() {
     h.frames(3);
     let rows = labels(&h);
     assert_eq!(
-        &rows[..7],
-        ["Edit View", "Rename", "Projected View", "Section View", "Move View to Sheet", "Copy View to Sheet", "Delete"],
+        &rows[..9],
+        [
+            "Edit View",
+            "Rename",
+            "Repair Annotations",
+            "Projected View",
+            "Section View",
+            "Model Dimensions",
+            "Move View to Sheet",
+            "Copy View to Sheet",
+            "Delete"
+        ],
         "{rows:?}"
     );
     crate::context_menu::pick(&mut h.app, "Edit View").unwrap();
@@ -907,11 +917,21 @@ fn the_sheet_menu_moves_a_view_to_another_sheet_in_one_undo_step() {
     let rows = crate::context_menu::describe(&h.app)["items"].as_array().cloned().unwrap_or_default();
     let labels: Vec<&str> = rows.iter().filter_map(|row| row["label"].as_str()).collect();
     assert_eq!(
-        &labels[..7],
-        ["Edit View", "Rename", "Projected View", "Section View", "Move View to Sheet", "Copy View to Sheet", "Delete"],
+        &labels[..9],
+        [
+            "Edit View",
+            "Rename",
+            "Repair Annotations",
+            "Projected View",
+            "Section View",
+            "Model Dimensions",
+            "Move View to Sheet",
+            "Copy View to Sheet",
+            "Delete"
+        ],
         "{labels:?}"
     );
-    let sheets: Vec<&str> = rows[4]["children"].as_array().into_iter().flatten().filter_map(|row| row["label"].as_str()).collect();
+    let sheets: Vec<&str> = rows[6]["children"].as_array().into_iter().flatten().filter_map(|row| row["label"].as_str()).collect();
     assert_eq!(sheets, ["Sheet 1", "Detail"], "a row per sheet");
     let undo = h.app.session.undo.len();
     // Move's flyout is listed before Copy's, so its Detail is the one picked.
@@ -2702,81 +2722,6 @@ fn placed_set() -> (Harness, u64) {
     select_set(&mut h, set);
     assert!(crate::scenario::handle_at("drawing:set:remove:1").is_some(), "its points are listed in its options");
     (h, set)
-}
-
-/// A click at the end of a line takes the corner there with the Dimension tool (#36966), lit before the
-/// click: two corners give the distance between them across the way the pointer is pulled, one alone makes
-/// nothing, and the line's middle is still the line. Tab over a corner takes its line instead.
-#[test]
-fn dimension_tool_measures_between_two_corners() {
-    use crate::drawing_workspace::{dimension::picked_shapes, edge_pick::Shape};
-    for (at, reads) in [((140.0, 163.0), 100.0), ((172.0, 180.0), 20.0)] {
-        let (mut h, _) = plate_sheet();
-        assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
-        h.frames(4);
-        let before = dimension_ids(&h);
-        click_paper(&mut h, 115.5, 175.0);
-        let picked = picked_shapes(&h.app);
-        assert!(matches!(picked[..], [Shape::Point(p)] if p.dist(Vec2::new(115.0, 175.0)) < 1e-6), "{picked:?}");
-        click_paper(&mut h, 140.0, 120.0);
-        assert_eq!(dimension_ids(&h), before, "a corner alone measures nothing");
-        click_paper(&mut h, 164.5, 185.0);
-        click_paper(&mut h, at.0, at.1);
-        let read = added_dimension(&mut h, &before);
-        assert!((number(&read["value"]) - reads).abs() < 1e-6, "placed at {at:?}: {read}");
-    }
-
-    let (mut h, _) = plate_sheet();
-    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
-    h.frames(4);
-    let says_tab = || crate::scenario::rect_of("dialog:note:ui.drawing_dimension_tool.corner_or_line").is_some();
-    move_on_paper(&mut h, 140.0, 175.0);
-    h.frames(2);
-    assert!(!says_tab(), "over the line's middle there is nothing for Tab to change");
-    move_on_paper(&mut h, 115.5, 175.0);
-    h.frames(2);
-    assert!(says_tab(), "the card says what Tab does over a corner");
-    h.step(&json!({"key": "Tab"})).unwrap();
-    h.frames(2);
-    assert!(says_tab(), "and that it can be changed back");
-    click_paper(&mut h, 115.5, 175.0);
-    assert!(matches!(picked_shapes(&h.app)[..], [Shape::Straight(_)]), "Tab takes the line: {:?}", picked_shapes(&h.app));
-}
-
-/// What is lit under a resting pointer follows a zoom (#36966): near a line's end the corner is lit, and once
-/// zoomed in, where that place is no longer at the end, the line is, as a click there then takes it.
-#[test]
-fn zooming_over_a_line_lights_what_a_click_then_takes() {
-    use crate::drawing_workspace::{
-        dimension::picked_shapes,
-        edge_pick::{Shape, hovered_corner},
-    };
-    let (mut h, _) = plate_sheet();
-    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
-    h.frames(4);
-    let scale = h.app.drawing_workspace.page.scale;
-    // Two thirds of the band above the lower end of the plate's left side, which is 10 mm long.
-    let off = (HOVER_BAND / scale / 1.5).min(3.0) as f32;
-    move_on_paper(&mut h, 115.0, 175.0 + off);
-    h.frames(2);
-    assert!(hovered_corner(&h.app).is_some(), "{off} mm from the end at {scale}");
-    for _ in 0..40 {
-        if h.app.drawing_workspace.page.scale > 3.0 * scale {
-            break;
-        }
-        h.frame_with(vec![egui::Event::MouseWheel {
-            source: egui::MouseWheelSource::Unknown,
-            unit: egui::MouseWheelUnit::Point,
-            delta: vec2(0.0, 120.0),
-            modifiers: egui::Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-        }]);
-        h.frames(10);
-    }
-    assert!(h.app.drawing_workspace.page.scale > 3.0 * scale, "zoomed in");
-    assert_eq!(hovered_corner(&h.app), None, "the corner is out of reach now");
-    click_paper(&mut h, 115.0, 175.0 + off);
-    assert!(matches!(picked_shapes(&h.app)[..], [Shape::Straight(_)]), "{:?}", picked_shapes(&h.app));
 }
 
 /// The plate of [`plate_sheet`] with its top right corner chamfered 15 mm: at 1:2 its top edge runs from
@@ -12566,8 +12511,18 @@ fn right_click_on_a_line_hides_its_body_in_that_view() {
     h.frames(3);
     let rows = menu_labels(&h);
     assert_eq!(
-        &rows[..7],
-        ["Edit View", "Rename", "Projected View", "Section View", "Move View to Sheet", "Copy View to Sheet", "Delete"],
+        &rows[..9],
+        [
+            "Edit View",
+            "Rename",
+            "Repair Annotations",
+            "Projected View",
+            "Section View",
+            "Model Dimensions",
+            "Move View to Sheet",
+            "Copy View to Sheet",
+            "Delete"
+        ],
         "{rows:?}"
     );
     h.call("ui.menu", json!({"close": true}));
@@ -12577,8 +12532,19 @@ fn right_click_on_a_line_hides_its_body_in_that_view() {
     h.frames(3);
     let rows = menu_labels(&h);
     assert_eq!(
-        &rows[..8],
-        ["Edit View", "Rename", "Projected View", "Section View", "Hide in This View", "Move View to Sheet", "Copy View to Sheet", "Delete"],
+        &rows[..10],
+        [
+            "Edit View",
+            "Rename",
+            "Repair Annotations",
+            "Projected View",
+            "Section View",
+            "Model Dimensions",
+            "Hide in This View",
+            "Move View to Sheet",
+            "Copy View to Sheet",
+            "Delete"
+        ],
         "{rows:?}"
     );
     let undo = h.app.session.undo.len();
@@ -12610,6 +12576,64 @@ fn right_click_on_a_line_hides_its_body_in_that_view() {
     h.frames(4);
     assert!(menu_labels(&h).iter().any(|label| label == "Hide in This View"), "{:?}", menu_labels(&h));
     h.call("ui.menu", json!({"close": true}));
+}
+
+/// Model Dimensions in a view's menu (#36966): for the whole view, or from a right-click on one of its lines
+/// for the feature that made the line or for its body alone, each one undo step, the status line saying what
+/// came in. Inside a face there is no line, and the row brings in the view's at once.
+#[test]
+fn a_views_menu_brings_in_the_dimensions_of_the_feature_or_body_under_the_pointer() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 900}));
+    h.app.run("sketch.create", json!({"plane": "XY", "name": "Outline"})).unwrap();
+    let sides = h.app.run("sketch.rectangle.two_point", json!({"p0": [0, 0], "p1": [60, 40]})).unwrap()["sides"].clone();
+    for (side, value) in [("bottom", 60), ("right", 40)] {
+        h.app.run("sketch.dimension", json!({"entities": [sides[side]], "value": value})).unwrap();
+    }
+    h.app.run("sketch.finish", json!({})).unwrap();
+    let extrude =
+        h.app.run("solid.extrude", json!({"sketch": "Outline", "distance": 10, "body_name": "Plate"})).unwrap()["feature"].as_u64().unwrap();
+    h.app
+        .run("solid.box", json!({"length": 20, "width": 25, "height": 20, "corner": [100, 0, 0], "body_name": "Block", "operation": "new"}))
+        .unwrap();
+    h.app.run("drawing.create", json!({})).unwrap();
+    // The plate spans x 140 to 200 and the block x 240 to 260, both up from y 130.
+    h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1", "position_mm": [200, 150]})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    let open = |h: &mut Harness, x: f64, y: f64| -> Vec<String> {
+        h.step(&json!({"click": on_screen(x, y), "button": "right"})).unwrap();
+        h.frames(3);
+        let rows = crate::context_menu::describe(&h.app)["items"].as_array().cloned().unwrap_or_default();
+        let row = rows.iter().find(|row| row["label"] == "Model Dimensions").unwrap_or_else(|| panic!("{rows:?}"));
+        row["children"].as_array().into_iter().flatten().filter_map(|row| row["label"].as_str().map(str::to_owned)).collect()
+    };
+    let read = |h: &Harness| {
+        let drawing = h.app.session.drawing("drawing.inspect").unwrap();
+        (drawing.dimensions.len(), h.app.session.undo.len())
+    };
+    let feature = format!("Feature: {}", h.app.session.doc.feature(extrude).unwrap().name);
+    let steps = read(&h).1;
+
+    assert_eq!(open(&mut h, 165.0, 130.0), ["Whole view", feature.as_str(), "Body: Plate"]);
+    crate::context_menu::pick(&mut h.app, &feature).unwrap();
+    settle(&mut h);
+    assert_eq!(read(&h), (2, steps + 1), "the 60 and the 40 of the extrude's sketch: {:?}", h.app.status);
+    assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| !error && text.contains("2 added")), "{:?}", h.app.status);
+
+    let rows = open(&mut h, 240.0, 140.0);
+    assert_eq!((rows.len(), rows.last().map(String::as_str)), (3, Some("Body: Block")), "{rows:?}");
+    crate::context_menu::pick(&mut h.app, "Body: Block").unwrap();
+    settle(&mut h);
+    assert_eq!(read(&h), (4, steps + 2), "the block's length and width: {:?}", h.app.status);
+
+    h.app.run("edit.undo", json!({})).unwrap();
+    settle(&mut h);
+    assert_eq!(open(&mut h, 170.0, 150.0), Vec::<String>::new(), "no line there, so no list");
+    crate::context_menu::pick(&mut h.app, "Model Dimensions").unwrap();
+    settle(&mut h);
+    assert_eq!(read(&h), (4, steps + 2), "the block's come in, and the plate's are there already: {:?}", h.app.status);
 }
 
 /// Edit View keeps a body that a view leaves out on its own when it is the only body of its

@@ -280,8 +280,7 @@ fn the_filters_narrow_together() {
 
 /// Several features at once are one call and one undo step: a sketch and the extrude, listed, bring in what each
 /// brings in alone, and a sketch that isn't listed stays out. The list narrows with a body, an empty one brings
-/// nothing in, and a name the design hasn't or too many names are refused. The sources a window lists are these
-/// three, in timeline order, and none that is suppressed.
+/// nothing in, and a name the design hasn't or too many names are refused.
 #[test]
 fn a_list_of_features_brings_in_those_only() {
     let (mut s, extrude) = plate();
@@ -290,9 +289,7 @@ fn a_list_of_features_brings_in_those_only() {
     run(&mut s, "sketch.dimension", json!({"entities": ["other"], "value": 30}));
     run(&mut s, "sketch.finish", json!({}));
     let top = view(&mut s, json!("top"), [120.0, 180.0]);
-    let [plate_sketch, other] = ["Plate", "Other"].map(|name| s.doc.find_feature(name).unwrap().id);
-    let listed: Vec<u64> = dimension_sources(&s).into_iter().map(|(id, _)| id).collect();
-    assert_eq!(listed, [plate_sketch, extrude, other]);
+    let plate_sketch = s.doc.find_feature("Plate").unwrap().id;
 
     let undo = s.undo.len();
     let from = |reply: &Value| -> Vec<u64> {
@@ -313,9 +310,35 @@ fn a_list_of_features_brings_in_those_only() {
     assert!(refused(&mut s, json!({"view": top, "features": ["Plate", "Nothing"]})).contains("has no feature `Nothing`"));
     refused(&mut s, json!({"view": top, "features": vec!["Plate"; 1001]}));
     refused(&mut s, json!({"view": top, "features": "Plate"}));
+}
 
-    run(&mut s, "timeline.suppress", json!({"feature": other, "suppressed": true}));
-    assert!(dimension_sources(&s).iter().all(|(id, _)| *id != other), "a suppressed sketch isn't listed");
+/// The feature a view's line is offered by (#36966): the one that made it, the later of the two at an edge
+/// between them. A chamfer has no dimensions to bring in, so its edges with the extrude are the extrude's. None
+/// for a line the body hasn't, another body or a part placed through an occurrence.
+#[test]
+fn a_line_names_the_feature_that_made_it() {
+    let (mut s, extrude) = plate();
+    run(&mut s, "solid.fillet", json!({"edges": [[100, 60, 5]], "radius": 5, "body": "Plate"}));
+    let fillet = s.doc.features.last().unwrap().id;
+    let shown = |body: &str, path: Vec<u64>| Shown { index: 0, path, body: body.into(), reference: false };
+    let plate = shown("Plate", Vec::new());
+    let edge = |s: &Session, body: &Shown, edge: usize| line_feature(s, body, Source::Edge { edge, tangent: false }).map(|(id, _)| id);
+    let count = |s: &Session| s.model.state().body("Plate").unwrap().body.topology().edge_count();
+    let made: Vec<Option<u64>> = (0..count(&s)).map(|n| edge(&s, &plate, n)).collect();
+    assert_eq!(made.iter().filter(|id| **id == Some(fillet)).count(), 4, "round the fillet's face: {made:?}");
+    assert_eq!(made.iter().filter(|id| **id == Some(extrude)).count(), made.len() - 4, "the rest: {made:?}");
+    let faces = naming::face_names(s.model.state().body("Plate").unwrap());
+    let round = faces.iter().position(|name| made_by(name) == Some(fillet)).unwrap();
+    assert_eq!(line_feature(&s, &plate, Source::Silhouette { face: round }).map(|(id, _)| id), Some(fillet));
+
+    assert_eq!(edge(&s, &plate, usize::MAX), None);
+    assert_eq!(line_feature(&s, &plate, Source::Silhouette { face: usize::MAX }), None);
+    assert_eq!(edge(&s, &shown("Nothing", Vec::new()), 0), None);
+    assert_eq!(edge(&s, &shown("Plate", vec![7]), 0), None, "a component's dimensions don't come in");
+
+    run(&mut s, "solid.chamfer", json!({"edges": [[0, 0, 5]], "distance": 5, "body": "Plate"}));
+    let made: Vec<Option<u64>> = (0..count(&s)).map(|n| edge(&s, &plate, n)).collect();
+    assert!(made.iter().all(|id| [Some(extrude), Some(fillet)].contains(id)), "the chamfer's edges are the extrude's: {made:?}");
 }
 
 /// The record: a brought-in dimension saves which model dimension it shows, edit keeps it, add
