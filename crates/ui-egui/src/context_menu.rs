@@ -1300,7 +1300,7 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
     let list = app.menu.parts_list.filter(|_| drawing.is_some());
     if let Some(table) = list {
         v.push(cmd(app, "drawing.parts_list.renumber", "Renumber").with(json!({"table": encode(table)})));
-        v.push(table_to_sheet_flyout(app, table));
+        v.extend(table_to_sheet_flyout(app, table));
         v.push(Item::sep());
     }
     let chosen = if list.is_some() { Vec::new() } else { crate::drawing_workspace::selected_objects(app) };
@@ -1382,7 +1382,10 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 v.push(item);
             }
         } else if drawing.tables.by_id(*one).is_some() {
-            v.push(table_to_sheet_flyout(app, *one));
+            v.extend(table_to_sheet_flyout(app, *one));
+        } else if let Some(tag) = drawing.revision_tag(*one) {
+            let (name, words) = (encode(tag.id), [tr!(app, "ui.drawing_tag_to_sheet.move"), tr!(app, "ui.drawing_tag_to_sheet.here")]);
+            v.push(to_sheet_flyout(app, drawing, TAG_EDIT, words, tag.sheet, |to| json!({"tag": name, "set": {"sheet": to}})));
         }
     }
     // Selected centre marks turn to lie along a straight edge picked next, or go back on the
@@ -1466,6 +1469,8 @@ pub(crate) fn title_logo(app: &mut SolveApp, remove: bool, p: Value) {
 pub(crate) const COPY_TO_SHEET: &str = "drawing.view.copy_to_sheet";
 /// The command that moves a table to another sheet, by its `set.sheet`.
 pub(crate) const TABLE_EDIT: &str = "drawing.table.edit";
+/// The command that moves a revision tag to another sheet, by its `set.sheet`.
+pub(crate) const TAG_EDIT: &str = "drawing.revision.tag.edit";
 
 /// A projected view's place against its parent: Break Alignment with Parent places a view lined up
 /// with it apart, where it is now, so a drag then takes it anywhere; Align with Parent lines one
@@ -1532,17 +1537,37 @@ fn sheet_rows(
 
 /// Move Table to Sheet: a row per sheet of the open drawing, the table's own off. The table keeps
 /// its place there: its corner, or its point on the paper.
-fn table_to_sheet_flyout(app: &SolveApp, table: u64) -> Item {
-    let mut flyout = cmd(app, TABLE_EDIT, tr!(app, "ui.drawing_table_to_sheet.move"));
+fn table_to_sheet_flyout(app: &SolveApp, table: u64) -> Option<Item> {
+    let drawing = app.session.drawing("drawing.inspect").ok()?;
+    let on = drawing.tables.by_id(table)?.sheet;
+    let table = solidcraft_engine::doc::ids::encode(table);
+    let words = [tr!(app, "ui.drawing_table_to_sheet.move"), tr!(app, "ui.drawing_table_to_sheet.here")];
+    Some(to_sheet_flyout(app, drawing, TABLE_EDIT, words, on, |to| json!({"table": table, "set": {"sheet": to}})))
+}
+
+/// The row that moves an object of sheet `on` by `command`, its flyout listing the drawing's sheets:
+/// what the row says, then why the object's own sheet is off.
+fn to_sheet_flyout(
+    app: &SolveApp,
+    drawing: &solidcraft_engine::doc::drawing::Drawing,
+    command: &str,
+    [label, here]: [&str; 2],
+    on: u64,
+    params: impl Fn(String) -> Value,
+) -> Item {
+    let mut flyout = cmd(app, command, label);
     flyout.icon = "move".into();
-    if let Ok(drawing) = app.session.drawing("drawing.inspect")
-        && let Some(on) = drawing.tables.by_id(table).map(|record| record.sheet)
-    {
-        let table = solidcraft_engine::doc::ids::encode(table);
-        let here = Some((on, tr!(app, "ui.drawing_table_to_sheet.here")));
-        flyout.children = sheet_rows(app, drawing, TABLE_EDIT, here, |to| json!({"table": table, "set": {"sheet": to}}));
-    }
+    flyout.children = sheet_rows(app, drawing, command, Some((on, here)), params);
     flyout
+}
+
+/// Whether any of `points` leaves the paper of sheet `sheet`.
+fn off_paper(app: &SolveApp, sheet: Option<u64>, points: &[[f64; 2]]) -> bool {
+    let size = app.session.drawing("drawing.inspect").ok().and_then(|drawing| {
+        let record = drawing.sheets.iter().find(|record| Some(record.id) == sheet)?;
+        record.sheet.size_mm().ok()
+    });
+    size.is_some_and(|size| points.iter().any(|[x, y]| *x < 0.0 || *y < 0.0 || *x > size.x || *y > size.y))
 }
 
 /// Whether table `table`'s outline, as `drawing.table.inspect` lays it out, leaves its sheet's paper.
@@ -1551,21 +1576,20 @@ fn table_off_paper(app: &mut SolveApp, table: &Value) -> bool {
     let Ok(read) = app.run("drawing.table.inspect", json!({"table": table})) else { return false };
     let Ok([x0, y0, x1, y1]) = serde_json::from_value::<[f64; 4]>(read["outline_mm"].clone()) else { return false };
     let sheet = read["sheet"].as_str().and_then(solidcraft_engine::doc::ids::decode);
-    let size = app.session.drawing("drawing.inspect").ok().and_then(|drawing| {
-        let record = drawing.sheets.iter().find(|record| Some(record.id) == sheet)?;
-        record.sheet.size_mm().ok()
-    });
-    size.is_some_and(|size| x0 < 0.0 || y0 < 0.0 || x1 > size.x || y1 > size.y)
+    off_paper(app, sheet, &[[x0, y0], [x1, y1]])
 }
 
-/// Run a Move or Copy to sheet row, and say on the status line where the view or table went, what
+/// Run a Move or Copy to sheet row, and say on the status line where the view, table or tag went, what
 /// now lies outside that sheet's drawing area or paper, or why the drawing refused it, in its own words.
 pub(crate) fn to_sheet(app: &mut SolveApp, id: &str, p: Value) {
     let out = match app.run(id, p) {
         Ok(out) => out,
         Err(error) => return app.set_status(error, true),
     };
-    let sheet = out["sheet"].as_str().and_then(solidcraft_engine::doc::ids::decode);
+    let decode = |id: &Value| id.as_str().and_then(solidcraft_engine::doc::ids::decode);
+    // The reply about a tag lists every tag, so the moved one's record says where it is.
+    let tag = decode(&out["tag"]).and_then(|id| app.session.drawing("drawing.inspect").ok()?.revision_tag(id).cloned());
+    let sheet = tag.as_ref().map(|tag| tag.sheet).or_else(|| decode(&out["sheet"]));
     let name = app
         .session
         .drawing("drawing.inspect")
@@ -1577,6 +1601,8 @@ pub(crate) fn to_sheet(app: &mut SolveApp, id: &str, p: Value) {
         tr!(app, "ui.drawing_view_to_sheet.outside", sheet = &name, count = &outside.to_string())
     } else if id == TABLE_EDIT && table_off_paper(app, &out["table"]) {
         tr!(app, "ui.drawing_table_to_sheet.outside", sheet = &name)
+    } else if tag.is_some_and(|tag| off_paper(app, sheet, &solidcraft_engine::drawing_revision_paper::corners(&tag).map(|p| [p.x, p.y]))) {
+        tr!(app, "ui.drawing_tag_to_sheet.outside", sheet = &name)
     } else if id == COPY_TO_SHEET {
         tr!(app, "ui.drawing_view_to_sheet.copied", sheet = &name)
     } else {
