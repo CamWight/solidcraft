@@ -1019,6 +1019,11 @@ impl Drawing {
             if let Some(view) = self.view_index(child).and_then(|at| self.views.get_mut(at)).map(Arc::make_mut) {
                 view.kind.carry(&was, &now);
             }
+            // The sketch of its cutting line is on that plane too (#36887).
+            if let Some(record) = self.sketches.iter_mut().find(|record| record.cuts == Some(child)) {
+                let turned = super::cut_sketch::carried(&record.sketch, &was, &now);
+                Arc::make_mut(record).sketch = turned;
+            }
         }
         for (view, was) in pictures {
             let now = self.resolve_view(view).ok().filter(|now| was.basis.shown_turned_round(&now.basis, PARALLEL));

@@ -99,7 +99,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         .collect();
     let sketch = s.ids.next(&taken).map_err(|e| bad(cmd, e.to_string()))?;
     s.edit_drawing(cmd, |drawing| {
-        drawing.sketches.push(Arc::new(SheetSketch { id: sketch, owner: place, name, sketch: Sketch::new(), format: false }));
+        drawing.sketches.push(Arc::new(SheetSketch { id: sketch, owner: place, name, sketch: Sketch::new(), format: false, cuts: None }));
         Ok(())
     })?;
     s.active_sheet_sketch = Some(Arc::new(SheetSketchEdit { drawing: owner.id, owner: place, view, sketch, original: None, by_person: false }));

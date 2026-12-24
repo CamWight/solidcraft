@@ -2,7 +2,8 @@
 //! lie horizontal or vertical on the paper, or moved across itself to pass through a point. The line
 //! is on its parent view's plane and `map` takes that plane to paper, so it works on a turned view.
 //! And a square step put into the line or taken out of it (#36886): the points of a stepped line are
-//! legs that all run one way, joined by steps square to them, a leg first and last.
+//! legs that all run one way, joined by steps square to them, a leg first and last. The line drawn as a
+//! sketch (#36887) comes back from its separate pieces, end to end and square again to a rounding.
 
 use cad_values::Vec2;
 
@@ -118,6 +119,86 @@ pub fn step_removed(points: &[Vec2], at: Vec2, least: f64) -> Option<Vec<Vec2>> 
         if !gone {
             return Some(left);
         }
+    }
+}
+
+/// The straight pieces `pieces`, in any order and either way round, as one run from end to end: each
+/// piece's place, and whether it is walked from its second end to its first. Two ends within `near`
+/// of each other meet. The run starts at the free end of the piece given first, a single piece at its first end.
+/// None unless they make exactly one run that never branches or closes.
+#[must_use]
+pub fn chained(pieces: &[[Vec2; 2]], near: f64) -> Option<Vec<(usize, bool)>> {
+    // The other pieces' ends at `end` of piece `i`, each with whether a walk from there goes backwards.
+    let meets = |i: usize, end: Vec2| -> Vec<(usize, bool)> {
+        let others = pieces.iter().enumerate().filter(|(j, _)| *j != i);
+        others
+            .flat_map(|(j, [a, b])| [(j, false, *a), (j, true, *b)])
+            .filter(|(_, _, p)| p.dist(end) <= near)
+            .map(|(j, back, _)| (j, back))
+            .collect()
+    };
+    let (first, back, _) = pieces
+        .iter()
+        .enumerate()
+        .flat_map(|(i, [a, b])| [(i, false, *a), (i, true, *b)])
+        .find(|(i, _, end)| meets(*i, *end).is_empty())?;
+    let mut run = vec![(first, back)];
+    while run.len() <= pieces.len() {
+        let &(at, back) = run.last()?;
+        let [a, b] = *pieces.get(at)?;
+        match meets(at, if back { a } else { b }).as_slice() {
+            [] => return (run.len() == pieces.len()).then_some(run),
+            [next] if run.iter().all(|(i, _)| *i != next.0) => run.push(*next),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The run of points `points` with each corner made exactly square: every other piece along the way
+/// of the longest one and the rest square to it, each piece where the middle of its ends was. A run
+/// that a solver or a sheet's map left a rounding off square is a stepped line again. As it was when
+/// a point would move more than `within`, or no piece has a length.
+#[must_use]
+pub fn squared_up(points: &[Vec2], within: f64) -> Vec<Vec2> {
+    let as_it_was = || points.to_vec();
+    let pieces = points.iter().zip(points.iter().skip(1));
+    let longest = pieces
+        .enumerate()
+        .max_by(|(_, (a, b)), (_, (p, q))| a.dist(**b).total_cmp(&p.dist(**q)));
+    let Some((at, way)) = longest.and_then(|(i, (a, b))| Some((i, (*b - *a).normalized()?))) else {
+        return as_it_was();
+    };
+    let Some(&from) = points.first() else {
+        return as_it_was();
+    };
+    // Each point along the way of the longest piece and across it, from the first point.
+    let mut placed: Vec<[f64; 2]> = points
+        .iter()
+        .map(|p| [(*p - from).dot(way), (*p - from).dot(way.perp())])
+        .collect();
+    for i in 0..placed.len().saturating_sub(1) {
+        // What the two ends of a piece share: how far across for one along the way, else how far along.
+        let shared = usize::from(i % 2 == at % 2);
+        if let Some([a, b]) = placed.get_mut(i..i + 2)
+            && let (Some(p), Some(q)) = (a.get_mut(shared), b.get_mut(shared))
+        {
+            let middle = (*p + *q) / 2.0;
+            (*p, *q) = (middle, middle);
+        }
+    }
+    let squared: Vec<Vec2> = placed
+        .iter()
+        .map(|[along, across]| from + way * *along + way.perp() * *across)
+        .collect();
+    if squared
+        .iter()
+        .zip(points)
+        .all(|(p, q)| p.dist(*q) <= within)
+    {
+        squared
+    } else {
+        as_it_was()
     }
 }
 
@@ -375,6 +456,94 @@ mod tests {
         }
         assert_eq!(step_removed(&flat, v(30.0, 5.0), 1e-6), None);
         assert_eq!(step_removed(&one, v(f64::NAN, 0.0), 1e-6), None);
+    }
+
+    /// Pieces drawn in any order and either way round are one run from the free end of the one drawn
+    /// first; pieces apart, a branch, a closed run or a run with a closed one beside it are not.
+    #[test]
+    fn pieces_make_one_run_or_none() {
+        let (a, b, c, d) = (v(0.0, 0.0), v(5.0, 0.0), v(5.0, 3.0), v(9.0, 3.0));
+        assert_eq!(chained(&[[a, b]], 1e-6), Some(vec![(0, false)]));
+        assert_eq!(
+            chained(&[[b, a]], 1e-6),
+            Some(vec![(0, false)]),
+            "its own first end"
+        );
+        assert_eq!(
+            chained(&[[a, b], [b, c], [c, d]], 1e-6),
+            Some(vec![(0, false), (1, false), (2, false)])
+        );
+        let mixed = [[d, c], [b, a], [c + v(1e-7, 0.0), b]];
+        assert_eq!(
+            chained(&mixed, 1e-6),
+            Some(vec![(0, false), (2, false), (1, false)])
+        );
+        assert_eq!(
+            chained(&[[c, b], [a, b]], 1e-6),
+            Some(vec![(0, false), (1, true)])
+        );
+        let far = v(50.0, 50.0);
+        for none in [
+            &[][..],
+            &[[a, b], [c, d]],
+            &[[a, b], [b, c], [b, d]],
+            &[[a, b], [b, c], [c, a]],
+            &[
+                [a, b],
+                [far, far + a + b],
+                [far + b, far + c],
+                [far + c, far],
+            ],
+            &[[a, v(f64::NAN, 0.0)], [b, c]],
+        ] {
+            assert_eq!(chained(none, 1e-6), None, "{none:?}");
+        }
+    }
+
+    /// Fuzz (#36887): a stepped line lying any way, each point a rounding off, comes back exactly square
+    /// and no further off than it was; one already square stays, one well off square is left alone.
+    #[test]
+    fn a_line_a_rounding_off_square_is_squared_up() {
+        let mut rng = crate::test_rng::Rng::new(0x3688_7001);
+        let line = [v(0.0, 5.0), v(35.0, 5.0), v(35.0, 9.0), v(90.0, 9.0)];
+        assert_eq!(squared_up(&line, 1e-6), line);
+        assert_eq!(
+            squared_up(&[v(0.0, 0.0), v(10.0, 0.0), v(11.0, 9.0)], 1e-6),
+            [v(0.0, 0.0), v(10.0, 0.0), v(11.0, 9.0)]
+        );
+        assert!(squared_up(&[], 1e-6).is_empty());
+        assert_eq!(
+            squared_up(&[v(1.0, 1.0), v(1.0, 1.0)], 1e-6),
+            [v(1.0, 1.0), v(1.0, 1.0)]
+        );
+        for case in 0..4000 {
+            let way = Vec2::from_angle(rng.range(-7.0, 7.0));
+            let mut at = rng.point(1e3);
+            let mut run = vec![at];
+            for i in 0..3 + 2 * (case % 3) {
+                let by = rng.range(1.0, 200.0);
+                let side = if rng.range(0.0, 1.0) < 0.5 { -by } else { by };
+                at += if i % 2 == 0 {
+                    way * by
+                } else {
+                    way.perp() * side
+                };
+                run.push(at);
+            }
+            let off: Vec<Vec2> = run.iter().map(|p| *p + rng.point(1e-7)).collect();
+            let square = squared_up(&off, 1e-5);
+            assert!(
+                square.iter().zip(&off).all(|(p, q)| p.dist(*q) <= 1e-5),
+                "case {case}"
+            );
+            for w in square.windows(3) {
+                let (p, q) = (w[1] - w[0], w[2] - w[1]);
+                assert!(
+                    p.dot(q).abs() <= 1e-10 * p.len() * q.len(),
+                    "case {case}: {square:?}"
+                );
+            }
+        }
     }
 
     /// Fuzz (#36886): jogs put into a line lying any way, tiny to huge, wherever the click is, keep its

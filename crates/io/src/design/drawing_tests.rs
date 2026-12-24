@@ -394,6 +394,7 @@ fn design_with_sheet_sketches() -> Document {
             name: format!("Outline {i}"),
             sketch,
             format: false,
+            cuts: None,
         }));
         d.validate().unwrap();
     }

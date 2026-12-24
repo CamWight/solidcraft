@@ -82,6 +82,7 @@ pub mod centre_circle;
 pub mod centre_line;
 pub mod centre_mark;
 pub mod coverage;
+pub mod cut_sketch;
 pub mod cutting_line;
 pub mod dimension;
 pub mod fields;
@@ -1006,9 +1007,10 @@ impl Drawing {
     }
 
     /// Whether `id` names an object a sheet shows that can be selected. A sketch that is part of its
-    /// sheet's format isn't one, nor are its fills: they change with the template.
+    /// sheet's format isn't one, nor are its fills: they change with the template. Nor is the sketch of a
+    /// section's cutting line, which the section shows ([`SheetSketch::cuts`]).
     pub fn has_object(&self, id: u64) -> bool {
-        let own_sketch = |id: u64| self.sheet_sketch(id).is_some_and(|sketch| !sketch.format);
+        let own_sketch = |id: u64| self.sheet_sketch(id).is_some_and(|sketch| !sketch.format && sketch.cuts.is_none());
         self.record_kind(id).is_some_and(|kind| match kind {
             RecordKind::Sketch => own_sketch(id),
             RecordKind::Fill => self.sheet_fill(id).is_some_and(|fill| own_sketch(fill.sketch)),
@@ -1065,7 +1067,11 @@ impl Drawing {
         on.tables = self.tables.iter().filter(|t| t.sheet == id).map(|t| t.id).collect();
         on.notes = self.notes.iter().filter(|n| n.anchor.within(Some(id), &on.views)).map(|n| n.id).collect();
         on.placed_symbols = self.placed_symbols.iter().filter(|p| p.anchor.within(Some(id), &on.views)).map(|p| p.id).collect();
-        on.sketches = self.sketches.iter().filter(|record| self.sketch_sheet(record) == Some(id)).map(|record| record.id).collect();
+        // A section's cutting line's sketch is on its parent's sheet, and goes with the section too.
+        let ours = |record: &&Arc<SheetSketch>| {
+            self.sketch_sheet(record) == Some(id) || record.cuts.is_some_and(|section| on.views.binary_search(&section).is_ok())
+        };
+        on.sketches = self.sketches.iter().filter(ours).map(|record| record.id).collect();
         on.sketches.sort_unstable();
         on.fills = self.fills.iter().filter(|fill| on.sketches.binary_search(&fill.sketch).is_ok()).map(|fill| fill.id).collect();
         on.fills.sort_unstable();
@@ -1073,7 +1079,8 @@ impl Drawing {
     }
 
     /// `views`, listed by id, with the dimensions, balloons, notes, manual centre marks, centre lines
-    /// and sketches in them, and those sketches' fills. An image sits on a sheet, never in a view, so
+    /// and sketches in them, the sketches of the cutting lines of the sections among them, and those sketches'
+    /// fills. An image sits on a sheet, never in a view, so
     /// there are none.
     pub fn with_contents(&self, views: Vec<u64>) -> OnSheet {
         let dimensions = self.dimensions.iter().filter(|d| views.binary_search(&d.view).is_ok()).map(|d| d.id).collect();
@@ -1083,7 +1090,7 @@ impl Drawing {
         let centre_marks = self.centre_marks.iter().filter(|m| views.binary_search(&m.view).is_ok()).map(|m| m.id).collect();
         let centre_lines = self.centre_lines.iter().filter(|line| views.binary_search(&line.view).is_ok()).map(|line| line.id).collect();
         let centre_circles = self.centre_circles.iter().filter(|circle| views.binary_search(&circle.view).is_ok()).map(|circle| circle.id).collect();
-        let in_views = |record: &&Arc<SheetSketch>| record.owner.view().is_some_and(|view| views.binary_search(&view).is_ok());
+        let in_views = |record: &&Arc<SheetSketch>| record.owner.view().into_iter().chain(record.cuts).any(|view| views.binary_search(&view).is_ok());
         let mut sketches: Vec<u64> = self.sketches.iter().filter(in_views).map(|record| record.id).collect();
         sketches.sort_unstable();
         let mut fills: Vec<u64> = self.fills.iter().filter(|fill| sketches.binary_search(&fill.sketch).is_ok()).map(|fill| fill.id).collect();
@@ -1156,6 +1163,28 @@ impl Drawing {
         self.sketches.iter().find(|record| record.id == id)
     }
 
+    /// The sketch of section view `section`'s cutting line, when it has one ([`cut_sketch`]).
+    pub fn cut_sketch(&self, section: u64) -> Option<&Arc<SheetSketch>> {
+        self.sketches.iter().find(|record| record.cuts == Some(section))
+    }
+
+    /// The view section view `section` cuts, and its cutting line. None for any other view.
+    pub fn cutting_line(&self, section: u64) -> Option<(u64, &cutting_line::CuttingLine)> {
+        match &self.view(section)?.kind {
+            view::ViewKind::Section { parent, line } => Some((*parent, line)),
+            _ => None,
+        }
+    }
+
+    /// Gives section view `section` the cutting line `line`; nothing for any other view.
+    pub fn set_cutting_line(&mut self, section: u64, line: cutting_line::CuttingLine) {
+        if let Some(view) = self.view_index(section).and_then(|at| self.views.get_mut(at))
+            && let view::ViewKind::Section { line: now, .. } = &mut Arc::make_mut(view).kind
+        {
+            *now = line;
+        }
+    }
+
     /// The sheet `record` is on: its own sheet, or its view's. None when its owner is not one of
     /// this drawing's sheets or views.
     pub fn sketch_sheet(&self, record: &SheetSketch) -> Option<u64> {
@@ -1224,6 +1253,12 @@ impl Drawing {
         require(self.length_format.validate().is_ok(), || "the drawing's length format rounds to 1/2, 1/4, 1/8, 1/16, 1/32 or 1/64".into())?;
         for record in &self.sketches {
             require(self.sketch_sheet(record).is_some(), || "drawing sketch owner is not one of this drawing's sheets or views".into())?;
+        }
+        let mut cut = BTreeSet::new();
+        for (record, section) in self.sketches.iter().filter_map(|record| Some((record, record.cuts?))) {
+            let on_parent = self.cutting_line(section).is_some_and(|(parent, _)| record.owner == Owner::View(parent));
+            require(on_parent && !record.format, || "a cutting line's sketch is on the view its section cuts".into())?;
+            require(cut.insert(section), || format!("section {} has two sketches of its cutting line", ids::encode(section)))?;
         }
         let mut seen = BTreeSet::new();
         for id in self.ids() {
