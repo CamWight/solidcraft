@@ -34,9 +34,9 @@ const INSET: f32 = 3.0;
 /// The most lines of sheets the question shows before they scroll.
 const MOST_LINES: usize = 6;
 
-/// Where the sign of a cell shown at `cell` goes: at the end of its label's row, or, of a label that fills the
-/// row, on the cell's upper line. Clear of `letters`, and of `beside` (a padlock at that end). None when there
-/// is no such place.
+/// Where the sign of a cell shown at `cell` goes: at the end of its label's row, moved up as far as the letters under
+/// or beside it need, still on the cell's upper line. Clear of all `letters`, and of `beside` (a padlock at that end).
+/// None when there is no such place.
 pub(super) fn sign_in(cell: Rect, letters: &[Rect], beside: Option<Rect>, right_to_left: bool) -> Option<Rect> {
     if cell.height() < LEAST_HEIGHT {
         return None;
@@ -47,9 +47,14 @@ pub(super) fn sign_in(cell: Rect, letters: &[Rect], beside: Option<Rect>, right_
     } else {
         beside.map_or(cell.right() - INSET, |beside| beside.left() - INSET) - side
     };
-    let inside = |at: &Rect| at.left() >= cell.left() && at.right() <= cell.right();
-    let rows = [cell.top() + INSET, cell.top() - side / 2.0].map(|y| Rect::from_min_size(pos2(x, y), vec2(side, side)));
-    rows.into_iter().filter(inside).find(|at| !letters.iter().any(|letters| letters.intersects(*at)))
+    let (left, right) = (x, x + side);
+    let under = |letters: &&Rect| letters.left() < right && letters.right() > left && letters.bottom() > cell.top() && letters.top() < cell.bottom();
+    let highest = letters.iter().filter(under).map(|letters| letters.top()).fold(f32::INFINITY, f32::min);
+    // Half a point apart: boxes that touch count as crossing.
+    let y = (cell.top() + INSET).min(highest - side - 0.5);
+    let at = Rect::from_min_size(pos2(x, y), vec2(side, side));
+    let there = left >= cell.left() && right <= cell.right() && at.bottom() >= cell.top();
+    (there && !letters.iter().any(|letters| letters.intersects(at))).then_some(at)
 }
 
 /// The red of `cell`, with its sign at `sign`.
@@ -58,7 +63,7 @@ pub(super) fn paint_cell(painter: &egui::Painter, cell: Rect, sign: Option<Rect>
     painter.rect_filled(cell, 0.0, red.gamma_multiply(0.2));
     painter.rect_stroke(cell, 0.0, Stroke::new(2.0, red), StrokeKind::Inside);
     if let Some(sign) = sign {
-        ui_kit::icons::glyphs::badge(painter, sign, "status_warning", red);
+        crate::icons::paint_ink(painter, sign, "status_warning", red);
     }
 }
 
@@ -66,7 +71,7 @@ pub(super) fn paint_cell(painter: &egui::Painter, cell: Rect, sign: Option<Rect>
 pub(super) fn paint_corner(painter: &egui::Painter, block: Rect, right_to_left: bool) {
     let x = if right_to_left { block.left() + SIDE.1 / 2.0 } else { block.right() - SIDE.1 / 2.0 };
     let at = Rect::from_center_size(pos2(x, block.top() - SIDE.1 / 2.0 - INSET), vec2(SIDE.1, SIDE.1));
-    ui_kit::icons::glyphs::badge(painter, at, "status_warning", Tokens::get().error);
+    crate::icons::paint_ink(painter, at, "status_warning", Tokens::get().error);
     crate::scenario::publish_rect("title_block:too_long:corner", at);
 }
 

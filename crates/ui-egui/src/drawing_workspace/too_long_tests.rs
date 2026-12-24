@@ -43,9 +43,9 @@ fn exported(h: &mut Harness) -> serde_json::Value {
     h.app.run("drawing.export", json!({"sheet": "Sheet 1"})).unwrap()
 }
 
-/// The sign stands at the end of the label's row, clear of the letters: beside a padlock there, on the cell's upper
-/// line when the label fills the row, at the other end in a language that reads from the right; and nowhere in a
-/// cell shown too low.
+/// The sign stands at the end of the label's row, clear of the letters: beside a padlock there, higher where the
+/// value comes close under it, on the cell's upper line when the label fills the row, at the other end in a language
+/// that reads from the right; and nowhere in a cell shown too low.
 #[test]
 fn the_sign_covers_no_letters() {
     let cell = Rect::from_min_size(pos2(100.0, 100.0), vec2(200.0, 40.0));
@@ -58,10 +58,30 @@ fn the_sign_covers_no_letters() {
     assert!(beside.right() < lock.left() && !beside.intersects(lock));
     let label = Rect::from_min_size(pos2(104.0, 104.0), vec2(192.0, 12.0));
     let above = sign_in(cell, &[label], None, false).unwrap();
-    assert!(!above.intersects(label) && above.center().y == cell.top(), "{above:?}");
+    assert!(!above.intersects(label) && above.top() < cell.top() && above.bottom() >= cell.top(), "{above:?}");
+    let value = Rect::from_min_size(pos2(104.0, 113.0), vec2(192.0, 20.0));
+    let close = sign_in(cell, &[value], None, false).unwrap();
+    assert!(!close.intersects(value) && close.top() > cell.top() && close.top() < free.top(), "in the row still: {close:?}");
     let over = Rect::from_min_size(pos2(104.0, 90.0), vec2(192.0, 30.0));
     assert_eq!(sign_in(cell, &[over], None, false), None);
     assert_eq!(sign_in(Rect::from_min_size(Pos2::ZERO, vec2(200.0, LEAST_HEIGHT - 1.0)), &[], None, false), None);
+}
+
+/// The sign is painted, on a cell and over the block's corner: a painter that doesn't know a name draws nothing.
+#[test]
+fn the_sign_is_painted() {
+    let ctx = crate::fonts::test_context();
+    let cell = Rect::from_min_size(pos2(100.0, 100.0), vec2(200.0, 40.0));
+    let painted = |paint: &dyn Fn(&egui::Painter)| {
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| paint(ui.painter()));
+        let count = output.shapes.iter().filter(|shape| !matches!(shape.shape, egui::Shape::Noop)).count();
+        output.drop_without_applying_deltas();
+        count
+    };
+    let without = painted(&|painter| paint_cell(painter, cell, None));
+    let with = painted(&|painter| paint_cell(painter, cell, sign_in(cell, &[], None, false)));
+    assert!(with > without, "{with} shapes with the sign, {without} without");
+    assert!(painted(&|painter| paint_corner(painter, cell, false)) > 0, "the corner's");
 }
 
 /// A cell is red on the sheet exactly while the drawing says its text is too long, an undo included, and what is

@@ -1016,7 +1016,7 @@ fn warning_line(ui: &mut egui::Ui, text: &str, tone: ui_kit::StatusTone) {
     let ink = if matches!(tone, ui_kit::StatusTone::Error) { t.error } else { t.warning };
     ui.horizontal(|ui| {
         let (sign, _) = ui.allocate_exact_size(egui::vec2(t.space_16, t.space_16), egui::Sense::hover());
-        ui_kit::icons::glyphs::badge(ui.painter(), sign, "status_warning", ink);
+        crate::icons::paint_ink(ui.painter(), sign, "status_warning", ink);
         ui_kit::status_line(ui, text, tone);
     });
 }
