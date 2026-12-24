@@ -50,6 +50,13 @@ pub fn length_number_in(mm: f64, units: &str, decimals: u8, f: NumberFormat) -> 
     if mm.is_finite() && mm >= 0.0 { decimal_text(&digits, false, &NumberFormat { trailing_zeros: true, ..f }) } else { digits }
 }
 
+/// The number `text`, already rounded and written with a point, in the number format `f`: its decimal
+/// mark, digit groups and leading zero. It keeps the decimals it is given whatever `f` says.
+pub fn rewritten_in(text: &str, f: NumberFormat) -> String {
+    let (sign, digits) = text.strip_prefix('-').map_or(("", text), |digits| ("-", digits));
+    sign.to_owned() + &decimal_text(digits, false, &NumberFormat { trailing_zeros: true, ..f })
+}
+
 /// A length in millimetres in `units`, with `decimals` (for display).
 pub fn format_length(mm: f64, units: &str, decimals: u8) -> String {
     let (_, u) = unit_scale(units);

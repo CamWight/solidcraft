@@ -16,7 +16,7 @@
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
-use solidcraft_doc::display_units::unit_scale;
+use solidcraft_doc::display_units::{NumberFormat, rewritten_in, unit_scale};
 use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::dimension::LastSeen;
 use solidcraft_doc::drawing::gdt::{Controls, DatumFeature, FeatureFrame};
@@ -62,11 +62,14 @@ pub fn frame_items(frame: &gdt::Frame) -> gdt::Result<gdt::Layout> {
 }
 
 /// [`frame_items`] with its numbers in `units`, a drawing's length unit: a tolerance and a projected
-/// height are kept in millimetres, and a sheet writes them in the units its dimensions read in. The
-/// sheet and the tool's preview of a frame on it both draw it so.
-pub fn frame_items_in(frame: &gdt::Frame, units: &str) -> gdt::Result<gdt::Layout> {
+/// height are kept in millimetres, and a sheet writes them in the units its dimensions read in, and in
+/// their `number` format. The sheet and the tool's preview of a frame on it both draw it so.
+pub fn frame_items_in(frame: &gdt::Frame, units: &str, number: NumberFormat) -> gdt::Result<gdt::Layout> {
     let (per_mm, _) = unit_scale(units);
-    frame.layout(Style { text_height_mm: TEXT_HEIGHT_MM }, |value| tolerance_text(value * per_mm))
+    frame.layout(Style { text_height_mm: TEXT_HEIGHT_MM }, |value| {
+        let (text, read) = tolerance_text(value * per_mm)?;
+        Ok((rewritten_in(&text, number), read))
+    })
 }
 
 fn shifted(items: Vec<Item>, by: Vec2) -> Vec<Item> {
@@ -172,10 +175,21 @@ pub(super) fn nearest_side(min: Vec2, max: Vec2, to: Vec2) -> Vec2 {
     }
 }
 
+/// The length unit and the number format `drawing`'s sheets write their numbers in.
+fn written_in<'a>(s: &'a Session, drawing: &'a Drawing) -> (&'a str, NumberFormat) {
+    let units = s.doc.drawing_units(drawing);
+    (units, drawing.dimension_number_format(units))
+}
+
 /// Frame `f` laid out in `standard` with its numbers in `units`, and its box's lower-left corner on a
 /// view centred at `at`: where [`groups`] draws it and [`text_boxes`] reads its box.
-fn placed_frame(f: &FeatureFrame, standard: gdt::Standard, units: &str, at: Vec2) -> std::result::Result<(gdt::Layout, Vec2), String> {
-    let layout = frame_items_in(&f.frame(standard), units).map_err(|e| e.0.to_owned())?;
+fn placed_frame(
+    f: &FeatureFrame,
+    standard: gdt::Standard,
+    (units, number): (&str, NumberFormat),
+    at: Vec2,
+) -> std::result::Result<(gdt::Layout, Vec2), String> {
+    let layout = frame_items_in(&f.frame(standard), units, number).map_err(|e| e.0.to_owned())?;
     Ok((layout, Vec2::new(f.at[0], f.at[1]) + at))
 }
 
@@ -194,10 +208,10 @@ fn placed_datum(d: &DatumFeature, standard: gdt::Standard, at: Vec2) -> std::res
 /// that breaks at text breaks centre marks and lines at. Their leaders are left out.
 pub(super) fn text_boxes(s: &Session, drawing: &Drawing, frames: &BTreeMap<u64, (ViewFrame, Vec2)>) -> Vec<(ObjectKind, [Vec2; 4])> {
     let standard = drawing.gdt_standard_in_use();
-    let units = s.doc.drawing_units(drawing);
+    let written = written_in(s, drawing);
     let at = |view: u64| frames.get(&view).map(|(_, at)| *at);
     let feature_frames =
-        drawing.feature_frames.iter().filter_map(|f| Some((ObjectKind::FeatureFrame, placed_frame(f, standard, units, at(f.view)?).ok()?)));
+        drawing.feature_frames.iter().filter_map(|f| Some((ObjectKind::FeatureFrame, placed_frame(f, standard, written, at(f.view)?).ok()?)));
     let datums = drawing.datum_features.iter().filter_map(|d| Some((ObjectKind::DatumFeature, placed_datum(d, standard, at(d.view)?).ok()?)));
     let half = |layout: &gdt::Layout| layout.size_mm * 0.5;
     feature_frames.chain(datums).map(|(kind, (layout, corner))| (kind, text_box(corner + half(&layout), Vec2::X, half(&layout)))).collect()
@@ -213,14 +227,14 @@ pub(super) fn groups(
     wait: bool,
 ) -> Vec<Mark> {
     let standard = drawing.gdt_standard_in_use();
-    let units = s.doc.drawing_units(drawing);
+    let written = written_in(s, drawing);
     let lettering = OnceCell::new();
     let lettering = || lettering.get_or_init(|| PaperFonts::new(&drawing.font, &drawing.language, wait));
     let mut out = Vec::new();
     for f in drawing.feature_frames.iter().filter(|f| frames.contains_key(&f.view)) {
         let Some((view, at)) = frames.get(&f.view) else { continue };
         let result = (|| -> std::result::Result<(OnPaper, LeaderEnd), String> {
-            let (layout, corner) = placed_frame(f, standard, units, *at)?;
+            let (layout, corner) = placed_frame(f, standard, written, *at)?;
             let block = Aabb2 { min: corner, max: corner + layout.size_mm };
             let mut items = shifted(layout.items, corner);
             let leader = leader_end(s, drawing, f.id, view, &f.controls, corner + layout.size_mm * 0.5 - *at, None);
