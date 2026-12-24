@@ -1035,7 +1035,8 @@ pub struct DimensionSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub other_side: Option<bool>,
-    /// A radial dimension's: its diameter, or its radius.
+    /// A radial dimension's: its diameter, or its radius, which is always a leader: a diameter shown as a
+    /// linear dimension goes back to one.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub diameter: Option<bool>,

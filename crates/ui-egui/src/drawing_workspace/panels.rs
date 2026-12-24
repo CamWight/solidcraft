@@ -966,6 +966,8 @@ pub(super) struct DimensionEdit {
     decimals: usize,
     /// Which of the reading choices is picked: 0 projected, 1 the true model's.
     reading: usize,
+    /// Which size of its circle or arc it reads: 0 its radius, 1 its diameter ([`size_of`]).
+    size: usize,
     /// How a diameter is shown: 0 a leader, 1 horizontal, 2 vertical ([`SHOWN_AS`]).
     shown_as: usize,
     /// How its text sits: 0 as its drawing sets it, 1 aligned, 2 horizontal ([`TEXT_WAYS`]).
@@ -1106,6 +1108,17 @@ fn shown_as_choice(kind: &DimensionKind) -> Option<usize> {
     }
 }
 
+/// Which size of its circle or arc a dimension reads, where it can read either: 0 its radius, 1 its
+/// diameter. A sphere, a torus and a cylinder read the one their shape has.
+fn size_of(kind: &DimensionKind) -> Option<usize> {
+    match kind {
+        DimensionKind::Radial { diameter, .. } | DimensionKind::Pitch { diameter, .. } | DimensionKind::FlatRadial { diameter, .. } => {
+            Some(usize::from(*diameter))
+        }
+        _ => None,
+    }
+}
+
 /// A dimension's reading choice, where it has one: its linear and length dimensions only along
 /// the segment (`aligned`, the one direction that can read the true length), and its angles.
 fn reading_choice(kind: &DimensionKind) -> Option<usize> {
@@ -1133,7 +1146,8 @@ pub(super) fn shown_offset(offset: f64) -> String {
 }
 
 /// A placed dimension's options: how far its line sits from what it measures, whether it reads
-/// the length or angle as the view shows it or as the model has it, how many decimals its number
+/// the length or angle as the view shows it or as the model has it, its circle's radius or its diameter,
+/// how many decimals its number
 /// shows, the text shown instead of the number (none: the number), each where its kind takes it, and,
 /// but for a chain's or a set's, its role (auxiliary or exact) or its tolerance. Apply and OK change it
 /// through `drawing.dimension.edit`, in one undo step. A set lists its points too
@@ -1146,7 +1160,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
             DimensionKind::Angle { .. } => 2,
             _ => 0,
         };
-        let choices = (reading_choice(&item.kind), shown_as_choice(&item.kind));
+        let choices = (reading_choice(&item.kind), size_of(&item.kind), shown_as_choice(&item.kind));
         let text_way = TEXT_WAYS.iter().position(|way| *way == item.text_direction).unwrap_or(0);
         let single = !matches!(item.kind, DimensionKind::Chain { .. } | DimensionKind::Baseline { .. } | DimensionKind::Ordinate { .. });
         let units = app.session.doc.drawing_units(drawing);
@@ -1161,7 +1175,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         let shows = (ends_shown(&item.kind), takes_text(&item.kind));
         Some((shown, single, suffix, role, tolerance_fields(item.tolerance.as_ref(), kind == 2, units), ends, shows))
     });
-    let Some(((kind, offset, decimals, (reading, shown_as), text_way, text), single, suffix, role, tolerance, ends, (ends_shown, takes_text))) =
+    let Some(((kind, offset, decimals, (reading, size, shown_as), text_way, text), single, suffix, role, tolerance, ends, (ends_shown, takes_text))) =
         placed
     else {
         return super::inset(ui, |ui| ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked());
@@ -1171,6 +1185,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         offset: shown_offset(offset),
         decimals,
         reading: reading.unwrap_or(0),
+        size: size.unwrap_or(0),
         shown_as: shown_as.unwrap_or(0),
         text_way,
         text: text.clone(),
@@ -1197,7 +1212,12 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
             let readings = [tr!("ui.drawing_panel.reading_projected"), tr!("ui.drawing_panel.reading_true")];
             ui_kit::choice_row(ui, tr!("ui.drawing_panel.reading"), "drawing:dimension:reading", &mut edit.reading, &readings);
         }
-        if shown_as.is_some() {
+        if size.is_some() {
+            let sizes = [tr!("ui.drawing_dimension_tool.size_radius"), tr!("ui.drawing_dimension_tool.size_diameter")];
+            ui_kit::choice_row(ui, tr!("ui.drawing_dimension_tool.size"), "drawing:dimension:size", &mut edit.size, &sizes);
+        }
+        // Only a diameter is shown as a linear dimension.
+        if shown_as.is_some() && edit.size == 1 {
             let ways =
                 [tr!("ui.drawing_panel.shown_as_leader"), tr!("ui.drawing_panel.shown_as_horizontal"), tr!("ui.drawing_panel.shown_as_vertical")];
             ui_kit::choice_row(ui, tr!("ui.drawing_panel.shown_as"), "drawing:dimension:shown_as", &mut edit.shown_as, &ways);
@@ -1290,7 +1310,13 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
     if reading.is_some_and(|now| now != edit.reading) {
         set.insert("reading".into(), json!(if edit.reading == 0 { Reading::Projected } else { Reading::True }));
     }
-    if let Some(way) = shown_as.filter(|now| *now != edit.shown_as).and(SHOWN_AS.get(edit.shown_as)) {
+    if size.is_some_and(|now| now != edit.size) {
+        set.insert("diameter".into(), json!(edit.size == 1));
+    }
+    // Made a radius, it goes back to a leader by itself.
+    if edit.size == 1
+        && let Some(way) = shown_as.filter(|now| *now != edit.shown_as).and(SHOWN_AS.get(edit.shown_as))
+    {
         set.insert("linear".into(), json!(way));
     }
     if edit.text_way != text_way {

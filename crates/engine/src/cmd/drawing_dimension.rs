@@ -132,7 +132,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&EDIT_CONTRACT)
         .output(output_schema_for::<EditResult>)
         .params(
-            "dimension: its id; set: {offset_mm?: signed, as add's, on the view's own axes (positive above or left, and a turned view turns those sides with it; an ordinate set uses the other side, or moves closer, where its own would lie over another view or off the paper), text?: centred or {at: [x, y]}, decimals?: 0..6, text_height?: the height its text is set at, in millimetres, 1 to 50, or null to set it at the drawing's again, text_direction?: aligned (with and above its line) or unidirectional (horizontal), or null to sit as the drawing's standard sets it again, length_format?: decimal or fractional_inch, or null to write its length as the drawing does again, fraction_denominator?: 2, 4, 8, 16, 32 or 64 (alone, the fraction of a fractional one), override_text?: its text ({value} is its measured number as it reads alone, {{ and }} a brace each; without {value} it is shown instead of the number), or null to show the number again; first_end?, second_end?: as add's, each filled_arrow, closed_arrow, open_arrow, oblique, dot, open_circle or none, or null for its sheet's; tolerance?: {plus, minus}, {upper, lower}, {fit: \"H7\"}, or null to remove it; role?: normal, auxiliary (in parentheses) or exact (boxed), an auxiliary or exact one without a tolerance; direction?, reading?: a linear or length dimension's, reading? and other_side?: an angle's, diameter?: a radial dimension's, linear?: a diameter's way as a linear dimension, or null for a leader again, direction?: a chain's, a set's or a silhouettes one's, targets?: a set's {remove?: [numbers from 0, each once], add?: [corners or centre annotations, as add's]}, taken out first, then added after the rest, the set kept as one dimension, and an aligned one along the line it has, saved as its direction, so its other numbers stay; origin?: a set's, {target: n} to make its target n the origin (the old origin takes its place) or a corner or centre annotation, as add's, to move the origin onto, not with targets; a drag (not a set's yet), instead of offset_mm and text: text_to_mm?: [x, y], where its text's centre goes, or line_through_mm?: [x, y], a point its line, arc or leader (a baseline set's nearest line, the end of an ordinate set's leaders) passes through, each in paper mm from the sheet's lower-left corner, as inspect's layout} → {dimension, changed: [fields]}. For cylinder, faces and silhouettes dimensions, a drag can refuse a line between the measured ends. If so, place it past an end. What it measures stays, a set's targets aside: to measure something else, add a new one; a set its view can't measure after the change, or a target on a part the view doesn't draw, is refused. One undo step, none when nothing changes; no model is evaluated.",
+            "dimension: its id; set: {offset_mm?: signed, as add's, on the view's own axes (positive above or left, and a turned view turns those sides with it; an ordinate set uses the other side, or moves closer, where its own would lie over another view or off the paper), text?: centred or {at: [x, y]}, decimals?: 0..6, text_height?: the height its text is set at, in millimetres, 1 to 50, or null to set it at the drawing's again, text_direction?: aligned (with and above its line) or unidirectional (horizontal), or null to sit as the drawing's standard sets it again, length_format?: decimal or fractional_inch, or null to write its length as the drawing does again, fraction_denominator?: 2, 4, 8, 16, 32 or 64 (alone, the fraction of a fractional one), override_text?: its text ({value} is its measured number as it reads alone, {{ and }} a brace each; without {value} it is shown instead of the number), or null to show the number again; first_end?, second_end?: as add's, each filled_arrow, closed_arrow, open_arrow, oblique, dot, open_circle or none, or null for its sheet's; tolerance?: {plus, minus}, {upper, lower}, {fit: \"H7\"}, or null to remove it; role?: normal, auxiliary (in parentheses) or exact (boxed), an auxiliary or exact one without a tolerance; direction?, reading?: a linear or length dimension's, reading? and other_side?: an angle's, diameter?: a radial dimension's, false for its radius, which is always a leader, linear?: a diameter's way as a linear dimension, or null for a leader again, direction?: a chain's, a set's or a silhouettes one's, targets?: a set's {remove?: [numbers from 0, each once], add?: [corners or centre annotations, as add's]}, taken out first, then added after the rest, the set kept as one dimension, and an aligned one along the line it has, saved as its direction, so its other numbers stay; origin?: a set's, {target: n} to make its target n the origin (the old origin takes its place) or a corner or centre annotation, as add's, to move the origin onto, not with targets; a drag (not a set's yet), instead of offset_mm and text: text_to_mm?: [x, y], where its text's centre goes, or line_through_mm?: [x, y], a point its line, arc or leader (a baseline set's nearest line, the end of an ordinate set's leaders) passes through, each in paper mm from the sheet's lower-left corner, as inspect's layout} → {dimension, changed: [fields]}. For cylinder, faces and silhouettes dimensions, a drag can refuse a line between the measured ends. If so, place it past an end. What it measures stays, a set's targets aside: to measure something else, add a new one; a set its view can't measure after the change, or a target on a part the view doesn't draw, is refused. One undo step, none when nothing changes; no model is evaluated.",
         ),
     CommandSpec::new(REPAIR, "Repair Drawing Dimension", crate::checked!("drawing.dimension.repair", repair)).begins_edit()
         .icon("dimension")
@@ -1427,10 +1427,15 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let view = drawing.dimension(id).ok_or_else(|| no_dimension(EDIT, id))?.view;
     let broken = drawing.view(view).is_some_and(|view| view.breaks.is_some());
     let members = targets.is_some() || origin.is_some();
-    // A diameter turned from a leader into a linear dimension, or back, with no place given.
-    let reshown = drag.is_none()
-        && set.offset_mm.is_none()
-        && set.linear.is_some_and(|way| drawing.dimension(id).is_some_and(|d| linear_of(&d.kind).is_some() != way.is_some()));
+    // A diameter turned from a leader into a linear dimension, or back, with no place given. Made a
+    // radius, a linear one goes back to a leader too.
+    let straight = drawing.dimension(id).is_some_and(|d| linear_of(&d.kind).is_some());
+    let turned = match (set.linear, set.diameter) {
+        (Some(way), _) => straight != way.is_some(),
+        (None, Some(false)) => straight,
+        (None, _) => false,
+    };
+    let reshown = drag.is_none() && set.offset_mm.is_none() && turned;
     let read = |d: &Drawing| -> Result<Resolved> {
         let read = crate::drawing_view::ViewSessions::new(s)
             .read_on(d, &[(id, view)], solidcraft_doc::Document::resolve_dimensions)
@@ -1950,7 +1955,8 @@ fn change(
                 return Err(bad(EDIT, only));
             }
             *diameter = set.diameter.unwrap_or(*diameter);
-            *linear = set.linear.unwrap_or(*linear);
+            // A radius is always a leader: a linear diameter made one loses its linear look.
+            *linear = set.linear.unwrap_or(linear.filter(|_| *diameter));
         }
         DimensionKind::Pitch { diameter, .. } => {
             if set.direction.is_some() || set.reading.is_some() || set.other_side.is_some() {

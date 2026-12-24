@@ -3771,6 +3771,60 @@ fn dimension_tool_says_why_it_cannot_place_before_the_click() {
     assert_eq!(h.app.session.drawing("drawing.inspect").unwrap().dimensions.len(), before + 1);
 }
 
+/// Picks `option` in the open card's `row`, a dropdown.
+fn choose(h: &mut Harness, row: &str, option: &str) {
+    h.step(&json!({"click": {"handle": format!("dialog:{row}")}})).unwrap();
+    h.frames(3);
+    h.step(&json!({"click": {"handle": format!("dialog:{row}:{option}")}})).unwrap();
+    h.frames(3);
+}
+
+/// The Dimension tool's card offers a circle picked alone as its radius or its diameter (#36964): the
+/// dimension placed reads the one chosen, and the next one by its circle's turn again. A straight edge
+/// has no such choice. A placed one changes in its options, in one undo step.
+#[test]
+fn a_circles_dimension_reads_the_radius_or_diameter_chosen_on_the_card() {
+    use crate::drawing_workspace::dimension::{set_size, size_choice};
+    let (mut h, _) = holed_plate_dimensioning();
+    click_paper(&mut h, 125.0, 175.0);
+    assert_eq!(size_choice(&h.app), None, "a straight edge has none");
+    assert!(!set_size(&mut h.app, Some(true)));
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(30);
+
+    let mut placed = Vec::new();
+    for (choice, chosen, reads) in [("Radius", Some(false), "R6.00"), ("", None, "\u{d8}12.00"), ("Diameter", Some(true), "\u{d8}12.00")] {
+        let before = dimension_ids(&h);
+        click_paper(&mut h, 143.0, 180.0);
+        assert_eq!(size_choice(&h.app), Some(None), "each new pick starts automatic");
+        if !choice.is_empty() {
+            choose(&mut h, "Size", choice);
+        }
+        assert_eq!(size_choice(&h.app), Some(chosen));
+        click_paper(&mut h, 160.0, 200.0);
+        let read = added_dimension(&mut h, &before);
+        assert_eq!((read["status"].as_str(), read["text"].as_str()), (Some("ok"), Some(reads)), "{choice}: {read}");
+        placed.push(dimension_ids(&h).into_iter().find(|id| !before.contains(id)).unwrap());
+        h.frames(30);
+    }
+
+    crate::drawing_workspace::close_panel(&mut h.app);
+    let radius = placed[0];
+    let text = |h: &mut Harness| {
+        let id = solidcraft_engine::doc::ids::encode(radius);
+        h.app.run("drawing.dimension.inspect", json!({"dimension": id})).unwrap()["text"].clone()
+    };
+    select_set(&mut h, radius);
+    let steps = h.app.session.undo.len();
+    choose(&mut h, "Size", "Diameter");
+    assert_eq!(h.app.session.undo.len(), steps, "it waits for Apply");
+    h.step(&json!({"widget": tr!("ui.apply")})).unwrap();
+    h.frames(3);
+    assert_eq!((text(&mut h), h.app.session.undo.len()), (json!("\u{d8}12.00"), steps + 1), "one undo step");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(text(&mut h), "R6.00");
+}
+
 /// Esc drops the tool's picks first and keeps the tool, as in a sketch; the next Esc leaves it.
 #[test]
 fn dimension_tool_escape_drops_picks_then_the_tool() {
@@ -3873,7 +3927,16 @@ fn dimension_tool_picks_a_pitch_circle_over_the_holes_on_it() {
     assert_eq!(added["record"]["kind"]["pitch"]["circle"], solidcraft_engine::doc::ids::encode(circle), "{added}");
     assert_eq!(added["text"], "Ø12.00 PCD", "{added}");
     assert_eq!(picked_pitch(&h.app), None, "placed: the tool starts again");
+
+    // Its radius, when the card's Size says so (#36964).
+    h.frames(30);
+    let before = dimension_ids(&h);
+    click_paper(&mut h, crossing.0, crossing.1);
+    assert!(crate::drawing_workspace::dimension::set_size(&mut h.app, Some(false)), "a pitch circle alone offers it");
+    click_paper(&mut h, 150.0, 195.0);
+    assert_eq!(added_dimension(&mut h, &before)["text"], "R6.00 PCD");
 }
+
 /// Tab takes the other of two overlapping picks (#32487). Where the pitch circle crosses a hole's rim
 /// the circle is shaded and a click picks it. After Tab the rim is shaded and picked instead. Tab
 /// again takes the circle back, and moving the pointer on forgets the choice.

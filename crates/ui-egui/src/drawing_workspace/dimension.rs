@@ -16,6 +16,8 @@
 //! centre mark or a hole grid line's end, picked as the hole centre it marks. Where a centre annotation
 //! lies over a model line, Tab takes the line instead, and Tab again the annotation ([`cycle_pick`]).
 //! The Ordinate and Baseline tools pick them the same way, each as a point ([`set_point`]).
+//! A circle or an arc picked alone reads its diameter or its radius by its turn, or the one the card's
+//! Size choice says ([`set_size`]).
 //!
 //! A drawing's dimensions are reference dimensions: each measures the view as it shows the model
 //! and never drives it. The preview is `drawing.dimension.add` itself, dry run with the pointer as
@@ -68,6 +70,9 @@ pub(super) struct Draft {
     /// A straight edge picked alone makes the body's overall width or height, rounded corners
     /// included, not the edge's own length: set by a double-click on the edge or the panel's option.
     overall: bool,
+    /// The card's Size choice for a circle or an arc picked alone: its diameter, its radius, or by its
+    /// turn ([`set_size`]).
+    diameter: Option<bool>,
     preview: Option<Preview>,
     /// Where the new dimension's text snaps, asked for the kind the picks made then (its direction
     /// follows the pointer): none asked yet, or the kind and its snaps if it has any.
@@ -84,6 +89,8 @@ pub(super) struct CentreDraft {
     view: u64,
     first: CentrePicked,
     second: Option<CentrePicked>,
+    /// The card's Size choice for a pitch circle picked alone, as [`Draft::diameter`].
+    diameter: Option<bool>,
     preview: Option<Preview>,
 }
 
@@ -228,7 +235,8 @@ impl CentreDraft {
         let view = ids::encode(self.view);
         let Some(second) = &self.second else {
             let CentrePicked::Centre(CentreHit { object: CentreObject::Circle(circle), .. }) = &self.first else { return None };
-            return Some(json!({"view": view, "kind": {"pitch": {"circle": ids::encode(*circle)}}, "text_to_mm": [at.x, at.y]}));
+            let kind = sized(json!({"pitch": {"circle": ids::encode(*circle)}}), self.diameter);
+            return Some(json!({"view": view, "kind": kind, "text_to_mm": [at.x, at.y]}));
         };
         let turn = match &self.first {
             CentrePicked::Centre(hit) => hit.turn,
@@ -263,7 +271,12 @@ impl CentreDraft {
 
     /// Whether it waits for a second pick: anything but a pitch circle alone.
     fn waits_for_second(&self) -> bool {
-        self.second.is_none() && !matches!(&self.first, CentrePicked::Centre(CentreHit { object: CentreObject::Circle(_), .. }))
+        self.second.is_none() && !self.offers_size()
+    }
+
+    /// Whether the pick is a pitch circle alone, which reads its diameter or its radius.
+    fn offers_size(&self) -> bool {
+        self.second.is_none() && matches!(&self.first, CentrePicked::Centre(CentreHit { object: CentreObject::Circle(_), .. }))
     }
 }
 
@@ -464,6 +477,17 @@ impl Draft {
         !self.overall && self.preview.is_none() && matches!(self.picks.as_slice(), [one] if one.is_part_of_cylinder())
     }
 
+    /// Whether the picks are one circle or arc seen face on, or a flat's round cut-out, which reads its
+    /// diameter or its radius. A sphere's, a cylinder's or a rounded edge's outline reads the one its
+    /// shape has.
+    fn offers_size(&self) -> bool {
+        let round = |one: &Picked| match &one.of {
+            Of::Flat(at) => matches!(at, FlatRef::Hole { .. }),
+            _ => !one.is_outline() && matches!(one.on_view(), Shape::Round(_)),
+        };
+        matches!(self.picks.as_slice(), [one] if round(one))
+    }
+
     /// Asks for the body's overall size (or the edge's own length) when [`Draft::offers_overall`].
     fn set_overall(&mut self, on: bool) {
         if self.offers_overall() {
@@ -479,6 +503,43 @@ pub(crate) fn set_overall(app: &mut SolveApp, on: bool) -> bool {
         draft.set_overall(on);
         draft.offers_overall()
     })
+}
+
+/// The open draft's Size choice where it offers one: its circle's or arc's diameter (`true`), its
+/// radius, or by its turn (`None`).
+pub(crate) fn size_choice(app: &SolveApp) -> Option<Option<bool>> {
+    let workspace = &app.drawing_workspace;
+    match &workspace.dimension_centre {
+        Some(centre) => centre.offers_size().then_some(centre.diameter),
+        None => workspace.dimension.as_ref().filter(|draft| draft.offers_size()).map(|draft| draft.diameter),
+    }
+}
+
+/// Sets the open draft's Size, as the card's choice does, and lays its preview out again at once.
+/// Whether the draft offers it. The next dimension reads by its own circle's turn again.
+pub(crate) fn set_size(app: &mut SolveApp, diameter: Option<bool>) -> bool {
+    let Some(now) = size_choice(app) else { return false };
+    if now != diameter {
+        let workspace = &mut app.drawing_workspace;
+        if let Some(centre) = workspace.dimension_centre.as_mut() {
+            (centre.diameter, centre.preview) = (diameter, None);
+        } else if let Some(draft) = workspace.dimension.as_mut() {
+            (draft.diameter, draft.preview) = (diameter, None);
+        }
+    }
+    true
+}
+
+/// `kind` with the card's Size choice in it, where it reads one circle or arc; any other kind as it is.
+fn sized(mut kind: Value, diameter: Option<bool>) -> Value {
+    if let Some(diameter) = diameter {
+        for name in ["radial", "pitch", "flat_radial"] {
+            if let Some(round) = kind.get_mut(name) {
+                round["diameter"] = json!(diameter);
+            }
+        }
+    }
+    kind
 }
 
 /// The dimension the picks make with the pointer at `at`, drawn as it will be placed.
@@ -842,6 +903,26 @@ fn flat_kind(picks: &[Picked], at: Vec2) -> Option<Value> {
     }
 }
 
+/// The ways the card's Size row reads a circle or an arc, in order: by its turn, then its radius or its
+/// diameter whatever its turn.
+const SIZES: [Option<bool>; 3] = [None, Some(false), Some(true)];
+
+/// The card's Size row, while a circle or an arc is picked alone ([`size_choice`]).
+fn size_row(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let Some(now) = size_choice(app) else { return };
+    let mut at = SIZES.iter().position(|size| *size == now).unwrap_or(0);
+    let labels = [
+        tr!("ui.drawing_dimension_tool.size_automatic"),
+        tr!("ui.drawing_dimension_tool.size_radius"),
+        tr!("ui.drawing_dimension_tool.size_diameter"),
+    ];
+    if ui_kit::choice_row(ui, tr!("ui.drawing_dimension_tool.size"), "drawing:dimension_tool:size", &mut at, &labels).changed()
+        && let Some(size) = SIZES.get(at)
+    {
+        set_size(app, *size);
+    }
+}
+
 pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) {
     let picked = has_picks(app);
     let refused = refusal(app).map(str::to_owned);
@@ -863,6 +944,7 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) {
     let close = super::inset(ui, |ui| {
         ui_kit::text(ui, &text, ui_kit::Text::Note(key));
         lock_rows(app, ui);
+        size_row(app, ui);
         if straight && ui_kit::checkbox(ui, tr!("ui.drawing_dimension_tool.overall"), &mut overall).changed() {
             set_overall(app, overall);
         }
@@ -933,7 +1015,7 @@ pub(crate) fn overall_direction(a: Vec2, b: Vec2) -> Option<&'static str> {
 /// What `drawing.dimension.add` takes for the picks with the text at `at`, or `None` when they make
 /// no dimension.
 fn params_for(app: &SolveApp, draft: &Draft, at: Vec2) -> Option<Value> {
-    let kind = overall_kind(draft).or_else(|| kind_for(app, &draft.picks, at))?;
+    let kind = sized(overall_kind(draft).or_else(|| kind_for(app, &draft.picks, at))?, draft.diameter);
     // A radius's or a sphere's text goes where the pointer is, its leader turned to it; the others'
     // line or arc passes through the pointer, their text on it, as a sketch dimension's line does.
     let drag = if kind.get("radial").is_some() || kind.get("flat_radial").is_some() || kind.get("sphere").is_some() {
@@ -1091,7 +1173,7 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
                 app.set_status(tr!("ui.drawing_dimension_tool.measures_nothing"), true);
                 app.drawing_workspace.dimension = draft;
             } else {
-                app.drawing_workspace.dimension_centre = Some(CentreDraft { sheet, revision, view, first, second, preview: None });
+                app.drawing_workspace.dimension_centre = Some(CentreDraft { sheet, revision, view, first, second, diameter: None, preview: None });
             }
             painter.ctx().request_repaint();
             return;
@@ -1121,7 +1203,7 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
             _ if no_size => {}
             // A first pick, or another edge of the same view as the first.
             (None, Some((view, picked))) => {
-                draft = Some(Draft { sheet, revision, view, picks: vec![picked], overall: false, preview: None, snap: None })
+                draft = Some(Draft { sheet, revision, view, picks: vec![picked], overall: false, diameter: None, preview: None, snap: None })
             }
             (Some(d), Some((view, picked))) if view == d.view && !d.picks.iter().any(|p| p.same(&picked)) => {
                 // A second pick that makes no dimension with the first is refused with a reason,
@@ -1528,7 +1610,8 @@ mod tests {
                     .iter()
                     .map(|p| pick(&mut app, sheet, paper(*p), 1.0, true).unwrap().unwrap_or_else(|| panic!("{what}: nothing at {p:?}")).1)
                     .collect();
-                let mut draft = Draft { sheet, revision: app.session.revision, view: id, picks, overall: false, preview: None, snap: None };
+                let mut draft =
+                    Draft { sheet, revision: app.session.revision, view: id, picks, overall: false, diameter: None, preview: None, snap: None };
                 draft.set_overall(overall);
                 assert_eq!(draft.overall, overall, "{what}: the overall size is offered");
                 let params = params_for(&app, &draft, paper(pointer)).unwrap_or_else(|| panic!("{what}: no dimension"));
@@ -1571,7 +1654,7 @@ mod tests {
         let paper = |(x, z): (f64, f64)| frame.to_paper(Vec3::new(x, 0.0, z));
         let picks: Vec<Picked> =
             [(17.0, 10.0), (47.0, 30.0)].iter().map(|p| pick(&mut app, sheet, paper(*p), 1.0, true).unwrap().unwrap().1).collect();
-        let draft = Draft { sheet, revision: app.session.revision, view: id, picks, overall: false, preview: None, snap: None };
+        let draft = Draft { sheet, revision: app.session.revision, view: id, picks, overall: false, diameter: None, preview: None, snap: None };
         let pointer = paper((30.0, 28.0));
         let measured = |app: &SolveApp| {
             let params = params_for(app, &draft, pointer).expect("the holes make a dimension");
@@ -1643,7 +1726,7 @@ mod tests {
             assert_eq!(kind_for(&app, std::slice::from_ref(corner), Vec2::new(200.0, 120.0)), None, "one corner alone measures nothing");
         }
         assert!(!boss.is_part_of_cylinder(), "the boss is a whole cylinder: {boss:?}");
-        let draft = Draft { sheet, revision: 0, view: 0, picks: vec![left.clone()], overall: false, preview: None, snap: None };
+        let draft = Draft { sheet, revision: 0, view: 0, picks: vec![left.clone()], overall: false, diameter: None, preview: None, snap: None };
         assert!(draft.waits_for_second());
         assert!(!Draft { overall: true, ..draft }.waits_for_second(), "the overall size measures one corner's line");
 
@@ -1689,7 +1772,7 @@ mod tests {
         let past = kind_for(&app, std::slice::from_ref(&boss), Vec2::new(178.0, 175.0)).unwrap_or_else(|| panic!("no kind past the boss's end"));
         assert!(past.get("cylinder").is_some(), "past its end, the boss's Ø: {past}");
         // A lone corner's line waits for a second line only where it shows no length.
-        let draft = Draft { sheet, revision: 0, view: 0, picks: vec![corner], overall: false, preview: None, snap: None };
+        let draft = Draft { sheet, revision: 0, view: 0, picks: vec![corner], overall: false, diameter: None, preview: None, snap: None };
         assert!(draft.waits_for_second());
         let beside = Preview { at: Vec2::new(150.0, 143.0), marks: None, refused: None };
         assert!(!Draft { preview: Some(beside), ..draft }.waits_for_second(), "beside it, its length shows");

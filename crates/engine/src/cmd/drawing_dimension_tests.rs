@@ -601,6 +601,12 @@ fn a_radial_dimension_reads_a_hole_and_an_edit_makes_it_a_diameter() {
     reads(&run(&mut s, INSPECT, json!({"dimension": id})), 12.0, "Ø12.00");
     assert_eq!(edit(&mut s, &id, json!({"diameter": false}))["changed"], json!(["diameter"]));
     reads(&run(&mut s, INSPECT, json!({"dimension": id})), 6.0, "R6.00");
+    // The fillet's quarter arc the same: its radius, its diameter, and its radius again.
+    let id = arc["dimension"].clone();
+    for (diameter, value, text) in [(true, 10.0, "Ø10.00"), (false, 5.0, "R5.00")] {
+        assert_eq!(edit(&mut s, &id, json!({"diameter": diameter}))["changed"], json!(["diameter"]));
+        reads(&run(&mut s, INSPECT, json!({"dimension": id})), value, text);
+    }
     let before = s.drawing("test").unwrap().to_json().unwrap();
     for set in [json!({"direction": "horizontal"}), json!({"reading": "true"}), json!({"other_side": true})] {
         let p = json!({"dimension": id, "set": set});
@@ -676,6 +682,18 @@ fn a_linear_diameters_line_lies_outside_a_large_hole() {
     assert!(near(offset(&mut s, &id), 17.0), "another way moves nothing: {}", offset(&mut s, &id));
     edit(&mut s, &id, json!({"linear": null}));
     assert!(near(offset(&mut s, &id), 4.0), "back as it was: {}", offset(&mut s, &id));
+    // Made a radius, it goes back to a leader in the same undo step, which brings both back.
+    edit(&mut s, &id, json!({"linear": "horizontal"}));
+    let (straight, steps) = (s.drawing("test").unwrap().to_json().unwrap(), s.undo.len());
+    assert_eq!(edit(&mut s, &id, json!({"diameter": false}))["changed"], json!(["offset_mm", "diameter", "linear"]));
+    let radius = run(&mut s, INSPECT, json!({"dimension": id}));
+    reads(&radius, 13.0, "R13.00");
+    assert_eq!(radius["record"]["kind"]["radial"].get("linear"), None, "{radius}");
+    assert!(near(offset(&mut s, &id), 4.0), "as far past the rim as it was: {}", offset(&mut s, &id));
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), straight, "the diameter and its linear look");
+    edit(&mut s, &id, json!({"linear": null}));
     edit(&mut s, &id, json!({"linear": "horizontal", "offset_mm": 5}));
     assert!(near(offset(&mut s, &id), 5.0), "a given offset is kept: {}", offset(&mut s, &id));
 
