@@ -125,13 +125,17 @@ fn palette_options_hiding(at: egui::Pos2) -> Option<egui::Rect> {
 
 /// The scrolling area published as `area` (its rect, `:scroll_y` and `:content_height`), when `at`
 /// lies in the content scrolled out of it: within the scrolled-out height above or below what shows.
+/// A docked panel's bottom edge resizes it and takes the clicks there, so while there is more to scroll
+/// to, what lies under that edge counts as scrolled out too.
 fn scrolled_out_of(area: &str, at: egui::Pos2) -> Option<egui::Rect> {
-    rect_of(area).filter(|body| {
-        let scroll = count_of(&format!("{area}:scroll_y")).unwrap_or(0.0);
-        let below = count_of(&format!("{area}:content_height")).unwrap_or(0.0) - scroll - f64::from(body.height());
-        let (y, top, bottom) = (f64::from(at.y), f64::from(body.top()), f64::from(body.bottom()));
-        (y < top && scroll > 0.5 && y >= top - scroll) || (y > bottom && below > 0.5 && y <= bottom + below)
-    })
+    let body = rect_of(area)?;
+    let scroll = count_of(&format!("{area}:scroll_y")).unwrap_or(0.0);
+    let below = count_of(&format!("{area}:content_height")).unwrap_or(0.0) - scroll - f64::from(body.height());
+    let clickable = body.with_max_y(body.bottom() - solidcraft_theme::Tokens::get().space_4);
+    let (y, top) = (f64::from(at.y), f64::from(body.top()));
+    let above = y < top && scroll > 0.5 && y >= top - scroll;
+    let under = y > f64::from(clickable.bottom()) && below > 0.5 && y <= f64::from(body.bottom()) + below;
+    (above || under).then_some(clickable)
 }
 
 fn widget_centre(n: &egui::accesskit::Node) -> Option<[f64; 2]> {
