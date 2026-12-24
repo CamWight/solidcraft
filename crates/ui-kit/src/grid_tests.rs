@@ -734,3 +734,62 @@ fn embedded_grid_inherits_compact_density_from_its_outer_table() {
     assert_eq!(r1.height(), crate::compact_table_row_height());
     assert_eq!(r0.bottom(), r1.top());
 }
+
+/// A quiet grid ([`Grid::quiet`]) draws no box under a text it doesn't edit, says an empty one with a dash and has its
+/// add-row control without a border; the cell being edited is a box, and it edits as every grid does. The regular one
+/// draws its boxes as before.
+#[test]
+fn a_quiet_grid_boxes_only_the_cell_it_edits() {
+    let ctx = crate::test_support::context();
+    let t = Tokens::get();
+    let mut sheet = Sheet::new(2);
+    (sheet.grows, sheet.cells[1][1]) = (true, String::new());
+    let frame = |ctx: &egui::Context, sheet: &mut Sheet, quiet: bool, events: Vec<Event>| {
+        registry::clear_handles();
+        let mut out = GridOutput::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(480.0, 400.0))),
+            events,
+            focused: true,
+            ..Default::default()
+        };
+        let full = crate::test_support::raw_frame(ctx, input, |ui| {
+            crate::scope(ui, |ui| {
+                let grid = Grid::new(if quiet { "quiet" } else { "regular" });
+                out = if quiet { grid.quiet() } else { grid }.show(ui, sheet);
+            });
+        });
+        (out, full)
+    };
+    let boxes = |full: &egui::FullOutput| {
+        let mut count = 0;
+        for shape in &full.shapes {
+            crate::test_support::each_shape(&shape.shape, &mut |shape| {
+                count += usize::from(matches!(shape, egui::Shape::Rect(rect) if rect.fill == t.input_fill()));
+            });
+        }
+        count
+    };
+    let says = |full: &egui::FullOutput, text: &str| crate::test_support::text_shapes(full).any(|shape| shape.galley.text() == text);
+    let mut full = frame(&ctx, &mut sheet, false, Vec::new()).1;
+    assert!(boxes(&full) >= 4 && !says(&full, "–"), "a regular grid boxes its four texts that can be typed");
+    for _ in 0..2 {
+        full = frame(&ctx, &mut sheet, true, Vec::new()).1;
+    }
+    assert_eq!(boxes(&full), 0);
+    assert!(says(&full, "–") && says(&full, "name0"), "an empty text is a dash");
+
+    let cell = registry::rect_of("grid:quiet:r0:name").unwrap().center();
+    for pressed in [true, false, true, false] {
+        frame(&ctx, &mut sheet, true, crate::test_support::pointer(cell, pressed));
+    }
+    frame(&ctx, &mut sheet, true, Vec::new());
+    full = frame(&ctx, &mut sheet, true, vec![Event::Text("Bracket".into())]).1;
+    assert_eq!(boxes(&full), 1, "the cell being edited");
+    let out = frame(&ctx, &mut sheet, true, crate::test_support::key(Key::Enter)).0;
+    assert_eq!(out.edits.first().map(Edit::text), Some("Bracket"));
+
+    let add = registry::rect_of("dialog:table:quiet:add").unwrap().center();
+    frame(&ctx, &mut sheet, true, crate::test_support::pointer(add, true));
+    assert!(frame(&ctx, &mut sheet, true, crate::test_support::pointer(add, false)).0.add_row, "a click on the line adds a row");
+}

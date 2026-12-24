@@ -1439,6 +1439,107 @@ fn a_revision_tables_window_shows_every_column_with_its_row_controls_at_the_edge
     assert!(viewport.contains(shown.center()) && viewport.contains(remove), "both edges in view");
 }
 
+/// Issue in the revision table's window keeps a copy of the row as it reads: one undo step, and the row says it is
+/// issued. Edited after that it says so too, until it reads as its copy again; hiding it changes nothing. Its Remove
+/// asks first: Esc and Cancel keep the row and the window, Remove takes the row and the copy stays.
+#[test]
+fn a_revision_is_issued_and_its_removal_asked_about_in_the_window() {
+    let (mut h, table) = sheet_with_revision_table(2);
+    crate::drawing_workspace::edit_object(&mut h.app, "revision_table", table);
+    h.frames(6);
+    let keys = revision_rows(&h).1;
+    let issued = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().revisions.issued().len();
+    let says = |h: &Harness, word: &str| h.widget(word).is_some();
+    let changed = crate::tr!("ui.drawing_revision_table.changed");
+    let click = |h: &mut Harness, handle: String| {
+        h.step(&json!({"click": {"handle": handle}})).unwrap();
+        h.frames(3);
+    };
+    let undo = h.app.session.undo.len();
+    click(&mut h, format!("drawing:revision:issue:{}", keys[0]));
+    assert_eq!((issued(&h), h.app.session.undo.len()), (1, undo + 1));
+    assert!(crate::scenario::rect_of(&format!("drawing:revision:issue:{}", keys[0])).is_none(), "a row is issued once");
+    assert!(crate::scenario::rect_of(&format!("drawing:revision:issue:{}", keys[1])).is_some(), "the other one can be");
+    assert!(!says(&h, changed));
+
+    h.app.run("drawing.revision.edit", json!({"row": keys[0], "set": {"hidden": true}})).unwrap();
+    h.frames(3);
+    assert!(!says(&h, changed), "hiding it changes nothing it says");
+    for (text, differs) in [("Later", true), ("First", false), ("Later", true)] {
+        h.app.run("drawing.revision.edit", json!({"row": keys[0], "set": {"description": text}})).unwrap();
+        h.frames(3);
+        assert_eq!(says(&h, changed), differs, "{text}");
+    }
+
+    let asked = crate::tr!(
+        "ui.drawing_revision_table.remove_issued",
+        revision = &h.app.session.drawing("test").unwrap().revisions.rows()[0].revision.clone()
+    );
+    for stays in [json!({"key": "Escape"}), json!({"click": {"handle": "dialog:Cancel"}})] {
+        click(&mut h, format!("drawing:revision:remove:{}", keys[0]));
+        assert!(says(&h, &asked) && revision_rows(&h).0.len() == 2, "it asks");
+        h.step(&stays).unwrap();
+        h.frames(3);
+        assert!(!says(&h, &asked) && revision_rows(&h).0.len() == 2 && revision_page_open(), "{stays}: all as it was");
+    }
+    click(&mut h, format!("drawing:revision:remove:{}", keys[0]));
+    click(&mut h, format!("dialog:{}", crate::tr!("ui.drawing_revision_table.remove")));
+    assert_eq!((revision_rows(&h).0.len(), issued(&h)), (1, 1), "the row went, its copy stays");
+    assert!(revision_page_open());
+    // One that was never issued goes at once, as before.
+    click(&mut h, format!("drawing:revision:remove:{}", keys[1]));
+    assert!(revision_rows(&h).0.is_empty());
+}
+
+/// A row's Remove shows on the row the pointer is on and on the one with the keyboard's cell, not on the others.
+#[test]
+fn a_revision_rows_remove_shows_on_its_row_alone() {
+    let (mut h, table) = sheet_with_revision_table(2);
+    crate::drawing_workspace::edit_object(&mut h.app, "revision_table", table);
+    h.frames(6);
+    let keys = revision_rows(&h).1;
+    let shown = |keys: &[String]| -> Vec<bool> {
+        keys.iter().map(|key| crate::scenario::rect_of(&format!("drawing:revision:remove_shown:{key}")).is_some()).collect()
+    };
+    let over = |h: &mut Harness, at: [f32; 2]| {
+        h.step(&json!({"move": at})).unwrap();
+        h.frames(3);
+    };
+    over(&mut h, [4.0, 4.0]);
+    assert_eq!(shown(&keys), [false, false]);
+    for (row, expected) in [(0, [true, false]), (1, [false, true])] {
+        let at = on_revision_grid(&format!("grid:drawing_revision_rows:{}:designer", keys[row]));
+        over(&mut h, at);
+        assert_eq!(shown(&keys), expected, "the pointer on row {row}");
+    }
+    let at = on_revision_grid(&format!("grid:drawing_revision_rows:{}:revision", keys[0]));
+    h.step(&json!({"click": at})).unwrap();
+    h.step(&json!({"key": "Escape"})).unwrap();
+    over(&mut h, [4.0, 4.0]);
+    assert_eq!(shown(&keys), [true, false], "the keyboard's cell is on the first");
+}
+
+/// Issue Revision on the ribbon works: it opens the drawing's revisions, on a sheet with no revision table too, where
+/// a row is added and issued. With a table on the sheet the window is that table's.
+#[test]
+fn issue_revision_opens_the_drawings_revisions() {
+    let (mut h, _) = plate_sheet();
+    let spec = solidcraft_engine::find_command("drawing.revise.planned").unwrap();
+    assert!(!crate::toolbar::coming_soon(&h.app, spec), "drawn as a working tool");
+    h.app.ui.tab = "DRAWING REVIEW".into();
+    h.frames(4);
+    h.step(&json!({"click": {"handle": "button:drawing.revise.planned"}})).unwrap();
+    h.frames(4);
+    assert!(revision_page_open() && revision_rows(&h).0.is_empty());
+    h.step(&json!({"click": on_revision_grid("dialog:table:drawing_revision_rows:add")})).unwrap();
+    h.frames(4);
+    let key = revision_rows(&h).1[0].clone();
+    h.step(&json!({"click": {"handle": format!("drawing:revision:issue:{key}")}})).unwrap();
+    h.frames(4);
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap();
+    assert!(drawing.revisions.issued().len() == 1 && drawing.tables.is_empty(), "issued, and no table put on the sheet");
+}
+
 /// A table's window belongs to the window it opened in, as the Add Sheet card does (#20937). Another
 /// window showing the sheet draws no second copy, and asks no Esc for its cell edit; a window showing
 /// a model does not close it. (The design it opened in keeps it: a design's drawing state goes with
@@ -1511,18 +1612,23 @@ fn paint_window(h: &mut Harness, window: solidcraft_views::WindowId, title: &str
 
 /// The revision window gives Description the width the other texts leave. An empty table opens with
 /// room to type a description. With a long one, each other text column is as wide as its heading or
-/// its text, and Description shows the whole description. A row ends with Remove alone: a revision is
-/// issued by command (`drawing.revise`), not from the window. With the description emptied, the room
+/// its text, and Description shows the whole description. A row ends with whether it is issued and with its Remove. With the description emptied, the room
 /// left goes to Description alone; beside long names, it keeps its room to type in.
 #[test]
 fn the_revision_window_gives_description_the_room_left() {
     use solidcraft_engine::geom::revision::Field;
     let t = solidcraft_theme::Tokens::get();
     let (mut h, table) = sheet_with_revision_table(0);
-    let heading = |h: &Harness, field: Field| {
-        let drawing = h.app.session.drawing("drawing.inspect").unwrap();
-        let columns = &drawing.tables.by_id(table).unwrap().table.columns;
-        columns.iter().find(|c| c.name == field.key()).map_or(field.key().to_owned(), |c| c.heading.clone())
+    // The window's own words for the headings a new table prints in capitals.
+    let heading = |_: &Harness, field: Field| {
+        let word = match field {
+            Field::Revision => crate::tr!("ui.drawing_revision_table.rev"),
+            Field::Description => crate::tr!("revision.description"),
+            Field::Designer => crate::tr!("revision.drawn"),
+            Field::Checker => crate::tr!("revision.checked"),
+            Field::Date => crate::tr!("revision.date"),
+        };
+        word.to_owned()
     };
     crate::drawing_workspace::edit_object(&mut h.app, "revision_table", table);
     h.frames(6);
@@ -1539,19 +1645,19 @@ fn the_revision_window_gives_description_the_room_left() {
     let measure = |h: &Harness, text: &str, font: egui::FontId| {
         h.ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE).size().x.ceil())
     };
-    let mono = egui::FontId::monospace(t.font_label);
+    let font = egui::FontId::proportional(t.font_label);
     let cell = |field: Field| {
         let column = field.key();
         crate::scenario::rect_of(&format!("grid:drawing_revision_rows:{key}:{column}")).expect(column)
     };
     let description = cell(Field::Description).width();
-    assert!(description >= measure(&h, long, mono.clone()) + 2.0 * t.form_inset - 1.0, "the whole description shows: {description}");
+    assert!(description >= measure(&h, long, font.clone()) + 2.0 * t.form_inset - 1.0, "the whole description shows: {description}");
     // A text column other than Description is as wide as its heading or its text, whichever is wider.
     let content = |h: &Harness, field: Field| {
         let row = h.app.session.drawing("drawing.inspect").unwrap().revisions.rows()[0].clone();
         let text = row.field(field.key()).unwrap_or_default().to_owned();
         let label = measure(h, solidcraft_ui_text::tr_label(&heading(h, field)), egui::FontId::proportional(t.font_label));
-        label.max(measure(h, &text, mono.clone()) + 2.0 * t.form_inset)
+        label.max(measure(h, &text, font.clone()) + 2.0 * t.form_inset)
     };
     for field in Field::ALL.into_iter().filter(|field| *field != Field::Description) {
         let content = content(&h, field);
@@ -1562,7 +1668,7 @@ fn the_revision_window_gives_description_the_room_left() {
 
     assert!(crate::scenario::handle_at(&format!("drawing:revision:remove:{key}")).is_some(), "the row's Remove");
     let issue = crate::scenario::handles("drawing:revision:issue:");
-    assert!(issue.is_empty(), "no Issue button: {issue:?}");
+    assert_eq!(issue.len(), 1, "and its Issue button (#38702): {issue:?}");
 
     // The description emptied: the window keeps its width, and Description alone takes the room
     // the other columns leave, each of them still as wide as its heading or its text.

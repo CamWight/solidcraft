@@ -857,6 +857,16 @@ impl<'a> Table<'a> {
     /// The last, slim button line. Clicking asks the owner to insert a regular draft row. It is
     /// drawn as a normal button (solid border, body ink, hover highlight), not a placeholder.
     pub fn add_prompt(&mut self, ui: &mut Ui, label: &str, tooltip: &str) -> Response {
+        self.prompt(ui, label, tooltip, false)
+    }
+
+    /// [`Self::add_prompt`] as a line under the rows, without a border: a quiet grid's ([`crate::Grid::quiet`]).
+    /// Tokens: space_6/12/14, font_label, text_dim, form_ink, hover.
+    pub fn add_line(&mut self, ui: &mut Ui, label: &str) -> Response {
+        self.prompt(ui, label, label, true)
+    }
+
+    fn prompt(&mut self, ui: &mut Ui, label: &str, tooltip: &str, quiet: bool) -> Response {
         self.finish_selection();
         self.previous_row = None;
         let t = Tokens::get();
@@ -874,7 +884,15 @@ impl<'a> Table<'a> {
                 egui::Rect::from_min_size(full.min + vec2(self.scroll_x, 0.0), vec2(full.width().min(self.view_width).max(0.0), full.height()));
             (shown, ui.interact(shown, ui.make_persistent_id((&self.id, "add_prompt")), egui::Sense::click()))
         };
-        paint_icon_button(ui, rect, &response, solidcraft_ui_text::tr_label(label), false);
+        if quiet {
+            let ink = if response.hovered() || response.has_focus() { t.form_ink } else { t.text_dim };
+            if response.hovered() {
+                ui.painter().rect_filled(rect.shrink2(vec2(t.space_4, 0.0)), t.control_radius, t.hover);
+            }
+            paint_plus_label(ui, rect, rect.left() + t.space_12, solidcraft_ui_text::tr_label(label), ink);
+        } else {
+            paint_icon_button(ui, rect, &response, solidcraft_ui_text::tr_label(label), false);
+        }
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), solidcraft_ui_text::tr_label(label)));
         solidcraft_ui_registry::publish_handle(&format!("dialog:table:{}:add", self.id), rect.center());
         solidcraft_ui_registry::publish_rect(&format!("dialog:table:{}:add", self.id), rect);
@@ -1234,9 +1252,16 @@ fn paint_icon_button(ui: &Ui, rect: egui::Rect, response: &Response, label: &str
     let text_width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), ink).size().x.ceil();
     let content = t.space_14 + t.space_6 + text_width;
     let left = if centred { rect.center().x - content / 2.0 } else { rect.left() + t.space_16 };
+    paint_plus_label(ui, rect, left, label, ink);
+}
+
+/// A plus and `label` after it in `rect`, from `left`, both in `ink`.
+fn paint_plus_label(ui: &Ui, rect: egui::Rect, left: f32, label: &str, ink: egui::Color32) {
+    let t = Tokens::get();
     let icon = egui::Rect::from_center_size(egui::pos2(left + t.space_14 / 2.0, rect.center().y), vec2(t.space_14, t.space_14));
     crate::icons::paint_ink(ui.painter(), icon, "plus", ink);
-    super::text::paint_text(ui, egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_6, rect.top()), rect.max), label, font, ink, false);
+    let words = egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_6, rect.top()), rect.max);
+    super::text::paint_text(ui, words, label, egui::FontId::proportional(t.font_label), ink, false);
 }
 
 /// Icon-only "+" button for a table header cell (for example adding a configuration column in the

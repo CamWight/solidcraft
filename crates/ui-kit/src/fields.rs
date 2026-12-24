@@ -2112,7 +2112,7 @@ fn cell_editor_frame(
         .char_limit(limit)
         .id(id)
         .hint_text(solidcraft_ui_text::tr_label(hint))
-        .font(if frame { egui::FontId::monospace(t.font_label) } else { egui::FontId::proportional(t.font_label) })
+        .font(super::grid::cell_font(!frame || super::grid::is_quiet(ui)))
         .background_color(if invalid { t.form_error_fill } else { t.input_fill() })
         .text_color(if invalid { t.form_error } else { t.form_ink })
         .clip_text(true);

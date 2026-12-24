@@ -476,6 +476,13 @@ pub fn can_open_options(id: &str) -> bool {
         || matches!(id, "drawing.sheet.add" | "drawing.sheet.set" | "drawing.set" | templates::APPLY | templates::SAVE)
         || runs_for_the_sheet(id)
         || to_sheet(id).is_some()
+        || issues_a_revision(id)
+}
+
+/// Issue Revision, on the ribbon and in the command search: it opens the drawing's revisions, where each row that
+/// isn't issued has its Issue button.
+fn issues_a_revision(id: &str) -> bool {
+    matches!(id, "drawing.revise.planned" | "drawing.revise")
 }
 
 /// Planned ribbon ids whose click runs a working command on the open drawing (#18985, #18995). The
@@ -701,6 +708,11 @@ pub fn start_from(app: &mut SolveApp, id: &str, opener: Option<Rect>) -> bool {
     // Add Drawing Revision asks for the row's texts first.
     if id == "drawing.revision" && active(app) && app.session.open_drawing.is_some() {
         crate::revision_dialog::open(app);
+        return true;
+    }
+    if issues_a_revision(id) && active(app) && app.session.open_drawing.is_some() {
+        close_panel(app);
+        table_window::open_revisions(app);
         return true;
     }
     // Print works on the open drawing from any workspace: its key pressed in Design, with a drawing
