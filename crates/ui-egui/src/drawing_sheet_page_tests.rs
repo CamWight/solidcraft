@@ -2101,6 +2101,38 @@ fn the_title_block_window_keeps_a_built_in_note_until_it_is_typed_over() {
     assert_eq!(over(&h), note);
 }
 
+/// Every text cell of the built-in block and of the ISO 7200 one takes text in the window (#20121), all of
+/// them in one undo step, and the same text typed again is no step. A double click on the sheet opens the
+/// window as one click does.
+#[test]
+fn every_text_cell_of_both_blocks_is_typed_over_in_the_window() {
+    use solidcraft_engine::geom::title_block::{CellKind, default_block, iso_7200_block};
+    for block in [default_block(), iso_7200_block()] {
+        let (mut h, _) = plate_sheet();
+        h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": block})).unwrap();
+        h.frames(4);
+        let names: Vec<&str> = block.cells.iter().filter(|cell| matches!(cell.kind, CellKind::Text(_))).map(|cell| cell.name.as_str()).collect();
+        let undo = h.app.session.undo.len();
+        for _ in 0..2 {
+            h.frames(30);
+            let at = title_cell_on_screen(&h, Some("title"));
+            h.step(&json!({"click": at, "double": true})).unwrap();
+            h.frames(4);
+            assert!(crate::drawing_workspace::title_block::is_open(&h.app), "a double click opens it too");
+            for name in &names {
+                h.frames(30);
+                type_in_title_cell(&mut h, name, &format!("Own {name}"));
+            }
+            click_in_window(&mut h, "dialog:OK");
+            assert!(!crate::drawing_workspace::title_block::is_open(&h.app));
+            for name in &names {
+                assert_eq!(typed_over(&h, name), (Some(format!("Own {name}")), None), "{name}");
+            }
+            assert_eq!(h.app.session.undo.len(), undo + 1, "one step for all, and none for the same text again");
+        }
+    }
+}
+
 /// Text typed over a cell that reads the design says that only this cell changes (#19012).
 #[test]
 fn text_over_a_linked_cell_says_that_only_the_cell_changes() {

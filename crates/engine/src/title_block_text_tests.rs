@@ -1573,6 +1573,11 @@ fn the_narrowest_box_and_the_longest_text_are_whole_and_noted() {
     let (lines, _) = value_lines(text, value_box, &fonts, Says::Plain("WWWWW"), LineBreaks::AtSpaces, false, false, &mut notes).unwrap();
     assert_eq!(lines.widths().iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["WWWWW"]);
     assert!(notes.contains(&Note::Fit(Warning::Width)) && notes.contains(&Note::Fit(Warning::TooLong)), "{notes:?}");
+    // A drawing that prints as an older release saved it draws nothing there, as that release did, and says so.
+    let mut as_saved = Vec::new();
+    let (lines, _) = value_lines(text, value_box, &fonts, Says::Plain("WWWWW"), LineBreaks::AtSpaces, false, true, &mut as_saved).unwrap();
+    assert!(lines.widths().iter().all(|(t, _)| t.is_empty()), "{:?}", lines.widths());
+    assert!(as_saved.contains(&Note::Fit(Warning::Width)) && as_saved.contains(&Note::Fit(Warning::Clipped)), "{as_saved:?}");
     let longest = "Wm ".repeat(MAX_TEXT_BYTES / 3);
     let (value_box, mut notes) = (Aabb2 { min: Vec2::ZERO, max: Vec2::new(3.0, 1.8) }, Vec::new());
     let (lines, at) = value_lines(text, value_box, &fonts, Says::Plain(longest.trim()), LineBreaks::AtSpaces, false, false, &mut notes).unwrap();
