@@ -8,11 +8,12 @@ use solidcore_record::Vec2;
 use crate::drawing_sheet_page::{active_sheet, select_sheet};
 
 use crate::SolveApp;
-use crate::ui_kit::{self, Container, Edge, Surface};
+use crate::ui_kit::{self, Container, Edge, Surface, toast};
 use solidcraft_theme::Tokens;
 
 pub(crate) mod browser;
 pub(crate) mod dimension;
+pub(crate) mod drawing_settings;
 mod first_sheet;
 pub(crate) mod note;
 mod panels;
@@ -32,9 +33,15 @@ pub struct State {
     view_edit: Option<panels::ViewEdit>,
     dimension: Option<dimension::Draft>,
     add_sheet: Option<panels::AddSheet>,
+    drawing_settings: Option<drawing_settings::Settings>,
     rename_sheet: Option<u64>,
     sheet_menu: Option<SheetMenu>,
-    delete_sheet: Option<(u64, u64, u64)>,
+    /// The sheet or drawing waiting on its delete Confirm: (document, drawing, row).
+    delete: Option<(u64, u64, MenuRow)>,
+    /// The drawing Delete Drawing removed, (document, drawing), until it exists again and opens
+    /// (`reopen_deleted`), and the Undo toast that follows the delete.
+    deleted: Option<(u64, u64)>,
+    deleted_toast: Option<UndoNotice>,
     first_sheet: Option<first_sheet::BlankSheet>,
     strip: Option<Rect>,
     strip_sizes: [Option<egui::Vec2>; 2],
@@ -73,9 +80,12 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.view_edit = None;
         app.drawing_workspace.dimension = None;
         app.drawing_workspace.add_sheet = None;
+        app.drawing_workspace.drawing_settings = None;
         app.drawing_workspace.rename_sheet = None;
         app.drawing_workspace.sheet_menu = None;
-        app.drawing_workspace.delete_sheet = None;
+        app.drawing_workspace.delete = None;
+        app.drawing_workspace.deleted = None;
+        app.drawing_workspace.deleted_toast = None;
         app.drawing_workspace.first_sheet = None;
         app.drawing_workspace.strip = None;
         app.drawing_workspace.settings = None;
@@ -94,10 +104,29 @@ fn open_a_drawing(app: &mut SolveApp) {
     }
     let parked = app.drawing_workspace.parked.take().filter(|id| app.session.doc.drawing(*id).is_some());
     let Some(id) = parked.or_else(|| app.session.doc.drawings.first().map(|d| d.id)) else { return };
+    open_drawing(app, id, parked.is_none());
+}
+
+/// Opens drawing `id`, with its sheet fitted to the page when `fit`; a refusal goes to the status
+/// line. The one way the workspace opens a drawing.
+fn open_drawing(app: &mut SolveApp, id: u64, fit: bool) {
     match app.run("drawing.open", serde_json::json!({"drawing": solidcraft_engine::doc::ids::encode(id)})) {
-        Ok(_) if parked.is_none() => crate::drawing_sheet_page::fit(app),
+        Ok(_) if fit => crate::drawing_sheet_page::fit(app),
         Ok(_) => {}
         Err(error) => app.set_status(error, true),
+    }
+}
+
+/// An undo of Delete Drawing brings the drawing back closed (`edit.undo` opens nothing), so it
+/// opens again here and the user sees it come back. Any drawing opening, or another design, ends
+/// the wait.
+fn reopen_deleted(app: &mut SolveApp) {
+    let Some((document, id)) = app.drawing_workspace.deleted else { return };
+    if app.session.open_drawing.is_some() || app.session.uid != document {
+        app.drawing_workspace.deleted = None;
+    } else if app.session.doc.drawing(id).is_some() {
+        app.drawing_workspace.deleted = None;
+        open_drawing(app, id, true);
     }
 }
 
@@ -121,7 +150,7 @@ pub(crate) fn placing_dimension(app: &SolveApp) -> bool {
 }
 
 pub fn can_open_options(id: &str) -> bool {
-    Tool::for_command(id).is_some() || matches!(id, "drawing.sheet.add" | "drawing.sheet.set")
+    Tool::for_command(id).is_some() || matches!(id, "drawing.sheet.add" | "drawing.sheet.set" | "drawing.set")
 }
 
 /// Dismiss the current Drawing inspector without touching source or drawing data.
@@ -129,6 +158,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     let open = app.drawing_workspace.settings_open
         || app.drawing_workspace.options.is_some()
         || app.drawing_workspace.add_sheet.is_some()
+        || app.drawing_workspace.drawing_settings.is_some()
         || app.drawing_workspace.first_sheet.is_some();
     app.drawing_workspace.settings_open = false;
     app.drawing_workspace.sheet_menu = None;
@@ -139,6 +169,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.view_edit = None;
     app.drawing_workspace.dimension = None;
     app.drawing_workspace.add_sheet = None;
+    app.drawing_workspace.drawing_settings = None;
     app.drawing_workspace.first_sheet = None;
     app.drawing_workspace.settings = None;
     open
@@ -153,6 +184,7 @@ pub fn start(app: &mut SolveApp, id: &str) -> bool {
     match id {
         "drawing.sheet.add" => open_add_sheet(app),
         "drawing.sheet.set" => app.drawing_workspace.settings_open = true,
+        drawing_settings::COMMAND => app.drawing_workspace.drawing_settings = drawing_settings::open(app),
         "drawing.view.base" | "drawing.view.base.planned" => {
             app.drawing_workspace.placement = placement::Placement::new(app);
             app.drawing_workspace.options = Some(Tool::Base);
@@ -200,6 +232,7 @@ fn panel_width(app: &SolveApp) -> f32 {
 /// The sheet page draws the open drawing's sheet; with no drawing open there is no paper, sample
 /// geometry or camera, only a note.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
+    reopen_deleted(app);
     if crate::drawing_sheet_page::show(app, ui) {
         return;
     }
@@ -209,6 +242,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     ui.painter().rect_filled(rect, 0.0, t.viewport_top);
     let bounds = crate::shell::workspace_content(app, rect);
     first_sheet::show(app, ui, bounds);
+    let notice = app.drawing_workspace.deleted_toast;
+    app.drawing_workspace.deleted_toast = undo_toast(app, ui, bounds, "drawing-deleted", notice);
 }
 
 const SHEETS_VISIBILITY: [(&str, &str); 4] = [
@@ -368,29 +403,39 @@ fn sheet_card(
     let menu_button = ui_kit::icon_button_at(ui, menu, "dots", app.tr("ui.drawing_sheets.actions"));
     crate::scenario::publish_target(&format!("drawing:sheets:menu:{key}"), menu_button.rect);
     if menu_button.clicked() {
-        let owner = (app.session.uid, drawing.id, sheet.id);
-        let open = app.drawing_workspace.sheet_menu.as_ref().is_some_and(|menu| menu.owner == owner);
+        let owner = (app.session.uid, drawing.id);
+        let row = MenuRow::Sheet(sheet.id);
+        let open = app.drawing_workspace.sheet_menu.as_ref().is_some_and(|menu| menu.owner == owner && menu.row == row);
         if open {
             app.drawing_workspace.sheet_menu = None;
         } else {
-            open_sheet_menu(app, drawing.id, sheet.id, menu);
+            open_sheet_menu(app, drawing.id, row, menu);
         }
     }
 }
 
+/// The row a Browser or sheet-card menu belongs to: one sheet, or the drawing itself (#19048).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum MenuRow {
+    Sheet(u64),
+    Drawing,
+}
+
+/// The open row menu: the (document, drawing) it belongs to, and which row.
 struct SheetMenu {
-    owner: (u64, u64, u64),
+    owner: (u64, u64),
+    row: MenuRow,
     anchor: Rect,
     keyboard_row: Option<usize>,
 }
 
-fn open_sheet_menu(app: &mut SolveApp, drawing: u64, sheet: u64, anchor: Rect) {
-    app.drawing_workspace.sheet_menu = Some(SheetMenu { owner: (app.session.uid, drawing, sheet), anchor, keyboard_row: None });
+fn open_sheet_menu(app: &mut SolveApp, drawing: u64, row: MenuRow, anchor: Rect) {
+    app.drawing_workspace.sheet_menu = Some(SheetMenu { owner: (app.session.uid, drawing), row, anchor, keyboard_row: None });
 }
 
 fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(mut menu) = app.drawing_workspace.sheet_menu.take() else { return };
-    let (document, drawing_id, sheet_id) = menu.owner;
+    let (document, drawing_id) = menu.owner;
     if !active(app) || app.session.uid != document {
         return;
     }
@@ -398,27 +443,42 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
     if drawing.id != drawing_id {
         return;
     }
-    let Some(sheet) = drawing.sheets.iter().find(|sheet| sheet.id == sheet_id) else { return };
+    use ui_kit::Item;
+    let (heading, items) = match menu.row {
+        MenuRow::Drawing => {
+            // Off with the engine's own refusal (a sheet sketch open).
+            let refusal = solidcraft_engine::find_command("drawing.delete").and_then(|spec| spec.allowed(&app.session).err());
+            let items = vec![
+                Item::action(drawing_settings::COMMAND, app.tr("cmd.drawing_set"), "settings"),
+                Item::sep(),
+                Item::action("delete", app.tr("cmd.drawing_delete"), "delete").off_because(refusal.map(|why| crate::i18n::tr_diagnostic(&why))),
+            ];
+            (&drawing.name, items)
+        }
+        MenuRow::Sheet(sheet_id) => {
+            let Some(sheet) = drawing.sheets.iter().find(|sheet| sheet.id == sheet_id) else { return };
+            let items = vec![
+                Item::action("settings", app.tr("cmd.drawing_sheet_set"), "settings"),
+                Item::action("rename", app.tr_label("Rename"), "rename"),
+                Item::action("duplicate", app.tr("ui.drawing_sheets.duplicate"), "copy")
+                    .off_because(Some(app.tr("ui.drawing_first.unavailable").into())),
+                Item::action("add", app.tr("ui.drawing_sheets.add"), "plus"),
+                Item::sep(),
+                Item::action("delete", app.tr("cmd.drawing_sheet_delete"), "delete")
+                    .off_because((drawing.sheets.len() <= 1).then(|| app.tr("ui.drawing_sheets.last_sheet").into())),
+            ];
+            (&sheet.name, items)
+        }
+    };
     let popup = Container::new(ctx, Surface::Popup)
-        .area(egui::Id::unique(("drawing_sheet_actions", menu.owner)))
+        .area(egui::Id::unique(("drawing_sheet_actions", menu.owner, menu.row)))
         .fixed_pos(menu.anchor.right_bottom())
         .constrain(true)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             ui_kit::Menu::show(ui, ui_kit::LIST_W, |ui| {
-                use ui_kit::Item;
-                ui_kit::Menu::heading(ui, &sheet.name);
-                let items = [
-                    Item::action("settings", app.tr("cmd.drawing_sheet_set"), "settings"),
-                    Item::action("rename", app.tr_label("Rename"), "rename"),
-                    Item::action("duplicate", app.tr("ui.drawing_sheets.duplicate"), "copy")
-                        .off_because(Some(app.tr("ui.drawing_first.unavailable").into())),
-                    Item::action("add", app.tr("ui.drawing_sheets.add"), "plus"),
-                    Item::sep(),
-                    Item::action("delete", app.tr("cmd.drawing_sheet_delete"), "delete")
-                        .off_because((drawing.sheets.len() <= 1).then(|| app.tr("ui.drawing_sheets.last_sheet").into())),
-                ];
-                let enabled = items.each_ref().map(|item| item.enabled && !item.is_sep());
+                ui_kit::Menu::heading(ui, heading);
+                let enabled = items.iter().map(|item| item.enabled && !item.is_sep()).collect::<Vec<_>>();
                 let keyboard_pick = ui_kit::Menu::navigate(ctx, &enabled, &mut menu.keyboard_row)
                     .then(|| menu.keyboard_row.and_then(|index| items.get(index)).cloned())
                     .flatten();
@@ -429,6 +489,16 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
             })
         });
     if let Some(action) = popup.inner {
+        if action.id == "delete" {
+            app.drawing_workspace.delete = Some((document, drawing_id, menu.row));
+            return;
+        }
+        let MenuRow::Sheet(sheet_id) = menu.row else {
+            if action.id == drawing_settings::COMMAND {
+                start(app, drawing_settings::COMMAND);
+            }
+            return;
+        };
         match action.id.as_str() {
             "settings" | "rename" => {
                 select_sheet(app, sheet_id);
@@ -443,7 +513,6 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
                     app.drawing_workspace.add_sheet = Some(form);
                 }
             }
-            "delete" => app.drawing_workspace.delete_sheet = Some(menu.owner),
             _ => {}
         }
         return;
@@ -667,7 +736,8 @@ pub fn chrome(app: &mut SolveApp, ui: &mut egui::Ui, domain: Rect) {
 pub(crate) fn show_add_sheet(app: &mut SolveApp, ctx: &egui::Context) {
     first_sheet::show_picker(app, ctx);
     show_sheet_menu(app, ctx);
-    show_delete_sheet(app, ctx);
+    show_delete(app, ctx);
+    drawing_settings::show(app, ctx);
     if active(app)
         && let Some(form) = app.drawing_workspace.add_sheet.take()
     {
@@ -675,33 +745,101 @@ pub(crate) fn show_add_sheet(app: &mut SolveApp, ctx: &egui::Context) {
     }
 }
 
-fn show_delete_sheet(app: &mut SolveApp, ctx: &egui::Context) {
-    let Some(pending @ (document, drawing_id, sheet_id)) = app.drawing_workspace.delete_sheet.take() else { return };
+/// The Confirm before a sheet or the whole drawing is deleted: one pending delete for either row.
+fn show_delete(app: &mut SolveApp, ctx: &egui::Context) {
+    let Some(pending @ (document, drawing_id, row)) = app.drawing_workspace.delete.take() else { return };
     if !active(app) || app.session.uid != document {
         return;
     }
-    let Ok(drawing) = app.session.drawing("drawing.inspect") else { return };
-    if drawing.id != drawing_id || drawing.sheets.len() <= 1 {
+    let Ok(drawing) = app.session.drawing("drawing.inspect").cloned() else { return };
+    if drawing.id != drawing_id {
         return;
     }
-    let Some(sheet) = drawing.sheets.iter().find(|sheet| sheet.id == sheet_id) else { return };
-    let label = app.tr("cmd.drawing_sheet_delete");
-    let message = solidcraft_ui_text::format("ui.drawing_sheets.delete_confirm", &[("name", &sheet.name)]);
-    let (closed, answer) = ui_kit::Confirm::new(egui::Id::unique(("drawing_delete_sheet", pending)), "delete", label)
+    let encode = solidcraft_engine::doc::ids::encode;
+    let (label, message, command, params) = match row {
+        MenuRow::Drawing => (
+            "cmd.drawing_delete",
+            solidcraft_ui_text::format("ui.drawing_browser.delete_confirm", &[("name", &drawing.name)]),
+            "drawing.delete",
+            serde_json::json!({"drawing": encode(drawing_id)}),
+        ),
+        MenuRow::Sheet(sheet_id) => {
+            let Some(sheet) = drawing.sheets.iter().find(|sheet| sheet.id == sheet_id).filter(|_| drawing.sheets.len() > 1) else { return };
+            (
+                "cmd.drawing_sheet_delete",
+                solidcraft_ui_text::format("ui.drawing_sheets.delete_confirm", &[("name", &sheet.name)]),
+                "drawing.sheet.delete",
+                serde_json::json!({"sheet": encode(sheet_id), "contents": "delete"}),
+            )
+        }
+    };
+    let label = app.tr(label);
+    let (closed, answer) = ui_kit::Confirm::new(egui::Id::unique(("drawing_delete", pending)), "delete", label)
         .tone(ui_kit::Tone::Danger)
         .actions(label, app.tr("ui.cancel"), None)
         .show(ctx, true, |ui| {
             ui.label(message);
         });
     if answer == ui_kit::Action::Ok {
-        if let Err(error) =
-            app.run("drawing.sheet.delete", serde_json::json!({"sheet":solidcraft_engine::doc::ids::encode(sheet_id),"contents":"delete"}))
-        {
-            app.set_status(error, true);
+        let whole = row == MenuRow::Drawing;
+        if whole {
+            // The drawing's panels and drafts go with it.
+            close_panel(app);
+        }
+        match app.run(command, params) {
+            Ok(_) if whole => {
+                // Nothing else opens, so an undo still reaches the model's step: the delete.
+                app.drawing_workspace.deleted = Some((document, drawing_id));
+                app.drawing_workspace.deleted_toast = Some(undo_notice(app, ctx, "ui.drawing_browser.deleted"));
+            }
+            Ok(_) => {}
+            Err(error) => app.set_status(error, true),
         }
     } else if !closed && answer != ui_kit::Action::Cancel {
-        app.drawing_workspace.delete_sheet = Some(pending);
+        app.drawing_workspace.delete = Some(pending);
     }
+}
+
+/// How long an Undo toast shows, in seconds.
+const UNDO_SECONDS: f64 = 6.0;
+
+/// The Undo toast after a change (D16): the revision the change made, when the toast goes, and its
+/// message.
+pub(crate) type UndoNotice = (u64, f64, &'static str);
+
+/// The Undo toast for the change just made, from now.
+pub(crate) fn undo_notice(app: &SolveApp, ctx: &egui::Context, message: &'static str) -> UndoNotice {
+    (app.session.revision, ctx.input(|input| input.time) + UNDO_SECONDS, message)
+}
+
+/// Shows `notice`'s toast at the bottom of `free`, with an Undo that runs `edit.undo`; returns it
+/// while it should stay. It goes when its time is up, the revision changes or it is closed. Its
+/// handles are `toast:<name>`, its Undo `toast:<name>:undo` and its × `toast:<name>:close`.
+pub(crate) fn undo_toast(app: &mut SolveApp, ui: &egui::Ui, free: Rect, name: &str, notice: Option<UndoNotice>) -> Option<UndoNotice> {
+    let (revision, expires, message) = notice?;
+    let remaining = expires - ui.input(|input| input.time);
+    if revision != app.session.revision || remaining <= 0.0 {
+        return None;
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+    let actions = [(solidcraft_ui_text::tr("ui.undo"), toast::Action::Primary)];
+    let close = format!("toast:{name}:close");
+    let extras =
+        toast::Extras { close: Some(close.as_str()), countdown: Some(((remaining / UNDO_SECONDS) as f32, UNDO_SECONDS)), ..Default::default() };
+    let Some(shown) = toast::show(ui, free, toast::Place::Centre, app.tr(message).to_owned(), toast::Lead::Dot(false), &actions, extras) else {
+        return notice;
+    };
+    crate::scenario::publish_rect(&format!("toast:{name}"), shown.rect);
+    if let Some(undo) = shown.buttons.first() {
+        crate::scenario::publish_target(&format!("toast:{name}:undo"), *undo);
+    }
+    if shown.clicked == Some(0) {
+        if let Err(error) = app.run("edit.undo", serde_json::json!({})) {
+            app.set_status(error, true);
+        }
+        return None;
+    }
+    (!shown.closed).then_some((revision, expires, message))
 }
 
 pub fn panel(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -1360,5 +1498,211 @@ mod tests {
             );
             assert_eq!(h.app.preferences.drawing_sheet_dock, "top");
         }
+    }
+
+    /// A design with a box, in Drawing, with a drawing made by `drawing.create` with `params` open.
+    fn drawing_open(params: serde_json::Value) -> Harness {
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.ui.show_browser = true;
+        h.app.run("solid.box", serde_json::json!({"length":40,"width":20,"height":3})).unwrap();
+        enter(&mut h.app, true).unwrap();
+        h.app.run("drawing.create", params).unwrap();
+        h.frames(8);
+        h
+    }
+
+    fn open_drawing_settings(h: &Harness) -> Option<(u64, u64)> {
+        h.app.drawing_workspace.drawing_settings.as_ref().map(|settings| settings.owner)
+    }
+
+    fn the_drawing(h: &Harness) -> std::sync::Arc<solidcraft_engine::doc::drawing::Drawing> {
+        h.app.session.drawing("drawing.inspect").unwrap().clone()
+    }
+
+    /// File › Drawing Settings… opens the window; each row it changes is one undo step, picking the
+    /// value already set is none, and the window follows an undo. Running `drawing.set` opens nothing.
+    #[test]
+    fn file_menu_drawing_settings_opens_the_window_and_each_change_is_one_undo_step() {
+        use serde_json::json;
+        use solidcraft_engine::geom::{cell::Projection, paper::line::LineGroup};
+
+        let mut h = drawing_open(json!({}));
+        h.app.run("drawing.set", json!({"updates":"deferred"})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing_settings(&h), None, "a command run by a program opens no window");
+
+        h.step(&json!({"click":{"handle":"appbar:file"}})).unwrap();
+        h.step(&json!({"widget":"Drawing Settings…"})).unwrap();
+        h.frames(3);
+        assert_eq!(open_drawing_settings(&h), Some((h.app.session.uid, the_drawing(&h).id)));
+
+        let steps = h.app.session.undo.len();
+        for _ in 0..2 {
+            h.step(&json!({"click":{"handle":"drawing:drawing_settings:projection:first"}})).unwrap();
+            h.frames(2);
+            assert_eq!(the_drawing(&h).projection, Projection::First);
+            assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step, and none for picking it again");
+        }
+        h.step(&json!({"click":{"handle":"dialog:Line group"}})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"dialog:list:drawing_settings_line_group:0.7"}})).unwrap();
+        h.frames(2);
+        assert_eq!(the_drawing(&h).line_group, LineGroup::Mm0_7);
+        assert_eq!(h.app.session.undo.len(), steps + 2);
+
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        assert_eq!(the_drawing(&h).line_group, LineGroup::Mm0_5);
+        assert_eq!(the_drawing(&h).projection, Projection::First);
+        assert!(open_drawing_settings(&h).is_some(), "the window stays open through an undo");
+    }
+
+    /// The Browser's drawing row has a menu whose Drawing Settings opens the window on that drawing.
+    #[test]
+    fn browser_drawing_row_menu_opens_drawing_settings() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        let drawing = the_drawing(&h).id;
+        let row = format!("drawing:browser:{}", solidcraft_engine::doc::ids::encode(drawing));
+        h.step(&json!({"click":{"handle":row},"button":"right"})).unwrap();
+        h.frames(3);
+        // The drawing row opens the same popup as the sheet rows below it.
+        h.step(&json!({"widget":"Drawing Settings"})).unwrap();
+        h.frames(3);
+        assert_eq!(open_drawing_settings(&h), Some((h.app.session.uid, drawing)));
+    }
+
+    /// `ui.start` of `drawing.set` (the palette's and agents' way) opens the window. It belongs to the
+    /// drawing it opened on: it closes when another drawing opens, and when its own drawing closes.
+    #[test]
+    fn drawing_settings_closes_with_its_drawing_and_opens_from_ui_start() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        let first = the_drawing(&h).id;
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing_settings(&h), Some((h.app.session.uid, first)));
+
+        h.app.run("drawing.create", json!({"name":"Second"})).unwrap();
+        h.frames(2);
+        assert_ne!(the_drawing(&h).id, first);
+        assert_eq!(open_drawing_settings(&h), None, "another drawing open closes the window");
+
+        h.app.run("drawing.open", json!({"drawing": solidcraft_engine::doc::ids::encode(first)})).unwrap();
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing_settings(&h), Some((h.app.session.uid, first)));
+        h.app.run("drawing.close", json!({})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing_settings(&h), None, "its drawing closed closes the window");
+        h.app.run("drawing.open", json!({"drawing": solidcraft_engine::doc::ids::encode(first)})).unwrap();
+        h.frames(2);
+        assert_eq!(open_drawing_settings(&h), None, "reopening the drawing does not bring the window back");
+    }
+
+    /// A font this computer lacks is named under the Font row, and a language outside the catalogs
+    /// shows its own tag. Picking the built-in font and a listed language is one undo step each.
+    #[test]
+    fn drawing_settings_font_and_language_rows_show_values_outside_their_lists() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({"font":"No Such Family Q7","language":"fr-CA"}));
+        assert!(start(&mut h.app, "drawing.set"));
+        h.frames(3);
+        assert!(crate::scenario::rect_of("dialog:note:drawing_settings_font_note").is_some(), "the font's note shows");
+        assert!(h.widget("fr-CA").is_some(), "the language shows its own tag, not English");
+
+        let steps = h.app.session.undo.len();
+        h.step(&json!({"click":{"handle":"dialog:Font"}})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"drawing:drawing_settings:font:built_in"}})).unwrap();
+        h.frames(3);
+        assert_eq!(the_drawing(&h).font, "");
+        assert_eq!(h.app.session.undo.len(), steps + 1);
+        assert!(crate::scenario::rect_of("dialog:note:drawing_settings_font_note").is_none(), "the built-in font needs no note");
+
+        h.step(&json!({"click":{"handle":"dialog:Language"}})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"dialog:list:drawing_settings_language:de"}})).unwrap();
+        h.frames(2);
+        assert_eq!(the_drawing(&h).language, "de");
+        assert_eq!(h.app.session.undo.len(), steps + 2);
+    }
+
+    /// The File menu offers Drawing Settings… only in Drawing with a drawing open.
+    #[test]
+    fn file_menu_offers_drawing_settings_only_with_a_drawing_open() {
+        let offered = |h: &Harness| {
+            crate::toolbar::file_rows(&h.app).iter().any(|row| matches!(row, crate::app_bar::FileRow::Item(item) if item.id == "drawing.set"))
+        };
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", serde_json::json!({"length":40,"width":20,"height":3})).unwrap();
+        assert!(!offered(&h), "not in Design");
+        enter(&mut h.app, true).unwrap();
+        assert!(!offered(&h), "not in Drawing without a drawing");
+        h.app.run("drawing.create", serde_json::json!({})).unwrap();
+        assert!(offered(&h), "in Drawing with a drawing open");
+        enter(&mut h.app, false).unwrap();
+        assert!(!offered(&h), "not once Drawing is left");
+    }
+
+    /// Right-clicks the Browser's drawing row and picks Delete Drawing, so its Confirm shows.
+    fn ask_to_delete_the_drawing(h: &mut Harness, drawing: u64) {
+        let row = format!("drawing:browser:{}", solidcraft_engine::doc::ids::encode(drawing));
+        h.step(&serde_json::json!({"click":{"handle":row},"button":"right"})).unwrap();
+        h.frames(3);
+        h.step(&serde_json::json!({"widget":"Delete Drawing"})).unwrap();
+        h.frames(3);
+    }
+
+    /// Delete Drawing on the Browser's drawing row asks first, then deletes the whole drawing as one
+    /// step of the model and closes its panels. The page that starts a drawing shows, and the
+    /// toast's Undo brings the same drawing back, open on its first sheet, with no new step.
+    #[test]
+    fn browser_drawing_menu_deletes_the_open_drawing_after_confirmation_and_undo_brings_it_back() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({"name":"Bracket"}));
+        let drawing = the_drawing(&h);
+        let steps = h.app.session.undo.len();
+        assert!(start(&mut h.app, "drawing.sheet.set"));
+        h.frames(2);
+        ask_to_delete_the_drawing(&mut h, drawing.id);
+        assert!(h.widget("Delete Bracket and all its sheets?").is_some(), "the Confirm names the drawing");
+        assert!(std::sync::Arc::ptr_eq(&the_drawing(&h), &drawing), "nothing is deleted before the Confirm");
+
+        h.step(&json!({"click":{"handle":"dialog:ok"}})).unwrap();
+        h.frames(3);
+        assert!(h.app.session.doc.drawings.is_empty());
+        assert_eq!(h.app.session.open_drawing, None);
+        assert_eq!(h.app.session.undo.len(), steps + 1, "one step of the model");
+        assert!(!h.app.drawing_workspace.settings_open, "the drawing's panels close with it");
+        assert!(crate::scenario::handle_at("drawing:first:standard").is_some(), "the page that starts a drawing shows");
+
+        h.step(&json!({"click":{"handle":"toast:drawing-deleted:undo"}})).unwrap();
+        h.frames(4);
+        assert!(std::sync::Arc::ptr_eq(&the_drawing(&h), &drawing), "the same drawing is back, and open");
+        assert_eq!(h.app.session.undo.len(), steps, "the undo took its one step and opening the drawing added none");
+        assert_eq!(active_sheet(&h.app), Some(drawing.sheets[0].id));
+    }
+
+    /// Cancel in Delete Drawing's Confirm leaves the design, its steps and the open drawing as
+    /// they were.
+    #[test]
+    fn cancelling_delete_drawing_changes_nothing() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({"name":"Bracket"}));
+        let (doc, steps, open) = (h.app.session.doc.clone(), h.app.session.undo.len(), h.app.session.open_drawing);
+        let drawing = the_drawing(&h).id;
+        ask_to_delete_the_drawing(&mut h, drawing);
+        h.step(&json!({"click":{"handle":"dialog:cancel"}})).unwrap();
+        h.frames(3);
+        assert!(std::sync::Arc::ptr_eq(&h.app.session.doc, &doc));
+        assert_eq!((h.app.session.undo.len(), h.app.session.open_drawing), (steps, open));
     }
 }
