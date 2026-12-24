@@ -38,6 +38,7 @@ mod grips;
 mod symbol_grips;
 pub(crate) mod text_snap;
 mod view_tools;
+pub(crate) use dimension_grips::arrows_read;
 pub(crate) use view_tools::table_snap_lines;
 
 use std::cell::RefCell;

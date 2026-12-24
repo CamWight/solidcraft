@@ -1323,7 +1323,7 @@ fn open_sheet_menu(app: &mut SolveApp, drawing: u64, row: MenuRow, anchor: ui_ki
 /// False when the dimension has no such end.
 pub(crate) fn open_end_styles(app: &mut SolveApp, dimension: u64, end: usize, at: egui::Pos2) -> bool {
     let Ok(drawing) = app.session.drawing("drawing.inspect") else { return false };
-    if panels::end_style_items(drawing, dimension, end).is_empty() {
+    if panels::end_style_items(app, drawing, dimension, end).is_empty() {
         return false;
     }
     let drawing = drawing.id;
@@ -1333,8 +1333,8 @@ pub(crate) fn open_end_styles(app: &mut SolveApp, dimension: u64, end: usize, at
 
 /// The styles of every end `dimension`'s lines have, each end under its own heading, as the sheet's
 /// right-click menu lists them. Empty for a dimension whose lines end in nothing.
-pub(crate) fn line_end_items(drawing: &solidcraft_engine::doc::drawing::Drawing, dimension: u64) -> Vec<ui_kit::Item> {
-    (0..2).flat_map(|end| panels::end_style_items(drawing, dimension, end)).collect()
+pub(crate) fn line_end_items(app: &SolveApp, drawing: &solidcraft_engine::doc::drawing::Drawing, dimension: u64) -> Vec<ui_kit::Item> {
+    (0..2).flat_map(|end| panels::end_style_items(app, drawing, dimension, end)).collect()
 }
 
 /// The sheet menu's Move up and Move down: entry id, label, why it is off at that end, and the
@@ -1410,7 +1410,7 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
                     .off_because((drawing.sheets.len() <= 1).then(|| tr!(app, "ui.drawing_sheets.last_sheet").into())),
             ]
         }
-        MenuRow::DimensionEnd { dimension, end } => panels::end_style_items(&drawing, dimension, end),
+        MenuRow::DimensionEnd { dimension, end } => panels::end_style_items(app, &drawing, dimension, end),
     };
     // The dimension was deleted under its menu.
     if items.is_empty() {
@@ -2249,10 +2249,10 @@ mod tests {
         h.app.run("drawing.dimension.add", json!({"view": view, "kind": {"length": {"edge": [20, 0, 0]}}})).unwrap();
         let mut drawing = solidcraft_engine::doc::drawing::Drawing::clone(h.app.session.drawing("test").unwrap());
         let id = drawing.dimensions[0].id;
-        let both = line_end_items(&drawing, id).len();
+        let both = line_end_items(&h.app, &drawing, id).len();
         for (diameter, rows) in [(true, both), (false, both / 2)] {
             std::sync::Arc::make_mut(&mut drawing.dimensions[0]).kind = DimensionKind::Pitch { circle: 7, diameter };
-            assert_eq!(line_end_items(&drawing, id).len(), rows, "diameter {diameter}");
+            assert_eq!(line_end_items(&h.app, &drawing, id).len(), rows, "diameter {diameter}");
         }
     }
 
@@ -2275,13 +2275,13 @@ mod tests {
             for (j, second) in styles.iter().enumerate() {
                 let dimension = std::sync::Arc::make_mut(&mut drawing.dimensions[0]);
                 (dimension.first_end, dimension.second_end) = (*first, *second);
-                let items = line_end_items(&drawing, id);
+                let items = line_end_items(&h.app, &drawing, id);
                 let ticked: Vec<usize> = (0..items.len()).filter(|k| items[*k].checked == Some(true)).collect();
                 assert_eq!((items.len(), ticked), (2 * rows, vec![1 + i, rows + 1 + j]), "{first:?} and {second:?}");
             }
         }
-        assert!(line_end_items(&drawing, id.wrapping_add(1)).is_empty(), "no such dimension");
-        assert!([2, usize::MAX].iter().all(|end| panels::end_style_items(&drawing, id, *end).is_empty()), "no such end");
+        assert!(line_end_items(&h.app, &drawing, id.wrapping_add(1)).is_empty(), "no such dimension");
+        assert!([2, usize::MAX].iter().all(|end| panels::end_style_items(&h.app, &drawing, id, *end).is_empty()), "no such end");
     }
 
     fn drawing_with_a_view(h: &mut Harness) -> Option<u64> {
@@ -2911,6 +2911,7 @@ mod tests {
         let target = serde_json::json!({"type": "instance", "id": "drawing-inspector"});
         let size = serde_json::json!({"width": 240, "height": 400});
         h.app.run_panel_command("panel.resize", &serde_json::json!({"target": target, "size": size, "thickness_only": true})).unwrap();
+        let mut cut = Vec::new();
         for scale in [1.0, 1.5] {
             h.screen_scale = Some(scale);
             for catalog in crate::i18n::LOCALES {
@@ -2923,10 +2924,13 @@ mod tests {
                 {
                     let label = solidcraft_ui_text::tr_label(label);
                     let shown = drawn_text(&h, label, body).unwrap_or_else(|| panic!("{}: no {label}", catalog.id));
-                    assert!(!shown.galley.elided, "{} at {scale}: {label} is cut off", catalog.id);
+                    if shown.galley.elided {
+                        cut.push(format!("{} at {scale}: {label}", catalog.id));
+                    }
                 }
             }
         }
+        assert!(cut.is_empty(), "cut off: {cut:?}");
     }
 
     /// An empty Largest radius says None in the field, and is no limit: the hint isn't read as a value (#32542).

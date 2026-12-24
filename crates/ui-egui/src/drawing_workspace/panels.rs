@@ -560,9 +560,12 @@ fn marks_rows(ui: &mut egui::Ui, marks: &mut MarksEdit) -> bool {
     ui_kit::checkbox(ui, tr!("ui.drawing_panel.auto_axes"), &mut marks.axes);
     ui_kit::checkbox(ui, tr!("ui.drawing_panel.auto_bolt_circles"), &mut marks.bolt_circles);
     ui_kit::checkbox(ui, tr!("ui.drawing_panel.auto_patterns"), &mut marks.patterns);
-    ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_min_radius"), &mut marks.min_radius, "0");
-    ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_max_radius"), &mut marks.max_radius, tr!("ui.drawing_panel.none"));
-    ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_min_arc"), &mut marks.min_arc, "360");
+    // The fields hold a few digits, so in a narrow panel the labels take the room they need.
+    ui_kit::scope_grow(ui, egui::Id::new("drawing:auto_marks:limits"), |ui| {
+        ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_min_radius"), &mut marks.min_radius, "0");
+        ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_max_radius"), &mut marks.max_radius, tr!("ui.drawing_panel.none"));
+        ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_min_arc"), &mut marks.min_arc, "360");
+    });
     let kinds = marks.kinds();
     if kinds.is_none() {
         ui_kit::text(ui, tr!("ui.drawing_panel.auto_limits_unread"), ui_kit::Text::Error("ui.drawing_panel.auto_limits_unread"));
@@ -1038,8 +1041,9 @@ fn ends_choice(style: Option<EndStyle>) -> usize {
 /// The styles end `end` (0 the first, 1 the second) of a dimension's lines can take, as a menu: its
 /// sheet's first, then each, the one it has ticked. Each runs `drawing.dimension.edit`. Empty for an end
 /// the dimension doesn't have.
-pub(super) fn end_style_items(drawing: &Drawing, dimension: u64, end: usize) -> Vec<ui_kit::Item> {
-    let Some(item) = drawing.dimension(dimension).filter(|item| end < ends_shown(&item.kind)) else { return Vec::new() };
+pub(super) fn end_style_items(app: &SolveApp, drawing: &Drawing, dimension: u64, end: usize) -> Vec<ui_kit::Item> {
+    let arrows = crate::drawing_sheet_page::arrows_read(app, dimension);
+    let Some(item) = drawing.dimension(dimension).filter(|item| end < ends_shown(&item.kind, arrows)) else { return Vec::new() };
     let (key, heading, now) = match end {
         0 => ("first_end", tr!("ui.drawing_panel.first_end"), item.first_end),
         _ => ("second_end", tr!("ui.drawing_panel.second_end"), item.second_end),
@@ -1053,9 +1057,11 @@ pub(super) fn end_style_items(drawing: &Drawing, dimension: u64, end: usize) -> 
 }
 
 /// How many ends of its own a dimension's lines have: a radius, whatever it is of, ends only at its arc,
-/// and an ordinate set's leaders end in nothing.
-fn ends_shown(kind: &DimensionKind) -> usize {
+/// and an ordinate set's leaders end in nothing. A sphere's is a radius or a diameter by how much of the
+/// sphere its view shows, so the `arrows` it was drawn with say which.
+fn ends_shown(kind: &DimensionKind, arrows: Option<usize>) -> usize {
     match kind {
+        DimensionKind::Sphere { .. } if arrows == Some(1) => 1,
         DimensionKind::Ordinate { .. } => 0,
         DimensionKind::Radial { diameter: false, .. }
         | DimensionKind::Pitch { diameter: false, .. }
@@ -1114,6 +1120,7 @@ pub(super) fn shown_offset(offset: f64) -> String {
 /// set's, its role (auxiliary or exact) or its tolerance. Apply and OK change it through
 /// `drawing.dimension.edit`, in one undo step. Returns whether to close.
 pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: u64) -> bool {
+    let arrows = crate::drawing_sheet_page::arrows_read(app, selected);
     let placed = app.session.drawing("drawing.inspect").ok().and_then(|drawing| {
         let item = drawing.dimension(selected)?;
         let kind = match item.kind {
@@ -1133,7 +1140,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         };
         let ends = [item.first_end, item.second_end].map(ends_choice);
         let shown = (kind, item.offset_mm, usize::from(item.decimals), choices, text_way, item.override_text.clone().unwrap_or_default());
-        Some((shown, single, suffix, role, tolerance_fields(item.tolerance.as_ref(), kind == 2, units), ends, ends_shown(&item.kind)))
+        Some((shown, single, suffix, role, tolerance_fields(item.tolerance.as_ref(), kind == 2, units), ends, ends_shown(&item.kind, arrows)))
     });
     let Some(((kind, offset, decimals, (reading, shown_as), text_way, text), single, suffix, role, tolerance, ends, ends_shown)) = placed else {
         return super::inset(ui, |ui| ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked());

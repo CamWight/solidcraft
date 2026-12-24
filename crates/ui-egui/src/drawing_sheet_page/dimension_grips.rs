@@ -213,6 +213,12 @@ pub(super) fn over_kept_text(app: &SolveApp, object: u64, point: Vec2, band: f64
     kept(app, object).is_some_and(|kept| kept.over_text(point, band))
 }
 
+/// How many arrowheads dimension `object` was last [`read`] with, whatever their styles. None when another
+/// was read since, or none was.
+pub(crate) fn arrows_read(app: &SolveApp, object: u64) -> Option<usize> {
+    app.drawing_workspace.page.dimension.as_ref().filter(|kept| kept.object == object).map(|kept| kept.arrows.len())
+}
+
 /// Dimension `object` as the sheet draws it now: asked of the engine once for each revision, and kept
 /// while nothing else is asked for.
 pub(super) fn read(app: &mut SolveApp, object: u64) -> &Dimension {

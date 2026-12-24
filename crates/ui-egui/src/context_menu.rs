@@ -1365,7 +1365,7 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 let label = tr!(app, "ui.drawing_dimension.reattach_end");
                 v.push(act("ui.drawingReattachEnd", label, "dimension").with(json!({"object": encode(*one), "end": end})));
             }
-            let styles = crate::drawing_workspace::line_end_items(drawing, *one);
+            let styles = crate::drawing_workspace::line_end_items(app, drawing, *one);
             if !styles.is_empty() {
                 let mut flyout = cmd(app, "drawing.dimension.edit", tr!(app, "ui.drawing_panel.line_ends"));
                 flyout.children = styles;

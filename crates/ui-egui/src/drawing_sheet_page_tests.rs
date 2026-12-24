@@ -2636,6 +2636,40 @@ fn dimension_tool_dimensions_a_sphere_from_its_outline() {
     }
 }
 
+/// A whole ball's diameter has two arrowheads and a dome's radius has one, so the right-click menu and the
+/// options panel offer the styles of both ends, or of the one there is (#32542).
+#[test]
+fn a_domes_radius_offers_one_line_end_and_a_balls_diameter_two() {
+    let ball = [("solid.sphere", json!({"radius": 10, "center": [0, 0, 0], "operation": "new", "body_name": "Ball"}))];
+    let dome = [
+        ("solid.cylinder", json!({"radius": 8, "height": 30, "base": [0, 0, 0], "axis": "X", "operation": "new", "body_name": "Rod"})),
+        ("solid.sphere", json!({"radius": 10, "center": [0, 0, 0], "operation": "join", "targets": ["Rod"]})),
+    ];
+    for (make, outline, text, ends) in [(&ball[..], (135.0, 180.0), "SØ20.00", 2), (&dome[..], (130.0, 180.0), "SR10.00", 1)] {
+        let mut h = side_on_dimensioning(make, &[outline]);
+        let before: Vec<u64> = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect();
+        click_paper(&mut h, outline.0 as f32, outline.1 as f32);
+        click_paper(&mut h, 100.0, 200.0);
+        let read = added_dimension(&mut h, &before);
+        assert_eq!(read["text"], text, "{read}");
+        let id = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).find(|id| !before.contains(id)).unwrap();
+        crate::drawing_workspace::finish_tool(&mut h.app);
+        select_only(&mut h, id);
+        // A style of none draws no arrowhead there, and the end can still be given another.
+        for style in [Value::Null, json!("none")] {
+            let set = json!({"first_end": style, "second_end": style});
+            h.app.run("drawing.dimension.edit", json!({"dimension": solidcraft_engine::doc::ids::encode(id), "set": set})).unwrap();
+            settle(&mut h);
+            let rows = crate::context_menu::entries(&h.app, &crate::context_menu::Target::Viewport);
+            assert_eq!(rows.iter().filter(|row| row.label == "Dot").count(), ends, "{text}, {style}: the menu");
+            crate::drawing_workspace::edit(&mut h.app, id, egui::Pos2::ZERO);
+            h.frames(3);
+            let shown = texts(&h.shapes).into_iter().filter(|text| text == "First end" || text == "Second end").count();
+            assert_eq!(shown, ends, "{text}, {style}: the options panel");
+        }
+    }
+}
+
 /// Both outline lines of one cylinder, picked one after the other, are its diameter: one Ø12, not a
 /// distance between two lines.
 #[test]
@@ -5837,7 +5871,8 @@ fn double_clicking_an_arrowhead_sets_that_ends_style_alone() {
             h.step(&json!({"click": {"handle": name}, "double": true})).unwrap();
             h.frames(3);
             assert!(!crate::dim_view::editing(), "{arrow}: the text isn't edited");
-            h.step(&json!({ "widget": pick })).unwrap();
+            // The menu's own row: the options panel's lists show the same words.
+            h.step(&json!({"click": {"handle": format!("menu:{pick}")}})).unwrap();
             settle(&mut h);
             assert_eq!(ends(&h, id), after, "{arrow}: {pick}, the arrowheads in the order of the ends");
             assert_eq!(h.app.session.undo.len(), undo + steps, "{arrow}: {pick}");
@@ -6051,7 +6086,7 @@ fn a_dimension_moved_by_its_end_grip_is_edited_deleted_undone_and_reopened() {
     again.execute("drawing.open", &json!({"drawing": encode(drawing)})).unwrap();
     let read = again.execute("drawing.dimension.inspect", &json!({"dimension": encode(id)})).unwrap();
     assert_eq!(read["layout"]["ends"], ends, "reopened, it measures between the same points");
-    again.execute("drawing.dimension.edit", &json!({"dimension": encode(id), "override_text": "REF"})).unwrap();
+    again.execute("drawing.dimension.edit", &json!({"dimension": encode(id), "set": {"override_text": "REF"}})).unwrap();
     let read = again.execute("drawing.dimension.inspect", &json!({"dimension": encode(id)})).unwrap();
     assert_eq!(read["text"], "REF", "and is edited there too");
 }
@@ -6180,7 +6215,9 @@ fn esc_during_a_dimension_drag_changes_nothing() {
             (h, id)
         };
         select_only(&mut h, id);
-        let from = crate::scenario::handle_at("dimension_text_0").unwrap_or_else(|| panic!("{what}: its text's grip is shown"));
+        // From the text itself: a chain's short members show no text grips at this zoom.
+        let (text, _) = text_of(&mut h, id);
+        let from = egui::Pos2::from(on_screen(text.x, text.y));
         let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
         let by = egui::vec2(20.0, -40.0);
         drag_in_frames(&mut h, from, by, 20);
