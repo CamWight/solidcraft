@@ -2638,7 +2638,10 @@ fn the_title_block_window_keeps_its_width_and_its_rows_in_every_language() {
         "drawing:title_layout:move_row:down",
     ];
     let text = ["drawing:title_block:picture", "drawing:title_block:edit_source", "drawing:title_block:logo", "drawing:title_block:info"];
-    for catalog in crate::i18n::LOCALES {
+    // The four with a picture first.
+    let shown = |id: &str| ["en", "de", "ar", "hi"].contains(&id);
+    let (first, rest): (Vec<_>, Vec<_>) = crate::i18n::LOCALES.iter().partition(|catalog| shown(catalog.id));
+    for catalog in first.into_iter().chain(rest) {
         h.app.preferences.language = catalog.id.to_string();
         h.frames(3);
         assert!(crate::drawing_workspace::title_block::open(&mut h.app, sheet, Some("finish")));
@@ -2646,6 +2649,10 @@ fn the_title_block_window_keeps_its_width_and_its_rows_in_every_language() {
         for layout in [false, true] {
             click_in_window(&mut h, if layout { "drawing:title_block:tab:layout" } else { "drawing:title_block:tab:text" });
             h.frames(4);
+            // Before anything is checked: a failure leaves its picture.
+            if shown(catalog.id) {
+                picture(&mut h, &format!("{}-{}", catalog.id, if layout { "layout" } else { "text" }));
+            }
             let window = h.ctx.memory(|memory| memory.area_rect(egui::Id::unique(("sc_drawing_title_block", sheet)))).expect("the window");
             let tag = format!("{}, {}", catalog.id, if layout { "Layout" } else { "Text" });
             assert!(window.width() <= made + 2.0, "{tag}: the window is {} wide, made {made}", window.width());
@@ -2668,9 +2675,6 @@ fn the_title_block_window_keeps_its_width_and_its_rows_in_every_language() {
                 for name in text {
                     across(name);
                 }
-            }
-            if ["en", "de", "ar", "hi"].contains(&catalog.id) {
-                picture(&mut h, &format!("{}-{}", catalog.id, if layout { "layout" } else { "text" }));
             }
         }
         h.step(&json!({"key": "Escape"})).unwrap();
