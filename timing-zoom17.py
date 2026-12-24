@@ -7,9 +7,13 @@ Rows, each twice, at 1280 x 720:
   slow  20 wheel steps, one every 1/6 s (a step every 10 frames), in and out
   fast  60 wheel steps, one every 1/60 s
   pan   30 small moves, then a rest of 0.6 s (the redraw 0.25 s after a pan)
-Arrangements: pointer on a view / on empty paper / on a view with the highlight left out (PROBE17_NO_LIT) / threads.
-Printed for each row: frames, median, p95 and longest gap in ms, frames over 16.7 ms, how many redraws and what the
-middle one's parts took. The raw lines stay in <out dir>.
+  rest  the pointer moving 1 to 3 points over empty paper for 3 s, nothing else changing (paper and shaded only)
+Arrangements: pointer on a view / on empty paper / on a view with the highlight left out (PROBE17_NO_LIT) /
+shaded: empty paper again, with one of the views set to shaded with edges (#38674) / threads.
+"shaded" is read against "on-paper": the same lines on the sheet, plus one picture. A sheet with a shaded view keeps no
+picture of its lines, so "redraws 0" is what the code should give there. Its frame gaps are the answer.
+Printed for each row: frames, median, p95 and longest gap in ms, frames over 16.7 ms, the app's own time in a frame,
+how many redraws and what the middle one's parts took. The raw lines stay in <out dir>.
 """
 import json, os, re, secrets, socket, statistics, subprocess, sys, time
 from pathlib import Path
@@ -118,6 +122,7 @@ def row(app, label, work):
     time.sleep(0.8)
     text = app.log_path.read_bytes()[start:].decode("utf-8", "replace")
     gaps = sorted(int(g) / 1000 for g in re.findall(r"PROBE17 frame gap=(\d+)", text))
+    own = [int(v) / 1000 for v in re.findall(r"PROBE17 frame gap=\d+ ui_us=(\d+)", text)]
     pictures = [dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", line)) for line in re.findall(r"PROBE17 picture (.*)", text)]
     lit = [int(v) / 1000 for v in re.findall(r"PROBE17 lit us=(\d+)", text)]
     marks = [int(v) / 1000 for v in re.findall(r"PROBE17 marks us=(\d+)", text)]
@@ -125,7 +130,7 @@ def row(app, label, work):
         print(f"{label}: no frames", flush=True)
         return
     print(f"{label}: frames {len(gaps)} median {statistics.median(gaps):.1f} p95 {gaps[int(0.95 * (len(gaps) - 1))]:.1f} longest "
-          f"{gaps[-1]:.1f} over16.7 {sum(g > 16.7 for g in gaps)} | redraws {len(pictures)} | lit median "
+          f"{gaps[-1]:.1f} over16.7 {sum(g > 16.7 for g in gaps)} | app's own median {statistics.median(own) if own else 0:.1f} | redraws {len(pictures)} | lit median "
           f"{statistics.median(lit) if lit else 0:.2f} longest {max(lit, default=0):.2f} ms | marks made {len(marks)} longest "
           f"{max(marks, default=0):.1f} ms", flush=True)
     if pictures:
@@ -151,7 +156,36 @@ def pan(app, at):
     time.sleep(0.6)
 
 
-def arrangement(tag, extra, place, threads=False):
+def rest(app, at):
+    for i in range(90):
+        app.call("ui.move", x=at[0] + i % 3 + 1, y=at[1] + (i // 3) % 3)
+        time.sleep(1 / 30)
+
+
+def shade(app, tag, view):
+    """Sets one view to shaded with edges and checks that it alone is. The one under the pointer's place, else the first.
+    A projected view follows its parent's style, so any that followed is given the style it had."""
+    style = lambda v: app.run("drawing.view.inspect", view=v).get("settings", {}).get("visual_style", {}).get("value")
+    views = [o["object"] for o in app.run("drawing.scene", sheet="Sheet 1").get("objects", []) if o.get("kind") == "view"]
+    one = view[2] if view else next(iter(views), None)
+    if one is None:
+        print(f"{tag}: NO VIEW TO SHADE", flush=True)
+        return False
+    before = {v: style(v) for v in views}
+    app.run("drawing.view.edit", view=one, set={"visual_style": "shaded_with_edges"})
+    for v in views:
+        if v != one and before[v] and style(v) != before[v]:
+            app.run("drawing.view.edit", view=v, set={"visual_style": before[v]})
+    app.settle()
+    time.sleep(3)  # the view's picture comes after its lines
+    app.settle()
+    after = {v: style(v) for v in views}
+    took = after == {**before, one: "shaded_with_edges"}
+    print(f"{tag}: {len(views)} views, {'one shaded' if took else 'STYLES NOT AS ASKED'}: {list(after.values())}", flush=True)
+    return took
+
+
+def arrangement(tag, extra, place, threads=False, shaded=False):
     app = App(tag, extra)
     try:
         app.call("ui.resize", width=1280, height=720)
@@ -168,12 +202,18 @@ def arrangement(tag, extra, place, threads=False):
         print(f"== {tag}: pointer on {place} at {at}", flush=True)
         if at is None:
             return
+        if shaded and not shade(app, tag, view):
+            return
         app.call("ui.move", x=at[0], y=at[1])
         time.sleep(1)
         for turn in (1, 2):
+            if place == "paper" and not threads:
+                row(app, f"{tag} rest {turn}", lambda: rest(app, at))
             row(app, f"{tag} slow {turn}", lambda: wheel(app, at, 20, 1 / 6, 1))
             if threads:
                 break
+            if shaded:
+                continue
             row(app, f"{tag} fast {turn}", lambda: wheel(app, at, 60, 1 / 60, 1))
             row(app, f"{tag} pan {turn}", lambda: pan(app, at))
         app.call("ui.screenshot", path=str((out / f"{tag}.png").resolve()))
@@ -184,4 +224,5 @@ def arrangement(tag, extra, place, threads=False):
 arrangement("on-view", {}, "view")
 arrangement("on-paper", {}, "paper")
 arrangement("no-highlight", {"PROBE17_NO_LIT": "1"}, "view")
+arrangement("shaded", {}, "paper", shaded=True)
 arrangement("threads", {"PROBE17_THREADS": "1"}, "paper", threads=True)
