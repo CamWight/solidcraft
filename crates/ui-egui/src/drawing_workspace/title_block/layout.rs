@@ -1196,7 +1196,7 @@ impl Layout {
                 ui_kit::Container::tooltip(&heading, tr!("ui.drawing_title_layout.label_tip"));
                 let pencil = |painter: &egui::Painter, at: Rect, ink: Color32| {
                     let side = Tokens::get().space_14;
-                    ui_kit::paint_view_glyph(painter, Rect::from_center_size(at.center(), vec2(side, side)), "rename", ink);
+                    crate::app_bar::paint_view_glyph(painter, Rect::from_center_size(at.center(), vec2(side, side)), "rename", ink);
                 };
                 let pencil = ui_kit::text_tool(ui, tr!("ui.drawing_title_layout.label_tip"), &pencil, false);
                 crate::scenario::publish_target("drawing:title_layout:rename", pencil.rect);
