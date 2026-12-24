@@ -178,11 +178,6 @@ pub(super) struct SavedBreaks {
     text: String,
 }
 
-/// Whether a sheet of `drawing` has something [`set_aside`] moves.
-pub(super) fn any(drawing: &Drawing) -> bool {
-    drawing.sheets.iter().any(|sheet| !sheet.title_block_content.is_empty() || !sheet.title_block_breaks.is_empty())
-}
-
 /// Whether a sheet of `drawing` has a styled cell, or plain text that breaks inside Japanese and Chinese text:
 /// what [`set_aside`] moves.
 pub(super) fn any(drawing: &Drawing) -> bool {

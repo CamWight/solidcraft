@@ -552,11 +552,6 @@ fn marks_number(typed: &str) -> Option<f64> {
     parse_number(typed)
 }
 
-/// A limit typed for the automatic centre marks: a radius or an arc's degrees.
-fn marks_number(typed: &str) -> Option<f64> {
-    parse_number(typed)
-}
-
 /// Edit View's automatic centre mark rows (#32487): on or off, and while on, the kinds and limits,
 /// and whether they are the view's own or followed. Whether the fields read.
 fn marks_rows(ui: &mut egui::Ui, marks: &mut MarksEdit) -> bool {

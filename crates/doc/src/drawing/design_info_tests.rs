@@ -43,7 +43,7 @@ fn params() -> Vec<ParamField> {
 }
 
 fn values<'a>(d: &'a Drawing, component: Documented<'a>, parameters: Option<&'a [ParamField]>) -> Values<'a> {
-    Values { drawing: d, sheet: 0, component, model_units: Some("mm"), answers: None, parameters }
+    Values { drawing: d, sheet: 0, component, model_units: Some("mm"), file_name: None, answers: None, parameters }
 }
 
 /// A parameter field reads the parameter of the design the sheet documents, by name, in the
@@ -153,6 +153,7 @@ fn design_info_lists_each_field_with_what_it_reads_by_group() {
         metadata: &metadata,
         properties: Some(&free),
         name_split: None,
+        finish: None,
         material: Some("Steel"),
         mass: Some("2.4 kg"),
         sheet_metal: None,
