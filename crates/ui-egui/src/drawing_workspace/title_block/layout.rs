@@ -779,6 +779,13 @@ fn every(drawing: &Drawing, sheet: u64, block: &TitleBlock) -> Every {
     every
 }
 
+/// `add` with ids of its own: a field in it keeps the keyboard when a line comes or goes above it, as the one
+/// about the labels does while someone types.
+fn steady(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.scope_id().with(name);
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id), add);
+}
+
 impl Draft {
     /// What OK would do to the other sheets: as [`Draft::work_out_every`] kept it, else worked out now.
     fn every(&self, drawing: &Drawing) -> Rc<Every> {
@@ -821,8 +828,8 @@ impl Draft {
         self.long_line(ui);
         let (says, refused) = self.layout.line();
         ui_kit::status_line(ui, &says, if refused { ui_kit::StatusTone::Warning } else { ui_kit::StatusTone::Dim });
-        self.layout.cell_row(ui);
-        self.layout.sizes(ui);
+        steady(ui, "title_layout_cell", |ui| self.layout.cell_row(ui));
+        steady(ui, "title_layout_sizes_row", |ui| self.layout.sizes(ui));
         ui.separator();
         self.layout.cells_to_add(ui);
         self.lost_here(ui);

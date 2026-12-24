@@ -403,7 +403,16 @@ fn weigh(app: &SolveApp, tree: &mut Tree<'_>, drawing: &Drawing, at: usize, bloc
 /// What the block calls `cell`: its label as a sheet in `language` prints it, in display order, else its name.
 pub(super) fn called(language: &str, cell: &title_block::Cell) -> String {
     let printed = cell.label.as_ref().map(|label| solidcraft_engine::paper_words::resolve(language, &label.text));
-    printed.map_or_else(|| cell.name.clone(), |label| solidcraft_ui_text::bidi::visual(&label).into_owned())
+    printed.map_or_else(|| cell.name.clone(), |label| solidcraft_ui_text::bidi::visual(&short(&label)).into_owned())
+}
+
+/// `label` as far as a row or a line of the window has room for it. Its own box has all of it.
+fn short(label: &str) -> std::borrow::Cow<'_, str> {
+    const MOST: usize = 40;
+    match label.char_indices().nth(MOST) {
+        Some((end, _)) => format!("{}…", label[..end].trim_end()).into(),
+        None => label.into(),
+    }
 }
 
 /// `drawing` with `block` on its sheet `sheet`, typed text and all: the drawing as the layout has it.

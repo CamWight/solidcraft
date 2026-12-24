@@ -238,6 +238,52 @@ fn a_new_cell_takes_the_label_typed_for_it() {
     assert_eq!(label(&h, "finish"), "Finish");
 }
 
+/// The line that names a label too long in another language comes a moment after a change, above the row a label or
+/// a size is typed in: the box keeps the keyboard, and what is typed next goes in it.
+#[test]
+fn a_line_that_comes_above_a_box_leaves_it_the_keyboard() {
+    let mut h = opened();
+    let warned = |h: &mut Harness, name: &str| {
+        for _ in 0..600 {
+            h.frames(1);
+            if draft(h).layout.labels.done.too_long.iter().any(|(cell, _)| cell == name) {
+                h.frames(2);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("no label of {name} is too long: {:?}", draft(h).layout.labels.done.too_long);
+    };
+    click(&mut h, "drawing:title_layout:cell:finish");
+    click(&mut h, "drawing:title_layout:new_cell");
+    warned(&mut h, "finish");
+    h.step(&json!({"text": "Customer"})).unwrap();
+    key(&mut h, json!({"key": "Enter"}));
+    let own = now(&h).cells.iter().find(|cell| cell.name == "cell_1").map(|cell| called("en", cell));
+    assert_eq!(own.as_deref(), Some("Customer"));
+}
+
+/// A label far longer than the window's rows: the block has all of it, its box too, and the rows show its start and
+/// keep the window as wide as it was.
+#[test]
+fn a_very_long_label_leaves_the_windows_rows_as_they_are() {
+    let mut h = opened();
+    click(&mut h, "drawing:title_layout:cell:finish");
+    let place = |target: &str| rect_of(target).unwrap_or_else(|| panic!("no {target}"));
+    let was = place("drawing:title_layout:remove");
+    let long = "W".repeat(400);
+    click(&mut h, "drawing:title_layout:rename");
+    h.step(&json!({"text": long})).unwrap();
+    key(&mut h, json!({"key": "Enter"}));
+    h.frames(4);
+    let block = now(&h);
+    let cell = block.cells.iter().find(|cell| cell.name == "finish").unwrap();
+    assert_eq!(cell.label.as_ref().and_then(|label| label.text.typed_text()), Some(long.as_str()));
+    assert_eq!(called("en", cell), format!("{}…", "W".repeat(40)));
+    let (pencil, remove) = (place("drawing:title_layout:rename"), place("drawing:title_layout:remove"));
+    assert!(pencil.right() < remove.left() && (remove.right() - was.right()).abs() < 0.5, "{pencil:?}, {remove:?}, {was:?}");
+}
+
 /// Looking at the block in each language changes its picture and nothing else: the drawing is the same to the byte,
 /// with as many undo steps, and OK has nothing to save.
 #[test]
