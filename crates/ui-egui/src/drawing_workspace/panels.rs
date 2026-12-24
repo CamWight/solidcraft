@@ -2157,7 +2157,7 @@ fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u6
     if let Some(value) = replacement {
         change_sheet(app, sheet.id, "title_block", value);
     }
-    let edit = ui_kit::button(ui, tr!("ui.drawing_title_layout.edit_block"), Button::Enabled(sheet.title_block.is_some()));
+    let edit = ui_kit::button(ui, tr!("ui.drawing_title_layout.edit_block"), ui_kit::Button::Enabled(sheet.title_block.is_some()));
     crate::scenario::publish_target("drawing:title_block:edit_block", edit.rect);
     let edit = edit.on_disabled_hover_text(tr!("ui.drawing_title_layout.no_block"));
     if edit.clicked() {

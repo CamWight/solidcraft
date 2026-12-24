@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
+use cad_geom::det::DetMath;
 use cad_values::Vec2;
 use solidcraft_doc::bom::{Mass, Tree, Unmade};
 use solidcraft_doc::drawing::cell_content::Typed;
@@ -962,7 +963,7 @@ fn fitted(
     // The length is that of its rows end to end, which have one space for each run of them.
     let end_to_end = value.rows(fonts, cap_mm, cap_mm, ONE_ROW_MM, width, style)?;
     let (long, pitch) = (end_to_end.widths().iter().map(|(_, wide)| wide).sum::<f64>().max(EPS) / cap_mm, own.pitch(cap_mm) / cap_mm);
-    let filled = (width * pitch + ((width * pitch).powi(2) + 4.0 * pitch * long * width * value_box.size().y).sqrt()) / (2.0 * pitch * long);
+    let filled = (width * pitch + ((width * pitch).det_powi(2) + 4.0 * pitch * long * width * value_box.size().y).sqrt()) / (2.0 * pitch * long);
     let mut high = (filled * 1.25).min(least);
     let rows = loop {
         let low = (high / 2.0).max(FLOOR_CAP_MM.min(high));

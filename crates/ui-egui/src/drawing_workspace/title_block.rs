@@ -39,7 +39,7 @@ use solidcraft_engine::title_block_text::{self, CellText, Note, TooLong};
 use solidcraft_kernel::api::record::Vec2;
 use solidcraft_ui_text::Msg;
 
-use super::note_format::{self, Styled};
+use super::note_format::{self, Styled, put_caret};
 use crate::drawing_sheet_page::{Marks, OnScreen};
 use crate::{SolveApp, ui_kit};
 
@@ -315,14 +315,6 @@ fn printed(cell: &Cell, info: &[Info]) -> CellText {
 /// The text box of `cell`, by its id in `ui`.
 fn text_id(ui: &egui::Ui, cell: &Cell) -> egui::Id {
     ui.scope_id().with(("title_block_text", &cell.name))
-}
-
-/// The box's caret and selection put where `styled` has them, after a change the box didn't make itself.
-fn put_caret(ui: &egui::Ui, id: egui::Id, styled: &Styled) {
-    let at = |at: usize| egui::text::CCursor::new(at);
-    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(styled.selection.start), at(styled.selection.end))));
-    egui::TextEdit::store_state(ui.ctx(), id, state);
 }
 
 impl Cell {
@@ -1032,15 +1024,8 @@ fn text(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) -> Option<logo::
     let id = text_id(ui, cell);
     let id_of_box = id;
     let (over, done) = (cell.overridden(), cell.styled.steps());
-    let t = solidcraft_theme::Tokens::get();
     let floor = ui.clip_rect().bottom();
-    let frame = egui::Frame::new().stroke(egui::Stroke::new(1.0, t.border)).corner_radius(t.space_4).inner_margin(egui::Margin::same(4));
-    let picked = frame
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            super::format_row::show(ui, &mut cell.styled, cell.text, &items, floor)
-        })
-        .inner;
+    let picked = ui_kit::tool_row_frame(ui, |ui| super::format_row::show(ui, &mut cell.styled, cell.text, &items, floor));
     // A click on a tool goes on with the text, as in the note's editor: the next letters are typed in it.
     if cell.styled.steps() != done && ui.input(|input| input.pointer.any_click()) {
         draft.focus = true;

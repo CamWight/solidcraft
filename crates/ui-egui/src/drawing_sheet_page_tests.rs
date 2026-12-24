@@ -2038,7 +2038,7 @@ fn typed_over(h: &Harness, name: &str) -> (Option<String>, Option<solidcraft_eng
 fn a_click_on_the_title_block_opens_its_window_on_the_cell() {
     use crate::drawing_workspace::title_block::{is_open, picked};
     let (mut h, _) = plate_sheet();
-    let names = ["title", "scale", "document_type", "document_status", "language", "revision", "department", "legal_owner"];
+    let names = ["title", "scale", "document_type", "reference", "language", "units", "material", "legal_owner"];
     for name in names {
         let at = title_cell_on_screen(&h, Some(name));
         h.step(&json!({"move": at})).unwrap();
@@ -2265,7 +2265,7 @@ fn the_title_block_window_gives_a_cell_its_own_content_back() {
 fn an_undo_under_the_title_block_window_keeps_only_what_is_being_edited() {
     use crate::drawing_workspace::title_block::field;
     let (mut h, _) = plate_sheet();
-    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"department": " X "}})).unwrap();
+    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"document_type": " X "}})).unwrap();
     click_title_block(&mut h, Some("title"));
     type_in_title_cell(&mut h, "legal_owner", "ACME Tools");
     click_in_window(&mut h, "dialog:Apply");
@@ -2278,7 +2278,7 @@ fn an_undo_under_the_title_block_window_keeps_only_what_is_being_edited() {
     click_in_window(&mut h, "dialog:OK");
     assert_eq!(typed_over(&h, "legal_owner"), (None, None), "OK doesn't put back what the undo took back");
     assert_eq!(typed_over(&h, "title").0.as_deref(), Some("MOUNTING PLATE"));
-    assert_eq!(typed_over(&h, "department").0.as_deref(), Some(" X "), "a cell not edited isn't written again");
+    assert_eq!(typed_over(&h, "document_type").0.as_deref(), Some(" X "), "a cell not edited isn't written again");
 }
 
 /// Styles and links: all of a cell's text made bold and underlined, a value linked in from Design Info at
@@ -2403,7 +2403,7 @@ fn the_title_block_window_chooses_replaces_and_removes_a_logo() {
 #[test]
 fn a_logo_and_text_edited_together_are_one_step_and_outlive_an_undo() {
     let (mut h, _) = plate_sheet();
-    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"department": "R&D"}})).unwrap();
+    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"document_type": "R&D"}})).unwrap();
     h.step(&json!({"make_image": "logo.png"})).unwrap();
     click_title_block(&mut h, Some("title"));
     type_in_title_cell(&mut h, "title", "MOUNTING PLATE");
@@ -2438,7 +2438,7 @@ fn a_logo_chosen_and_removed_before_ok_is_no_step() {
 #[test]
 fn a_property_changed_for_the_whole_drawing_outlives_an_undo_under_the_window() {
     let (mut h, _) = plate_sheet();
-    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"department": "R&D"}})).unwrap();
+    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"document_type": "R&D"}})).unwrap();
     click_title_block(&mut h, Some("legal_owner"));
     type_in_title_cell(&mut h, "legal_owner", "ACME Tools");
     click_in_window(&mut h, "drawing:title_block:whole");
@@ -2447,7 +2447,7 @@ fn a_property_changed_for_the_whole_drawing_outlives_an_undo_under_the_window() 
     click_in_window(&mut h, "dialog:OK");
     let drawing = h.app.session.drawing("drawing.inspect").unwrap();
     assert_eq!(drawing.properties.text("organization"), Some("ACME Tools"));
-    assert_eq!((typed_over(&h, "department"), typed_over(&h, "legal_owner")), ((None, None), (None, None)));
+    assert_eq!((typed_over(&h, "document_type"), typed_over(&h, "legal_owner")), ((None, None), (None, None)));
 }
 
 /// Text typed over a cell whose own value is empty is typed over it all the same: the window offers the
@@ -2520,7 +2520,7 @@ fn the_title_block_windows_size_box_says_when_a_selection_has_several() {
 #[test]
 fn japanese_typed_in_the_title_block_window_breaks_by_its_script() {
     let (mut h, _) = plate_sheet();
-    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"department": "設計部"}})).unwrap();
+    h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"document_type": "設計部"}})).unwrap();
     // As a drawing saved before has it.
     let old = |d: &mut solidcraft_engine::doc::drawing::Drawing| {
         std::sync::Arc::make_mut(&mut d.sheets[0]).title_block_breaks.clear();
@@ -2532,7 +2532,7 @@ fn japanese_typed_in_the_title_block_window_breaks_by_its_script() {
     click_in_window(&mut h, "dialog:OK");
     let sheet = h.app.session.drawing("drawing.inspect").unwrap().sheets[0].clone();
     assert_eq!(sheet.title_block_breaks.iter().map(String::as_str).collect::<Vec<_>>(), ["title"]);
-    assert_eq!(sheet.title_block_overrides.get("department").and_then(|over| over.typed_text()), Some("設計部"));
+    assert_eq!(sheet.title_block_overrides.get("document_type").and_then(|over| over.typed_text()), Some("設計部"));
 }
 
 /// In every language the app has, on a small window: the text tools stand on one row, none over another,
@@ -2752,7 +2752,7 @@ fn shift_tab_goes_back_through_the_title_blocks_cells() {
 fn the_title_block_windows_fit_is_of_what_prints() {
     use crate::drawing_workspace::title_block::fit;
     let (mut h, _) = plate_sheet();
-    for name in ["revision", "language", "sheet"] {
+    for name in ["units", "language", "sheet"] {
         click_open_block(&mut h, name);
         let label = title_cell_label(&h, name);
         assert_eq!(fit(&h.app, &label), [], "{name}, untouched");
@@ -2786,19 +2786,19 @@ fn the_last_choice_for_a_property_is_the_one_saved() {
 #[test]
 fn the_title_block_window_names_where_each_cell_comes_from() {
     use crate::drawing_workspace::title_block;
-    use solidcraft_engine::geom::title_block::{CellKind, default_block};
+    use solidcraft_engine::geom::title_block::{CellKind, TitleBlock, default_block, iso_7200_block};
     // The messages are read by their checked ids, so the catalogs must be installed, as the app does.
     crate::i18n::install();
-    let block = default_block();
-    let from = |name: &str| {
+    let of = |block: TitleBlock, name: &str| {
         let cell = block.cells.iter().find(|cell| cell.name == name).unwrap();
         let CellKind::Text(text) = &cell.kind else { panic!("{name} is a text cell") };
         title_block::sources(&text.content).into_iter().map(solidcraft_ui_text::tr).collect::<Vec<_>>()
     };
+    let from = |name: &str| of(default_block(), name);
     assert_eq!(from("title"), ["Follows the model"]);
     assert_eq!(from("mass"), ["Follows the model"]);
     assert_eq!(from("created_by"), ["Follows the newest row of the revision table"]);
-    assert_eq!(from("identification_number"), ["Follows the drawing's properties"]);
+    assert_eq!(of(iso_7200_block(), "identification_number"), ["Follows the drawing's properties"]);
     assert_eq!(from("legal_owner"), ["Follows the drawing's properties"]);
     assert_eq!(from("language"), ["Follows the drawing"]);
     assert_eq!(from("sheet"), ["Follows the sheet"], "its two sheet fields name the sheet once");
@@ -12573,7 +12573,7 @@ fn the_dimension_windows_text_position_runs_the_edit() {
     h.step(&json!({"click": {"handle": "dialog:Text position"}})).unwrap();
     h.frames(3);
     assert!(crate::scenario::handle_at("dialog:Text position:Where dragged").is_some(), "a dragged text shows as dragged");
-    h.step(&json!({"click": {"handle": "dialog:Text position:Centred"}})).unwrap();
+    h.step(&json!({"click": {"handle": "dialog:Text position:Centered"}})).unwrap();
     h.frames(3);
     h.step(&json!({"click": {"handle": "dialog:OK"}})).unwrap();
     h.frames(3);

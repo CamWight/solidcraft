@@ -864,7 +864,7 @@ impl Draft {
         let height = ui.spacing().interact_size.y.max(2.0 * ui.text_style_height(&egui::TextStyle::Body));
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let fits = self.layout.labels.done.too_long.is_empty();
-            let fit = ui_kit::button(ui, tr!("ui.drawing_title_layout.fit_languages"), Button::Enabled(!fits));
+            let fit = ui_kit::button(ui, tr!("ui.drawing_title_layout.fit_languages"), ui_kit::Button::Enabled(!fits));
             crate::scenario::publish_target("drawing:title_layout:fit_languages", fit.rect);
             if fit.clicked() {
                 self.layout.fit_languages();
@@ -1283,7 +1283,7 @@ impl Layout {
                 (false, tr!("ui.drawing_title_layout.extend_down"), tr!("ui.drawing_title_layout.extend_down_tip")),
             ] {
                 let tried = title_block_layout::cover(&self.now, &self.locked, &name, up);
-                let button = ui_kit::button(ui, word, Button::Enabled(tried.is_ok()));
+                let button = ui_kit::button(ui, word, ui_kit::Button::Enabled(tried.is_ok()));
                 match tried {
                     Ok(block) => {
                         if button.on_hover_text(tip).clicked() {
@@ -1298,7 +1298,7 @@ impl Layout {
             }
             for (up, word) in [(true, tr!("ui.drawing_title_layout.row_up")), (false, tr!("ui.drawing_title_layout.row_down"))] {
                 let moved = title_block_layout::move_row(&self.now, &self.locked, &name, up);
-                let button = ui_kit::button(ui, word, Button::Enabled(moved.is_some()));
+                let button = ui_kit::button(ui, word, ui_kit::Button::Enabled(moved.is_some()));
                 if let Some(block) = moved.filter(|_| button.clicked()) {
                     self.take(block, None);
                 }

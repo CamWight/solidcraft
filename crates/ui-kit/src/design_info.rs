@@ -126,7 +126,7 @@ impl<'a> DesignInfo<'a> {
         if !state.open {
             // Closing is at once; only opening eases.
             ui.ctx().animate_bool_with_time(id.with("open"), false, 0.0);
-            let label = solidcraft_ui_text::tr_by_id("design_info.button");
+            let label = solidcraft_ui_text::tr_by_id("ui.design_info.button");
             button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
             if !self.icon {
                 let radius = crate::CommandSearch::field_radius(0.0, false);
@@ -143,7 +143,7 @@ impl<'a> DesignInfo<'a> {
                     ui.visuals().text_color(),
                 );
             }
-            if button.backing_on_hover_text(solidcraft_ui_text::tr_by_id("design_info.hover")).clicked() {
+            if button.backing_on_hover_text(solidcraft_ui_text::tr_by_id("ui.design_info.hover")).clicked() {
                 state = State { open: true, focus: true, ..State::default() };
                 egui::Popup::open_id(ui.ctx(), popup_id);
             }
@@ -186,7 +186,7 @@ impl<'a> DesignInfo<'a> {
             .show(ui.ctx(), |ui| {
                 ui.set_width(field.width());
                 ui.set_max_width(field.width());
-                let search = crate::search_field(ui, query_id, &mut state.query, solidcraft_ui_text::tr_by_id("design_info.search"));
+                let search = crate::search_field(ui, query_id, &mut state.query, solidcraft_ui_text::tr_by_id("ui.design_info.search"));
                 if state.focus {
                     search.request_focus();
                     state.focus = false;
@@ -236,7 +236,7 @@ impl<'a> DesignInfo<'a> {
                             ui.set_min_width(inner_width);
                             ui.set_max_width(inner_width);
                             let count = solidcraft_ui_text::format(
-                                "design_info.count",
+                                "ui.design_info.count",
                                 &[("shown", shown_count.to_string().as_str()), ("total", items.len().to_string().as_str())],
                             );
                             ui.label(egui::RichText::new(count).small().weak());

@@ -730,7 +730,8 @@ Source catalogues and pending files remain untouched, so new kit labels work bef
 All surfaces, ink and sizing come from existing theme tokens. The existing plain shield and
 stop icons stand in for shield-check and power, which are absent from the icon set.
 `path_chip` supplies a clipped mono path and adjacent action, `empty_box` the dashed empty
-state, and `list_frame` the border for virtualised library rows. Report viewports publish
+state, `list_frame` the border for virtualised library rows, and `tool_row_frame` the one around a
+row of small tools (`border`, `space_4`). Report viewports publish
 `dialog:list:KEY`, `dialog:list:KEY:viewport` and `dialog:list:KEY:content_width` alongside
 the table's `dialog:table:…` targets. These components use the table, typography, colour
 and spacing tokens; report actions remain immediate.

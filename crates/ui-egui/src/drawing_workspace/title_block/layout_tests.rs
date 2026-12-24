@@ -75,8 +75,8 @@ fn a_dragged_line_resizes_its_cells_and_ok_saves_it_in_one_step() {
         |block: &TitleBlock| block.cells.iter().filter(|cell| !["finish", "material"].contains(&cell.name.as_str())).cloned().collect::<Vec<_>>();
     assert_eq!(others(&after), others(&before));
     assert_eq!((saved(&h), h.app.session.undo.len()), (before.clone(), steps), "nothing is sent by a drag");
-    key(&mut h, json!({"key": "Enter"}));
-    assert!(!is_open(&h.app));
+    click(&mut h, "dialog:OK");
+    assert!(!is_open(&h.app), "{:?}", draft(&h).error);
     assert_eq!((saved(&h), h.app.session.undo.len()), (after, steps + 1));
     h.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(saved(&h), before);
@@ -120,13 +120,18 @@ fn esc_ends_the_drag_and_not_the_window() {
     let before = now(&h);
     let line = on_screen("finish").left_center();
     let layout = |h: &mut Harness| h.app.drawing_workspace.title_block.as_mut().map(|draft| draft.layout.drag.is_some());
-    h.step(&json!({"press": [line.x, line.y]})).unwrap();
-    h.step(&json!({"move": [line.x - 30.0, line.y]})).unwrap();
+    let button =
+        |pos: Pos2, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let to = line - vec2(30.0, 0.0);
+    h.frame_with(vec![egui::Event::PointerMoved(line), button(line, true)]);
+    for step in 1..=6 {
+        h.frame_with(vec![egui::Event::PointerMoved(line.lerp(to, step as f32 / 6.0))]);
+    }
     h.frames(2);
     assert_eq!(layout(&mut h), Some(true));
     key(&mut h, json!({"key": "Escape"}));
     assert_eq!((layout(&mut h), now(&h)), (Some(false), before.clone()));
-    h.step(&json!({"release": [line.x - 30.0, line.y]})).unwrap();
+    h.frame_with(vec![button(to, false)]);
     h.frames(2);
     assert_eq!(now(&h), before);
     key(&mut h, json!({"key": "Escape"}));

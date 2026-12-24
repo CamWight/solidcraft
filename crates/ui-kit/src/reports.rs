@@ -43,6 +43,17 @@ pub fn list_frame<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> 
     list_frame_filled(ui, key, egui::Color32::TRANSPARENT, 0.0, add)
 }
 
+/// Border around a row of small tools over what they act on, as wide as its column. Tokens: border, space_4.
+pub fn tool_row_frame<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let t = Tokens::get();
+    let frame = egui::Frame::NONE.stroke(t.container_border(t.border)).corner_radius(t.space_4).inner_margin(t.space_4);
+    crate::Container::show_backing(ui, frame, |ui| {
+        ui.set_min_width(ui.available_width().max(0.0));
+        add(ui)
+    })
+    .inner
+}
+
 pub(super) fn list_frame_filled<R>(ui: &mut Ui, key: &str, fill: egui::Color32, vertical: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let t = Tokens::get();
     let response = crate::Container::show_backing(
