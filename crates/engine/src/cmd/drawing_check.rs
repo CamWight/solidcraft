@@ -143,6 +143,7 @@ fn on_sheet(d: &Drawing, sheet: u64, shown: SheetScene) -> Result<Vec<Finding>> 
             ObjectKind::PlacedSymbol => CheckedKind::Symbol,
             ObjectKind::FeatureFrame if !invalid.contains(&failure.object) => CheckedKind::FeatureFrame,
             ObjectKind::DatumFeature => CheckedKind::DatumFeature,
+            ObjectKind::ViewLabel => CheckedKind::ViewLabel,
             _ => return None,
         };
         Some(finding(FindingKind::Failed, sheet, object(kind, failure.object), failure.reason))
@@ -256,6 +257,15 @@ pub(super) fn outside_sheet(d: &Drawing, sheet: u64, shown: &SheetScene, cmd: &s
         {
             out.push(off_paper(kind, placed.object));
         }
+    }
+    // A click finds a cutting line's letters by the line, so they are no objects of their own.
+    for cut in shown.cuts.iter().filter(|cut| cut.letters_mm().into_iter().any(off)) {
+        out.push(finding(
+            FindingKind::OutsideSheet,
+            sheet,
+            object(CheckedKind::View, cut.view),
+            "a letter of its cutting line lies off the paper".into(),
+        ));
     }
     // Automatic marks are not selectable objects. Check their accepted scene groups directly,
     // naming their owning view once even if several marks cross the paper edge.
