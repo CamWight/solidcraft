@@ -25,7 +25,7 @@ use super::by_id::Record;
 use super::{Drawing, SheetComponent, require};
 use crate::assembly::BomType;
 use crate::bom::{self, Bom, Group, Mass, Quantity, Request, View};
-use crate::display_units::{NumberFormat, format_number, length_number_in, unit_scale};
+use crate::display_units::{NumberFormat, format_length, format_number};
 use crate::{DocError, Result, ids};
 
 /// The most tables a drawing may have.
@@ -195,16 +195,13 @@ impl PartsList {
     /// values formatted. A length is shown in `units`. A value the row doesn't have is left out, so the
     /// cell shows [`solidcraft_geom::cell::MISSING`]: a mass not weighed or not known, or a quantity that doesn't add up.
     pub fn rows(&self, list: &Bom, units: &str) -> Vec<table::Row> {
-        self.rows_with(list, units, NumberFormat::default(), &[])
+        self.rows_with(list, units, &[])
     }
 
     /// [`PartsList::rows`], then, when the list shows press-in hardware, a row for each of
     /// `hardware` (what [`bom::Tree::press_in_hardware`] counts in the parts listed): a purchased
-    /// part named by its kind and thread, with the catalogue part id as its part number. A mass and a length
-    /// are written in the drawing's `number` format, but keep their trailing zeros: the decimals the list
-    /// asks for always show.
-    pub fn rows_with(&self, list: &Bom, units: &str, number: NumberFormat, hardware: &[bom::HardwareCount]) -> Vec<table::Row> {
-        let number = NumberFormat { trailing_zeros: true, ..number };
+    /// part named by its kind and thread, with the catalogue part id as its part number.
+    pub fn rows_with(&self, list: &Bom, units: &str, hardware: &[bom::HardwareCount]) -> Vec<table::Row> {
         let row = |(item, row): (Vec<u32>, &bom::Row)| {
             // Free properties first, so that none takes the place of a value below.
             let mut fields = row.properties.clone();
@@ -230,10 +227,10 @@ impl PartsList {
             let quantity = match row.each_quantity.unwrap_or(row.quantity) {
                 Quantity::Count => Some(row.each.to_string()),
                 Quantity::Pieces(n) => Some(n.to_string()),
-                Quantity::Length(mm) => Some(format!("{} {}", length_number_in(mm, units, 2, number), unit_scale(units).1)),
+                Quantity::Length(mm) => Some(format_length(mm, units, 2)),
                 Quantity::Unknown(_) => None,
             };
-            let values = [("quantity", quantity), ("mass", self.mass.text(row.mass, number))];
+            let values = [("quantity", quantity), ("mass", self.mass.text(row.mass))];
             fields.extend(values.into_iter().filter_map(|(key, value)| Some((key.to_string(), value?))));
             let kind = if row.assembly { table::RowKind::Assembly } else { table::RowKind::Part };
             table::Row { key: row.key.text(), kind, purchased: row.bom_type == BomType::Purchased, fields }
@@ -280,15 +277,15 @@ fn hardware_row(h: &bom::HardwareCount) -> table::Row {
 }
 
 impl MassFormat {
-    /// A mass as this format shows it, written in `number`, without its unit: a new list's heading says that.
-    fn text(self, mass: Mass, number: NumberFormat) -> Option<String> {
+    /// A mass as this format shows it, without its unit: a new list's heading says that.
+    fn text(self, mass: Mass) -> Option<String> {
         let Mass::Grams(grams) = mass else { return None };
         let in_grams = match self.unit {
             MassUnit::G => 1.0,
             MassUnit::Kg => 1000.0,
             MassUnit::Lb => 453.592_37,
         };
-        format_number(grams / in_grams, self.decimals, &number).ok().map(|shown| shown.text)
+        format_number(grams / in_grams, self.decimals, &NumberFormat::default()).ok().map(|shown| shown.text)
     }
 }
 
