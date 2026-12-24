@@ -218,6 +218,7 @@ fn add_list(d: &mut Drawing, sheet: u64, id: u64) {
         fold: false,
         purchased_contents: false,
         mass: MassFormat::default(),
+        mass_unit_in_heading: false,
         hardware: false,
     };
     let kind = Kind::PartsList(list);

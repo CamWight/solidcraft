@@ -23,13 +23,13 @@ use std::collections::HashMap;
 use cad_values::Vec2;
 use solidcraft_doc::bom::{self, Tree};
 use solidcraft_doc::drawing::balloon::balloons_by_row;
-use solidcraft_doc::drawing::table::{Corner, Kind, Place, SheetTable};
+use solidcraft_doc::drawing::table::{Corner, Kind, Place, SheetTable, shows_mass};
 use solidcraft_doc::drawing::{Drawing, Sheet};
 use solidcraft_geom::Aabb2;
-use solidcraft_geom::cell::{HAlign, Part};
+use solidcraft_geom::cell::HAlign;
 use solidcraft_geom::paper::text::Font;
 use solidcraft_geom::paper::{Group, Item, ObjectKind};
-use solidcraft_geom::table::{BALLOONED, Heading, Row, Table, TableLayout};
+use solidcraft_geom::table::{BALLOONED, Heading, Row, TableLayout};
 use solidcraft_sketch::{Outcome, PaperFonts, PaperLines, TextStyle};
 
 use crate::Session;
@@ -95,7 +95,7 @@ pub(crate) fn drawing_space(sheet: &Sheet) -> Aabb2 {
 /// `record` of `d` placed in drawing space `space`, its words measured in `lettering`.
 pub(crate) fn place(s: &Session, d: &Drawing, record: &SheetTable, space: Aabb2, lettering: &PaperFonts) -> std::result::Result<Placed, Unplaced> {
     let rows = rows_of(s, d, record).map_err(Unplaced::Failed)?;
-    let table = &record.table;
+    let table = record.drawn();
     let words = Words::default();
     let measure = |text: &str, cap_mm: f64| words.width(lettering, text, cap_mm);
     let sized = table.layout(&rows, Vec2::ZERO, &measure).map_err(|e| Unplaced::Failed(e.to_string()))?;
@@ -183,7 +183,7 @@ fn widest(lines: &PaperLines) -> f64 {
     lines.lines.iter().map(|(_, width)| *width).fold(0.0, f64::max)
 }
 
-/// The point [`Table::layout`] takes for a table of `size` placed at `place`: the right end of its
+/// The point [`solidcraft_geom::table::Table::layout`] takes for a table of `size` placed at `place`: the right end of its
 /// heading's outer edge.
 fn corner_of(place: Place, heading: Heading, size: Vec2, space: Aabb2) -> Vec2 {
     // The outline's top left, whichever way it is named.
@@ -227,11 +227,6 @@ fn rows_of(s: &Session, d: &Drawing, record: &SheetTable) -> std::result::Result
         row.fields.insert(BALLOONED.to_string(), count.to_string());
     }
     Ok(rows)
-}
-
-/// Whether a column shows a row's mass, which is what makes a list weigh its parts.
-fn shows_mass(table: &Table) -> bool {
-    table.columns.iter().flat_map(|column| &column.content.0).any(|part| matches!(part, Part::Field { key, .. } if key == "mass"))
 }
 
 #[cfg(test)]

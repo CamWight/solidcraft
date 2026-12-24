@@ -8883,6 +8883,46 @@ fn parts_list_panel_applies_its_fields_in_one_step() {
     assert_eq!(table_of(&h, id), before, "the panel shows the list as the undo left it");
 }
 
+/// The card's Mass rows choose the unit and the decimals, which go in with the other fields in one Apply, one undo step.
+/// An undo is what the card then shows, and a list with no column that shows a mass has no Mass rows.
+#[test]
+fn parts_list_panel_chooses_the_mass_unit_and_decimals_with_the_other_fields() {
+    use solidcraft_engine::doc::drawing::table::{Kind, MassFormat, MassUnit};
+
+    let mass = |h: &Harness, id| match table_of(h, id).kind {
+        Kind::PartsList(list) => (list.mass, list.mass_unit_in_heading),
+        Kind::Revision => panic!("a parts list"),
+    };
+    let mut h = assembly_sheet();
+    let id = list_with_panel(&mut h);
+    let before = mass(&h, id);
+    assert_eq!(before, (MassFormat { unit: MassUnit::Kg, decimals: 2 }, true), "a new list names its unit");
+    retype(&mut h, "drawing:parts_list:row_height", "9");
+    h.step(&json!({"click": {"handle": "drawing:parts_list:mass_unit:lb"}})).unwrap();
+    h.step(&json!({"click": {"handle": "drawing:parts_list:mass_decimals"}})).unwrap();
+    h.frames(2);
+    h.step(&json!({"widget": "3"})).unwrap();
+    h.frames(2);
+    assert_eq!(mass(&h, id), before, "nothing changes before Apply");
+    let steps = h.app.session.undo.len();
+    h.step(&json!({"widget": "Apply"})).unwrap();
+    h.frames(3);
+    assert_eq!(mass(&h, id), (MassFormat { unit: MassUnit::Lb, decimals: 3 }, true));
+    assert_eq!((table_of(&h, id).table.row_height_mm, h.app.session.undo.len()), (9.0, steps + 1), "all in one step");
+
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(3);
+    h.step(&json!({"widget": "Apply"})).unwrap();
+    h.frames(3);
+    assert_eq!(mass(&h, id), before, "the card shows the list as the undo left it");
+
+    let columns: Vec<_> = table_of(&h, id).table.columns.into_iter().filter(|column| column.name != "mass").collect();
+    h.app.run("drawing.table.edit", json!({"table": solidcraft_engine::doc::ids::encode(id), "set": {"columns": columns}})).unwrap();
+    h.frames(4);
+    assert!(crate::scenario::handle_at("drawing:parts_list:row_height").is_some(), "the card is open");
+    assert!(crate::scenario::handle_at("drawing:parts_list:mass_unit:lb").is_none(), "with no Mass rows");
+}
+
 /// An undo that takes the list away forgets the fields typed for it: a redo brings the list back
 /// as saved, and Apply then changes nothing.
 #[test]

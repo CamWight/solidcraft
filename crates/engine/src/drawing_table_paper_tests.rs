@@ -1,6 +1,6 @@
 use solidcraft_doc::drawing::SheetComponent;
 use solidcraft_doc::drawing::table::PartsList;
-use solidcraft_geom::cell::Content;
+use solidcraft_geom::cell::{Content, Part};
 use solidcraft_geom::table::Heading;
 
 use super::*;
@@ -40,6 +40,7 @@ fn only_a_mass_column_weighs_a_list() {
         fold: false,
         purchased_contents: false,
         mass: Default::default(),
+        mass_unit_in_heading: false,
         hardware: false,
     };
     let mut table = Kind::PartsList(list).default_table();

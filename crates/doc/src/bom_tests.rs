@@ -978,6 +978,7 @@ fn a_parts_list_gives_a_typed_quantity_in_one_of_the_row_above() {
             fold: false,
             purchased_contents: false,
             mass: Default::default(),
+            mass_unit_in_heading: false,
             hardware: false,
         };
         parts.rows(&list, "mm").into_iter().map(|r| (r.fields["name"].clone(), r.fields.get("quantity").cloned())).collect()

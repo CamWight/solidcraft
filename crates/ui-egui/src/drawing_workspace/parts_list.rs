@@ -7,7 +7,7 @@ use solidcraft_engine::{
     doc::{
         drawing::{
             Sheet,
-            table::{Corner, Kind, Place},
+            table::{Corner, Kind, MassFormat, MassUnit, Place, shows_mass},
         },
         ids,
     },
@@ -23,7 +23,7 @@ use solidcraft_theme::Tokens;
 use super::{Tool, close_panel};
 use crate::{
     SolveApp,
-    drawing_parts_list_tool_panel::{self, ColumnFields, ListFields},
+    drawing_parts_list_tool_panel::{self, ColumnFields, ListFields, MassFields},
     drawing_sheet_page::OnScreen,
     ui_kit,
 };
@@ -34,6 +34,11 @@ pub(super) struct Draft {
     /// The list as saved when the fields were filled: a change made elsewhere, such as an undo,
     /// fills them again.
     saved: Table,
+    /// How the saved list shows a mass: like `saved`, a change made elsewhere fills the fields again.
+    saved_mass: MassFormat,
+    /// The mass unit's place in [`MassUnit::ALL`].
+    mass_unit: usize,
+    mass_decimals: usize,
     /// 0: the heading at the top; 1: at the bottom.
     heading: usize,
     row_height: String,
@@ -50,12 +55,15 @@ struct ColumnDraft {
 }
 
 impl Draft {
-    fn of(table: u64, saved: &Table) -> Self {
+    fn of(table: u64, saved: &Table, mass: MassFormat) -> Self {
         let columns =
             saved.columns.iter().map(|c| ColumnDraft { shown: c.printed, width: c.width_mm.map_or_else(String::new, |w| w.to_string()) }).collect();
         Draft {
             table,
             saved: saved.clone(),
+            saved_mass: mass,
+            mass_unit: MassUnit::ALL.iter().position(|unit| *unit == mass.unit).unwrap_or_default(),
+            mass_decimals: usize::from(mass.decimals),
             heading: usize::from(saved.heading == Heading::Bottom),
             row_height: saved.row_height_mm.to_string(),
             columns,
@@ -77,6 +85,14 @@ impl Draft {
         Ok(table)
     }
 
+    /// How the fields show a mass.
+    fn mass(&self) -> MassFormat {
+        MassFormat {
+            unit: MassUnit::ALL.get(self.mass_unit).copied().unwrap_or(self.saved_mass.unit),
+            decimals: u8::try_from(self.mass_decimals).unwrap_or(self.saved_mass.decimals),
+        }
+    }
+
     /// What is typed, to tell a change: a few short strings, so a copy each frame costs little.
     fn typed(&self) -> (usize, String, Vec<ColumnDraft>) {
         (self.heading, self.row_height.clone(), self.columns.clone())
@@ -93,6 +109,9 @@ impl Draft {
         }
         if table.columns != self.saved.columns {
             set.insert("columns".into(), json!(table.columns));
+        }
+        if self.mass() != self.saved_mass {
+            set.insert("list".into(), json!({"mass": self.mass()}));
         }
         set
     }
@@ -116,9 +135,9 @@ pub(super) fn card(app: &mut SolveApp, ctx: &egui::Context, selected: Option<u64
         let drawing = app.session.drawing("drawing.inspect").ok()?;
         let table = drawing.tables.by_id(id)?;
         let Kind::PartsList(list) = &table.kind else { return None };
-        Some((id, table.table.clone(), list.hardware))
+        Some((id, table.table.clone(), list.mass, list.hardware))
     });
-    let Some((id, saved, hardware)) = saved else {
+    let Some((id, saved, mass, hardware)) = saved else {
         // Placing, or an undo took the list away: nothing to edit, and the fields typed for it are
         // forgotten, so a redo that brings it back shows it as saved.
         app.drawing_workspace.parts_list = None;
@@ -128,7 +147,8 @@ pub(super) fn card(app: &mut SolveApp, ctx: &egui::Context, selected: Option<u64
         }
         return;
     };
-    let mut draft = app.drawing_workspace.parts_list.take().filter(|d| d.table == id && d.saved == saved).unwrap_or_else(|| Draft::of(id, &saved));
+    let unchanged = |d: &Draft| d.table == id && d.saved == saved && d.saved_mass == mass;
+    let mut draft = app.drawing_workspace.parts_list.take().filter(unchanged).unwrap_or_else(|| Draft::of(id, &saved, mass));
     let typed = draft.typed();
     let model = app.session.doc.name.clone();
     // The box changes the list at once, as it did before the card had fields (PR 20112): its own
@@ -147,6 +167,7 @@ pub(super) fn card(app: &mut SolveApp, ctx: &egui::Context, selected: Option<u64
         heading: &mut draft.heading,
         row_height: &mut draft.row_height,
         columns,
+        mass: shows_mass(&saved).then_some(MassFields { unit: &mut draft.mass_unit, decimals: &mut draft.mass_decimals }),
         hardware: &mut ticked,
         renumber: &mut renumber,
         refused: draft.checked.as_ref().err().map(String::as_str),

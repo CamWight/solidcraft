@@ -13,6 +13,8 @@
 //! [`Table::validate`]; its place is on paper ([`is_paper_coordinate`]); at most [`MAX_TABLES`],
 //! listed by id.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use solidcraft_geom::cell::{Content, Format, HAlign, Part, Source};
 use solidcraft_geom::drawing_view::is_paper_coordinate;
@@ -29,7 +31,9 @@ use crate::{DocError, Result, ids};
 /// The most tables a drawing may have.
 pub const MAX_TABLES: usize = 1_000;
 /// The most decimals a mass may show.
-const MAX_MASS_DECIMALS: u8 = 6;
+pub const MAX_MASS_DECIMALS: u8 = 6;
+/// The field a row keeps its mass in, and the heading its column starts with.
+const MASS: (&str, &str) = ("mass", "MASS");
 
 /// A table on a sheet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -43,6 +47,31 @@ pub struct SheetTable {
     pub kind: Kind,
     pub table: Table,
     pub place: Place,
+}
+
+impl SheetTable {
+    /// Its definition as the sheet draws it: as saved, but for a parts list that names its mass unit, whose
+    /// MASS heading reads `MASS (kg)`. It is worked out here and never saved, so it always says the unit the
+    /// cells are in. Only the heading the column started with changes: one the user typed stays.
+    pub fn drawn(&self) -> Cow<'_, Table> {
+        let Kind::PartsList(PartsList { mass, mass_unit_in_heading: true, .. }) = &self.kind else { return Cow::Borrowed(&self.table) };
+        let (field, heading) = MASS;
+        let starts_as_mass = |column: &Column| {
+            column.heading == heading && matches!(column.content.0.as_slice(), [Part::Field { source: Source::Row, key, .. }] if key == field)
+        };
+        let mut table = Cow::Borrowed(&self.table);
+        if self.table.columns.iter().any(starts_as_mass) {
+            for column in table.to_mut().columns.iter_mut().filter(|column| starts_as_mass(column)) {
+                column.heading = format!("{heading} ({})", mass.unit.symbol());
+            }
+        }
+        table
+    }
+}
+
+/// Whether a column of `table` shows a row's mass, which is what makes a parts list weigh its parts.
+pub fn shows_mass(table: &Table) -> bool {
+    table.columns.iter().flat_map(|column| &column.content.0).any(|part| matches!(part, Part::Field { key, .. } if key == MASS.0))
 }
 
 /// What a table lists.
@@ -71,6 +100,10 @@ pub struct PartsList {
     pub purchased_contents: bool,
     #[serde(default)]
     pub mass: MassFormat,
+    /// The MASS heading names the unit ([`SheetTable::drawn`]). A new list does; a drawing saved without it
+    /// keeps the heading it has, so what it prints doesn't change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mass_unit_in_heading: bool,
     /// One more row for each kind of press-in hardware (a self-clinching nut, stud or standoff) in
     /// the parts listed (#20112). A drawing saved without it lists none, as it always did.
     #[serde(default, rename = "press_in_hardware", skip_serializing_if = "std::ops::Not::not")]
@@ -105,6 +138,20 @@ pub enum MassUnit {
     G,
     Kg,
     Lb,
+}
+
+impl MassUnit {
+    /// Every unit, in the order a list of them reads.
+    pub const ALL: &'static [MassUnit] = &[MassUnit::G, MassUnit::Kg, MassUnit::Lb];
+
+    /// Its symbol, the same in every language.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            MassUnit::G => "g",
+            MassUnit::Kg => "kg",
+            MassUnit::Lb => "lb",
+        }
+    }
 }
 
 /// Where a table sits.
@@ -233,7 +280,7 @@ fn hardware_row(h: &bom::HardwareCount) -> table::Row {
 }
 
 impl MassFormat {
-    /// A mass as this format shows it, written in `number`, without its unit.
+    /// A mass as this format shows it, written in `number`, without its unit: a new list's heading says that.
     fn text(self, mass: Mass, number: NumberFormat) -> Option<String> {
         let Mass::Grams(grams) = mass else { return None };
         let in_grams = match self.unit {
@@ -257,7 +304,7 @@ impl Kind {
                 column("name", "NAME", HAlign::Left),
                 column("description", "DESCRIPTION", HAlign::Left),
                 column("material", "MATERIAL", HAlign::Left),
-                column("mass", "MASS", HAlign::Right),
+                column(MASS.0, MASS.1, HAlign::Right),
                 Column { printed: false, ..column(BALLOONED, "BALLOONED", HAlign::Centre) },
             ],
             // Set widths, 196 mm in all, so the table keeps its size as rows are added: room for a

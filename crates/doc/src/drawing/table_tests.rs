@@ -23,6 +23,7 @@ fn tabled() -> (Drawing, u64) {
         fold: false,
         purchased_contents: false,
         mass: MassFormat::default(),
+        mass_unit_in_heading: false,
         hardware: false,
     });
     let first = d.allocate_id(&mut id_source).unwrap();
@@ -42,6 +43,7 @@ fn parts_list(mass: MassFormat) -> PartsList {
         fold: false,
         purchased_contents: false,
         mass,
+        mass_unit_in_heading: false,
         hardware: false,
     }
 }
@@ -314,6 +316,51 @@ fn tables_save_and_read_back_by_id() {
     assert_eq!(no_tables.get("tables"), None, "a drawing with none saves as it did");
 }
 
+/// A list that names its mass unit draws it in the MASS heading, in the unit its cells are in, and saves the heading
+/// as it was. A heading the user typed stays, and so does one of another column that says MASS.
+#[test]
+fn a_list_that_names_its_mass_unit_draws_it_in_the_untouched_heading() {
+    let (d, first) = tabled();
+    let mut table = SheetTable::clone(d.tables.by_id(first).unwrap());
+    let headings = |table: &SheetTable| table.drawn().columns.iter().map(|c| c.heading.clone()).collect::<Vec<_>>();
+    let saved = table.table.columns.iter().map(|c| c.heading.clone()).collect::<Vec<_>>();
+    assert_eq!(headings(&table), saved, "a list saved without the flag draws what it saved");
+    let at = saved.iter().position(|heading| heading == "MASS").unwrap();
+    for (unit, heading) in [(MassUnit::G, "MASS (g)"), (MassUnit::Kg, "MASS (kg)"), (MassUnit::Lb, "MASS (lb)")] {
+        let Kind::PartsList(list) = &mut table.kind else { panic!("a parts list") };
+        (list.mass.unit, list.mass_unit_in_heading) = (unit, true);
+        let mut wanted = saved.clone();
+        wanted[at] = heading.to_string();
+        assert_eq!(headings(&table), wanted, "the mass column's heading alone");
+        assert_eq!(table.table.columns[at].heading, "MASS", "and nothing is saved");
+    }
+    table.table.columns[at].heading = "Weight".into();
+    assert_eq!(headings(&table)[at], "Weight", "a typed heading stays");
+    table.table.columns[at].heading = "MASS".into();
+    table.table.columns[at].content = table.table.columns[0].content.clone();
+    assert_eq!(headings(&table)[at], "MASS", "a column showing something else stays");
+    let revisions = d.tables.iter().find(|t| t.kind == Kind::Revision).unwrap();
+    assert_eq!(*revisions.drawn(), revisions.table);
+}
+
+/// A drawing saved before lists named their mass unit has no word of it: it reads with the flag off and saves as it
+/// was. A list with the flag on keeps it through a save.
+#[test]
+fn a_list_saved_without_a_mass_unit_heading_stays_without_one() {
+    let (mut d, first) = tabled();
+    let saved = d.to_json().unwrap();
+    assert!(!saved.contains("mass_unit_in_heading"), "{saved}");
+    let named = |d: &Drawing| matches!(d.tables.by_id(first).unwrap().kind, Kind::PartsList(list) if list.mass_unit_in_heading);
+    let back = Drawing::from_json(&saved).unwrap();
+    assert!(!named(&back));
+    assert_eq!(back.to_json().unwrap(), saved);
+    let at = d.tables.index_of(first).unwrap();
+    if let Kind::PartsList(list) = &mut Arc::make_mut(d.tables.get_mut(at).unwrap()).kind {
+        list.mass_unit_in_heading = true;
+    }
+    assert!(named(&Drawing::from_json(&d.to_json().unwrap()).unwrap()));
+}
+
 /// A parts list's request says what the list lists, unweighed; defaults are what the plan says.
 #[test]
 fn a_list_asks_for_its_view() {
@@ -324,6 +371,7 @@ fn a_list_asks_for_its_view() {
         fold: true,
         purchased_contents: true,
         mass: MassFormat::default(),
+        mass_unit_in_heading: false,
         hardware: false,
     };
     let request = list.request();

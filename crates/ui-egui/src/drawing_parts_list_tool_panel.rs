@@ -1,6 +1,7 @@
 //! The Parts List tool's card ([`drawing_tool_panel`]): the fields of a list through the shared form
 //! renderer. The drawing workspace's Parts List (`drawing_workspace::parts_list`) owns what is typed
 //! and what the buttons do; this module only presents it, as a tool source the UI guard checks.
+use solidcraft_engine::doc::drawing::table::{MAX_MASS_DECIMALS, MassUnit};
 use solidcraft_ui_intent::form::Quantity;
 
 use crate::{
@@ -21,6 +22,16 @@ const COMMAND: &str = "drawing.parts_list";
 /// The heading's segments, as tests and agents click them.
 const HEADING_TARGETS: [&str; 2] = ["drawing:parts_list:heading:top", "drawing:parts_list:heading:bottom"];
 
+/// The decimals a mass can show, each at its own number.
+const MASS_DECIMALS: [&str; MAX_MASS_DECIMALS as usize + 1] = ["0", "1", "2", "3", "4", "5", "6"];
+
+/// How a list shows a mass, as chosen.
+pub(crate) struct MassFields<'a> {
+    /// A place in [`MassUnit::ALL`].
+    pub(crate) unit: &'a mut usize,
+    pub(crate) decimals: &'a mut usize,
+}
+
 /// One column of a list, as typed: whether it prints, and its width.
 pub(crate) struct ColumnFields<'a> {
     /// The column's own name, which its field ids and test handles carry.
@@ -37,6 +48,8 @@ pub(crate) struct ListFields<'a> {
     pub(crate) heading: &'a mut usize,
     pub(crate) row_height: &'a mut String,
     pub(crate) columns: Vec<ColumnFields<'a>>,
+    /// None for a list with no column that shows a mass.
+    pub(crate) mass: Option<MassFields<'a>>,
     pub(crate) hardware: &'a mut bool,
     /// Set when Renumber is pressed: the caller numbers the list again.
     pub(crate) renumber: &'a mut bool,
@@ -59,7 +72,7 @@ pub(crate) fn placing(app: &mut SolveApp, ctx: &egui::Context, title: &str, hint
 /// The card for a placed list: `list`'s fields, then Cancel, Apply and OK (D08). The answer: the
 /// button pressed, if any.
 pub(crate) fn editing(app: &mut SolveApp, ctx: &egui::Context, title: &str, list: ListFields<'_>) -> Option<ui_kit::Action> {
-    let ListFields { model, heading, row_height, columns, hardware, renumber, refused } = list;
+    let ListFields { model, heading, row_height, columns, mass, hardware, renumber, refused } = list;
     let actions = ToolActions { secondary: Some(SecondaryAction::ApplyAndContinue("Apply")), ..ToolActions::confirm(refused.is_none()) };
     // Each column's field ids and test handles, by the column's own name.
     let names: Vec<[String; 4]> = columns
@@ -75,6 +88,9 @@ pub(crate) fn editing(app: &mut SolveApp, ctx: &egui::Context, title: &str, list
         })
         .collect();
     let sides = [tr!("ui.top"), tr!("ui.bottom")];
+    let units: Vec<&str> = MassUnit::ALL.iter().map(|unit| unit.symbol()).collect();
+    let unit_targets: Vec<String> = units.iter().map(|unit| format!("drawing:parts_list:mass_unit:{unit}")).collect();
+    let unit_targets: Vec<&str> = unit_targets.iter().map(String::as_str).collect();
     drawing_tool_panel::show(app, ctx, Card { key: CARD, command: COMMAND, title, actions }, |_, fields| {
         let mut rows = Vec::new();
         for (column, [shown, width, shown_at, width_at]) in columns.into_iter().zip(&names) {
@@ -90,8 +106,17 @@ pub(crate) fn editing(app: &mut SolveApp, ctx: &egui::Context, title: &str, list
                 .with_quantity(Quantity::Length)
                 .target("drawing:parts_list:row_height"),
             Field::section("columns", tr!("ui.drawing_panel.columns"), true, rows),
-            Field::toggle("press_in_hardware", tr!("ui.drawing_panel.press_in_hardware"), hardware).target("drawing:parts_list:press_in_hardware"),
         ];
+        if let Some(MassFields { unit, decimals }) = mass {
+            let shown = vec![
+                Field::segments("mass_unit", tr!("Unit"), unit, &units, &unit_targets),
+                Field::choice("mass_decimals", tr!("ui.drawing_panel.decimals"), decimals, &MASS_DECIMALS).target("drawing:parts_list:mass_decimals"),
+            ];
+            list.push(Field::section("mass", tr!("Mass"), true, shown));
+        }
+        list.push(
+            Field::toggle("press_in_hardware", tr!("ui.drawing_panel.press_in_hardware"), hardware).target("drawing:parts_list:press_in_hardware"),
+        );
         if let Some(why) = refused {
             list.push(Field::error_status("refused", why));
         }

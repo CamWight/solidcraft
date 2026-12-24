@@ -398,6 +398,39 @@ fn a_parts_lists_masses_follow_the_drawings_profile() {
     assert!(texts(&s).contains(&"1,29".to_string()) && !texts(&s).contains(&"1.29".to_string()), "{:?}", texts(&s));
 }
 
+/// A new parts list's MASS heading says the unit its masses are in, and follows the unit through the command, which
+/// keeps the flag. A heading typed over it stays, and a list from a drawing saved before prints MASS as it did.
+#[test]
+fn a_new_parts_lists_mass_heading_names_its_unit_and_a_saved_ones_stays() {
+    let mut s = assembly();
+    let sheet = sheet_of(&s);
+    let table = id_of(&run(&mut s, ADD, json!({"sheet": sheet, "kind": "parts_list"})));
+    let headings = |s: &Session| {
+        let d = s.drawing("test").unwrap().clone();
+        let lettering = PaperFonts::new(&d.font, &d.language, true);
+        let placed = place(s, &d, d.tables.by_id(table).unwrap(), drawing_space(&d.sheets[0]), &lettering).ok().unwrap();
+        assert!(placed.layout.heading.cells.iter().all(|cell| cell.warning.is_none()), "every heading fits its column");
+        placed.layout.heading.cells.iter().flat_map(|cell| &cell.lines).map(|line| line.text.clone()).collect::<Vec<_>>()
+    };
+    let last = |s: &Session| headings(s).last().cloned().unwrap();
+    assert_eq!(last(&s), "MASS (kg)");
+    for unit in ["lb", "g"] {
+        run(&mut s, EDIT, json!({"table": ids::encode(table), "set": {"list": {"mass": {"unit": unit, "decimals": 3}}}}));
+        assert_eq!(last(&s), format!("MASS ({unit})"));
+    }
+    put_table(&mut s, table, |record| record.table.columns.iter_mut().filter(|c| c.name == "mass").for_each(|c| c.heading = "Weight".into()));
+    assert_eq!(last(&s), "Weight", "a typed heading stays");
+    put_table(&mut s, table, |record| {
+        record.table.columns.iter_mut().filter(|c| c.name == "mass").for_each(|c| c.heading = "MASS".into());
+        if let Kind::PartsList(list) = &mut record.kind {
+            list.mass_unit_in_heading = false;
+        }
+    });
+    assert_eq!(last(&s), "MASS", "a list saved before keeps its heading");
+    run(&mut s, EDIT, json!({"table": ids::encode(table), "set": {"list": {"mass": {"unit": "lb", "decimals": 2}}}}));
+    assert_eq!(last(&s), "MASS", "also when its unit changes");
+}
+
 /// A table's words stand in its cells: each line on its baseline, its left, middle or right at the
 /// anchor its layout gives as its column aligns. The scene carries their fonts, the export draws
 /// each one, and a redraw gives the same scene.
@@ -1129,6 +1162,7 @@ fn listed_rows(s: &Session, hardware: bool) -> Vec<(String, String, String, Stri
         fold: false,
         purchased_contents: false,
         mass: MassFormat::default(),
+        mass_unit_in_heading: false,
         hardware,
     };
     let state = s.model.state();

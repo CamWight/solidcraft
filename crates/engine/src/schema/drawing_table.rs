@@ -68,7 +68,8 @@ pub struct ListSet {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub press_in_hardware: Option<Value>,
-    /// How it shows a mass: `{unit: g | kg | lb, decimals: 0 to 6}` (default kg to 2).
+    /// How it shows a mass: `{unit: g | kg | lb, decimals: 0 to 6}` (default kg to 2). A list made since its MASS
+    /// heading names the unit, `MASS (kg)`, shows this one there, unless the heading was changed.
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     pub mass: Option<Value>,
 }
