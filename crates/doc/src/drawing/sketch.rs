@@ -345,6 +345,23 @@ impl Drawing {
         solve_record(design, self, original, (**original).clone())
     }
 
+    /// `working`, a drag's working copy of record `sketch`, checked and solved as an edit of that
+    /// record would be, reading no other record and keeping nothing. `solved` is the report of a
+    /// copy a drag has already solved: it is only checked.
+    pub fn solve_sheet_sketch_working(
+        &self,
+        design: &crate::Document,
+        sketch: u64,
+        working: Sketch,
+        solved: Option<solidcraft_sketch::SolveReport>,
+    ) -> Result<SolvedSheetSketch> {
+        let original = self.sheet_sketch(sketch).ok_or_else(|| invalid("the selected drawing has no such sheet sketch"))?;
+        let candidate = SheetSketch { id: original.id, owner: original.owner, name: original.name.clone(), sketch: working, format: original.format };
+        let Some(report) = solved else { return solve_record(design, self, original, candidate) };
+        check_payload(&candidate)?;
+        solved_record(self, original, candidate.sketch, report)
+    }
+
     /// Stage an atomic edit of one sketch on this drawing, without writing to the
     /// source Document. Commands call this inside Session::edit_drawing, the one
     /// publication/whole-drawing validation boundary. A library caller adopting
@@ -430,8 +447,12 @@ fn solve_record(design: &crate::Document, owner: &Drawing, original: &SheetSketc
     require(report.keeps_orientation(), || report.failure(|conflicts| format!("sheet sketch edit would conflict with {conflicts}")))?;
     check_budget(std::iter::once(&candidate))?;
     check_payload(&candidate)?;
+    solved_record(owner, original, candidate.sketch, report)
+}
+
+fn solved_record(owner: &Drawing, original: &SheetSketch, sketch: Sketch, report: solidcraft_sketch::SolveReport) -> Result<SolvedSheetSketch> {
     let sheet = owner.sketch_sheet(original).ok_or_else(|| invalid("its owner is not in this drawing"))?;
-    Ok(SolvedSheetSketch { drawing: owner.id, sheet, id: original.id, sketch: candidate.sketch, report })
+    Ok(SolvedSheetSketch { drawing: owner.id, sheet, id: original.id, sketch, report })
 }
 
 /// Names are collected after record admission, with cumulative expression work
