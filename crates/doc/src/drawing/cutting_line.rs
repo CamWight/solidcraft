@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2};
 use solidcraft_geom::Aabb2;
 use solidcraft_geom::cell::Projection;
-use solidcraft_geom::drawing_view::ProjectedSide;
+use solidcraft_geom::drawing_view::{ProjectedSide, ViewFrame};
 use solidcraft_geom::prelude::*;
 use solidcraft_geom::section::validate_plane;
 
@@ -281,6 +281,19 @@ impl CuttingLine {
             _ => None,
         }
     }
+}
+
+/// The point of a view's plane (in its plane coordinates, as a cutting line's points are) that
+/// `frame` puts at `paper` (paper millimetres): the frame's own map ([`ViewFrame::paper_map`]) undone,
+/// so a line drawn on a parent view lands where the parent shows it. None when `paper` or the answer
+/// is not finite.
+pub fn plane_point(frame: &ViewFrame, paper: Vec2) -> Option<Vec2> {
+    let map = frame.paper_map();
+    // The map scales, then turns, then moves: undone the other way round.
+    let moved = paper - map.apply(Vec2::ZERO);
+    let (sin, cos) = (-map.angle()).sin_cos();
+    let point = Vec2::new(cos * moved.x - sin * moved.y, sin * moved.x + cos * moved.y) / map.scale();
+    (map.scale() > 0.0 && point.is_finite()).then_some(point)
 }
 
 /// Where the ray from `from` along `way` leaves the square of half side `half` about `centre`, and

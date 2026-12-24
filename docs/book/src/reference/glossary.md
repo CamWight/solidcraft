@@ -211,6 +211,18 @@ A sketch entity that is not a point: a line, an arc, a circle, an ellipse, a spl
 - **Elsewhere:** curve, sketch curve, segment.
 - **For translators:** not an edge of a body.
 
+### cutting line
+
+The line drawn across a drawing view along which a section view of it is cut, with arrows that
+point to the side the section view keeps and shows.
+
+- **In SolidCraft:** `drawing.view.section` (`line`: `kind`, `points`, `arrows`); the Section View
+  tool on the drawing sheet.
+- **Don't use:** section line, cut line, section plane (for the line).
+- **Elsewhere:** cutting line, cutting plane line, section line.
+- **For translators:** a line on a drawing view, not a section plane of a Section Analysis in the
+  model.
+
 ### design
 
 The model that is open in SolidCraft: its timeline, components, bodies, sketches, parameters and

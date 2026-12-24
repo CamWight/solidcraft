@@ -1,10 +1,10 @@
 use egui::{Stroke, vec2};
 use serde_json::{Value, json};
 use solidcore_record::Vec2;
-use solidcraft_engine::doc::drawing::{Drawing, view::Beside};
+use solidcraft_engine::doc::drawing::{Drawing, cutting_line::CuttingLine, view::Beside};
 use solidcraft_engine::doc::ids::encode;
 use solidcraft_engine::geom::Vec3Geom;
-use solidcraft_engine::geom::drawing_view::ProjectedSide;
+use solidcraft_engine::geom::drawing_view::{ProjectedSide, ViewFrame};
 #[cfg(not(target_arch = "wasm32"))]
 use solidcraft_engine::geom::paper::Scene;
 use solidcraft_engine::render::VisualStyle;
@@ -24,12 +24,23 @@ const ORIENTATIONS: [(&str, &str); 7] = [
 const SCALES: [&str; 5] = ["1:4", "1:2", "1:1", "2:1", "4:1"];
 const STYLES: [VisualStyle; 2] = [VisualStyle::Visible, VisualStyle::VisibleHidden];
 
+/// What a placement makes beside its parent.
+#[derive(Clone, Copy)]
+enum Mode {
+    /// Projected views (a base view first, while there is no parent), until Finish.
+    Projected,
+    /// One section view along the cutting line through `points` (on the parent's plane), drawn on
+    /// the parent through `frame` as the design was at `revision`; the tool closes once it is placed.
+    Section { points: [Vec2; 2], frame: ViewFrame, revision: u64 },
+}
+
 pub(super) struct Placement {
     owner: (u64, u64, u64),
     orientation: usize,
     scale: usize,
     style: usize,
     parent: Option<u64>,
+    mode: Mode,
     key: Option<(u64, Value)>,
     preview: Option<Marks>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -44,6 +55,7 @@ impl Placement {
             scale: 2,
             style: 0,
             parent: None,
+            mode: Mode::Projected,
             key: None,
             preview: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -60,6 +72,19 @@ impl Placement {
         drawing.can_project_from(parent).ok()?;
         placement.parent = Some(parent);
         Some(placement)
+    }
+
+    /// A section view of `parent` along its cutting line through `points`, as `frame` draws the parent.
+    pub(super) fn section(app: &SolveApp, parent: u64, points: [Vec2; 2], frame: ViewFrame) -> Option<Self> {
+        let mut placement = Self::from_parent(app, parent)?;
+        placement.mode = Mode::Section { points, frame, revision: app.session.revision };
+        Some(placement)
+    }
+
+    /// A section's cutting line, its arrows toward the side of the parent `cursor` is on.
+    fn cutting_line(&self, drawing: &Drawing, cursor: Vec2) -> Option<CuttingLine> {
+        let (Mode::Section { points, .. }, Some(parent)) = (self.mode, self.parent) else { return None };
+        super::section::facing(points, cursor - drawing.view_centre(parent).ok()?, drawing.projection)
     }
 
     fn orientation(&self) -> &str {
@@ -79,6 +104,12 @@ impl Placement {
             return Some((cursor, None, json!({"view":self.orientation(),"scale":self.scale(),"visual_style":self.style()})));
         };
         let centre = drawing.view_centre(parent).ok()?;
+        if let Some(line) = self.cutting_line(drawing, cursor) {
+            // Lined up with the parent across the side the section takes, as a projected view is.
+            let side = line.side(drawing.projection);
+            let at = side.on_free_axis(centre, side.along(cursor));
+            return Some((at, Some(Beside::Side(side)), json!({"parent":encode(parent),"line":line,"place":{"at":[at.x,at.y]}})));
+        }
         let beside = Beside::of_offset(cursor - centre)?;
         drawing.can_project_from(parent).ok()?;
         let resolved = drawing.resolve_view(parent).ok()?;
@@ -99,6 +130,10 @@ impl Placement {
 
     pub(super) fn fields(&mut self, ui: &mut egui::Ui, source: &str) {
         let tr = solidcraft_ui_text::tr;
+        if let Mode::Section { .. } = self.mode {
+            ui_kit::text(ui, tr("ui.drawing_section_tool.place"), ui_kit::Text::Note("ui.drawing_section_tool.place"));
+            return;
+        }
         ui_kit::section_heading(ui, tr("ui.drawing_panel.orientation"));
         ui_kit::text(
             ui,
@@ -199,14 +234,26 @@ pub(crate) fn on_sheet(
     sheet: u64,
     cursor: Option<Vec2>,
     clicked: bool,
-) -> bool {
-    let Some(mut placement) = app.drawing_workspace.placement.take() else { return false };
+) {
+    let Some(mut placement) = app.drawing_workspace.placement.take() else { return };
     if placement.owner != (app.session.uid, drawing.id, sheet) || placement.parent.is_some_and(|id| drawing.view(id).is_none()) {
         super::close_panel(app);
-        return false;
+        return;
+    }
+    // The line stays on the parent's plane; after an undo or a model change the parent is framed anew.
+    if let (Mode::Section { points, revision, .. }, Some(parent)) = (placement.mode, placement.parent)
+        && revision != app.session.revision
+    {
+        let Ok(frame) = super::section::parent_frame(app, drawing, parent) else {
+            super::close_panel(app);
+            return;
+        };
+        placement.mode = Mode::Section { points, frame, revision: app.session.revision };
     }
     if let Some((at, beside, request)) = cursor.and_then(|cursor| placement.target(drawing, cursor)) {
-        placement.update_preview(app, painter.ctx(), request.clone());
+        if let Mode::Projected = placement.mode {
+            placement.update_preview(app, painter.ctx(), request.clone());
+        }
         let t = Tokens::get();
         let point = screen.screen(at);
         if let Some(parent) = placement.parent.and_then(|id| drawing.view_centre(id).ok()) {
@@ -215,12 +262,20 @@ pub(crate) fn on_sheet(
         if let Some(preview) = &placement.preview {
             screen.paint_preview(painter, preview, at, t.accent);
         }
+        let line = cursor.and_then(|cursor| placement.cutting_line(drawing, cursor));
+        if let (Mode::Section { points, frame, .. }, Some(line)) = (placement.mode, line) {
+            let map = frame.paper_map();
+            super::section::paint(painter, screen, points.map(|point| map.apply(point)), Some(line.arrows()));
+        }
         let radius = t.space_6;
         for axis in [vec2(radius, 0.0), vec2(0.0, radius)] {
             painter.line_segment([point - axis, point + axis], Stroke::new(1.0, t.accent));
         }
         if clicked {
-            let (command, params) = if let (Some(parent), Some(beside)) = (placement.parent, beside) {
+            let section = matches!(placement.mode, Mode::Section { .. });
+            let (command, params) = if section {
+                ("drawing.view.section", request)
+            } else if let (Some(parent), Some(beside)) = (placement.parent, beside) {
                 let place = match beside {
                     Beside::Side(side) => json!({"aligned":side.along(at)}),
                     Beside::Diagonal(_) => json!({"at":[at.x,at.y]}),
@@ -233,11 +288,16 @@ pub(crate) fn on_sheet(
                 ("drawing.view.base", request)
             };
             match app.run(command, params) {
+                // Each section has a line of its own: the tool closes once one is placed.
+                Ok(_) if section => {
+                    super::close_panel(app);
+                    return;
+                }
                 Ok(reply) if placement.parent.is_none() => {
                     placement.parent = reply["view"].as_str().and_then(solidcraft_engine::doc::ids::decode);
                     if placement.parent.is_none() {
                         super::close_panel(app);
-                        return true;
+                        return;
                     }
                 }
                 Ok(_) => {}
@@ -247,5 +307,4 @@ pub(crate) fn on_sheet(
         }
     }
     app.drawing_workspace.placement = Some(placement);
-    true
 }

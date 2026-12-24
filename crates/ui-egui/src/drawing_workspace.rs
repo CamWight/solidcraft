@@ -17,6 +17,7 @@ mod first_sheet;
 pub(crate) mod note;
 mod panels;
 pub(crate) mod placement;
+pub(crate) mod section;
 
 use panels::Tool;
 
@@ -31,6 +32,7 @@ pub struct State {
     note: Option<note::Draft>,
     view_edit: Option<panels::ViewEdit>,
     dimension: Option<dimension::Draft>,
+    section: Option<section::Draft>,
     add_sheet: Option<panels::AddSheet>,
     rename_sheet: Option<u64>,
     sheet_menu: Option<SheetMenu>,
@@ -63,6 +65,7 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.note = None;
         app.drawing_workspace.view_edit = None;
         app.drawing_workspace.dimension = None;
+        app.drawing_workspace.section = None;
         app.drawing_workspace.add_sheet = None;
         app.drawing_workspace.rename_sheet = None;
         app.drawing_workspace.sheet_menu = None;
@@ -95,6 +98,16 @@ pub(crate) fn placing_dimension(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::Dimension(None))
 }
 
+pub(crate) fn placing_section(app: &SolveApp) -> bool {
+    app.drawing_workspace.options == Some(Tool::Section)
+}
+
+/// Whether a tool is placing on the sheet: its clicks are the tool's, not the view card's, and no
+/// view is dragged.
+pub(crate) fn placing_on_sheet(app: &SolveApp) -> bool {
+    placing_view(app) || placing_note(app) || placing_dimension(app) || placing_section(app)
+}
+
 pub fn can_open_options(id: &str) -> bool {
     Tool::for_command(id).is_some() || matches!(id, "drawing.sheet.add" | "drawing.sheet.set")
 }
@@ -113,6 +126,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.note = None;
     app.drawing_workspace.view_edit = None;
     app.drawing_workspace.dimension = None;
+    app.drawing_workspace.section = None;
     app.drawing_workspace.add_sheet = None;
     app.drawing_workspace.first_sheet = None;
     app.drawing_workspace.settings = None;
@@ -132,6 +146,12 @@ pub fn start(app: &mut SolveApp, id: &str) -> bool {
             app.drawing_workspace.placement = placement::Placement::new(app);
             app.drawing_workspace.options = Some(Tool::Base);
         }
+        "drawing.view.section" | "drawing.view.section.planned" => {
+            // The view selected on the sheet is the parent, when it can be one; else the first click picks it.
+            let parent = crate::drawing_sheet_page::selected_view(app);
+            app.drawing_workspace.section = parent.and_then(|parent| section::Draft::of(app, parent).ok());
+            app.drawing_workspace.options = Some(Tool::Section);
+        }
         _ => app.drawing_workspace.options = Tool::for_command(id),
     }
     true
@@ -143,6 +163,22 @@ pub(crate) fn start_projected(app: &mut SolveApp, parent: u64) -> bool {
     app.drawing_workspace.placement = Some(tool);
     app.drawing_workspace.options = Some(Tool::Projected);
     true
+}
+
+/// The Section View tool on `parent`, from the view card: the next clicks draw its cutting line.
+pub(crate) fn start_section(app: &mut SolveApp, parent: u64) -> bool {
+    match section::Draft::of(app, parent) {
+        Ok(draft) => {
+            close_panel(app);
+            app.drawing_workspace.section = Some(draft);
+            app.drawing_workspace.options = Some(Tool::Section);
+            true
+        }
+        Err(error) => {
+            app.set_status(error, true);
+            false
+        }
+    }
 }
 
 pub(super) fn edit_object(app: &mut SolveApp, kind: &str, object: u64) {
@@ -824,6 +860,8 @@ fn panel_fields(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
     } else if placing_dimension(app) {
         dimension::panel(app, ui);
+    } else if placing_section(app) {
+        section::panel(app, ui);
     } else if let Some(tool) = app.drawing_workspace.options {
         panels::tool_body(app, ui, tool);
         if panels::footer(ui, tool) {

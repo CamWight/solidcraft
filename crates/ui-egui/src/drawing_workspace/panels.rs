@@ -23,6 +23,7 @@ use crate::ui_kit::{self, BackingTooltipExt as _, Button};
 pub(super) enum Tool {
     Base,
     Projected,
+    Section,
     Edit(Option<u64>),
     Dimension(Option<u64>),
     Note(Option<u64>),
@@ -34,6 +35,7 @@ impl Tool {
         match id {
             "drawing.view.base" | "drawing.view.base.planned" => Some(Self::Base),
             "drawing.view.projected" | "drawing.view.projected.planned" => Some(Self::Projected),
+            "drawing.view.section" | "drawing.view.section.planned" => Some(Self::Section),
             "drawing.view.edit" => Some(Self::Edit(None)),
             "drawing.dimension" => Some(Self::Dimension(None)),
             "drawing.note" => Some(Self::Note(None)),
@@ -46,6 +48,7 @@ impl Tool {
         match self {
             Self::Base => tr("ui.drawing_panel.base"),
             Self::Projected => tr("ui.drawing_panel.projected"),
+            Self::Section => tr("ui.drawing_panel.section"),
             Self::Edit(_) => tr("ui.drawing_panel.edit"),
             Self::Dimension(_) => tr("ui.drawing_panel.dimension"),
             Self::Note(_) => tr("ui.drawing_panel.note"),
@@ -115,7 +118,7 @@ pub(super) fn tool_body(app: &SolveApp, ui: &mut egui::Ui, tool: Tool) {
     ui.add_space(Tokens::get().space_8);
     match tool {
         Tool::Base | Tool::Projected => base_view(ui, &app.session.doc.name, tool == Tool::Projected),
-        Tool::Edit(_) => {}
+        Tool::Section | Tool::Edit(_) => {}
         Tool::Dimension(selected) => dimension(ui, drawing, sheet, selected),
         Tool::Note(_) => {}
         Tool::PartsList(table) => parts_list(ui, drawing, sheet, table, &app.session.doc.name),

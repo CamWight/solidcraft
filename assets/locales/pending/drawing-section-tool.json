@@ -1,0 +1,66 @@
+{
+  "ar": {
+    "ui.drawing_panel.section": "مسقط مقطعي",
+    "ui.drawing_section_tool.end": "انقر حيث ينتهي خط القطع. اضغط Alt لرسمه بأي زاوية.",
+    "ui.drawing_section_tool.pick_view": "انقر على المسقط المراد قطعه.",
+    "ui.drawing_section_tool.place": "انقر بجانب المسقط لوضع المقطع. تبيّن الأسهم الجهة التي تراها.",
+    "ui.drawing_section_tool.start": "انقر حيث يبدأ خط القطع.",
+    "ui.drawing_view_tool.out_of_date": "هذا المسقط قديم. حدّث الرسم ثم حاول مرة أخرى."
+  },
+  "de": {
+    "ui.drawing_panel.section": "Schnittansicht",
+    "ui.drawing_section_tool.end": "Klicken Sie auf das Ende der Schnittlinie. Halten Sie Alt gedrückt für einen beliebigen Winkel.",
+    "ui.drawing_section_tool.pick_view": "Klicken Sie auf die Ansicht, die geschnitten werden soll.",
+    "ui.drawing_section_tool.place": "Klicken Sie neben die Ansicht, um den Schnitt zu platzieren. Die Pfeile zeigen die sichtbare Seite.",
+    "ui.drawing_section_tool.start": "Klicken Sie auf den Anfang der Schnittlinie.",
+    "ui.drawing_view_tool.out_of_date": "Diese Ansicht ist veraltet. Aktualisieren Sie die Zeichnung und versuchen Sie es erneut."
+  },
+  "en": {
+    "ui.drawing_panel.section": "Section View",
+    "ui.drawing_section_tool.end": "Click where the cutting line ends. Hold Alt to draw it at any angle.",
+    "ui.drawing_section_tool.pick_view": "Click the view to cut.",
+    "ui.drawing_section_tool.place": "Click beside the view to place the section. The arrows show the side you see.",
+    "ui.drawing_section_tool.start": "Click where the cutting line starts.",
+    "ui.drawing_view_tool.out_of_date": "This view is out of date. Update the drawing, then try again."
+  },
+  "he": {
+    "ui.drawing_panel.section": "מבט חתך",
+    "ui.drawing_section_tool.end": "לחצו היכן שקו החיתוך מסתיים. החזיקו Alt כדי לשרטט בכל זווית.",
+    "ui.drawing_section_tool.pick_view": "לחצו על המבט שיש לחתוך.",
+    "ui.drawing_section_tool.place": "לחצו ליד המבט כדי למקם את החתך. החצים מראים את הצד הנראה.",
+    "ui.drawing_section_tool.start": "לחצו היכן שקו החיתוך מתחיל.",
+    "ui.drawing_view_tool.out_of_date": "המבט הזה אינו מעודכן. עדכנו את השרטוט ונסו שוב."
+  },
+  "ja": {
+    "ui.drawing_panel.section": "断面ビュー",
+    "ui.drawing_section_tool.end": "切断線の終点をクリックします。Alt を押すと任意の角度で描けます。",
+    "ui.drawing_section_tool.pick_view": "切断するビューをクリックします。",
+    "ui.drawing_section_tool.place": "ビューの横をクリックして断面図を配置します。矢印は見える側を示します。",
+    "ui.drawing_section_tool.start": "切断線の始点をクリックします。",
+    "ui.drawing_view_tool.out_of_date": "このビューは最新ではありません。図面を更新してからやり直してください。"
+  },
+  "ko": {
+    "ui.drawing_panel.section": "단면 뷰",
+    "ui.drawing_section_tool.end": "절단선의 끝점을 클릭하세요. Alt를 누르면 임의의 각도로 그릴 수 있습니다.",
+    "ui.drawing_section_tool.pick_view": "자를 뷰를 클릭하세요.",
+    "ui.drawing_section_tool.place": "뷰 옆을 클릭하여 단면도를 배치하세요. 화살표는 보이는 쪽을 나타냅니다.",
+    "ui.drawing_section_tool.start": "절단선의 시작점을 클릭하세요.",
+    "ui.drawing_view_tool.out_of_date": "이 뷰는 최신이 아닙니다. 도면을 업데이트한 후 다시 시도하세요."
+  },
+  "vi": {
+    "ui.drawing_panel.section": "Hình cắt",
+    "ui.drawing_section_tool.end": "Bấm vào điểm cuối của đường cắt. Giữ Alt để vẽ theo góc bất kỳ.",
+    "ui.drawing_section_tool.pick_view": "Bấm vào hình chiếu cần cắt.",
+    "ui.drawing_section_tool.place": "Bấm bên cạnh hình chiếu để đặt hình cắt. Mũi tên chỉ phía được nhìn thấy.",
+    "ui.drawing_section_tool.start": "Bấm vào điểm đầu của đường cắt.",
+    "ui.drawing_view_tool.out_of_date": "Hình chiếu này đã cũ. Hãy cập nhật bản vẽ rồi thử lại."
+  },
+  "zh": {
+    "ui.drawing_panel.section": "剖视图",
+    "ui.drawing_section_tool.end": "点击剖切线的终点。按住 Alt 可画任意角度。",
+    "ui.drawing_section_tool.pick_view": "点击要剖切的视图。",
+    "ui.drawing_section_tool.place": "点击视图旁边以放置剖视图。箭头表示可见的一侧。",
+    "ui.drawing_section_tool.start": "点击剖切线的起点。",
+    "ui.drawing_view_tool.out_of_date": "此视图已过期。请更新工程图后重试。"
+  }
+}

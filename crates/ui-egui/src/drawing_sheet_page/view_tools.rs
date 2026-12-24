@@ -17,7 +17,7 @@ use crate::{
 
 #[derive(Default)]
 pub(super) struct State {
-    selected: Option<u64>,
+    pub(super) selected: Option<u64>,
     drag: Option<Drag>,
     delete: Option<u64>,
     undo: Option<(u64, f64, &'static str)>,
@@ -45,9 +45,7 @@ fn origin(app: &SolveApp, response: &egui::Response, at: OnScreen, objects: &[Sh
 }
 
 pub(super) fn owns_drag(app: &SolveApp, response: &egui::Response, at: OnScreen, objects: &[SheetObject]) -> bool {
-    !drawing_workspace::placing_view(app)
-        && !drawing_workspace::placing_note(app)
-        && !drawing_workspace::placing_dimension(app)
+    !drawing_workspace::placing_on_sheet(app)
         && (app.drawing_workspace.page.view_tools.drag.is_some()
             || (response.dragged_by(PointerButton::Primary) && origin(app, response, at, objects).is_some()))
 }
@@ -197,7 +195,7 @@ impl Canvas<'_> {
                 for (action, icon, label, enabled) in [
                     ("edit", "edit", tr("ui.drawing_panel.edit"), true),
                     ("project", "plus", tr("ui.drawing_view_selection.project"), can_project),
-                    ("section", "drawing_section_view", tr("ui.drawing_view_selection.section"), false),
+                    ("section", "drawing_section_view", tr("ui.drawing_view_selection.section"), can_project),
                     ("delete", "delete", tr("ui.drawing_view_selection.delete"), true),
                 ] {
                     let response = ui
@@ -224,6 +222,9 @@ impl Canvas<'_> {
             Some("edit") => drawing_workspace::edit_object(app, "view", object.object),
             Some("project") => {
                 drawing_workspace::start_projected(app, object.object);
+            }
+            Some("section") => {
+                drawing_workspace::start_section(app, object.object);
             }
             Some("delete") => state.delete = Some(object.object),
             _ => {}

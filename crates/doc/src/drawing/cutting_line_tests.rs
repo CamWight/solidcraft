@@ -325,3 +325,31 @@ fn a_section_sits_where_a_projected_view_looking_its_way_sits() {
     let slanted = full((0.0, 0.0), (10.0, 3.0), Right);
     assert_eq!((slanted.side(Projection::Third), slanted.side(Projection::First)), (Above, Below));
 }
+
+/// A paper point maps back to the point of the parent's plane its frame puts there, at 1:1, 1:2 and
+/// 2:1, for a model middle and a place off the origin, on a plane through the world origin and one
+/// off it; a paper point that isn't a finite number has none.
+#[test]
+fn a_paper_point_maps_back_to_the_parents_plane() {
+    use solidcraft_geom::drawing_view::Scale;
+    let off_origin = Plane { origin: Vec3::new(3.0, -2.0, 7.0), ..NamedView::IsoFrontRight.basis() };
+    let places = [(Vec2::new(50.0, -12.5), Vec2::new(140.0, 180.0)), (Vec2::new(-3000.0, 7.25), Vec2::new(-20.5, 4000.0))];
+    for basis in [NamedView::Front.basis(), off_origin] {
+        for (paper, model) in [(1.0, 1.0), (1.0, 2.0), (2.0, 1.0)] {
+            for (centre, position) in places {
+                let frame = ViewFrame::new(basis, Scale::new(paper, model).unwrap(), centre, position).unwrap();
+                for p in [Vec2::ZERO, centre, Vec2::new(-310.25, 77.0)] {
+                    let on_paper = frame.paper_map().apply(p);
+                    let back = plane_point(&frame, on_paper).unwrap();
+                    assert!((back - p).len() < 1e-9, "{paper}:{model} {centre:?} {p:?} gave {back:?}");
+                    assert!((frame.to_paper(basis.to_world(back)) - on_paper).len() < 1e-9, "{paper}:{model} {p:?}");
+                }
+            }
+        }
+    }
+    let frame = ViewFrame::new(NamedView::Front.basis(), Scale::new(1.0, 2.0).unwrap(), Vec2::ZERO, Vec2::ZERO).unwrap();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(plane_point(&frame, Vec2::new(bad, 1.0)), None);
+        assert_eq!(plane_point(&frame, Vec2::new(1.0, bad)), None);
+    }
+}

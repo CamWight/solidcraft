@@ -45,19 +45,128 @@ fn dimension_tool_places_a_view_edge_length() {
     let existing = h.app.session.drawing("drawing.inspect").unwrap().dimensions[0].id;
     assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
     h.frames(4);
-    let screen = |x: f32, y: f32| {
-        let paper = crate::scenario::rect_of("sheet:paper").unwrap();
-        [paper.left() + paper.width() * x / 420.0, paper.bottom() - paper.height() * y / 297.0]
-    };
-    h.step(&json!({"click": screen(140.0, 175.0)})).unwrap();
+    h.step(&json!({"click": on_paper(140.0, 175.0)})).unwrap();
     assert_eq!(h.app.session.drawing("drawing.inspect").unwrap().dimensions.len(), 1);
     h.frames(4);
-    h.step(&json!({"click": screen(140.0, 163.0)})).unwrap();
+    h.step(&json!({"click": on_paper(140.0, 163.0)})).unwrap();
     let drawing = h.app.session.drawing("drawing.inspect").unwrap();
     assert_eq!(drawing.dimensions.len(), 2);
     let placed = drawing.dimensions.iter().find(|dimension| dimension.id != existing).unwrap();
     assert_eq!(solidcraft_engine::doc::ids::encode(placed.view), front);
     assert!((placed.offset_mm.abs() - 12.0).abs() < 0.75, "offset was {} mm", placed.offset_mm);
+}
+
+/// Where paper point (`x`, `y`) of the plate's A3 sheet is on screen, in millimetres from its
+/// lower-left corner.
+fn on_paper(x: f32, y: f32) -> [f32; 2] {
+    let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+    [paper.left() + paper.width() * x / 420.0, paper.bottom() - paper.height() * y / 297.0]
+}
+
+/// Clicks each paper point in turn, a few frames apart.
+fn click_paper(h: &mut Harness, points: &[(f32, f32)]) {
+    for &(x, y) in points {
+        h.step(&json!({"click": on_paper(x, y)})).unwrap();
+        h.frames(2);
+    }
+}
+
+/// A point inside the plate's front view, in paper millimetres.
+const INSIDE_FRONT: (f32, f32) = (150.0, 182.0);
+/// A cutting line drawn across the front view from (140, 190) down to (140, 170), then the section
+/// placed left of the front at (60, 180).
+const SECTION_LEFT: [(f32, f32); 3] = [(140.0, 190.0), (140.0, 170.0), (60.0, 180.0)];
+
+/// The drawing's section view, if it has one.
+fn section_view(h: &Harness) -> Option<&solidcraft_engine::doc::drawing::view::View> {
+    use solidcraft_engine::doc::drawing::view::ViewKind;
+    let drawing = h.app.session.drawing("drawing.inspect").ok()?;
+    drawing.views.iter().find(|view| matches!(view.kind, ViewKind::Section { .. })).map(|view| &**view)
+}
+
+/// [`SECTION_LEFT`] made one full section of the front view: its line the points clicked, on the
+/// front's plane (its middle (50, 10) at paper (140, 180), 1 paper mm to 2 model mm); its side the one
+/// clicked, so in third angle its arrows point right; lined up with the front, lettered A.
+fn assert_section_left_of(h: &Harness, front: &str) {
+    use solidcraft_engine::doc::drawing::cutting_line::SectionKind;
+    use solidcraft_engine::doc::drawing::view::{ViewKind, ViewPlace};
+    use solidcraft_engine::geom::drawing_view::ProjectedSide;
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap();
+    let section = section_view(h).expect("a section view");
+    let ViewKind::Section { parent, line } = &section.kind else { panic!("{:?}", section.kind) };
+    assert_eq!(solidcraft_engine::doc::ids::encode(*parent), front);
+    assert_eq!(line.kind(), SectionKind::Full);
+    let points = line.points();
+    assert_eq!(points.len(), 2);
+    assert!((points[0] - Vec2::new(50.0, 30.0)).len() < 0.1 && (points[1] - Vec2::new(50.0, -10.0)).len() < 0.1, "{points:?}");
+    assert_eq!(line.side(drawing.projection), ProjectedSide::Left);
+    let ViewPlace::At([x, y]) = section.place else { panic!("{:?}", section.place) };
+    assert!((x - 60.0).abs() < 0.1, "{x}");
+    assert_eq!(y, drawing.view_centre(*parent).unwrap().y);
+    assert_eq!(section.label.as_ref().map(|label| label.letter.as_str()), Some("A"));
+}
+
+/// Section View, from the ribbon: a click picks the front view, two draw the cutting line across
+/// it, one beside it places the section there, in one undo step, and the tool closes.
+#[test]
+fn section_tool_cuts_the_front_view_along_a_drawn_line() {
+    let (mut h, front) = plate_sheet();
+    let undo = h.app.session.undo.len();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.view.section.planned"));
+    h.frames(4);
+    click_paper(&mut h, &[INSIDE_FRONT]);
+    click_paper(&mut h, &SECTION_LEFT);
+    assert_section_left_of(&h, &front);
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+    assert!(!crate::drawing_workspace::placing_on_sheet(&h.app), "the tool closes once its view is placed");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert!(section_view(&h).is_none());
+}
+
+/// The view card's Section action starts the tool on its view: the next clicks draw the line.
+#[test]
+fn section_tool_starts_from_the_view_card() {
+    let (mut h, front) = plate_sheet();
+    click_paper(&mut h, &[INSIDE_FRONT]);
+    h.frames(2);
+    h.step(&json!({"click": {"handle": "drawing:view_selection:section"}})).unwrap();
+    h.frames(2);
+    assert!(crate::drawing_workspace::placing_section(&h.app));
+    click_paper(&mut h, &SECTION_LEFT);
+    assert_section_left_of(&h, &front);
+}
+
+/// A second click on the line's first point draws no line, and Escape leaves the drawing and its
+/// undo steps as they were.
+#[test]
+fn section_tool_ignores_a_zero_length_line_and_escape_changes_nothing() {
+    let (mut h, _) = plate_sheet();
+    let (undo, views) = (h.app.session.undo.len(), h.app.session.drawing("drawing.inspect").unwrap().views.len());
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.view.section.planned"));
+    h.frames(4);
+    click_paper(&mut h, &[INSIDE_FRONT, SECTION_LEFT[0], SECTION_LEFT[0]]);
+    assert!(crate::drawing_workspace::placing_section(&h.app) && !crate::drawing_workspace::placing_view(&h.app), "no line of no length");
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert!(!crate::drawing_workspace::placing_on_sheet(&h.app));
+    assert_eq!((h.app.session.undo.len(), h.app.session.drawing("drawing.inspect").unwrap().views.len()), (undo, views));
+}
+
+/// An undo while the line is drawn drops its first point (the parent may have moved): the next
+/// click picks a parent again, and the line is drawn from scratch.
+#[test]
+fn section_tool_drops_its_line_after_an_undo() {
+    let (mut h, front) = plate_sheet();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.view.section.planned"));
+    h.frames(4);
+    click_paper(&mut h, &[INSIDE_FRONT, SECTION_LEFT[0]]);
+    // The fixture's last step, its dimension.
+    h.app.run("edit.undo", json!({})).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::placing_section(&h.app));
+    click_paper(&mut h, &[INSIDE_FRONT]);
+    click_paper(&mut h, &SECTION_LEFT);
+    assert_section_left_of(&h, &front);
 }
 
 /// Frames until no view or dimension is waiting to be drawn.

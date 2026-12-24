@@ -236,6 +236,11 @@ pub fn fit(app: &mut SolveApp) {
     app.drawing_workspace.page.fitted = None;
 }
 
+/// The view selected on the sheet, if one is.
+pub(crate) fn selected_view(app: &SolveApp) -> Option<u64> {
+    app.drawing_workspace.page.view_tools.selected
+}
+
 /// Clear the selected view or cancel its drag.
 pub(crate) fn clear_view_selection(app: &mut SolveApp) -> bool {
     view_tools::clear(app)
@@ -464,7 +469,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let hover = response.hover_pos().filter(|p| !crate::shell::covered(app, *p)).map(|p| at.paper(p));
     let on_paper = hover.filter(|p| (0.0..=size.x).contains(&p.x) && (0.0..=size.y).contains(&p.y));
     let placement_painter = painter.with_clip_rect(sheet_rect.intersect(painter.clip_rect()));
-    let placing = crate::drawing_workspace::placement::on_sheet(app, &placement_painter, at, &drawing, sheet, on_paper, response.clicked());
+    // Read before the tools run: the click that places and closes one selects no view.
+    let placing = crate::drawing_workspace::placing_on_sheet(app);
+    crate::drawing_workspace::placement::on_sheet(app, &placement_painter, at, &drawing, sheet, on_paper, response.clicked());
     let placing_note = crate::drawing_workspace::placing_note(app);
     if placing_note && let Some(point) = on_paper {
         crate::drawing_workspace::note::on_sheet(app, &placement_painter, at.screen(point), point, sheet, response.clicked());
@@ -473,7 +480,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     if placing_dimension && let Some(point) = on_paper {
         crate::drawing_workspace::dimension::on_sheet(app, &placement_painter, at, sheet, point, HOVER_BAND / at.scale, response.clicked());
     }
-    let placing = placing || placing_note || placing_dimension;
+    if crate::drawing_workspace::placing_section(app) {
+        crate::drawing_workspace::section::on_sheet(app, &placement_painter, at, &view, on_paper, response.clicked());
+    }
     view_tools::Canvas { at, painter: &painter, response: &response, drawing: &drawing, sheet, objects: &view.objects, free: free_area(app, canvas) }
         .show(app, ui, placing);
     let hit = hover.filter(|_| !placing).and_then(|p| drawing_scene::hit(&view.objects, p, HOVER_BAND / at.scale));
