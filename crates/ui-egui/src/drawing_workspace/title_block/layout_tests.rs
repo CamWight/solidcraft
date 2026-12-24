@@ -392,14 +392,14 @@ fn the_language_list_takes_its_keys() {
     assert_eq!(draft(&h).layout.picked, picked);
 }
 
-/// The languages stand right under the cells to add, in a window with room to spare too.
+/// The languages stand over the picture they change, on the tabs' row or on one right under it.
 #[test]
-fn the_languages_stand_under_the_cells_to_add() {
+fn the_languages_stand_over_the_picture() {
     let _h = opened();
     let at = |target: &str| -> Rect { rect_of(target).unwrap_or_else(|| panic!("no {target}")) };
-    let (tile, list) = (at("drawing:title_layout:new_cell"), at("drawing:title_layout:language"));
-    let gap = list.top() - tile.bottom();
-    assert!((0.0..=24.0).contains(&gap), "{gap} points between them");
+    let (tabs, list, picture) = (at("drawing:title_block:tab:layout"), at("drawing:title_layout:language"), at("drawing:title_layout:picture"));
+    assert!(list.bottom() <= picture.top(), "{list:?} is over {picture:?}");
+    assert!(list.top() - tabs.bottom() <= 24.0, "{list:?} is beside or right under {tabs:?}");
 }
 
 /// A click on a cell of the sheet goes to it on the Layout tab too.
