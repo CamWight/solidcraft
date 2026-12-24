@@ -1956,7 +1956,8 @@ pub(super) fn paper_scene_schema<S: JsonSchema>(generator: &mut SchemaGenerator,
         "required": ["kind", "source", "rect", "opacity"],
         "additionalProperties": false
     });
-    let items = if whole_sheet { json!({"anyOf": [stroke, fill, picture, text_item_schema(point.clone())]}) } else { stroke };
+    let items =
+        if whole_sheet { json!({"anyOf": [stroke, fill, picture, text_item_schema(point.clone()), rule_item_schema(&point)]}) } else { stroke };
     let kinds: Vec<Value> = kinds.iter().filter_map(|kind| serde_json::to_value(kind).ok()).collect();
     let group = json!({
         "type": "object",
@@ -2006,11 +2007,26 @@ fn text_item_schema(point: Value) -> Value {
         "properties": {
             "kind": {"const": "text"}, "font": font_id_schema(), "scale": {"type": "number"}, "origin": point, "angle": {"type": "number"},
             "slant": {"type": "number"}, "glyphs": {"type": "array", "items": glyph}, "text": {"type": "string"},
-            "clusters": {"type": "array", "items": cluster}, "rtl": {"type": "boolean"}
+            "clusters": {"type": "array", "items": cluster}, "rtl": {"type": "boolean"}, "ink": ink_schema()
         },
         "required": ["kind", "font", "scale", "origin", "angle", "slant", "glyphs", "text", "clusters", "rtl"],
         "additionalProperties": false
     })
+}
+
+/// A straight line under or through words in a paper scene.
+fn rule_item_schema(point: &Value) -> Value {
+    json!({
+        "type": "object",
+        "properties": {"kind": {"const": "rule"}, "a": point, "b": point, "width_mm": {"type": "number"}, "ink": ink_schema()},
+        "required": ["kind", "a", "b", "width_mm"],
+        "additionalProperties": false
+    })
+}
+
+/// The colour a person gave words; absent for the text's own.
+fn ink_schema() -> Value {
+    json!({"type": "string", "pattern": "^#[0-9a-f]{6}$"})
 }
 
 /// One font a paper scene's text uses: never its bytes.

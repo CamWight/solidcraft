@@ -1329,6 +1329,22 @@ fn a_scene_is_for_the_faces_its_title_blocks_text_is_set_in() {
     assert_eq!(missing.scene.fonts, other.scene.fonts);
 }
 
+/// The command's reply matches its schema with coloured and underlined words on the sheet (#27221): a run's colour,
+/// and the line under it in the same one.
+#[test]
+fn a_note_with_coloured_and_underlined_words_matches_the_scenes_schema() {
+    let (mut s, sheet, _) = front_and_top();
+    let content = json!([{"runs": [{"content": {"text": "DO NOT COAT"}, "style": {"underline": true, "colour": "#c81010"}}]}]);
+    sheet_note(&mut s, sheet, [60.0, 40.0], content);
+    let reply = run(&mut s, CMD, json!({"sheet": ids::encode(sheet)}));
+    let items: Vec<&Value> = reply["scene"]["groups"].as_array().unwrap().iter().flat_map(|group| group["items"].as_array().unwrap()).collect();
+    for kind in ["text", "rule"] {
+        assert!(items.iter().any(|item| item["kind"] == kind && item["ink"] == "#c81010"), "{kind}: {reply}");
+    }
+    let schema = output_schema_for::<SheetSceneResult>();
+    assert!(conforms(schema.as_value(), schema.as_value(), &reply), "{reply}");
+}
+
 /// A title block's text is set for the sheet asked for and the model as it is, whichever was last
 /// (#4890 F5).
 #[test]
