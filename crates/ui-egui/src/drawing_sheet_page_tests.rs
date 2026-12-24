@@ -2729,11 +2729,54 @@ fn dimension_tool_measures_between_two_corners() {
     let (mut h, _) = plate_sheet();
     assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
     h.frames(4);
+    let says_tab = || crate::scenario::rect_of("dialog:note:ui.drawing_dimension_tool.corner_or_line").is_some();
+    move_on_paper(&mut h, 140.0, 175.0);
+    h.frames(2);
+    assert!(!says_tab(), "over the line's middle there is nothing for Tab to change");
     move_on_paper(&mut h, 115.5, 175.0);
+    h.frames(2);
+    assert!(says_tab(), "the card says what Tab does over a corner");
     h.step(&json!({"key": "Tab"})).unwrap();
     h.frames(2);
+    assert!(says_tab(), "and that it can be changed back");
     click_paper(&mut h, 115.5, 175.0);
     assert!(matches!(picked_shapes(&h.app)[..], [Shape::Straight(_)]), "Tab takes the line: {:?}", picked_shapes(&h.app));
+}
+
+/// What is lit under a resting pointer follows a zoom (#36966): near a line's end the corner is lit, and once
+/// zoomed in, where that place is no longer at the end, the line is, as a click there then takes it.
+#[test]
+fn zooming_over_a_line_lights_what_a_click_then_takes() {
+    use crate::drawing_workspace::{
+        dimension::picked_shapes,
+        edge_pick::{Shape, hovered_corner},
+    };
+    let (mut h, _) = plate_sheet();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    let scale = h.app.drawing_workspace.page.scale;
+    // Two thirds of the band above the lower end of the plate's left side, which is 10 mm long.
+    let off = (HOVER_BAND / scale / 1.5).min(3.0) as f32;
+    move_on_paper(&mut h, 115.0, 175.0 + off);
+    h.frames(2);
+    assert!(hovered_corner(&h.app).is_some(), "{off} mm from the end at {scale}");
+    for _ in 0..40 {
+        if h.app.drawing_workspace.page.scale > 3.0 * scale {
+            break;
+        }
+        h.frame_with(vec![egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 120.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        }]);
+        h.frames(10);
+    }
+    assert!(h.app.drawing_workspace.page.scale > 3.0 * scale, "zoomed in");
+    assert_eq!(hovered_corner(&h.app), None, "the corner is out of reach now");
+    click_paper(&mut h, 115.0, 175.0 + off);
+    assert!(matches!(picked_shapes(&h.app)[..], [Shape::Straight(_)]), "{:?}", picked_shapes(&h.app));
 }
 
 /// The plate of [`plate_sheet`] with its top right corner chamfered 15 mm: at 1:2 its top edge runs from

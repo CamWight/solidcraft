@@ -34,7 +34,7 @@ pub(super) struct Hover {
     at: Vec2,
     /// Whether places of a flat pattern view's flat were picked too ([`pick_with_flat`]).
     flat: bool,
-    /// The band it was picked in, on paper.
+    /// The band it was picked in, on paper: a zoom about a resting pointer changes it.
     band: f64,
     hit: Option<(u64, Picked)>,
     /// Tab asked for the line itself, not the corner at its end ([`toggle_corner`]), until the pointer
@@ -67,8 +67,13 @@ pub(super) fn end_under(shape: Shape, at: Vec2, band: f64) -> Option<Vec2> {
 
 /// The corner a click would take instead of the line shaded under the pointer, for the Dimension tool to
 /// light: read off the line drawn, with nothing asked of the model until the click ([`take_corner`]).
-pub(super) fn hovered_corner(app: &SolveApp) -> Option<Vec2> {
+pub(crate) fn hovered_corner(app: &SolveApp) -> Option<Vec2> {
     app.drawing_workspace.edge_hover.as_ref().filter(|hover| !hover.line_first)?.corner()
+}
+
+/// Whether the pointer rests on a corner Tab would change for its line, or on a line Tab would change back.
+pub(super) fn has_corner(app: &SolveApp) -> bool {
+    app.drawing_workspace.edge_hover.as_ref().is_some_and(|hover| hover.corner().is_some())
 }
 
 /// Tab over a corner takes its line instead, and Tab again the corner. Whether one is under the pointer.
@@ -404,6 +409,7 @@ fn hovered_in(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f
                 && h.revision == revision
                 && h.drawn == drawn
                 && h.flat == flat
+                && h.band == band
                 && h.hit.is_some()
                 && h.at.dist(point) * at_scale(at) <= RELAYOUT_PX
         });

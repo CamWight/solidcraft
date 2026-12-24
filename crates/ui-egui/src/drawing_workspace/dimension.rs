@@ -49,7 +49,7 @@ use solidcraft_engine::{
 use solidcraft_theme::Tokens;
 
 use super::edge_pick::{
-    Of, Picked, RELAYOUT_PX, Shape, at_scale, hovered, hovered_corner, hovered_with_flat, paint_pick, pick, pick_with_flat, take_corner,
+    Of, Picked, RELAYOUT_PX, Shape, at_scale, has_corner, hovered, hovered_corner, hovered_with_flat, paint_pick, pick, pick_with_flat, take_corner,
     toggle_corner, with_outline,
 };
 use super::{close_panel, crossing};
@@ -985,8 +985,14 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) {
     // Two picks are all a dimension takes.
     let full = app.drawing_workspace.dimension.as_ref().is_some_and(|draft| draft.picks.len() > 1)
         || app.drawing_workspace.dimension_centre.as_ref().is_some_and(|draft| draft.second.is_some());
+    // As [`cycle_pick`] takes the key: a centre annotation there comes first.
+    let corner = !full && !wants_line(app) && app.drawing_workspace.centre_hover.is_none() && has_corner(app);
     let close = super::inset(ui, |ui| {
         ui_kit::text(ui, &text, ui_kit::Text::Note(key));
+        if corner {
+            let key = "ui.drawing_dimension_tool.corner_or_line";
+            ui_kit::text(ui, tr!("ui.drawing_dimension_tool.corner_or_line"), ui_kit::Text::Note(key));
+        }
         lock_rows(app, ui);
         if !full {
             crossing::row(app, ui);
