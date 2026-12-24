@@ -54,7 +54,7 @@ const LINKED: Rgb = Rgb([0x0b, 0x7a, 0x3b]);
 /// The most the picture is high, in screen points.
 const PICTURE_HEIGHT: f32 = 220.0;
 /// The window's width, in form cards: the text tools on one row with the longest word a language has.
-const CARDS: f32 = 2.6;
+const CARDS: f32 = 2.82;
 /// How wide the list of a template's words is.
 const BUILT_IN_WIDTH: f32 = 150.0;
 
@@ -915,19 +915,31 @@ fn keep_locks(app: &mut SolveApp, draft: &Draft) {
 
 /// The two tabs, and the one in front.
 fn body(ui: &mut egui::Ui, draft: &mut Draft, drawing: &Drawing, arranging: &mut bool, can_choose: bool) {
+    let labels = [tr!("ui.drawing_title_layout.text_tab"), tr!("ui.drawing_title_layout.layout_tab")];
+    let targets = ["drawing:title_block:tab:text", "drawing:title_block:tab:layout"];
+    let tabs = ui_kit::PageSwitch::new("drawing_title_block_pages", &labels).targets(&targets);
+    // The Layout tab's tools stand beside the tabs, or on a row of their own in a language too long for that.
+    let gap = solidcraft_theme::Tokens::get().space_16;
+    let beside = draft.arranging && {
+        let need = tabs.width(ui) + gap + ui_kit::kept_width(ui, layout::TOOLS);
+        ui_kit::fits_steadily(ui, "title_block_tools", need, ui.available_width())
+    };
+    let tools = |ui: &mut egui::Ui, draft: &mut Draft| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui_kit::width_kept(ui, layout::TOOLS, |ui| draft.layout.tools(ui));
+        });
+    };
     ui.horizontal(|ui| {
-        let labels = [tr!("ui.drawing_title_layout.text_tab"), tr!("ui.drawing_title_layout.layout_tab")];
         let mut page = usize::from(*arranging);
-        let targets = ["drawing:title_block:tab:text", "drawing:title_block:tab:layout"];
-        ui_kit::PageSwitch::new("drawing_title_block_pages", &labels).targets(&targets).show(ui, &mut page);
+        tabs.show(ui, &mut page);
         *arranging = page == 1;
-        if draft.arranging {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                draft.layout.zoom(ui);
-                draft.layout.preview_words(ui);
-            });
+        if beside {
+            tools(ui, draft);
         }
     });
+    if draft.arranging && !beside {
+        ui.horizontal(|ui| tools(ui, draft));
+    }
     if draft.arranging {
         draft.show_layout(ui, drawing);
     } else {
@@ -952,11 +964,10 @@ fn text_tab(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) {
         draft.picked = (draft.picked + if next { 1 } else { count - 1 }) % count;
         draft.focus = true;
     }
-    picture(ui, draft);
+    ui_kit::text(ui, tr!("ui.drawing_title_block.hint"), ui_kit::Text::Hint("drawing_title_block_hint"));
+    ui_kit::picture_bed(ui, |ui| picture(ui, draft));
     // What is too long stands right under the picture, where a low window shows it without scrolling.
-    if !draft.long_line(ui) {
-        ui_kit::text(ui, tr!("ui.drawing_title_block.hint"), ui_kit::Text::Note("drawing_title_block_hint"));
-    }
+    draft.long_line(ui);
     let Some(cell) = draft.cells.get(draft.picked) else { return };
     let ask = if cell.logo.shows() {
         draft.focus = false;
@@ -1015,93 +1026,66 @@ fn warning_line(ui: &mut egui::Ui, text: &str, tone: ui_kit::StatusTone) {
     });
 }
 
-/// The text tools, then the picked cell's text and what there is to say of it. What a click asked of its
-/// logo.
+/// The picked cell's name with where its value comes from, its text under the text tools, and what there is to say
+/// of it. What a click asked of its logo.
 fn text(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) -> Option<logo::Ask> {
     let mut ask = None;
+    let mut go = heading(ui, draft);
     let items: Vec<ui_kit::InfoItem> =
         draft.info.iter().map(|info| ui_kit::InfoItem { group: &info.group, token: &info.name, value: &info.value }).collect();
-    let language = draft.layout.language().to_owned();
     let cell = draft.cells.get_mut(draft.picked)?;
     let id = text_id(ui, cell);
-    let id_of_box = id;
     let (over, done) = (cell.overridden(), cell.styled.steps());
     let floor = ui.clip_rect().bottom();
-    let picked = ui_kit::tool_row_frame(ui, |ui| super::format_row::show(ui, &mut cell.styled, cell.text, &items, floor));
-    // A click on a tool goes on with the text, as in the note's editor: the next letters are typed in it.
-    if cell.styled.steps() != done && ui.input(|input| input.pointer.any_click()) {
-        draft.focus = true;
-    }
-    if let Some(info) = picked.and_then(|at| draft.info.get(at)) {
-        // At the caret, which is the end of what is still selected: nothing selected is replaced.
-        cell.styled.selection.start = cell.styled.selection.end;
-        cell.styled.insert_field(Part::Field { source: info.source, key: info.key.clone(), format: Default::default() });
-        put_caret(ui, id, &cell.styled);
-        draft.focus = true;
-    }
-    ui.horizontal(|ui| {
-        ui_kit::text(ui, &cell.label, ui_kit::Text::Heading("drawing_title_block_cell"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if can_choose {
-                let choose = ui_kit::button(ui, tr!("ui.drawing_title_cell.logo"), ui_kit::Button::Small);
+    let picked = std::cell::Cell::new(None);
+    // Both halves act on the cell, one after the other.
+    let cell_in_tools = std::cell::RefCell::new(&mut *cell);
+    let ((), field) = ui_kit::tool_box(
+        ui,
+        |ui| {
+            let mut cell = cell_in_tools.borrow_mut();
+            let of_cell = cell.text;
+            let (info, logo) = super::format_row::show(ui, &mut cell.styled, of_cell, &items, floor, |ui| {
+                if !can_choose {
+                    return false;
+                }
+                super::format_row::separator(ui);
+                let choose = ui_kit::quiet_button(ui, tr!("ui.drawing_title_cell.logo"), None);
                 crate::scenario::publish_target("drawing:title_block:logo", choose.rect);
-                if choose.clicked() {
-                    ask = Some(logo::Ask::Choose);
-                }
+                choose.clicked()
+            });
+            picked.set(info);
+            ask = logo.then_some(logo::Ask::Choose);
+        },
+        |ui| {
+            let mut cell = cell_in_tools.borrow_mut();
+            // A click on a tool goes on with the text, as in the note's editor: the next letters are typed in it.
+            if cell.styled.steps() != done && ui.input(|input| input.pointer.any_click()) {
+                draft.focus = true;
             }
-            // A template's words, in the drawing's language, for a cell that has any.
-            let words = cell_words(&cell.name);
-            if !words.is_empty() {
-                let texts: Vec<String> = words.iter().map(|id| solidcraft_engine::paper_words::word(&language, id).into()).collect();
-                let shown: Vec<String> = texts.iter().map(|text| solidcraft_ui_text::bidi::visual(text).into_owned()).collect();
-                let mut options = vec![tr!("ui.drawing_title_block.built_in")];
-                options.extend(shown.iter().map(String::as_str));
-                let mut picked = 0;
-                let list = ui
-                    .scope(|ui| {
-                        ui.set_max_width(BUILT_IN_WIDTH);
-                        ui_kit::dropdown(ui, "drawing_title_block_built_in", &mut picked, &options)
-                    })
-                    .inner;
-                crate::scenario::publish_target("drawing:title_block:built_in", list.rect);
-                if let Some((id, text)) = picked.checked_sub(1).and_then(|at| words.get(at).copied().zip(texts.into_iter().nth(at))) {
-                    cell.give(id, text);
-                    put_caret(ui, id_of_box, &cell.styled);
-                    draft.focus = true;
-                }
+            if let Some(info) = picked.get().and_then(|at| draft.info.get(at)) {
+                // At the caret, which is the end of what is still selected: nothing selected is replaced.
+                cell.styled.selection.start = cell.styled.selection.end;
+                cell.styled.insert_field(Part::Field { source: info.source, key: info.key.clone(), format: Default::default() });
+                put_caret(ui, id, &cell.styled);
+                draft.focus = true;
             }
-            if cell.overridden() {
-                let own = ui_kit::button(ui, tr!("ui.drawing_title_block.own"), ui_kit::Button::Small);
-                crate::scenario::publish_target("drawing:title_block:own", own.rect);
-                if own.clicked() {
-                    cell.give_back();
-                    put_caret(ui, id, &cell.styled);
-                    draft.focus = true;
-                }
+            let linked = solidcraft_theme::Tokens::get().form_success;
+            let field = note_format::text_box_of(ui, id, &mut cell.styled, 2, linked);
+            // What the linked value reads now, under it.
+            if !cell.edited() && cell.content().has_field(|_, _| true) && !cell.shown.text.is_empty() {
+                ui_kit::text(ui, &tr!("ui.drawing_title_block.shows", value = &cell.shown.text), ui_kit::Text::Hint("drawing_title_block_shows"));
             }
-        });
-    });
-    let mut go = false;
-    let field = note_format::text_box(ui, id, &mut cell.styled);
+            field
+        },
+    );
     crate::scenario::publish_target("drawing:title_block:text", field.rect);
     if std::mem::take(&mut draft.focus) {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
-    // Where its value comes from and what it reads; with text typed over it, neither is so.
-    if !cell.overridden() {
-        let from: Vec<&str> = cell.sources.iter().copied().map(solidcraft_ui_text::tr).collect();
-        ui_kit::text(ui, &from.join(" · "), ui_kit::Text::Note("drawing_title_block_from"));
-    }
-    if !cell.edited() && cell.content().has_field(|_, _| true) && !cell.shown.text.is_empty() {
-        ui_kit::text(ui, &tr!("ui.drawing_title_block.shows", value = &cell.shown.text), ui_kit::Text::Note("drawing_title_block_shows"));
-    }
-    let linked = source::first_place(&cell.content()).is_some();
-    if linked {
-        // A double-click does it too; the button says that it can be done, and Tab reaches it.
-        let edit = ui_kit::button(ui, tr!("ui.drawing_title_source.edit"), ui_kit::Button::Small);
-        crate::scenario::publish_target("drawing:title_block:edit_source", edit.rect);
-        go |= edit.clicked() || field.double_clicked();
-    }
+    let cell = draft.cells.get_mut(draft.picked)?;
+    // A double-click on a linked value goes where its button does.
+    go |= field.double_clicked() && source::first_place(&cell.content()).is_some();
     // Text typed over the cell again is the last choice: the whole drawing doesn't get the one before it.
     if !over
         && cell.overridden()
@@ -1138,6 +1122,74 @@ fn text(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) -> Option<logo::
         ui_kit::text(ui, &says, ui_kit::Text::Note("drawing_title_block_fit"));
     }
     ask
+}
+
+/// The picked cell's name and what its value follows; at the row's end the ready words a template has for it, the way
+/// back to the block's own content, and the way to where the value is changed. True when that was asked for.
+fn heading(ui: &mut egui::Ui, draft: &mut Draft) -> bool {
+    let language = draft.layout.language().to_owned();
+    let elsewhere = draft.shows.as_ref().is_some_and(|shows| shows.file.is_some());
+    let component = draft.shows.as_ref().is_some_and(|shows| shows.component != 0);
+    let Some(cell) = draft.cells.get_mut(draft.picked) else { return false };
+    let id = text_id(ui, cell);
+    let mut go = false;
+    let row = |ui: &mut egui::Ui| {
+        let linked = source::first_link(&cell.content());
+        let window = linked.as_ref().filter(|_| !elsewhere).and_then(|(place, _)| place.window(component));
+        if linked.is_some() {
+            // A double-click does it too; the button says that it can be done, and Tab reaches it.
+            let says =
+                window.map_or_else(|| tr!("ui.drawing_title_source.edit").to_owned(), |window| tr!("ui.drawing_title_source.open", window = window));
+            let edit = ui_kit::button(ui, says, ui_kit::Button::Normal);
+            crate::scenario::publish_target("drawing:title_block:edit_source", edit.rect);
+            go = edit.clicked();
+        }
+        if cell.overridden() {
+            let own = ui_kit::button(ui, tr!("ui.drawing_title_block.own"), ui_kit::Button::Normal);
+            crate::scenario::publish_target("drawing:title_block:own", own.rect);
+            if own.clicked() {
+                cell.give_back();
+                put_caret(ui, id, &cell.styled);
+                draft.focus = true;
+            }
+        }
+        // A template's words, in the drawing's language, for a cell that has any.
+        let words = cell_words(&cell.name);
+        if !words.is_empty() {
+            let texts: Vec<String> = words.iter().map(|id| solidcraft_engine::paper_words::word(&language, id).into()).collect();
+            let shown: Vec<String> = texts.iter().map(|text| solidcraft_ui_text::bidi::visual(text).into_owned()).collect();
+            let mut options = vec![tr!("ui.drawing_title_block.built_in")];
+            options.extend(shown.iter().map(String::as_str));
+            let mut picked = 0;
+            let list = ui
+                .scope(|ui| {
+                    ui.set_max_width(BUILT_IN_WIDTH);
+                    ui_kit::dropdown(ui, "drawing_title_block_built_in", &mut picked, &options)
+                })
+                .inner;
+            crate::scenario::publish_target("drawing:title_block:built_in", list.rect);
+            if let Some((word, text)) = picked.checked_sub(1).and_then(|at| words.get(at).copied().zip(texts.into_iter().nth(at))) {
+                cell.give(word, text);
+                put_caret(ui, id, &cell.styled);
+                draft.focus = true;
+            }
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui_kit::text(ui, &cell.label, ui_kit::Text::Heading("drawing_title_block_cell"));
+            // With text typed over it, its value comes from nowhere.
+            if !cell.overridden() {
+                let says = match (&linked, window) {
+                    (Some((_, field)), Some(window)) if cell.sources.len() == 1 => {
+                        tr!("ui.drawing_title_source.follows", field = field, window = window)
+                    }
+                    _ => cell.sources.iter().copied().map(solidcraft_ui_text::tr).collect::<Vec<_>>().join(" · "),
+                };
+                ui_kit::text(ui, &says, ui_kit::Text::Hint("drawing_title_block_from"));
+            }
+        });
+    };
+    ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), row));
+    go
 }
 
 /// Under a cell whose own value is linked elsewhere than in the drawing's properties, once text is typed over it: a
@@ -1194,7 +1246,8 @@ fn picture(ui: &mut egui::Ui, draft: &mut Draft) {
             hovered = Some(index);
         }
         if index == draft.picked {
-            painter.rect_filled(cell, 0.0, t.accent.gamma_multiply(0.18));
+            painter.rect_filled(cell, 0.0, t.accent.gamma_multiply(0.12));
+            painter.rect_stroke(cell, 0.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
         } else if over {
             painter.rect_filled(cell, 0.0, t.accent.gamma_multiply(0.08));
         }

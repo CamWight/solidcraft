@@ -18,6 +18,7 @@ use solidcraft_engine::doc::drawing::rich_content::RichContent;
 use solidcraft_engine::doc::metadata::{DESCRIPTION, Owner, keys};
 use solidcraft_engine::geom::cell::{Part, Source};
 
+use super::super::note_format;
 use super::{Draft, property, property_label};
 use crate::{SolveApp, ui_kit};
 
@@ -81,6 +82,30 @@ pub(super) fn place(source: Source, key: &str) -> Option<Place> {
 pub(super) fn first_place(content: &RichContent) -> Option<Place> {
     let of = |part: Part| if let Part::Field { source, key, .. } = part { place(source, &key) } else { None };
     content.parts().0.into_iter().find_map(of)
+}
+
+/// The first linked value of `content` that has a place: where it is changed, and what it is called.
+pub(super) fn first_link(content: &RichContent) -> Option<(Place, String)> {
+    let of = |part: Part| {
+        if let Part::Field { source, key, .. } = part { Some((place(source, &key)?, note_format::field_label(source, &key))) } else { None }
+    };
+    content.parts().0.into_iter().find_map(of)
+}
+
+impl Place {
+    /// The name of the window it opens, in the app's language; `component`: the sheet documents a component, not the
+    /// design. None for a value that has no window of its own.
+    pub fn window(self, component: bool) -> Option<&'static str> {
+        Some(match self {
+            Place::Properties(_) => solidcraft_ui_text::tr_label(if component { "Part Properties" } else { "Design Properties" }),
+            Place::Parameters => tr!("ui.parameters"),
+            Place::Material => tr!("cmd.material_assign"),
+            Place::Sheet => tr!("cmd.drawing_sheet_set"),
+            Place::Drawings => tr!("cmd.drawing_set"),
+            Place::Revisions => tr!("cmd.drawing_revision_table"),
+            Place::Typed | Place::Says(_) => return None,
+        })
+    }
 }
 
 impl Draft {

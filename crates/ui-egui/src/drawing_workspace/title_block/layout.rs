@@ -40,6 +40,8 @@ use super::{Draft, arranged, called, warning_line};
 use crate::drawing_sheet_page::OnScreen;
 use crate::ui_kit::{self, Button};
 
+/// What the width of the tools beside the tabs is kept under.
+pub(super) const TOOLS: &str = "drawing_title_layout_tools";
 /// The most the picture is high before it scrolls, in screen points.
 const PICTURE_HEIGHT: f32 = 236.0;
 /// The least the smallest cell's shorter side is on screen, in points: the picture is larger for it.
@@ -813,15 +815,18 @@ impl Draft {
             self.layout.pick(None);
         }
         self.layout.keys(ui);
-        self.arrange(ui);
-        let long = !self.too_long().is_empty();
+        self.layout.label_lines(ui);
+        self.layout.preview_words(ui);
+        ui_kit::picture_bed(ui, |ui| self.arrange(ui));
+        self.long_line(ui);
         let (says, refused) = self.layout.line();
         ui_kit::status_line(ui, &says, if refused { ui_kit::StatusTone::Warning } else { ui_kit::StatusTone::Dim });
+        self.layout.cell_row(ui);
         self.layout.sizes(ui);
-        self.layout.rows(ui);
+        ui.separator();
         self.layout.cells_to_add(ui);
         self.lost_here(ui);
-        self.languages(ui, long);
+        ui.separator();
         self.use_on(ui, drawing);
         if let Some(error) = &self.error {
             ui_kit::text(ui, error, ui_kit::Text::Report("error", true));
@@ -833,14 +838,21 @@ impl Draft {
         let layout = &mut self.layout;
         let [width, height, across, up] = [layout.now.size_mm.x, layout.now.size_mm.y, layout.room.x, layout.room.y].map(mm);
         let mut chosen = usize::from(layout.every);
-        ui_kit::row(ui, tr!("ui.drawing_title_layout.use_on"), |ui| {
+        ui.horizontal(|ui| {
+            ui_kit::text(ui, tr!("ui.drawing_title_layout.use_on"), ui_kit::Text::Inline);
             let labels = [tr!("ui.drawing_title_layout.this_sheet"), tr!("ui.drawing_title_layout.every_sheet")];
             let targets = ["drawing:title_layout:this_sheet", "drawing:title_layout:every_sheet"];
-            ui_kit::segmented(ui, &mut chosen, &labels, ui_kit::Segments { targets: &targets, ..Default::default() });
+            let segments = ui_kit::Segments { targets: &targets, intrinsic: true, compact: true, ..Default::default() };
+            ui_kit::segmented(ui, &mut chosen, &labels, segments);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let says = tr!("ui.drawing_title_layout.block", width = &width, height = &height);
+                let size = ui_kit::text(ui, &says, ui_kit::Text::Hint("drawing_title_layout_size"));
+                // What the sheet has room for is only for who asks.
+                let room = tr!("ui.drawing_title_layout.block_size", width = &width, height = &height, across = &across, up = &up);
+                ui_kit::Container::tooltip(&size, &room);
+            });
         });
         layout.every = chosen == 1;
-        let size = tr!("ui.drawing_title_layout.block_size", width = &width, height = &height, across = &across, up = &up);
-        ui_kit::text(ui, &size, ui_kit::Text::Note("drawing_title_layout_size"));
         if !layout.every {
             return;
         }
@@ -855,72 +867,6 @@ impl Draft {
         for (name, cells) in &every.lost {
             ui_kit::status_line(ui, &tr!("ui.drawing_title_layout.lost_on", sheet = name, cells = &cells.join(", ")), ui_kit::StatusTone::Warning);
         }
-    }
-
-    /// What is too long, in the drawing or in another language, and beside it the languages to look at the block in.
-    fn languages(&mut self, ui: &mut egui::Ui, long: bool) {
-        let locales = crate::i18n::LOCALES;
-        // Two lines high from the start: a row centred in all the room left would stand off the cells above it.
-        let height = ui.spacing().interact_size.y.max(2.0 * ui.text_style_height(&egui::TextStyle::Body));
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let fits = self.layout.labels.done.too_long.is_empty();
-            let fit = ui_kit::button(ui, tr!("ui.drawing_title_layout.fit_languages"), ui_kit::Button::Enabled(!fits));
-            crate::scenario::publish_target("drawing:title_layout:fit_languages", fit.rect);
-            if fit.clicked() {
-                self.layout.fit_languages();
-            }
-            // The drawing's own first, then the others as Drawing Settings lists them.
-            let own = self.layout.language.clone();
-            // One the app has no catalog of its own for (`fr-CA`) goes by its tag.
-            let own_at = locales.iter().position(|locale| locale.id == own);
-            let others = (0..locales.len()).filter(|at| Some(*at) != own_at).map(Some);
-            let order: Vec<Option<usize>> = std::iter::once(own_at).chain(others).collect();
-            let name =
-                |at: &Option<usize>| at.and_then(|at| locales.get(at)).map_or_else(|| own.clone(), |locale| locale.display_name().into_owned());
-            let names: Vec<String> = order.iter().map(name).collect();
-            let sign =
-                |at: &Option<usize>| at.is_some_and(|at| self.layout.labels.done.too_long.iter().any(|(_, languages)| languages.contains(&at)));
-            let options: Vec<(&str, &str)> =
-                order.iter().zip(&names).map(|(at, name)| (name.as_str(), if sign(at) { "status_warning" } else { "" })).collect();
-            let shown = self.layout.preview().unwrap_or(&own);
-            let id = |at: Option<usize>| at.and_then(|at| locales.get(at)).map(|locale| locale.id);
-            let mut chosen = order.iter().position(|at| id(*at) == Some(shown)).unwrap_or(0);
-            let before = chosen;
-            let list = ui
-                .scope(|ui| {
-                    ui.set_width(LANGUAGE_WIDTH);
-                    ui_kit::dropdown_icons(ui, "drawing_title_layout_language", &mut chosen, &options)
-                })
-                .inner;
-            crate::scenario::publish_target("drawing:title_layout:language", list.rect);
-            self.layout.listing = list.has_focus();
-            let closed = !egui::Popup::is_any_open(ui.ctx());
-            if list.has_focus() {
-                // Up and Down would take the keyboard to the control above or below; in the open list they go
-                // through its entries that way.
-                let filter = egui::EventFilter { vertical_arrows: closed, ..Default::default() };
-                ui.memory_mut(|memory| memory.set_focus_lock_filter(list.id, filter));
-            }
-            // The kit's list doesn't go through its entries while it is closed.
-            if list.has_focus() && closed {
-                let take = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
-                if take(Key::ArrowDown) {
-                    chosen = (chosen + 1).min(order.len().saturating_sub(1));
-                } else if take(Key::ArrowUp) {
-                    chosen = chosen.saturating_sub(1);
-                }
-            }
-            if chosen != before {
-                self.layout.preview = order.get(chosen).copied().and_then(id);
-            }
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                if long {
-                    self.long_line(ui);
-                } else {
-                    self.layout.label_lines(ui);
-                }
-            });
-        });
     }
 
     /// The cells taken out that held typed text or a logo, before OK: their text goes with them.
@@ -1142,10 +1088,11 @@ impl Layout {
             let ink = match (locked, hot || near) {
                 (true, _) => t.accent,
                 (false, true) => Color32::from_gray(60),
+                (false, false) if self.picked.as_deref() == Some(name.as_str()) => Color32::from_gray(90),
                 (false, false) => Color32::from_gray(20).gamma_multiply(0.22),
             };
             let side = if hot { LOCK_HOVERED } else { LOCK_SIZE };
-            ui_kit::icons::glyphs::badge(painter, Rect::from_center_size(at.center(), vec2(side, side)), "lock", ink);
+            ui_kit::icons::glyphs::badge(painter, Rect::from_center_size(at.center(), vec2(side, side)), if locked { "lock" } else { "unlock" }, ink);
             crate::scenario::publish_target(&format!("drawing:title_layout:lock:{name}"), *at);
             if hot {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1155,60 +1102,80 @@ impl Layout {
         }
     }
 
-    /// The picked cell's name, its width and height, its lock and Remove.
-    fn sizes(&mut self, ui: &mut egui::Ui) {
+    /// The picked cell's name, which a click or the pencil beside it types anew, and Remove at the row's end.
+    fn cell_row(&mut self, ui: &mut egui::Ui) {
         let Some(cell) = self.picked.as_ref().and_then(|name| self.cell(name)).cloned() else { return };
-        let (name, locked) = (cell.name.clone(), self.locked.contains(&cell.name));
-        let [width, height] = size_of(cell.rect_mm);
         let mut remove = false;
         ui.horizontal(|ui| {
             self.label(ui, &cell);
-            let mut held = false;
-            for (is_width, value, word) in
-                [(true, width, tr!("ui.drawing_title_layout.width")), (false, height, tr!("ui.drawing_title_layout.height"))]
-            {
-                ui.label(word);
-                let mut typed = value;
-                let most = if is_width { self.room.x } else { self.room.y };
-                let field = ui
-                    .add_enabled_ui(!locked, |ui| {
-                        ui.set_max_width(NUMBER_WIDTH);
-                        ui_kit::number_field_preserving(ui, &mut typed, 1.0..=most, 0.5, " mm")
-                    })
-                    .inner;
-                let target = if is_width { "drawing:title_layout:width" } else { "drawing:title_layout:height" };
-                crate::scenario::publish_target(target, field.rect);
-                held |= field.has_focus() || field.dragged();
-                if field.changed() && typed != value {
-                    self.type_side(&name, is_width, typed);
-                }
-            }
-            if !held {
-                self.typing = None;
-            }
-            let icon = |painter: &egui::Painter, at: Rect, ink: Color32| {
-                ui_kit::icons::glyphs::badge(painter, Rect::from_center_size(at.center(), vec2(LOCK_HOVERED, LOCK_HOVERED)), "lock", ink);
-            };
-            let tip = if locked { tr!("ui.drawing_title_layout.unlock") } else { tr!("ui.drawing_title_layout.lock") };
-            let toggle = ui_kit::painted_button(ui, tip, &icon, if locked { Button::SmallSelected } else { Button::Small });
-            crate::scenario::publish_target("drawing:title_layout:lock", toggle.rect);
-            if toggle.clicked() {
-                self.toggle_lock(&name);
-            }
-            if locked {
-                ui_kit::text(ui, tr!("ui.drawing_title_layout.locked"), ui_kit::Text::Inline);
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let button = ui_kit::button(ui, tr!("ui.drawing_title_layout.remove"), Button::Normal);
+                let button = ui_kit::quiet_button(ui, tr!("ui.drawing_title_layout.remove"), Some("delete"));
                 crate::scenario::publish_target("drawing:title_layout:remove", button.rect);
                 remove = button.clicked();
             });
         });
         if remove {
-            self.remove(&name);
+            self.remove(&cell.name);
         }
-        if self.cell(&name).is_some_and(Self::relabelled) {
+        if self.cell(&cell.name).is_some_and(Self::relabelled) {
             ui_kit::text(ui, tr!("ui.drawing_title_layout.own_label"), ui_kit::Text::Note("drawing_title_layout_own_label"));
+        }
+    }
+
+    /// The picked cell's width and height with its lock, then what makes it higher and moves its row: on one row, or on
+    /// two in a language too long for that.
+    fn sizes(&mut self, ui: &mut egui::Ui) {
+        let (size, rows) = ("drawing_title_layout_size_group", "drawing_title_layout_rows_group");
+        let gap = Tokens::get().space_16;
+        let need = ui_kit::kept_width(ui, size) + gap + ui_kit::kept_width(ui, rows);
+        let one_row = ui_kit::fits_steadily(ui, "title_layout_sizes", need, ui.available_width());
+        ui.horizontal(|ui| {
+            ui_kit::width_kept(ui, size, |ui| ui.horizontal(|ui| self.size_boxes(ui)));
+            if one_row {
+                ui.add_space(gap);
+                ui_kit::width_kept(ui, rows, |ui| ui.horizontal(|ui| self.rows(ui)));
+            }
+        });
+        if !one_row {
+            ui.horizontal(|ui| ui_kit::width_kept(ui, rows, |ui| ui.horizontal(|ui| self.rows(ui))));
+        }
+    }
+
+    fn size_boxes(&mut self, ui: &mut egui::Ui) {
+        let Some(cell) = self.picked.as_ref().and_then(|name| self.cell(name)).cloned() else { return };
+        let (name, locked) = (cell.name.clone(), self.locked.contains(&cell.name));
+        let [width, height] = size_of(cell.rect_mm);
+        let mut held = false;
+        for (is_width, value, word) in [(true, width, tr!("ui.drawing_title_layout.width")), (false, height, tr!("ui.drawing_title_layout.height"))] {
+            ui_kit::text(ui, word, ui_kit::Text::Hint(if is_width { "title_layout_width" } else { "title_layout_height" }));
+            let mut typed = value;
+            let most = if is_width { self.room.x } else { self.room.y };
+            let field = ui
+                .add_enabled_ui(!locked, |ui| {
+                    ui.set_max_width(NUMBER_WIDTH);
+                    ui_kit::number_field_preserving(ui, &mut typed, 1.0..=most, 0.5, " mm")
+                })
+                .inner;
+            let target = if is_width { "drawing:title_layout:width" } else { "drawing:title_layout:height" };
+            crate::scenario::publish_target(target, field.rect);
+            held |= field.has_focus() || field.dragged();
+            if field.changed() && typed != value {
+                self.type_side(&name, is_width, typed);
+            }
+        }
+        if !held {
+            self.typing = None;
+        }
+        let glyph = if locked { "lock" } else { "unlock" };
+        let icon = |painter: &egui::Painter, at: Rect, ink: Color32| {
+            ui_kit::icons::glyphs::badge(painter, Rect::from_center_size(at.center(), vec2(LOCK_HOVERED, LOCK_HOVERED)), glyph, ink);
+        };
+        // Its tip says whether the size is locked.
+        let tip = if locked { tr!("ui.drawing_title_layout.unlock") } else { tr!("ui.drawing_title_layout.lock") };
+        let toggle = ui_kit::painted_button(ui, tip, &icon, if locked { Button::SmallSelected } else { Button::Small });
+        crate::scenario::publish_target("drawing:title_layout:lock", toggle.rect);
+        if toggle.clicked() {
+            self.toggle_lock(&name);
         }
     }
 
@@ -1227,7 +1194,13 @@ impl Layout {
             if cell.label.is_some() {
                 let heading = heading.on_hover_cursor(CursorIcon::Text);
                 ui_kit::Container::tooltip(&heading, tr!("ui.drawing_title_layout.label_tip"));
-                if heading.clicked() {
+                let pencil = |painter: &egui::Painter, at: Rect, ink: Color32| {
+                    let side = Tokens::get().space_14;
+                    crate::icons::paint_ink(painter, Rect::from_center_size(at.center(), vec2(side, side)), "rename", ink);
+                };
+                let pencil = ui_kit::text_tool(ui, tr!("ui.drawing_title_layout.label_tip"), &pencil, false);
+                crate::scenario::publish_target("drawing:title_layout:rename", pencil.rect);
+                if heading.clicked() || pencil.clicked() {
                     self.naming = Some((cell.name.clone(), self.reads(cell)));
                     ui.memory_mut(|memory| memory.data.insert_temp(id, true));
                 }
@@ -1280,37 +1253,42 @@ impl Layout {
         }
     }
 
-    /// The picked cell made higher over the row next to it, and its row moved.
+    /// The picked cell made higher over the row next to it, back to one row when it is over two, and its row moved.
     fn rows(&mut self, ui: &mut egui::Ui) {
         let Some(name) = self.picked.clone().filter(|name| self.cell(name).is_some()) else { return };
-        let two_rows = title_block_layout::covers(&self.now, &name).is_some();
-        ui.horizontal_wrapped(|ui| {
-            for (up, word, tip) in [
-                (true, tr!("ui.drawing_title_layout.extend_up"), tr!("ui.drawing_title_layout.extend_up_tip")),
-                (false, tr!("ui.drawing_title_layout.extend_down"), tr!("ui.drawing_title_layout.extend_down_tip")),
-            ] {
-                let tried = title_block_layout::cover(&self.now, &self.locked, &name, up);
-                let button = ui_kit::button(ui, word, ui_kit::Button::Enabled(tried.is_ok()));
-                match tried {
-                    Ok(block) => {
-                        if button.on_hover_text(tip).clicked() {
-                            self.take(block, None);
-                        }
-                    }
-                    Err(why) => drop(button.on_disabled_hover_text(self.reason(&why))),
-                }
-            }
-            if two_rows && ui_kit::button(ui, tr!("ui.drawing_title_layout.one_row"), Button::Normal).clicked() {
+        let hint = |ui: &mut egui::Ui, word: &str, key: &str| ui_kit::text(ui, word, ui_kit::Text::Hint(key));
+        // What a click would do, or why it can't, for the tip.
+        let covers = [true, false].map(|up| title_block_layout::cover(&self.now, &self.locked, &name, up));
+        let words = [
+            (tr!("ui.drawing_title_layout.extend_up"), tr!("ui.drawing_title_layout.extend_up_tip")),
+            (tr!("ui.drawing_title_layout.extend_down"), tr!("ui.drawing_title_layout.extend_down_tip")),
+        ];
+        let tip = |at: usize| {
+            let (word, does) = words[at];
+            let says = covers[at].as_ref().map_or_else(|why| self.reason(why), |_| does.to_owned());
+            format!("{word}\n{says}")
+        };
+        let (up, down) = (tip(0), tip(1));
+        hint(ui, tr!("ui.drawing_title_layout.extend"), "title_layout_extend");
+        let clicked = ui_kit::arrow_pair(ui, "drawing:title_layout:extend", [(&up, covers[0].is_ok()), (&down, covers[1].is_ok())]);
+        let [cover_up, cover_down] = covers;
+        if let Some(Ok(block)) = clicked.map(|up| if up { cover_up } else { cover_down }) {
+            self.take(block, None);
+        }
+        if title_block_layout::covers(&self.now, &name).is_some() {
+            let one_row = ui_kit::button(ui, tr!("ui.drawing_title_layout.one_row"), Button::Normal);
+            crate::scenario::publish_target("drawing:title_layout:one_row", one_row.rect);
+            if one_row.clicked() {
                 self.attempt(title_block_layout::uncover(&self.now, &self.locked, &name));
             }
-            for (up, word) in [(true, tr!("ui.drawing_title_layout.row_up")), (false, tr!("ui.drawing_title_layout.row_down"))] {
-                let moved = title_block_layout::move_row(&self.now, &self.locked, &name, up);
-                let button = ui_kit::button(ui, word, ui_kit::Button::Enabled(moved.is_some()));
-                if let Some(block) = moved.filter(|_| button.clicked()) {
-                    self.take(block, None);
-                }
-            }
-        });
+        }
+        let [row_up, row_down] = [true, false].map(|up| title_block_layout::move_row(&self.now, &self.locked, &name, up));
+        hint(ui, tr!("ui.drawing_title_layout.move_row"), "title_layout_move_row");
+        let words = [(tr!("ui.drawing_title_layout.row_up"), row_up.is_some()), (tr!("ui.drawing_title_layout.row_down"), row_down.is_some())];
+        let clicked = ui_kit::arrow_pair(ui, "drawing:title_layout:move_row", words);
+        if let Some(block) = clicked.and_then(|up| if up { row_up } else { row_down }) {
+            self.take(block, None);
+        }
     }
 
     /// The cells the block hasn't got: a click on + puts one in, and one can be dragged onto the picture.
@@ -1363,8 +1341,64 @@ impl Layout {
         });
     }
 
+    /// The languages to look at the block in, the button that makes room for all of them, and how large the picture
+    /// is: drawn from the row's end.
+    pub fn tools(&mut self, ui: &mut egui::Ui) {
+        self.zoom(ui);
+        let locales = crate::i18n::LOCALES;
+        let fits = self.labels.done.too_long.is_empty();
+        let fit = ui_kit::button(ui, tr!("ui.drawing_title_layout.fit_languages"), ui_kit::Button::Enabled(!fits));
+        crate::scenario::publish_target("drawing:title_layout:fit_languages", fit.rect);
+        if fit.clicked() {
+            self.fit_languages();
+        }
+        // The drawing's own first, then the others as Drawing Settings lists them.
+        let own = self.language.clone();
+        // One the app has no catalog of its own for (`fr-CA`) goes by its tag.
+        let own_at = locales.iter().position(|locale| locale.id == own);
+        let others = (0..locales.len()).filter(|at| Some(*at) != own_at).map(Some);
+        let order: Vec<Option<usize>> = std::iter::once(own_at).chain(others).collect();
+        let name = |at: &Option<usize>| at.and_then(|at| locales.get(at)).map_or_else(|| own.clone(), |locale| locale.display_name().into_owned());
+        let names: Vec<String> = order.iter().map(name).collect();
+        let sign = |at: &Option<usize>| at.is_some_and(|at| self.labels.done.too_long.iter().any(|(_, languages)| languages.contains(&at)));
+        let options: Vec<(&str, &str)> =
+            order.iter().zip(&names).map(|(at, name)| (name.as_str(), if sign(at) { "status_warning" } else { "" })).collect();
+        let shown = self.preview().unwrap_or(&own);
+        let id = |at: Option<usize>| at.and_then(|at| locales.get(at)).map(|locale| locale.id);
+        let mut chosen = order.iter().position(|at| id(*at) == Some(shown)).unwrap_or(0);
+        let before = chosen;
+        let list = ui
+            .scope(|ui| {
+                ui.set_width(LANGUAGE_WIDTH);
+                ui_kit::dropdown_icons(ui, "drawing_title_layout_language", &mut chosen, &options)
+            })
+            .inner;
+        crate::scenario::publish_target("drawing:title_layout:language", list.rect);
+        self.listing = list.has_focus();
+        let closed = !egui::Popup::is_any_open(ui.ctx());
+        if list.has_focus() {
+            // Up and Down would take the keyboard to the control above or below; in the open list they go
+            // through its entries that way.
+            let filter = egui::EventFilter { vertical_arrows: closed, ..Default::default() };
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(list.id, filter));
+        }
+        // The kit's list doesn't go through its entries while it is closed.
+        if list.has_focus() && closed {
+            let take = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+            if take(Key::ArrowDown) {
+                chosen = (chosen + 1).min(order.len().saturating_sub(1));
+            } else if take(Key::ArrowUp) {
+                chosen = chosen.saturating_sub(1);
+            }
+        }
+        if chosen != before {
+            self.preview = order.get(chosen).copied().and_then(id);
+        }
+        ui_kit::text(ui, tr!("ui.drawing_title_layout.preview_in"), ui_kit::Text::Hint("drawing_title_layout_preview_in"));
+    }
+
     /// The picture's size: all of it in view, or twice that.
-    pub fn zoom(&mut self, ui: &mut egui::Ui) {
+    fn zoom(&mut self, ui: &mut egui::Ui) {
         let mut chosen = usize::from(self.twice);
         let labels = [tr!("ui.drawing_title_layout.fit"), "2×"];
         ui_kit::segmented(ui, &mut chosen, &labels, ui_kit::Segments { intrinsic: true, compact: true, ..Default::default() });
@@ -1384,10 +1418,10 @@ fn label_id() -> egui::Id {
 }
 
 /// How wide a size's box is.
-const NUMBER_WIDTH: f32 = 88.0;
+const NUMBER_WIDTH: f32 = 66.0;
 
 /// How wide the list of languages is.
-const LANGUAGE_WIDTH: f32 = 170.0;
+const LANGUAGE_WIDTH: f32 = 140.0;
 
 /// Where the padlock of a cell shown at `cell` goes: the first of its corners no letters reach, the top right
 /// one first, or the top left one in a language that reads from the right. None where the cell is too small.

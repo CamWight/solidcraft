@@ -1,6 +1,7 @@
-//! The text tools of the title block's window (#19010) on one row: bold, italic, underline,
-//! strikethrough, superscript and subscript; the colour; the text height; bullets, numbers and the
-//! indent; the line spacing; the alignment; and at its end the search that opens Design Info. Each acts
+//! The text tools of the title block's window (#19010) on one row: bold, italic, underline and
+//! strikethrough; superscript and subscript; the colour and the text height; bullets, numbers and the
+//! indent; the alignment and the line spacing; and at its end what the window adds and the search that opens
+//! Design Info. Each acts
 //! on a [`Styled`] as the note's bar does ([`super::note_format`]), so both edit one kind of text.
 
 use egui::{Color32, Painter, Rect, Stroke, pos2, vec2};
@@ -18,6 +19,7 @@ enum Glyph {
     Numbers,
     IndentLess,
     IndentMore,
+    Spacing,
     Align(TextAlign),
 }
 
@@ -52,6 +54,17 @@ fn paint(painter: &Painter, r: Rect, glyph: Glyph, colour: Color32) {
                 painter.line_segment([pos2(r.left() + r.width() * 0.4, y), pos2(r.right(), y)], Stroke::new(1.5, colour));
             }
         }
+        // Three lines, and an arrow up and down beside them.
+        Glyph::Spacing => {
+            for i in 0..3 {
+                painter.line_segment([pos2(r.left() + r.width() * 0.46, row(i as f32)), pos2(r.right(), row(i as f32))], Stroke::new(1.5, colour));
+            }
+            let (x, wing) = (r.left() + r.width() * 0.16, r.width() * 0.13);
+            painter.line_segment([pos2(x, row(0.0)), pos2(x, row(2.0))], Stroke::new(1.2, colour));
+            for (tip, back) in [(row(0.0), wing), (row(2.0), -wing)] {
+                painter.line(vec![pos2(x - wing, tip + back), pos2(x, tip), pos2(x + wing, tip + back)], Stroke::new(1.2, colour));
+            }
+        }
         Glyph::IndentLess | Glyph::IndentMore => {
             lines(painter, r, [(0.0, 1.0), (0.5, 1.0), (0.5, 1.0), (0.0, 1.0)], colour);
             let (tip, back) = if matches!(glyph, Glyph::IndentMore) { (0.36, 0.08) } else { (0.08, 0.36) };
@@ -63,45 +76,59 @@ fn paint(painter: &Painter, r: Rect, glyph: Glyph, colour: Color32) {
     }
 }
 
-/// One tool: `glyph` on the kit's square button, selected while `on`, named `name` when hovered.
+/// `glyph` in the middle of a tool's square.
+fn drawn(painter: &Painter, rect: Rect, glyph: Glyph, ink: Color32) {
+    let t = Tokens::get();
+    paint(painter, Rect::from_center_size(rect.center(), vec2(t.space_16 - 2.0, t.space_12)), glyph, ink);
+}
+
+/// One tool: `glyph` on the kit's quiet square, lit while `on`, named `name` when hovered.
 fn tool(ui: &mut egui::Ui, on: bool, glyph: Glyph, name: &str, target: &str) -> bool {
-    tool_with(ui, on, name, target, &|painter, rect, ink| {
-        let t = Tokens::get();
-        paint(painter, Rect::from_center_size(rect.center(), vec2(t.space_16, t.space_12)), glyph, ink);
-    })
+    tool_with(ui, on, name, target, &|painter, rect, ink| drawn(painter, rect, glyph, ink))
 }
 
 /// [`tool`] with what `draw` puts on its button, in the ink it is given: the icon set has none of these.
 fn tool_with(ui: &mut egui::Ui, on: bool, name: &str, target: &str, draw: ui_kit::SearchIcon<'_>) -> bool {
-    let response = ui_kit::painted_button(ui, name, draw, if on { ui_kit::Button::SmallSelected } else { ui_kit::Button::Small });
+    let response = ui_kit::text_tool(ui, name, draw, on);
     crate::scenario::publish_target(target, response.rect);
-    // A tool stays on: a screen reader hears whether it is.
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, name));
     response.clicked()
 }
 
-fn separator(ui: &mut egui::Ui) {
+/// A line between two groups of tools.
+pub(super) fn separator(ui: &mut egui::Ui) {
     let t = Tokens::get();
     let (rect, _) = ui.allocate_exact_size(vec2(t.space_8, t.control_height), egui::Sense::hover());
     ui.painter().vline(rect.center().x, rect.shrink2(vec2(0.0, t.space_4)).y_range(), Stroke::new(1.0, t.border));
 }
 
 /// The row over `styled`. `own` is the text height and alignment the cell itself has, shown where the
-/// selection sets none. What Design Info `items` was picked, by its index.
-pub(super) fn show(ui: &mut egui::Ui, styled: &mut Styled, own: (f64, TextAlign), items: &[ui_kit::InfoItem<'_>], floor: f32) -> Option<usize> {
+/// selection sets none. What Design Info `items` was picked, by its index, and what `last` gives: what the
+/// window adds to the end of the row, before the search.
+pub(super) fn show<R>(
+    ui: &mut egui::Ui,
+    styled: &mut Styled,
+    own: (f64, TextAlign),
+    items: &[ui_kit::InfoItem<'_>],
+    floor: f32,
+    last: impl FnOnce(&mut egui::Ui) -> R,
+) -> (Option<usize>, R) {
     let t = Tokens::get();
     let target = |name: &str| format!("drawing:title_block:format:{name}");
     ui.horizontal(|ui| {
         // The tools, the colour, the two sizes and the search are one row of the window's width.
-        ui.spacing_mut().item_spacing.x = 1.0;
-        for (toggle, name) in [
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let styles = [
             (Toggle::Bold, "bold"),
             (Toggle::Italic, "italic"),
             (Toggle::Underline, "underline"),
             (Toggle::Strike, "strike"),
             (Toggle::Super, "super"),
             (Toggle::Sub, "sub"),
-        ] {
+        ];
+        for (toggle, name) in styles {
+            if toggle == Toggle::Super {
+                separator(ui);
+            }
             let clicked =
                 tool_with(ui, styled.is_on(toggle), tr_by_id(&format!("ui.drawing_note.format.{name}")), &target(name), &|painter, rect, ink| {
                     let mut mark = egui::text::LayoutJob::default();
@@ -126,28 +153,28 @@ pub(super) fn show(ui: &mut egui::Ui, styled: &mut Styled, own: (f64, TextAlign)
             }
         }
         separator(ui);
-        // The kit's colour field, as the note's bar has. The row has no room for the word beside a selection
-        // of several colours: the tip says it.
+        // The row has no room for the word beside a selection of several colours: the tip says it.
         let shared = styled.colour();
-        let mut rgb = shared.flatten().map_or([0, 0, 0], |Rgb(c)| c);
+        let colour = shared.flatten();
+        let mut rgb = colour.map_or([0, 0, 0], |Rgb(c)| c);
         let mut tip = tr!("ui.drawing_note.format.colour").to_owned();
         if shared.is_none() {
             tip = format!("{tip}\n{}", tr!("ui.drawing_note.format.mixed"));
         }
-        let picked = ui_kit::mixed_color_field(ui, &mut rgb, None, shared.is_none().then_some("")).backing_on_hover_text(tip);
+        let picked = ui_kit::text_color_tool(ui, &mut rgb, colour.is_none(), shared.is_none(), &tip);
         crate::scenario::publish_target(&target("colour"), picked.rect);
         if picked.changed() {
             // Black is the text's own colour.
             styled.set_colour((rgb != [0, 0, 0]).then_some(Rgb(rgb)));
         }
-        separator(ui);
         // A selection of several sizes says so in place of one, as the note's bar does.
         let shared = styled.size();
         let mut size = shared.flatten().unwrap_or(own.0);
         let sized = ui_kit::ValueCombo::new("drawing:title_block:format:size", &SIZES_MM)
             .range(SIZE_RANGE_MM)
             .suffix(" mm")
-            .width(84.0)
+            .width(78.0)
+            .flat()
             .hover(tr!("ui.drawing_note.format.size"))
             .mixed(shared.is_none().then(|| tr!("ui.drawing_note.format.mixed")))
             .show(ui, &mut size);
@@ -168,17 +195,6 @@ pub(super) fn show(ui: &mut egui::Ui, styled: &mut Styled, own: (f64, TextAlign)
             }
         }
         separator(ui);
-        let mut spacing = styled.paragraph(|p| p.line_spacing).unwrap_or(1.0);
-        let spaced = ui_kit::ValueCombo::new("drawing:title_block:format:spacing", &SPACINGS)
-            .range(SPACING_RANGE)
-            .suffix("×")
-            .width(72.0)
-            .hover(tr!("ui.drawing_note.format.spacing"))
-            .show(ui, &mut spacing);
-        if spaced.changed() {
-            styled.set_spacing(spacing);
-        }
-        separator(ui);
         let shown = styled.paragraph(|p| p.align).map(|align| align.unwrap_or(own.1));
         for (align, id, name) in [
             (TextAlign::Left, "ui.drawing_note.align_left", "align_left"),
@@ -189,8 +205,22 @@ pub(super) fn show(ui: &mut egui::Ui, styled: &mut Styled, own: (f64, TextAlign)
                 styled.set_align((align != own.1).then_some(align));
             }
         }
+        let mut spacing = styled.paragraph(|p| p.line_spacing).unwrap_or(1.0);
+        let spaced = ui_kit::ValueCombo::new("drawing:title_block:format:spacing", &SPACINGS)
+            .range(SPACING_RANGE)
+            .suffix("×")
+            .width(72.0)
+            .flat()
+            .mark(&|painter, rect, ink| drawn(painter, rect, Glyph::Spacing, ink))
+            .hover(tr!("ui.drawing_note.format.spacing"))
+            .show(ui, &mut spacing);
+        if spaced.changed() {
+            styled.set_spacing(spacing);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui_kit::DesignInfo::new("drawing:title_block:info", items).icon().floor(floor).pick(ui)
+            let picked = ui_kit::DesignInfo::new("drawing:title_block:info", items).icon().floor(floor).pick(ui);
+            let given = last(ui);
+            (picked, given)
         })
         .inner
     })

@@ -368,13 +368,13 @@ fn field_of(item: &str) -> Option<Part> {
 }
 
 /// How the box draws a run: its letters sized against [`BOX_TEXT_MM`], raised or lowered smaller.
-fn format(style: &RunStyle, field: bool, size: f32) -> egui::TextFormat {
+fn format(style: &RunStyle, field: Option<egui::Color32>, size: f32) -> egui::TextFormat {
     let t = Tokens::get();
     let scale = style.size_mm.map_or(1.0, |mm| (mm / BOX_TEXT_MM).clamp(0.6, 2.0) as f32);
     let shifted = style.baseline != Baseline::Normal;
     let px = size * scale * if shifted { 0.7 } else { 1.0 };
     let font = if style.bold { ui_kit::type_face::bold(px) } else { egui::FontId::proportional(px) };
-    let ink = style.colour.map_or(if field { t.accent } else { t.form_ink }, |Rgb([r, g, b])| egui::Color32::from_rgb(r, g, b));
+    let ink = style.colour.map_or(field.unwrap_or(t.form_ink), |Rgb([r, g, b])| egui::Color32::from_rgb(r, g, b));
     let line = |on: bool| if on { egui::Stroke::new(1.0, ink) } else { egui::Stroke::NONE };
     egui::TextFormat {
         font_id: font,
@@ -387,13 +387,13 @@ fn format(style: &RunStyle, field: bool, size: f32) -> egui::TextFormat {
             Baseline::Sub => egui::Align::BOTTOM,
             Baseline::Normal => egui::Align::Center,
         },
-        background: if field { t.accent_soft } else { egui::Color32::TRANSPARENT },
+        background: field.map_or(egui::Color32::TRANSPARENT, |ink| if ink == t.accent { t.accent_soft } else { ink.gamma_multiply(0.16) }),
         ..Default::default()
     }
 }
 
 /// The box's text laid out in its styles: `spans` when `text` is the text they are for, else plain.
-fn layout(text: &str, shown: &str, spans: &[rich_editor::Span], size: f32, wrap: f32) -> egui::text::LayoutJob {
+fn layout(text: &str, shown: &str, spans: &[rich_editor::Span], size: f32, wrap: f32, linked: egui::Color32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap;
     if text != shown {
@@ -403,7 +403,7 @@ fn layout(text: &str, shown: &str, spans: &[rich_editor::Span], size: f32, wrap:
     let bytes: Vec<usize> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
     let byte = |c: usize| bytes.get(c).copied().unwrap_or(text.len());
     for span in spans {
-        job.append(&text[byte(span.chars.start)..byte(span.chars.end)], 0.0, format(&span.style, span.field, size));
+        job.append(&text[byte(span.chars.start)..byte(span.chars.end)], 0.0, format(&span.style, span.field.then_some(linked), size));
     }
     job
 }
@@ -411,11 +411,17 @@ fn layout(text: &str, shown: &str, spans: &[rich_editor::Span], size: f32, wrap:
 /// The note's text in a box that shows its styles, with every text field's right-click menu; the selection
 /// is read back into `styled`.
 pub(super) fn text_box(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled) -> egui::Response {
+    text_box_of(ui, id, styled, 4, Tokens::get().accent)
+}
+
+/// [`text_box`], `rows` lines high while its text has no more, with the names of its fields in `linked`.
+pub(super) fn text_box_of(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled, rows: usize, linked: egui::Color32) -> egui::Response {
     let size = Tokens::get().font_label;
     let shown = styled.text.clone();
     let spans = rich_editor::spans(&styled.rich, &field_name);
-    let mut layouter =
-        |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| ui.fonts_mut(|f| f.layout_job(layout(text.as_str(), &shown, &spans, size, wrap)));
+    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+        ui.fonts_mut(|f| f.layout_job(layout(text.as_str(), &shown, &spans, size, wrap, linked)))
+    };
     // Undo and redo are the editor's own, while its text or nothing else has the keyboard.
     if ui.memory(|memory| memory.focused().is_none_or(|focused| focused == id))
         && let Some(again) = undo_keys(ui)
@@ -424,7 +430,7 @@ pub(super) fn text_box(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled) -> 
         put_caret(ui, id, styled);
     }
     let mut now = styled.text.clone();
-    let (response, range) = ui_kit::styled_text_area(ui, id, &mut now, 4, &styled.selection, &mut layouter);
+    let (response, range) = ui_kit::styled_text_area(ui, id, &mut now, rows, &styled.selection, &mut layouter);
     if response.changed() {
         let caret = range.as_ref().map_or(now.chars().count(), |r| r.end);
         styled.typed(&now, caret);
