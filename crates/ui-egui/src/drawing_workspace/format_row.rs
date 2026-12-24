@@ -146,7 +146,8 @@ pub(super) fn show<R>(
                     };
                     mark.append(tr_by_id(&format!("ui.drawing_note.format.{name}_mark")), 0.0, format);
                     let galley = painter.layout_job(mark);
-                    painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
+                    let rise = egui::galley_cap_ink_rise(painter, &galley);
+                    painter.galley(rect.center() - galley.size() / 2.0 - vec2(0.0, rise), galley, ink);
                 });
             if clicked {
                 styled.toggle(toggle);

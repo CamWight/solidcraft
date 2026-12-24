@@ -1225,7 +1225,7 @@ fn heading(ui: &mut egui::Ui, draft: &mut Draft) -> bool {
             }
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui_kit::text(ui, &cell.label, ui_kit::Text::Heading("drawing_title_block_cell"));
+            ui_kit::row_label(ui, &cell.label, "drawing_title_block_cell", true);
             ui.add_space(solidcraft_theme::Tokens::get().space_4);
             // With text typed over it, its value comes from nowhere.
             if !cell.overridden() {
@@ -1235,7 +1235,14 @@ fn heading(ui: &mut egui::Ui, draft: &mut Draft) -> bool {
                     }
                     _ => cell.sources.iter().copied().map(solidcraft_ui_text::tr).collect::<Vec<_>>().join(" · "),
                 };
-                ui_kit::text(ui, &says, ui_kit::Text::Hint("drawing_title_block_from"));
+                let font = egui::FontId::proportional(solidcraft_theme::Tokens::get().font_body);
+                let width = ui.painter().layout_no_wrap(says.clone(), font, egui::Color32::PLACEHOLDER).size().x;
+                // On its one row beside the name, or on as many as it takes.
+                if width.ceil() <= ui.available_width() {
+                    ui_kit::quiet_label(ui, &says, "drawing_title_block_from");
+                } else {
+                    ui_kit::text(ui, &says, ui_kit::Text::Hint("drawing_title_block_from"));
+                }
             }
         });
     };

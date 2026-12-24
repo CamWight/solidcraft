@@ -73,7 +73,8 @@ pub fn quiet_button(ui: &mut Ui, label: &str, icon: Option<&str>) -> Response {
         crate::icons::paint_ink(ui.painter(), at, icon, ink);
         left += before;
     }
-    ui.painter().galley_with_override_text_color(egui::pos2(left, rect.center().y - words.size().y / 2.0), words, ink);
+    let top = in_the_middle(ui, &words, rect.center().y);
+    ui.painter().galley_with_override_text_color(egui::pos2(left, top), words, ink);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     publish(ui, &response, label);
     response
@@ -83,9 +84,29 @@ pub fn quiet_button(ui: &mut Ui, label: &str, icon: Option<&str>) -> Response {
 /// width. `text` is already in the user's language. Tokens: font_body, form_dim, control_height.
 pub fn quiet_label(ui: &mut Ui, text: &str, key: &str) -> Response {
     let t = Tokens::get();
-    let words = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.font_body), t.form_dim);
-    let (rect, response) = ui.allocate_exact_size(vec2(words.size().x.ceil(), t.control_height), egui::Sense::hover());
-    ui.painter().galley(egui::pos2(rect.left(), rect.center().y - words.size().y / 2.0), words, t.form_dim);
+    row_words(ui, text, key, egui::FontId::proportional(t.font_body), t.form_dim)
+}
+
+/// The word that names what a row's controls are for, as `quiet_label` stands in it: in the text's own ink, and
+/// `strong` for the name of what is picked. `text` is already in the user's language. Tokens: font_label/button,
+/// form_ink, control_height.
+pub fn row_label(ui: &mut Ui, text: &str, key: &str, strong: bool) -> Response {
+    let t = Tokens::get();
+    let font = if strong { crate::type_face::semibold(t.font_button) } else { egui::FontId::proportional(t.font_label) };
+    row_words(ui, text, key, font, t.form_ink)
+}
+
+/// The top of `words` where their capitals stand in the middle at `y`, as a button's do: a script's own font can
+/// have its letters high in their row.
+fn in_the_middle(ui: &Ui, words: &egui::Galley, y: f32) -> f32 {
+    y - words.size().y / 2.0 - egui::galley_cap_ink_rise(ui.painter(), words)
+}
+
+fn row_words(ui: &mut Ui, text: &str, key: &str, font: egui::FontId, ink: egui::Color32) -> Response {
+    let words = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
+    let (rect, response) = ui.allocate_exact_size(vec2(words.size().x.ceil(), Tokens::get().control_height), egui::Sense::hover());
+    let top = in_the_middle(ui, &words, rect.center().y);
+    ui.painter().galley(egui::pos2(rect.left(), top), words, ink);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
     solidcraft_ui_registry::publish_target(&format!("dialog:label:{key}"), rect);
     response

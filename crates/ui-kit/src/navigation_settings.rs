@@ -263,9 +263,10 @@ fn tile(ui: &mut Ui, id: &str, label: &str, note: &str, dragging: bool, room: Ti
         .with_clip_rect(rect.intersect(ui.clip_rect()).intersect(Rect::from_min_max(rect.min, pos2(add_rect.left() - room.gap, rect.bottom()))));
     let left = icon_rect.right() + room.gap;
     let after = left + text.size().x + room.gap;
-    shown.galley(pos2(left, rect.center().y - text.size().y / 2.0), text, t.form_ink);
+    let top = |words: &egui::Galley| rect.center().y - words.size().y / 2.0 - egui::galley_cap_ink_rise(&painter, words);
+    shown.galley(pos2(left, top(&text)), text, t.form_ink);
     if let Some(note) = note {
-        shown.galley(pos2(after, rect.center().y - note.size().y / 2.0), note, t.form_dim);
+        shown.galley(pos2(after, top(&note)), note, t.form_dim);
     }
     if add.hovered() {
         painter.rect_filled(add_rect, t.control_radius.saturating_sub(NAV_BORDER as u8), t.nav_hover);
