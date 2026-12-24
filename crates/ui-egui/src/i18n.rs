@@ -630,6 +630,8 @@ impl LocaleNames for Locale {
             "diagnostic.drawing_dimension_reads_zero_vertical",
             "diagnostic.drawing_dimension_reads_zero_along",
             "diagnostic.drawing_dimension_reads_zero_end_on",
+            "diagnostic.drawing_move_sheet_format",
+            "diagnostic.drawing_move_sits_on_mark",
         ] {
             if let Some(message) = translated_detail(self, text, id) {
                 return message;

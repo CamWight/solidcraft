@@ -76,6 +76,8 @@ Keys handled by the window itself:
 | F2 | rename the selected browser or timeline item; with several bodies selected, all of them: the first takes the name, the others `name (2)`, `name (3)`…, as **Rename Selected Bodies** does in a selected body's menu |
 | F6 | fit the view to the selection, or to everything shown when nothing is selected; with a drawing open, fit the sheet (as End does) |
 | ← → ↑ ↓ | turn the view 15° (with Shift, a quarter turn); while the Browser has the keyboard (after a click on one of its rows, until a click elsewhere), ↑ ↓ step through its rows, ← closes an open row or goes out to the row holding it (a body to its folder, a part to its assembly), → opens a closed row or goes in to its first row, Enter opens the selected item as a double click does, and the view stays still. Every row is a stop: an item (a body, a part, a joint) is selected, a folder is outlined and selects nothing (Preferences › Navigation › *Arrow keys move through the Browser while it has focus*) |
+| ← → ↑ ↓ on a drawing's sheet | move what is selected 1 mm on the paper (0.05 in on a drawing in inches); held down, it goes on moving until the key goes up. Presses one after another are one undo step, and Esc while the key is down puts everything back. A view lined up with its parent moves along that line only |
+| Shift+← → ↑ ↓ on a drawing's sheet | the same, 5 mm at a time (0.25 in) |
 | Ctrl+← → ↑ ↓ | pan the view |
 | Alt+← → | roll the view 15° about the line of sight (with Shift, a quarter turn) |
 | PageUp / PageDown | zoom in / out |
