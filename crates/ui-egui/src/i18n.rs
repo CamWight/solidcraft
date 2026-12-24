@@ -648,6 +648,9 @@ impl LocaleNames for Locale {
             "diagnostic.drawing_dimension_line_one_point",
             "diagnostic.drawing_dimension_off_paper",
             "diagnostic.drawing_dimension_on_broken_view",
+            "diagnostic.drawing_lines_on_paper",
+            "diagnostic.drawing_lines_parallel",
+            "diagnostic.drawing_lines_same",
             "diagnostic.drawing_ordinate_set_size",
             "diagnostic.drawing_point_outside_detail",
             "diagnostic.drawing_set_lines_outside",
@@ -1012,6 +1015,9 @@ mod tests {
                 format!("its offset and its text's place are at most {} mm on paper", solidcraft_engine::geom::paper::MAX_SIDE_MM),
                 "diagnostic.drawing_dimension_off_paper",
             ),
+            ("the two lines are parallel".to_owned(), "diagnostic.drawing_lines_parallel"),
+            ("an intersection needs two distinct lines".to_owned(), "diagnostic.drawing_lines_same"),
+            ("the two lines cross only on paper: they lie at different depths".to_owned(), "diagnostic.drawing_lines_on_paper"),
             ("a file operation is in progress".to_owned(), "a file operation is in progress"),
         ] {
             assert!(engine.ends_with(Locale::for_language("en").text(id)), "{id}: {engine}");

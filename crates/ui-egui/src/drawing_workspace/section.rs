@@ -95,7 +95,7 @@ pub(crate) fn end_at(start: Vec2, point: Vec2, axis: bool) -> Vec2 {
 fn snap_points(app: &mut SolveApp, at: OnScreen, marks: &[Vec2], sheet: u64, view: Option<u64>, point: Vec2) -> Vec<Vec2> {
     let mut points = match edge_pick::hovered(app, at, sheet, point, HOVER_BAND / edge_pick::at_scale(at), true).map(|(_, line)| line.shape) {
         Some(Shape::Straight([a, b])) => vec![a, b, a.lerp(b, 0.5)],
-        Some(Shape::Round(centre)) => vec![centre],
+        Some(Shape::Round(centre) | Shape::Point(centre)) => vec![centre],
         Some(Shape::Other) | None => Vec::new(),
     };
     let drawing = app.session.drawing("drawing.inspect").ok();

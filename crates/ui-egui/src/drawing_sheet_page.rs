@@ -1065,7 +1065,14 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         free: free_area(app, canvas),
     }
     .show(app, ui, placing);
-    if owns_tools {
+    if placing_set.is_some() || adding_points {
+        // A box takes points for the set, from anywhere on the sheet: a view doesn't drag with the tool in
+        // hand. Not while the next click is for a line.
+        let free = box_free && !crate::drawing_workspace::dimension::wants_line(app);
+        let done = view_tools::drag_box(app, ui, &painter, &response, canvas, free, |_, _| true);
+        let remove = ui.input(|input| input.modifiers.command);
+        crate::drawing_workspace::dimension_set::on_box(app, &painter, at, sheet, &view.objects, done, remove);
+    } else if owns_tools {
         view_tools::box_select(app, ui, &painter, &response, at, &drawing, &view.objects, &view.balloons, canvas, box_free && !placing);
     }
     let selected_balloon = view_tools::sole_selected_balloon(app, &drawing);

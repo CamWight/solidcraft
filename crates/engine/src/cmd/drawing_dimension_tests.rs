@@ -1731,6 +1731,79 @@ fn a_click_on_an_edge_picks_the_corner_at_its_nearer_end() {
     assert_eq!(set["members"][0]["text"], "30.00", "{set}");
 }
 
+/// Two straight edges give the point their lines cross at (#36966): the corner a rounded edge took away,
+/// marked where the sheet draws it, and measured as the full width with the rounded edge in place. The
+/// dimension follows the part. Refused, with the reason: parallel edges, one edge twice, an edge that isn't
+/// straight, and two edges at different depths, which cross on paper alone.
+#[test]
+fn two_edges_give_the_crossing_of_their_lines() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box", "name": "Plate"}));
+    run(&mut s, "solid.fillet", json!({"edges": [[80, 20, 30]], "radius": 6, "body": "Box"}));
+    let (mut s, view) = drawn_from_the_front(s);
+    let top = edge_index(&s, [0.0, 0.0, 30.0], [74.0, 0.0, 30.0]);
+    let right = edge_index(&s, [80.0, 0.0, 0.0], [80.0, 0.0, 24.0]);
+    let bottom = edge_index(&s, [0.0, 0.0, 0.0], [80.0, 0.0, 0.0]);
+    let behind = edge_index(&s, [0.0, 40.0, 0.0], [0.0, 40.0, 30.0]);
+    let round = s.model.state().body("Box").unwrap().mesh().edges.iter().position(|line| line.len() > 2).unwrap();
+    let edge = |index: usize| EdgeAt { body: "Box", index, path: &[] };
+    let (corner, at) = picked_crossing(&s, view, edge(top), edge(right)).unwrap();
+    assert!(at.dist(Vec2::new(240.0, 165.0)) < 1e-6, "marked at {at:?}");
+
+    let width = add(&mut s, view, json!({"linear": {"a": [0, 0, 30], "b": corner, "direction": "horizontal"}}));
+    reads(&width, 80.0, "80.00");
+    for (a, b, why) in [
+        (top, bottom, "the two lines are parallel"),
+        (top, top, "an intersection needs two distinct lines"),
+        (top, behind, CROSS_ON_PAPER),
+        (top, round, "isn't straight"),
+    ] {
+        let refused = picked_crossing(&s, view, edge(a), edge(b)).unwrap_err();
+        assert!(refused.contains(why), "{a} and {b}: {refused}");
+    }
+    assert!(picked_crossing(&s, view, edge(top), EdgeAt { body: "Gone", index: 0, path: &[] }).is_err());
+
+    run(&mut s, "timeline.edit", json!({"feature": "Plate", "set": {"length": 100}}));
+    let longer = run(&mut s, "drawing.dimension.inspect", json!({"dimension": width["dimension"]}));
+    reads(&longer, 100.0, "100.00");
+}
+
+/// The places a box picks from are the visible corners and the middles of whole circles, once each, and
+/// naming them leaves out where one body hides the rest of another's edge (#36966). A plate 80 x 30 with a
+/// hole stands before a block that shows above it and to its right: the plate's four corners, the hole, and
+/// the three corners of the block that show.
+#[test]
+fn a_views_visible_points_are_its_corners_and_holes_once_each() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 42, "base": [10, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    run(&mut s, "solid.box", json!({"length": 80, "width": 20, "height": 40, "corner": [20, 40, 10], "body_name": "Block", "operation": "new"}));
+    let (mut s, view) = drawn_from_the_front(s);
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    assert!(crate::drawing_scene::points_shown(&s, sheet).unwrap().is_empty(), "not drawn yet");
+    // The two span x 0 to 100 and z 0 to 50, centred on (200, 150). A click draws the view.
+    let on_sheet = |x: f64, z: f64| Vec2::new(150.0 + x, 125.0 + z);
+    assert!(crate::drawing_scene::line_at(&mut s, sheet, on_sheet(40.0, 0.0), 0.5).unwrap().is_some());
+    let shown = crate::drawing_scene::points_shown(&s, sheet).unwrap();
+    for (i, p) in shown.iter().enumerate() {
+        assert!(shown.iter().skip(i + 1).all(|q| p.at_mm.dist(q.at_mm) > 0.01), "{p:?} is there twice");
+    }
+    let named = named_points(&s, view, &shown);
+    let corners = [(0.0, 0.0), (80.0, 0.0), (0.0, 30.0), (80.0, 30.0), (10.0, 15.0), (20.0, 50.0), (100.0, 50.0), (100.0, 10.0)];
+    for (x, z) in corners {
+        assert!(named.iter().any(|(_, at)| at.dist(on_sheet(x, z)) < 1e-6), "({x}, {z}) is missing: {named:?}");
+    }
+    assert_eq!(named.len(), corners.len(), "{named:?}");
+    // The block's edges end where the plate starts to hide them: drawn ends, no corners.
+    assert!(shown.iter().any(|p| p.at_mm.dist(on_sheet(80.0, 10.0)) < 0.01), "{shown:?}");
+    // What they are named as makes a set.
+    let mut across: Vec<&(Value, Vec2)> = named.iter().filter(|(_, at)| (at.y - 125.0).abs() < 1e-6).collect();
+    across.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    let set = add(&mut s, view, json!({"ordinate": {"origin": across[0].0, "targets": [across[1].0], "direction": "horizontal"}}));
+    assert_eq!(set["members"][0]["text"], "80.00", "{set}");
+    assert!(named_points(&s, view + 1, &shown).is_empty(), "another view's points");
+}
+
 /// On a view with a break, a click picks the end drawn nearer it (#33833): the 80 mm edge is drawn
 /// from 160 to 205 on the sheet, 35 mm of it taken out, so 198 is by its right end, though the edge's
 /// middle on the design is at 200. Each pick is marked where its end is drawn.

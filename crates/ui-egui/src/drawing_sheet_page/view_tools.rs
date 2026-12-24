@@ -473,35 +473,11 @@ pub(super) fn box_select(
     canvas: Rect,
     free: bool,
 ) {
-    let tools = &app.drawing_workspace.page.view_tools;
-    if !free || tools.drag.is_some() || tools.grip.is_some() {
-        app.viewport.boxsel = None;
-        return;
-    }
-    let origin = ui.input(|input| input.pointer.press_origin());
-    if response.dragged_by(PointerButton::Primary)
-        && let (Some(a), Some(b)) = (origin, response.interact_pointer_pos())
-        && canvas.contains(a)
-        && !crate::shell::covered(app, a)
-        && balloon_tip_at(balloons, sole_selected_balloon(app, drawing), a, at).is_none()
-        && drawing_scene::hit(objects, at.paper(a), HOVER_BAND / at.scale).is_none()
-    {
-        let lasso = app.ui.lasso_select;
-        app.viewport.boxsel = Some(match app.viewport.boxsel.take() {
-            Some(mut drawn) if lasso && drawn.is_lasso() => {
-                drawn.extend(b);
-                drawn
-            }
-            _ if lasso => crate::selection::BoxSel::lasso(&[a, b]),
-            _ => crate::selection::BoxSel::from_drag(a, b),
-        });
-    }
-    if let Some(bx) = &app.viewport.boxsel {
-        crate::viewport::paint_box_selection(painter, bx, false);
-    }
-    if response.drag_stopped()
-        && let Some(bx) = app.viewport.boxsel.take()
-    {
+    let empty = |app: &SolveApp, a: egui::Pos2| {
+        balloon_tip_at(balloons, sole_selected_balloon(app, drawing), a, at).is_none()
+            && drawing_scene::hit(objects, at.paper(a), HOVER_BAND / at.scale).is_none()
+    };
+    if let Some(bx) = drag_box(app, ui, painter, response, canvas, free, empty) {
         let mods = ui.input(|input| input.modifiers);
         let (add, _) =
             crate::tool_modifiers::selection_click(crate::tool_modifiers::Held::from_modifiers(mods), app.preferences.selection_shift_add_only);
@@ -517,9 +493,53 @@ pub(super) fn box_select(
         if let Err(error) = app.run("select.set", json!({"items": items, "add": add})) {
             app.set_status(error, true);
         }
-    } else if !ui.input(|input| input.pointer.primary_down()) {
+    }
+}
+
+/// Draws the box or lasso (`app.viewport.boxsel`) a primary drag makes over the sheet from where it `starts`,
+/// while `free`, and gives it as the drag ends. [`box_select`] selects with it, and the Ordinate and Baseline
+/// tools take points with it ([`drawing_workspace::dimension_set::on_box`]).
+pub(super) fn drag_box(
+    app: &mut SolveApp,
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    response: &egui::Response,
+    canvas: Rect,
+    free: bool,
+    starts: impl Fn(&SolveApp, egui::Pos2) -> bool,
+) -> Option<crate::selection::BoxSel> {
+    let tools = &app.drawing_workspace.page.view_tools;
+    if !free || tools.drag.is_some() || tools.grip.is_some() {
+        app.viewport.boxsel = None;
+        return None;
+    }
+    let origin = ui.input(|input| input.pointer.press_origin());
+    if response.dragged_by(PointerButton::Primary)
+        && let (Some(a), Some(b)) = (origin, response.interact_pointer_pos())
+        && canvas.contains(a)
+        && !crate::shell::covered(app, a)
+        && starts(app, a)
+    {
+        let lasso = app.ui.lasso_select;
+        app.viewport.boxsel = Some(match app.viewport.boxsel.take() {
+            Some(mut drawn) if lasso && drawn.is_lasso() => {
+                drawn.extend(b);
+                drawn
+            }
+            _ if lasso => crate::selection::BoxSel::lasso(&[a, b]),
+            _ => crate::selection::BoxSel::from_drag(a, b),
+        });
+    }
+    if let Some(bx) = &app.viewport.boxsel {
+        crate::viewport::paint_box_selection(painter, bx, false);
+    }
+    if response.drag_stopped() {
+        return app.viewport.boxsel.take();
+    }
+    if !ui.input(|input| input.pointer.primary_down()) {
         app.viewport.boxsel = None;
     }
+    None
 }
 
 pub(super) struct Canvas<'a> {

@@ -26,6 +26,7 @@ use solidcraft_doc::drawing::flat_ref::{FlatFeatures, FlatKind, FlatRef};
 use solidcraft_doc::drawing::length_format::LengthFormat;
 use solidcraft_doc::drawing::line_maths::LineCoords;
 use solidcraft_doc::drawing::measure::{self, LinearDirection, Reading, SilhouetteSide, kept_line, last_to_keep_way};
+use solidcraft_doc::drawing::view::ResolvedView;
 use solidcraft_doc::drawing::{ByNumber, Drawing, kept_by_number};
 use solidcraft_doc::ids;
 use solidcraft_geom::Aabb2;
@@ -41,8 +42,8 @@ use crate::drawing_dimension_paper::{
     Drag, GAP_MM, LineRole, NotDragged, ORIGIN_TEXT, OnPaper, SET_STEP_MM, Text, TextDirection, TextSize, Turn, dragged_with, grip_ends, half_of,
     laid_out, paper_group, point_on_paper, point_on_view, set_dimension_text,
 };
-use crate::drawing_scene::{NO_PLACE, ShapeNow, as_last_seen, moved};
-use crate::drawing_view::Room;
+use crate::drawing_scene::{DrawnPoint, NO_PLACE, SAME_END_MM, ShapeNow, as_last_seen, moved};
+use crate::drawing_view::{Room, ViewOnSheet};
 use crate::params::bad;
 use crate::schema::drawing_dimension::{
     AddParams, AngleLineParam, ArmParam, ArrowResult, AttachParams, AttachPickParam, BendParam, CandidateResult, CentreEndParam, CentrePickParam,
@@ -2919,7 +2920,22 @@ fn corner_near(s: &Session, view: u64, body: &str, edge: usize, path: &[u64], at
     let on = crate::drawing_view::view_on_sheet(s, d, view, true, ADD).ok()?;
     let resolved = d.resolve_view(view).ok()?;
     let mut sessions = crate::drawing_view::ViewSessions::new(s);
-    let from = sessions.of_view(d, view);
+    corner_on(s, sessions.of_view(d, view), &on, &resolved, body, edge, path, at_mm)
+}
+
+/// [`corner_near`] on view `resolved`, drawn from `from` and placed `on` its sheet: read once for
+/// several points of one view ([`named_points`]).
+#[allow(clippy::too_many_arguments)]
+fn corner_on(
+    s: &Session,
+    from: &Session,
+    on: &ViewOnSheet,
+    resolved: &ResolvedView,
+    body: &str,
+    edge: usize,
+    path: &[u64],
+    at_mm: Vec2,
+) -> Option<(Value, Vec2, bool)> {
     // `known` is the point on the design, for a corner that can't be named: adding the set says why.
     let placed = |corner: &CornerPick, known: Option<Vec3>| {
         let named = s.doc.corner_reference(&s.model, corner, path).ok();
@@ -2943,6 +2959,65 @@ fn corner_near(s: &Session, view: u64, body: &str, edge: usize, path: &[u64], at
         Some((value, at, shown))
     });
     ends.min_by(|(_, a, _), (_, b, _)| a.dist(at_mm).total_cmp(&b.dist(at_mm)))
+}
+
+/// Those of `points`, drawn on view `view` ([`crate::drawing_scene::points_shown`]), that are a corner or
+/// a circle's centre of the model, each as `drawing.dimension.add` takes it and where the view draws it:
+/// what a box over them picks for an Ordinate or Baseline set. A line also ends where another part hides
+/// the rest of it, or where a section or a detail cuts it: such an end is no corner and is left out.
+pub fn named_points(s: &Session, view: u64, points: &[DrawnPoint]) -> Vec<(Value, Vec2)> {
+    let Ok(d) = s.drawing(ADD) else { return Vec::new() };
+    let (Ok(on), Ok(resolved)) = (crate::drawing_view::view_on_sheet(s, d, view, true, ADD), d.resolve_view(view)) else { return Vec::new() };
+    let mut sessions = crate::drawing_view::ViewSessions::new(s);
+    let from = sessions.of_view(d, view);
+    let named = |p: &DrawnPoint| {
+        let (value, at, shown) = corner_on(s, from, &on, &resolved, &p.body, p.edge, &p.path, p.at_mm)?;
+        (shown && at.dist(p.at_mm) <= SAME_END_MM).then_some((value, at))
+    };
+    points.iter().filter(|p| p.view == view).filter_map(named).collect()
+}
+
+/// An edge picked on a view: its index among body `body`'s edges, placed through the occurrences `path`.
+#[derive(Clone, Copy, Debug)]
+pub struct EdgeAt<'a> {
+    pub body: &'a str,
+    pub index: usize,
+    pub path: &'a [u64],
+}
+
+impl EdgeAt<'_> {
+    fn pick(&self) -> EdgePick {
+        EdgePick::Index { body: self.body.to_owned(), index: self.index }
+    }
+}
+
+/// Why two lines that cross on paper alone give no point ([`picked_crossing`]).
+const CROSS_ON_PAPER: &str = "the two lines cross only on paper: they lie at different depths";
+
+/// The point where the lines straight edges `a` and `b` lie on cross, both picked on view `view`: as
+/// `drawing.dimension.add` takes it, and where the view draws it on the sheet. The corner a chamfer or a
+/// rounded edge took away is one. Refused, with the reason, for an edge that isn't straight, one line
+/// picked twice, parallel lines, lines at different depths that cross on paper alone, and a crossing
+/// outside a detail view. The Dimension, Ordinate and Baseline tools and Add Points all ask this one.
+pub fn picked_crossing(s: &Session, view: u64, a: EdgeAt<'_>, b: EdgeAt<'_>) -> std::result::Result<(Value, Vec2), String> {
+    let why = |e: solidcraft_doc::DocError| e.to_string();
+    let d = s.drawing(ADD).map_err(|e| e.to_string())?;
+    let on = crate::drawing_view::view_on_sheet(s, d, view, true, ADD).map_err(str::to_owned)?;
+    let resolved = d.resolve_view(view).map_err(why)?;
+    for edge in [a, b] {
+        s.doc.edge_line(&s.model, &edge.pick(), edge.path).map_err(why)?;
+    }
+    let line = |edge: EdgeAt<'_>| LinePick::Edge { pick: edge.pick(), path: edge.path.to_vec() };
+    let point = s.doc.corner_reference(&s.model, &CornerPick::Intersection { a: line(a), b: line(b) }, &[]).map_err(why)?;
+    let mut sessions = crate::drawing_view::ViewSessions::new(s);
+    let from = sessions.of_view(d, view);
+    let place = from.doc.point_place(&from.model, &point).ok_or(CROSS_ON_PAPER)?;
+    if !resolved.in_region(place) {
+        return Err(OUTSIDE_DETAIL.into());
+    }
+    let at = point_on_view(place, &on.frame, Turn::default(), on.breaks.as_ref()).ok_or(NO_PLACE)?;
+    let named = |edge: EdgeAt<'_>| json!({"edge": {"body": edge.body, "index": edge.index, "path": edge.path}});
+    Ok((json!({"intersection": {"a": named(a), "b": named(b)}}), on.centre + at))
 }
 
 /// One point of a set, as its view has it now.

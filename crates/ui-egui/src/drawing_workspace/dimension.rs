@@ -18,6 +18,9 @@
 //! The Ordinate and Baseline tools pick them the same way, each as a point ([`set_point`]).
 //! A circle or an arc picked alone reads its diameter or its radius by its turn, or the one the card's
 //! Size choice says ([`set_size`]).
+//! A click at the end of a line takes the corner there, lit before the click, and Tab takes the line
+//! instead ([`take_corner`]). A corner, or the crossing of two lines picked with the card's Crossing of Two
+//! Lines ([`crossing`]), is a point as a circle's centre is: alone it waits for a second pick.
 //!
 //! A drawing's dimensions are reference dimensions: each measures the view as it shows the model
 //! and never drives it. The preview is `drawing.dimension.add` itself, dry run with the pointer as
@@ -45,8 +48,11 @@ use solidcraft_engine::{
 };
 use solidcraft_theme::Tokens;
 
-use super::close_panel;
-use super::edge_pick::{Of, Picked, RELAYOUT_PX, Shape, at_scale, hovered, hovered_with_flat, paint_pick, pick, pick_with_flat, with_outline};
+use super::edge_pick::{
+    Of, Picked, RELAYOUT_PX, Shape, at_scale, hovered, hovered_corner, hovered_with_flat, paint_pick, pick, pick_with_flat, take_corner,
+    toggle_corner, with_outline,
+};
+use super::{close_panel, crossing};
 use crate::{
     SolveApp,
     dim_view::DimensionOrientation,
@@ -124,8 +130,7 @@ impl CentrePicked {
             CentrePicked::Model(picked) if picked.is_outline() => None,
             CentrePicked::Model(picked) => match picked.on_view() {
                 Shape::Straight(_) => Some(json!({"edge": picked.edge()})),
-                Shape::Round(_) if picked.has_centre(app) => Some(json!({"point": picked.centre()})),
-                _ => None,
+                _ => picked.point(app).map(|point| json!({"point": point})),
             },
         }
     }
@@ -168,7 +173,7 @@ impl CentrePicked {
         match self {
             CentrePicked::Centre(hit) => hit.centre.map(|centre| hit.turn.back(centre)),
             CentrePicked::Model(picked) => match picked.on_view() {
-                Shape::Round(centre) => Some(centre),
+                Shape::Round(centre) | Shape::Point(centre) => Some(centre),
                 _ => None,
             },
         }
@@ -340,24 +345,31 @@ pub(super) fn hovered_centre(app: &mut SolveApp, at: OnScreen, sheet: u64, point
 /// Tab (#32487): where the pointer rests on a centre annotation that lies over a model line, a click
 /// takes the line instead; Tab again takes the annotation back. Moving the pointer on forgets the
 /// choice. Whether the tool took the key: only while the Dimension tool, the Ordinate or Baseline tool
-/// or a placed set's Add Points shades such a pair, so otherwise Tab is left to the rest of the app.
+/// or a placed set's Add Points shades such a pair, so otherwise Tab is left to the rest of the app. In the
+/// Dimension tool it takes the line whose corner is lit, and the corner back, the same way
+/// ([`toggle_corner`]).
 pub(crate) fn cycle_pick(app: &mut SolveApp) -> bool {
     // Add Points ends with its options still open: what it shaded last is not to be taken then.
     if !(super::placing_dimension(app) || super::placing_dimension_set(app).is_some() || super::dimension_set::adding(app).is_some()) {
         return false;
     }
     let line_under = app.drawing_workspace.edge_hover.as_ref().is_some_and(super::edge_pick::Hover::has_line);
-    let Some(hover) = app.drawing_workspace.centre_hover.as_mut() else { return false };
-    if !(line_under || hover.line_first) {
-        return false;
+    if let Some(hover) = app.drawing_workspace.centre_hover.as_mut().filter(|hover| line_under || hover.line_first) {
+        hover.line_first = !hover.line_first;
+        return true;
     }
-    hover.line_first = !hover.line_first;
-    true
+    super::placing_dimension(app) && !wants_line(app) && toggle_corner(app)
+}
+
+/// Whether the next click is for a line alone, no centre annotation over it or corner at its end: Pick edge
+/// or Crossing of Two Lines is on.
+pub(super) fn wants_line(app: &SolveApp) -> bool {
+    lock(app).picking_edge || crossing::on(app)
 }
 
 /// The second end a click at `point` takes for `draft`, on its view: a centre annotation, nearer
 /// than the model line there or as near ([`centre_at`]), other than the first; else the model line,
-/// when it makes an end ([`CentrePicked::end`]).
+/// or the corner at its end, when it makes an end ([`CentrePicked::end`]).
 fn second_end(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draft: &CentreDraft) -> Option<CentrePicked> {
     let line = match pick(app, sheet, point, band, true) {
         Ok(line) => line,
@@ -374,11 +386,14 @@ fn second_end(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draft: &Ce
     if let Some(hit) = centre_at(app, sheet, point, band, stroke).filter(|hit| hit.view == draft.view && Some(hit.object) != first) {
         return Some(CentrePicked::Centre(hit));
     }
-    let model = line.filter(|(view, _)| *view == draft.view).map(|(_, picked)| CentrePicked::Model(picked))?;
+    let (view, line) = line.filter(|(view, _)| *view == draft.view)?;
+    let first = matches!(&draft.first, CentrePicked::Model(picked) if picked.same(&line));
+    let corner = if first { None } else { take_corner(app, view, &line, point, band) };
+    let model = CentrePicked::Model(corner.unwrap_or(line));
     model.end(app).is_some().then_some(model)
 }
 
-/// The centre draft on the sheet: a click takes a second end, or places what the picks make where
+/// The centre draft on the sheet: a click takes a second end, the crossing it gave (`crossed`) if it did, or places what the picks make where
 /// the engine takes it, else keeps them, with the status bar saying why. The picks are shaded with
 /// the dimension following the pointer, and before the second pick the end a click would take.
 fn on_centre(
@@ -387,10 +402,15 @@ fn on_centre(
     at: OnScreen,
     (sheet, point, band): (u64, Vec2, f64),
     clicked: bool,
+    crossed: Option<Picked>,
     mut draft: CentreDraft,
 ) -> Option<CentreDraft> {
     if clicked {
-        let second = if draft.second.is_none() { second_end(app, sheet, point, band, &draft) } else { None };
+        let second = match crossed {
+            _ if draft.second.is_some() => None,
+            Some(crossed) => Some(CentrePicked::Model(crossed)),
+            None => second_end(app, sheet, point, band, &draft),
+        };
         match second {
             Some(second) => {
                 draft.second = Some(second);
@@ -411,13 +431,14 @@ fn on_centre(
     if draft.second.is_none() {
         let line = hovered(app, at, sheet, point, band, true).filter(|(view, _)| *view == draft.view);
         let stroke = line.as_ref().map(|(_, edge)| edge.stroke.as_slice());
-        // Pick edge takes only an edge.
-        let centre = if lock(app).picking_edge { None } else { hovered_centre(app, at, sheet, point, band, stroke) };
+        // Pick edge and Crossing of Two Lines take only a line.
+        let centre = if wants_line(app) { None } else { hovered_centre(app, at, sheet, point, band, stroke) };
         match centre {
             Some(hit) if hit.view == draft.view => paint_pick(painter, at, Shape::Other, &hit.path),
             _ => {
                 if let Some((_, edge)) = line {
-                    paint_pick(painter, at, edge.shape, &edge.stroke);
+                    let first = matches!(&draft.first, CentrePicked::Model(picked) if picked.same(&edge));
+                    shade_line(app, painter, at, &edge, !first);
                 }
             }
         }
@@ -434,6 +455,15 @@ fn on_centre(
     }
     painter.ctx().request_repaint();
     Some(draft)
+}
+
+/// Shades `line`, under the pointer, or in its place the corner at its end a click would take, where
+/// `corners` are taken.
+fn shade_line(app: &SolveApp, painter: &egui::Painter, at: OnScreen, line: &Picked, corners: bool) {
+    match hovered_corner(app).filter(|_| corners && !wants_line(app)) {
+        Some(corner) => paint_pick(painter, at, Shape::Point(corner), &[]),
+        None => paint_pick(painter, at, line.shape, &line.stroke),
+    }
 }
 
 /// What the pointer did on the sheet this frame.
@@ -473,8 +503,9 @@ impl Draft {
     /// Whether the picks are one outline of part of a cylinder (a fillet's quarter round), which
     /// has no size alone: past its ends it waits for a second line to measure to (#27328). Beside
     /// it, where it shows its own length (#23177), a preview shows instead.
+    /// A corner or a crossing alone waits too.
     fn waits_for_second(&self) -> bool {
-        !self.overall && self.preview.is_none() && matches!(self.picks.as_slice(), [one] if one.is_part_of_cylinder())
+        !self.overall && self.preview.is_none() && matches!(self.picks.as_slice(), [one] if one.is_part_of_cylinder() || is_point(one))
     }
 
     /// Whether the picks are one circle or arc seen face on, or a flat's round cut-out, which reads its
@@ -495,6 +526,11 @@ impl Draft {
             self.preview = None;
         }
     }
+}
+
+/// Whether `pick` is a corner or a crossing, no line.
+fn is_point(pick: &Picked) -> bool {
+    matches!(pick.of, Of::Point(_))
 }
 
 /// Sets the open draft's overall size option, as the panel's checkbox does. Whether the draft offers it.
@@ -705,7 +741,8 @@ fn smaller_angle(a: [Vec2; 2], b: [Vec2; 2]) -> Option<(Vec2, Vec2, f64)> {
 /// The `kind` of `drawing.dimension.add` the picks make with the pointer at `at`, as the sketch's
 /// Dimension tool reads the same picks: one line its length, one circle or arc its size, two lines
 /// the angle between them or, parallel, the distance across them, a line and a circle from the line
-/// to the centre, two circles between their centres. A curve round only on paper has no centre
+/// to the centre, two circles between their centres. A corner or a crossing is a point as a centre is
+/// ([`Picked::point`]), and makes nothing alone. A curve round only on paper has no centre
 /// ([`Picked::has_centre`]), so it measures only alone. Outlines are measured by [`outline_kind`].
 ///
 /// `at` is on the sheet, as the picks are drawn. Which way it measures is worked out on the view's own
@@ -725,7 +762,7 @@ pub(crate) fn kind_for(app: &SolveApp, picks: &[Picked], at: Vec2) -> Option<Val
         [one] => match one.on_view() {
             Shape::Straight([a, b]) => json!({"length": {"edge": one.edge(), "direction": lock.direction(&app.session.doc, a, b, at)?}}),
             Shape::Round(_) => json!({"radial": {"edge": one.edge()}}),
-            Shape::Other => return None,
+            Shape::Other | Shape::Point(_) => return None,
         },
         [first, second] => match (first.on_view(), second.on_view()) {
             (Shape::Straight(a), Shape::Straight(b)) => match smaller_angle(a, b) {
@@ -739,14 +776,14 @@ pub(crate) fn kind_for(app: &SolveApp, picks: &[Picked], at: Vec2) -> Option<Val
                     json!({"linear": {"a": first.end(app)?, "b": second.end(app)?, "direction": across(dir)}})
                 }
             },
-            (Shape::Straight([p, q]), Shape::Round(_)) if second.has_centre(app) => {
-                json!({"linear": {"a": second.centre(), "b": first.end(app)?, "direction": across((q - p).normalized()?)}})
+            (Shape::Straight([p, q]), Shape::Round(_) | Shape::Point(_)) => {
+                json!({"linear": {"a": second.point(app)?, "b": first.end(app)?, "direction": across((q - p).normalized()?)}})
             }
-            (Shape::Round(_), Shape::Straight([p, q])) if first.has_centre(app) => {
-                json!({"linear": {"a": first.centre(), "b": second.end(app)?, "direction": across((q - p).normalized()?)}})
+            (Shape::Round(_) | Shape::Point(_), Shape::Straight([p, q])) => {
+                json!({"linear": {"a": first.point(app)?, "b": second.end(app)?, "direction": across((q - p).normalized()?)}})
             }
-            (Shape::Round(c), Shape::Round(d)) if first.has_centre(app) && second.has_centre(app) => {
-                json!({"linear": {"a": first.centre(), "b": second.centre(), "direction": lock.direction(&app.session.doc, c, d, at)?}})
+            (Shape::Round(c) | Shape::Point(c), Shape::Round(d) | Shape::Point(d)) => {
+                json!({"linear": {"a": first.point(app)?, "b": second.point(app)?, "direction": lock.direction(&app.session.doc, c, d, at)?}})
             }
             _ => return None,
         },
@@ -842,6 +879,8 @@ pub(super) fn lock_rows(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     let style = if picking { Button::SmallSelected } else { Button::Small };
     if ui_kit::button(ui, tr!("ui.drawing_dimension_tool.pick_edge"), style).clicked() {
+        // Both take the next line clicked, so one goes off for the other.
+        crossing::stop(app);
         let lock = Lock { picking_edge: !picking, ..lock(app).clone() };
         set_lock(app, lock);
     }
@@ -928,8 +967,10 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) {
     let refused = refusal(app).map(str::to_owned);
     let waits = app.drawing_workspace.dimension.as_ref().is_some_and(Draft::waits_for_second)
         || app.drawing_workspace.dimension_centre.as_ref().is_some_and(CentreDraft::waits_for_second);
+    let point = app.drawing_workspace.dimension.as_ref().is_some_and(|draft| matches!(draft.picks.as_slice(), [one] if is_point(one)));
     let key = match (picked, &refused) {
         (true, Some(_)) => "ui.drawing_dimension_tool.refused",
+        (true, None) if waits && point => "ui.drawing_dimension_tool.second_point",
         (true, None) if waits => "ui.drawing_dimension_tool.second",
         (true, None) => "ui.drawing_dimension_tool.place",
         (false, _) => "ui.drawing_dimension_tool.pick",
@@ -941,9 +982,15 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) {
     // The option is for a lone straight edge: what it picks stays the edge's own length without it.
     let straight = app.drawing_workspace.dimension.as_ref().is_some_and(Draft::offers_overall);
     let mut overall = app.drawing_workspace.dimension.as_ref().is_some_and(|draft| draft.overall);
+    // Two picks are all a dimension takes.
+    let full = app.drawing_workspace.dimension.as_ref().is_some_and(|draft| draft.picks.len() > 1)
+        || app.drawing_workspace.dimension_centre.as_ref().is_some_and(|draft| draft.second.is_some());
     let close = super::inset(ui, |ui| {
         ui_kit::text(ui, &text, ui_kit::Text::Note(key));
         lock_rows(app, ui);
+        if !full {
+            crossing::row(app, ui);
+        }
         size_row(app, ui);
         if straight && ui_kit::checkbox(ui, tr!("ui.drawing_dimension_tool.overall"), &mut overall).changed() {
             set_overall(app, overall);
@@ -1077,7 +1124,11 @@ fn makes_a_dimension(app: &mut SolveApp, picks: &[Picked], at: Vec2) -> bool {
 /// status bar says why and the picks stay. Whether it was added.
 fn place(app: &mut SolveApp, draft: &Draft, at: Vec2) -> bool {
     let Some(params) = params_for(app, draft, at) else {
-        let why = if draft.waits_for_second() { tr!("ui.drawing_dimension_tool.second") } else { tr!("ui.drawing_dimension_tool.measures_nothing") };
+        let why = match draft.picks.as_slice() {
+            [one] if is_point(one) => tr!("ui.drawing_dimension_tool.second_point"),
+            _ if draft.waits_for_second() => tr!("ui.drawing_dimension_tool.second"),
+            _ => tr!("ui.drawing_dimension_tool.measures_nothing"),
+        };
         app.set_status(why, true);
         return false;
     };
@@ -1121,11 +1172,18 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
         painter.ctx().request_repaint();
         return;
     }
-    if let Some(centre) = app.drawing_workspace.dimension_centre.take().filter(|centre| centre.sheet == sheet && centre.revision == revision) {
-        app.drawing_workspace.dimension_centre = on_centre(app, painter, at, (sheet, point, band), clicked, centre);
+    let centre = app.drawing_workspace.dimension_centre.take().filter(|centre| centre.sheet == sheet && centre.revision == revision);
+    let of = centre.as_ref().map(|centre| centre.view);
+    let mut draft = app.drawing_workspace.dimension.take().filter(|draft| centre.is_none() && draft.sheet == sheet && draft.revision == revision);
+    // While Crossing of Two Lines is on, a click picks one of its lines, or gives the crossing as the pick.
+    let of = of.or(draft.as_ref().map(|draft| draft.view));
+    let (clicked, crossed) = crossing::taken(app, sheet, point, band, clicked, of);
+    crossing::paint(app, painter, at, sheet);
+    if let Some(centre) = centre {
+        app.drawing_workspace.dimension_centre =
+            on_centre(app, painter, at, (sheet, point, band), clicked, crossed.map(|(_, crossed)| crossed), centre);
         return;
     }
-    let mut draft = app.drawing_workspace.dimension.take().filter(|draft| draft.sheet == sheet && draft.revision == revision);
     // A double-click on the lone picked straight edge only offers the overall size, pointing to the
     // panel's option: placing stays what it was, the edge's own length, until the option is ticked.
     if let Some(d) = &draft
@@ -1139,7 +1197,10 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
     }
     if clicked {
         let more = draft.as_ref().is_none_or(|draft| draft.picks.len() < 2);
-        let hit = if more {
+        let from_lines = crossed.is_some();
+        let hit = if from_lines {
+            crossed
+        } else if more {
             match pick_with_flat(app, sheet, point, band, true) {
                 Ok(hit) => hit,
                 Err(error) => {
@@ -1159,7 +1220,7 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
                 _ => None,
             },
         };
-        if let Some(first) = first
+        if let Some(first) = first.filter(|_| !from_lines)
             && let Some(hit) = centre_at(app, sheet, point, band, hit.as_ref().map(|(_, picked)| picked.stroke.as_slice()))
             && first.as_ref().is_none_or(|(view, _)| *view == hit.view)
         {
@@ -1178,6 +1239,12 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
             painter.ctx().request_repaint();
             return;
         }
+        // At the end of a line not picked yet, the corner there.
+        let hit = hit.map(|(view, line)| {
+            let again = draft.as_ref().is_some_and(|d| d.picks.iter().any(|p| p.same(&line)));
+            let corner = if from_lines || again { None } else { take_corner(app, view, &line, point, band) };
+            (view, corner.unwrap_or(line))
+        });
         // A curve that is neither a line nor a circle on paper (a tilted circle, a spline) is
         // picked as round when the engine measures its radius all the same ([`measured_round`]);
         // otherwise the tool says it can't be dimensioned rather than pick it.
@@ -1232,15 +1299,15 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
     let more = draft.as_ref().is_none_or(|draft| draft.picks.len() < 2);
     let line = hovered_with_flat(app, at, sheet, point, band, more);
     // Before the first pick, or with one line picked, a centre annotation of its view a click would
-    // take instead is shaded instead; Pick edge takes only an edge.
-    let lone = !lock(app).picking_edge && draft.as_ref().is_none_or(|d| d.picks.len() == 1);
+    // take instead is shaded instead; Pick edge and Crossing of Two Lines take only a line.
+    let lone = !wants_line(app) && draft.as_ref().is_none_or(|d| d.picks.len() == 1);
     let centre = if lone { hovered_centre(app, at, sheet, point, band, line.as_ref().map(|(_, edge)| edge.stroke.as_slice())) } else { None };
     if let Some(hit) = centre.filter(|hit| draft.as_ref().is_none_or(|d| d.view == hit.view)) {
         paint_pick(painter, at, Shape::Other, &hit.path);
     } else if let Some((view, edge)) = line
         && draft.as_ref().is_none_or(|d| view == d.view && !d.picks.iter().any(|p| p.same(&edge)))
     {
-        paint_pick(painter, at, edge.shape, &edge.stroke);
+        shade_line(app, painter, at, &edge, true);
     }
     if let Some(d) = &mut draft {
         let to = d.snapped(app, at, point, free);

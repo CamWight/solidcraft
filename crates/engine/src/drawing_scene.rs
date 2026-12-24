@@ -952,8 +952,6 @@ fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool
 /// Whether a line of view `view`, as last drawn, ends at `at`, on paper from the view's centre. A view
 /// not drawn yet can't say otherwise.
 pub(crate) fn line_ends_at(s: &Session, view: u64, at: Vec2) -> bool {
-    /// A vertex and the end of a line drawn to it differ by rounding alone.
-    const SAME_MM: f64 = 0.01;
     let Some(Drawn { group: Some(group), owners: Some(owners), .. }) = s.drawing_scenes.views.get(&view).map(|entry| &entry.drawn) else {
         return true;
     };
@@ -961,8 +959,73 @@ pub(crate) fn line_ends_at(s: &Session, view: u64, at: Vec2) -> bool {
         let Item::Stroke { path, .. } = item else { return false };
         let Some((start, end)) = path.first().zip(path.last()).map(|(first, last)| (first.start(), last.end())) else { return false };
         // A closed line has no ends.
-        start.dist(end) > SAME_MM && (start.dist(at) <= SAME_MM || end.dist(at) <= SAME_MM)
+        start.dist(end) > SAME_END_MM && (start.dist(at) <= SAME_END_MM || end.dist(at) <= SAME_END_MM)
     })
+}
+
+/// How far on paper a vertex may be from the end of a line drawn to it: they differ by rounding alone.
+pub(crate) const SAME_END_MM: f64 = 0.01;
+
+/// A place on a sheet where a view draws what may be a point to measure from ([`points_shown`]): an end
+/// of a line it draws solid for a straight edge, or the middle of a whole circle. Which edge drew it
+/// names the point, if it is one ([`crate::cmd::drawing_named_points`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawnPoint {
+    pub view: u64,
+    pub body: String,
+    pub edge: usize,
+    pub path: Vec<u64>,
+    /// In paper millimetres from the sheet's lower-left corner.
+    pub at_mm: Vec2,
+}
+
+/// The places on sheet `sheet` a box can pick points from, as the sheet shows its views now, drawing
+/// nothing: each view's own, once for each place on the paper. Hidden lines give none. Read off the lines
+/// drawn, naming nothing, so it costs one pass over them: a tool asks once, when a box starts.
+pub fn points_shown(s: &Session, sheet: u64) -> Result<Vec<DrawnPoint>> {
+    let d = s.drawing(CMD)?;
+    let mut shown = Vec::new();
+    for (view, _, centre) in views_on(s, d, sheet)? {
+        let Some(Drawn { group: Some(group), owners: Some(owners), .. }) = s.drawing_scenes.views.get(&view).map(|entry| &entry.drawn) else {
+            continue;
+        };
+        let mut found = Vec::new();
+        for (item, owner) in group.items.iter().zip(&owners.items) {
+            let (Item::Stroke { path, pattern: None, .. }, Some((body, Source::Edge { edge, .. }))) = (item, owner) else { continue };
+            let Some(body) = owners.bodies.get(*body) else { continue };
+            let point = |at: Vec2| DrawnPoint { view, body: body.body.clone(), edge: *edge, path: body.path.clone(), at_mm: at + centre };
+            found.extend(stroke_points(path).into_iter().map(point));
+        }
+        shown.extend(once_each(found));
+    }
+    Ok(shown)
+}
+
+/// Where stroke `path` may end on a corner, or a hole's middle: both ends of a straight one, the centre of
+/// a whole circle, none for any other.
+fn stroke_points(path: &[Seg2]) -> Vec<Vec2> {
+    let Some((first, last)) = path.first().zip(path.last()) else { return Vec::new() };
+    let closed = first.start().dist(last.end()) <= SAME_END_MM;
+    if let Seg2::Arc { center, .. } = first {
+        let about = |seg: &Seg2| matches!(seg, Seg2::Arc { center: other, .. } if other.dist(*center) <= SAME_END_MM);
+        return if closed && path.iter().all(about) { vec![*center] } else { Vec::new() };
+    }
+    let straight = path.iter().all(|seg| matches!(seg, Seg2::Line { .. }))
+        && path.windows(2).all(|pair| matches!(pair, [a, b] if cad_geom::numbered::continues_straight(a, b)));
+    if straight && !closed { vec![first.start(), last.end()] } else { Vec::new() }
+}
+
+/// `points` with one left at each place on the paper: the first of those that share it.
+fn once_each(mut points: Vec<DrawnPoint>) -> Vec<DrawnPoint> {
+    points.sort_by(|a, b| a.at_mm.x.total_cmp(&b.at_mm.x));
+    let mut kept: Vec<DrawnPoint> = Vec::new();
+    for point in points {
+        let here = |other: &DrawnPoint| other.at_mm.dist(point.at_mm) <= SAME_END_MM;
+        if !kept.iter().rev().take_while(|other| point.at_mm.x - other.at_mm.x <= SAME_END_MM).any(here) {
+            kept.push(point);
+        }
+    }
+    kept
 }
 
 /// A centre annotation, by what it is and its record's id ([`CentreHit`]), or the hole centre an

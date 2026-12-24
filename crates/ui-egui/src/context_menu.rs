@@ -1366,7 +1366,8 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
             let label = if text { "Edit Text" } else { tr!(app, "ui.drawing_set_tool.edit") };
             v.push(act("ui.drawingEdit", label, "edit").with(object.clone()));
             if dimension.kind.set().is_some() {
-                v.push(act("ui.drawingAddPoints", tr!(app, "ui.drawing_set_tool.add_points"), "drawing_dimension").with(object));
+                v.push(act("ui.drawingAddPoints", tr!(app, "ui.drawing_set_tool.add_points"), "drawing_dimension").with(object.clone()));
+                v.push(act("ui.drawingAddCrossing", tr!(app, "ui.drawing_crossing.button"), "drawing_dimension").with(object));
             }
             if let Some((_, end)) = app.menu.dimension_end.filter(|(id, _)| id == one) {
                 let label = tr!(app, "ui.drawing_dimension.reattach_end");

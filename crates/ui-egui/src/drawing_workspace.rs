@@ -16,6 +16,7 @@ pub(crate) mod breaks;
 pub(crate) mod browser;
 pub(crate) mod centre_line;
 pub(crate) mod centre_mark;
+pub(crate) mod crossing;
 pub(crate) mod detail;
 pub(crate) mod dimension;
 pub(crate) mod dimension_set;
@@ -79,6 +80,10 @@ pub struct State {
     placed_set: Option<dimension_set::Placed>,
     /// Which way the Dimension tool's linear dimensions measure, kept from one to the next (#32740).
     dimension_lock: dimension::Lock,
+    /// Crossing of Two Lines while the Dimension, Ordinate or Baseline tool, or Add Points, takes one (#36966).
+    crossing: Option<crossing::Crossing>,
+    /// What a box over the sheet can take for a set, read as it starts ([`dimension_set::on_box`]).
+    box_points: Option<dimension_set::BoxPoints>,
     /// The centre annotation the Dimension tool picked, a pitch circle alone or one end of a
     /// distance (#32487); none while it picks lines only.
     dimension_centre: Option<dimension::CentreDraft>,
@@ -183,6 +188,8 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.dimension_set = None;
         app.drawing_workspace.placed_set = None;
         dimension::stop_picking_edge(app);
+        app.drawing_workspace.crossing = None;
+        app.drawing_workspace.box_points = None;
         app.drawing_workspace.dimension_centre = None;
         app.drawing_workspace.centre_hover = None;
         app.drawing_workspace.edge_hover = None;
@@ -491,9 +498,14 @@ pub(crate) fn placing_balloon(app: &SolveApp) -> bool {
 }
 
 /// Drops the picks of the tool in hand, Dimension's, Ordinate's or Baseline's, Balloon's or Center
-/// Line's, and keeps the tool: the first Esc, as in a sketch. Whether there were any.
+/// Line's, and keeps the tool: the first Esc, as in a sketch. Crossing of Two Lines, while it is on, goes
+/// first and the picks stay. Whether there were any.
 pub(crate) fn clear_picks(app: &mut SolveApp) -> bool {
-    dimension::clear_picks(app) || dimension_set::clear_picks(app) || balloon::clear_picks(app) || centre_line::clear_picks(app)
+    crossing::stop(app)
+        || dimension::clear_picks(app)
+        || dimension_set::clear_picks(app)
+        || balloon::clear_picks(app)
+        || centre_line::clear_picks(app)
 }
 
 /// The Drawing tool that does on a sheet what the sketch tool `command` does in a sketch, if
@@ -618,6 +630,8 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.dimension_set = None;
     app.drawing_workspace.placed_set = None;
     dimension::stop_picking_edge(app);
+    app.drawing_workspace.crossing = None;
+    app.drawing_workspace.box_points = None;
     app.drawing_workspace.dimension_centre = None;
     app.drawing_workspace.centre_hover = None;
     app.drawing_workspace.edge_hover = None;

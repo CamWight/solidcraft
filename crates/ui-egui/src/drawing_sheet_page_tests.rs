@@ -2687,6 +2687,194 @@ fn placed_set() -> (Harness, u64) {
     (h, set)
 }
 
+/// A click at the end of a line takes the corner there with the Dimension tool (#36966), lit before the
+/// click: two corners give the distance between them across the way the pointer is pulled, one alone makes
+/// nothing, and the line's middle is still the line. Tab over a corner takes its line instead.
+#[test]
+fn dimension_tool_measures_between_two_corners() {
+    use crate::drawing_workspace::{dimension::picked_shapes, edge_pick::Shape};
+    for (at, reads) in [((140.0, 163.0), 100.0), ((172.0, 180.0), 20.0)] {
+        let (mut h, _) = plate_sheet();
+        assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+        h.frames(4);
+        let before = dimension_ids(&h);
+        click_paper(&mut h, 115.5, 175.0);
+        let picked = picked_shapes(&h.app);
+        assert!(matches!(picked[..], [Shape::Point(p)] if p.dist(Vec2::new(115.0, 175.0)) < 1e-6), "{picked:?}");
+        click_paper(&mut h, 140.0, 120.0);
+        assert_eq!(dimension_ids(&h), before, "a corner alone measures nothing");
+        click_paper(&mut h, 164.5, 185.0);
+        click_paper(&mut h, at.0, at.1);
+        let read = added_dimension(&mut h, &before);
+        assert!((number(&read["value"]) - reads).abs() < 1e-6, "placed at {at:?}: {read}");
+    }
+
+    let (mut h, _) = plate_sheet();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    move_on_paper(&mut h, 115.5, 175.0);
+    h.step(&json!({"key": "Tab"})).unwrap();
+    h.frames(2);
+    click_paper(&mut h, 115.5, 175.0);
+    assert!(matches!(picked_shapes(&h.app)[..], [Shape::Straight(_)]), "Tab takes the line: {:?}", picked_shapes(&h.app));
+}
+
+/// The plate of [`plate_sheet`] with its top right corner chamfered 15 mm: at 1:2 its top edge runs from
+/// (115, 185) to (157.5, 185), its right side from (165, 175) to (165, 177.5), and the two lines cross where
+/// the corner was, (165, 185). `command`'s tool is in hand.
+fn chamfered_plate(command: &str) -> Harness {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 900}));
+    h.app.run("solid.box", json!({"length": 100, "width": 80, "height": 20, "body_name": "Plate"})).unwrap();
+    h.app.run("solid.chamfer", json!({"body": "Plate", "edges": [[100, 40, 20]], "distance": 15})).unwrap();
+    h.app.run("drawing.create", json!({})).unwrap();
+    h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 180]})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, command));
+    h.frames(4);
+    h
+}
+
+/// Crossing of Two Lines (#36966) gives the Dimension tool the corner a chamfer took away as one pick: with
+/// the plate's left side it reads the full width, in one undo step. Two parallel lines are refused with the
+/// reason, the first one staying; Esc turns it off first and keeps the picks.
+#[test]
+fn a_crossing_of_two_lines_is_a_pick_of_the_dimension_tool() {
+    use crate::drawing_workspace::{dimension::picked_shapes, edge_pick::Shape};
+    let mut h = chamfered_plate("drawing.dimension");
+    let (before, steps) = (dimension_ids(&h), h.app.session.undo.len());
+    let button = json!({"widget": tr!("ui.drawing_crossing.button")});
+    h.step(&button).unwrap();
+    h.frames(2);
+    click_paper(&mut h, 130.0, 185.0);
+    assert!(picked_shapes(&h.app).is_empty(), "the first line is no pick yet");
+    h.app.status = None;
+    h.frames(30);
+    click_paper(&mut h, 130.0, 175.0);
+    let said = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+    assert_eq!(said, Some((tr!("diagnostic.drawing_lines_parallel").to_owned(), true)));
+    click_paper(&mut h, 165.0, 176.25);
+    let picked = picked_shapes(&h.app);
+    assert!(matches!(picked[..], [Shape::Point(p)] if p.dist(Vec2::new(165.0, 185.0)) < 1e-6), "{picked:?}");
+
+    h.step(&button).unwrap();
+    h.frames(2);
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert_eq!(picked_shapes(&h.app).len(), 1, "Esc ends the crossing and keeps the pick");
+
+    click_paper(&mut h, 115.0, 180.0);
+    click_paper(&mut h, 140.0, 200.0);
+    let read = added_dimension(&mut h, &before);
+    assert!((number(&read["value"]) - 100.0).abs() < 1e-6, "{read}");
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+}
+
+/// The Ordinate and Baseline tools and a placed set's Add Points take a crossing as one of their points
+/// (#36966).
+#[test]
+fn a_crossing_of_two_lines_is_a_point_of_a_set() {
+    use crate::drawing_workspace::dimension_set::{adding, counts};
+    let button = json!({"widget": tr!("ui.drawing_crossing.button")});
+    let mut h = chamfered_plate("drawing.dimension.ordinate");
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 118.0, 175.0);
+    h.step(&button).unwrap();
+    h.frames(2);
+    click_paper(&mut h, 130.0, 185.0);
+    click_paper(&mut h, 165.0, 176.25);
+    assert_eq!(counts(&h.app).0, 2, "the corner and the crossing");
+    click_paper(&mut h, 140.0, 160.0);
+    assert_eq!(member_texts(&added_dimension(&mut h, &before)), ["100.00"]);
+
+    let set = dimension_ids(&h).into_iter().find(|id| !before.contains(id)).expect("the set");
+    crate::drawing_workspace::close_panel(&mut h.app);
+    select_set(&mut h, set);
+    // The crossing of the bottom edge and the chamfer: 35 mm down the chamfer from its top end.
+    h.step(&button).unwrap();
+    h.frames(2);
+    assert_eq!(adding(&h.app), Some(set), "it turns Add Points on");
+    let steps = h.app.session.undo.len();
+    click_paper(&mut h, 130.0, 175.0);
+    click_paper(&mut h, 161.25, 181.25);
+    assert_eq!(set_reads(&mut h, set), ["100.00", "105.00"]);
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+}
+
+/// A box over the view takes every visible corner and hole in it for the set being placed (#36966), the
+/// lowest left corner its origin; of those in line it measures one. O over a point makes it the origin, the
+/// others staying; Ctrl takes a box's points out; and the set is placed in one undo step.
+#[test]
+fn a_box_picks_a_sets_points_and_o_makes_one_its_origin() {
+    use crate::drawing_workspace::dimension_set::{counts, picks};
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let (before, steps) = (dimension_ids(&h), h.app.session.undo.len());
+    let all = json!({"drag": [on_screen(110.0, 171.0), on_screen(170.0, 189.0)], "steps": 6});
+    h.step(&all).unwrap();
+    h.frames(3);
+    assert_eq!(counts(&h.app).0, 7, "four corners and three holes: {:?}", picks(&h.app));
+    h.step(&json!({"drag": [on_screen(151.0, 176.0), on_screen(159.0, 184.0)], "steps": 4, "ctrl": true})).unwrap();
+    h.frames(3);
+    assert_eq!(counts(&h.app).0, 6, "Ctrl takes the last hole out");
+    h.step(&all).unwrap();
+    h.frames(3);
+    assert_eq!(counts(&h.app).0, 7, "and a box puts it back, the others once");
+    click_paper(&mut h, 140.0, 160.0);
+    assert_eq!(member_texts(&added_dimension(&mut h, &before)), ["20.00", "50.00", "100.00", "80.00"]);
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+
+    h.step(&all).unwrap();
+    h.frames(3);
+    let corner = picks(&h.app)[0].clone();
+    move_on_paper(&mut h, 140.0, 180.0);
+    h.step(&json!({"key": "O"})).unwrap();
+    h.frames(2);
+    let now = picks(&h.app);
+    assert!(now[0]["centre"].is_object() && now.contains(&corner) && now.len() == 7, "the middle hole is the origin: {now:?}");
+}
+
+/// A box over two views takes nothing for a set with no view yet and says why, and one over empty paper
+/// says there is nothing in it (#36966).
+#[test]
+fn a_box_over_two_views_or_none_says_why() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.baseline");
+    h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 80]})).unwrap();
+    settle(&mut h);
+    let both = ([110.0, 70.0], [170.0, 189.0], tr!("ui.drawing_set_tool.box_two_views"));
+    let none = ([20.0, 100.0], [30.0, 110.0], tr!("ui.drawing_set_tool.box_none"));
+    for (from, to, why) in [both, none] {
+        h.app.status = None;
+        h.frames(30);
+        h.step(&json!({"drag": [on_screen(from[0], from[1]), on_screen(to[0], to[1])], "steps": 6})).unwrap();
+        h.frames(2);
+        let said = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+        assert_eq!((said, counts(&h.app).0), (Some((why.to_owned(), true)), 0));
+    }
+}
+
+/// With Add Points on a box adds what it holds to a placed set in one undo step, leaving out what is in line
+/// with a point it has, and with Ctrl takes its targets out again (#36966).
+#[test]
+fn a_box_adds_points_to_a_placed_set_and_removes_them() {
+    let (mut h, set) = placed_set();
+    h.step(&json!({"widget": tr!("ui.drawing_set_tool.add_points")})).unwrap();
+    h.frames(2);
+    let steps = h.app.session.undo.len();
+    h.step(&json!({"drag": [on_screen(110.0, 171.0), on_screen(170.0, 189.0)], "steps": 6})).unwrap();
+    h.frames(3);
+    let mut reads = set_reads(&mut h, set);
+    reads.sort();
+    assert_eq!(reads, ["100.00", "20.00", "50.00", "80.00"]);
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    h.step(&json!({"drag": [on_screen(136.0, 176.0), on_screen(170.0, 189.0)], "steps": 6, "ctrl": true})).unwrap();
+    h.frames(3);
+    assert!(!set_reads(&mut h, set).contains(&"50.00".to_owned()), "the middle hole is out");
+    assert_eq!(h.app.session.undo.len(), steps + 2, "one undo step more");
+}
+
 /// Selects a placed set, which opens its options.
 fn select_set(h: &mut Harness, set: u64) {
     let drawing = h.app.session.open_drawing.unwrap();
@@ -2850,8 +3038,8 @@ fn a_sets_menu_edits_it_and_adds_points() {
     h.step(&json!({"click": at, "button": "right"})).unwrap();
     h.frames(3);
     let menu = crate::context_menu::describe(&h.app);
-    let labels: Vec<&str> = menu["items"].as_array().into_iter().flatten().filter_map(|item| item["label"].as_str()).take(3).collect();
-    assert_eq!(labels, ["Edit Dimension", "Add Points", "Delete"]);
+    let labels: Vec<&str> = menu["items"].as_array().into_iter().flatten().filter_map(|item| item["label"].as_str()).take(4).collect();
+    assert_eq!(labels, ["Edit Dimension", "Add Points", "Crossing of Two Lines", "Delete"]);
     crate::drawing_workspace::close_panel(&mut h.app);
     crate::context_menu::pick(&mut h.app, "Edit Dimension").unwrap();
     h.frames(3);

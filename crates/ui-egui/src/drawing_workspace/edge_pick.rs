@@ -4,7 +4,7 @@
 //! ([`Picked::edge`]). One tool is in hand at a time, so they share the one hover.
 use cad_values::{Seg2, Vec2};
 use serde_json::{Value, json};
-use solidcraft_engine::cmd::DrawingOutline;
+use solidcraft_engine::cmd::{DrawingOutline, drawing_picked_corner};
 use solidcraft_engine::{
     doc::drawing::{
         dimension::{EdgePick, ModelEdge, RoundFace},
@@ -34,13 +34,70 @@ pub(super) struct Hover {
     at: Vec2,
     /// Whether places of a flat pattern view's flat were picked too ([`pick_with_flat`]).
     flat: bool,
+    /// The band it was picked in, on paper.
+    band: f64,
     hit: Option<(u64, Picked)>,
+    /// Tab asked for the line itself, not the corner at its end ([`toggle_corner`]), until the pointer
+    /// moves on.
+    line_first: bool,
 }
 
 impl Hover {
     /// Whether a line is under the pointer, for the Dimension tool's Tab ([super::dimension::cycle_pick]).
     pub(super) fn has_line(&self) -> bool {
         self.hit.is_some()
+    }
+
+    /// The corner under the pointer at the end of the line there ([`end_under`]).
+    fn corner(&self) -> Option<Vec2> {
+        let (_, picked) = self.hit.as_ref()?;
+        matches!(picked.of, Of::Edge(_)).then(|| end_under(picked.shape, self.at, self.band)).flatten()
+    }
+}
+
+/// The end of a straight line `at` is on, within `band`: a click there takes the corner, not the line. The
+/// two ends never take more than a third of the line each, so a short line can still be picked by its
+/// middle. None for any other shape and for a line of no length.
+pub(super) fn end_under(shape: Shape, at: Vec2, band: f64) -> Option<Vec2> {
+    let Shape::Straight([a, b]) = shape else { return None };
+    let len = a.dist(b);
+    let end = if at.dist(a) <= at.dist(b) { a } else { b };
+    (len > 0.0 && at.dist(end) <= band.min(len / 3.0)).then_some(end)
+}
+
+/// The corner a click would take instead of the line shaded under the pointer, for the Dimension tool to
+/// light: read off the line drawn, with nothing asked of the model until the click ([`take_corner`]).
+pub(super) fn hovered_corner(app: &SolveApp) -> Option<Vec2> {
+    app.drawing_workspace.edge_hover.as_ref().filter(|hover| !hover.line_first)?.corner()
+}
+
+/// Tab over a corner takes its line instead, and Tab again the corner. Whether one is under the pointer.
+pub(super) fn toggle_corner(app: &mut SolveApp) -> bool {
+    let Some(hover) = app.drawing_workspace.edge_hover.as_mut().filter(|hover| hover.corner().is_some()) else { return false };
+    hover.line_first = !hover.line_first;
+    true
+}
+
+/// The corner a click at `point` takes at the end of `line`, a line of `view` ([`end_under`]), named by the
+/// edges that meet there ([`drawing_picked_corner`]); none for the line itself: away from its ends, or where
+/// Tab asked for it. A line also ends where another part hides the rest of it, or where a section cuts it,
+/// with no corner of the part there: the line is taken, and the status bar says so.
+pub(super) fn take_corner(app: &mut SolveApp, view: u64, line: &Picked, point: Vec2, band: f64) -> Option<Picked> {
+    /// A corner and the end of the line drawn to it differ by rounding alone.
+    const SAME_PLACE_MM: f64 = 0.01;
+    let Of::Edge(edge) = line.of else { return None };
+    if app.drawing_workspace.edge_hover.as_ref().is_some_and(|hover| hover.line_first && hover.at.dist(point) <= band) {
+        return None;
+    }
+    let end = end_under(line.shape, point, band)?;
+    match drawing_picked_corner(&app.session, view, &line.body, edge, &line.path, point) {
+        Ok((corner, at)) if at.dist(end) <= SAME_PLACE_MM => {
+            Some(Picked { of: Of::Point(corner), shape: Shape::Point(at), stroke: Vec::new(), ..line.clone() })
+        }
+        _ => {
+            app.set_status(tr!("ui.drawing_dimension_tool.corner_unnamed"), false);
+            None
+        }
     }
 }
 
@@ -77,12 +134,14 @@ pub(crate) struct Picked {
 /// What drew a picked line: an edge of the body, or the outline (silhouette) of its curved face, by
 /// their index among the body's edges or faces. A cylinder seen side on shows two outline lines. On
 /// a flat pattern view, for the Dimension tool only, a place of the body's flat: a straight edge, a
-/// bend line or a round cut-out (#19754).
+/// bend line or a round cut-out (#19754). Or a point: a corner at a line's end ([`take_corner`]) or the
+/// crossing of two lines ([`super::crossing`]), as `drawing.dimension.add` takes a corner.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Of {
     Edge(usize),
     Outline(usize),
     Flat(FlatRef),
+    Point(Value),
 }
 
 /// What a picked edge is on paper, read from the stroke the view draws for it.
@@ -95,6 +154,8 @@ pub(crate) enum Shape {
     Round(Vec2),
     /// Neither: a spline, or an ellipse a tilted circle makes.
     Other,
+    /// A corner, or the crossing of two lines, not a line at all; the stroke is the thin lines to it.
+    Point(Vec2),
 }
 
 /// What a stroke drawn on paper is: one line (its pieces on one line, as hidden-line removal
@@ -140,7 +201,8 @@ impl Picked {
         match self.of {
             Of::Edge(index) | Of::Outline(index) => index,
             // A flat's place is named by where it lies ([`Picked::flat_place`]), never by an index.
-            Of::Flat(_) => usize::MAX,
+            // A point by its corner ([`Picked::point`]).
+            Of::Flat(_) | Of::Point(_) => usize::MAX,
         }
     }
 
@@ -156,6 +218,16 @@ impl Picked {
     /// The centre of edge `edge` of this pick's body, placed as this pick is.
     pub(super) fn centre_of(&self, edge: usize) -> Value {
         json!({"centre": {"body": self.body, "index": edge}, "path": self.path})
+    }
+
+    /// The point it is, as `drawing.dimension.add` takes a corner: a corner or a crossing itself, or a
+    /// round edge's centre. None for a line, and for a curve round only as the view sees it.
+    pub(super) fn point(&self, app: &SolveApp) -> Option<Value> {
+        match (&self.of, self.shape) {
+            (Of::Point(corner), _) => Some(corner.clone()),
+            (_, Shape::Round(_)) => self.has_centre(app).then(|| self.centre()),
+            _ => None,
+        }
     }
 
     /// Whether the engine finds this edge's centre: it is a circle or an arc in the model. A curve
@@ -180,6 +252,7 @@ impl Picked {
         match self.shape {
             Shape::Straight(ends) => Shape::Straight(ends.map(|p| self.turn.back(p))),
             Shape::Round(centre) => Shape::Round(self.turn.back(centre)),
+            Shape::Point(at) => Shape::Point(self.turn.back(at)),
             Shape::Other => Shape::Other,
         }
     }
@@ -286,7 +359,11 @@ pub(super) fn with_outline(app: &SolveApp, view: u64, picked: Picked) -> Picked 
 
 /// Paints a picked edge's stroke, so the picks show.
 pub(crate) fn paint_pick(painter: &egui::Painter, at: OnScreen, shape: Shape, path: &[Seg2]) {
-    let stroke = egui::Stroke::new(2.5, Tokens::get().accent);
+    let accent = Tokens::get().accent;
+    let stroke = egui::Stroke::new(if matches!(shape, Shape::Point(_)) { 1.0 } else { 2.5 }, accent);
+    if let Shape::Point(point) = shape {
+        painter.circle_filled(at.screen(point), 4.0, accent);
+    }
     if let Shape::Straight([a, b]) = shape {
         painter.line_segment([at.screen(a), at.screen(b)], stroke);
         return;
@@ -331,7 +408,8 @@ fn hovered_in(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f
                 && h.at.dist(point) * at_scale(at) <= RELAYOUT_PX
         });
     let looked_up = |app: &mut SolveApp| if flat { pick_with_flat(app, sheet, point, band, false) } else { pick(app, sheet, point, band, false) };
-    let hover = kept.unwrap_or_else(|| Hover { sheet, revision, drawn, at: point, flat, hit: looked_up(app).ok().flatten() });
+    let hover =
+        kept.unwrap_or_else(|| Hover { sheet, revision, drawn, at: point, flat, band, line_first: false, hit: looked_up(app).ok().flatten() });
     let hit = hover.hit.clone();
     app.drawing_workspace.edge_hover = Some(hover);
     hit
@@ -346,4 +424,39 @@ pub(super) fn at_scale(at: OnScreen) -> f64 {
 #[cfg(test)]
 pub(crate) fn hovered_shape(app: &SolveApp) -> Option<Shape> {
     app.drawing_workspace.edge_hover.as_ref().and_then(|h| h.hit.as_ref().map(|(_, picked)| picked.shape))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    proptest::proptest! {
+        /// Fuzz (#36966): a corner is taken only at the end of a line the pointer is on, within the band,
+        /// and never from the line's middle third, for lines short, of no length and huge.
+        #[test]
+        fn a_corner_is_taken_only_at_a_lines_end(
+            (ax, ay) in (-1e4f64..1e4, -1e4f64..1e4),
+            (dx, dy) in proptest::prop_oneof![
+                proptest::strategy::Just((0.0, 0.0)),
+                (-1e-3f64..1e-3, -1e-3f64..1e-3),
+                (-1e3f64..1e3, -1e3f64..1e3),
+            ],
+            along in -0.5f64..1.5,
+            off in -5.0f64..5.0,
+            band in 0.0f64..20.0,
+        ) {
+            let (a, run) = (Vec2::new(ax, ay), Vec2::new(dx, dy));
+            let b = a + run;
+            let at = a + run * along + run.perp().normalized().unwrap_or(Vec2::X) * off;
+            match end_under(Shape::Straight([a, b]), at, band) {
+                Some(end) => {
+                    proptest::prop_assert!((end == a || end == b) && at.dist(end) <= band && a != b);
+                    proptest::prop_assert!(!(0.34..=0.66).contains(&along), "taken from the middle, {along} along");
+                    proptest::prop_assert!(at.dist(a).min(at.dist(b)) == at.dist(end), "the nearer end");
+                }
+                None => proptest::prop_assert!(at.dist(a).min(at.dist(b)) > band.min(a.dist(b) / 3.0) || a == b),
+            }
+            proptest::prop_assert!(end_under(Shape::Round(a), a, band).is_none() && end_under(Shape::Other, a, band).is_none());
+        }
+    }
 }

@@ -1241,6 +1241,9 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
             ui_kit::choice_row(ui, label, id, picked, &ends_labels);
         }
         let change = points.as_mut().and_then(|points| points.rows(ui));
+        if let Some(points) = &mut points {
+            points.crossing_row(app, ui);
+        }
         let mut typed = true;
         if single {
             ui_kit::section_heading(ui, tr!("ui.drawing_panel.role_and_tolerance"));
