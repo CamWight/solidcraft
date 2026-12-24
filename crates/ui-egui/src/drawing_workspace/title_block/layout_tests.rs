@@ -1,6 +1,5 @@
 use egui::{Pos2, Rect};
 use serde_json::json;
-use solidcraft_engine::doc::ids::encode;
 use solidcraft_engine::geom::title_block::{CellKind, TitleBlock, iso_7200_block};
 
 use super::super::{Draft, is_open, open_layout};

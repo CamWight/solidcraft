@@ -12,7 +12,7 @@
 //! where the block's text is laid out. **Cost:** nothing in a frame of a sheet that has none; the question lays
 //! out the block of each sheet it is for once, at the click.
 
-use egui::{Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
+use egui::{Rect, Stroke, StrokeKind, pos2, vec2};
 use solidcraft_engine::doc::drawing::Drawing;
 use solidcraft_engine::drawing_scene::SheetView;
 use solidcraft_engine::geom::cell::right_to_left;

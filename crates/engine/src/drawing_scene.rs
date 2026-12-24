@@ -99,7 +99,6 @@ use solidcraft_doc::drawing_view::TangentEdges;
 use solidcraft_doc::{DocError, Document, ModelState, ThreadInfo, expr::ParamDef, ids};
 use solidcraft_feature_drawing::{detail_window, polyline_thin};
 use solidcraft_geom::cell::{Part, Projection};
-use solidcraft_geom::date::DateFormat;
 use solidcraft_geom::drawing_detail::{Boundary, Shape};
 use solidcraft_geom::drawing_sheet::{PaperSize, SheetSize};
 use solidcraft_geom::drawing_view::{Scale, ViewFrame, is_paper_coordinate};

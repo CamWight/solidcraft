@@ -2023,10 +2023,12 @@ fn type_in_title_cell(h: &mut Harness, name: &str, text: &str) {
     h.frames(2);
 }
 
-/// Sheet 1's plain text and styled content typed over cell `name`.
+/// Sheet 1's plain text over cell `name`, as the sheet prints it, and its styled content.
 fn typed_over(h: &Harness, name: &str) -> (Option<String>, Option<solidcraft_engine::doc::drawing::rich_content::RichContent>) {
-    let sheet = &h.app.session.drawing("drawing.inspect").unwrap().sheets[0];
-    (sheet.title_block_overrides.get(name).cloned(), sheet.title_block_content.get(name).cloned())
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap();
+    let sheet = &drawing.sheets[0];
+    let plain = sheet.title_block_overrides.get(name).map(|over| solidcraft_engine::paper_words::resolve(&drawing.language, over).into_owned());
+    (plain, sheet.title_block_content.get(name).cloned())
 }
 
 /// One click anywhere on the title block opens its window (#19010): on the cell clicked, its text ready to
