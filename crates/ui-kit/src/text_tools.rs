@@ -145,6 +145,7 @@ pub fn arrow_pair(ui: &mut Ui, target: &str, [up, down]: [(&str, bool); 2]) -> O
         response.backing_on_hover_text(tip).backing_on_disabled_hover_text(tip);
     }
     ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0, t.control_border));
+    ui.painter().rect_stroke(rect, t.control_radius, t.control_border_stroke(t.control_border), egui::StrokeKind::Inside);
     clicked
 }
 
@@ -176,7 +177,8 @@ pub fn tool_box<A, B>(ui: &mut Ui, tools: impl FnOnce(&mut Ui) -> A, content: im
                 ui.spacing_mut().item_spacing.y = t.space_4;
                 let visuals = ui.visuals_mut();
                 visuals.text_edit_bg_color = Some(egui::Color32::TRANSPARENT);
-                visuals.selection.stroke = egui::Stroke::NONE;
+                // Its width alone: the colour is the ink of the letters picked.
+                visuals.selection.stroke.width = 0.0;
                 for state in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.open] {
                     state.bg_stroke = egui::Stroke::NONE;
                 }

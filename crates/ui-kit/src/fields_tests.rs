@@ -246,6 +246,26 @@ fn every_text_input_centres_its_galley_for_mono_and_proportional_fonts() {
     }
 }
 
+/// The frame round a text box and its tools takes the box's own frame, not the ink of the letters picked in it.
+#[test]
+fn letters_picked_in_a_tool_box_keep_their_ink() {
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let ctx = crate::test_support::context();
+        ctx.set_theme(theme);
+        let mut inks = Vec::new();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let outside = ui.visuals().selection.stroke.color;
+                let inside = crate::tool_box(ui, |_| {}, |ui| ui.visuals().selection.stroke).1;
+                inks.push((outside, inside));
+            });
+        });
+        output.textures_delta.clear();
+        let (outside, inside) = inks[0];
+        assert!(inside.color == outside && inside.color.a() > 0 && inside.width == 0.0, "{theme:?}: {inside:?}, {outside:?}");
+    }
+}
+
 #[test]
 fn tab_visits_expression_fields_in_row_order() {
     let ctx = crate::test_support::context();
