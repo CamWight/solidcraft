@@ -958,7 +958,7 @@ fn along(direction: LinearDirection) -> Option<Vec2> {
 impl Draft {
     /// Takes the points of a box, those the set has already passed over: the first one, for a set with no
     /// origin yet, the lowest and leftmost on the view, so its numbers run up from it. Refused when the box
-    /// holds no new one, and past [`MAX_HELD`].
+    /// holds no new one, and past [`MAX_HELD`]: the set then keeps what it had.
     fn take_boxed(&mut self, new: &mut [(Value, Vec2)]) -> Result<(), String> {
         let turn = self.turn;
         let from_corner = |at: Vec2| {
@@ -969,7 +969,11 @@ impl Draft {
         let before = self.points.len();
         for (corner, at) in new.iter() {
             if !already_in(self.points.iter().map(|p| p.at), *at) {
-                self.add(Point { corner: corner.clone(), at: *at, tilted: None, boxed: true })?;
+                let taken = self.add(Point { corner: corner.clone(), at: *at, tilted: None, boxed: true });
+                if taken.is_err() {
+                    self.points.truncate(before);
+                    return taken;
+                }
             }
         }
         if self.points.len() == before { Err(tr!("ui.drawing_set_tool.box_none").to_owned()) } else { Ok(()) }
@@ -1115,6 +1119,9 @@ mod tests {
         let why = draft.add(point(MAX_SET_TARGETS + 1)).unwrap_err();
         assert!(why.contains(&MAX_SET_TARGETS.to_string()), "{why}");
         assert_eq!(draft.points.len(), MAX_SET_TARGETS + 1, "the set keeps its origin and {MAX_SET_TARGETS} targets");
+        let mut boxed: Vec<(Value, Vec2)> = (0..MAX_HELD).map(|i| (json!({"probe": i}), Vec2::new(i as f64, 5.0))).collect();
+        assert_eq!(draft.take_boxed(&mut boxed), Err(too_many(MAX_HELD + 1)));
+        assert_eq!(draft.points.len(), MAX_SET_TARGETS + 1, "a box with too many leaves none of its own");
     }
 
     /// A fixed-seed xorshift, so a failure replays.

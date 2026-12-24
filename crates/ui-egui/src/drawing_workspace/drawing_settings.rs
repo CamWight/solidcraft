@@ -280,14 +280,14 @@ fn dimension_text_rows(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing)
     // Empty while it follows the text height, which the hint shows; emptied, it follows it again.
     let label = tr!("ui.drawing_settings.line_spacing");
     let current = drawing.dimension_spacing().line_mm;
-    let follows = tr!("ui.drawing_settings.line_spacing_auto", spacing = shown_offset(stack_mm_for(drawing.text_height)));
+    let follows = tr!("ui.drawing_settings.line_spacing_auto", spacing = &shown_offset(stack_mm_for(drawing.text_height)));
     let typed = mm_field(app, ui, drawing, label, "line_spacing", current.map(shown_offset).unwrap_or_default(), &follows);
     help(ui, label, "ui.drawing_settings.line_spacing_help");
     let line_mm = typed.and_then(|typed| if typed.trim().is_empty() { Some(None) } else { typed_mm(app, &typed).map(Some) });
     if let Some(line_mm) = line_mm.filter(|line_mm| *line_mm != current) {
         // Said here in the window's language; the command refuses it by the same rule.
         if let Some(Err(smallest)) = line_mm.map(|mm| check_line_spacing(mm, drawing.text_height)) {
-            app.set_status(tr!("ui.drawing_settings.line_spacing_small", smallest = shown_offset(smallest)), true);
+            app.set_status(tr!("ui.drawing_settings.line_spacing_small", smallest = &shown_offset(smallest)), true);
         } else {
             changes.push((SPACING, "line_mm", json!(line_mm)));
         }
