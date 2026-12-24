@@ -64,6 +64,8 @@ pub struct State {
     /// The choices of the last export in this session: the panel opens with them. Kept when the
     /// drawing workspace closes, unlike `export`.
     export_last: Option<export::ExportForm>,
+    /// Print each kind of line in its color, not all black: kept for the session, as `export_last`.
+    print_line_kinds: bool,
     dimension: Option<dimension::Draft>,
     edge_hover: Option<edge_pick::Hover>,
     dimension_edit: Option<panels::DimensionEdit>,

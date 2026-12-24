@@ -2450,7 +2450,15 @@ fn print_is_the_whole_drawings_pdf() {
     assert!(!String::from_utf8_lossy(&export).contains("PrintScaling"), "an export leaves printing to the viewer");
     assert_eq!(printed["pages"], json!([ids::encode(first), second]), "{printed}");
     assert!(String::from_utf8_lossy(&bytes).contains("/PrintScaling /None"));
-    assert_eq!(super::print_pdf(&mut s).unwrap().bytes, bytes, "the app's print: the same bytes");
+    assert_eq!(super::print_pdf(&mut s, &json!({})).unwrap().bytes, bytes, "the app's print: the same bytes");
+    // Lines by kind, as the command writes them; a path is the command's own.
+    let kinds = json!({"lines": "kinds", "line_colours": {"text": [0x12, 0x34, 0x56]}});
+    let mut to_file = kinds.clone();
+    to_file["path"] = json!(folder.path("Kinds.pdf"));
+    run(&mut s, "drawing.print", to_file.clone());
+    assert_eq!(super::print_pdf(&mut s, &kinds).unwrap().bytes, std::fs::read(folder.path("Kinds.pdf")).unwrap(), "the line choice too");
+    assert!(super::print_pdf(&mut s, &to_file).unwrap_err().to_string().contains("no `path`"));
+    assert!(super::print_pdf(&mut s, &json!({"lines": "blue"})).unwrap_err().to_string().contains("lines"));
     assert!(s.execute("drawing.print", &json!({})).unwrap_err().to_string().contains("give `path`"));
     for (p, why) in [(json!({"path": folder.path("Drawing.svg")}), "path must be a .pdf file"), (json!({"sheet": "Sheet 1"}), "sheet")] {
         let message = s.execute("drawing.print", &p).unwrap_err().to_string();
@@ -2470,13 +2478,13 @@ fn print_leaves_out_the_sheets_not_printed() {
     let printed = run(&mut s, "drawing.print", json!({"path": path}));
     assert_eq!(printed["pages"], json!([ids::encode(first)]), "only the printed sheet: {printed}");
     let bytes = std::fs::read(&path).unwrap();
-    assert_eq!(super::print_pdf(&mut s).unwrap().bytes, bytes, "the app's print: the same bytes");
+    assert_eq!(super::print_pdf(&mut s, &json!({})).unwrap().bytes, bytes, "the app's print: the same bytes");
     let (exported, _) = export_file(&mut s, json!({"format": "pdf"}));
     assert_eq!(exported["pages"], json!([ids::encode(first), second]), "an export writes every sheet: {exported}");
     run(&mut s, "drawing.sheet.set", json!({"sheet": ids::encode(first), "excluded": {"print": true}}));
     let message = s.execute("drawing.print", &json!({"path": path})).unwrap_err().to_string();
     assert!(message.contains("every sheet is left out of printing"), "{message}");
-    assert!(super::print_pdf(&mut s).unwrap_err().to_string().contains("every sheet is left out of printing"));
+    assert!(super::print_pdf(&mut s, &json!({})).unwrap_err().to_string().contains("every sheet is left out of printing"));
 }
 
 /// What `drawing.check` lists as outside the sheet: for one sheet, or for every sheet.
@@ -2549,7 +2557,7 @@ fn a_pdf_of_every_sheet_and_a_print_name_what_is_off_each_sheet() {
     let folder = Folder::new("drawing-print-outside");
     let printed = run(&mut s, "drawing.print", json!({"path": folder.path("Drawing.pdf")}));
     assert_eq!(printed["outside_sheet"], checked, "{printed}");
-    let own = super::print_pdf(&mut s).unwrap();
+    let own = super::print_pdf(&mut s, &json!({})).unwrap();
     assert_eq!(serde_json::to_value(&own.outside_sheet).unwrap(), checked, "the app's print: the same findings");
 }
 

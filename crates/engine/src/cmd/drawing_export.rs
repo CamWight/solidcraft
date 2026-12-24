@@ -170,6 +170,12 @@ fn printed_sheets(s: &mut Session) -> Result<Option<Value>> {
 /// of printing, asking a viewer to print it at actual size.
 fn print(s: &mut Session, p: &Value) -> Result<Value> {
     let request: PrintParams = crate::schema::read(PRINT, p)?;
+    let params = print_params(s, request)?;
+    reply_value(export_reply(s, &params, None, true)?)
+}
+
+/// The `drawing.export` parameters `drawing.print` and the app's own print write with.
+fn print_params(s: &mut Session, request: PrintParams) -> Result<Value> {
     let mut params = serde_json::json!({"format": "pdf", "lines": request.lines, "line_colours": request.line_colours});
     if let Some(sheets) = printed_sheets(s)? {
         params["sheets"] = sheets;
@@ -177,7 +183,7 @@ fn print(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(path) = request.path {
         params["path"] = Value::String(path);
     }
-    reply_value(export_reply(s, &params, None, true)?)
+    Ok(params)
 }
 
 /// The open drawing's PDF for the app's own print.
@@ -191,12 +197,14 @@ pub struct PrintedPdf {
 
 /// The open drawing's PDF for printing, every printed sheet a page, as `drawing.print` writes it: its bytes,
 /// for the app to hand to a viewer, and what lies outside its sheets, as the command's reply says.
-pub fn print_pdf(s: &mut Session) -> Result<PrintedPdf> {
-    let mut bytes = Vec::new();
-    let mut params = serde_json::json!({"format": "pdf"});
-    if let Some(sheets) = printed_sheets(s)? {
-        params["sheets"] = sheets;
+/// `p` holds the command's `lines` and `line_colours`; a `path` is refused, as nothing is written.
+pub fn print_pdf(s: &mut Session, p: &Value) -> Result<PrintedPdf> {
+    let request: PrintParams = crate::schema::read(PRINT, p)?;
+    if request.path.is_some() {
+        return Err(bad(PRINT, "the app's own print takes the PDF's bytes: it has no `path`"));
     }
+    let mut bytes = Vec::new();
+    let params = print_params(s, request)?;
     let outside_sheet = export_reply(s, &params, Some(&mut bytes), true)?.outside_sheet;
     Ok(PrintedPdf { bytes, outside_sheet })
 }

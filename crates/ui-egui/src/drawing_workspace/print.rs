@@ -53,9 +53,21 @@ fn private_folder() -> std::io::Result<std::path::PathBuf> {
     Err(std::io::Error::other("no fresh folder for the PDF"))
 }
 
-/// Starts printing the open drawing.
+/// The line choice as `drawing.print` takes it, by Export's own rule: black says nothing, and lines
+/// in their colors take the ones you chose in Preferences.
+fn params(app: &SolveApp) -> serde_json::Value {
+    let mut params = json!({});
+    if app.drawing_workspace.print_line_kinds {
+        params["lines"] = json!("kinds");
+    }
+    super::export::add_line_colours(app, &mut params);
+    params
+}
+
+/// Starts printing the open drawing, its lines as last chosen in this session (black until then).
 pub(crate) fn start(app: &mut SolveApp) {
     let name = file_name(app);
+    let mut params = params(app);
     if app.services.open_path.is_some() {
         let folder = match private_folder() {
             Ok(folder) => folder,
@@ -66,7 +78,8 @@ pub(crate) fn start(app: &mut SolveApp) {
         };
         let path = folder.join(name).to_string_lossy().into_owned();
         let mut request = crate::file_load::Request::new(&path, crate::file_load::Kind::ExportSheet);
-        request.options = json!({"path": path}).as_object().cloned().unwrap_or_default();
+        params["path"] = json!(path);
+        request.options = params.as_object().cloned().unwrap_or_default();
         request.print = true;
         if let Err(error) = crate::file_load::begin_request(app, request) {
             app.set_status(error, true);
@@ -74,7 +87,7 @@ pub(crate) fn start(app: &mut SolveApp) {
         return;
     }
     // In a browser: made at once, its bytes as they are, then shown in a new tab.
-    let printed = solidcraft_engine::print_pdf(&mut app.session).map_err(|e| format!("{}: {e}", tr!("ui.drawing_print.failed")));
+    let printed = solidcraft_engine::print_pdf(&mut app.session, &params).map_err(|e| format!("{}: {e}", tr!("ui.drawing_print.failed")));
     match (printed, &app.services.open_bytes) {
         (Ok(printed), Some(open)) => match open(&name, "application/pdf", &printed.bytes) {
             Ok(()) => {
@@ -208,6 +221,52 @@ mod tests {
                 let _ = std::fs::remove_file(&paths[0]);
                 let _ = std::fs::remove_dir(std::path::Path::new(&paths[0]).parent().unwrap());
             }
+        }
+    }
+
+    /// Lines in their colors reach the PDF on the desktop and in a browser, yours in place of
+    /// SolidCraft's, and a print is black until they are chosen (#38701).
+    #[test]
+    fn print_takes_the_line_choice_and_your_colours() {
+        let mut h = Harness::new();
+        drawing_open(&mut h);
+        assert_eq!(params(&h.app), json!({}), "black says nothing");
+        h.app.drawing_workspace.print_line_kinds = true;
+        assert_eq!(params(&h.app), json!({"lines": "kinds"}), "no color chosen");
+        h.call("ui.prefs", json!({"drawing_hidden_line_colour": [0x12, 0x34, 0x56]}));
+        assert_eq!(params(&h.app), json!({"lines": "kinds", "line_colours": {"hidden": [0x12, 0x34, 0x56]}}));
+        h.app.drawing_workspace.print_line_kinds = false;
+        assert_eq!(params(&h.app), json!({}), "a black print takes no colors");
+
+        for desktop in [true, false] {
+            let mut h = Harness::new();
+            drawing_open(&mut h);
+            h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": [40, 40], "content": "Break edges"})).unwrap();
+            let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+            let seen = opened.clone();
+            if desktop {
+                h.app.services.open_path = Some(Box::new(move |path| {
+                    seen.lock().unwrap().push(std::fs::read(path).unwrap());
+                    let _ = std::fs::remove_file(path);
+                    let _ = std::fs::remove_dir(std::path::Path::new(path).parent().unwrap());
+                    Ok(())
+                }));
+            } else {
+                h.app.services.open_path = None;
+                h.app.services.open_bytes = Some(Box::new(move |_, _, bytes| {
+                    seen.lock().unwrap().push(bytes.to_vec());
+                    Ok(())
+                }));
+            }
+            for kinds in [false, true, false] {
+                h.app.drawing_workspace.print_line_kinds = kinds;
+                start(&mut h.app);
+                wait(&mut h);
+            }
+            let pdfs = opened.lock().unwrap().clone();
+            assert_eq!(pdfs.len(), 3, "desktop {desktop}");
+            assert_ne!(pdfs[0], pdfs[1], "desktop {desktop}: the words print in their color");
+            assert_eq!(pdfs[0], pdfs[2], "desktop {desktop}: black again, the first file to the byte");
         }
     }
 
