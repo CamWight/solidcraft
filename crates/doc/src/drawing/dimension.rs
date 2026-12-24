@@ -3405,14 +3405,23 @@ impl<'a> Lookup<'a> {
     }
 
     /// Where a balloon's arrow or a note's leader ends on the edge `edge` names, in the design's
-    /// frame: `along` its length (0 at its start, 1 at its end), else its middle. How it stands, the
-    /// point, and whether it was found by exact history. A split edge has no one place along it: the
-    /// pieces are listed, and none is chosen.
+    /// frame: `along` its length (0 at its start, 1 at its end), else its middle, read on its own curve, so
+    /// how finely the body is drawn doesn't move it (#36966). How it stands, the point, and whether it was
+    /// found by exact history. A split edge has no one place along it: the pieces are listed, and none is
+    /// chosen.
     pub(super) fn along(&mut self, edge: &ModelEdge, along: Option<f64>) -> (Status, Option<Vec3>, bool) {
         match self.edges(edge) {
             Ok(found) if !found.whole => (Status::Ambiguous(edge_candidates(&edge.body, &found)), None, false),
             Ok(found) => {
-                let point = found.pieces.first().and_then(|(_, line)| cad_geom::polyline::polyline_point_at(line, along.unwrap_or(0.5)));
+                let along = along.unwrap_or(0.5);
+                let on_curve = |e: usize| {
+                    let b = self.state.bodies.get(found.body)?;
+                    let (at, _) = solidcraft_kernel::datum::point_along_edge(&b.body, e, along).ok()?;
+                    Some(apply_point(&found.frame, at))
+                };
+                // A mesh body's edges are only lines.
+                let on = |(e, line): &(usize, Vec<Vec3>)| on_curve(*e).or_else(|| cad_geom::polyline::polyline_point_at(line, along));
+                let point = found.pieces.first().and_then(on);
                 let status = if point.is_some() { Status::Ok } else { Status::lost(format!("edge `{}` has no length", edge.name)) };
                 (status, point, found.exact)
             }

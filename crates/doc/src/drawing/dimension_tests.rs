@@ -1678,6 +1678,40 @@ fn exact_face_dimensions_reach_the_extrema_of_round_planar_rims() {
     }
 }
 
+/// #36966: where a leader ends part-way along a round edge is on the circle itself, not on the lines the
+/// body is drawn with, which lie inside it by an amount that changes with the body's size: a lost leader is
+/// put back only where it was. It still runs the way the drawn edge does.
+#[test]
+fn a_leader_ends_on_the_edges_own_curve() {
+    for frame in dimension_frames() {
+        let (doc, model, b) = dimension_cylinder(true, frame);
+        let back = mat_inverse(&frame).unwrap();
+        let mut lookup = Lookup::new(&doc, &model);
+        let mut round = 0;
+        for (i, name) in crate::naming::edge_names(&b).into_iter().enumerate() {
+            let edge = ModelEdge { body: b.name.clone(), origin_feature: b.feature, name, path: Vec::new() };
+            // A seam has no name of its own, and nothing points at one.
+            let Some(mut found) = lookup.edges(&edge).ok().filter(|found| found.whole) else { continue };
+            let line = found.pieces.remove(0).1;
+            let mut at = |along: f64| lookup.along(&edge, Some(along)).1.unwrap();
+            assert!(at(0.0).dist(line[0]) < 1e-6 && at(1.0).dist(*line.last().unwrap()) < 1e-6, "edge {i} runs the way it is drawn");
+            if edge_circle(&b.body, i).is_none() {
+                continue;
+            }
+            round += 1;
+            let off_axis = |p: Vec3| {
+                let p = apply_point(&back, p);
+                p.dist(Vec3::Z * p.z)
+            };
+            for along in [0.0, 0.13, 0.5, 0.87, 1.0] {
+                assert!((off_axis(at(along)) - 5.0).abs() < 1e-9, "edge {i}, {along} along: {}", off_axis(at(along)));
+            }
+            assert!((at(0.0).dist(at(0.5)) - at(0.5).dist(at(1.0))).abs() < 1e-9, "edge {i}: its middle");
+        }
+        assert!(round >= 2, "both rims are round");
+    }
+}
+
 /// The cone with its base of `radius` at z = 0 and its top of `top` (0: an apex) `height` above,
 /// revolved about z as a design's cone is.
 fn cone_solid(radius: f64, top: f64, height: f64) -> solidcraft_kernel::Body {
