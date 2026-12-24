@@ -7,12 +7,12 @@
   "ar": {
     "ui.drawing_centre_line_tool.already": "خط المركز هذا موجود بالفعل في هذا المسقط.",
     "ui.drawing_centre_line_tool.holes_or_edges": "ثقوب أو حواف",
-    "ui.drawing_centre_line_tool.start": "اختر ثقوبًا لوصلها، أو أحد جانبي ثقب لمحوره، أو حافتين للخط بينهما."
+    "ui.drawing_centre_line_tool.start": "اختر ثقوبًا لوصلها،\nأو أحد جانبي ثقب لمحوره،\nأو حافتين للخط بينهما."
   },
   "he": {
     "ui.drawing_centre_line_tool.already": "קו המרכז הזה כבר קיים בתצוגה הזו.",
     "ui.drawing_centre_line_tool.holes_or_edges": "חורים או קצוות",
-    "ui.drawing_centre_line_tool.start": "בחרו חורים לחיבור, צד אחד של חור לציר שלו, או שני קצוות לקו ביניהם."
+    "ui.drawing_centre_line_tool.start": "בחרו חורים לחיבור,\nצד אחד של חור לציר שלו,\nאו שני קצוות לקו ביניהם."
   },
   "ja": {
     "ui.drawing_centre_line_tool.already": "この中心線はすでにこのビューにあります。",
