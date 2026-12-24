@@ -1658,7 +1658,7 @@ struct WholePicture {
 /// How long a sheet drawn as the GPU's picture rests before its picture is drawn again at the
 /// sheet's place within a pixel ([`InkKey::phase`]), in seconds. While it pans, the picture made at
 /// another phase moves by whole pixels, up to half a pixel off, rather than being drawn again at each
-/// step (#32725).
+/// step (#32725). A worker draws it, as after a zoom, and the one shown stays up meanwhile ([`ink_job`]).
 const PHASE_REST: f64 = 0.25;
 
 /// Kept marks drawn into a texture: its top-left pixel and its size, in physical pixels on the
@@ -2313,18 +2313,25 @@ impl Marks {
     ) {
         let key = InkKey::new(painter, at, colours, ppp, only, except, kept_as);
         let (origin, now) = (at.screen(Vec2::ZERO), painter.ctx().input(|i| i.time));
-        // A GPU picture moving within a pixel keeps the ink made at its last phase until it rests.
-        let resting = |ink: &mut KeptInk| {
-            if ink.moved.0 != origin {
-                ink.moved = (origin, now);
-            }
-            now - ink.moved.1 >= PHASE_REST
+        // A GPU picture moving within a pixel keeps the ink made at its last phase until it rests, and then
+        // until a worker has made it at the sheet's place, where one can ([`Marks::take_beside`] shows it).
+        let keeps_its_phase = match gpu {
+            Some(gpu) if kept_as == KeptAs::Meshes => kept.as_mut().is_some_and(|ink| {
+                if ink.moved.0 != origin {
+                    ink.moved = (origin, now);
+                }
+                if ink.refused || !ink.key.moved_from(&key) {
+                    return false;
+                }
+                if now - ink.moved.1 < PHASE_REST {
+                    painter.ctx().request_repaint_after(Duration::from_secs_f64(PHASE_REST));
+                    return true;
+                }
+                self.ask_beside(painter, at, &key, gpu)
+            }),
+            _ => false,
         };
-        let moving =
-            kept_as == KeptAs::Meshes && gpu.is_some() && kept.as_mut().is_some_and(|ink| !resting(ink) && !ink.refused && ink.key.moved_from(&key));
-        if moving {
-            painter.ctx().request_repaint_after(std::time::Duration::from_secs_f64(PHASE_REST));
-        } else if kept.as_ref().is_none_or(|ink| ink.key != key) {
+        if !keeps_its_phase && kept.as_ref().is_none_or(|ink| ink.key != key) {
             let runs = self.ink_runs(Vec::new(), at, ppp, only, except, skip_callouts);
             *kept = Some(KeptInk::new(key, *at, runs, now, painter.clip_rect().size()));
         }

@@ -6916,6 +6916,7 @@ mod still_sheet_on_the_gpu {
         // Each frame is a sixtieth of a second on the context's clock: 30 frames rest half a second.
         for _ in 0..30 {
             paint(&at);
+            finish(&marks);
         }
         assert_eq!(maker.asks(), 2, "the rest draws it once");
         let phase = marks.ink.lock().unwrap().as_ref().map(|ink| ink.key.phase);
@@ -7483,6 +7484,67 @@ mod still_sheet_on_the_gpu {
         assert!(!drawn_in_the_frame(&shapes) && one_gpu_picture(&shapes));
         assert!(largest_difference(&as_meshes(&ctx, &window, &past, &[]), &shown) <= 1, "sharp where the sheet is now");
         assert_eq!(maker.asks(), 3);
+    }
+
+    /// A pan by part of a pixel, once it rests, has the worker draw the picture at the sheet's place within a
+    /// pixel (#38658): the one shown stays until it is there, and it is then the one the window drew in its own
+    /// frame before. A pan that goes on meanwhile doesn't start another. Without a thread the window draws it.
+    #[test]
+    fn a_rested_pans_picture_is_made_beside_the_window() {
+        let Some(window) = Window::new() else { return };
+        let phase = |marks: &Marks| marks.ink.lock().unwrap().as_ref().unwrap().key.phase;
+        for no_thread in [false, true] {
+            let maker = window.pictures().unwrap();
+            let (marks, ctx, pictures) = (wide_sheet(), egui::Context::default(), PictureTextures::default());
+            let paint = |marks: &Marks, at: &OnScreen| {
+                let one = || {
+                    frame(&ctx, &window, SCREEN, |painter| {
+                        marks.paint_with(painter, at, visible(), [Color32::WHITE; 5], 1.0, &pictures, &[], Some(&maker))
+                    })
+                };
+                if no_thread { crate::worker::refused(one) } else { one() }
+            };
+            let running = || marks.beside.lock().unwrap().running().is_some();
+            let first = mesh_textures(&paint(&marks, &at()).0);
+            let (before, moved) = (phase(&marks), panned(&at(), 0.37));
+            let mut drawn = 0;
+            // A sixtieth of a second a frame: a rest is a quarter of one second.
+            for _ in 0..30 {
+                let (shapes, _) = paint(&marks, &moved);
+                drawn += usize::from(drawn_in_the_frame(&shapes));
+                assert!(no_thread || (mesh_textures(&shapes) == first && phase(&marks) == before), "the picture there was stays up");
+                if running() {
+                    break;
+                }
+            }
+            assert_eq!((drawn, running()), if no_thread { (1, false) } else { (0, true) }, "no thread: {no_thread}");
+            finish(&marks);
+            let (shapes, shown) = paint(&marks, &moved);
+            assert!(!drawn_in_the_frame(&shapes) && one_gpu_picture(&shapes));
+            assert_eq!(phase(&marks), phase_of(moved.screen(Vec2::ZERO), 1.0), "at the sheet's place within a pixel");
+            assert_eq!(maker.asks(), 2, "no thread: {no_thread}: drawn once for the rest");
+            let (_, today) = paint(&wide_sheet(), &moved);
+            assert!(today == shown, "no thread {no_thread}: {} apart from the window's own", largest_difference(&today, &shown));
+        }
+
+        // The pan goes on while the worker is at the last rest's: that one is waited for.
+        let maker = window.pictures().unwrap();
+        let (marks, ctx, pictures) = (wide_sheet(), egui::Context::default(), PictureTextures::default());
+        let paint = |at: &OnScreen| {
+            frame(&ctx, &window, SCREEN, |painter| marks.paint_with(painter, at, visible(), [Color32::WHITE; 5], 1.0, &pictures, &[], Some(&maker))).0
+        };
+        paint(&at());
+        let mut key = marks.ink.lock().unwrap().as_ref().unwrap().key.clone();
+        key.phase = phase_of(panned(&at(), 0.37).screen(Vec2::ZERO), 1.0);
+        let (beside, _end) = ink_job::Beside::endless(&key, marks.tolerance);
+        *marks.beside.lock().unwrap() = beside;
+        for step in 0..60 {
+            let shapes = paint(&panned(&at(), 0.37 + 0.23 * f64::from(step.min(20))));
+            assert!(!drawn_in_the_frame(&shapes) && one_gpu_picture(&shapes), "step {step}");
+            let (_, stop) = marks.beside.lock().unwrap().running().expect("at it still");
+            assert!(!stop.load(std::sync::atomic::Ordering::Relaxed), "step {step}");
+        }
+        assert_eq!(maker.asks(), 1);
     }
 
     /// Where no thread can be started the window draws the sharp picture itself once the zoom has rested, as

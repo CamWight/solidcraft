@@ -1,7 +1,7 @@
 //! The still sheet's ink made on a worker thread (#38658). A sheet of tens of thousands of lines takes many
-//! frames to stroke, tessellate and draw into the GPU's picture, so once a zoom rests that is done here
-//! while the window goes on showing the last picture, stretched. The frame after it is done shows the sharp
-//! one in its place.
+//! frames to stroke, tessellate and draw into the GPU's picture, so once a zoom or a pan rests that is done
+//! here while the window goes on showing the last picture, stretched or up to half a pixel off. The frame
+//! after it is done shows the sharp one in its place.
 //!
 //! [`Beside`] is the window's end: at most one thread works for a sheet at a time. A job no longer wanted
 //! (the sheet zoomed on, changed, or closed) is told to stop, its answer is dropped, and the next job starts
