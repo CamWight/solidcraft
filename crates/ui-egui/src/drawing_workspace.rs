@@ -21,6 +21,7 @@ pub(crate) mod dimension;
 pub(crate) mod drawing_settings;
 pub(crate) mod edge_pick;
 pub(crate) mod export;
+mod fill_patterns;
 mod first_sheet;
 pub(crate) mod gdt;
 pub(crate) mod insert_image;
