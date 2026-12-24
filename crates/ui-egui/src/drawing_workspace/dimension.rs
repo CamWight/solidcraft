@@ -509,22 +509,21 @@ impl Lock {
     /// view's own axes: Auto reads the pointer as the sketch tool does; Rotated runs along its way.
     fn direction(&self, doc: &Document, a: Vec2, b: Vec2, at: Vec2) -> Option<Value> {
         if self.rotated {
-            let way = self.rotation(doc).ok()?;
+            let way = self.rotation(doc)?;
             return Some(json!({"along": [way.x, way.y]}));
         }
         Some(json!(axis_name(self.orientation.axis(|| linear_axis(a, b, at)))))
     }
 
     /// Rotated's way on the view: the picked edge's run, else the unit way at the typed angle, which
-    /// is 0 while the field is empty.
-    fn rotation(&self, doc: &Document) -> Result<Vec2, String> {
-        if let Some(way) = self.along {
-            return Ok(way);
+    /// is 0 while the field is empty; `None` when what is typed isn't an angle.
+    fn rotation(&self, doc: &Document) -> Option<Vec2> {
+        if self.along.is_some() {
+            return self.along;
         }
-        let label = tr!("ui.drawing_dimension_tool.angle");
-        crate::length_input::no_definition(&self.angle, label)?;
-        let angle = crate::length_input::eval_or_zero(doc, &self.angle, Kind::Angle).map_err(|error| format!("{label}: {error}"))?;
-        Ok(Vec2::from_angle(angle))
+        // The field keeps no expression, so `name = value` defines nothing here (#4071).
+        crate::length_input::no_definition(&self.angle, "").ok()?;
+        crate::length_input::eval_or_zero(doc, &self.angle, Kind::Angle).ok().map(Vec2::from_angle)
     }
 }
 
@@ -566,7 +565,7 @@ pub(crate) fn set_rotated(app: &mut SolveApp, angle: &str) {
 
 /// The card's Rotated choice: the angle typed before, or 0 the first time, so the field never opens
 /// empty.
-fn choose_rotated(app: &mut SolveApp) {
+pub(crate) fn choose_rotated(app: &mut SolveApp) {
     let angle = lock(app).angle.trim().to_owned();
     set_rotated(app, if angle.is_empty() { "0" } else { &angle });
 }
@@ -740,8 +739,8 @@ fn lock_rows(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     if lock(app).picking_edge {
         ui_kit::text(ui, tr!("ui.drawing_dimension_tool.pick_edge_hint"), ui_kit::Text::Note("ui.drawing_dimension_tool.pick_edge_hint"));
-    } else if let Err(why) = lock(app).rotation(&app.session.doc) {
-        ui_kit::text(ui, &why, ui_kit::Text::Error("ui.drawing_dimension_tool.angle"));
+    } else if lock(app).rotation(&app.session.doc).is_none() {
+        ui_kit::text(ui, tr!("ui.drawing_dimension_tool.not_an_angle"), ui_kit::Text::Error("ui.drawing_dimension_tool.not_an_angle"));
     }
 }
 
@@ -1572,7 +1571,7 @@ mod tests {
         choose_rotated(&mut app);
         assert_eq!(lock(&app).angle, "0", "Rotated opens at 0 the first time");
         set_rotated(&mut app, "");
-        assert!(lock(&app).rotation(&app.session.doc).is_ok(), "an emptied field is 0, not an error");
+        assert!(lock(&app).rotation(&app.session.doc).is_some(), "an emptied field is 0, not an error");
         assert!(near(measured(&app).1, 30.0), "and measures level");
         set_rotated(&mut app, "30");
         choose_rotated(&mut app);
@@ -1584,7 +1583,7 @@ mod tests {
         assert!(near(value, 30.0 * cos + 20.0 * sin), "Rotated 30: {value}");
         set_rotated(&mut app, "thirty");
         assert!(params_for(&app, &draft, pointer).is_none(), "an angle that isn't one places nothing");
-        assert!(lock(&app).rotation(&app.session.doc).is_err(), "and the card says why");
+        assert!(lock(&app).rotation(&app.session.doc).is_none(), "and the card says so");
 
         let chamfer = pick(&mut app, sheet, paper((72.0, 33.0)), 1.0, true).unwrap().unwrap().1;
         let Shape::Straight([a, b]) = chamfer.on_view() else { panic!("the chamfer is straight: {:?}", chamfer.shape) };

@@ -3085,6 +3085,28 @@ fn dimension_tools_lock_applies_between_two_centre_marks() {
     }
 }
 
+/// Rotated opens at 0 degrees and an emptied Angle field says nothing; what isn't an angle is refused
+/// in the card's own words, never the engine's, and a formula or a decimal comma reads (#32740).
+#[test]
+fn dimension_tools_angle_field_speaks_up_only_for_what_isnt_an_angle() {
+    use crate::drawing_workspace::dimension::{choose_rotated, set_rotated};
+    let (mut h, ..) = flat_plate_with_through_holes();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    choose_rotated(&mut h.app);
+    h.frames(4);
+    let refused = |h: &mut Harness| {
+        h.frames(2);
+        crate::scenario::rect_of("dialog:report:ui.drawing_dimension_tool.not_an_angle").is_some()
+    };
+    assert!(!refused(&mut h), "Rotated opens without a message");
+    for (typed, wrong) in
+        [("", false), (" ", false), ("thirty", true), ("22.5", false), ("22,5", false), ("90 / 4", false), ("a = 30", true), ("5 mm", true)]
+    {
+        set_rotated(&mut h.app, typed);
+        assert_eq!(refused(&mut h), wrong, "{typed:?}");
+    }
+}
+
 /// The Dimension tool picks a pitch circle's radial line through a hole as that hole's radius, over
 /// the hole's rim and the plate's edge, and two radii give the angle at the circle's centre (#32487).
 #[test]

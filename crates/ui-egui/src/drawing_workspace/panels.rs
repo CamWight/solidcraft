@@ -500,7 +500,7 @@ impl MarksEdit {
 
     /// The kinds the fields give; none while a number doesn't read or a limit is out of range.
     fn kinds(&self) -> Option<AutoKinds> {
-        let number = |text: &str| text.trim().parse::<f64>().ok();
+        let number = |text: &str| ui_kit::parse_number(text.trim());
         let max_radius_mm = match self.max_radius.trim() {
             "" => None,
             text => Some(number(text)?),
