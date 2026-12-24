@@ -13298,6 +13298,36 @@ fn a_mark_hidden_at_a_point_or_by_its_rim_is_saved_and_brought_back_the_same_way
     assert_eq!(crosses(&mut opened), 2, "back with all of them");
 }
 
+/// A mark is hidden at a point as soon as its file is open (#32487), before anything has drawn the
+/// sheet: the command draws what it reads. A deferred drawing holds its views until it is updated, so
+/// there it is refused, says which command to run, and hides the mark after that.
+#[test]
+fn a_mark_is_hidden_at_a_point_before_the_opened_sheet_is_drawn() {
+    let (mut s, sheet, front) = bolted(&[[75.0, 50.0], [25.0, 50.0]]);
+    let drawing = s.drawing("test").unwrap().id;
+    let crosses = |s: &mut Session| crosses_and_circles(&settled(s, sheet).scene, front).0.len();
+    assert_eq!(crosses(&mut s), 2);
+    // The hole at (75, 50) is 1.5 mm across on paper at 1:2; its arm runs 2 mm past that.
+    let arm = paper_of(&s, sheet, front, Vec3::new(75.0, 0.0, 50.0)) + Vec2::new(2.5, 0.0);
+    let hide = json!({"view": ids::encode(front), "at": [arm.x, arm.y]});
+
+    let mut opened = reopened(&mut s, drawing, "hide-at-once.solidcraft");
+    assert!(opened.drawing_scenes.views.is_empty(), "nothing has drawn the sheet");
+    let reply = run(&mut opened, "drawing.auto_center_mark.hide", hide.clone());
+    assert_eq!((reply["changed"].clone(), reply["exclusions"].as_array().map(Vec::len)), (json!(true), Some(1)), "{reply}");
+    assert_eq!(crosses(&mut opened), 1, "that mark only");
+    run(&mut opened, "edit.undo", json!({}));
+    assert_eq!(crosses(&mut opened), 2, "one undo step brings it back");
+
+    run(&mut s, "drawing.set", json!({"updates": "deferred"}));
+    let mut held = reopened(&mut s, drawing, "hide-held.solidcraft");
+    let refused = held.execute("drawing.auto_center_mark.hide", &hide).unwrap_err().to_string();
+    assert!(refused.contains("drawing.update"), "{refused}");
+    run(&mut held, "drawing.update", json!({}));
+    run(&mut held, "drawing.auto_center_mark.hide", hide);
+    assert_eq!(crosses(&mut held), 1, "hidden once updated");
+}
+
 /// A hole edited past the view's largest radius loses its mark, and one edited back gets it again
 /// (#32487): the limit is read from the model each time the sheet is drawn.
 #[test]
