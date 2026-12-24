@@ -2958,7 +2958,7 @@ fn drawn_notes(
         let (Some(resolved), Some((frame, group))) = (resolved, frame(view)) else { return base };
         let (text, said, unsaid) = match crate::drawing_callout::says(s, d, note, resolved) {
             Some(Ok(said)) => (said.clone(), Some(said), None),
-            unsaid => (note_text(s, d, note, tree), None, unsaid.and_then(Result::err).map(|why| why.to_string())),
+            unsaid => (note_text(s, d, note, tree), None, unsaid.and_then(std::result::Result::err)),
         };
         let tips = crate::drawing_note_paper::note_tips(s, d, note, resolved, &frame, "drawing.scene");
         // Centred on the view, as its frame is: the scene moves it to the view's centre.
