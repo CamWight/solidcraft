@@ -1632,6 +1632,8 @@ struct Lettering {
     /// The second unit its dimensions' lengths show (#22084).
     alternate_unit: Option<solidcraft_doc::display_units::AlternateUnit>,
     number: solidcraft_doc::display_units::NumberFormat,
+    /// The decimal mark of its tolerances and frames ([`Drawing::decimal_marker`]).
+    marker: solidcraft_doc::display_units::DecimalMarker,
     language: String,
     font: String,
     text_direction: crate::drawing_dimension_paper::TextDirection,
@@ -1648,6 +1650,7 @@ impl Lettering {
             length_format: d.length_format,
             alternate_unit: d.alternate_unit.clone(),
             number: d.dimension_number_format(units),
+            marker: d.decimal_marker(),
             language: d.language.clone(),
             font: d.font.clone(),
             text_direction: crate::drawing_dimension_paper::TextDirection::of(d),
@@ -4740,6 +4743,8 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
                     && last.labels == labels
                     && last.tables == tables
                     && last.reference_statuses == reference_statuses
+                    // A frame writes its tolerance in the drawing's units, with its decimal mark.
+                    && (inputs.frames.is_empty() || (last.lettering.units == lettering.units && last.lettering.marker == lettering.marker))
                     && ((inputs.marks.is_empty()
                         && inputs.lines.is_empty()
                         && inputs.frames.is_empty()

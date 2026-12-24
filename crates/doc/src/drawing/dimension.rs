@@ -2074,16 +2074,35 @@ impl Document {
     /// drawing doesn't have, or a damaged record.
     pub fn resolve_dimensions(&self, model: &Model, drawing: &Drawing, wanted: &[u64]) -> Result<Vec<Resolved>> {
         let units = self.drawing_units(drawing);
-        let number = drawing.dimension_number_format(units);
+        let numbers = Numbers::of(drawing, units);
         let mut lookup = Lookup::new(self, model);
         wanted
             .iter()
             .map(|id| {
                 let d = drawing.dimension(*id).ok_or_else(|| DocError::Unknown(format!("dimension {}", ids::encode(*id))))?;
                 let view = drawing.resolve_view(d.view)?;
-                Ok(lookup.resolve(d, &view, units, d.length_format.unwrap_or(drawing.length_format), number, d.second_unit(drawing)))
+                Ok(lookup.resolve(d, &view, units, d.length_format.unwrap_or(drawing.length_format), numbers, d.second_unit(drawing)))
             })
             .collect()
+    }
+}
+
+/// The formats a drawing's dimensions write their numbers in.
+#[derive(Clone, Copy)]
+struct Numbers {
+    /// The value, in the drafting profile's format.
+    value: NumberFormat,
+    /// Its tolerance or limits: the drawing's decimal mark, which is a point in a drawing that prints as
+    /// it was saved ([`Drawing::decimal_marker`]), and every zero up to its decimals.
+    tolerance: NumberFormat,
+}
+
+impl Numbers {
+    fn of(drawing: &Drawing, units: &str) -> Numbers {
+        Numbers {
+            value: drawing.dimension_number_format(units),
+            tolerance: NumberFormat { marker: drawing.decimal_marker(), ..NumberFormat::default() },
+        }
     }
 }
 
@@ -2532,9 +2551,10 @@ impl<'a> Lookup<'a> {
         view: &ResolvedView,
         units: &str,
         format: LengthFormat,
-        rules: NumberFormat,
+        numbers: Numbers,
         alternate: Option<&AlternateUnit>,
     ) -> Resolved {
+        let rules = numbers.value;
         // A text that shows the measured number follows the model, as a plain dimension does: only
         // one that hides the number is typed over it.
         let hides_number = d.override_text.as_deref().is_some_and(|text| !text_shows_value(text));
@@ -2554,7 +2574,7 @@ impl<'a> Lookup<'a> {
         };
         let number = measured.zip(label).map(|(m, kind)| profiled_label(kind, m.value, units, d.decimals, format, rules));
         let (members, points, reach, exact) = found.map_or_else(Default::default, |f| (f.members, f.points, f.reach, f.exact));
-        let (mut text, tolerance, mut warnings) = resolve_display(d, measured, label, number.as_deref(), units, format);
+        let (mut text, tolerance, mut warnings) = resolve_display(d, measured, label, number.as_deref(), units, format, numbers.tolerance);
         // The second unit goes on a length the text shows: never an angle or a text that hides
         // the number. With a tolerance it shows the limits it allows, after or under the whole text.
         let mut tolerance = tolerance;
@@ -4027,7 +4047,7 @@ pub fn in_role(role: DimensionRole, text: String) -> String {
 }
 
 /// Formats `d`'s displayed text, optional structured ISO 129-1 tolerance layout, and any warnings
-/// from `measured` and `label` in `units`.
+/// from `measured` and `label` in `units`; a tolerance's own numbers are in `tolerance_number`.
 fn resolve_display(
     d: &Dimension,
     measured: Option<Measured>,
@@ -4035,6 +4055,7 @@ fn resolve_display(
     number: Option<&str>,
     units: &str,
     format: LengthFormat,
+    tolerance_number: NumberFormat,
 ) -> (Option<String>, Option<ResolvedTolerance>, Vec<String>) {
     let plain_fallback = || d.override_text.as_deref().map_or_else(|| number.map(str::to_string), |t| Some(text_shown(t, number)));
     let (Some(m), Some(kind), Some(num_str), Some(tol)) = (measured, label, number, d.tolerance.as_ref()) else {
@@ -4063,7 +4084,7 @@ fn resolve_display(
             let tol_decimals = d.decimals.max(needed_decimals(*plus * display_scale)).max(needed_decimals(*minus * display_scale)).min(MAX_DECIMALS);
             let style = DimensionStyle {
                 unit: unit.into(),
-                number: NumberFormat::default(),
+                number: tolerance_number,
                 decimals: d.decimals,
                 tolerance_decimals: tol_decimals,
                 repeat: Repeat::Times,
@@ -4129,7 +4150,7 @@ fn resolve_display(
             let tol_decimals = d.decimals.max(needed_decimals(*upper * display_scale)).max(needed_decimals(*lower * display_scale)).min(MAX_DECIMALS);
             let style = DimensionStyle {
                 unit: unit.into(),
-                number: NumberFormat::default(),
+                number: tolerance_number,
                 decimals: d.decimals,
                 tolerance_decimals: tol_decimals,
                 repeat: Repeat::Times,

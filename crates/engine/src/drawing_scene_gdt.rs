@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use solidcraft_doc::display_units::unit_scale;
+use solidcraft_doc::display_units::{DecimalMarker, unit_scale};
 use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::dimension::Status;
 use solidcraft_doc::drawing::gdt::Controls;
@@ -55,11 +55,14 @@ pub fn frame_items(frame: &gdt::Frame) -> gdt::Result<gdt::Layout> {
 }
 
 /// [`frame_items`] with its numbers in `units`, a drawing's length unit: a tolerance and a projected
-/// height are kept in millimetres, and a sheet writes them in the units its dimensions read in. The
-/// sheet and the tool's preview of a frame on it both draw it so.
-pub fn frame_items_in(frame: &gdt::Frame, units: &str) -> gdt::Result<gdt::Layout> {
+/// height are kept in millimetres, and a sheet writes them in the units its dimensions read in, with
+/// its drawing's decimal `marker` ([`Drawing::decimal_marker`]). The sheet and the tool's preview of a
+/// frame on it both draw it so.
+pub fn frame_items_in(frame: &gdt::Frame, units: &str, marker: DecimalMarker) -> gdt::Result<gdt::Layout> {
     let (per_mm, _) = unit_scale(units);
-    frame.layout(Style { text_height_mm: TEXT_HEIGHT_MM }, |value| tolerance_text(value * per_mm))
+    frame.layout(Style { text_height_mm: TEXT_HEIGHT_MM }, |value| {
+        tolerance_text(value * per_mm).map(|(text, read)| (marker.written(&text).into_owned(), read))
+    })
 }
 
 fn shifted(items: Vec<Item>, by: Vec2) -> Vec<Item> {
@@ -121,7 +124,7 @@ pub(super) fn groups(s: &Session, drawing: &Drawing, frames: &BTreeMap<u64, (Vie
         let result = (|| -> std::result::Result<Vec<Item>, String> {
             // The drawing's rules, an axis's included, before the frame's own.
             f.check(standard)?;
-            let layout = frame_items_in(&f.frame(standard), units).map_err(|e| e.0.to_owned())?;
+            let layout = frame_items_in(&f.frame(standard), units, drawing.decimal_marker()).map_err(|e| e.0.to_owned())?;
             let corner = Vec2::new(f.at[0], f.at[1]) + *at;
             let mut items = shifted(layout.items, corner);
             if let Some(end) = leader_end(s, drawing, view, &f.controls, corner + layout.size_mm * 0.5 - *at, None).map(|p| p + *at) {
