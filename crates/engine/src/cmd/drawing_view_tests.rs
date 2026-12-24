@@ -1200,6 +1200,14 @@ fn a_flat_view_given_no_place_goes_where_the_title_block_leaves_it_largest() {
     assert_eq!(placed["scale"]["text"], "1:4", "a place given is kept: {placed}");
     let (_, centre) = boundary(&placed);
     assert!((centre - Vec2::new(148.5, 105.0)).len() < 1e-6, "{placed}");
+
+    // Over the template's own block, 45 mm high, there is 16 mm more room, and the view stands in its middle.
+    let mut s = sheet_plate();
+    run(&mut s, "drawing.template.apply", json!({"template": "iso-a4-part"}));
+    let (_, reply) = flat_view(&mut s, json!({"sheet": "Sheet 1"}));
+    let (_, centre) = boundary(&reply);
+    assert_eq!(reply["scale"]["text"], "1:1", "{reply}");
+    assert!((centre - Vec2::new(148.5, 127.5)).len() < 1e-6, "{reply}");
 }
 
 /// What view creation refuses, each with the drawing and the undo steps unchanged: no drawing, a

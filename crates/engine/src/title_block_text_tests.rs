@@ -1713,6 +1713,65 @@ fn a_word_too_wide_at_the_least_size_is_whole_and_too_long() {
     assert_eq!(notes(&mut s, "title"), json!([{"fit": "chars", "count": 60, "max": 25}, {"fit": "width"}, {"fit": "too_long"}]));
 }
 
+/// What else doesn't fit its cell in a drawing saved by 0.69.0 prints as that release printed it (#24621, #25953):
+/// a wrapped text from its box's top, rows past the cell noted; a long name broken onto lines of 2.5 mm or more, a
+/// name a little too wide smaller on one; a label smaller down to 2.5 mm, and past that cut with an ellipsis.
+#[test]
+fn a_drawing_saved_by_0_69_0_sets_what_does_not_fit_as_it_did() {
+    let long = "Rotating servo mount bracket, left hand, anodised black, for 3 mm plate";
+    let (mut s, sheet, _) = saved_by_0_69_0(|design| {
+        let sheet = &mut design["drawings"][0]["sheets"][0];
+        sheet["title_block_overrides"]["title"] = json!(long);
+        sheet["title_block_overrides"]["legal_owner"] = json!("One\nTwo\nThree\nFour");
+        for cell in sheet["title_block"]["cells"].as_array_mut().unwrap() {
+            if cell["name"] == "department" {
+                cell["label"]["cap_mm"] = json!(3.5);
+            } else if cell["name"] == "language" {
+                cell["label"]["text"] = json!("Language code");
+            }
+        }
+    });
+    let drawn = runs(&s, sheet);
+    let tolerances = placed(&s, "general_tolerances").value_box;
+    let note = cells(&mut s).into_iter().find(|c| c["name"] == "general_tolerances").unwrap()["text"].as_str().unwrap().to_string();
+    let wrapped = paper_lines(&note, None, "", 2.5, Some(tolerances.size().x), &TextStyle::default()).unwrap();
+    assert!(wrapped.lines.len() > 1, "{wrapped:?}");
+    for (row, (line, _)) in wrapped.lines.iter().enumerate() {
+        near(find(&drawn, line).origin, Vec2::new(tolerances.min.x, tolerances.max.y - 2.5 - row as f64 * wrapped.pitch));
+    }
+    assert_eq!(notes(&mut s, "general_tolerances"), Value::Null);
+    find(&drawn, "Four");
+    assert_eq!(notes(&mut s, "legal_owner"), json!([{"fit": "height"}]));
+
+    let set = value_caps(&s, sheet, "title");
+    assert!(set.len() >= 2 && set.iter().all(|(_, cap)| *cap >= 2.5 - 1e-9), "{:?}", set.iter().map(|(r, cap)| (&r.text, cap)).collect::<Vec<_>>());
+    assert_eq!(set.iter().map(|(r, _)| r.text.as_str()).collect::<Vec<_>>().join(" "), long);
+    assert!(!notes(&mut s, "title").to_string().contains("clipped"));
+
+    for (name, whole, said) in
+        [("department", Some("Department"), json!([{"fit": "width"}])), ("language", None, json!([{"fit": "width"}, {"fit": "clipped"}]))]
+    {
+        let cell = placed(&s, name);
+        let label = drawn.iter().find(|r| r.origin.dist(cell.label_at.unwrap()) < 1e-9).unwrap_or_else(|| panic!("{name}'s label is drawn"));
+        let end = label.glyphs.last().map_or(label.origin.x, |g| label.origin.x + g.x + g.advance);
+        assert!(end <= cell.value_box.max.x + 1e-6, "{name}'s label `{}` ends at {end}, past {}", label.text, cell.value_box.max.x);
+        match whole {
+            Some(text) => assert_eq!(label.text, text),
+            None => assert!(label.text.starts_with("Lang") && label.text.ends_with(ELLIPSIS), "{}", label.text),
+        }
+        assert_eq!(notes(&mut s, name), said, "{name}");
+    }
+
+    let name = "Servo mount bracket, left hand, black A1";
+    let (s, sheet, _) = saved_by_0_69_0(|design| design["drawings"][0]["sheets"][0]["title_block_overrides"]["title"] = json!(name));
+    let set = value_caps(&s, sheet, "title");
+    assert!(
+        set.len() == 1 && set[0].0.text == name && set[0].1 < 5.0 - 1e-9 && set[0].1 >= 2.5,
+        "{:?}",
+        set.iter().map(|(r, cap)| (&r.text, cap)).collect::<Vec<_>>()
+    );
+}
+
 /// A drawing saved by 0.69.0 prints a text too long for its cell cut with an ellipsis, as that release did,
 /// until its language is set (#22084); then it is whole.
 #[test]
@@ -1814,7 +1873,12 @@ fn a_label_too_wide_for_its_cell_stays_inside_it() {
         let first = drawn.iter().position(|r| r.text == rows[0]).unwrap_or_else(|| panic!("{name}'s label is drawn"));
         let label = &drawn[first..first + rows.len()];
         // One row stands where a label does; the first of two has its capitals' top where that has.
-        assert!((label[0].origin.x - cell.label_at.unwrap().x).abs() < 1e-9 && label[0].origin.y >= cell.label_at.unwrap().y - 1e-9, "{name}");
+        let at = cell.label_at.unwrap();
+        assert!((label[0].origin.x - at.x).abs() < 1e-9 && label[0].origin.y >= at.y - 1e-9, "{name}");
+        if rows.len() == 1 {
+            near(label[0].origin, at);
+            assert_eq!(notes(&mut s, name), json!([{"fit": "width"}]), "{name}");
+        }
         assert_eq!(label.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), rows, "{name}");
         for row in label {
             let end = row.glyphs.last().map_or(row.origin.x, |g| row.origin.x + g.x + g.advance);
@@ -2170,7 +2234,7 @@ fn find_scale(text: &str) -> f64 {
 }
 
 /// The picture's notes are of what a cell prints, not of what the picture says in its place: a link's long name
-/// over a value that fits says nothing, and a value cut on paper says so under a name that fits.
+/// over a value that fits says nothing, and a value too long on paper says so under a name that fits.
 #[test]
 fn the_block_pictures_notes_are_of_the_printed_text() {
     let (s, sheet) = drawing();
@@ -2181,8 +2245,8 @@ fn the_block_pictures_notes_are_of_the_printed_text() {
         crate::drawing_scene::title_block_picture(&s, &d, sheet, &shown, &printed).unwrap().unwrap().notes
     };
     assert_eq!(notes(&"(A long property name)".repeat(6), "PUMP"), []);
-    let cut = notes("(Title)", &"W".repeat(60));
-    assert!(cut.contains(&("title".into(), Note::Fit(Warning::Clipped))), "{cut:?}");
+    let long = notes("(Title)", &"W".repeat(60));
+    assert!(long.contains(&("title".into(), Note::Fit(Warning::TooLong))), "{long:?}");
 }
 
 /// The picture of a block says a link's name in its date cell and prints the date's format beside the label
