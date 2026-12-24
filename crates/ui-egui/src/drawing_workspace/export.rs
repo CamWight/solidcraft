@@ -764,7 +764,8 @@ pub(super) mod tests {
         assert!(!shown("colour") && !shown("lines"), "blue paper is in full color, with one ink");
         h.step(&json!({"click": {"handle": "drawing:export:go"}})).unwrap();
         wait_for_export(&mut h);
-        let written = output.join(batch_file_name("Synthetic", "Sheet 1", 1, "png"));
+        // The list starts with the sheet shown ticked: the last one added.
+        let written = output.join(batch_file_name("Synthetic", "Sheet 2", 2, "png"));
         assert_eq!(kind(&written), (8, 2), "blueprint paper");
     }
 
