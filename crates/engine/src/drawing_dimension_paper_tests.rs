@@ -1852,7 +1852,7 @@ fn a_lost_dimension_of_any_kind_is_dashed_struck_and_ends_in_nothing() {
         (DimensionKind::Faces { a: face(), b: face(), direction: LinearDirection::Aligned }, &sides, 1),
         (DimensionKind::Chain { points: Vec::new(), direction }, &set, 2),
         (DimensionKind::Baseline { origin: corner(), targets: Vec::new(), direction }, &set, 2),
-        (DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction }, &set, 3),
+        (DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction, grows: None }, &set, 3),
     ];
     let dashes = LineKind::Lost.dashes_mm(LineGroup::DEFAULT).unwrap().to_vec();
     for (kind, points, numbers) in kinds {
@@ -1977,7 +1977,7 @@ fn a_partly_lost_set_draws_the_rest_as_it_was() {
         let kinds = [
             DimensionKind::Chain { points: Vec::new(), direction },
             DimensionKind::Baseline { origin: corner(), targets: Vec::new(), direction },
-            DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction },
+            DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction, grows: None },
         ];
         for (kind, offset, gone) in kinds
             .iter()
@@ -2596,7 +2596,7 @@ fn random_dimensions_list_their_ends_where_their_view_draws_them() {
             (DimensionKind::Cone { face: face() }, slots(SlotParam::Face, SlotParam::Face)),
             (DimensionKind::Chain { points: named, direction }, numbered(0)),
             (DimensionKind::Baseline { origin: origin.clone(), targets: targets.clone(), direction }, set.clone()),
-            (DimensionKind::Ordinate { origin, targets, direction }, set),
+            (DimensionKind::Ordinate { origin, targets, direction, grows: None }, set),
             (DimensionKind::Radial { edge: edge(), diameter: true, linear: None }, vec![(SlotParam::Edge, tip)]),
             (DimensionKind::Sphere { face: face() }, vec![(SlotParam::Face, tip)]),
             (DimensionKind::Torus { face: face() }, vec![(SlotParam::Face, tip)]),
@@ -2650,7 +2650,7 @@ fn a_lost_dimensions_ends_keep_the_slots_of_what_they_were() {
     let chain = DimensionKind::Chain { points: vec![corner(); 4], direction };
     let sets = [
         DimensionKind::Baseline { origin: origin.clone(), targets: targets.clone(), direction },
-        DimensionKind::Ordinate { origin, targets, direction },
+        DimensionKind::Ordinate { origin, targets, direction, grows: None },
     ];
     use SlotParam::{Edge, Origin, Point};
     for (placed, in_chain, in_set) in [

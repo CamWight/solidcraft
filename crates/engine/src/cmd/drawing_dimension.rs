@@ -1970,7 +1970,7 @@ fn change(
             }
             *direction = set.direction.unwrap_or(*direction);
         }
-        DimensionKind::Baseline { origin, targets, direction } | DimensionKind::Ordinate { origin, targets, direction } => {
+        DimensionKind::Baseline { origin, targets, direction } | DimensionKind::Ordinate { origin, targets, direction, .. } => {
             if set.reading.is_some() || set.other_side.is_some() {
                 return Err(bad(EDIT, "a set has only `direction`, `origin` and `targets`: it reads as the view shows it"));
             }

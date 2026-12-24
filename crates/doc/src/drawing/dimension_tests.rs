@@ -1300,7 +1300,7 @@ fn sets(points: &[ModelPoint]) -> [DimensionKind; 3] {
     [
         DimensionKind::Chain { points: points.to_vec(), direction },
         DimensionKind::Baseline { origin: origin.clone(), targets: targets.clone(), direction },
-        DimensionKind::Ordinate { origin, targets, direction },
+        DimensionKind::Ordinate { origin, targets, direction, grows: None },
     ]
 }
 
