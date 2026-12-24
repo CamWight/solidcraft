@@ -1,4 +1,5 @@
-use serde_json::{Value, json};
+use serde_json::Value;
+use solidcraft_derive::json;
 
 use super::NoteParams;
 use crate::Session;
@@ -27,7 +28,7 @@ fn strict_keeps_todays_errors() {
 fn replies_match_the_output_schema() {
     let schema = output_schema_for::<super::NoteResult>();
     let schema = schema.as_value();
-    let mut s = Session { param_check: ParamCheck::Warn, ..Session::default() };
+    let mut s = crate::schema::tests::session_at(ParamCheck::Warn);
     let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
     run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 10}));
     let mut replies = Vec::new();

@@ -126,7 +126,3 @@ impl From<&doc::ChamferNote> for NoteValues {
         NoteValues { count: *count, size }
     }
 }
-
-#[cfg(test)]
-#[path = "chamfer_note_tests.rs"]
-mod tests;

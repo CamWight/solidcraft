@@ -60,7 +60,3 @@ fn note(s: &mut Session, p: &Value) -> Result<Value> {
     }
     serde_json::to_value(&reply).map_err(|e| bad(CMD, e.to_string()))
 }
-
-#[cfg(test)]
-#[path = "chamfer_note_tests.rs"]
-mod tests;
