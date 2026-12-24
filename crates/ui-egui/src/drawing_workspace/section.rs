@@ -722,6 +722,69 @@ mod tests {
         }
     }
 
+    /// A line drawn straight below a hole's centre is tied to the hole by itself (#36887), by its manual
+    /// centre mark or its automatic one: when a parameter moves the hole, the line goes with it. Drawn the same way
+    /// with the snaps off, it has no sketch and stays.
+    #[test]
+    fn a_line_snapped_to_a_hole_is_tied_to_it_and_one_on_nothing_is_not() {
+        for (automatic, snaps) in [(true, true), (false, true), (false, false)] {
+            let (mut h, sheet, front, _) = front_view();
+            h.app.run("parameters.add", json!({"name": "X", "expression": "20 mm"})).unwrap();
+            let hole = json!({"radius": 8, "height": 60, "base": ["X", -5, 10], "axis": "Y", "operation": "cut", "targets": ["Block"]});
+            h.app.run("solid.cylinder", hole).unwrap();
+            let drawing = h.app.session.drawing("drawing.inspect").unwrap().id;
+            let view = ids::encode(front);
+            h.app.run("drawing.view.edit", json!({"view": view, "set": {"scale": "2:1"}})).unwrap();
+            if automatic {
+                h.app.run("drawing.auto_center_mark.set", json!({"view": view, "enabled": true})).unwrap();
+            } else {
+                h.app.run("drawing.center_mark.add", json!({"view": view, "edge": [28, 0, 10], "overshoot_mm": 2.0})).unwrap();
+            }
+            h.frames(6);
+            let shown = drawing_scene::extract(&mut h.app.session, sheet).unwrap();
+            let drawn = Drawn { objects: &shown.objects, marks: &shown.mark_middles };
+            let ctx = egui::Context::default();
+            if !snaps {
+                ctx.begin_pass(egui::RawInput { events: vec![egui::Event::ModifiersChanged(egui::Modifiers::ALT)], ..Default::default() });
+            }
+            let painter = egui::Painter::new(ctx, egui::LayerId::background(), egui::Rect::EVERYTHING);
+            assert!(crate::drawing_workspace::start_section(&mut h.app, front));
+            let undo = h.app.session.undo.len();
+            // Resting on the hole's middle, (90, 150) on the sheet, then clicking below it, above it and to its left.
+            for (x, y, click) in [(90.6, 150.6, false), (90.0, 110.0, true), (90.0, 190.0, true), (60.0, 150.0, true)] {
+                super::on_sheet(&mut h.app, &painter, OnScreen::for_test(), drawn, sheet, Vec2::new(x, y), click);
+            }
+            assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+            let d = h.app.session.doc.drawing(drawing).unwrap();
+            let section = d.views.iter().find(|v| matches!(v.kind, ViewKind::Section { .. })).expect("the section").id;
+            assert_eq!(d.cut_sketch(section).is_some(), snaps, "automatic: {automatic}");
+            assert!(h.app.drawing_workspace.section_places.is_empty(), "nothing is kept for the next line");
+            h.app.run("parameters.change", json!({"name": "X", "expression": "30 mm"})).unwrap();
+            let (_, line) = h.app.session.doc.drawing(drawing).unwrap().cutting_line(section).unwrap();
+            let x = if snaps { 30.0 } else { 20.0 };
+            assert!(line.points().iter().all(|p| (p.x - x).abs() < 1e-6), "automatic: {automatic}, snaps: {snaps}: {line:?}");
+        }
+    }
+
+    /// What a line's ends are tied to: on a place, on it; level with one or straight above or below it, held so; the
+    /// second end of a line drawn level only by the first; a place on nothing, nothing.
+    #[test]
+    fn a_lines_ends_are_tied_where_they_were_taken() {
+        let edge = |name: &str| ModelEdge { body: "Block".into(), origin_feature: 1, name: name.into(), path: Vec::new() };
+        let places = vec![(Vec2::new(10.0, 20.0), vec![edge("a"), edge("b")]), (Vec2::new(50.0, 60.0), vec![edge("c")])];
+        let tied = |a: (f64, f64), b: (f64, f64)| -> Vec<(u64, String, String)> {
+            let all = ties(&places, [Vec2::new(a.0, a.1), Vec2::new(b.0, b.1)]);
+            let word = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+            all.iter().map(|tie| (tie["point"].as_u64().unwrap(), word(&tie["edge"]["name"]), word(&tie["hold"]))).collect()
+        };
+        let one = |point: u64, edge: &str, hold: &str| (point, edge.to_string(), hold.to_string());
+        assert_eq!(tied((10.0, 20.0), (50.0, 60.0)), [one(0, "a", "on"), one(0, "b", "on"), one(1, "c", "on")]);
+        assert_eq!(tied((0.0, 60.0), (90.0, 60.0)), [one(0, "c", "level")], "level by its first end");
+        assert_eq!(tied((0.0, 60.0), (50.0, 60.0)), [one(1, "c", "on")]);
+        assert_eq!(tied((50.0, 0.0), (90.0, 7.0)), [one(0, "c", "upright")]);
+        assert!(tied((1.0, 2.0), (3.0, 4.0)).is_empty());
+    }
+
     /// Snap points the pointer rests on are tracked, as a sketch's are (#33230): the two most recent,
     /// and the horizontal and vertical lines through them guide the pointer. Resting on the front
     /// view's top-left corner, then clicking left of the view level with it, starts the line level

@@ -119,12 +119,15 @@ fn a_step_keeps_what_still_fits() {
     let mut sketch = of_line(&full).unwrap();
     let hole = sketch.add_point(v(-10.0, 0.0), None).unwrap();
     tie(&mut sketch, &full, 0, Hold::Upright, hole).unwrap();
+    keep_way(&mut sketch, &full).unwrap();
     sketch.add_constraint(ConstraintKind::Length { l: 0, value: 120.0 }, Some("120".into())).unwrap();
     let stepped = full.with_step(v(50.0, 5.0), 20.0, 10.0).unwrap();
     let (made, gone) = rebuilt(&sketch, &full, &stepped).unwrap();
     assert!(same(&line_from(&made, &full).unwrap(), &stepped), "{made:?}");
     assert_eq!(gone, 1, "the length of the line that is gone");
     assert!(made.constraints.iter().any(|c| matches!(c.kind, ConstraintKind::VerticalPoints { .. })), "the tie of its end stays");
+    let level = |sketch: &Sketch| sketch.constraints.iter().filter(|c| matches!(c.kind, ConstraintKind::Horizontal { .. })).count();
+    assert_eq!((level(&sketch), level(&made)), (1, 1), "the line is still held level");
     let (back, gone) = rebuilt(&made, &stepped, &full).unwrap();
     assert!(same(&line_from(&back, &stepped).unwrap(), &full));
     assert_eq!((gone, back.curves.len()), (0, 1));
