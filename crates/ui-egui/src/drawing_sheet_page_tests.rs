@@ -11755,7 +11755,7 @@ fn the_dimension_windows_text_position_runs_the_edit() {
     h.step(&json!({"click": {"handle": "dialog:Text position"}})).unwrap();
     h.frames(3);
     assert!(crate::scenario::handle_at("dialog:Text position:Where dragged").is_some(), "a dragged text shows as dragged");
-    h.step(&json!({"click": {"handle": "dialog:Text position:Centred"}})).unwrap();
+    h.step(&json!({"click": {"handle": "dialog:Text position:Centered"}})).unwrap();
     h.frames(3);
     h.step(&json!({"click": {"handle": "dialog:OK"}})).unwrap();
     h.frames(3);

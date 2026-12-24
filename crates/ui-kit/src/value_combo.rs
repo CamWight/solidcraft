@@ -103,9 +103,9 @@ impl<'a> ValueCombo<'a> {
         // number could read them (an arrow key would otherwise also step the number).
         let enabled = ui.is_enabled();
         let named = if self.hover.is_empty() {
-            solidcraft_ui_text::tr_by_id("value_combo.presets_plain").to_owned()
+            solidcraft_ui_text::tr_by_id("ui.value_combo.presets_plain").to_owned()
         } else {
-            solidcraft_ui_text::format("value_combo.presets", &[("name", self.hover)])
+            solidcraft_ui_text::format("ui.value_combo.presets", &[("name", self.hover)])
         };
         let arrow = ui.interact(arrow_rect, id.with("arrow"), egui::Sense::click());
         arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, &named));
