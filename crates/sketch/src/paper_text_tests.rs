@@ -618,7 +618,7 @@ fn a_sheets_text_is_set_pending_or_refused() {
 
 #[test]
 fn a_font_fallen_back_to_takes_its_nearest_style() {
-    // BIZ UDPGothic has no italic and no bold: it leans, and bold isn't refused for it.
+    // BIZ UDPGothic has no italic: it leans.
     let style = TextStyle { italic: true, ..TextStyle::default() };
     let (runs, _) = mixed(paper_text_in(&repo_fonts(), "A\u{30c6}", None, "", AT, 5.0, 0.0, &style).unwrap().unwrap());
     assert!(runs.iter().all(|r| r.slant > 0.0), "{runs:?}");
@@ -638,6 +638,43 @@ fn a_font_fallen_back_to_takes_its_nearest_style() {
     std::fs::write(folder.0.join("mono.ttf"), mono).unwrap();
     let (runs, fonts) = mixed(paper_text_in(&folder.dirs(), "A\u{30c6}", Some("IBM Plex Mono"), "", AT, 5.0, 0.0, &bold).unwrap().unwrap());
     assert_eq!((runs.len(), fonts.len()), (2, 2));
+    // The one fallen back to has no bold face, so its letters are drawn thicker; the bold face's are its own.
+    let made: Vec<bool> = fonts.iter().map(|font| font.postscript_name.ends_with("-MadeBold")).collect();
+    assert_eq!(made.iter().filter(|made| **made).count(), 1, "{made:?}");
+}
+
+/// Bold in a font with no bold face (the built-in one, and the Japanese and Arabic ones the app brings) is
+/// drawn thicker from the font's own letters (#27221): the same letters in the same places, on the baseline
+/// and as high as they were, more ink, holes that stay open, a font of its own; italic with it leans too.
+#[test]
+fn bold_without_a_bold_face_draws_the_fonts_own_letters_thicker() {
+    let set = |text: &str, bold: bool, italic: bool| {
+        let style = TextStyle { bold, italic, ..TextStyle::default() };
+        paper_text_in(&repo_fonts(), text, None, "ja", AT, 5.0, 0.0, &style).unwrap().unwrap()
+    };
+    for text in ["HOLE \u{d8}8", "\u{7a74}\u{5f84}", "\u{628}\u{631}\u{63a}\u{64a}"] {
+        let ((plain, thin), (bold, thick)) = (set(text, false, false), set(text, true, false));
+        assert_eq!(plain.len(), bold.len(), "{text}");
+        for (a, b) in plain.iter().zip(&bold) {
+            assert_ne!(a.font, b.font, "{text}: a font of its own");
+            assert_eq!((&a.text, a.origin, a.scale, a.reach()), (&b.text, b.origin, b.scale, b.reach()), "{text}: as wide as it was");
+            let at = |run: &TextRun| run.glyphs.iter().map(|g| (g.id, g.x, g.rise)).collect::<Vec<_>>();
+            assert_eq!(at(a), at(b), "{text}: the same letters in the same places");
+            let font = |fonts: &[Font], id| fonts.iter().find(|font| font.id == id).cloned().unwrap();
+            let (thin, thick) = (font(&thin, a.font), font(&thick, b.font));
+            for (id, glyph) in &thin.glyphs {
+                let heavy = &thick.glyphs[id];
+                assert_eq!((glyph.advance, glyph.outline.len()), (heavy.advance, heavy.outline.len()), "{text}: glyph {id}");
+                let ink = |glyph: &solidcraft_geom::paper::text::FontGlyph| glyph.outline.iter().map(|l| l.signed_area()).sum::<f64>().abs();
+                assert!(glyph.outline.is_empty() || ink(heavy) > ink(glyph) * 1.1, "{text}: glyph {id}: {} and {}", ink(glyph), ink(heavy));
+                for (l, m) in glyph.outline.iter().zip(&heavy.outline) {
+                    assert!(l.signed_area() * m.signed_area() > 0.0, "{text}: glyph {id}: a hole closed up or turned over");
+                }
+            }
+        }
+    }
+    let (runs, _) = set("A", true, true);
+    assert!(runs[0].slant > 0.0, "bold and italic together");
 }
 
 #[test]
@@ -1092,12 +1129,7 @@ fn a_font_file_or_a_name_on_several_lines_is_refused() {
 }
 
 #[test]
-fn bold_takes_a_bold_face_and_italic_leans_without_one() {
-    let bold = TextStyle { bold: true, ..TextStyle::default() };
-    let e = err("A", None, &bold);
-    assert!(e.contains("the font Liberation Sans has no bold face"), "{e}");
-    let e = err("A", Some("IBM Plex Mono"), &bold);
-    assert!(e.contains("the font IBM Plex Mono has no bold face"), "{e}");
+fn italic_leans_without_an_italic_face() {
     let (runs, _) =
         paper_text("A", Some(" liberation sans "), "", AT, 5.0, 0.0, &TextStyle { italic: true, ..TextStyle::default() }).unwrap().unwrap();
     assert_eq!(runs[0].slant, 12f64.to_radians().det_tan(), "a made-up italic leans as sketch text's");
@@ -1235,6 +1267,58 @@ fn a_wrapped_line_measures_its_fallback_words_in_their_font() {
     assert_eq!(measured, mixed(paper_text_in(&repo_fonts(), &joined, None, "ja", AT, 5.0, 0.0, &plain).unwrap().unwrap()));
 }
 
+/// The next number below `n` of a repeatable random order.
+fn next_of(seed: &mut u64, n: usize) -> usize {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    (*seed % n as u64) as usize
+}
+
+/// A title block's rows break Japanese and Chinese between any two characters (#22084), so a text with no
+/// spaces fills the rows its cell has; none starts with a mark that closes or belongs to what it follows, nor
+/// ends with one that opens. At spaces alone, as text saved before breaks, a row is too wide.
+#[test]
+fn rows_break_between_chinese_and_japanese_characters_as_their_marks_allow() {
+    let (plain, by_script) = (TextStyle::default(), TextStyle { breaks: LineBreaks::ByScript, ..TextStyle::default() });
+    let fonts = PaperFonts::in_dirs(repo_fonts(), "", "ja", true);
+    for text in
+        ["指示なき寸法の普通公差は、JIS B 0405-mによる。ショットの面は「Ra 6.3」とする。", "未注公差按GB/T 1804-m级；锐边去毛刺（0.2～0.5）。"]
+    {
+        let words = fonts.lines(text, 2.5, Some(30.0), &plain).unwrap();
+        assert!(words.lines.iter().any(|(_, wide)| *wide > 30.0), "between words only, a row is too wide: {words:?}");
+        for width in [30.0, 45.0, 60.0] {
+            let rows = fonts.lines(text, 2.5, Some(width), &by_script).unwrap();
+            let letters = |t: &str| t.replace(' ', "");
+            assert_eq!(letters(&texts(&rows).concat()), letters(text), "{width}");
+            for (row, wide) in &rows.lines {
+                assert!(*wide <= width, "{width}: `{row}` is {wide} wide");
+                assert!(!row.starts_with(['、', '。', '；', '）', '」', 'ョ', 'ッ', '～']), "{width}: {row}");
+                assert!(!row.ends_with(['「', '（']), "{width}: {row}");
+            }
+            rows.set_with_flow(AT, 0.0).unwrap();
+        }
+    }
+}
+
+/// Where a language has spaces, a title block's rows are the ones notes and saved drawings have, however many
+/// words a row takes (#22084).
+#[test]
+fn rows_of_words_are_those_that_notes_have() {
+    let (plain, by_script) = (TextStyle::default(), TextStyle { breaks: LineBreaks::ByScript, ..TextStyle::default() });
+    let words = ["A", "of", "bracket", "left-hand", "0.05", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}", "\u{ac00}\u{ac01}", "Wm", "i"];
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let fonts = PaperFonts::in_dirs(repo_fonts(), "", "", true);
+    for _ in 0..150 {
+        let text: String = (0..next_of(&mut seed, 60))
+            .map(|_| format!("{}{}", words[next_of(&mut seed, words.len())], [" ", "  ", "\n"][next_of(&mut seed, 9) / 4]))
+            .collect();
+        let width = [0.0, 6.0, 15.0, 40.0, 200.0][next_of(&mut seed, 5)];
+        let (rows, lines) = (fonts.lines(&text, 2.5, Some(width), &by_script).unwrap(), fonts.lines(&text, 2.5, Some(width), &plain).unwrap());
+        assert_eq!((rows.lines, rows.source_spans), (lines.lines, lines.source_spans), "{text:?} {width}");
+    }
+}
+
 /// Measuring refuses what setting would, and a width that isn't a number (#4890 B3b).
 #[test]
 fn measuring_refuses_what_setting_would() {
@@ -1245,7 +1329,6 @@ fn measuring_refuses_what_setting_would() {
     assert!(paper_lines("A", None, "", f64::NAN, None, &plain).is_err());
     assert!(paper_lines(&"A ".repeat(MAX_PAPER_TEXT_CHARS), None, "", 5.0, Some(10.0), &plain).is_err());
     assert!(paper_lines_in(&repo_fonts(), "A \u{e000}", None, "", 5.0, Some(40.0), &plain).unwrap_err().to_string().contains("no glyph for"));
-    assert!(paper_lines("A", None, "", 5.0, None, &TextStyle { bold: true, ..plain.clone() }).is_err());
     assert!(paper_lines("A", None, "", 5.0, None, &plain).unwrap().set(AT, f64::NAN).is_err());
     assert_eq!(paper_lines("\n", None, "", 5.0, Some(10.0), &plain).unwrap().set(AT, 0.0).unwrap(), None);
 }

@@ -230,7 +230,9 @@ fn keep_selection(ui: &Ui, response: &Response, len: usize) -> Option<CCursorRan
 }
 
 /// The right-click menu of the text field `response` draws, editing `text`: call it right after
-/// adding the field's `TextEdit`. A change made from the menu marks `response` changed.
+/// adding the field's `TextEdit`. A change made from the menu marks `response` changed, and the
+/// selection is then the one in the field's `TextEditState`. The kit's own fields call it; a host
+/// does for a `TextEdit` the kit has no field for (a drawing's styled text).
 pub fn menu(ui: &Ui, response: &mut Response, text: &mut dyn TextBuffer, field: Field) {
     let id = response.id;
     let len = text.as_str().chars().count();

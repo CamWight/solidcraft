@@ -59,7 +59,7 @@ fn strict_keeps_todays_errors() {
 /// check off the command refuses them itself, once it has the sheet.
 #[test]
 fn strict_refuses_overrides_of_another_shape() {
-    let want = "`title_block_overrides` is {cell: text or null} or null";
+    let want = "`title_block_overrides` is {cell: text, content or null} or null";
     for overrides in [json!("See note 3"), json!({"material": 3})] {
         let p = json!({"sheet": "No such sheet", "title_block_overrides": overrides});
         let error = |level| drawing_session(level).0.execute("drawing.sheet.set", &p).err().map(|e| e.to_string()).unwrap_or_default();

@@ -10,18 +10,20 @@
 //! size it was, with the scale as its own. A sheet with anything on it is
 //! deleted only with what is on it, when asked, in the same undo step.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use serde::Deserialize as _;
 use serde_json::Value;
 use solidcraft_doc::drawing::{Drawing, Excluded, OnSheet, Sheet, SheetComponent};
 use solidcraft_doc::ids;
+use solidcraft_geom::cell::PaperText;
 use solidcraft_geom::drawing_sheet::{Margins, Orientation, SheetSize};
 use solidcraft_geom::drawing_view::Scale;
 use solidcraft_geom::title_block::{self, TitleBlock};
 
 use super::CommandSpec;
 use crate::params::{bad, num, str_};
+use crate::schema::drawing_note::ContentParam;
 use crate::schema::drawing_sheet::{SheetAddParams, SheetDeleteParams, SheetName, SheetReorderParams, SheetSetParams, SheetsResult};
 use crate::schema::drawing_view::OutsideResult;
 use crate::schema::{TypedContract, output_schema_for};
@@ -42,7 +44,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "after?: a sheet (id or name; default the last); name?; size?: {standard: a3} or {custom: {sides_mm: [w, h]}}; \
              orientation?: landscape|portrait; title_block?: a definition, \"built-in\" or null; dpi?: 25..2400; scale?: \"paper:model\" its views follow, or null for none; line_group?: 0.25, 0.35, 0.5, 0.7, 1, 1.4 or 2, or null for the drawing's; terminator?: how its dimension lines and leaders end, filled_arrow, closed_arrow, open_arrow, oblique, dot, open_circle or none, or null for filled_arrow (each defaulting to the sheet it follows); documents?: {source: id, \
-             component: id (0 the design)}; excluded?: {count?, print?}; title_block_overrides?: {cell: text} (none of these unless given) → sheet: the new sheet's id, sheets. \
+             component: id (0 the design)}; excluded?: {count?, print?}; title_block_overrides?: {cell: text, styled content as drawing.note.add takes it, or {message: id} as drawing.inspect gives a built-in template's words} (none of these unless given) → sheet: the new sheet's id, sheets. \
              One undo step.",
         ),
     CommandSpec::new("drawing.sheet.set", "Sheet Settings", crate::checked!("drawing.sheet.set", set)).begins_edit_when(crate::edit_start::changes_editor_fields)
@@ -57,7 +59,7 @@ pub static COMMANDS: &[CommandSpec] = &[
              (each view then keeps the scale it had as its own), line_group?: the ISO 128 line group its views are drawn in \
              (0.25, 0.35, 0.5, 0.7, 1, 1.4 or 2), or null for the drawing's; terminator?: how its dimension lines, leaders and \
              balloons' leaders end, filled_arrow, closed_arrow, open_arrow, oblique, dot, open_circle or none, or null for filled_arrow, what every drawing had before; \
-             documents?: {source: id, component: id (0 the design)} or null; excluded?: {count?, print?}; title_block_overrides?: {cell: text, shown in place of \
+             documents?: {source: id, component: id (0 the design)} or null; excluded?: {count?, print?}; title_block_overrides?: {cell: text, styled content as drawing.note.add takes it, or {message: id} as drawing.inspect gives a built-in template's words, shown in place of \
              its value, or null to drop it} or null to drop them all → the drawing's sheets, and after a change of paper, border margins, title block or scale `outside`: the sheet's views, and those the scale redraws on other sheets, whose \
              boundary leaves its drawing space or lies over its title block (none is moved), and after a new title block `lost`: the cells whose typed text \
              it drops. One undo step, none when nothing changes.",
@@ -153,6 +155,7 @@ fn apply(cmd: &str, sheet: &mut Sheet, p: &Value) -> Result<Vec<String>> {
         None => Vec::new(),
         Some(Value::Null) => sheet.set_title_block(None),
         Some(Value::String(name)) if name == "built-in" => sheet.set_title_block(Some(title_block::default_block())),
+        Some(Value::String(name)) if name == "iso-7200" => sheet.set_title_block(Some(title_block::iso_7200_block())),
         Some(Value::String(name)) if name == "compact" => sheet.set_title_block(Some(title_block::compact_block())),
         Some(block) => {
             let block = serde_json::from_value::<TitleBlock>(block.clone()).map_err(|e| bad(cmd, format!("`title_block`: {e}")))?;
@@ -161,17 +164,32 @@ fn apply(cmd: &str, sheet: &mut Sheet, p: &Value) -> Result<Vec<String>> {
     };
     match p.get("title_block_overrides") {
         None => {}
-        Some(Value::Null) => sheet.title_block_overrides.clear(),
+        Some(Value::Null) => sheet.clear_typed(),
         Some(Value::Object(cells)) => {
-            for (cell, text) in cells {
-                match text {
-                    Value::Null => sheet.title_block_overrides.remove(cell),
-                    Value::String(text) => sheet.title_block_overrides.insert(cell.clone(), text.clone()),
-                    _ => return Err(bad(cmd, format!("`title_block_overrides.{cell}` is text or null"))),
-                };
+            for (cell, typed) in cells {
+                let shape = || bad(cmd, format!("`title_block_overrides.{cell}` is text, content or null"));
+                match typed {
+                    Value::Null => sheet.type_over(cell, None),
+                    Value::String(text) => sheet.type_text(cell, text.clone()),
+                    // Read as a note's content is, its limits and its fields included.
+                    content if content.is_array() => {
+                        let content: ContentParam =
+                            serde_json::from_value(content.clone()).map_err(|e| bad(cmd, format!("`title_block_overrides.{cell}`: {e}")))?;
+                        sheet.type_over(cell, Some(content.0));
+                    }
+                    // A built-in message as `drawing.inspect` gives one, so what it read can be sent back.
+                    message => {
+                        let given = PaperText::deserialize(message).map_err(|_| shape())?;
+                        let id = given.message().ok_or_else(shape)?;
+                        if crate::paper_words::english(id).is_none() {
+                            return Err(bad(cmd, format!("`title_block_overrides.{cell}`: SolidCraft has no built-in message `{id}`")));
+                        }
+                        sheet.give_built_in(cell, id);
+                    }
+                }
             }
         }
-        Some(_) => return Err(bad(cmd, "`title_block_overrides` is {cell: text or null} or null")),
+        Some(_) => return Err(bad(cmd, "`title_block_overrides` is {cell: text, content or null} or null")),
     }
     if p.get("dpi").is_some() {
         sheet.dpi = num(p, "dpi").ok_or_else(|| bad(cmd, "`dpi` must be a number"))?;
@@ -242,15 +260,9 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         let model = d.sheets.get(after).ok_or_else(|| bad(cmd, "the drawing has no sheet to follow"))?;
         let free = (d.sheets.len() + 1..).map(|n| format!("Sheet {n}")).find(|name| d.sheets.iter().all(|s| s.name != *name)).unwrap_or_default();
         // A new sheet has the profile's border zones, also after one that keeps those it was saved with.
-        let mut sheet = Sheet {
-            id,
-            name: free,
-            documents: None,
-            excluded: Excluded::default(),
-            title_block_overrides: BTreeMap::new(),
-            saved_zones: false,
-            ..(**model).clone()
-        };
+        let mut sheet = Sheet { id, name: free, documents: None, excluded: Excluded::default(), saved_zones: false, ..(**model).clone() };
+        // It documents another part: nothing typed over the cells of the sheet it follows is its own.
+        sheet.clear_typed();
         apply(cmd, &mut sheet, p)?;
         d.sheets.insert(after + 1, Arc::new(sheet));
         Ok(())

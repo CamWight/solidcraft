@@ -733,7 +733,8 @@ impl FileAction {
 fn new_drawing(app: &mut SolveApp) {
     let entered = !crate::drawing_workspace::active(app);
     let made = crate::workspace::enter(app, "drawing").and_then(|()| {
-        app.run("drawing.create", json!({})).map(drop).inspect_err(|_| {
+        let params = crate::prefs::drawing_started_in_app(app, json!({}));
+        app.run("drawing.create", params).map(drop).inspect_err(|_| {
             if entered {
                 let _ = crate::workspace::enter(app, "design");
             }
@@ -3573,9 +3574,13 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         || crate::hole_presets::name_prompt_open(app.dialog.as_ref())
         || crate::personal_sheet_rules::name_prompt_open(app.dialog.as_ref())
         || crate::thread_sizes::name_prompt_open(app.dialog.as_ref());
-    // An inline editor, or a cell edit in a drawing table's window, owns the keyboard. egui takes
-    // the focus from a field when Esc arrives, so the grid's own edit is asked, not the focus.
-    let inline_editor = crate::dim_view::editing() || crate::drawing_workspace::table_window::editing(app, ctx);
+    // An inline editor, a cell edit in a drawing table's window, or an Edit Dimension or Title Block
+    // window owns the keyboard. egui takes the focus from a field when Esc arrives, so the grid's own
+    // edit is asked, not the focus; the window takes Esc after a list it opened (#32090).
+    let inline_editor = crate::dim_view::editing()
+        || crate::drawing_workspace::table_window::editing(app, ctx)
+        || crate::drawing_workspace::dimension_window::editing(app)
+        || crate::drawing_workspace::title_block::editing(app);
     if !popup_owner
         && app.viewport_status.open_key.is_some()
         && crate::ui_kit::details_field_owned_escape(ctx)
@@ -3740,7 +3745,24 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         {
             continue;
         }
-        // Delete and Backspace delete the selection through the model's own path.
+        // Tab takes the model line under a centre annotation the Dimension tool shades, and back (#32487).
+        if drawing && k == Key::Tab && mods.is_none() && crate::drawing_workspace::dimension::cycle_pick(app) {
+            continue;
+        }
+        // The Title Block window's Layout tab has these keys for the cells it arranges.
+        if drawing
+            && (matches!(k, Key::Delete | Key::Backspace | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown)
+                || (mods.command && matches!(k, Key::Z | Key::Y)))
+            && crate::drawing_workspace::title_block::arranging(app)
+        {
+            continue;
+        }
+        // Delete and Backspace hide the automatic centre mark a click picked (#32487), else delete the
+        // selection through the model's own path.
+        if drawing && matches!(k, Key::Delete | Key::Backspace) && !mods.command && !mods.alt && crate::drawing_workspace::hide_picked_auto_mark(app)
+        {
+            continue;
+        }
         if drawing_history && matches!(k, Key::Delete | Key::Backspace) && !mods.command && !mods.alt {
             crate::viewport::delete_selection(app);
             continue;
@@ -5150,6 +5172,17 @@ mod header_report_tests {
         let first = h.app.run("drawing.inspect", json!({})).unwrap()["sheets"][0]["id"].clone();
         assert!(first.is_string());
         assert_eq!(crate::drawing_sheet_page::inspect(&h.app)["sheet"], first, "the first sheet is shown");
+    }
+
+    /// With the app in French, File › New Drawing makes a French drawing (#19884).
+    #[test]
+    fn file_menu_new_drawing_in_french_is_a_french_drawing() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.app.preferences.language = "fr".into();
+        h.app.run("solid.box", json!({"length":40,"width":20,"height":3})).unwrap();
+        FileAction::NewDrawing.run(&mut h.app);
+        assert_eq!(h.app.session.drawing("drawing.inspect").ok().map(|d| d.language.as_str()), Some("fr"));
     }
 
     /// A New Drawing the command refuses (the preferred template is gone) leaves the user in Design

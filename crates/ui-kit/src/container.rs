@@ -734,6 +734,11 @@ impl Container {
     }
 
     pub fn tooltip(response: &egui::Response, text: &str) {
+        Self::tooltip_with(response, text, None);
+    }
+
+    /// [`Self::tooltip`] with a second line under it, dimmed.
+    pub fn tooltip_with(response: &egui::Response, text: &str, more: Option<&str>) {
         let ctx = &response.ctx;
         let parent = response.id;
         let mut tip = egui::Tooltip::for_enabled(response).at_pointer();
@@ -746,6 +751,9 @@ impl Container {
         tip.show(|ui| {
             let body = |ui: &mut egui::Ui| {
                 ui.label(text);
+                if let Some(more) = more {
+                    ui.colored_label(Tokens::get().text_dim, more);
+                }
                 solidcraft_ui_registry::publish_rect("kit:tooltip", ui.min_rect());
             };
             match slot {

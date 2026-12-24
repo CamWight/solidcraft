@@ -53,8 +53,15 @@ fn private_folder() -> std::io::Result<std::path::PathBuf> {
     Err(std::io::Error::other("no fresh folder for the PDF"))
 }
 
-/// Starts printing the open drawing.
+/// Starts printing the open drawing, after a question when a sheet it prints has text too long for its cell.
 pub(crate) fn start(app: &mut SolveApp) {
+    if !super::too_long::asks(app, None, super::too_long::Way::Print) {
+        go(app);
+    }
+}
+
+/// Prints the open drawing.
+pub(super) fn go(app: &mut SolveApp) {
     let name = file_name(app);
     if app.services.open_path.is_some() {
         let folder = match private_folder() {

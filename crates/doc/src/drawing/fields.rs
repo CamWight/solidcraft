@@ -17,6 +17,8 @@
 //!   same value;
 //! - **drawing:** `name`, `number` (its `part_number` property: the drawing's identification
 //!   number; without one, the part number of the component the sheet documents, else its name),
+//!   `file_name` (the name of the file the drawing is in, without its extension: its own drawing file's,
+//!   else the design's; nothing until it is saved, #22084),
 //!   `organization`, `author`, `project` (each its own property, else the documented component's),
 //!   `language` (its language code in capitals, `EN`), `units` (the drawing's resolved primary length
 //!   unit, such as `mm` or `in`), and `properties.<key>` (any of its properties);
@@ -27,25 +29,34 @@
 //!   without any, its views) differ in scale shows none, as each view then carries its own scale label;
 //! - **revision:** the newest revision row's fields ([`Field`]);
 //! - **prompt:** any key; a placed symbol's answers fill them ([`Values::answers`]), and anywhere
-//!   else, or unanswered, a prompt shows [`MISSING`].
+//!   else, or unanswered, a prompt shows [`MISSING`];
+//! - **parameter:** any parameter's name: the value of that parameter of the design the sheet
+//!   documents, in its own unit, as the engine hands it in ([`Values::parameters`], [`ParamField`]).
+//!   A name the design doesn't have (deleted, or renamed in a design whose drawing is a file of its
+//!   own) reads unknown and shows [`MISSING`], never the value it had. A rename in a design renames the
+//!   fields of the drawings it holds, as it does its formulas.
 
 use std::collections::BTreeMap;
 
 use solidcraft_geom::cell::{Content, MISSING, Part, Source};
+use solidcraft_geom::date;
 use solidcraft_geom::revision::{Field, RevisionRow};
 use solidcraft_geom::title_block::{CellKind, TitleBlock};
 
 use super::Drawing;
-use crate::display_units::format_length;
+use crate::display_units::{DecimalMarker, format_length};
 use crate::{ComponentNameSplit, DocError, Metadata, Result};
 
-const COMPONENT: [&str; 7] = ["name", "part_number", "description", "revision", "finish", "material", "mass"];
+pub const COMPONENT: [&str; 7] = ["name", "part_number", "description", "revision", "finish", "material", "mass"];
 /// A component's sheet metal fields ([`SheetMetal`]).
 pub const SHEET_METAL: [&str; 6] = ["bend_radius", "flat_length", "flat_width", "k_factor", "sheet_rule", "thickness"];
 /// The decimals a sheet metal length is shown with: a new dimension's.
 const SHEET_DECIMALS: u8 = 2;
-const DRAWING: [&str; 7] = ["name", "number", "organization", "author", "project", "language", "units"];
-const SHEET: [&str; 4] = ["name", "number", "count", "scale"];
+pub const DRAWING: [&str; 8] = ["name", "number", FILE_NAME, "organization", "author", "project", "language", "units"];
+/// The drawing's field that names the file it is in ([`Values::file_name`]). Releases up to 0.70 don't have
+/// it, so a title block is saved without it ([`super::words`]).
+pub(super) const FILE_NAME: &str = "file_name";
+pub const SHEET: [&str; 4] = ["name", "number", "count", "scale"];
 /// Before a property's name: the field reads that property.
 const PROPERTIES: &str = "properties.";
 
@@ -61,6 +72,8 @@ pub struct Component<'a> {
     pub name_split: Option<&'a ComponentNameSplit>,
     /// What it is made of, as its bill of materials row would say: none when nothing is assigned.
     pub material: Option<&'a str>,
+    /// Its finish as the drawing prints it: none for the one its properties name.
+    pub finish: Option<&'a str>,
     /// What one of it weighs, written for the sheet: none when it can't be weighed.
     pub mass: Option<&'a str>,
     /// What its sheet metal bodies agree on: none when no field asked, or it has none.
@@ -107,9 +120,10 @@ pub struct SheetMetal {
 }
 
 impl SheetMetal {
-    /// What `bodies` agree on, written in `units`.
-    pub fn of(bodies: &[SheetBody], units: &str) -> SheetMetal {
-        let length = |mm: f64| mm.is_finite().then(|| format_length(mm, units, SHEET_DECIMALS));
+    /// What `bodies` agree on, written in `units` with decimal mark `marker` (the drawing's own,
+    /// [`Drawing::decimal_marker`]).
+    pub fn of(bodies: &[SheetBody], units: &str, marker: DecimalMarker) -> SheetMetal {
+        let length = |mm: f64| mm.is_finite().then(|| marker.written(&format_length(mm, units, SHEET_DECIMALS)).into_owned());
         let agreed = |read: &dyn Fn(&SheetBody) -> Option<String>| {
             let mut values = bodies.iter().map(read);
             let first = values.next()??;
@@ -119,7 +133,7 @@ impl SheetMetal {
         SheetMetal {
             thickness: agreed(&|b| length(b.thickness)),
             sheet_rule: agreed(&|b| Some(b.rule.to_string())),
-            k_factor: agreed(&|b| unitless(b.k_factor)),
+            k_factor: agreed(&|b| unitless(b.k_factor).map(|k| marker.written(&k).into_owned())),
             bend_radius: agreed(&|b| b.bend_radius.and_then(length)),
             flat_length: agreed(&|b| sides(b).and_then(|(long, _)| length(long))),
             flat_width: agreed(&|b| sides(b).and_then(|(_, short)| length(short))),
@@ -160,8 +174,16 @@ pub enum Documented<'a> {
     Present(Component<'a>),
 }
 
+impl<'a> Component<'a> {
+    /// The finish its properties name: its part property, else its free property of that name.
+    pub fn own_finish(&self) -> Option<&'a str> {
+        self.metadata.finish().or_else(|| self.properties?.get("finish").map(String::as_str))
+    }
+}
+
 impl<'a> Documented<'a> {
-    fn component(self) -> Option<Component<'a>> {
+    /// The component it documents, while the design has it.
+    pub fn component(self) -> Option<Component<'a>> {
         match self {
             Documented::Present(component) => Some(component),
             Documented::Nothing | Documented::Gone => None,
@@ -191,7 +213,70 @@ pub fn has_key(source: Source, key: &str) -> bool {
         Source::Revision => Field::ALL.iter().any(|f| f.key() == key),
         Source::Prompt => !key.is_empty(),
         Source::Row => false,
+        // Which parameters there are is the design's to say: the drawing may be a file of its own.
+        Source::Parameter => !key.is_empty() && key.trim() == key && !key.contains(['{', '}', '\n']),
     }
+}
+
+/// A parameter of the design a sheet documents, as its field reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamField {
+    pub name: String,
+    /// What its field shows: its value in its own unit with the unit (`40 mm`, `30°`), or a text
+    /// parameter's text. None when it doesn't evaluate.
+    pub shown: Option<String>,
+    /// Whether it is a number, which a drawing writes with its own decimal mark; a text is shown as it is.
+    pub number: bool,
+    pub group: ParamGroup,
+}
+
+/// What made a parameter, as Design Info groups them: in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ParamGroup {
+    /// Made by the user.
+    User,
+    /// A sketch's dimension.
+    Sketch,
+    /// A feature's input.
+    Feature,
+    /// A driven dimension: read only.
+    Driven,
+}
+
+impl ParamField {
+    /// A design's parameter row ([`crate::ParamRow`]) as its field reads it.
+    pub fn of(row: &crate::ParamRow) -> ParamField {
+        let group = match row.source {
+            "sketch" => ParamGroup::Sketch,
+            "feature" => ParamGroup::Feature,
+            "driven" => ParamGroup::Driven,
+            _ => ParamGroup::User,
+        };
+        let number = |value: f64| {
+            let value = crate::expr::round_reported(value);
+            let value = if value == 0.0 { 0.0 } else { value };
+            match row.unit.as_str() {
+                "" => format!("{value}"),
+                "deg" => format!("{value}°"),
+                unit => format!("{value} {unit}"),
+            }
+        };
+        let shown = if row.error.is_some() { None } else { row.text.clone().or(row.display_value.map(number)) };
+        ParamField { name: row.name.clone(), shown, number: row.text.is_none(), group }
+    }
+}
+
+/// `field` of `source` as typed: `{source.key}` (`{parameter.Width}`), the form dimension text and
+/// Design Info's picks use.
+pub fn field_token(source: Source, key: &str) -> String {
+    format!("{{{}.{key}}}", source_name(source))
+}
+
+/// The field `token` names ([`field_token`]): none unless it is one, of a key its source has.
+pub fn parse_field_token(token: &str) -> Option<(Source, String)> {
+    let (source, key) = token.strip_prefix('{')?.strip_suffix('}')?.split_once('.')?;
+    let source: Source = serde_json::from_value(serde_json::Value::String(source.to_string())).ok()?;
+    has_key(source, key).then(|| (source, key.to_string()))
 }
 
 /// Why `source` can't have the field `key`, when it can't.
@@ -206,6 +291,22 @@ pub fn unknown_field(content: &Content) -> Option<String> {
         Part::Text(_) => None,
     };
     content.0.iter().find_map(unknown)
+}
+
+/// The field a text written on a sheet names as `source.key` (`sheet.number`,
+/// `component.properties.Finish`): any source of [`Source`] but a placed symbol's prompt and a table's
+/// row, which a text on a sheet has none of, and a key that source has ([`has_key`]). Otherwise why
+/// not, naming what it can't read.
+pub fn sheet_field(name: &str) -> std::result::Result<(Source, &str), String> {
+    let (source, key) = name.split_once('.').ok_or_else(|| format!("`{name}` names no field: a field is written `source.key`"))?;
+    let readable = serde_json::from_value::<Source>(serde_json::Value::String(source.to_owned()))
+        .ok()
+        .filter(|source| !matches!(source, Source::Prompt | Source::Row));
+    let source = readable.ok_or_else(|| format!("a text on a sheet reads the fields of its drawing, not `{source}`"))?;
+    match no_field(source, key) {
+        Some(why) => Err(why),
+        None => Ok((source, key)),
+    }
 }
 
 /// Whether `block` has a text cell `name`: what a sheet's override may name.
@@ -238,8 +339,13 @@ pub struct Values<'a> {
     pub component: Documented<'a>,
     /// The design's length unit (such as `"mm"` or `"in"`), read when `drawing.units` follows the model.
     pub model_units: Option<&'a str>,
+    /// The name of the file the drawing is in, without its extension: none until it is saved.
+    pub file_name: Option<&'a str>,
     /// A placed symbol's answers to its prompts, by key: none for anything else.
     pub answers: Option<&'a BTreeMap<String, String>>,
+    /// The parameters of the design the sheet documents: none when the caller read none (no field
+    /// asked) or there is no design to read.
+    pub parameters: Option<&'a [ParamField]>,
 }
 
 impl Values<'_> {
@@ -260,9 +366,19 @@ impl Values<'_> {
         if !has_key(source, key) {
             return FieldState::Unknown;
         }
+        // A parameter the design no longer has reads unknown, never the value it had.
+        if source == Source::Parameter
+            && let Some(parameters) = self.parameters
+        {
+            let Some(parameter) = parameters.iter().find(|p| p.name == key) else { return FieldState::Unknown };
+            // A number with the drawing's decimal mark, as its mass and its scale are (#22084).
+            let marker = if parameter.number { self.drawing.decimal_marker() } else { DecimalMarker::Point };
+            let shown = parameter.shown.as_deref().filter(|shown| !shown.is_empty());
+            return shown.map_or(FieldState::Empty, |shown| FieldState::Shown(marker.written(shown).into_owned()));
+        }
         match self.field(source, key) {
             Some(value) if !value.is_empty() => FieldState::Shown(value),
-            _ if source == Source::Component && matches!(self.component, Documented::Gone) => FieldState::Lost,
+            _ if matches!(source, Source::Component | Source::Parameter) && matches!(self.component, Documented::Gone) => FieldState::Lost,
             _ => FieldState::Empty,
         }
     }
@@ -307,6 +423,7 @@ impl Values<'_> {
                 "organization" | "author" | "project" => {
                     d.properties.text(key).or_else(|| self.component.component().and_then(|c| c.metadata.text(key))).map(str::to_string)
                 }
+                FILE_NAME => self.file_name.map(str::to_string),
                 "language" => Some(d.language.to_uppercase()),
                 "units" => match &d.units {
                     super::Units::Fixed { unit } => Some(unit.clone()),
@@ -317,7 +434,7 @@ impl Values<'_> {
             Source::Sheet => {
                 let sheet = d.sheets.get(self.sheet)?;
                 if key == "scale" {
-                    return d.sheet_scale(sheet.id).map(|s| s.to_string());
+                    return d.sheet_scale(sheet.id).map(|s| d.decimal_marker().written(&s.to_string()).into_owned());
                 }
                 if sheet.excluded.count {
                     return (key == "name").then(|| sheet.name.clone());
@@ -330,6 +447,8 @@ impl Values<'_> {
                     _ => None,
                 }
             }
+            // A date in the drawing's format (#22084), other fields as typed.
+            Source::Revision if key == "date" => self.newest()?.field(key).map(|text| date::shown(text, d.dates).into_owned()),
             Source::Revision => self.newest()?.field(key).map(str::to_string),
             Source::Component => {
                 let c = self.component.component()?;
@@ -340,7 +459,7 @@ impl Values<'_> {
                     "mass" => c.mass.map(str::to_string),
                     "part_number" | "description" | "revision" => c.metadata.text(key).map(str::to_string),
                     _ if SHEET_METAL.contains(&key) => c.sheet_metal?.get(key).map(str::to_string),
-                    "finish" => c.metadata.finish().or_else(|| c.properties?.get(key).map(String::as_str)).map(str::to_string),
+                    "finish" => c.finish.or_else(|| c.own_finish()).map(str::to_string),
                     _ => {
                         let property = key.strip_prefix(PROPERTIES)?;
                         c.properties
@@ -354,7 +473,8 @@ impl Values<'_> {
                 }
             }
             Source::Prompt => self.answers?.get(key).cloned(),
-            Source::Row => None,
+            // Read in `state`, from the design's parameters.
+            Source::Row | Source::Parameter => None,
         }
     }
 }

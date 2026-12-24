@@ -45,6 +45,8 @@ pub(crate) fn plate() -> Drawing {
         border: Some(own_border()),
         title_block: None,
         title_block_overrides: BTreeMap::new(),
+        title_block_content: Default::default(),
+        title_block_breaks: Default::default(),
         dpi: 600.0,
         documents: Some(SheetComponent { source: plate_id, component: 0 }),
         excluded: Excluded { count: false, print: true },
@@ -123,7 +125,12 @@ pub(crate) fn plate() -> Drawing {
             last_good: None,
             from_model: None,
             text_height: None,
+            text_gap_mm: None,
+            text_along: None,
+            text_line: None,
+            text_direction: None,
             length_format: None,
+            alternate_unit: None,
             first_end: None,
             second_end: None,
             extension_from_point: false,
@@ -141,6 +148,13 @@ pub(crate) fn plate() -> Drawing {
     })]);
     d.validate().unwrap();
     d
+}
+
+/// The drawing SolidCraft 0.69.0 saved (`asme-zone-strip-0.69.0.sc`), as its file has it: one ANSI B
+/// sheet with the built-in title block and the part template's words over two of its cells.
+pub(crate) fn saved_by_0_69_0() -> Value {
+    let design: Value = serde_json::from_str(include_str!("../../engine/src/tests/fixtures/asme-zone-strip-0.69.0.sc")).unwrap();
+    design["drawings"][0].clone()
 }
 
 /// One A4 sheet that documents nothing, no sources: the base the caps grow from.
@@ -506,10 +520,11 @@ fn full_block() -> TitleBlock {
         let value = TextCell {
             content: Content(vec![Part::Text("-".into())]),
             cap_mm: 2.5,
-            align: HAlign::Left,
+            align: HAlign::Left.into(),
             fit: Fit::default(),
             image: None,
             mass_unit: None,
+            date_format: false,
         };
         Cell { name: format!("cell_{i}"), rect_mm: [x, y, x + 20.0, y + 6.75], label: None, kind: CellKind::Text(value) }
     };
@@ -556,7 +571,7 @@ fn a_sheets_title_block_outline() {
     assert_eq!(d.sheets[0].title_block_outline().unwrap(), None);
     Arc::make_mut(&mut d.sheets[0]).title_block = Some(solidcraft_geom::title_block::default_block());
     let outline = d.sheets[0].title_block_outline().unwrap().unwrap();
-    assert_eq!((outline.min, outline.max), (Vec2::new(230.0, 10.0), Vec2::new(410.0, 71.0)));
+    assert_eq!((outline.min, outline.max), (Vec2::new(240.0, 10.0), Vec2::new(410.0, 55.0)));
 }
 
 /// The most a drawing's blocks can ask of every edit's check: 1000 sheets, each with a 64-cell block.
@@ -746,6 +761,78 @@ fn a_sheet_goes_with_everything_on_it() {
     moved.validate().unwrap();
     moved.remove_sheet(assembly);
     assert!(moved.validate().unwrap_err().to_string().contains("parent"), "{:?}", moved.validate());
+}
+
+/// A click selects every kind of record a sheet shows but a sheet sketch and a fill (#32740). A record is
+/// named by the kind of its list, an id no such record has is none, and `has_object` is the two together.
+/// The engine's tests make one record of every kind.
+#[test]
+fn each_record_list_names_its_own_kind() {
+    let selects = |kind: RecordKind| match kind {
+        RecordKind::View
+        | RecordKind::Dimension
+        | RecordKind::Balloon
+        | RecordKind::Note
+        | RecordKind::CentreMark
+        | RecordKind::CentreLine
+        | RecordKind::CentreCircle
+        | RecordKind::PlacedSymbol
+        | RecordKind::SheetImage
+        | RecordKind::RevisionTag
+        | RecordKind::FeatureFrame
+        | RecordKind::DatumFeature
+        | RecordKind::Table => true,
+        RecordKind::Sketch | RecordKind::Fill => false,
+    };
+    let every = [
+        RecordKind::View,
+        RecordKind::Dimension,
+        RecordKind::Balloon,
+        RecordKind::Note,
+        RecordKind::CentreMark,
+        RecordKind::CentreLine,
+        RecordKind::CentreCircle,
+        RecordKind::PlacedSymbol,
+        RecordKind::SheetImage,
+        RecordKind::RevisionTag,
+        RecordKind::FeatureFrame,
+        RecordKind::DatumFeature,
+        RecordKind::Table,
+        RecordKind::Sketch,
+        RecordKind::Fill,
+    ];
+    for kind in every {
+        assert_eq!(kind.selectable(), selects(kind), "{kind:?}");
+    }
+    let d = plate();
+    let balloon = d.balloons.iter().next().unwrap().id;
+    let named = [
+        (d.views[0].id, Some(RecordKind::View)),
+        (d.dimensions[0].id, Some(RecordKind::Dimension)),
+        (balloon, Some(RecordKind::Balloon)),
+        (d.id, None),
+        (d.sheets[0].id, None),
+        (d.sources[0].id, None),
+        (0, None),
+    ];
+    for (id, kind) in named {
+        assert_eq!(d.record_kind(id), kind, "{}", ids::encode(id));
+        assert_eq!(d.has_object(id), kind.is_some(), "{}", ids::encode(id));
+    }
+}
+
+/// What is on a sheet is listed by kind, each list under the kind of record it holds (#32740): the
+/// Browser reads its rows from these.
+#[test]
+fn what_is_on_a_sheet_is_listed_by_kind() {
+    let d = plate();
+    let on = d.on_sheet(d.sheets[0].id);
+    for (kind, ids) in on.by_kind() {
+        assert!(ids.iter().all(|id| d.record_kind(*id) == Some(kind)), "{kind:?}: {ids:?}");
+    }
+    let count = |kind: RecordKind| on.by_kind().iter().find(|(of, _)| *of == kind).map_or(0, |(_, ids)| ids.len());
+    assert_eq!([count(RecordKind::View), count(RecordKind::Dimension), count(RecordKind::Balloon)], [3, 3, 1]);
+    assert_eq!(on.by_kind().iter().map(|(_, ids)| ids.len()).sum::<usize>(), 7, "nothing else: {on:?}");
 }
 
 /// A list edited by number keeps its other items in order, and refuses a number past its end, one
@@ -1186,7 +1273,7 @@ fn a_title_block_keeps_its_space_with_the_tighter_zone_strip() {
     let sheet = Arc::make_mut(&mut drawing.sheets[0]);
     sheet.sheet = drawing_sheet::Sheet { size: SheetSize::Custom { sides_mm: [205.0, 90.0] }, orientation: Orientation::Landscape };
     sheet.border = Some(DrawingBorderProfile::iso());
-    sheet.title_block = Some(solidcraft_geom::title_block::default_block());
+    sheet.title_block = Some(solidcraft_geom::title_block::iso_7200_block());
     let original = sheet.border.unwrap().layout(&sheet.sheet).unwrap();
     let sheet = &drawing.sheets[0];
     let tight = drawing.sheet_border_layout(sheet).unwrap().unwrap();
@@ -2626,10 +2713,14 @@ fn a_drawing_saved_with_the_old_smallest_symbol_cell_opens() {
         &mut IdSource::seeded(SEED),
     )
     .unwrap();
-    let mut block = solidcraft_geom::title_block::default_block();
+    let mut block = solidcraft_geom::title_block::iso_7200_block();
     let cell = &mut block.cells[11];
     assert_eq!(cell.name, "projection");
-    cell.label = Some(solidcraft_geom::title_block::Label { text: "Projection".into(), cap_mm: 4.125 });
+    cell.label = Some(solidcraft_geom::title_block::Label {
+        text: solidcraft_geom::cell::PaperText::typed("Projection"),
+        cap_mm: 4.125,
+        align: Default::default(),
+    });
     cell.rect_mm[0] = -17.925;
     Arc::make_mut(&mut d.sheets[0]).title_block = Some(block);
     let read = Drawing::from_json(&d.to_json().unwrap()).unwrap();
@@ -2761,4 +2852,57 @@ fn a_design_differs_only_in_its_drawings_when_nothing_else_changed() {
     assert!(id.same_apart_from(&before, &[DesignPart::Browser]), "a new browser group takes an id");
     assert!(!id.same_apart_from(&before, &[DesignPart::Drawings]));
     assert!(before.clone() == before, "a copy is the same design");
+}
+
+/// A new drawing's dates are in ISO 8601's form (#22084), which saves nothing; a format chosen is
+/// saved by name and read back, and a name no format has is refused. A drawing saved before it had a
+/// format (its `format_pending` without this change, or format 1) keeps the order its computer writes
+/// dates in, saves that and reads it back, and its rows' dates are as they were. Nothing else of it
+/// changes, and one that already says its format keeps it.
+#[test]
+fn a_new_drawings_dates_are_iso_and_an_older_ones_follow_the_computer() {
+    use solidcraft_geom::date::DateFormat;
+    let mut d = plate();
+    let mut id_source = IdSource::seeded(22084);
+    for date in ["21/12/2026", "12/21/2026", "2026-12-21", "TBC"] {
+        let row = d.allocate_id(&mut id_source).unwrap();
+        let record = Arc::make_mut(&mut d.revisions);
+        record.add(None, row).unwrap();
+        record.set(row, solidcraft_geom::revision::Field::Date, date).unwrap();
+    }
+    assert_eq!(d.dates, DateFormat::Iso);
+    let new = file(&d);
+    assert!(new.get("dates").is_none(), "{new}");
+    assert_eq!(read(&new).unwrap(), d);
+    for (format, name) in [
+        (DateFormat::DayMonthYearSlash, "day_month_year_slash"),
+        (DateFormat::MonthDayYearSlash, "month_day_year_slash"),
+        (DateFormat::DayMonthYearDot, "day_month_year_dot"),
+        (DateFormat::Computer, "computer"),
+    ] {
+        let mut chosen = d.clone();
+        chosen.dates = format;
+        let saved = file(&chosen);
+        assert_eq!(saved["dates"], name);
+        assert_eq!(read(&saved).unwrap(), chosen);
+    }
+    assert_ne!(refused(&d, |v| v["dates"] = json!("year_week")), "read");
+
+    let mut older = new;
+    let before: Vec<String> = DRAWING.pending_names().into_iter().filter(|name| name != "drawing-dates").collect();
+    assert_eq!(before.len() + 1, DRAWING.pending_names().len(), "the change is pending");
+    older["format_pending"] = json!(before);
+    let opened = read(&older).unwrap();
+    let mut expected = d.clone();
+    expected.dates = DateFormat::Computer;
+    assert_eq!(opened, expected, "its dates' format alone, each row's date as it was");
+    assert_eq!(read(&file(&opened)).unwrap(), opened, "and keeps it");
+    older["dates"] = json!("day_month_year_dot");
+    assert_eq!(read(&older).unwrap().dates, DateFormat::DayMonthYearDot);
+
+    let first = json!({
+        "format": DRAWING.format_string(1), "id": "0000000000002", "name": "Old", "sources": [], "language": "en",
+        "sheets": [{"id": "0000000000001", "name": "S", "sheet": {"size": {"standard": "a4"}}}]
+    });
+    assert_eq!(read(&first).unwrap().dates, DateFormat::Computer);
 }

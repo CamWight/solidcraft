@@ -198,10 +198,30 @@ pub fn navigation_separator_source(ui: &mut Ui, id: &str, label: &str, dragging:
     (response, add)
 }
 
+/// A draggable tile with an add button: `icon` before its label (none: a rule), as the Navigation bar's
+/// slots have it.
 pub fn navigation_tile(ui: &mut Ui, id: &str, label: &str, icon: &str, dragging: bool) -> (Response, Response) {
+    tile(ui, id, label, "", dragging, &|painter, rect, ink| {
+        if icon.is_empty() {
+            painter.vline(rect.center().x, rect.y_range(), egui::Stroke::new(NAV_BORDER, ink));
+        } else {
+            icons::paint_ink(painter, rect, icon, ink);
+        }
+    })
+}
+
+/// [`navigation_tile`] with the dotted drag mark of a panel's header in place of an icon, and `note` after its
+/// label in dim words: something that is dragged to its place, and where it comes from.
+pub fn grip_tile(ui: &mut Ui, id: &str, label: &str, note: &str, dragging: bool) -> (Response, Response) {
+    tile(ui, id, label, note, dragging, &|painter, rect, ink| super::history::paint_grip(painter, rect.center(), ink))
+}
+
+fn tile(ui: &mut Ui, id: &str, label: &str, note: &str, dragging: bool, mark: super::SearchIcon<'_>) -> (Response, Response) {
     let t = Tokens::get();
     let text = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(NAV_TEXT), t.form_ink);
-    let width = (2.0 * NAV_BORDER + NAV_TILE_INSET + NAV_TILE_ICON + NAV_TILE_GAP + text.size().x + NAV_TILE_GAP + NAV_TILE_ADD + t.space_4)
+    let note = (!note.is_empty()).then(|| ui.painter().layout_no_wrap(note.to_owned(), FontId::proportional(t.font_small), t.form_dim));
+    let words = text.size().x + note.as_ref().map_or(0.0, |note| NAV_TILE_GAP + note.size().x);
+    let width = (2.0 * NAV_BORDER + NAV_TILE_INSET + NAV_TILE_ICON + NAV_TILE_GAP + words + NAV_TILE_GAP + NAV_TILE_ADD + t.space_4)
         .min(ui.max_rect().width().max(0.0));
     let (rect, _) = ui.allocate_exact_size(vec2(width, NAV_TILE_HEIGHT), Sense::hover());
     let response = ui.interact(rect, ui.scope_id().with((id, "tile")), Sense::click_and_drag());
@@ -223,14 +243,15 @@ pub fn navigation_tile(ui: &mut Ui, id: &str, label: &str, icon: &str, dragging:
         pos2(rect.left() + NAV_BORDER + NAV_TILE_INSET + NAV_TILE_ICON / 2.0, rect.center().y),
         vec2(NAV_TILE_ICON, NAV_TILE_ICON),
     );
-    if icon.is_empty() {
-        painter.vline(icon_rect.center().x, icon_rect.y_range(), egui::Stroke::new(NAV_BORDER, t.form_dim));
-    } else {
-        icons::paint_ink(&painter, icon_rect, icon, t.form_dim);
+    mark(&painter, icon_rect, t.form_dim);
+    let shown = painter
+        .with_clip_rect(rect.intersect(ui.clip_rect()).intersect(Rect::from_min_max(rect.min, pos2(add_rect.left() - NAV_TILE_GAP, rect.bottom()))));
+    let left = icon_rect.right() + NAV_TILE_GAP;
+    let after = left + text.size().x + NAV_TILE_GAP;
+    shown.galley(pos2(left, rect.center().y - text.size().y / 2.0), text, t.form_ink);
+    if let Some(note) = note {
+        shown.galley(pos2(after, rect.center().y - note.size().y / 2.0), note, t.form_dim);
     }
-    painter
-        .with_clip_rect(rect.intersect(ui.clip_rect()).intersect(Rect::from_min_max(rect.min, pos2(add_rect.left() - NAV_TILE_GAP, rect.bottom()))))
-        .galley(pos2(icon_rect.right() + NAV_TILE_GAP, rect.center().y - text.size().y / 2.0), text, t.form_ink);
     if add.hovered() {
         painter.rect_filled(add_rect, t.control_radius.saturating_sub(NAV_BORDER as u8), t.nav_hover);
     }

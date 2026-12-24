@@ -354,7 +354,8 @@ rules. Its compass is 110 pt; the 48 pt Shots strip clears the docks by 8 pt.
   read-only or a password, or the clipboard holds no text (always in the web app,
   where Ctrl+V pastes). A kit helper calls it right after adding its `TextEdit`;
   the edit marks the response changed and gives the focus back, so owners that
-  commit on lost focus keep the field. Filters inside menus and drop-downs have no
+  commit on lost focus keep the field. A host's own `TextEdit`, where the kit has no
+  field for it (a drawing's styled text), calls it as `text_field_menu`. Filters inside menus and drop-downs have no
   menu of their own. Rows publish `menu:text_cut`, `menu:text_copy`,
   `menu:text_paste` and `menu:text_select_all`.
 - Scenario handles and accessible labels are API. Consolidated options preserve
@@ -449,6 +450,7 @@ table. Panel/Window/Confirm compositions also have dedicated geometry and intera
 | `expandable_cell_editor` | A single-line table cell with a trailing mini-button inside its frame opening a wrapped overlay at least 30 monospace characters wide and five rows tall; Enter or leaving the field finishes editing, and pasted line breaks become spaces | field tokens, `form_close_size`, popup frame |
 | `menu_filter` | The filter at the top of a long menu: search glyph, frameless editor and a rule under them, so it does not read as an entry; the caller filters and owns focus | `space_8/16`, `font_label`, `form_dim/ink`, `dialog_rule` |
 | `text_area` | Bounded multiline JSON/data editor | field tokens |
+| `token_text_area`, `TokenText` | A template editor (a dimension's text): the caller's `{name}` tokens are drawn as chips and kept whole on every edit (a deletion touching one takes it all, text put inside one goes after it, no caret rests inside one); `{{` and `}}` stay literal braces; the text never passes the caller's byte cap | field tokens, `form_ink`, `accent_soft`, `selected_ink` |
 | `dropdown`, `dropdown_menu`, `compact_dropdown_menu` | Indexed choices or caller-supplied menu controls | `control_height`, `text_dim`, form tokens |
 | `searchable_dropdown`, `SearchOption` | Case-insensitive partial-name choices in a focused search box; Up/Down highlight and scroll to a result, Enter picks it (the current choice when unfiltered, else the first match before an arrow is used), Esc closes only the popup; optional custom-value action and pending message | dropdown tokens |
 | `swatch_picker`, `SwatchPicker` | Cached raster tiles beside option titles; complete artwork opens a searchable grid. Filtering preserves option indices, and artwork keeps its colours and aspect ratio. | `control_height`, `control_fill/border/radius`, `selected_bg/ink`, `hover`, `font_small`, spacing |
@@ -482,7 +484,7 @@ table. Panel/Window/Confirm compositions also have dedicated geometry and intera
 | `ReorderPayload<T>`, `insertion_marker`, `drop_index` | Typed drag origin, insertion chrome and horizontal gap selection shared by the ribbon and navigation editor | `accent` |
 | `navigation_button_editable`, `navigation_edit_outline` | The live navigation button with drag interaction, selection outline and dashed hidden-slot chrome | Navigation control tokens, `border/accent` |
 | navigation menus: `Item`, `Menu`, `navigation_tooltip` | The same shared menu rows, state and popup hosts as other menus; the delayed shortcut tooltip remains a separate tooltip | `dialog_body/border/rule`, `form_ink/dim/primary`, `selected_bg`, `nav_hover/tip/tip_ink/tip_key_border` |
-| navigation_settings: `navigation_stage`, `navigation_tile`, `navigation_drag_ghost` | Custom preview stage, draggable slot tiles and drag feedback. Ordinary preferences reuse `settings_section`, `settings_form`, `row`, default `segmented`, `checkbox`, `button`, `divider` and text hints | `dialog_border`, `control_border`, `form_ink/dim`, `nav_field/hover/viewport` |
+| navigation_settings: `navigation_stage`, `navigation_tile`, `grip_tile`, `navigation_drag_ghost` | Custom preview stage, draggable slot tiles and drag feedback; `grip_tile` has the dotted drag mark in place of an icon and dim words after its label (the Title Block window's cells to add). Ordinary preferences reuse `settings_section`, `settings_form`, `row`, default `segmented`, `checkbox`, `button`, `divider` and text hints | `dialog_border`, `control_border`, `form_ink/dim`, `nav_field/hover/viewport` |
 | `settings_card` | Full-width settings detail group; uses Container chrome and preserves its width with empty or changing content | `dialog_footer`, `border`, `radius_md`, `space_12/10` |
 | `settings_plugin_card`, `checkbox_at` | Installed plugin card with 36 pt content, 12 pt padding, 36 pt tile, 13 pt semibold title, 11 pt version, 12 pt description and 2 pt text gap. The unframed 24 pt folder action and 16 pt checkbox are centred; actions wrap on narrow cards. | `control_fill`, `dialog_border`, `radius_lg`, `space_12/16/24` |
 | `mirrored_icon_button_at` | Directional counterpart of an existing icon master, sharing icon-button presentation and accessible label | Shared icon-button tokens |

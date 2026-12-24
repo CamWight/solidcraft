@@ -2864,6 +2864,11 @@ impl Document {
         }
         next.param_comments =
             std::mem::take(&mut next.param_comments).into_iter().map(|(key, comment)| (lookup(&key).map_or(key, str::to_owned), comment)).collect();
+        // The parameter fields of the drawings it holds, as its formulas (a drawing in a file of its
+        // own can't follow: its field then reads unknown).
+        for drawing in next.drawings.iter_mut().filter(|d| d.reads_parameter(old)) {
+            n += std::sync::Arc::make_mut(drawing).rename_parameter_fields(old, new);
+        }
         Ok(n)
     }
 

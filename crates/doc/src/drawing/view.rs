@@ -37,12 +37,14 @@
 //! is made from one yet; at most [`MAX_VIEWS`] views, listed by id ([`Drawing::add_views`]).
 
 use cad_geom::det::DetMath;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use cad_values::{Plane, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use solidcraft_geom::cell::{Projection, check_label};
+use solidcraft_geom::PlaneGeom;
+use solidcraft_geom::cell::{PaperText, Projection, check_label};
 use solidcraft_geom::drawing_break::{Band, BreakMap, MAX_BREAKS};
 use solidcraft_geom::drawing_detail::Boundary;
 use solidcraft_geom::drawing_sheet::view_letter;
@@ -51,7 +53,7 @@ use solidcraft_geom::paper::MAX_SIDE_MM;
 use solidcraft_geom::paper::line::LineGroup;
 use solidcraft_render::VisualStyle;
 
-use super::cutting_line::CuttingLine;
+use super::cutting_line::{CuttingLine, PARALLEL};
 use super::dimension::{DimensionKind, ModelEdge, check_edge};
 use super::fold::{Axonometry, auxiliary_basis, looking_basis, pictorial_basis};
 use super::{Drawing, add_by_id, in_id_order, require};
@@ -173,6 +175,10 @@ pub struct AutoMarks {
     /// Persistent source edges excluded from this view. Lost references remain here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<ModelEdge>,
+    /// The kinds and sizes of marks it draws, its own; none: its parent's, then the drawing's
+    /// ([`Drawing::auto_kinds`]). Saved only when set, so a view without saves as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<super::auto_marks::AutoKinds>,
 }
 
 /// The most bytes a view's name has, as a sheet's name has.
@@ -180,13 +186,15 @@ pub const MAX_VIEW_NAME_BYTES: usize = super::MAX_NAME_BYTES;
 
 /// The most letters a view's letter has: `ZZZ` is the last one given.
 pub const MAX_LETTERS: usize = 3;
-/// What a new label prints before its letter: English capitals, as a new parts list's headings are,
-/// typed over after.
-pub const VIEW_WORDS: &str = "VIEW";
-/// What a detail view's label prints before its letter when made.
-pub const DETAIL_WORDS: &str = "DETAIL";
-/// What a new label prints before its scale.
-pub const SCALE_WORDS: &str = "SCALE";
+/// The built-in message a new label prints before its letter (`VIEW` in English), in its drawing's
+/// language as a new parts list's headings are, until typed over.
+pub const VIEW_WORDS: &str = "drawing.paper.view_label.view";
+/// What a label made before its words were a message saved in their place.
+const SAVED_VIEW_WORDS: &str = "VIEW";
+/// The built-in message a detail view's label prints before its letter when made (`DETAIL`).
+pub const DETAIL_WORDS: &str = "drawing.paper.view_label.detail";
+/// The built-in message a new label prints before its scale (`SCALE`).
+pub const SCALE_WORDS: &str = "drawing.paper.view_label.scale";
 
 /// A view's label (#13044): its letter, which a section line, a detail's circle or a note names the
 /// view by, and what it prints. Made when the view is given its letter, then typed over; drawn while
@@ -197,14 +205,18 @@ pub struct ViewLabel {
     /// One to [`MAX_LETTERS`] capitals A to Z.
     pub letter: String,
     /// What it prints before its letter, [`VIEW_WORDS`] when made; empty: the letter alone.
-    pub words: String,
+    pub words: PaperText,
     /// What it prints before its scale, [`SCALE_WORDS`] when made.
-    pub scale_words: String,
+    pub scale_words: PaperText,
     /// A name, on a line of its own under its letter's; empty: its view's name ([`View::name`]), if any.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub show_letter: bool,
+    /// Whether a section view's cutting line is drawn on its parent, its arrows and letters with it.
+    /// Only a section view's label sets it; a label that isn't `shown` hides the line too.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub show_cutting_line: bool,
     /// Its view's scale, shown when it isn't its sheet's ([`Drawing::sheet_scale`]).
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub show_scale: bool,
@@ -218,18 +230,26 @@ pub struct ViewLabel {
 }
 
 impl ViewLabel {
-    /// A new label of `letter`, printing [`VIEW_WORDS`] and [`SCALE_WORDS`].
-    pub fn new(letter: String) -> ViewLabel {
+    /// A new label of `letter`, printing the built-in [`VIEW_WORDS`] and [`SCALE_WORDS`].
+    pub fn given(letter: String) -> ViewLabel {
         ViewLabel {
             letter,
-            words: VIEW_WORDS.into(),
-            scale_words: SCALE_WORDS.into(),
+            words: PaperText::built_in(VIEW_WORDS),
+            scale_words: PaperText::built_in(SCALE_WORDS),
             name: String::new(),
             show_letter: true,
+            show_cutting_line: true,
             show_scale: true,
             shown: true,
             offset: None,
         }
+    }
+
+    /// A label of `letter` printing `VIEW` and `SCALE` as typed text, as labels were made before
+    /// their words were built-in messages (#19884): what the drawing format's v2 step gives an older
+    /// drawing's views, whose words it saved in English. That step's output never changes.
+    pub fn new(letter: String) -> ViewLabel {
+        ViewLabel { words: PaperText::typed(SAVED_VIEW_WORDS), scale_words: PaperText::typed("SCALE"), ..ViewLabel::given(letter) }
     }
 }
 
@@ -354,6 +374,26 @@ pub enum ViewKind {
 }
 
 impl ViewKind {
+    /// Keeps what it saves on its parent's plane on the same part of the model, once the parent, seen on
+    /// `was`, is seen on `now`: a detail's region, a section's cutting line, the side an auxiliary view is
+    /// on. Nothing for a kind that saves none.
+    fn carry(&mut self, was: &Plane, now: &Plane) {
+        match self {
+            ViewKind::Detail { boundary, .. } => *boundary = boundary.carried(was, now),
+            ViewKind::Section { line, .. } => {
+                if let Ok(carried) = line.carried(was, now) {
+                    *line = carried;
+                }
+            }
+            ViewKind::Auxiliary { toward, .. } | ViewKind::Looking { toward, .. } => {
+                let side = now.dir_to_local(was.dir_to_world(Vec2::from(*toward)));
+                // Rounding can take a unit's part just past 1, which the view's rule refuses.
+                *toward = [side.x.clamp(-1.0, 1.0), side.y.clamp(-1.0, 1.0)];
+            }
+            ViewKind::Base { .. } | ViewKind::Projected { .. } | ViewKind::Pictorial { .. } | ViewKind::Flat { .. } => {}
+        }
+    }
+
     /// Its name in replies: `base`, `projected`, `section`, `pictorial`, `auxiliary` or `flat`.
     pub fn name(&self) -> &'static str {
         match self {
@@ -694,6 +734,20 @@ impl DetailBoundary {
         }
     }
 
+    /// The region round the same model point once the view it is drawn on, seen on `was`, is seen on
+    /// `now`: its centre goes with the model and its size stays.
+    fn carried(self, was: &Plane, now: &Plane) -> DetailBoundary {
+        let to = |x: f64, y: f64| now.to_local(was.to_world(Vec2::new(x, y)));
+        match self {
+            DetailBoundary::Circle { centre: [x, y], radius } => DetailBoundary::Circle { centre: to(x, y).into(), radius },
+            DetailBoundary::Rectangle { min, max } => {
+                let centre = to((min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5);
+                let half = Vec2::new(max[0] - min[0], max[1] - min[1]) * 0.5;
+                DetailBoundary::Rectangle { min: (centre - half).into(), max: (centre + half).into() }
+            }
+        }
+    }
+
     /// The region as geometry, refused when it isn't one ([`Boundary`]'s rules).
     pub fn geometry(&self) -> Result<Boundary> {
         let made = match *self {
@@ -740,16 +794,19 @@ impl View {
         self.rotation != 0.0 && !matches!(self.kind, ViewKind::Flat { .. })
     }
 
-    /// What its label calls it: its words and letter (`VIEW B`). A section is named by its cutting
-    /// line, so its letter reads twice about a dash (`B-B`, #26386): the words a made label carries
-    /// are not its name and read as none, and words of its own read before it. None without a label.
-    /// The sheet label and every list that names the view read this, so they agree (#28975).
-    pub fn called(&self) -> Option<String> {
+    /// What its label calls it: its words and letter (`VIEW B`), its words as `words(text)` prints
+    /// them (built-in ones in the drawing's language). A section is named by its cutting line, so its
+    /// letter reads twice about a dash (`B-B`, #26386): the words a made label carries are not its name
+    /// and read as none, and words of its own read before it. None without a label. The sheet label and
+    /// every list that names the view read this, so they agree (#28975).
+    pub fn called(&self, words: &dyn Fn(&PaperText) -> Cow<'_, str>) -> Option<String> {
         let label = self.label.as_ref()?;
         let section = matches!(self.kind, ViewKind::Section { .. });
-        let words = if section && label.words == VIEW_WORDS { "" } else { label.words.as_str() };
+        // The words every made label has: the message now, the string itself in a drawing saved before.
+        let made = label.words.message() == Some(VIEW_WORDS) || label.words.typed_text() == Some(SAVED_VIEW_WORDS);
+        let printed = if section && made { Cow::Borrowed("") } else { words(&label.words) };
         let named = if section { format!("{}-{}", label.letter, label.letter) } else { label.letter.clone() };
-        Some(if words.is_empty() { named } else { format!("{words} {named}") })
+        Some(if printed.is_empty() { named } else { format!("{printed} {named}") })
     }
 }
 
@@ -891,6 +948,37 @@ impl Drawing {
         all
     }
 
+    /// Makes `change`, an edit of view `id`, and keeps each view made from it, directly or through other
+    /// views, on the same part of the model when the edit turns the view it is made from round
+    /// ([`PlaneGeom::shown_turned_round`]): a section flipped to look the other way (#32740), a front view
+    /// made the back view. A detail's region, a section's cutting line and an auxiliary view's side are
+    /// saved on that view's plane, so left as they were they would show another part ([`ViewKind::carry`]).
+    ///
+    /// # Errors
+    ///
+    /// Only `change`'s own.
+    pub fn keeping_children<T, E>(&mut self, id: u64, change: impl FnOnce(&mut Drawing) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
+        let plane = |d: &Drawing, child: u64| match d.view(child)?.kind {
+            ViewKind::Detail { parent, .. }
+            | ViewKind::Section { parent, .. }
+            | ViewKind::Auxiliary { parent, .. }
+            | ViewKind::Looking { parent, .. } => Some(d.resolve_view(parent).ok()?.basis),
+            _ => None,
+        };
+        let mut below: Vec<u64> = self.with_projected(&BTreeSet::from([id])).into_iter().collect();
+        // Each before those made from it, whose plane follows from where it was carried.
+        below.sort_by_key(|view| self.chain_of(*view).map_or(0, |chain| chain.len()));
+        let before: Vec<(u64, Plane)> = below.into_iter().filter_map(|view| Some((view, plane(self, view)?))).collect();
+        let made = change(self)?;
+        for (child, was) in before {
+            let Some(now) = plane(self, child).filter(|now| was.shown_turned_round(now, PARALLEL)) else { continue };
+            if let Some(view) = self.view_index(child).and_then(|at| self.views.get_mut(at)).map(Arc::make_mut) {
+                view.kind.carry(&was, &now);
+            }
+        }
+        Ok(made)
+    }
+
     /// Where view `id` is in [`Drawing::views`].
     pub fn view_index(&self, id: u64) -> Option<usize> {
         self.views.binary_search_by_key(&id, |v| v.id).ok()
@@ -925,6 +1013,7 @@ impl Drawing {
                 check_edge(edge)?;
                 require(seen.insert((&edge.body, edge.origin_feature, &edge.path, &edge.name)), || "a centre mark exclusion is listed twice".into())?;
             }
+            rule.kinds.as_ref().map_or(Ok(()), super::auto_marks::AutoKinds::check)?;
         }
         let place = match view.place {
             ViewPlace::At([x, y]) => is_paper_coordinate(x) && is_paper_coordinate(y),
@@ -945,9 +1034,8 @@ impl Drawing {
         if let Some(label) = &view.label {
             let letter = (1..=MAX_LETTERS).contains(&label.letter.len()) && label.letter.bytes().all(|b| b.is_ascii_uppercase());
             require(letter, || "its letter is one to three capital letters A to Z".into())?;
-            for text in [&label.words, &label.scale_words, &label.name] {
-                check_label(text).map_err(|e| DocError::Invalid(e.to_string()))?;
-            }
+            let checked = [label.words.check(), label.scale_words.check(), check_label(&label.name)];
+            checked.into_iter().collect::<std::result::Result<(), _>>().map_err(|e| DocError::Invalid(e.to_string()))?;
             let offset = label.offset.is_none_or(|[x, y]| is_paper_coordinate(x) && is_paper_coordinate(y));
             require(offset, || format!("its label's offset is at most {MAX_SIDE_MM} mm from the view's centre"))?;
         }
@@ -1309,38 +1397,46 @@ impl Drawing {
         let Some(view) = self.view_index(id).and_then(|at| self.views.get_mut(at)).map(Arc::make_mut) else { return Ok(()) };
         match &mut view.label {
             Some(label) => label.letter = letter,
-            None => view.label = Some(ViewLabel::new(letter)),
+            None => view.label = Some(ViewLabel::given(letter)),
         }
         self.view_letters = given;
         Ok(())
     }
 
-    /// Names detail view `id`'s label [`DETAIL_WORDS`] in place of [`VIEW_WORDS`], as ISO 128-30
-    /// names a detail (`DETAIL A`); a label with words of its own keeps them.
+    /// Names detail view `id`'s label the built-in [`DETAIL_WORDS`] in place of the built-in
+    /// [`VIEW_WORDS`], as ISO 128-30 names a detail (`DETAIL A`); a label with words of its own,
+    /// typed, keeps them.
     pub fn name_detail(&mut self, id: u64) {
         let Some(view) = self.view_index(id).and_then(|at| self.views.get_mut(at)) else { return };
         if !matches!(view.kind, ViewKind::Detail { .. }) {
             return;
         }
-        if let Some(label) = Arc::make_mut(view).label.as_mut().filter(|label| label.words == VIEW_WORDS) {
-            label.words = DETAIL_WORDS.into();
+        if let Some(label) = Arc::make_mut(view).label.as_mut().filter(|label| label.words.message() == Some(VIEW_WORDS)) {
+            label.words = PaperText::built_in(DETAIL_WORDS);
         }
     }
 
     /// What view `id`'s label reads, a line for each part shown: its words and letter (`VIEW B`) and
     /// its turn when it gives it ([`View::shows_turn`]; `VIEW B 30°`, to two decimals at most), its name (else the view's), then its scale
     /// when that isn't its sheet's ([`Drawing::sheet_scale`]), written as the sheet's scale field writes
-    /// it (`SCALE 2:1`). A section is named by its cutting line, so its letter reads twice about a
-    /// dash (`B-B`, #26386): the words a made label carries are not its name and print as none, and
-    /// words of its own print before it. None when it draws no label: it has none, doesn't need one,
-    /// is hidden, or shows no part.
-    pub fn label_text(&self, id: u64) -> Option<String> {
+    /// it (`SCALE 2:1`). `words(text)` is what its words print: built-in ones in the drawing's
+    /// language. A section is named by its cutting line, so its letter reads twice about a dash
+    /// (`B-B`, #26386): the words a made label carries are not its name and print as none, and words
+    /// of its own print before it. None when it draws no label: it has none, doesn't need one, is
+    /// hidden, or shows no part.
+    pub fn label_text(&self, id: u64, words: &dyn Fn(&PaperText) -> Cow<'_, str>) -> Option<String> {
         let view = self.view(id).filter(|view| view.needs_letter())?;
         let label = view.label.as_ref().filter(|label| label.shown)?;
-        let after = |words: &str, what: String| if words.is_empty() { what } else { format!("{words} {what}") };
+        let after = |text: &PaperText, what: String| {
+            let printed = words(text);
+            if printed.is_empty() { what } else { format!("{printed} {what}") }
+        };
         let scale = self.resolve_view(id).ok().map(|resolved| resolved.scale.value).filter(|scale| self.sheet_scale(view.sheet) != Some(*scale));
+        // Its numbers with the drawing's decimal mark, its profile's.
+        let marker = self.decimal_marker();
         let turn = view.shows_turn().then(|| format!("{}°", format!("{:.2}", view.rotation).trim_end_matches('0').trim_end_matches('.')));
-        let letter = label.show_letter.then(|| view.called()).flatten();
+        let turn = turn.map(|turn| marker.written(&turn).into_owned());
+        let letter = label.show_letter.then(|| view.called(words)).flatten();
         let lines: Vec<String> = [
             match (letter, turn) {
                 (Some(letter), Some(turn)) => Some(format!("{letter} {turn}")),
@@ -1348,7 +1444,7 @@ impl Drawing {
             },
             // The label's own name line, else the view's name (#24734).
             [&label.name, &view.name].into_iter().find(|name| !name.is_empty()).cloned(),
-            scale.filter(|_| label.show_scale).map(|scale| after(&label.scale_words, scale.to_string())),
+            scale.filter(|_| label.show_scale).map(|scale| after(&label.scale_words, marker.written(&scale.to_string()).into_owned())),
         ]
         .into_iter()
         .flatten()

@@ -242,6 +242,12 @@ fn tolerances(made: &Value) -> Value {
     cells.iter().find(|cell| cell["name"] == "general_tolerances").unwrap()["text"].clone()
 }
 
+/// A built-in template's note as these drawings print it: in English, the language of the engine's
+/// test catalogs for every language here but French (`paper_words::install_test_catalogs`).
+fn printed(note: &str) -> Value {
+    json!(crate::paper_words::english(note).unwrap())
+}
+
 /// A drawing starts from the template named, else its kind's: a part's on ISO A3 with the part
 /// note over its general tolerances, an assembly's on ISO A2 with the assembly note, which
 /// `drawing.template.list` marks for the design. It keeps the template's projection unless given
@@ -261,16 +267,16 @@ fn a_drawing_starts_from_a_template() {
     assert_eq!(marked, [json!({"name": "iso-a3-part", "title": "ISO A3", "assembly": false, "default": true})]);
     let made = run(&mut s, "drawing.create", json!({}));
     assert_eq!((&made["sheets"][0]["size_mm"], &made["projection"]), (&json!([420.0, 297.0]), &json!("third")));
-    assert_eq!(tolerances(&made), json!(template::PART_NOTE));
+    assert_eq!(tolerances(&made), printed(template::PART_NOTE));
     run(&mut s, "drawing.close", json!({}));
     let made = run(&mut s, "drawing.create", json!({"template": "iso-a4-assembly", "projection": "first", "language": "de"}));
     let sheet = &made["sheets"][0];
     assert_eq!((&sheet["size_mm"], &sheet["orientation"]), (&json!([297.0, 210.0]), &json!("landscape")), "the one named wins");
-    assert_eq!((&made["projection"], &made["language"], tolerances(&made)), (&json!("first"), &json!("de"), json!(template::ASSEMBLY_NOTE)));
+    assert_eq!((&made["projection"], &made["language"], tolerances(&made)), (&json!("first"), &json!("de"), printed(template::ASSEMBLY_NOTE)));
     assert_eq!(open_one(&s).sheets[0].title_block, Some(solidcraft_geom::title_block::default_block()), "the built-in block");
     run(&mut s, "drawing.close", json!({}));
     let made = run(&mut s, "drawing.create", json!({"template": "iso-a1"}));
-    assert_eq!((&made["sheets"][0]["size_mm"], tolerances(&made)), (&json!([841.0, 594.0]), json!(template::PART_NOTE)), "an older name");
+    assert_eq!((&made["sheets"][0]["size_mm"], tolerances(&made)), (&json!([841.0, 594.0]), printed(template::PART_NOTE)), "an older name");
     let (undo, before) = (s.undo.len(), s.doc.drawings.clone());
     for old in ["iso-b2", "iso-a3-parts", "iso-a5-part"] {
         assert!(refused(&mut s, "drawing.create", json!({"template": old})).contains(&format!("no template `{old}`")), "{old}");
@@ -290,7 +296,7 @@ fn a_drawing_starts_from_a_template() {
     assert_eq!(default(&mut s).1.iter().map(|t| t["name"].clone()).collect::<Vec<_>>(), [json!("iso-a2-assembly")]);
     let made = run(&mut s, "drawing.create", json!({}));
     assert_eq!((&made["sheets"][0]["size_mm"], &made["projection"]), (&json!([594.0, 420.0]), &json!("third")));
-    assert_eq!(tolerances(&made), json!(template::ASSEMBLY_NOTE));
+    assert_eq!(tolerances(&made), printed(template::ASSEMBLY_NOTE));
 }
 
 /// A one-part STEP draws as a part (#19753), rounded or not; two parts, or one beside a body, as an assembly.
@@ -304,8 +310,8 @@ fn an_opened_step_part_draws_from_the_part_template() {
         run(s, "drawing.close", json!({}));
         (made["sheets"][0]["size_mm"].clone(), tolerances(&made))
     };
-    let part = (json!([420.0, 297.0]), json!(template::PART_NOTE));
-    let assembly = (json!([594.0, 420.0]), json!(template::ASSEMBLY_NOTE));
+    let part = (json!([420.0, 297.0]), printed(template::PART_NOTE));
+    let assembly = (json!([594.0, 420.0]), printed(template::ASSEMBLY_NOTE));
 
     let mut s = Session::default();
     run(&mut s, "doc.open", json!({"path": step}));
@@ -633,7 +639,7 @@ fn a_drawing_of_the_design_is_kept_in_it_and_opened() {
     assert!(d.sheets[0].border.is_some(), "the ISO border");
     let built_in = template::built_in(template::default_for(false)).unwrap().unwrap();
     assert_eq!(d.sheets[0].title_block, built_in.sheets[0].title_block, "the built-in block");
-    assert_eq!(sheet["title_block"]["size_mm"], json!([180.0, 61.0]));
+    assert_eq!(sheet["title_block"]["size_mm"], json!([170.0, 45.0]));
     assert_eq!((s.doc.drawings.len(), s.open_drawing), (1, Some(d.id)));
     assert_eq!((s.undo.len(), s.undo.last().map(|u| u.part)), (undo + 1, Some(None)), "a step of the model");
     assert_eq!((s.evaluations, &s.doc.features), (evaluations, &features), "nothing evaluated, the model as it was");
@@ -648,8 +654,7 @@ fn a_drawing_of_the_design_is_kept_in_it_and_opened() {
 }
 
 /// A new drawing's first sheet documents the design it draws (#19009), so its title block shows the
-/// design's name, material and mass, and the design's name as its number until the drawing has one,
-/// also with standard views, a sheet named or no title block,
+/// design's name, material and mass, and no reference until the design is saved, also with standard views, a sheet named or no title block,
 /// and after a template is applied. A template saved from it still documents nothing.
 #[test]
 fn a_new_drawings_title_block_shows_the_design() {
@@ -663,7 +668,7 @@ fn a_new_drawings_title_block_shows_the_design() {
     let made = run(&mut s, "drawing.create", json!({}));
     assert_eq!(made["sheets"][0]["documents"], own(&s));
     assert_eq!(cell(&made, "title"), json!(s.doc.name));
-    assert_eq!(cell(&made, "identification_number"), json!(s.doc.name), "the design's name until the drawing has a number");
+    assert_eq!(cell(&made, "reference"), json!(""), "in no file yet");
     assert_eq!(cell(&made, "material"), json!("Steel"));
     let mass = cell(&made, "mass");
     assert!(mass.as_str().is_some_and(|mass| mass.ends_with(" kg") && mass != "0.00 kg"), "{mass}");
@@ -1306,6 +1311,30 @@ fn a_refused_change_leaves_the_drawing_as_it_was() {
     assert_eq!(s.open_drawing, open);
 }
 
+/// A drawing's language follows one rule, the drawing's own (#19884): `drawing.create` refuses a
+/// tag for the reason `drawing.set` refuses it, at each edge of that rule, with nothing changed,
+/// and takes every tag `drawing.set` takes. Left out, it is the template's, English for the
+/// built-ins, so a script that names none makes an English drawing, whatever app it runs beside.
+#[test]
+fn drawing_create_takes_a_language_as_drawing_set_does() {
+    let why = |e: &str| e.find("the language").map(|at| e[at..].to_string());
+    let mut s = design();
+    assert_eq!(run(&mut s, "drawing.create", json!({}))["language"], "en");
+    let longest = "en-aaaaaaaa-aaaaaaaa-aaaaaaaa-bbbbb";
+    let too_long = format!("{longest}b");
+    for bad in ["", "e", "en_GB", "x-private", "en-", "1a", "en-toolongsub", too_long.as_str()] {
+        let (before, steps) = (s.doc.clone(), s.undo.len());
+        let set = refused(&mut s, "drawing.set", json!({"language": bad}));
+        let created = refused(&mut s, "drawing.create", json!({"language": bad}));
+        assert!(why(&created).is_some() && why(&created) == why(&set), "{bad:?}: {created} / {set}");
+        assert!(Arc::ptr_eq(&s.doc, &before) && s.undo.len() == steps, "{bad:?}: nothing changed");
+    }
+    for good in ["fr", "zh-TW", "zh-Hans-CN", longest] {
+        assert_eq!(run(&mut s, "drawing.set", json!({"language": good}))["language"], good);
+        assert_eq!(run(&mut s, "drawing.create", json!({"language": good}))["language"], good);
+    }
+}
+
 /// A checkpoint brings back the design's drawings, the one open and the undo history. Going back
 /// over a change of the model and of a drawing evaluates the model: it is no drawing-only change.
 #[test]
@@ -1679,6 +1708,160 @@ fn inspect_lists_everything_on_each_sheet() {
     assert_eq!(lists(&reply["sheets"][0]), [json!([]), json!([]), json!([image]), json!([])], "{reply}");
     assert_eq!(reply["sheets"][0]["views"][0]["notes"], json!([]));
     assert_eq!(lists(&reply["sheets"][1]), one(&there), "the other sheet's are kept");
+}
+
+/// One record of each kind a sheet shows, each made by its own command (the balloon written in, as
+/// inspect's test does, so it needs no part): three views of a 100 x 10 x 100 mm plate with three holes
+/// on a 30 mm pitch circle, and on the front view or the sheet one record of each other kind. The
+/// session and each record by its kind; the view's is the top view, which nothing is projected from.
+fn one_of_each_kind() -> (Session, Vec<(drawing::RecordKind, u64)>) {
+    use drawing::RecordKind;
+    use solidcraft_doc::drawing::balloon::Balloon;
+    use solidcraft_doc::drawing::dimension::ModelEdge;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 10, "height": 100, "body_name": "Plate"}));
+    let holes = [[80.0, 50.0], [50.0, 80.0], [20.0, 50.0]];
+    for (i, [x, z]) in holes.iter().enumerate() {
+        let name = format!("Hole {}", i + 1);
+        let hole = json!({"radius": 4, "height": 12, "base": [x, -1, z], "axis": "Y", "operation": "cut", "targets": ["Plate"], "name": name});
+        run(&mut s, "solid.cylinder", hole);
+    }
+    let rims: Vec<usize> = {
+        let state = s.model.state();
+        let mesh = state.body("Plate").unwrap().mesh();
+        let rim = |[x, z]: &[f64; 2]| {
+            let centre = cad_values::Vec3::new(*x, 0.0, *z);
+            mesh.edges.iter().position(|line| line.iter().all(|p| (p.dist(centre) - 4.0).abs() < 1e-6)).unwrap()
+        };
+        holes.iter().map(rim).collect()
+    };
+    let (mut s, [front, _, top]) = crate::cmd::drawing_view::tests::three_views_of(s);
+    let mut d = (**s.drawing("test").unwrap()).clone();
+    let balloon = d.allocate_id(&mut ids::IdSource::seeded(32740)).unwrap();
+    let edge = ModelEdge { body: "Plate".into(), origin_feature: s.doc.features[0].id, name: "edge".into(), path: vec![1] };
+    d.balloons.add([Arc::new(Balloon { id: balloon, view: front, edge, at: [20.0, 20.0], parts_list: None, along: None, tip: None })]);
+    d.validate().unwrap();
+    s.doc_mut().put_drawing(Arc::new(d));
+
+    let (view, sheet) = (ids::encode(front), ids::encode(s.drawing("test").unwrap().sheets[0].id));
+    let hole = |at: usize| json!({"body": "Plate", "index": rims[at]});
+    let folder = Folder::new("drawing-record-kinds");
+    let picture = folder.path("logo.png");
+    std::fs::write(&picture, crate::drawing_pictures::tests::png(4, 2)).unwrap();
+    let row = run(&mut s, "drawing.revision.add", json!({"set": {}}))["row"].clone();
+    let stroke = json!([{"stroke": {"path": [{"type": "line", "a": [0, 0], "b": [8, 0]}], "line": "visible"}}]);
+    let symbol = run(&mut s, "drawing.symbol.define", json!({"name": "Mark", "pieces": stroke}))["symbol"].clone();
+    let frame = json!({"view": view, "controls": {"edge": [50, 0, 100]}, "at": [40, 40], "characteristic": "flatness", "tolerance_mm": 0.05});
+    let datum = json!({"view": view, "controls": {"edge": [50, 0, 100]}, "at": [0, 30]});
+    let line = json!({"view": view, "a": [0, 0, 0], "b": [100, 0, 0], "overshoot_mm": 2.0});
+    let circle = json!({"view": view, "holes": [hole(0), hole(1), hole(2)], "overshoot_mm": 2.0});
+    let id = |v: &Value| ids::decode(v.as_str().unwrap()).unwrap();
+    // The record `command` made, under `key` in its reply.
+    let mut made = |command: &str, params: Value, key: &str| id(&run(&mut s, command, params)[key]);
+    let mut records = vec![
+        (RecordKind::View, top),
+        (RecordKind::Balloon, balloon),
+        (RecordKind::Dimension, made("drawing.dimension.add", json!({"view": view, "kind": {"length": {"edge": [50, 0, 100]}}}), "dimension")),
+        (RecordKind::Note, made("drawing.note.add", json!({"anchor": {"sheet": sheet}, "at": [20, 20], "content": "General"}), "note")),
+        (RecordKind::CentreMark, made("drawing.center_mark.add", json!({"view": view, "edge": hole(0), "overshoot_mm": 2.0}), "mark")),
+        (RecordKind::CentreLine, made("drawing.center_line.add", line, "line")),
+        (RecordKind::CentreCircle, made("drawing.center_circle.add", circle, "circle")),
+        (RecordKind::PlacedSymbol, made("drawing.symbol.place", json!({"symbol": symbol, "anchor": {"sheet": sheet}, "at": [20, 20]}), "placement")),
+        (RecordKind::SheetImage, made("drawing.image.add", json!({"sheet": sheet, "file": picture, "rect_mm": [10, 10, 30, 20]}), "image")),
+        (RecordKind::RevisionTag, made("drawing.revision.tag.add", json!({"row": row, "sheet": sheet, "at": [40.0, 40.0]}), "tag")),
+        (RecordKind::FeatureFrame, made("drawing.gdt.frame.add", frame, "frame")),
+        (RecordKind::DatumFeature, made("drawing.gdt.datum.add", datum, "datum")),
+        (RecordKind::Table, made("drawing.table.add", json!({"sheet": sheet, "kind": "parts_list"}), "table")),
+    ];
+    let sketch = run(&mut s, "drawing.sketch.create", json!({"owner": sheet}))["sketch"].clone();
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0": [15, 10], "p1": [55, 30]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let boundary = run(&mut s, "drawing.fill.profiles", json!({"sketch": sketch}))["fill_profiles"]["boundaries"][0].clone();
+    let paint = json!({"sketch": sketch, "boundary": boundary, "paint": {"kind": "solid"}});
+    let fill = run(&mut s, "drawing.sketch.fill", paint)["fills"][0]["fill"].clone();
+    records.extend([(RecordKind::Sketch, id(&sketch)), (RecordKind::Fill, id(&fill))]);
+    (s, records)
+}
+
+/// Each kind of record a sheet shows is named by its own kind, and is deleted and moved as it was before
+/// one list of kinds said so (#32740). `selection.delete` takes every selectable one, each into its own
+/// list, in one undo step, and refuses a sheet sketch, a fill and an id no record has in the same words.
+/// `drawing.object.move` moves each that has a place of its own and leaves a centre annotation, a sketch
+/// and a fill where they are, each saying why, in one undo step.
+#[test]
+fn delete_and_move_treat_each_kind_as_before() {
+    use drawing::RecordKind;
+    let (mut s, records) = one_of_each_kind();
+    let d = s.drawing("test").unwrap().clone();
+    for &(kind, id) in &records {
+        assert_eq!(d.record_kind(id), Some(kind), "{}", ids::encode(id));
+        assert_eq!(d.has_object(id), kind.selectable(), "{kind:?}");
+    }
+    let encoded = |id: u64| json!(ids::encode(id));
+
+    // Moved by its own place, or left where it is, saying why.
+    let stays = |kind: RecordKind| match kind {
+        RecordKind::CentreMark | RecordKind::CentreLine | RecordKind::CentreCircle => Some("it sits on what it marks: it moves with its view"),
+        RecordKind::Sketch | RecordKind::Fill => Some("a sheet sketch or fill moves by editing its sketch"),
+        RecordKind::View
+        | RecordKind::Dimension
+        | RecordKind::Balloon
+        | RecordKind::Note
+        | RecordKind::PlacedSymbol
+        | RecordKind::SheetImage
+        | RecordKind::RevisionTag
+        | RecordKind::FeatureFrame
+        | RecordKind::DatumFeature
+        | RecordKind::Table => None,
+    };
+    let placed: Vec<&(RecordKind, u64)> = records.iter().filter(|(kind, _)| *kind != RecordKind::View).collect();
+    let objects: Vec<Value> = placed.iter().map(|(_, id)| encoded(*id)).collect();
+    let moved: Vec<Value> = placed.iter().filter(|(kind, _)| stays(*kind).is_none()).map(|(_, id)| encoded(*id)).collect();
+    let not_moved: Vec<Value> =
+        placed.iter().filter_map(|(kind, id)| stays(*kind).map(|why| json!({"object": ids::encode(*id), "why": why}))).collect();
+    let steps = s.undo.len();
+    let reply = run(&mut s, "drawing.object.move", json!({"objects": objects, "by_mm": [5, 0]}));
+    assert_eq!((&reply["moved"], &reply["not_moved"]), (&json!(moved), &json!(not_moved)), "{reply}");
+    assert_eq!(s.undo.len(), steps + 1, "one undo step for them all");
+    run(&mut s, "edit.undo", json!({}));
+    let nothing = refused(&mut s, "drawing.object.move", json!({"objects": [ids::encode(d.sheets[0].id)], "by_mm": [5, 0]}));
+    assert!(nothing.contains(&format!("the drawing open has nothing {} on its sheets to move", ids::encode(d.sheets[0].id))), "{nothing}");
+
+    // Deleted, each into the reply's list for its kind, or refused.
+    let list = |kind: RecordKind| match kind {
+        RecordKind::View => "views",
+        RecordKind::Dimension => "dimensions",
+        RecordKind::Balloon => "balloons",
+        RecordKind::Note => "notes",
+        RecordKind::CentreMark => "centre_marks",
+        RecordKind::CentreLine => "centre_lines",
+        RecordKind::CentreCircle => "centre_circles",
+        RecordKind::PlacedSymbol => "placed_symbols",
+        RecordKind::SheetImage => "images",
+        RecordKind::RevisionTag => "tags",
+        RecordKind::FeatureFrame => "feature_frames",
+        RecordKind::DatumFeature => "datum_features",
+        RecordKind::Table => "tables",
+        RecordKind::Sketch => "sketches",
+        RecordKind::Fill => "fills",
+    };
+    let drawing = ids::encode(d.id);
+    let item = |id: u64| json!({"type": "drawing", "drawing": drawing, "object": ids::encode(id)});
+    let (selectable, kept): (Vec<&(RecordKind, u64)>, Vec<&(RecordKind, u64)>) = records.iter().partition(|(kind, _)| kind.selectable());
+    let items: Vec<Value> = selectable.iter().map(|(_, id)| item(*id)).collect();
+    let steps = s.undo.len();
+    let deleted = run(&mut s, "selection.delete", json!({"items": items}));
+    assert_eq!(s.undo.len(), steps + 1, "one undo step for them all");
+    for (kind, id) in &selectable {
+        assert_eq!(deleted[list(*kind)], json!([ids::encode(*id)]), "{kind:?}: {deleted}");
+    }
+    let after = s.drawing("test").unwrap().clone();
+    assert!(selectable.iter().all(|(_, id)| after.record_kind(*id).is_none()), "{deleted}");
+    assert!(kept.iter().all(|(kind, id)| after.record_kind(*id) == Some(*kind)), "the sketch and its fill stay");
+    for id in kept.iter().map(|(_, id)| *id).chain([d.sheets[0].id]) {
+        let why = refused(&mut s, "selection.delete", json!({"items": [item(id)]}));
+        assert!(why.contains(&format!("the drawing open has no selectable object {}", ids::encode(id))), "{why}");
+    }
 }
 
 /// Base views come in id order whatever order they were added in, and a view looking any other way
@@ -5811,4 +5994,35 @@ fn a_drawing_file_never_opens_a_design_on_a_refused_path() {
     let mut opened = Session::default();
     run(&mut opened, "doc.open", json!({"path": file}));
     assert_eq!(opened.path.as_deref(), Some(part.as_str()), "a design beside the drawing still opens");
+}
+
+/// A drawing shows no second unit unless told (#22084). `drawing.set` sets one, `null` takes it away,
+/// and it refuses a unit that isn't a length, too many decimals or an unknown place, with nothing
+/// changed. `drawing.inspect` reads it as it is saved.
+#[test]
+fn a_drawing_sets_a_second_unit_for_its_dimensions() {
+    use solidcraft_doc::display_units::{AlternatePlacement, AlternateUnit};
+    let mut s = design();
+    run(&mut s, "drawing.create", json!({"name": "Plate", "template": "iso-a4-part", "units": "mm"}));
+    assert_eq!(
+        (open_one(&s).alternate_unit.clone(), run(&mut s, "drawing.inspect", json!({}))["alternate_unit"].clone()),
+        (None, serde_json::Value::Null)
+    );
+    let inch = json!({"unit": "in", "decimals": 3, "place": "below"});
+    run(&mut s, "drawing.set", json!({"alternate_unit": inch}));
+    assert_eq!(open_one(&s).alternate_unit, Some(AlternateUnit { unit: "in".into(), decimals: 3, place: AlternatePlacement::Below }));
+    assert_eq!(run(&mut s, "drawing.inspect", json!({}))["alternate_unit"], inch);
+    let (steps, before) = (s.undo.len(), open_one(&s));
+    for p in [
+        json!({"alternate_unit": {"unit": "kg", "decimals": 3, "place": "below"}}),
+        json!({"alternate_unit": {"unit": "in", "decimals": 9, "place": "below"}}),
+        json!({"alternate_unit": {"unit": "in", "decimals": 3, "place": "left"}}),
+        json!({"alternate_unit": {"unit": "in", "decimals": 3}}),
+        json!({"alternate_unit": "in"}),
+    ] {
+        refused(&mut s, "drawing.set", p.clone());
+        assert!(Arc::ptr_eq(&open_one(&s), &before) && s.undo.len() == steps, "{p}: nothing changed");
+    }
+    run(&mut s, "drawing.set", json!({"alternate_unit": null}));
+    assert_eq!(open_one(&s).alternate_unit, None, "null takes it away");
 }

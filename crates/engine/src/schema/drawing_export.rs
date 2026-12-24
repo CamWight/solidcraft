@@ -262,6 +262,22 @@ pub struct ExportReport {
     /// A DXF's pictures (shaded views, images), left out: it holds only lines.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pictures_left_out: Option<usize>,
+    /// How many colours given to words a DXF wrote as the nearest its palette holds; left out when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colours_rounded: Option<usize>,
+}
+
+/// A title block cell whose text is too long for it.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct TooLongCell {
+    /// The sheet, by id.
+    pub sheet: String,
+    /// The cell, by name.
+    pub cell: String,
+    /// Its text is cut with an ellipsis, as the release that saved the drawing did; else all of it is there, in
+    /// letters under 1.8 mm.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// What `drawing.export` returns.
@@ -300,6 +316,10 @@ pub struct ExportResult {
     /// file is written all the same. In page order, then by the record each names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outside_sheet: Vec<Finding>,
+    /// The title block cells of the sheets written whose text is too long for them: the file is written all the
+    /// same. In page order, then in the block's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub too_long: Vec<TooLongCell>,
     /// Each balloon of a view on the sheet, as `drawing.scene` reports it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub balloons: Vec<SheetSceneBalloon>,

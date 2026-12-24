@@ -275,12 +275,17 @@ pub fn history_width(names: bool) -> f32 {
 pub fn panel_grip(ui: &mut egui::Ui) -> egui::Response {
     let t = Tokens::get();
     let (rect, response) = ui.allocate_exact_size(vec2(t.space_10, t.space_16 + t.space_2), egui::Sense::hover());
+    paint_grip(ui.painter(), rect.center(), t.text_dim);
+    response
+}
+
+/// The two columns of dots of [`panel_grip`] round `centre`.
+pub(crate) fn paint_grip(painter: &egui::Painter, centre: egui::Pos2, ink: egui::Color32) {
     for row in 0..3 {
         for col in 0..2 {
-            ui.painter().circle_filled(rect.left_top() + vec2(2.5 + col as f32 * 5.0, 4.0 + row as f32 * 5.0), 1.1, t.text_dim);
+            painter.circle_filled(centre + vec2(-2.5 + col as f32 * 5.0, -5.0 + row as f32 * 5.0), 1.1, ink);
         }
     }
-    response
 }
 
 #[cfg(test)]

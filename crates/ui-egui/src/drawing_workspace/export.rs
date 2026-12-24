@@ -345,31 +345,55 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         .inner
     });
     if go {
-        if let Some(selected) = form.selected.as_ref().filter(|_| batch) {
-            let (_, format, extension) = FORMATS[form.format.min(FORMATS.len() - 1)];
-            // The same line choices as one file: the rule is params and dd_line_colours, not a copy.
-            let mut one = params(&form, None);
-            add_line_colours(app, &mut one);
-            let lines = one
-                .as_object()
-                .into_iter()
-                .flatten()
-                .filter(|(key, _)| matches!(key.as_str(), "lines" | "line_colours"))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            export_selected(app, selected, format, extension, form.stamp, lines);
-            app.drawing_workspace.export_last = Some(form.clone());
-            // Keep the choice while the folder picker is open. Cancel returns to it.
+        // Text too long for its title block cell is asked about first; the panel stays as it is under the question.
+        let shown = active_sheet(app);
+        let written = |sheet: u64| match form.selected.as_ref().filter(|_| batch) {
+            Some(selected) => selected.contains(&sheet),
+            None => (FORMATS[form.format.min(FORMATS.len() - 1)].1 == "pdf" && form.all_sheets) || Some(sheet) == shown,
+        };
+        if super::too_long::asks(app, Some(&written), super::too_long::Way::Export(form.clone(), batch)) {
             app.drawing_workspace.export = Some(form);
             return false;
-        } else {
-            app.drawing_workspace.export_last = Some(form.clone());
-            export(app, form);
         }
-    } else if !cancel {
+        return write(app, form, batch);
+    }
+    if !cancel {
         app.drawing_workspace.export = Some(form);
     }
-    cancel || go
+    cancel
+}
+
+/// The export the panel was asked for, after a yes to the question about text that is too long.
+pub(super) fn go(app: &mut SolveApp, form: ExportForm, batch: bool) {
+    if write(app, form, batch) && app.drawing_workspace.options == Some(super::Tool::Export) {
+        super::close_panel(app);
+    }
+}
+
+/// Asks where to write what `form` says, and writes it: one file, or for `batch` one for each sheet it names.
+/// True when the panel closes.
+fn write(app: &mut SolveApp, form: ExportForm, batch: bool) -> bool {
+    let Some(selected) = form.selected.as_ref().filter(|_| batch) else {
+        app.drawing_workspace.export_last = Some(form.clone());
+        export(app, form);
+        return true;
+    };
+    let (_, format, extension) = FORMATS[form.format.min(FORMATS.len() - 1)];
+    // The same line choices as one file: the rule is params and dd_line_colours, not a copy.
+    let mut one = params(&form, None);
+    add_line_colours(app, &mut one);
+    let lines = one
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| matches!(key.as_str(), "lines" | "line_colours"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    export_selected(app, selected, format, extension, form.stamp, lines);
+    app.drawing_workspace.export_last = Some(form.clone());
+    // Keep the choice while the folder picker is open. Cancel returns to it.
+    app.drawing_workspace.export = Some(form);
+    false
 }
 
 #[cfg(test)]

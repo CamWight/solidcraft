@@ -84,18 +84,21 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // The text it has now, kept for when the hole is lost.
     let style = crate::drawing_hardware_callout::style(s, &record);
-    let text = hardware_callout::text(&read, &style).map_err(|e| bad(ADD, e.to_string()))?.join("\n");
+    let text = hardware_callout::text(&read, crate::drawing_hardware_callout::kind_name(&record, read.kind), &style)
+        .map_err(|e| bad(ADD, e.to_string()))?
+        .join("\n");
     let mut note = Note {
         id: 0,
         anchor,
         at: request.at,
-        content: Content(vec![Part::Text(text)]),
+        content: Content(vec![Part::Text(text)]).into(),
         cap_mm: None,
         wrap_mm: None,
         align: Some(HAlign::Left),
         branches: Vec::new(),
         hardware: Some(hole),
         format: false,
+        line_breaks: Default::default(),
     };
     if let Some(view) = note.anchor.view() {
         check_drawn(s, &record, view, note.references(), ADD)?;

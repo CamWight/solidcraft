@@ -177,6 +177,7 @@ fn place_one(s: &mut Session, staged: &mut Drawing, view: u64, measure: Measure)
         override_text: None,
         text_height: None,
         length_format: None,
+        alternate_unit: None,
         first_end: None,
         second_end: None,
         tolerance: None,
@@ -409,7 +410,7 @@ fn sketch_measure(s: &Session, ss: &SolvedSketch, c: &Constraint, basis: &Plane)
         }
         ConstraintKind::Radius { c: curve, value } | ConstraintKind::Diameter { c: curve, value } => {
             let diameter = matches!(c.kind, ConstraintKind::Diameter { .. });
-            length(DimensionKind::Radial { edge: edge(on_round(*curve)?)?, diameter }, *value)
+            length(DimensionKind::Radial { edge: edge(on_round(*curve)?)?, diameter, linear: None }, *value)
         }
         ConstraintKind::Angle { a, b, value, .. } => {
             // The lines' angle, its size as the sketch shows it, which a flip (half a turn more)
@@ -566,7 +567,7 @@ fn round_size(s: &Session, state: &ModelState, f: &Feature, label: &str, round: 
         if let Some(index) = found {
             let pick = EdgePick::Index { body: body.name.clone(), index };
             let edge = s.doc.edge_reference(&s.model, &pick, &[]).map_err(|e| (SkipReason::NotFound, e.to_string()))?;
-            let mut measure = Measure::new(DimensionKind::Radial { edge, diameter }, expected);
+            let mut measure = Measure::new(DimensionKind::Radial { edge, diameter, linear: None }, expected);
             let wall = (round != Round::Fillet)
                 .then(|| {
                     (0..topology.face_count()).find(|&i| {
