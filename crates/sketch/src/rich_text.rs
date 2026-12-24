@@ -655,7 +655,7 @@ fn reads_right_to_left(text: &str) -> bool {
 /// The stretches of `line` in one direction, from its left to its right as it reads on paper, each with
 /// whether it reads right to left: the order plain text sets them in.
 fn in_display_order(line: &str) -> Vec<(std::ops::Range<usize>, bool)> {
-    let info = unicode_bidi::BidiInfo::new(line, None);
+    let info = crate::quantities::in_order(line, None, true);
     let runs = info.paragraphs.iter().flat_map(|paragraph| {
         let (levels, runs) = info.visual_runs(paragraph, paragraph.range.clone());
         runs.into_iter().map(move |run| (run.clone(), levels.get(run.start).is_some_and(|level| level.is_rtl())))

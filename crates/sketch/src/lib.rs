@@ -44,6 +44,7 @@ mod profiles;
 mod profiles3d;
 #[cfg(feature = "solver-profiling")]
 pub mod profiling;
+mod quantities;
 mod rich_text;
 mod shape;
 mod solver;

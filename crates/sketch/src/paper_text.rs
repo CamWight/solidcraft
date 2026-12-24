@@ -685,7 +685,7 @@ pub(crate) fn measure_beside(
     }
     let (data, font, family, face_bold) = paper_face(dirs, family, style.bold, style.italic)?;
     let mut metrics = TextMetrics::new(&data, style)?;
-    metrics.beside = beside.clone();
+    (metrics.beside, metrics.on_paper) = (beside.clone(), true);
     let (k, pitch) = (metrics.scale(height)?, metrics.line_pitch(height)?);
     // The fonts this text falls back to, and which sets each character its own font lacks.
     // A piece of a longer line is set in the fonts that line is, so what is beside it counts too.
@@ -695,7 +695,7 @@ pub(crate) fn measure_beside(
     let mut faces = vec![&metrics];
     let mut other_metrics = others.iter().map(|(data, _)| TextMetrics::new(data, style)).collect::<Result<Vec<_>>>()?;
     for metrics in &mut other_metrics {
-        metrics.beside = beside.clone();
+        (metrics.beside, metrics.on_paper) = (beside.clone(), true);
     }
     faces.extend(&other_metrics);
     let mut records: Vec<Font> = std::iter::once(font).chain(others.iter().map(|(_, font)| font.clone())).collect();

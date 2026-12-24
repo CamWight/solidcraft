@@ -369,6 +369,9 @@ pub struct TextMetrics<'a> {
     shaper: std::cell::OnceCell<Option<harfrust::ShaperData>>,
     /// What stands beside the line it measures, when that is a piece of a longer one.
     pub(crate) beside: Beside,
+    /// Whether it sets text on paper, where a number keeps its sign and its unit in text that reads from the right
+    /// ([`crate::quantities`]). Sketch text doesn't: a saved model's letters stay where they were.
+    pub(crate) on_paper: bool,
 }
 
 /// One glyph of a laid-out line: where its origin is along the line, its advance and how far it is raised (marks),
@@ -435,6 +438,7 @@ impl<'a> TextMetrics<'a> {
             shaper: std::cell::OnceCell::new(),
             face,
             beside: Beside::default(),
+            on_paper: false,
         })
     }
 
@@ -546,7 +550,7 @@ impl<'a> TextMetrics<'a> {
         if self.beside.rtl != Some(true) && line.chars().all(|c| u32::from(c) < 0x0590) {
             return None;
         }
-        let info = unicode_bidi::BidiInfo::new(line, self.beside.level());
+        let info = crate::quantities::in_order(line, self.beside.level(), self.on_paper);
         if !info.has_rtl() && !line.chars().any(is_complex_script) {
             return None;
         }
@@ -675,7 +679,8 @@ pub(crate) fn mixed_line(
         let own = |(span, face): (Range<usize>, usize)| (span.start.saturating_sub(before.len())..span.end.saturating_sub(before.len()), face);
         spans.into_iter().map(own).filter(|(span, _)| !span.is_empty()).collect()
     };
-    let info = unicode_bidi::BidiInfo::new(line, faces.first().and_then(|metrics| metrics.beside.level()));
+    let base = faces.first();
+    let info = crate::quantities::in_order(line, base.and_then(|metrics| metrics.beside.level()), base.is_some_and(|metrics| metrics.on_paper));
     let mut laying = Laying::default();
     for paragraph in &info.paragraphs {
         let (levels, level_runs) = info.visual_runs(paragraph, paragraph.range.clone());

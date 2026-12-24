@@ -552,6 +552,15 @@ pub(crate) fn lay_printed(
             }
             _ => None,
         };
+        if let (false, CellKind::Text(text), Some(Ok((lines, at)))) = (as_saved, &cell.kind, &mut value)
+            && text.fit.wrap
+            && cell.label.as_ref().is_some_and(|label| label.cap_mm < SMALL_LABEL_MM)
+        {
+            // Rows that run down from the label start as far under it as a single one does in the rows beside theirs,
+            // or halfway down the room they leave when that is less.
+            let spare = at.y - lines.below(text.cap_mm) - value_box.min.y;
+            at.y -= (spare / 2.0).clamp(0.0, UNDER_A_SMALL_LABEL_MM);
+        }
         if let (CellKind::Text(text), Some(printed), Some(Ok((lines, at)))) = (&cell.kind, printed(&cell.name), &mut value)
             && text.date_format
             && shows_a_date(&text.content)
@@ -584,6 +593,14 @@ pub(crate) fn lay_printed(
     }
     out
 }
+
+/// A label under this height, in millimetres, is a small one: the built-in block's, not ISO 7200's, whose text stays
+/// where it is.
+const SMALL_LABEL_MM: f64 = 2.5;
+
+/// How much further under a small label rows that run down from it start, in millimetres: with the padding, as far as
+/// a single one in the middle of the built-in block's 10 mm rows.
+const UNDER_A_SMALL_LABEL_MM: f64 = 1.2;
 
 /// The width a label of `cell` has, and the room a second row of it may take: the value's, down to one row of its
 /// smallest letters.
