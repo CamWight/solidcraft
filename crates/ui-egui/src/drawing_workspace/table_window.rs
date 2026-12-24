@@ -17,7 +17,7 @@ pub(super) struct TableWindow {
 }
 
 /// Whether `table` is a revision table of the open drawing.
-fn is_revision_table(app: &SolveApp, table: u64) -> bool {
+pub(super) fn is_revision_table(app: &SolveApp, table: u64) -> bool {
     app.session
         .drawing("drawing.inspect")
         .is_ok_and(|drawing| drawing.tables.by_id(table).is_some_and(|placed| matches!(placed.kind, Kind::Revision)))

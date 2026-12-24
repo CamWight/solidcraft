@@ -2101,6 +2101,84 @@ fn the_title_block_window_keeps_a_built_in_note_until_it_is_typed_over() {
     assert_eq!(over(&h), note);
 }
 
+/// The name typed over the Title says that only this cell changes, and its button renames the design as well: OK does
+/// both in one step, the cell showing the linked name, and one undo takes both back (#19012).
+#[test]
+fn a_title_typed_over_can_rename_the_design_in_the_same_step() {
+    let (mut h, _) = plate_sheet();
+    let (was, undo) = (h.app.session.doc.name.clone(), h.app.session.undo.len());
+    click_title_block(&mut h, Some("title"));
+    assert!(crate::scenario::rect_of("drawing:title_block:rename").is_none(), "nothing typed yet");
+    type_in_title_cell(&mut h, "title", "Mounting plate");
+    assert!(h.widget(crate::tr!("ui.drawing_title_source.only_this")).is_some());
+    click_in_window(&mut h, "drawing:title_block:rename");
+    assert_eq!(h.app.session.doc.name, was, "nothing before OK");
+    click_in_window(&mut h, "dialog:OK");
+    assert_eq!(h.app.session.doc.name, "Mounting plate");
+    assert_eq!(typed_over(&h, "title"), (None, None), "the cell shows the linked name");
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.app.session.doc.name, was);
+    // The material isn't a name: the line, and no button.
+    click_title_block(&mut h, Some("material"));
+    type_in_title_cell(&mut h, "material", "Steel plate");
+    assert!(h.widget(crate::tr!("ui.drawing_title_source.only_this")).is_some());
+    assert!(crate::scenario::rect_of("drawing:title_block:rename").is_none());
+}
+
+/// A double-click on a linked value opens its row under the text: the design's name, its finish, a property of the
+/// drawing. OK saves them together in one step, what was typed in other cells with them; Esc closes the row alone.
+#[test]
+fn a_double_click_on_a_linked_value_changes_it_at_its_source() {
+    let (mut h, _) = plate_sheet();
+    let undo = h.app.session.undo.len();
+    let change = |h: &mut Harness, name: &str, text: &str| {
+        // Past the double click's time, so the click before isn't the first of it.
+        h.frames(30);
+        h.step(&json!({"click": {"handle": format!("drawing:title_block:cell:{name}")}, "double": true})).unwrap();
+        h.frames(4);
+        assert!(crate::scenario::rect_of("drawing:title_block:source").is_some(), "{name}");
+        h.step(&json!({"text": text})).unwrap();
+        h.frames(2);
+    };
+    click_title_block(&mut h, Some("created_by"));
+    type_in_title_cell(&mut h, "created_by", "A. Person");
+    change(&mut h, "title", "Mounting plate");
+    change(&mut h, "finish", "Black oxide");
+    change(&mut h, "legal_owner", "ACME Tools");
+    change(&mut h, "title", "Not this");
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert!(crate::drawing_workspace::title_block::is_open(&h.app), "Esc closes the row alone");
+    change(&mut h, "title", "Mounting plate");
+    click_in_window(&mut h, "dialog:OK");
+    let doc = &h.app.session.doc;
+    assert_eq!((doc.name.as_str(), doc.metadata.text("finish")), ("Mounting plate", Some("Black oxide")));
+    assert_eq!(h.app.session.drawing("test").unwrap().properties.text("organization"), Some("ACME Tools"));
+    assert_eq!(typed_over(&h, "created_by").0.as_deref(), Some("A. Person"));
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+}
+
+/// What rebuilds the part is changed in the model: going there leaves the window as it is for when the drawing is in
+/// front again. The keyboard's way is the button.
+#[test]
+fn a_materials_source_is_the_model_and_the_window_waits() {
+    let (mut h, _) = plate_sheet();
+    click_title_block(&mut h, Some("title"));
+    type_in_title_cell(&mut h, "title", "Kept");
+    click_in_window(&mut h, "drawing:title_block:cell:material");
+    click_in_window(&mut h, "drawing:title_block:edit_source");
+    assert!(!crate::drawing_workspace::active(&h.app), "the model is in front");
+    assert!(h.app.dialog.is_some(), "its material is asked for");
+    h.app.dialog = None;
+    h.app.tool = None;
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    h.frames(6);
+    assert!(crate::drawing_workspace::title_block::is_open(&h.app));
+    let title = title_cell_label(&h, "title");
+    assert_eq!(crate::drawing_workspace::title_block::field(&h.app, &title), Some(("Kept".to_owned(), true)));
+}
+
 /// The Text tab's side button works on a cell that fills itself in, and the cell stays automatic (#19012): what is
 /// saved is its own field with a side, not the text it showed.
 #[test]

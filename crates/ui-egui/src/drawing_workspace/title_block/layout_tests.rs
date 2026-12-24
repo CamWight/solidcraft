@@ -251,7 +251,7 @@ fn a_look_in_another_language_leaves_the_drawing_alone() {
     }
     assert_eq!((drawing(&h), h.app.session.undo.len()), (before, steps));
     let open = h.app.session.drawing("drawing.inspect").unwrap().clone();
-    assert!(draft(&h).steps(&open).is_empty());
+    assert!(draft(&h).steps(&h.app.session.doc, &open).is_empty());
 }
 
 /// Every language's labels are checked, one a frame, and a cell too narrow for one is named and widened from its
