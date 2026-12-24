@@ -989,6 +989,62 @@ fn move_to_sheet_keeps_a_view_off_its_own_sheet_and_moves_a_lined_up_view_apart(
     assert_eq!(status(&h), Some("Moved to Detail."));
 }
 
+/// A projected view's right-click menu takes it out of line with its parent where it is, and lines it
+/// up again as far along as it was dragged, each in one undo step (#38701). Align is off, with the
+/// reason, for a view on another sheet or a turned one, and a base view has neither row.
+#[test]
+fn a_projected_views_menu_breaks_and_restores_its_alignment() {
+    use solidcraft_engine::doc::{drawing::view::ViewPlace, ids::encode};
+    const BREAK: &str = "Break Alignment with Parent";
+    const ALIGN: &str = "Align with Parent";
+    let (mut h, front, pane) = plate_and_detail_sheets();
+    let drawing = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().clone();
+    let right = drawing(&h).views.iter().map(|view| view.id).find(|id| *id != front).unwrap();
+    let centre = |h: &Harness, id: u64| drawing(h).view_centre(id).unwrap();
+    let place = |h: &Harness| drawing(h).view(right).unwrap().place;
+    // The rows about alignment in the menu of the view selected, opened on empty paper.
+    let rows_in = |h: &mut Harness, pane: u64, view: u64| -> Vec<(String, bool, Value)> {
+        select_drawing_objects(h, &[view]);
+        h.step(&json!({"click": paper_point_in(pane, 300.0, 60.0), "button": "right"})).unwrap();
+        h.frames(3);
+        let rows = crate::context_menu::describe(&h.app)["items"].as_array().cloned().unwrap_or_default();
+        let about = rows.into_iter().filter(|row| matches!(row["label"].as_str(), Some(BREAK | ALIGN)));
+        about.map(|row| (row["label"].as_str().unwrap().to_owned(), row["enabled"] == true, row["tip"].clone())).collect()
+    };
+    let rows = |h: &mut Harness, view: u64| rows_in(h, pane, view);
+    assert!(rows(&mut h, front).is_empty(), "a base view has no parent");
+    h.call("ui.menu", json!({"close": true}));
+    let (parent, was) = (centre(&h, front), centre(&h, right));
+    assert_eq!(place(&h), ViewPlace::Aligned(was.x));
+
+    assert_eq!(rows(&mut h, right), [(BREAK.to_owned(), true, Value::Null)]);
+    let steps = h.app.session.undo.len();
+    crate::context_menu::pick(&mut h.app, BREAK).unwrap();
+    h.frames(3);
+    assert_eq!((place(&h), h.app.session.undo.len()), (ViewPlace::At([was.x, was.y]), steps + 1), "apart, where it was, in one step");
+    h.app.run("drawing.object.move", json!({"objects": [encode(right)], "by_mm": [15.0, -30.0]})).unwrap();
+    assert_eq!(place(&h), ViewPlace::At([was.x + 15.0, was.y - 30.0]), "a drag takes it off the line");
+
+    assert_eq!(rows(&mut h, right), [(ALIGN.to_owned(), true, Value::Null)]);
+    let steps = h.app.session.undo.len();
+    crate::context_menu::pick(&mut h.app, ALIGN).unwrap();
+    h.frames(3);
+    assert_eq!((place(&h), h.app.session.undo.len()), (ViewPlace::Aligned(was.x + 15.0), steps + 1), "in line, as far along, in one step");
+    assert_eq!(centre(&h, right).y, parent.y);
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(place(&h), ViewPlace::At([was.x + 15.0, was.y - 30.0]), "one Undo takes it off the line again");
+
+    h.app.run("drawing.view.edit", json!({"view": encode(front), "set": {"rotation": 30.0}})).unwrap();
+    assert_eq!(rows(&mut h, right), [(ALIGN.to_owned(), false, json!("A turned view can't be lined up with another."))]);
+    h.call("ui.menu", json!({"close": true}));
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.app.run("drawing.view.move_to_sheet", json!({"view": encode(right), "sheet": "Detail"})).unwrap();
+    let (id, detail) = (drawing(&h).id, drawing(&h).view(right).unwrap().sheet);
+    let detail = crate::sheet_views::open_in(&mut h.app, id, detail, false).unwrap();
+    h.frames(8);
+    assert_eq!(rows_in(&mut h, detail, right), [(ALIGN.to_owned(), false, json!("Its parent is on another sheet."))]);
+}
+
 /// The plate sheet with a revision table whose outline's top left is at (60, 120) mm, and `rows`
 /// revision rows described "First" and "Second": the harness and the table's id.
 fn sheet_with_revision_table(rows: usize) -> (Harness, u64) {

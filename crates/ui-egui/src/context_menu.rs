@@ -1322,6 +1322,7 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                         .with(json!({"view": encode(*view), "path": shown.path, "body": shown.body})),
                 );
             }
+            v.extend(alignment_item(app, drawing, *one));
             for (copy, id, label) in [(false, MOVE_TO_SHEET, "Move View to Sheet"), (true, COPY_TO_SHEET, "Copy View to Sheet")] {
                 let mut flyout = cmd(app, id, label);
                 flyout.children = to_sheet_rows(app, *one, copy);
@@ -1408,6 +1409,34 @@ pub(crate) fn title_logo(app: &mut SolveApp, remove: bool, p: Value) {
 pub(crate) const COPY_TO_SHEET: &str = "drawing.view.copy_to_sheet";
 /// The command that moves a table to another sheet, by its `set.sheet`.
 pub(crate) const TABLE_EDIT: &str = "drawing.table.edit";
+
+/// A projected view's place against its parent: Break Alignment with Parent places a view lined up
+/// with it apart, where it is now, so a drag then takes it anywhere; Align with Parent lines one
+/// placed apart up again, as far along as it is now. Off with the reason when the drawing refuses that:
+/// on another sheet, or with either view turned. None for any other view, which has no line to be on.
+fn alignment_item(app: &SolveApp, drawing: &solidcraft_engine::doc::drawing::Drawing, id: u64) -> Option<Item> {
+    use solidcraft_engine::doc::drawing::view::{ViewKind, ViewPlace};
+    let view = drawing.view(id)?;
+    let ViewKind::Projected { parent, side } = &view.kind else { return None };
+    let centre = drawing.view_centre(id).ok()?;
+    let name = solidcraft_engine::doc::ids::encode(id);
+    if matches!(view.place, ViewPlace::Aligned(_)) {
+        let apart = json!({"view": name, "to_mm": [centre.x, centre.y], "break_alignment": true});
+        return Some(cmd(app, "drawing.view.move", tr!(app, "ui.drawing_view_alignment.break")).with(apart));
+    }
+    let parent = drawing.view(*parent)?;
+    let why = if parent.sheet != view.sheet {
+        Some(tr!(app, "ui.drawing_view_alignment.other_sheet"))
+    } else if parent.rotation != 0.0 || view.rotation != 0.0 {
+        Some(tr!(app, "ui.drawing_view_alignment.turned"))
+    } else {
+        None
+    };
+    let lined_up = json!({"view": name, "set": {"place": {"aligned": side.along(centre)}}});
+    let mut item = cmd(app, "drawing.view.edit", tr!(app, "ui.drawing_view_alignment.align")).with(lined_up);
+    item.icon = "move".into();
+    Some(item.off_because(why.map(str::to_owned)))
+}
 
 /// One row per sheet of the open drawing: a pick moves (or copies) view `view` there. A view lined
 /// up with its parent is placed apart when it moves, and a copy takes the views lined up with it
