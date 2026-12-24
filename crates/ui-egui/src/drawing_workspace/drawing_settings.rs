@@ -3,6 +3,8 @@
 //! is one drawing undo step. The window reads the drawing every frame, so an undo or redo shows at
 //! once. File › Drawing Settings…, the Browser's drawing row and `ui.start` of `drawing.set` open it;
 //! `engine.execute` of `drawing.set` never does.
+//!
+//! Its folding parts for centre marks and lines are [`super::centre_settings`].
 
 use serde_json::{Value, json};
 use solidcraft_engine::doc::drawing::{Drawing, Updates};
@@ -13,6 +15,9 @@ use crate::ui_kit;
 
 /// The command every row runs, and the id the menus and `ui.start` open the window by.
 pub(crate) const COMMAND: &str = "drawing.set";
+
+/// What a row asks for: a command, and the one key and value it takes.
+pub(super) type Change = (&'static str, &'static str, Value);
 
 /// The built-in font's entry in the font list, for automation.
 const FONT_BUILT_IN: &str = "drawing:drawing_settings:font:built_in";
@@ -113,24 +118,25 @@ pub(super) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         return;
     }
     let note = settings.note(ctx, &drawing.font);
-    let mut change = None;
+    let mut changes = Vec::new();
     let closed = ui_kit::Window::new(egui::Id::unique("sc_drawing_settings"), "settings", tr!("cmd.drawing_set")).show_body(ctx, |ui| {
-        change = rows(ui, &drawing, &mut settings.font_filter, note.as_deref());
+        changes = rows(app, ui, &drawing, &mut settings.font_filter, note.as_deref());
     });
-    if let Some((key, value)) = change {
-        apply(app, &mut settings, key, value);
+    for change in changes {
+        apply(app, &mut settings, change);
     }
     if !closed {
         app.drawing_workspace.drawing_settings = Some(settings);
     }
 }
 
-/// Run `drawing.set` with one key: one undo step. Its reply carries the font's note, so a font pick
-/// needs no second look at the font folders. A refusal goes to the status line, as a sheet's does.
-fn apply(app: &mut SolveApp, settings: &mut Settings, key: &str, value: Value) {
+/// Run a row's command with its one key: one undo step. `drawing.set`'s reply carries the font's note,
+/// so a font pick needs no second look at the font folders. A refusal goes to the status line, as a
+/// sheet's does.
+fn apply(app: &mut SolveApp, settings: &mut Settings, (command, key, value): Change) {
     let mut params = json!({});
     params[key] = value;
-    match app.run(COMMAND, params) {
+    match app.run(command, params) {
         Ok(reply) => {
             if let Some(font) = reply["font"].as_str() {
                 settings.font_note = Some((font.to_string(), Note::Ready(reply["font_note"].as_str().map(str::to_string))));
@@ -140,12 +146,13 @@ fn apply(app: &mut SolveApp, settings: &mut Settings, key: &str, value: Value) {
     }
 }
 
-/// The window's rows, and the change one of them asks for: the key and value `drawing.set` takes.
-fn rows(ui: &mut egui::Ui, drawing: &Drawing, font_filter: &mut String, note: Option<&str>) -> Option<(&'static str, Value)> {
-    let mut change = None;
+/// The window's rows, and the changes they ask for: more than one when a click on another row leaves
+/// a field typed in.
+fn rows(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing, font_filter: &mut String, note: Option<&str>) -> Vec<Change> {
+    let mut changes = Vec::new();
     let projections = [(Projection::First, "ui.first_angle", "first"), (Projection::Third, "ui.third_angle", "third")];
     if let Some(projection) = segments(ui, tr!("ui.drawing_settings.projection"), "projection", drawing.projection, &projections) {
-        change = Some(("projection", json!(projection)));
+        changes.push((COMMAND, "projection", json!(projection)));
     }
 
     let label = tr!("ui.drawing_settings.line_group");
@@ -156,12 +163,12 @@ fn rows(ui: &mut egui::Ui, drawing: &Drawing, font_filter: &mut String, note: Op
     if let Some(index) = pick(ui, label, "drawing_settings_line_group", &current, options, selected)
         && let Some(name) = LineGroup::NAMES.get(index)
     {
-        change = Some(("line_group", json!(name)));
+        changes.push((COMMAND, "line_group", json!(name)));
     }
     help(ui, label, "ui.drawing_settings.line_group_help");
 
     if let Some(font) = font_row(ui, drawing, font_filter, note) {
-        change = Some(("font", json!(font)));
+        changes.push((COMMAND, "font", json!(font)));
     }
 
     let label = tr!("ui.drawing_settings.language");
@@ -174,27 +181,29 @@ fn rows(ui: &mut egui::Ui, drawing: &Drawing, font_filter: &mut String, note: Op
     if let Some(index) = pick(ui, label, "drawing_settings_language", &current, options, selected)
         && let Some(locale) = locales.get(index)
     {
-        change = Some(("language", json!(locale.id)));
+        changes.push((COMMAND, "language", json!(locale.id)));
     }
     help(ui, label, "ui.drawing_settings.language_help");
 
     let label = tr!("ui.drawing_settings.updates");
     let updates = [(Updates::Automatic, "ui.drawing_panel.auto", "automatic"), (Updates::Deferred, "ui.drawing_settings.deferred", "deferred")];
     if let Some(updates) = segments(ui, label, "updates", drawing.updates, &updates) {
-        change = Some(("updates", json!(updates)));
+        changes.push((COMMAND, "updates", json!(updates)));
     }
     if drawing.updates == Updates::Deferred {
         help(ui, label, "ui.drawing_settings.deferred_help");
     }
 
+    changes.extend(super::centre_settings::rows(app, ui, drawing));
+
     ui.separator();
     ui_kit::text(ui, tr!("ui.drawing_settings.drawing_immediate"), ui_kit::Text::Note("drawing_settings_immediate"));
-    change
+    changes
 }
 
 /// A row of segments over `choices` (value, message id, handle suffix): the value picked, when it
 /// isn't the drawing's already. Each segment's handle is `drawing:drawing_settings:{key}:{suffix}`.
-fn segments<T: Copy + PartialEq>(ui: &mut egui::Ui, label: &str, key: &str, current: T, choices: &[(T, &str, &str)]) -> Option<T> {
+pub(super) fn segments<T: Copy + PartialEq>(ui: &mut egui::Ui, label: &str, key: &str, current: T, choices: &[(T, &str, &str)]) -> Option<T> {
     let mut selected = choices.iter().position(|(value, _, _)| *value == current).unwrap_or(choices.len());
     let labels: Vec<&str> = choices.iter().map(|(_, id, _)| solidcraft_ui_text::tr_by_id(id)).collect();
     let targets: Vec<String> = choices.iter().map(|(_, _, suffix)| format!("drawing:drawing_settings:{key}:{suffix}")).collect();
@@ -257,7 +266,7 @@ fn font_row(ui: &mut egui::Ui, drawing: &Drawing, filter: &mut String, note: Opt
 }
 
 /// A dim help line under the row labelled `label`.
-fn help(ui: &mut egui::Ui, label: &str, id: &'static str) {
+pub(super) fn help(ui: &mut egui::Ui, label: &str, id: &'static str) {
     ui_kit::below_row_control(ui, label, ui.available_width(), |ui| {
         ui_kit::text(ui, solidcraft_ui_text::tr_by_id(id), ui_kit::Text::Note(id));
     });

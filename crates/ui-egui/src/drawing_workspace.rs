@@ -16,6 +16,7 @@ pub(crate) mod breaks;
 pub(crate) mod browser;
 pub(crate) mod centre_line;
 pub(crate) mod centre_mark;
+mod centre_settings;
 pub(crate) mod detail;
 pub(crate) mod dimension;
 pub(crate) mod drawing_settings;
@@ -4829,6 +4830,119 @@ mod tests {
         h.frames(2);
         assert_eq!(the_drawing(&h).language, "de");
         assert_eq!(h.app.session.undo.len(), steps + 2);
+    }
+
+    /// Drawing Settings open on a new drawing, with its folded part `title` opened.
+    fn drawing_settings_part(title: &str) -> Harness {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":format!("dialog:section:{title}")}})).unwrap();
+        h.frames(3);
+        h
+    }
+
+    /// Types `text` over what Drawing Settings' field `key` shows, and presses Enter.
+    fn enter_setting(h: &mut Harness, key: &str, text: &str) {
+        use serde_json::json;
+
+        let field = format!("drawing:drawing_settings:{key}");
+        for step in [json!({"click":{"handle":field}}), json!({"key":"A","cmd":true}), json!({"key":"Backspace"}), json!({"text":text})] {
+            h.step(&step).unwrap();
+        }
+        h.step(&json!({"key":"Enter"})).unwrap();
+        h.frames(3);
+    }
+
+    /// Drawing Settings' Automatic center marks part sets what new views start with and which kinds
+    /// the drawing's views follow, one undo step each (#38701).
+    #[test]
+    fn drawing_settings_set_the_automatic_centre_marks_the_views_follow() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::auto_marks::AutoCentres;
+
+        let mut h = drawing_settings_part("Automatic center marks");
+        let rule = |h: &Harness| the_drawing(h).auto_centres();
+        let mut wanted = AutoCentres::default();
+        assert_eq!(rule(&h), wanted, "a new drawing's is the default");
+        let steps = h.app.session.undo.len();
+        for label in [
+            "New views start with center marks",
+            "Holes",
+            "Round edges",
+            "Center lines seen from the side",
+            "Bolt circles",
+            "Hole patterns (rows and grids)",
+        ] {
+            h.step(&json!({"widget":label})).unwrap();
+            h.frames(3);
+        }
+        wanted.new_views = !wanted.new_views;
+        let kinds = &mut wanted.kinds;
+        for kind in [&mut kinds.holes, &mut kinds.rounds, &mut kinds.axes, &mut kinds.bolt_circles, &mut kinds.patterns] {
+            *kind = !*kind;
+        }
+        assert_eq!((rule(&h), h.app.session.undo.len()), (wanted, steps + 6), "each tick is one undo step");
+
+        enter_setting(&mut h, "min_radius_mm", "1,5");
+        enter_setting(&mut h, "max_radius_mm", "20 mm");
+        enter_setting(&mut h, "min_arc_deg", "90");
+        wanted.kinds.min_radius_mm = 1.5;
+        wanted.kinds.max_radius_mm = Some(20.0);
+        wanted.kinds.min_arc_deg = 90.0;
+        assert_eq!((rule(&h), h.app.session.undo.len()), (wanted, steps + 9), "and each limit");
+
+        // Below the smallest, and no number at all: refused, with the reason, and shown as saved.
+        for typed in ["1", "wide"] {
+            h.app.status = None;
+            enter_setting(&mut h, "max_radius_mm", typed);
+            assert_eq!((rule(&h), h.app.session.undo.len()), (wanted, steps + 9), "{typed:?} changes nothing");
+            assert!(h.app.status.as_ref().is_some_and(|(_, _, error)| *error), "{typed:?} says why");
+            assert!(h.widget("20 mm").is_some(), "{typed:?}: the saved value is back");
+        }
+        enter_setting(&mut h, "max_radius_mm", "");
+        wanted.kinds.max_radius_mm = None;
+        assert_eq!(rule(&h), wanted, "left empty there is no largest radius");
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        assert!(h.widget("20 mm").is_some(), "the row follows an undo");
+    }
+
+    /// Drawing Settings' Center lines part sets every option of the drawing's centre style, one undo
+    /// step each (#38701).
+    #[test]
+    fn drawing_settings_set_how_centre_lines_are_drawn() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::centre_circle::DEFAULT_PITCH_TEXT;
+        use solidcraft_engine::doc::drawing::centre_mark::{CentreBreaks, CentreStyle};
+
+        let mut h = drawing_settings_part("Center lines");
+        assert_eq!(the_drawing(&h).centre_style(), CentreStyle::DEFAULT);
+        let steps = h.app.session.undo.len();
+        for (key, text) in [("extension_mm", "3"), ("mark_mm", "2,5 mm"), ("gap_mm", "1.5"), ("break_mm", "1/2")] {
+            enter_setting(&mut h, key, text);
+        }
+        h.step(&json!({"click":{"handle":"drawing:drawing_settings:centre_breaks:text"}})).unwrap();
+        h.frames(3);
+        h.step(&json!({"widget":"Notes and other text break them too"})).unwrap();
+        h.frames(3);
+        let wanted = CentreStyle { extension_mm: 3.0, gap_mm: 1.5, mark_mm: 2.5, break_mm: 0.5, breaks: CentreBreaks::Text, break_at_text: true };
+        assert_eq!((the_drawing(&h).centre_style(), h.app.session.undo.len()), (wanted, steps + 6), "one undo step each");
+
+        for typed in ["-1", "5001", "", "far"] {
+            h.app.status = None;
+            enter_setting(&mut h, "extension_mm", typed);
+            assert_eq!(the_drawing(&h).centre_style(), wanted, "{typed:?} changes nothing");
+            assert!(h.app.status.as_ref().is_some_and(|(_, _, error)| *error), "{typed:?} says why");
+        }
+
+        enter_setting(&mut h, "pitch_text", "PCD {value}");
+        assert_eq!(the_drawing(&h).pitch_text(), "PCD {value}");
+        enter_setting(&mut h, "pitch_text", "");
+        assert_eq!(the_drawing(&h).pitch_text(), DEFAULT_PITCH_TEXT, "left empty it is the standard text");
+        assert_eq!(h.app.session.undo.len(), steps + 8);
     }
 
     /// The open drawing's sheet ids, in order.

@@ -115,7 +115,11 @@ pub struct ExcludeParams {
 pub struct IncludeParams {
     /// An existing view id (priority), saved Browser name, printed label text, or structural label in the open drawing; text is trimmed, case-sensitive, and must identify exactly one view across all forms.
     pub view: ViewIdParam,
-    pub reference: Value,
+    /// The saved exclusion to take back, as `drawing.auto_center_mark.inspect` returns it. Left out,
+    /// every one the view has.
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Value")]
+    pub reference: Option<Value>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
