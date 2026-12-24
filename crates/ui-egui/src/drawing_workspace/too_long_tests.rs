@@ -115,6 +115,24 @@ fn a_cell_is_red_while_its_text_is_too_long_and_no_export_has_it() {
     assert!(red("finish"), "an undo brings it back");
 }
 
+/// The Text tab says what is too long right under the picture, over the text tools: in view in a low window without
+/// scrolling.
+#[test]
+fn the_window_says_what_is_too_long_under_its_picture() {
+    let mut h = drawn(LONG);
+    let sheet = h.app.session.drawing("drawing.inspect").unwrap().sheets[0].id;
+    assert!(title_block::open(&mut h.app, sheet, Some("material")));
+    h.frames(6);
+    let says = crate::tr!("ui.drawing_title_block.too_long_cells", cells = "Finish");
+    let at = |name: &str| -> Rect { rect_of(name).unwrap_or_else(|| panic!("no {name}")).into() };
+    let line = at(&format!("dialog:status:{says}"));
+    let (picture, tools) = (at("drawing:title_block:picture"), at("drawing:title_block:format:bold"));
+    assert!(line.top() >= picture.bottom() && line.bottom() <= tools.top(), "{line:?} between {picture:?} and {tools:?}");
+    assert!(h.widget(crate::tr!("ui.drawing_title_block.hint")).is_none(), "in place of the hint");
+    type_finish(&mut h, "Anodized");
+    assert!(h.widget(crate::tr!("ui.drawing_title_block.hint")).is_some());
+}
+
 /// Export and Print from the window ask first and name the sheet and its cell. Go back writes nothing and leaves the
 /// Export panel as it was; the other answer writes. With nothing too long neither asks, and a command never does.
 #[test]

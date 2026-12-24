@@ -953,7 +953,10 @@ fn text_tab(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) {
         draft.focus = true;
     }
     picture(ui, draft);
-    ui_kit::text(ui, tr!("ui.drawing_title_block.hint"), ui_kit::Text::Note("drawing_title_block_hint"));
+    // What is too long stands right under the picture, where a low window shows it without scrolling.
+    if !draft.long_line(ui) {
+        ui_kit::text(ui, tr!("ui.drawing_title_block.hint"), ui_kit::Text::Note("drawing_title_block_hint"));
+    }
     let Some(cell) = draft.cells.get(draft.picked) else { return };
     let ask = if cell.logo.shows() {
         draft.focus = false;
@@ -973,7 +976,6 @@ fn text_tab(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) {
         }
         None => {}
     }
-    draft.long_line(ui);
     if let Some(error) = &draft.error {
         ui_kit::text(ui, error, ui_kit::Text::Report("error", true));
     }

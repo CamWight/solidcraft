@@ -1509,12 +1509,21 @@ impl<'a> Window<'a> {
                     // Offer the body all the room the screen leaves, not just the height the card
                     // had last frame: a card first laid out on a tiny page (a browser canvas not
                     // sized yet) would otherwise keep a body of no height, its buttons hidden (#9472).
+                    // The bar runs in the padding beside the body, so it covers nothing of it.
+                    let of_body = ui.spacing().scroll;
+                    if of_body.floating {
+                        ui.spacing_mut().scroll.bar_outer_margin = 1.0 - t.space_12;
+                    }
                     egui::ScrollArea::vertical()
                         .id_salt("window_body")
                         .max_height(height)
                         .min_scrolled_height(height)
                         .auto_shrink([false, true])
-                        .show(ui, body);
+                        .show(ui, |ui| {
+                            ui.spacing_mut().scroll = of_body;
+                            body(ui);
+                        });
+                    ui.spacing_mut().scroll = of_body;
                 } else {
                     body(ui);
                 }

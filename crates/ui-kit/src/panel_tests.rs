@@ -1777,6 +1777,36 @@ fn required_platform_window_keeps_recovery_pending_until_an_explicit_choice() {
 /// #9472: a card first laid out while the page is still tiny (a browser canvas not sized yet)
 /// grows its body once the page has its size, so the choice stays visible on every page size and
 /// scale. The browser's recovery card and the desktop one (with a footer) share this body.
+/// A body too high for the screen scrolls, and its bar runs beside it, inside the window: it covers no edge of what
+/// the body holds.
+#[test]
+fn a_window_bodys_scroll_bar_covers_nothing_of_it() {
+    let ctx = crate::test_support::context();
+    let (mut body, mut bars) = (egui::Rect::NOTHING, Vec::new());
+    for _ in 0..4 {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0))), ..Default::default() };
+        let output = crate::test_support::raw_frame(&ctx, input, |ui| {
+            let window = Window::new(egui::Id::unique("sc_tall"), "restore", "Tall").actions("OK", "Cancel", None);
+            window.show(ui.ctx(), true, |ui| body = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1500.0), egui::Sense::hover()).0);
+        });
+        bars.clear();
+        for shape in &output.shapes {
+            crate::test_support::each_shape(&shape.shape, &mut |shape| {
+                if let egui::Shape::Rect(rect) = shape
+                    && rect.rect.width() <= 12.0
+                    && rect.rect.height() >= 60.0
+                {
+                    bars.push(rect.rect);
+                }
+            });
+        }
+    }
+    assert!(!bars.is_empty(), "it scrolls");
+    for bar in &bars {
+        assert!(bar.left() >= body.right() && bar.right() <= body.right() + Tokens::get().space_12, "{bar:?} beside {body:?}");
+    }
+}
+
 #[test]
 fn window_body_buttons_stay_visible_after_the_page_grows_from_nothing() {
     for desktop in [false, true] {
