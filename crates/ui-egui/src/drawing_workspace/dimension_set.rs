@@ -460,7 +460,7 @@ fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Opt
 fn crossed_point(view: u64, crossed: Picked) -> Result<(u64, Turn, Point), String> {
     let turn = crossed.turn;
     match (crossed.of, crossed.shape) {
-        (Of::Point(corner), Shape::Point(at)) => Ok((view, turn, Point { corner, at, tilted: None, boxed: false })),
+        (Of::Crossing(corner), Shape::Point(at)) => Ok((view, turn, Point { corner, at, tilted: None, boxed: false })),
         _ => Err(tr!("ui.drawing_set_tool.no_point").to_owned()),
     }
 }

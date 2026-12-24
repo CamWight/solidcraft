@@ -25,10 +25,12 @@ use solidcraft_doc::drawing::measure::{LinearDirection, Reading, SilhouetteSide}
 use solidcraft_doc::model_ref::ModelPoint;
 use solidcraft_doc::{Feature, FeatureKind, ModelState, SolvedSketch, ids, naming};
 use solidcraft_geom::prelude::*;
+use solidcraft_kernel::hlr::Source;
 use solidcraft_sketch::{Constraint, ConstraintKind, CurveKind, TwoCircles};
 
 use super::CommandSpec;
 use super::drawing_dimension::{NewDimension, Refused, placed};
+use crate::drawing_view::Shown;
 use crate::params::bad;
 use crate::schema::drawing_model_dimensions::{Added, FromModelParams, FromModelResult, ModelSource, SkipReason, Skipped, SourceKind};
 use crate::schema::{TypedContract, output_schema_for};
@@ -320,10 +322,20 @@ fn candidates(s: &Session, request: &FromModelParams, basis: &Plane) -> Result<V
     Ok(out)
 }
 
-/// The design's own sketches and features this command can bring dimensions in from, as (id, name) in timeline
-/// order: each sketch with a dimension, and each feature of a kind [`candidates`] supports. A suppressed one
-/// isn't in the model, so it is left out. Reads the design only: nothing is measured.
-pub fn dimension_sources(s: &Session) -> Vec<(u64, String)> {
+/// The feature that made the line `source` a view draws of `body`, by its id and name, for bringing in its
+/// dimensions alone: at an edge, of the features that made the faces there, the last in the timeline with
+/// dimensions this command knows, its own or its sketch's. None for a part placed through an occurrence,
+/// whose dimensions don't come in. Names the faces of that one body, once per evaluation.
+pub fn line_feature(s: &Session, body: &Shown, source: Source) -> Option<(u64, String)> {
+    let state = s.model.state();
+    let body = state.body(&body.body).filter(|b| body.path.is_empty() && !b.body.is_mesh())?;
+    let faces = match source {
+        Source::Edge { edge, .. } if edge < body.body.topology().edge_count() => body.body.topology().edge_faces(edge),
+        Source::Edge { .. } => return None,
+        Source::Silhouette { face } => vec![face],
+    };
+    let names = naming::face_names(body);
+    let makers: Vec<u64> = faces.into_iter().filter_map(|face| made_by(names.get(face)?)).collect();
     let gives = |f: &Feature| match &f.kind {
         FeatureKind::Sketch { sketch, .. } => sketch.constraints.iter().any(|c| c.kind.is_dimension()),
         FeatureKind::Extrude { .. }
@@ -333,7 +345,8 @@ pub fn dimension_sources(s: &Session) -> Vec<(u64, String)> {
         | FeatureKind::Hole { .. } => true,
         _ => false,
     };
-    s.doc.features.iter().filter(|f| f.component == 0 && !f.suppressed && gives(f)).map(|f| (f.id, f.name.clone())).collect()
+    let known = |f: &Feature| gives(f) || f.kind.input_sketches().into_iter().filter_map(|id| s.doc.feature(id)).any(gives);
+    s.doc.features.iter().rev().find(|f| makers.contains(&f.id) && known(f)).map(|f| (f.id, f.name.clone()))
 }
 
 fn in_component() -> (SkipReason, String) {

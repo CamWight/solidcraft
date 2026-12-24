@@ -3029,7 +3029,9 @@ fn corner_on(
 /// Those of `points`, drawn on view `view` ([`crate::drawing_scene::points_shown`]), that are a corner or
 /// a circle's centre of the model, each as `drawing.dimension.add` takes it and where the view draws it:
 /// what a box over them picks for an Ordinate or Baseline set. A line also ends where another part hides
-/// the rest of it, or where a section or a detail cuts it: such an end is no corner and is left out.
+/// the rest of it, or where a section or a detail cuts it: such an end is no corner and is left out. A corner
+/// is named as the sets' own click names one ([`corner_on`]); #35545's vertex pick saves the same reference,
+/// so once it lands both can name a corner through its `Document::vertex_corner_pick`.
 pub fn named_points(s: &Session, view: u64, points: &[DrawnPoint]) -> Vec<(Value, Vec2)> {
     let Ok(d) = s.drawing(ADD) else { return Vec::new() };
     let (Ok(on), Ok(resolved)) = (crate::drawing_view::view_on_sheet(s, d, view, true, ADD), d.resolve_view(view)) else { return Vec::new() };

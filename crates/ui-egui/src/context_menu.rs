@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use solidcraft_engine::geom::prelude::*;
 use solidcraft_engine::{
     Sel,
-    cmd::drawing_sets_to_join,
+    cmd::{drawing_line_feature, drawing_sets_to_join},
     doc::{FeatureKind, ModelBody},
 };
 
@@ -380,6 +380,9 @@ pub struct MenuState {
     /// The section's cutting line under the cursor when the sheet's menu opened, and where: Add Step and
     /// Remove Step go there (#36886).
     pub(crate) cut_press: Option<crate::drawing_workspace::section::CutPress>,
+    /// The feature that made that line, by its id and name, where Model Dimensions can bring in its
+    /// dimensions alone (#36966).
+    pub(crate) drawing_feature: Option<(u64, String)>,
     /// The parts list under the cursor when the sheet's menu opened. A table is not one of the
     /// selection's objects, so the menu is the list's, and Renumber numbers that list (#22861).
     pub(crate) parts_list: Option<u64>,
@@ -1393,6 +1396,7 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                     v.push(item);
                 }
             }
+            v.push(model_dimensions_row(app, *one));
             // A right-click on one of the view's model lines leaves that line's body out of it.
             if let Some((view, shown)) = app.menu.drawing_line.as_ref().filter(|(view, _)| view == one) {
                 v.push(
@@ -1516,6 +1520,27 @@ fn repair_row(app: &SolveApp, views: &[u64]) -> Item {
     act("ui.drawingRepair", tr!(app, "cmd.drawing.annotations.repair"), "edit").with(json!({"views": views}))
 }
 
+/// Model Dimensions for view `view` (#36966): all it can show, or from a right-click on a line of a part of
+/// the design's own, a list of that, the feature that made the line, and its body.
+fn model_dimensions_row(app: &SolveApp, view: u64) -> Item {
+    let of = |label: &str, more: Value| {
+        let mut params = json!({"view": solidcraft_engine::doc::ids::encode(view)});
+        if let (Some(params), Value::Object(more)) = (params.as_object_mut(), more) {
+            params.extend(more);
+        }
+        act(MODEL_DIMENSIONS, label, "dimension").with(params)
+    };
+    let mut row = of(tr!(app, "cmd.drawing_dimension_from_model"), json!({}));
+    if let Some((_, shown)) = app.menu.drawing_line.as_ref().filter(|(of, shown)| *of == view && shown.path.is_empty()) {
+        row.children.push(of(tr!(app, "ui.drawing_model_dimensions.whole_view"), json!({})));
+        if let Some((id, name)) = &app.menu.drawing_feature {
+            row.children.push(of(&tr!(app, "ui.drawing_model_dimensions.of_feature", name = name), json!({"feature": id.to_string()})));
+        }
+        row.children.push(of(&tr!(app, "ui.drawing_model_dimensions.of_body", name = &shown.body), json!({"body": shown.body})));
+    }
+    row
+}
+
 /// Join to Set: dimension `one` becomes a number of `set`.
 fn join_row(app: &SolveApp, set: u64, one: u64) -> Item {
     use solidcraft_engine::doc::ids::encode;
@@ -1523,6 +1548,7 @@ fn join_row(app: &SolveApp, set: u64, one: u64) -> Item {
 }
 
 pub(crate) const ALIGN_MARKS: &str = "ui.drawingAlignMarks";
+pub(crate) const MODEL_DIMENSIONS: &str = "ui.drawingModelDimensions";
 pub(crate) const MOVE_TO_SHEET: &str = "drawing.view.move_to_sheet";
 pub(crate) const TITLE_LOGO: &str = "ui.drawingTitleLogo";
 pub(crate) const TITLE_LOGO_REMOVE: &str = "ui.drawingTitleLogoRemove";
@@ -3930,10 +3956,12 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
         };
         let cut = if over_view { crate::drawing_sheet_page::cut_under(app, at) } else { None };
         let line = if over_view { crate::drawing_sheet_page::line_under(app, at) } else { None };
+        let feature = line.as_ref().and_then(|hit| drawing_line_feature(&app.session, &hit.body, hit.source));
         let list = crate::drawing_sheet_page::parts_list_under(app);
         let cell = title_cell_under(app, at);
         open_on_sheet(app, at, held, under);
-        app.menu.drawing_line = line;
+        app.menu.drawing_line = line.map(|hit| (hit.view, hit.body));
+        app.menu.drawing_feature = feature;
         app.menu.cut_press = cut;
         app.menu.parts_list = list;
         app.menu.dimension_end = end;
@@ -4059,6 +4087,7 @@ pub(crate) fn open_on_sheet(app: &mut SolveApp, at: Pos2, held: crate::tool_modi
     app.menu.plane = None;
     app.menu.drawing_line = None;
     app.menu.cut_press = None;
+    app.menu.drawing_feature = None;
     app.menu.parts_list = None;
     app.menu.dimension_end = None;
     app.menu.set_member = None;

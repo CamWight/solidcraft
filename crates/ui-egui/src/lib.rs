@@ -330,7 +330,6 @@ mod drawing_check_job;
 mod drawing_detail_tool_panel;
 mod drawing_fill_tool_panel;
 pub mod drawing_jobs;
-mod drawing_model_dimensions_tool_panel;
 mod drawing_parts_list_tool_panel;
 mod drawing_placed_symbol_tool_panel;
 mod drawing_revision_tag_tool_panel;

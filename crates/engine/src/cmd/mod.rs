@@ -193,7 +193,7 @@ pub use drawing_dimension::preview_scene as drawing_dimension_preview;
 pub use drawing_dimension::preview_snaps as drawing_dimension_preview_snaps;
 pub use drawing_dimension::sets_to_join as drawing_sets_to_join;
 pub use drawing_dimension::{SetPoint as DrawingSetPoint, set_points as drawing_set_points};
-pub use drawing_model_dimensions::dimension_sources as drawing_dimension_sources;
+pub use drawing_model_dimensions::line_feature as drawing_line_feature;
 pub(crate) use drawing_note::alone_on_view as note_alone_on_view;
 pub(crate) use drawing_sketch::refuse_outside_drawing;
 pub(crate) use drawing_sketch::{ViewSketchNote, finish_cutting_line, follow_view_links};

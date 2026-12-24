@@ -582,12 +582,11 @@ pub(crate) fn drop_grip(app: &mut SolveApp) -> bool {
 }
 
 /// The model line under screen point `at` on the sheet the last frame drew, within the band the
-/// page's hover uses: the view it is in and the body that drew it. Returns `None` over empty
-/// canvas or before the sheet has been drawn.
-pub(crate) fn line_under(app: &mut SolveApp, at: Pos2) -> Option<(u64, solidcraft_engine::drawing_view::Shown)> {
+/// page's hover uses. Returns `None` over empty canvas or before the sheet has been drawn.
+pub(crate) fn line_under(app: &mut SolveApp, at: Pos2) -> Option<drawing_scene::LineHit> {
     let (sheet, on_screen) = page_shown(app)?;
     let (point, band) = on_screen.pick_at(at);
-    drawing_scene::line_at(&mut app.session, sheet, point, band).ok().flatten().map(|hit| (hit.view, hit.body))
+    drawing_scene::line_at(&mut app.session, sheet, point, band).ok().flatten()
 }
 
 /// The sheet shown and where it lies on screen, as the page last drew it.
