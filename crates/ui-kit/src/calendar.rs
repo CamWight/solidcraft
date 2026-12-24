@@ -130,16 +130,21 @@ pub fn popup(ui: &mut Ui, field: &Response, key: &str, selected: Option<Day>, to
 /// the calendar's.
 pub fn cell(ui: &mut Ui, text: &str, key: &str, selected: Option<Day>, today: Day) -> (Response, Option<Picked>) {
     let t = Tokens::get();
+    let typed = text;
     let height = crate::table::cell_control_height(ui);
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    let fill = if response.hovered() { t.hover } else { t.input_fill() };
-    ui.painter().rect_filled(rect, t.control_radius, fill);
+    // In a quiet grid the date stands on the row as the texts beside it do.
+    let quiet = crate::grid::is_quiet(ui);
+    if response.hovered() || !quiet {
+        ui.painter().rect_filled(rect, t.control_radius, if response.hovered() { t.hover } else { t.input_fill() });
+    }
     let inset = crate::table::cell_inset(ui);
-    crate::text::paint_text(ui, rect.shrink2(vec2(inset, 0.0)), text, egui::FontId::proportional(t.font_label), t.form_ink, false);
+    let (text, ink) = if quiet && text.is_empty() { ("–", t.form_dim) } else { (text, t.form_ink) };
+    crate::text::paint_text(ui, rect.shrink2(vec2(inset, 0.0)), text, egui::FontId::proportional(t.font_label), ink, false);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
     solidcraft_ui_registry::publish_handle(&format!("calendar:{key}:cell"), rect.center());
-    let picked = open(ui, &response, key, selected, today, Some(text));
+    let picked = open(ui, &response, key, selected, today, Some(typed));
     (response, picked)
 }
 

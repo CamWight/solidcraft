@@ -113,7 +113,7 @@ pub(crate) enum Grips {
     DetailRegion,
     /// A placed symbol: a turn about its insertion point and a scale there (#32740).
     PlacedSymbol,
-    /// A centre mark's or centre line's ends, each along its own line (#32422).
+    /// A centre mark's, centre line's or pitch circle's ends, each along its own line (#32422, #38701).
     CentreEnds,
     /// The arrow tips of a callout of a hole or a chamfer (#36468).
     CalloutTips,
@@ -130,11 +130,10 @@ pub(crate) fn grips(drawing: &Drawing, object: u64) -> Option<Grips> {
             _ => None,
         },
         RecordKind::PlacedSymbol => Some(Grips::PlacedSymbol),
-        RecordKind::CentreMark | RecordKind::CentreLine => Some(Grips::CentreEnds),
+        RecordKind::CentreMark | RecordKind::CentreLine | RecordKind::CentreCircle => Some(Grips::CentreEnds),
         RecordKind::Note => drawing.notes.by_id(object)?.callout.as_ref().map(|_| Grips::CalloutTips),
         RecordKind::Balloon
         | RecordKind::Dimension
-        | RecordKind::CentreCircle
         | RecordKind::SheetImage
         | RecordKind::RevisionTag
         | RecordKind::FeatureFrame

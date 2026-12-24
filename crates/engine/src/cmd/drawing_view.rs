@@ -366,7 +366,8 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Drawing View Snap
             "view?: the main view's direction, as drawing.view.base takes it (front by default); ",
             "scale?: \"paper:model\" for all of them (default: the largest preset scale at which they keep gap_mm to the sheet's border and title block and twice it between them); ",
             "gap_mm?: the least paper gap from each view to the border and the title block, 0 to 1000 (default: the room one row of dimensions takes, at the largest preset at which the main view is at most a third of the sheet's width, down to two thirds of the scale at which they fit 20 mm apart; else 20 mm apart, centred, with no room round them); views keep twice it between them, and spare room is shared out evenly; ",
-            "iso?: an isometric view in the fourth corner (default true) → {view, top, right, iso?, sheet, scale: {text, factor, fitted}, outside?: [those that leave the sheet's drawing space or lie over its title block at a given scale]}. The main view as a base view, its top and right views projected from it and lined up with it on the sides the drawing's projection puts them (above and right in third angle, below and left in first), and an isometric view projected from the main view in the corner between them, so it follows the main view's orientation. Laid out together. One undo step; ",
+            "iso?: an isometric view in the fourth corner (default true); ",
+            "visual_style?, source?: {occurrences: [[ids…]]}, as drawing.view.base's, for the main view, which the others follow → {view, top, right, iso?, sheet, scale: {text, factor, fitted}, outside?: [those that leave the sheet's drawing space or lie over its title block at a given scale]}. The main view as a base view, its top and right views projected from it and lined up with it on the sides the drawing's projection puts them (above and right in third angle, below and left in first), and an isometric view projected from the main view in the corner between them, so it follows the main view's orientation. Laid out together. One undo step; ",
             "no model is evaluated.",
         )),
 ];
@@ -2290,7 +2291,7 @@ fn standard(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn first_standard_views(s: &mut Session, drawing: &Drawing) -> Result<Drawing> {
     let sheet = drawing.sheets.first().ok_or_else(|| bad(STANDARD, "the drawing has no sheet"))?;
-    let request = StandardParams { sheet: ids::encode(sheet.id), view: None, scale: None, gap_mm: None, iso: None };
+    let request = StandardParams { sheet: ids::encode(sheet.id), view: None, scale: None, gap_mm: None, iso: None, visual_style: None, source: None };
     plan_standard(s, drawing, request).map(|(drawing, _)| drawing)
 }
 
@@ -2303,6 +2304,14 @@ fn plan_standard(s: &mut Session, record: &Drawing, request: StandardParams) -> 
     let source = record.sources.first().map(|source| source.id).ok_or_else(|| bad(STANDARD, "the drawing draws no design"))?;
     let direction = request.view.unwrap_or_default().0;
     let with_iso = request.iso.unwrap_or(true);
+    let occurrences = request.source.as_ref().map(|chosen| chosen.occurrences.as_slice());
+    check_paths(s, occurrences, &[], &[], STANDARD)?;
+    // The main view's own choices, which the views made from it follow.
+    let own = ViewOverrides {
+        visual_style: request.visual_style.map(|style| style.0),
+        occurrences: occurrences.map(occurrence_paths),
+        ..Default::default()
+    };
     let (top_side, right_side) = match record.projection {
         Projection::Third => (ProjectedSide::Above, ProjectedSide::Right),
         Projection::First => (ProjectedSide::Below, ProjectedSide::Left),
@@ -2342,7 +2351,7 @@ fn plan_standard(s: &mut Session, record: &Drawing, request: StandardParams) -> 
             sheet,
             kind: ViewKind::Base { source, view },
             place: ViewPlace::At([at.x, at.y]),
-            settings: ViewOverrides { scale: Some(scale), ..ViewOverrides::default() },
+            settings: ViewOverrides { scale: Some(scale), ..own.clone() },
             reference_shown_percent: 0.0,
             label: None,
             centre_marks: None,

@@ -1,9 +1,10 @@
-//! A selected centre mark's or centre line's ends, as grips on the sheet (#32422): each end drags
-//! along its own line, to set how far it runs past the hole. The grip path is the sheet's shared one
+//! A selected centre mark's, centre line's or pitch circle's ends, as grips on the sheet (#32422,
+//! #38701): each end drags along its own line, to set how far it runs past the hole. The grip path is the sheet's shared one
 //! ([`super::grips`]): nothing is sent while an end drags, the moved end shows in the accent colour
 //! from its rim or point, and letting go runs one `drawing.center_mark.edit` or
 //! `drawing.center_line.edit` with that `end`, so a drag is one undo step. With Shift every end takes
-//! the dragged end's length. Lengths are paper millimetres past the rim or the joined point, as the
+//! the dragged end's length. A pitch circle has one length for every hole, so its ends always go
+//! together (`drawing.center_circle.edit`). Lengths are paper millimetres past the rim or the joined point, as the
 //! record keeps them; where the ends are drawn is the engine's ([`CentreState`]).
 use cad_geom::circle_points::{along, moved_along};
 use cad_values::Vec2;
@@ -12,32 +13,45 @@ use serde_json::{Value, json};
 use solidcraft_engine::{
     doc::{drawing::view::ViewKind, ids::encode},
     drawing_scene::CentreEnd,
-    geom::paper::{MAX_SIDE_MM, ObjectKind},
+    geom::paper::MAX_SIDE_MM,
 };
 
 use super::OnScreen;
 use super::grips::{GripSet, Handle, Look, Sheet};
 
-/// A centre mark or line as its grips have it: each end as the sheet drew it, with how far it runs
+/// What the ends are of: which command sets their length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Of {
+    Mark,
+    Line,
+    Circle,
+}
+
+/// A centre mark, line or pitch circle as its grips have it: each end as the sheet drew it, with how far it runs
 /// past its rim or point as kept, and as the grips have it now.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Ends {
     object: u64,
-    kind: ObjectKind,
+    of: Of,
     ends: Vec<(CentreEnd, f64, f64)>,
-    /// The end dragged, by its place in `ends`, and whether Shift sets every end.
+    /// The end dragged, by its place in `ends`, and whether every end goes with it: Shift is held, or it
+    /// is a pitch circle.
     dragged: Option<(usize, bool)>,
 }
 
 impl Ends {
-    /// Centre mark or line `object` as `sheet` draws it. None while its view is drawn out of date (its
+    /// Centre mark, line or pitch circle `object` as `sheet` draws it. None while its view is drawn out of date (its
     /// ends are its last drawing, and a length read from them could be stale), and on a detail view,
     /// whose window may cut an end short.
     pub(super) fn of(sheet: Sheet, object: u64) -> Option<Ends> {
         let drawing = sheet.drawing;
-        let (view, lengths) = match drawing.centre_mark(object) {
-            Some(mark) => (mark.view, mark.ends().to_vec()),
-            None => drawing.centre_line(object).map(|line| (line.view, line.ends().to_vec()))?,
+        let (of, view, lengths) = if let Some(mark) = drawing.centre_mark(object) {
+            (Of::Mark, mark.view, mark.ends().to_vec())
+        } else if let Some(line) = drawing.centre_line(object) {
+            (Of::Line, line.view, line.ends().to_vec())
+        } else {
+            let circle = drawing.centre_circle(object)?;
+            (Of::Circle, circle.view, vec![circle.overshoot_mm; circle.holes.len()])
         };
         if sheet.stale.contains(&view) || drawing.view(view).is_some_and(|v| matches!(v.kind, ViewKind::Detail { .. })) {
             return None;
@@ -45,7 +59,7 @@ impl Ends {
         // The engine lists the ends in the record's order, so each pairs with its own length.
         let state = sheet.centres.iter().find(|state| state.object == object).filter(|state| state.ends.len() == lengths.len())?;
         let ends = state.ends.iter().copied().zip(lengths).map(|(end, length)| (end, length, length)).collect();
-        Some(Ends { object, kind: state.kind, ends, dragged: None })
+        Some(Ends { object, of, ends, dragged: None })
     }
 
     /// Where end `(end, kept, now)` is drawn now: moved along its own line from where the sheet drew it.
@@ -65,25 +79,28 @@ impl GripSet for Ends {
     type Grip = usize;
 
     fn command(&self) -> &'static str {
-        if self.kind == ObjectKind::CentreMark { "drawing.center_mark.edit" } else { "drawing.center_line.edit" }
+        match self.of {
+            Of::Mark => "drawing.center_mark.edit",
+            Of::Line => "drawing.center_line.edit",
+            Of::Circle => "drawing.center_circle.edit",
+        }
     }
 
     fn object(&self) -> u64 {
         self.object
     }
 
-    /// A square on each end, named for scenarios by the end's key.
+    /// A square on each end, named for scenarios by the end's key, and a pitch circle's, which share one,
+    /// by its hole's place too.
     fn handles(&self, _: OnScreen) -> Vec<Handle<usize>> {
-        let handle = |(i, end): (usize, &(CentreEnd, f64, f64))| Handle {
-            grip: i,
-            at: Ends::tip(end),
-            look: Look::Square,
-            name: format!("centre_end_{}", end.0.key),
+        let handle = |(i, end): (usize, &(CentreEnd, f64, f64))| {
+            let place = if self.of == Of::Circle { i.to_string() } else { String::new() };
+            Handle { grip: i, at: Ends::tip(end), look: Look::Square, name: format!("centre_end_{}{place}", end.0.key) }
         };
         self.ends.iter().enumerate().map(handle).collect()
     }
 
-    /// A press on the mark or line itself moves nothing of it: it sits on what it marks.
+    /// A press on the annotation itself moves nothing of it: it sits on what it marks.
     fn off_handle(&self, _: OnScreen, _: Pos2) -> Option<usize> {
         None
     }
@@ -92,26 +109,31 @@ impl GripSet for Ends {
         let mut ends = self.clone();
         let Some((end, _, length)) = self.ends.get(grip) else { return ends };
         let live = reach(end, *length, by);
+        let all = held.shift || self.of == Of::Circle;
         for (i, (_, _, now)) in ends.ends.iter_mut().enumerate() {
-            if held.shift || i == grip {
+            if all || i == grip {
                 *now = live;
             }
         }
         // A drag that changes no length is no change: its release sends nothing.
         if ends.ends != self.ends {
-            ends.dragged = Some((grip, held.shift));
+            ends.dragged = Some((grip, all));
         }
         ends
     }
 
-    /// The dragged end's new length, for that end alone, or for every end with Shift (an edit
-    /// without `end` sets every end).
+    /// The dragged end's new length, for that end alone, or for every end with Shift and for a pitch
+    /// circle (an edit without `end` sets every end).
     fn release(&self) -> Result<Value, String> {
         // Only a changed shape is released ([`super::grips`]), and a change has its end.
         let Some(((end, _, live), all)) = self.dragged.and_then(|(i, all)| Some((self.ends.get(i)?, all))) else {
             return Ok(json!({}));
         };
-        let key = if self.kind == ObjectKind::CentreMark { "mark" } else { "line" };
+        let key = match self.of {
+            Of::Mark => "mark",
+            Of::Line => "line",
+            Of::Circle => "circle",
+        };
         let mut params = json!({key: encode(self.object), "overshoot_mm": live});
         if !all {
             params["end"] = json!(end.key);
@@ -153,14 +175,18 @@ mod tests {
     #[test]
     fn a_dragged_end_releases_its_own_length_or_every_ends_with_shift() {
         let end = |key, x: f64| CentreEnd { key, end_mm: Vec2::new(x, 0.0), from_mm: Vec2::new(x.signum() * 5.0, 0.0) };
-        let mark =
-            Ends { object: 7, kind: ObjectKind::CentreMark, ends: vec![(end("+x", 7.0), 2.0, 2.0), (end("-x", -7.0), 2.0, 2.0)], dragged: None };
+        let mark = Ends { object: 7, of: Of::Mark, ends: vec![(end("+x", 7.0), 2.0, 2.0), (end("-x", -7.0), 2.0, 2.0)], dragged: None };
         let one = mark.reshape(0, Vec2::ZERO, Vec2::new(3.0, 0.0), Modifiers::NONE);
         assert_eq!(one.ends.iter().map(|e| e.2).collect::<Vec<_>>(), [5.0, 2.0]);
         assert_eq!(one.release(), Ok(json!({"mark": encode(7), "overshoot_mm": 5.0, "end": "+x"})));
         let all = mark.reshape(0, Vec2::ZERO, Vec2::new(3.0, 0.0), Modifiers::SHIFT);
         assert_eq!(all.ends.iter().map(|e| e.2).collect::<Vec<_>>(), [5.0, 5.0]);
         assert_eq!(all.release(), Ok(json!({"mark": encode(7), "overshoot_mm": 5.0})));
+
+        let circle = Ends { of: Of::Circle, ends: vec![(end("hole", 7.0), 2.0, 2.0), (end("hole", -7.0), 2.0, 2.0)], ..mark };
+        let every = circle.reshape(1, Vec2::ZERO, Vec2::new(-3.0, 0.0), Modifiers::NONE);
+        assert_eq!(every.ends.iter().map(|e| e.2).collect::<Vec<_>>(), [5.0, 5.0], "a pitch circle's go together");
+        assert_eq!(every.release(), Ok(json!({"circle": encode(7), "overshoot_mm": 5.0})));
     }
 
     proptest::proptest! {
@@ -192,7 +218,7 @@ mod tests {
                 }
             }
             let grip = pick % ends.len();
-            let mark = Ends { object: 7, kind: ObjectKind::CentreMark, ends, dragged: None };
+            let mark = Ends { object: 7, of: Of::Mark, ends, dragged: None };
             let all = mark.reshape(grip, Vec2::ZERO, by, Modifiers::SHIFT);
             let first = all.ends[0].2;
             proptest::prop_assert!(all.ends.iter().all(|e| e.2 == first), "{:?}", all.ends);

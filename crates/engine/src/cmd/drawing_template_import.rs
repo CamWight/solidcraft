@@ -50,7 +50,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(IMPORT, "Import Drawing
     .contract(&IMPORT_CONTRACT)
     .output(output_schema_for::<ImportResult>)
     .params(
-        "file: an .svg file, another program's sheet format; path?: the .scdwg template to write (needed unless dry_run; a .json name gets the .scdwg file beside it, with the same name); dry_run?: true to answer without writing → {path?, renamed_from?, sheet: {size_mm, standard?, orientation}, curves, texts, fields: [{name, text, cell? | property?}], skipped?: [{kind, count}], dry_run}. The file's page becomes the template's one sheet (a standard size when within 2 mm, else its own), with no SolidCraft border or title block: its line work is one sheet sketch with everything fixed, and each text a sheet note, both the sheet's format: read-only, and replaced by drawing.template.apply. A text marked as a field (data-field, or freecad:editable) fills in where it stands: named as a built-in title block cell (title, scale, drawing_number, …) it reads what the cell does, named project, description or license that drawing property (drawing.properties.set changes it), and any other keeps its text, listed with neither cell nor property. Turned text is skipped. drawing.create and drawing.template.apply take the file written. Changes nothing in the design.",
+        "file: an .svg file, another program's sheet format; path?: the .scdwgt template to write, or a .scdwg (needed unless dry_run; a .json name gets the .scdwg file beside it, with the same name); dry_run?: true to answer without writing → {path?, renamed_from?, sheet: {size_mm, standard?, orientation}, curves, texts, fields: [{name, text, cell? | property?}], skipped?: [{kind, count}], dry_run}. The file's page becomes the template's one sheet (a standard size when within 2 mm, else its own), with no SolidCraft border or title block: its line work is one sheet sketch with everything fixed, and each text a sheet note, both the sheet's format: read-only, and replaced by drawing.template.apply. A text marked as a field (data-field, or freecad:editable) fills in where it stands: named as a built-in title block cell (title, scale, drawing_number, …) it reads what the cell does, named project, description or license that drawing property (drawing.properties.set changes it), and any other keeps its text, listed with neither cell nor property. Turned text is skipped. drawing.create and drawing.template.apply take the file written. Changes nothing in the design.",
     )];
 
 fn import(_s: &mut Session, p: &Value) -> Result<Value> {
@@ -60,10 +60,10 @@ fn import(_s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(IMPORT, "`file` is an .svg file: save the other program's sheet format as SVG (a DXF can be turned into one)"));
     }
     let json = |path: &str| Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("json"));
-    let template_path = |path: &str| path.len() <= MAX_PATH_BYTES && (json(path) || solidcraft_io::is_drawing_path(path));
+    let template_path = |path: &str| path.len() <= MAX_PATH_BYTES && (json(path) || solidcraft_io::is_template_path(path));
     let asked = match (&request.path, request.dry_run) {
-        (Some(path), _) if !template_path(path) => return Err(bad(IMPORT, "`path` must be a .scdwg file")),
-        (None, false) => return Err(bad(IMPORT, "`path` names the .scdwg template to write (or give dry_run)")),
+        (Some(path), _) if !template_path(path) => return Err(bad(IMPORT, "`path` must be a .scdwgt or .scdwg file")),
+        (None, false) => return Err(bad(IMPORT, "`path` names the .scdwgt template to write (or give dry_run)")),
         (path, _) => path.clone(),
     };
     // A template is one container file (#19918): a .json name, as templates had, gets the container

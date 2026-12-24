@@ -310,6 +310,36 @@ fn standard_views_are_laid_out_together_in_the_drawings_projection() {
     }
 }
 
+/// The standard views draw what the main view is given: one occurrence, in its style, laid out for that
+/// part alone (#38701). A path the design doesn't place, and nothing chosen, are refused.
+#[test]
+fn standard_views_draw_the_part_and_the_style_they_are_given() {
+    let mut s = Session::default();
+    for (name, size, x) in [("Small", 10, 0), ("Large", 200, 100)] {
+        run(&mut s, "component.create", json!({"name": name}));
+        run(&mut s, "solid.box", json!({"length": size, "width": size, "height": size, "corner": [x, 0, 0], "body_name": name}));
+        run(&mut s, "component.activate", json!({"component": "root"}));
+    }
+    let small = s.doc.occurrences.iter().find(|one| one.name.starts_with("Small")).unwrap().id;
+    let path = s.doc.occurrence_path(small).unwrap();
+    run(&mut s, "drawing.create", json!({}));
+    let all = run(&mut s, STANDARD, json!({"sheet": "Sheet 1"}));
+    run(&mut s, "edit.undo", json!({}));
+    let one = run(&mut s, STANDARD, json!({"sheet": "Sheet 1", "visual_style": "visible_hidden", "source": {"occurrences": [path]}}));
+    let factor = |reply: &Value| reply["scale"]["factor"].as_f64().unwrap();
+    assert!(factor(&one) > factor(&all), "fitted to the small part alone: {one} {all}");
+    for key in ["view", "top", "right", "iso"] {
+        let view = inspect_view(&mut s, ids::decode(one[key].as_str().unwrap()).unwrap());
+        assert_eq!(view["settings"]["visual_style"]["value"], "visible_hidden", "{key}: {view}");
+        assert_eq!(view["settings"]["occurrences"]["value"], json!([path]), "{key}: {view}");
+    }
+    let steps = s.undo.len();
+    for source in [json!({"occurrences": [[999_999]]}), json!({"occurrences": []})] {
+        assert!(s.execute(STANDARD, &json!({"sheet": "Sheet 1", "source": source})).is_err(), "{source}");
+    }
+    assert_eq!(s.undo.len(), steps, "a refusal changes nothing");
+}
+
 /// The standard views' boundaries on their sheet (main, top, right, then the isometric view when there is
 /// one), and the room they keep clear of.
 fn standard_boxes(s: &mut Session, reply: &Value) -> (Vec<Aabb2>, Room) {

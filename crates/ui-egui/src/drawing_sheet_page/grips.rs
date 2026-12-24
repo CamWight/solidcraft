@@ -1,7 +1,7 @@
 //! Grips on a drawing sheet (#32740): the handles of what is selected alone, written once for every
 //! kind that has them: a section's cutting line ([`cut_line`]), a detail's region ([`detail_region`])
 //! a placed symbol's turn and scale ([`symbol_grips`]), a
-//! centre mark's or centre line's ends ([`centre_ends`]), and a callout's arrow tips ([`callout_grips`]). A
+//! centre mark's, centre line's or pitch circle's ends ([`centre_ends`]), and a callout's arrow tips ([`callout_grips`]). A
 //! kind says where its handles are on paper, how a drag of each reshapes it, and what its release
 //! sends or why the drawing would refuse it ([`GripSet`]). This module takes the press, follows the
 //! pointer with nothing sent, previews the shape (in the error colour, with the rule's words, while

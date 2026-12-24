@@ -1065,6 +1065,15 @@ pub struct StandardParams {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub iso: Option<bool>,
+    /// The main view's visual style, which the others follow (visible when not given).
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "StyleParam")]
+    pub visual_style: Option<StyleParam>,
+    /// The occurrence subtrees the main view draws, and the others with it (every body the design
+    /// places when not given).
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "SourceParam")]
+    pub source: Option<SourceParam>,
 }
 
 /// What `drawing.view.standard` returns.

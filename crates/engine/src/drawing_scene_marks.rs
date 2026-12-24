@@ -589,17 +589,21 @@ fn group_ends(
     Ok(Group { object: id, kind: ObjectKind::CentreMark, items })
 }
 
-/// The strokes `mark`'s group draws before gaps are cut, when each is one straight piece.
-fn straight(mark: &Mark) -> Option<Vec<(Vec2, Vec2)>> {
+/// The two ends of a stroke that is one straight piece.
+fn straight_piece(item: &Item) -> Option<(Vec2, Vec2)> {
     use solidcraft_kernel::api::record::Seg2;
-    let line = |item: &Item| match item {
+    match item {
         Item::Stroke { path, .. } => match path.as_slice() {
             [Seg2::Line { a, b }] => Some((*a, *b)),
             _ => None,
         },
         _ => None,
-    };
-    mark.group.as_ref()?.items.iter().map(line).collect()
+    }
+}
+
+/// The strokes `mark`'s group draws before gaps are cut, when each is one straight piece.
+fn straight(mark: &Mark) -> Option<Vec<(Vec2, Vec2)>> {
+    mark.group.as_ref()?.items.iter().map(straight_piece).collect()
 }
 
 /// The four arms of a centre mark drawn as `lines` ([`straight`]), in [`ARMS`] order: the outer end of
@@ -630,12 +634,13 @@ pub(super) fn middle(mark: &Mark) -> Option<Vec2> {
 
 /// The ends of a manual centre mark's arms, or of a centre line, where `mark`'s group draws them
 /// before gaps are cut, in its record's order: for the grips that drag them on the sheet. For a
-/// pitch circle, the ways of its radial lines instead, in its holes' order. None for an automatic
-/// mark or a GD&T frame, and for one not drawn whole (a detail window cut).
+/// pitch circle, the outer ends of its radial lines and their ways, in its holes' order. None for an
+/// automatic mark or a GD&T frame, and for one not drawn whole (a detail window cut).
 pub(super) fn ends(mark: &Mark) -> Option<CentreState> {
     if mark.object == mark.view {
         return None;
     }
+    let end = |key, end_mm, from_mm| CentreEnd { key, end_mm, from_mm };
     // A pitch circle: its two round halves first, then one radial line per hole ([`circle_group`]).
     let arc_centre = |item: &Item| match item {
         Item::Stroke { path, .. } => match path.as_slice() {
@@ -650,11 +655,13 @@ pub(super) fn ends(mark: &Mark) -> Option<CentreState> {
             Item::Stroke { path, .. } => path.first().and_then(|seg| cad_geom::circle_points::way_to(centre, seg.point_at(0.5))),
             _ => None,
         };
-        let rays = items.iter().filter(|item| arc_centre(item).is_none()).map(way).collect::<Option<_>>()?;
-        return Some(CentreState { object: mark.object, kind: mark.kind, ends: Vec::new(), rays });
+        let radial = || items.iter().filter(|item| arc_centre(item).is_none());
+        let rays = radial().map(way).collect::<Option<_>>()?;
+        // Each runs from its inner end out ([`drawing_centre_mark::pitch_circle`]).
+        let ends = radial().map(|item| straight_piece(item).map(|(inner, outer)| end("hole", outer, inner))).collect::<Option<_>>()?;
+        return Some(CentreState { object: mark.object, kind: mark.kind, ends, rays });
     }
     let lines = straight(mark)?;
-    let end = |key, end_mm, from_mm| CentreEnd { key, end_mm, from_mm };
     let ends = match (mark.kind, lines.as_slice()) {
         (ObjectKind::CentreMark, lines) => ARMS.into_iter().zip(arms(lines)?).map(|(key, (end_mm, from_mm))| end(key, end_mm, from_mm)).collect(),
         (ObjectKind::CentreLine, &[(a, b)]) => {

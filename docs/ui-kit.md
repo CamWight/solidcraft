@@ -196,6 +196,9 @@ rows when the source offers an add row); Ctrl+D fills down; Delete clears. Clipb
 through egui, so it works in wasm. Rows have one height (`table_row_height`, or `compact_table_row_height`
 with `Grid::compact`) and only the visible ones are built.
 Each cell is named "{column}, {row key}" for accessibility and publishes `grid:{id}:{row}:{column}`.
+`Grid::quiet` is for a table that is read first and edited second, such as a drawing's revisions: texts stand on the
+row in the interface font, an empty one is a dash, only the edited cell is a box, and the add row is a plain line.
+`cell_status` shows what a row has come to in one of its cells.
 
 ## Stage bars
 

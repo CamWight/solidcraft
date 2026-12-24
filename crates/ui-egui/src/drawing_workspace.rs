@@ -514,6 +514,13 @@ pub fn can_open_options(id: &str) -> bool {
         || matches!(id, "drawing.sheet.add" | "drawing.sheet.set" | "drawing.set" | templates::APPLY | templates::SAVE)
         || runs_for_the_sheet(id)
         || to_sheet(id).is_some()
+        || issues_a_revision(id)
+}
+
+/// Issue Revision, on the ribbon and in the command search: it opens the drawing's revisions, where each row that
+/// isn't issued has its Issue button.
+fn issues_a_revision(id: &str) -> bool {
+    matches!(id, "drawing.revise.planned" | "drawing.revise")
 }
 
 /// Planned ribbon ids whose click runs a working command on the open drawing (#18985, #18995). The
@@ -789,6 +796,11 @@ pub fn start_from(app: &mut SolveApp, id: &str, opener: Option<Rect>) -> bool {
     // Add Drawing Revision asks for the row's texts first.
     if id == "drawing.revision" && active(app) && app.session.open_drawing.is_some() {
         crate::revision_dialog::open(app);
+        return true;
+    }
+    if issues_a_revision(id) && active(app) && app.session.open_drawing.is_some() {
+        close_panel(app);
+        table_window::open_revisions(app);
         return true;
     }
     // Print works on the open drawing from any workspace: its key pressed in Design, with a drawing
@@ -1955,7 +1967,8 @@ fn panel_fields(app: &mut SolveApp, ui: &mut egui::Ui) {
         let finished = inset(ui, |ui| {
             let scale = app.session.drawing("drawing.view.base").ok().and_then(|drawing| placement.sheet_scale(drawing));
             picked = placement.fields(ui, &app.session.doc, scale);
-            panels::finish_placement(ui)
+            let finished = panels::finish_placement(ui);
+            placement.place_standard(app, scale) || finished
         });
         if let Some((parent, named, degrees)) = picked {
             if let Some(parent) = parent {
@@ -4358,6 +4371,68 @@ mod tests {
         assert_eq!(active_sheet(&h.app), Some(drawing.sheets[0].id));
     }
 
+    /// Base View's Place standard views puts them on a sheet that already has views, as the panel says:
+    /// the way the main view looks, the scale that fits or the one chosen, the gap, the style and
+    /// whether there is an isometric view. One undo step, and the tool is done (#38701).
+    #[test]
+    fn base_view_places_the_standard_views_on_an_existing_sheet() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::view::ViewKind;
+        use solidcraft_engine::geom::drawing_view::NamedView;
+        use solidcraft_engine::render::VisualStyle;
+        let mut h = Harness::new();
+        h.call("ui.resize", json!({"width": 1280, "height": 1600}));
+        drawing_with_a_view(&mut h).unwrap();
+        let had = the_drawing(&h).views[0].id;
+        let open = |h: &mut Harness| {
+            assert!(start(&mut h.app, "drawing.view.base.planned"));
+            h.frames(4);
+        };
+        let click = |h: &mut Harness, handle: &str| {
+            h.step(&json!({"click": {"handle": handle}})).unwrap();
+            h.frames(3);
+        };
+        let added = |h: &Harness| the_drawing(h).views.iter().filter(|view| view.id != had).map(|view| view.as_ref().clone()).collect::<Vec<_>>();
+        open(&mut h);
+        let steps = h.app.session.undo.len();
+        click(&mut h, "drawing:placement:standard");
+        assert_eq!((added(&h).len(), h.app.session.undo.len()), (4, steps + 1), "beside the view it had, in one undo step");
+        assert!(!placing_view(&h.app) && h.app.drawing_workspace.options.is_none(), "the tool is done");
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert!(added(&h).is_empty(), "one Undo takes them all");
+
+        // Looking from the top, hidden lines too, at 1:2, 12 mm round them, no isometric view.
+        open(&mut h);
+        click(&mut h, "drawing:placement:orientation:top");
+        click(&mut h, "drawing:placement:standard:fit");
+        click(&mut h, "drawing:placement:standard:iso");
+        let placement = h.app.drawing_workspace.placement.as_mut().unwrap();
+        assert!(placement.choose_scale("1:2"));
+        h.step(&json!({"widget": "Visible edges"})).unwrap();
+        h.frames(3);
+        h.step(&json!({"widget": "Visible and hidden edges"})).unwrap();
+        h.frames(3);
+        click(&mut h, "drawing:placement:standard:gap");
+        h.step(&json!({"text": "2000"})).unwrap();
+        h.frames(3);
+        click(&mut h, "drawing:placement:standard");
+        assert!(added(&h).is_empty() && placing_view(&h.app), "a gap the command doesn't take places nothing");
+        click(&mut h, "drawing:placement:standard:gap");
+        h.step(&json!({"key": "A", "cmd": true})).unwrap();
+        h.step(&json!({"text": "12"})).unwrap();
+        h.frames(3);
+        click(&mut h, "drawing:placement:standard");
+        let views = added(&h);
+        assert_eq!(views.len(), 3, "no isometric view");
+        let main = views.iter().find(|view| matches!(view.kind, ViewKind::Base { .. })).unwrap();
+        let ViewKind::Base { view: looks, .. } = main.kind else { panic!("{main:?}") };
+        assert_eq!(looks.named_and_angle(), Some((NamedView::Top, 0.0)));
+        for view in &views {
+            let drawn = the_drawing(&h).resolve_view(view.id).unwrap();
+            assert_eq!((drawn.scale.value.to_string(), drawn.visual_style.value), ("1:2".into(), VisualStyle::VisibleHidden));
+        }
+    }
+
     #[test]
     fn sheets_panel_lists_sheets_of_the_open_drawing() {
         let mut h = Harness::new();
@@ -4892,6 +4967,41 @@ mod tests {
         h.step(&json!({"click": {"handle": "drawing:settings:tangent:hide"}})).unwrap();
         h.frames(2);
         assert_eq!(edges(&h), Some(TangentEdges::Hide));
+    }
+
+    /// Sheet Settings' Line group gives the sheet a group of its own, which its views draw in, or the
+    /// drawing's again. Each pick is one undo step, and picking the group it has is none (#38701).
+    #[test]
+    fn sheet_settings_give_one_sheet_its_own_line_group() {
+        use serde_json::json;
+        use solidcraft_engine::geom::paper::line::LineGroup;
+        let mut h = Harness::new();
+        h.call("ui.resize", json!({"width": 1280, "height": 1600}));
+        drawing_with_a_view(&mut h).unwrap();
+        h.app.run("drawing.sheet.add", json!({"line_group": null})).unwrap();
+        let (first, view) = (the_drawing(&h).sheets[0].id, the_drawing(&h).views[0].id);
+        select_sheet(&mut h.app, first);
+        h.app.drawing_workspace.settings_open = true;
+        h.frames(4);
+        let groups = |h: &Harness| the_drawing(h).sheets.iter().map(|sheet| sheet.line_group).collect::<Vec<_>>();
+        let drawn = |h: &Harness| the_drawing(h).resolve_view(view).unwrap().line_group.value;
+        assert_eq!((groups(&h), drawn(&h)), (vec![None, None], LineGroup::Mm0_5), "the drawing's");
+        let pick = |h: &mut Harness, key: &str| {
+            h.step(&json!({"click": {"handle": "dialog:Line group"}})).unwrap();
+            h.frames(3);
+            h.step(&json!({"click": {"handle": format!("dialog:list:drawing_sheet_line_group:{key}")}})).unwrap();
+            h.frames(3);
+        };
+        let steps = h.app.session.undo.len();
+        for _ in 0..2 {
+            pick(&mut h, "0.7");
+            assert_eq!((groups(&h), drawn(&h)), (vec![Some(LineGroup::Mm0_7), None], LineGroup::Mm0_7), "this sheet only");
+            assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step, and none for the same group");
+        }
+        pick(&mut h, "drawing");
+        assert_eq!((groups(&h), drawn(&h)), (vec![None, None], LineGroup::Mm0_5));
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(drawn(&h), LineGroup::Mm0_7, "one undo brings its own group back");
     }
 
     /// A drawing in `units` with one length dimension of `tolerance`, its options panel open: its id.
@@ -5869,6 +5979,69 @@ mod tests {
         h.step(&json!({"click":{"handle":"dialog:ok"}})).unwrap();
         h.frames(3);
         assert_eq!(size(&h), SheetSize::Standard(PaperSize::A3), "Apply restyles the drawing from it");
+    }
+
+    /// Apply Drawing Template's Import SVG… makes a template from another program's sheet format (#38701):
+    /// it asks for the file, then for the name to save under, picks the template it wrote and says what
+    /// the file held. Apply then restyles the drawing. A file that isn't a sheet format says why and
+    /// asks for no name, and a cancel at either picker changes nothing.
+    #[test]
+    fn an_svg_sheet_format_is_imported_as_a_template_and_applied() {
+        use serde_json::json;
+        use solidcraft_engine::geom::drawing_sheet::{PaperSize, SheetSize};
+        use std::{cell::RefCell, rc::Rc};
+
+        let mut h = drawing_open(json!({}));
+        let size = |h: &Harness| the_drawing(h).sheets[0].sheet.size;
+        let format = r#"<svg xmlns="http://www.w3.org/2000/svg" width="297mm" height="210mm" viewBox="0 0 297 210">
+            <line x1="10" y1="10" x2="287" y2="10" stroke="black"/><line x1="10" y1="20" x2="287" y2="20" stroke="black"/>
+            <text x="190" y="188" font-size="5" data-field="title">Bracket</text>
+            <text x="20" y="100" font-size="5" transform="rotate(-90 20 100)">UP</text></svg>"#;
+        std::fs::write(h.dir.join("acme.svg"), format).unwrap();
+        std::fs::write(h.dir.join("broken.svg"), "not a drawing").unwrap();
+        let path = |h: &Harness, name: &str| h.dir.join(name).to_string_lossy().into_owned();
+        let (open, save): (Rc<RefCell<Option<String>>>, Rc<RefCell<Option<String>>>) = Default::default();
+        let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+        let (answer, seen) = (open.clone(), asked.clone());
+        h.app.services.pick_open = Some(Box::new(move |filters| {
+            seen.borrow_mut().push(format!("open {}", filters[0].extensions.join(" ")));
+            Box::pin(std::future::ready(answer.borrow_mut().take()))
+        }));
+        let (answer, seen) = (save.clone(), asked.clone());
+        h.app.services.pick_save = Some(Box::new(move |name, extensions| {
+            seen.borrow_mut().push(format!("save {name} {}", extensions.join(" ")));
+            Box::pin(std::future::ready(answer.borrow_mut().take()))
+        }));
+        let import = |h: &mut Harness, svg: Option<&str>, to: Option<&str>| {
+            *open.borrow_mut() = svg.map(|name| path(h, name));
+            *save.borrow_mut() = to.map(|name| path(h, name));
+            asked.borrow_mut().clear();
+            h.step(&json!({"click":{"handle":"drawing:template:import"}})).unwrap();
+            h.frames(6);
+            asked.borrow().clone()
+        };
+        let report = |name: &str| crate::scenario::rect_of(&format!("dialog:report:{name}")).is_some();
+
+        let (doc, steps) = (h.app.session.doc.clone(), h.app.session.undo.len());
+        drawing_menu(&mut h, "Apply Drawing Template");
+        assert_eq!(import(&mut h, None, None), ["open svg"], "cancelled at the file");
+        assert_eq!(import(&mut h, Some("broken.svg"), Some("no.scdwgt")), ["open svg"], "a file it can't read asks for no name");
+        assert!(report("drawing_template_import_error") && !h.dir.join("no.scdwgt").exists());
+        assert_eq!(import(&mut h, Some("acme.svg"), None), ["open svg", "save acme.scdwgt scdwgt"], "cancelled at the name");
+        assert_eq!(crate::scenario::count_of("dialog:ok:enabled"), Some(0.0), "nothing picked yet");
+
+        import(&mut h, Some("acme.svg"), Some("Acme A4.scdwgt"));
+        assert!(h.dir.join("Acme A4.scdwgt").is_file());
+        assert!(report("drawing_template_imported") && !report("drawing_template_import_error"));
+        for line in ["Template made: A4 · 297 × 210 mm. Lines: 2. Texts: 1.", "Filled in from the drawing: title", "Left out: turned text (1)"] {
+            assert!(h.widget(line).is_some(), "{line}");
+        }
+        assert!(std::sync::Arc::ptr_eq(&h.app.session.doc, &doc), "importing changes nothing in the design");
+        h.step(&json!({"click":{"handle":"dialog:ok"}})).unwrap();
+        h.frames(3);
+        assert_eq!((size(&h), h.app.session.undo.len()), (SheetSize::Standard(PaperSize::A4), steps + 1), "Apply takes the template made");
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(size(&h), SheetSize::Standard(PaperSize::A3));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
