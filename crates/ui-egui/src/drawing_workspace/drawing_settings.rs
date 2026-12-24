@@ -221,7 +221,7 @@ pub(super) fn segments<T: Copy + PartialEq>(ui: &mut egui::Ui, label: &str, key:
 /// A dropdown row showing `current`; its list, `(key, text)` per entry, is built only while it is
 /// open. The index picked, when it isn't `selected` already. Each entry's handle is
 /// `dialog:list:{id}:{key}`.
-fn pick(
+pub(super) fn pick(
     ui: &mut egui::Ui,
     label: &str,
     id: &str,

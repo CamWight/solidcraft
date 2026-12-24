@@ -106,7 +106,13 @@ const PAGE_CHROME: &[&str] = &[
 
 /// Handles drawn inside a scrolling area, by the start of their name, with the area's published
 /// name: a click on one scrolled out of its area scrolls it into view first.
-const SCROLLED_HANDLES: &[(&str, &str)] = &[("sketch_palette:", PALETTE_OPTIONS), ("drawing:settings:", "drawing:panel:body")];
+const SCROLLED_HANDLES: &[(&str, &str)] = &[
+    ("sketch_palette:", PALETTE_OPTIONS),
+    ("drawing:settings:", DRAWING_PANEL),
+    ("drawing:edit:", DRAWING_PANEL),
+    ("dialog:section:", DRAWING_PANEL),
+];
+const DRAWING_PANEL: &str = "drawing:panel:body";
 const PALETTE_OPTIONS: &str = "sketch_palette:options";
 
 /// The sketch palette's options area, when `at` lies in the options content scrolled out of it
@@ -659,7 +665,7 @@ impl Harness {
                     (at.y < body.top() && more_above) || (at.y > body.bottom() && more_below) || body.contains(at)
                 });
                 // Only a widget in the dialog's columns is its; one beside it may be a palette option.
-                dialog.filter(|body| body.x_range().contains(at.x)).or_else(palette)
+                dialog.filter(|body| body.x_range().contains(at.x)).or_else(palette).or_else(|| scrolled_out_of(DRAWING_PANEL, at))
             };
             let chrome = PAGE_CHROME.iter().any(|key| handle_at(key) == Some(at));
             let Some(page) = page.filter(|page| !chrome && page.x_range().contains(at.x)) else { return Ok(point) };

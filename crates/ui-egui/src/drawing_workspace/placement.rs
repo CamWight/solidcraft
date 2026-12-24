@@ -2,12 +2,13 @@ use cad_values::Vec2;
 use egui::{Stroke, vec2};
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::NamedView as SavedView;
 use solidcraft_engine::doc::drawing::{
     Drawing,
     fold::Axonometry,
     view::{Beside, kept_turn},
 };
-use solidcraft_engine::doc::drawing_view::ViewDirection;
+use solidcraft_engine::doc::drawing_view::{Looking, ViewDirection};
 use solidcraft_engine::doc::ids::encode;
 use solidcraft_engine::geom::Vec3Geom;
 use solidcraft_engine::geom::drawing_view::{NamedView, ProjectedSide, Scale};
@@ -17,6 +18,7 @@ use solidcraft_engine::render::VisualStyle;
 use solidcraft_theme::Tokens;
 use solidcraft_ui_text::tr_by_id;
 
+use super::view_settings::Pictorial;
 use crate::{SolveApp, drawing_sheet_page::Marks, ui_kit};
 
 pub(super) const PRINCIPAL_ORIENTATIONS: [(NamedView, &str, &str); 6] = [
@@ -47,7 +49,7 @@ const STYLES: [VisualStyle; 2] = [VisualStyle::Visible, VisualStyle::VisibleHidd
 /// `0..360°` in steps of `0.01°` via [`kept_turn`].
 pub(super) fn parse_angle_deg(typed: &str) -> Option<f64> {
     let stripped = typed.trim().trim_end_matches('°').trim().trim_end_matches("deg").trim();
-    let value = stripped.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    let value = ui_kit::parse_number(stripped)?;
     Some(kept_turn(value))
 }
 
@@ -125,6 +127,52 @@ pub(super) fn apply_orientation(app: &mut SolveApp, view: u64, named: NamedView,
     }
 }
 
+/// The way a drawing view looks to show the design as its saved view does: a named view when it is one,
+/// so views made from it line up as usual. None for a saved view with no direction.
+pub(super) fn saved_direction(saved: &SavedView) -> Option<ViewDirection> {
+    let (_, up, back) = solidcraft_engine::named_view_camera(saved).basis();
+    let direction = ViewDirection::Looking(Looking { direction: [-back.x, -back.y, -back.z], up: [up.x, up.y, up.z], origin: [0.0; 3] });
+    direction.basis().ok()?;
+    Some(match direction.named_and_angle() {
+        Some((named, 0.0)) => ViewDirection::Named(named),
+        _ => direction,
+    })
+}
+
+/// The Saved view row of the Base View and Edit View panels: the design's saved views by name, after
+/// None when `none` offers it. What was picked, with the way it looks; Some(None) for None. The list
+/// is made only while it is open.
+pub(super) fn saved_view_row(
+    ui: &mut egui::Ui,
+    handle: &str,
+    doc: &Document,
+    current: Option<&str>,
+    none: bool,
+) -> Option<Option<(String, ViewDirection)>> {
+    let first = usize::from(none);
+    let label = tr!("ui.drawing_panel.saved_view");
+    let shown = current.unwrap_or(tr!("ui.drawing_panel.none"));
+    let selected = match current {
+        Some(name) => doc.named_views.iter().position(|saved| saved.name == name).map(|at| at + first),
+        None => none.then_some(0),
+    };
+    let options = || {
+        let none = none.then(|| ("none".to_string(), tr!("ui.drawing_panel.none").to_string()));
+        none.into_iter().chain(doc.named_views.iter().enumerate().map(|(at, saved)| (at.to_string(), saved.name.clone()))).collect()
+    };
+    let some = !doc.named_views.is_empty();
+    let row = ui.add_enabled_ui(some, |ui| super::drawing_settings::pick(ui, label, handle, shown, options, selected));
+    crate::scenario::publish_handle(handle, row.response.rect.right_center() - vec2(12.0, 0.0));
+    if !some {
+        super::drawing_settings::help(ui, label, "ui.drawing_view_settings.no_saved_views");
+    }
+    let index = row.inner?;
+    match index.checked_sub(first) {
+        None => Some(None),
+        Some(at) => doc.named_views.get(at).and_then(|saved| Some(Some((saved.name.clone(), saved_direction(saved)?)))),
+    }
+}
+
 /// What a base view can draw: the whole design, then every component occurrence nested ones
 /// included, parents before their children, each with the occurrence path `drawing.view.base`
 /// takes as `source.occurrences`.
@@ -141,6 +189,11 @@ pub(super) struct Placement {
     owner: (u64, u64, u64),
     orientation: NamedView,
     angle: String,
+    /// The design's saved view chosen for the base view, with the way it looks; it takes the place of
+    /// `orientation` and `angle` until one of their buttons is pressed.
+    saved: Option<(String, ViewDirection)>,
+    /// The kind of a pictorial view placed on a diagonal of its parent.
+    pictorial: Pictorial,
     scale: usize,
     /// The scale typed in, used when `scale` is the entry after [`SCALES`].
     typed_scale: String,
@@ -166,6 +219,8 @@ impl Placement {
             owner: (app.session.uid, app.session.drawing("drawing.view.base").ok()?.id, super::active_sheet(app)?),
             orientation: NamedView::Front,
             angle: "0".into(),
+            saved: None,
+            pictorial: Pictorial::default(),
             scale: FULL_SIZE,
             typed_scale: String::new(),
             as_sheet: true,
@@ -223,6 +278,9 @@ impl Placement {
     }
 
     fn direction(&self) -> Option<ViewDirection> {
+        if let Some((_, direction)) = &self.saved {
+            return Some(*direction);
+        }
         let degrees = parse_angle_deg(&self.angle)?;
         Some(ViewDirection::rotated(self.orientation, degrees))
     }
@@ -314,8 +372,12 @@ impl Placement {
         let beside = Beside::of_offset(cursor - centre)?;
         drawing.can_project_from(parent).ok()?;
         let resolved = drawing.resolve_view(parent).ok()?;
-        // The tool places a diagonal's pictorial view isometric, as drawing.view.projected does by default.
-        let basis = beside.basis(&resolved.basis, drawing.projection, Axonometry::Isometric).ok()?;
+        // A side's view has no kind. Nothing is previewed or placed on a diagonal while the kind's scales don't read.
+        let axonometry = match beside {
+            Beside::Side(_) => Axonometry::Isometric,
+            Beside::Diagonal(_) => self.pictorial.value()?,
+        };
+        let basis = beside.basis(&resolved.basis, drawing.projection, axonometry).ok()?;
         let at = match beside {
             Beside::Side(ProjectedSide::Left | ProjectedSide::Right) => Vec2::new(cursor.x, centre.y),
             Beside::Side(ProjectedSide::Above | ProjectedSide::Below) => Vec2::new(centre.x, cursor.y),
@@ -342,15 +404,21 @@ impl Placement {
         if self.parent.is_none() {
             ui_kit::text(ui, tr!("ui.drawing_panel.face_pick"), ui_kit::Text::Note("base_view_face_pick"));
         }
-        let mut selected = Some(self.orientation);
+        let mut selected = self.saved.is_none().then_some(self.orientation);
         let pick = ui.add_enabled_ui(self.orientable, |ui| orientation_picker(ui, "drawing:placement", &mut selected, &mut self.angle)).inner;
         if let Some(chosen) = selected {
             self.orientation = chosen;
+            self.saved = None;
+        }
+        if self.parent.is_some() {
+            self.pictorial.rows(ui, "drawing:placement:pictorial");
+            super::drawing_settings::help(ui, tr!("ui.drawing_view_settings.pictorial_kind"), "ui.drawing_view_settings.pictorial_help");
         }
         ui.add_enabled_ui(self.parent.is_none(), |ui| {
-            ui.add_enabled_ui(false, |ui| {
-                ui_kit::choice_row(ui, tr!("ui.drawing_panel.saved_view"), "base_view_saved", &mut 0, &[tr!("ui.drawing_panel.none")]);
-            });
+            let current = self.saved.as_ref().map(|(name, _)| name.as_str());
+            if let Some(chosen) = saved_view_row(ui, "drawing:placement:saved_view", doc, current, true) {
+                self.saved = chosen;
+            }
             ui_kit::section_heading(ui, tr!("ui.drawing_panel.view"));
             let choices = sources(doc);
             let mut chosen = choices.iter().position(|(_, path)| *path == self.source).unwrap_or(0);
@@ -466,7 +534,13 @@ pub(crate) fn on_sheet(
                     Beside::Side(side) => json!({"aligned":side.along(at)}),
                     Beside::Diagonal(_) => json!({"at":[at.x,at.y]}),
                 };
-                ("drawing.view.projected", json!({"parent":encode(parent),"side":beside,"place":place}))
+                let mut params = json!({"parent":encode(parent),"side":beside,"place":place});
+                if matches!(beside, Beside::Diagonal(_))
+                    && let Some(axonometry) = placement.pictorial.value().filter(|kind| !kind.is_isometric())
+                {
+                    params["axonometry"] = json!(axonometry);
+                }
+                ("drawing.view.projected", params)
             } else {
                 let mut request = request;
                 // Given no scale, the view follows its sheet's.
