@@ -8967,7 +8967,9 @@ fn a_drawn_sheets_dimension_follows_a_changed_field() {
     edit(&mut s, &added["dimension"], json!({"override_text": "{value} DWG {drawing.number}"}));
     let sheet = s.drawing("test").unwrap().sheets[0].id;
     let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
+    // As the page draws: it asks for the sheet, which starts the views it lacks, and asks again once they're made.
     let shown = |s: &mut Session| {
+        crate::drawing_scene::extract(s, sheet).unwrap();
         while crate::drawing_scene::step(s) {}
         let view = crate::drawing_scene::extract(s, sheet).unwrap();
         serde_json::to_value(view.scene.groups.iter().find(|group| group.object == id).expect("the dimension is drawn")).unwrap()
