@@ -24,7 +24,7 @@ pub(crate) fn card(app: &mut SolveApp, ctx: &egui::Context, name: &str, typed: &
         let handles: Vec<String> = answers.iter().map(|(key, _)| format!("drawing:placed_symbol:answer:{key}")).collect();
         let mut fields = vec![
             Field::value("drawing:placed_symbol:symbol", tr!("ui.drawing_panel.symbol"), name),
-            Field::text("drawing:placed_symbol:scale", tr!("ui.scale"), scale, "").target("drawing:placed_symbol:scale"),
+            Field::text("drawing:placed_symbol:scale", tr!("ui.drawing_panel.symbol_scale"), scale, "").target("drawing:placed_symbol:scale"),
             Field::text("drawing:placed_symbol:angle", tr!("ui.drawing_panel.angle"), angle, "").target("drawing:placed_symbol:angle"),
         ];
         // Each prompt by the key its symbol asks for it by.

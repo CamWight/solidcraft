@@ -3263,19 +3263,27 @@ fn centre_line_tool_drops_stale_picks_and_clears_an_old_refusal() {
     h.frames(30);
     click_paper(&mut h, RIMS[0].0, RIMS[0].1);
     click_paper(&mut h, RIMS[2].0, RIMS[2].1);
-    set_overshoot(&mut h.app, "-1 mm");
-    click_paper(&mut h, RIMS[1].0, RIMS[1].1);
-    let refused = result(&h.app).unwrap_or_default();
-    assert_eq!(
-        (picked(&h.app), centre_records(&h)),
-        (2, (4, 2, 0)),
-        "the card's overshoot goes to the next hole; a refusal keeps the set: {refused}"
-    );
+    for typed in ["-1 mm", "wide", "w = 3"] {
+        h.frames(30);
+        set_overshoot(&mut h.app, typed);
+        click_paper(&mut h, RIMS[1].0, RIMS[1].1);
+        let refused = result(&h.app).unwrap_or_default();
+        assert_eq!(
+            (picked(&h.app), centre_records(&h)),
+            (2, (4, 2, 0)),
+            "the card's overshoot goes to the next hole; a refusal keeps the set: {refused}"
+        );
+        assert_eq!(refused, tr!("ui.drawing_centre_line_tool.not_a_length"), "{typed:?} is refused in the card's own words");
+    }
     set_overshoot(&mut h.app, "2 mm");
     h.frames(30);
     click_paper(&mut h, RIMS[1].0, RIMS[1].1);
     assert_eq!(centre_records(&h), (2, 1, 1), "the third hole turns the line into a pitch circle");
     assert_eq!(result(&h.app).as_deref(), Some("3 holes: a pitch circle through them."), "the old refusal is gone");
+    set_overshoot(&mut h.app, "");
+    apply(&mut h.app);
+    let circles = &h.app.session.drawing("drawing.inspect").unwrap().centre_circles;
+    assert_eq!((circles.len(), circles[0].overshoot_mm), (1, 0.0), "an emptied Overshoot is 0, not an error");
 }
 
 /// Finish and Apply keep a set at the Overshoot field's length, even one typed after its holes were

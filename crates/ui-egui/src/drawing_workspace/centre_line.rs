@@ -28,7 +28,6 @@ use solidcraft_engine::doc::drawing::dimension::{CornerPick, EdgePick};
 use solidcraft_engine::doc::{Document, expr::Kind, ids};
 use solidcraft_engine::drawing_scene::SheetObject;
 use solidcraft_kernel::api::record::Vec2;
-use solidcraft_ui_text::tr;
 
 use super::close_panel;
 use super::edge_pick::{self, Picked, Shape};
@@ -38,7 +37,6 @@ use crate::{
     ui_kit,
 };
 
-const OVERSHOOT: &str = "ui.drawing_centre_line_tool.overshoot";
 const FROM_HOLES: &str = "drawing.center_marks.from_holes";
 const BETWEEN: &str = "drawing.center_line.between";
 const AXIS: &str = "drawing.center_line.add";
@@ -438,11 +436,16 @@ pub(crate) fn apply_by_enter(app: &mut SolveApp) -> bool {
     ready
 }
 
-/// The overshoot field's length on paper in millimetres: a number, a parameter or a formula.
+/// The overshoot field's length on paper in millimetres: a number, a parameter or a formula, 0 while
+/// the field is empty. Anything else is refused in the card's own words.
 fn overshoot_mm(doc: &Document, text: &str) -> Result<f64, String> {
-    let label = tr(OVERSHOOT);
-    crate::length_input::no_definition(text, label)?;
-    doc.eval(text, Kind::Length).map_err(|error| format!("{label}: {error}"))
+    // The field keeps no expression, so `name = value` defines nothing here (#4071).
+    let length = match (crate::length_input::no_definition(text, ""), text.trim()) {
+        (Err(_), _) => None,
+        (Ok(()), "") => Some(0.0),
+        (Ok(()), typed) => doc.eval(typed, Kind::Length).ok(),
+    };
+    length.filter(|mm| *mm >= 0.0).ok_or_else(|| tr!("ui.drawing_centre_line_tool.not_a_length").to_owned())
 }
 
 /// What the set is on the sheet, or why its last change was refused; with nothing picked, what to pick.
