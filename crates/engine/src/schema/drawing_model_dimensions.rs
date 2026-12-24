@@ -20,6 +20,11 @@ pub struct FromModelParams {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub feature: Option<String>,
+    /// Only these features' own dimensions and their sketches', each by id or name; a sketch among them is its
+    /// own dimensions. An empty list brings nothing in.
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>", length(max = 1000))]
+    pub features: Option<Vec<String>>,
     /// Only dimensions of this body, by name.
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
