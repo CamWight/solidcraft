@@ -138,6 +138,9 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let p: contract::Create = crate::schema::read(cmd, p)?;
     let drawing = s.drawing(cmd)?.clone();
     let sketch = id(cmd, &p.sketch)?;
+    if drawing.sheet_sketch(sketch).is_some_and(|record| record.cuts.is_some()) {
+        return Err(bad(cmd, "the sketch of a cutting line isn't drawn on the sheet, so it has nothing to fill"));
+    }
     let boundary = p.boundary.into();
     let last_region = drawing.sheet_fill_region(&s.doc, sketch, &boundary).map_err(|error| bad(cmd, error.to_string()))?;
     let mut taken = BTreeSet::new();

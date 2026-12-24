@@ -12,6 +12,7 @@ use cad_values::Seg2;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use solidcraft_doc::drawing::cut_sketch::Hold;
 use solidcraft_doc::drawing::cutting_line::{ArrowSide, CuttingLine, SectionKind};
 use solidcraft_doc::drawing::fold::Axonometry;
 use solidcraft_doc::drawing::view::{Beside, DetailBoundary, Diagonal, QuarterTurn, ViewPlace};
@@ -690,6 +691,10 @@ pub struct ViewSet {
     #[serde(deserialize_with = "super::present")]
     #[schemars(with = "CuttingLineParam")]
     pub line: Option<CuttingLineParam>,
+    /// A section view's: false takes away the sketch that holds its cutting line; the line stays where it is.
+    #[serde(deserialize_with = "super::present")]
+    #[schemars(with = "bool")]
+    pub line_sketch: Option<bool>,
     /// Resolve once: a full section view's cutting line turned about its middle to lie horizontal or
     /// vertical on the sheet, or moved across itself through its parent's centre, saving only `line`.
     #[serde(deserialize_with = "super::present")]
@@ -1564,11 +1569,52 @@ pub struct SectionParams {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "CuttingLineParam")]
     pub line_mm: Option<CuttingLineParam>,
+    /// The places on the part the line was drawn on, which it stays on as the part changes (#36887). Full and
+    /// offset lines only; one that can't be made is left out.
+    #[serde(default)]
+    #[schemars(length(max = 64))]
+    pub ties: Vec<TieParam>,
     /// Where it sits: a point (when not given, where the projected view looking its way would sit,
     /// lined up with its parent, a gap past the parent's boundary).
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "PlaceParam")]
     pub place: Option<PlaceParam>,
+}
+
+/// A point of a new cutting line held to a place on the part.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct TieParam {
+    /// The line's point, by its number from 0.
+    pub point: usize,
+    /// An edge the parent draws: as `drawing.dimension.add` picks one, or as a drawing's record names one.
+    pub edge: Value,
+    /// Where the edge's end, centre or middle is, in the coordinates the line is given in.
+    pub near: Point2,
+    /// `on` when not given.
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "HoldParam")]
+    pub hold: Option<HoldParam>,
+}
+
+/// How a tied point is held to its place.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct HoldParam(pub Hold);
+
+impl JsonSchema for HoldParam {
+    fn schema_name() -> Cow<'static, str> {
+        "Hold".into()
+    }
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let names: Vec<Value> = Hold::ALL.iter().filter_map(|h| serde_json::to_value(h).ok()).collect();
+        json_schema!({
+            "description": "on: the place itself; level: level with it on the view; upright: straight above or below it.",
+            "type": "string",
+            "enum": names
+        })
+    }
 }
 
 /// A section view's cutting line, as the drawing saves it.

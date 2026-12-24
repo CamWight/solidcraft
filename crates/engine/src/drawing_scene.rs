@@ -773,6 +773,9 @@ pub struct CutState {
     pub arrow_length_mm: f64,
     /// How far the letters at the line's first and last end are moved from their usual place, on the sheet.
     pub letters: [Vec2; 2],
+    /// An edge its sketch ties it to is gone (#36887): the line is where it last was. The window says so in
+    /// colour; the scene, and so a print or an export, draws the line as ever.
+    pub lost: bool,
 }
 
 impl CutState {
@@ -2234,7 +2237,13 @@ struct DrawnSketch {
 
 /// Solve a read-only copy, then convert exact authored geometry: a sheet's sketch in physical paper
 /// mm, a view's in its view's plane, with its view's line width.
+///
+/// A cutting line's sketch (#36887) is drawn by its section, as the line: here it has only a place, where
+/// it is edited.
 fn draw_sketch(s: &Session, drawing: &Drawing, record: &SheetSketch) -> DrawnSketch {
+    if record.cuts.is_some() {
+        return DrawnSketch { group: None, status: SketchStatus::Drawn, view: record.owner.view() };
+    }
     let id = record.id;
     let sheet = drawing.sketch_sheet(record);
     let view = record.owner.view();
@@ -3851,6 +3860,8 @@ struct SectionCut {
     /// [`CutState::arrow_length_mm`] and [`CutState::letters`].
     arrow_length_mm: f64,
     letters: [Vec2; 2],
+    /// [`CutState::lost`].
+    lost: bool,
 }
 
 /// Where a detail's letter sits, from its outline's centre: up and to the right, as a reader looks
@@ -3991,6 +4002,7 @@ fn section_cut(d: &Drawing, view: u64, cap_mm: f64, fonts: &PaperFonts) -> Optio
         half: Vec2::ZERO,
         arrow_length_mm: label.arrow_length_mm.unwrap_or(crate::drawing_dimension_paper::ARROW_LEN_MM),
         letters: label.line_letters.unwrap_or_default().map(Vec2::from),
+        lost: d.cut_sketch(view).is_some_and(|record| solidcraft_doc::drawing::cut_sketch::is_lost(&record.sketch)),
     };
     if !label.show_letter {
         return Some((Ok(cut), false));
@@ -4489,7 +4501,8 @@ impl Assembly {
         let letter_half = cut.letter.as_ref().map(|_| cut.half);
         let (line, map) = (cut.line.clone(), frame.paper_map());
         let (arrow_length_mm, letters) = (cut.arrow_length_mm, cut.letters);
-        let state = CutState { view, parent: cut.parent, line, map, centre, letter_half, over: Arc::default(), arrow_length_mm, letters };
+        let (parent, over, lost) = (cut.parent, Arc::default(), cut.lost);
+        let state = CutState { view, parent, line, map, centre, letter_half, over, arrow_length_mm, letters, lost };
         state.arrows_way().is_some().then_some(state)
     }
 

@@ -348,7 +348,14 @@ impl Session {
                 view: entry.view,
                 domain: SketchDomain::Sheet { drawing: entry.drawing, sheet },
             };
-            self.drop_blank_sheet_sketch(&entry);
+            // A cutting line's sketch gives its section the line it draws; one that makes no cutting line stays
+            // open, and what would have ended it is refused with why.
+            let before = self.doc.clone();
+            if !crate::cmd::finish_cutting_line(self, &entry)? {
+                self.drop_blank_sheet_sketch(&entry);
+            } else if !Arc::ptr_eq(&before, &self.doc) {
+                self.refresh_render(&before);
+            }
             self.active_sheet_sketch = None;
             self.clear_selection();
             self.revision = self.revision.saturating_add(1);

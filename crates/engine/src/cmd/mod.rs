@@ -191,7 +191,7 @@ pub use drawing_dimension::preview_snaps as drawing_dimension_preview_snaps;
 pub use drawing_dimension::{SetPoint as DrawingSetPoint, set_points as drawing_set_points};
 pub(crate) use drawing_note::alone_on_view as note_alone_on_view;
 pub(crate) use drawing_sketch::refuse_outside_drawing;
-pub(crate) use drawing_sketch::{ViewSketchNote, follow_view_links};
+pub(crate) use drawing_sketch::{ViewSketchNote, finish_cutting_line, follow_view_links};
 pub use drawing_table::new_size as drawing_table_new_size;
 pub use drawing_ui::{icon as drawing_icon, pending_icon as drawing_pending_icon};
 pub(crate) use edit::pick_mode;

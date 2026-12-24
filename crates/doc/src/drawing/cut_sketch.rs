@@ -13,6 +13,7 @@
 use cad_geom::affine::direction_cosine;
 use cad_geom::section_line::{chained, squared_up};
 use cad_values::{Plane, Vec2};
+use serde::{Deserialize, Serialize};
 use solidcraft_geom::prelude::*;
 use solidcraft_sketch::{ConstraintKind, CurveKind, Sketch};
 
@@ -27,7 +28,8 @@ const MEET: f64 = MIN_LENGTH;
 const SAME: f64 = 1e-7;
 
 /// How a point of a new cutting line is held to a place on the part.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Hold {
     /// On it.
     On,
@@ -35,6 +37,10 @@ pub enum Hold {
     Level,
     /// Straight above or below it on the view's plane.
     Upright,
+}
+
+impl Hold {
+    pub const ALL: [Hold; 3] = [Hold::On, Hold::Level, Hold::Upright];
 }
 
 /// The sketch of `line`: its points and its lines in order, each corner held square. Nothing else is held.
@@ -68,7 +74,7 @@ struct Run {
 impl Run {
     fn of(sketch: &Sketch, was: &CuttingLine) -> Result<Run> {
         let mut own = Vec::new();
-        for (i, curve) in sketch.curves.iter().enumerate().filter(|(_, c)| !c.construction && !c.centerline && c.link.is_none()) {
+        for (i, curve) in sketch.curves.iter().enumerate().filter(|(_, c)| !c.construction && !c.centerline && !c.infinite && c.link.is_none()) {
             let CurveKind::Line { a, b } = curve.kind else {
                 return Err(DocError::Invalid("a cutting line is made of straight lines: make any other curve construction".into()));
             };
@@ -250,9 +256,14 @@ pub fn is_lost(sketch: &Sketch) -> bool {
     sketch.links.iter().any(|link| link.lost)
 }
 
-/// Whether the part can move the line `sketch` draws: it is linked to an edge or has a formula.
+/// Whether a dimension or a point of `sketch` is a formula or a number typed, which a parameter can change.
+pub fn has_formulas(sketch: &Sketch) -> bool {
+    sketch.constraints.iter().any(|c| c.param.is_some()) || sketch.points.iter().any(|p| p.exprs.is_some())
+}
+
+/// Whether a change of the design can move the line `sketch` draws: it is linked to an edge or has a formula.
 pub fn follows(sketch: &Sketch) -> bool {
-    !sketch.links.is_empty() || sketch.constraints.iter().any(|c| c.param.is_some()) || sketch.points.iter().any(|p| p.exprs.is_some())
+    !sketch.links.is_empty() || has_formulas(sketch)
 }
 
 #[cfg(test)]
