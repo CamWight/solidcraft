@@ -31,7 +31,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         .in_drawing().doc_only().noundo().icon("inspect")
         .contract(&contract::INSPECT).output(output_schema_for::<contract::Reading>)
         .params("sketch?: exact encoded id, else the active sheet sketch. Reports resolved points in its owner's frame (paper millimetres for a sheet's sketch, model millimetres in the view's plane for a view's) and local entity ids without adopting the solution."),
-
+    CommandSpec::new("drawing.sketch.rename", "Rename Sheet Sketch", crate::checked!("drawing.sketch.rename", rename))
+        .in_drawing().doc_only().icon("rename")
+        .contract(&contract::RENAME).output(output_schema_for::<contract::Reading>)
+        .params("sketch: exact encoded sketch id in the open drawing; name: text (spaces round it are dropped; two sketches may share a name). One drawing undo step, none for the name it has. Refused for a sketch that is part of its sheet's format, and for the one being edited."),
 ];
 
 /// A sheet sketch is started or entered only where the sketch tools work on it (#19860): not while
@@ -130,6 +133,25 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Arc::new(SheetSketchEdit { drawing: owner.id, owner: original.owner, view, sketch, original: Some(original), by_person: false }));
     s.clear_selection();
     s.revision += 1;
+    reading(s, sketch, cmd)
+}
+
+fn rename(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "drawing.sketch.rename";
+    let p: contract::Rename = parsed(cmd, p)?;
+    let sketch = id(cmd, &p.sketch)?;
+    // Cancel would put the record back as it was when it was entered, its name too.
+    if s.active_sheet_sketch.as_ref().is_some_and(|entry| entry.sketch == sketch) {
+        return Err(bad(cmd, "finish or cancel the sheet sketch before renaming it"));
+    }
+    s.edit_drawing(cmd, |drawing| {
+        let slot = drawing.sketches.iter_mut().find(|record| record.id == sketch).ok_or_else(|| bad(cmd, "the open drawing has no such sketch"))?;
+        if slot.format {
+            return Err(bad(cmd, "this sketch is part of its sheet's format, so it can't be renamed: apply another template to change it"));
+        }
+        Arc::make_mut(slot).name = p.name.trim().to_string();
+        Ok(())
+    })?;
     reading(s, sketch, cmd)
 }
 

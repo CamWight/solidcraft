@@ -3328,7 +3328,7 @@ fn sheet_editor_new_commands_validate_hostile_inputs_and_declare_schemas() {
         assert!(s.active_sheet_sketch.is_none());
         assert_eq!((s.undo.len(), s.redo.len(), s.evaluations), history);
     }
-    for command in ["drawing.sketch.create", "drawing.sketch.edit", "drawing.sketch.inspect", "sketch.cancel"] {
+    for command in ["drawing.sketch.create", "drawing.sketch.edit", "drawing.sketch.inspect", "drawing.sketch.rename", "sketch.cancel"] {
         let spec = find_command(command).unwrap();
         assert!(spec.contract.is_some() && spec.output.is_some(), "{command}");
     }
@@ -3339,6 +3339,53 @@ fn sheet_editor_new_commands_validate_hostile_inputs_and_declare_schemas() {
     run(&mut s, "sketch.finish", json!({}));
     run(&mut s, "drawing.sketch.edit", json!({"sketch": made["sketch"]}));
     run(&mut s, "sketch.cancel", json!({}));
+}
+
+/// `drawing.sketch.rename` gives a sketch another name in one undo step, and only that. The name it has
+/// adds no step. An empty, spaces-only, control-character or far too long name, an unknown id, the sketch
+/// being edited and a sketch of the sheet's format are refused, with nothing changed.
+#[test]
+fn a_sheet_sketch_is_renamed_in_one_undo_step() {
+    let mut s = design();
+    let drawing = run(&mut s, "drawing.create", json!({}));
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner": drawing["sheets"][0]["id"], "name": "Outline"}));
+    run(&mut s, "sketch.line", json!({"points":[[10,10],[20,10]]}));
+    let sketch = made["sketch"].clone();
+    refused(&mut s, "drawing.sketch.rename", json!({"sketch": sketch, "name": "Frame"}));
+    run(&mut s, "sketch.finish", json!({}));
+
+    let (before, steps) = (s.doc.clone(), s.undo.len());
+    for params in [
+        json!({"sketch": sketch}),
+        json!({"sketch": sketch, "name": ""}),
+        json!({"sketch": sketch, "name": "  "}),
+        json!({"sketch": sketch, "name": "a\nb"}),
+        json!({"sketch": sketch, "name": "X".repeat(257)}),
+        json!({"sketch": drawing["sheets"][0]["id"], "name": "Frame"}),
+        json!({"sketch": "not-an-id", "name": "Frame"}),
+    ] {
+        refused(&mut s, "drawing.sketch.rename", params);
+        assert!(Arc::ptr_eq(&s.doc, &before));
+    }
+    run(&mut s, "drawing.sketch.rename", json!({"sketch": sketch, "name": "Outline"}));
+    assert_eq!(s.undo.len(), steps, "the name it has adds no step");
+
+    let renamed = run(&mut s, "drawing.sketch.rename", json!({"sketch": sketch, "name": " Größe 図面 "}));
+    assert_eq!((renamed["name"].as_str(), renamed["editing"].as_bool()), (Some("Größe 図面"), Some(false)));
+    assert_eq!(renamed["curves"].as_array().map(Vec::len), Some(1), "its lines stay");
+    assert_eq!(s.undo.len(), steps + 1);
+    let reopened = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
+    let kept: Vec<&str> = reopened.doc.drawings[0].sketches.iter().map(|record| record.name.as_str()).collect();
+    assert_eq!(kept, ["Größe 図面"], "saved and opened again");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(run(&mut s, "drawing.sketch.inspect", json!({"sketch": sketch}))["name"], "Outline");
+
+    s.edit_drawing("test", |drawing| {
+        Arc::make_mut(&mut drawing.sketches[0]).format = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(refused(&mut s, "drawing.sketch.rename", json!({"sketch": sketch, "name": "Frame"})).contains("format"));
 }
 
 /// A sketch can belong to a view (#5425). `drawing.sketch.create` makes one from the view's id, and

@@ -24,6 +24,12 @@ pub struct Edit {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Rename {
+    pub sketch: String,
+    pub name: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Inspect {
     pub sketch: Option<String>,
 }
@@ -104,6 +110,7 @@ pub enum FinishResult {
 pub static CREATE: TypedContract<Create> = TypedContract::new();
 pub static EDIT: TypedContract<Edit> = TypedContract::new();
 pub static INSPECT: TypedContract<Inspect> = TypedContract::new();
+pub static RENAME: TypedContract<Rename> = TypedContract::new();
 pub static EMPTY: TypedContract<Empty> = TypedContract::new();
 
 /// Cancel authors no parameters. As with other converted model commands, Off

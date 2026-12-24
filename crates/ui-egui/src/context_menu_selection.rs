@@ -114,6 +114,11 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
                 crate::drawing_workspace::rename_view(app, view);
             }
         }
+        "ui.drawingRenameSketch" => {
+            if let Some(sketch) = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
+                crate::context_menu::start_rename(app, crate::context_menu::RenameWhat::SheetSketch(sketch), at);
+            }
+        }
         "ui.drawingRepair" => {
             if let Some(view) = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
                 crate::drawing_workspace::repair_view(app, view);

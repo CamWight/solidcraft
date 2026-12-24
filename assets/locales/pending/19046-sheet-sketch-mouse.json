@@ -1,5 +1,6 @@
 {
   "en": {
+    "cmd.drawing_sketch_rename": "Rename Sheet Sketch",
     "cmd.sketch_dimension_value": "Change Dimension Value",
     "sketch.error.paper_definition": "A dimension on a sheet can’t define a parameter. Type a value, or an expression that uses the design’s parameters.",
     "sketch_sheet.dimension_gone": "The sketch has changed. Open the dimension again.",
@@ -22,6 +23,7 @@
     "ui.drawing_sheet_sketch_tool.pick": "Click a view to sketch on it, or the sheet beside it. Hold {key} to sketch on the sheet over a view."
   },
   "ar": {
+    "cmd.drawing_sketch_rename": "إعادة تسمية الرسم على الورقة",
     "cmd.sketch_dimension_value": "تغيير قيمة البُعد",
     "sketch.error.paper_definition": "لا يمكن لبُعد على الورقة أن يعرّف معاملًا. اكتب قيمة أو تعبيرًا يستخدم معاملات التصميم.",
     "sketch_sheet.dimension_gone": "تغيّر الرسم. افتح البُعد مرة أخرى.",
@@ -44,6 +46,7 @@
     "ui.drawing_sheet_sketch_tool.pick": "انقر على مسقط للرسم عليه، أو على الورقة بجانبه. اضغط مع الاستمرار على {key} للرسم على الورقة فوق مسقط."
   },
   "he": {
+    "cmd.drawing_sketch_rename": "שינוי שם הסקיצה בגיליון",
     "cmd.sketch_dimension_value": "שינוי ערך מידה",
     "sketch.error.paper_definition": "מידה על גיליון אינה יכולה להגדיר פרמטר. הקלידו ערך, או ביטוי שמשתמש בפרמטרים של התכן.",
     "sketch_sheet.dimension_gone": "הסקיצה השתנתה. פתחו שוב את המידה.",
@@ -66,6 +69,7 @@
     "ui.drawing_sheet_sketch_tool.pick": "יש ללחוץ על מבט כדי לשרטט עליו, או על הגיליון לצידו. יש להחזיק {key} כדי לשרטט על הגיליון מעל מבט."
   },
   "ja": {
+    "cmd.drawing_sketch_rename": "シートスケッチの名前を変更",
     "cmd.sketch_dimension_value": "寸法値を変更",
     "sketch.error.paper_definition": "シート上の寸法ではパラメータを定義できません。値、または設計のパラメータを使う式を入力してください。",
     "sketch_sheet.dimension_gone": "スケッチが変更されました。寸法をもう一度開いてください。",
@@ -88,6 +92,7 @@
     "ui.drawing_sheet_sketch_tool.pick": "スケッチするビュー、またはその横のシートをクリックします。{key} を押しながらクリックすると、ビューの上でもシートにスケッチします。"
   },
   "vi": {
+    "cmd.drawing_sketch_rename": "Đổi tên phác thảo trên tờ bản vẽ",
     "cmd.sketch_dimension_value": "Thay đổi giá trị kích thước",
     "sketch.error.paper_definition": "Kích thước trên trang không thể định nghĩa tham số. Hãy nhập một giá trị hoặc một biểu thức dùng các tham số của thiết kế.",
     "sketch_sheet.dimension_gone": "Bản phác thảo đã thay đổi. Hãy mở lại kích thước.",
@@ -110,6 +115,7 @@
     "ui.drawing_sheet_sketch_tool.pick": "Nhấp vào một hình chiếu để phác thảo trên đó, hoặc vào tờ bản vẽ bên cạnh. Giữ {key} để phác thảo trên tờ bản vẽ ở chỗ có hình chiếu."
   },
   "zh": {
+    "cmd.drawing_sketch_rename": "重命名图纸草图",
     "cmd.sketch_dimension_value": "更改尺寸值",
     "sketch.error.paper_definition": "图纸上的尺寸不能定义参数。请输入数值，或使用设计参数的表达式。",
     "sketch_sheet.dimension_gone": "草图已更改。请重新打开该尺寸。",
@@ -132,6 +138,7 @@
     "ui.drawing_sheet_sketch_tool.pick": "单击视图可在其上绘制草图，单击视图旁的图纸则在图纸上绘制。按住 {key} 可在视图处的图纸上绘制。"
   },
   "de": {
+    "cmd.drawing_sketch_rename": "Blattskizze umbenennen",
     "cmd.sketch_dimension_value": "Maßwert ändern",
     "sketch.error.paper_definition": "Ein Maß auf einem Blatt kann keinen Parameter definieren. Geben Sie einen Wert ein oder einen Ausdruck mit den Parametern des Entwurfs.",
     "sketch_sheet.dimension_gone": "Die Skizze hat sich geändert. Öffnen Sie das Maß erneut.",
@@ -154,6 +161,7 @@
     "ui.drawing_sheet_sketch_tool.pick": "Klicken Sie auf eine Ansicht, um darauf zu skizzieren, oder auf das Blatt daneben. Halten Sie {key} gedrückt, um über einer Ansicht auf dem Blatt zu skizzieren."
   },
   "ko": {
+    "cmd.drawing_sketch_rename": "시트 스케치 이름 변경",
     "cmd.sketch_dimension_value": "치수 값 변경",
     "sketch.error.paper_definition": "시트의 치수로는 매개변수를 정의할 수 없습니다. 값이나 디자인의 매개변수를 사용하는 식을 입력하세요.",
     "sketch_sheet.dimension_gone": "스케치가 변경되었습니다. 치수를 다시 여세요.",
@@ -179,6 +187,7 @@
     "ui.drawing_fill_tool.solid": "Solid colour"
   },
   "hi": {
+    "cmd.drawing_sketch_rename": "शीट स्केच का नाम बदलें",
     "cmd.sketch_dimension_value": "डायमेंशन का मान बदलें",
     "sketch.error.paper_definition": "शीट पर बना डायमेंशन कोई पैरामीटर परिभाषित नहीं कर सकता। एक मान लिखें, या ऐसा व्यंजक जो डिज़ाइन के पैरामीटर इस्तेमाल करता हो।",
     "sketch_sheet.dimension_gone": "स्केच बदल गया है। डायमेंशन फिर से खोलें।",

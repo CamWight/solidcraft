@@ -730,6 +730,8 @@ A finished sketch is an object of its sheet, like a note.
 - A double-click opens it to edit. So do **Edit Sketch** in the right-click menu and a
   double-click on its row in the Browser. A sketch with nothing to print, such as one with
   only construction lines, has only its Browser row.
+- It has a name in the Browser. Click the name again after a moment, press F2, or choose
+  **Rename** in the right-click menu to change it.
 - Delete takes it away with its fills. Undo brings them back.
 - It is not dragged on the sheet. A sketch on a view moves with the view.
 - The line work of a sheet's format is not selected: another template changes it.

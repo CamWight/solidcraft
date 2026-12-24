@@ -12,10 +12,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::SolveApp;
-use crate::browser::Actions;
+use crate::browser::{Actions, NameAt, inline_rename, start_inline_rename};
+use crate::context_menu::RenameWhat;
 use crate::ui_kit::{
     Mark, MenuAnchor, Row, Text,
-    browser::{Dragged, Drops, Event, Node, NodeMenu, Payload, RowOut, Rows, Source, Zone, order_before},
+    browser::{Dragged, Drops, Event, Node, NodeMenu, Payload, Rename, RowOut, Rows, Source, Zone, order_before},
 };
 
 use super::view_bodies::{self, Listed, ReadFrom, Row as ListRow};
@@ -317,16 +318,26 @@ fn show_objects(app: &mut SolveApp, rows: &mut Rows<'_>, drawing: &Drawing, shee
                 None => super::kinds::name(kind, index + 1),
             };
             let editor = page_for(drawing, object);
+            // A sketch has a name of its own, changed in its row as a model sketch's is.
+            let renames = kind == "sketch" && !crate::row_rename::dialog_open(rows.ui());
             let hit = row(
                 rows,
                 Node {
                     key: &format!("{key}:{kind}:{}", encode(object)),
                     row: Row { depth: 2, label: &label, icon, name: true, selected: picked(app, drawing, object), ..Row::default() },
                     menu: NodeMenu::Host,
+                    rename: if renames { Rename::Host } else { Rename::Never },
                     ..Node::default()
                 },
             );
             object_clicks(app, rows, drawing, sheet.id, object, &hit);
+            if kind == "sketch" {
+                let name_at = || NameAt { row_id: hit.widget, rect: hit.rect, label_rect: hit.label_rect };
+                if hit.events.iter().any(|event| matches!(event, Event::RenameRequested(_))) {
+                    start_inline_rename(app, RenameWhat::SheetSketch(object), name_at());
+                }
+                inline_rename(app, rows.ui(), name_at(), &label);
+            }
             if let Some(editor) = editor
                 && hit.events.iter().any(|event| matches!(event, Event::Open(_)))
             {

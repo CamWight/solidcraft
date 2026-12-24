@@ -6253,6 +6253,46 @@ fn a_placed_symbols_browser_row_selects_opens_and_deletes_it() {
     assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
 }
 
+/// A sheet sketch is renamed in the window as a model's sketch is (#19046): by a slower second click on
+/// its Browser row, typed in the row, and by Rename in its right-click menu. Each is one undo step, and
+/// Esc leaves the name as it was.
+#[test]
+fn a_sheet_sketch_is_renamed_in_its_browser_row_and_from_its_menu() {
+    let (mut h, _) = plate_sheet();
+    h.app.ui.show_browser = true;
+    let owner = solidcraft_engine::doc::ids::encode(h.app.session.drawing("drawing.inspect").unwrap().sheets[0].id);
+    let made = h.app.run("drawing.sketch.create", json!({"owner": owner, "name": "Outline"})).unwrap();
+    h.app.run("sketch.line", json!({"points": [[10, 10], [30, 10]]})).unwrap();
+    h.app.run("sketch.finish", json!({})).unwrap();
+    h.frames(4);
+    let name = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().sketches[0].name.clone();
+    let undo = h.app.session.undo.len();
+
+    h.step(&json!({"click": {"handle": "row:Outline"}})).unwrap();
+    assert!(h.app.menu.rename.is_none(), "the first click only selects it");
+    h.frames(30);
+    h.step(&json!({"click": {"handle": "row:Outline"}})).unwrap();
+    h.frames(30);
+    assert!(crate::scenario::handle_at("rename:Outline").is_some(), "its name is edited in its row");
+    h.step(&json!({"text": "Frame"})).unwrap();
+    h.step(&json!({"key": "Enter"})).unwrap();
+    h.frames(3);
+    assert_eq!((name(&h), h.app.session.undo.len()), ("Frame".to_string(), undo + 1));
+
+    let row = format!("{}:sketch:{}", browser_sheet_key(&h), made["sketch"].as_str().unwrap());
+    h.step(&json!({"click": {"handle": row}, "button": "right"})).unwrap();
+    h.frames(3);
+    crate::context_menu::pick(&mut h.app, "Rename").unwrap();
+    h.frames(3);
+    h.step(&json!({"text": "Gone"})).unwrap();
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(3);
+    assert_eq!((name(&h), h.app.session.undo.len()), ("Frame".to_string(), undo + 1), "Esc keeps the name");
+    assert!(crate::context_menu::rename_selection(&mut h.app, egui::Pos2::ZERO), "F2 on the selected sketch");
+    crate::context_menu::finish_rename(&mut h.app, Some("Title frame"), true).unwrap();
+    assert_eq!((name(&h), h.app.session.undo.len()), ("Title frame".to_string(), undo + 2));
+}
+
 /// The workspace's one table of kinds answers as the lists it replaced did (#32740): for every kind of
 /// group the sheet draws, whether a press drags it by itself and whether a double-click opens its editor;
 /// and the page that edits one record of each kind that has one, and none for a kind that has none. Only
