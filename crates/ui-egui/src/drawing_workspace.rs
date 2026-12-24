@@ -19,6 +19,7 @@ pub(crate) mod centre_mark;
 pub(crate) mod crossing;
 pub(crate) mod detail;
 pub(crate) mod dimension;
+mod dimension_look;
 mod dimension_own;
 pub(crate) mod dimension_set;
 pub(crate) mod drawing_settings;
@@ -2264,6 +2265,47 @@ mod tests {
         h.frames(3);
         h.step(&json!({"widget": "OK"})).unwrap();
         h.frames(3);
+    }
+
+    /// A dimension's card marks it for inspection with the label and the rate typed there, and clears it again,
+    /// one undo step each (#36966). A label too long for the frame can't be sent.
+    #[test]
+    fn a_dimensions_card_marks_it_for_inspection() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::dimension::{Inspection, MAX_INSPECTION_CHARS};
+        let mut h = Harness::new();
+        let id = toleranced_dimension_open(&mut h, "mm", json!({"plus": 0.1, "minus": 0.1}));
+        let frame = |h: &Harness| h.app.session.drawing("test").unwrap().dimension(id).and_then(|d| d.inspection.clone());
+        let tick = |h: &mut Harness| {
+            edit_object(&mut h.app, "dimension", id);
+            h.frames(4);
+            h.step(&json!({"widget": tr!("ui.drawing_panel.inspection")})).unwrap();
+            h.frames(3);
+        };
+        let typed = |h: &mut Harness, row: &str, text: &str| {
+            h.step(&json!({"click": {"handle": format!("dialog:{row}")}})).unwrap();
+            h.step(&json!({"text": text})).unwrap();
+            h.frames(2);
+        };
+        let ok = |h: &mut Harness| {
+            h.step(&json!({"widget": "OK"})).unwrap();
+            h.frames(3);
+        };
+        let steps = h.app.session.undo.len();
+        assert_eq!(frame(&h), None);
+        tick(&mut h);
+        typed(&mut h, tr!("ui.drawing_panel.inspection_label"), "A1");
+        typed(&mut h, tr!("ui.drawing_panel.inspection_rate"), " 100% ");
+        ok(&mut h);
+        assert_eq!(frame(&h), Some(Inspection { label: Some("A1".into()), rate: Some("100%".into()) }));
+        assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+        tick(&mut h);
+        ok(&mut h);
+        assert_eq!((frame(&h), h.app.session.undo.len()), (None, steps + 2), "cleared in one step");
+        tick(&mut h);
+        typed(&mut h, tr!("ui.drawing_panel.inspection_label"), &"9".repeat(MAX_INSPECTION_CHARS + 1));
+        ok(&mut h);
+        assert_eq!((frame(&h), h.app.session.undo.len()), (None, steps + 2), "OK can't be pressed");
     }
 
     /// A dimension's card gives it a text height and a length format of its own, one undo step each, and an

@@ -177,9 +177,11 @@ drawing.create                    a drawing: its tests in crates/engine/src/cmd/
 drawing.delete                    a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.dimension.add             a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.dimension.attach          a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
+drawing.dimension.detach          a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.dimension.edit            a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.dimension.from_model      a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.dimension.inspect         a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
+drawing.dimension.join            a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.dimension.repair          a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.dimension.snaps           a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs
 drawing.dimension_spacing.set     a drawing: its tests in crates/engine/src/cmd/drawing*_tests.rs

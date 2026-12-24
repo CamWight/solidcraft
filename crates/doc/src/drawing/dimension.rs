@@ -88,6 +88,7 @@
 //! refuse a pick that doesn't name one thing.
 
 pub mod find_again;
+pub mod look;
 
 use cad_geom::circle_points;
 use cad_geom::det::DetMath;
@@ -335,6 +336,8 @@ pub use solidcraft_sketch::DimensionTolerance;
 /// use. Auxiliary and exact dimensions take no tolerance.
 pub use solidcraft_sketch::DimensionRole;
 
+pub use look::{Inspection, LeaderBends, MAX_INSPECTION_CHARS, SetLook};
+
 /// One dimension of a drawing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -393,6 +396,12 @@ pub struct Dimension {
     /// dimension saved before then, so an older drawing draws as it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extension_from_point: bool,
+    /// How it is marked for inspection, when it is ([`Inspection`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<Inspection>,
+    /// An ordinate set's look; any other's chooses nothing.
+    #[serde(default, skip_serializing_if = "SetLook::is_default")]
+    pub set_look: SetLook,
 }
 
 /// What a dimension read, and where, the last time everything it measures was found: what its sheet
@@ -1037,6 +1046,7 @@ impl Drawing {
             format!("the model dimension it shows is named in 1 to {MAX_MODEL_NAME_BYTES} bytes, without control characters")
         })?;
         solidcraft_sketch::tolerance::check_annotation(d.role, d.tolerance.as_ref(), None, d.kind.is_angle()).map_err(DocError::Invalid)?;
+        look::check(d)?;
         match &d.override_text {
             Some(text) => check_text(text, "the text shown instead of its number"),
             None => Ok(()),
@@ -2391,6 +2401,7 @@ impl Document {
             Some(set) => at.split_first().ok_or(Invalid("a set has no origin")).and_then(|(o, t)| measure::distances(&basis, *o, t, direction, set)),
         }
         .ok()?;
+        d.set_look.grown(&mut members);
         // What the member between points `from` and `to` read, when it was seen measured the same way.
         let read = |from: usize, to: usize| {
             if kind.set() != set || kind.direction() != Some(direction) {
@@ -3210,6 +3221,7 @@ impl<'a> Lookup<'a> {
                 // An ordinate set reads a target before its origin as negative, a baseline set refuses it.
                 let kind = if baseline { SetKind::Baseline } else { SetKind::Ordinate };
                 let mut set = measure::from_origin(basis, *origin, targets, *direction, kind).map_err(unmeasurable)?;
+                d.set_look.grown(&mut set.members);
                 let origin_3d = in_3d.first().copied().unwrap_or(true);
                 for (member, target_3d) in set.members.iter_mut().zip(in_3d.iter().skip(1)) {
                     if !origin_3d || !*target_3d {
@@ -4531,7 +4543,7 @@ fn shown(d: &Dimension, status: Status, found: Option<Found>, units: &str, forma
         label,
         tolerance,
         warnings,
-        members: members.into_iter().map(|m| Member { measured: m, text: length(m) }).collect(),
+        members: members.into_iter().map(|m| Member { measured: m, text: length(d.set_look.read(m)) }).collect(),
         exact,
         points,
         reach,

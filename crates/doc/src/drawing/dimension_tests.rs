@@ -101,6 +101,8 @@ fn measured() -> (Drawing, [u64; 3]) {
             first_end: None,
             second_end: None,
             extension_from_point: false,
+            inspection: None,
+            set_look: Default::default(),
         })]);
     }
     d.validate().unwrap();
@@ -500,6 +502,8 @@ fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     })]);
     d.validate().unwrap();
     let radial_id = ids::encode(id);
@@ -543,6 +547,8 @@ fn a_linear_diameter_saves_its_way_and_keeps_its_rules() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         role: Default::default(),
     })]);
     d.validate().unwrap();
@@ -583,6 +589,8 @@ fn a_dimensions_own_text_direction_is_saved_and_an_old_one_follows_its_drawing()
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         role: Default::default(),
     })]);
     d.validate().unwrap();
@@ -628,6 +636,8 @@ fn a_chain_saves_its_points_in_order_and_keeps_its_rules() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     })]);
     d.validate().unwrap();
     let chain_id = ids::encode(id);
@@ -692,6 +702,8 @@ fn a_baseline_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     };
     d.add_dimensions([Arc::new(dimension)]);
     d.validate().unwrap();
@@ -759,6 +771,8 @@ fn an_ordinate_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     };
     d.add_dimensions([Arc::new(dimension)]);
     d.validate().unwrap();
@@ -817,6 +831,8 @@ fn a_cylinder_sphere_or_cone_dimension_saves_its_face() {
             first_end: None,
             second_end: None,
             extension_from_point: false,
+            inspection: None,
+            set_look: Default::default(),
         })]);
         d.validate().unwrap();
         let encoded = ids::encode(id);
@@ -978,6 +994,8 @@ fn a_silhouettes_dimension_saves_each_face_and_side() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     })]);
     d.validate().unwrap();
     let silhouettes = ids::encode(id);
@@ -2280,6 +2298,8 @@ fn a_line_intersection_point_saves_validates_and_exposes_both_references() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         length_format: None,
     })]);
     d.validate().unwrap();
@@ -2363,6 +2383,8 @@ fn a_pitch_dimension_saves_its_circle_by_id_and_whether_it_is_a_diameter() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         text_direction: None,
     })]);
     d.validate().unwrap();
@@ -2460,6 +2482,8 @@ fn a_centres_dimension_saves_its_ends_by_id_and_refuses_a_slanted_line() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         text_direction: None,
     })]);
     d.validate().unwrap();
@@ -2532,6 +2556,8 @@ fn a_chain_saves_a_centre_point_by_id_and_a_linear_corner_refuses_one() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         text_direction: None,
     };
     d.add_dimensions([Arc::new(record)]);
@@ -2588,6 +2614,8 @@ fn a_centre_angle_saves_its_radii_by_circle_and_hole() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         text_direction: None,
     })]);
     d.validate().unwrap();
@@ -2646,4 +2674,87 @@ fn an_angles_line_saves_an_edge_bare_and_an_axis_by_its_face() {
     assert!(serde_json::from_value::<AngleArm>(json!({"edge": edge})).is_err());
     let long = ModelFace { body: "B".into(), origin_feature: 1, name: "F".repeat(MAX_REFERENCE_NAME_BYTES + 1), path: Vec::new() };
     assert!(check_arm(&AngleArm::axis(long)).is_err());
+}
+
+/// A dimension saves the frame that marks it for inspection and an ordinate set its look only when they are
+/// set (#36966), so an older drawing opens as it was and saves the same; an empty frame is one. Only an
+/// ordinate set has a look, and a label or a rate is short and on one line.
+#[test]
+fn a_dimensions_looks_are_saved_only_when_set() {
+    let (d, added) = measured();
+    let id = ids::encode(added[0]);
+    for key in ["inspection", "set_look"] {
+        assert!(dim(&mut file(&d), &id).get(key).is_none(), "{key}");
+    }
+    let frames = [
+        (Inspection::default(), json!({})),
+        (Inspection { label: Some("A1".into()), rate: None }, json!({"label": "A1"})),
+        (Inspection { label: Some("検査".into()), rate: Some("100%".into()) }, json!({"label": "検査", "rate": "100%"})),
+    ];
+    for (frame, saved) in frames {
+        let mut own = d.clone();
+        let at = own.dimension_index(added[0]).unwrap();
+        Arc::make_mut(&mut own.dimensions[at]).inspection = Some(frame);
+        let mut v = file(&own);
+        assert_eq!(dim(&mut v, &id)["inspection"], saved);
+        assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), own);
+    }
+    for hostile in [json!({"label": ""}), json!({"rate": "  "}), json!({"label": "A\n1"}), json!({"rate": "9".repeat(MAX_INSPECTION_CHARS + 1)})] {
+        let why = refused(&d, |v| dim(v, &id)["inspection"] = hostile.clone());
+        assert!(why.contains("each 1 to 32 characters on one line"), "{hostile}: {why}");
+    }
+    for hostile in [json!("A1"), json!({"label": 1}), json!({"colour": "red"})] {
+        assert_ne!(refused(&d, |v| dim(v, &id)["inspection"] = hostile.clone()), "read", "{hostile}");
+    }
+    let why = refused(&d, |v| dim(v, &id)["set_look"] = json!({"unsigned": true}));
+    assert!(why.contains("only an ordinate set has `set_look`"), "{why}");
+
+    let mut set = d.clone();
+    let at = set.dimension_index(added[0]).unwrap();
+    Arc::make_mut(&mut set.dimensions[at]).kind = sets(&six())[2].clone();
+    let plain = file(&set);
+    let look = SetLook { reversed: true, bends: LeaderBends::Never, ..SetLook::default() };
+    Arc::make_mut(&mut set.dimensions[at]).set_look = look;
+    let mut v = file(&set);
+    assert_eq!(dim(&mut v, &id)["set_look"], json!({"reversed": true, "bends": "never"}));
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), set);
+    for hostile in [json!({"bends": "sometimes"}), json!({"unsigned": 1}), json!({"tall": true})] {
+        assert_ne!(refused(&set, |v| dim(v, &id)["set_look"] = hostile.clone()), "read", "{hostile}");
+    }
+    Arc::make_mut(&mut set.dimensions[at]).set_look = SetLook::default();
+    assert_eq!(file(&set), plain, "a look set back to today's saves nothing");
+}
+
+/// Fuzz (#36966): whatever is typed as a frame's label is either refused or saved and read back as typed.
+#[test]
+fn any_inspection_text_is_refused_or_read_back() {
+    let (d, [id, ..]) = measured();
+    let at = d.dimension_index(id).unwrap();
+    let mut seed = 0x3696_6005_u64;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let of = ['A', '1', ' ', '%', '\n', '\t', '\0', '"', '\\', '検', '\u{202e}', '\u{1f600}', '\u{85}', '\u{3000}'];
+    let (mut kept, mut turned_down) = (0, 0);
+    for _ in 0..2_000 {
+        let text: String = (0..random(40)).map(|_| of[random(if random(2) == 0 { 4 } else { of.len() as u64 }) as usize]).collect();
+        let mut own = d.clone();
+        Arc::make_mut(&mut own.dimensions[at]).inspection = Some(Inspection { label: Some(text.clone()), rate: None });
+        let fits = text.chars().count() <= MAX_INSPECTION_CHARS && !text.trim().is_empty() && !text.contains(char::is_control);
+        match own.validate() {
+            Ok(()) => {
+                assert!(fits, "{text:?}");
+                assert_eq!(Drawing::from_json(&own.to_json().unwrap()).unwrap(), own, "{text:?}");
+                kept += 1;
+            }
+            Err(_) => {
+                assert!(!fits, "{text:?}");
+                turned_down += 1;
+            }
+        }
+    }
+    assert!(kept > 100 && turned_down > 100, "{kept} {turned_down}");
 }

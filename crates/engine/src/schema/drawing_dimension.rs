@@ -12,7 +12,9 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use solidcraft_doc::MAX_PLACEMENT_DEPTH;
-use solidcraft_doc::drawing::dimension::{CornerPick, EdgePick, LinePick, MAX_CHAIN_POINTS, MAX_SET_TARGETS, TextDirection, TextPlace};
+use solidcraft_doc::drawing::dimension::{
+    CornerPick, EdgePick, Inspection, LeaderBends, LinePick, MAX_CHAIN_POINTS, MAX_SET_TARGETS, SetLook, TextDirection, TextPlace,
+};
 use solidcraft_doc::drawing::measure::{LinearDirection, Reading, SilhouetteSide};
 use solidcraft_geom::paper::annotate::EndStyle;
 
@@ -823,6 +825,72 @@ pub enum ToleranceParam {
     Fit(FitToleranceParam),
 }
 
+/// The frame of an inspection dimension, as add and edit take it whole: `{}` is a plain one.
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct InspectionParam {
+    /// What it is called where it is inspected, before its number: 1 to 32 characters.
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub label: Option<String>,
+    /// How many of the parts are inspected, after its number: 1 to 32 characters, such as `100%`.
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub rate: Option<String>,
+}
+
+impl From<InspectionParam> for Inspection {
+    fn from(InspectionParam { label, rate }: InspectionParam) -> Inspection {
+        Inspection { label, rate }
+    }
+}
+
+/// How an ordinate set looks: each choice only when given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct SetLookParam {
+    /// Its numbers read without a minus on both sides of its origin. What they measure keeps its sign.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub unsigned: Option<bool>,
+    /// Its numbers grow the other way from its origin.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub reversed: Option<bool>,
+    /// An arrow at its origin points the way its numbers grow, while its origin is shown.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub arrow: Option<bool>,
+    /// One line runs through all its leaders.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub running_line: Option<bool>,
+    /// When its leaders bend: `automatic` (where numbers would overlap, the default), `always` or `never`.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub bends: Option<LeaderBends>,
+    /// Its origin's leader and 0 aren't drawn.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub origin_hidden: Option<bool>,
+}
+
+impl SetLookParam {
+    /// `look` with the choices given changed.
+    pub fn on(self, look: SetLook) -> SetLook {
+        SetLook {
+            unsigned: self.unsigned.unwrap_or(look.unsigned),
+            reversed: self.reversed.unwrap_or(look.reversed),
+            arrow: self.arrow.unwrap_or(look.arrow),
+            running_line: self.running_line.unwrap_or(look.running_line),
+            bends: self.bends.unwrap_or(look.bends),
+            origin_hidden: self.origin_hidden.unwrap_or(look.origin_hidden),
+        }
+    }
+}
+
 /// What `drawing.dimension.add` takes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -873,6 +941,15 @@ pub struct AddParams {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "RoleParam")]
     pub role: Option<RoleParam>,
+    /// The frame with round ends that marks it for inspection, a chain's or a set's round each number;
+    /// none when not given.
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "InspectionParam")]
+    pub inspection: Option<InspectionParam>,
+    /// An ordinate set's look.
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "SetLookParam")]
+    pub set_look: Option<SetLookParam>,
     /// How its dimension lines end at the first thing it measures from, over its sheet's: by default
     /// as its sheet's do. A diameter's first end is the rim nearest its text.
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
@@ -1017,6 +1094,13 @@ pub struct DimensionSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "RoleParam")]
     pub role: Option<RoleParam>,
+    /// The whole frame that marks it for inspection, or `null` for none.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<Option<InspectionParam>>,
+    /// An ordinate set's look: the choices given change, the others stay.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "SetLookParam")]
+    pub set_look: Option<SetLookParam>,
     /// How its dimension lines end at the first thing it measures from, or `null` to end them there
     /// as its sheet's do.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
@@ -1095,6 +1179,36 @@ pub struct TargetsSet {
     pub remove: Vec<usize>,
     /// Corners or centre annotations added after the targets that stay.
     pub add: Vec<SetPointParam>,
+}
+
+/// What `drawing.dimension.detach` takes: a set, and which of its numbers.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct DetachParams {
+    pub dimension: DimensionIdParam,
+    /// The target by its number from 0, as inspect's `members` has them.
+    pub target: usize,
+}
+
+/// What `drawing.dimension.detach` returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DetachResult {
+    /// The set.
+    pub dimension: String,
+    /// The new dimension its number is now.
+    pub detached: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_warnings: Vec<String>,
+}
+
+/// What `drawing.dimension.join` takes: a set, and the dimension that becomes one of its numbers.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct JoinParams {
+    pub set: DimensionIdParam,
+    pub dimension: DimensionIdParam,
 }
 
 /// What `drawing.dimension.repair` takes: the dimension, which of its references, and what that
@@ -1221,6 +1335,10 @@ pub struct DimensionLayoutResult {
     /// the line's side, then end and start on the far side, so it reads from its first corner to its
     /// second. A chain has one for each member, from its first point.
     pub text_boxes: Vec<[[f64; 2]; 4]>,
+    /// A chain's or a set's: which of its `members` each text box is the number of, from 0, or null for an
+    /// ordinate set's origin's 0 and the word of a lost one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub text_members: Vec<Option<usize>>,
     /// What it measures, each reference where it is taken hold of: a corner, an angle's line at its
     /// middle, a circle where the arrow points; one that both ends come from is listed at each. One that is
     /// lost is where it was last seen. Only

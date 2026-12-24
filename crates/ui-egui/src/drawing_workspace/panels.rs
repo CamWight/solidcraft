@@ -989,6 +989,8 @@ pub(super) struct DimensionEdit {
     ends: [usize; 2],
     /// Its own text height and length format, and which angle it reads.
     own: super::dimension_own::Fields,
+    /// Its frame for inspection, and an ordinate set's look.
+    look: super::dimension_look::Fields,
 }
 
 /// A tolerance as the dimension editor shows and takes it: the choice (0 none, 1 deviations, 2
@@ -1159,8 +1161,9 @@ pub(super) fn shown_offset(offset: f64) -> String {
 /// A placed dimension's options: how far its line sits from what it measures, whether it reads the length or
 /// angle as the view shows it or as the model has it, its circle's radius or its diameter, how many decimals
 /// its number shows, its own text height and length format ([`super::dimension_own`]), the text shown instead
-/// of the number (none: the number), each where its kind takes it, and, but for a chain's or a set's, its role
-/// (auxiliary or exact) or its tolerance. Apply and OK change it through `drawing.dimension.edit`, in one undo
+/// of the number (none: the number), each where its kind takes it, its frame for inspection and an ordinate
+/// set's look ([`super::dimension_look`]), and, but for a chain's or a set's, its role (auxiliary or exact) or
+/// its tolerance. Apply and OK change it through `drawing.dimension.edit`, in one undo
 /// step. A set lists its points too ([`super::dimension_set::Placed::rows`]). Returns whether to close.
 pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: u64) -> bool {
     let placed = app.session.drawing("drawing.inspect").ok().and_then(|drawing| {
@@ -1183,6 +1186,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         let ends = [item.first_end, item.second_end].map(ends_choice);
         let shown = (kind, item.offset_mm, usize::from(item.decimals), choices, text_way, item.override_text.clone().unwrap_or_default());
         let shows = (ends_shown(&item.kind), takes_text(&item.kind), super::dimension_own::Own::of(drawing, item, units));
+        let shows = (shows, super::dimension_look::Look::of(item));
         Some((shown, single, suffix, role, tolerance_fields(item.tolerance.as_ref(), kind == 2, units), ends, shows))
     });
     let Some((
@@ -1192,7 +1196,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         role,
         tolerance,
         ends,
-        (ends_shown, takes_text, own),
+        ((ends_shown, takes_text, own), look),
     )) = placed
     else {
         return super::inset(ui, |ui| ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked());
@@ -1210,6 +1214,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         tolerance: tolerance.clone(),
         ends,
         own: own.saved.clone(),
+        look: look.saved.clone(),
     });
     let mut points = super::dimension_set::placed(app, selected);
     let (change, (cancel, apply, ok)) = super::inset(ui, |ui| {
@@ -1298,7 +1303,8 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
                 caption(ui, "ui.drawing_panel.tolerance_with_role");
             }
         }
-        let valid = offset_mm(&edit.offset).is_some() && edit.own.valid() && typed;
+        look.rows(ui, &mut edit.look);
+        let valid = offset_mm(&edit.offset).is_some() && edit.own.valid() && edit.look.valid() && typed;
         ui.separator();
         let pressed = ui.horizontal(|ui| {
             let cancel = ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked();
@@ -1345,6 +1351,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         set.insert("text_direction".into(), json!(TEXT_WAYS.get(edit.text_way).copied().flatten()));
     }
     own.changes(&edit.own, &mut set);
+    look.changes(&edit.look, &mut set);
     let typed = edit.text.trim();
     if typed != text {
         set.insert("override_text".into(), if typed.is_empty() { Value::Null } else { json!(typed) });

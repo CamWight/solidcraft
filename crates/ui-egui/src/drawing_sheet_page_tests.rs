@@ -3038,8 +3038,8 @@ fn a_sets_menu_edits_it_and_adds_points() {
     h.step(&json!({"click": at, "button": "right"})).unwrap();
     h.frames(3);
     let menu = crate::context_menu::describe(&h.app);
-    let labels: Vec<&str> = menu["items"].as_array().into_iter().flatten().filter_map(|item| item["label"].as_str()).take(4).collect();
-    assert_eq!(labels, ["Edit Dimension", "Add Points", "Crossing of Two Lines", "Delete"]);
+    let labels: Vec<&str> = menu["items"].as_array().into_iter().flatten().filter_map(|item| item["label"].as_str()).take(5).collect();
+    assert_eq!(labels, ["Edit Dimension", "Add Points", "Crossing of Two Lines", "Detach from Set", "Delete"]);
     crate::drawing_workspace::close_panel(&mut h.app);
     crate::context_menu::pick(&mut h.app, "Edit Dimension").unwrap();
     h.frames(3);
@@ -3050,6 +3050,97 @@ fn a_sets_menu_edits_it_and_adds_points() {
     crate::context_menu::pick(&mut h.app, "Add Points").unwrap();
     h.frames(3);
     assert_eq!(crate::drawing_workspace::dimension_set::adding(&h.app), Some(set));
+}
+
+/// Where number `text` of dimension `object` is on screen.
+fn number_at(h: &mut Harness, object: u64, text: &str) -> [f32; 2] {
+    let read = h.app.run("drawing.dimension.inspect", json!({"dimension": solidcraft_engine::doc::ids::encode(object)})).unwrap();
+    let member = member_texts(&read).iter().position(|member| member == text);
+    // A set's boxes say which member each is; its origin's 0 is none.
+    let boxed = match read["layout"]["text_members"].as_array() {
+        Some(members) => members.iter().position(|n| n.as_u64() == member.map(|member| member as u64)).unwrap(),
+        None => 0,
+    };
+    let corners: Vec<[f64; 2]> = serde_json::from_value(read["layout"]["text_boxes"][boxed].clone()).unwrap();
+    let (x, y) = corners.iter().fold((0.0, 0.0), |sum, p| (sum.0 + p[0] / 4.0, sum.1 + p[1] / 4.0));
+    on_screen(x, y)
+}
+
+/// The row `label` of the sheet's menu opened by a right-click at `at`: whether it can be picked, if it is there.
+fn row_at(h: &mut Harness, at: [f32; 2], label: &str) -> Option<bool> {
+    h.step(&json!({"click": at, "button": "right"})).unwrap();
+    h.frames(3);
+    let menu = crate::context_menu::describe(&h.app);
+    menu["items"].as_array().into_iter().flatten().find(|item| item["label"] == label).map(|item| item["enabled"] != false)
+}
+
+/// Detach from Set on one of a set's numbers makes that one a dimension of its own, and Join to Set on that
+/// dimension puts it back (#36966), one undo step each. On the origin's 0 the first is off, and with two sets
+/// from one origin the second is until the set is selected with it.
+#[test]
+fn a_sets_number_is_taken_out_and_joined_from_the_menu() {
+    let (mut h, set) = placed_set();
+    let (detach, join) = (tr!("cmd.drawing.dimension.detach"), tr!("cmd.drawing.dimension.join"));
+    let (steps, before) = (h.app.session.undo.len(), dimension_ids(&h));
+    let origin = number_at(&mut h, set, "0");
+    assert_eq!(row_at(&mut h, origin, detach), Some(false), "the origin's 0 is no number to take out");
+    let last = number_at(&mut h, set, "50.00");
+    assert_eq!(row_at(&mut h, last, join), None, "nothing to join it to");
+    crate::context_menu::pick(&mut h.app, detach).unwrap();
+    settle(&mut h);
+    let loose = dimension_ids(&h).into_iter().find(|id| !before.contains(id)).expect("a dimension of its own");
+    assert_eq!((set_reads(&mut h, set), set_reads(&mut h, loose)), (vec!["20.00".to_owned()], vec!["50.00".to_owned()]));
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    let now = number_at(&mut h, loose, "50.00");
+    assert!((now[0] - last[0]).abs() < 0.5 && (now[1] - last[1]).abs() < 0.5, "it stays where it was: {now:?} for {last:?}");
+
+    assert_eq!(row_at(&mut h, now, join), Some(true));
+    crate::context_menu::pick(&mut h.app, join).unwrap();
+    settle(&mut h);
+    assert_eq!((set_reads(&mut h, set), dimension_ids(&h)), (vec!["20.00".to_owned(), "50.00".to_owned()], before));
+    assert_eq!(h.app.session.undo.len(), steps + 2, "one undo step");
+}
+
+/// An ordinate set's looks are rows of its options (#36966): what is ticked and picked there goes on with one
+/// Apply, in one undo step, its numbers' frames with it.
+#[test]
+fn a_sets_looks_are_set_in_its_options() {
+    use solidcraft_engine::doc::drawing::dimension::{Inspection, LeaderBends, SetLook};
+    let (mut h, set) = placed_set();
+    h.call("ui.resize", json!({"width": 1400, "height": 1700}));
+    settle(&mut h);
+    select_set(&mut h, set);
+    let steps = h.app.session.undo.len();
+    for row in [
+        tr!("ui.drawing_panel.inspection"),
+        tr!("ui.drawing_panel.set_unsigned"),
+        tr!("ui.drawing_panel.set_reversed"),
+        tr!("ui.drawing_panel.set_arrow"),
+        tr!("ui.drawing_panel.set_running_line"),
+    ] {
+        h.step(&json!({"widget": row})).unwrap();
+        h.frames(2);
+    }
+    let bends = tr!("ui.drawing_panel.set_bends");
+    h.step(&json!({"click": {"handle": format!("dialog:{bends}")}})).unwrap();
+    h.frames(3);
+    let never = tr!("ui.drawing_panel.bends_never");
+    let at = crate::scenario::rect_of(&format!("dialog:{bends}:{never}")).expect("the choice").center();
+    h.step(&json!({"click": [at.x, at.y]})).unwrap();
+    h.frames(3);
+    h.step(&json!({"widget": tr!("ui.apply")})).unwrap();
+    h.frames(3);
+    let now = |h: &Harness| h.app.session.drawing("test").unwrap().dimension(set).map(|d| (d.set_look, d.inspection.clone())).unwrap();
+    let look = SetLook { unsigned: true, reversed: true, arrow: true, running_line: true, bends: LeaderBends::Never, origin_hidden: false };
+    assert_eq!(now(&h), (look, Some(Inspection::default())));
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    assert_eq!(set_reads(&mut h, set), ["20.00", "50.00"], "without a minus");
+    // The origin's mark off takes its arrow's row with it.
+    h.step(&json!({"widget": tr!("ui.drawing_panel.set_origin")})).unwrap();
+    h.frames(2);
+    h.step(&json!({"widget": tr!("ui.apply")})).unwrap();
+    h.frames(3);
+    assert_eq!(now(&h).0, SetLook { origin_hidden: true, ..look });
 }
 
 /// On a tilted edge a set measures along the edge from beside it (#33833), as the Dimension tool

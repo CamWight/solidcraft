@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use solidcraft_engine::geom::prelude::*;
 use solidcraft_engine::{
     Sel,
+    cmd::drawing_sets_to_join,
     doc::{FeatureKind, ModelBody},
 };
 
@@ -372,6 +373,8 @@ pub struct MenuState {
     /// The end of the selected dimension whose grip the sheet's menu opened on, and that dimension:
     /// Re-attach End moves that one (#32542).
     pub(crate) dimension_end: Option<(u64, usize)>,
+    /// The set and the one of its numbers the menu was opened on: Detach from Set takes that one out.
+    pub(crate) set_member: Option<(u64, usize)>,
     /// The title block text cell under the cursor when the sheet's menu opened: its sheet, its name
     /// and whether it shows a logo, for Logo... and Remove Logo (#19031).
     pub(crate) title_cell: Option<(u64, String, bool)>,
@@ -1368,6 +1371,18 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
             if dimension.kind.set().is_some() {
                 v.push(act("ui.drawingAddPoints", tr!(app, "ui.drawing_set_tool.add_points"), "drawing_dimension").with(object.clone()));
                 v.push(act("ui.drawingAddCrossing", tr!(app, "ui.drawing_crossing.button"), "drawing_dimension").with(object));
+                let member = app.menu.set_member.filter(|(id, _)| id == one).map(|(_, member)| member);
+                v.push(
+                    cmd(app, "drawing.dimension.detach", tr!(app, "cmd.drawing.dimension.detach"))
+                        .with(json!({"dimension": encode(*one), "target": member}))
+                        .off_because(member.is_none().then(|| tr!(app, "ui.drawing_set_tool.detach_where").to_owned())),
+                );
+            }
+            match drawing_sets_to_join(drawing, *one)[..] {
+                [] => {}
+                [set] => v.push(join_row(app, set, *one)),
+                // Which of them is for the user to say: the set selected too.
+                [set, ..] => v.push(join_row(app, set, *one).off_because(Some(tr!(app, "ui.drawing_set_tool.join_which").to_owned()))),
             }
             if let Some((_, end)) = app.menu.dimension_end.filter(|(id, _)| id == one) {
                 let label = tr!(app, "ui.drawing_dimension.reattach_end");
@@ -1390,6 +1405,12 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 v.push(item);
             }
         }
+    }
+    // A set and a dimension selected with it: the one goes into the other.
+    if let ([a, b], Some(drawing)) = (&chosen[..], drawing) {
+        let joins = |set: u64, one: u64| drawing_sets_to_join(drawing, one).contains(&set).then(|| join_row(app, set, one));
+        // Of two sets the first selected takes the other's numbers.
+        v.extend(joins(*a, *b).or_else(|| joins(*b, *a)));
     }
     // Selected centre marks turn to lie along a straight edge picked next, or go back on the
     // sheet's axes (#32487).
@@ -1434,6 +1455,12 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
     v.push(cmd(app, "edit.undo", "Undo").on(!app.session.undo.is_empty()));
     v.push(cmd(app, "edit.redo", "Redo").on(!app.session.redo.is_empty()));
     v
+}
+
+/// Join to Set: dimension `one` becomes a number of `set`.
+fn join_row(app: &SolveApp, set: u64, one: u64) -> Item {
+    use solidcraft_engine::doc::ids::encode;
+    cmd(app, "drawing.dimension.join", tr!(app, "cmd.drawing.dimension.join")).with(json!({"set": encode(set), "dimension": encode(one)}))
 }
 
 pub(crate) const ALIGN_MARKS: &str = "ui.drawingAlignMarks";
@@ -3822,6 +3849,7 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
         app.menu.drawing_line = line;
         app.menu.parts_list = list;
         app.menu.dimension_end = end;
+        app.menu.set_member = crate::drawing_sheet_page::set_member_under(app, at);
         app.menu.title_cell = cell;
         return;
     }
@@ -3944,6 +3972,7 @@ pub(crate) fn open_on_sheet(app: &mut SolveApp, at: Pos2, held: crate::tool_modi
     app.menu.drawing_line = None;
     app.menu.parts_list = None;
     app.menu.dimension_end = None;
+    app.menu.set_member = None;
     app.menu.title_cell = None;
     crate::select_other::close(app);
     if let Some(sel) = under {

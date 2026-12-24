@@ -37,6 +37,8 @@ fn dimension(kind: DimensionKind, offset_mm: f64, text: TextPlace) -> Dimension 
         last_good: None,
         from_model: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     }
 }
 
@@ -3261,4 +3263,132 @@ fn linear_extension_lines_start_past_hole_centre_mark_ends() {
     let exts: Vec<&Vec<Vec2>> = on.layout.lines.iter().filter(|(role, _)| *role == LineRole::Extension).map(|(_, l)| l).collect();
     assert!(close(exts[0][0].y, SIZES.gap), "non-centre corner stays at gap: {:?}", exts[0][0]);
     assert!(close(exts[1][0].y, 8.0 + SIZES.gap), "centre endpoint clears mark: {:?}", exts[1][0]);
+}
+
+/// An inspected dimension's number is drawn in one closed frame with round ends (#36966), which is its text
+/// box: its label before the number and its rate after it, a line between each two, everything inside. A short
+/// number's frame is no narrower than a circle, and a basic one keeps its box within the frame.
+#[test]
+fn an_inspected_dimension_draws_its_number_in_a_round_ended_frame() {
+    let plain = dimension(length(LinearDirection::Horizontal), 10.0, TextPlace::Centred);
+    let r = read(&[[0.0, 0.0], [80.0, 0.0]], "80.00");
+    let frame_of = |label: Option<&str>, rate: Option<&str>| Some(Inspection { label: label.map(Into::into), rate: rate.map(Into::into) });
+    let says = [
+        (frame_of(None, None), vec!["80.00"]),
+        (frame_of(Some("A1"), None), vec!["A1", "80.00"]),
+        (frame_of(None, Some("100%")), vec!["80.00", "100%"]),
+        (frame_of(Some("A1"), Some("100%")), vec!["A1", "80.00", "100%"]),
+    ];
+    for (inspection, texts) in says {
+        let on = laid(&Dimension { inspection, ..plain.clone() }, &r, &view_at("1:1")).unwrap();
+        let closed: Vec<&Vec<Seg2>> =
+            on.group.items.iter().filter_map(|item| if let Item::Stroke { path, closed: true, .. } = item { Some(path) } else { None }).collect();
+        assert_eq!(closed.len(), 1, "{texts:?}: one frame");
+        let arcs: Vec<f64> = closed[0].iter().filter_map(|seg| if let Seg2::Arc { radius, .. } = seg { Some(*radius) } else { None }).collect();
+        let frame = closed[0].iter().fold(Aabb2::EMPTY, |all, seg| all.union(&seg.bounds()));
+        assert!(!arcs.is_empty() && arcs.iter().all(|radius| close(*radius, frame.size().y * 0.5)), "{texts:?}: round ends {arcs:?} in {frame:?}");
+        let around: Aabb2 = on.layout.text_boxes[0].into_iter().collect();
+        assert!(around.min.dist(frame.min) < 1e-9 && around.max.dist(frame.max) < 1e-9, "{around:?} for {frame:?}");
+        let set = runs(&on.group);
+        assert_eq!(set.iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), texts);
+        assert!(set.windows(2).all(|two| two[0].origin.x + measured(&two[0].text) < two[1].origin.x), "{texts:?}: side by side");
+        assert!(set.iter().all(|run| frame.min.x < run.origin.x && run.origin.x + measured(&run.text) < frame.max.x), "{texts:?}: inside");
+        // A line from the frame's top to its bottom between each two.
+        let across = |line: &&Vec<Vec2>| line.len() == 2 && close(line[0].x, line[1].x) && close((line[0].y - line[1].y).abs(), frame.size().y);
+        assert_eq!(parts(&on.group).0.iter().filter(across).count(), texts.len() - 1, "{texts:?}");
+        let mut scene = Scene::new(Vec2::new(420.0, 297.0), vec![on.group]);
+        scene.add_fonts(on.fonts);
+        scene.validate().unwrap();
+    }
+    let short =
+        laid(&Dimension { inspection: frame_of(None, None), ..plain.clone() }, &read(&[[0.0, 0.0], [80.0, 0.0]], "8"), &view_at("1:1")).unwrap();
+    let round: Aabb2 = short.layout.text_boxes[0].into_iter().collect();
+    assert!(round.size().x >= round.size().y - 1e-9, "{round:?}");
+    let basic = Dimension { inspection: frame_of(None, None), role: DimensionRole::Exact, ..plain };
+    let both = laid(&basic, &r, &view_at("1:1")).unwrap().group;
+    let mut frames: Vec<f64> = both
+        .items
+        .iter()
+        .filter_map(|item| if let Item::Stroke { path, closed: true, .. } = item { Some(path) } else { None })
+        .map(|path| path.iter().fold(Aabb2::EMPTY, |all, seg| all.union(&seg.bounds())).size().x)
+        .collect();
+    frames.sort_by(f64::total_cmp);
+    assert!(matches!(frames[..], [inner, outer] if inner < outer), "{frames:?}");
+}
+
+/// Every number of an inspected set stands in a frame of its own, and the origin's 0, which measures nothing,
+/// in none.
+#[test]
+fn an_inspected_sets_numbers_each_have_a_frame() {
+    let mut set = ordinate_of_three();
+    set.0.inspection = Some(Inspection::default());
+    let on = laid(&set.0, &set.1, &view_at("1:1")).unwrap();
+    assert_eq!(on.group.items.iter().filter(|item| matches!(item, Item::Stroke { closed: true, .. })).count(), 3);
+    assert_eq!(runs(&on.group).len(), 4, "the 0 is drawn, without one");
+}
+
+/// An ordinate set from (0, 0) to 30, 10 and 60 along, 15 up, its leaders' ends at 25.
+fn ordinate_of_three() -> (Dimension, Resolved) {
+    let kind = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal };
+    let member = |value: f64| Member { measured: Measured { value, foreshortened: false }, text: format!("{value:.2}") };
+    let mut r = read(&[[0.0, 0.0], [30.0, 15.0], [10.0, 15.0], [60.0, 15.0]], "60");
+    r.text = None;
+    r.members = vec![member(30.0), member(10.0), member(60.0)];
+    (dimension(kind, 10.0, TextPlace::Centred), r)
+}
+
+/// An ordinate set's look (#36966) changes only how it is drawn: its origin's leader and 0 left out, a bend in
+/// every leader but the origin's or in none, one line through all the leaders, and an arrow at the origin the
+/// way the numbers grow. Each text box says which member it is.
+#[test]
+fn an_ordinate_set_is_drawn_by_its_look() {
+    use solidcraft_doc::drawing::dimension::SetLook;
+    let (set, r) = ordinate_of_three();
+    let on = |set_look: SetLook, r: &Resolved| laid(&Dimension { set_look, ..set.clone() }, r, &view_at("1:1")).unwrap();
+    let usual = on(SetLook::default(), &r);
+    assert_eq!(usual.layout.text_members, [None, Some(1), Some(0), Some(2)]);
+
+    let hidden = on(SetLook { origin_hidden: true, ..SetLook::default() }, &r);
+    assert_eq!(hidden.layout.text_members, [Some(1), Some(0), Some(2)]);
+    assert_eq!(runs(&hidden.group).iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), ["10.00", "30.00", "60.00"]);
+    assert_eq!(parts(&hidden.group).0.len(), 3, "no leader for the origin");
+
+    // Ends of the leaders, and how many points each has.
+    let leaders = |on: &OnPaper| {
+        let mut ends: Vec<(f64, usize)> = parts(&on.group).0.iter().filter_map(|line| line.last().map(|p| (p.x, line.len()))).collect();
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        ends
+    };
+    let same = |found: Vec<(f64, usize)>, wanted: &[(f64, usize)]| {
+        found.len() == wanted.len() && found.iter().zip(wanted).all(|(a, b)| close(a.0, b.0) && a.1 == b.1)
+    };
+    let always = leaders(&on(SetLook { bends: LeaderBends::Always, ..SetLook::default() }, &r));
+    assert!(same(always.clone(), &[(0.0, 2), (12.0, 3), (32.0, 3), (62.0, 3)]), "{always:?}");
+    // Two holes 1 apart: moved apart, or left over each other.
+    let mut near = r.clone();
+    near.points[2].x = 29.0;
+    assert!(leaders(&on(SetLook::default(), &near)).iter().any(|(_, points)| *points == 3), "they overlap");
+    let never = leaders(&on(SetLook { bends: LeaderBends::Never, ..SetLook::default() }, &near));
+    assert!(same(never.clone(), &[(0.0, 2), (29.0, 2), (30.0, 2), (60.0, 2)]), "{never:?}");
+
+    let running = on(SetLook { running_line: true, ..SetLook::default() }, &r);
+    let level = |line: &&Vec<Vec2>| line.iter().all(|p| close(p.y, 25.0 - JOG_MM));
+    let lines = parts(&running.group).0;
+    let through: Vec<&Vec<Vec2>> = lines.iter().filter(level).collect();
+    assert!(matches!(through[..], [line] if close(line[0].x, 0.0) && line.last().is_some_and(|p| close(p.x, 60.0))), "{through:?}");
+
+    // To the right, and to the left where the numbers grow that way.
+    let mut left = r.clone();
+    for member in &mut left.members {
+        member.measured.value = -member.measured.value;
+    }
+    for (r, way) in [(&r, 1.0), (&left, -1.0)] {
+        let arrow = on(SetLook { arrow: true, ..SetLook::default() }, r);
+        let fills: Vec<Aabb2> = arrow.group.items.iter().filter(|item| matches!(item, Item::Fill { .. })).map(fill_box).collect();
+        assert_eq!(fills.len(), 1, "one arrow");
+        assert!((fills[0].min.x + fills[0].max.x) * way > 0.0, "{fills:?} for {way}");
+        assert!(usual.group.items.iter().all(|item| !matches!(item, Item::Fill { .. })), "none by default");
+        let without = on(SetLook { arrow: true, origin_hidden: true, ..SetLook::default() }, r);
+        assert!(!without.group.items.iter().any(|item| matches!(item, Item::Fill { .. })), "it goes with the origin's mark");
+    }
 }

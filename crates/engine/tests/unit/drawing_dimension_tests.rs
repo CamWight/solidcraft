@@ -176,6 +176,8 @@ impl Fixture {
             first_end: None,
             second_end: None,
             extension_from_point: false,
+            inspection: None,
+            set_look: Default::default(),
         })]);
         self.d.validate().unwrap();
         id

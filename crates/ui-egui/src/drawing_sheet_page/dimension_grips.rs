@@ -73,6 +73,8 @@ pub(super) struct Dimension {
     arrows: Vec<Arrow>,
     /// The box round each of its texts: a chain has one for each member.
     texts: Vec<Aabb2>,
+    /// Which of a chain's or a set's members each of `texts` is the number of.
+    members: Vec<Option<usize>>,
     /// Where its line's grip sits, clear of its texts, and how long that line is.
     line: Option<(Vec2, f64)>,
     /// Where its view is, for its ends dragged over that view's lines: placed once for a revision.
@@ -177,17 +179,19 @@ fn list(value: &Value) -> impl Iterator<Item = &Value> {
 impl Dimension {
     /// What `layout` (an inspect's) says of dimension `object`; nothing of one that isn't laid out.
     fn from_layout(object: u64, revision: u64, layout: &Value) -> Dimension {
-        let texts: Vec<Aabb2> = list(&layout["text_boxes"])
-            .filter_map(|corners| {
+        let (texts, members): (Vec<Aabb2>, Vec<Option<usize>>) = list(&layout["text_boxes"])
+            .enumerate()
+            .filter_map(|(n, corners)| {
                 let corners: Vec<Vec2> = list(corners).filter_map(point).collect();
-                (corners.len() == 4).then(|| corners.iter().fold(Aabb2::EMPTY, |all, p| all.union(&Aabb2 { min: *p, max: *p })))
+                let member = layout["text_members"][n].as_u64().and_then(|member| usize::try_from(member).ok());
+                (corners.len() == 4).then(|| (corners.iter().fold(Aabb2::EMPTY, |all, p| all.union(&Aabb2 { min: *p, max: *p })), member))
             })
-            .collect();
+            .unzip();
         let ends = list(&layout["ends"]).filter_map(|end| Some((end["slot"].clone(), point(&end["at"])?))).collect();
         let arrows = list(&layout["arrows"]).filter_map(Arrow::read).collect();
         let lines: Vec<Vec<Vec2>> = list(&layout["dimension_lines"]).map(|line| list(line).filter_map(point).collect()).collect();
         let line = line_grip(&lines, &texts);
-        Dimension { object, revision, ends, arrows, texts, line, view: DrawingAttachView::default(), dragged: None }
+        Dimension { object, revision, ends, arrows, texts, members, line, view: DrawingAttachView::default(), dragged: None }
     }
 
     /// Dimension `object`'s grips, once [`keep`] has read them. None off the sheet that draws it, while
@@ -276,6 +280,17 @@ pub(super) fn open_end_styles_at(app: &mut SolveApp, at: OnScreen, sheet: Sheet,
     let (drawing, object) = (*drawing, *object);
     let end = (drawing == sheet.drawing.id).then(|| Dimension::of(app, sheet, object)).flatten().and_then(|d| d.arrow_end_at(at, screen));
     end.is_some_and(|end| drawing_workspace::open_end_styles(app, object, end, screen))
+}
+
+/// The number under `point` on paper, within `band`, of the chain or the set selected alone: that dimension,
+/// and which of its members the number is. Asks the engine where they are at most once a revision ([`read`]).
+pub(super) fn member_at(app: &mut SolveApp, point: Vec2, band: f64) -> Option<(u64, usize)> {
+    let [Sel::Drawing { object, .. }] = app.session.selection.as_slice() else { return None };
+    let object = *object;
+    app.session.drawing("drawing.inspect").ok()?.dimension(object)?.kind.set()?;
+    let kept = read(app, object);
+    let on = kept.texts.iter().zip(&kept.members).find(|(text, _)| text.inflated(band).contains(point))?;
+    Some((object, (*on.1)?))
 }
 
 /// A grip, by its place among the dimension's own.

@@ -183,6 +183,8 @@ fn place_one(s: &mut Session, staged: &mut Drawing, view: u64, measure: Measure)
         second_end: None,
         tolerance: None,
         role: None,
+        inspection: None,
+        set_look: Default::default(),
         choose_diameter: false,
         fit_sheet,
         clear_face_ends: false,

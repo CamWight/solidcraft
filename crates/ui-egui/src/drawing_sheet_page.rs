@@ -539,6 +539,13 @@ pub(crate) fn dimension_end_under(app: &SolveApp) -> Option<(u64, usize)> {
     app.drawing_workspace.page.dimension_end
 }
 
+/// The set selected alone and the one of its numbers that screen point `at` is on, as `drawing.dimension.detach`
+/// counts them.
+pub(crate) fn set_member_under(app: &mut SolveApp, at: Pos2) -> Option<(u64, usize)> {
+    let (_, on_screen) = app.drawing_workspace.page.drawn_at?;
+    dimension_grips::member_at(app, on_screen.paper(at), HOVER_BAND / on_screen.scale)
+}
+
 /// Re-attach End, from the right-click menu: end `end` of dimension `object` follows the pointer until a
 /// click puts it onto what is there, by one `drawing.dimension.attach`. Whether it could be taken.
 pub(crate) fn reattach_end(app: &mut SolveApp, object: u64, end: usize) -> bool {

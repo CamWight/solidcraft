@@ -103,6 +103,8 @@ fn annotated() -> (Drawing, [u64; 8]) {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     })]);
     let symbol = d.allocate_id(&mut ids).unwrap();
     let path = vec![cad_values::Seg2::Line { a: cad_values::Vec2::ZERO, b: cad_values::Vec2::new(8.0, 0.0) }];
