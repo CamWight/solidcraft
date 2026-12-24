@@ -1064,6 +1064,9 @@ pub struct Snapshot {
     /// ([`solidcraft_doc::bom::renumbered_views`]). Item numbers are the design's, not the
     /// drawing's, so undo and redo put these views back with the drawing (#3874).
     pub numbers: Vec<(u64, solidcraft_doc::bom::View)>,
+    /// A drawing's step: the names and properties of the design it changed (`drawing.source.set`), which are the
+    /// design's too and go back with the drawing.
+    pub words: Vec<cmd::DesignWord>,
     /// The Section Analysis before a step that changed it (none: the step left it alone).
     pub section: Option<SectionState>,
     /// The model's evaluation at this step, for the newest steps only
@@ -1095,6 +1098,7 @@ impl Snapshot {
             visibility: s.visibility.clone(),
             part: None,
             numbers: Vec::new(),
+            words: Vec::new(),
             section: None,
             evaluated: None,
         }
@@ -1119,6 +1123,7 @@ impl Snapshot {
             visibility: Default::default(),
             part: None,
             numbers: Vec::new(),
+            words: Vec::new(),
             section: None,
             evaluated: None,
         }
@@ -1144,6 +1149,7 @@ impl Snapshot {
             visibility: self.visibility.clone(),
             part: self.part,
             numbers: self.numbers.clone(),
+            words: self.words.clone(),
             section: self.section.clone(),
             evaluated: None,
         }
@@ -1444,10 +1450,17 @@ impl ComputedCommands {
                 numbers.push(*view);
             }
         }
+        // And every name and property of the design one changed.
+        let mut words = Vec::new();
+        for word in self.computed.undo.iter().flat_map(|step| &step.words) {
+            if !words.contains(word) {
+                words.push(word.clone());
+            }
+        }
         let steps = self.computed.undo.iter().map(|s| s.steps).sum::<usize>().max(1);
         self.computed.undo.truncate(1);
         if let Some(first) = self.computed.undo.first_mut() {
-            *first = Snapshot { part, numbers, steps, ..Snapshot::of(&self.source, label) };
+            *first = Snapshot { part, numbers, words, steps, ..Snapshot::of(&self.source, label) };
         }
     }
 
@@ -1601,6 +1614,9 @@ pub struct Session {
     /// a drawing step's undo puts them back even when they had no numbers before
     /// ([`solidcraft_doc::bom::renumbered_views`]). Cleared as each outermost command starts.
     pub(crate) numbered_views: Vec<(u64, solidcraft_doc::bom::View)>,
+    /// The names and properties of the design the running command changed from a drawing: its step puts them back.
+    /// Cleared as each outermost command starts.
+    pub(crate) design_words: Vec<cmd::DesignWord>,
     sketch_finish_sequence: u64,
     sketch_finish_pending: bool,
     /// The commands that leave the evaluation of their change to the next command that reads
@@ -2837,6 +2853,7 @@ impl Session {
             view_context: ViewContext::default(),
             sketch_finish_events: Default::default(),
             numbered_views: Vec::new(),
+            design_words: Vec::new(),
             sketch_finish_sequence: 0,
             sketch_finish_pending: false,
             leaves_evaluation: &[],
@@ -6105,6 +6122,7 @@ impl Session {
         if outermost {
             frames::reset_inner_undoable();
             self.numbered_views.clear();
+            self.design_words.clear();
         }
         let world_picks = frames::take_host_world_picks() || outermost;
         let mut mapped = if world_picks { frames::prepare_world_picks(self, spec.id, params)? } else { None };
@@ -6377,6 +6395,7 @@ impl Session {
                     // rows' just saved included, so its undo puts them back with the drawing.
                     if drawing_step && let Some(step) = self.undo.last_mut() {
                         step.numbers = solidcraft_doc::bom::renumbered_views(&step.doc, &self.doc, &self.numbered_views);
+                        step.words = std::mem::take(&mut self.design_words);
                     }
                     if pin {
                         if !display_only
@@ -6809,6 +6828,7 @@ impl Session {
             view_context: self.view_context.clone(),
             sketch_finish_events: Default::default(),
             numbered_views: Vec::new(),
+            design_words: Vec::new(),
             sketch_finish_sequence: self.sketch_finish_sequence,
             sketch_finish_pending: self.sketch_finish_pending,
             leaves_evaluation: &[],
@@ -7097,6 +7117,7 @@ impl Session {
             view_context: ViewContext::default(),
             sketch_finish_events: Default::default(),
             numbered_views: Vec::new(),
+            design_words: Vec::new(),
             sketch_finish_sequence: 0,
             sketch_finish_pending: false,
             leaves_evaluation: &[],

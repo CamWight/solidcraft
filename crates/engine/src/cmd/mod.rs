@@ -105,6 +105,8 @@ mod drawing_model_dimensions;
 mod drawing_note;
 mod drawing_object;
 mod drawing_revision;
+mod drawing_source;
+pub use drawing_source::DesignWord;
 mod drawing_scene;
 mod drawing_sheet;
 mod drawing_sketch;
@@ -1115,6 +1117,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(export_stamp::COMMANDS.iter());
     v.extend(drawing_fill::COMMANDS.iter());
     v.extend(drawing_revision::COMMANDS.iter());
+    v.extend(drawing_source::COMMANDS.iter());
     v.extend(drawing_table::COMMANDS.iter());
     v.extend(drawing_template_import::COMMANDS.iter());
     v.extend(drawing_scene::COMMANDS.iter());

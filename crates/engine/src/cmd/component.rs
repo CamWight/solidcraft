@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use solidcraft_doc::bom;
 use solidcraft_doc::ids::ObjectId;
 use solidcraft_doc::metadata::{BOM_QUANTITY, VIRTUAL};
-use solidcraft_doc::{CapturedJoint, CapturedOccurrenceMove, Document, Expr, Feature, FeatureKind, Mat, MoveSpace, Occurrence};
+use solidcraft_doc::{CapturedJoint, CapturedOccurrenceMove, Document, Expr, Feature, FeatureKind, Mat, ModelState, MoveSpace, Occurrence};
 
 use super::CommandSpec;
 use crate::params::{bad, bool_, name_or_id_values, str_, string_list, vec3};
@@ -888,6 +888,27 @@ pub(super) fn rename_placements(d: &mut Document, id: u64, old: &str, new: &str)
     }
 }
 
+/// `name` as a component's or the design's, trimmed: 1 to 128 characters.
+pub(super) fn checked_name<'a>(name: Option<&'a str>, cmd: &str) -> Result<&'a str> {
+    let name = name.map(str::trim).filter(|n| !n.is_empty() && n.chars().count() <= 128);
+    name.ok_or_else(|| bad(cmd, "`name` must be 1…128 characters"))
+}
+
+/// Calls component `id` of `d` (0: the design) `name`. Its placements still named after it follow, and a sketch
+/// projecting a body of one of them keeps it. `st` is `d` evaluated.
+pub(super) fn rename_in(d: &mut Document, st: &ModelState, id: u64, name: &str) {
+    if id == 0 {
+        d.name = name.to_string();
+        return;
+    }
+    let placed = d.body_frames_with_source(st);
+    if let Some(c) = d.components.iter_mut().find(|c| c.id == id) {
+        let old = std::mem::replace(&mut c.name, name.to_string());
+        rename_placements(d, id, &old, name);
+        super::sketch_project::follow_placed_renames(d, st, &placed, None);
+    }
+}
+
 /// `component.rename`: a new name for a component, or for the design itself when the component
 /// is the root.
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
@@ -897,21 +918,9 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(why) = super::component_link::kept_component_refusal(s, id) {
         return Err(bad(cmd, why));
     }
-    let name = str_(p, "name")
-        .map(str::trim)
-        .filter(|n| !n.is_empty() && n.chars().count() <= 128)
-        .ok_or_else(|| bad(cmd, "`name` must be 1…128 characters"))?;
+    let name = checked_name(str_(p, "name"), cmd)?;
     let st = s.model.state();
-    let placed = s.doc.body_frames_with_source(&st);
-    let d = s.doc_mut();
-    if id == 0 {
-        d.name = name.to_string();
-    } else if let Some(c) = d.components.iter_mut().find(|c| c.id == id) {
-        let old = std::mem::replace(&mut c.name, name.to_string());
-        rename_placements(d, id, &old, name);
-        // A sketch projecting a body of one of those placements keeps it.
-        super::sketch_project::follow_placed_renames(d, &st, &placed, None);
-    }
+    rename_in(s.doc_mut(), &st, id, name);
     reply(RenameResult { component: id, name: name.to_string(), param_warnings: Vec::new() })
 }
 

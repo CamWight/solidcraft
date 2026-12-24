@@ -469,3 +469,32 @@ pub struct TemplateListResult {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,
 }
+
+/// Change the name and the text properties of what a sheet shows, the design itself or one of its components, as a
+/// step of the open drawing.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SourceSetParams {
+    /// The component, by id or name; 0 or `root`: the design itself.
+    #[schemars(with = "Value")]
+    pub component: Value,
+    /// Its new name, 1 to 128 characters.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Its text properties by SolidCraft's keys, `{key: text}`, at most 256; `""` or null removes one.
+    #[serde(default)]
+    pub values: Option<serde_json::Map<String, Value>>,
+}
+
+/// What `drawing.source.set` returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SourceSetResult {
+    /// The component's id; 0: the design.
+    pub component: u64,
+    /// Its name after the change.
+    pub name: String,
+    /// Its metadata object after the change.
+    pub metadata: serde_json::Map<String, Value>,
+    /// What changed: `name`, and the keys of its properties.
+    pub changed: Vec<String>,
+}

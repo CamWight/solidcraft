@@ -1,5 +1,6 @@
 {
   "en": {
+    "cmd.drawing_source_set": "Change What the Sheet Shows",
     "ui.drawing_export.anyway": "Export anyway",
     "ui.drawing_export.cut_note": "This text doesn't fit its cell and is cut there.",
     "ui.drawing_export.go_back": "Go back",
@@ -65,6 +66,7 @@
     "ui.drawing_title_layout.width": "Width"
   },
   "de": {
+    "cmd.drawing_source_set": "Gezeigtes Bauteil ändern",
     "ui.drawing_export.anyway": "Trotzdem exportieren",
     "ui.drawing_export.cut_note": "Dieser Text passt nicht in seine Zelle und ist dort abgeschnitten.",
     "ui.drawing_export.go_back": "Zurück",
@@ -130,6 +132,7 @@
     "ui.drawing_title_layout.width": "Breite"
   },
   "ar": {
+    "cmd.drawing_source_set": "تغيير ما تعرضه الورقة",
     "ui.drawing_export.anyway": "التصدير على أي حال",
     "ui.drawing_export.cut_note": "هذا النص لا يتسع في خليته وهو مقصوص فيها.",
     "ui.drawing_export.go_back": "رجوع",
@@ -195,6 +198,7 @@
     "ui.drawing_title_layout.width": "العرض"
   },
   "he": {
+    "cmd.drawing_source_set": "שינוי מה שהגיליון מציג",
     "ui.drawing_export.anyway": "לייצא בכל זאת",
     "ui.drawing_export.cut_note": "הטקסט הזה לא נכנס בתא שלו ונחתך שם.",
     "ui.drawing_export.go_back": "חזרה",
@@ -260,6 +264,7 @@
     "ui.drawing_title_layout.width": "רוחב"
   },
   "ja": {
+    "cmd.drawing_source_set": "シートが示すものを変更",
     "ui.drawing_export.anyway": "このまま書き出す",
     "ui.drawing_export.cut_note": "この文字はセルに収まらず、途中で切れています。",
     "ui.drawing_export.go_back": "戻る",
@@ -325,6 +330,7 @@
     "ui.drawing_title_layout.width": "幅"
   },
   "ko": {
+    "cmd.drawing_source_set": "시트가 보여주는 것 변경",
     "ui.drawing_export.anyway": "그래도 내보내기",
     "ui.drawing_export.cut_note": "이 텍스트는 셀에 맞지 않아 잘려 있습니다.",
     "ui.drawing_export.go_back": "돌아가기",
@@ -390,6 +396,7 @@
     "ui.drawing_title_layout.width": "너비"
   },
   "vi": {
+    "cmd.drawing_source_set": "Thay đổi đối tượng trang hiển thị",
     "ui.drawing_export.anyway": "Vẫn xuất",
     "ui.drawing_export.cut_note": "Văn bản này không vừa ô của nó và bị cắt ở đó.",
     "ui.drawing_export.go_back": "Quay lại",
@@ -455,6 +462,7 @@
     "ui.drawing_title_layout.width": "Rộng"
   },
   "zh": {
+    "cmd.drawing_source_set": "更改图纸所示对象",
     "ui.drawing_export.anyway": "仍然导出",
     "ui.drawing_export.cut_note": "此文字放不进其单元格，在那里被截断。",
     "ui.drawing_export.go_back": "返回",
@@ -520,6 +528,7 @@
     "ui.drawing_title_layout.width": "宽度"
   },
   "hi": {
+    "cmd.drawing_source_set": "शीट जो दिखाती है उसे बदलें",
     "ui.drawing_export.anyway": "फिर भी निर्यात करें",
     "ui.drawing_export.cut_note": "यह टेक्स्ट अपने सेल में नहीं आता और वहाँ कटा हुआ है।",
     "ui.drawing_export.go_back": "वापस जाएँ",

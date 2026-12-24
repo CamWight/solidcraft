@@ -555,6 +555,7 @@ fn go_to(s: &mut Session, mut snap: Snapshot, cmd: &str) -> Result<Snapshot> {
     let was = Snapshot {
         part: snap.part,
         numbers: snap.numbers.clone(),
+        words: snap.words.clone(),
         steps: snap.steps,
         section: snap.section.as_ref().map(|_| s.section_state()),
         evaluated: if snap.part.is_none() && s.keep_step_evaluations() && solidcraft_doc::step_evaluation_bytes() > 0 {
@@ -576,7 +577,7 @@ fn go_to(s: &mut Session, mut snap: Snapshot, cmd: &str) -> Result<Snapshot> {
     let explicit_refs: Vec<(&str, &str)> = explicit_renames.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let mut snap = match snap.part {
         Some(id) => Snapshot {
-            doc: drawing_from(&s.doc, &snap.doc, id, &explicit_refs, &snap.numbers),
+            doc: drawing_from(s, &snap, id, &explicit_refs),
             active_sheet_sketch: snap.active_sheet_sketch.clone(),
             section: snap.section.clone(),
             ..was.clone()
@@ -654,10 +655,10 @@ fn go_to(s: &mut Session, mut snap: Snapshot, cmd: &str) -> Result<Snapshot> {
     Ok(was)
 }
 
-/// `doc` with its drawing `id`, and the item numbers of the bill of materials views `numbers`, as
-/// `step` has them: those views are the ones the drawing's step renumbered.
-fn drawing_from(doc: &Arc<Document>, step: &Document, id: u64, explicit: &[(&str, &str)], numbers: &[(u64, bom::View)]) -> Arc<Document> {
-    let mut doc = doc.clone();
+/// The session's design with its drawing `id` as `snap`, one of its steps, has it, and what of the design that step
+/// changed: the item numbers of its bill of materials views, and its names and properties.
+fn drawing_from(s: &Session, snap: &Snapshot, id: u64, explicit: &[(&str, &str)]) -> Arc<Document> {
+    let (step, mut doc) = (&*snap.doc, s.doc.clone());
     if let Some(then) = step.drawing(id) {
         // Bodies renamed since the step keep their references.
         let then = step.drawing_as_named_in_with(then, &doc, explicit).map_or_else(|| then.clone(), Arc::new);
@@ -665,8 +666,12 @@ fn drawing_from(doc: &Arc<Document>, step: &Document, id: u64, explicit: &[(&str
             Arc::make_mut(&mut doc).put_drawing(then);
         }
     }
-    if !numbers.is_empty() {
-        bom::put_back(Arc::make_mut(&mut doc), step, numbers);
+    if !snap.numbers.is_empty() {
+        bom::put_back(Arc::make_mut(&mut doc), step, &snap.numbers);
+    }
+    if !snap.words.is_empty() {
+        let st = s.model.state();
+        snap.words.iter().for_each(|word| word.put_back(Arc::make_mut(&mut doc), step, &st));
     }
     doc
 }
