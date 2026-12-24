@@ -9513,6 +9513,72 @@ fn the_drawings_dimension_spacing_places_new_dimensions_and_keeps_placed_ones() 
     assert_eq!((back["own"].clone(), s.drawing("test").unwrap().dimension_spacing), (json!(false), None), "{back}");
 }
 
+/// #36966: the drawing's line spacing stands a baseline set's lines that far apart, one already placed
+/// too, and a dimension dragged beside a parallel one snaps that far from it. Without one, they follow the
+/// text height, 7 mm at 3.5 mm text. A spacing too small for the text is refused with the smallest that
+/// fits, and a text made taller afterwards still clears the next line. `null` follows the text again.
+#[test]
+fn the_drawings_line_spacing_stands_a_baseline_sets_lines_apart() {
+    let (mut s, view) = front_view();
+    let set =
+        add(&mut s, view, json!({"baseline": {"origin": [0, 0, 0], "targets": [[40, 0, 30], [80, 0, 0]], "direction": "horizontal"}}))["dimension"]
+            .clone();
+    let apart = |s: &mut Session| {
+        let read = run(s, INSPECT, json!({"dimension": set}));
+        let lines = read["layout"]["dimension_lines"].as_array().unwrap();
+        let mut heights: Vec<f64> = lines.iter().map(|line| line[0][1].as_f64().unwrap()).collect();
+        heights.sort_by(f64::total_cmp);
+        heights[heights.len() - 1] - heights[0]
+    };
+    let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-9, "{got}, not {want}");
+    near(apart(&mut s), 7.0);
+    let before = (s.drawing("test").unwrap().to_json().unwrap(), s.undo.len());
+
+    let set_to = s.execute(SPACING, &json!({"line_mm": 12})).unwrap();
+    assert_eq!((&set_to["changed"], &set_to["spacing"]), (&json!(["line_mm"]), &json!({"offset_mm": 10.0, "line_mm": 12.0})));
+    assert_eq!(s.undo.len(), before.1 + 1, "one undo step");
+    near(apart(&mut s), 12.0);
+    let id = top_edge(&mut s, view, 23.0);
+    top_edge(&mut s, view, 30.0);
+    let snaps = snaps_of(&mut s, &id);
+    near(offset_dragged_to(&mut s, &id, snap_point(&snaps, "spacing", Some(json!(1)))), 18.0);
+
+    for (line_mm, says) in [(json!(4.4), "at least 4.5 mm"), (json!(0), "at least 4.5 mm"), (json!(-12), "at least 4.5 mm"), (json!(5001), "at most")]
+    {
+        let refused = s.execute(SPACING, &json!({"line_mm": line_mm})).unwrap_err().to_string();
+        assert!(refused.contains(says), "{line_mm}: {refused}");
+    }
+    s.execute(SPACING, &json!({"line_mm": 4.5})).unwrap();
+    near(apart(&mut s), 4.5);
+    run(&mut s, "drawing.set", json!({"text_height": 10}));
+    near(apart(&mut s), 11.0);
+
+    run(&mut s, "drawing.set", json!({"text_height": 3.5}));
+    let back = s.execute(SPACING, &json!({"line_mm": null})).unwrap();
+    assert_eq!((&back["own"], &back["changed"]), (&json!(false), &json!(["line_mm"])));
+    near(apart(&mut s), 7.0);
+}
+
+/// #36966: the drawing's decimals are what a new dimension's number starts with. One already placed keeps
+/// its own, and one the command gives its own takes that. More than a dimension can show are refused.
+#[test]
+fn the_drawings_decimals_start_new_dimensions_and_keep_placed_ones() {
+    let (mut s, view) = front_view();
+    let width = json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 0], "direction": "horizontal"}});
+    let first = add(&mut s, view, width.clone());
+    reads(&first, 80.0, "80.00");
+    let steps = s.undo.len();
+    assert_eq!(run(&mut s, "drawing.set", json!({"decimals": 3}))["decimals"], json!(3));
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    reads(&add(&mut s, view, width.clone()), 80.0, "80.000");
+    reads(&run(&mut s, INSPECT, json!({"dimension": first["dimension"]})), 80.0, "80.00");
+    reads(&run(&mut s, ADD, json!({"view": ids::encode(view), "kind": width, "decimals": 0})), 80.0, "80");
+    for decimals in [json!(7), json!(-1), json!(1.5), json!(null), json!("3")] {
+        assert!(s.execute("drawing.set", &json!({"decimals": decimals})).is_err(), "accepted: {decimals}");
+    }
+    assert_eq!(run(&mut s, "drawing.inspect", json!({}))["decimals"], json!(3));
+}
+
 /// A linear dimension between two face-on holes with centre marks starts each extension line
 /// 1.0 mm past the end of that hole's centre mark (radius + overshoot + gap) rather than from the
 /// centre of the hole.

@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use solidcraft_doc::display_units::unit_scale;
 use solidcraft_doc::drawing::centre_line::ENDS;
 use solidcraft_doc::drawing::dimension::{
-    AngleArm, AngleLine, Candidate, CentreEnd, CentrePoint, CornerPick, DEFAULT_DECIMALS, Dimension, DimensionKind, DimensionRole, DimensionSpacing,
+    AngleArm, AngleLine, Candidate, CentreEnd, CentrePoint, CornerPick, Dimension, DimensionKind, DimensionRole, DimensionSpacing,
     DimensionTolerance, EdgePick, LinePick, ModelEdge, ModelFace, ModelPoint, Reference, Resolved, RoundFace, SeenCylinder, SetKind, Silhouette,
     Status, TextPlace, along_view, check_centre_angle, check_centres, check_chain_length, check_set_targets,
 };
@@ -38,8 +38,8 @@ use solidcraft_sketch::{PaperFonts, TextStyle};
 use super::CommandSpec;
 use super::drawing_view::{check_drawn, drawn_warning};
 use crate::drawing_dimension_paper::{
-    Drag, GAP_MM, LineRole, NotDragged, ORIGIN_TEXT, OnPaper, SET_STEP_MM, Text, TextDirection, Turn, dragged_with, grip_ends, half_of, laid_out,
-    paper_group, point_on_paper, point_on_view, set_dimension_text,
+    Drag, GAP_MM, LineRole, NotDragged, ORIGIN_TEXT, OnPaper, SET_STEP_MM, Text, TextDirection, TextSize, Turn, dragged_with, grip_ends, half_of,
+    laid_out, paper_group, point_on_paper, point_on_view, set_dimension_text,
 };
 use crate::drawing_scene::{NO_PLACE, ShapeNow, as_last_seen, moved};
 use crate::drawing_view::Room;
@@ -175,9 +175,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<SpacingResult>)
         .params(
             "offset_mm?: how far a new dimension's line sits from what it measures, on paper, when add is given no offset or \
-             drag: more than 0, at most 5000 (default 10) → {spacing: {offset_mm}, own: whether the drawing keeps a spacing of its \
-             own (false: the default, saved as nothing), changed: [fields]}. A dimension already placed keeps its offset. With no \
-             offset it changes nothing and answers the spacing. One undo step if changed.",
+             drag: more than 0, at most 5000 (default 10), line_mm?: how far apart a baseline set's dimension lines stand on paper, \
+             placed sets included, and how far beside a parallel line a dragged one snaps: at least the drawing's text height and 1 mm, \
+             at most 5000, or null for as far as the text height takes (the default: 7 at 3.5 mm text) → {spacing: {offset_mm, \
+             line_mm?}, own: whether the drawing keeps a spacing of its own (false: the default, saved as nothing), changed: \
+             [fields]}. A dimension already placed keeps its offset. With neither it changes nothing and answers the spacing. One \
+             undo step if changed.",
         ),
     CommandSpec::new(INSPECT, "Inspect Drawing Dimension", crate::checked!("drawing.dimension.inspect", inspect))
         .icon("inspect")
@@ -211,7 +214,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "dimension: its id → {dimension, unit?: its line's unit direction on the sheet, across: [{at_mm, kind, steps?, fraction?}], \
              along: [{at_mm, kind: centre}]}: where its text's centre snaps while it is dragged, in paper mm from the sheet's lower-left \
              corner, across its line (along unit turned a quarter left) and along it. Across: part_offset, the drawing's dimension spacing (10 mm \
-             unless drawing.dimension_spacing.set changes it) past the outermost point it measures; spacing (steps 1 to 3), whole 7 mm spacings either side of each parallel dimension line beside it on the \
+             unless drawing.dimension_spacing.set changes it) past the outermost point it measures; spacing (steps 1 to 3), whole line spacings (7 mm at 3.5 mm text, unless drawing.dimension_spacing.set changes it) either side of each parallel dimension line beside it on the \
              sheet; fraction ([num, den]: 1/2, 1/3, 2/3, 1/4, 3/4) of the gap between two of them next to each other. Along: centre, the \
              middle between its extension lines. Only a linear, length, cylinder, silhouettes, faces, flat distance or flat length dimension's text is dragged along \
              a line: the others have none. Put its text there with drawing.dimension.edit's text_to_mm. Read-only; no model is evaluated.",
@@ -676,7 +679,7 @@ pub(crate) fn placed(
         // The drawing's spacing, until a linear, length, chain or set one takes its side below.
         offset_mm: new.offset_mm.unwrap_or(record.dimension_spacing().offset_mm),
         text: new.text.unwrap_or(TextPlace::Centred),
-        decimals: new.decimals.unwrap_or(DEFAULT_DECIMALS),
+        decimals: new.decimals.unwrap_or_else(|| record.decimals()),
         override_text: new.override_text,
         tolerance: new.tolerance,
         role: new.role.unwrap_or_default(),
@@ -806,7 +809,7 @@ fn placement_offset(
             TextDirection::of(d),
             &fonts,
             Default::default(),
-            text_height_mm,
+            TextSize::of(d, dimension),
         )?;
         let bounds = crate::drawing_scene::group_bounds(&paper.group, &paper.fonts);
         if paper.pending || bounds.is_empty() {
@@ -1168,17 +1171,25 @@ fn slots(kind: &DimensionKind) -> String {
     }
 }
 
-/// `drawing.dimension_spacing.set`: the offset given replaces the drawing's own. A spacing back at
-/// the default is kept as none, so the drawing saves as before ([`Drawing::set_dimension_spacing`]).
+/// `drawing.dimension_spacing.set`: the offset and the line spacing given replace the drawing's own. Lines
+/// so near that a text at the drawing's height would touch the next one are refused. A spacing back at the
+/// default is kept as none, so the drawing saves as before ([`Drawing::set_dimension_spacing`]).
 fn spacing(s: &mut Session, p: &Value) -> Result<Value> {
     let request: SpacingParams = crate::schema::read(SPACING, p)?;
-    let before = s.drawing(SPACING)?.dimension_spacing();
-    let after = DimensionSpacing { offset_mm: request.offset_mm.unwrap_or(before.offset_mm) };
+    let drawing = s.drawing(SPACING)?;
+    let before = drawing.dimension_spacing();
+    if let Some(Some(line_mm)) = request.line_mm {
+        crate::drawing_dimension_paper::check_line_spacing(line_mm, drawing.text_height).map_err(|smallest| {
+            bad(SPACING, format!("the line spacing is at least {smallest} mm at this drawing's text height, {} mm", drawing.text_height))
+        })?;
+    }
+    let after = DimensionSpacing { offset_mm: request.offset_mm.unwrap_or(before.offset_mm), line_mm: request.line_mm.unwrap_or(before.line_mm) };
     s.edit_drawing(SPACING, |d| {
         d.set_dimension_spacing(after);
         Ok(())
     })?;
-    let changed = (before != after).then(|| "offset_mm".to_owned()).into_iter().collect();
+    let changed = [("offset_mm", before.offset_mm != after.offset_mm), ("line_mm", before.line_mm != after.line_mm)];
+    let changed = changed.into_iter().filter(|(_, changed)| *changed).map(|(field, _)| field.to_owned()).collect();
     let own = s.drawing(SPACING)?.dimension_spacing.is_some();
     let spacing = serde_json::to_value(after).map_err(EngineError::from)?;
     serde_json::to_value(SpacingResult { spacing, own, changed, param_warnings: Vec::new() }).map_err(EngineError::from)
@@ -1692,7 +1703,7 @@ struct Ready {
     shape: Option<ShapeNow>,
     /// Asks for a font to fall back to and doesn't wait: add and its dry run run on the window thread.
     lettering: PaperFonts,
-    text_height_mm: f64,
+    size: TextSize,
     direction: TextDirection,
     /// What its lines end in, as the sheet draws them ([`Drawing::dimension_ends`]).
     ends: [EndStyle; 2],
@@ -1713,11 +1724,11 @@ impl Ready {
         let read = read.into_iter().next().ok_or_else(|| bad(cmd, format!("dimension {} wasn't read", ids::encode(id))))?;
         let on = crate::drawing_view::view_on_sheet(s, d, dimension.view, dimension.kind.flat_body().is_none(), cmd).map_err(|why| bad(cmd, why))?;
         let lettering = PaperFonts::new(&d.font, &d.language, false);
-        let text_height_mm = crate::drawing_dimension_paper::text_height_mm(d, dimension);
+        let size = TextSize::of(d, dimension);
         Ok(Ready {
             cmd,
             dimension: dimension.clone(),
-            word: read.status.is_lost().then(|| crate::drawing_lost::word(&lettering, text_height_mm)),
+            word: read.status.is_lost().then(|| crate::drawing_lost::word(&lettering, size.height_mm)),
             read,
             on,
             // Its view's lines, read for the kinds the sheet lays out from them, as `alone_on_sheet` reads them.
@@ -1727,7 +1738,7 @@ impl Ready {
                 None
             },
             lettering,
-            text_height_mm,
+            size,
             direction: TextDirection::of(d),
             ends: d.dimension_ends(dimension),
         })
@@ -1735,8 +1746,8 @@ impl Ready {
 
     /// Its own text as it is drawn: a lost one's over the word, as [`laid_out`] strikes it.
     fn text(&self) -> Text {
-        let text = set_dimension_text(&self.read, self.dimension.role, &self.lettering, self.text_height_mm);
-        if self.word.is_some() { text.struck(self.word.as_ref(), self.text_height_mm) } else { text }
+        let text = set_dimension_text(&self.read, self.dimension.role, &self.lettering, self.size.height_mm);
+        if self.word.is_some() { text.struck(self.word.as_ref(), self.size.height_mm) } else { text }
     }
 
     /// The offset and text place that put it where `drag`, a point of its sheet, puts it
@@ -2082,7 +2093,7 @@ impl DimensionDrag {
     /// Dimension `id` of `d` (the drawing open, or a staged copy of it) made ready to drag, refused as `cmd`.
     pub(super) fn of(s: &Session, d: &Drawing, id: u64, cmd: &'static str) -> Result<DimensionDrag> {
         let ready = Ready::of(s, d, id, cmd)?;
-        let (cap_mm, lettering) = (ready.text_height_mm, &ready.lettering);
+        let (cap_mm, lettering) = (ready.size.height_mm, &ready.lettering);
         let text = set_dimension_text(&ready.read, ready.dimension.role, lettering, cap_mm);
         let mut reads: Vec<String> = ready.read.members.iter().map(|member| member.text.clone()).collect();
         if matches!(ready.dimension.kind, DimensionKind::Ordinate { .. }) {
@@ -2109,7 +2120,7 @@ impl DimensionDrag {
         let r = &self.ready;
         let set = |said: Option<&str>| match self.members.iter().find(|(text, _)| Some(text.as_str()) == said) {
             Some((_, kept)) => kept.clone(),
-            None => Text::set(said, r.text_height_mm, &r.lettering, &TextStyle::default()),
+            None => Text::set(said, r.size.height_mm, &r.lettering, &TextStyle::default()),
         };
         let text = || self.text.clone();
         let (on, shape) = (&r.on, ShapeNow::shape(r.shape.as_ref()));
@@ -2123,7 +2134,7 @@ impl DimensionDrag {
             r.ends,
             r.direction,
             shape,
-            r.text_height_mm,
+            r.size,
             &set,
             &text,
             r.word.as_ref(),
@@ -2330,7 +2341,7 @@ fn snaps_on_sheet(s: &Session, d: &Drawing, dimension: &Dimension) -> Result<Opt
         else {
             continue;
         };
-        let (direction, text_height_mm) = (TextDirection::of(d), crate::drawing_dimension_paper::text_height_mm(d, one));
+        let direction = TextDirection::of(d);
         let Some(paper) = paper_group(
             one,
             r,
@@ -2344,7 +2355,7 @@ fn snaps_on_sheet(s: &Session, d: &Drawing, dimension: &Dimension) -> Result<Opt
             // Laid out without its view's lines: its extension lines start at the points it measures,
             // which its reach is read from; the outline below gives the part's clearance.
             Default::default(),
-            text_height_mm,
+            TextSize::of(d, one),
         ) else {
             continue;
         };
@@ -2371,8 +2382,8 @@ fn snaps_on_sheet(s: &Session, d: &Drawing, dimension: &Dimension) -> Result<Opt
         }
         _ => Vec::new(),
     };
-    // The spacing a set's lines keep at this dimension's text height.
-    let spacing = crate::drawing_dimension_paper::stack_mm_for(crate::drawing_dimension_paper::text_height_mm(d, dimension));
+    // The spacing a set's lines keep in this drawing, at this dimension's text height.
+    let spacing = TextSize::of(d, dimension).line_spacing_mm;
     // It stands off the part as far as this drawing places a new dimension.
     let distances = Distances { part_offset: d.dimension_spacing().offset_mm, spacing, gap: GAP_MM };
     Ok(own.and_then(|(lines, extensions, text)| {
@@ -2544,7 +2555,6 @@ fn alone_on_sheet(
     let shape = crate::drawing_scene::ShapeNow::shape(drawn.as_ref());
     // Asks for a font to fall back to and doesn't wait: add and its dry run run on the window thread.
     let fonts = PaperFonts::new(&d.font, &d.language, false);
-    let text_height_mm = crate::drawing_dimension_paper::text_height_mm(d, dimension);
     let Some(paper) = paper_group(
         dimension,
         r,
@@ -2556,7 +2566,7 @@ fn alone_on_sheet(
         TextDirection::of(d),
         &fonts,
         shape,
-        text_height_mm,
+        TextSize::of(d, dimension),
     ) else {
         return Err((!r.points.is_empty()).then(|| NO_PLACE.to_string()));
     };

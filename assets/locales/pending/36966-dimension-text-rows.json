@@ -1,0 +1,83 @@
+{
+  "en": {
+    "ui.drawing_settings.decimals_help": "For new dimensions. Placed ones keep their own.",
+    "ui.drawing_settings.line_spacing": "Line spacing",
+    "ui.drawing_settings.line_spacing_auto": "By text height ({spacing})",
+    "ui.drawing_settings.line_spacing_help": "How far apart a baseline set's lines stand, placed sets too. Leave it empty to follow the text height.",
+    "ui.drawing_settings.line_spacing_small": "The line spacing is at least {smallest} at this text height",
+    "ui.drawing_settings.text_height": "Text height",
+    "ui.drawing_settings.text_height_help": "The height of dimension text. Placed dimensions change too, except those with a height of their own."
+  },
+  "ar": {
+    "ui.drawing_settings.decimals_help": "للأبعاد الجديدة. تحتفظ الأبعاد الموضوعة بعددها.",
+    "ui.drawing_settings.line_spacing": "تباعد الخطوط",
+    "ui.drawing_settings.line_spacing_auto": "حسب ارتفاع النص ({spacing})",
+    "ui.drawing_settings.line_spacing_help": "المسافة بين خطوط مجموعة أبعاد خط الأساس، بما فيها المجموعات الموضوعة. اتركه فارغًا ليتبع ارتفاع النص.",
+    "ui.drawing_settings.line_spacing_small": "تباعد الخطوط {smallest} على الأقل عند ارتفاع النص هذا",
+    "ui.drawing_settings.text_height": "ارتفاع النص",
+    "ui.drawing_settings.text_height_help": "ارتفاع نص الأبعاد. تتغير الأبعاد الموضوعة أيضًا، ما عدا التي لها ارتفاع خاص بها."
+  },
+  "de": {
+    "ui.drawing_settings.decimals_help": "Für neue Maße. Platzierte behalten ihre eigenen.",
+    "ui.drawing_settings.line_spacing": "Linienabstand",
+    "ui.drawing_settings.line_spacing_auto": "Nach Texthöhe ({spacing})",
+    "ui.drawing_settings.line_spacing_help": "Abstand der Linien eines Satzes Basislinienmaße, auch bei platzierten. Leer lassen, um der Texthöhe zu folgen.",
+    "ui.drawing_settings.line_spacing_small": "Der Linienabstand beträgt bei dieser Texthöhe mindestens {smallest}",
+    "ui.drawing_settings.text_height": "Texthöhe",
+    "ui.drawing_settings.text_height_help": "Die Höhe von Maßtexten. Platzierte Maße ändern sich mit, außer denen mit eigener Höhe."
+  },
+  "he": {
+    "ui.drawing_settings.decimals_help": "למידות חדשות. מידות שכבר הוצבו שומרות על שלהן.",
+    "ui.drawing_settings.line_spacing": "מרווח קווים",
+    "ui.drawing_settings.line_spacing_auto": "לפי גובה הטקסט ({spacing})",
+    "ui.drawing_settings.line_spacing_help": "המרחק בין הקווים של סדרת מידות קו בסיס, גם בסדרות שכבר הוצבו. יש להשאיר ריק כדי לעקוב אחר גובה הטקסט.",
+    "ui.drawing_settings.line_spacing_small": "מרווח הקווים הוא לפחות {smallest} בגובה הטקסט הזה",
+    "ui.drawing_settings.text_height": "גובה טקסט",
+    "ui.drawing_settings.text_height_help": "גובה הטקסט של המידות. גם מידות שכבר הוצבו משתנות, מלבד אלה שיש להן גובה משלהן."
+  },
+  "ja": {
+    "ui.drawing_settings.decimals_help": "新しい寸法に使います。配置済みの寸法はそのままです。",
+    "ui.drawing_settings.line_spacing": "線の間隔",
+    "ui.drawing_settings.line_spacing_auto": "文字の高さに合わせる ({spacing})",
+    "ui.drawing_settings.line_spacing_help": "並列寸法の線どうしの間隔です。配置済みのものにも適用されます。空欄にすると文字の高さに合わせます。",
+    "ui.drawing_settings.line_spacing_small": "この文字の高さでは、線の間隔は {smallest} 以上です",
+    "ui.drawing_settings.text_height": "文字の高さ",
+    "ui.drawing_settings.text_height_help": "寸法の文字の高さです。独自の高さを持つ寸法を除き、配置済みの寸法も変わります。"
+  },
+  "ko": {
+    "ui.drawing_settings.decimals_help": "새 치수에 적용됩니다. 배치된 치수는 그대로 유지됩니다.",
+    "ui.drawing_settings.line_spacing": "선 간격",
+    "ui.drawing_settings.line_spacing_auto": "문자 높이에 맞춤({spacing})",
+    "ui.drawing_settings.line_spacing_help": "기준선 치수 세트의 선 사이 간격이며 배치된 세트에도 적용됩니다. 비워 두면 문자 높이를 따릅니다.",
+    "ui.drawing_settings.line_spacing_small": "이 문자 높이에서 선 간격은 {smallest} 이상이어야 합니다",
+    "ui.drawing_settings.text_height": "문자 높이",
+    "ui.drawing_settings.text_height_help": "치수 문자의 높이입니다. 자체 높이가 있는 치수를 제외하고 배치된 치수도 바뀝니다."
+  },
+  "vi": {
+    "ui.drawing_settings.decimals_help": "Dùng cho kích thước mới. Kích thước đã đặt giữ nguyên.",
+    "ui.drawing_settings.line_spacing": "Khoảng cách đường",
+    "ui.drawing_settings.line_spacing_auto": "Theo chiều cao chữ ({spacing})",
+    "ui.drawing_settings.line_spacing_help": "Khoảng cách giữa các đường của bộ kích thước đường gốc, kể cả bộ đã đặt. Để trống để theo chiều cao chữ.",
+    "ui.drawing_settings.line_spacing_small": "Khoảng cách đường ít nhất là {smallest} ở chiều cao chữ này",
+    "ui.drawing_settings.text_height": "Chiều cao chữ",
+    "ui.drawing_settings.text_height_help": "Chiều cao chữ của kích thước. Các kích thước đã đặt cũng thay đổi, trừ kích thước có chiều cao riêng."
+  },
+  "zh": {
+    "ui.drawing_settings.decimals_help": "用于新尺寸。已放置的尺寸保持不变。",
+    "ui.drawing_settings.line_spacing": "线间距",
+    "ui.drawing_settings.line_spacing_auto": "按文字高度（{spacing}）",
+    "ui.drawing_settings.line_spacing_help": "基线尺寸组各线之间的距离，也适用于已放置的组。留空则跟随文字高度。",
+    "ui.drawing_settings.line_spacing_small": "在此文字高度下，线间距至少为 {smallest}",
+    "ui.drawing_settings.text_height": "文字高度",
+    "ui.drawing_settings.text_height_help": "尺寸文字的高度。已放置的尺寸也会改变，但自带高度的除外。"
+  },
+  "hi": {
+    "ui.drawing_settings.decimals_help": "नए आयामों के लिए। रखे गए आयाम अपने बनाए रखते हैं।",
+    "ui.drawing_settings.line_spacing": "रेखा अंतराल",
+    "ui.drawing_settings.line_spacing_auto": "पाठ की ऊँचाई के अनुसार ({spacing})",
+    "ui.drawing_settings.line_spacing_help": "बेसलाइन सेट की रेखाओं के बीच की दूरी, रखे गए सेटों में भी। पाठ की ऊँचाई का पालन करने के लिए खाली छोड़ें।",
+    "ui.drawing_settings.line_spacing_small": "इस पाठ ऊँचाई पर रेखा अंतराल कम से कम {smallest} होता है",
+    "ui.drawing_settings.text_height": "पाठ की ऊँचाई",
+    "ui.drawing_settings.text_height_help": "आयाम के पाठ की ऊँचाई। रखे गए आयाम भी बदलते हैं, सिवाय उनके जिनकी अपनी ऊँचाई है।"
+  }
+}

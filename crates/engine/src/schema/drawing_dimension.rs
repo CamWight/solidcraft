@@ -1134,6 +1134,10 @@ pub struct SpacingParams {
     /// drag: more than 0, at most 5000.
     #[serde(default)]
     pub offset_mm: Option<f64>,
+    /// How far apart a baseline set's dimension lines stand, placed sets included: at least the drawing's
+    /// text height and 1 mm, at most 5000, or `null` for as far as the text height takes.
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    pub line_mm: Option<Option<f64>>,
 }
 
 /// What `drawing.dimension_spacing.set` returns.

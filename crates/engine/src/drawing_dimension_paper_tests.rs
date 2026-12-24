@@ -2897,6 +2897,28 @@ fn the_text_height_is_the_dimensions_own_or_the_drawings() {
     assert_eq!(text_height_mm(&drawing, &follows), 7.0);
     let own = Dimension { text_height: Some(5.0), ..follows };
     assert_eq!(text_height_mm(&drawing, &own), 5.0);
+
+    // Whatever the drawing's spacing and either text height, a set's lines stand clear of its text.
+    let mut seed = 0x3696_6d5b_u64;
+    let mut between = |low: f64, high: f64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        low + (high - low) * (seed % 10_001) as f64 / 1e4
+    };
+    for _ in 0..2_000 {
+        let (height, line_mm) = (between(1.0, 50.0), between(0.001, 200.0));
+        let dimension = Dimension { text_height: Some(height), ..own.clone() };
+        for own_spacing in [None, Some(line_mm)] {
+            drawing.set_dimension_spacing(solidcraft_doc::drawing::dimension::DimensionSpacing { line_mm: own_spacing, offset_mm: 10.0 });
+            let size = TextSize::of(&drawing, &dimension);
+            assert_eq!(size.height_mm, height);
+            assert!(size.line_spacing_mm >= smallest_line_spacing_mm(height), "{height} text, {own_spacing:?}: {size:?}");
+            if own_spacing.is_some_and(|mm| mm >= smallest_line_spacing_mm(height)) {
+                assert_eq!(Some(size.line_spacing_mm), own_spacing, "as the drawing sets it");
+            }
+        }
+    }
 }
 
 /// A dimension's text is set at the height asked for, and a set's spacing follows it, scaled.

@@ -838,12 +838,17 @@ pub struct DimensionSpacing {
     /// no offset or drag, more than 0 and at most [`MAX_SIDE_MM`]. A linear, length, chain or set one
     /// takes its side by itself. A dimension keeps the offset it was placed with.
     pub offset_mm: f64,
+    /// How far apart a baseline set's dimension lines stand, more than 0 and at most [`MAX_SIDE_MM`],
+    /// placed sets included; never so near that a text runs into the next line. None: as far as their
+    /// text height takes. Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_mm: Option<f64>,
 }
 
 impl DimensionSpacing {
     /// The spacing a drawing with none of its own uses: the 10 mm every new dimension has always
     /// taken, so such a drawing places as before.
-    pub const DEFAULT: Self = Self { offset_mm: 10.0 };
+    pub const DEFAULT: Self = Self { offset_mm: 10.0, line_mm: None };
 }
 
 impl Drawing {
@@ -879,12 +884,28 @@ impl Drawing {
         self.dimension_spacing = (spacing != DimensionSpacing::DEFAULT).then_some(spacing);
     }
 
-    /// Its own spacing's rule ([`DimensionSpacing::offset_mm`]).
+    /// Its own spacing's rules ([`DimensionSpacing`]).
     pub(super) fn check_dimension_spacing(&self) -> Result<()> {
         let Some(spacing) = &self.dimension_spacing else { return Ok(()) };
-        require(spacing.offset_mm > 0.0 && spacing.offset_mm <= MAX_SIDE_MM, || {
-            format!("the drawing's dimension offset is more than 0 and at most {MAX_SIDE_MM} mm")
-        })
+        let fits = |mm: f64| mm > 0.0 && mm <= MAX_SIDE_MM;
+        require(fits(spacing.offset_mm), || format!("the drawing's dimension offset is more than 0 and at most {MAX_SIDE_MM} mm"))?;
+        require(spacing.line_mm.is_none_or(fits), || format!("the drawing's dimension line spacing is more than 0 and at most {MAX_SIDE_MM} mm"))
+    }
+
+    /// How many decimals a new dimension's number starts with: its own, else [`DEFAULT_DECIMALS`].
+    pub fn decimals(&self) -> u8 {
+        self.decimals.unwrap_or(DEFAULT_DECIMALS)
+    }
+
+    /// Sets how many decimals a new dimension starts with. The default is kept as none, so a drawing
+    /// set back to it saves as before.
+    pub fn set_decimals(&mut self, decimals: u8) {
+        self.decimals = (decimals != DEFAULT_DECIMALS).then_some(decimals);
+    }
+
+    /// Its own decimals' rule, a dimension's.
+    pub(super) fn check_decimals(&self) -> Result<()> {
+        require(self.decimals() <= MAX_DECIMALS, || format!("the drawing's decimals are 0 to {MAX_DECIMALS}"))
     }
 
     /// The dimensions' rules (the module's notes). The views are checked first, so they are in id

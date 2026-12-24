@@ -2072,7 +2072,7 @@ fn a_dimension_spacing_saves_only_when_set_and_a_newer_field_is_kept() {
     assert_eq!((d.dimension_spacing(), DimensionSpacing::DEFAULT.offset_mm), (DimensionSpacing::DEFAULT, 10.0));
     assert!(file(&d).get("dimension_spacing").is_none(), "none saved");
 
-    let wide = DimensionSpacing { offset_mm: 14.0 };
+    let wide = DimensionSpacing { offset_mm: 14.0, ..DimensionSpacing::DEFAULT };
     d.set_dimension_spacing(wide);
     d.validate().unwrap();
     assert_eq!(file(&d)["dimension_spacing"], json!({"offset_mm": 14.0}));
@@ -2082,8 +2082,10 @@ fn a_dimension_spacing_saves_only_when_set_and_a_newer_field_is_kept() {
 
     for offset_mm in [0.0, -1.0, MAX_SIDE_MM * 2.0, f64::NAN, f64::INFINITY] {
         let mut bad = d.clone();
-        bad.dimension_spacing = Some(DimensionSpacing { offset_mm });
+        bad.dimension_spacing = Some(DimensionSpacing { offset_mm, line_mm: None });
         assert!(bad.validate().is_err(), "{offset_mm}");
+        bad.dimension_spacing = Some(DimensionSpacing { offset_mm: 10.0, line_mm: Some(offset_mm) });
+        assert!(bad.validate().is_err(), "lines {offset_mm} apart");
     }
     for spacing in [json!({"offset_mm": -5.0}), json!({"offset_mm": "wide"}), json!({"offset_mm": 12.0, "gap_mm": 1.0}), json!(12.0)] {
         let mut bad = file(&d);
@@ -2100,6 +2102,39 @@ fn a_dimension_spacing_saves_only_when_set_and_a_newer_field_is_kept() {
     assert_eq!(opened.newer_file.as_ref().unwrap().not_understood, ["field `future_spacing`"]);
     assert_eq!((opened.dimension_spacing(), opened.dimension(linear).is_some()), (DimensionSpacing::DEFAULT, true), "the rest opens");
     assert_eq!(file(&opened)["future_spacing"], future["future_spacing"], "a save keeps it as it was");
+}
+
+/// #36966: a drawing's decimals for new dimensions and its line spacing are saved only when they are set,
+/// read back, and leave a drawing that sets neither saving byte for byte as before. Decimals a dimension
+/// can't show are refused, in the record and in a file.
+#[test]
+fn a_drawings_decimals_and_line_spacing_save_only_when_set() {
+    let (mut d, _) = measured();
+    let before = d.to_json().unwrap();
+    assert_eq!((d.decimals(), d.dimension_spacing().line_mm), (DEFAULT_DECIMALS, None));
+    assert!(file(&d).get("decimals").is_none(), "none saved");
+
+    d.set_decimals(3);
+    d.set_dimension_spacing(DimensionSpacing { line_mm: Some(12.0), ..d.dimension_spacing() });
+    d.validate().unwrap();
+    let saved = file(&d);
+    assert_eq!((&saved["decimals"], &saved["dimension_spacing"]), (&json!(3), &json!({"offset_mm": 10.0, "line_mm": 12.0})));
+    let opened = Drawing::from_json(&d.to_json().unwrap()).unwrap();
+    assert_eq!((opened.decimals(), opened.dimension_spacing().line_mm), (3, Some(12.0)), "they read back");
+
+    d.set_decimals(DEFAULT_DECIMALS);
+    d.set_dimension_spacing(DimensionSpacing::DEFAULT);
+    assert_eq!(d.to_json().unwrap(), before, "back at the defaults it saves as before");
+
+    for decimals in 0..=u8::MAX {
+        d.set_decimals(decimals);
+        assert_eq!(d.validate().is_ok(), decimals <= MAX_DECIMALS, "{decimals}");
+    }
+    for decimals in [json!(7), json!(-1), json!(2.5), json!("2")] {
+        let mut bad = serde_json::from_str::<Value>(&before).unwrap();
+        bad["decimals"] = decimals.clone();
+        assert!(Drawing::from_json(&bad.to_string()).is_err(), "{decimals}");
+    }
 }
 
 /// A dimension's tolerance or fit code saves only when set, roundtrips across save/reopen,

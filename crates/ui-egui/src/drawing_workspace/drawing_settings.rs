@@ -1,23 +1,25 @@
-//! The Drawing Settings window (#19048): the open drawing's projection, line group, dimension offset,
-//! font, language and updates. Each row runs its command with one key as soon as it is picked, or the
-//! offset typed and left, so each change is one drawing undo step: `drawing.set`, and the offset's
-//! [`SPACING`]. The window reads the drawing every frame, so an undo or redo shows at once.
+//! The Drawing Settings window (#19048): the open drawing's projection, line group, dimension offset, text
+//! height, decimals and line spacing (#36966), font, language and updates. Each row runs its command with
+//! one key as soon as it is picked, or a length typed and left, so each change is one drawing undo step:
+//! `drawing.set`, and the offset's and the line spacing's [`SPACING`]. The window reads the drawing every frame, so an undo or redo shows at once.
 //! File › Drawing Settings…, the Browser's drawing row and `ui.start` of `drawing.set` open it;
 //! `engine.execute` of `drawing.set` never does.
 
 use serde_json::{Value, json};
+use solidcraft_engine::doc::drawing::dimension::MAX_DECIMALS;
 use solidcraft_engine::doc::drawing::{Drawing, Updates};
+use solidcraft_engine::drawing_dimension_paper::{check_line_spacing, stack_mm_for};
 use solidcraft_engine::geom::{cell::Projection, paper::line::LineGroup};
 
 use super::panels::{offset_mm, saved_field, shown_offset};
 use crate::SolveApp;
 use crate::ui_kit;
 
-/// The command every row but the dimension offset runs, and the id the menus and `ui.start` open the
+/// The command every row but the dimension offset and line spacing runs, and the id the menus and `ui.start` open the
 /// window by.
 pub(crate) const COMMAND: &str = "drawing.set";
 
-/// The command the dimension offset runs.
+/// The command the dimension offset and the line spacing run.
 const SPACING: &str = "drawing.dimension_spacing.set";
 
 /// What a row asks for: a command, and the one key and value it takes.
@@ -151,7 +153,7 @@ fn apply(app: &mut SolveApp, settings: &mut Settings, (command, key, value): Cha
 }
 
 /// The window's rows, and the changes they ask for: more than one when a click on another row leaves
-/// a typed offset.
+/// a typed length.
 fn rows(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing, font_filter: &mut String, note: Option<&str>) -> Vec<Change> {
     let mut changes = Vec::new();
     let projections = [(Projection::First, "ui.first_angle", "first"), (Projection::Third, "ui.third_angle", "third")];
@@ -174,6 +176,7 @@ fn rows(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing, font_filter: &
     if let Some(offset) = offset_row(app, ui, drawing) {
         changes.push((SPACING, "offset_mm", json!(offset)));
     }
+    changes.extend(dimension_text_rows(app, ui, drawing));
 
     if let Some(font) = font_row(ui, drawing, font_filter, note) {
         changes.push((COMMAND, "font", json!(font)));
@@ -250,15 +253,64 @@ fn pick(
 fn offset_row(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing) -> Option<f64> {
     let label = tr!("ui.drawing_settings.dimension_offset");
     let current = drawing.dimension_spacing().offset_mm;
-    let id = ui.make_persistent_id(("drawing_settings_dimension_offset", app.session.uid, drawing.id));
-    let (typed, response) = ui_kit::row(ui, label, |ui| saved_field(ui, id, shown_offset(current), "", 0.0));
-    crate::scenario::publish_target("drawing:drawing_settings:dimension_offset", response.rect);
+    let typed = mm_field(app, ui, drawing, label, "dimension_offset", shown_offset(current), "");
     help(ui, label, "ui.drawing_settings.dimension_offset_help");
-    let offset = offset_mm(&typed?);
-    if offset.is_none() {
+    typed_mm(app, &typed?).filter(|offset| *offset != current)
+}
+
+/// How the drawing's dimensions read: their text height, the decimals a new one starts with and how far
+/// apart a baseline set's lines stand. How small or large each may be is its command's to say.
+fn dimension_text_rows(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let label = tr!("ui.drawing_settings.text_height");
+    let typed = mm_field(app, ui, drawing, label, "text_height", shown_offset(drawing.text_height), "");
+    help(ui, label, "ui.drawing_settings.text_height_help");
+    if let Some(height) = typed.and_then(|typed| typed_mm(app, &typed)).filter(|height| *height != drawing.text_height) {
+        changes.push((COMMAND, "text_height", json!(height)));
+    }
+
+    let label = tr!("ui.drawing_panel.decimals");
+    let decimals = usize::from(drawing.decimals());
+    let options = || (0..=MAX_DECIMALS).map(|n| (n.to_string(), n.to_string())).collect::<Vec<_>>();
+    if let Some(index) = pick(ui, label, "drawing_settings_decimals", &decimals.to_string(), options, Some(decimals)) {
+        changes.push((COMMAND, "decimals", json!(index)));
+    }
+    help(ui, label, "ui.drawing_settings.decimals_help");
+
+    // Empty while it follows the text height, which the hint shows; emptied, it follows it again.
+    let label = tr!("ui.drawing_settings.line_spacing");
+    let current = drawing.dimension_spacing().line_mm;
+    let follows = tr!("ui.drawing_settings.line_spacing_auto", spacing = shown_offset(stack_mm_for(drawing.text_height)));
+    let typed = mm_field(app, ui, drawing, label, "line_spacing", current.map(shown_offset).unwrap_or_default(), &follows);
+    help(ui, label, "ui.drawing_settings.line_spacing_help");
+    let line_mm = typed.and_then(|typed| if typed.trim().is_empty() { Some(None) } else { typed_mm(app, &typed).map(Some) });
+    if let Some(line_mm) = line_mm.filter(|line_mm| *line_mm != current) {
+        // Said here in the window's language; the command refuses it by the same rule.
+        if let Some(Err(smallest)) = line_mm.map(|mm| check_line_spacing(mm, drawing.text_height)) {
+            app.set_status(tr!("ui.drawing_settings.line_spacing_small", smallest = shown_offset(smallest)), true);
+        } else {
+            changes.push((SPACING, "line_mm", json!(line_mm)));
+        }
+    }
+    changes
+}
+
+/// A row for a length on paper, showing `saved`, or `hint` while that is empty: what was typed when the
+/// field is left ([`saved_field`]). Its handle is `drawing:drawing_settings:{key}`.
+fn mm_field(app: &SolveApp, ui: &mut egui::Ui, drawing: &Drawing, label: &str, key: &str, saved: String, hint: &str) -> Option<String> {
+    let id = ui.make_persistent_id(("drawing_settings", key, app.session.uid, drawing.id));
+    let (typed, response) = ui_kit::row(ui, label, |ui| saved_field(ui, id, saved, hint, 0.0));
+    crate::scenario::publish_target(&format!("drawing:drawing_settings:{key}"), response.rect);
+    typed
+}
+
+/// The millimetres `typed` says; what isn't a number is refused in the status line.
+fn typed_mm(app: &mut SolveApp, typed: &str) -> Option<f64> {
+    let mm = offset_mm(typed);
+    if mm.is_none() {
         app.set_status(tr!("ui.drawing_settings.dimension_offset_number"), true);
     }
-    offset.filter(|offset| *offset != current)
+    mm
 }
 
 /// The font row: the built-in font first, then the installed families (listed once in the

@@ -90,16 +90,56 @@ const TOL_HORIZ_GAP_MM: f64 = 0.7;
 const LIMIT_PREFIX_GAP_MM: f64 = 0.4;
 /// How close two points of a layout are when they are one point.
 const SAME_POINT_MM: f64 = 1e-6;
-/// How far apart a baseline set's dimension lines stand on paper: room for a 3.5 mm text and its
-/// gaps. Until the drafting profile (#4896, W09d) gives it a rule of its own, a set's spacing
-/// follows its dimension's text height ([`stack_mm_for`]).
+/// How far apart a baseline set's dimension lines stand on paper where the drawing sets no spacing of its
+/// own ([`TextSize::of`]): room for a 3.5 mm text and its gaps. It follows the dimension's text height
+/// ([`stack_mm_for`]), until the drafting profile (#4896, W09d) gives it a rule of its own.
 const STACK_MM: f64 = 7.0;
-/// A baseline set's line spacing and an ordinate set's nearest stand-off at `text_height_mm`:
-/// [`STACK_MM`], room for a 3.5 mm text and its gaps, scaled with the text height. Also the spacing
-/// a dragged dimension snaps to beside a parallel one (#29986).
-pub(crate) fn stack_mm_for(text_height_mm: f64) -> f64 {
+/// A baseline set's line spacing in a drawing that sets none, and an ordinate set's nearest stand-off, at
+/// `text_height_mm`: [`STACK_MM`], room for a 3.5 mm text and its gaps, scaled with the text height.
+pub fn stack_mm_for(text_height_mm: f64) -> f64 {
     STACK_MM * text_height_mm / TEXT_MM
 }
+/// The nearest two of a baseline set's lines may stand at `text_height_mm`: the text of the nearer one,
+/// and a gap to the next line.
+pub fn smallest_line_spacing_mm(text_height_mm: f64) -> f64 {
+    text_height_mm + GAP_MM
+}
+
+/// Whether a drawing whose text is `text_height_mm` high can stand its lines `line_mm` apart, or the
+/// nearest they can, as it is written: to a thousandth of a millimetre.
+pub fn check_line_spacing(line_mm: f64, text_height_mm: f64) -> Result<(), f64> {
+    let smallest = (smallest_line_spacing_mm(text_height_mm) * 1e3).round() / 1e3;
+    if line_mm >= smallest { Ok(()) } else { Err(smallest) }
+}
+
+/// How big a dimension's text is on paper, and how far apart its lines stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextSize {
+    /// The height of its text ([`text_height_mm`]).
+    pub height_mm: f64,
+    /// How far apart its lines stand, when it is a baseline set, and how far beside a parallel one it
+    /// snaps while it is dragged (#29986).
+    pub line_spacing_mm: f64,
+}
+
+impl TextSize {
+    /// `dimension`'s in `drawing`: the drawing's own line spacing where it sets one, though never nearer
+    /// than the text needs ([`smallest_line_spacing_mm`]), as the dimension's may be the larger text;
+    /// else the one its text height takes ([`stack_mm_for`]).
+    pub fn of(drawing: &Drawing, dimension: &Dimension) -> Self {
+        let height_mm = text_height_mm(drawing, dimension);
+        let own = drawing.dimension_spacing().line_mm.map(|mm| mm.max(smallest_line_spacing_mm(height_mm)));
+        Self { line_spacing_mm: own.unwrap_or_else(|| stack_mm_for(height_mm)), height_mm }
+    }
+}
+
+/// A text height alone: its lines stand as far apart as it takes.
+impl From<f64> for TextSize {
+    fn from(height_mm: f64) -> Self {
+        Self { height_mm, line_spacing_mm: stack_mm_for(height_mm) }
+    }
+}
+
 /// How far short of the common line an ordinate leader whose number was moved turns towards it.
 const JOG_MM: f64 = 2.0;
 /// What an ordinate set's origin reads.
@@ -501,12 +541,14 @@ pub fn paper_group(
     text_direction: TextDirection,
     lettering: &PaperFonts,
     shape: ViewShape<'_>,
-    text_height_mm: f64,
+    size: impl Into<TextSize>,
 ) -> Option<OnPaper> {
+    let size = size.into();
+    let text_height_mm = size.height_mm;
     let set = |text: Option<&str>| Text::set(text, text_height_mm, lettering, &TextStyle::default());
     let text = || set_dimension_text(resolved, dimension.role, lettering, text_height_mm);
     let word = resolved.status.is_lost().then(|| set(Some(&drawing_lost::said(lettering))));
-    laid_out(dimension, resolved, frame, rotation, breaks, group, ends, text_direction, shape, text_height_mm, &set, &text, word.as_ref())
+    laid_out(dimension, resolved, frame, rotation, breaks, group, ends, text_direction, shape, size, &set, &text, word.as_ref())
 }
 
 /// [`paper_group`] with its texts from `set` (a chain's or a set's members', an ordinate set's numbers)
@@ -523,11 +565,12 @@ pub(crate) fn laid_out(
     ends: [EndStyle; 2],
     text_direction: TextDirection,
     shape: ViewShape<'_>,
-    text_height_mm: f64,
+    size: TextSize,
     set: &dyn Fn(Option<&str>) -> Text,
     text: &dyn Fn() -> Text,
     word: Option<&Text>,
 ) -> Option<OnPaper> {
+    let text_height_mm = size.height_mm;
     let line_mm = LineKind::Thin.width_mm(group);
     let turn = Turn::of(rotation);
     let on = anchor_points(resolved, frame, turn, breaks)?;
@@ -577,7 +620,7 @@ pub(crate) fn laid_out(
         } else {
             Vec::new()
         };
-        let laid = pieces(dimension, resolved, &on, &reach, &centre_strokes, edges, &set, text, text_height_mm)?;
+        let laid = pieces(dimension, resolved, &on, &reach, &centre_strokes, edges, &set, text, size.line_spacing_mm)?;
         let mut pieces: Vec<Piece> = laid.into_iter().map(|piece| if in_paper { turn_piece(turn, rotation, piece) } else { piece }).collect();
         let (mut says, mut outward) = (None, None);
         if word.is_some() {
@@ -1031,8 +1074,8 @@ fn extend_reach(anchor: Vec2, coords: LineCoords, segments: &[(Vec2, Vec2)], exi
 }
 
 /// What `dimension` lays out, from what it measures on paper (`on`, as [`Resolved::points`] orders
-/// them), a member's text set by `set` and its own by `text`, its texts `cap_mm` high (a baseline
-/// set's lines stand apart by it). A linear dimension's extension lines reach along a rim seen edge-on
+/// them), a member's text set by `set` and its own by `text`, a baseline set's lines `line_spacing_mm`
+/// apart. A linear dimension's extension lines reach along a rim seen edge-on
 /// or a corner's edge (`reach`) and, from a hole's centre, past its centre mark or line
 /// (`centre_strokes`); else along a visible edge of its view in line with them (`edges`), as a length,
 /// chain or baseline dimension's do.
@@ -1046,7 +1089,7 @@ fn pieces(
     edges: Edges<'_>,
     set: &impl Fn(Option<&str>) -> Text,
     text: &dyn Fn() -> Text,
-    cap_mm: f64,
+    line_spacing_mm: f64,
 ) -> Option<Vec<Piece>> {
     let (offset, place) = (dimension.offset_mm, &dimension.text);
     match (&dimension.kind, on) {
@@ -1108,7 +1151,7 @@ fn pieces(
             &[centre, start, mid, end],
         ) => Some(vec![radial(centre, [start, mid, end], *diameter, offset, place, text())?]),
         (DimensionKind::Chain { direction, .. }, points) => chain(points, *direction, offset, resolved, edges, set),
-        (DimensionKind::Baseline { direction, .. }, points) => baseline(points, *direction, offset, resolved, edges, set, stack_mm_for(cap_mm)),
+        (DimensionKind::Baseline { direction, .. }, points) => baseline(points, *direction, offset, resolved, edges, set, line_spacing_mm),
         // As a circle's or an arc's, on the arc of its contour it reads on.
         (DimensionKind::Sphere { .. }, &[centre, start, mid, end]) => {
             let diameter = resolved.label == Some(LabelKind::SphericalDiameter);

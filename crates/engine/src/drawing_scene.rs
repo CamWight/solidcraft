@@ -2849,7 +2849,7 @@ fn draw_dimensions<'a>(
                     text_direction,
                     &lettering,
                     shape(record.view),
-                    crate::drawing_dimension_paper::text_height_mm(d, record),
+                    crate::drawing_dimension_paper::TextSize::of(d, record),
                 )
             });
             let neighbours = if keeps_off_views(record) { shape(record.view).neighbours.to_vec() } else { Vec::new() };

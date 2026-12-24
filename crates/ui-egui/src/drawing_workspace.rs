@@ -4960,6 +4960,56 @@ mod tests {
         assert_eq!((offset_now(&h), before.0), (before, 12.345678));
     }
 
+    /// The text height, decimals and line spacing rows (#36966) each save what is typed or picked in one
+    /// undo step, a decimal comma read as a point. A line spacing too small for the text is refused with the
+    /// smallest that fits, and an emptied one follows the text height again. What isn't a number says so.
+    #[test]
+    fn the_dimension_text_rows_save_once_each_and_refuse_what_does_not_fit() {
+        use serde_json::json;
+
+        const HEIGHT: &str = "drawing:drawing_settings:text_height";
+        const LINES: &str = "drawing:drawing_settings:line_spacing";
+        let mut h = drawing_open(json!({}));
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        let now = |h: &Harness| {
+            let drawing = the_drawing(h);
+            (drawing.text_height, drawing.decimals(), drawing.dimension_spacing().line_mm, h.app.session.undo.len())
+        };
+        let typed = |h: &mut Harness, row: &str, text: &str| {
+            h.app.status = None;
+            retype(h, row, text);
+            h.step(&json!({"key":"Enter"})).unwrap();
+            h.frames(3);
+            h.app.status.clone().filter(|(_, _, error)| *error).map(|(reason, ..)| reason)
+        };
+        let steps = now(&h).3;
+        assert_eq!(now(&h), (3.5, 2, None, steps));
+
+        assert_eq!(typed(&mut h, HEIGHT, "2,5"), None);
+        assert_eq!(now(&h), (2.5, 2, None, steps + 1), "a decimal comma");
+        h.step(&json!({"click":{"handle":"dialog:Decimals"}})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"dialog:list:drawing_settings_decimals:3"}})).unwrap();
+        h.frames(3);
+        assert_eq!(now(&h), (2.5, 3, None, steps + 2));
+        assert_eq!(typed(&mut h, LINES, "12"), None);
+        assert_eq!(now(&h), (2.5, 3, Some(12.0), steps + 3));
+
+        let refused = typed(&mut h, LINES, "3").expect("too near for the text");
+        assert!(refused.contains("3.5 mm"), "the smallest that fits: {refused}");
+        assert!(typed(&mut h, HEIGHT, "60").is_some_and(|why| why.contains("50")), "the command's own limit");
+        for row in [HEIGHT, LINES] {
+            assert_eq!(typed(&mut h, row, "abc").as_deref(), Some("Type a number in mm, such as 10"), "{row}");
+        }
+        assert_eq!(now(&h), (2.5, 3, Some(12.0), steps + 3), "a refusal changes nothing");
+
+        assert_eq!(typed(&mut h, LINES, ""), None);
+        assert_eq!(now(&h), (2.5, 3, None, steps + 4), "emptied, it follows the text height");
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(now(&h).2, Some(12.0));
+    }
+
     /// The Browser's drawing row has a menu whose Drawing Settings opens the window on that drawing.
     #[test]
     fn browser_drawing_row_menu_opens_drawing_settings() {
