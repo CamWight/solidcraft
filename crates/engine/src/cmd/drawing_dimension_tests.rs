@@ -7153,38 +7153,6 @@ fn tolerance_respects_drawing_units_angles_overrides_and_refusals() {
     }
 }
 
-/// A drawing with a comma profile writes the value, the tolerance, both limits and a hole callout with a
-/// comma, on the sheet it exports too, and again after a save. Text the user typed stays as typed.
-#[test]
-fn a_comma_profile_reaches_tolerances_limits_and_hole_callouts() {
-    let mut s = Session::default();
-    run(&mut s, "solid.box", json!({"length": 62.5, "width": 30, "height": 10, "body_name": "Plate"}));
-    run(&mut s, "solid.hole", json!({"position": [20, 15, 10], "diameter": 5.5, "depth": 4.5, "name": "Pilot"}));
-    let hole = s.doc.find_feature("Pilot").unwrap().id;
-    let (mut s, view) = drawn_from_the_front(s);
-    let drawing = s.drawing("test").unwrap().id;
-    let v = ids::encode(view);
-    let mut add_with =
-        |tolerance: Value| run(&mut s, ADD, json!({"view": v, "kind": {"overall": {"body": "Plate"}}, "tolerance": tolerance}))["dimension"].clone();
-    let same = add_with(json!({"plus": 0.05, "minus": 0.05}));
-    let unequal = add_with(json!({"plus": 0.1, "minus": 0.05}));
-    let limits = add_with(json!({"upper": 62.6, "lower": 62.45}));
-    let said = |s: &mut Session| {
-        let texts = [&same, &unequal, &limits].map(|id| run(s, INSPECT, json!({"dimension": id}))["text"].as_str().unwrap().to_string());
-        (texts, run(s, "drawing.hole_callout", json!({"feature": hole}))["text"].as_str().unwrap().to_string())
-    };
-    let texts = |all: [&str; 3]| all.map(String::from);
-    assert_eq!(said(&mut s), (texts(["62.50 ±0.05", "62.50 +0.10/−0.05", "62.60/62.45"]), "Ø5.50 ↧ 4.50".into()));
-    run(&mut s, "drawing.set", json!({"profile": "iso_129_1"}));
-    let comma = (texts(["62,50 ±0,05", "62,50 +0,10/−0,05", "62,60/62,45"]), "Ø5,50 ↧ 4,50".to_string());
-    assert_eq!(said(&mut s), comma);
-    edit(&mut s, &same, json!({"override_text": "62.50 REF"}));
-    assert_eq!(run(&mut s, INSPECT, json!({"dimension": same}))["text"], "62.50 REF");
-    run(&mut s, "edit.undo", json!({}));
-    let mut opened = reopened(&mut s, drawing, "comma-profile.solidcraft");
-    assert_eq!(said(&mut opened), comma);
-}
-
 /// First cylindrical face index of `body` in `s`, for picking cylinder axes cleanly in tests.
 fn cylinder_face_index(s: &Session, body: &str) -> usize {
     let state = s.model.state();

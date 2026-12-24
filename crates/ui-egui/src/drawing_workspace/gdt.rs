@@ -19,7 +19,6 @@
 use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
 use serde_json::{Value, json};
-use solidcraft_engine::doc::display_units::NumberFormat;
 use solidcraft_engine::doc::drawing::gdt::{Controls, choices};
 use solidcraft_engine::doc::ids;
 use solidcraft_engine::drawing_scene::{self, SheetObject};
@@ -421,7 +420,6 @@ pub(crate) fn on_sheet(
     }
     let standard = standard_of(app);
     let units = units_of(app);
-    let number = app.session.drawing("drawing.inspect").map(|d| d.dimension_number_format(&units)).unwrap_or_default();
     let centre = |app: &SolveApp, view: u64| app.session.drawing("drawing.inspect").ok().and_then(|d| d.view_centre(view).ok());
     let Some(view) = draft.view else { return };
     let Some(view_centre) = centre(app, view) else { return };
@@ -434,7 +432,7 @@ pub(crate) fn on_sheet(
     let Some(local) = place else { return };
     // A frame's place is its lower-left corner and the pointer holds its left middle.
     let local = if placing && draft.kind == Kind::Frame { local - Vec2::new(0.0, drawing_scene::gdt::TEXT_HEIGHT_MM) } else { local };
-    if let Some(group) = preview(draft, standard, (&units, number), view_centre + local) {
+    if let Some(group) = preview(draft, standard, &units, view_centre + local) {
         let scene = Scene { size_mm: Vec2::new(5000.0, 5000.0), groups: vec![group], fonts: Vec::new(), clips: Vec::new() };
         at.paint_preview(painter, &Marks::of(&scene, 0, PREVIEW_TOLERANCE_MM), Vec2::ZERO, Tokens::get().accent);
     }
@@ -448,12 +446,11 @@ pub(crate) fn on_sheet(
 }
 
 /// The draft as the sheet will draw it, with its corner at `corner` on paper: the frame or datum
-/// box, its numbers in `units` and the drawing's `number` format, and the leader to the pick while it is a
-/// new pick.
-fn preview(draft: &Draft, standard: Standard, (units, number): (&str, NumberFormat), corner: Vec2) -> Option<Group> {
+/// box, its numbers in `units`, and the leader to the pick while it is a new pick.
+fn preview(draft: &Draft, standard: Standard, units: &str, corner: Vec2) -> Option<Group> {
     let style = Style { text_height_mm: drawing_scene::gdt::TEXT_HEIGHT_MM };
     let layout = match draft.kind {
-        Kind::Frame => drawing_scene::gdt::frame_items_in(&draft.frame(standard).ok()?, units, number).ok()?,
+        Kind::Frame => drawing_scene::gdt::frame_items_in(&draft.frame(standard).ok()?, units).ok()?,
         Kind::Datum => gdt::DatumIdentifier { standard, letters: draft.letters.clone() }.layout(style).ok()?,
     };
     let corner = match draft.kind {
