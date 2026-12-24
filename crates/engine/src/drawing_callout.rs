@@ -39,6 +39,7 @@ pub struct Draft {
     note: Note,
     resolved: Resolved,
     text: String,
+    warnings: Vec<String>,
     view: u64,
     on: ViewOnSheet,
 }
@@ -59,12 +60,19 @@ impl Draft {
         let resolved = read.map_err(|e| bad(cmd, e.to_string()))?.into_iter().next().ok_or_else(|| bad(cmd, "the callout wasn't read"))?;
         let text = says(&copy, &drawing, &note, &resolved).ok_or_else(|| bad(cmd, "the callout wasn't read"))?.map_err(|why| bad(cmd, why))?;
         let on = view_on_sheet(&copy, &drawing, view, true, cmd).map_err(|why| bad(cmd, why))?;
-        Ok(Draft { drawing, note, resolved, text, view, on })
+        let warnings = reply["warnings"].as_array().into_iter().flatten().filter_map(|why| why.as_str().map(str::to_owned)).collect();
+        Ok(Draft { drawing, note, resolved, text, warnings, view, on })
     }
 
     /// What it says.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// What to know of it that is no refusal, as the add would answer: a typed text that doesn't follow the
+    /// model, copies of its hole that read otherwise.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// It alone on its sheet, its text at `at` on paper in millimetres from its view's centre, drawn exactly as

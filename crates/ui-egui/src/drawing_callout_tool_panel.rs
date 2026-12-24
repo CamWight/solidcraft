@@ -89,6 +89,8 @@ pub(crate) struct Placing<'a> {
     pub(crate) picked: Option<&'a str>,
     /// What the callout about to be placed says.
     pub(crate) says: Option<&'a str>,
+    /// What to know of it that is no refusal.
+    pub(crate) warning: Option<&'a str>,
     /// Why it can't be placed as it is, if it can't.
     pub(crate) refused: Option<&'a str>,
     /// What the next click does.
@@ -115,6 +117,9 @@ pub(crate) fn placing(app: &mut SolveApp, ctx: &egui::Context, kind: CalloutKind
         if let Some(says) = shown.says {
             fields.push(Field::value("drawing:callout:says", tr!("ui.drawing_callout.says"), says));
         }
+        if let Some(warning) = shown.warning {
+            fields.push(Field::warning("drawing:callout:warning", warning));
+        }
         fields.extend(options(form, &words, true, &mut typed));
         if let Some(why) = shown.refused {
             fields.push(Field::error_status("drawing:callout:refused", why));
@@ -136,6 +141,8 @@ pub(crate) struct Placed<'a> {
     pub(crate) says: &'a str,
     /// Why what it reads isn't found, when it isn't.
     pub(crate) lost: Option<&'a str>,
+    /// What to know of it that is no refusal.
+    pub(crate) warning: Option<&'a str>,
     /// Why what is typed can't be used, if it can't.
     pub(crate) refused: Option<&'a str>,
     /// Its arrow ends where it was put, not where a new callout's does.
@@ -165,6 +172,9 @@ pub(crate) fn editing(app: &mut SolveApp, ctx: &egui::Context, kind: CalloutKind
         if let Some(why) = shown.lost {
             fields.push(Field::warning("drawing:callout:lost", why));
         }
+        if let Some(warning) = shown.warning {
+            fields.push(Field::warning("drawing:callout:warning", warning));
+        }
         let selector = |label, text, one, tip, handle, pick, clear| Control::Pick {
             label,
             text,
@@ -191,9 +201,8 @@ pub(crate) fn editing(app: &mut SolveApp, ctx: &egui::Context, kind: CalloutKind
             fields.push(Field::hint("drawing:callout:step", step));
         }
         let reset = tr!("ui.drawing_balloon.reset_arrow_tip");
-        fields.push(
-            Field::action("drawing:callout:reset_arrow", reset, shown.pinned, &mut pressed.reset_arrow).target("drawing:callout:reset_arrow"),
-        );
+        fields
+            .push(Field::action("drawing:callout:reset_arrow", reset, shown.pinned, &mut pressed.reset_arrow).target("drawing:callout:reset_arrow"));
         fields.extend(options(form, &words, false, &mut typed));
         if let Some(why) = shown.refused {
             fields.push(Field::error_status("drawing:callout:refused", why));

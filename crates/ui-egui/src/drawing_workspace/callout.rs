@@ -483,6 +483,12 @@ fn feature_name(app: &SolveApp, id: u64) -> String {
     app.session.doc.feature(id).map(|feature| feature.name.clone()).unwrap_or_default()
 }
 
+/// What the engine warns of, in the window's language, a line each; none when it warns of nothing.
+fn warned<'a>(warnings: impl Iterator<Item = &'a str>) -> Option<String> {
+    let lines: Vec<String> = warnings.map(crate::i18n::tr_diagnostic).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// The tool's card: what is picked, what the callout will say, its options, and what the next click does, then
 /// Finish (D08).
 pub(super) fn card(app: &mut SolveApp, ctx: &egui::Context, kind: CalloutKind) {
@@ -502,13 +508,14 @@ pub(super) fn card(app: &mut SolveApp, ctx: &egui::Context, kind: CalloutKind) {
     });
     let shown = draft.picks.as_ref().and_then(|picks| picks.shown.as_ref()).map(|shown| shown.draft.as_ref());
     let says = shown.and_then(Result::ok).map(|read| read.text().to_owned());
+    let warning = shown.and_then(Result::ok).and_then(|read| warned(read.warnings().iter().map(String::as_str)));
     let refused = draft.form.refused().or_else(|| shown.and_then(Result::err).cloned());
     let step = match (&picked, kind) {
         (Some(_), _) => tr!("ui.drawing_callout.place"),
         (None, CalloutKind::Hole) => tr!("ui.drawing_callout.pick_hole"),
         (None, CalloutKind::Chamfer) => tr!("ui.drawing_callout.pick_chamfer"),
     };
-    let shown = Placing { picked: picked.as_deref(), says: says.as_deref(), refused: refused.as_deref(), step };
+    let shown = Placing { picked: picked.as_deref(), says: says.as_deref(), warning: warning.as_deref(), refused: refused.as_deref(), step };
     let (clear, answer) = drawing_callout_tool_panel::placing(app, ctx, kind, &mut draft.form, shown);
     if clear {
         draft.picks = None;
@@ -543,6 +550,7 @@ pub(super) struct Edit {
     says: String,
     /// Why what it reads isn't found, when it isn't.
     lost: Option<String>,
+    warning: Option<String>,
 }
 
 /// Placed callout `id` of the open drawing; none for any other note.
@@ -582,6 +590,7 @@ pub(super) fn editor(app: &mut SolveApp, ctx: &egui::Context, kind: CalloutKind,
         read_at: None,
         says: String::new(),
         lost: None,
+        warning: None,
     });
     if edit.saved != saved {
         edit.form.follow(&edit.saved, &saved);
@@ -593,9 +602,10 @@ pub(super) fn editor(app: &mut SolveApp, ctx: &egui::Context, kind: CalloutKind,
         edit.says = read["text"].as_str().unwrap_or_default().to_owned();
         edit.lost = match (read["status"].as_str(), read["why"].as_str()) {
             (Some("ok" | "overridden"), _) => None,
-            (_, Some(why)) => Some(tr!("ui.drawing_callout.lost", why = why)),
+            (_, Some(why)) => Some(tr!("ui.drawing_callout.lost", why = &crate::i18n::tr_diagnostic(why))),
             _ => Some(tr!("ui.drawing_callout.unread").to_owned()),
         };
+        edit.warning = warned(read["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str));
         edit.read_at = Some(revision);
     }
     let feature = note.callout.as_ref().map(|callout| feature_name(app, callout.of.feature())).unwrap_or_default();
@@ -607,6 +617,7 @@ pub(super) fn editor(app: &mut SolveApp, ctx: &egui::Context, kind: CalloutKind,
         picking: edit.picking,
         says: &edit.says,
         lost: edit.lost.as_deref(),
+        warning: edit.warning.as_deref(),
         refused: refused.as_deref(),
         pinned: matches!(note.anchor, Anchor::Edge { along: Some(_), .. }),
     };

@@ -198,6 +198,10 @@ fn the_preview_is_the_callout_and_adds_nothing() {
     let mut draft = crate::drawing_callout::Draft::new(&s, CalloutKind::Hole, &p).unwrap();
     let shown = [[-70.0, 40.0], [60.0, -30.0]].map(|at| draft.scene(&s, at).unwrap());
     assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+    assert_eq!((draft.text(), draft.warnings()), ("Ø6.00 THRU", &[][..]));
+    let typed = json!({"view": view, "edge": {"point": RIM}, "at": [-70, 40], "text": "REAM"});
+    let typed = crate::drawing_callout::Draft::new(&s, CalloutKind::Hole, &typed).unwrap();
+    assert!(typed.warnings()[0].contains("doesn't follow the model"), "{:?}", typed.warnings());
     // Each place as an add there draws it.
     for (at, shown) in [[-70.0, 40.0], [60.0, -30.0]].into_iter().zip(shown) {
         let placed = add(&mut s, &view, json!({"at": at}));
