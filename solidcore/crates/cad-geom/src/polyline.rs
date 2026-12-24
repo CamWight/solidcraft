@@ -95,8 +95,8 @@ pub fn polyline_fraction_at(line: &[Vec3], at: Vec3) -> Option<f64> {
 
 /// How far along polyline `line` the place lies that is drawn nearest `at`, as a part of its own
 /// length (0 to 1): `seen` is each of its points as a view draws it. A leader's end dragged on a
-/// drawing lands there. `None` when the polyline has no length or `seen` is not its points, one for
-/// one.
+/// drawing lands there. `None` when the polyline has no length, `seen` is not its points, one for
+/// one, or no piece is drawn at a measurable distance from `at`.
 #[must_use]
 pub fn polyline_fraction_seen_at(line: &[Vec3], seen: &[Vec2], at: Vec2) -> Option<f64> {
     let total: f64 = pieces(line).map(|(a, b)| a.dist(b)).sum();
@@ -114,7 +114,8 @@ pub fn polyline_fraction_seen_at(line: &[Vec3], seen: &[Vec2], at: Vec2) -> Opti
             0.0
         };
         let gap = (*p + d * s).dist(at);
-        if best.is_none_or(|(g, _)| gap < g) {
+        // A piece with a point drawn nowhere, or too far away to measure, has no place on it.
+        if gap.is_finite() && best.is_none_or(|(g, _)| gap < g) {
             best = Some((gap, (acc + s * l) / total));
         }
         acc += l;
@@ -150,6 +151,16 @@ mod tests {
         assert_eq!(at(f64::NAN, 0.0), None);
         assert_eq!(
             polyline_fraction_seen_at(&line, &seen[..2], Vec2::new(0.0, 0.0)),
+            None
+        );
+        // A point drawn nowhere takes the pieces that meet it away, and only those.
+        let mut torn = seen;
+        torn[0] = Vec2::new(f64::INFINITY, 0.0);
+        let place = polyline_fraction_seen_at(&line, &torn, Vec2::new(12.0, 1.5)).unwrap();
+        assert!((place - mid).abs() < 1e-12, "{place}");
+        torn[1] = Vec2::new(0.0, f64::NAN);
+        assert_eq!(
+            polyline_fraction_seen_at(&line, &torn, Vec2::new(12.0, 1.5)),
             None
         );
         // Seen end on, a line is one point: its start.

@@ -59,14 +59,15 @@ fn wrap_mm(typed: &str) -> Result<Option<f64>, ()> {
     typed_mm(typed, &WRAP_MM)
 }
 
-/// A size typed on a card, by [`wrap_mm`]'s rule: none when it is empty, else millimetres in `range`.
+/// A size typed on a card, by [`wrap_mm`]'s rule: none when it is empty, else millimetres in `range`, with a
+/// decimal point or a decimal comma ([`crate::ui_kit::parse_number`]).
 pub(super) fn typed_mm(typed: &str, range: &RangeInclusive<f64>) -> Result<Option<f64>, ()> {
     let typed = typed.trim();
     if typed.is_empty() {
         return Ok(None);
     }
     let number = typed.strip_suffix("mm").unwrap_or(typed).trim();
-    number.parse::<f64>().ok().filter(|size| range.contains(size)).map(Some).ok_or(())
+    crate::ui_kit::parse_number(number).filter(|size| range.contains(size)).map(Some).ok_or(())
 }
 
 /// How finely a preview's letters are flattened, on paper.
@@ -245,6 +246,7 @@ mod wrap_tests {
         assert_eq!(wrap_mm("90"), Ok(Some(90.0)));
         assert_eq!(wrap_mm(" 90 mm "), Ok(Some(90.0)));
         assert_eq!(wrap_mm("90mm"), Ok(Some(90.0)));
+        assert_eq!(wrap_mm("90,5 mm"), Ok(Some(90.5)), "a decimal comma");
         // The unit alone, or twice, is a mistake, not a request to take the width away.
         assert_eq!(wrap_mm("mm"), Err(()));
         assert_eq!(wrap_mm(" mm "), Err(()));
