@@ -31,9 +31,9 @@ use solidcraft_doc::drawing::dimension::{text_fields, text_with_fields};
 use solidcraft_doc::drawing::fields::{Component, Documented, ParamField, SHEET_METAL, SheetBody, SheetMetal, Values};
 use solidcraft_doc::drawing::note::Anchor;
 use solidcraft_doc::drawing::rich_content::RichContent;
-use solidcraft_doc::drawing::{Drawing, Sheet};
+use solidcraft_doc::drawing::{Drawing, Sheet, Units};
 use solidcraft_doc::{Document, ModelState};
-use solidcraft_geom::cell::{Content, DESCENDER_OF_CAP, HAlign, PADDING_MM, Part, Source, Warning, place_lines, right_to_left};
+use solidcraft_geom::cell::{CellAlign, Content, DESCENDER_OF_CAP, HAlign, PADDING_MM, Part, Source, Warning, place_lines, right_to_left};
 use solidcraft_geom::date::DateFormat;
 use solidcraft_geom::drawing_sheet::{LabelAlign, SheetLayout};
 use solidcraft_geom::paper::Rgb;
@@ -125,11 +125,11 @@ pub fn shown(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize) -> Vec<Ce
 pub fn shown_with(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize, mut each: impl FnMut(CellText, &Content, &Values)) {
     let Some(sheet) = d.sheets.get(at) else { return };
     let Some(block) = &sheet.title_block else { return };
-    let texts: Vec<(&String, &Content, MassUnit)> = block
+    let texts: Vec<(&String, &Content, Option<MassUnit>)> = block
         .cells
         .iter()
         .filter_map(|cell| match &cell.kind {
-            CellKind::Text(text) if text.image.is_none() => Some((&cell.name, &text.content, text.mass_unit())),
+            CellKind::Text(text) if text.image.is_none() => Some((&cell.name, &text.content, text.mass_unit)),
             _ => None,
         })
         .collect();
@@ -186,7 +186,7 @@ pub fn with_values<'c, R>(
     contents: impl Iterator<Item = &'c Content>,
     answer: impl FnOnce(&Values) -> R,
 ) -> R {
-    SheetValues::new(s, tree, d, at, contents).with(MassUnit::default(), answer)
+    SheetValues::new(s, tree, d, at, contents).with(None, answer)
 }
 
 /// The texts of dimensions `ids` of `d` that name their sheet's fields, each with them written in as
@@ -227,7 +227,7 @@ pub fn dimension_texts(s: &Session, d: &Drawing, ids: &[u64]) -> BTreeMap<u64, S
 /// `s`'s design when it documents none). Each row reads what its field on paper shows. The design's
 /// parameters are kept between calls ([`design_parameters`]).
 pub fn design_info(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize) -> Vec<InfoRow> {
-    SheetValues::reading(s, tree, d, at, Reads { weighs: true, sheets: true, parameters: true }).with(MassUnit::default(), info_rows)
+    SheetValues::reading(s, tree, d, at, Reads { weighs: true, sheets: true, parameters: true }).with(None, info_rows)
 }
 
 /// What a sheet's fields need read beyond the drawing's own.
@@ -338,9 +338,11 @@ impl<'a> SheetValues<'a> {
         Self { drawing: d, at, model_units: &s.doc.units, design, id, grams, material, sheet, file_name: file_name(s, d), parameters }
     }
 
-    fn with<R>(&self, unit: MassUnit, answer: impl FnOnce(&Values) -> R) -> R {
+    /// `answer` given the values, a mass in `unit`: in the drawing's own ([`own_mass`]) when a cell saves none.
+    fn with<R>(&self, unit: Option<MassUnit>, answer: impl FnOnce(&Values) -> R) -> R {
         let marker = self.drawing.decimal_marker();
-        let mass = self.grams.map(|grams| marker.written(&format_mass(grams, unit)).into_owned());
+        let written = |grams| unit.map_or_else(|| own_mass(grams, self.drawing, self.model_units), |unit| format_mass(grams, unit));
+        let mass = self.grams.map(|grams| marker.written(&written(grams)).into_owned());
         let component = match (self.design, self.id) {
             (Some(Some(design)), Some(id)) => documented(&design.doc, id, self.material.as_deref(), mass.as_deref(), self.sheet.as_ref())
                 .map_or(Documented::Gone, Documented::Present),
@@ -451,6 +453,21 @@ fn sheet_body(sheet: &solidcraft_doc::SurfaceSheet) -> SheetBody<'_> {
     SheetBody { rule: &sheet.rule, thickness: sheet.thickness, k_factor: sheet.k_factor, bend_radius, flat }
 }
 
+/// A mass in grams as drawing `d` writes it by itself (#19012): in pounds when its lengths are in inches or another
+/// inch unit, else in kilograms. `model_units` are the lengths' of a drawing that follows its model. A drawing that
+/// prints as it was saved keeps the kilograms it always had.
+fn own_mass(grams: f64, d: &Drawing, model_units: &str) -> String {
+    let lengths = match &d.units {
+        Units::Fixed { unit } => unit.as_str(),
+        Units::FollowModel => model_units,
+    };
+    if d.prints_as_saved || !matches!(lengths, "in" | "inch" | "ft" | "yd" | "mil") {
+        return format_mass(grams, MassUnit::Kg);
+    }
+    let grams = if grams.is_finite() && grams > 0.0 { grams } else { 0.0 };
+    format!("{:.2} lb", grams / 453.592_37)
+}
+
 /// A mass in grams as a cell shows it in `unit` .
 fn format_mass(grams: f64, unit: MassUnit) -> String {
     let grams = if grams.is_finite() && grams > 0.0 { grams } else { 0.0 };
@@ -533,7 +550,8 @@ pub(crate) fn lay_printed(
             && shows_a_date(&text.content)
             && dates.stands_by(printed)
             && lines.widths().len() <= 1
-            && let Some((hint, date_y)) = date_hint(dates, text, value_box, *at, right_to_left, fonts)
+            && let (text, start) = as_set(text, shown.iter().find(|shown| shown.name == cell.name), lines, value_box, *at)
+            && let Some((hint, date_y)) = date_hint(dates, &text, value_box, start, right_to_left, fonts)
         {
             at.y = date_y;
             out.hints.push(hint);
@@ -664,6 +682,27 @@ const HINT_INK: Rgb = Rgb([0x73, 0x73, 0x73]);
 /// than [`HINT_LEAST_GAP_MM`].
 const HINT_GAP_MM: f64 = 0.7;
 const HINT_LEAST_GAP_MM: f64 = 0.5;
+
+/// The cell `text` with the size and side its value has where styled content gives it its own, and where a line at
+/// that side starts in `value_box`: so what stands under a date goes with it. `at` is where the value starts.
+fn as_set(text: &TextCell, shown: Option<&CellText>, lines: &CellLines, value_box: Aabb2, at: Vec2) -> (TextCell, Vec2) {
+    let mut text = text.clone();
+    let CellLines::Styled(set) = lines else { return (text, at) };
+    text.cap_mm = set.first_cap;
+    let own = shown.and_then(|shown| shown.styled.as_ref()).and_then(|rich| rich.paragraphs.first()).and_then(|paragraph| paragraph.align);
+    let Some(own) = own else { return (text, at) };
+    let x = match own {
+        TextAlign::Left => value_box.min.x,
+        TextAlign::Center => value_box.center().x,
+        TextAlign::Right => value_box.max.x,
+    };
+    text.align = match own {
+        TextAlign::Left => CellAlign::Left,
+        TextAlign::Center => CellAlign::Centre,
+        TextAlign::Right => CellAlign::Right,
+    };
+    (text, Vec2::new(x, at.y))
+}
 
 /// The drawing's date format as its pattern (`DD/MM/YYYY`), small under the date of a cell that shows a
 /// revision's (#22084), so whoever fills the cell in or reads it knows which format the drawing writes:

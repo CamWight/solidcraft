@@ -2101,6 +2101,25 @@ fn the_title_block_window_keeps_a_built_in_note_until_it_is_typed_over() {
     assert_eq!(over(&h), note);
 }
 
+/// The Text tab's side button works on a cell that fills itself in, and the cell stays automatic (#19012): what is
+/// saved is its own field with a side, not the text it showed.
+#[test]
+fn a_cell_that_fills_itself_in_takes_a_side_in_the_title_block_window() {
+    use solidcraft_engine::geom::cell::Part;
+    let (mut h, _) = plate_sheet();
+    let undo = h.app.session.undo.len();
+    click_title_block(&mut h, Some("mass"));
+    click_in_window(&mut h, "drawing:title_block:format:align_right");
+    click_in_window(&mut h, "dialog:OK");
+    let (text, styled) = typed_over(&h, "mass");
+    assert_eq!(text, None, "not typed text");
+    let styled = styled.expect("the cell's own content with a side");
+    let paragraph = &styled.rich().paragraphs[0];
+    assert_eq!(paragraph.align, Some(solidcraft_engine::sketch::TextAlign::Right));
+    assert!(matches!(&paragraph.runs[0].content, Part::Field { key, .. } if key == "mass"), "{paragraph:?}");
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+}
+
 /// A template's words, gone from their cell, come back from the window's list: as the built-in message, which
 /// follows the drawing's language, in one undo step. Changed by hand after that, they are plain text.
 #[test]

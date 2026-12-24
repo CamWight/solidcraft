@@ -1223,6 +1223,75 @@ fn mass_cell_writes_the_drawings_decimal_mark() {
     assert_eq!(paper_cell_runs_on(&s, 0, "mass"), "0,01 kg");
 }
 
+/// A mass follows the drawing's lengths by itself (#19012): pounds with any inch unit, else kilograms, also when
+/// the drawing follows its model's units. A unit saved in the block stays, and a drawing that prints as an older
+/// release saved it keeps its kilograms. A mass in a note reads the same.
+#[test]
+fn a_mass_follows_the_drawings_units() {
+    let (mut s, _) = mass_drawing(200.0, 100.0, 10.0, Some("Steel"));
+    let mass = |s: &mut Session| (inspect_cell_on(s, 0, "mass"), paper_cell_runs_on(s, 0, "mass"));
+    let both = |text: &str| (text.to_string(), text.to_string());
+    for (units, expected) in [("mm", "1.57 kg"), ("in", "3.46 lb"), ("ft", "3.46 lb"), ("cm", "1.57 kg"), ("follow_model", "1.57 kg")] {
+        run(&mut s, "drawing.set", json!({"units": units}));
+        assert_eq!(mass(&mut s), both(expected), "{units}");
+    }
+    let drawing = solidcraft_doc::ids::encode(s.drawing("test").unwrap().id);
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "drawing.open", json!({"drawing": drawing}));
+    assert_eq!(mass(&mut s), both("3.46 lb"), "the model's inches");
+    let note = Content(vec![Part::Field { source: Source::Component, key: "mass".into(), format: Default::default() }]);
+    let read = |s: &Session| {
+        let state = s.model.state();
+        super::read(s, &mut Tree::new(&s.doc, &state), s.drawing("test").unwrap(), 0, std::iter::once(&note))
+    };
+    assert_eq!(read(&s), ["3.46 lb"]);
+    s.edit_drawing("test", |d| {
+        d.prints_as_saved = true;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((mass(&mut s), read(&s)), (both("1.57 kg"), vec!["1.57 kg".to_string()]), "as it was saved");
+    s.edit_drawing("test", |d| {
+        d.prints_as_saved = false;
+        Ok(())
+    })
+    .unwrap();
+    for (unit, expected) in [("kg", "1.57 kg"), ("g", "1570.0 g")] {
+        run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": block_with_mass_unit(Some(unit))}));
+        assert_eq!(mass(&mut s), both(expected), "the block's own {unit}");
+    }
+}
+
+/// A cell that fills itself in takes a size and a side of its own and stays automatic (#19012): the mass is still
+/// the part's after the part changes. Under a date, its format goes to the date's side, and gives way to a date too
+/// large for both.
+#[test]
+fn an_automatic_cell_takes_a_size_and_a_side_and_stays_automatic() {
+    let (mut s, sheet) = mass_drawing(200.0, 100.0, 10.0, Some("Steel"));
+    let styled = |source: &str, key: &str, size: f64, align: &str| json!([{"runs": [{"content": {"field": {"source": source, "key": key}}, "style": {"size_mm": size}}], "align": align}]);
+    typed(&mut s, json!({"mass": styled("component", "mass", 1.8, "right")}));
+    let mass = placed(&s, "mass").value_box;
+    let end = |r: &TextRun| r.origin.x + r.reach();
+    let small = find(&runs(&s, sheet), "1.57 kg").clone();
+    assert!((end(&small) - mass.max.x).abs() < 1e-6, "at the right: {} of {}", end(&small), mass.max.x);
+    run(&mut s, "drawing.set", json!({"units": "in"}));
+    let pounds = find(&runs(&s, sheet), "3.46 lb").clone();
+    assert!((pounds.scale - small.scale).abs() < 1e-9, "its size stays, its value follows");
+
+    run(&mut s, "drawing.revision.add", json!({"set": {"date": "2026-12-21"}}));
+    let date = placed(&s, "date_of_issue").value_box;
+    typed(&mut s, json!({"date_of_issue": styled("revision", "date", 2.5, "right")}));
+    let drawn = runs(&s, sheet);
+    for text in ["2026-12-21", "YYYY-MM-DD"] {
+        assert!((end(find(&drawn, text)) - date.max.x).abs() < 1e-6, "{text} at the right");
+    }
+    typed(&mut s, json!({"date_of_issue": styled("revision", "date", 4.0, "left")}));
+    let drawn = runs(&s, sheet);
+    find(&drawn, "2026-12-21");
+    assert!(drawn.iter().all(|r| r.text != "YYYY-MM-DD"), "no room for both");
+}
+
 /// "auto" picks g below 1 kg (24.3 g Aluminum: 90 x 10 x 10 mm at 2.70 g/cm³) and kg at or above
 /// 1 kg (1000.0 g Stainless Steel: 125 x 100 x 10 mm at 8.0 g/cm³; 1250.0 g Stainless Steel:
 /// 125 x 125 x 10 mm; 1570.0 g Steel: 200 x 100 x 10 mm at 7.85 g/cm³), leaving material text
