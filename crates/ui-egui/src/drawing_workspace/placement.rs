@@ -17,7 +17,8 @@ use solidcraft_engine::render::VisualStyle;
 use solidcraft_theme::Tokens;
 use solidcraft_ui_text::tr_by_id;
 
-use crate::{SolveApp, drawing_sheet_page::Marks, ui_kit};
+use crate::ui_kit::{self, BackingTooltipExt as _};
+use crate::{SolveApp, drawing_sheet_page::Marks};
 
 pub(super) const PRINCIPAL_ORIENTATIONS: [(NamedView, &str, &str); 6] = [
     (NamedView::Front, "front", "ui.front"),
@@ -137,6 +138,35 @@ pub(super) fn sources(doc: &Document) -> Vec<(String, Option<Vec<u64>>)> {
     list
 }
 
+/// The most paper gap `drawing.view.standard` takes round its views, in millimetres.
+const MAX_GAP_MM: f64 = 1000.0;
+
+/// What Place standard views asks for besides the panel's own rows (#38701).
+struct StandardViews {
+    /// The largest scale at which they fit, rather than the panel's Scale.
+    fit: bool,
+    /// The least gap round each view, in millimetres on paper; empty: the command's own.
+    gap: String,
+    iso: bool,
+    /// The button was clicked this frame.
+    asked: bool,
+}
+
+impl Default for StandardViews {
+    fn default() -> Self {
+        Self { fit: true, gap: String::new(), iso: true, asked: false }
+    }
+}
+
+/// The gap typed in `text`: none while it is empty, `Err` when it isn't one the command takes.
+fn standard_gap(text: &str) -> Result<Option<f64>, ()> {
+    let typed = text.trim().trim_end_matches("mm").trim();
+    if typed.is_empty() {
+        return if text.trim().is_empty() { Ok(None) } else { Err(()) };
+    }
+    typed.parse::<f64>().ok().filter(|gap| (0.0..=MAX_GAP_MM).contains(gap)).map(Some).ok_or(())
+}
+
 pub(super) struct Placement {
     owner: (u64, u64, u64),
     orientation: NamedView,
@@ -154,6 +184,7 @@ pub(super) struct Placement {
     orientable: bool,
     /// The occurrence path a base view draws (`None`: the whole design).
     source: Option<Vec<u64>>,
+    standard: StandardViews,
     key: Option<(u64, Value)>,
     preview: Option<Marks>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -173,6 +204,7 @@ impl Placement {
             parent: None,
             orientable: true,
             source: None,
+            standard: StandardViews::default(),
             key: None,
             preview: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -371,9 +403,72 @@ impl Placement {
             ui_kit::choice_row(ui, tr!("ui.drawing_panel.visual_style"), "base_view_style", &mut self.style, &styles);
         });
         if self.parent.is_none() {
-            super::panels::pending(ui, tr!("ui.drawing_panel.standard_views"));
+            self.standard_fields(ui, sheet_scale);
         }
         if pick.apply { parse_angle_deg(&self.angle).map(|degrees| (self.parent, self.orientation, degrees)) } else { None }
+    }
+
+    /// The Standard Views rows and their button: the scale that fits or the one above, the gap round
+    /// the views and the isometric view. The main view looks as Orientation says, and all draw the
+    /// Model and Visual style above.
+    fn standard_fields(&mut self, ui: &mut egui::Ui, sheet_scale: Option<Scale>) {
+        ui_kit::section_heading(ui, tr!("cmd.drawing_view_standard"));
+        let fit = ui_kit::checkbox(ui, tr!("ui.drawing_standard.fit"), &mut self.standard.fit);
+        crate::scenario::publish_target("drawing:placement:standard:fit", fit.rect);
+        let iso = ui_kit::checkbox(ui, tr!("ui.drawing_standard.iso"), &mut self.standard.iso);
+        crate::scenario::publish_target("drawing:placement:standard:iso", iso.rect);
+        let gap = tr!("ui.drawing_standard.gap");
+        let (_, field) = ui_kit::row(ui, gap, |ui| ui_kit::text_field_reserving(ui, &mut self.standard.gap, tr!("ui.drawing_panel.auto"), 0.0));
+        crate::scenario::publish_target("drawing:placement:standard:gap", field.rect);
+        if standard_gap(&self.standard.gap).is_err() {
+            ui_kit::text(ui, tr!("ui.drawing_standard.gap_unread"), ui_kit::Text::Error("ui.drawing_standard.gap_unread"));
+        }
+        let ready = self.standard_params(sheet_scale).is_some();
+        let place = ui_kit::button(ui, tr!("ui.drawing_panel.standard_views"), ui_kit::Button::Enabled(ready))
+            .backing_on_disabled_hover_text(tr!("ui.drawing_standard.fix_first"));
+        crate::scenario::publish_target("drawing:placement:standard", place.rect);
+        self.standard.asked = place.clicked();
+    }
+
+    /// The `drawing.view.standard` parameters the panel's rows give; none while one of them can't be read.
+    fn standard_params(&self, sheet_scale: Option<Scale>) -> Option<Value> {
+        let mut params = json!({"sheet": encode(self.owner.2), "view": self.direction()?, "iso": self.standard.iso, "visual_style": self.style()});
+        if !self.standard.fit {
+            params["scale"] = match sheet_scale.filter(|_| self.as_sheet) {
+                Some(scale) => json!(scale.to_string()),
+                None => json!(self.own_scale()?),
+            };
+        }
+        if let Some(gap) = standard_gap(&self.standard.gap).ok()? {
+            params["gap_mm"] = json!(gap);
+        }
+        if let Some(path) = &self.source {
+            params["source"] = json!({"occurrences": [path]});
+        }
+        Some(params)
+    }
+
+    /// Places the standard views when their button was clicked, in one undo step: whether it did, so
+    /// the tool is done. The status line says how many lie outside the drawing area at a scale that
+    /// doesn't fit, or why they were refused, which keeps the panel.
+    pub(super) fn place_standard(&mut self, app: &mut SolveApp, sheet_scale: Option<Scale>) -> bool {
+        if !std::mem::take(&mut self.standard.asked) {
+            return false;
+        }
+        let Some(params) = self.standard_params(sheet_scale) else { return false };
+        match app.run("drawing.view.standard", params) {
+            Ok(reply) => {
+                let outside = reply["outside"].as_array().map_or(0, Vec::len);
+                if outside > 0 {
+                    app.set_status(tr!("ui.drawing_settings.outside", count = &outside.to_string()), false);
+                }
+                true
+            }
+            Err(error) => {
+                app.set_status(error, true);
+                false
+            }
+        }
     }
 
     fn update_preview(&mut self, app: &SolveApp, ctx: &egui::Context, mut params: Value) {
@@ -500,6 +595,30 @@ pub(crate) fn on_sheet(
 #[cfg(test)]
 mod scale_tests {
     use super::*;
+
+    /// Any text in the gap field reads as nothing, a gap the command takes, or an error: never a
+    /// panic, and never a number the command refuses.
+    #[test]
+    fn any_gap_typed_is_one_the_command_takes_or_an_error() {
+        assert_eq!(standard_gap(""), Ok(None));
+        assert_eq!(standard_gap("  "), Ok(None));
+        assert_eq!((standard_gap("12.5"), standard_gap(" 0 mm "), standard_gap("1000")), (Ok(Some(12.5)), Ok(Some(0.0)), Ok(Some(1000.0))));
+        for bad in ["-1", "1000.1", "NaN", "inf", "mm", "ten", "1e400", "1,5"] {
+            assert_eq!(standard_gap(bad), Err(()), "{bad}");
+        }
+        let letters: Vec<char> = "0123456789.-+eE mM∞N".chars().collect();
+        let mut state = 38701u64;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..8 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                text.push(letters[(state >> 33) as usize % letters.len()]);
+            }
+            if let Ok(Some(gap)) = standard_gap(&text) {
+                assert!((0.0..=MAX_GAP_MM).contains(&gap), "{text}: {gap}");
+            }
+        }
+    }
 
     #[test]
     fn the_scale_list_starts_at_full_size_and_the_command_takes_every_entry() {

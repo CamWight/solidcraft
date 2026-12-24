@@ -1879,7 +1879,8 @@ fn panel_fields(app: &mut SolveApp, ui: &mut egui::Ui) {
         let finished = inset(ui, |ui| {
             let scale = app.session.drawing("drawing.view.base").ok().and_then(|drawing| placement.sheet_scale(drawing));
             picked = placement.fields(ui, &app.session.doc, scale);
-            panels::finish_placement(ui)
+            let finished = panels::finish_placement(ui);
+            placement.place_standard(app, scale) || finished
         });
         if let Some((parent, named, degrees)) = picked {
             if let Some(parent) = parent {
@@ -3620,6 +3621,68 @@ mod tests {
         assert_eq!(drawing.sheets.len(), 1);
         assert_eq!(drawing.views.len(), 4);
         assert_eq!(active_sheet(&h.app), Some(drawing.sheets[0].id));
+    }
+
+    /// Base View's Place standard views puts them on a sheet that already has views, as the panel says:
+    /// the way the main view looks, the scale that fits or the one chosen, the gap, the style and
+    /// whether there is an isometric view. One undo step, and the tool is done (#38701).
+    #[test]
+    fn base_view_places_the_standard_views_on_an_existing_sheet() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::view::ViewKind;
+        use solidcraft_engine::geom::drawing_view::NamedView;
+        use solidcraft_engine::render::VisualStyle;
+        let mut h = Harness::new();
+        h.call("ui.resize", json!({"width": 1280, "height": 1600}));
+        drawing_with_a_view(&mut h).unwrap();
+        let had = the_drawing(&h).views[0].id;
+        let open = |h: &mut Harness| {
+            assert!(start(&mut h.app, "drawing.view.base.planned"));
+            h.frames(4);
+        };
+        let click = |h: &mut Harness, handle: &str| {
+            h.step(&json!({"click": {"handle": handle}})).unwrap();
+            h.frames(3);
+        };
+        let added = |h: &Harness| the_drawing(h).views.iter().filter(|view| view.id != had).map(|view| view.as_ref().clone()).collect::<Vec<_>>();
+        open(&mut h);
+        let steps = h.app.session.undo.len();
+        click(&mut h, "drawing:placement:standard");
+        assert_eq!((added(&h).len(), h.app.session.undo.len()), (4, steps + 1), "beside the view it had, in one undo step");
+        assert!(!placing_view(&h.app) && h.app.drawing_workspace.options.is_none(), "the tool is done");
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert!(added(&h).is_empty(), "one Undo takes them all");
+
+        // Looking from the top, hidden lines too, at 1:2, 12 mm round them, no isometric view.
+        open(&mut h);
+        click(&mut h, "drawing:placement:orientation:top");
+        click(&mut h, "drawing:placement:standard:fit");
+        click(&mut h, "drawing:placement:standard:iso");
+        let placement = h.app.drawing_workspace.placement.as_mut().unwrap();
+        assert!(placement.choose_scale("1:2"));
+        h.step(&json!({"widget": "Visible edges"})).unwrap();
+        h.frames(3);
+        h.step(&json!({"widget": "Visible and hidden edges"})).unwrap();
+        h.frames(3);
+        click(&mut h, "drawing:placement:standard:gap");
+        h.step(&json!({"text": "2000"})).unwrap();
+        h.frames(3);
+        click(&mut h, "drawing:placement:standard");
+        assert!(added(&h).is_empty() && placing_view(&h.app), "a gap the command doesn't take places nothing");
+        click(&mut h, "drawing:placement:standard:gap");
+        h.step(&json!({"key": "A", "cmd": true})).unwrap();
+        h.step(&json!({"text": "12"})).unwrap();
+        h.frames(3);
+        click(&mut h, "drawing:placement:standard");
+        let views = added(&h);
+        assert_eq!(views.len(), 3, "no isometric view");
+        let main = views.iter().find(|view| matches!(view.kind, ViewKind::Base { .. })).unwrap();
+        let ViewKind::Base { view: looks, .. } = main.kind else { panic!("{main:?}") };
+        assert_eq!(looks.named_and_angle(), Some((NamedView::Top, 0.0)));
+        for view in &views {
+            let drawn = the_drawing(&h).resolve_view(view.id).unwrap();
+            assert_eq!((drawn.scale.value.to_string(), drawn.visual_style.value), ("1:2".into(), VisualStyle::VisibleHidden));
+        }
     }
 
     #[test]

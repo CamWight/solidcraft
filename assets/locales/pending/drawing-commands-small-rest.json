@@ -7,7 +7,12 @@
     "ui.drawing_view_alignment.break": "Break Alignment with Parent",
     "ui.drawing_view_alignment.align": "Align with Parent",
     "ui.drawing_view_alignment.other_sheet": "Its parent is on another sheet.",
-    "ui.drawing_view_alignment.turned": "A turned view can't be lined up with another."
+    "ui.drawing_view_alignment.turned": "A turned view can't be lined up with another.",
+    "ui.drawing_standard.fit": "Largest scale that fits",
+    "ui.drawing_standard.iso": "Isometric view",
+    "ui.drawing_standard.gap": "Gap around (mm)",
+    "ui.drawing_standard.gap_unread": "Type a gap from 0 to 1000 mm, or leave it empty.",
+    "ui.drawing_standard.fix_first": "Correct the angle, scale or gap first."
   },
   "de": {
     "ui.drawing_panel.line_group_drawing": "Wie die Zeichnung · {width} mm",
@@ -17,7 +22,12 @@
     "ui.drawing_view_alignment.break": "Ausrichtung an übergeordneter Ansicht lösen",
     "ui.drawing_view_alignment.align": "An übergeordneter Ansicht ausrichten",
     "ui.drawing_view_alignment.other_sheet": "Die übergeordnete Ansicht ist auf einem anderen Blatt.",
-    "ui.drawing_view_alignment.turned": "Eine gedrehte Ansicht kann nicht an einer anderen ausgerichtet werden."
+    "ui.drawing_view_alignment.turned": "Eine gedrehte Ansicht kann nicht an einer anderen ausgerichtet werden.",
+    "ui.drawing_standard.fit": "Größter passender Maßstab",
+    "ui.drawing_standard.iso": "Isometrische Ansicht",
+    "ui.drawing_standard.gap": "Abstand (mm)",
+    "ui.drawing_standard.gap_unread": "Geben Sie einen Abstand von 0 bis 1000 mm ein oder lassen Sie das Feld leer.",
+    "ui.drawing_standard.fix_first": "Korrigieren Sie zuerst Winkel, Maßstab oder Abstand."
   },
   "ar": {
     "ui.drawing_panel.line_group_drawing": "كما في الرسم · {width} مم",
@@ -27,7 +37,12 @@
     "ui.drawing_view_alignment.break": "فك المحاذاة مع المسقط الأصل",
     "ui.drawing_view_alignment.align": "محاذاة مع المسقط الأصل",
     "ui.drawing_view_alignment.other_sheet": "المسقط الأصل على ورقة أخرى.",
-    "ui.drawing_view_alignment.turned": "لا يمكن محاذاة مسقط مُدار مع مسقط آخر."
+    "ui.drawing_view_alignment.turned": "لا يمكن محاذاة مسقط مُدار مع مسقط آخر.",
+    "ui.drawing_standard.fit": "أكبر مقياس يتسع",
+    "ui.drawing_standard.iso": "مسقط متساوي القياس",
+    "ui.drawing_standard.gap": "الفجوة حولها (مم)",
+    "ui.drawing_standard.gap_unread": "أدخل فجوة من 0 إلى 1000 مم، أو اترك الحقل فارغًا.",
+    "ui.drawing_standard.fix_first": "صحِّح الزاوية أو المقياس أو الفجوة أولًا."
   },
   "he": {
     "ui.drawing_panel.line_group_drawing": "כמו השרטוט · {width} mm",
@@ -37,7 +52,12 @@
     "ui.drawing_view_alignment.break": "ניתוק היישור ממבט האב",
     "ui.drawing_view_alignment.align": "יישור עם מבט האב",
     "ui.drawing_view_alignment.other_sheet": "מבט האב נמצא בגיליון אחר.",
-    "ui.drawing_view_alignment.turned": "אי אפשר ליישר מבט מסובב עם מבט אחר."
+    "ui.drawing_view_alignment.turned": "אי אפשר ליישר מבט מסובב עם מבט אחר.",
+    "ui.drawing_standard.fit": "קנה המידה הגדול ביותר שמתאים",
+    "ui.drawing_standard.iso": "מבט איזומטרי",
+    "ui.drawing_standard.gap": "מרווח מסביב (mm)",
+    "ui.drawing_standard.gap_unread": "יש להקליד מרווח מ-0 עד 1000 mm, או להשאיר ריק.",
+    "ui.drawing_standard.fix_first": "יש לתקן קודם את הזווית, קנה המידה או המרווח."
   },
   "ja": {
     "ui.drawing_panel.line_group_drawing": "図面と同じ · {width} mm",
@@ -47,7 +67,12 @@
     "ui.drawing_view_alignment.break": "親ビューとの整列を解除",
     "ui.drawing_view_alignment.align": "親ビューに整列させる",
     "ui.drawing_view_alignment.other_sheet": "親ビューは別のシートにあります。",
-    "ui.drawing_view_alignment.turned": "回転したビューは他のビューに整列できません。"
+    "ui.drawing_view_alignment.turned": "回転したビューは他のビューに整列できません。",
+    "ui.drawing_standard.fit": "収まる最大の尺度",
+    "ui.drawing_standard.iso": "等角ビュー",
+    "ui.drawing_standard.gap": "周囲の間隔 (mm)",
+    "ui.drawing_standard.gap_unread": "0～1000 mm の間隔を入力するか、空のままにします。",
+    "ui.drawing_standard.fix_first": "先に角度、尺度、間隔を修正してください。"
   },
   "ko": {
     "ui.drawing_panel.line_group_drawing": "도면과 같음 · {width} mm",
@@ -57,7 +82,12 @@
     "ui.drawing_view_alignment.break": "상위 뷰와의 정렬 해제",
     "ui.drawing_view_alignment.align": "상위 뷰에 정렬",
     "ui.drawing_view_alignment.other_sheet": "상위 뷰가 다른 시트에 있습니다.",
-    "ui.drawing_view_alignment.turned": "회전된 뷰는 다른 뷰에 정렬할 수 없습니다."
+    "ui.drawing_view_alignment.turned": "회전된 뷰는 다른 뷰에 정렬할 수 없습니다.",
+    "ui.drawing_standard.fit": "맞는 최대 축척",
+    "ui.drawing_standard.iso": "등각 뷰",
+    "ui.drawing_standard.gap": "주변 간격(mm)",
+    "ui.drawing_standard.gap_unread": "0~1000 mm 간격을 입력하거나 비워 두십시오.",
+    "ui.drawing_standard.fix_first": "먼저 각도, 축척 또는 간격을 고치십시오."
   },
   "vi": {
     "ui.drawing_panel.line_group_drawing": "Theo bản vẽ · {width} mm",
@@ -67,7 +97,12 @@
     "ui.drawing_view_alignment.break": "Bỏ căn theo hình chiếu gốc",
     "ui.drawing_view_alignment.align": "Căn theo hình chiếu gốc",
     "ui.drawing_view_alignment.other_sheet": "Hình chiếu gốc ở tờ khác.",
-    "ui.drawing_view_alignment.turned": "Không thể đặt thẳng hàng một hình chiếu đã xoay."
+    "ui.drawing_view_alignment.turned": "Không thể đặt thẳng hàng một hình chiếu đã xoay.",
+    "ui.drawing_standard.fit": "Tỷ lệ lớn nhất vừa tờ",
+    "ui.drawing_standard.iso": "Hình chiếu đẳng cự",
+    "ui.drawing_standard.gap": "Khoảng hở (mm)",
+    "ui.drawing_standard.gap_unread": "Nhập khoảng hở từ 0 đến 1000 mm hoặc để trống.",
+    "ui.drawing_standard.fix_first": "Hãy sửa góc, tỷ lệ hoặc khoảng hở trước."
   },
   "zh": {
     "ui.drawing_panel.line_group_drawing": "与图纸相同 · {width} mm",
@@ -77,7 +112,12 @@
     "ui.drawing_view_alignment.break": "解除与父视图的对齐",
     "ui.drawing_view_alignment.align": "对齐到父视图",
     "ui.drawing_view_alignment.other_sheet": "父视图在另一张图纸上。",
-    "ui.drawing_view_alignment.turned": "旋转过的视图无法与其他视图对齐。"
+    "ui.drawing_view_alignment.turned": "旋转过的视图无法与其他视图对齐。",
+    "ui.drawing_standard.fit": "可容纳的最大比例",
+    "ui.drawing_standard.iso": "等轴测视图",
+    "ui.drawing_standard.gap": "四周间距 (mm)",
+    "ui.drawing_standard.gap_unread": "请输入 0 到 1000 mm 的间距，或留空。",
+    "ui.drawing_standard.fix_first": "请先更正角度、比例或间距。"
   },
   "hi": {
     "ui.drawing_panel.line_group_drawing": "ड्रॉइंग जैसा · {width} mm",
@@ -87,6 +127,11 @@
     "ui.drawing_view_alignment.break": "मूल दृश्य से संरेखण हटाएँ",
     "ui.drawing_view_alignment.align": "मूल दृश्य से संरेखित करें",
     "ui.drawing_view_alignment.other_sheet": "मूल दृश्य दूसरी शीट पर है।",
-    "ui.drawing_view_alignment.turned": "घुमाए गए दृश्य को दूसरे से संरेखित नहीं किया जा सकता।"
+    "ui.drawing_view_alignment.turned": "घुमाए गए दृश्य को दूसरे से संरेखित नहीं किया जा सकता।",
+    "ui.drawing_standard.fit": "समाने वाला सबसे बड़ा पैमाना",
+    "ui.drawing_standard.iso": "आइसोमेट्रिक दृश्य",
+    "ui.drawing_standard.gap": "चारों ओर अंतर (mm)",
+    "ui.drawing_standard.gap_unread": "0 से 1000 mm तक का अंतर लिखें, या खाली छोड़ें।",
+    "ui.drawing_standard.fix_first": "पहले कोण, पैमाना या अंतर ठीक करें।"
   }
 }
