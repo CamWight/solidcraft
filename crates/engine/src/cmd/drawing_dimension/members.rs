@@ -16,7 +16,7 @@ use solidcraft_doc::drawing::line_maths::{LineCoords, side_of};
 use solidcraft_doc::drawing::measure::{self, LinearDirection, Reading, kept_line};
 use solidcraft_doc::drawing::{Drawing, OnSheet};
 use solidcraft_doc::ids;
-use solidcraft_geom::EPS;
+use solidcraft_geom::{EPS, PlaneGeom};
 
 use super::{DimensionDrag, Ready, answer, no_dimension, origin_of, targets_of};
 use crate::drawing_dimension_paper::{Drag, baseline_offsets};
