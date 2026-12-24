@@ -26,7 +26,7 @@ use solidcraft_sketch::PaperFonts;
 
 use super::CommandSpec;
 use crate::drawing_scene::sheet_id;
-use crate::drawing_table_paper::{Unplaced, drawing_space, place};
+use crate::drawing_table_paper::{Unplaced, drawing_space, field_names, place, unweighed_field_names};
 use crate::drawing_view::Room;
 use crate::params::bad;
 use crate::schema::drawing_table::{
@@ -104,7 +104,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "table: its id → {table, sheet, status: ok|failed, why?, outline_mm?: [x0, y0, x1, y1] on the sheet, rows?: [{key, \
              rect_mm, balloons?: how many point at it}] those it shows, listed: how many before its filter, overrides?: [{row, column, text, replaced}], warnings?: \
-             [{row?, column, warning: width|height|chars}]}, laid out in the drawing's font as the sheet draws it. Read-only; a parts \
+             [{row?, column, warning: width|height|chars}], fields?: the field names its rows have, sorted}, laid out in the drawing's font as the sheet draws it. Read-only; a parts \
              list showing a mass weighs the design.",
         ),
     CommandSpec::new(RENUMBER, "Renumber", crate::checked!("drawing.parts_list.renumber", renumber))
@@ -256,6 +256,12 @@ fn renumber(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
 }
 
+/// The names of the fields the rows of the open drawing's table `id` have, sorted, for the window's list of
+/// columns to add. It weighs nothing, so it costs far less than inspecting the table.
+pub fn field_names_of(s: &Session, id: u64) -> Vec<String> {
+    s.drawing(INSPECT).map_or_else(|_| Vec::new(), |d| unweighed_field_names(s, d, id))
+}
+
 fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let request: InspectParams = crate::schema::read(INSPECT, p)?;
     let id = request.table.0;
@@ -272,6 +278,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         listed: 0,
         overrides: Vec::new(),
         warnings: Vec::new(),
+        fields: Vec::new(),
     };
     // A command waits for a font search, as an export does, so the answer is final.
     let resolved = d.resolved_sheet(sheet).map_err(|error| crate::params::bad(INSPECT, error.to_string()))?;
@@ -284,6 +291,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
             let column = |at: usize| printed.get(at).map_or_else(String::new, |name| (*name).to_string());
             reply.outline_mm = Some(corners(placed.layout.outline));
             reply.listed = placed.rows.len();
+            reply.fields = field_names(&placed.rows);
             for row in std::iter::once(&placed.layout.heading).chain(&placed.layout.rows) {
                 for (at, cell) in row.cells.iter().enumerate() {
                     if let Some(warning) = cell.warning {

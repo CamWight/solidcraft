@@ -236,6 +236,9 @@ pub struct InspectResult {
     pub overrides: Vec<InspectOverride>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<InspectWarning>,
+    /// The fields its rows have, each once, sorted: what a new column can show.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
 }
 
 /// What `drawing.parts_list.renumber` takes: the list, and the renumber as `assembly.bom.renumber`

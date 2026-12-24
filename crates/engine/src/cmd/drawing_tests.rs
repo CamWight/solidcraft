@@ -5812,3 +5812,21 @@ fn a_drawing_file_never_opens_a_design_on_a_refused_path() {
     run(&mut opened, "doc.open", json!({"path": file}));
     assert_eq!(opened.path.as_deref(), Some(part.as_str()), "a design beside the drawing still opens");
 }
+
+/// A column added for a free property (a weld's process here) travels through a saved template into
+/// a new drawing's parts list, with its heading and the property it reads.
+#[test]
+fn a_parts_lists_own_column_travels_through_a_template() {
+    let mut s = design();
+    run(&mut s, "drawing.create", json!({}));
+    let list = run(&mut s, "drawing.table.add", json!({"sheet": "Sheet 1", "kind": "parts_list"}));
+    let id = ids::decode(list["table"].as_str().unwrap()).unwrap();
+    let mut table = open_one(&s).tables.by_id(id).unwrap().table.clone();
+    let taken: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+    let weld = solidcraft_doc::drawing::table::column_for_property("Weld process", "WELD PROCESS", &taken);
+    table.columns.push(weld.clone());
+    run(&mut s, "drawing.table.edit", json!({"table": ids::encode(id), "set": {"columns": table.columns}}));
+    let made = create_from_saved_template(&mut s, &Folder::new("template-weld-column"));
+    let columns = &made.tables[0].table.columns;
+    assert_eq!(columns.last(), Some(&weld), "{columns:?}");
+}

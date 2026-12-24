@@ -44,12 +44,12 @@ fn only_a_mass_column_weighs_a_list() {
         hardware: false,
     };
     let mut table = Kind::PartsList(list).default_table();
-    assert!(shows_mass(&table), "the default list shows a mass");
+    assert!(shows_mass(&table.columns), "the default list shows a mass");
     table.columns.retain(|column| column.name != "mass");
-    assert!(!shows_mass(&table));
+    assert!(!shows_mass(&table.columns));
     if let Some(column) = table.columns.first_mut() {
         column.content = Content(vec![Part::Text("mass".into())]);
     }
-    assert!(!shows_mass(&table), "the word alone");
-    assert!(!shows_mass(&Kind::Revision.default_table()));
+    assert!(!shows_mass(&table.columns), "the word alone");
+    assert!(!shows_mass(&Kind::Revision.default_table().columns));
 }

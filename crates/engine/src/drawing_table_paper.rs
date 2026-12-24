@@ -18,7 +18,7 @@
 //! `Assembled::reads`), never per frame.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use cad_values::Vec2;
 use solidcraft_doc::bom::{self, Tree};
@@ -94,7 +94,7 @@ pub(crate) fn drawing_space(sheet: &Sheet) -> Aabb2 {
 
 /// `record` of `d` placed in drawing space `space`, its words measured in `lettering`.
 pub(crate) fn place(s: &Session, d: &Drawing, record: &SheetTable, space: Aabb2, lettering: &PaperFonts) -> std::result::Result<Placed, Unplaced> {
-    let rows = rows_of(s, d, record).map_err(Unplaced::Failed)?;
+    let rows = rows_of(s, d, record, shows_mass(&record.table.columns)).map_err(Unplaced::Failed)?;
     let table = record.drawn();
     let words = Words::default();
     let measure = |text: &str, cap_mm: f64| words.width(lettering, text, cap_mm);
@@ -203,9 +203,21 @@ fn corner_of(place: Place, heading: Heading, size: Vec2, space: Aabb2) -> Vec2 {
     Vec2::new(top_left.x + size.x, edge)
 }
 
+/// The names of the fields `rows` have, each once, sorted, without the editor's own ([`BALLOONED`]).
+pub(crate) fn field_names(rows: &[Row]) -> Vec<String> {
+    let names: BTreeSet<&String> = rows.iter().flat_map(|row| row.fields.keys()).filter(|key| *key != BALLOONED).collect();
+    names.into_iter().cloned().collect()
+}
+
+/// The names of the fields the rows of `d`'s table `id` have, for a new column to show: none for a table that
+/// can't be listed. Nothing is weighed or laid out, so a window can ask as it opens; `mass` is then left out.
+pub(crate) fn unweighed_field_names(s: &Session, d: &Drawing, id: u64) -> Vec<String> {
+    d.tables.by_id(id).and_then(|record| rows_of(s, d, record, false).ok()).map_or_else(Vec::new, |rows| field_names(&rows))
+}
+
 /// `record`'s rows: a revision table's from the drawing's revisions; a parts list's from the design
-/// it lists, each with how many balloons point at it, or why it can't be listed.
-fn rows_of(s: &Session, d: &Drawing, record: &SheetTable) -> std::result::Result<Vec<Row>, String> {
+/// it lists, weighed when `mass`, each with how many balloons point at it, or why it can't be listed.
+fn rows_of(s: &Session, d: &Drawing, record: &SheetTable, mass: bool) -> std::result::Result<Vec<Row>, String> {
     let list = match &record.kind {
         Kind::Revision => return Ok(d.revisions.table_rows(d.revisions.per_sheet.then_some(record.sheet))),
         Kind::PartsList(list) => list,
@@ -214,7 +226,7 @@ fn rows_of(s: &Session, d: &Drawing, record: &SheetTable) -> std::result::Result
     let s = s.drawn(d, list.of.source).map_err(|why| why.to_string())?;
     let state = s.model.state();
     let mut tree = Tree::new(&s.doc, &state);
-    let request = bom::Request { mass: shows_mass(&record.table), ..list.request() };
+    let request = bom::Request { mass, ..list.request() };
     // With its members, so each balloon finds its row.
     let listed = bom::list_with(&mut tree, &request, true).map_err(|e| e.to_string())?;
     let reading = d.balloons_by_list();

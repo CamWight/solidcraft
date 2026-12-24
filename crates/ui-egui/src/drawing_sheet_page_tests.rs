@@ -9021,6 +9021,153 @@ fn parts_list_panel_refuses_hostile_values_without_a_step() {
     unchanged(&mut h, "no column shown");
 }
 
+/// Opens the card on a new list, with a window tall enough for all its rows: the list's id.
+fn list_with_tall_panel(h: &mut Harness) -> u64 {
+    h.call("ui.resize", json!({"width": 1400, "height": 1300}));
+    list_with_panel(h)
+}
+
+/// Picks `option` in the card's dropdown published as `handle`, whose row is labelled `row`.
+fn choose(h: &mut Harness, handle: &str, row: &str, option: &str) {
+    h.step(&json!({"click": {"handle": handle}})).unwrap();
+    h.frames(2);
+    h.step(&json!({"click": {"handle": format!("dialog:{row}:{option}")}})).unwrap();
+    h.frames(3);
+}
+
+/// Edit column adds and removes columns. Nothing is sent before Apply, which makes one undo step of
+/// it all with what is typed for the other columns; Cancel leaves the list as it was. A list's own
+/// field and a part's property are both offered, a field a column shows isn't, and the new column is
+/// printed last, under the heading typed for it.
+#[test]
+fn parts_list_panel_adds_and_removes_columns_with_the_other_fields() {
+    let mut h = assembly_sheet();
+    h.app.session.model_focus = true;
+    h.app.run("component.metadata.set", json!({"component": "Plate", "properties": {"weld_process": "GMAW (135)"}})).unwrap();
+    h.app.session.model_focus = false;
+    let id = list_with_tall_panel(&mut h);
+    let before = table_of(&h, id);
+    let (edit, property) = ("drawing:parts_list:edit_column", "drawing:parts_list:property");
+    retype(&mut h, "drawing:parts_list:column:name:width", "40");
+    let steps = h.app.session.undo.len();
+    choose(&mut h, edit, "Edit column", "MASS");
+    h.step(&json!({"click": {"handle": "drawing:parts_list:remove_column"}})).unwrap();
+    h.frames(3);
+    assert!(crate::scenario::handle_at("drawing:parts_list:column:mass:shown").is_none(), "its rows are gone");
+    assert!(crate::scenario::handle_at("drawing:parts_list:mass_unit:lb").is_none(), "with the Mass rows, as no column shows one");
+
+    choose(&mut h, edit, "Edit column", "New column…");
+    h.step(&json!({"click": {"handle": property}})).unwrap();
+    h.frames(2);
+    assert!(crate::scenario::handle_at("dialog:Property:MASS").is_some(), "the removed field is offered again");
+    assert!(crate::scenario::handle_at("dialog:Property:NAME").is_none(), "a field shown isn't");
+    h.step(&json!({"click": {"handle": "dialog:Property:PART NUMBER"}})).unwrap();
+    h.frames(3);
+    h.step(&json!({"click": {"handle": "drawing:parts_list:add_column"}})).unwrap();
+    h.frames(3);
+    choose(&mut h, edit, "Edit column", "New column…");
+    choose(&mut h, property, "Property", "weld_process");
+    retype(&mut h, "drawing:parts_list:column_heading", "PROCESS");
+    h.step(&json!({"click": {"handle": "drawing:parts_list:add_column"}})).unwrap();
+    h.frames(3);
+    assert!(crate::scenario::handle_at("drawing:parts_list:column:process:shown").is_some(), "the new column has its rows");
+    assert_eq!((table_of(&h, id), h.app.session.undo.len()), (before.clone(), steps), "nothing changes before Apply");
+
+    h.step(&json!({"widget": "Apply"})).unwrap();
+    h.frames(3);
+    assert_eq!(h.app.session.undo.len(), steps + 1, "all in one step");
+    let after = table_of(&h, id).table;
+    let printed: Vec<_> = after.columns.iter().filter(|c| c.printed).map(|c| (c.name.as_str(), c.heading.as_str(), c.width_mm)).collect();
+    let kept = [("item", "ITEM", None), ("quantity", "QTY", None), ("name", "NAME", Some(40.0)), ("description", "DESCRIPTION", None)];
+    let ends = [("material", "MATERIAL", None), ("part_number", "PART NUMBER", None), ("process", "PROCESS", None)];
+    assert_eq!(printed, [kept.as_slice(), ends.as_slice()].concat());
+
+    choose(&mut h, edit, "Edit column", "MATERIAL");
+    h.step(&json!({"click": {"handle": "drawing:parts_list:remove_column"}})).unwrap();
+    h.frames(3);
+    h.step(&json!({"widget": "Cancel"})).unwrap();
+    h.frames(3);
+    assert_eq!((table_of(&h, id).table, h.app.session.undo.len()), (after, steps + 1), "Cancel keeps the column");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(table_of(&h, id), before, "one undo puts every column back");
+}
+
+/// Edit column heads a column anew, aligns it and changes its place in the list. The column stays the
+/// one being edited after Apply, and the first one can't move up.
+#[test]
+fn parts_list_panel_heads_aligns_and_moves_a_column() {
+    use solidcraft_engine::geom::cell::HAlign;
+
+    let mut h = assembly_sheet();
+    let id = list_with_tall_panel(&mut h);
+    let steps = h.app.session.undo.len();
+    choose(&mut h, "drawing:parts_list:edit_column", "Edit column", "QTY");
+    retype(&mut h, "drawing:parts_list:column_heading", "STÜCK");
+    h.step(&json!({"click": {"handle": "drawing:parts_list:align:right"}})).unwrap();
+    h.step(&json!({"click": {"handle": "drawing:parts_list:move_up"}})).unwrap();
+    h.frames(2);
+    h.step(&json!({"click": {"handle": "drawing:parts_list:move_up"}})).unwrap();
+    h.step(&json!({"widget": "Apply"})).unwrap();
+    h.frames(3);
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one step");
+    let columns = |h: &Harness| table_of(h, id).table.columns.into_iter().map(|c| (c.name, c.heading, c.align)).collect::<Vec<_>>();
+    let head = ("quantity".to_string(), "STÜCK".to_string(), HAlign::Right);
+    assert_eq!(columns(&h)[..2], [head.clone(), ("item".into(), "ITEM".into(), HAlign::Centre)], "first, and no further");
+
+    // Down past every other column: the one only the card reads keeps its place at the end.
+    for _ in 0..8 {
+        h.step(&json!({"click": {"handle": "drawing:parts_list:move_down"}})).unwrap();
+        h.frames(2);
+    }
+    h.step(&json!({"widget": "Apply"})).unwrap();
+    h.frames(3);
+    let moved = columns(&h);
+    let names: Vec<_> = moved.iter().map(|(name, ..)| name.as_str()).collect();
+    assert_eq!(names, ["item", "name", "description", "material", "mass", "quantity", "ballooned"]);
+    assert_eq!(moved[5], head);
+}
+
+/// A removed column takes the cells typed over by hand and the text filters that name it along, in the
+/// same step. With the last printed column gone the card says why there is no list, and Apply waits.
+#[test]
+fn parts_list_panel_removes_a_column_with_its_overrides_but_not_the_last_printed_one() {
+    use solidcraft_engine::geom::table::{Override, TextFilter};
+
+    let mut h = assembly_sheet();
+    let id = list_with_tall_panel(&mut h);
+    let table = solidcraft_engine::doc::ids::encode(id);
+    let inspected = h.app.run("drawing.table.inspect", json!({"table": table})).unwrap();
+    let row = inspected["rows"][0]["key"].as_str().unwrap().to_string();
+    let mut named = table_of(&h, id).table;
+    named.overrides = vec![Override { row, column: "material".into(), text: "S355".into() }];
+    named.filter.text = vec![TextFilter { column: "material".into(), contains: "S".into() }];
+    let set = json!({"overrides": named.overrides, "filter": named.filter});
+    h.app.run("drawing.table.edit", json!({"table": table, "set": set})).unwrap();
+    h.frames(3);
+    let steps = h.app.session.undo.len();
+    let remove = |h: &mut Harness, heading: &str| {
+        choose(h, "drawing:parts_list:edit_column", "Edit column", heading);
+        h.step(&json!({"click": {"handle": "drawing:parts_list:remove_column"}})).unwrap();
+        h.frames(3);
+        h.step(&json!({"widget": "Apply"})).unwrap();
+        h.frames(3);
+    };
+    remove(&mut h, "MATERIAL");
+    assert_eq!(h.app.session.undo.len(), steps + 1);
+    let after = table_of(&h, id).table;
+    assert!(after.overrides.is_empty() && after.filter.text.is_empty(), "{after:?}");
+
+    let mut only = after;
+    for column in only.columns.iter_mut().filter(|c| c.name != "item") {
+        column.printed = false;
+    }
+    h.app.run("drawing.table.edit", json!({"table": table, "set": {"columns": only.columns}})).unwrap();
+    h.frames(3);
+    let steps = h.app.session.undo.len();
+    remove(&mut h, "ITEM");
+    assert_eq!((table_of(&h, id).table, h.app.session.undo.len()), (only, steps), "the last printed column stays");
+}
+
 /// A double-click on a placed list opens its tool card again, with live fields, and not the docked
 /// drawing panel; Esc closes the card and changes nothing.
 #[test]

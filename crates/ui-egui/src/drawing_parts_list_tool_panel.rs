@@ -9,7 +9,7 @@ use crate::{
     dialogs::tool_body::ToolBody,
     drawing_tool_panel::{self, Card},
     tool_form::{
-        Field,
+        Control, Field,
         host::{SecondaryAction, ToolActions},
     },
     ui_kit,
@@ -41,6 +41,40 @@ pub(crate) struct ColumnFields<'a> {
     pub(crate) width: &'a mut String,
 }
 
+/// The alignments of a column's text, as tests and agents click them.
+const ALIGN_TARGETS: [&str; 3] = ["drawing:parts_list:align:left", "drawing:parts_list:align:center", "drawing:parts_list:align:right"];
+
+/// The Edit column row: what it can be on (no column, each of the list's, a new one), and the rows
+/// for the one it is on.
+pub(crate) struct ColumnEdit<'a> {
+    pub(crate) options: Vec<&'a str>,
+    pub(crate) on: &'a mut usize,
+    pub(crate) rows: ColumnRows<'a>,
+}
+
+/// The rows under Edit column.
+pub(crate) enum ColumnRows<'a> {
+    Nothing,
+    Column {
+        heading: &'a mut String,
+        /// The alignments' names, in the order of [`ALIGN_TARGETS`], and the one it has.
+        aligns: &'a [&'a str; 3],
+        align: &'a mut usize,
+        /// Whether a column stands before it and after it, which it can change places with.
+        can_move: [bool; 2],
+        up: &'a mut bool,
+        down: &'a mut bool,
+        remove: &'a mut bool,
+    },
+    New {
+        /// What the column can show: none chosen yet, then each field its rows have.
+        properties: &'a [&'a str],
+        property: &'a mut usize,
+        heading: &'a mut String,
+        add: &'a mut bool,
+    },
+}
+
 /// A placed list's fields, as typed.
 pub(crate) struct ListFields<'a> {
     pub(crate) model: &'a str,
@@ -48,6 +82,7 @@ pub(crate) struct ListFields<'a> {
     pub(crate) heading: &'a mut usize,
     pub(crate) row_height: &'a mut String,
     pub(crate) columns: Vec<ColumnFields<'a>>,
+    pub(crate) edit: ColumnEdit<'a>,
     /// None for a list with no column that shows a mass.
     pub(crate) mass: Option<MassFields<'a>>,
     pub(crate) hardware: &'a mut bool,
@@ -72,7 +107,7 @@ pub(crate) fn placing(app: &mut SolveApp, ctx: &egui::Context, title: &str, hint
 /// The card for a placed list: `list`'s fields, then Cancel, Apply and OK (D08). The answer: the
 /// button pressed, if any.
 pub(crate) fn editing(app: &mut SolveApp, ctx: &egui::Context, title: &str, list: ListFields<'_>) -> Option<ui_kit::Action> {
-    let ListFields { model, heading, row_height, columns, mass, hardware, renumber, refused } = list;
+    let ListFields { model, heading, row_height, columns, edit, mass, hardware, renumber, refused } = list;
     let actions = ToolActions { secondary: Some(SecondaryAction::ApplyAndContinue("Apply")), ..ToolActions::confirm(refused.is_none()) };
     // Each column's field ids and test handles, by the column's own name.
     let names: Vec<[String; 4]> = columns
@@ -91,6 +126,7 @@ pub(crate) fn editing(app: &mut SolveApp, ctx: &egui::Context, title: &str, list
     let units: Vec<&str> = MassUnit::ALL.iter().map(|unit| unit.symbol()).collect();
     let unit_targets: Vec<String> = units.iter().map(|unit| format!("drawing:parts_list:mass_unit:{unit}")).collect();
     let unit_targets: Vec<&str> = unit_targets.iter().map(String::as_str).collect();
+    let ColumnEdit { options, on, rows: edited } = edit;
     drawing_tool_panel::show(app, ctx, Card { key: CARD, command: COMMAND, title, actions }, |_, fields| {
         let mut rows = Vec::new();
         for (column, [shown, width, shown_at, width_at]) in columns.into_iter().zip(&names) {
@@ -99,6 +135,8 @@ pub(crate) fn editing(app: &mut SolveApp, ctx: &egui::Context, title: &str, list
                 Field::expr(width, tr!("ui.width"), column.width, tr!("ui.drawing_panel.auto")).with_quantity(Quantity::Length).target(width_at),
             );
         }
+        rows.push(Field::choice("edit_column", tr!("ui.drawing_parts_list.edit_column"), on, &options).target("drawing:parts_list:edit_column"));
+        rows.extend(edited.fields());
         let mut list = vec![
             Field::value("model", tr!("ui.drawing_panel.model"), model),
             Field::segments("heading", tr!("ui.drawing_panel.heading"), heading, &sides, &HEADING_TARGETS),
@@ -126,4 +164,36 @@ pub(crate) fn editing(app: &mut SolveApp, ctx: &egui::Context, title: &str, list
         list.push(Field::section("items", tr!("ui.drawing_panel.items"), true, vec![renumber_row]));
         fields.fields(list);
     })
+}
+
+impl<'a> ColumnRows<'a> {
+    fn fields(self) -> Vec<Field<'a>> {
+        let heading_row = |heading: &'a mut String| {
+            Field::text("column_heading", tr!("ui.drawing_parts_list.column_heading"), heading, "").target("drawing:parts_list:column_heading")
+        };
+        match self {
+            ColumnRows::Nothing => Vec::new(),
+            ColumnRows::Column { heading, aligns, align, can_move: [before, after], up, down, remove } => {
+                let buttons = vec![
+                    ("drawing:parts_list:move_up", tr!("Move up"), before, up),
+                    ("drawing:parts_list:move_down", tr!("Move down"), after, down),
+                    ("drawing:parts_list:remove_column", tr!("ui.drawing_parts_list.remove_column"), true, remove),
+                ];
+                vec![
+                    heading_row(heading),
+                    Field::segments("column_align", tr!("Alignment"), align, aligns, &ALIGN_TARGETS),
+                    Field::control("column_actions", Control::Actions { buttons }),
+                ]
+            }
+            ColumnRows::New { properties, property, heading, add } => {
+                let chosen = *property > 0;
+                vec![
+                    Field::choice("column_property", tr!("ui.drawing_parts_list.property"), property, properties)
+                        .target("drawing:parts_list:property"),
+                    heading_row(heading),
+                    Field::action("add_column", tr!("Add column"), chosen, add).target("drawing:parts_list:add_column"),
+                ]
+            }
+        }
+    }
 }

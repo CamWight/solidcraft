@@ -20,7 +20,7 @@ use crate::{
 /// The choices of the alignment control, in the order it lists them: where the note's text stands
 /// from its place.
 /// with the word the commands take for each.
-const ALIGNS: [(HAlign, &str, &str, &str); 3] = [
+pub(super) const ALIGNS: [(HAlign, &str, &str, &str); 3] = [
     (HAlign::Left, "left", "ui.drawing_note.align_left", "drawing:note:align:left"),
     (HAlign::Centre, "centre", "ui.drawing_note.align_centre", "drawing:note:align:centre"),
     (HAlign::Right, "right", "ui.drawing_note.align_right", "drawing:note:align:right"),
