@@ -12,7 +12,7 @@ use solidcraft_theme::Tokens;
 use super::{HOVER_BAND, OnScreen};
 use crate::{
     SolveApp, drawing_workspace,
-    ui_kit::{self, BackingTooltipExt as _, Container, toast},
+    ui_kit::{self, BackingTooltipExt as _, Container},
 };
 
 #[derive(Default)]
@@ -115,7 +115,7 @@ impl Canvas<'_> {
         }
 
         self.confirm_delete(app, ui, &mut state);
-        self.undo(app, ui, &mut state);
+        state.undo = drawing_workspace::undo_toast(app, ui, self.free, "drawing-view", state.undo);
         app.drawing_workspace.page.view_tools = state;
     }
 
@@ -259,28 +259,6 @@ impl Canvas<'_> {
     }
 
     fn notice(&self, app: &SolveApp, state: &mut State, message: &'static str) {
-        state.undo = Some((app.session.revision, self.painter.ctx().input(|input| input.time) + 6.0, message));
-    }
-
-    fn undo(&self, app: &mut SolveApp, ui: &egui::Ui, state: &mut State) {
-        let Some((revision, expires, message)) = state.undo else { return };
-        let remaining = expires - ui.input(|input| input.time);
-        if revision != app.session.revision || remaining <= 0.0 {
-            state.undo = None;
-            return;
-        }
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
-        let actions = [(solidcraft_ui_text::tr("ui.undo"), toast::Action::Primary)];
-        let extras = toast::Extras { close: Some("drawing-view"), countdown: Some(((remaining / 6.0) as f32, 6.0)), ..Default::default() };
-        if let Some(shown) = toast::show(ui, self.free, toast::Place::Centre, app.tr(message).to_owned(), toast::Lead::Dot(false), &actions, extras) {
-            if shown.clicked == Some(0) {
-                if let Err(error) = app.run("edit.undo", json!({})) {
-                    app.set_status(error, true);
-                }
-                state.undo = None;
-            } else if shown.closed {
-                state.undo = None;
-            }
-        }
+        state.undo = Some(drawing_workspace::undo_notice(app, self.painter.ctx(), message));
     }
 }

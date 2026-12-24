@@ -1,0 +1,36 @@
+{
+  "ar": {
+    "ui.drawing_browser.delete_confirm": "حذف {name} وجميع أوراقها؟",
+    "ui.drawing_browser.deleted": "تم حذف اللوحة"
+  },
+  "de": {
+    "cmd.drawing_delete": "Zeichnung löschen",
+    "ui.drawing_browser.delete_confirm": "{name} mit allen Blättern löschen?",
+    "ui.drawing_browser.deleted": "Zeichnung gelöscht"
+  },
+  "en": {
+    "ui.drawing_browser.delete_confirm": "Delete {name} and all its sheets?",
+    "ui.drawing_browser.deleted": "Drawing deleted"
+  },
+  "he": {
+    "ui.drawing_browser.delete_confirm": "למחוק את {name} ואת כל הגיליונות שלו?",
+    "ui.drawing_browser.deleted": "השרטוט נמחק"
+  },
+  "ja": {
+    "ui.drawing_browser.delete_confirm": "{name} とすべてのシートを削除しますか？",
+    "ui.drawing_browser.deleted": "図面を削除しました"
+  },
+  "ko": {
+    "cmd.drawing_delete": "도면 삭제",
+    "ui.drawing_browser.delete_confirm": "{name}과 모든 시트를 삭제할까요?",
+    "ui.drawing_browser.deleted": "도면을 삭제했습니다"
+  },
+  "vi": {
+    "ui.drawing_browser.delete_confirm": "Xóa {name} và tất cả các tờ của bản vẽ này?",
+    "ui.drawing_browser.deleted": "Đã xóa bản vẽ"
+  },
+  "zh": {
+    "ui.drawing_browser.delete_confirm": "删除 {name} 及其所有图纸？",
+    "ui.drawing_browser.deleted": "已删除绘图"
+  }
+}
