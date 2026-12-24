@@ -56,6 +56,7 @@ fn noted() -> (Drawing, [u64; 3]) {
             align: None,
             branches: Vec::new(),
             hardware: None,
+            callout: None,
             format: false,
         })]);
     }

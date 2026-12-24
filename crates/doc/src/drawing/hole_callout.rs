@@ -44,6 +44,10 @@
 //!   thread line that depth, both from the face the hole starts on: the feature counts its thread
 //!   from below any counterbore or countersink, so the callout adds that recess. A thread that
 //!   reaches the floor of a blind hole is one line.
+//! - A hole with no thread of its own shows the thread a later Thread feature marked on its bore's
+//!   wall (#36468), found in the model's own list of threads by the wall's axis and radius, with that
+//!   feature's class and hand, and its depth when it has a length. A Thread feature that cuts the thread
+//!   changes the wall, so that hole reads as changed.
 //! - A hole in sheet metal reads as failed, not supported yet: the sheet is rebuilt from its own
 //!   record with the hole in it, so no face is named after the hole.
 //! - `count` is the feature's holes, and with them the copies that later Patterns and Mirrors of
@@ -64,7 +68,7 @@
 //!   diameter sign dimensions use, as a dimension's are; a length that would round to 0 takes the
 //!   decimals that show its first significant digit. An angle in degrees with decimals of its own.
 //!   The words in the drawing's content language. Nothing is read from a view, and nothing is
-//!   saved.
+//!   saved here: a note on a sheet that shows it saves which hole it names ([`super::callout`]).
 //!
 //! Holes made by other features, and the copies a pattern or a mirror makes of a hole's body, are
 //! not supported yet: a hole whose body is copied reads as failed, not supported yet.
@@ -80,8 +84,10 @@ use solidcraft_kernel::PointClass;
 use solidcraft_kernel::affine;
 
 use super::dimension::DIAMETER_SIGN;
+use super::feature_note;
 use crate::display_units::NumberFormat;
 use crate::expr::{Kind, Value};
+use crate::persistent_name::EdgeName;
 use crate::thread_forms::ThreadHand;
 use crate::{DocError, Document, Feature, FeatureKind, HoleKind, Mat, Model, ModelState, Operation, Result, display_units};
 
@@ -223,6 +229,9 @@ pub enum CountPlace {
     Before,
     /// After the first line, `Ø6 THRU (x2)`.
     After,
+    /// Not written.
+    #[serde(rename = "none")]
+    Omitted,
 }
 
 impl CountPlace {
@@ -261,18 +270,55 @@ impl HoleRef {
     }
 }
 
+/// The hole of a Hole feature of `doc` that the edge named `edge` is on: an edge of its bore, its
+/// counterbore or its countersink, read from the edge's own name, so an edge of a pattern's or a
+/// mirror's copy names the hole it copies. Refused, saying why, for any other edge, and for one two
+/// holes share.
+pub fn of_edge(doc: &Document, edge: &str) -> Result<HoleRef> {
+    let name = EdgeName::parse(edge).map_err(|_| DocError::Invalid("the edge's name can't be read".into()))?;
+    let mut found: Vec<HoleRef> = Vec::new();
+    for face in &name.faces {
+        let Some(f) = face.feature().and_then(|id| doc.feature(id.0)) else { continue };
+        let FeatureKind::Hole { points, .. } = &f.kind else { continue };
+        let stem = face.stem().to_string();
+        let Some(role) = stem.strip_prefix(&format!("F{}:", f.id)) else { continue };
+        let (point, part) = split_point(role);
+        if !["bore:", "cbore:", "csink:"].iter().any(|own| part.starts_with(own)) {
+            continue;
+        }
+        let point = match points {
+            None => None,
+            Some(sp) if point.is_empty() && (sp.single || sp.ids.len() == 1) => sp.ids.first().cloned(),
+            Some(sp) => {
+                let named = sp.ids.iter().find(|id| point.strip_suffix(':') == Some(crate::eval::hole_point_role(id).as_str()));
+                let Some(id) = named else {
+                    return Err(DocError::Invalid(format!(
+                        "not supported yet: a hole of feature {} whose faces don't say which sketch point it is at (edit the hole once to name them)",
+                        f.id
+                    )));
+                };
+                Some(id.clone())
+            }
+        };
+        let hole = HoleRef { feature: f.id, point };
+        if !found.contains(&hole) {
+            found.push(hole);
+        }
+    }
+    let mut found = found.into_iter();
+    match (found.next(), found.next()) {
+        (Some(hole), None) => Ok(hole),
+        (Some(_), Some(_)) => Err(DocError::Invalid("two holes meet at that edge: pick another edge of the hole".into())),
+        (None, _) => Err(DocError::Invalid("not supported yet: a callout of an edge that no Hole feature made".into())),
+    }
+}
+
 /// The callout of the hole `hole` names, in the design `doc` evaluated as `model`.
 pub fn resolve(doc: &Document, model: &Model, hole: &HoleRef) -> Result<Resolution> {
     hole.validate()?;
-    let Some(f) = doc.feature(hole.feature) else {
-        if let Some(kind) = other_item(doc, hole.feature) {
-            return Err(DocError::Invalid(format!("{} is {kind}, not a Hole feature", hole.feature)));
-        }
-        // An id the design gave once belonged to something that has since been removed.
-        if hole.feature >= 1 && hole.feature < doc.next_id {
-            return Ok(Resolution::Lost { reason: format!("feature {} is gone", hole.feature) });
-        }
-        return Err(DocError::Unknown(format!("feature {}", hole.feature)));
+    let f = match feature_note::feature(doc, hole.feature, "Hole")? {
+        Ok(f) => f,
+        Err(reason) => return Ok(Resolution::Lost { reason }),
     };
     let FeatureKind::Hole { points, .. } = &f.kind else {
         return Err(DocError::Invalid(format!("not supported yet: hole callouts of {} features (only Hole features have them)", f.kind.base_name())));
@@ -444,31 +490,6 @@ fn later_motion(doc: &Document, model: &Model, vals: &BTreeMap<String, Value>, i
         m = crate::mat_mul(&crate::rigid(t, origin, axis, angle), &m);
     }
     Ok(m)
-}
-
-/// What the id `id`, which names no feature, names instead, if anything: a component or an
-/// occurrence, or any item [`Document::next_item_id`] gives ids to.
-fn other_item(doc: &Document, id: u64) -> Option<&'static str> {
-    let a = &doc.assembly;
-    // The kinds that hold an `ObjectId` are asked for the same number (#1017, stage 2).
-    let object = crate::ids::ObjectId::numbered(id);
-    [
-        ("a component", doc.components.iter().any(|c| c.id == id)),
-        ("an occurrence", doc.occurrences.iter().any(|o| o.id == id)),
-        ("a browser folder", doc.browser_groups.iter().any(|g| g.id == object)),
-        ("a timeline folder", doc.timeline_groups.iter().any(|g| g.id == object)),
-        ("a canvas", doc.canvases.iter().any(|c| c.id == object)),
-        ("a point cloud", doc.point_clouds.iter().any(|c| c.id == object)),
-        ("a note", doc.notes.iter().any(|n| n.id == object)),
-        ("a joint", a.joints.iter().any(|j| j.id == id)),
-        ("a contact set", a.contact_sets.iter().any(|c| c.id == id)),
-        ("a motion study", a.studies.iter().any(|s| s.id == id)),
-        ("an exploded view", a.exploded.iter().any(|v| v.id == id)),
-        ("a rigid group", a.rigid_groups.iter().any(|g| g.id == id)),
-        ("a configuration row", doc.configs.rows.iter().any(|r| r.id == id)),
-    ]
-    .into_iter()
-    .find_map(|(kind, is)| is.then_some(kind))
 }
 
 /// The index of the point `id` names in the sketch feature `sketch` now, as the Hole's evaluation
@@ -738,6 +759,12 @@ fn measure(
     if may_add && let Some(filled) = filled_since(&own, after, &bore, lumps, (at, dir), (start, direction), r, &form, depth, through) {
         return Ok(Resolution::Failed { reason: filled.reason().into() });
     }
+    let wall = (start, direction, r);
+    let later = if thread.is_none() { later_thread(doc, after, &now.body, wall, depth) } else { None };
+    let (thread, thread_class, hand, thread_depth) = match later {
+        Some(LaterThread { size, class, hand, depth }) => (Some(size), class, hand, depth),
+        None => (thread, thread_class, hand, thread_depth),
+    };
     let callout = HoleCallout {
         count: spots.len() + copies.alike,
         unlike: copies.unlike,
@@ -753,6 +780,47 @@ fn measure(
         direction: direction.into(),
     };
     Ok(Resolution::Resolved { callout })
+}
+
+/// The thread a Thread feature marked on a hole's wall.
+struct LaterThread {
+    /// Its size, without the class and hand that are given on their own.
+    size: String,
+    class: Option<String>,
+    hand: Option<ThreadHand>,
+    /// How deep it runs from where the hole starts, when the feature gives it a length.
+    depth: Option<f64>,
+}
+
+/// The internal thread a Thread feature of `doc` marked on the wall of a hole in body `body` of
+/// `after`: on the hole's own axis, of its radius, somewhere in its length. `wall` is where the
+/// hole starts, its direction and its radius; `depth` how deep it is (none: through all).
+fn later_thread(doc: &Document, after: &ModelState, body: &str, wall: (Vec3, Vec3, f64), depth: Option<f64>) -> Option<LaterThread> {
+    let (start, direction, r) = wall;
+    let near = COAXIAL * (1.0 + r);
+    let (thread, reach, whole) = after.threads.iter().filter(|t| t.internal && t.body == body && (t.radius - r).abs() <= near).find_map(|t| {
+        let FeatureKind::Thread { length, up_to, offset, .. } = &doc.feature(t.feature)?.kind else { return None };
+        let axis = Vec3::from(t.axis);
+        if !coaxial(start, direction, t.axis_point, axis, r) {
+            return None;
+        }
+        let [a, b] = [t.start, t.end].map(|along| affine::distance_along(start.into(), direction.into(), (t.axis_point + axis * along).into()));
+        let (from, to) = (a.min(b), a.max(b));
+        let in_the_hole = to > near && depth.is_none_or(|depth| from < depth - near);
+        in_the_hole.then_some((t, to, length.is_none() && up_to.is_none() && offset.is_none()))
+    })?;
+    // The list's designation carries its class and hand; the callout writes each itself.
+    let left = thread.hand == ThreadHand::Left;
+    let size = if left { thread.designation.strip_suffix("-LH") } else { Some(thread.designation.as_str()) };
+    let size = size.and_then(|size| match &thread.class {
+        Some(class) => size.strip_suffix(class.as_str())?.strip_suffix('-'),
+        None => Some(size),
+    });
+    let depth = (!whole && reach.is_finite()).then_some(reach);
+    Some(match size {
+        Some(size) => LaterThread { size: size.to_string(), class: thread.class.clone(), hand: Some(thread.hand), depth },
+        None => LaterThread { size: thread.designation.clone(), class: None, hand: None, depth },
+    })
 }
 
 /// The bore of a hole as a model has it.
@@ -2202,7 +2270,7 @@ pub fn text(c: &HoleCallout, style: &TextStyle) -> Result<Vec<String>> {
     let len = |mm: f64| length(mm, style);
     let diameter = len(c.diameter)?;
     let (count, after) = match (c.count > 1, style.count) {
-        (false, _) => (String::new(), String::new()),
+        (false, _) | (true, CountPlace::Omitted) => (String::new(), String::new()),
         (true, CountPlace::Before) => (format!("{}× ", c.count), String::new()),
         (true, CountPlace::After) => (String::new(), format!(" (x{})", c.count)),
     };
@@ -2255,7 +2323,7 @@ fn designation(thread: &str, class: Option<&str>, hand: Option<ThreadHand>) -> S
 /// that would read 0 at the style's decimals takes the decimals that show its first significant
 /// digit instead (`Ø0.05`, never `Ø0`), as inch lengths already keep a meaningful fourth digit; one
 /// too small to show even with [`MAX_DECIMALS`] is refused.
-fn length(mm: f64, style: &TextStyle) -> Result<String> {
+pub(super) fn length(mm: f64, style: &TextStyle) -> Result<String> {
     let nonzero = |s: &str| s.bytes().any(|b| (b'1'..=b'9').contains(&b));
     let shown = display_units::length_number(mm, &style.units, style.decimals);
     if mm.is_nan() || mm <= 0.0 || nonzero(&shown) {
@@ -2275,7 +2343,7 @@ fn length(mm: f64, style: &TextStyle) -> Result<String> {
         }
     }
     let unit: String = style.units.chars().take(32).collect();
-    Err(DocError::Invalid(format!("a length of the hole is too small to show in {} with up to {MAX_DECIMALS} decimals", unit.escape_debug())))
+    Err(DocError::Invalid(format!("a length is too small to show in {} with up to {MAX_DECIMALS} decimals", unit.escape_debug())))
 }
 
 /// The decimals an angle in a callout is shown with: the default drafting profile's angle
@@ -2284,7 +2352,7 @@ fn length(mm: f64, style: &TextStyle) -> Result<String> {
 const ANGLE_DECIMALS: u8 = 2;
 
 /// An angle in radians, in degrees as the callout shows it.
-fn degrees(radians: f64) -> Result<String> {
+pub(super) fn degrees(radians: f64) -> Result<String> {
     let f = NumberFormat { trailing_zeros: false, ..NumberFormat::default() };
     let text = display_units::format_number(radians.to_degrees(), ANGLE_DECIMALS, &f)?.text;
     // Trailing zeros dropped leave a whole number's point behind (`90.`).
@@ -2339,6 +2407,8 @@ mod tests {
         assert_eq!(text(&cb, &after).unwrap(), ["Ø6.6 THRU (x2)", "⌴ Ø11.0 ↧ 6.8"]);
         let one = callout(1, Extent::Through, Form::Simple);
         assert_eq!(text(&one, &after).unwrap(), ["Ø6.6 THRU"]);
+        let none = TextStyle { count: CountPlace::Omitted, ..after };
+        assert_eq!(text(&cb, &none).unwrap(), ["Ø6.6 THRU", "⌴ Ø11.0 ↧ 6.8"]);
     }
 
     #[test]

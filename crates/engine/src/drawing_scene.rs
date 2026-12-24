@@ -87,6 +87,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_doc::bom::{Tree, Unlisted};
 use solidcraft_doc::drawing::balloon::{Balloon, RowRead, balloon_rows};
+use solidcraft_doc::drawing::callout::CalloutKind;
 use solidcraft_doc::drawing::centre_mark::{CentreBreaks, CentreStyle};
 use solidcraft_doc::drawing::cutting_line::CuttingLine;
 use solidcraft_doc::drawing::dimension::{self, Dimension, DimensionKind};
@@ -1737,7 +1738,7 @@ fn record_built(s: &mut Session, d: &Drawing, recorded: Vec<RecordedView>) {
         }
         let Some(view_serial) = cache.views.get(&id).map(|e| e.serial) else { continue };
         cache.serial = cache.serial.wrapping_add(1);
-        cache.keep_dimensions(records, lines, &state, view_serial, &lettering, revision, d);
+        cache.keep_dimensions(records, lines, &state, view_serial, &lettering, revision, d, &mut s.dimension_values);
     }
     cache.keep_within(SHEET_KEPT_BYTES);
 }
@@ -2029,6 +2030,9 @@ struct DrawnDimension {
     pending: bool,
     /// A balloon's arrow tip in millimetres from its view's centre; none for dimensions and notes.
     tip_mm: Option<Vec2>,
+    /// What a callout of a hole or a chamfer said, read from the model: none for anything else, or when what it
+    /// reads isn't found.
+    said: Option<String>,
     layout: crate::drawing_dimension_paper::Layout,
     /// The other views' boxes an ordinate set was laid out to keep off ([`ViewShape::neighbours`]): when
     /// they move or change, it is laid out again. None for anything else.
@@ -2844,6 +2848,7 @@ fn draw_dimensions<'a>(
                 why,
                 pending,
                 tip_mm: None,
+                said: None,
                 layout,
                 neighbours: neighbours.clone(),
             };
@@ -2869,6 +2874,7 @@ fn draw_dimensions<'a>(
                 why: None,
                 pending: false,
                 tip_mm: None,
+                said: None,
                 layout: Default::default(),
                 neighbours: Vec::new(),
             }
@@ -2938,6 +2944,7 @@ fn drawn_notes(
             why: None,
             pending: false,
             tip_mm: None,
+            said: None,
             layout: Default::default(),
             neighbours: Vec::new(),
         };
@@ -2946,16 +2953,20 @@ fn drawn_notes(
             return DrawnDimension { why: Some(NO_PLACE.to_string()), ..base };
         }
         let (Some(resolved), Some((frame, group))) = (resolved, frame(view)) else { return base };
-        let text = note_text(s, d, note, tree);
+        let (text, said, unsaid) = match crate::drawing_callout::says(s, d, note, resolved) {
+            Some(Ok(said)) => (said.clone(), Some(said), None),
+            unsaid => (note_text(s, d, note, tree), None, unsaid.and_then(Result::err)),
+        };
         let tips = crate::drawing_note_paper::note_tips(s, d, note, resolved, &frame, "drawing.scene");
         // Centred on the view, as its frame is: the scene moves it to the view's centre.
         let end = d.sheet_of(&note.anchor).map(|at| d.sheet_terminator(at)).unwrap_or_default();
-        let paper = crate::drawing_note_paper::note_group(note, &text, &tips, LineKind::Thin.width_mm(group), end, lettering);
+        let paper = crate::drawing_note_paper::note_group_at(note, &text, &tips, LineKind::Thin.width_mm(group), end, lettering);
         DrawnDimension {
             group: Some(Arc::new(paper.group)),
             fonts: paper.fonts,
-            why: paper.why,
+            why: unsaid.or(paper.why),
             pending: paper.pending,
+            said,
             layout: paper.layout,
             ..base
         }
@@ -2964,9 +2975,11 @@ fn drawn_notes(
 }
 
 /// What `note` of `d` says on its sheet now, as the sheet sets it: a hardware callout what its hole's
-/// record says now (lost, the text it had); any other note its content, its fields read for its sheet.
+/// record says now (lost, the text it had); a callout whose hole or chamfer isn't found the text it last
+/// had; any other note its content, its fields read for its sheet.
 fn note_text(s: &Session, d: &Drawing, note: &Note, tree: &mut Tree<'_>) -> String {
-    crate::drawing_hardware_callout::text(s, d, note).unwrap_or_else(|| {
+    let last = || crate::drawing_callout::last(s, d, note).map(str::to_string);
+    crate::drawing_hardware_callout::text(s, d, note).or_else(last).unwrap_or_else(|| {
         d.sheet_of(&note.anchor).and_then(|at| title_block_text::read(s, tree, d, at, std::iter::once(&note.content)).pop()).unwrap_or_default()
     })
 }
@@ -3008,6 +3021,7 @@ fn drawn_balloons(
             why,
             pending: false,
             tip_mm: None,
+            said: None,
             layout: Default::default(),
             neighbours: Vec::new(),
         };
@@ -3074,22 +3088,36 @@ struct SheetText {
 /// Added on a copy of the session, so nothing is added and no undo step made. What the Note tool
 /// previews while the note follows the pointer.
 pub fn note_preview_scene(s: &Session, params: &serde_json::Value) -> Result<Scene> {
-    const ADD: &str = "drawing.note.add";
+    added_note_scene(s, "drawing.note.add", params)
+}
+
+/// The callout of a hole or a chamfer `params` would add (`kind` says which: `drawing.hole_callout.add`'s
+/// or `drawing.chamfer_note.add`'s), as [`note_preview_scene`] draws a note. What the Hole Callout and
+/// Chamfer Note tools preview while the callout follows the pointer.
+pub fn callout_preview_scene(s: &Session, kind: CalloutKind, params: &serde_json::Value) -> Result<Scene> {
+    added_note_scene(s, crate::drawing_callout::add_command(kind), params)
+}
+
+/// The note `cmd` adds with `params` on a copy of the session, alone on its sheet.
+fn added_note_scene(s: &Session, cmd: &str, params: &serde_json::Value) -> Result<Scene> {
     let mut copy = s.scratch();
-    let reply = copy.execute(ADD, params)?;
-    let id = reply["note"].as_str().and_then(ids::decode).ok_or_else(|| bad(ADD, "the note wasn't added"))?;
-    let d = copy.drawing(ADD)?.clone();
-    let note = d.notes.by_id(id).ok_or_else(|| bad(ADD, "the note wasn't added"))?;
+    let reply = copy.execute(cmd, params)?;
+    let id = reply["note"].as_str().and_then(ids::decode).ok_or_else(|| bad(cmd, "the note wasn't added"))?;
+    let d = copy.drawing(cmd)?.clone();
+    let note = d.notes.by_id(id).ok_or_else(|| bad(cmd, "the note wasn't added"))?;
     if let Anchor::Sheet(sheet) = note.anchor {
-        return sheet_text_scene(&copy, &d, ADD, sheet, id).map(|(scene, _)| scene);
+        return sheet_text_scene(&copy, &d, cmd, sheet, id).map(|(scene, _)| scene);
     }
-    let view = note.anchor.view().ok_or_else(|| bad(ADD, "the note is on no sheet and no view"))?;
+    let view = note.anchor.view().ok_or_else(|| bad(cmd, "the note is on no sheet and no view"))?;
     // Read as the sheet reads a note on a view ([`drawn_notes`]), on the copy it was added to.
-    let read = ViewSessions::new(&copy).read_on(&d, &[(id, view)], Document::resolve_notes).map_err(|e| bad(ADD, e.to_string()))?;
-    let resolved = read.into_iter().next().ok_or_else(|| bad(ADD, "the note wasn't read"))?;
+    let read = ViewSessions::new(&copy).read_on(&d, &[(id, view)], Document::resolve_notes).map_err(|e| bad(cmd, e.to_string()))?;
+    let resolved = read.into_iter().next().ok_or_else(|| bad(cmd, "the note wasn't read"))?;
     let state = copy.model.state();
-    let text = note_text(&copy, &d, note, &mut Tree::new(&copy.doc, &state));
-    crate::cmd::note_alone_on_view(&copy, &d, note, &resolved, &text, view).map(|(.., scene)| scene).map_err(|why| bad(ADD, why))
+    let text = match crate::drawing_callout::says(&copy, &d, note, &resolved) {
+        Some(said) => said.map_err(|why| bad(cmd, why))?,
+        None => note_text(&copy, &d, note, &mut Tree::new(&copy.doc, &state)),
+    };
+    crate::cmd::note_alone_on_view(&copy, &d, note, &resolved, &text, view).map(|(.., scene)| scene).map_err(|why| bad(cmd, why))
 }
 
 /// The revision tag `params` (as `drawing.revision.tag.add` takes them) would add, alone on its
@@ -5185,7 +5213,7 @@ impl Cache {
     }
 
     /// Keeps `records` as `lines` drew them from the centre annotations of `d`, at the document's
-    /// `revision`, numbered with the cache's serial.
+    /// `revision`, numbered with the cache's serial; and in `last`, what each callout said.
     #[allow(clippy::too_many_arguments)]
     fn keep_dimensions(
         &mut self,
@@ -5196,10 +5224,14 @@ impl Cache {
         lettering: &Lettering,
         revision: u64,
         d: &Drawing,
+        last: &mut crate::last_read::DimensionValues,
     ) {
         let serial = self.serial;
         let mut keys: BTreeMap<u64, ViewCentreKey> = BTreeMap::new();
         for (record, drawn) in records.into_iter().zip(lines) {
+            if let Some(said) = &drawn.said {
+                last.keep_text(d.id, record.id(), said);
+            }
             let centres = MeasuredCentre::of(d, &record);
             let centre = if uses_centre_strokes(&record) {
                 keys.entry(record.view()).or_insert_with(|| ViewCentreKey::of(d, record.view())).clone()
@@ -6155,7 +6187,7 @@ fn finish_view(s: &mut Session, done: ViewDone) -> bool {
     let pixels = cache.views.remove(&ticket.view).map(|e| e.pixels).unwrap_or_default();
     let entry = Entry { state: ticket.state.clone(), shows, view: ticket.resolved, drawn, marks, centre_key, serial, pixels, retold: false };
     cache.views.insert(ticket.view, entry);
-    cache.keep_dimensions(dimensions, lines, &ticket.state, serial, &ticket.lettering, ticket.revision, &drawing);
+    cache.keep_dimensions(dimensions, lines, &ticket.state, serial, &ticket.lettering, ticket.revision, &drawing, &mut s.dimension_values);
     // Include the new view's optional original strokes, also when it was the last view to draw
     // (a sheet with none waiting asks [`next`] nothing more).
     cache.keep_within(SHEET_KEPT_BYTES);
@@ -6211,7 +6243,7 @@ fn step_dimensions(s: &mut Session, d: &Drawing, on: &[(u64, DrawnView, Vec2)], 
     let lines = draw_dimensions(s, Some(&mut ViewSessions::new(s)), d, &these, |_| frame, shape, false);
     let cache = &mut s.drawing_scenes;
     cache.serial = cache.serial.wrapping_add(1);
-    cache.keep_dimensions(these, lines, state, view_serial, &lettering, revision, d);
+    cache.keep_dimensions(these, lines, state, view_serial, &lettering, revision, d, &mut s.dimension_values);
 }
 
 /// The views of `on` whose copy evaluates the design ([`Choice::evaluates`]): the window's frame paths
@@ -6306,7 +6338,7 @@ fn set_waiting_dimensions(s: &mut Session, d: &Drawing, on: &[(u64, DrawnView, V
     for (record, drawn) in set {
         let Some(view_serial) = cache.dimensions.get(&record.id()).map(|e| e.view_serial) else { continue };
         cache.serial += 1;
-        cache.keep_dimensions(vec![record], vec![drawn], state, view_serial, lettering, revision, d);
+        cache.keep_dimensions(vec![record], vec![drawn], state, view_serial, lettering, revision, d, &mut s.dimension_values);
     }
     handed_back
 }

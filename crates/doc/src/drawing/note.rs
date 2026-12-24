@@ -19,6 +19,8 @@
 //!   branch's: named by id as a dimension between centres names it ([`CentreEnd`]), it ends on a
 //!   mark's or a pitch circle's centre, on one of a centre line's own ends, or on a centre line's
 //!   middle, and is lost while that annotation is deleted.
+//! - **A callout** ([`Callout`], #36468) is a note that reads a hole or a chamfer of the model: its text
+//!   follows it, and its leaders aim at the hole's centre and stop on its rim.
 //! - **The leaders** are worked out, never saved, from where the anchor and each branch stand with
 //!   the model now ([`Document::resolve_notes`]). A lost reference loses only its own leader: the note
 //!   and its text stay where they are.
@@ -38,6 +40,7 @@ use solidcraft_geom::drawing_view::is_paper_coordinate;
 use solidcraft_geom::paper::MAX_SIDE_MM;
 
 use super::by_id::Record;
+use super::callout::{Callout, Reading};
 use super::dimension::{CentreEnd, Lookup, ModelEdge, ModelPoint, Reference, Status, check_edge, check_point};
 use super::hardware_callout::{self, HardwareRef};
 use super::{Drawing, require};
@@ -217,6 +220,10 @@ pub struct Note {
     /// A flat pattern view's leader ends on that hole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware: Option<HardwareRef>,
+    /// The hole or chamfer of the model it reads (#36468): its text is then what the model says of it
+    /// ([`super::callout`]), and `content` is the text it last had, as `hardware` keeps it. Never with `hardware`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callout: Option<Callout>,
     /// Part of its sheet's format, as an imported template brings its text (#3875): only on a sheet,
     /// read-only to the note commands, and replaced when a template is applied.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -331,6 +338,11 @@ impl Drawing {
             hole.validate()?;
             require(n.anchor.view().is_some(), || "a hardware callout is on a view".into())?;
         }
+        if let Some(callout) = &n.callout {
+            callout.validate()?;
+            require(n.hardware.is_none(), || "it reads one thing of the model: a hardware hole, or a hole or chamfer".into())?;
+            require(matches!(n.anchor, Anchor::Edge { .. }), || "a callout of a hole or chamfer points at an edge of a view's model".into())?;
+        }
         require(!n.content.0.is_empty(), || "it has some text".into())?;
         require(!n.format || matches!(n.anchor, Anchor::Sheet(_)), || "a note of a sheet's format is on a sheet".into())?;
         n.content.validate().map_err(|e| DocError::Invalid(e.0.into()))?;
@@ -353,32 +365,38 @@ pub struct End {
     pub point: Option<Vec3>,
     /// What it points at was found by exact history, as one edge.
     pub exact: bool,
+    /// For a callout's leader with no place of its own along a round rim: the rim's centre and two
+    /// half-diameters square to each other, in the design's frame. It aims at the centre from its
+    /// text and stops on the rim.
+    pub rim: Option<[Vec3; 3]>,
 }
 
 impl End {
     /// The leader of no model reference: a note on a sheet or a view alone.
-    const NONE: End = End { status: Status::Ok, point: None, exact: true };
+    const NONE: End = End { status: Status::Ok, point: None, exact: true, rim: None };
 
     fn edge(lookup: &mut Lookup<'_>, edge: &ModelEdge, along: Option<f64>) -> End {
         let (status, point, exact) = lookup.along(edge, along);
-        End { status, point, exact }
+        End { status, point, exact, rim: None }
     }
 
     fn corner(lookup: &mut Lookup<'_>, point: &ModelPoint, basis: Option<&Plane>) -> End {
         // A note names no crossing ([`ModelPoint::Crossing`]): it reads no section's cut.
         match lookup.point(point, basis, None, None) {
-            Ok(resolved) => End { status: Status::Ok, point: Some(resolved.at), exact: resolved.exact },
-            Err(status) => End { status, point: None, exact: false },
+            Ok(resolved) => End { status: Status::Ok, point: Some(resolved.at), exact: resolved.exact, rim: None },
+            Err(status) => End { status, point: None, exact: false, rim: None },
         }
     }
 
     /// The leader on centre annotation `on` of `drawing`, on the view through `basis` (none: its view
     /// can't be read).
     fn centre(lookup: &mut Lookup<'_>, drawing: &Drawing, on: &CentreEnd, basis: Option<&Plane>) -> End {
-        let Some(basis) = basis else { return End { status: Status::Unmeasurable("its view can't be read".into()), point: None, exact: false } };
+        let Some(basis) = basis else {
+            return End { status: Status::Unmeasurable("its view can't be read".into()), point: None, exact: false, rim: None };
+        };
         match lookup.centre_tip(drawing, on, basis) {
-            Ok((at, exact)) => End { status: Status::Ok, point: Some(at), exact },
-            Err(status) => End { status, point: None, exact: false },
+            Ok((at, exact)) => End { status: Status::Ok, point: Some(at), exact, rim: None },
+            Err(status) => End { status, point: None, exact: false, rim: None },
         }
     }
 }
@@ -391,6 +409,9 @@ pub struct Resolved {
     pub anchor: End,
     /// Each branch's, in order.
     pub branches: Vec<End>,
+    /// What the model says of what it reads, for a callout of a hole or a chamfer. What isn't found is
+    /// the anchor's status too, whose leader is then gone.
+    pub callout: Option<Reading>,
 }
 
 impl Document {
@@ -418,7 +439,33 @@ impl Document {
                     anchor.status = Status::lost(why);
                     anchor.point = None;
                 }
-                Ok(Resolved { anchor, branches: n.branches.iter().map(&mut branch).collect() })
+                let mut branches: Vec<End> = n.branches.iter().map(&mut branch).collect();
+                let callout = n.callout.as_ref().map(|callout| (callout, callout.of.read(self, model)));
+                if let Some((callout, reading)) = &callout {
+                    if let Some(status) = reading.status() {
+                        // It keeps its last text, and points at nothing.
+                        for end in std::iter::once(&mut anchor).chain(&mut branches) {
+                            end.point = None;
+                        }
+                        anchor.status = status;
+                    } else if anchor.status == Status::Ok && !callout.follows_model() {
+                        anchor.status = Status::Overridden;
+                    }
+                    let aimed = |edge: &ModelEdge, end: &mut End, lookup: &mut Lookup<'_>| {
+                        if end.point.is_some() {
+                            end.rim = lookup.rim(edge);
+                        }
+                    };
+                    if let Anchor::Edge { edge, along: None, .. } = &n.anchor {
+                        aimed(edge, &mut anchor, &mut lookup);
+                    }
+                    for (branch, end) in n.branches.iter().zip(&mut branches) {
+                        if let Branch::Edge(edge) = branch {
+                            aimed(edge, end, &mut lookup);
+                        }
+                    }
+                }
+                Ok(Resolved { anchor, branches, callout: callout.map(|(_, reading)| reading) })
             })
             .collect()
     }

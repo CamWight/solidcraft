@@ -5,12 +5,12 @@
 
 use serde_json::Value;
 use solidcraft_doc::drawing::Units;
-use solidcraft_doc::drawing::hole_callout::{self, DEFAULT_DECIMALS, HoleRef, Resolution, TextStyle};
+use solidcraft_doc::drawing::hole_callout::{self, CountPlace, DEFAULT_DECIMALS, HoleRef, Resolution, TextStyle};
 use solidcraft_doc::expr;
 
 use super::CommandSpec;
 use crate::params::bad;
-use crate::schema::hole_callout::{CalloutParams, CalloutResult, CalloutValues, HoleResult};
+use crate::schema::hole_callout::{CalloutParams, CalloutResult, CalloutValues, DecimalsParam, HoleResult};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
@@ -26,7 +26,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Hole Callout", cr
     .params(
         "feature: the Hole feature's id; point?: its sketch point id (one of the holes it drills at sketch points; none for a hole placed by \
          position); units?: a length unit (mm, in, yd, …; default the open drawing's fixed unit, else the design's); decimals?: 0…6 (default 2; \
-         inches show at least 3); language?: the content language, a BCP 47 tag (default the open drawing's, else en); count?: before (default, `2× Ø6 THRU`) or after (`Ø6 THRU (x2)`), where the count of holes alike goes → hole: {feature, \
+         inches show at least 3); language?: the content language, a BCP 47 tag (default the open drawing's, else en); count?: before (default, `2× Ø6 THRU`), after (`Ø6 THRU (x2)`) or none, where the count of holes alike goes → hole: {feature, \
          point?}; status: resolved | suppressed (the feature is) | failed (it did not evaluate; a later feature removed the hole, moved it \
          some way other than solid.move, or changed its diameter or depth; or it is in sheet metal, not supported yet) | lost (the feature or \
          the point is gone; never moved to another hole); reason? (failed, lost); callout? {count (holes the feature drills and the copies of them, made by later patterns and mirrors, that read alike), unlike? (copies that read otherwise, not counted), diameter (the \
@@ -37,18 +37,31 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Hole Callout", cr
          features are not supported yet",
     )];
 
-fn callout(s: &mut Session, p: &Value) -> Result<Value> {
-    let request: CalloutParams = crate::schema::read(CMD, p)?;
-    // With a drawing open, its fixed unit and its language; else the design's unit and English.
+/// How a callout or a chamfer note is written: `units`, `decimals` and `language` as given, else, with a
+/// drawing open, its fixed unit and its language, and without one the design's unit and English.
+pub(super) fn text_style(
+    s: &Session,
+    units: Option<String>,
+    decimals: Option<DecimalsParam>,
+    language: Option<String>,
+    count: CountPlace,
+    cmd: &str,
+) -> Result<TextStyle> {
     let drawing = s.open_drawing.and_then(|id| s.doc.drawing(id));
-    let units = match (request.units, drawing.map(|d| &d.units)) {
+    let units = match (units, drawing.map(|d| &d.units)) {
         (Some(u), _) => u,
         (None, Some(Units::Fixed { unit })) => unit.clone(),
         (None, _) => expr::length_unit_or_mm(&s.doc.units).to_string(),
     };
-    let language = request.language.or_else(|| drawing.map(|d| d.language.clone())).unwrap_or_else(|| "en".to_string());
-    let style = TextStyle { units, decimals: request.decimals.map_or(DEFAULT_DECIMALS, |d| d.0), language, count: request.count.into() };
-    style.validate().map_err(|e| bad(CMD, e.to_string()))?;
+    let language = language.or_else(|| drawing.map(|d| d.language.clone())).unwrap_or_else(|| "en".to_string());
+    let style = TextStyle { units, decimals: decimals.map_or(DEFAULT_DECIMALS, |d| d.0), language, count };
+    style.validate().map_err(|e| bad(cmd, e.to_string()))?;
+    Ok(style)
+}
+
+fn callout(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: CalloutParams = crate::schema::read(CMD, p)?;
+    let style = text_style(s, request.units, request.decimals, request.language, request.count.into(), CMD)?;
     let hole = HoleRef { feature: request.feature.0, point: request.point };
     let resolution = hole_callout::resolve(&s.doc, &s.model, &hole).map_err(|e| bad(CMD, e.to_string()))?;
     let mut reply = CalloutResult {

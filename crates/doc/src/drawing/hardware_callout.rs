@@ -104,7 +104,7 @@ pub fn edge_points(sheets: &SurfaceSheets, hole: &HardwareRef) -> std::result::R
 pub fn text(h: &Hardware, style: &TextStyle) -> Result<Vec<String>> {
     style.validate()?;
     let (count, after) = match (h.count > 1, style.count) {
-        (false, _) => (String::new(), String::new()),
+        (false, _) | (true, CountPlace::Omitted) => (String::new(), String::new()),
         (true, CountPlace::Before) => (format!("{}× ", h.count), String::new()),
         (true, CountPlace::After) => (String::new(), format!(" (x{})", h.count)),
     };
