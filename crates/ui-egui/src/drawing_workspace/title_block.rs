@@ -262,16 +262,19 @@ fn group_name(group: InfoGroup) -> &'static str {
 /// The size a field's name is shown in where the picture can't have it in the cell's own `cap_mm`: letters that reach
 /// far over and under their line (Arabic, Hebrew, the scripts of India, Thai) would touch the label and a date's format.
 fn name_size(name: &str, cap_mm: f64) -> Option<f64> {
-    name.chars().any(|c| ('\u{590}'..='\u{e7f}').contains(&c)).then_some(0.8 * cap_mm)
+    name.chars().any(|c| ('\u{590}'..='\u{e7f}').contains(&c)).then_some(0.7 * cap_mm)
 }
 
 /// `content` as the picture shows it: each field by its name, green unless it has a colour of its own. The block's own
 /// content of several values (the sheet's number and how many there are) goes by the cell's label: their names one
 /// after the other are too long for it to be read.
 fn named(cell: &Cell, content: &RichContent) -> CellText {
-    let fields = content.parts().0.iter().filter(|part| matches!(part, Part::Field { .. })).count();
-    if fields > 1 && !cell.overridden() {
-        let name = format!("({})", solidcraft_ui_text::bidi::visual(&cell.label));
+    let sources: Vec<Source> =
+        content.parts().0.iter().filter_map(|part| if let Part::Field { source, .. } = part { Some(*source) } else { None }).collect();
+    if sources.len() > 1 && !cell.overridden() {
+        // The sheet's own by the interface's word for it, as the names beside it are the interface's.
+        let word = if sources.iter().all(|source| *source == Source::Sheet) { group_name(InfoGroup::Sheet) } else { &cell.label };
+        let name = solidcraft_ui_text::bidi::visual(&format!("({word})")).into_owned();
         let style = RunStyle { colour: Some(LINKED), size_mm: name_size(&name, cell.text.0), ..RunStyle::default() };
         let run = Run { content: name.clone(), style };
         let paragraph = Paragraph { runs: vec![run], align: None, list: Default::default(), indent: 0, line_spacing: 1.0 };
