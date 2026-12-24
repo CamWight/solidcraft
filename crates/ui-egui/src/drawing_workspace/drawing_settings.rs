@@ -208,7 +208,7 @@ fn segments<T: Copy + PartialEq>(ui: &mut egui::Ui, label: &str, key: &str, curr
 /// A dropdown row showing `current`; its list, `(key, text)` per entry, is built only while it is
 /// open. The index picked, when it isn't `selected` already. Each entry's handle is
 /// `dialog:list:{id}:{key}`.
-fn pick(
+pub(super) fn pick(
     ui: &mut egui::Ui,
     label: &str,
     id: &str,
@@ -257,7 +257,7 @@ fn font_row(ui: &mut egui::Ui, drawing: &Drawing, filter: &mut String, note: Opt
 }
 
 /// A dim help line under the row labelled `label`.
-fn help(ui: &mut egui::Ui, label: &str, id: &'static str) {
+pub(super) fn help(ui: &mut egui::Ui, label: &str, id: &'static str) {
     ui_kit::below_row_control(ui, label, ui.available_width(), |ui| {
         ui_kit::text(ui, solidcraft_ui_text::tr_by_id(id), ui_kit::Text::Note(id));
     });

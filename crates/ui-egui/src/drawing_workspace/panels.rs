@@ -12,6 +12,7 @@ use solidcraft_engine::doc::drawing_view::{Exploded, Shows, TangentEdges, ViewDi
 use solidcraft_engine::drawing_view::not_cut_yet_kind;
 
 use super::view_bodies::{self, Bodies, ReadFrom, Row};
+use super::view_settings::{Saved, Settings};
 use solidcraft_engine::doc::ids;
 use solidcraft_engine::geom::{
     drawing_sheet::{DrawingBorderProfile, Orientation, PaperSize, Sheet as Paper, SheetSize},
@@ -259,7 +260,7 @@ fn scale(ui: &mut egui::Ui, scale: Option<String>) {
     }
 }
 
-fn visual_style_labels() -> [&'static str; VisualStyle::ALL.len()] {
+pub(super) fn visual_style_labels() -> [&'static str; VisualStyle::ALL.len()] {
     VisualStyle::ALL.map(|style| match style {
         VisualStyle::Visible => tr!("ui.drawing_panel.visible"),
         VisualStyle::VisibleHidden => tr!("ui.drawing_panel.hidden"),
@@ -335,6 +336,8 @@ pub(super) struct ViewEdit {
     /// `hide_bodies` and `shows`. Hide in This View, Undo or a model change under the open panel
     /// reads it again.
     read_from: Option<ReadFrom>,
+    /// Its other settings: references, line group, link, turn, label, configuration and position (#38701).
+    settings: Settings,
 }
 
 /// Edit View's Shows (#22107). As shown in the design is `shows: "design"`; All bodies and Chosen
@@ -608,6 +611,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         // A base view that sets nothing draws the assembly: there's no parent to follow.
         let exploded = if has_parent { view.settings.exploded } else { Some(view.settings.exploded.unwrap_or_default()) };
         drawing.resolve_view(view.id).ok().map(|settings| {
+            let saved = Saved::of(drawing, view, &settings);
             // A list the view takes from its parent says so, but one the drawing's default gives (none) doesn't.
             let inherited = [settings.hide.set_by, settings.hide_bodies.set_by].iter().any(|by| matches!(by, SetBy::Parent(_)));
             let from = ReadFrom {
@@ -626,11 +630,12 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
                 sheet: if has_parent { None } else { drawing.own_scale(view.sheet) },
             };
             let marks = marks_read(drawing, view);
-            (view.id, scale, display, from, inherited, settings.flat.is_some(), has_parent, exploded, base_direction, names, marks)
+            (view.id, scale, display, from, inherited, settings.flat.is_some(), has_parent, exploded, base_direction, names, marks, saved)
         })
     });
     // A flat pattern view draws one body's flat, not the model's bodies: it has no list to choose from.
-    let Some((view, scale, (style, tangent), from, inherited, flat, has_parent, exploded, base_direction, (name, given_name), marks)) = resolved
+    let Some((view, scale, (style, tangent), from, inherited, flat, has_parent, exploded, base_direction, (name, given_name), marks, saved)) =
+        resolved
     else {
         return ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked();
     };
@@ -660,28 +665,35 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
     let mut orient_apply = false;
     let mut current_direction = base_direction;
     let read = (scale, style, tangent, exploded, base_direction, name.clone(), marks);
-    let mut edit = app.drawing_workspace.view_edit.take().filter(|edit| edit.view == view && edit.read == read).unwrap_or_else(|| {
-        let (orientation, angle) = match base_direction.and_then(|direction| direction.named_and_angle()) {
-            Some((named, degrees)) => (Some(named), super::placement::format_angle_deg(degrees)),
-            None => (None, "0".into()),
-        };
-        ViewEdit {
-            view,
-            name: name.clone(),
-            marks: marks.map(MarksEdit::of),
-            orientation,
-            angle,
-            scale: scale.text(),
-            style,
-            tangent,
-            exploded,
-            read,
-            bodies: None,
-            inherited: false,
-            shows: ShowsChoice::All,
-            read_from: None,
-        }
-    });
+    let mut edit = app
+        .drawing_workspace
+        .view_edit
+        .take()
+        .filter(|edit| edit.view == view && edit.read == read && edit.settings.reads_as(&saved))
+        .unwrap_or_else(|| {
+            let (orientation, angle) = match base_direction.and_then(|direction| direction.named_and_angle()) {
+                Some((named, degrees)) => (Some(named), super::placement::format_angle_deg(degrees)),
+                None => (None, "0".into()),
+            };
+            ViewEdit {
+                view,
+                name: name.clone(),
+                marks: marks.map(MarksEdit::of),
+                orientation,
+                angle,
+                scale: scale.text(),
+                style,
+                tangent,
+                exploded,
+                read,
+                bodies: None,
+                inherited: false,
+                shows: ShowsChoice::All,
+                read_from: None,
+                settings: Settings::new(app, view, saved.clone()),
+            }
+        });
+    edit.settings.refresh(app, saved);
     if edit.read_from.as_ref() != Some(&from) {
         edit.bodies = if flat { None } else { read_bodies(app, view, &from) };
         edit.inherited = inherited;
@@ -709,7 +721,9 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
             let pick = super::placement::orientation_picker(ui, "drawing:edit", &mut edit.orientation, &mut edit.angle);
             valid &= pick.valid;
             orient_apply = pick.apply;
+            edit.settings.saved_view_row(ui, &app.session.doc, &mut edit.orientation);
         }
+        edit.settings.pictorial_rows(ui);
         if let Some(line) = &cut {
             ui_kit::section_heading(ui, tr!("ui.drawing_panel.cutting_line"));
             if let Some(mut on) = line_shown
@@ -743,6 +757,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
             ui_kit::checkbox(ui, tr!("ui.drawing_panel.tangent"), &mut shown);
             edit.tangent = if shown { TangentEdges::Show } else { TangentEdges::Hide };
         }
+        edit.settings.line_group_row(ui);
         if let Some(marks) = edit.marks.as_mut() {
             valid &= marks_rows(ui, marks);
         }
@@ -755,6 +770,10 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
             if let Some((value, _)) = exploded_choices.get(exploded_index) {
                 edit.exploded = *value;
             }
+        }
+        // A flat pattern view draws one body's flat: no reference parts.
+        if !flat {
+            edit.settings.reference_section(ui);
         }
         ui_kit::section_heading(ui, tr!("ui.scale"));
         // A view that can follow its sheet's scale does while the field is empty, which shows that scale.
@@ -797,6 +816,9 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
                 ui_kit::text(ui, tr!("ui.drawing_panel.too_many"), ui_kit::Text::Error("ui.drawing_panel.too_many"));
             }
         }
+        edit.settings.placement_rows(ui, &mut edit.style, &mut edit.tangent);
+        edit.settings.label_rows(ui, &edit.name);
+        edit.settings.configuration_section(ui, &app.session.doc);
         if !holes.is_empty() {
             ui_kit::section_heading(ui, tr!("ui.drawing_panel.press_in_hardware"));
             // One button per callout: holes alike read the same ("2× FLUSH NUT M5") and a drawing calls out
@@ -814,6 +836,12 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
                     }
                 });
             }
+        }
+        // Say why Apply is greyed out, right above it: the row may be in a folded section.
+        let marks_on = edit.marks.as_ref().is_some_and(|marks| marks.on);
+        if let Some(problem) = edit.settings.problem(&app.session.doc, edit.style, edit.exploded, marks_on) {
+            valid = false;
+            ui_kit::text(ui, &problem, ui_kit::Text::Error("drawing_view_settings_problem"));
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -872,10 +900,12 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
     if let Some(Some(value)) = scale.change(&edit.scale) {
         settings.insert("scale".into(), value);
     }
-    if edit.style != style {
+    edit.settings.change(&app.session.doc, &mut settings);
+    let base = edit.settings.base();
+    if edit.style != base.style {
         settings.insert("visual_style".into(), json!(edit.style));
     }
-    if edit.tangent != tangent {
+    if edit.tangent != base.tangent {
         settings.insert("tangent_edges".into(), json!(edit.tangent));
     }
     if edit.exploded != exploded {

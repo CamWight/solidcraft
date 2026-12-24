@@ -39,6 +39,7 @@ pub(crate) mod table_place;
 pub(crate) mod table_window;
 mod templates;
 mod view_bodies;
+mod view_settings;
 
 use panels::Tool;
 
@@ -3128,6 +3129,324 @@ mod tests {
         let said = h.app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
         let why = "a cutting line's points are at least 0.000001 mm apart";
         assert_eq!(said, crate::friendly_error("drawing.view.edit", why), "the rule's words, before anything is sent");
+    }
+
+    /// A 40 x 20 x 3 mm plate drawn from the front at (150, 150) with a view to its right, on the sheet:
+    /// the harness and the two views.
+    fn plate_views() -> (Harness, [u64; 2]) {
+        use serde_json::json;
+        use solidcraft_engine::doc::ids::decode;
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+        enter(&mut h.app, true).unwrap();
+        h.frames(4);
+        h.app.run("drawing.create", json!({})).unwrap();
+        let front = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:1", "position_mm": [150, 150]})).unwrap();
+        let right = h.app.run("drawing.view.projected", json!({"parent": front["view"], "side": "right"})).unwrap();
+        h.frames(4);
+        let views = [front, right].map(|made| decode(made["view"].as_str().unwrap()).unwrap());
+        (h, views)
+    }
+
+    /// View `id` as the drawing saves it.
+    fn saved_view(h: &Harness, id: u64) -> solidcraft_engine::doc::drawing::view::View {
+        h.app.session.drawing("drawing.inspect").unwrap().view(id).unwrap().clone()
+    }
+
+    /// Opens Edit View on `id`.
+    fn edit_view(h: &mut Harness, id: u64) {
+        edit(&mut h.app, id, egui::pos2(400.0, 300.0));
+        h.frames(4);
+    }
+
+    /// Opens the list at `handle` and picks its entry `key`.
+    fn pick_from(h: &mut Harness, handle: &str, key: &str) {
+        h.step(&serde_json::json!({"click": {"handle": handle}})).unwrap();
+        h.frames(3);
+        h.step(&serde_json::json!({"click": {"handle": format!("dialog:list:{handle}:{key}")}})).unwrap();
+        h.frames(3);
+    }
+
+    /// Types `text` over what the field at `handle` holds.
+    fn type_over(h: &mut Harness, handle: &str, text: &str) {
+        h.step(&serde_json::json!({"click": {"handle": handle}})).unwrap();
+        h.step(&serde_json::json!({"key": "A", "cmd": true})).unwrap();
+        h.step(&serde_json::json!({"text": text})).unwrap();
+        h.frames(2);
+    }
+
+    /// Clicks the button or tick that reads `label`.
+    fn press(h: &mut Harness, label: &str) {
+        h.step(&serde_json::json!({ "widget": label })).unwrap();
+        h.frames(3);
+    }
+
+    /// Edit View sets a view's line group and how its reference parts look, and Link view hands all the
+    /// display settings back to its parent, or makes each its own as it is (#38701). Each OK is one undo step.
+    #[test]
+    fn edit_view_sets_the_line_group_the_references_and_the_link() {
+        use solidcraft_engine::geom::paper::line::LineGroup;
+        let (mut h, [_, right]) = plate_views();
+        let steps = h.app.session.undo.len();
+        let own = |h: &Harness| {
+            let own = saved_view(h, right).settings;
+            [
+                own.visual_style.is_some(),
+                own.reference_style.is_some(),
+                own.reference_hides_model.is_some(),
+                own.tangent_edges.is_some(),
+                own.line_group.is_some(),
+            ]
+        };
+        assert_eq!(own(&h), [false; 5], "a new projected view follows its parent");
+        edit_view(&mut h, right);
+        pick_from(&mut h, "drawing:edit:line_group", "0.7");
+        assert_eq!(own(&h), [false; 5], "nothing changes before Apply");
+        press(&mut h, "OK");
+        assert_eq!(saved_view(&h, right).settings.line_group, Some(LineGroup::Mm0_7));
+        assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+
+        // Some of the settings are its own: a click on Link view follows the parent in all of them.
+        edit_view(&mut h, right);
+        press(&mut h, "Link view");
+        press(&mut h, "OK");
+        assert_eq!(own(&h), [false; 5], "every display setting follows the parent");
+
+        // Unlinked, and one setting changed in the same Apply: each is its own, the rest as they were.
+        let before = h.app.session.drawing("test").unwrap().resolve_view(right).unwrap();
+        edit_view(&mut h, right);
+        press(&mut h, "Link view");
+        h.step(&serde_json::json!({"click": {"handle": "dialog:section:References"}})).unwrap();
+        h.frames(3);
+        press(&mut h, "Reference parts hide the model");
+        press(&mut h, "OK");
+        assert_eq!(own(&h), [true; 5], "every display setting is the view's own");
+        let after = h.app.session.drawing("test").unwrap().resolve_view(right).unwrap();
+        assert_eq!(after.reference_hides_model.value, !before.reference_hides_model.value);
+        assert_eq!((after.line_group.value, after.reference_style.value), (before.line_group.value, before.reference_style.value));
+        assert_eq!(h.app.session.undo.len(), steps + 3, "one undo step each");
+    }
+
+    /// Edit View turns a view on its sheet and changes its letter in one undo step (#38701). A letter that
+    /// can't be read, or that another view has, sends nothing, and neither does a turn of a view that a
+    /// section is cut from.
+    #[test]
+    fn edit_view_turns_a_view_and_changes_its_letter() {
+        let (mut h, front, section) =
+            section_in_edit_view(serde_json::json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"}));
+        let now = |h: &Harness| {
+            let view = saved_view(h, section);
+            (view.rotation, view.label.unwrap().letter)
+        };
+        let (_, letter) = now(&h);
+        let steps = h.app.session.undo.len();
+        type_over(&mut h, "drawing:edit:turn", "90");
+        type_over(&mut h, "drawing:edit:letter", "7");
+        press(&mut h, "Apply");
+        assert_eq!((now(&h), h.app.session.undo.len()), ((0.0, letter), steps), "a letter that doesn't read sends nothing");
+        // A second section made meanwhile: its letter is taken, which the panel says before anything is sent.
+        let line = serde_json::json!({"kind": "full", "points": [[20.0, -10.0], [20.0, 70.0]], "arrows": "right"});
+        let parent = solidcraft_engine::doc::ids::encode(front);
+        let other = h.app.run("drawing.view.section", serde_json::json!({"parent": parent, "line": line, "place": {"at": [300, 200]}})).unwrap();
+        h.frames(4);
+        let steps = h.app.session.undo.len();
+        type_over(&mut h, "drawing:edit:letter", other["letter"].as_str().unwrap());
+        h.app.status = None;
+        press(&mut h, "Apply");
+        assert_eq!(h.app.session.undo.len(), steps);
+        assert!(h.app.status.is_none(), "a letter another view has is not sent: {:?}", h.app.status);
+        type_over(&mut h, "drawing:edit:letter", "k");
+        press(&mut h, "OK");
+        assert_eq!(now(&h), (90.0, "K".to_string()));
+        assert_eq!(h.app.session.undo.len(), steps + 1, "both in one undo step");
+
+        edit_view(&mut h, front);
+        type_over(&mut h, "drawing:edit:turn", "45");
+        press(&mut h, "OK");
+        assert_eq!(saved_view(&h, front).rotation, 0.0, "a view with a section cut from it keeps its turn");
+    }
+
+    /// A pictorial view's kind is chosen while it is placed on a diagonal, and changed in Edit View (#38701).
+    #[test]
+    fn a_pictorial_views_kind_is_chosen_when_placed_and_changed_in_edit_view() {
+        use solidcraft_engine::doc::drawing::{fold::Axonometry, view::ViewKind};
+        let (mut h, [front, _]) = plate_views();
+        let count = h.app.session.drawing("test").unwrap().views.len();
+        assert!(start_projected(&mut h.app, front));
+        h.frames(6);
+        h.step(&serde_json::json!({"click": {"handle": "drawing:placement:pictorial"}})).unwrap();
+        h.frames(3);
+        press(&mut h, "Dimetric");
+        // Up and to the left of the front view, clear of the view on its right.
+        let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+        let at = [paper.left() + paper.width() * 0.08, paper.top() + paper.height() * 0.12];
+        h.step(&serde_json::json!({"move": at})).unwrap();
+        h.step(&serde_json::json!({"click": at})).unwrap();
+        h.frames(4);
+        h.step(&serde_json::json!({"key": "Escape"})).unwrap();
+        h.frames(2);
+        let drawing = h.app.session.drawing("test").unwrap();
+        assert_eq!(drawing.views.len(), count + 1, "one click places one view");
+        let placed = drawing.views.iter().find(|view| matches!(view.kind, ViewKind::Pictorial { .. })).unwrap().id;
+        let kind = |h: &Harness| match saved_view(h, placed).kind {
+            ViewKind::Pictorial { axonometry, .. } => axonometry,
+            _ => panic!("a pictorial view"),
+        };
+        assert_eq!(kind(&h), Axonometry::Dimetric, "the kind chosen in the card");
+        edit_view(&mut h, placed);
+        h.step(&serde_json::json!({"click": {"handle": "drawing:edit:pictorial"}})).unwrap();
+        h.frames(3);
+        press(&mut h, "Isometric");
+        press(&mut h, "OK");
+        assert_eq!(kind(&h), Axonometry::Isometric);
+    }
+
+    /// A view draws another configuration or another position of the design, chosen in Edit View (#38701):
+    /// the joint's value is typed in degrees, and a value that doesn't read sends nothing.
+    #[test]
+    fn edit_view_picks_a_configuration_and_a_position() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing_view::{Pose, StudyStep, ViewConfiguration};
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        for (command, params) in [
+            ("parameters.add", json!({"name": "L", "expression": "40 mm"})),
+            ("solid.box", json!({"length": "L", "width": 20, "height": 2, "body_name": "Plate"})),
+            ("component.create", json!({"name": "Leaf", "grounded": false})),
+            ("solid.box", json!({"length": 40, "width": 20, "height": 2, "corner": [0, 20, 0], "body_name": "Leaf", "operation": "new"})),
+            ("component.activate", json!({"component": "root"})),
+            (
+                "joint.as_built",
+                json!({"type": "revolute", "name": "Hinge", "a": 0, "b": "Leaf", "at": {"occurrence": 0, "point": [0, 20, 0], "z": [1, 0, 0]}}),
+            ),
+            ("config.configure", json!({"params": ["L"]})),
+            ("config.row", json!({"name": "Long", "values": {"L": "60 mm"}})),
+            ("motion.study", json!({"name": "Open", "steps": 10, "keys": [{"joint": "Hinge", "points": [[0, 0], [10, 90]]}]})),
+        ] {
+            h.app.run(command, params).unwrap();
+        }
+        let long = h.app.session.doc.configs.rows.iter().find(|row| row.name == "Long").unwrap().id;
+        let hinge = h.app.session.doc.assembly.joints.iter().find(|joint| joint.name == "Hinge").unwrap().id;
+        enter(&mut h.app, true).unwrap();
+        h.frames(4);
+        h.app.run("drawing.create", json!({})).unwrap();
+        let made = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1", "position_mm": [150, 150]})).unwrap();
+        let view = solidcraft_engine::doc::ids::decode(made["view"].as_str().unwrap()).unwrap();
+        h.frames(4);
+        let steps = h.app.session.undo.len();
+
+        edit_view(&mut h, view);
+        h.step(&json!({"click": {"handle": "dialog:section:Configuration and position"}})).unwrap();
+        h.frames(3);
+        pick_from(&mut h, "drawing:edit:configuration", &long.to_string());
+        press(&mut h, "Apply");
+        assert_eq!(saved_view(&h, view).settings.configuration, Some(ViewConfiguration::Row(long)));
+
+        pick_from(&mut h, "drawing:edit:position", "joints");
+        let angle = format!("drawing:edit:position:{hinge}:0");
+        type_over(&mut h, &angle, "30 +");
+        press(&mut h, "Apply");
+        assert_eq!(saved_view(&h, view).settings.pose, None, "a value that doesn't read sends nothing");
+        type_over(&mut h, &angle, "30");
+        press(&mut h, "OK");
+        let Some(Pose::Joints(joints)) = saved_view(&h, view).settings.pose else { panic!("a position by joint values") };
+        assert_eq!((joints.len(), joints[0].joint), (1, hinge));
+        assert!((joints[0].values[0] - 30_f64.to_radians()).abs() < 1e-12, "{joints:?}");
+        assert_eq!(h.app.session.undo.len(), steps + 2, "one undo step each");
+
+        // Another position over it: a step of a motion study, which must be one the study has.
+        let study = h.app.session.doc.assembly.studies[0].id;
+        edit_view(&mut h, view);
+        press(&mut h, "Add overlay");
+        pick_from(&mut h, "drawing:edit:overlay:0", &study.to_string());
+        type_over(&mut h, "drawing:edit:overlay:0:step", "11");
+        press(&mut h, "Apply");
+        assert_eq!(saved_view(&h, view).settings.overlays, None, "a step past the study's end sends nothing");
+        type_over(&mut h, "drawing:edit:overlay:0:step", "7");
+        press(&mut h, "OK");
+        let overlays = saved_view(&h, view).settings.overlays.unwrap();
+        assert_eq!(overlays.as_ref(), [Pose::Study(StudyStep { id: study, step: 7 })]);
+        edit_view(&mut h, view);
+        press(&mut h, "Remove overlay");
+        press(&mut h, "OK");
+        assert!(saved_view(&h, view).settings.overlays.is_none_or(|overlays| overlays.is_empty()), "and it is taken away again");
+    }
+
+    /// A flat pattern view is lined up by one of its bends from Edit View (#38701): the turn is saved as
+    /// an ordinary one, in one undo step.
+    #[test]
+    fn edit_view_lines_a_flat_pattern_up_by_a_bend() {
+        use serde_json::json;
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        let rule = json!({"name": "T2", "thickness": "2 mm", "k_factor": 0.5, "bend_radius": "1 mm", "gap": "0.5 mm", "active": true});
+        for (command, params) in [
+            ("sheet.manage_rules", rule),
+            ("sketch.create", json!({"plane": "XY", "name": "Base"})),
+            ("sketch.rectangle.two_point", json!({"p0": [0, 0], "p1": [100, 60]})),
+            ("sketch.finish", json!({})),
+            ("sheet.flange", json!({"sketch": "Base", "body_name": "Plate"})),
+            ("sheet.flange", json!({"edges": [[50, 0, 2]], "height": 20})),
+        ] {
+            h.app.run(command, params).unwrap();
+        }
+        enter(&mut h.app, true).unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        let made = h.app.run("drawing.view.flat", json!({"sheet": "Sheet 1", "scale": "1:1", "position_mm": [150, 150]})).unwrap();
+        let flat = solidcraft_engine::doc::ids::decode(made["view"].as_str().unwrap()).unwrap();
+        h.frames(4);
+        assert_eq!(saved_view(&h, flat).rotation, 0.0, "the bend lies along X");
+        let steps = h.app.session.undo.len();
+        edit_view(&mut h, flat);
+        // By angle, the longest edge, then the one bend: horizontal, vertical.
+        pick_from(&mut h, "drawing:edit:align", "3");
+        press(&mut h, "OK");
+        let turn = saved_view(&h, flat).rotation;
+        assert!(turn == 90.0 || turn == 270.0, "the bend stands upright: {turn}");
+        assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    }
+
+    /// The Saved view rows (#38701): a base view is placed looking along one of the design's saved views,
+    /// and Edit View turns one to another.
+    #[test]
+    fn a_base_view_looks_along_a_saved_view_of_the_design() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::view::ViewKind;
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+        for (name, yaw) in [("Near side", 0.6), ("Far side", 2.2)] {
+            let camera = json!({"target": [0, 0, 0], "yaw": yaw, "pitch": 0.4, "distance": 200});
+            h.app.run("view.save", json!({"name": name, "camera": camera})).unwrap();
+        }
+        let ways: Vec<_> = h.app.session.doc.named_views.iter().map(|saved| placement::saved_direction(saved).unwrap()).collect();
+        assert_ne!(ways[0], ways[1]);
+        enter(&mut h.app, true).unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        h.frames(6);
+        h.step(&json!({"click": {"handle": "button:drawing.view.base.planned"}})).unwrap();
+        h.frames(6);
+        pick_from(&mut h, "drawing:placement:saved_view", "0");
+        let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+        let at = [paper.left() + paper.width() * 0.35, paper.center().y];
+        h.step(&json!({"move": at})).unwrap();
+        h.step(&json!({"click": at})).unwrap();
+        h.frames(4);
+        h.step(&json!({"key": "Escape"})).unwrap();
+        h.frames(2);
+        let view = h.app.session.drawing("test").unwrap().views[0].id;
+        let looks = |h: &Harness| match saved_view(h, view).kind {
+            ViewKind::Base { view, .. } => view,
+            _ => panic!("a base view"),
+        };
+        assert_eq!(looks(&h), ways[0], "placed as the saved view looks");
+        let steps = h.app.session.undo.len();
+        edit_view(&mut h, view);
+        pick_from(&mut h, "drawing:edit:saved_view", "1");
+        press(&mut h, "OK");
+        assert_eq!(looks(&h), ways[1]);
+        assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
     }
 
     fn native_break_fixture(width: u32, height: u32) -> (Harness, u64, u64) {

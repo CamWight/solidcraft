@@ -993,6 +993,14 @@ pub fn not_drawable_flat(view: &ResolvedView) -> Option<&'static str> {
     }
 }
 
+/// The numbers of the bends of sheet metal body `body`'s flat, each once, smallest first: what a flat pattern
+/// view can be lined up by. None while the body has no flat.
+pub fn flat_bends(s: &Session, body: &str) -> Vec<usize> {
+    let flat = crate::cmd::flat_sheet(s, Some(body), "drawing.view.edit");
+    let bends: BTreeSet<usize> = flat.map(|flat| flat.bend_infos().iter().map(|bend| bend.index).collect()).unwrap_or_default();
+    bends.into_iter().collect()
+}
+
 /// Why nothing on saved view `view` can point at the model, if nothing can (#13030): a flat pattern
 /// view draws its body's flat, whose edges aren't the model's, so no dimension, balloon or note
 /// leader has a place on it. A note on it that points at nothing is drawn.

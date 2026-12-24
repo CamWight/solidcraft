@@ -724,6 +724,12 @@ pub fn tr_engine_error(error: &str) -> String {
         ("only a section view has a cutting line to line up", "diagnostic.cutting_line_none_to_line_up"),
         ("only a full section's straight cutting line can be lined up so far", "diagnostic.cutting_line_only_full_lines_up"),
         ("`linear` is a radial diameter's", "diagnostic.drawing_dimension_linear_is_radial"),
+        ("not supported yet: a section view with overlays", "diagnostic.drawing_view_section_overlays"),
+        ("not supported yet: an exploded view with overlays", "diagnostic.drawing_view_exploded_overlays"),
+        ("not supported yet: a shaded view with overlays", "diagnostic.drawing_view_shaded_overlays"),
+        ("not supported yet: a shaded view of an exploded view", "diagnostic.drawing_view_shaded_exploded"),
+        ("not supported yet: a shaded view in a position of its own", "diagnostic.drawing_view_shaded_position"),
+        ("not supported yet: a shaded view of a configuration of its own", "diagnostic.drawing_view_shaded_configuration"),
     ] {
         if text == english {
             return tr_by_id(id).to_string();
