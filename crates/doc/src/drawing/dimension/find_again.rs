@@ -566,14 +566,14 @@ impl Finder<'_> {
                 let edges = match (read, local.as_slice()) {
                     (Read::Round, _) | (Read::Arc, [_]) => self.edges_round(i, b, &local),
                     // An arc's centre isn't on it.
-                    (Read::Arc, _) => self.edges_through(i, b, local.get(1..).unwrap_or_default()),
-                    (Read::Tip(_) | Read::Leader | Read::Line, _) => self.edges_through(i, b, &local),
+                    (Read::Arc, _) => self.edges_through(b, local.get(1..).unwrap_or_default()),
+                    (Read::Tip(_) | Read::Leader | Read::Line, _) => self.edges_through(b, &local),
                 };
                 let like = |(e, name)| Like { thing: Thing::Edge(edge(name), *read), edge: whole(e).filter(|_| *read == Read::Round) };
                 self.names(i, &edges).into_iter().map(like).collect()
             }
             Thing::Point(ModelPoint::Body(point)) if point.centre || point.extreme.is_some() || point.end_of_first == Some(EdgeEnd::Midpoint) => {
-                let edges = if point.centre { self.edges_round(i, b, &local) } else { self.edges_through(i, b, &local) };
+                let edges = if point.centre { self.edges_round(i, b, &local) } else { self.edges_through(b, &local) };
                 let named =
                     |name| BodyPoint { body: b.name.clone(), origin_feature: b.feature, edges: vec![name], path: path.clone(), ..point.clone() };
                 let like = |(e, name)| Like { thing: Thing::Point(ModelPoint::Body(named(name))), edge: whole(e) };
@@ -581,7 +581,7 @@ impl Finder<'_> {
             }
             Thing::Point(ModelPoint::Body(_)) => local.first().and_then(|p| self.corner(i, b, *p, &path, at)).map(alone).into_iter().collect(),
             Thing::Point(ModelPoint::Crossing(_)) => {
-                let edges = self.edges_through(i, b, &local);
+                let edges = self.edges_through(b, &local);
                 let near = at.points.first().copied();
                 let crossing = |name| near.map(|near| Thing::Point(ModelPoint::crossing(edge(name), near)));
                 self.names(i, &edges).into_iter().filter_map(|(_, name)| crossing(name)).map(alone).collect()
@@ -596,16 +596,14 @@ impl Finder<'_> {
         }
     }
 
-    /// The edges of body `b`, the `i`th, that run through each of `points`, in its own frame, as near as its
-    /// lines are drawn.
-    fn edges_through(&mut self, i: usize, b: &ModelBody, points: &[Vec3]) -> Vec<usize> {
+    /// The edges of body `b` that run through each of `points`, in its own frame, as near as its lines are drawn.
+    fn edges_through(&self, b: &ModelBody, points: &[Vec3]) -> Vec<usize> {
         if points.is_empty() || !points.iter().all(|p| self.may_hold(b, *p)) {
             return Vec::new();
         }
         let slack = self.step + b.display_tol();
-        let Ok(names) = self.lookup.names(i) else { return Vec::new() };
         let on = |line: &[Vec3], p: &Vec3| line.array_windows().any(|&[a, b]| p.dist_to_segment(a, b) <= slack);
-        names.mesh.edges.iter().enumerate().filter(|(_, line)| points.iter().all(|p| on(line, p))).map(|(e, _)| e).collect()
+        b.mesh().edges.iter().enumerate().filter(|(_, line)| points.iter().all(|p| on(line, p))).map(|(e, _)| e).collect()
     }
 
     /// Whether something of body `b` may be at `p`, in its own frame.
@@ -620,12 +618,11 @@ impl Finder<'_> {
         let circles = match self.circles.get(&i) {
             Some(known) => Arc::clone(known),
             None => {
-                let Ok(names) = self.lookup.names(i) else { return Vec::new() };
                 let centre = |(e, line): (usize, &Vec<Vec3>)| {
                     let exact = edge_circle(&b.body, e).map(|circle| circle.center);
                     exact.or_else(|| as_circle(line).map(|(centre, ..)| centre)).map(|centre| (e, centre))
                 };
-                let circles = Arc::new(names.mesh.edges.iter().enumerate().filter_map(centre).collect::<Vec<_>>());
+                let circles = Arc::new(b.mesh().edges.iter().enumerate().filter_map(centre).collect::<Vec<_>>());
                 self.circles.insert(i, Arc::clone(&circles));
                 circles
             }
