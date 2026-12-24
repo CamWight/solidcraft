@@ -1500,11 +1500,6 @@ pub(crate) fn serialize_inline<S: serde::Serializer>(drawings: &[Arc<Drawing>], 
         } else if cell_content::any(drawing) {
             // Beside the sheets here too, where a release from before styled cells leaves them be.
             seq.serialize_element(&drawing.saved_record().map_err(S::Error::custom)?)?;
-        } else if cell_content::any(drawing) {
-            // Beside the sheets here too, where a release from before styled cells leaves them be.
-            let mut value = drawing.with_words_aside().map_err(S::Error::custom)?;
-            cell_content::set_aside(&mut value);
-            seq.serialize_element(&value)?;
         } else {
             let (plain, asides) = words::set_aside(drawing);
             if asides.is_empty() {

@@ -153,13 +153,6 @@ pub fn shown_with(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize, mut 
                     // No drawing saved before the messages has one, so it breaks by its script from the start.
                     each(CellText { name, text, styled: None, breaks: LineBreaks::ByScript, replaced: Some(value) }, &shows, values);
                 }
-                Some(Typed::BuiltIn(id)) => {
-                    // A built-in template's note writes its tolerances as the dimensions beside it do.
-                    let text = d.decimal_marker().written_in(crate::paper_words::word(&d.language, id)).into_owned();
-                    let shows = Content(vec![Part::Text(text.clone())]);
-                    // No drawing saved before the messages has one, so it breaks by its script from the start.
-                    each(CellText { name, text, styled: None, breaks: LineBreaks::ByScript, replaced: Some(value) }, &shows, values);
-                }
                 Some(Typed::Content(typed)) => {
                     let said = typed.said(typed.reads().iter().map(|content| values.text(content)).collect());
                     let text = said.text();
