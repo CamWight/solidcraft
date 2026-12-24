@@ -3,7 +3,7 @@
 //! says what is lost; it is drawn where it was last seen, in a group of
 //! [`ObjectKind::Lost`](solidcraft_geom::paper::ObjectKind), whose colour and place under everything true
 //! every writer knows. Its lines are dashed and end in no arrowhead, a [`cross`] stands at each end that is lost,
-//! the drawing's own [`word`] for lost is on a line under its text, and a dimension's number, which is
+//! the drawing's own word for lost ([`Text::lost`]) is on a line under its text, and a dimension's number, which is
 //! no longer true, has a [`strike`] through it.
 //!
 //! What stays on the sheet when it loses its reference, a note, a balloon, a frame, a datum feature, a
@@ -27,7 +27,7 @@ use solidcraft_geom::Aabb2;
 use solidcraft_geom::drawing_view::ViewFrame;
 use solidcraft_geom::paper::line::{LineGroup, LineKind};
 use solidcraft_geom::paper::{Dashes, Group, Item, ObjectKind};
-use solidcraft_sketch::{PaperFonts, TextStyle};
+use solidcraft_sketch::PaperFonts;
 
 use crate::drawing_dimension_paper::{GAP_MM, OnPaper, Text, placed, text_box};
 
@@ -61,14 +61,7 @@ pub(crate) fn strike(centre: Vec2, dir: Vec2, half: Vec2, level: bool, cap_mm: f
     Item::Stroke { path: vec![Seg2::Line { a: low - past, b: high + past }], closed: false, width_mm: STRIKE_WIDTH * cap_mm, pattern: None }
 }
 
-/// The word for what has lost its reference, in the drawing's own language and `lettering`, for the line
-/// under a text of its height ([`Text::struck`]): set there by the font's own line spacing. It is never
-/// part of what a text saves.
-pub(crate) fn word(lettering: &PaperFonts, cap_mm: f64) -> Text {
-    Text::set(Some(&said(lettering)), cap_mm, lettering, &TextStyle::default())
-}
-
-/// What [`word`] sets: an empty first line, and the word under it.
+/// What [`Text::lost`] sets: an empty first line, and the word under it.
 pub(crate) fn said(lettering: &PaperFonts) -> String {
     format!("\n{}", solidcraft_ui_text::shared_text(lettering.language(), "drawing.lost").unwrap_or_default())
 }
@@ -99,7 +92,7 @@ impl Lost<'_> {
         }
         let mut items: Vec<Item> = lines.iter().filter_map(|line| dashed(line, group)).collect();
         items.extend(crosses.into_iter().flat_map(|at| cross(at, group)));
-        let word = word(lettering, cap_mm);
+        let word = Text::lost(lettering, cap_mm);
         if !word.runs.is_empty() {
             let around: Vec<&Vec<Vec2>> = lines.iter().chain(on.layout.lines.iter().map(|(_, line)| line)).filter(|line| line.len() > 1).collect();
             let (centre, stands) = word_place(block, &word, cap_mm, &around);

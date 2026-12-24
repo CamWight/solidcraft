@@ -323,6 +323,13 @@ pub(crate) struct Struck {
 }
 
 impl Text {
+    /// The word for what has lost its reference, in the drawing's own language and `lettering`, for the
+    /// line under a text of its height ([`Text::struck`]): set there by the font's own line spacing. It
+    /// is never part of what a text saves.
+    pub(crate) fn lost(lettering: &PaperFonts, cap_mm: f64) -> Text {
+        Text::set(Some(&drawing_lost::said(lettering)), cap_mm, lettering, &TextStyle::default())
+    }
+
     /// `text` in the drawing's `lettering`, its capitals `cap_mm` high, its lines standing by
     /// `style`'s alignment in a box that starts at 0 along the baseline.
     pub(crate) fn set(text: Option<&str>, cap_mm: f64, lettering: &PaperFonts, style: &TextStyle) -> Text {
@@ -365,7 +372,7 @@ impl Text {
     }
 
     /// This text, its capitals `cap_mm` high, as a lost dimension's number to strike out, with `word`
-    /// ([`crate::drawing_lost::word`]) on the line below it when given, each centred over the other: one
+    /// ([`Text::lost`]) on the line below it when given, each centred over the other: one
     /// text, so it is placed, broken round and clicked as a text of two lines is.
     pub(crate) fn struck(self, word: Option<&Text>, cap_mm: f64) -> Text {
         let first = self.runs.first().map(|run| run.origin.y);
@@ -520,7 +527,7 @@ impl Drawn {
         self.pending |= text.pending;
     }
 
-    /// `word` ([`drawing_lost::word`]) on its own, its line centred on `centre` and running along `dir`.
+    /// `word` ([`Text::lost`]) on its own, its line centred on `centre` and running along `dir`.
     fn word(&mut self, word: &Text, centre: Vec2, dir: Vec2) {
         let (centre, dir) = (self.turn.on(centre), self.turn.reading(dir));
         let half_line = self.text_mm * 0.5;
@@ -603,7 +610,7 @@ pub fn paper_group(
     let text_height_mm = size.height_mm;
     let set = |says: Says<'_>| set_says(says, dimension, lettering, text_height_mm);
     let text = || set_dimension_text(resolved, dimension, lettering, text_height_mm);
-    let word = resolved.status.is_lost().then(|| drawing_lost::word(lettering, text_height_mm));
+    let word = resolved.status.is_lost().then(|| Text::lost(lettering, text_height_mm));
     laid_out(dimension, resolved, frame, rotation, breaks, group, ends, text_direction, shape, size, &set, &text, word.as_ref())
 }
 

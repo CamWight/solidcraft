@@ -832,7 +832,7 @@ mod tests {
                 assert_eq!((&a.visibility, &a.tangent, &a.joins), (&b.visibility, &b.tangent, &b.joins));
             }
         }
-        kept.trim(0);
+        kept.trim(0, &mut LetGo::default());
         assert_eq!(kept.bytes(), 0);
         assert!(!previous.unwrap().triangles.is_empty());
     }

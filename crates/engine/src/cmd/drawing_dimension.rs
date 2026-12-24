@@ -1735,7 +1735,7 @@ struct Ready {
     cmd: &'static str,
     dimension: Dimension,
     read: Resolved,
-    /// The word a lost one says ([`crate::drawing_lost::word`]).
+    /// The word a lost one says ([`Text::lost`]).
     word: Option<Text>,
     on: crate::drawing_view::ViewOnSheet,
     /// Its view's lines, as its layout reads them ([`crate::drawing_dimension_paper::reads_view_lines`]):
@@ -1768,7 +1768,7 @@ impl Ready {
         Ok(Ready {
             cmd,
             dimension: dimension.clone(),
-            word: read.status.is_lost().then(|| crate::drawing_lost::word(&lettering, size.height_mm)),
+            word: read.status.is_lost().then(|| Text::lost(&lettering, size.height_mm)),
             read,
             on,
             // Its view's lines, read for the kinds the sheet lays out from them, as `alone_on_sheet` reads them.
