@@ -154,8 +154,8 @@ fn take<S: GripSet>(app: &SolveApp, set: S, at: OnScreen, screen: Pos2, press: V
 
 /// The drag a press at the press origin starts, and the record it selects first, if any: a grip of
 /// the record selected alone, else the line of a section not selected, which takes the section and
-/// moves its whole line (as a detail's outline takes its detail). `placed_under`: something placed on
-/// the sheet that drags by itself is under the press.
+/// moves its whole line (as a detail's outline takes its detail), or the letter pressed alone.
+/// `placed_under`: something placed on the sheet that drags by itself is under the press.
 fn taken(app: &SolveApp, response: &egui::Response, at: OnScreen, sheet: Sheet, placed_under: bool) -> Option<(Option<u64>, Live)> {
     let screen = response.ctx.input(|input| input.pointer.press_origin())?;
     if crate::shell::covered(app, screen) {
@@ -182,7 +182,9 @@ fn taken(app: &SolveApp, response: &egui::Response, at: OnScreen, sheet: Sheet, 
     if drawing_scene::hit(sheet.objects, press, band).is_some_and(|hit| view_tools::placed(hit.kind) && view_tools::is_selected(app, hit.object)) {
         return None;
     }
-    Some((Some(cut.object()), Live::Cut(drag(app, cut, cut_line::Grip::Whole, press))))
+    // It shows no handles yet: a letter moves alone, and the line or an arrow moves the whole line.
+    let grip = cut.off_handle(at, screen).unwrap_or(cut_line::Grip::Whole);
+    Some((Some(cut.object()), Live::Cut(drag(app, cut, grip, press))))
 }
 
 /// Whether a primary drag now starts as a grip's.

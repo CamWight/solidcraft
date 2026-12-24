@@ -59,7 +59,7 @@ pub(crate) fn text_height_mm(drawing: &Drawing, dimension: &Dimension) -> f64 {
 /// in unless it chooses another style ([`terminator`]).
 pub(crate) const ARROW: Terminator = Terminator::Arrow { shape: ArrowShape::Filled, length_mm: SIZES.arrow, angle: PI / 9.0 };
 /// [`ARROW`]'s length from tip to base, in paper millimetres.
-pub(crate) const ARROW_LEN_MM: f64 = SIZES.arrow;
+pub const ARROW_LEN_MM: f64 = SIZES.arrow;
 
 /// What a dimension line or a leader `line_mm` wide ends in for `style`: an arrowhead of
 /// [`ARROW`]'s size, an oblique stroke as long, or a dot or an open circle [`DOT_PER_LINE_WIDTH`]

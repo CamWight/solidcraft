@@ -566,6 +566,24 @@ fn a_lost_note_is_listed() {
     assert_eq!(of_kind(&checked(&mut s, json!({})), "lost"), [named("note", &note)]);
 }
 
+/// A letter of a cutting line dragged off the paper is listed as its section's (#36886), and an export
+/// says so too; back on the paper it isn't.
+#[test]
+fn a_cutting_lines_letter_off_the_paper_is_listed_as_its_section() {
+    let (mut s, _) = plate();
+    let (_, view) = drawn(&mut s);
+    let line = json!({"kind": "full", "points": [[50, -10], [50, 30]], "arrows": "right"});
+    let section =
+        run(&mut s, "drawing.view.section", json!({"parent": ids::encode(view), "line": line, "place": {"at": [330, 200]}}))["view"].clone();
+    for (letters, listed) in [(json!([[0, 0], [0, 900]]), true), (json!([[0, 0], [0, 1]]), false)] {
+        run(&mut s, "drawing.view.edit", json!({"view": section, "set": {"label": {"line_letters": letters}}}));
+        let reply = checked(&mut s, json!({}));
+        let said = reply["findings"].as_array().unwrap().iter().filter(|f| f["why"] == "a letter of its cutting line lies off the paper").count();
+        assert_eq!(said, usize::from(listed), "{letters}: {reply}");
+        assert_eq!(of_kind(&reply, "outside_sheet").contains(&named("view", &section)), listed, "{letters}: {reply}");
+    }
+}
+
 /// A finish mark: a line, and two texts that prompt for the roughness, one of them also reading the
 /// sheet's number.
 fn finish_mark(s: &mut Session) -> Value {

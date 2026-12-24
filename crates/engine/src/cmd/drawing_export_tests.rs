@@ -2431,6 +2431,35 @@ fn an_older_section_with_its_letter_hidden_exports_as_it_did_until_its_line_is_s
     assert!(why.contains("a section view's"), "{why}");
 }
 
+/// A cutting line's moved letters and longer arrows are exported as the sheet draws them, SVG, DXF and
+/// PDF page alike, from a saved and opened drawing too (#36886); a reset exports as before.
+#[test]
+fn a_cutting_lines_moved_letters_and_longer_arrows_are_exported() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let open = s.open_drawing.unwrap();
+    let line = json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"});
+    let section =
+        run(&mut s, "drawing.view.section", json!({"parent": ids::encode(front), "line": line, "place": {"at": [300.0, 60.0]}}))["view"].clone();
+    let drawn = |s: &mut Session| {
+        let mut text = |format: &str| run(s, CMD, json!({"sheet": ids::encode(sheet), "format": format}))[format].as_str().unwrap().to_owned();
+        let (svg, dxf) = (text("svg"), text("dxf"));
+        (svg, dxf, pdf_pages(&exported(s, json!({"sheet": ids::encode(sheet), "format": "pdf", "stamp": false}))))
+    };
+    let before = drawn(&mut s);
+    for (set, reset) in [
+        (json!({"line_letters": [[4.0, -2.5], [0.0, 1.0]]}), json!({"line_letters": null})),
+        (json!({"arrow_length_mm": 12.5}), json!({"arrow_length_mm": null})),
+    ] {
+        let label = |s: &mut Session, set: &Value| run(s, "drawing.view.edit", json!({"view": section, "set": {"label": set}}));
+        label(&mut s, &set);
+        let changed = drawn(&mut s);
+        assert!(changed.0 != before.0 && changed.1 != before.1 && changed.2 != before.2, "{set}: in every format");
+        assert_eq!(drawn(&mut reopened(&mut s, open, "look.sc")), changed, "{set}: saved and opened again");
+        label(&mut s, &reset);
+        assert_eq!(drawn(&mut s), before, "{reset}");
+    }
+}
+
 /// A sheet's DXF: its views' visible edges on VISIBLE at the wide line's weight (0.5 mm, 50), its
 /// hidden edges on HIDDEN with the HIDDEN linetype at the narrow line's (0.25 mm, 25), the title
 /// block's lines and text on their layers, the borders too. In the reply as text, or written to a
