@@ -920,7 +920,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     if set.line_sketch == Some(true) {
         return Err(bad(EDIT, "`line_sketch` is only false, which takes the sketch away: `drawing.sketch.create` with `cutting_line` opens it"));
     }
-    if set.line_sketch.is_some() || set.line.is_some() {
+    if set.line_sketch.is_some() || set.line.is_some() || set.line_align.is_some() {
         let sketch = s.drawing(EDIT)?.cut_sketch(id).map(|record| record.id);
         if sketch.is_some() && s.active_sheet_sketch.as_ref().map(|entry| entry.sketch) == sketch {
             return Err(bad(EDIT, "finish or cancel the sketch of its cutting line first"));
