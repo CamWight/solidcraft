@@ -45,6 +45,7 @@ use crate::{SolveApp, ui_kit};
 
 mod layout;
 mod logo;
+mod source;
 
 pub(crate) use layout::KeptLocks;
 
@@ -178,6 +179,17 @@ pub(crate) struct Draft {
     info: Vec<Info>,
     /// Drawing properties to set for the whole drawing: each one's key and its value.
     whole: Vec<(&'static str, String)>,
+    /// What the sheet documents, and the name OK gives it: typed over the cell that shows it.
+    shows: Option<source::Shows>,
+    rename: Option<String>,
+    /// The line about the picked cell's linked value, once it was asked for.
+    saying: Option<source::Place>,
+    /// The text box takes the selection `styled` has.
+    select: bool,
+    /// Where to go once this frame's window is drawn.
+    going: Option<source::Place>,
+    /// It sent someone to the model, and waits as it is for the drawing to be in front again.
+    away: bool,
     picture: Option<Picture>,
     /// The contents the picture was last asked for: nothing while it is to be drawn again whatever they are
     /// (a logo chosen or removed, a text waiting for its font).
@@ -275,18 +287,21 @@ fn named(cell: &Cell, content: &RichContent) -> CellText {
 
 /// `cell` as the sheet prints it once it is saved, each linked value as `info` reads it now: what its fit is
 /// measured on, where the picture shows the links' names.
-fn printed(cell: &Cell, info: &[Info]) -> CellText {
-    if !cell.edited() {
+fn printed(cell: &Cell, info: &[Info], changed: &dyn Fn(Source, &str) -> Option<String>) -> CellText {
+    // A value changed at its source here prints as it will be.
+    let touched = cell.content().has_field(|source, key| changed(source, key).is_some());
+    if !cell.edited() && !touched {
         return cell.shown.clone();
     }
     let name = cell.name.clone();
-    if !cell.overridden() {
+    if !cell.overridden() && !touched {
         // The block's own content again: the value the text typed over it hid.
         let text = cell.shown.replaced.clone().unwrap_or_else(|| cell.shown.text.clone());
         return CellText { name, text, styled: None, breaks: LineBreaks::AtSpaces, replaced: None };
     }
     let says = |part: &Part| match part {
         Part::Text(text) => text.clone(),
+        Part::Field { source, key, .. } if changed(*source, key).is_some() => changed(*source, key).unwrap_or_default(),
         Part::Field { source: Source::Component, key, .. } if key == "mass" && cell.mass.is_some() => cell.mass.clone().unwrap_or_default(),
         Part::Field { source, key, .. } => {
             info.iter().find(|info| info.source == *source && info.key == *key).map(|info| info.value.clone()).unwrap_or_default()
@@ -446,6 +461,12 @@ impl Draft {
             focus: true,
             info,
             whole: Vec::new(),
+            shows: source::Shows::read(&app.session.doc, &drawing, sheet),
+            rename: None,
+            saying: None,
+            select: false,
+            going: None,
+            away: false,
             picture: None,
             asked: None,
             pixels: logo::Pixels::default(),
@@ -481,6 +502,7 @@ impl Draft {
         fresh.pick(picked.as_deref());
         (fresh.window, fresh.error, fresh.whole, fresh.focus) = (self.window, self.error, self.whole, self.focus);
         (fresh.pixels, fresh.choosing, fresh.arranging) = (self.pixels, self.choosing, self.arranging);
+        (fresh.rename, fresh.saying, fresh.away) = (self.rename, self.saying, self.away);
         fresh.kept = waiting;
         fresh.sort(app);
         Some(fresh)
@@ -552,7 +574,7 @@ impl Draft {
     /// Whether it holds edits OK would save, on a sheet and a block `session`'s design still has.
     fn holds(&self, session: &Session) -> bool {
         let drawing = session.doc.drawing(self.drawing).filter(|_| self.document == session.uid);
-        drawing.is_some_and(|drawing| self.has_block(drawing) && !self.steps(drawing).is_empty())
+        drawing.is_some_and(|drawing| self.has_block(drawing) && (self.away || self.rename.is_some() || !self.steps(drawing).is_empty()))
     }
 
     fn has_block(&self, drawing: &Drawing) -> bool {
@@ -608,7 +630,7 @@ impl Draft {
         let prints: Vec<CellText> = texts()
             .map(|(cell, _)| {
                 let shown = there_in.iter().flatten().find(|shown| shown.name == cell.name).filter(|_| !cell.edited());
-                shown.cloned().unwrap_or_else(|| printed(cell, &self.info))
+                shown.cloned().unwrap_or_else(|| printed(cell, &self.info, &|source, key| self.changed_to(source, key).map(str::to_owned)))
             })
             .collect();
         // The Layout tab shows what prints: a linked value's name is longer than its value.
@@ -843,7 +865,8 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     draft.pixels.tick(ctx);
     let can_choose = logo::can_choose(app);
     let fits = draft.layout_fits(&drawing);
-    let changed = fits && !draft.steps(&drawing).is_empty();
+    let changed = fits && (draft.rename.is_some() || !draft.steps(&drawing).is_empty());
+    draft.away = false;
     let mut arranging = draft.arranging;
     let (closed, action) =
         ui_kit::Window::new(egui::Id::unique(("sc_drawing_title_block", draft.sheet)), "drawing_edit_table", tr!("ui.drawing_title_block.title"))
@@ -862,7 +885,8 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         draft.turn(app, arranging);
     }
     if matches!(action, ui_kit::Action::Ok | ui_kit::Action::Apply) {
-        match app.run_as_one(&draft.steps(&drawing)) {
+        let steps = draft.steps(&drawing);
+        match app.run_as_one(&steps).and_then(|()| draft.send_rename(app)) {
             Ok(()) if action == ui_kit::Action::Ok => return,
             // Apply keeps the window, its cells read again from the drawing as it now is.
             Ok(()) => {
@@ -879,7 +903,11 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         }
     }
     let choosing = std::mem::take(&mut draft.choosing);
+    let going = draft.going.take();
     app.drawing_workspace.title_block = Some(draft);
+    if let Some(place) = going {
+        source::go(app, place);
+    }
     if choosing {
         logo::choose(app);
     }
@@ -1069,6 +1097,7 @@ fn text(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) -> Option<logo::
             }
         });
     });
+    let mut go = false;
     let field = note_format::text_box(ui, id, &mut cell.styled);
     crate::scenario::publish_target("drawing:title_block:text", field.rect);
     if std::mem::take(&mut draft.focus) {
@@ -1082,6 +1111,13 @@ fn text(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) -> Option<logo::
     if !cell.edited() && cell.content().has_field(|_, _| true) && !cell.shown.text.is_empty() {
         ui_kit::text(ui, &tr!("ui.drawing_title_block.shows", value = &cell.shown.text), ui_kit::Text::Note("drawing_title_block_shows"));
     }
+    let linked = source::first_place(&cell.content()).is_some();
+    if linked {
+        // A double-click does it too; the button says that it can be done, and Tab reaches it.
+        let edit = ui_kit::button(ui, tr!("ui.drawing_title_source.edit"), ui_kit::Button::Small);
+        crate::scenario::publish_target("drawing:title_block:edit_source", edit.rect);
+        go |= edit.clicked() || field.double_clicked();
+    }
     // Text typed over the cell again is the last choice: the whole drawing doesn't get the one before it.
     if !over
         && cell.overridden()
@@ -1090,6 +1126,19 @@ fn text(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) -> Option<logo::
         draft.whole.retain(|(set, _)| *set != key);
     }
     whole_drawing(ui, cell, &mut draft.whole);
+    if only_here(ui, cell, draft.shows.as_ref(), &mut draft.rename) {
+        draft.asked = None;
+    }
+    if go {
+        draft.go_to_source();
+    }
+    draft.source_lines(ui);
+    if std::mem::take(&mut draft.select)
+        && let Some(cell) = draft.cells.get(draft.picked)
+    {
+        put_caret(ui, id, &cell.styled);
+    }
+    let Some(cell) = draft.cells.get(draft.picked) else { return ask };
     let notes = || draft.picture.iter().flat_map(|picture| &picture.notes).filter(|(name, _)| *name == cell.name);
     // Too long for its cell says all that "smaller to fit" does.
     let long = notes().any(|(_, note)| *note == Note::Fit(Warning::TooLong));
@@ -1107,6 +1156,30 @@ fn text(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) -> Option<logo::
         ui_kit::text(ui, &says, ui_kit::Text::Note("drawing_title_block_fit"));
     }
     ask
+}
+
+/// Under a cell whose own value is linked elsewhere than in the drawing's properties, once text is typed over it: a
+/// line that says only this cell changes; and for the name of what the sheet documents, a button that gives it that
+/// name too, the cell showing the linked one again. Whether the button was pressed.
+fn only_here(ui: &mut egui::Ui, cell: &mut Cell, shows: Option<&source::Shows>, rename: &mut Option<String>) -> bool {
+    let place = source::first_place(&cell.own).filter(|_| cell.property.is_none() && cell.edited() && cell.overridden());
+    let (Some(place), Some(text)) = (place, cell.plain()) else { return false };
+    let mut renamed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui_kit::text(ui, tr!("ui.drawing_title_source.only_this"), ui_kit::Text::Note("drawing_title_block_only_here"));
+        let name = text.trim();
+        let is_name = place == source::Place::Properties(crate::design_properties::NAME) && (1..=128).contains(&name.chars().count());
+        let Some(shows) = shows.filter(|shows| is_name && shows.file.is_none()) else { return };
+        let label = if shows.component == 0 { tr!("ui.drawing_title_source.rename_design") } else { tr!("ui.drawing_title_source.rename_component") };
+        let button = ui_kit::button(ui, label, ui_kit::Button::Small);
+        crate::scenario::publish_target("drawing:title_block:rename", button.rect);
+        if button.clicked() {
+            *rename = (name != shows.name).then(|| name.to_owned());
+            cell.give_back();
+            renamed = true;
+        }
+    });
+    renamed
 }
 
 /// Under a cell that shows a property of the whole drawing, once text is typed over it: a line naming the
@@ -1184,6 +1257,9 @@ fn picture(ui: &mut egui::Ui, draft: &mut Draft) {
         if response.clicked() {
             draft.picked = index;
             draft.focus = true;
+        }
+        if response.double_clicked() {
+            draft.go_to_source();
         }
     }
 }

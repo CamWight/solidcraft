@@ -557,8 +557,13 @@ pub fn date_field(
 /// Plain single-line field that also accepts horizontal wheel and trackpad input.
 /// Returns (Enter, changed). Tokens: `same as field`.
 pub fn scrollable_text_field(ui: &mut Ui, value: &mut String, hint: &str) -> (bool, bool) {
-    let (enter, changed, _) = editor_with(ui, value, hint, false, 0.0, |ui, edit| scroll_text_edit(ui, row_height(), false, edit.clip_text(false)));
+    let (enter, changed, _) = scrollable_text_field_response(ui, value, hint);
     (enter, changed)
+}
+
+/// [`scrollable_text_field`] with its response too, for a window that opens with the keyboard in it.
+pub fn scrollable_text_field_response(ui: &mut Ui, value: &mut String, hint: &str) -> (bool, bool, Response) {
+    editor_with(ui, value, hint, false, 0.0, |ui, edit| scroll_text_edit(ui, row_height(), false, edit.clip_text(false)))
 }
 
 /// Plain field reserving trailing space for an in-field value such as a counter.
