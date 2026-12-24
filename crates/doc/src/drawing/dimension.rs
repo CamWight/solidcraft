@@ -91,6 +91,7 @@ use cad_geom::circle_points;
 use cad_geom::det::DetMath;
 use cad_geom::line_pair::{NoFoot, foot, parallel_foot};
 use cad_geom::loop_lines::same_way;
+use cad_geom::rim::half_diameters;
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -3818,9 +3819,7 @@ impl<'a> Lookup<'a> {
     pub(super) fn rim(&mut self, edge: &ModelEdge) -> Option<[Vec3; 3]> {
         let found = self.edges(edge).ok().filter(|found| found.whole)?;
         let circle = self.exact_circle(&found).filter(|circle| circle.angle >= TAU - 1e-9)?;
-        let axis = Vec3::from(circle.axis);
-        let u = axis.any_perp() * circle.radius;
-        let v = axis.cross(u);
+        let [u, v] = half_diameters(Vec3::from(circle.axis), circle.radius);
         Some([apply_point(&found.frame, circle.center), apply_vector(&found.frame, u), apply_vector(&found.frame, v)])
     }
 

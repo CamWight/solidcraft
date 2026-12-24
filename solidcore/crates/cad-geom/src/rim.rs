@@ -2,9 +2,9 @@
 //! (#36468): seen through a view it is an ellipse, held as its centre and two half-diameters that
 //! are square to each other on the circle, wherever they point on paper.
 
-use cad_values::Vec2;
+use cad_values::{Vec2, Vec3};
 
-use crate::vec_geom::Vec2Geom;
+use crate::vec_geom::{Vec2Geom, Vec3Geom};
 
 /// How flat an ellipse may be, as its area over its longer half-diameter squared, before it is a
 /// circle seen edge on: a line with no rim to stop on.
@@ -36,9 +36,33 @@ pub fn leader_to_rim(centre: Vec2, [u, v]: [Vec2; 2], from: Vec2) -> Option<Vec2
     at.is_finite().then_some(at)
 }
 
+/// Two half-diameters of the circle of `radius` round the unit `axis`, square to each other: seen
+/// through a view they are the pair [`leader_to_rim`] takes.
+#[must_use]
+pub fn half_diameters(axis: Vec3, radius: f64) -> [Vec3; 2] {
+    let u = axis.any_perp() * radius;
+    [u, axis.cross(u)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_diameters_are_square_and_on_the_circle() {
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::new(0.6, 0.0, -0.8)] {
+            let [u, v] = half_diameters(axis, 2.5);
+            assert!(
+                (u.len() - 2.5).abs() < 1e-12 && (v.len() - 2.5).abs() < 1e-12,
+                "{axis:?}"
+            );
+            assert!(u.dot(v).abs() < 1e-12, "{axis:?}");
+            assert!(
+                u.dot(axis).abs() < 1e-12 && v.dot(axis).abs() < 1e-12,
+                "{axis:?}"
+            );
+        }
+    }
 
     fn close(a: Vec2, b: Vec2, tolerance: f64) -> bool {
         a.dist(b) <= tolerance

@@ -243,7 +243,7 @@ fn body(ui: &mut egui::Ui, form: &ApplyTemplate, drawing: &Drawing, revision: u6
             ("ui.drawing_template.import", "drawing:template:import", &mut asked.import),
         ] {
             let button =
-                ui_kit::button(ui, tr(id), ui_kit::Button::Enabled(picker)).backing_on_disabled_hover_text(tr("ui.drawing_first.unavailable"));
+                ui_kit::button(ui, tr(id), ui_kit::Button::Enabled(picker)).backing_on_disabled_hover_text(tr!("ui.drawing_first.unavailable"));
             crate::scenario::publish_target(handle, button.rect);
             *clicked = button.clicked();
         }
