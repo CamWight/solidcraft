@@ -435,18 +435,16 @@ fn hovered_in(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f
         .drawing_workspace
         .edge_hover
         .take()
-        // A miss is not kept: the view under the pointer may be drawn since, and picking again
-        // draws nothing ([`drawing_scene::line_shown_at`]). On a last cut it is: every view there is
-        // drawn, and is looked in until it is drawn again. A line is kept only while the sheet is as
-        // drawn when it was picked.
+        // Both are kept only while the sheet is as drawn then: a line while the pointer stays near, a
+        // miss while it rests, since a line may be a pixel away. On a last cut a miss is kept near too:
+        // every view there is drawn, and is looked in until it is drawn again.
         .filter(|h| {
             h.sheet == sheet
                 && h.revision == revision
                 && h.drawn == drawn
                 && h.from == from
                 && h.prefer_hidden == prefer_hidden
-                && (h.hit.is_some() || from == Among::LastCut)
-                && h.at.dist(point) * at_scale(at) <= RELAYOUT_PX
+                && if h.hit.is_some() || from == Among::LastCut { h.at.dist(point) * at_scale(at) <= RELAYOUT_PX } else { h.at == point }
         });
     let looked_up = |app: &mut SolveApp| match from {
         Among::Lines => pick(app, sheet, point, band, false),

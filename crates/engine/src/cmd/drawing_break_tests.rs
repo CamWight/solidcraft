@@ -200,6 +200,31 @@ fn centre_marks_and_breaks_are_refused_in_both_editing_orders() {
     refused(&mut s, "drawing.view.break", &bands);
 }
 
+/// A view takes a sketch or breaks, not both, whichever comes first (`Drawing::validate`): a sketch isn't
+/// moved with the parts a break brings together. A refusal changes nothing.
+#[test]
+fn a_view_takes_a_sketch_or_breaks_but_not_both() {
+    let mut s = crate::Session::default();
+    s.execute("solid.box", &json!({"length":200,"width":20,"height":10})).unwrap();
+    s.execute("drawing.create", &json!({})).unwrap();
+    let view = s.execute("drawing.view.base", &json!({"sheet":"Sheet 1","view":"front","scale":"1:2"})).unwrap()["view"].clone();
+    let angle = -std::f64::consts::FRAC_PI_2;
+    let bands = json!({"view":view,"angle_rad":angle,"breaks":[{"start":60,"end":140,"gap_mm":5}]});
+    let refused = |s: &mut crate::Session, command: &str, params: &serde_json::Value| {
+        let (before, undo) = (s.drawing("test").unwrap().clone(), s.undo.len());
+        let error = s.execute(command, params).unwrap_err().to_string();
+        assert!(error.contains("annotations or sketches on a broken view"), "{command}: {error}");
+        assert!(s.drawing("test").unwrap() == &before && s.undo.len() == undo && s.active_sheet_sketch.is_none());
+    };
+    s.execute(super::SAVE, &bands).unwrap();
+    refused(&mut s, "drawing.sketch.create", &json!({"owner":view}));
+    s.execute(super::SAVE, &json!({"view":view,"angle_rad":angle,"breaks":[]})).unwrap();
+    s.execute("drawing.sketch.create", &json!({"owner":view})).unwrap();
+    s.execute("sketch.line", &json!({"points":[[0,0],[40,0]]})).unwrap();
+    s.execute("sketch.finish", &json!({})).unwrap();
+    refused(&mut s, super::SAVE, &bands);
+}
+
 /// A real 70 mm ledge on a fused 200 mm rail: both cut lines cross one ordinary profile.
 fn stepped_break_rail() -> (crate::Session, serde_json::Value) {
     let mut s = crate::Session::default();
