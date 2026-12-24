@@ -37,7 +37,7 @@
 //! is made from one yet; at most [`MAX_VIEWS`] views, listed by id ([`Drawing::add_views`]).
 
 use cad_geom::det::DetMath;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cad_values::{Plane, Vec2, Vec3};
@@ -986,12 +986,19 @@ impl Drawing {
     /// ([`PlaneGeom::shown_turned_round`]): a section flipped to look the other way (#32740), a front view
     /// made the back view. A detail's region, a section's cutting line and an auxiliary view's side are
     /// saved on that view's plane, so left as they were they would show another part ([`ViewKind::carry`]).
-    /// What is placed on a view whose own picture turns round goes with the picture ([`Drawing::carry_placed`]).
+    /// What is placed on a view whose own picture turns round goes with the picture ([`Drawing::carry_placed`]),
+    /// a dimension's line staying on its side of the part: `runs` has the way the line of each one that runs as
+    /// its points do ([`DimensionKind::runs_as_its_points`]) ran on its view before, by dimension.
     ///
     /// # Errors
     ///
     /// Only `change`'s own.
-    pub fn keeping_children<T, E>(&mut self, id: u64, change: impl FnOnce(&mut Drawing) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
+    pub fn keeping_children<T, E>(
+        &mut self,
+        id: u64,
+        runs: &BTreeMap<u64, Vec2>,
+        change: impl FnOnce(&mut Drawing) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
         let plane = |d: &Drawing, child: u64| match d.view(child)?.kind {
             ViewKind::Detail { parent, .. }
             | ViewKind::Section { parent, .. }
@@ -1016,7 +1023,7 @@ impl Drawing {
         for (view, was) in pictures {
             let now = self.resolve_view(view).ok().filter(|now| was.basis.shown_turned_round(&now.basis, PARALLEL));
             if let Some(now) = now {
-                self.carry_placed(view, was, &now);
+                self.carry_placed(view, was, &now, runs);
                 // Letters the same edit places are where it says.
                 if view == id && letters(self) == placed_letters {
                     self.flip_line_letters(id, &now);
@@ -1054,14 +1061,16 @@ impl Drawing {
 
     /// Keeps what is placed on view `id` on the same part of its picture, once the view, resolved as `was`
     /// before, is `now`, parallel to it: a dimension reads the same way across the model, from the same
-    /// side of it ([`Dimension::carry`]), what has a place on paper from the view's centre goes with the
-    /// picture ([`Drawing::move_placed_on`]), a leader's end and a balloon's tip with it, a cutting line's
-    /// letters stay past their arrows ([`Drawing::turn_line_letters`]), and a centre mark's arms keep their
-    /// lengths where they point ([`CentreMark::carry_arms`]).
-    fn carry_placed(&mut self, id: u64, was: ResolvedView, now: &ResolvedView) {
+    /// side of it ([`Dimension::carry`], with `runs` as [`Drawing::keeping_children`] has them), what has a
+    /// place on paper from the view's centre goes with the picture ([`Drawing::move_placed_on`]), a leader's
+    /// end and a balloon's tip with it, a cutting line's letters stay past their arrows
+    /// ([`Drawing::turn_line_letters`]), and a centre mark's arms keep their lengths where they point
+    /// ([`CentreMark::carry_arms`]).
+    fn carry_placed(&mut self, id: u64, was: ResolvedView, now: &ResolvedView, runs: &BTreeMap<u64, Vec2>) {
         let to = |p: Vec2| now.basis.dir_to_local(was.basis.dir_to_world(p));
         for dimension in self.dimensions.iter_mut().filter(|dimension| dimension.view == id) {
-            Arc::make_mut(dimension).carry(to);
+            let ran = runs.get(&dimension.id).copied();
+            Arc::make_mut(dimension).carry(to, ran);
         }
         // A turn on the sheet in the same edit has moved these already (`drawing.view.edit`), so both
         // pictures are turned as the view is now.

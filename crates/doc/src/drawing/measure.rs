@@ -9,6 +9,7 @@
 use cad_geom::det::DetMath;
 use cad_geom::loop_lines::same_way;
 use cad_geom::sketch::{self, last_ahead, turned_toward};
+use cad_geom::vec_geom::toward;
 use serde::{Deserialize, Serialize};
 
 use super::dimension::SetKind;
@@ -163,6 +164,23 @@ pub fn spans(basis: &Plane, points: &[Vec3], direction: LinearDirection) -> Resu
 pub struct FromOrigin {
     pub members: Vec<Measured>,
     pub farthest: Measured,
+}
+
+impl FromOrigin {
+    /// An ordinate set's numbers read to grow along `way`, a direction on the view through `basis`, whichever
+    /// way [`from_origin`] ran its line from `origin` to `targets`: either every number changes its sign or
+    /// none does. A 0 stays 0, never -0.
+    #[must_use]
+    pub fn growing(mut self, basis: &Plane, origin: Vec3, targets: &[Vec3], way: Vec2) -> FromOrigin {
+        let way = basis.dir_to_world(way);
+        // The farthest target tells which way the numbers grow now.
+        let far = self.members.iter().zip(targets).max_by(|(a, _), (b, _)| a.value.abs().total_cmp(&b.value.abs()));
+        let other_way = far.is_some_and(|(member, target)| (toward(way, origin, *target) == way) != (member.value > 0.0));
+        if other_way {
+            self.members.iter_mut().filter(|member| member.value != 0.0).for_each(|member| member.value = -member.value);
+        }
+        self
+    }
 }
 
 /// The distances from `origin` to each of `targets` (model points) on the view through `basis`,
