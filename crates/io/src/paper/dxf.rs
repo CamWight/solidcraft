@@ -8,6 +8,9 @@
 //!   for each object: a solid stroke at least three quarters of its wide line is wide (the narrow
 //!   line is half of it). Text is on `TEXT`, fills (arrowheads, solid hatching) on `FILL`. Only the
 //!   layers a sheet uses are declared, in that order.
+//! - **What has lost its reference** to the model is on layers of its own, whatever it draws, so a
+//!   reader sees it, colours it and turns it off as one: its dashed lines on `LOST_DASHED`, the rest
+//!   (its words, the line through a number, the cross at its lost end) on `LOST`.
 //! - **Weights:** each layer carries its kind's ISO 128 width, and each entity its own stroke width
 //!   as the nearest standard DXF lineweight, so a reader that shows weights shows the sheet's.
 //! - **Curves** go through the one path converter ([`crate::dxf_out::path_shapes`], polyline
@@ -40,13 +43,15 @@ pub struct DxfReport {
 }
 
 /// A sheet DXF's layers, in the order they are declared: (name, colour, linetype).
-const LAYERS: [(&str, i16, DxfLinetype); 6] = [
+const LAYERS: [(&str, i16, DxfLinetype); 8] = [
     ("VISIBLE", 7, DxfLinetype::Continuous),
     ("THIN", 4, DxfLinetype::Continuous),
     ("HIDDEN", 8, DxfLinetype::Hidden),
     ("DASHED", 1, DxfLinetype::Dashed),
     ("TEXT", 2, DxfLinetype::Continuous),
     ("FILL", 7, DxfLinetype::Continuous),
+    ("LOST", 6, DxfLinetype::Continuous),
+    ("LOST_DASHED", 6, DxfLinetype::Dashed),
 ];
 
 /// Which of [`LAYERS`] a stroke is on.
@@ -58,6 +63,8 @@ enum Layer {
     Dashed,
     Text,
     Fill,
+    Lost,
+    LostDashed,
 }
 
 /// The least width of a wide line on the sheet's own furniture: its border, title block and tables
@@ -72,9 +79,13 @@ fn is_furniture(kind: ObjectKind) -> bool {
 
 /// The layer of a stroke `width_mm` wide, dashed in `pattern` lengths, in a line group whose wide
 /// line is `wide_mm`. A dashed line's layer follows its role ([`dashed_role`]), as its colour does.
-/// `furniture` strokes are wide from [`FURNITURE_WIDE_MM`] up.
-fn stroke_layer(width_mm: f64, pattern: Option<usize>, wide_mm: f64, furniture: bool) -> Layer {
+/// The sheet's own furniture is wide from [`FURNITURE_WIDE_MM`] up, and what is lost is on its own
+/// layers whatever its width.
+fn stroke_layer(width_mm: f64, pattern: Option<usize>, wide_mm: f64, kind: ObjectKind) -> Layer {
+    let furniture = is_furniture(kind);
     match pattern.map(dashed_role) {
+        Some(_) if kind == ObjectKind::Lost => Layer::LostDashed,
+        None if kind == ObjectKind::Lost => Layer::Lost,
         Some(LineRole::Hidden) => Layer::Hidden,
         Some(_) => Layer::Dashed,
         None if furniture && width_mm >= FURNITURE_WIDE_MM => Layer::Visible,
@@ -94,7 +105,7 @@ fn weight(width_mm: f64) -> Option<EntityWeight> {
 /// each object (above 0), and what writing it did.
 pub fn paper_dxf(scene: &Prepared, wide_mm: &dyn Fn(u64) -> f64) -> Result<(String, DxfReport)> {
     let mut file: DxfFile<DxfShape> = DxfFile::new()?;
-    let mut declared: [Option<LayerId>; 6] = [None; 6];
+    let mut declared: [Option<LayerId>; 8] = [None; 8];
     let mut report = DxfReport::default();
     // The pieces drawn, a glyph's at each place it stands: the scene's own budget, which the
     // writer's is sized to.
@@ -124,15 +135,12 @@ pub fn paper_dxf(scene: &Prepared, wide_mm: &dyn Fn(u64) -> f64) -> Result<(Stri
         if !(wide.is_finite() && wide > 0.0) {
             return Err(IoError::Invalid(format!("a sheet DXF's wide line is above 0 mm, not {wide}")));
         }
+        let lost = group.kind == ObjectKind::Lost;
         for item in &group.items {
             match item {
                 Item::Stroke { path, closed, width_mm, pattern } => {
                     pieces = pieces.saturating_add(path.len());
-                    let on = layer(
-                        &mut file,
-                        stroke_layer(*width_mm, pattern.as_ref().map(|p| p.lengths_mm.len()), wide, is_furniture(group.kind)),
-                        wide,
-                    )?;
+                    let on = layer(&mut file, stroke_layer(*width_mm, pattern.as_ref().map(|p| p.lengths_mm.len()), wide, group.kind), wide)?;
                     let shapes = if *closed {
                         let lp = cad_values::Loop2 { segs: path.clone() };
                         path_shapes(DxfPath::Closed(&lp), DxfPathStyle::Polyline)?
@@ -142,7 +150,7 @@ pub fn paper_dxf(scene: &Prepared, wide_mm: &dyn Fn(u64) -> f64) -> Result<(Stri
                     push(&mut file, on, shapes, weight(*width_mm))?;
                 }
                 Item::Fill { region } => {
-                    let on = layer(&mut file, Layer::Fill, wide)?;
+                    let on = layer(&mut file, if lost { Layer::Lost } else { Layer::Fill }, wide)?;
                     for lp in region.loops() {
                         pieces = pieces.saturating_add(lp.segs.len());
                         push(&mut file, on, path_shapes(DxfPath::Closed(lp), DxfPathStyle::Polyline)?, None)?;
@@ -150,7 +158,7 @@ pub fn paper_dxf(scene: &Prepared, wide_mm: &dyn Fn(u64) -> f64) -> Result<(Stri
                 }
                 Item::Text(run) => {
                     let font = scene.font(run).ok_or_else(|| IoError::Invalid("a sheet DXF: a text run's font is missing".into()))?;
-                    let on = layer(&mut file, Layer::Text, wide)?;
+                    let on = layer(&mut file, if lost { Layer::Lost } else { Layer::Text }, wide)?;
                     for lp in run.outlines(font) {
                         if lp.segs.iter().all(|s| matches!(s, Seg2::Line { a, b } if a == b)) {
                             continue;

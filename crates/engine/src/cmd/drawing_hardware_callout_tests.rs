@@ -48,6 +48,18 @@ fn flat_hardware(s: &mut Session) -> Vec<Value> {
     with_the_model(s, |s| run(s, "sheet.flat_pattern", json!({})))["hardware"].as_array().cloned().unwrap_or_default()
 }
 
+/// A callout's own leader stays on its hole, whose record its text is read from (#36966).
+#[test]
+fn a_callouts_own_leader_isnt_pointed_elsewhere() {
+    let (mut s, [first, _], view) = nuts();
+    let note = add(&mut s, view, first)["note"].clone();
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    let p = json!({"note": note, "leader": 0, "to": {"edge": [0, 0, 0]}});
+    let e = s.execute("drawing.note.attach", &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
+    assert!(e.contains("stays on the hole"), "{e}");
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+}
+
 /// A callout on a flat pattern view reads "2× FLUSH NUT M5" for two such nuts, is a note that
 /// saves the hardware reference, and ends on its hole's centre in the flat, as `sheet.flat_pattern` reports it.
 #[test]

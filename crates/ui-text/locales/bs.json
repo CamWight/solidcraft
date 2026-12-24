@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "IZGUBLJENO",
   "prefs.anti_aliasing_amd_dx12": "Uglađivanje ivica koristi 1× jer početna provjera nije ništa nacrtala s višestrukim uzorkovanjem, a prošla je s 1×. Iznad možete izabrati drugu postavku; ponovo pokrenite program da je primijenite ako provjera prođe.",
   "prefs.appearance.colour": "Boja",
   "prefs.bodies_folders": "Folderi tijela",

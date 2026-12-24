@@ -379,6 +379,9 @@ pub struct MenuState {
     /// The parts list under the cursor when the sheet's menu opened. A table is not one of the
     /// selection's objects, so the menu is the list's, and Renumber numbers that list (#22861).
     pub(crate) parts_list: Option<u64>,
+    /// The end of the selected dimension whose grip the sheet's menu opened on, and that dimension:
+    /// Re-attach End moves that one (#32542).
+    pub(crate) dimension_end: Option<(u64, usize)>,
     /// The title block text cell under the cursor when the sheet's menu opened: its sheet, its name
     /// and whether it shows a logo, for Logo... and Remove Logo (#19031).
     pub(crate) title_cell: Option<(u64, String, bool)>,
@@ -767,7 +770,12 @@ pub fn isolate_component_item(app: &SolveApp, id: u64, bodies: &[String]) -> Opt
 
 /// The eight radial commands, clockwise from the top.
 pub fn radial_items(app: &SolveApp) -> Vec<Item> {
-    app.preferences.radial_tools.tools(app.session.active_sketch.is_some()).iter().filter_map(|id| crate::radial_context::item(app, id)).collect()
+    app.preferences
+        .radial_tools
+        .tools(crate::sketch_view::tool_sketch(app).is_some())
+        .iter()
+        .filter_map(|id| crate::radial_context::item(app, id))
+        .collect()
 }
 
 /// The list of a menu (under the ring for the viewport).
@@ -1280,6 +1288,7 @@ fn tool(app: &SolveApp, id: &str, label: &str, enabled: bool) -> Item {
 /// The sheet's menu in the Drawing workspace, laid out as a sketch's: what the selection takes
 /// (Edit, Delete), the tools, then Undo and Redo.
 fn drawing_items(app: &SolveApp) -> Vec<Item> {
+    use solidcraft_engine::doc::drawing::view::ViewKind;
     use solidcraft_engine::doc::ids::encode;
     let mut v = Vec::new();
     let drawing = app.session.drawing("drawing.inspect").ok();
@@ -1295,6 +1304,7 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
         if drawing.view(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit View", "edit").with(object.clone()));
             v.push(act("ui.drawingRenameView", "Rename", "rename").with(object.clone()));
+            v.push(act("ui.drawingRepair", tr!(app, "cmd.drawing.annotations.repair"), "edit").with(object.clone()));
             v.push(
                 tool(app, "drawing.view.projected.planned", "Projected View", drawing.can_project_from(*one).is_ok())
                     .with(json!({"parent": encode(*one)})),
@@ -1302,6 +1312,31 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
             v.push(
                 tool(app, "drawing.view.section.planned", "Section View", drawing.can_section(*one).is_ok()).with(json!({"parent": encode(*one)})),
             );
+            // A section flips from its menu (and its cutting line's) as by a double-click on an
+            // arrow: one `drawing.view.edit` of its line (#32740).
+            if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
+                && crate::drawing_workspace::kinds::grips(drawing, *one).is_some()
+            {
+                let flipped = line.flipped();
+                let params = flipped.as_ref().map_or(json!({}), |line| crate::drawing_workspace::section::line_edit(*one, line));
+                let mut item = cmd(app, "drawing.view.edit", tr!(app, "ui.drawing_panel.flip_direction")).with(params).on(flipped.is_ok());
+                item.icon = "pattern_flip".into();
+                v.push(item);
+            }
+            // A full section's straight cutting line lines up on the sheet (#33230), one undo step each.
+            if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
+                && line.points().len() == 2
+            {
+                for (to, key, icon) in [
+                    ("horizontal", "ui.drawing_section.make_horizontal", "c_horizontal"),
+                    ("vertical", "ui.drawing_section.make_vertical", "c_vertical"),
+                    ("parent_centre", "ui.drawing_section.through_view_centre", "c_midpoint"),
+                ] {
+                    let mut item = cmd(app, "drawing.view.edit", app.tr_by_id(key)).with(json!({"view": encode(*one), "set": {"line_align": to}}));
+                    item.icon = icon.into();
+                    v.push(item);
+                }
+            }
             // A right-click on one of the view's model lines leaves that line's body out of it.
             if let Some((view, shown)) = app.menu.drawing_line.as_ref().filter(|(view, _)| view == one) {
                 v.push(
@@ -1314,8 +1349,24 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 flyout.children = to_sheet_rows(app, *one, copy);
                 v.push(flyout);
             }
-        } else if drawing.dimension(*one).is_some() {
-            v.push(act("ui.drawingEdit", "Edit Text", "edit").with(object));
+        } else if let Some(dimension) = drawing.dimension(*one) {
+            // A chain and a set have no text of their own: Edit opens their options.
+            let text = crate::drawing_workspace::takes_text(&dimension.kind);
+            let label = if text { "Edit Text" } else { tr!(app, "ui.drawing_set_tool.edit") };
+            v.push(act("ui.drawingEdit", label, "edit").with(object.clone()));
+            if dimension.kind.set().is_some() {
+                v.push(act("ui.drawingAddPoints", tr!(app, "ui.drawing_set_tool.add_points"), "drawing_dimension").with(object));
+            }
+            if let Some((_, end)) = app.menu.dimension_end.filter(|(id, _)| id == one) {
+                let label = tr!(app, "ui.drawing_dimension.reattach_end");
+                v.push(act("ui.drawingReattachEnd", label, "dimension").with(json!({"object": encode(*one), "end": end})));
+            }
+            let styles = crate::drawing_workspace::line_end_items(app, drawing, *one);
+            if !styles.is_empty() {
+                let mut flyout = cmd(app, "drawing.dimension.edit", tr!(app, "ui.drawing_panel.line_ends"));
+                flyout.children = styles;
+                v.push(flyout);
+            }
         } else if drawing.notes.by_id(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit Note", "edit").with(object));
         } else if let Some(balloon) = drawing.balloons.by_id(*one) {
@@ -1326,6 +1377,25 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 item.icon = "restore".into();
                 v.push(item);
             }
+        } else if drawing.sheet_sketch(*one).is_some() {
+            v.push(act("ui.drawingEdit", "Edit Sketch", "edit").with(object));
+        } else if drawing.sheet_fill(*one).is_some() {
+            v.push(act("ui.drawingEdit", "Edit Fill", "edit").with(object));
+        }
+    }
+    // Selected centre marks turn to lie along a straight edge picked next, or go back on the
+    // sheet's axes (#32487).
+    if let Some(drawing) = drawing
+        && !chosen.is_empty()
+        && chosen.iter().all(|id| drawing.centre_mark(*id).is_some())
+    {
+        let marks: Vec<String> = chosen.iter().map(|id| encode(*id)).collect();
+        v.push(act(ALIGN_MARKS, tr!(app, "ui.drawing_centre_mark_tool.align_to_edge"), "drawing_centre_mark").with(json!({"marks": marks})));
+        if chosen.iter().any(|id| drawing.centre_mark(*id).is_some_and(|mark| mark.along.is_some())) {
+            let mut item = cmd(app, "drawing.center_mark.align", tr!(app, "ui.drawing_centre_mark_tool.align_to_sheet"))
+                .with(json!({"marks": marks, "edge": null}));
+            item.icon = "restore".into();
+            v.push(item);
         }
     }
     if !chosen.is_empty() {
@@ -1339,6 +1409,8 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
             ("drawing.centre_mark", "Center Mark"),
             ("drawing.centre_line", "Center Line"),
             ("drawing.note", "Note"),
+            ("drawing.sheet_sketch", "Sheet Sketch"),
+            ("drawing.hatch", "Hatch"),
         ] {
             v.push(tool(app, id, label, true));
         }
@@ -1358,6 +1430,7 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
     v
 }
 
+pub(crate) const ALIGN_MARKS: &str = "ui.drawingAlignMarks";
 pub(crate) const MOVE_TO_SHEET: &str = "drawing.view.move_to_sheet";
 pub(crate) const TITLE_LOGO: &str = "ui.drawingTitleLogo";
 pub(crate) const TITLE_LOGO_REMOVE: &str = "ui.drawingTitleLogoRemove";
@@ -1451,7 +1524,8 @@ fn profile_menu_sketch(app: &SolveApp, sel: &[Sel]) -> Option<u64> {
 }
 
 fn viewport_items(app: &SolveApp) -> Vec<Item> {
-    if crate::drawing_workspace::active(app) {
+    let sketching = crate::sketch_view::tool_sketch(app).is_some();
+    if crate::drawing_workspace::active(app) && !sketching {
         return drawing_items(app);
     }
     // After Select All the menu is the bodies' menu: the scope is named once, as the menu opens.
@@ -1473,7 +1547,7 @@ fn viewport_items(app: &SolveApp) -> Vec<Item> {
     if app.menu.over_geometry {
         v.push(act("ui.selectOther", "Select Other…", "select").key("Hold click"));
         // A note anchored at the exact point under the right-click (#1631).
-        if let Some(at) = app.menu.note_at.filter(|_| app.session.active_sketch.is_none()) {
+        if let Some(at) = app.menu.note_at.filter(|_| !sketching) {
             v.push(act("ui.addNoteHere", "Add Note Here", "drawing_note").with(json!({ "anchor": at })));
         }
         v.push(Item::sep());
@@ -1486,7 +1560,7 @@ fn viewport_items(app: &SolveApp) -> Vec<Item> {
         v.push(Item::sep());
     }
     let sketch = app.menu.ink_sketch.or_else(|| sel_sketch(app));
-    if (app.session.active_sketch.is_some() || sketch.is_none()) && crate::brush_3d::has_stroke_selection(app) {
+    if (sketching || sketch.is_none()) && crate::brush_3d::has_stroke_selection(app) {
         let direct = sel.iter().all(|s| matches!(s, Sel::ExternalSketchCurve { .. }));
         if direct {
             v.push(act("ui.copy", "Copy", "copy").key(&crate::ui_kit::chord_label("Ctrl+C")));
@@ -1500,7 +1574,7 @@ fn viewport_items(app: &SolveApp) -> Vec<Item> {
         }
         v.push(Item::sep());
     }
-    if app.session.active_sketch.is_some() {
+    if sketching {
         // A dimension, circle or arc being placed: the one row that is about it, at the top of
         // the sketch's usual menu (#26649, #26227).
         if let Some(diameter) = crate::tools::placing_radial_switch(app) {
@@ -2781,9 +2855,9 @@ fn alignment_items(selection: &[Sel]) -> Vec<Item> {
 /// can take.
 fn sketch_entity_items(app: &SolveApp) -> Vec<Item> {
     use solidcraft_engine::sketch::{ConstraintKind, CurveKind};
-    let Some(sid) = app.session.active_sketch else { return Vec::new() };
-    let st = crate::open_meshing::session_world(&app.session);
-    let Some(ss) = st.sketch(sid) else { return Vec::new() };
+    let Some(in_hand) = crate::sketch_view::tool_sketch(app) else { return Vec::new() };
+    let Some(ss) = in_hand.solved(&app.session) else { return Vec::new() };
+    let sid = in_hand.id();
     if app.session.selection.iter().any(|sel| matches!(sel, Sel::SketchMidpoint { .. })) {
         // A midpoint with a point or curve can also be made coincident with it (#10311).
         let coincident = crate::selection::coincident_operands(&app.session.selection)
@@ -3057,7 +3131,8 @@ fn sketch_entity_items(app: &SolveApp) -> Vec<Item> {
     {
         let mut params = json!({ "curve": curve, "point": point });
         if let Some(rect) = app.viewport.rect
-            && let Some(px_per_mm) = crate::sketch_tools::sketch_px_per_mm(&ss.plane, &crate::viewport::projection(app, rect))
+            && let Some(px_per_mm) =
+                crate::sketch_tools::sketch_px_per_mm(&ss.plane, &crate::viewport::canvas_projection(app, rect), cad_values::Vec2::ZERO)
         {
             params["distance"] = json!(10.0 / f64::from(px_per_mm.max(1e-3)));
         }
@@ -3198,7 +3273,7 @@ fn legacy_constraint_order(l: usize, r: usize, p: usize, curves: usize, n: usize
 /// Where on the active sketch's plane the viewport menu was opened (sketch coordinates).
 fn menu_sketch_point(app: &SolveApp, plane: &cad_values::Plane) -> Option<cad_values::Vec2> {
     let (at, _) = app.menu.opened?;
-    let proj = crate::viewport::projection(app, app.viewport.rect?);
+    let proj = crate::viewport::canvas_projection(app, app.viewport.rect?);
     let (o, d) = proj.ray(at);
     Some(plane.to_local(plane.intersect_ray(o, d)?))
 }
@@ -3727,8 +3802,12 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
     if browser_took_the_click(app) {
         return;
     }
-    if crate::drawing_workspace::active(app) {
-        let under = crate::drawing_sheet_page::hovered(app);
+    // With a sketch open on the sheet the menu is the sketch's, as it is over the model.
+    let sketch = crate::sketch_view::tool_sketch(app);
+    if crate::drawing_workspace::active(app) && sketch.is_none() {
+        // A grip of the dimension selected is on top of the line it measures: the menu is the dimension's.
+        let end = crate::drawing_sheet_page::dimension_end_under(app);
+        let under = if end.is_some() { app.session.selection.first().cloned() } else { crate::drawing_sheet_page::hovered(app) };
         // Over a view on the sheet, the model line under the cursor (Hide in This View, #22107).
         let over_view = match &under {
             Some(Sel::Drawing { object, .. }) => app.session.drawing("drawing.inspect").is_ok_and(|drawing| drawing.view(*object).is_some()),
@@ -3740,6 +3819,7 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
         open_on_sheet(app, at, held, under);
         app.menu.drawing_line = line;
         app.menu.parts_list = list;
+        app.menu.dimension_end = end;
         app.menu.title_cell = cell;
         return;
     }
@@ -3747,21 +3827,21 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
         return open_for(app, at, Target::ViewGizmo);
     }
     // A note's callout lies over the model: the menu is the note's, and the note is selected.
-    if app.session.active_sketch.is_none()
+    if sketch.is_none()
         && let Some(id) = crate::model_notes::callout_at(app, at)
     {
         crate::model_notes::select(app, Some(id));
         return open_for(app, at, Target::Note { id });
     }
     // So does a frame's or datum's box.
-    if app.session.active_sketch.is_none()
+    if sketch.is_none()
         && app.dialog.is_none()
         && let Some(id) = crate::model_annotations::drawn_at(at)
     {
         return open_for(app, at, Target::Annotation { id });
     }
     // And an annotation plane's dimension text: its menu deletes it (#29110).
-    if app.session.active_sketch.is_none()
+    if sketch.is_none()
         && app.dialog.is_none()
         && let Some((plane, id)) = crate::dim_view::plane_dimension_at(at)
     {
@@ -3775,7 +3855,7 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
         match &app.viewport.hover {
             Some(
                 crate::viewport::Hit::Face { point, .. } | crate::viewport::Hit::Edge { point, .. } | crate::viewport::Hit::Vertex { point, .. },
-            ) if app.session.active_sketch.is_none() && point.is_finite() => Some([point.x, point.y, point.z]),
+            ) if sketch.is_none() && point.is_finite() => Some([point.x, point.y, point.z]),
             _ => None,
         };
     app.menu.section_plane = crate::view_pick::section_plane_at(app, at).map(|c| c.id);
@@ -3798,13 +3878,13 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
     crate::select_other::close(app);
     if let Some(sel) = crate::viewport::sketch_constraint_at(app, at, app.viewport.hover.as_ref()) {
         select_under(app, at, before, sel);
-    } else if let Some(sketch) = app.session.active_sketch
+    } else if let Some(sketch) = sketch.map(crate::sketch_view::InHand::id)
         && let Some(group) = crate::viewport::sketch_group_glyph_at(app, at, app.viewport.hover.as_ref())
     {
         // A group's glyph opens the group's menu, as its Browser row does.
         return open_for(app, at, Target::SketchGroup { sketch, group });
     } else if let Some(sel) = under {
-        let takes = if app.session.active_sketch.is_none() {
+        let takes = if sketch.is_none() {
             !matches!(sel, Sel::Plane { .. } | Sel::Axis { .. })
         } else {
             matches!(sel, Sel::SketchCurve { .. } | Sel::SketchPoint { .. } | Sel::SketchMidpoint { .. })
@@ -3861,6 +3941,7 @@ pub(crate) fn open_on_sheet(app: &mut SolveApp, at: Pos2, held: crate::tool_modi
     app.menu.plane = None;
     app.menu.drawing_line = None;
     app.menu.parts_list = None;
+    app.menu.dimension_end = None;
     app.menu.title_cell = None;
     crate::select_other::close(app);
     if let Some(sel) = under {

@@ -58,6 +58,15 @@ fn every_built_in_is_a_template_on_its_paper() {
     }
 }
 
+/// #33835: the built-ins are listed in the order of every list of paper sizes, largest first, and a size's part
+/// template before its assembly's.
+#[test]
+fn the_built_ins_are_in_the_order_of_the_paper_sizes() {
+    let place = |size| PaperSize::ALL.iter().position(|&s| SheetSize::Standard(s) == size).unwrap();
+    let places = BUILT_INS.iter().map(|name| (place(made(name).sheets[0].sheet.size), assembly(name))).collect::<Vec<_>>();
+    assert!(places.is_sorted(), "{places:?}");
+}
+
 /// A part drawing starts on A3 and an assembly drawing on A2, each with its own note. An older name
 /// (`iso-a3`, before the built-ins came in two kinds) reads as that size's part template.
 #[test]
@@ -243,6 +252,18 @@ fn a_drawing_saved_as_a_template_keeps_only_its_format() {
     assert!(refusal.starts_with("a template draws no design"), "{refusal}");
 }
 
+/// A drawing's dimension offset is part of its format: a template saved from it keeps it, and so does a
+/// drawing made from that.
+#[test]
+fn a_template_keeps_the_dimension_offset() {
+    let mut d = plate();
+    let wide = crate::drawing::dimension::DimensionSpacing { offset_mm: 14.0 };
+    d.set_dimension_spacing(wide);
+    let template = read(&from_drawing(&d).unwrap().to_json().unwrap()).unwrap();
+    let made = instantiate(&template, "Bracket drawing", &BTreeSet::new(), &mut IdSource::seeded(1)).unwrap();
+    assert_eq!((template.dimension_spacing(), made.dimension_spacing()), (wide, wide));
+}
+
 /// A damaged template file, cut short or with a byte changed anywhere, is read or refused, never
 /// a panic.
 #[test]
@@ -331,7 +352,7 @@ fn a_template_drops_centre_annotations_with_their_views() {
     let mut ids = IdSource::seeded(9419);
     let edge = ModelEdge { body: "Part".into(), origin_feature: 1, name: "rim".into(), path: Vec::new() };
     let mark = d.allocate_id(&mut ids).unwrap();
-    d.add_centre_marks([Arc::new(CentreMark { id: mark, view, edge, overshoot_mm: 2.0, end_overshoot_mm: None })]);
+    d.add_centre_marks([Arc::new(CentreMark { id: mark, view, edge, overshoot_mm: 2.0, end_overshoot_mm: None, along: None })]);
     let point = |name: &str| {
         ModelPoint::Body(BodyPoint {
             body: "Part".into(),
@@ -345,7 +366,13 @@ fn a_template_drops_centre_annotations_with_their_views() {
         })
     };
     let line = d.allocate_id(&mut ids).unwrap();
-    d.add_centre_lines([Arc::new(CentreLine { id: line, view, a: point("a"), b: point("b"), overshoot_mm: 2.0, end_overshoot_mm: None })]);
+    d.add_centre_lines([Arc::new(CentreLine {
+        id: line,
+        view,
+        runs: crate::drawing::centre_line::LineEnds::Points { a: point("a"), b: point("b") },
+        overshoot_mm: 2.0,
+        end_overshoot_mm: None,
+    })]);
     d.validate().unwrap();
     let refusal = check(&d).unwrap_err().to_string();
     assert!(refusal.contains("centre marks") && refusal.contains("centre lines"), "{refusal}");
@@ -406,6 +433,9 @@ fn a_template_drops_gdt_and_symbols_with_their_views() {
         })]);
         placed.push(id);
     }
+    let seen = crate::drawing::dimension::LastSeen { points: vec![[0.0; 3]], values: Vec::new() };
+    let of = d.ends_named(datum).remove(0);
+    Arc::make_mut(&mut d.last_places).set(datum, [crate::drawing::last_place::LastPlace::new(of, &seen)]);
     d.validate().unwrap();
     let refusal = check(&d).unwrap_err().to_string();
     assert!(refusal.contains("feature control frames") && refusal.contains("datum features"), "{refusal}");
@@ -414,6 +444,7 @@ fn a_template_drops_gdt_and_symbols_with_their_views() {
     let created = instantiate(&reopened, "New plate", &BTreeSet::new(), &mut IdSource::seeded(26614)).unwrap();
     for drawing in [&template, &reopened, &created] {
         assert!(drawing.views.is_empty() && drawing.feature_frames.is_empty() && drawing.datum_features.is_empty());
+        assert!(drawing.last_places.is_empty(), "nothing of what the views' annotations pointed at");
         assert_eq!(drawing.placed_symbols.len(), 1, "only the symbol on the sheet stays");
         check(drawing).unwrap();
     }

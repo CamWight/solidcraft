@@ -12,7 +12,7 @@ macro_rules! created_doc {
 /// The params-doc note of a sketch tool that takes `sketch` (see `CommandSpec::allowed_for`).
 macro_rules! sketch_target_doc {
     () => {
-        "; sketch?: id or name (the sketch to work in; with it the command works with no sketch open; default: the sketch being edited). A snap (\"mid:<line>\", \"on:<curve>:x,y\", \"x:<a>+<b>:x,y\", a model vertex or edge) is taken only in the sketch being edited, so give [x,y] in another sketch. While a drawing's sheet sketch is edited, `sketch` may only be that sketch's exact id. `enabled` in engine.commands describes the window's state: it is false while no sketch is open, and a call that names `sketch` still works"
+        "; sketch?: id or name (the sketch to work in; with it the command works with no sketch open; default: the sketch being edited). A snap (\"mid:<line>\", \"on:<curve>:x,y\", \"x:<a>+<b>:x,y\", a model vertex or edge) is taken only in the sketch being edited, so give [x,y] in another sketch. While a drawing's sheet sketch is edited, `sketch` may only be that sketch's exact id, and a snap may only be to its own curves. `enabled` in engine.commands describes the window's state: it is false while no sketch is open, and a call that names `sketch` still works"
     };
 }
 
@@ -88,6 +88,7 @@ mod dogbone;
 mod drag_scope;
 mod drawing;
 pub(crate) use drawing::resolve_view_label;
+mod drawing_annotations;
 mod drawing_auto_mark;
 mod drawing_balloon;
 mod drawing_break;
@@ -171,13 +172,27 @@ pub use control_net::NetOverlay;
 pub use design_link::LinkProblem;
 pub use design_link::LinkState;
 pub use design_link::component_link_open_warning;
+pub use drawing_dimension::AttachTarget as DrawingAttachTarget;
+pub use drawing_dimension::AttachView as DrawingAttachView;
 pub use drawing_dimension::DimensionDrag;
+pub use drawing_dimension::NoAttach as DrawingNoAttach;
+pub use drawing_dimension::NoCorner as DrawingNoCorner;
 pub use drawing_dimension::Outline as DrawingOutline;
+pub use drawing_dimension::PointedLine as DrawingPointedLine;
+pub use drawing_dimension::attach_target as drawing_attach_target;
+pub use drawing_dimension::attach_target_on as drawing_attach_target_on;
+pub use drawing_dimension::leader_target_on as drawing_leader_target_on;
+pub use drawing_dimension::picked_centre as drawing_picked_centre;
+pub use drawing_dimension::picked_corner as drawing_picked_corner;
 pub use drawing_dimension::picked_outline as drawing_picked_outline;
+pub use drawing_dimension::preview_attach as drawing_attach_preview;
 pub use drawing_dimension::preview_scene as drawing_dimension_preview;
 pub use drawing_dimension::preview_snaps as drawing_dimension_preview_snaps;
+pub use drawing_dimension::{SetPoint as DrawingSetPoint, set_points as drawing_set_points};
 pub(crate) use drawing_note::alone_on_view as note_alone_on_view;
 pub(crate) use drawing_sketch::refuse_outside_drawing;
+pub(crate) use drawing_sketch::{ViewSketchNote, follow_view_links};
+pub use drawing_table::new_size as drawing_table_new_size;
 pub use drawing_ui::{icon as drawing_icon, pending_icon as drawing_pending_icon};
 pub(crate) use edit::pick_mode;
 pub(crate) use face::FaceRefForm;
@@ -463,6 +478,7 @@ pub(crate) use sketch::created as sketch_created;
 pub(crate) use sketch::custom_plane_form;
 pub(crate) use sketch::is_snap;
 pub(crate) use sketch::point_arg_form;
+pub use sketch_project::{VIEW_EDGE, snap_points_of, view_edge_name};
 mod canvas_sketch;
 mod canvas_svg;
 mod sketch_3d;
@@ -891,6 +907,11 @@ pub fn in_sketch(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
+/// A command only a drawing's sketch has: in the model another one does its work.
+pub fn in_sheet_sketch(s: &Session) -> std::result::Result<(), String> {
+    if s.sheet_sketching() { Ok(()) } else { Err("no sheet or view sketch is being edited".into()) }
+}
+
 /// Lifecycle actions address the one active edit even when its owning tile is not focused.
 pub fn has_sketch_edit(s: &Session) -> std::result::Result<(), String> {
     if s.active_sketch.is_some() || s.active_sheet_sketch.is_some() { Ok(()) } else { in_sketch(s) }
@@ -1101,6 +1122,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(split_files::COMMANDS.iter());
     v.extend(drawing_balloon::COMMANDS.iter());
     v.extend(drawing_break::COMMANDS.iter());
+    v.extend(drawing_annotations::COMMANDS.iter());
     v.extend(drawing_auto_mark::COMMANDS.iter());
     v.extend(drawing_centre_circle::COMMANDS.iter());
     v.extend(drawing_centre_line::COMMANDS.iter());

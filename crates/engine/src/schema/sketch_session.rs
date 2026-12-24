@@ -1,7 +1,7 @@
 //! Contracts and result types for the sketch session commands in `cmd/sketch.rs`:
 //! `sketch.create`, `sketch.construction`, `sketch.delete`, `sketch.move_point`,
 //! `sketch.move_points`, `sketch.drag`, `sketch.drag_end`, `sketch.dimension_text`,
-//! `sketch.options`, `sketch.chain` and `sketch.solve` (#13224).
+//! `sketch.dimension_value`, `sketch.options`, `sketch.chain` and `sketch.solve` (#13224).
 //!
 //! The handlers read their parameters from the raw JSON, so each key here reads as its handler
 //! reads it and fails with the handler's message. Whether a sketch, a curve, a point or a
@@ -90,6 +90,7 @@ text_key!(
     entity_id: "`entity` must be a sketch point or curve",
     curve_id: "`curve` must be a curve id",
     dimension_id: "`dimension` must be a dimension id or parameter name",
+    sheet_dimension_id: "`dimension` must be a dimension id",
 );
 
 /// A required point `[x, y]` as `req_vec2` reads it (`null` is refused).
@@ -921,7 +922,9 @@ fn drag_required(schema: &mut Schema) {
 /// by `to` minus `from`; a circle or arc grabbed on its edge takes the radius to `to`. Long
 /// moves keep the solution branch, and arcs cannot sweep through their starts. With
 /// `live: true` (one frame of a drag; such calls are not checked against this schema yet), later
-/// features stay stale until `sketch.drag_end`, and `dof` stays from before the drag.
+/// features stay stale until `sketch.drag_end`, and `dof` stays from before the drag. In a
+/// drawing's sheet or view sketch the frames move a working copy of the sketch, which
+/// `sketch.drag_end` saves.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields, transform = drag_required)]
 pub struct DragParams {
@@ -1009,13 +1012,18 @@ impl JsonSchema for DragConstraint {
 /// End a drag made of `sketch.drag` frames with `live: true`: add the constraint it let go on
 /// (not kept if it over-constrains the sketch), then evaluate the whole model once. Returns the
 /// constraint's result and the sketch's solved state and degrees of freedom. It reads only the
-/// design, not the evaluated model.
+/// design, not the evaluated model. In a drawing's sheet or view sketch it saves the drag as one
+/// undo step, and evaluates nothing.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct DragEndParams {
     /// The constraint to add, `{command, params}`. Default: none.
     #[serde(default)]
     pub constraint: Option<DragConstraint>,
+    /// In a drawing's sheet or view sketch: drop the drag, leaving the sketch as it was before it
+    /// and adding no constraint. Undo a model sketch's drag with `edit.undo`. Default: false.
+    #[serde(default)]
+    pub cancel: Option<bool>,
     /// The sketch. Default: the one being edited.
     #[serde(default)]
     pub sketch: Option<SketchTarget>,
@@ -1105,6 +1113,48 @@ pub struct DimensionTextResult {
     /// The dimension's constraint id.
     pub dimension: String,
     /// The sketch's solve; null when it was not solved again.
+    pub sketch: Option<SketchSolve>,
+    /// In the warn parameter-check mode: what the call's parameters got wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_warnings: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// sketch.dimension_value
+
+/// Give a driving dimension of a drawing's sheet or view sketch another value. One undo step.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields, transform = dimension_value_required)]
+pub struct DimensionValueParams {
+    // Both are optional in the type and required in the schema (`dimension_value_required`).
+    /// The dimension's constraint id.
+    #[serde(default, deserialize_with = "sheet_dimension_id", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub dimension: Option<String>,
+    /// Its new value: an expression, kept as given. A bare number is mm, or degrees for an
+    /// angle, whatever units the design shows. The design's parameters may be used by name.
+    /// A negative length moves what it measures to the other side, at the length typed.
+    #[serde(default)]
+    #[schemars(with = "LengthExpr")]
+    pub value: Option<LengthExpr>,
+    /// The sheet sketch, by its exact id. Default: the one being edited.
+    #[serde(default)]
+    pub sketch: Option<SketchTarget>,
+}
+
+fn dimension_value_required(schema: &mut Schema) {
+    require(schema, "dimension");
+    require(schema, "value");
+}
+
+/// What `sketch.dimension_value` returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DimensionValueResult {
+    /// The dimension's constraint id.
+    pub dimension: String,
+    /// Its expression, as the sketch keeps it.
+    pub expression: String,
+    /// The sketch's solve.
     pub sketch: Option<SketchSolve>,
     /// In the warn parameter-check mode: what the call's parameters got wrong.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

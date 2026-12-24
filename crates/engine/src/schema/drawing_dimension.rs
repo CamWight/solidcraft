@@ -9,10 +9,10 @@ use std::borrow::Cow;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use solidcraft_doc::MAX_PLACEMENT_DEPTH;
-use solidcraft_doc::drawing::dimension::{CornerPick, EdgePick, LinePick, MAX_CHAIN_POINTS, MAX_SET_TARGETS, TextPlace};
+use solidcraft_doc::drawing::dimension::{CornerPick, EdgePick, LinePick, MAX_CHAIN_POINTS, MAX_SET_TARGETS, TextDirection, TextPlace};
 use solidcraft_doc::drawing::measure::{LinearDirection, Reading, SilhouetteSide};
 use solidcraft_geom::paper::annotate::EndStyle;
 
@@ -30,11 +30,15 @@ const FACE: &str = "a face is a point on it [x, y, z], or {point} or {body, inde
 const LINE: &str = "a line is {edge: an edge} or {axis: a cylinder or cone face}";
 const INTERSECTION: &str = "an intersection is {a: line, b: line}, each line {edge} or {axis}";
 const ARM: &str = "an angle's line is an edge (a point on it [x, y, z], or {point} or {body, index}, with path?; also as {edge: an edge}) or {axis: a cylinder or cone face}";
-const CORNER: &str = "a corner is a point [x, y, z], or {point}, {edges: [edges]}, {centre: a circle or an arc}, {midpoint: a straight edge} \
+const CORNER: &str = "a corner is a point [x, y, z], or {point}, {edges: [edges]}, {centre: a circle or an arc}, {midpoint: a straight edge or an open arc} \
                       or {intersection: {a, b}}, with path?";
-const PICK: &str = "a pick is {edge: an edge}, {corner: a corner} or {face: a face}; a candidate of the slot's kind passes as it stands";
-const ATTACH_PICK: &str = "a pick is {edge: an edge}, {corner: a corner} or {face: a face}, each as add takes it, path? included";
-const SLOT: &str = "a slot is `a`, `b`, `edge`, `face`, `origin`, or a chain's point or a set's target by its number from 0";
+const PICK: &str = "a pick is {edge: an edge}, {corner: a corner}, {face: a face} or {centre: a centre annotation}; a candidate of the slot's kind passes as it stands";
+const CENTRE_PICK: &str =
+    "a centre annotation is {mark}, {line_end: {line, end: a or b}}, {line}, {circle} or {radius: {circle, hole}}, each by its id";
+const SET_POINT: &str = "a chain's point or a set's origin or target is a corner, or a centre annotation of the view: {mark}, {line_end: {line, end: a or b}} or {circle}, each by its id";
+const ATTACH_PICK: &str =
+    "a pick is {edge: an edge}, {corner: a corner} or {face: a face}, each as add takes it, path? included, or {outline: {face, at_mm: [x, y]}}";
+const SLOT: &str = "a slot is `a`, `b`, `edge`, `face`, `origin`, `circle`, or a chain's point or a set's target by its number from 0";
 /// The most numbered slots a dimension has: a chain's points or a set's targets.
 const NUMBERED_SLOTS: usize = if MAX_CHAIN_POINTS > MAX_SET_TARGETS { MAX_CHAIN_POINTS } else { MAX_SET_TARGETS };
 
@@ -50,6 +54,14 @@ pub struct EdgeParam {
 pub struct CornerParam {
     pub pick: CornerPick,
     pub path: Vec<u64>,
+}
+
+/// A chain's point or a set's origin or target: a centre annotation by its id, read as a repair
+/// names one ([`CentrePickParam`]; only a mark, a line's end or a pitch circle is a point), or a corner.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SetPointParam {
+    Centre(CentrePickParam),
+    Corner(CornerParam),
 }
 
 /// One line of an angle (#33251): an edge, picked as [`EdgeParam`] picks one, or a line as an
@@ -75,6 +87,20 @@ pub enum PickParam {
     Edge(EdgePick),
     Corner(CornerPick),
     Face(EdgePick),
+    Centre(CentrePickParam),
+}
+
+/// A centre annotation a repair names now, by its id, as `drawing.dimension.add` names one: a
+/// centre mark, one of a centre line's ends or the line, a pitch circle, or a pitch circle's radius
+/// through one of its holes (its number from 0). A note's leader names one the same way.
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CentrePickParam {
+    Mark(super::drawing_centre_mark::MarkId),
+    LineEnd { line: super::drawing_centre_line::LineId, end: String },
+    Line(super::drawing_centre_line::LineId),
+    Circle(super::drawing_centre_circle::CircleId),
+    Radius { circle: super::drawing_centre_circle::CircleId, hole: usize },
 }
 
 /// What an attach puts into a reference, by the reference's kind: as `drawing.dimension.add` picks
@@ -84,6 +110,11 @@ pub enum AttachPickParam {
     Edge(EdgeParam),
     Corner(CornerParam),
     Face(FaceParam),
+    /// The outline a view draws of a round face at `at_mm`, a point of the sheet: which of its two it is.
+    Outline {
+        face: FaceParam,
+        at_mm: [f64; 2],
+    },
 }
 
 /// Which reference of a dimension a repair or an attach is for.
@@ -97,6 +128,8 @@ pub enum SlotParam {
     Origin,
     /// A chain's point or a set's target, from 0.
     Point(usize),
+    /// A pitch circle's dimension's circle.
+    Circle,
 }
 
 /// One of a cylinder's silhouettes to measure from: a face on the cylinder, and which silhouette.
@@ -233,7 +266,7 @@ fn corner_param(v: &Value) -> Result<CornerParam, String> {
 }
 
 fn pick_param(v: &Value) -> Result<PickParam, String> {
-    let o = keys(v, &["edge", "corner", "face"], PICK)?;
+    let o = keys(v, &["edge", "corner", "face", "centre"], PICK)?;
     let (kind, inner) = o.iter().next().filter(|_| o.len() == 1).ok_or_else(|| PICK.to_string())?;
     // Another part is another reference: a repair keeps the one it has.
     if inner.get("path").is_some() {
@@ -243,18 +276,25 @@ fn pick_param(v: &Value) -> Result<PickParam, String> {
         "edge" => edge_pick(inner).map(PickParam::Edge),
         "corner" => corner_param_inner(inner, true).map(|c| PickParam::Corner(c.pick)),
         "face" => pick(inner, "a face", FACE).map(PickParam::Face),
+        "centre" => CentrePickParam::deserialize(inner).map(PickParam::Centre).map_err(|_| CENTRE_PICK.to_string()),
         _ => Err(PICK.to_string()),
     }
 }
 
 /// An attach's pick: one kind, its own path kept, as add reads it.
 fn attach_pick(v: &Value) -> Result<AttachPickParam, String> {
-    let o = keys(v, &["edge", "corner", "face"], ATTACH_PICK)?;
+    let o = keys(v, &["edge", "corner", "face", "outline"], ATTACH_PICK)?;
     let (kind, inner) = o.iter().next().filter(|_| o.len() == 1).ok_or_else(|| ATTACH_PICK.to_string())?;
     match kind.as_str() {
         "edge" => edge_param(inner).map(AttachPickParam::Edge),
         "corner" => corner_param(inner).map(AttachPickParam::Corner),
         "face" => face_param(inner).map(AttachPickParam::Face),
+        "outline" => {
+            let o = keys(inner, &["face", "at_mm"], ATTACH_PICK)?;
+            let (Some(face), Some(at)) = (o.get("face"), o.get("at_mm")) else { return Err(ATTACH_PICK.to_string()) };
+            let at_mm = <[f64; 2]>::deserialize(at).map_err(|_| ATTACH_PICK.to_string())?;
+            Ok(AttachPickParam::Outline { face: face_param(face)?, at_mm })
+        }
         _ => Err(ATTACH_PICK.to_string()),
     }
 }
@@ -267,6 +307,7 @@ fn slot_param(v: &Value) -> Result<SlotParam, String> {
             "edge" => Ok(SlotParam::Edge),
             "face" => Ok(SlotParam::Face),
             "origin" => Ok(SlotParam::Origin),
+            "circle" => Ok(SlotParam::Circle),
             _ => Err(SLOT.to_string()),
         },
         _ => v.as_u64().and_then(|k| usize::try_from(k).ok()).filter(|k| *k < NUMBERED_SLOTS).map(SlotParam::Point).ok_or_else(|| SLOT.to_string()),
@@ -291,6 +332,21 @@ impl<'de> Deserialize<'de> for SlotParam {
     }
 }
 
+/// The word or the number [`slot_param`] reads, so a slot a reply names is an attach's as it stands.
+impl Serialize for SlotParam {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            SlotParam::A => s.serialize_str("a"),
+            SlotParam::B => s.serialize_str("b"),
+            SlotParam::Edge => s.serialize_str("edge"),
+            SlotParam::Face => s.serialize_str("face"),
+            SlotParam::Origin => s.serialize_str("origin"),
+            SlotParam::Circle => s.serialize_str("circle"),
+            SlotParam::Point(k) => k.serialize(s),
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for EdgeParam {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         edge_param(&Value::deserialize(d)?).map_err(D::Error::custom)
@@ -306,6 +362,19 @@ impl<'de> Deserialize<'de> for ArmParam {
 impl<'de> Deserialize<'de> for CornerParam {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         corner_param(&Value::deserialize(d)?).map_err(D::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for SetPointParam {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        // A centre annotation's keys are never a corner's.
+        let centre =
+            v.as_object().is_some_and(|o| o.len() == 1 && o.keys().all(|k| ["mark", "line_end", "line", "circle", "radius"].contains(&k.as_str())));
+        if centre {
+            return CentrePickParam::deserialize(&v).map(SetPointParam::Centre).map_err(|_| D::Error::custom(SET_POINT));
+        }
+        corner_param(&v).map(SetPointParam::Corner).map_err(D::Error::custom)
     }
 }
 
@@ -357,7 +426,19 @@ impl JsonSchema for CornerParam {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A corner: a point [x, y, z] in the design's frame, or {point} (on a dimension measured horizontally, vertically or along a direction, a point where no corner is can be the outermost point of a circle or an arc that way, or the other way, saved as that edge), {edges: [2 to 16 edges that meet there, or one edge: its end that no other edge reaches, as a dome's tip on its axis]}, {centre: an edge that is a circle or an arc} for its centre (a hole's), {midpoint: a straight edge} for its middle, or {intersection: {a, b}} for the virtual sharp where two lines meet (each line {edge: an edge} or {axis: a cylinder or cone face}, with its own path?), with path? as an edge's.",
+            "description": "A corner: a point [x, y, z] in the design's frame, or {point} (on a dimension measured horizontally, vertically or along a direction, a point where no corner is can be the outermost point of a circle or an arc that way, or the other way, saved as that edge), {edges: [2 to 16 edges that meet there, or one edge: its end that no other edge reaches, as a dome's tip on its axis]}, {centre: an edge that is a circle or an arc} for its centre (a hole's), {midpoint: a straight edge or an open arc} for its middle, or {intersection: {a, b}} for the virtual sharp where two lines meet (each line {edge: an edge} or {axis: a cylinder or cone face}, with its own path?), with path? as an edge's.",
+            "anyOf": [{"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, {"type": "object"}]
+        })
+    }
+}
+
+impl JsonSchema for SetPointParam {
+    fn schema_name() -> Cow<'static, str> {
+        "DrawingDimensionSetPoint".into()
+    }
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A chain's point or a set's origin or target: a corner as a linear dimension takes one, or a centre annotation of the view by its id: {mark} for a centre mark's centre, {line_end: {line, end: `a` or `b`}} for a centre line's own end, or {circle} for a pitch circle's centre.",
             "anyOf": [{"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, {"type": "object"}]
         })
     }
@@ -369,7 +450,7 @@ impl JsonSchema for PickParam {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "What a reference names now: {edge: an edge}, {corner: a corner} or {face: a face}, each as drawing.dimension.add takes it but without path (the reference keeps its own); a candidate inspect lists is one as it stands.",
+            "description": "What a reference names now: {edge: an edge}, {corner: a corner} or {face: a face}, each as drawing.dimension.add takes it but without path (the reference keeps its own); a candidate inspect lists is one as it stands. A centre annotation is named again by {centre: {mark}, {line_end: {line, end}}, {line}, {circle} or {radius: {circle, hole}}}, each by its id.",
             "type": "object"
         })
     }
@@ -381,7 +462,7 @@ impl JsonSchema for AttachPickParam {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "What a reference goes onto: {edge: an edge}, {corner: a corner} or {face: a face}, each as drawing.dimension.add takes it, with path?: the occurrences its body is placed through, from the top.",
+            "description": "What a reference goes onto: {edge: an edge}, {corner: a corner} or {face: a face}, each as drawing.dimension.add takes it, with path?: the occurrences its body is placed through, from the top; or for an end of silhouettes {outline: {face, at_mm: [x, y]}}: the outline of that face the sheet draws at that point, in paper mm from its lower-left corner, whichever side of its cylinder that is, the other end staying on its own outline. {face} alone keeps each end's side, near or far.",
             "type": "object"
         })
     }
@@ -393,8 +474,8 @@ impl JsonSchema for SlotParam {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "Which of a dimension's references: `a` or `b` (a linear dimension's corners, an angle's lines, or the faces of silhouettes or of faces), `edge` (a length's or a radial dimension's), `face` (a cylinder's or a sphere's), `origin` (a set's), or a chain's point or a set's target by its number from 0.",
-            "anyOf": [{"type": "string", "enum": ["a", "b", "edge", "face", "origin"]}, {"type": "integer", "minimum": 0, "maximum": NUMBERED_SLOTS - 1}]
+            "description": "Which of a dimension's references: `a` or `b` (a linear dimension's corners, an angle's lines, or the faces of silhouettes or of faces), `edge` (a length's or a radial dimension's), `face` (a cylinder's or a sphere's), `origin` (a set's), `circle` (a pitch circle's dimension's), or a chain's point or a set's target by its number from 0.",
+            "anyOf": [{"type": "string", "enum": ["a", "b", "edge", "face", "origin", "circle"]}, {"type": "integer", "minimum": 0, "maximum": NUMBERED_SLOTS - 1}]
         })
     }
 }
@@ -432,6 +513,37 @@ pub enum OverallAxis {
 /// An occurrence path as `path` reads it.
 fn deserialize_path<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u64>, D::Error> {
     path(Some(&Value::deserialize(d)?)).map_err(D::Error::custom)
+}
+
+/// One end of a dimension between centres, as `drawing.dimension.add` takes it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CentreEndParam {
+    /// A centre mark's centre, by the mark's id.
+    Mark(super::drawing_centre_mark::MarkId),
+    /// One of a centre line's own ends: `a` or `b`, as `drawing.center_line.edit` names them.
+    LineEnd { line: super::drawing_centre_line::LineId, end: String },
+    /// A centre line, by its id: measured square to it.
+    Line(super::drawing_centre_line::LineId),
+    /// A pitch circle's centre, by the circle's id.
+    Circle(super::drawing_centre_circle::CircleId),
+    /// A model point, as a linear dimension's corner.
+    Point(CornerParam),
+    /// A straight model edge, measured square to the line it lies on.
+    Edge(EdgeParam),
+}
+
+/// One line of an angle between centre lines, as `drawing.dimension.add` takes it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AngleLineParam {
+    /// A centre line, by its id.
+    Line(super::drawing_centre_line::LineId),
+    /// A straight model edge, as the line it lies on.
+    Edge(EdgeParam),
+    /// A pitch circle's radius through one of its holes: `hole` is the hole's number among the
+    /// circle's, from 0, as `drawing.center_circle.inspect` lists them.
+    Radius { circle: super::drawing_centre_circle::CircleId, hole: usize },
 }
 
 /// What a dimension measures, as `drawing.dimension.add` takes it: the saved record's kinds, with
@@ -482,6 +594,51 @@ pub enum KindParam {
         #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
         #[schemars(with = "bool")]
         diameter: Option<bool>,
+        /// A diameter shown as a linear dimension running this way (`horizontal`, `vertical` or
+        /// `{"along": [x, y]}`), its extension lines from the circle's two sides. Left out: a leader.
+        #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Value")]
+        linear: Option<LinearDirection>,
+    },
+    /// A pitch circle's diameter (a PCD), by the circle's id: a centre circle on the same view. It
+    /// follows the holes the circle goes through, and is lost while the circle is deleted. Its text
+    /// starts as the drawing's text for new ones (`drawing.center_style.set`'s `pitch_text`, by
+    /// default `{value} PCD`) unless `override_text` gives one.
+    Pitch {
+        circle: super::drawing_centre_circle::CircleId,
+        /// Its radius instead, with false.
+        #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "bool")]
+        diameter: Option<bool>,
+    },
+    /// The distance between two ends, where either may be a centre mark, a centre line or its end,
+    /// or a pitch circle's centre, of the same view, by id. It follows the model through them, and
+    /// is lost while one is deleted. To a line (a centre line or a straight edge) it is square to
+    /// the line, so only `aligned` and `projected`; two lines must be parallel.
+    Centres {
+        a: CentreEndParam,
+        b: CentreEndParam,
+        /// As a linear dimension's; `aligned` (the default) is from `a` to `b`, or square to a line.
+        #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Value")]
+        direction: Option<LinearDirection>,
+        /// As a linear dimension's.
+        #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        reading: Option<Reading>,
+    },
+    /// The angle between two lines, where either may be a centre line or a pitch circle's radius
+    /// through one of its holes, of the same view, by id: as `angle` between lines; between two
+    /// radii of one pitch circle, the angle at its centre from one hole to the other.
+    CentreAngle {
+        a: AngleLineParam,
+        b: AngleLineParam,
+        #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        reading: Option<Reading>,
+        /// π minus the smaller angle between two lines; not for two radii.
+        #[serde(default)]
+        other_side: bool,
     },
     /// A whole cylinder's diameter between its two silhouettes, on a view that doesn't look along
     /// its axis.
@@ -544,8 +701,8 @@ pub enum KindParam {
     },
     /// The distances from each point to the next, in order along one line as the view shows them.
     Chain {
-        /// 3 to 64 corners.
-        points: Vec<CornerParam>,
+        /// 3 to 64 corners or centre annotations.
+        points: Vec<SetPointParam>,
         /// As a linear dimension's; `aligned` (the default) is from the first point to the last.
         #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
         #[schemars(with = "Value")]
@@ -554,10 +711,10 @@ pub enum KindParam {
     /// The distances from one origin to each target, in any order, along one line as the view shows
     /// them: a dimension each, stacked.
     Baseline {
-        /// A corner or a hole's centre to measure from.
-        origin: CornerParam,
-        /// 2 to 64 corners.
-        targets: Vec<CornerParam>,
+        /// A corner, a hole's centre or a centre annotation to measure from.
+        origin: SetPointParam,
+        /// 2 to 64 corners or centre annotations.
+        targets: Vec<SetPointParam>,
         /// As a linear dimension's; `aligned` (the default) is from the origin to the last target.
         #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
         #[schemars(with = "Value")]
@@ -566,10 +723,10 @@ pub enum KindParam {
     /// A baseline set's distances, each shown at the end of a leader from its target, the origin's
     /// as 0.
     Ordinate {
-        /// A corner or a hole's centre to measure from.
-        origin: CornerParam,
-        /// 1 to 64 corners.
-        targets: Vec<CornerParam>,
+        /// A corner, a hole's centre or a centre annotation to measure from.
+        origin: SetPointParam,
+        /// 1 to 64 corners or centre annotations.
+        targets: Vec<SetPointParam>,
         /// As a linear dimension's; `aligned` (the default) is from the origin to the last target.
         #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
         #[schemars(with = "Value")]
@@ -838,6 +995,11 @@ pub struct DimensionSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "f64")]
     pub text_height: Option<Option<f64>>,
+    /// How its text sits: `aligned` with and above its line, or `unidirectional` (horizontal), or
+    /// `null` to sit as the drawing's standard sets it again.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub text_direction: Option<Option<TextDirection>>,
     /// How it writes its length, `decimal` or `fractional_inch`, or `null` to write it as the
     /// drawing does again.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
@@ -878,6 +1040,11 @@ pub struct DimensionSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub diameter: Option<bool>,
+    /// A diameter's: shown as a linear dimension running this way (`horizontal`, `vertical` or
+    /// `{"along": [x, y]}`), or `null` for a leader again.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Value")]
+    pub linear: Option<Option<LinearDirection>>,
     /// A drag: where the text's centre goes, in paper mm from the sheet's lower-left corner. It sets
     /// `offset_mm` and `text`. For `cylinder`, `faces` and `silhouettes` dimensions, a drag can
     /// refuse a line between the measured ends.
@@ -891,9 +1058,32 @@ pub struct DimensionSet {
     #[schemars(with = "Point2")]
     pub line_through_mm: Option<Point2>,
     /// A set's targets: some taken out by number, then some added after the rest. It stays the
-    /// one dimension.
+    /// one dimension. An ordinate set along a direction keeps the way its numbers grow, here and with
+    /// `origin`: one of its targets goes last when that takes it.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     pub targets: Option<TargetsSet>,
+    /// A set's origin: one of its targets, whose place the old origin takes, or a corner or centre
+    /// annotation it moves onto. Not with `targets` in the same edit.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    pub origin: Option<OriginSet>,
+}
+
+/// A set's new origin, as `drawing.dimension.edit` takes it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum OriginSet {
+    /// One of its targets, by its number from 0: the old origin takes that target's place.
+    Target(TargetNumber),
+    /// A corner or a centre annotation, as add takes one: the targets stay.
+    Point(SetPointParam),
+}
+
+/// A set's target by its number from 0.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct TargetNumber {
+    pub target: usize,
 }
 
 /// The targets a set's edit takes out and adds.
@@ -903,8 +1093,8 @@ pub struct DimensionSet {
 pub struct TargetsSet {
     /// Targets taken out, by their numbers from 0 in the set as it is; each once.
     pub remove: Vec<usize>,
-    /// Corners added after the targets that stay.
-    pub add: Vec<CornerParam>,
+    /// Corners or centre annotations added after the targets that stay.
+    pub add: Vec<SetPointParam>,
 }
 
 /// What `drawing.dimension.repair` takes: the dimension, which of its references, and what that
@@ -1003,6 +1193,15 @@ pub struct ArrowResult {
     pub end: Option<LineEnd>,
 }
 
+/// Where one of a dimension's references is taken hold of on its sheet, to put it onto something else.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GripEndResult {
+    /// The reference, as `drawing.dimension.attach`'s `slot` names it.
+    pub slot: SlotParam,
+    /// Paper millimetres from the sheet's lower-left corner.
+    pub at: [f64; 2],
+}
+
 /// Where a dimension's parts sit on its view's sheet, in paper millimetres from the sheet's lower-left
 /// corner (the frame of `drawing.scene`): its lines as laid out, before an arrowhead stops one at its
 /// base. The ink, a descender included, is in `drawing.scene`'s `objects[].bounds_mm`.
@@ -1012,11 +1211,18 @@ pub struct DimensionLayoutResult {
     pub extension_lines: Vec<Vec<[f64; 2]>>,
     /// Lines and arcs from arrow tip to arrow tip, with any run-on to a text outside.
     pub dimension_lines: Vec<Vec<[f64; 2]>>,
+    /// Those drawn: what is lost has none.
     pub arrows: Vec<ArrowResult>,
     /// Each set text's box, as the arrows fit by (its cap height and measured width): start and end on
     /// the line's side, then end and start on the far side, so it reads from its first corner to its
     /// second. A chain has one for each member, from its first point.
     pub text_boxes: Vec<[[f64; 2]; 4]>,
+    /// What it measures, each reference where it is taken hold of: a corner, an angle's line at its
+    /// middle, a circle where the arrow points; one that both ends come from is listed at each. One that is
+    /// lost is where it was last seen. Only
+    /// what `drawing.dimension.attach` moves: no centre mark, centre line or pitch circle, and none for
+    /// a dimension between centres or on a flat pattern.
+    pub ends: Vec<GripEndResult>,
 }
 
 /// A dimension as the model has it now.

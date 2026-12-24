@@ -1491,6 +1491,12 @@ pub struct Tokens {
     /// of #13159). The values are [`solidcraft_color::SheetLines`], which the paper writers read too.
     pub paper_lines: [Color32; 5],
     pub paper_dark_lines: [Color32; 5],
+    /// What has lost its reference to the model, its lines and words alike (#36966), on a white sheet
+    /// (also the print colour) and on a dark one. Beside the lists above, not in them, so a theme file
+    /// written before it still loads. Brighter than the hidden lines' magenta; the line's longer
+    /// dashes, the cross at the lost end and the word carry the meaning.
+    pub paper_lost: Color32,
+    pub paper_dark_lost: Color32,
     /// Interference: the clash fill, before its shading.
     pub interference: Color32,
     /// Curvature Comb: the envelope through the teeth tips (purple) and the teeth, the scaled
@@ -1929,6 +1935,23 @@ pub fn set_viewport_dark(dark: Option<bool>) {
     VIEWPORT_DARK.set(dark);
 }
 
+/// Draw what lies on the 3D view or on a drawing's paper in the colours of a light or a `dark` view
+/// until the guard drops: a sketch open on white paper reads there whatever the window's theme.
+pub fn scoped_viewport_dark(dark: bool) -> impl Drop {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_viewport_dark(self.0);
+        }
+    }
+    let restore = Restore(VIEWPORT_DARK.get());
+    // Left as it is when that is what it draws in already, so the frame's published palette holds.
+    if viewport_dark() != dark {
+        set_viewport_dark(Some(dark));
+    }
+    restore
+}
+
 /// Give the 3D view a background of its own (#7688, #9230), or `None` for the theme's gradient.
 pub fn set_viewport_background(background: Option<ViewBackground>) {
     VIEWPORT_BACKGROUND.set(background);
@@ -2027,9 +2050,15 @@ mod tests {
         for dark in [false, true] {
             for mode in ColorVision::ALL {
                 let t = Tokens::themed(dark, mode);
-                let sheets = [("white", t.paper_white, t.paper_ink, t.paper_lines), ("dark", t.paper_dark, t.paper_dark_ink, t.paper_dark_lines)];
-                for (sheet, paper, ink, lines) in sheets {
+                let sheets = [
+                    ("white", t.paper_white, t.paper_ink, t.paper_lines, t.paper_lost),
+                    ("dark", t.paper_dark, t.paper_dark_ink, t.paper_dark_lines, t.paper_dark_lost),
+                ];
+                for (sheet, paper, ink, lines, lost) in sheets {
                     assert!(contrast_ratio(ink, paper) >= 4.5, "{sheet}: the ink");
+                    // What is lost has words of its own, and is brighter than a hidden line.
+                    assert!(lost.a() == 255 && contrast_ratio(lost, paper) >= 4.5, "{sheet}, dark {dark}, {mode:?}: what is lost");
+                    assert!(contrast_ratio(lost, Color32::BLACK) > contrast_ratio(lines[0], Color32::BLACK), "{sheet}: lost beside hidden");
                     for kind in PaperLine::ALL {
                         let colour = lines[kind.index()];
                         let (ratio, least) = (contrast_ratio(colour, paper), if kind.is_text() { 4.5 } else { 3.0 });
@@ -2038,6 +2067,7 @@ mod tests {
                 }
                 let base = if dark { Tokens::dark() } else { Tokens::light() };
                 assert_eq!([t.paper_lines, t.paper_dark_lines], [base.paper_lines, base.paper_dark_lines], "{mode:?} leaves them as they are");
+                assert_eq!([t.paper_lost, t.paper_dark_lost], [base.paper_lost, base.paper_dark_lost], "{mode:?} leaves what is lost too");
             }
         }
         assert_eq!(PaperLine::ALL.map(PaperLine::index), [0, 1, 2, 3, 4]);

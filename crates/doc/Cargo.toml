@@ -66,6 +66,8 @@ getrandom = { workspace = true, features = ["js"] }
 solidcraft-testkit = { workspace = true }
 # Counts what reading a saved model back allocates (tests/saved_model_decode.rs).
 dhat = { workspace = true }
+# Any place at all, for what finds lost annotations again (drawing/dimension/find_again_tests.rs).
+proptest = { workspace = true, default-features = false, features = ["std"] }
 
 # Lists the format change files (build.rs).
 [build-dependencies]

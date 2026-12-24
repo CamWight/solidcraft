@@ -1,5 +1,6 @@
 {
   "document.link_check_incomplete": "Länkkontrollen för {name} nådde sin gräns. Ingen cykel hittades i de kontrollerade länkarna. Du kan fortsätta använda konstruktionen.",
+  "drawing.lost": "FÖRLORAD",
   "policy.set_by_organization": "Fastställt av din organisation",
   "prefs.anti_aliasing_amd_dx12": "Kantutjämning använder 1× eftersom startkontrollen inte ritade något med multisampling men gick igenom med 1×. Du kan välja en annan inställning ovan; starta om för att tillämpa den om kontrollen går igenom.",
   "prefs.appearance.colour": "Färg",

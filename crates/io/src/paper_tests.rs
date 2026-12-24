@@ -136,10 +136,11 @@ fn an_empty_sheet_is_all_paper() {
 
 /// Each kind of mark has its role (#18989): a view's dashes by their pattern (two lengths, a hidden
 /// line; more, a chain line), an annotation's words apart from its lines (feature control frames and
-/// datum feature symbols too), centre marks and lines centre, the rest the ink.
+/// datum feature symbols too), centre marks and lines centre, everything of what is lost its own, the
+/// rest the ink.
 #[test]
 fn every_kind_of_mark_has_its_line_role() {
-    use LineRole::{Centre, Hidden, Ink, Line, Text};
+    use LineRole::{Centre, Hidden, Ink, Line, Lost, Text};
     let solid = Shape::Stroke { dashes: None };
     let (two, four, six) = (Shape::Stroke { dashes: Some(2) }, Shape::Stroke { dashes: Some(4) }, Shape::Stroke { dashes: Some(6) });
     for (kind, roles) in [
@@ -152,6 +153,7 @@ fn every_kind_of_mark_has_its_line_role() {
         (ObjectKind::ViewLabel, [Ink, Ink, Ink, Ink, Ink, Text, Ink]),
         (ObjectKind::CentreMark, [Centre, Centre, Centre, Centre, Centre, Text, Ink]),
         (ObjectKind::CentreLine, [Centre, Centre, Centre, Centre, Centre, Text, Ink]),
+        (ObjectKind::Lost, [Lost, Lost, Lost, Lost, Lost, Lost, Ink]),
     ] {
         let got = [solid, two, four, six, Shape::Fill, Shape::Text, Shape::Picture].map(|shape| line_role(kind, shape));
         assert_eq!(got, roles, "{kind:?}");
@@ -238,6 +240,25 @@ fn a_white_svg_draws_a_chosen_colour_for_its_kind() {
     assert!(paths[1].contains(&format!("stroke=\"{}\"", upper(mine))), "the hidden line: {}", paths[1]);
     assert!(!svg.contains(&upper(SheetLines::LIGHT.hidden)), "{svg}");
     assert!(paths[2].contains(&format!("stroke=\"{}\"", upper(SheetLines::LIGHT.centre))), "the centre line keeps ours: {}", paths[2]);
+}
+
+/// The same sheet with its dimension lost: its line, arrowhead and words are all in the lost colour,
+/// whatever colour is chosen for hidden lines, and black in an all-black export (#36966).
+#[test]
+fn a_white_svg_draws_what_is_lost_in_its_own_colour() {
+    let mut scene = kinds();
+    scene.groups[1].kind = ObjectKind::Lost;
+    let on = |lines| String::from_utf8(paper_svg_on(&scene.prepare().unwrap(), None, lines, &Provider::default(), 254.0).unwrap().0).unwrap();
+    let chosen = SheetLines::LIGHT.with([Some([0x12, 0x34, 0x56]); 4]);
+    for set in [SheetLines::LIGHT, chosen] {
+        let svg = on(Lines::Kinds(set));
+        let paths: Vec<&str> = svg.lines().filter(|l| l.starts_with("<path")).collect();
+        let lost = upper(SheetLines::LIGHT.lost);
+        assert!(paths[3].contains(&format!("stroke=\"{lost}\"")), "its line: {}", paths[3]);
+        assert!(paths[4..].iter().all(|p| p.contains(&format!("fill=\"{lost}\""))), "what is filled, its words too: {svg}");
+        assert!(!paths[1].contains(&lost), "the view's hidden line keeps its own: {}", paths[1]);
+    }
+    assert!(!on(Lines::Black).contains(&upper(SheetLines::LIGHT.lost)));
 }
 
 /// A blue paper is one ink whatever the lines ask: everything in white, as a real blueprint.

@@ -2,10 +2,10 @@
 use super::*;
 use solidcraft_engine::sketch::{CurveKind, Sketch};
 
-fn selected(app: &SolveApp) -> Option<(u64, String)> {
-    let sketch = app.session.active_sketch?;
+fn selected(app: &SolveApp) -> Option<(InHand, String)> {
+    let sketch = tool_sketch(app)?;
     let [Sel::SketchCurve { id, sketch: owner }] = app.session.selection.as_slice() else { return None };
-    owner.is_none_or(|owner| owner == sketch).then(|| (sketch, id.clone()))
+    owner.is_none_or(|owner| InHand::Model(owner) == sketch).then(|| (sketch, id.clone()))
 }
 
 fn direct_input(app: &SolveApp, ctx: &egui::Context) -> bool {
@@ -27,9 +27,7 @@ struct Size {
     kind: ConstraintKind,
     dimension_type: &'static str,
     anchor: Vec2,
-    existing: Option<String>,
-    param: Option<String>,
-    driven: bool,
+    existing: Option<solidcraft_engine::sketch::Constraint>,
 }
 
 /// Read exact sketch geometry; display meshes never choose a size or an existing dimension.
@@ -78,24 +76,17 @@ fn size(sk: &Sketch, entity: &str) -> Option<Size> {
     };
     // Prefer a driving size if a reference dimension measures this item as well.
     let existing = sk.constraints.iter().filter(|c| measures(&c.kind)).min_by_key(|c| c.driven);
-    Some(Size {
-        entity: entity.to_string(),
-        kind: existing.map_or(kind, |c| c.kind.clone()),
-        dimension_type,
-        anchor,
-        existing: existing.map(|c| c.id.clone()),
-        param: existing.and_then(|c| c.param.clone()),
-        driven: existing.is_some_and(|c| c.driven),
-    })
+    Some(Size { entity: entity.to_string(), kind: existing.map_or(kind, |c| c.kind.clone()), dimension_type, anchor, existing: existing.cloned() })
 }
 
 fn open(app: &mut SolveApp, size: Size, at: Vec2, screen: Pos2) -> bool {
-    if let Some(id) = size.existing {
+    let Some(sketch) = tool_sketch(app) else { return false };
+    if let Some(existing) = size.existing {
         return open_drawn_editor(
             app,
             Drawn {
-                id,
-                param: size.param,
+                param: parameter(sketch, &existing).map(str::to_string),
+                id: existing.id,
                 driven: None,
                 text: Rect::from_center_size(screen, vec2(1.0, 1.0)),
                 segs: vec![],
@@ -106,7 +97,6 @@ fn open(app: &mut SolveApp, size: Size, at: Vec2, screen: Pos2) -> bool {
             true,
         );
     }
-    let Some(sketch) = app.session.active_sketch else { return false };
     // A quick edit never adds a reference dimension when the size is already fixed.
     match draft_of_kind(app, sketch, &[size.entity], Some(at), DimensionOrientation::Aligned, false, None, Some(size.dimension_type)) {
         Ok((param, expr, draft)) if !draft.driven => {
@@ -121,7 +111,7 @@ fn open(app: &mut SolveApp, size: Size, at: Vec2, screen: Pos2) -> bool {
 }
 
 pub(crate) fn show(app: &mut SolveApp, ui: &egui::Ui, proj: &Proj) {
-    if app.viewport.tap_size.is_none() {
+    if app.viewport.tap_size.is_none() || crate::sketch_view::elsewhere(app) {
         return;
     }
     let mouse_used = app
@@ -140,8 +130,8 @@ pub(crate) fn show(app: &mut SolveApp, ui: &egui::Ui, proj: &Proj) {
         return;
     }
     let Some((sketch, entity)) = app.viewport.tap_size.as_ref() else { return };
-    let state = crate::open_meshing::shown_world(app);
-    let Some(solved) = state.sketch(*sketch) else { return };
+    let state = sketch.shown_world(app);
+    let Some(solved) = state.sketch(sketch.id()) else { return };
     let Some(size) = size(&solved.sketch, entity) else { return };
     let Some(anchor) = proj.to_screen(solved.plane.to_world(size.anchor)) else { return };
     if !proj.rect.contains(anchor) {
@@ -149,8 +139,8 @@ pub(crate) fn show(app: &mut SolveApp, ui: &egui::Ui, proj: &Proj) {
     }
     let text = label(
         &size.kind,
-        size.param.as_deref().and_then(|p| app.session.doc.param(p)).map(|p| p.expr.as_str()),
-        size.driven,
+        size.existing.as_ref().and_then(|c| expression_of(&app.session.doc, *sketch, c)),
+        size.existing.as_ref().is_some_and(|c| c.driven),
         &app.session.doc.units,
         app.preferences.length_decimals,
         app.preferences.angle_decimals,

@@ -1,5 +1,6 @@
 {
   "document.link_check_incomplete": "La comprovació de vincles de {name} ha arribat al seu límit. No s'ha trobat cap cicle en els vincles comprovats. Podeu continuar fent servir el disseny.",
+  "drawing.lost": "PERDUDA",
   "policy.set_by_organization": "Definit per la vostra organització",
   "prefs.anti_aliasing_amd_dx12": "El suavitzat de vores fa servir 1× perquè la comprovació d'inici no va dibuixar res amb mostreig múltiple i va passar a 1×. Podeu triar un altre ajust a dalt; reinicieu per aplicar-lo si la comprovació passa.",
   "prefs.appearance.colour": "Color",

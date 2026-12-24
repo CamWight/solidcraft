@@ -6628,6 +6628,135 @@ fn moving_a_section_views_line_moves_its_cut() {
     assert!(sides.is_subset(&visible) && hatched == BTreeSet::from([-1, 1]), "{visible:?} {hatched:?}");
 }
 
+/// A cutting line slid past a boss leaves a lower picture, whose middle stays on the view's place, so
+/// the picture itself moves on the sheet: a note, a balloon and a dimension's text placed on the section
+/// go with it (#32741) and stay by the same point of the model, on a view turned on its sheet too, and
+/// when the section is flipped between a half with the boss and one without. The view keeps its place;
+/// it is one undo step. A line turned to look another way leaves them where they are on the paper.
+#[test]
+fn a_cutting_line_slid_past_a_boss_keeps_what_is_placed_by_its_model_point() {
+    use solidcraft_doc::drawing::dimension::TextPlace;
+    // How far up the picture goes: the middle of its box, as it stands on the sheet, stays on the view's
+    // place. Level, the box loses the boss's 40 mm at the top. Turned 30 degrees, its top goes from the
+    // boss's corner, 45 cos 30 + 10 sin 30 above the plate's middle, to the plate's, 5 cos 30 + 50 sin 30.
+    for (turn, slid) in [(0.0, 20.0), (30.0, 10.0 * 3f64.sqrt() - 10.0)] {
+        let mut s = Session::default();
+        // A balloon points at a part placed as a component.
+        let part = run(&mut s, "component.create", json!({"name": "Part"}))["occurrence"].as_u64().unwrap();
+        run(&mut s, "solid.box", json!({"length": 100, "width": 60, "height": 10, "body_name": "Plate"}));
+        let boss = json!({"radius": 10, "height": 40, "base": [50, 15, 10], "axis": "Z", "operation": "join", "targets": ["Plate"]});
+        run(&mut s, "solid.cylinder", boss);
+        run(&mut s, "component.activate", json!({"component": 0}));
+        run(&mut s, "drawing.create", json!({}));
+        let (_, top) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1"}));
+        let line_at = |y: f64, arrows: &str| cutting("full", json!([[-10.0, y], [110.0, y]]), arrows);
+        let (_, cut) = create(&mut s, SECTION, json!({"parent": ids::encode(top), "line": line_at(15.0, "left"), "place": {"at": [300.0, 80.0]}}));
+        let view = ids::encode(cut);
+        let edge = json!({"point": [0, 60, 5], "path": [part]});
+        run(&mut s, "drawing.note.add", json!({"anchor": {"view": view}, "at": [20, 30], "content": "BOSS"}));
+        run(&mut s, "drawing.balloon.add", json!({"view": view, "edge": edge, "at": [-60, 40]}));
+        run(&mut s, "drawing.dimension.add", json!({"view": view, "kind": {"length": {"edge": edge}}}));
+        let mut d = (**s.drawing("test").unwrap()).clone();
+        d.dimensions.iter_mut().for_each(|one| Arc::make_mut(one).text = TextPlace::At([-55.0, 3.0]));
+        d.views.iter_mut().filter(|one| one.id == cut).for_each(|one| Arc::make_mut(one).rotation = turn);
+        s.doc_mut().put_drawing(Arc::new(d));
+
+        // Where each lies on the section's plane, across the model and up it; and each place on the paper.
+        let on_paper = |s: &Session| -> [Vec2; 3] {
+            let d = s.drawing("test").unwrap();
+            let view = d.resolve_view(cut).unwrap();
+            let TextPlace::At(text) = d.dimensions[0].text else { panic!("a placed text") };
+            let text = view.drawn().dir_to_local(view.basis.dir_to_world(text.into()));
+            [d.notes[0].at.into(), d.balloons[0].at.into(), text]
+        };
+        let frame = |s: &Session| {
+            let d = s.drawing("test").unwrap().clone();
+            crate::drawing_view::view_on_sheet(s, &d, cut, false, "test").unwrap().frame
+        };
+        let by_model = |s: &Session| {
+            let frame = frame(s);
+            on_paper(s).map(|at| frame.basis().to_world(frame.paper_map().unapply(at))).map(|p| Vec2::new(p.x, p.z))
+        };
+        let same = |a: [Vec2; 3], b: [Vec2; 3]| a.iter().zip(&b).all(|(a, b)| (*a - *b).len() < 1e-6);
+        let corner = |s: &Session| frame(s).to_paper(Vec3::new(0.0, 60.0, 0.0));
+        let slide = |s: &mut Session, y: f64, arrows: &str| {
+            let steps = s.undo.len();
+            edit_view(s, cut, json!({"line": line_at(y, arrows)}));
+            assert_eq!(s.undo.len(), steps + 1, "one undo step");
+            assert_eq!(saved(s, cut).place, ViewPlace::At([300.0, 80.0]), "the view keeps its place");
+        };
+
+        let (placed, start, stood, record) = (by_model(&s), on_paper(&s), corner(&s), s.drawing("test").unwrap().clone());
+        slide(&mut s, 45.0, "left");
+        assert!(
+            (corner(&s) - stood - Vec2::new(0.0, slid)).len() < 1e-6,
+            "turned {turn}: the picture slid {slid} mm up: {:?} from {stood:?}",
+            corner(&s)
+        );
+        assert!(same(by_model(&s), placed), "turned {turn}: past the boss: {placed:?} became {:?}", by_model(&s));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(*s.drawing("test").unwrap(), record, "undo puts it all back");
+
+        slide(&mut s, 40.0, "left");
+        slide(&mut s, 40.0, "right");
+        assert!(same(by_model(&s), placed), "turned {turn}: flipped to the half with the boss: {placed:?} became {:?}", by_model(&s));
+        slide(&mut s, 15.0, "left");
+        assert!(same(on_paper(&s), start), "turned {turn}: back where the line began, each is where it was put: {:?}", on_paper(&s));
+
+        let before = on_paper(&s);
+        edit_view(&mut s, cut, json!({"line": cutting("full", json!([[50.0, -10.0], [50.0, 70.0]]), "left")}));
+        assert!(same(on_paper(&s), before), "turned {turn}: a line turned to look another way moves nothing");
+    }
+}
+
+/// `line_align` lines a full section's cutting line up on the sheet, resolved once into `line`, one
+/// undo step each (#33230). On the block's front view at 1:2 (model 0..100 x 0..20, its centre the
+/// plane's (50, 10)), a slanted line turns about its middle to lie level, then upright, its length
+/// kept; a level line moves across itself through the view's centre. With `line` too, on a base view
+/// or on an offset line, or naming no alignment there is, it is refused by name and nothing changes.
+#[test]
+fn a_section_line_lines_up_level_upright_or_through_its_parents_centre() {
+    let mut s = block_drawing();
+    let (_, front) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "scale": "1:2"}));
+    let slanted = cutting("full", json!([[-10.0, 0.0], [110.0, 20.0]]), "right");
+    let (_, cut) = create(&mut s, SECTION, json!({"parent": ids::encode(front), "line": slanted, "place": {"at": [150.0, 60.0]}}));
+    let points = |s: &Session| match saved(s, cut).kind {
+        ViewKind::Section { line, .. } => line.points().to_vec(),
+        _ => Vec::new(),
+    };
+    let near = |got: Vec<Vec2>, want: [[f64; 2]; 2]| got.len() == 2 && got.iter().zip(want).all(|(p, [x, y])| (*p - Vec2::new(x, y)).len() < 1e-9);
+    let half = cad_geom::det::hypot(120.0, 20.0) / 2.0;
+    let steps = s.undo.len();
+    let level = edit_view(&mut s, cut, json!({"line_align": "horizontal"}));
+    assert_eq!(level["changed"], json!(["line"]), "{level}");
+    assert!(near(points(&s), [[50.0 - half, 10.0], [50.0 + half, 10.0]]), "{:?}", points(&s));
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    edit_view(&mut s, cut, json!({"line_align": "vertical"}));
+    assert!(near(points(&s), [[50.0, 10.0 - half], [50.0, 10.0 + half]]), "{:?}", points(&s));
+    edit_view(&mut s, cut, json!({"line": cutting("full", json!([[-10.0, 3.0], [110.0, 3.0]]), "right")}));
+    edit_view(&mut s, cut, json!({"line_align": "parent_centre"}));
+    assert!(near(points(&s), [[-10.0, 10.0], [110.0, 10.0]]), "{:?}", points(&s));
+
+    let (_, offset) = create(
+        &mut s,
+        SECTION,
+        json!({"parent": ids::encode(front), "line": cutting("offset", json!([[-10.0, 5.0], [50.0, 5.0], [50.0, 15.0], [110.0, 15.0]]), "right")}),
+    );
+    let steps = s.undo.len();
+    for (view, set, says) in [
+        (cut, json!({"line_align": "horizontal", "line": cutting("full", json!([[-10.0, 3.0], [110.0, 3.0]]), "right")}), "not both"),
+        (front, json!({"line_align": "horizontal"}), "only a section view"),
+        (offset, json!({"line_align": "vertical"}), "only a full section"),
+        (cut, json!({"line_align": "diagonal"}), EDIT),
+        (cut, json!({"line_align": null}), EDIT),
+    ] {
+        let why = edit_refused(&mut s, view, set.clone());
+        assert!(why.contains(EDIT) && why.contains(says), "{set}: {why}");
+    }
+    assert!(near(points(&s), [[-10.0, 10.0], [110.0, 10.0]]), "the line stays: {:?}", points(&s));
+    assert_eq!(s.undo.len(), steps, "a refusal is no step");
+}
+
 /// A section view's new line is checked as a new section's is, by the same rule, and only a section
 /// view takes one. A full line moved along its own way keeps the cut's direction, so the view
 /// projected from the section stays as it is; a kind not cut yet (#22799 refuses it when a section
@@ -7442,6 +7571,19 @@ fn a_turned_views_notes_and_balloons_turn_with_it() {
     }
 }
 
+/// A view that has a section view isn't turned, as the section's cutting line is drawn on its paper
+/// and the grips move it there (#32740): the edit is refused and the drawing is as it was.
+#[test]
+fn a_view_with_a_section_view_isnt_turned() {
+    let mut s = block_drawing();
+    let (_, front) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "scale": "1:2"}));
+    let line = json!({"kind": "full", "points": [[-10.0, 10.0], [110.0, 10.0]], "arrows": "right"});
+    create(&mut s, SECTION, json!({"parent": ids::encode(front), "line": line}));
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    let why = edit_refused(&mut s, front, json!({"rotation": 30}));
+    assert!(why.contains("not supported yet: a section, auxiliary, looking or detail view of a turned view"), "{why}");
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+}
 /// A view that has an auxiliary view isn't turned, as its side is drawn on its paper: the edit is
 /// refused and the drawing is as it was.
 #[test]

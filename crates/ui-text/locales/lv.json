@@ -1,5 +1,6 @@
 {
   "document.link_check_incomplete": "Saišu pārbaude modelim {name} sasniedza savu robežu. Pārbaudītajās saitēs cikls netika atrasts. Varat turpināt lietot modeli.",
+  "drawing.lost": "ZAUDĒTS",
   "policy.set_by_organization": "Iestatījusi jūsu organizācija",
   "prefs.anti_aliasing_amd_dx12": "Nogludināšana izmanto 1×, jo starta pārbaude ar daudzparaugu nogludināšanu neko neuzzīmēja, bet ar 1× izdevās. Augstāk varat izvēlēties citu iestatījumu; ja pārbaude izdodas, restartējiet, lai to piemērotu.",
   "prefs.appearance.colour": "Krāsa",

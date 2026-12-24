@@ -20,7 +20,7 @@ fn values(border: &DrawingBorderProfile) -> [f64; 4] {
 }
 
 fn millimetres(text: &str) -> Option<f64> {
-    text.trim().parse::<f64>().ok().filter(|n| (0.0..=MAX_SIDE_MM).contains(n))
+    ui_kit::parse_number(text).filter(|n| (0.0..=MAX_SIDE_MM).contains(n))
 }
 
 pub(super) struct Editor {
@@ -125,5 +125,16 @@ impl Editor {
             return ok;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_margin_takes_a_decimal_comma() {
+        assert_eq!((millimetres("12,5"), millimetres("12.5")), (Some(12.5), Some(12.5)));
+        assert_eq!((millimetres("1.234,5"), millimetres("-2,5"), millimetres("")), (None, None, None));
     }
 }

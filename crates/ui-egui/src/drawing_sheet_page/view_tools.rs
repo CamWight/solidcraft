@@ -1,34 +1,32 @@
 //! Selection and move interaction on a drawing sheet. What is selected is the session's
 //! selection (`Sel::Drawing`), picked with the same click, Shift/Ctrl and box rules as the model,
 //! so Delete, Escape and Select All work on it through the shared paths.
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cad_values::Vec2;
-use egui::{Align2, PointerButton, Rect, Stroke, pos2};
+use egui::{Align2, PointerButton, Pos2, Rect, Stroke, pos2};
 use serde_json::json;
 use solidcraft_engine::{
     Sel,
     cmd::DimensionDrag,
     doc::{drawing::Drawing, ids::encode},
-    drawing_scene::{self, BalloonState, CentreState, SheetObject},
-    geom::{Aabb2, paper::ObjectKind, prelude::*},
+    drawing_scene::{self, BalloonState, CentreState, CutState, LostEnd, SheetObject},
+    geom::{paper::ObjectKind, prelude::*},
 };
 use solidcraft_theme::Tokens;
 
-use super::{HOVER_BAND, Marks, OnScreen, text_snap::TextSnap};
+use super::grips::{self, Sheet};
+use super::{HOVER_BAND, Marks, OnScreen, dimension_grips, text_snap::TextSnap};
 use crate::drawing_workspace::edge_pick::RELAYOUT_PX;
 use crate::{SolveApp, drawing_workspace};
 
 #[derive(Default)]
 pub(super) struct State {
     drag: Option<Drag>,
-    /// A selected detail's region being reshaped on its parent.
-    region: Option<super::detail_region::Drag>,
-    /// An end of the selected centre mark or centre line being dragged along its line.
-    centre: Option<super::centre_ends::Drag>,
-    /// The box round a dimension's text on paper, as of a revision: looked up once while the
-    /// pointer stays over that dimension with the Dimension tool in hand ([`over_text`]).
-    text_box: Option<(u64, u64, Vec<Aabb2>)>,
+    /// A grip of the record selected alone being dragged ([`grips`]): a section's cutting line, a
+    /// detail's region, a placed symbol, a centre mark's or line's end, a dimension's end.
+    grip: Option<grips::Live>,
     /// The dimensions a sheet drag lays out where they go ([`live_dimensions`]), kept between frames.
     live: Vec<Live>,
     /// Where the text of the one dimension being dragged snaps.
@@ -39,11 +37,14 @@ pub(super) struct State {
 /// once ([`DimensionDrag`]), then laid out again only as the pointer moves on.
 struct Live {
     id: u64,
-    /// The session's revision it was made ready at: a change under the drag, such as an undo, makes it
+    /// The session's revision it is made ready at: a change under the drag, such as an undo, makes it
     /// ready again.
     revision: u64,
-    /// None when it can't be dragged, in the move's words: it shows where it is, as the release leaves it.
-    drag: Option<DimensionDrag>,
+    /// Made ready when it is first laid out, the frame after it is picked up: the pick-up asks its snaps
+    /// ([`TextSnap::ask`]), and each reads the dimension and places its view, too much for one frame
+    /// (#32542). None when it can't be dragged, in the move's words: it shows where it is, as the
+    /// release leaves it.
+    drag: OnceCell<Option<DimensionDrag>>,
     /// Its first frame, whose sheet still draws it where it is: shown there, not laid out.
     picked_up: bool,
     /// Where it was last laid out ([`Shown`]); none until it is laid out.
@@ -85,7 +86,26 @@ pub(super) mod live_layouts {
     }
 }
 
-/// Counts the `drawing.dimension.inspect` runs [`over_text`] makes on this thread.
+/// Counts the dimensions a sheet drag makes ready ([`DimensionDrag::new`]) on this thread.
+#[cfg(test)]
+pub(super) mod readied {
+    use std::cell::Cell;
+
+    thread_local! {
+        static READY: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count() {
+        READY.with(|ready| ready.set(ready.get() + 1));
+    }
+
+    /// Those since the last ask.
+    pub(crate) fn take() -> usize {
+        READY.with(|ready| ready.replace(0))
+    }
+}
+
+/// Counts the `drawing.dimension.inspect` runs [`dimension_grips::read`] makes on this thread.
 #[cfg(test)]
 pub(super) mod inspects {
     use std::cell::Cell;
@@ -94,7 +114,7 @@ pub(super) mod inspects {
         static RUN: Cell<usize> = const { Cell::new(0) };
     }
 
-    pub(super) fn count() {
+    pub(crate) fn count() {
         RUN.with(|run| run.set(run.get() + 1));
     }
 
@@ -114,6 +134,19 @@ struct Drag {
 
 /// Hit radius on screen (px) for grabbing a balloon's leader arrow tip.
 const BALLOON_TIP_HIT_PX: f32 = 8.0;
+
+/// The lines a table snaps to on `sheet` of `drawing`, placed or dragged (#32740): the drawing border's
+/// inside, the title block and every other table on it (all but `except`, the one moving), from the boxes
+/// the sheet drew. Placing and dragging both snap by these, so a table lands where a drag would put it.
+/// The border and the block are the sheet's as drawn: its zones can move them in (#26830).
+pub(crate) fn table_snap_lines(drawing: &Drawing, sheet: u64, objects: &[SheetObject], except: Option<u64>) -> cad_geom::EdgeSnap {
+    let drawn = drawing.sheets.iter().find(|record| record.id == sheet).and_then(|record| drawing.resolved_sheet(record).ok());
+    let space = drawn.as_ref().and_then(|sheet| sheet.drawing_space().ok());
+    // The title block is drawn with the border, not as an object of its own, so its box comes from the sheet.
+    let block = drawn.as_ref().and_then(|sheet| sheet.title_block_outline().ok().flatten());
+    let tables = objects.iter().filter(|o| Some(o.object) != except && o.kind.is_table()).map(|o| o.bounds_mm);
+    cad_geom::EdgeSnap::new(space.into_iter().chain(block).chain(tables))
+}
 
 fn view_at(objects: &[SheetObject], point: Vec2, at: OnScreen) -> Option<u64> {
     drawing_scene::hit(objects, point, HOVER_BAND / at.scale).filter(|hit| hit.kind == ObjectKind::View).map(|hit| hit.object)
@@ -176,14 +209,17 @@ fn camera_drag(app: &SolveApp) -> bool {
     matches!(app.viewport.nav.or(app.viewport.primary_nav), Some(NavMode::Pan | NavMode::Zoom))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn owns_drag(
     app: &SolveApp,
     response: &egui::Response,
     at: OnScreen,
     drawing: &Drawing,
     objects: &[SheetObject],
+    cuts: &[CutState],
     stale: &[u64],
     balloons: &[BalloonState],
+    lost_ends: &[LostEnd],
     centres: &[CentreState],
 ) -> bool {
     // With the Dimension tool in hand what is placed on the sheet still drags, as a sketch's
@@ -193,54 +229,63 @@ pub(super) fn owns_drag(
         && !drawing_workspace::placing_view(app)
         && !drawing_workspace::placing_note(app)
         && !drawing_workspace::placing_balloon(app)
+        && drawing_workspace::placing_dimension_set(app).is_none()
+        && drawing_workspace::dimension_set::adding(app).is_none()
         && !drawing_workspace::placing_revision_tag(app)
         && !drawing_workspace::placing_centre_mark(app)
         && !drawing_workspace::placing_centre_line(app)
         && !drawing_workspace::placing_image(app)
+        && !drawing_workspace::placing_sheet_sketch(app)
+        && !drawing_workspace::placing_fill(app)
         && !drawing_workspace::placing_break(app)
         && !drawing_workspace::placing_parts_list(app)
         && ((!tool && app.drawing_workspace.page.view_tools.drag.is_some())
-            || (!tool && app.drawing_workspace.page.view_tools.region.is_some())
-            || (!tool && super::detail_region::owns(app, response, at, drawing, objects, stale))
-            || (!tool && app.drawing_workspace.page.view_tools.centre.is_some())
-            || (!tool && super::centre_ends::owns(app, response, at, drawing, centres, stale))
+            || (!tool && app.drawing_workspace.page.view_tools.grip.is_some())
+            || (!tool && grips::owns(app, response, at, Sheet { drawing, objects, cuts, centres, lost_ends, stale }))
             || dragging_dimension()
             || (response.dragged_by(PointerButton::Primary)
                 && ((!tool
                     && (origin(app, response, at, objects).is_some()
-                        || selected_origin(app, response, at, objects).is_some()
+                        || selected_origin(app, response, at, objects, cuts).is_some()
                         || balloon_tip_origin(app, response, at, drawing, balloons).is_some()))
                     || placed_origin(app, response, at, objects)
                         .is_some_and(|(hit, pointer)| !tool || in_tool(app, &hit, pointer, HOVER_BAND / at.scale)))))
+}
+
+/// Takes hold of end `end` of dimension `object` with no button down ([`grips::carry_end`]). Whether it did.
+pub(super) fn carry_end(app: &mut SolveApp, object: u64, end: usize) -> bool {
+    let carried = grips::carry_end(app, object, end);
+    let took = carried.is_some();
+    app.drawing_workspace.page.view_tools.grip = carried;
+    took
+}
+
+/// Whether an end is carried.
+pub(super) fn carrying(app: &SolveApp) -> bool {
+    app.drawing_workspace.page.view_tools.grip.as_ref().is_some_and(grips::Live::carried)
+}
+
+/// Puts a grip dragged, or an end carried, back where it was, with nothing sent. Whether there was one.
+pub(super) fn drop_grip(app: &mut SolveApp) -> bool {
+    app.drawing_workspace.page.view_tools.grip.take().is_some()
+}
+
+/// Puts an end carried back where it was, with nothing sent. Whether there was one.
+pub(super) fn drop_carried(app: &mut SolveApp) -> bool {
+    app.drawing_workspace.page.view_tools.grip.take_if(|grip| grip.carried()).is_some()
 }
 
 /// With the Dimension tool in hand, whether a press at `point` on `hit` is on what drags there:
 /// anything placed but a dimension, or the dimension's text as the pointer's hover last found it
 /// ([`over_text`] keeps it). Elsewhere on a dimension the press is the tool's, or navigation's.
 fn in_tool(app: &SolveApp, hit: &drawing_scene::Hit, point: Vec2, band: f64) -> bool {
-    let texts = app.drawing_workspace.page.view_tools.text_box.as_ref().filter(|(of, at, _)| *of == hit.object && *at == app.session.revision);
-    hit.kind != ObjectKind::Dimension || texts.is_some_and(|(.., texts)| texts.iter().any(|text| text.inflated(band).contains(point)))
+    hit.kind != ObjectKind::Dimension || dimension_grips::over_kept_text(app, hit.object, point, band)
 }
 
 /// Whether `kind` is placed on a sheet by a place of its own, so a drag moves it by itself
-/// (`drawing.object.move`): a dimension's text, a note (hole and hardware callouts are notes), a
-/// balloon, a GD&T frame or datum feature, a table, a revision tag, an image and a view's label. A
-/// view drags by its own drag, which snaps; a centre mark or line sits on what it marks; a sheet
-/// sketch moves by editing it; the sheet's borders and title block stay put.
+/// (`drawing.object.move`), as the workspace's table of kinds says ([`drawing_workspace::kinds::drags_alone`]).
 pub(super) fn placed(kind: ObjectKind) -> bool {
-    matches!(
-        kind,
-        ObjectKind::Dimension
-            | ObjectKind::Note
-            | ObjectKind::Balloon
-            | ObjectKind::FeatureFrame
-            | ObjectKind::DatumFeature
-            | ObjectKind::PartsList
-            | ObjectKind::RevisionTable
-            | ObjectKind::RevisionTag
-            | ObjectKind::SheetImage
-            | ObjectKind::ViewLabel
-    )
+    drawing_workspace::kinds::drags_alone(kind)
 }
 
 /// The dimensions among `items` that a sheet drag by `way` lays out where they go, each alone
@@ -256,17 +301,16 @@ pub(super) fn live_dimensions(drawing: &Drawing, items: &[(crate::dim_view::Drag
 }
 
 /// Keeps `live` to the dimensions of `items` that `drawing`'s sheet drag by `way` lays out alone, each
-/// made ready once, and again once the session changes under the drag.
+/// to be made ready once, and again once the session changes under the drag.
 fn sync_live(app: &SolveApp, drawing: &Drawing, live: &mut Vec<Live>, items: &[(crate::dim_view::Dragged, Vec2)], way: Vec2) {
     let revision = app.session.revision;
     let ids = live_dimensions(drawing, items, way);
     live.retain(|one| ids.contains(&one.id));
     for id in ids {
-        let ready = || DimensionDrag::new(&app.session, id).ok();
         match live.iter_mut().find(|one| one.id == id) {
             Some(one) if one.revision == revision => {}
-            Some(one) => *one = Live { id, revision, drag: ready(), picked_up: false, shown: None },
-            None => live.push(Live { id, revision, drag: ready(), picked_up: true, shown: None }),
+            Some(one) => *one = Live { id, revision, drag: OnceCell::new(), picked_up: false, shown: None },
+            None => live.push(Live { id, revision, drag: OnceCell::new(), picked_up: true, shown: None }),
         }
     }
 }
@@ -360,16 +404,25 @@ pub(super) fn dragging_dimension() -> bool {
     crate::dim_view::dragged().is_some_and(|item| !matches!(item, crate::dim_view::Dragged::Sketch(_) | crate::dim_view::Dragged::Plane { .. }))
 }
 
-/// A selected object of the sheet a drag starts on, and where on paper.
-fn selected_origin(app: &SolveApp, response: &egui::Response, at: OnScreen, objects: &[SheetObject]) -> Option<(u64, Vec2)> {
+/// A selected object of the sheet a drag starts on, by its line (a section's cutting line on its
+/// parent) or its box, and where on paper.
+fn selected_origin(app: &SolveApp, response: &egui::Response, at: OnScreen, objects: &[SheetObject], cuts: &[CutState]) -> Option<(u64, Vec2)> {
     let screen = response.ctx.input(|input| input.pointer.press_origin())?;
     if crate::shell::covered(app, screen) {
         return None;
     }
     let pointer = at.paper(screen);
-    let hit = drawing_scene::hit(objects, pointer, HOVER_BAND / at.scale)?;
-    let chosen = app.session.selection.iter().any(|s| matches!(s, Sel::Drawing { object, .. } if *object == hit.object));
-    chosen.then_some((hit.object, pointer))
+    let band = HOVER_BAND / at.scale;
+    let chosen = |object: &u64| is_selected(app, *object);
+    let object = drawing_scene::cut_at(cuts, pointer, band)
+        .filter(chosen)
+        .or_else(|| drawing_scene::hit(objects, pointer, band).map(|hit| hit.object).filter(chosen))?;
+    Some((object, pointer))
+}
+
+/// Whether the sheet's `object` is selected, alone or with others.
+pub(super) fn is_selected(app: &SolveApp, object: u64) -> bool {
+    app.session.selection.iter().any(|s| matches!(s, Sel::Drawing { object: one, .. } if *one == object))
 }
 
 /// What placed on the sheet a drag starts on ([`placed`]), and where on paper.
@@ -387,34 +440,15 @@ fn placed_origin(app: &SolveApp, response: &egui::Response, at: OnScreen, object
 /// hand the text is the dimension's, as in a sketch, and the rest of its box (its lines, and the
 /// edge it measures between them) stays the tool's to pick.
 pub(super) fn over_text(app: &mut SolveApp, id: u64, point: Vec2, band: f64) -> bool {
-    let revision = app.session.revision;
-    let kept = app.drawing_workspace.page.view_tools.text_box.take().filter(|(of, at, _)| *of == id && *at == revision);
-    let (.., texts) = kept.unwrap_or_else(|| {
-        // Each of its texts' boxes: a chain has one for each member.
-        #[cfg(test)]
-        inspects::count();
-        let read = app.run("drawing.dimension.inspect", json!({"dimension": encode(id)})).ok();
-        let boxes = read.as_ref().and_then(|read| read["layout"]["text_boxes"].as_array()).into_iter().flatten();
-        let texts = boxes
-            .filter_map(|corners| {
-                let corners: Vec<Vec2> =
-                    corners.as_array()?.iter().filter_map(|p| serde_json::from_value::<[f64; 2]>(p.clone()).ok().map(Vec2::from)).collect();
-                (corners.len() == 4).then(|| corners.iter().fold(Aabb2::EMPTY, |all, p| all.union(&Aabb2 { min: *p, max: *p })))
-            })
-            .collect();
-        (id, revision, texts)
-    });
-    let over = texts.iter().any(|text| text.inflated(band).contains(point));
-    app.drawing_workspace.page.view_tools.text_box = Some((id, revision, texts));
-    over
+    dimension_grips::read(app, id).over_text(point, band)
 }
 
 /// Cancel a view's drag; the selection stays (Escape clears it next).
 pub(super) fn clear(app: &mut SolveApp) -> bool {
     let tools = &mut app.drawing_workspace.page.view_tools;
     tools.snap = None;
-    let region = tools.region.take().is_some();
-    tools.drag.take().is_some() || region
+    let grip = tools.grip.take().is_some();
+    tools.drag.take().is_some() || grip
 }
 
 /// The objects of drawing `drawing` selected now.
@@ -448,7 +482,12 @@ pub(super) fn box_select(
     canvas: Rect,
     free: bool,
 ) {
-    if !free || app.drawing_workspace.page.view_tools.drag.is_some() || app.drawing_workspace.page.view_tools.region.is_some() {
+    crate::viewport::note_drag_view(app, response);
+    if crate::viewport::drags_elsewhere(app, ui) {
+        return;
+    }
+    let tools = &app.drawing_workspace.page.view_tools;
+    if !free || tools.drag.is_some() || tools.grip.is_some() {
         app.viewport.boxsel = None;
         return;
     }
@@ -504,15 +543,34 @@ pub(super) struct Canvas<'a> {
     pub drawing: &'a Drawing,
     pub sheet: u64,
     pub objects: &'a [SheetObject],
+    /// Each section's cutting line as the sheet draws it ([`drawing_scene::SheetView::cuts`]).
+    pub cuts: &'a [CutState],
+    pub scene: &'a solidcraft_engine::geom::paper::Scene,
+    pub fills: &'a [drawing_scene::FillState],
     /// The views drawn out of date ([`drawing_scene::SheetView::stale`]).
     pub stale: &'a [u64],
     pub balloons: &'a [BalloonState],
+    /// Where each lost leader was last seen ([`drawing_scene::SheetView::lost_ends`]).
+    pub lost_ends: &'a [LostEnd],
     /// The manual centre marks and lines drawn, with their ends ([`drawing_scene::SheetView::centres`]).
     pub centres: &'a [CentreState],
     pub free: Rect,
 }
 
 impl Canvas<'_> {
+    fn sheet(&self) -> Sheet<'_> {
+        Sheet { drawing: self.drawing, objects: self.objects, cuts: self.cuts, centres: self.centres, lost_ends: self.lost_ends, stale: self.stale }
+    }
+
+    /// When `object` is a table, snap the drag just begun from it onto the drawing border's inside,
+    /// the title block and the other tables, by the placing tool's rule and band. The targets are
+    /// worked out once, here, from the boxes the sheet already drew ([`crate::dim_view::snap_drag`]).
+    fn snap_table(&self, object: u64) {
+        let Some(moving) = self.objects.iter().find(|o| o.object == object && o.kind.is_table()).map(|o| o.bounds_mm) else { return };
+        let lines = table_snap_lines(self.drawing, self.sheet, self.objects, Some(object));
+        crate::dim_view::snap_drag(lines, moving, super::TABLE_SNAP_BAND / self.at.scale);
+    }
+
     /// Whether the press that starts this drag is on something placed on the sheet other than a
     /// detail's outline: a note, a dimension, a table, a view's label.
     fn placed_annotation(&self, app: &SolveApp) -> bool {
@@ -529,13 +587,15 @@ impl Canvas<'_> {
         crate::dim_view::begin_preview_drag(app, items, pointer, rests);
     }
 
-    pub(super) fn show(self, app: &mut SolveApp, ui: &mut egui::Ui, placing: bool) {
+    /// Takes the page's clicks and drags, and paints what they move. Returns why the drawing would
+    /// refuse what a grip drags now, and the pointer it goes beside: the page paints it last, over the
+    /// lit lines ([`say_beside`]).
+    pub(super) fn show(self, app: &mut SolveApp, ui: &mut egui::Ui, placing: bool) -> Option<(Pos2, String)> {
         if !self.interactive {
             app.drawing_workspace.page.view_tools.drag = None;
-            app.drawing_workspace.page.view_tools.region = None;
+            app.drawing_workspace.page.view_tools.grip = None;
             app.drawing_workspace.page.view_tools.live.clear();
-            app.drawing_workspace.page.view_tools.centre = None;
-            return;
+            return None;
         }
         let mut state = std::mem::take(&mut app.drawing_workspace.page.view_tools);
         let mods = ui.input(|input| input.modifiers);
@@ -546,35 +606,38 @@ impl Canvas<'_> {
         let navigating = camera_drag(app);
         if navigating {
             state.drag = None;
-            state.region = None;
+            state.grip = None;
             state.snap = None;
-            state.centre = None;
             if dragging_dimension() {
                 crate::dim_view::drag_end();
             }
         }
-        if placing && !tool {
+        // Inside a selected detail's region, on no handle, a note or dimension placed there is still the drag's.
+        let placed_under = self.response.drag_started_by(PointerButton::Primary) && self.placed_annotation(app);
+        // A lit grip of the dimension selected drags that dimension, whatever else is placed there.
+        let own = (!tool && self.response.drag_started_by(PointerButton::Primary))
+            .then(|| ui.input(|input| input.pointer.press_origin()))
+            .flatten()
+            .and_then(|screen| grips::own_drag_at(app, self.at, self.sheet(), screen));
+        // An end carried from the right-click menu: the next click is its drop, and a tool puts it down.
+        let carried = state.grip.as_ref().is_some_and(grips::Live::carried);
+        if placing && (!tool || carried) {
             state.drag = None;
-            state.region = None;
-            state.centre = None;
+            state.grip = None;
+        } else if carried {
+            state.drag = None;
         } else if !navigating
             && !tool
             && self.response.drag_started_by(PointerButton::Primary)
-            && let Some(end) = super::centre_ends::start(app, self.response, self.at, self.drawing, self.centres, self.stale)
+            && let Some(live) = grips::start(app, self.response, self.at, self.sheet(), placed_under)
         {
-            // A drag on a grip of the selected centre mark or line sets how far that end runs.
-            state.centre = Some(end);
+            // A grip of what is selected alone (a section's cutting line, a detail's region, a
+            // placed symbol, a centre mark's or line's end, a lost leader's end), or a section's cutting line, before what
+            // lies under it.
+            state.grip = Some(live);
         } else if !navigating
             && !tool
-            && self.response.drag_started_by(PointerButton::Primary)
-            && let Some(region) = super::detail_region::start(app, self.response, self.at, self.drawing, self.objects, self.stale)
-            // Inside the region, on no handle, a note or dimension placed there is still the drag's.
-            && !(region.moves() && self.placed_annotation(app))
-        {
-            // A drag on the selected detail's region reshapes it, before the parent under it moves.
-            state.region = Some(region);
-        } else if !navigating
-            && !tool
+            && own.is_none()
             && self.response.drag_started_by(PointerButton::Primary)
             && let Some((hit, pointer)) = placed_origin(app, self.response, self.at, self.objects)
             && super::detail_region::is_outline(self.objects, &hit, pointer, HOVER_BAND / self.at.scale)
@@ -582,7 +645,7 @@ impl Canvas<'_> {
             // A drag on a detail's outline on its parent takes the detail and moves its region, never
             // the detail's own label beside it.
             crate::viewport::select(app, Some(pick(self.drawing.id, hit.object)), false, false);
-            state.region = super::detail_region::start(app, self.response, self.at, self.drawing, self.objects, self.stale);
+            state.grip = grips::start(app, self.response, self.at, self.sheet(), false);
         } else if !navigating
             && !tool
             && self.response.drag_started_by(PointerButton::Primary)
@@ -596,7 +659,7 @@ impl Canvas<'_> {
         } else if !navigating
             && !tool
             && self.response.drag_started_by(PointerButton::Primary)
-            && let Some((_, pointer)) = selected_origin(app, self.response, self.at, self.objects)
+            && let Some((_, pointer)) = selected_origin(app, self.response, self.at, self.objects, self.cuts)
             && let Some(items) = Some(self.group(app)).filter(|items| items.len() > 1)
         {
             // A drag from one of several selected things moves them all together by the pointer's
@@ -605,7 +668,8 @@ impl Canvas<'_> {
             self.begin_preview(app, items, pointer);
         } else if !navigating
             && self.response.drag_started_by(PointerButton::Primary)
-            && let Some((hit, pointer)) = placed_origin(app, self.response, self.at, self.objects)
+            && let Some((under, pointer)) = placed_origin(app, self.response, self.at, self.objects)
+            && let hit = own.map_or(under, |object| drawing_scene::Hit { object, kind: ObjectKind::Dimension, ..under })
             // With the tool in hand only a dimension's text is the dimension's: the rest is the tool's to pick.
             && (!tool || hit.kind != ObjectKind::Dimension || over_text(app, hit.object, pointer, HOVER_BAND / self.at.scale))
         {
@@ -617,9 +681,18 @@ impl Canvas<'_> {
             // One dimension's text snaps as it goes ([`TextSnap`]).
             state.snap = (hit.kind == ObjectKind::Dimension).then(|| TextSnap::ask(app, hit.object, pointer, Vec2::ZERO)).flatten();
             self.begin_preview(app, vec![(dragged(&hit), Vec2::ZERO)], pointer);
+            self.snap_table(hit.object);
         } else if tool {
             // Nothing else of the sheet's own with the tool in hand: its clicks are picks.
             state.drag = None;
+        } else if !navigating
+            && self.response.drag_started_by(PointerButton::Primary)
+            && let Some((_, pointer)) = origin(app, self.response, self.at, self.objects)
+            && super::cut_line::waits_at(self.sheet(), pointer, HOVER_BAND / self.at.scale)
+        {
+            // The line of a section drawn out of date, lit but with no grips: the view under it stays.
+            state.drag = None;
+            app.set_status(tr!("ui.drawing_section.out_of_date"), true);
         } else if !navigating
             && self.response.drag_started_by(PointerButton::Primary)
             && let Some((view, pointer)) = origin(app, self.response, self.at, self.objects)
@@ -636,24 +709,52 @@ impl Canvas<'_> {
             let only = sole_selected_balloon(app, self.drawing);
             let hit = hover
                 .and_then(|point| {
-                    balloon_tip_at(self.balloons, only, point, self.at)
-                        .map(|(id, _)| id)
-                        .or_else(|| drawing_scene::hit(self.objects, self.at.paper(point), HOVER_BAND / self.at.scale).map(|hit| hit.object))
+                    balloon_tip_at(self.balloons, only, point, self.at).map(|(id, _)| id).or_else(|| {
+                        let (point, band) = (self.at.paper(point), HOVER_BAND / self.at.scale);
+                        drawing_scene::hit_sheet(self.drawing, self.scene, self.objects, self.cuts, self.fills, point, band).map(|hit| hit.object)
+                    })
                 })
                 .filter(|object| self.drawing.has_object(*object));
-            crate::viewport::select(app, hit.map(|object| pick(self.drawing.id, object)), add, toggle);
+            // A plain click on an automatic centre mark or line of a view picks that one alone, so
+            // Delete hides it (#32487): it is the view's, not an object a selection can hold.
+            let band = (HOVER_BAND / self.at.scale).min(drawing_scene::MAX_AUTO_MARK_BAND_MM);
+            let automatic = hover
+                .zip(hit)
+                .filter(|(_, object)| !add && !toggle && self.drawing.view(*object).is_some_and(|view| view.centre_marks.is_some()))
+                .and_then(|(point, view)| {
+                    let at = self.at.paper(point);
+                    let found = drawing_scene::automatic_mark_at(&mut app.session, view, at, band).ok().flatten()?;
+                    Some((found, at))
+                });
+            let picked = automatic.is_some();
+            // The ordinary selection is cleared first: `select.clear` moves the revision on, and the
+            // automatic pick is stamped with the revision it then holds, so Delete doesn't find it stale.
+            crate::viewport::select(app, hit.filter(|_| !picked).map(|object| pick(self.drawing.id, object)), add, toggle);
+            app.drawing_workspace.auto_mark =
+                automatic.map(|(hit, at)| crate::drawing_workspace::PickedAutoMark { hit, at, band_mm: band, revision: app.session.revision });
+            // Selecting runs a command, which moves the session on: the grips read this frame are read again, so
+            // they don't blink, and the second click of a double-click still finds its arrowhead.
+            if app.drawing_workspace.page.dimension.is_some() {
+                dimension_grips::keep(app, self.drawing, self.stale);
+            }
         }
 
-        if let Some(region) = state.region {
-            state.region = super::detail_region::drag(app, ui, self.response, self.at, region);
+        if let Some(live) = state.grip.take() {
+            state.grip = grips::follow(app, ui, self.response, self.at, live);
         }
-        if let Some(end) = state.centre.take() {
-            state.centre = super::centre_ends::drag(app, ui, self.response, self.at, end);
-        }
+        let mut refused = None;
         if !tool {
             let hover = self.response.hover_pos().filter(|point| !crate::shell::covered(app, *point));
-            super::detail_region::paint(app, ui, self.painter, self.at, self.drawing, self.objects, self.stale, state.region, hover);
-            super::centre_ends::paint(app, ui, self.painter, self.at, self.drawing, self.centres, self.stale, state.centre.as_ref(), hover);
+            match grips::paint(app, ui, self.painter, self.at, self.sheet(), state.grip.as_ref(), hover) {
+                Some(grips::Said::Refused(words)) => refused = hover.map(|pointer| (pointer, words)),
+                Some(grips::Said::Tip(tip)) => {
+                    crate::ui_kit::BackingTooltipExt::backing_on_hover_ui_at_pointer(self.response.clone(), |ui| {
+                        ui.set_max_width(ui.spacing().tooltip_width);
+                        ui.label(tip);
+                    });
+                }
+                None => {}
+            }
         }
         if dragging_dimension() {
             if crate::dim_view::preview().is_some() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -668,6 +769,7 @@ impl Canvas<'_> {
                     let paper = self.at.paper(pointer);
                     let free = ui.input(|input| input.modifiers.alt);
                     let to = state.snap.as_mut().map_or(paper, |snap| snap.pointer(paper, self.at, free));
+                    crate::dim_view::hold_snap(crate::prefs::suppress_sketch_snap_held(app, mods));
                     crate::dim_view::drag_to(app, to);
                     // Moved across what it measures, its line snaps on that side: asked again where it is now,
                     // with the way the sheet shows but hasn't moved yet.
@@ -725,6 +827,7 @@ impl Canvas<'_> {
             state.live.clear();
         }
         app.drawing_workspace.page.view_tools = state;
+        refused
     }
 
     /// The selection as the shared drag moves it: each selected thing of the drawing, each moving its
@@ -821,7 +924,12 @@ impl Canvas<'_> {
             if std::mem::take(&mut one.picked_up) {
                 one.shown = Some(Shown { way: Vec2::ZERO, tolerance: sheet.tolerance, marks: None });
             } else if one.shown.as_ref().is_none_or(moved_on) {
-                let laid = one.drag.as_ref().and_then(|drag| {
+                let ready = one.drag.get_or_init(|| {
+                    #[cfg(test)]
+                    readied::count();
+                    DimensionDrag::new(&app.session, one.id).ok()
+                });
+                let laid = ready.as_ref().and_then(|drag| {
                     #[cfg(test)]
                     live_layouts::count();
                     drag.scene(way).ok()
@@ -883,6 +991,45 @@ impl Canvas<'_> {
     }
 }
 
+/// The widest a refusal's words run before they wrap (screen points).
+const WORDS_WIDTH: f32 = 320.0;
+
+/// `words` in the error colour on a plate beside the pointer, wrapped to the room there, within `free`
+/// and clear of the panels over it (the options of what is selected are one).
+pub(super) fn say_beside(app: &SolveApp, painter: &egui::Painter, free: Rect, pointer: Pos2, words: &str) {
+    let t = Tokens::get();
+    let usable = crate::shell::host_usable_in(app, Some(free)).ok();
+    let mut open = usable.iter().flat_map(|usable| &usable.free).map(|piece| crate::panel_runtime::egui_rect(*piece));
+    let room = open.find(|piece| piece.contains(pointer)).unwrap_or(free);
+    let width = (room.width() - 2.0 * t.space_8).clamp(1.0, WORDS_WIDTH);
+    let galley = wrapped(painter, words, width, t.error);
+    let plate = crate::dim_view::beside_pointer(pointer, galley.size() + egui::Vec2::splat(2.0 * t.space_4), free, usable.as_ref());
+    painter.rect_filled(plate, t.space_4, t.panel);
+    // A right-aligned galley lies left of its position.
+    painter.galley(plate.min + egui::Vec2::splat(t.space_4) - egui::vec2(galley.rect.left(), 0.0), galley, t.error);
+    crate::scenario::publish_rect("sheet:refused", plate);
+}
+
+/// `words` wrapped to `width`. egui would wrap right-to-left words, which come in display order, from
+/// their end, so their lines are cut here ([`solidcraft_ui_text::bidi::first_line`]) and lie against
+/// the right.
+fn wrapped(painter: &egui::Painter, words: &str, width: f32, colour: egui::Color32) -> std::sync::Arc<egui::Galley> {
+    let font = egui::FontId::proportional(Tokens::get().font_label);
+    if !solidcraft_ui_text::bidi::has_rtl(words) {
+        return painter.layout(words.to_owned(), font, colour, width);
+    }
+    let fits = |line: &str| painter.layout_no_wrap(line.to_owned(), font.clone(), colour).size().x <= width;
+    let (mut rest, mut lines) = (words, Vec::new());
+    while !rest.is_empty() {
+        let (line, left) = solidcraft_ui_text::bidi::first_line(rest, fits);
+        lines.push(line);
+        rest = left;
+    }
+    let mut job = egui::text::LayoutJob::simple(lines.join("\n"), font, colour, f32::INFINITY);
+    job.halign = egui::Align::RIGHT;
+    painter.layout_job(job)
+}
+
 /// Sets the grab/grabbing cursor when hovering or dragging a sole-selected balloon's arrow tip,
 /// leaving the arrow tip itself unobstructed on the sheet.
 pub(super) fn set_balloon_tip_cursor(ui: &egui::Ui, hovering_tip: bool) {
@@ -890,5 +1037,53 @@ pub(super) fn set_balloon_tip_cursor(ui: &egui::Ui, hovering_tip: bool) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     } else if hovering_tip {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+}
+
+#[cfg(test)]
+mod words_tests {
+    use super::*;
+
+    /// A refusal's plate stays within the free part of the sheet and clear of a panel over it,
+    /// wherever the pointer is on the sheet, and never lies over the pointer (#32741).
+    #[test]
+    fn a_refusals_plate_stays_in_the_free_area_and_off_the_pointer() {
+        use crate::panel_runtime::{logical_rect, resolve_usable_region};
+        let free = Rect::from_min_max(pos2(240.0, 160.0), pos2(1270.0, 660.0));
+        let full = Rect::from_min_max(pos2(950.0, 160.0), pos2(1270.0, 660.0));
+        let short = Rect::from_min_max(pos2(950.0, 160.0), pos2(1270.0, 420.0));
+        for panels in [vec![], vec![full], vec![short]] {
+            let covers: Vec<_> = panels.iter().copied().map(logical_rect).collect();
+            let usable = resolve_usable_region(logical_rect(free), &covers).unwrap();
+            for size in [egui::vec2(30.0, 20.0), egui::vec2(328.0, 40.0), egui::vec2(328.0, 130.0)] {
+                for step in 0..=440 {
+                    let pointer = free.min + free.size() * egui::vec2((step % 21) as f32 / 20.0, (step / 21) as f32 / 20.0);
+                    if panels.iter().any(|panel| panel.contains(pointer)) {
+                        continue;
+                    }
+                    let plate = crate::dim_view::beside_pointer(pointer, size, free, Some(&usable));
+                    let case = format!("{pointer:?} {size:?} beside {panels:?}: {plate:?}");
+                    assert!(free.expand(0.01).contains_rect(plate), "{case}");
+                    assert!(!panels.iter().any(|panel| panel.shrink(0.01).intersects(plate)), "{case}");
+                    assert!(!plate.contains(pointer), "{case}");
+                }
+            }
+        }
+    }
+
+    /// Wrapped right-to-left words read from the top row down.
+    #[test]
+    fn wrapped_right_to_left_words_keep_their_reading_order() {
+        let ctx = egui::Context::default();
+        let logical = "אחת שתיים שלוש ארבע חמש שש שבע שמונה";
+        let mut shown = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            shown = Some(wrapped(ui.painter(), &solidcraft_ui_text::bidi::visual(logical), 90.0, egui::Color32::RED));
+        });
+        out.textures_delta.clear();
+        let galley = shown.unwrap();
+        assert!(galley.rows.len() > 1 && galley.size().x <= 90.0, "{} rows, {:?}", galley.rows.len(), galley.size());
+        let read: Vec<&str> = galley.text().lines().flat_map(|line| line.split(' ').rev()).collect();
+        assert_eq!(read, logical.split(' ').collect::<Vec<_>>());
     }
 }

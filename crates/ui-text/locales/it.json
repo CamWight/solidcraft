@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "PERDUTA",
   "prefs.anti_aliasing_amd_dx12": "L'antialiasing usa 1× perché il controllo all'avvio non ha disegnato nulla con il multicampionamento ed è riuscito a 1×. Puoi scegliere un'altra impostazione qui sopra; riavvia per applicarla se il controllo riesce.",
   "prefs.appearance.colour": "Colore",
   "prefs.appearance.colour_vision_help": "Cambia i colori che hanno un significato: stati dello schizzo, assi, pieghe, analisi e icone.",

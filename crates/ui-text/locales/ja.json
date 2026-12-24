@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "参照消失",
   "policy.set_by_organization": "組織によって設定されています",
   "prefs.anti_aliasing_amd_dx12": "起動時のチェックでマルチサンプリングでは何も描画されず、1×では正常に描画されたため、アンチエイリアシングを1×に設定しました。上で別の設定を選択できます。再起動後のチェックに合格すると、その設定が適用されます。",
   "prefs.appearance.colour": "色",

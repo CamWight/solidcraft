@@ -22,7 +22,7 @@ use solidcraft_theme::Tokens;
 use super::panels::Tool;
 use crate::SolveApp;
 use crate::drawing_sheet_page::OnScreen;
-use crate::ui_kit::Action;
+use crate::ui_kit::{self, Action};
 
 /// What the tool has so far, kept while it is in hand.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -38,7 +38,7 @@ pub(crate) struct Draft {
 }
 
 /// The view whose region holds `point`, the topmost of those that do.
-fn view_at(objects: &[SheetObject], point: Vec2) -> Option<u64> {
+pub(super) fn view_at(objects: &[SheetObject], point: Vec2) -> Option<u64> {
     objects.iter().rev().filter(|o| o.kind == ObjectKind::View).find(|o| o.boundary_mm.unwrap_or(o.bounds_mm).contains(point)).map(|o| o.object)
 }
 
@@ -239,8 +239,8 @@ impl RegionRows {
     /// The region as typed; none while a number doesn't read or the region isn't one
     /// ([`DetailBoundary::geometry`], the rule `drawing.view.edit` keeps).
     fn boundary(&self) -> Option<DetailBoundary> {
-        let number = |text: &str| text.trim().parse::<f64>().ok().filter(|v| v.is_finite());
-        let [x, y, a, b] = [number(&self.centre[0])?, number(&self.centre[1])?, number(&self.size[0])?, number(&self.size[1])?];
+        let [x, y, a, b] = [&self.centre[0], &self.centre[1], &self.size[0], &self.size[1]].map(|text| ui_kit::parse_number(text));
+        let (x, y, a, b) = (x?, y?, a?, b?);
         let typed = if self.circle {
             DetailBoundary::Circle { centre: [x, y], radius: a }
         } else {
@@ -296,6 +296,14 @@ impl DetailEdit {
 mod tests {
     use super::*;
     use crate::scenario::Harness;
+
+    #[test]
+    fn a_boundary_is_read_with_a_decimal_comma() {
+        let rows = |x: &str, a: &str| RegionRows { circle: true, centre: [x.into(), "\u{2212}1,5".into()], size: [a.into(), a.into()] };
+        assert_eq!(rows("2,5", "12,25").boundary(), Some(DetailBoundary::Circle { centre: [2.5, -1.5], radius: 12.25 }));
+        assert_eq!(rows("2,5", "12,25").boundary(), rows("2.5", "12.25").boundary());
+        assert_eq!(rows("1.234,5", "12").boundary(), None);
+    }
 
     /// Detail View on the ribbon opens its panel; a click inside the front view, a click 10 mm away
     /// and a click beside the sheet's views make a detail of the front view, a circle of 10 mm on

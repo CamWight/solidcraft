@@ -60,8 +60,7 @@ fn wrap_mm(typed: &str) -> Result<Option<f64>, ()> {
     if typed.is_empty() {
         return Ok(None);
     }
-    let number = typed.strip_suffix("mm").unwrap_or(typed).trim();
-    number.parse::<f64>().ok().filter(|width| WRAP_MM.contains(width)).map(Some).ok_or(())
+    super::typed::number(typed, "mm").filter(|width| WRAP_MM.contains(width)).map(Some).ok_or(())
 }
 
 /// How finely a preview's letters are flattened, on paper.
@@ -240,6 +239,8 @@ mod wrap_tests {
         assert_eq!(wrap_mm("90"), Ok(Some(90.0)));
         assert_eq!(wrap_mm(" 90 mm "), Ok(Some(90.0)));
         assert_eq!(wrap_mm("90mm"), Ok(Some(90.0)));
+        assert_eq!(wrap_mm("90,5 mm"), Ok(Some(90.5)));
+        assert_eq!(wrap_mm("1.234,5"), Err(()));
         // The unit alone, or twice, is a mistake, not a request to take the width away.
         assert_eq!(wrap_mm("mm"), Err(()));
         assert_eq!(wrap_mm(" mm "), Err(()));

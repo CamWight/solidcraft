@@ -585,7 +585,7 @@ impl KeyContext {
 fn view_here(app: &SolveApp) -> (Scope, bool) {
     let here = if crate::render_workspace::active(app) {
         Scope::Render
-    } else if app.session.active_sketch.is_some() {
+    } else if crate::sketch_view::tool_sketch(app).is_some() {
         Scope::Sketch
     } else {
         Scope::Model
@@ -597,7 +597,7 @@ fn view_here(app: &SolveApp) -> (Scope, bool) {
 /// running now: a model command in an open sketch ([`command_for`]).
 fn kept_out_of_the_sketch(app: &SolveApp, id: &str) -> bool {
     app.preferences.sketch_keys_only
-        && app.session.active_sketch.is_some()
+        && crate::sketch_view::tool_sketch(app).is_some()
         && !crate::render_workspace::active(app)
         && scope(id) != Scope::Sketch
         && !runs_everywhere(id)
@@ -813,7 +813,7 @@ fn variant_for_key(app: &SolveApp, id: &'static str) -> &'static str {
 /// Normal/Construction (a mode of the drawing in progress), the Finish Sketch panel, a Modify
 /// tool other than Offset, or 3D Brush, which starts directly from Model.
 fn sketch_tool_for(app: &SolveApp, key: &str) -> Option<&'static str> {
-    if app.session.active_sketch.is_some() || crate::render_workspace::active(app) {
+    if crate::sketch_view::tool_sketch(app).is_some() || crate::render_workspace::active(app) {
         return None;
     }
     commands_for(app, key).into_iter().find(|id| {

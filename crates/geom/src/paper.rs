@@ -172,9 +172,43 @@ pub enum ObjectKind {
     /// An export's provenance stamp: the line naming the design version it was made from, drawn
     /// only into an exported file, never on the sheet page.
     Provenance,
+    /// What of any object has lost its reference to the model (#36966): its lines, words and the cross
+    /// at its lost end, in a group of its own beside what of the object is still found. The object
+    /// keeps its own kind on the sheet ([`Group::object`] names it), so a click, a drag and a delete
+    /// take a lost one as they take any other.
+    Lost,
 }
 
 impl ObjectKind {
+    /// Whether it is a table on the sheet (a parts list, a revision table, and any table kind added
+    /// later): what snaps to the drawing border, the title block and the other tables when placed or
+    /// dragged. Every kind is named, with no catch-all, so a new kind can't build until it says
+    /// whether it is a table.
+    pub fn is_table(self) -> bool {
+        match self {
+            ObjectKind::PartsList | ObjectKind::RevisionTable => true,
+            ObjectKind::SheetBorder
+            | ObjectKind::DrawingBorder
+            | ObjectKind::TitleBlock
+            | ObjectKind::View
+            | ObjectKind::Sketch
+            | ObjectKind::Fill
+            | ObjectKind::PlacedSymbol
+            | ObjectKind::Dimension
+            | ObjectKind::Note
+            | ObjectKind::CentreMark
+            | ObjectKind::CentreLine
+            | ObjectKind::ViewLabel
+            | ObjectKind::Balloon
+            | ObjectKind::RevisionTag
+            | ObjectKind::SheetImage
+            | ObjectKind::FeatureFrame
+            | ObjectKind::DatumFeature
+            | ObjectKind::Provenance
+            | ObjectKind::Lost => false,
+        }
+    }
+
     /// The layer DXF and PDF put this kind's groups on: its name in capitals, as DXF layers are
     /// named.
     pub fn layer(self) -> &'static str {
@@ -199,19 +233,25 @@ impl ObjectKind {
             ObjectKind::FeatureFrame => "FEATURE_FRAME",
             ObjectKind::DatumFeature => "DATUM_FEATURE",
             ObjectKind::Provenance => "PROVENANCE",
+            ObjectKind::Lost => "LOST",
         }
     }
 
     /// The band this kind's groups paint in on a sheet, drawn `of` a view or the sheet itself: the
     /// sheet paints its groups band by band from 0, each band over the ones below it. Borders,
     /// images, views, the views' annotations, tables, the sheet's own annotations, then the title
-    /// block over them all, so a note on the sheet stays readable over a table. Only a note is drawn
-    /// for either.
+    /// block over them all, so a note on the sheet stays readable over a table. Only a note and what is
+    /// lost are drawn for either: a view's lost ones join its lines' band, after them, so every
+    /// annotation that still holds is drawn over them.
     pub fn band(self, of: DrawnFor) -> u8 {
         match self {
             ObjectKind::SheetBorder | ObjectKind::DrawingBorder => 0,
             ObjectKind::SheetImage => 1,
             ObjectKind::View => 2,
+            ObjectKind::Lost => match of {
+                DrawnFor::View => 2,
+                DrawnFor::Sheet => 5,
+            },
             ObjectKind::Dimension
             | ObjectKind::CentreMark
             | ObjectKind::CentreLine
@@ -232,7 +272,7 @@ impl ObjectKind {
 }
 
 /// What a group on a sheet is drawn for: one of its views (the view's lines and their annotations)
-/// or the sheet itself. It picks a note's paint band ([`ObjectKind::band`]).
+/// or the sheet itself. It picks the paint band of a note and of what is lost ([`ObjectKind::band`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrawnFor {
     View,

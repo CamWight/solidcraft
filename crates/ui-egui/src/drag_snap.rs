@@ -58,9 +58,9 @@ impl Snap {
 }
 
 /// Snap distances, in screen pixels.
-const POINT_PX: f64 = 8.0;
+pub(crate) const POINT_PX: f64 = 8.0;
 const CURVE_PX: f64 = 6.0;
-const ALIGN_PX: f64 = 6.0;
+pub(crate) const ALIGN_PX: f64 = 6.0;
 /// Maximum distance from the mouse cursor for a drag snap candidate to activate.
 const CURSOR_PX: f64 = 24.0;
 
@@ -538,8 +538,7 @@ pub fn show(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         return;
     }
     let Some(s) = current() else { return };
-    let st = crate::open_meshing::session_world(&app.session);
-    let Some(ss) = app.session.active_sketch.and_then(|i| st.sketch(i)) else { return };
+    let Some(ss) = crate::sketch_view::tool_solved(app) else { return };
     let to = |p: Vec2| proj.to_screen(ss.plane.to_world(p));
     let tk = Tokens::get();
     for (a, b) in &s.guides {

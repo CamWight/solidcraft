@@ -1,8 +1,14 @@
 # Fills and hatch patterns on a sheet
 
-A fill belongs to one saved sheet sketch. It keeps the identities of its complete
-outer boundary and every hole. It uses paper XY millimetres from the sheet's
-lower-left corner, independently of display units and view scale.
+A fill belongs to one saved sketch of a sheet or of a view. It keeps the identities
+of its complete outer boundary and every hole. On a sheet's sketch it uses paper XY
+millimetres from the sheet's lower-left corner, independently of display units.
+
+On a view's sketch it uses the model's millimetres, as the sketch does, up to 100 m
+from the sketch's origin. The fill moves, scales and turns with its view. Its
+pattern does not: the spacing, the angle and the pen are paper sizes, so a hatch
+looks the same on a view at 1:1 and one at 1:10. While the view isn't drawn, the
+fill isn't either, and says so.
 
 These commands extend the [sheet-sketch receiver](drawing-sheet-sketches.md).
 They use the open drawing's history; they do not create or evaluate model features.
@@ -15,6 +21,14 @@ Call `drawing.fill.profiles` with its exact encoded sketch ID. Its
 `fill_profiles.boundaries` lists complete, certified source-curve identities;
 `uncertified` counts profiles that cannot supply that identity.
 An incomplete profile search refuses the inspection instead of offering guesses.
+
+A Fill tool picks by a point instead. The engine's `fill_profile_at` takes the
+innermost closed profile under a point, in the sketch's own millimetres: in a ring
+between a rectangle and a circle, the ring, not the rectangle round it. It answers with the same
+complete boundary. It refuses with "No closed region here." where no closed
+profile holds the point, and names a region whose edges are only pieces of
+curves. The sketch is searched once and kept until an edit changes it, so the tool
+may ask on every pointer move.
 
 Copy one complete boundary into `drawing.sketch.fill`. For example, replace the
 IDs and boundary below with values returned by inspection:
@@ -36,6 +50,24 @@ manufacturing property of the source sketch.
 Solid paint retains the source region's exact supported paper segments, including
 conics and higher-degree Beziers. The selected writer may refuse a curve that its
 shared grid cannot represent. It does not replace that curve with chords.
+
+### With the mouse
+
+**Drawing Layout > Insert > Hatch**, or Hatch in the sheet's right-click menu. An open sketch
+is finished first.
+
+- The closed shape under the pointer lights up: a sketch on the sheet or on one of its views.
+  Where shapes lie over each other, the smallest on paper is taken. A shape inside another is
+  its hole, and is filled by its own click.
+- Each click fills one shape and is one undo step. A shape that is filled already takes the
+  card's pattern and line width instead of a second fill.
+- The card has the pattern (solid color, lines at 45°, crossed lines at 45°, and the patterns
+  saved in the drawing) and the width of its lines. An empty width is the drawing's thin line.
+- Where nothing can be filled, a click says why. Esc, a right-click or Finish ends the tool.
+
+A fill is an object of its sheet. A click where it is painted selects it and shows its card.
+Edit Fill in the right-click menu and a double-click on the fill or on its Browser row open it
+too. Delete takes the fill away and leaves the sketch.
 
 ## Import and use patterns
 
@@ -76,10 +108,19 @@ Use a saved pattern by ID, with an explicit physical pen width:
 }
 ```
 
-The current bounded generator admits line polygons with disjoint interior polygon
-holes, and canonical full-turn or two-semicircle disks with at most one concentric circular
-hole. Other curved hatch boundaries refuse explicitly. They remain usable for
-solid paint when their exact source profile is admitted.
+Or name a built-in. The fill uses the drawing's snapshot of that built-in. If the
+drawing has none, the fill imports one in its own history step: one undo removes
+both, and a refused fill keeps neither. The reply names the snapshot's ID as any
+hatch's.
+
+```json
+{"kind": "builtin_hatch", "pattern": "lines_45", "pen_width_mm": 0.25}
+```
+
+A closed shape of any curves takes a hatch: lines, circles, arcs, ellipses and splines,
+with any holes, on a view at any turn. Its curves are followed by straight sides within
+0.05 mm of paper, as a section's cut faces are, so a line of the hatch ends that near the
+curve. Solid paint keeps the curves themselves.
 
 Positive dash values draw, negative values leave gaps, and zero values place dots.
 Phase follows the authored origin and signed member deltas across clipping and
@@ -91,7 +132,7 @@ empty geometry or zero-length strokes.
 ## Edit, loss and history
 
 `drawing.fill.edit` takes an exact `fill` ID and optional replacement `boundary`
-and `paint`. A replacement boundary must resolve completely now. An unchanged
+and `paint`, in the same forms as a new fill's. A replacement boundary must resolve completely now. An unchanged
 edit adds no history step. `drawing.fill.delete` removes one fill.
 `drawing.fill.inspect` reads one ID or all fills, with their boundary and paint.
 
@@ -110,7 +151,8 @@ identities and retained regions survive reopen. Deleting a sheet with explicit
 `contents: "delete"` removes its sketches and fills together.
 
 The scene paints borders, views, fills and then sketch strokes. Each fill keeps
-its own object ID and `FILL` layer. Its `fills` status list is separate from the
+its own object ID and `FILL` layer, and is one of the scene's objects, round its
+paint. `drawing.scene.hit` takes it where it is painted, not in its holes. Its `fills` status list is separate from the
 view and sketch lists. The provider shares region resolution for fills of the
 same sketch and expands one stale fill per step.
 

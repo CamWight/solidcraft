@@ -377,3 +377,25 @@ fn a_note_wraps_its_lines_to_its_width() {
     assert_eq!(lines.len(), 3, "{lines:?}");
     assert!(lines[1].2 - lines[1].1 > width("SHARP", TEXT_MM) + 0.5, "{lines:?}: DEBURRED stands alone");
 }
+
+/// The word of a lost note is a second line under its text, and stands over it when a leader, the lost one
+/// or one still found, runs through that place. A note's own words are never struck out.
+#[test]
+fn a_lost_notes_word_keeps_clear_of_its_leaders() {
+    let lettering = PaperFonts::new("", "en", true);
+    let (beside, below) = (Vec2::new(40.0, 0.0), Vec2::new(2.0, -6.0));
+    for (found, lost, over) in [(None, beside, false), (None, below, true), (Some(below), beside, true)] {
+        let note = note([0.0, 0.0], None);
+        let mut on = drawn(&note, "ROUND", found);
+        let apart = lose(&mut on, &note, vec![lost], found.is_none(), EndStyle::default(), LineGroup::DEFAULT, &lettering);
+        let group = apart.as_ref().unwrap_or(&on.group);
+        assert_eq!((group.object, group.kind, apart.is_some()), (9, ObjectKind::Lost, found.is_some()));
+        let word = *runs(group).last().unwrap();
+        assert_eq!(word.text, "LOST");
+        assert_eq!(word.origin.y > TEXT_MM * 0.5, over, "{found:?} {lost:?}: {:?}", word.origin);
+        assert!(over || word.origin.y < -TEXT_MM, "a line under the text: {:?}", word.origin);
+        let solid = group.items.iter().filter(|item| matches!(item, Item::Stroke { pattern: None, .. })).count();
+        assert_eq!(solid, 2, "its cross alone, and nothing through its words");
+        assert_eq!(on.layout.text_boxes.len(), 2, "both boxes keep centre lines off");
+    }
+}

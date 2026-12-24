@@ -97,6 +97,7 @@ fn measured() -> (Drawing, [u64; 3]) {
             last_good: None,
             from_model: None,
             text_height: None,
+            text_direction: None,
             length_format: None,
             first_end: None,
             second_end: None,
@@ -194,7 +195,7 @@ fn broken_views_keep_linear_and_angle_dimensions_and_refuse_unmapped_dimension_k
     assert_eq!(Drawing::from_json(&drawing.to_json().unwrap()).unwrap(), drawing);
     let mut radial = drawing.clone();
     let angle = radial.dimensions.iter().position(|dimension| matches!(dimension.kind, DimensionKind::Angle { .. })).unwrap();
-    Arc::make_mut(&mut radial.dimensions[angle]).kind = DimensionKind::Radial { edge: edge("F3:hole"), diameter: false };
+    Arc::make_mut(&mut radial.dimensions[angle]).kind = DimensionKind::Radial { edge: edge("F3:hole"), diameter: false, linear: None };
     let why = radial.validate().unwrap_err().to_string();
     assert!(why.contains("a radial, sphere, cone, chain, baseline or ordinate dimension on a broken view"), "{why}");
 }
@@ -494,7 +495,7 @@ fn an_angle_between_lines_reads_the_same_whichever_way_they_run() {
 fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
     let (mut d, _) = measured();
     let (view, id) = (d.views[0].id, d.allocate_id(&mut IdSource::seeded(SEED + 1)).unwrap());
-    let radial = |diameter| DimensionKind::Radial { edge: edge("F3:hole|F1:front"), diameter };
+    let radial = |diameter| DimensionKind::Radial { edge: edge("F3:hole|F1:front"), diameter, linear: None };
     let kind = radial(true);
     d.add_dimensions([Arc::new(Dimension {
         id,
@@ -509,6 +510,7 @@ fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         length_format: None,
         first_end: None,
         second_end: None,
@@ -528,6 +530,86 @@ fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
         format!("damaged drawing: dimension {radial_id}: an edge's name in a reference is 1 to {MAX_NAME_LEN} bytes, without control characters");
     assert_eq!(refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["edge"]["name"] = json!("")), names);
     assert!(refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["reading"] = json!("true")).starts_with("damaged drawing: "));
+}
+
+/// A diameter shown as a linear dimension saves the way it runs, and reads back the same. Only a
+/// diameter is shown so, never `aligned` (a circle has no segment to align with), and a way to
+/// run along keeps a direction's rules.
+#[test]
+fn a_linear_diameter_saves_its_way_and_keeps_its_rules() {
+    let (mut d, _) = measured();
+    let (view, id) = (d.views[0].id, d.allocate_id(&mut IdSource::seeded(SEED + 1)).unwrap());
+    let edge = edge("F3:hole|F1:front");
+    let kind = DimensionKind::Radial { edge, diameter: true, linear: Some(LinearDirection::Vertical) };
+    d.add_dimensions([Arc::new(Dimension {
+        id,
+        view,
+        kind,
+        offset_mm: 5.0,
+        text: TextPlace::Centred,
+        decimals: 1,
+        override_text: None,
+        tolerance: None,
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        text_direction: None,
+        length_format: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        role: Default::default(),
+    })]);
+    d.validate().unwrap();
+    let radial_id = ids::encode(id);
+    let mut v = file(&d);
+    assert_eq!(dim(&mut v, &radial_id)["kind"]["radial"]["linear"], json!("vertical"));
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+    let at = |what: &str| format!("damaged drawing: dimension {radial_id}: {what}");
+    let radius = refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["diameter"] = json!(false));
+    assert_eq!(radius, at("a radius is never shown as a linear dimension: only a diameter is"));
+    let aligned = refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["linear"] = json!("aligned"));
+    let no_segment = "a linear diameter runs horizontal, vertical or along a way: a circle has no segment to align with";
+    assert_eq!(aligned, at(no_segment));
+    let zero = refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["linear"] = json!({"along": [0.0, 0.0]}));
+    assert_eq!(zero, at("the direction to measure along is zero or not finite"));
+}
+
+/// A dimension's own text direction is saved and read back; one saved without it follows its
+/// drawing (none of its own), and a direction it doesn't know is refused.
+#[test]
+fn a_dimensions_own_text_direction_is_saved_and_an_old_one_follows_its_drawing() {
+    let (mut d, _) = measured();
+    let (view, id) = (d.views[0].id, d.allocate_id(&mut IdSource::seeded(SEED + 1)).unwrap());
+    d.add_dimensions([Arc::new(Dimension {
+        id,
+        view,
+        kind: DimensionKind::Radial { edge: edge("F3:hole|F1:front"), diameter: true, linear: None },
+        offset_mm: 5.0,
+        text: TextPlace::Centred,
+        decimals: 1,
+        override_text: None,
+        tolerance: None,
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        text_direction: Some(TextDirection::Unidirectional),
+        length_format: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        role: Default::default(),
+    })]);
+    d.validate().unwrap();
+    let key = ids::encode(id);
+    let mut v = file(&d);
+    assert_eq!(dim(&mut v, &key)["text_direction"], json!("unidirectional"));
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+    dim(&mut v, &key).as_object_mut().unwrap().remove("text_direction");
+    let old = Drawing::from_json(&v.to_string()).unwrap();
+    assert_eq!(old.dimension(id).and_then(|r| r.text_direction), None, "follows its drawing");
+    assert_eq!(dim(&mut file(&old), &key).get("text_direction"), None, "none of its own, not written");
+    assert!(refused(&d, |v| dim(v, &key)["text_direction"] = json!("sideways")).starts_with("damaged drawing"));
 }
 
 /// A chain saves its points in order and its direction, and keeps its rules on reading: 3 to
@@ -556,6 +638,7 @@ fn a_chain_saves_its_points_in_order_and_keeps_its_rules() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         length_format: None,
         first_end: None,
         second_end: None,
@@ -619,6 +702,7 @@ fn a_baseline_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         length_format: None,
         first_end: None,
         second_end: None,
@@ -685,6 +769,7 @@ fn an_ordinate_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         length_format: None,
         first_end: None,
         second_end: None,
@@ -742,6 +827,7 @@ fn a_cylinder_sphere_or_cone_dimension_saves_its_face() {
             last_good: None,
             from_model: None,
             text_height: None,
+            text_direction: None,
             length_format: None,
             first_end: None,
             second_end: None,
@@ -902,6 +988,7 @@ fn a_silhouettes_dimension_saves_each_face_and_side() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         length_format: None,
         first_end: None,
         second_end: None,
@@ -1080,6 +1167,284 @@ fn keep_last_good_keeps_only_what_a_record_may_save() {
     let kept = doc.clone();
     doc.keep_last_good(&values);
     assert!(Arc::ptr_eq(&doc.drawings[0], &kept.drawings[0]), "the same values again: still shared");
+}
+
+/// Only a reference that is gone is lost: a suppressed or a failed feature gives it back, and an
+/// ambiguous or an unmeasurable one is still there.
+#[test]
+fn only_a_reference_that_is_gone_is_lost() {
+    assert!(Status::lost("gone").is_lost());
+    for status in [Status::Ok, Status::Ambiguous(Vec::new()), Status::Suppressed, Status::Failed("no".into()), Status::Unmeasurable("no".into())] {
+        assert!(!status.is_lost(), "{status:?}");
+    }
+}
+
+/// A lost dimension reads as it last did from what was seen of it: the same text, number and members in
+/// the drawing's own units and decimals, at the same points, still lost and with no warning. A sphere
+/// read whole says SØ, one read as an arc SR.
+#[test]
+fn a_last_reading_reads_as_it_did() {
+    let (mut d, [linear, length, _]) = measured();
+    let doc = Document::new("Box");
+    let nothing = shown(d.dimension(linear).unwrap(), Status::lost("gone"), None, "mm", d.length_format, d.dimension_number_format("mm"));
+    assert_eq!((&nothing.text, nothing.measured), (&None, None));
+    let now = Resolved { lost_ends: vec![false, true], ..nothing };
+    let seen = LastSeen { points: vec![[0.0, 0.0, 0.0], [80.0, 0.0, 0.0]], values: vec![80.0] };
+    let read = doc.last_reading(&d, d.dimension(linear).unwrap(), &now, (&d.dimension(linear).unwrap().kind, &seen));
+    assert_eq!((read.text.as_deref(), read.status.is_lost(), &read.lost_ends), (Some("80.00"), true, &vec![false, true]));
+    assert_eq!((read.points.clone(), LastSeen::of(&read)), (vec![Vec3::ZERO, Vec3::new(80.0, 0.0, 0.0)], Some(seen)));
+    let face = |name: &str| ModelFace { body: BODY.into(), origin_feature: FEATURE, name: name.into(), path: Vec::new() };
+    let at = d.dimension_index(length).unwrap();
+    Arc::make_mut(&mut d.dimensions[at]).kind = DimensionKind::Sphere { face: face("F1:side") };
+    let sphere = |value: f64| {
+        let points = vec![[0.0; 3], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [-10.0, 0.0, 0.0]];
+        let seen = LastSeen { points, values: vec![value] };
+        let of = d.dimension(length).unwrap();
+        doc.last_reading(&d, of, &now, (&of.kind, &seen)).label
+    };
+    assert_eq!([sphere(20.0), sphere(10.0)], [Some(LabelKind::SphericalDiameter), Some(LabelKind::SphericalRadius)]);
+}
+
+/// A lost linear dimension or angle is drawn from its end still found where the model has that now, and
+/// from its lost end where that was, with the number it last read (#36966). Read again from there it is the
+/// same. Where nothing can be measured between the two (one right over the other, the lines parallel), or
+/// what was seen isn't what is still found, it stands where it was seen.
+#[test]
+fn a_lost_dimensions_found_end_is_read_where_it_is_now() {
+    let (d, [linear, _, angle]) = measured();
+    let read = |id: u64, still: &[Option<[f64; 3]>], seen: &LastSeen| {
+        let record = d.dimension(id).unwrap();
+        let nothing = shown(record, Status::lost("gone"), None, "mm", d.length_format, d.dimension_number_format("mm"));
+        let still = still.iter().map(|at| at.map(Vec3::from)).collect();
+        Document::new("Box").last_reading(&d, record, &Resolved { still, ..nothing }, (&record.kind, seen))
+    };
+    let apart = LastSeen { points: vec![[0.0, 0.0, 30.0], [80.0, 0.0, 0.0]], values: vec![80.0] };
+    let [across, up, moved] = [[[0.0; 3], [40.0, 0.0, 0.0]], [[0.0; 3], [0.0, 0.0, 30.0]], [[10.0, 0.0, 0.0], [10.0, 0.0, 20.0]]];
+    let square = LastSeen { points: [across, up].concat(), values: vec![1.5] };
+    let at = |points: &[[f64; 3]]| points.iter().map(|p| Vec3::from(*p)).collect::<Vec<_>>();
+    let cases = [
+        (linear, &apart, vec![None, Some([95.0, 0.0, 5.0])], at(&[apart.points[0], [95.0, 0.0, 5.0]])),
+        (linear, &apart, vec![Some([-7.0, 0.0, 1.0]), None], at(&[[-7.0, 0.0, 1.0], apart.points[1]])),
+        (angle, &square, vec![None, None, Some(moved[0]), Some(moved[1])], at(&[across, moved].concat())),
+        (angle, &square, vec![Some(moved[0]), Some(moved[1]), None, None], at(&square.points)),
+        (linear, &apart, vec![None, Some([0.0, 0.0, 5.0])], at(&apart.points)),
+        (linear, &apart, vec![None, None], at(&apart.points)),
+        (linear, &apart, vec![Some([5.0, 0.0, 0.0])], at(&apart.points)),
+        (linear, &apart, Vec::new(), at(&apart.points)),
+    ];
+    for (id, seen, still, want) in cases {
+        let (as_seen, now) = (read(id, &[], seen), read(id, &still, seen));
+        assert_eq!((&now.points, &now.text, now.status.is_lost()), (&want, &as_seen.text, true), "{still:?}");
+        let kept = LastSeen::of(&now).unwrap();
+        assert_eq!((&kept.values, LastSeen::of(&read(id, &still, &kept))), (&seen.values, Some(kept.clone())), "{still:?}: read again");
+    }
+}
+
+/// A lost dimension made to measure something else since it was seen reads that between the places its ends were,
+/// never the number it had (#36966): across, up and straight between two points, the other side of an angle, the
+/// radius of a diameter. One on faces has no number then: along another direction it is on other points of them.
+#[test]
+fn a_lost_dimension_changed_since_reads_what_it_measures_now() {
+    let (d, [linear, _, angle]) = measured();
+    let read = |of: &DimensionKind, kind: &DimensionKind, seen: &LastSeen| {
+        let read = read_lost(&d, linear, kind, &[], of, seen);
+        (read.measured.map(|m| m.value), read.label)
+    };
+    let close = |(value, label): (Option<f64>, Option<LabelKind>), want: f64, as_label: LabelKind| {
+        assert!(value.is_some_and(|value| (value - want).abs() < 1e-9) && label == Some(as_label), "{value:?} {label:?}, not {want}");
+    };
+    let across = d.dimension(linear).unwrap().kind.clone();
+    let along = |to: LinearDirection| {
+        let mut kind = across.clone();
+        if let DimensionKind::Linear { direction, .. } = &mut kind {
+            *direction = to;
+        }
+        kind
+    };
+    let apart = LastSeen { points: vec![[0.0; 3], [80.0, 0.0, 60.0]], values: vec![80.0] };
+    for (to, want) in [(LinearDirection::Horizontal, 80.0), (LinearDirection::Vertical, 60.0), (LinearDirection::Aligned, 100.0)] {
+        close(read(&across, &along(to), &apart), want, LabelKind::Length);
+    }
+
+    let one_side = d.dimension(angle).unwrap().kind.clone();
+    let mut other = one_side.clone();
+    if let DimensionKind::Angle { other_side, .. } = &mut other {
+        *other_side = !*other_side;
+    }
+    let square_off = LastSeen { points: vec![[0.0; 3], [40.0, 0.0, 0.0], [0.0; 3], [30.0, 0.0, 30.0]], values: vec![0.75 * PI] };
+    close(read(&one_side, &one_side, &square_off), 0.75 * PI, LabelKind::Angle);
+    close(read(&one_side, &other, &square_off), 0.25 * PI, LabelKind::Angle);
+
+    let [whole, half] = [true, false].map(|diameter| DimensionKind::Radial { edge: edge("F1:front|F1:top"), diameter, linear: None });
+    let round = LastSeen { points: vec![[5.0, 0.0, 5.0], [15.0, 0.0, 5.0], [5.0, 0.0, 15.0], [-5.0, 0.0, 5.0]], values: vec![20.0] };
+    close(read(&whole, &half, &round), 10.0, LabelKind::Radius);
+
+    let face = |name: &str| ModelFace { body: BODY.into(), origin_feature: FEATURE, name: name.into(), path: Vec::new() };
+    let faces = |direction| DimensionKind::Faces { a: face("F1:left"), b: face("F1:right"), direction };
+    let on_faces = read(&faces(LinearDirection::Horizontal), &faces(LinearDirection::Vertical), &apart);
+    assert_eq!(on_faces.0, None);
+}
+
+/// A chain, a baseline and an ordinate set's kind measuring `points` across the front view, a set from the
+/// first of them.
+fn sets(points: &[ModelPoint]) -> [DimensionKind; 3] {
+    let (origin, targets, direction) = (points[0].clone(), points[1..].to_vec(), LinearDirection::Horizontal);
+    [
+        DimensionKind::Chain { points: points.to_vec(), direction },
+        DimensionKind::Baseline { origin: origin.clone(), targets: targets.clone(), direction },
+        DimensionKind::Ordinate { origin, targets, direction },
+    ]
+}
+
+/// Dimension `id` of `d` made `kind`, lost with its points found at `still` (along the front view's
+/// horizontal) and the others lost, read as it was `seen` last measuring `of`.
+fn read_lost(d: &Drawing, id: u64, kind: &DimensionKind, still: &[Option<f64>], of: &DimensionKind, seen: &LastSeen) -> Resolved {
+    let mut d = d.clone();
+    let at = d.dimension_index(id).unwrap();
+    Arc::make_mut(&mut d.dimensions[at]).kind = kind.clone();
+    let record = d.dimension(id).unwrap();
+    let nothing = shown(record, Status::lost("gone"), None, "mm", d.length_format, d.dimension_number_format("mm"));
+    let lost_ends = still.iter().map(Option::is_none).collect();
+    let still = still.iter().map(|x| x.map(|x| Vec3::new(x, 0.0, 0.0))).collect();
+    Document::new("Box").last_reading(&d, record, &Resolved { lost_ends, still, ..nothing }, (of, seen))
+}
+
+/// `points` along the horizontal, as `kind` read them when all were found.
+fn seen_at(kind: &DimensionKind, points: &[f64]) -> LastSeen {
+    let from = |i: usize| if kind.set().is_some() { points[0] } else { points[i] };
+    let members: Vec<f64> = points[1..].iter().enumerate().map(|(i, x)| x - from(i)).collect();
+    LastSeen { points: points.iter().map(|x| [*x, 0.0, 0.0]).collect(), values: std::iter::once(points[5] - points[0]).chain(members).collect() }
+}
+
+/// Six points: 0, 10, 25, 45, 70 and 100 across, each a corner of its own.
+fn six() -> Vec<ModelPoint> {
+    (0..6).map(|i| corner(&["F1:front|F1:bottom", &format!("F1:front|F{}:left", i + 2)])).collect()
+}
+
+const SIX_AT: [f64; 6] = [0.0, 10.0, 25.0, 45.0, 70.0, 100.0];
+
+/// A chain or a set some of whose points are gone keeps every number between two still found, read where
+/// the model has them now, and only a number to a lost point reads as it last did, at its last place
+/// (#36966). Its numbers keep their order, a chain never joins the two spans beside a lost point into one,
+/// and a set whose origin is lost has no number left that is true. It is still lost.
+#[test]
+fn a_lost_set_keeps_the_members_it_still_finds() {
+    let (d, [id, ..]) = measured();
+    let points = six();
+    // Each still found has moved on by a tenth of its distance since.
+    let now = SIX_AT.map(|x| x * 1.1);
+    for lost in [vec![1], vec![3], vec![5], vec![0], vec![2, 4], vec![2, 3], vec![1, 2, 3, 4, 5]] {
+        let gone = |i: usize| lost.contains(&i);
+        let still: Vec<Option<f64>> = now.iter().enumerate().map(|(i, x)| (!gone(i)).then_some(*x)).collect();
+        for kind in sets(&points) {
+            let says = format!("{lost:?} of {kind:?}");
+            let read = read_lost(&d, id, &kind, &still, &kind, &seen_at(&kind, &SIX_AT));
+            assert!(read.status.is_lost(), "{says}");
+            assert_eq!(read.lost_ends, (0..6).map(gone).collect::<Vec<_>>(), "{says}");
+            let at: Vec<f64> = read.points.iter().map(|p| p.x).collect();
+            assert_eq!(at, (0..6).map(|i| if gone(i) { SIX_AT[i] } else { now[i] }).collect::<Vec<_>>(), "{says}");
+            assert_eq!(read.members.len(), 5, "{says}");
+            for (i, (member, stand)) in read.members.iter().zip(&read.stands).enumerate() {
+                let (from, to) = (if kind.set().is_some() { 0 } else { i }, i + 1);
+                let (stands, places) = if gone(from) || gone(to) { (MemberStand::Lost, &SIX_AT) } else { (MemberStand::Found, &now) };
+                let value = places[to] - places[from];
+                assert!(*stand == stands && (member.measured.value - value).abs() < 1e-9, "{says}: member {i} {member:?} {stand:?}");
+                assert_eq!(member.text, format!("{value:.2}"), "{says}: member {i}");
+            }
+        }
+    }
+}
+
+/// A set edited since it was last seen still finds each lost point's last place by what the point is, not
+/// by its number; a chain's lost point with no last place leaves a gap, in which nothing is said; and a
+/// lost set none of whose lost points has a place isn't read as if the others were all of it.
+#[test]
+fn a_lost_point_is_placed_by_what_it_is() {
+    let (d, [id, ..]) = measured();
+    let points = six();
+    let texts = |read: &Resolved| read.members.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+    // The third is lost, and the second was taken out since.
+    let fewer: Vec<ModelPoint> = points.iter().enumerate().filter(|(i, _)| *i != 1).map(|(_, p)| p.clone()).collect();
+    let still = [Some(0.0), None, Some(45.0), Some(70.0), Some(100.0)];
+    for ((kind, of), want) in sets(&fewer).iter().zip(&sets(&points)).zip([
+        ["25.00", "20.00", "25.00", "30.00"],
+        ["25.00", "45.00", "70.00", "100.00"],
+        ["25.00", "45.00", "70.00", "100.00"],
+    ]) {
+        let read = read_lost(&d, id, kind, &still, of, &seen_at(of, &SIX_AT));
+        assert_eq!((texts(&read), read.points[1].x), (want.map(String::from).to_vec(), 25.0), "{kind:?}");
+        assert!(read.placed.is_empty(), "{kind:?}: each point has its place");
+        assert_eq!(read.stands.iter().filter(|stand| **stand == MemberStand::Lost).count(), if kind.set().is_some() { 1 } else { 2 });
+        assert!(LastSeen::of(&read).is_some(), "it has a place for each of its points");
+    }
+    // Its last point lost with a place, and its third one with none.
+    let mut other = points.clone();
+    other[2] = corner(&["F1:front|F1:bottom", "F1:front|F9:left"]);
+    let still = [Some(0.0), Some(10.0), None, Some(45.0), Some(70.0), None];
+    let [chain, baseline, ordinate] = sets(&other);
+    let of = sets(&points);
+    let read = read_lost(&d, id, &chain, &still, &of[0], &seen_at(&of[0], &SIX_AT));
+    assert_eq!(read.stands, [MemberStand::Found, MemberStand::Gap, MemberStand::Found, MemberStand::Lost]);
+    assert_eq!((read.points.len(), read.lost_ends.as_slice(), LastSeen::of(&read)), (5, &[false, false, false, false, true][..], None));
+    assert_eq!(read.placed, [0, 1, 3, 4, 5], "which points those are");
+    for (kind, of) in [(&baseline, &of[1]), (&ordinate, &of[2])] {
+        let read = read_lost(&d, id, kind, &still, of, &seen_at(of, &SIX_AT));
+        assert_eq!(texts(&read), ["10.00", "45.00", "70.00", "100.00"], "{kind:?}");
+        assert_eq!(read.stands.last(), Some(&MemberStand::Lost), "{kind:?}");
+    }
+    let still = [Some(0.0), Some(10.0), None, Some(45.0), Some(70.0), Some(100.0)];
+    for (kind, of) in sets(&other).iter().zip(&of) {
+        assert!(read_lost(&d, id, kind, &still, of, &seen_at(of, &SIX_AT)).stands.is_empty(), "{kind:?}");
+    }
+}
+
+/// Fuzz (#36966): whatever points of a chain or a set are lost and wherever the others have moved, each
+/// number stands as its own points do. One still found is the distance between its points now, a lost one
+/// what it last read, and what is read is a place to keep that reads the same again.
+#[test]
+fn any_lost_set_reads_each_member_by_its_own_points() {
+    let (d, [id, ..]) = measured();
+    let points = six();
+    let mut seed = 0x3696_6002_u64;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let (mut parted, mut whole) = (0, 0);
+    for case in 0..3_000 {
+        let was = SIX_AT.map(|x| x + random(9) as f64);
+        let now = SIX_AT.map(|x| x + random(if case % 3 == 0 { 200 } else { 9 }) as f64);
+        let still: Vec<Option<f64>> = now.iter().map(|x| (random(3) > 0).then_some(*x)).collect();
+        if still.iter().all(Option::is_some) {
+            continue;
+        }
+        for kind in sets(&points) {
+            let seen = seen_at(&kind, &was);
+            let read = read_lost(&d, id, &kind, &still, &kind, &seen);
+            let says = format!("case {case}: {still:?} from {was:?} of {:?}", kind.set());
+            if read.stands.is_empty() {
+                // A length that runs backwards now: all of it as it last was.
+                whole += 1;
+                assert!(kind.set() != Some(SetKind::Ordinate) && LastSeen::of(&read).as_ref() == Some(&seen), "{says}");
+                continue;
+            }
+            parted += 1;
+            for (i, (member, stand)) in read.members.iter().zip(&read.stands).enumerate() {
+                let from = if kind.set().is_some() { 0 } else { i };
+                let (stands, value) = match (still[from], still[i + 1]) {
+                    (Some(a), Some(b)) if kind.set() == Some(SetKind::Ordinate) => (MemberStand::Found, b - a),
+                    (Some(a), Some(b)) => (MemberStand::Found, (b - a).abs()),
+                    _ => (MemberStand::Lost, seen.values[i + 1]),
+                };
+                assert!(*stand == stands && (member.measured.value - value).abs() < 1e-9, "{says}: member {i} {member:?}");
+            }
+            let kept = LastSeen::of(&read).unwrap();
+            assert_eq!(LastSeen::of(&read_lost(&d, id, &kind, &still, &kind, &kept)), Some(kept), "{says}: read again");
+        }
+    }
+    assert!(parted > 4_000 && whole > 100, "{parted} {whole}");
 }
 
 /// Whatever a read hands over, at every boundary and over random bit patterns, the saved record is
@@ -1325,6 +1690,40 @@ fn exact_face_dimensions_reach_the_extrema_of_round_planar_rims() {
         let points = [(-5.0, 0.0), (-5.0, 8.0), (5.0, 0.0), (5.0, 8.0)].map(|(x, z)| apply_point(&frame, across * x + Vec3::Z * z));
         dimension_points(&got, 8.0, &points);
         assert!(body.cached_mesh().is_none(), "flat face dimension tessellated the body");
+    }
+}
+
+/// #36966: where a leader ends part-way along a round edge is on the circle itself, not on the lines the
+/// body is drawn with, which lie inside it by an amount that changes with the body's size: a lost leader is
+/// put back only where it was. It still runs the way the drawn edge does.
+#[test]
+fn a_leader_ends_on_the_edges_own_curve() {
+    for frame in dimension_frames() {
+        let (doc, model, b) = dimension_cylinder(true, frame);
+        let back = mat_inverse(&frame).unwrap();
+        let mut lookup = Lookup::new(&doc, &model);
+        let mut round = 0;
+        for (i, name) in crate::naming::edge_names(&b).into_iter().enumerate() {
+            let edge = ModelEdge { body: b.name.clone(), origin_feature: b.feature, name, path: Vec::new() };
+            // A seam has no name of its own, and nothing points at one.
+            let Some(mut found) = lookup.edges(&edge).ok().filter(|found| found.whole) else { continue };
+            let line = found.pieces.remove(0).1;
+            let mut at = |along: f64| lookup.along(&edge, Some(along)).1.unwrap();
+            assert!(at(0.0).dist(line[0]) < 1e-6 && at(1.0).dist(*line.last().unwrap()) < 1e-6, "edge {i} runs the way it is drawn");
+            if edge_circle(&b.body, i).is_none() {
+                continue;
+            }
+            round += 1;
+            let off_axis = |p: Vec3| {
+                let p = apply_point(&back, p);
+                p.dist(Vec3::Z * p.z)
+            };
+            for along in [0.0, 0.13, 0.5, 0.87, 1.0] {
+                assert!((off_axis(at(along)) - 5.0).abs() < 1e-9, "edge {i}, {along} along: {}", off_axis(at(along)));
+            }
+            assert!((at(0.0).dist(at(0.5)) - at(0.5).dist(at(1.0))).abs() < 1e-9, "edge {i}: its middle");
+        }
+        assert!(round >= 2, "both rims are round");
     }
 }
 
@@ -1631,6 +2030,49 @@ fn a_midpoint_saves_and_a_newer_point_is_set_aside_and_kept() {
     assert_eq!(file(&opened)["dimensions"], future["dimensions"], "the dimension goes back as it was");
 }
 
+/// #32542: the saved middle of an arc is found again when the arc gains a seam. A cylinder's top half is cut
+/// away 1 mm past its axis on one side, in each of four ways: its top's rim is one arc, and only where the cut
+/// took the seam of the round side is it in one piece. Its middle, saved there by that edge's name, is the
+/// middle of the whole arc where the seam cuts it in two, and either piece names the same middle.
+#[test]
+fn an_arcs_saved_middle_is_found_again_when_its_rim_gains_a_seam() {
+    let (doc, _, plain) = dimension_cylinder(false, crate::IDENTITY);
+    let notched = |way: Vec3| {
+        let (at, half) = (way * 11.0 + Vec3::new(0.0, 0.0, 14.0), Vec3::new(10.0, 10.0, 10.0));
+        let mut b = ModelBody::new(BODY.into(), less(plain.body.clone(), solidcraft_kernel::box_solid(at - half, at + half).unwrap()), plain.feature);
+        // The faces' names as the feature makes them, the same whichever side is cut.
+        let part = |i| match b.body.planar_face(i) {
+            None => "side".to_string(),
+            Some(plane) if plane.normal().z.abs() > 0.9 => format!("level:{}", plane.origin.z.round()),
+            Some(_) => "wall".to_string(),
+        };
+        let names: Vec<String> = (0..b.body.face_count()).map(|i| format!("F{}:{}", plain.feature, part(i))).collect();
+        b.names = crate::naming::NameCell::known(Arc::new(names));
+        let is_rim = |name: &str| ["side", "level:8"].iter().all(|part| name.contains(part));
+        let rim: Vec<usize> = crate::naming::edge_names(&b).iter().enumerate().filter(|(_, name)| is_rim(name)).map(|(i, _)| i).collect();
+        (way, Model::showing(&doc, Arc::new(crate::ModelState::default().with_bodies(vec![b]))), rim)
+    };
+    let (whole, cut): (Vec<_>, Vec<_>) = [Vec3::X, Vec3::Y, -Vec3::X, -Vec3::Y].map(notched).into_iter().partition(|(.., rim)| rim.len() == 1);
+    // Where the round side's seam lies, and so which cuts take it, is the kernel's to choose.
+    let pieces: Vec<usize> = whole.iter().chain(&cut).map(|(.., rim)| rim.len()).collect();
+    assert!(!whole.is_empty() && !cut.is_empty() && pieces.iter().all(|n| (1..=2).contains(n)), "a rim whole and one in two: {pieces:?}");
+
+    let named = |model: &Model, index: usize| {
+        let pick = CornerPick::Midpoint(EdgePick::Index { body: BODY.into(), index });
+        let ModelPoint::Body(point) = doc.corner_reference(model, &pick, &[]).unwrap() else { panic!("not a point of a body") };
+        point
+    };
+    let saved = named(&whole[0].1, whole[0].2[0]);
+    for (way, model, rim) in whole.iter().chain(&cut) {
+        // Across the axis from the cut.
+        let middle = *way * -5.0 + Vec3::new(0.0, 0.0, 8.0);
+        for point in rim.iter().map(|&edge| named(model, edge)).chain([saved.clone()]) {
+            let (at, _) = Lookup::new(&doc, model).corner(&point).unwrap();
+            assert!(at.dist(middle) < 1e-6, "{:?} cut {way:?}: {at:?}", point.edges);
+        }
+    }
+}
+
 /// #32542 Q1: a drawing's dimension spacing defaults to the 10 mm every new dimension has always
 /// taken, and is saved only when set: back at the default, the drawing saves as before. A spacing
 /// that is 0, negative, longer than a sheet or not a number is refused, in the record and in a file,
@@ -1820,6 +2262,7 @@ fn a_line_intersection_point_saves_validates_and_exposes_both_references() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         first_end: None,
         second_end: None,
         extension_from_point: false,
@@ -1865,6 +2308,308 @@ fn a_cones_apex_is_the_end_of_its_seam_alone() {
         .collect();
     assert_eq!(alone.len(), 1, "only the seam ends alone: {alone:?}");
     assert!(alone[0].1.len() == 1 && alone[0].1[0].dist(Vec3::new(0.0, 0.0, 20.0)) < 1e-9, "at the apex: {alone:?}");
+}
+
+/// A pitch circle dimension saves its circle by id, and `diameter` only when true, and reads back as
+/// saved; a drawing without one saves byte for byte as before. Its circle deleted, it still reads
+/// (lost, not damaged); its circle on another view is refused. The drawing's text for new ones is
+/// saved only when it isn't the default `{value} PCD`, goes into a template, and keeps the rules of
+/// a dimension's own text; a dimension placed before keeps its own copy.
+#[test]
+fn a_pitch_dimension_saves_its_circle_by_id_and_whether_it_is_a_diameter() {
+    use crate::drawing::centre_circle::{CentreCircle, DEFAULT_PITCH_TEXT};
+    use crate::drawing::template;
+    use crate::{Document, Model};
+
+    let (mut d, _) = measured();
+    let before = d.to_json().unwrap();
+    assert!(!before.contains("pitch"), "{before}");
+    assert_eq!(Drawing::from_json(&before).unwrap().to_json().unwrap(), before, "an older drawing saves as it was");
+
+    let mut id_source = IdSource::seeded(SEED + 2);
+    let view = d.views[0].id;
+    let circle = d.allocate_id(&mut id_source).unwrap();
+    let holes = ["F4:hole|F1:front", "F5:hole|F1:front", "F6:hole|F1:front"].map(edge).to_vec();
+    d.add_centre_circles([Arc::new(CentreCircle { id: circle, view, holes, overshoot_mm: 2.0 })]);
+    let id = d.allocate_id(&mut id_source).unwrap();
+    d.add_dimensions([Arc::new(Dimension {
+        id,
+        view,
+        kind: DimensionKind::Pitch { circle, diameter: true },
+        offset_mm: 5.0,
+        text: TextPlace::Centred,
+        decimals: 2,
+        override_text: Some(d.pitch_text().into()),
+        tolerance: None,
+        role: Default::default(),
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        length_format: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        text_direction: None,
+    })]);
+    d.validate().unwrap();
+    let (circle_id, pitch_id) = (ids::encode(circle), ids::encode(id));
+    let mut v = file(&d);
+    assert_eq!(dim(&mut v, &pitch_id)["kind"], json!({"pitch": {"circle": circle_id, "diameter": true}}));
+    assert_eq!(dim(&mut v, &pitch_id)["override_text"], "{value} PCD");
+    assert_eq!(v.get("pitch_text"), None, "the default text is saved as nothing");
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+    dim(&mut v, &pitch_id)["kind"]["pitch"].as_object_mut().unwrap().remove("diameter");
+    let radius = Drawing::from_json(&v.to_string()).unwrap();
+    assert_eq!(radius.dimension(id).map(|r| &r.kind), Some(&DimensionKind::Pitch { circle, diameter: false }));
+    assert_eq!(dim(&mut file(&radius), &pitch_id)["kind"]["pitch"].get("diameter"), None, "a radius, not written");
+
+    let mut deleted = d.clone();
+    deleted.centre_circles.retain(|c| c.id != circle);
+    deleted.validate().unwrap();
+    assert_eq!(Drawing::from_json(&deleted.to_json().unwrap()).unwrap(), deleted, "a deleted circle leaves it lost, not damaged");
+    let lost = Document::default().resolve_dimensions(&Model::default(), &deleted, &[id]).unwrap();
+    assert_eq!(lost[0].status, Status::lost(format!("pitch circle `{circle_id}` no longer exists")));
+    assert_eq!((lost[0].number.as_deref(), lost[0].label), (None, None), "nothing measured to show");
+
+    let other = d.allocate_id(&mut id_source).unwrap();
+    d.add_views([Arc::new(View { id: other, place: ViewPlace::At([300.0, 150.0]), ..(*d.views[0]).clone() })]);
+    d.validate().unwrap();
+    let elsewhere = format!("damaged drawing: dimension {pitch_id}: pitch circle {circle_id} is on another view");
+    let circle_record = |v: &mut Value| v["centre_circles"].as_array_mut().unwrap()[0]["view"] = json!(ids::encode(other));
+    assert_eq!(refused(&d, circle_record), elsewhere);
+    assert!(refused(&d, |v| dim(v, &pitch_id)["kind"]["pitch"]["circle"] = json!("view")).starts_with("damaged drawing: "));
+
+    d.set_pitch_text("{value} B.C.");
+    let mut v = file(&d);
+    assert_eq!(v["pitch_text"], "{value} B.C.");
+    assert_eq!(dim(&mut v, &pitch_id)["override_text"], "{value} PCD", "a dimension placed before keeps its own text");
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap().pitch_text(), "{value} B.C.");
+    assert_eq!(template::from_drawing(&d).unwrap().pitch_text(), "{value} B.C.", "the template keeps it");
+    let sized = "damaged drawing: the text of a new pitch circle dimension is 1 to 1024 bytes";
+    assert_eq!(refused(&d, |v| v["pitch_text"] = json!("")), sized);
+    assert_eq!(refused(&d, |v| v["pitch_text"] = json!("x".repeat(MAX_TEXT_BYTES + 1))), sized);
+    assert!(refused(&d, |v| v["pitch_text"] = json!("{count} PCD")).contains("`{count}` is not something a dimension's text can show"));
+    d.set_pitch_text(DEFAULT_PITCH_TEXT);
+    assert_eq!(d.pitch_text, None, "back to the default: saved as nothing");
+}
+
+/// A dimension between centres saves each end by what it is, centre annotations by id, and reads
+/// back as saved; an older drawing saves as before. An end deleted since leaves it lost, by the end's
+/// id; an end on another view, a line end that is neither `a` nor `b`, one end named twice, or a
+/// direction other than square to a line is refused.
+#[test]
+fn a_centres_dimension_saves_its_ends_by_id_and_refuses_a_slanted_line() {
+    use crate::drawing::centre_line::{CentreLine, LineEnds};
+    use crate::drawing::centre_mark::CentreMark;
+    use crate::{Document, Model};
+
+    let (mut d, _) = measured();
+    let before = d.to_json().unwrap();
+    assert!(!before.contains("centres"), "{before}");
+
+    let mut id_source = IdSource::seeded(SEED + 3);
+    let view = d.views[0].id;
+    let mark = d.allocate_id(&mut id_source).unwrap();
+    d.add_centre_marks([Arc::new(CentreMark {
+        id: mark,
+        view,
+        edge: edge("F4:hole|F1:front"),
+        overshoot_mm: 2.0,
+        end_overshoot_mm: None,
+        along: None,
+    })]);
+    let line = d.allocate_id(&mut id_source).unwrap();
+    let hole = |name: &str| ModelPoint::Body(BodyPoint { centre: true, ..body_corner(&[name]) });
+    let runs = LineEnds::Points { a: hole("F5:hole|F1:front"), b: hole("F6:hole|F1:front") };
+    d.add_centre_lines([Arc::new(CentreLine { id: line, view, runs, overshoot_mm: 2.0, end_overshoot_mm: None })]);
+    let id = d.allocate_id(&mut id_source).unwrap();
+    let kind = DimensionKind::Centres {
+        a: CentreEnd::Mark(mark),
+        b: CentreEnd::Line(line),
+        direction: LinearDirection::Aligned,
+        reading: Reading::Projected,
+    };
+    d.add_dimensions([Arc::new(Dimension {
+        id,
+        view,
+        kind,
+        offset_mm: 5.0,
+        text: TextPlace::Centred,
+        decimals: 2,
+        override_text: None,
+        tolerance: None,
+        role: Default::default(),
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        length_format: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        text_direction: None,
+    })]);
+    d.validate().unwrap();
+    let (mark_id, line_id, centres_id) = (ids::encode(mark), ids::encode(line), ids::encode(id));
+    let mut v = file(&d);
+    let saved = json!({"centres": {"a": {"mark": mark_id}, "b": {"line": line_id}, "direction": "aligned", "reading": "projected"}});
+    assert_eq!(dim(&mut v, &centres_id)["kind"], saved);
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+    dim(&mut v, &centres_id)["kind"]["centres"]["b"] = json!({"line_end": {"line": line_id, "end": 1}});
+    let to_end = Drawing::from_json(&v.to_string()).unwrap();
+    let DimensionKind::Centres { b, .. } = &to_end.dimension(id).unwrap().kind else { panic!("a dimension between centres") };
+    assert_eq!(b, &CentreEnd::LineEnd { line, end: 1 });
+    assert!(b.references().is_empty(), "an annotation's references are its own");
+    assert_eq!(CentreEnd::Point(hole("F5:hole|F1:front")).references().len(), 1);
+
+    let mut deleted = d.clone();
+    deleted.centre_marks.retain(|m| m.id != mark);
+    deleted.validate().unwrap();
+    let lost = Document::default().resolve_dimensions(&Model::default(), &deleted, &[id]).unwrap();
+    assert_eq!(lost[0].status, Status::lost(format!("centre mark `{mark_id}` no longer exists")));
+
+    let damaged = |why: &str| format!("damaged drawing: dimension {centres_id}: {why}");
+    let slanted = "a distance to a line is measured square to it as the view shows it: `aligned` and `projected`";
+    assert_eq!(refused(&d, |v| dim(v, &centres_id)["kind"]["centres"]["direction"] = json!("horizontal")), damaged(slanted));
+    assert_eq!(refused(&d, |v| dim(v, &centres_id)["kind"]["centres"]["reading"] = json!("true")), damaged(slanted));
+    let twice = |v: &mut Value| dim(v, &centres_id)["kind"]["centres"]["b"] = json!({"mark": mark_id});
+    assert_eq!(refused(&d, twice), damaged("it names one end twice"));
+    let third = |v: &mut Value| dim(v, &centres_id)["kind"]["centres"]["b"] = json!({"line_end": {"line": line_id, "end": 2}});
+    assert_eq!(refused(&d, third), damaged("a centre line's end is 0 (`a`) or 1 (`b`)"));
+    let other = d.allocate_id(&mut id_source).unwrap();
+    d.add_views([Arc::new(View { id: other, place: ViewPlace::At([300.0, 150.0]), ..(*d.views[0]).clone() })]);
+    d.validate().unwrap();
+    let moved = |v: &mut Value| v["centre_marks"].as_array_mut().unwrap()[0]["view"] = json!(ids::encode(other));
+    assert_eq!(refused(&d, moved), damaged(&format!("centre mark {mark_id} is on another view")));
+    assert!(check_centres(&CentreEnd::Mark(mark), &CentreEnd::Circle(line), LinearDirection::Horizontal, Reading::Projected).is_ok());
+}
+/// A chain's point can be a centre annotation (#32487), saved by id as a distance between centres
+/// saves the same end, and read back as saved; the chain measures that annotation. As a linear
+/// dimension's corner, or with its mark on another view, the drawing refuses it.
+#[test]
+fn a_chain_saves_a_centre_point_by_id_and_a_linear_corner_refuses_one() {
+    use crate::drawing::centre_mark::CentreMark;
+    use crate::model_ref::CentrePoint;
+
+    let (mut d, _) = measured();
+    let mut id_source = IdSource::seeded(SEED + 4);
+    let view = d.views[0].id;
+    let mark = d.allocate_id(&mut id_source).unwrap();
+    let edge = edge("F4:hole|F1:front");
+    d.add_centre_marks([Arc::new(CentreMark { id: mark, view, edge, overshoot_mm: 2.0, end_overshoot_mm: None, along: None })]);
+    let hole = |name: &str| ModelPoint::Body(BodyPoint { centre: true, ..body_corner(&[name]) });
+    let points = vec![ModelPoint::Centre(CentrePoint::Mark(mark)), hole("F5:hole|F1:front"), hole("F6:hole|F1:front")];
+    let kind = DimensionKind::Chain { points, direction: LinearDirection::Horizontal };
+    assert_eq!(kind.centre_annotations(), [mark], "the chain measures the mark");
+    let id = d.allocate_id(&mut id_source).unwrap();
+    let record = Dimension {
+        id,
+        view,
+        kind,
+        offset_mm: 5.0,
+        text: TextPlace::Centred,
+        decimals: 2,
+        override_text: None,
+        tolerance: None,
+        role: Default::default(),
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        length_format: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        text_direction: None,
+    };
+    d.add_dimensions([Arc::new(record)]);
+    d.validate().unwrap();
+    let (mark_id, chain_id) = (ids::encode(mark), ids::encode(id));
+    let mut v = file(&d);
+    let saved = dim(&mut v, &chain_id)["kind"]["chain"]["points"].clone();
+    assert_eq!(saved[0], json!({"mark": mark_id}), "{saved}");
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+
+    let damaged = |why: &str| format!("damaged drawing: dimension {chain_id}: {why}");
+    let linear = json!({"linear": {"a": {"mark": mark_id}, "b": saved[1], "direction": "aligned", "reading": "projected"}});
+    let as_corner = |v: &mut Value| dim(v, &chain_id)["kind"] = linear.clone();
+    let why = "a centre annotation is a point of a chain or a set only: between two centres, use a `centres` dimension";
+    assert_eq!(refused(&d, as_corner), damaged(why));
+    let other = d.allocate_id(&mut id_source).unwrap();
+    d.add_views([Arc::new(View { id: other, place: ViewPlace::At([300.0, 150.0]), ..(*d.views[0]).clone() })]);
+    let moved = |v: &mut Value| v["centre_marks"].as_array_mut().unwrap()[0]["view"] = json!(ids::encode(other));
+    assert_eq!(refused(&d, moved), damaged(&format!("centre mark {mark_id} is on another view")));
+}
+
+/// An angle between centre lines saves each line by what it is, a radius by its circle's id and its
+/// hole, and reads back as saved. A radius whose circle no longer goes through its hole is lost,
+/// naming the hole. Round the other side of two radii it saves as the reflex angle; radii of two
+/// circles and one line twice are refused.
+#[test]
+fn a_centre_angle_saves_its_radii_by_circle_and_hole() {
+    use crate::drawing::centre_circle::CentreCircle;
+    use crate::{Document, Model};
+
+    let (mut d, _) = measured();
+    let mut id_source = IdSource::seeded(SEED + 4);
+    let view = d.views[0].id;
+    let holes = ["F4:hole|F1:front", "F5:hole|F1:front", "F6:hole|F1:front", "F7:hole|F1:front"].map(edge).to_vec();
+    let circle = d.allocate_id(&mut id_source).unwrap();
+    d.add_centre_circles([Arc::new(CentreCircle { id: circle, view, holes: holes.clone(), overshoot_mm: 2.0 })]);
+    let id = d.allocate_id(&mut id_source).unwrap();
+    let radius = |hole: usize| AngleLine::Radius { circle, hole: holes[hole].clone() };
+    let kind = DimensionKind::CentreAngle { a: radius(0), b: radius(1), reading: Reading::Projected, other_side: false };
+    d.add_dimensions([Arc::new(Dimension {
+        id,
+        view,
+        kind,
+        offset_mm: 10.0,
+        text: TextPlace::Centred,
+        decimals: 1,
+        override_text: None,
+        tolerance: None,
+        role: Default::default(),
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        length_format: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        text_direction: None,
+    })]);
+    d.validate().unwrap();
+    let (circle_id, angle_id) = (ids::encode(circle), ids::encode(id));
+    let mut v = file(&d);
+    let saved = dim(&mut v, &angle_id)["kind"]["centre_angle"].clone();
+    assert_eq!(saved["a"]["radius"]["circle"], json!(circle_id), "{saved}");
+    assert_eq!(saved["b"]["radius"]["hole"], file(&d)["centre_circles"][0]["holes"][1], "{saved}");
+    assert_eq!(saved.get("other_side"), None, "written only when true");
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+    assert!(d.dimension(id).unwrap().kind.is_angle(), "it reads in degrees");
+    assert!(at_pitch_centre(&radius(0), &radius(1)) && !at_pitch_centre(&radius(0), &AngleLine::Edge(holes[2].clone())));
+
+    let mut fewer = d.clone();
+    let mut through = (*fewer.centre_circles[0]).clone();
+    through.holes.remove(0);
+    fewer.centre_circles.retain(|c| c.id != circle);
+    fewer.add_centre_circles([Arc::new(through)]);
+    fewer.validate().unwrap();
+    let lost = Document::default().resolve_dimensions(&Model::default(), &fewer, &[id]).unwrap();
+    assert_eq!(lost[0].status, Status::lost(format!("pitch circle `{circle_id}` no longer goes through hole `F4:hole|F1:front`")));
+
+    let damaged = |why: &str| format!("damaged drawing: dimension {angle_id}: {why}");
+    let mut reflex = file(&d);
+    dim(&mut reflex, &angle_id)["kind"]["centre_angle"]["other_side"] = json!(true);
+    assert!(Drawing::from_json(&reflex.to_string()).is_ok(), "round the other side of the centre: the reflex angle");
+    let twice = |v: &mut Value| {
+        let a = dim(v, &angle_id)["kind"]["centre_angle"]["a"].clone();
+        dim(v, &angle_id)["kind"]["centre_angle"]["b"] = a;
+    };
+    assert_eq!(refused(&d, twice), damaged("it names one line twice"));
+    let second = d.allocate_id(&mut id_source).unwrap();
+    d.add_centre_circles([Arc::new(CentreCircle { id: second, view, holes: holes.clone(), overshoot_mm: 2.0 })]);
+    d.validate().unwrap();
+    let apart = |v: &mut Value| dim(v, &angle_id)["kind"]["centre_angle"]["b"]["radius"]["circle"] = json!(ids::encode(second));
+    assert_eq!(refused(&d, apart), damaged("an angle between radii is at the centre of one pitch circle"));
 }
 
 /// An angle's line (#33251) is saved as an angle's edge always was, bare, or as `{"axis": face}`

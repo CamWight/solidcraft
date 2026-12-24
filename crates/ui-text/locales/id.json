@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "REFERENSI HILANG",
   "prefs.anti_aliasing_amd_dx12": "Anti-aliasing memakai 1× karena pemeriksaan saat startup tidak menggambar apa pun dengan multisampling dan lulus pada 1×. Anda dapat memilih pengaturan lain di atas; mulai ulang untuk menerapkannya jika pemeriksaan lulus.",
   "prefs.appearance.colour": "Warna",
   "prefs.bodies_folders": "Folder bodi",

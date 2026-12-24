@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "參照遺失",
   "policy.set_by_organization": "由您的組織設置",
   "prefs.anti_aliasing_amd_dx12": "由於啟動檢查在啟用多重採樣時未繪製任何內容，而在1×時通過了檢查，抗鋸齒已設為1×。您可以在上方選擇其他設置；重啟後若檢查通過，該設置將生效。",
   "prefs.appearance.colour": "顏色",

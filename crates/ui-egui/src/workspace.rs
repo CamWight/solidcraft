@@ -137,6 +137,11 @@ pub(crate) fn focused_sketch(app: &crate::SolveApp) -> Option<u64> {
         .filter(|_| !app.preferences.workspace_follows_view || app.session.editing_view() == Some(app.docs.views.active().id))
 }
 
+/// [`focused_sketch`], where it is a sketch of the model: a drawing numbers its sketches apart.
+pub(crate) fn focused_model_sketch(app: &crate::SolveApp) -> Option<u64> {
+    focused_sketch(app).filter(|sketch| app.session.active_sketch == Some(*sketch))
+}
+
 pub(crate) fn sheet_scope(app: &crate::SolveApp) -> bool {
     app.docs.views.active().kind == solidcraft_views::ViewKind::Sheet
 }
@@ -254,7 +259,7 @@ pub(crate) fn switcher_available(app: &crate::SolveApp) -> bool {
     app.applying.is_none()
         && app.pending_feature_edit.is_none()
         && app.editing_state.is_none()
-        && (app.dialog.is_none() || app.session.active_sketch.is_some())
+        && (app.dialog.is_none() || crate::sketch_view::InHand::of(&app.session).is_some())
         && !app.file_load_holds()
 }
 
@@ -985,7 +990,7 @@ pub fn sync_context(app: &mut crate::SolveApp) {
 
 /// The 3D Brush draws in the ink sketch it started, from the Annotate tab.
 pub(crate) fn brush_on_annotate(app: &crate::SolveApp) -> bool {
-    focused_sketch(app).is_some_and(|sketch| app.ink_sketches.get(&app.session.uid) == Some(&sketch)) && visible_tabs(app).contains(&"ANNOTATE")
+    focused_model_sketch(app).is_some_and(|sketch| app.ink_sketches.get(&app.session.uid) == Some(&sketch)) && visible_tabs(app).contains(&"ANNOTATE")
 }
 
 pub fn select_command_tab(app: &mut crate::SolveApp, id: &str) {

@@ -5,14 +5,17 @@
 
 use cad_values::{Plane, Vec2, Vec3};
 use serde_json::{Value, json};
+use solidcraft_doc::drawing::Drawing;
+use solidcraft_doc::drawing::dimension::{ModelEdge, Reference};
 use solidcraft_doc::project::resolve_at;
 use solidcraft_doc::{Document, FeatureKind};
 use solidcraft_geom::prelude::*;
-use solidcraft_sketch::{ConstraintKind, LinkKind, LinkPlacement, LinkSource, Sketch, SurfaceDirection};
+use solidcraft_sketch::{ConstraintKind, CurveKind, LinkGeom, LinkKind, LinkPlacement, LinkSource, Sketch, SurfaceDirection};
 
 use super::sketch_store;
 use super::{CommandSpec, in_sketch};
 use crate::params::{bad, bool_, direction3, str_, vec3};
+use crate::schema::drawing_dimension::EdgeParam;
 use crate::schema::sketch_project::{
     AutoProjectParams, AutoProjectResult, FitCurvesParams, FitSectionResult, Include3dParams, IntersectParams, IntersectionCurveParams,
     IsoCurveParams, LinkMade, ProjectParams, ProjectResult, ProjectToSurfaceParams, ProjectToSurfaceResult, ProjectedLink, SketchBreakLinkParams,
@@ -45,8 +48,8 @@ const BREAK_LINK_CONTRACT: TypedContract<SketchBreakLinkParams> = TypedContract:
 const AUTO_PROJECT_CONTRACT: TypedContract<AutoProjectParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
-    CommandSpec::new("sketch.project", "Project", crate::checked!("sketch.project", project_cmd)).at("SKETCH", "REFERENCE").icon("project").key("P").enabled(in_sketch).contract(&PROJECT_CONTRACT).output(output_schema_for::<ProjectResult>).params(
-        concat!(refs_doc!(), "; projection_link?: bool (default true); construction?: bool (default the session's preference, off: the created curves are construction geometry)", occurrence_doc!(), sketch_target_doc!(), created_doc!()),
+    CommandSpec::new("sketch.project", "Project", crate::checked!("sketch.project", project_cmd)).at("SKETCH", "REFERENCE").icon("project").key("P").enabled(projects_here).in_sketch_part().contract(&PROJECT_CONTRACT).output(output_schema_for::<ProjectResult>).params(
+        concat!(refs_doc!(), "; in a drawing view's sketch, refs: [{edge: [x,y,z], path?} | \"edge/<path>/<index>/<body>\" (the body's edge by its index, the path's occurrence ids joined by dots)]: edges the view draws, linked by name and read where the view draws them; projection_link?: bool (default true); construction?: bool (default the session's preference, off: the created curves are construction geometry)", occurrence_doc!(), sketch_target_doc!(), created_doc!()),
     ),
     CommandSpec::new("sketch.intersect", "Intersect", crate::checked!("sketch.intersect", intersect_cmd)).at("SKETCH", "REFERENCE").icon("intersect").enabled(in_sketch).contract(&INTERSECT_CONTRACT).output(output_schema_for::<ProjectResult>).params(
         concat!("refs: [{body}, {face: [x,y,z], body?}, {edge: [x,y,z], body?}, {sketch, curve}]: section curves (or points) with the sketch plane; projection_link?: bool (default true); construction?: bool (default the session's preference, off: the created curves are construction geometry)", occurrence_doc!(), created_doc!()),
@@ -1413,6 +1416,9 @@ fn run_links(s: &mut Session, p: &Value, cmd: &str, kind: LinkKind, projection_l
         Some(Value::Bool(value)) => *value,
         Some(_) => return Err(bad(cmd, "`construction` must be a boolean")),
     };
+    if s.sheet_sketching() {
+        return project_view_edges(s, &refs, construction, projection_link, cmd);
+    }
     // `sketch` names the sketch (an annotation plane's too, RFC 0025); else the one being edited.
     let id = sketch_store::target(s, p, cmd)?;
     let (out, present, projects_to_nothing) = sketch_store::update(s, id, |s, doc, sk| {
@@ -1491,6 +1497,127 @@ fn shown_as(sk: &Sketch, what: &str, links: &[String]) -> String {
         return what.to_string();
     }
     format!("{what} (in this sketch as {})", named.join(" and "))
+}
+
+/// Why a sheet's own sketch has nothing to project.
+const NO_VIEW: &str = "not supported yet: model projection in a sheet sketch: sketch on a view to project the edges it draws";
+
+/// Project works in the sketch being edited, but not in a sheet's own, which has no model to
+/// project from.
+fn projects_here(s: &Session) -> std::result::Result<(), String> {
+    in_sketch(s)?;
+    let own = s.sheet_sketching() && s.active_sheet_sketch.as_ref().is_some_and(|entry| entry.owner.view().is_none());
+    if own { Err(NO_VIEW.into()) } else { Ok(()) }
+}
+
+/// Project in a drawing's sketch (#5425). In a view's sketch each reference is an edge the view draws,
+/// picked on the design as `drawing.dimension.add` picks one ([`view_edge_ref`]): it is linked by the
+/// name a dimension saves and read on the session the view draws from, so it follows its edge where
+/// the view draws it. An edge already projected is skipped, as in a model sketch. A sheet's own sketch
+/// has no model to project from.
+fn project_view_edges(s: &mut Session, refs: &[Value], construction: bool, projection_link: bool, cmd: &str) -> Result<Value> {
+    let entry = sketch_store::sheet_target(s, &Value::Null, cmd)?;
+    let Some(view) = entry.owner.view() else {
+        return Err(bad(cmd, NO_VIEW));
+    };
+    let picks = refs.iter().map(view_edge_ref).collect::<std::result::Result<Vec<_>, _>>().map_err(|why| bad(cmd, why))?;
+    let edges = view_edges(s, s.drawing(cmd)?, view, &picks, cmd)?;
+    let mut present = Vec::new();
+    let (out, _) = sketch_store::edit_sheet(s, &Value::Null, cmd, |sk, _| {
+        let mut out = Vec::new();
+        for (edge, curves) in edges {
+            if sk.link_geometry_present(&curves) {
+                present.push(edge.to_source().describe());
+                continue;
+            }
+            let l = sk.add_link(LinkKind::Project, edge.to_source(), &curves)?;
+            let (curves, points) = link_parts(sk, &l);
+            if construction {
+                mark_construction(sk, &l);
+            }
+            let mut result = ProjectedLink { link: Some(l.clone()), curves, points };
+            if !projection_link {
+                result.link = None;
+                sk.break_link(&l)?;
+            }
+            out.push(result);
+        }
+        if out.is_empty() {
+            return Err(bad(cmd, format!("already projected into this sketch: {}", present.join(", "))));
+        }
+        Ok(out)
+    })?;
+    reply(cmd, ProjectResult { links: out, already_projected: present, projects_to_nothing: Vec::new(), created: None, param_warnings: Vec::new() })
+}
+
+/// Each edge of `picks` by the name a link keeps, with the curves a link to it makes in a sketch of
+/// view `view` of `d`: read on the session the view draws from, and refused where the view doesn't
+/// draw it.
+fn view_edges(s: &Session, d: &Drawing, view: u64, picks: &[EdgeParam], cmd: &str) -> Result<Vec<(ModelEdge, Vec<LinkGeom>)>> {
+    let mut sessions = crate::drawing_view::ViewSessions::new(s);
+    let from = super::drawing_sketch::link_source(s, &mut sessions, d, view).map_err(|why| bad(cmd, why))?;
+    let mut edges = Vec::new();
+    for pick in picks {
+        let edge = s.doc.edge_reference(&s.model, &pick.pick, &pick.path).map_err(|e| bad(cmd, e.to_string()))?;
+        super::drawing_view::check_drawn(s, d, view, [Reference::Edge(&edge)], cmd)?;
+        let curves = from.doc.view_edge_curves(&from.model, d, view, &edge).map_err(|status| {
+            let (word, why, _) = super::drawing_dimension::status_words(status);
+            bad(cmd, format!("{}: {}", edge.to_source().describe(), why.unwrap_or_else(|| word.into())))
+        })?;
+        edges.push((edge, curves));
+    }
+    Ok(edges)
+}
+
+/// How the text of a snap or a reference names an edge a view draws, where it would name a curve of
+/// the sketch: `edge/<path>/<index>/<body>`, the edge by its index among the body's, the path's
+/// occurrence ids joined by dots. The body comes last, so any name fits. Read back by
+/// [`named_view_edge`].
+pub fn view_edge_name(body: &str, index: usize, path: &[u64]) -> String {
+    let path: Vec<String> = path.iter().map(u64::to_string).collect();
+    format!("{VIEW_EDGE}{}/{index}/{body}", path.join("."))
+}
+
+/// How a [`view_edge_name`] begins, which no curve of a sketch is called.
+pub const VIEW_EDGE: &str = "edge/";
+
+/// The edge a [`view_edge_name`] names; `None` for text that isn't one.
+fn named_view_edge(name: &str) -> Option<EdgeParam> {
+    let mut parts = name.strip_prefix(VIEW_EDGE)?.splitn(3, '/');
+    let (path, index, body) = (parts.next()?, parts.next()?, parts.next()?);
+    let path = path.split('.').filter(|id| !id.is_empty()).map(str::parse).collect::<std::result::Result<Vec<u64>, _>>().ok()?;
+    serde_json::from_value(json!({"body": body, "index": index.parse::<usize>().ok()?, "path": path})).ok()
+}
+
+impl Session {
+    /// The curves a link to the edge `name` ([`view_edge_name`]) makes in a sketch of view `view` of
+    /// the open drawing, alone in a sketch of their own: what a snap to the edge has to snap to
+    /// before it is linked. An error where the view's sketch can't link to it.
+    pub fn view_edge_sketch(&self, view: u64, name: &str) -> Result<Sketch> {
+        const CMD: &str = "sketch.project";
+        let pick = named_view_edge(name).ok_or_else(|| bad(CMD, format!("`{name}` names no edge")))?;
+        let mut sketch = Sketch::default();
+        for (edge, curves) in view_edges(self, self.drawing(CMD)?, view, &[pick], CMD)? {
+            sketch.add_link(LinkKind::Project, edge.to_source(), &curves)?;
+        }
+        Ok(sketch)
+    }
+}
+
+/// A view sketch's reference: an edge its view draws, `{edge: [x, y, z], path?}` (a point on the edge
+/// in the design's frame, and the occurrences its body is placed through), read by the rules
+/// `drawing.dimension.add` reads an edge by, or its name as text ([`view_edge_name`]).
+fn view_edge_ref(v: &Value) -> std::result::Result<EdgeParam, String> {
+    let form = "a view's sketch projects the edges its view draws: {edge: [x, y, z], path?} or \"edge/<path>/<index>/<body>\"";
+    if let Some(edge) = v.as_str().and_then(named_view_edge) {
+        return Ok(edge);
+    }
+    let at = v.get("edge").filter(|_| v.get("body").is_none_or(|body| body == "")).ok_or(form)?;
+    let mut pick = serde_json::Map::from_iter([("point".to_string(), at.clone())]);
+    if let Some(path) = v.get("path") {
+        pick.insert("path".into(), path.clone());
+    }
+    serde_json::from_value(Value::Object(pick)).map_err(|e| format!("{form}: {e}"))
 }
 
 fn project_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2010,36 +2137,205 @@ fn curve_intersection_arg(v: &Value, cmd: &str) -> Result<Option<(String, String
     }
 }
 
-/// Point arguments that snap to model geometry while drawing, rewritten to sketch point ids:
-/// `{"vertex": [x,y,z]}` projects the vertex (a linked point); `{"on_edge": [x,y,z]}` projects
-/// the edge and makes a free point on it (coincident with the projection); `"mid:<line>"`
-/// makes a point held at the line's midpoint; `"x:<a>+<b>:x,y"` makes a point at the crossing of
-/// two lines, circles or arcs (and `"vertex:x,y,z"` is the vertex form). Everything else is left
-/// as it is. The links are added to the active sketch in the session's document.
-pub(super) fn snap_points(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
-    // A sheet may be open while the model retains its own active sketch. Never
-    // project into that model or reinterpret its new local ids as sheet points.
-    let sheet = s.sheet_sketching();
-    let target = if sheet { None } else { sketch_store::active(s) };
-    if !sheet && target.is_none() {
-        return Ok(p.clone());
+/// A snap to the sketch's own geometry, as a point argument's text names it. In a drawing view's
+/// sketch a curve may also be an edge the view draws ([`view_edge_name`]), which is linked first
+/// ([`OwnSnap::link`]).
+enum OwnSnap {
+    /// `"mid:<line>"`: the line's midpoint.
+    Mid(String),
+    /// `"on:<curve>:x,y"`: the point on the curve near x,y.
+    On(String, Vec2),
+    /// `"x:<a>+<b>:x,y"`: the crossing of two curves near x,y.
+    Crossing(String, String, Vec2),
+    /// `"vertex:<edge>:x,y"`: the end or centre near x,y of an edge the view draws.
+    End(String, Vec2),
+}
+
+impl OwnSnap {
+    fn read(v: &Value, cmd: &str) -> Result<Option<OwnSnap>> {
+        let Some(text) = v.as_str() else { return Ok(None) };
+        if let Some(line) = text.strip_prefix("mid:") {
+            return Ok(Some(OwnSnap::Mid(line.to_string())));
+        }
+        let near = |text: &str| -> Option<(String, Vec2)> {
+            let (curve, xy) = text.rsplit_once(':')?;
+            let n: Vec<f64> = xy.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            match n.as_slice() {
+                [x, y] if x.is_finite() && y.is_finite() => Some((curve.to_string(), Vec2::new(*x, *y))),
+                _ => None,
+            }
+        };
+        if let Some(on) = text.strip_prefix("on:").filter(|on| on.contains(':')) {
+            return Ok(near(on).map(|(curve, at)| OwnSnap::On(curve, at)));
+        }
+        if let Some(end) = text.strip_prefix("vertex:").filter(|end| end.starts_with(VIEW_EDGE)) {
+            return Ok(near(end).map(|(edge, at)| OwnSnap::End(edge, at)));
+        }
+        Ok(curve_intersection_arg(v, cmd)?.map(|(a, b, near)| OwnSnap::Crossing(a, b, near)))
     }
+
+    /// The curves it names, and the place it is near.
+    fn curves(&mut self) -> (Vec<&mut String>, Option<Vec2>) {
+        match self {
+            OwnSnap::Mid(line) => (vec![line], None),
+            OwnSnap::On(curve, near) | OwnSnap::End(curve, near) => (vec![curve], Some(*near)),
+            OwnSnap::Crossing(a, b, near) => (vec![a, b], Some(*near)),
+        }
+    }
+
+    /// Links each edge of `edges` it names to `sk`, once however many snaps name it, and names the
+    /// linked curve nearest the snap instead. An edge the sketch already shows is not linked again.
+    fn link(&mut self, sk: &mut Sketch, edges: &[(String, (ModelEdge, Vec<LinkGeom>))], cmd: &str) -> Result<()> {
+        let (names, near) = self.curves();
+        for name in names {
+            let Some((_, (edge, curves))) = edges.iter().find(|(named, _)| named == name) else { continue };
+            let source = edge.to_source();
+            let kept = sk.links.iter().find(|l| l.source == source && !l.lost && !l.frozen).map(|l| l.id.clone());
+            let link = match kept.or_else(|| sk.links_showing(curves, LinkKind::Project).into_iter().next()) {
+                Some(link) => link,
+                None => sk.add_link(LinkKind::Project, source, curves)?,
+            };
+            let away = |c: &usize| near.zip(sk.shape(*c)).map_or(f64::INFINITY, |(near, shape)| shape.dist(near));
+            let curve = sk.link_curves(&link).into_iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+            *name = curve.and_then(|c| sk.curves.get(c)).map(|c| c.id.clone()).ok_or_else(|| bad(cmd, format!("`{name}` has no line here")))?;
+        }
+        Ok(())
+    }
+
+    /// Adds its point to `sk`, held there by the snap's constraints; returns the point's id.
+    fn add(self, sk: &mut Sketch, cmd: &str) -> Result<String> {
+        let curve = |sk: &Sketch, id: &str| sk.curve_index(id).ok_or_else(|| bad(cmd, format!("unknown curve `{id}`")));
+        let point = match self {
+            OwnSnap::On(id, near) => {
+                let c = curve(sk, &id)?;
+                let at = sk.shape(c).map_or(near, |shape| shape.project(near));
+                let p = sk.add_point(at, None)?;
+                sk.add_constraint(ConstraintKind::PointOnCurve { p, c }, None)?;
+                p
+            }
+            OwnSnap::Crossing(a, b, near) => {
+                let (ci, cj) = (curve(sk, &a)?, curve(sk, &b)?);
+                if ci == cj {
+                    return Err(bad(cmd, "`x:` needs two distinct curves"));
+                }
+                for (id, c) in [(&a, ci), (&b, cj)] {
+                    sk.shape(c).ok_or_else(|| bad(cmd, format!("`{id}` is not a line, circle or arc")))?;
+                }
+                let at = sk.nearest_crossing(ci, cj, near).ok_or_else(|| bad(cmd, "those curves do not meet"))?;
+                let p = sk.add_point(at, None)?;
+                for c in [ci, cj] {
+                    sk.add_constraint(ConstraintKind::PointOnCurve { p, c }, None)?;
+                }
+                p
+            }
+            OwnSnap::Mid(id) => {
+                let l = curve(sk, &id)?;
+                let Some(solidcraft_sketch::Shape::Line { a, b }) = sk.shape(l) else { return Err(bad(cmd, format!("`{id}` is not a line"))) };
+                let p = sk.add_point((a + b) * 0.5, None)?;
+                sk.add_constraint(ConstraintKind::Midpoint { p, l }, None)?;
+                p
+            }
+            OwnSnap::End(id, near) => {
+                let kind = &sk.curves.get(curve(sk, &id)?).ok_or_else(|| bad(cmd, format!("unknown curve `{id}`")))?.kind;
+                snap_points_of(kind)
+                    .into_iter()
+                    .filter_map(|p| Some((p, sk.point(p)?.dist(near))))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(p, _)| p)
+                    .ok_or_else(|| bad(cmd, "that edge has no end or centre"))?
+            }
+        };
+        Ok(sk.points.get(point).map(|q| q.id.clone()).unwrap_or_default())
+    }
+}
+
+/// The points of a curve a snap to its ends or centre takes: an open curve's ends, and a circle's,
+/// an arc's or an ellipse's centre.
+pub fn snap_points_of(kind: &CurveKind) -> Vec<usize> {
+    let centre = match kind {
+        CurveKind::Circle { c, .. } | CurveKind::Arc { c, .. } | CurveKind::Ellipse { c, .. } => Some(*c),
+        _ => None,
+    };
+    kind.ends().into_iter().flat_map(|(a, b)| [a, b]).chain(centre).collect()
+}
+
+/// Runs `f` on each parameter that may be a point: every value, and every item of a list.
+fn each_point_arg(params: &mut Value, mut f: impl FnMut(&mut Value) -> Result<()>) -> Result<()> {
+    let Some(o) = params.as_object_mut() else { return Ok(()) };
+    for (_, v) in o.iter_mut() {
+        match v {
+            Value::Array(a) if a.len() <= 10_000 => a.iter_mut().try_for_each(&mut f)?,
+            Value::Object(_) | Value::String(_) => f(v)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// [`snap_points`] in a drawing's sheet or view sketch: its snaps are to its own geometry
+/// ([`OwnSnap`]), and in a view's sketch to the edges the view draws, each linked in the same step.
+/// A sheet may be open while the model keeps its own active sketch, so a snap to
+/// the model is refused, a malformed one with an `at` beside it too: never projected into that
+/// sketch, nor its new ids read as this one's.
+fn sheet_snap_points(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let mut out = p.clone();
-    let mut doc: Option<(Document, Sketch)> = None;
-    let into_sketch = target.and_then(|id| world_to_sketch(s, &s.doc, id));
-    let in_sketch_frame = |p: Vec3| into_sketch.as_ref().map_or(p, |m| solidcraft_doc::apply_point(m, p));
-    let fix = |v: &mut Value, s: &Session, doc: &mut Option<(Document, Sketch)>| -> Result<()> {
-        // These spellings denote automatic projection/snap operations, not an
-        // authored 2D point. Reject even malformed values with an `at` fallback.
-        if sheet
-            && (v.get("vertex").is_some()
-                || v.get("on_edge").is_some()
-                || v.as_str().is_some_and(|text| ["vertex:", "mid:", "on:", "x:"].iter().any(|prefix| text.starts_with(prefix))))
-        {
+    let mut snaps = false;
+    let mut names: Vec<String> = Vec::new();
+    each_point_arg(&mut out, |v| {
+        let snap = OwnSnap::read(v, cmd)?;
+        let model = v.get("vertex").is_some() || v.get("on_edge").is_some() || v.as_str().is_some_and(|text| text.starts_with("vertex:"));
+        if model && snap.is_none() {
             return Err(bad(cmd, "not supported yet: automatic snap or projection in a sheet sketch; use a 2D point or exact local point id"));
         }
+        if let Some(mut snap) = snap {
+            snaps = true;
+            names.extend(snap.curves().0.into_iter().filter(|name| named_view_edge(name).is_some()).map(|name| name.clone()));
+        }
+        Ok(())
+    })?;
+    names.sort();
+    names.dedup();
+    let edges = if names.is_empty() {
+        Vec::new()
+    } else {
+        let view = sketch_store::sheet_target(s, p, cmd)?.owner.view();
+        let view = view.ok_or_else(|| bad(cmd, "a sheet's sketch has no view, so no edges to snap to"))?;
+        let picks: Vec<EdgeParam> = names.iter().filter_map(|name| named_view_edge(name)).collect();
+        view_edges(s, s.drawing(cmd)?, view, &picks, cmd)?
+    };
+    let edges: Vec<_> = names.into_iter().zip(edges).collect();
+    if snaps {
+        sketch_store::edit_sheet(s, p, cmd, |sk, _| {
+            each_point_arg(&mut out, |v| {
+                if let Some(mut snap) = OwnSnap::read(v, cmd)? {
+                    snap.link(sk, &edges, cmd)?;
+                    *v = Value::String(snap.add(sk, cmd)?);
+                }
+                Ok(())
+            })
+        })?;
+    }
+    Ok(out)
+}
+
+/// Point arguments that snap to geometry while drawing, rewritten to sketch point ids:
+/// `{"vertex": [x,y,z]}` projects the vertex (a linked point); `{"on_edge": [x,y,z]}` projects
+/// the edge and makes a free point on it (coincident with the projection); a snap to the sketch's
+/// own geometry makes a point held there ([`OwnSnap`]; `"vertex:x,y,z"` is the vertex form).
+/// Everything else is left as it is. The links are added to the active sketch in the session's
+/// document. In a drawing's sketch, see [`sheet_snap_points`].
+pub(super) fn snap_points(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    if s.sheet_sketching() {
+        return sheet_snap_points(s, p, cmd);
+    }
+    let Some(id) = sketch_store::active(s) else { return Ok(p.clone()) };
+    let mut out = p.clone();
+    let mut doc: Option<(Document, Sketch)> = None;
+    let into_sketch = world_to_sketch(s, &s.doc, id);
+    let in_sketch_frame = |p: Vec3| into_sketch.as_ref().map_or(p, |m| solidcraft_doc::apply_point(m, p));
+    let fix = |v: &mut Value, s: &Session, doc: &mut Option<(Document, Sketch)>| -> Result<()> {
         let (vertex, edge) = (v.get("vertex").and_then(vec3), v.get("on_edge").and_then(vec3));
-        // String forms from interactive snapping: "vertex:x,y,z" and "mid:<line>".
+        // The string form from interactive snapping: "vertex:x,y,z".
         let vertex = vertex.or_else(|| {
             let t = v.as_str()?.strip_prefix("vertex:")?;
             let n: Vec<f64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -2049,21 +2345,10 @@ pub(super) fn snap_points(s: &mut Session, p: &Value, cmd: &str) -> Result<Value
             }
         });
         let edge = edge.map(in_sketch_frame);
-        let mid = v.as_str().and_then(|x| x.strip_prefix("mid:")).map(str::to_string);
-        // "on:<curve>:x,y": a point on a curve of the sketch near x,y.
-        let on = v.as_str().and_then(|x| x.strip_prefix("on:")).and_then(|t| {
-            let (c, xy) = t.rsplit_once(':')?;
-            let n: Vec<f64> = xy.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            match n[..] {
-                [x, y] if x.is_finite() && y.is_finite() => Some((c.to_string(), Vec2::new(x, y))),
-                _ => None,
-            }
-        });
-        let crossing = curve_intersection_arg(v, cmd)?;
-        if vertex.is_none() && edge.is_none() && mid.is_none() && on.is_none() && crossing.is_none() {
+        let own = OwnSnap::read(v, cmd)?;
+        if vertex.is_none() && edge.is_none() && own.is_none() {
             return Ok(());
         }
-        let id = target.ok_or_else(|| bad(cmd, "no model sketch is being edited"))?;
         if doc.is_none() {
             let d = (*s.doc).clone();
             let mut sk = sketch_store::read(&d, id)?.clone();
@@ -2072,35 +2357,8 @@ pub(super) fn snap_points(s: &mut Session, p: &Value, cmd: &str) -> Result<Value
         }
         let Some((d, sk)) = doc.as_mut() else { return Ok(()) };
         let body = str_(v, "body").unwrap_or("").to_string();
-        let pid = if let Some((curve, near)) = on {
-            let c = sk.curve_index(&curve).ok_or_else(|| bad(cmd, format!("unknown curve `{curve}`")))?;
-            let at = match sk.shape(c) {
-                Some(sh) => sh.project(near),
-                None => near,
-            };
-            let pi = sk.add_point(at, None)?;
-            sk.add_constraint(ConstraintKind::PointOnCurve { p: pi, c }, None)?;
-            sk.points.get(pi).map(|q| q.id.clone()).unwrap_or_default()
-        } else if let Some((a, b, near)) = crossing {
-            let ci = sk.curve_index(&a).ok_or_else(|| bad(cmd, format!("unknown curve `{a}`")))?;
-            let cj = sk.curve_index(&b).ok_or_else(|| bad(cmd, format!("unknown curve `{b}`")))?;
-            if ci == cj {
-                return Err(bad(cmd, "`x:` needs two distinct curves"));
-            }
-            sk.shape(ci).ok_or_else(|| bad(cmd, format!("`{a}` is not a line, circle or arc")))?;
-            sk.shape(cj).ok_or_else(|| bad(cmd, format!("`{b}` is not a line, circle or arc")))?;
-            let at = sk.nearest_crossing(ci, cj, near).ok_or_else(|| bad(cmd, "those curves do not meet"))?;
-            let pi = sk.add_point(at, None)?;
-            sk.add_constraint(ConstraintKind::PointOnCurve { p: pi, c: ci }, None)?;
-            sk.add_constraint(ConstraintKind::PointOnCurve { p: pi, c: cj }, None)?;
-            sk.points.get(pi).map(|q| q.id.clone()).unwrap_or_default()
-        } else if let Some(line) = mid {
-            // "mid:<line>": a new point at the line's midpoint, kept there.
-            let l = sk.curve_index(&line).ok_or_else(|| bad(cmd, format!("unknown curve `{line}`")))?;
-            let Some(solidcraft_sketch::Shape::Line { a, b }) = sk.shape(l) else { return Err(bad(cmd, format!("`{line}` is not a line"))) };
-            let pi = sk.add_point((a + b) * 0.5, None)?;
-            sk.add_constraint(ConstraintKind::Midpoint { p: pi, l }, None)?;
-            sk.points.get(pi).map(|q| q.id.clone()).unwrap_or_default()
+        let pid = if let Some(snap) = own {
+            snap.add(sk, cmd)?
         } else if let Some(point) = vertex {
             // A further placement's vertex follows that placement, as Project's does (#33715).
             let at = in_sketch_frame(point);
@@ -2135,21 +2393,8 @@ pub(super) fn snap_points(s: &mut Session, p: &Value, cmd: &str) -> Result<Value
         *v = Value::String(pid);
         Ok(())
     };
-    if let Some(o) = out.as_object_mut() {
-        for (_, v) in o.iter_mut() {
-            match v {
-                Value::Array(a) if a.len() <= 10_000 => {
-                    for x in a.iter_mut() {
-                        fix(x, s, &mut doc)?;
-                    }
-                }
-                Value::Object(_) | Value::String(_) => fix(v, s, &mut doc)?,
-                _ => {}
-            }
-        }
-    }
+    each_point_arg(&mut out, |v| fix(v, s, &mut doc))?;
     if let Some((mut d, sk)) = doc {
-        let id = target.ok_or_else(|| bad(cmd, "no model sketch is being edited"))?;
         sketch_store::write(&mut d, id, sk)?;
         s.set_doc(d);
     }

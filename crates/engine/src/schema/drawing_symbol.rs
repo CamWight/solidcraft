@@ -13,7 +13,7 @@ use serde_json::Value;
 use solidcraft_doc::drawing::symbol::Piece;
 
 use super::drawing_dimension::CandidateResult;
-use super::drawing_note::{AnchorParam, FieldResult};
+use super::drawing_note::{AnchorParam, BranchParam, FieldResult};
 
 /// A symbol, by its id.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -181,6 +181,15 @@ pub struct PlacedSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "BTreeMap<String, String>")]
     pub answers: Option<BTreeMap<String, String>>,
+}
+
+/// What `drawing.symbol.placed.attach` takes: the placement, and what of its view's model it is on now.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PlacedAttachParams {
+    pub placement: PlacementIdParam,
+    pub to: BranchParam,
 }
 
 /// What `drawing.symbol.placed.delete` takes.

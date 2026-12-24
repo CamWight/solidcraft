@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "RUJUKAN HILANG",
   "prefs.anti_aliasing_amd_dx12": "Anti-aliasing menggunakan 1× kerana semakan permulaan tidak melukis apa-apa dengan multisampel dan lulus pada 1×. Anda boleh memilih tetapan lain di atas; mulakan semula untuk menggunakannya jika semakan itu lulus.",
   "prefs.appearance.colour": "Warna",
   "prefs.bodies_folders": "Folder jasad",

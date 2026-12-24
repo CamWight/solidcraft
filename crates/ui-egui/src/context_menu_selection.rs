@@ -1,7 +1,9 @@
 //! Context-menu actions for the selection, model geometry, sketches, notes and drawings.
 
 use crate::SolveApp;
-use crate::context_menu::{COPY_TO_SHEET, MOVE_TO_SHEET, TITLE_LOGO, TITLE_LOGO_REMOVE, id_of, restore_picked, strs, title_logo, to_sheet};
+use crate::context_menu::{
+    ALIGN_MARKS, COPY_TO_SHEET, MOVE_TO_SHEET, TITLE_LOGO, TITLE_LOGO_REMOVE, id_of, restore_picked, strs, title_logo, to_sheet,
+};
 use crate::ui_kit::Item;
 use egui::Pos2;
 use serde_json::{Value, json};
@@ -95,9 +97,26 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
                 crate::drawing_workspace::edit(app, object, at);
             }
         }
+        "ui.drawingReattachEnd" => {
+            let object = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode);
+            let end = p.get("end").and_then(Value::as_u64).and_then(|end| usize::try_from(end).ok());
+            if let (Some(object), Some(end)) = (object, end) {
+                crate::drawing_sheet_page::reattach_end(app, object, end);
+            }
+        }
+        "ui.drawingAddPoints" => {
+            if let Some(set) = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
+                crate::drawing_workspace::dimension_set::start_adding(app, set);
+            }
+        }
         "ui.drawingRenameView" => {
             if let Some(view) = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
                 crate::drawing_workspace::rename_view(app, view);
+            }
+        }
+        "ui.drawingRepair" => {
+            if let Some(view) = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
+                crate::drawing_workspace::repair_view(app, view);
             }
         }
         "ui.drawingHideBody" => {
@@ -108,6 +127,10 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
             {
                 app.set_status(error, true);
             }
+        }
+        ALIGN_MARKS => {
+            let marks = strs(p, "marks").iter().filter_map(|mark| solidcraft_engine::doc::ids::decode(mark)).collect();
+            crate::drawing_workspace::start_aligning_marks(app, marks);
         }
         TITLE_LOGO | TITLE_LOGO_REMOVE => title_logo(app, item.id == TITLE_LOGO_REMOVE, p.clone()),
         MOVE_TO_SHEET | COPY_TO_SHEET if item.params.is_some() => to_sheet(app, &item.id, p.clone()),

@@ -55,7 +55,7 @@ pub(crate) fn item(app: &SolveApp, id: &str) -> Option<Item> {
         item.params = Some(serde_json::json!({"workspace":"design"}));
     }
     if id == "ui.finishSketch" {
-        item.enabled = app.session.active_sketch.is_some();
+        item.enabled = crate::sketch_view::tool_sketch(app).is_some();
     }
     // Keep the existing ring's captions for its shipped tools.
     let caption = match id {

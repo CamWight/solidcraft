@@ -1,30 +1,17 @@
-//! Parts List: placing a parts list on a sheet (`drawing.table.add`) and the tool card that edits
-//! a placed one (`drawing.table.edit`). The card keeps what is typed in a draft, which the table's
-//! own rule ([`Table::validate`]) checks whenever it changes; Apply and OK send what differs in one
-//! edit, so each is one undo step.
+//! Parts List: the tool card that edits a placed parts list (`drawing.table.edit`); placing one is
+//! [`super::table_place`]'s, shared with the revision table. The card keeps what is typed in a draft,
+//! which the table's own rule ([`Table::validate`]) checks whenever it changes; Apply and OK send what
+//! differs in one edit, so each is one undo step.
 use serde_json::{Map, Value, json};
 use solidcraft_engine::{
-    doc::{
-        drawing::{
-            Sheet,
-            table::{Corner, Kind, Place},
-        },
-        ids,
-    },
-    geom::{
-        Aabb2,
-        table::{BALLOONED, Heading, Table},
-    },
+    doc::{drawing::table::Kind, ids},
+    geom::table::{BALLOONED, Heading, Table},
 };
-use solidcraft_kernel::api::record::Vec2;
-use solidcraft_kernel::points::point_distance;
-use solidcraft_theme::Tokens;
 
 use super::{Tool, close_panel};
 use crate::{
     SolveApp,
     drawing_parts_list_tool_panel::{self, ColumnFields, ListFields},
-    drawing_sheet_page::OnScreen,
     ui_kit,
 };
 
@@ -98,12 +85,16 @@ impl Draft {
     }
 }
 
-/// A typed length in millimetres ("9" or "9 mm"): a finite number only. The revision tag's card
-/// reads its size with it too.
+/// A typed length on paper, in millimetres: one number, with a decimal point or comma, and any unit
+/// of length ("9", "0,25", "9 mm", "0.01 in"). The revision tag's card reads its size with it too, and
+/// the Hatch card its line width.
 pub(super) fn millimetres(text: &str) -> Result<f64, String> {
-    let text = text.trim();
-    let number = text.strip_suffix("mm").unwrap_or(text).trim();
-    number.parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(|| tr!("ui.drawing_parts_list.number").to_owned())
+    use solidcraft_engine::doc::{Document, expr};
+    let other_unit = || expr::is_literal(text).then(|| Document::eval_in(&Default::default(), text, expr::Kind::Length).ok()).flatten();
+    super::typed::number(text, "mm")
+        .or_else(other_unit)
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| tr!("ui.drawing_parts_list.number").to_owned())
 }
 
 /// The Parts List tool's own card ([`drawing_parts_list_tool_panel`]). While placing, it says how
@@ -185,63 +176,70 @@ pub(super) fn card(app: &mut SolveApp, ctx: &egui::Context, selected: Option<u64
     }
 }
 
-/// The placing tool at paper point `point` of `sheet`: a mark where the list's corner goes, on a
-/// corner of the sheet's drawing space when the point is within `band` millimetres of one. A click
-/// places the list there, anchored to that corner or free, and opens its panel.
-pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen, sheet: &Sheet, point: Vec2, band: f64, clicked: bool) {
-    // The space anchored lists sit in: the drawing border's inside, or the paper without one.
-    let snapped = sheet.drawing_space().ok().and_then(|space| snap(space, point, band));
-    let (corner, mark) = snapped.unwrap_or((Corner::TopLeft, point));
-    paint_mark(painter, at.screen(mark), corner, snapped.is_some());
-    if !clicked {
-        return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One number of millimetres, however it is written, or of another unit of length. Nothing else.
+    #[test]
+    fn a_typed_length_takes_a_decimal_comma_and_any_unit_of_length() {
+        for (typed, mm) in [("9", 9.0), ("9 mm", 9.0), ("9mm", 9.0), (" 0,25 ", 0.25), (",5", 0.5), ("0.01 in", 0.254), ("1 cm", 10.0), ("-2", -2.0)]
+        {
+            let read = millimetres(typed).unwrap_or(f64::NAN);
+            assert!((read - mm).abs() < 1e-12, "{typed}: {read}");
+        }
+        for typed in ["", "abc", "NaN", "inf", "1e400", "1,2,3", "9 deg", "2 * 3", "Width", "w = 3"] {
+            assert_eq!(millimetres(typed), Err(tr!("ui.drawing_parts_list.number").to_owned()), "{typed}");
+        }
     }
-    let place = match snapped {
-        Some((corner, _)) => Place::Anchor { corner, offset_mm: [0.0, 0.0] },
-        None => Place::At([point.x, point.y]),
-    };
-    match app.run("drawing.table.add", json!({"sheet": ids::encode(sheet.id), "kind": "parts_list", "set": {"place": place}})) {
-        Ok(reply) => match reply["table"].as_str().and_then(ids::decode) {
-            Some(id) => super::edit_object(app, "parts_list", id),
-            None => {
-                close_panel(app);
+
+    /// Whatever is typed, it is a finite length or is refused with the reason, and a number reads the
+    /// same with a decimal comma as with a point.
+    #[test]
+    fn any_typed_text_is_a_finite_length_or_is_refused() {
+        const PARTS: [&str; 26] = [
+            "0",
+            "9",
+            "12345678901234567890",
+            "1e308",
+            "1e-320",
+            ".",
+            ",",
+            "-",
+            "+",
+            " ",
+            "mm",
+            "in",
+            "ft",
+            "\"",
+            "'",
+            "deg",
+            "(",
+            ")",
+            "*",
+            "/",
+            "^",
+            "=",
+            "w",
+            "\u{663}",
+            "\u{202e}",
+            "e",
+        ];
+        let mut state = 1_u64;
+        let mut next = |below: usize| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(state >> 33).unwrap() % below
+        };
+        for _ in 0..5_000 {
+            let typed: String = (0..next(8)).map(|_| PARTS[next(PARTS.len())]).collect();
+            match millimetres(&typed) {
+                Ok(mm) => assert!(mm.is_finite(), "{typed:?}: {mm}"),
+                Err(why) => assert_eq!(why, tr!("ui.drawing_parts_list.number"), "{typed:?}"),
             }
-        },
-        Err(error) => app.set_status(error, true),
-    }
-}
-
-/// The corner of `space` nearest `point`, if it is within `band`. The distance is the kernel's
-/// ([`point_distance`] in the sheet's plane); a point it refuses is near no corner.
-fn snap(space: Aabb2, point: Vec2, band: f64) -> Option<(Corner, Vec2)> {
-    [
-        (Corner::TopLeft, Vec2::new(space.min.x, space.max.y)),
-        (Corner::TopRight, space.max),
-        (Corner::BottomLeft, space.min),
-        (Corner::BottomRight, Vec2::new(space.max.x, space.min.y)),
-    ]
-    .into_iter()
-    .filter_map(|(corner, at)| Some((corner, at, point_distance([at.x, at.y, 0.0], [point.x, point.y, 0.0]).ok()?.value)))
-    .filter(|(_, _, distance)| *distance <= band)
-    .min_by(|a, b| a.2.total_cmp(&b.2))
-    .map(|(corner, at, _)| (corner, at))
-}
-
-/// Two short lines from `at` along the edges a list grows along from its `corner`; thicker, with a
-/// dot, when the corner snapped.
-fn paint_mark(painter: &egui::Painter, at: egui::Pos2, corner: Corner, snapped: bool) {
-    let t = Tokens::get();
-    // Screen y grows down: a list anchored at a top corner grows down the screen.
-    let (right, down) = match corner {
-        Corner::TopLeft => (1.0, 1.0),
-        Corner::TopRight => (-1.0, 1.0),
-        Corner::BottomLeft => (1.0, -1.0),
-        Corner::BottomRight => (-1.0, -1.0),
-    };
-    let stroke = egui::Stroke::new(if snapped { t.space_2 } else { 1.0 }, t.accent);
-    painter.line_segment([at, at + egui::vec2(right * t.space_16, 0.0)], stroke);
-    painter.line_segment([at, at + egui::vec2(0.0, down * t.space_16)], stroke);
-    if snapped {
-        painter.circle_filled(at, t.space_4, t.accent);
+            let (whole, part) = (next(100_000), next(100));
+            let point = millimetres(&format!("{whole}.{part:02}"));
+            assert!(point.is_ok(), "{whole}.{part:02}");
+            assert_eq!(point, millimetres(&format!("{whole},{part:02}")), "{whole},{part:02}");
+        }
     }
 }

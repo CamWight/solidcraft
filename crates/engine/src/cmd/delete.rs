@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cad_values::Vec3;
 use serde_json::{Value, json};
+use solidcraft_doc::drawing::RecordKind;
 use solidcraft_doc::{FeatureKind, ids};
 
 use super::{CommandSpec, sketch_store};
@@ -25,7 +26,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("selection.delete", "De
     .contract(&DELETE_CONTRACT)
     .output(output_schema_for::<SelectionDeleteResult>)
     .params(
-        "items?: [selection items including {type: joint_origin, name}]; components?, occurrences?, canvases?, point_clouds?, joints?: [ids or names] (an occurrence goes alone while its component has others; a component's last occurrence takes the component with it, with its subcomponents, occurrences and features, as component.delete does);preserve_projection_link?: bool (default false, passed to sketch.delete including dry_run); dry_run?: bool → deleted, emptied_ink_sketches (if any), deleted_occurrences (if any: [{occurrence, name}], those asked for and those their component took), deleted_joints, deleted_joint_origins (if any, by name), would_fail, would_fail_joints (if any: names of joints and mates that solved and now cannot, a lost face or origin), skipped (one undo step). With a drawing open, items are its views, annotations (feature control frames and datum features too), tables, placed symbols and placed images ({type: drawing, drawing, object}); each view takes its annotations and placed symbols with it; a view with views projected or cut from it is refused, naming them, unless they are in items or contents: delete takes them too → views, dimensions, balloons, notes, tables, centre_marks, centre_lines, centre_circles, tags, placed_symbols, sketches, fills, images?, feature_frames?, datum_features?: [the ids that went], deleted: the names of the views that went with those asked for",
+        "items?: [selection items including {type: joint_origin, name}]; components?, occurrences?, canvases?, point_clouds?, joints?: [ids or names] (an occurrence goes alone while its component has others; a component's last occurrence takes the component with it, with its subcomponents, occurrences and features, as component.delete does);preserve_projection_link?: bool (default false, passed to sketch.delete including dry_run); dry_run?: bool → deleted, emptied_ink_sketches (if any), deleted_occurrences (if any: [{occurrence, name}], those asked for and those their component took), deleted_joints, deleted_joint_origins (if any, by name), would_fail, would_fail_joints (if any: names of joints and mates that solved and now cannot, a lost face or origin), skipped (one undo step). With a drawing open, items are its views, annotations (feature control frames and datum features too), tables, sketches, fills, placed symbols and placed images ({type: drawing, drawing, object}); each view takes its annotations, sketches and placed symbols with it, and a sketch its fills; a view with views projected or cut from it is refused, naming them, unless they are in items or contents: delete takes them too → views, dimensions, balloons, notes, tables, centre_marks, centre_lines, centre_circles, tags, placed_symbols, sketches, fills, images?, feature_frames?, datum_features?: [the ids that went], deleted: the names of the views that went with those asked for",
     )];
 
 /// Run another command's body inside this one (so the whole delete is one undo step).
@@ -94,8 +95,8 @@ fn keep_shared_ends(sk: &solidcraft_sketch::Sketch, entities: &mut Vec<String>) 
     entities.retain(|id| sk.curve_index(id).is_some() || sk.point_index(id).is_none_or(|q| !(ends_picked(q) && used_elsewhere(q))));
 }
 
-/// Deletes the views, annotations, tables, placed symbols and placed images `items` name in the
-/// drawing open, as one change through the record's removal
+/// Deletes the views, annotations, tables, sketches, fills, placed symbols and placed images `items` name
+/// in the drawing open, as one change through the record's removal
 /// ([`solidcraft_doc::drawing::Drawing::remove_objects`]), with no model evaluated. A view takes its
 /// sketches and their fills with it; the reply lists them too.
 fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value> {
@@ -161,41 +162,39 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
     let (mut views, mut dimensions, mut balloons, mut notes, mut centre_marks, mut centre_lines, mut centre_circles, mut tags, mut placed) =
         (BTreeSet::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut images, mut frames, mut datums) = (Vec::new(), Vec::new(), Vec::new());
-    let mut tables = Vec::new();
+    let (mut tables, mut sketches, mut fills) = (Vec::new(), Vec::new(), Vec::new());
     for item in items {
         let Sel::Drawing { drawing, object } = item else { return Err(model()) };
         if *drawing != open.id {
             return Err(bad(cmd, format!("{} isn't the drawing open", ids::encode(*drawing))));
         }
-        if open.view(*object).is_some() {
-            views.insert(*object);
-        } else if open.dimension(*object).is_some() {
-            dimensions.push(*object);
-        } else if open.balloons.by_id(*object).is_some() {
-            balloons.push(*object);
-        } else if let Some(note) = open.notes.by_id(*object) {
-            super::drawing_note::refuse_format(note, cmd)?;
-            notes.push(*object);
-        } else if open.centre_mark(*object).is_some() {
-            centre_marks.push(*object);
-        } else if open.centre_line(*object).is_some() {
-            centre_lines.push(*object);
-        } else if open.centre_circle(*object).is_some() {
-            centre_circles.push(*object);
-        } else if open.revision_tag(*object).is_some() {
-            tags.push(*object);
-        } else if open.placed_symbols.by_id(*object).is_some() {
-            placed.push(*object);
-        } else if open.sheet_images.by_id(*object).is_some() {
-            images.push(*object);
-        } else if open.feature_frame(*object).is_some() {
-            frames.push(*object);
-        } else if open.datum_feature(*object).is_some() {
-            datums.push(*object);
-        } else if open.tables.by_id(*object).is_some() {
-            tables.push(*object);
-        } else {
-            return Err(bad(cmd, format!("the drawing open has no selectable object {}", ids::encode(*object))));
+        match open.record_kind(*object) {
+            Some(RecordKind::View) => {
+                views.insert(*object);
+            }
+            Some(RecordKind::Dimension) => dimensions.push(*object),
+            Some(RecordKind::Balloon) => balloons.push(*object),
+            Some(RecordKind::Note) => {
+                if let Some(note) = open.notes.by_id(*object) {
+                    super::drawing_note::refuse_format(note, cmd)?;
+                }
+                notes.push(*object);
+            }
+            Some(RecordKind::CentreMark) => centre_marks.push(*object),
+            Some(RecordKind::CentreLine) => centre_lines.push(*object),
+            Some(RecordKind::CentreCircle) => centre_circles.push(*object),
+            Some(RecordKind::RevisionTag) => tags.push(*object),
+            Some(RecordKind::PlacedSymbol) => placed.push(*object),
+            Some(RecordKind::SheetImage) => images.push(*object),
+            Some(RecordKind::FeatureFrame) => frames.push(*object),
+            Some(RecordKind::DatumFeature) => datums.push(*object),
+            Some(RecordKind::Table) => tables.push(*object),
+            Some(RecordKind::Sketch) if open.has_object(*object) => sketches.push(*object),
+            Some(RecordKind::Fill) if open.has_object(*object) => fills.push(*object),
+            // A sketch that is part of its sheet's format, or its fill, changes with the template.
+            Some(RecordKind::Sketch | RecordKind::Fill) | None => {
+                return Err(bad(cmd, format!("the drawing open has no selectable object {}", ids::encode(*object))));
+            }
         }
     }
     if views.is_empty()
@@ -211,6 +210,8 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
         && frames.is_empty()
         && datums.is_empty()
         && tables.is_empty()
+        && sketches.is_empty()
+        && fills.is_empty()
     {
         return Err(bad(cmd, "nothing to delete"));
     }
@@ -276,8 +277,16 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
     gone.tables.extend(tables);
     gone.tables.sort_unstable();
     gone.tables.dedup();
+    gone.sketches.extend(sketches);
+    gone.sketches.sort_unstable();
+    gone.sketches.dedup();
+    // A sketch takes its fills, whether it was asked for or goes with its view.
+    fills.extend(open.fills.iter().filter(|fill| gone.sketches.binary_search(&fill.sketch).is_ok()).map(|fill| fill.id));
+    gone.fills.extend(fills);
+    gone.fills.sort_unstable();
+    gone.fills.dedup();
     if s.active_sheet_sketch.as_ref().is_some_and(|entry| entry.goes_with(open.id, &gone)) {
-        return Err(bad(cmd, "finish or cancel the sketch being edited before deleting its view"));
+        return Err(bad(cmd, "finish or cancel the sketch being edited before deleting it or its view"));
     }
     s.edit_drawing(cmd, |d| {
         d.remove_objects(&gone);
@@ -1702,6 +1711,66 @@ mod tests {
 
     fn listed(ids_of: &[u64]) -> Value {
         json!(ids_of.iter().map(|id| ids::encode(*id)).collect::<Vec<_>>())
+    }
+
+    /// A finished sketch of the sheet is selected and deleted like a note, with its fill, in one undo
+    /// step that brings both back. It isn't deleted while it is being edited.
+    #[test]
+    fn a_selected_sheet_sketch_is_deleted_with_its_fill_in_one_undo_step() {
+        let (mut s, [front, ..], _, _, drawing) = sheet_objects();
+        let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+        let mut made = |name: Option<&str>| {
+            let p = name.map_or(json!({"owner": sheet}), |name| json!({"owner": sheet, "name": name}));
+            let made = run(&mut s, "drawing.sketch.create", p);
+            run(&mut s, "sketch.rectangle.two_point", json!({"p0": [15, 10], "p1": [55, 30]}));
+            run(&mut s, "sketch.finish", json!({}));
+            (ids::decode(made["sketch"].as_str().unwrap()).unwrap(), made["name"].clone())
+        };
+        let ((sketch, first), (_, given), (kept, second)) = (made(None), made(Some("Frame")), made(None));
+        assert_eq!([first, given, second], ["Sheet sketch 1", "Frame", "Sheet sketch 2"].map(Value::from), "each has a name of its own");
+        let boundary = run(&mut s, "drawing.fill.profiles", json!({"sketch": ids::encode(sketch)}))["fill_profiles"]["boundaries"][0].clone();
+        let fill =
+            run(&mut s, "drawing.sketch.fill", json!({"sketch": ids::encode(sketch), "boundary": boundary, "paint": {"kind": "solid"}}))["fills"][0]
+                ["fill"]
+                .clone();
+        run(&mut s, "select.all", json!({"sheet": sheet}));
+        assert!(s.selection.contains(&Sel::Drawing { drawing, object: sketch }), "Select All takes the sheet's sketches: {:?}", s.selection);
+        run(&mut s, "select.set", json!({"items": [item(drawing, sketch)]}));
+
+        run(&mut s, "drawing.sketch.edit", json!({"sketch": ids::encode(sketch)}));
+        let refused = s.execute("selection.delete", &json!({"items": [item(drawing, sketch)]})).unwrap_err().to_string();
+        assert!(refused.contains("finish or cancel the sketch"), "{refused}");
+        run(&mut s, "sketch.finish", json!({}));
+
+        let (record, steps) = (s.drawing("test").unwrap().clone(), s.undo.len());
+        let reply = run(&mut s, "selection.delete", json!({"items": [item(drawing, sketch)]}));
+        assert_eq!((&reply["sketches"], &reply["fills"], &reply["views"]), (&listed(&[sketch]), &json!([fill]), &json!([])), "{reply}");
+        assert_eq!(s.undo.len(), steps + 1);
+        let d = s.drawing("test").unwrap();
+        assert!(d.sheet_sketch(sketch).is_none() && d.fills.is_empty() && d.sheet_sketch(kept).is_some() && d.view(front).is_some());
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.drawing("test").unwrap(), &record);
+
+        // The fill alone: its sketch stays. Named beside its sketch, it goes once.
+        let fill = ids::decode(fill.as_str().unwrap()).unwrap();
+        run(&mut s, "select.set", json!({"items": [item(drawing, fill)]}));
+        let reply = run(&mut s, "selection.delete", json!({"items": [item(drawing, fill)]}));
+        assert_eq!((&reply["sketches"], &reply["fills"]), (&json!([]), &listed(&[fill])), "{reply}");
+        assert_eq!(s.undo.len(), steps + 1);
+        let d = s.drawing("test").unwrap();
+        assert!(d.fills.is_empty() && d.sheet_sketch(sketch).is_some());
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.drawing("test").unwrap(), &record);
+        let reply = run(&mut s, "selection.delete", json!({"items": [item(drawing, fill), item(drawing, sketch)]}));
+        assert_eq!((&reply["sketches"], &reply["fills"]), (&listed(&[sketch]), &listed(&[fill])), "{reply}");
+
+        // A template's own sketch and its fill change with the template: neither is picked.
+        let mut template = (*record).clone();
+        assert!(template.has_object(sketch) && template.has_object(fill));
+        for record in template.sketches.iter_mut().filter(|record| record.id == sketch) {
+            std::sync::Arc::make_mut(record).format = true;
+        }
+        assert!(!template.has_object(sketch) && !template.has_object(fill));
     }
 
     /// A revision tag is selected and deleted like a note: Select All on its sheet takes it, and it

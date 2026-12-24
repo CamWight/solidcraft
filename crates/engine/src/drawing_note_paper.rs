@@ -6,26 +6,28 @@
 //! sets one (#25829). A note that points at the model has a leader
 //! from where each thing it points at is now to its text, ending as its sheet's dimensions end, with a
 //! landing on the side of the text it comes from: drawn once on each side, where the other leaders
-//! from that side meet it. A lost reference has no leader; the text stays where it is. A note on a
-//! view is centred on the view, as the view's lines are, and the scene moves it to the view's
-//! centre; one on a sheet sits from the sheet's corner. Where its parts sit, as drawn, is its
+//! from that side meet it. A lost reference's leader is dashed to where it was last seen
+//! ([`lose`]); the text stays where it is, and as it is. A note on a view is centred on the view, as
+//! the view's lines are, and the scene moves it to the view's centre; one on a sheet sits from the sheet's corner. Where its parts sit, as drawn, is its
 //! layout, which `drawing.note.inspect` answers with. A view's label is set the same way, without
 //! a leader ([`label_group`]).
 
-use cad_values::Vec2;
+use cad_values::{Vec2, Vec3};
 use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::dimension::Status;
-use solidcraft_doc::drawing::note::{Note, Resolved};
+use solidcraft_doc::drawing::note::{End, Note, Resolved};
 use solidcraft_feature_drawing::leader;
 use solidcraft_geom::Aabb2;
 use solidcraft_geom::cell::HAlign;
 use solidcraft_geom::drawing_view::ViewFrame;
 use solidcraft_geom::paper::annotate::{EndStyle, LANDING_PER_LINE_WIDTH, Leader};
+use solidcraft_geom::paper::line::{LineGroup, LineKind};
 use solidcraft_geom::paper::{Group, Item, ObjectKind};
 use solidcraft_geom::prelude::*;
 use solidcraft_sketch::{PaperFonts, TextAlign, TextStyle};
 
 use crate::drawing_dimension_paper::{GAP_MM, Layout, LineRole, OnPaper, TEXT_MM, Text, placed, terminator};
+use crate::drawing_lost::{Lost, beside, text_block};
 
 /// `note`, reading `text` (its content with its fields read), at its place (from its sheet's corner,
 /// or from its view's centre as its view's lines are), in lines `line_mm` wide, a leader ending at
@@ -38,7 +40,7 @@ pub fn note_group(note: &Note, text: &str, tips: &[Vec2], line_mm: f64, ends: En
     // so the scene leaves it out rather than drawing an empty note.
     if text.why.is_some() {
         let group = Group { object: note.id, kind: ObjectKind::Note, items: Vec::new() };
-        return OnPaper { group, fonts: Vec::new(), why: text.why, pending: false, layout: Layout::default() };
+        return OnPaper { group, lost: None, fonts: Vec::new(), why: text.why, pending: false, layout: Layout::default() };
     }
     // The text's box stands from its place by the alignment, level with it; its leaders, its landings
     // and its group are laid out from the box.
@@ -62,7 +64,7 @@ pub fn note_group(note: &Note, text: &str, tips: &[Vec2], line_mm: f64, ends: En
         layout.text_boxes.push(crate::drawing_dimension_paper::text_box(centre, Vec2::X, text.half));
     }
     items.extend(placed(text.runs, text.half, cap_mm, centre, Vec2::X));
-    OnPaper { group: Group { object: note.id, kind: ObjectKind::Note, items }, fonts: text.fonts, why, pending: text.pending, layout }
+    OnPaper { group: Group { object: note.id, kind: ObjectKind::Note, items }, lost: None, fonts: text.fonts, why, pending: text.pending, layout }
 }
 
 /// Where the ends `note` of `d`, read as `r`, points at that are found are on paper through `frame`
@@ -77,6 +79,37 @@ pub fn note_tips(s: &crate::Session, d: &Drawing, note: &Note, r: &Resolved, fra
         tips.insert(0, frame.paper_map().apply(at));
     }
     tips
+}
+
+/// Each end `note`, read as `r`, points at, by its name ([`Note::ends_named`]), and how it stands: its anchor's, then
+/// its branches'.
+pub(crate) fn note_ends<'a>(note: &'a Note, r: &'a Resolved) -> impl Iterator<Item = (String, &'a Status, Option<Vec3>)> {
+    let ends = std::iter::once(&r.anchor).chain(&r.branches);
+    note.ends_named().into_iter().zip(ends).map(|(name, End { status, point, .. })| (name, status, *point))
+}
+
+/// Draws the lost leaders of `note` with it, `on` paper as [`note_group`] draws it: each to where its end
+/// was last seen (`tips`), laid out as it was when it was found. With nothing it points at found
+/// (`whole`), all of it is lost ([`Lost::draw`]).
+pub(crate) fn lose(
+    on: &mut OnPaper,
+    note: &Note,
+    tips: Vec<Vec2>,
+    whole: bool,
+    ends: EndStyle,
+    group: LineGroup,
+    lettering: &PaperFonts,
+) -> Option<Group> {
+    let block = text_block(on)?;
+    let (centre, half) = (block.center(), block.size() * 0.5);
+    let mut landed = [false; 2];
+    let mut line = |tip: &Vec2| {
+        let drawn = leader(*tip, centre, half, LineKind::Thin.width_mm(group), ends, &mut landed);
+        drawn.map_or_else(Vec::new, |items| leader_points(*tip, &items))
+    };
+    let lines = tips.iter().map(&mut line).collect();
+    let crosses = if tips.is_empty() { vec![beside(block)] } else { tips };
+    Lost { block, lines, crosses, group, lettering, cap_mm: note.cap_mm.unwrap_or(TEXT_MM) }.draw(on, whole)
 }
 
 /// A leader's points as `items` ([`Leader::items`]) draw its line, its landing's end included, from
@@ -129,7 +162,7 @@ pub fn label_group(view: u64, text: &str, cap_mm: f64, lettering: &PaperFonts) -
     let text = Text::set(Some(text), cap_mm, lettering, &TextStyle::default());
     let items = placed(text.runs, text.half, cap_mm, Vec2::ZERO, Vec2::X).collect();
     let group = Group { object: view, kind: ObjectKind::ViewLabel, items };
-    (OnPaper { group, fonts: text.fonts, why: text.why, pending: text.pending, layout: Layout::default() }, text.half)
+    (OnPaper { group, lost: None, fonts: text.fonts, why: text.why, pending: text.pending, layout: Layout::default() }, text.half)
 }
 
 /// The box `note`'s text, reading `text`, takes at its place by its alignment (from its sheet's corner, or from

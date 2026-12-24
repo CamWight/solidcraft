@@ -21,7 +21,8 @@ use crate::Result;
 use crate::params::bad;
 
 /// Printable curves in authored order, in physical paper millimetres. Construction geometry
-/// (including infinite construction lines) is excluded independently of editor visibility.
+/// (including infinite construction lines) is excluded independently of editor visibility, and so
+/// are a view sketch's linked curves, which lie on its view's own lines.
 /// The caller supplies the ordinary stroke width. Without a sheet, centerlines use the default
 /// ISO line group. A view's sketch comes out in its plane's coordinates, and [`through`] puts it on paper.
 pub fn paper_group(solved: &SolvedSheetSketch, width_mm: f64) -> Result<Group> {
@@ -88,6 +89,15 @@ pub(super) fn styled_group(solved: &SolvedSheetSketch, width_mm: f64, group_styl
     scene.groups.pop().ok_or_else(|| error(solved, None, "checked sketch disappeared"))
 }
 
+/// Where a view's sketch lies on paper: from its plane's own coordinates through the view's `frame`,
+/// turned `rotation` degrees with the view, to the view's `centre`. The strokes that print
+/// ([`through`]) and the pointer that draws them on the sheet use this one map.
+pub(super) fn placement(frame: &ViewFrame, rotation: f64, centre: Vec2) -> std::result::Result<Similarity2, String> {
+    let map = frame.paper_map();
+    Similarity2::new(map.scale(), map.angle() + rotation.to_radians(), map.apply(Vec2::ZERO) + centre)
+        .ok_or_else(|| "a view's turn is a finite number of degrees".to_string())
+}
+
 /// A view's sketch strokes ([`paper_group`]'s, in the view plane's own coordinates) on paper through
 /// the view's `frame`: its scale and where it puts the plane, centred on the view as the view's lines
 /// are. A view turned `rotation` degrees on its sheet (#13044) draws through its turned basis, so the
@@ -95,9 +105,7 @@ pub(super) fn styled_group(solved: &SolvedSheetSketch, width_mm: f64, group_styl
 /// widths already, so they stay. [`paper_group`] makes strokes only: any other kind of item is
 /// refused, so none reaches paper in the plane's coordinates.
 pub fn through(group: &Group, frame: &ViewFrame, rotation: f64) -> std::result::Result<Group, String> {
-    let map = frame.paper_map();
-    let turned = Similarity2::new(map.scale(), map.angle() + rotation.to_radians(), map.apply(Vec2::ZERO))
-        .ok_or_else(|| "a view's turn is a finite number of degrees".to_string())?;
+    let turned = placement(frame, rotation, Vec2::ZERO)?;
     let item = |item: &Item| match item {
         Item::Stroke { path, closed, width_mm, pattern } => {
             let path: Vec<_> = path.iter().map(|seg| seg.similar(&turned)).collect();
@@ -168,14 +176,10 @@ fn check(solved: &SolvedSheetSketch) -> Result<Vec<(usize, usize)>> {
     if sk.points.len() > MAX_POINTS || sk.curves.len() > MAX_CURVES || sk.constraints.len() > MAX_CONSTRAINTS {
         return Err(error(solved, None, "sheet sketch array limit exceeded"));
     }
-    if !sk.links.is_empty()
-        || !sk.patterns.is_empty()
-        || !sk.offsets.is_empty()
-        || sk.has_freeform_offsets()
-        || !sk.wires.is_empty()
-        || !sk.equations.is_empty()
-    {
-        return Err(error(solved, None, "not supported yet: sheet sketch links, patterns, offsets, 3D wires or equation curves"));
+    // A view sketch's links to its view's edges come through the drawing's solve boundary, which
+    // admits them only there; their curves lie on the view's own lines and are never printed.
+    if !sk.patterns.is_empty() || !sk.offsets.is_empty() || sk.has_freeform_offsets() || !sk.wires.is_empty() || !sk.equations.is_empty() {
+        return Err(error(solved, None, "not supported yet: sheet sketch patterns, offsets, 3D wires or equation curves"));
     }
     if sk.view.three_d || sk.view.slice {
         return Err(error(solved, None, "model-only sketch view is not a sheet sketch"));
@@ -184,11 +188,13 @@ fn check(solved: &SolvedSheetSketch) -> Result<Vec<(usize, usize)>> {
     if origin.id != "origin" || origin.pos != Vec2::ZERO || !origin.fixed || origin.link.is_some() || origin.exprs.is_some() {
         return Err(error(solved, None, "point zero must be the fixed local origin"));
     }
+    // A linked point or curve names one of its sketch's links, as the record requires.
+    let names_no_link = |link: &Option<String>| link.as_deref().is_some_and(|id| sk.link(id).is_none());
     let mut ids = BTreeSet::new();
     for point in &sk.points {
         identity(solved, &mut ids, &point.id)?;
-        if !point.pos.is_finite() || point.pos.x.abs() >= MAX_COORD || point.pos.y.abs() >= MAX_COORD || point.link.is_some() {
-            return Err(error(solved, Some(&point.id), "point is nonfinite, out of range or linked"));
+        if !point.pos.is_finite() || point.pos.x.abs() >= MAX_COORD || point.pos.y.abs() >= MAX_COORD || names_no_link(&point.link) {
+            return Err(error(solved, Some(&point.id), "point is nonfinite, out of range or names no link of its sketch"));
         }
     }
     for constraint in &sk.constraints {
@@ -202,11 +208,11 @@ fn check(solved: &SolvedSheetSketch) -> Result<Vec<(usize, usize)>> {
     let mut printable = Vec::new();
     for (index, curve) in sk.curves.iter().enumerate() {
         identity(solved, &mut ids, &curve.id)?;
-        if curve.link.is_some() {
-            return Err(error(solved, Some(&curve.id), "not supported yet: linked sheet sketch curve"));
-        }
         if curve.centerline && (curve.construction || curve.infinite || !matches!(curve.kind, CurveKind::Line { .. })) {
             return Err(error(solved, Some(&curve.id), "a sheet sketch centerline must be a finite, non-construction line"));
+        }
+        if names_no_link(&curve.link) {
+            return Err(error(solved, Some(&curve.id), "curve names no link of its sketch"));
         }
         if curve.infinite && !(curve.construction && matches!(curve.kind, CurveKind::Line { .. })) {
             return Err(error(solved, Some(&curve.id), "only a construction line can be infinite"));
@@ -215,7 +221,7 @@ fn check(solved: &SolvedSheetSketch) -> Result<Vec<(usize, usize)>> {
         if entities > MAX_POINTS + MAX_CURVES + MAX_CONSTRAINTS {
             return Err(error(solved, Some(&curve.id), "sheet sketch entity limit exceeded"));
         }
-        if curve.construction {
+        if curve.construction || curve.link.is_some() {
             continue;
         }
         if let CurveKind::Conic { rho, .. } = curve.kind

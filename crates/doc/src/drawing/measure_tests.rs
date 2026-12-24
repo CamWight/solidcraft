@@ -316,6 +316,57 @@ fn an_ordinate_set_reads_targets_before_its_origin_as_negative() {
     refused(from_origin(&front(), Vec3::ZERO, &[at(10.0, 0.0)], Along(Vec2::ZERO), Ordinate), "direction to measure along");
 }
 
+/// An ordinate set along a direction grows toward its last target, so an edit that puts a point before
+/// its origin last would turn every sign (#33833): the target that keeps the way is named to go last.
+/// None when the way stays, when every target is before the origin, and for other directions.
+#[test]
+fn an_edited_ordinate_set_keeps_the_way_its_numbers_grow() {
+    let points = |xs: &[f64]| xs.iter().map(|x| Vec3::new(*x, 0.0, *x)).collect::<Vec<_>>();
+    let was = points(&[30.0, 40.0, 60.0]);
+    for along in [Along(Vec2::new(1.0, 1.0)), Along(Vec2::new(-3.0, -3.0))] {
+        let last = |was: &[Vec3], now: &[f64]| last_to_keep_way(&front(), was, &points(now), along);
+        assert_eq!(last(&was, &[30.0, 40.0, 60.0, 10.0]), Some(1), "a point added before the origin");
+        assert_eq!(last(&was, &[30.0, 10.0, 40.0, 60.0]), None, "with 60 last it keeps its way");
+        assert_eq!(last(&was, &[30.0, 60.0, 10.0, 30.0]), None, "in line with the origin, the last decides nothing");
+        assert_eq!(last(&was, &[60.0, 40.0, 30.0]), None, "every target before the origin");
+        // A set that grows leftward keeps that way too.
+        assert_eq!(last(&points(&[30.0, 10.0]), &[30.0, 10.0, 60.0]), Some(0));
+        for none in [&[][..], &[30.0], &[30.0, 30.0], &[30.0, f64::NAN]] {
+            assert_eq!(last(&was, none), None, "{none:?}");
+            assert_eq!(last(&points(none), &[30.0, 10.0]), None, "{none:?}");
+        }
+    }
+    for other in [Horizontal, Vertical, Aligned, Along(Vec2::ZERO)] {
+        assert_eq!(last_to_keep_way(&front(), &was, &points(&[30.0, 60.0, 10.0]), other), None, "{other:?}");
+    }
+}
+
+/// An aligned set runs to its last target, so an edit of its points keeps the line it has (#33833): a
+/// target reads the same with another added after it, and with the last one gone. No other direction is
+/// turned by a point, and points that give no line keep none.
+#[test]
+fn an_edited_aligned_set_keeps_its_line() {
+    let at = |x: f64, z: f64| Vec3::new(x, 0.0, z);
+    let (h20, h50, h70) = (at(20.0, 10.0), at(50.0, 10.0), at(70.0, 25.0));
+    for set in [Ordinate, Baseline] {
+        let kept = kept_line(&front(), &[Vec3::ZERO, h20, h50], Aligned, set).unwrap();
+        let read = |targets: &[Vec3], direction| from_origin(&front(), Vec3::ZERO, targets, direction, set).unwrap().members;
+        let was = read(&[h20, h50], Aligned);
+        for (targets, same) in [(&[h20, h50, h70][..], 2), (&[h20][..], 1)] {
+            for (now, was) in read(targets, kept).iter().zip(&was).take(same) {
+                assert!(close(now.value, was.value), "{set:?} {targets:?}: {now:?} {was:?}");
+            }
+        }
+        assert!((read(&[h20, h50, h70], Aligned)[0].value - was[0].value).abs() > 0.1, "aligned again, it turns to the new last one");
+        for other in [Horizontal, Vertical, Along(Vec2::new(3.0, 4.0))] {
+            assert_eq!(kept_line(&front(), &[Vec3::ZERO, h20, h50], other, set), None, "{other:?}");
+        }
+        for none in [&[][..], &[h20], &[h20, h20], &[h20, at(f64::NAN, 0.0)]] {
+            assert_eq!(kept_line(&front(), none, Aligned, set), None, "{none:?}");
+        }
+    }
+}
+
 /// A cylinder along X seen from the front has its silhouettes above and below its axis, and so does
 /// one leaning back toward Y; in the isometric view every way is square to the axis and the view's
 /// normal. Seen along its axis, a cylinder has no silhouettes.
@@ -550,6 +601,102 @@ fn measurements_seeded_never_panic_and_keep_their_rules() {
         lengths > 5_000 && angles > 20_000 && chains > 2_000 && silhouettes > 20_000 && sets > 2_000,
         "{lengths} {angles} {chains} {silhouettes} {sets}"
     );
+}
+
+/// Fuzz (#33834): the line any set measures along is a unit direction along the one asked for. An
+/// ordinate set's runs right or up; along a direction, toward its last target, or toward the farthest
+/// where the last is in line with the origin. A baseline set's runs toward the farthest target. An
+/// aligned line runs to the last target. It is refused only where every target it could go by is in
+/// line with the origin.
+#[test]
+fn any_sets_line_runs_the_way_its_kind_says() {
+    let mut seed = 0x3383_4003;
+    let (mut lines, mut refusals) = (0, 0);
+    for case in 0..8_000 {
+        // Small whole numbers often leave the last target in line with the origin.
+        let r = if random(&mut seed).is_multiple_of(2) { 2 } else { 1_000 };
+        let number = |seed: &mut u64| (random(seed) % (2 * r + 1)) as f64 - r as f64;
+        let point = |seed: &mut u64| Vec3::new(number(seed), number(seed), number(seed));
+        let basis = if random(&mut seed).is_multiple_of(2) { front() } else { iso() };
+        let origin = point(&mut seed);
+        let targets: Vec<Vec3> = (0..1 + random(&mut seed) % 5).map(|_| point(&mut seed)).collect();
+        let last = targets[targets.len() - 1];
+        let asked = Vec2::new(1.0 + number(&mut seed).abs(), number(&mut seed));
+        let to_last = basis.dir_to_local(last - origin);
+        for (direction, way) in [(Horizontal, Vec2::X), (Vertical, Vec2::Y), (Aligned, to_last), (Along(asked), asked)] {
+            for set in [Baseline, Ordinate] {
+                let says = format!("case {case}: {set:?} {direction:?}");
+                let offsets: Vec<f64> =
+                    way.normalized().map_or_else(Vec::new, |way| targets.iter().map(|t| basis.dir_to_local(*t - origin).dot(way)).collect());
+                let Ok(line) = set_line(&basis, origin, &targets, last, direction, set) else {
+                    refusals += 1;
+                    assert!(offsets.iter().all(|v| v.abs() <= EPS), "{says}: refused");
+                    continue;
+                };
+                lines += 1;
+                assert!(close(line.len(), 1.0) && close(line.dot(way).abs(), way.len()), "{says}: {line:?} along {way:?}");
+                let turn = line.dot(way).signum();
+                let far = offsets.iter().fold(0.0, |far: f64, v| far.max(v.abs()));
+                let toward_far = offsets.iter().any(|v| v * turn >= far - EPS);
+                let ahead = offsets.last().is_some_and(|v| v * turn > EPS);
+                let in_line = offsets.last().is_some_and(|v| v.abs() <= EPS);
+                let right = match (direction, set) {
+                    (Aligned, _) => ahead,
+                    (Horizontal | Vertical, Ordinate) => turn > 0.0,
+                    (Along(_), Ordinate) if !in_line => ahead,
+                    _ => toward_far,
+                };
+                assert!(right, "{says}: {line:?} for {offsets:?}");
+            }
+        }
+    }
+    assert!(lines > 40_000 && refusals > 100, "{lines} {refusals}");
+}
+
+/// Fuzz (#33834): whatever an edit does to the points of an ordinate set along a direction, the target
+/// named to go last makes the numbers grow the way they did. None is named when they still do, or
+/// when no target is left that way.
+#[test]
+fn any_edited_ordinate_set_keeps_its_way_when_a_target_lies_that_way() {
+    let mut seed = 0x3383_4004;
+    let (mut named, mut kept) = (0, 0);
+    for case in 0..8_000 {
+        let r = if random(&mut seed).is_multiple_of(2) { 2 } else { 1_000 };
+        let number = |seed: &mut u64| (random(seed) % (2 * r + 1)) as f64 - r as f64;
+        let point = |seed: &mut u64| Vec3::new(number(seed), number(seed), number(seed));
+        let basis = if random(&mut seed).is_multiple_of(2) { front() } else { iso() };
+        let direction = Along(Vec2::new(1.0 + number(&mut seed).abs(), number(&mut seed)));
+        let was: Vec<Vec3> = (0..2 + random(&mut seed) % 5).map(|_| point(&mut seed)).collect();
+        let mut now = was.clone();
+        let n = (random(&mut seed) % was.len() as u64) as usize;
+        match random(&mut seed) % 4 {
+            0 => now.push(point(&mut seed)),
+            1 => now.swap(0, n),
+            2 => _ = now.remove(n),
+            _ => now[n] = point(&mut seed),
+        }
+        let line = |points: &[Vec3]| {
+            let (origin, targets) = points.split_first()?;
+            set_line(&basis, *origin, targets, *targets.last()?, direction, Ordinate).ok()
+        };
+        let (before, after) = (line(&was), line(&now));
+        match last_to_keep_way(&basis, &was, &now, direction) {
+            Some(last) => {
+                named += 1;
+                assert!(!same_way(before.unwrap(), after.unwrap()), "case {case}: it kept its way");
+                now[last + 1..].rotate_left(1);
+                assert!(same_way(before.unwrap(), line(&now).unwrap()), "case {case}: target {last} last");
+            }
+            None => {
+                if let (Some(before), Some(after)) = (before, after) {
+                    let ahead = now[1..].iter().any(|t| basis.dir_to_local(*t - now[0]).dot(before) > EPS);
+                    assert!(same_way(before, after) || !ahead, "case {case}: a target lies the way it grew");
+                    kept += 1;
+                }
+            }
+        }
+    }
+    assert!(named > 200 && kept > 1_000, "{named} {kept}");
 }
 
 /// Two faces the front view sees edge-on, square to X and 80 apart: 80 along the view or aligned, 80

@@ -56,18 +56,21 @@ pub enum LineRole {
     Line,
     /// The words of dimensions, notes, balloons and view labels.
     Text,
+    /// Everything drawn of what has lost its reference to the model, lines and words alike (#36966).
+    Lost,
 }
 
 impl LineRole {
-    /// Its colour: `ink`, or one of `lines` (hidden, centre, line, text: [`SheetLines::all`]'s order).
-    pub fn colour<T: Copy>(self, ink: T, lines: [T; 4]) -> T {
-        let [hidden, centre, line, text] = lines;
+    /// Its colour: `ink`, or one of `lines` (hidden, centre, line, text, lost: [`SheetLines::all`]'s order).
+    pub fn colour<T: Copy>(self, ink: T, lines: [T; 5]) -> T {
+        let [hidden, centre, line, text, lost] = lines;
         match self {
             LineRole::Ink => ink,
             LineRole::Hidden => hidden,
             LineRole::Centre => centre,
             LineRole::Line => line,
             LineRole::Text => text,
+            LineRole::Lost => lost,
         }
     }
 }
@@ -138,6 +141,11 @@ pub fn line_role(kind: ObjectKind, shape: Shape) -> LineRole {
             Shape::Text => LineRole::Text,
             Shape::Stroke { .. } | Shape::Fill | Shape::Picture => LineRole::Ink,
         },
+        // Lines, words and marks alike: the colour says the reference, not the kind of mark.
+        ObjectKind::Lost => match shape {
+            Shape::Stroke { .. } | Shape::Fill | Shape::Text => LineRole::Lost,
+            Shape::Picture => LineRole::Ink,
+        },
         ObjectKind::SheetBorder
         | ObjectKind::DrawingBorder
         | ObjectKind::TitleBlock
@@ -171,7 +179,7 @@ impl Default for Lines {
 
 impl Lines {
     /// The colours a writer draws each kind of line in on white paper, or `None` for one ink.
-    fn on_white(self) -> Option<[[u8; 3]; 4]> {
+    fn on_white(self) -> Option<[[u8; 3]; 5]> {
         match self {
             Lines::Kinds(set) => Some(set.all()),
             Lines::Black => None,

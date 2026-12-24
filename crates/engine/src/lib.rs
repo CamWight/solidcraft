@@ -27,6 +27,7 @@ mod crash_symbols;
 pub mod drawing_balloon_paper;
 pub mod drawing_dimension_paper;
 pub mod drawing_hardware_callout;
+mod drawing_lost;
 pub mod drawing_note_paper;
 pub mod drawing_picture;
 pub mod drawing_pictures;
@@ -44,6 +45,7 @@ pub mod generator;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gpg;
 pub mod kernel_case;
+pub mod let_go;
 pub mod licences;
 mod mesh_lines;
 pub mod occurrences;
@@ -1022,6 +1024,19 @@ impl ForeignCopy {
     }
 }
 
+/// The working copy of a live drag in a sheet or view sketch: each `sketch.drag` frame with
+/// `live: true` moves it, and `sketch.drag_end` saves it. It is no part of the design, the undo
+/// history or a checkpoint. It counts only while the design and the sketch being edited are the
+/// ones it was taken from ([`Session::sheet_sketch_drag`]).
+#[derive(Clone, Debug)]
+pub(crate) struct SheetDrag {
+    /// The design it was taken from: held, so a change to the design makes another one.
+    pub(crate) doc: Arc<Document>,
+    pub(crate) entry: Arc<SheetSketchEdit>,
+    /// The sketch as the last frame solved it, made anew by each frame.
+    pub(crate) solved: Arc<solidcraft_doc::drawing::SolvedSheetSketch>,
+}
+
 /// A drawing-sketch editing entry. Its owner, a sheet or a view of the drawing, is never a model
 /// feature id. Original geometry is only the cancel boundary; Session keeps the one undo history.
 #[derive(Clone, Debug, PartialEq)]
@@ -1033,6 +1048,8 @@ pub struct SheetSketchEdit {
     pub view: Option<u64>,
     pub sketch: u64,
     pub(crate) original: Option<Arc<solidcraft_doc::drawing::SheetSketch>>,
+    /// Entered by a person from the UI ([`Session::mark_sketch_entered_by_person`]).
+    pub(crate) by_person: bool,
 }
 
 impl SheetSketchEdit {
@@ -1069,6 +1086,24 @@ pub(crate) fn normalize_joint_exprs(raw: &[Option<String>], dofs: usize) -> Vec<
         out.pop();
     }
     out
+}
+
+/// What following the model took from view sketches ([`cmd::follow_view_links`]), until a command's
+/// reply says it (`view_sketch_notes`): a model that catches up between commands is told by the next.
+#[derive(Clone, Default)]
+struct ViewLinkNotes {
+    untold: Vec<cmd::ViewSketchNote>,
+    /// The last model change's: a sketch that still can't be solved isn't said again by each command.
+    last: Vec<cmd::ViewSketchNote>,
+}
+
+impl ViewLinkNotes {
+    fn add(&mut self, notes: Vec<cmd::ViewSketchNote>, model: bool) {
+        self.untold.extend(notes.iter().filter(|note| !self.last.contains(note)).cloned());
+        if model {
+            self.last = notes;
+        }
+    }
 }
 
 /// Which undo step a [`Snapshot`] is. Two steps can hold the same state (hiding a body, showing it
@@ -1666,6 +1701,7 @@ pub struct Session {
     /// a drawing step's undo puts them back even when they had no numbers before
     /// ([`solidcraft_doc::bom::renumbered_views`]). Cleared as each outermost command starts.
     pub(crate) numbered_views: Vec<(u64, solidcraft_doc::bom::View)>,
+    view_link_notes: ViewLinkNotes,
     sketch_finish_sequence: u64,
     sketch_finish_pending: bool,
     /// The commands that leave the evaluation of their change to the next command that reads
@@ -1854,6 +1890,8 @@ pub struct Session {
     /// `sketch.drag_end` nor another change to the design has come since. The features after the
     /// sketch are as last evaluated until then (#25965).
     pub(crate) live_drag: bool,
+    /// The live drag open in the sheet or view sketch being edited, if any.
+    pub(crate) sheet_drag: Option<SheetDrag>,
     /// The component new sketches and features go into (0 = the root).
     pub active_component: u64,
     /// The placement used when authoring shared component geometry.
@@ -2110,10 +2148,10 @@ pub struct Session {
     /// ([`usage`]): the app's own design only, like [`Session::crash_journal`].
     #[cfg(feature = "usage-stats")]
     pub count_usage: bool,
-    /// The last value each drawing dimension read this session, by drawing and dimension: what a
-    /// dimension that can't be measured now last measured. Only the file's copy of the document
-    /// keeps it ([`as_saved`]): a read is no change to undo or to ask about saving.
-    pub(crate) dimension_values: DimensionValues,
+    /// What each drawing dimension last read this session, by drawing and dimension: what a dimension
+    /// that can't be measured now last measured, and where a lost one stood. Only the file's copy of
+    /// the document keeps it ([`as_saved`]): a read is no change to undo or to ask about saving.
+    pub(crate) dimension_values: drawing_lost::DimensionValues,
     /// Live-model evaluations after this session's initialization; never serialized.
     pub(crate) evaluations: usize,
     /// Body-name pinning passes that walked the features (`pin_body_names`), for tests.
@@ -2924,6 +2962,7 @@ impl Session {
             view_context: ViewContext::default(),
             sketch_finish_events: Default::default(),
             numbered_views: Vec::new(),
+            view_link_notes: ViewLinkNotes::default(),
             sketch_finish_sequence: 0,
             sketch_finish_pending: false,
             leaves_evaluation: &[],
@@ -2986,6 +3025,7 @@ impl Session {
             linked_bodies: true,
             live_links: None,
             live_drag: false,
+            sheet_drag: None,
             active_component: 0,
             active_occurrence_path: None,
             pending_moves: Default::default(),
@@ -3519,6 +3559,13 @@ impl Session {
         }
     }
 
+    /// Whether the model is the whole design as it stands: not with the timeline rolled back (an earlier
+    /// sketch open, say), nor with an evaluation put off. What a drawing's annotations point at is lost, or
+    /// is where it is, only against that.
+    pub(crate) fn has_finished_model(&self) -> bool {
+        !(self.doc.rolled_back() || self.sketch_finish_pending || self.model.is_stale())
+    }
+
     /// The marker an active temporary sketch edit returns to. `Some(None)` means the end of
     /// the timeline; `None` means this sketch was opened without a temporary rollback.
     pub fn sketch_restore_marker(&self) -> Option<Option<usize>> {
@@ -3603,6 +3650,15 @@ impl Session {
         !self.model_focus && self.active_sheet_sketch.as_ref().is_some_and(|entry| self.open_drawing == Some(entry.drawing))
     }
 
+    /// The sheet or view sketch being edited as a live drag shows it: the solved working copy,
+    /// which the drawing doesn't hold until `sketch.drag_end` saves it. Each frame makes a new
+    /// one. `None` with no drag open, and once the design or the sketch being edited has changed.
+    pub fn sheet_sketch_drag(&self) -> Option<&Arc<solidcraft_doc::drawing::SolvedSheetSketch>> {
+        let drag = self.sheet_drag.as_ref()?;
+        let current = Arc::ptr_eq(&drag.doc, &self.doc) && self.active_sheet_sketch.as_ref().is_some_and(|entry| Arc::ptr_eq(entry, &drag.entry));
+        current.then_some(&drag.solved)
+    }
+
     /// The drawing open, for `cmd`.
     pub fn drawing(&self, cmd: &str) -> Result<&Arc<solidcraft_doc::drawing::Drawing>> {
         self.open_drawing.and_then(|id| self.doc.drawing(id)).ok_or_else(|| params::bad(cmd, "open a drawing first (drawing.open)"))
@@ -3681,6 +3737,39 @@ impl Session {
             self.doc_mut().put_drawing(Arc::new(d));
         }
         Ok(out)
+    }
+
+    /// The model, or a drawing, changed from `previous`: view sketches' links follow it in the same
+    /// step ([`cmd::follow_view_links`]; `model` when the model may have changed). Only the drawings
+    /// and the world cache's document key change; nothing is evaluated. A link is judged against the
+    /// finished model only: with the timeline rolled back (an earlier sketch open, say) or an
+    /// evaluation put off, links wait for the change that brings the model back.
+    fn follow_view_links(&mut self, previous: &Arc<Document>, model: bool) {
+        if self.doc.rolled_back() || self.sketch_finish_pending || self.model.is_stale() {
+            return;
+        }
+        let (changed, notes) = cmd::follow_view_links(self, previous, model);
+        self.view_link_notes.add(notes, model);
+        if changed.is_empty() {
+            return;
+        }
+        let token_current = self.design_token_is_current();
+        let before = self.doc.clone();
+        let mut doc = (*self.doc).clone();
+        for drawing in changed {
+            doc.put_drawing(drawing);
+        }
+        self.doc = Arc::new(doc);
+        self.refresh_render(&before);
+        if token_current {
+            self.follow_design_token();
+        }
+    }
+
+    /// The model caught up with the design outside the command that changed it (an evaluation put
+    /// off, or its checks ending later): view sketches' links follow it now.
+    pub(crate) fn view_links_catch_up(&mut self) {
+        self.follow_view_links(&self.doc.clone(), true);
     }
 
     /// Source parameters can change a paper sketch without editing its record.
@@ -4138,6 +4227,9 @@ impl Session {
     /// nothing drawn deletes it, where a sketch a script or an agent made stays.
     pub fn mark_sketch_entered_by_person(&mut self) {
         self.sketch_by_person = self.active_sketch;
+        if let Some(entry) = &mut self.active_sheet_sketch {
+            Arc::make_mut(entry).by_person = true;
+        }
     }
 
     /// Evaluates the model for the placements the design holds now, without solving its joints:
@@ -4281,6 +4373,7 @@ impl Session {
     pub fn settle_feature_checks(&mut self, wait: bool) -> bool {
         if self.model.settle_feature_checks(wait) && self.live_links.is_none() {
             self.refresh();
+            self.view_links_catch_up();
             return true;
         }
         false
@@ -4294,6 +4387,7 @@ impl Session {
             self.refreshed_doc = None;
             if self.live_links.is_none() {
                 self.refresh();
+                self.view_links_catch_up();
                 return true;
             }
         }
@@ -5465,7 +5559,7 @@ impl Session {
     /// `sketch.drag_end`, or until another command changes the design. A program that follows the
     /// design is told so (`in_progress` on `design.changed`, #25965).
     pub fn live_drag_open(&self) -> bool {
-        self.live_drag
+        self.live_drag || self.sheet_sketch_drag().is_some()
     }
 
     /// Revision of the document and its evaluated model within this session. Selecting or
@@ -6103,13 +6197,19 @@ impl Session {
         let host_jobs = self.render_jobs.host.clone();
         let additional_jobs = self.render_jobs.additional.clone();
         let live = spec.live.filter(|_| params.get("live").and_then(Value::as_bool) == Some(true));
+        // A sheet sketch's drag ends with whatever changed the design or closed the sketch.
+        if self.sheet_sketch_drag().is_none() {
+            self.sheet_drag = None;
+        }
+        let drag_before = self.sheet_drag.clone();
         // A disabled command must not evaluate a stale model merely because it was tried from a
-        // drawing. Shared sheet tools read only drawing data.
+        // drawing. Shared sheet tools read only drawing data, but for Project, which reads the edges
+        // a view's sketch links to.
         if self.open_drawing.is_some() {
             spec.allowed_for(self, params).map_err(|why| EngineError::Disabled(spec.id.to_string(), why))?;
         }
         let reads_model = spec.reads_model
-            && !(self.sheet_sketching() && spec.part == cmd::Part::Sketch)
+            && !(self.sheet_sketching() && spec.part == cmd::Part::Sketch && spec.id != "sketch.project")
             && !(spec.id == "selection.delete" && cmd::delete::in_drawing(self, params));
         let leaves_evaluation = self.leaves_evaluation.contains(&spec.id);
         // What an import's SMLib check found since it was shown is in the model a command reads.
@@ -6131,6 +6231,7 @@ impl Session {
                     self.settle_pattern_names();
                 }
                 self.hide_split_pieces();
+                self.view_links_catch_up();
                 self.background_checks = background;
             }
         }
@@ -6159,6 +6260,8 @@ impl Session {
         }
         let open_drawing = self.open_drawing;
         let redo_watch_before = self.redo_watch.clone();
+        // A live sheet drag is saved by its end alone: that undo step is the drag's, by its name.
+        let step = if spec.id == "sketch.drag_end" && self.sheet_sketch_drag().is_some() { cmd::find_command("sketch.drag") } else { None };
         self.note_pattern_pieces();
         let mut before = Snapshot {
             part: open_drawing.filter(|_| match spec.part {
@@ -6169,7 +6272,7 @@ impl Session {
                 cmd::Part::Open => cmd::delete::in_drawing(self, params),
                 cmd::Part::Model | cmd::Part::Any => false,
             }),
-            ..Snapshot::of(self, spec.label)
+            ..Snapshot::of(self, step.unwrap_or(spec).label)
         };
         // The closed save writers rename history in place, without changing its steps.
         // Retain only their lengths: pinning every old document would force copies on Save As.
@@ -6389,8 +6492,11 @@ impl Session {
         self.prune_drawing_selection();
         let crash_outcome = if outermost && crash::enabled() {
             let failed = r.as_ref().err().map(ToString::to_string);
-            // Commands that only read leave no trace (the journal keeps what a replay needs).
+            let dragged = |drag: &Option<SheetDrag>| drag.as_ref().map(|drag| Arc::as_ptr(&drag.solved));
+            // Commands that only read leave no trace (the journal keeps what a replay needs). A
+            // sheet sketch's drag frames leave the design alone, and its end saves what they made.
             let changed = !Arc::ptr_eq(&self.doc, &before.doc)
+                || dragged(&self.sheet_drag) != dragged(&drag_before)
                 || self.active_sketch != before.active_sketch
                 || self.active_sheet_sketch != before.active_sheet_sketch
                 || self.pending_moves != before.pending_moves
@@ -6458,6 +6564,7 @@ impl Session {
                     let pin = outermost && live_edit.is_none() && !render_only && !self.deferred_dirty && !is_save;
                     // A live frame opens a drag or keeps it open; any other change to the design ends it.
                     self.live_drag = live_edit.is_some() || (self.live_drag && !changed);
+                    let follow = outermost && live.is_none() && live_edit.is_none() && self.replacements == replacements;
                     match live_edit {
                         Some(edit) => {
                             let sketch = edit.sketch;
@@ -6490,6 +6597,10 @@ impl Session {
                     // whose unshared footprint exceeds the byte budget (#29271).
                     if !render_only && !display_only {
                         self.trim_step_evaluations();
+                    }
+                    // A put-off evaluation takes them along when it is done.
+                    if follow && !display_only && !leaves_evaluation {
+                        self.follow_view_links(&previous_doc, !render_only);
                     }
                     // A row the change added takes its item number in the same undo step; numbers
                     // draw nothing, so the model and the placed world stay.
@@ -6539,6 +6650,12 @@ impl Session {
                     let failing = cmd::newly_failing_features(self, &worked);
                     if !failing.is_empty() {
                         v["failing"] = serde_json::json!(failing);
+                    }
+                }
+                if outermost && live.is_none() {
+                    let notes = std::mem::take(&mut self.view_link_notes.untold);
+                    if let Some(reply) = v.as_object_mut().filter(|_| !notes.is_empty()) {
+                        reply.insert("view_sketch_notes".into(), serde_json::json!(notes));
                     }
                 }
                 if outermost && live.is_none() && self.replacements == replacements {
@@ -6597,6 +6714,7 @@ impl Session {
                 self.redo_watch = redo_watch_before;
                 self.open_drawing = open_drawing;
                 self.active_sheet_sketch = before.active_sheet_sketch.clone();
+                self.sheet_drag = drag_before;
                 self.active_sketch = before.active_sketch;
                 self.sketching_view = before.sketching_view;
                 self.sketch_entry.clone_from(&before.sketch_entry);
@@ -6948,6 +7066,7 @@ impl Session {
             view_context: self.view_context.clone(),
             sketch_finish_events: Default::default(),
             numbered_views: Vec::new(),
+            view_link_notes: ViewLinkNotes::default(),
             sketch_finish_sequence: self.sketch_finish_sequence,
             sketch_finish_pending: self.sketch_finish_pending,
             leaves_evaluation: &[],
@@ -7016,6 +7135,7 @@ impl Session {
             linked_bodies: self.linked_bodies,
             live_links: None,
             live_drag: false,
+            sheet_drag: None,
             active_component: self.active_component,
             active_occurrence_path: self.active_occurrence_path.clone(),
             pending_moves: self.pending_moves.clone(),
@@ -7238,6 +7358,7 @@ impl Session {
             view_context: ViewContext::default(),
             sketch_finish_events: Default::default(),
             numbered_views: Vec::new(),
+            view_link_notes: ViewLinkNotes::default(),
             sketch_finish_sequence: 0,
             sketch_finish_pending: false,
             leaves_evaluation: &[],
@@ -7306,6 +7427,7 @@ impl Session {
             linked_bodies: self.linked_bodies,
             live_links: None,
             live_drag: false,
+            sheet_drag: None,
             active_component: 0,
             active_occurrence_path: None,
             pending_moves: Default::default(),
@@ -8724,9 +8846,6 @@ pub(crate) enum Unsolvable {
     Keep,
 }
 
-/// What each drawing dimension last read, by drawing and dimension.
-pub(crate) type DimensionValues = std::collections::BTreeMap<(u64, u64), f64>;
-
 /// A design as its file holds it: `doc` with what is hidden in it and what its dimensions last read.
 /// `live` with what a computation that began at `start` and ended at `ran` hid (in `ran`, not
 /// in `start`) or showed (in `start`, not in `ran`). Sets keep this linear in the lists' length.
@@ -8783,15 +8902,20 @@ fn rebase_hidden<T: Eq + std::hash::Hash + Clone>(step: &mut Vec<T>, live: &[T],
     *step = rebased;
 }
 
-pub(crate) fn as_saved<'a>(doc: &'a Document, visibility: &Visibility, dimension_values: &DimensionValues) -> std::borrow::Cow<'a, Document> {
-    if visibility.is_empty() && dimension_values.is_empty() {
+pub(crate) fn as_saved<'a>(
+    doc: &'a Document,
+    visibility: &Visibility,
+    dimension_values: &drawing_lost::DimensionValues,
+) -> std::borrow::Cow<'a, Document> {
+    if visibility.is_empty() && dimension_values.is_empty() && !doc.drawings.iter().any(|drawing| drawing.has_stray_places()) {
         return std::borrow::Cow::Borrowed(doc);
     }
     let mut copy = doc.clone();
     if !visibility.is_empty() {
         copy.visibility = visibility.clone();
     }
-    copy.keep_last_good(dimension_values);
+    copy.keep_last_good(dimension_values.read());
+    copy.keep_last_places(&dimension_values.last_places());
     std::borrow::Cow::Owned(copy)
 }
 

@@ -567,6 +567,11 @@ impl PaperFonts {
         PaperFonts { family: family.to_string(), language: language.to_string(), dirs, wait }
     }
 
+    /// The language its texts are shaped in, as the drawing names it.
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+
     /// `text` measured as [`paper_lines`] measures it.
     pub fn lines(&self, text: &str, height: f64, wrap: Option<f64>, style: &TextStyle) -> Result<PaperLines> {
         measure(&self.dirs, text, Some(&self.family), &self.language, height, wrap, style, self.wait)

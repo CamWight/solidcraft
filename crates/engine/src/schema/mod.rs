@@ -80,6 +80,7 @@ pub mod documents;
 pub mod dogbone;
 pub mod drag_scope;
 pub mod drawing;
+pub mod drawing_annotations;
 pub mod drawing_auto_mark;
 pub mod drawing_balloon;
 pub mod drawing_break;

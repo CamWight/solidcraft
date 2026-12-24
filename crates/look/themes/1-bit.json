@@ -44,6 +44,8 @@
       "#000000",
       "#000000"
     ],
+    "paper_lost": "#000000",
+    "paper_dark_lost": "#ffffff",
     "paper_dark_lines": [
       "#ffffff",
       "#ffffff",
