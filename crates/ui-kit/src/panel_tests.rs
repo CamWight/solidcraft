@@ -1774,9 +1774,6 @@ fn required_platform_window_keeps_recovery_pending_until_an_explicit_choice() {
     assert!(registry::rect_of("dialog:footer").is_none());
 }
 
-/// #9472: a card first laid out while the page is still tiny (a browser canvas not sized yet)
-/// grows its body once the page has its size, so the choice stays visible on every page size and
-/// scale. The browser's recovery card and the desktop one (with a footer) share this body.
 /// A body too high for the screen scrolls, and its bar runs beside it, inside the window: it covers no edge of what
 /// the body holds.
 #[test]
@@ -1807,6 +1804,9 @@ fn a_window_bodys_scroll_bar_covers_nothing_of_it() {
     }
 }
 
+/// #9472: a card first laid out while the page is still tiny (a browser canvas not sized yet)
+/// grows its body once the page has its size, so the choice stays visible on every page size and
+/// scale. The browser's recovery card and the desktop one (with a footer) share this body.
 #[test]
 fn window_body_buttons_stay_visible_after_the_page_grows_from_nothing() {
     for desktop in [false, true] {
