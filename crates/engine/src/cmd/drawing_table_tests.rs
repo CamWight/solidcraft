@@ -378,6 +378,26 @@ fn the_window_keeps_a_table_until_what_it_reads_changes() {
     assert!(names.contains(&"Long bolt"), "the list shows the part's new name: {names:?}");
 }
 
+/// A parts list on the sheet writes a mass with the decimal mark of the drawing's profile, and is read again when
+/// the profile changes.
+#[test]
+fn a_parts_lists_masses_follow_the_drawings_profile() {
+    let mut s = assembly();
+    let sheet = sheet_of(&s);
+    let table = id_of(&run(&mut s, ADD, json!({"sheet": sheet, "kind": "parts_list"})));
+    run(&mut s, EDIT, json!({"table": ids::encode(table), "set": {"list": {"mass": {"unit": "g", "decimals": 2}}}}));
+    let texts = |s: &Session| {
+        let d = s.drawing("test").unwrap().clone();
+        let lettering = PaperFonts::new(&d.font, &d.language, true);
+        let placed = place(s, &d, d.tables.by_id(table).unwrap(), drawing_space(&d.sheets[0]), &lettering).ok().unwrap();
+        placed.layout.rows.iter().flat_map(|row| &row.cells).flat_map(|cell| &cell.lines).map(|line| line.text.clone()).collect::<Vec<_>>()
+    };
+    // A cube of 10 mm at the default density weighs 1.29 g.
+    assert!(texts(&s).contains(&"1.29".to_string()), "{:?}", texts(&s));
+    s.execute("drawing.set", &json!({"profile": "iso_129_1"})).unwrap();
+    assert!(texts(&s).contains(&"1,29".to_string()) && !texts(&s).contains(&"1.29".to_string()), "{:?}", texts(&s));
+}
+
 /// A table's words stand in its cells: each line on its baseline, its left, middle or right at the
 /// anchor its layout gives as its column aligns. The scene carries their fonts, the export draws
 /// each one, and a redraw gives the same scene.
@@ -1116,7 +1136,7 @@ fn listed_rows(s: &Session, hardware: bool) -> Vec<(String, String, String, Stri
     let bom = solidcraft_doc::bom::list_with(&mut tree, &list.request(), true).unwrap();
     let counted = if hardware { tree.press_in_hardware(&bom) } else { Vec::new() };
     let field = |row: &solidcraft_geom::table::Row, key: &str| row.fields.get(key).cloned().unwrap_or_default();
-    list.rows_with(&bom, "mm", &counted)
+    list.rows_with(&bom, "mm", Default::default(), &counted)
         .iter()
         .map(|row| (row.key.clone(), field(row, "name"), field(row, "description"), field(row, "part_number"), field(row, "count")))
         .collect()

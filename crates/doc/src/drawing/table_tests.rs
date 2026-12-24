@@ -145,6 +145,25 @@ fn a_rows_values_read_as_a_list_shows_them() {
     }
 }
 
+/// A mass and a length read in the drawing's number format, as the dimensions on its sheet do, and keep the
+/// decimals the list asks for where a dimension drops its trailing zeros. A count is a whole number, and what a
+/// user typed stays as typed.
+#[test]
+fn a_lists_numbers_take_the_drawings_decimal_mark() {
+    let read = |profile: &str| {
+        let number = crate::drafting_profile::DraftingProfile::library().into_iter().find(|p| p.id == profile).unwrap().number;
+        let mut row = bom_row(7, 1, 2);
+        row.mass = Mass::Grams(470.0);
+        row.quantity = Quantity::Length(1250.0);
+        row.description = "Tube 12.5".into();
+        let rows = parts_list(MassFormat::default()).rows_with(&bom_of(vec![row]), "mm", number, &[]);
+        ["mass", "quantity", "count", "description"].map(|key| rows[0].fields.get(key).cloned().unwrap_or_default())
+    };
+    assert_eq!(read("iso_129_1"), ["0,47", "1250,00 mm", "2", "Tube 12.5"]);
+    assert_eq!(read("iso_decimal_point"), ["0.47", "1250.00 mm", "2", "Tube 12.5"]);
+    assert_eq!(read("asme_y14_5"), ["0.47", "1250.00 mm", "2", "Tube 12.5"], "as before");
+}
+
 /// A mass or a quantity the list can't work out is left out, never read from a free property of
 /// that name.
 #[test]
