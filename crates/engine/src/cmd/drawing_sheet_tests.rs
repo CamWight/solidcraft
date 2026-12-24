@@ -215,7 +215,7 @@ fn a_new_sheet_takes_the_scale_of_the_sheet_it_follows() {
 fn a_new_sheet_copies_nothing_typed_over_the_title_block() {
     let mut s = drawing_session();
     let styled = json!([{"runs": [{"content": {"text": "PUMP"}, "style": {"underline": true}}]}]);
-    let cells = json!({"title": styled, "department": "面取り", "legal_owner": "ACME"});
+    let cells = json!({"title": styled, "document_type": "面取り", "legal_owner": "ACME"});
     run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": "built-in", "title_block_overrides": cells}));
     run(&mut s, "drawing.sheet.add", json!({}));
     run(&mut s, "drawing.sheet.add", json!({"title_block_overrides": {"title": "BASE"}}));

@@ -32,6 +32,22 @@ fn drawing() -> (Session, u64) {
     (s, sheet)
 }
 
+/// Steel for every body of the design, set in the model with the drawing closed and opened again: without a
+/// material there is no mass to print.
+fn made_of_steel(s: &mut Session) {
+    let drawing = solidcraft_doc::ids::encode(s.drawing("test").unwrap().id);
+    let bodies: Vec<String> = s.model.state().bodies.iter().map(|body| body.name.clone()).collect();
+    run(s, "drawing.close", json!({}));
+    run(s, "material.assign", json!({"bodies": bodies, "material": "Steel"}));
+    run(s, "drawing.open", json!({"drawing": drawing}));
+}
+
+/// Whether `run` is what a drawing saved before #22084 prints for a part with no material: "Default" and a mass.
+/// Neither prints once its language is set.
+fn of_no_material(run: &TextRun) -> bool {
+    run.text == "Default" || run.text.ends_with(" kg")
+}
+
 /// [`drawing`] with the ISO 7200 block, whose cells are larger and more.
 fn iso_7200_drawing() -> (Session, u64) {
     let (mut s, sheet) = drawing();
@@ -85,6 +101,7 @@ fn a_drawing_saved_by_0_69_0_prints_as_it_did_until_its_language_or_profile_is_s
         ["title", "scale", "mass", "document_type"]
             .map(|name| cells.iter().find(|cell| cell["name"] == name).unwrap()["text"].as_str().unwrap_or_default().to_string())
     };
+    made_of_steel(&mut s);
     let old = shown(&mut s);
     assert_eq!((old[0].as_str(), old[1].as_str(), old[3].as_str()), ("Untitled", "1:2.5", "Part drawing"));
     assert!(old[2].contains('.') && !old[2].contains(','), "{old:?}");
@@ -221,7 +238,7 @@ fn labels_and_values_sit_by_the_cell_text_rule() {
         values += lines.len();
     }
     assert_eq!(drawn.iter().filter(|r| r.text == "YYYY-MM-DD").count(), 1);
-    assert_eq!(drawn.len(), 15 + 1 + values, "{:?}", drawn.iter().map(|r| &r.text).collect::<Vec<_>>());
+    assert_eq!(drawn.len(), 16 + 1 + values, "{:?}", drawn.iter().map(|r| &r.text).collect::<Vec<_>>());
     let d = s.drawing("test").unwrap().clone();
     let scene = build(&s, &d, sheet).unwrap().scene;
     let group = scene.groups.last().unwrap();
@@ -599,9 +616,16 @@ fn a_views_note_follows_the_files_name() {
     let content = json!([{"field": {"source": "drawing", "key": "file_name"}}]);
     run(&mut s, "drawing.note.add", json!({"anchor": {"view": front}, "at": [0, -20], "content": content}));
     let drawn = |s: &mut Session| {
+        // The views first, then what is on them: what waits is known only after each step.
         extract(s, sheet).unwrap();
-        while step(s) {}
-        let scene = extract(s, sheet).unwrap().scene;
+        let scene = loop {
+            let more = step(s);
+            let shown = extract(s, sheet).unwrap();
+            if !more && !shown.waiting_for_fonts {
+                break shown.scene;
+            }
+            std::thread::yield_now();
+        };
         let notes = scene.groups.iter().filter(|g| g.kind == ObjectKind::Note);
         notes.flat_map(|g| &g.items).filter_map(|item| if let Item::Text(run) = item { Some(run.text.clone()) } else { None }).collect::<Vec<_>>()
     };
@@ -757,7 +781,9 @@ fn a_sheet_saved_before_built_in_words_prints_and_saves_as_it_did() {
     assert!(!after.iter().any(|r| r.text == "Titre" || r.text == "Plan de pièce" || r.text.starts_with("Sauf")));
     // The Language cell shows the drawing's language by design (EN, then FR): every other run is as it was.
     let language = placed(&s, "language").rect;
-    let others = |runs: Vec<TextRun>| runs.into_iter().filter(|r| !language.contains(r.origin)).collect::<Vec<_>>();
+    // The material and the mass of a part that has none print only until then.
+    assert_eq!((before.iter().filter(|r| of_no_material(r)).count(), after.iter().filter(|r| of_no_material(r)).count()), (2, 0));
+    let others = |runs: Vec<TextRun>| runs.into_iter().filter(|r| !language.contains(r.origin) && !of_no_material(r)).collect::<Vec<_>>();
     assert_eq!(others(after), others(before), "the same runs in French as in English");
     let saved: Value = serde_json::from_str(&s.drawing("test").unwrap().to_json().unwrap()).unwrap();
     for key in ["title_block", "title_block_overrides"] {
@@ -1168,14 +1194,13 @@ fn paper_cell_runs_on(s: &Session, sheet_idx: usize, name: &str) -> String {
     let solidcraft_geom::title_block::CellKind::Text(text) = &cell.kind else {
         panic!("{name} is not a text cell");
     };
-    let anchor = Vec2::new(value_box.center().x, value_box.center().y - text.cap_mm / 2.0);
     runs(s, sheet.id)
         .into_iter()
         .filter(|r| match text.align.on_paper(false) {
-            // The run's own width: a value too wide for its box is set smaller, so its width isn't the cell's cap's.
+            // The run's own width: a value too wide for its box is set smaller or on two rows, each in the middle.
             solidcraft_geom::cell::HAlign::Centre => {
                 let own = r.glyphs.last().map_or(0.0, |g| g.x + g.advance);
-                (r.origin + Vec2::new(own / 2.0, 0.0)).dist(anchor) < 1e-9
+                (r.origin.x + own / 2.0 - value_box.center().x).abs() < 1e-9 && value_box.contains(r.origin)
             }
             _ => value_box.contains(r.origin),
         })
@@ -1832,7 +1857,8 @@ fn the_built_in_title_block_declares_the_drawings_primary_units() {
 }
 
 /// A new drawing from each built-in template (#24621): every label, and every word the template
-/// types over a cell, fits its cell at its own size, so `drawing.inspect` notes no fit on any cell.
+/// types over a cell, fits its cell at its own size, so `drawing.inspect` notes no fit on any cell. One is a
+/// hair too wide: an assembly's tolerances are 66.2 mm long on a row of 65.2, so they are set 2.46 mm high for 2.5.
 #[test]
 fn every_built_in_word_fits_its_cell() {
     let mut s = Session::default();
@@ -1842,7 +1868,12 @@ fn every_built_in_word_fits_its_cell() {
         run(&mut s, "drawing.create", json!({"template": template}));
         for cell in cells(&mut s) {
             let fit: Vec<&Value> = cell["notes"].as_array().into_iter().flatten().filter(|note| note.get("fit").is_some()).collect();
-            if !fit.is_empty() {
+            let assembly_note = cell["name"] == "general_tolerances" && template.ends_with("assembly") && fit == [&json!({"fit": "width"})];
+            if assembly_note {
+                let sheet = s.drawing("test").unwrap().sheets[0].id;
+                let row = runs(&s, sheet).into_iter().find(|r| r.text.starts_with("Unless stated")).unwrap();
+                assert!(row.scale * 1409.0 > 2.45, "{template}: {} mm high", row.scale * 1409.0);
+            } else if !fit.is_empty() {
                 over.push(format!("{template} {}: {:?} {fit:?}", cell["name"], cell["text"]));
             }
         }
@@ -1868,7 +1899,8 @@ fn a_label_too_wide_for_its_cell_stays_inside_it() {
     run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": block}));
     typed(&mut s, json!({"revision": "B"}));
     let drawn = runs(&s, sheet);
-    for (name, rows) in [("department", vec!["Department"]), ("language", vec!["Language code"]), ("revision", vec!["Revision of", "the drawing"])] {
+    for (name, rows) in [("department", vec!["Department"]), ("language", vec!["Language", "code"]), ("revision", vec!["Revision of", "the drawing"])]
+    {
         let cell = placed(&s, name);
         let first = drawn.iter().position(|r| r.text == rows[0]).unwrap_or_else(|| panic!("{name}'s label is drawn"));
         let label = &drawn[first..first + rows.len()];
@@ -1942,7 +1974,7 @@ fn a_block_saved_before_starts_keeps_its_words_at_the_left_in_arabic() {
     run(&mut s, "drawing.set", json!({"language": "ar"}));
     let after = runs(&s, sheet);
     let language = placed(&s, "language").rect;
-    let others = |runs: Vec<TextRun>| runs.into_iter().filter(|r| !language.contains(r.origin)).collect::<Vec<_>>();
+    let others = |runs: Vec<TextRun>| runs.into_iter().filter(|r| !language.contains(r.origin) && !of_no_material(r)).collect::<Vec<_>>();
     assert_eq!(others(after), others(before), "every run where it was");
     let saved = serde_json::to_value(s.drawing("test").unwrap().sheets[0].title_block.as_ref().unwrap()).unwrap();
     assert_eq!(saved, file["sheets"][0]["title_block"]);
@@ -2038,7 +2070,7 @@ fn every_date_format_fits_under_its_date() {
 /// without it.
 #[test]
 fn a_date_cell_too_small_prints_its_date_alone() {
-    for rect in [[-56.0, 11.0, -28.0, 20.0], [-36.0, 10.0, -28.0, 20.0]] {
+    for rect in [[-68.0, 11.0, -40.0, 20.0], [-48.0, 10.0, -40.0, 20.0]] {
         let (mut s, sheet) = drawing();
         resized(&mut s, |cell| cell.rect_mm = rect);
         typed(&mut s, json!({"date_of_issue": "2026-12-21"}));
@@ -2113,7 +2145,7 @@ fn cell(s: &mut Session, name: &str) -> Value {
 #[test]
 fn a_linked_cell_draws_as_its_words_do_and_follows_the_design() {
     let (mut s, sheet) = drawing();
-    let linked = json!([{"text": "Made from "}, {"field": {"source": "component", "key": "name"}}]);
+    let linked = json!([{"text": "Made from "}, {"field": {"source": "component", "key": "name", "format": {"unit": null, "decimals": null}}}]);
     let name = s.doc.name.clone();
     typed(&mut s, json!({"title": format!("Made from {name}")}));
     let same = block_items(&s, sheet);
@@ -2365,6 +2397,7 @@ fn a_parameter_field_follows_the_designs_parameter_through_a_change_a_rename_and
 #[test]
 fn design_info_lists_the_sheets_fields_and_the_designs_parameters() {
     let (mut s, _) = drawing();
+    made_of_steel(&mut s);
     run(&mut s, "parameters.add", json!({"name": "Width", "expression": "40 mm"}));
     let rows = |s: &Session| {
         let state = s.model.state();

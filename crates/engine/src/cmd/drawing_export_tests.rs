@@ -943,7 +943,7 @@ fn a_sheet_with_an_offset_section_omits_jogs_tangent_to_a_bore() {
             let reply = run(&mut s, CMD, json!({"sheet": ids::encode(sheet), "format": "dxf"}));
             let view = reply["views"].as_array().unwrap().iter().find(|v| v["view"] == section["view"]).unwrap();
             assert_eq!(view["status"], "drawn", "{view}");
-            let dxf = read_dxf_file(reply["dxf"].as_str().unwrap()).unwrap();
+            let dxf = read_dxf_file(&without_word_colours(reply["dxf"].as_str().unwrap())).unwrap();
             let dxf_jog = dxf.entities().iter().filter(|e| dxf.layer(e.layer()).unwrap().name() == "VISIBLE").any(|e| match e.geometry() {
                 DxfShape::Line(a, b) => is_jog(*a, *b),
                 DxfShape::Polyline { points } => points.windows(2).any(|pair| is_jog(pair[0], pair[1])),
@@ -1012,7 +1012,10 @@ fn a_thin_section_across_a_spline_round_fills_and_exports() {
     let pdf = exported(&mut s, json!({"sheet": "Sheet 1", "format": "pdf"}));
     assert!(pdf.starts_with(b"%PDF-"));
     let dxf = exported(&mut s, json!({"sheet": "Sheet 1", "format": "dxf"}));
-    solidcraft_io::read_dxf_file(std::str::from_utf8(&dxf).unwrap()).unwrap();
+    let dxf = std::str::from_utf8(&dxf).unwrap();
+    solidcraft_io::read_dxf_file(&without_word_colours(dxf)).unwrap();
+    // The title block's date pattern has a colour of its own: a sketch imports the file with it.
+    assert!(without_word_colours(dxf) != dxf && !solidcraft_io::read_dxf(dxf).unwrap().is_empty());
 }
 
 /// Intersect the rendered hatch strokes with two horizontal lines through a blind pocket.
@@ -1303,7 +1306,7 @@ fn check_shallow_blind_section(case: &ShallowBlindSectionCase<'_>) -> std::resul
     let dxf_text = dxf_reply["dxf"].as_str().unwrap();
     assert!(dxf_text.contains("$INSUNITS") && dxf_text.ends_with("EOF\n"), "{}: invalid DXF", case.name);
     if !case.full_section {
-        let dxf = read_dxf_file(dxf_text).unwrap();
+        let dxf = read_dxf_file(&without_word_colours(dxf_text)).unwrap();
         let dxf_jog = dxf.entities().iter().filter(|e| dxf.layer(e.layer()).unwrap().name() == "VISIBLE").any(|e| match e.geometry() {
             DxfShape::Line(a, b) => is_jog(*a, *b),
             DxfShape::Polyline { points } => points.windows(2).any(|pair| is_jog(pair[0], pair[1])),
@@ -2043,6 +2046,24 @@ fn the_milestone_plate_follows_its_model_and_undo_brings_its_sheet_back() {
     }
 }
 
+/// A sheet's DXF without the colours its words have of their own (group 62 of an entity on the TEXT layer), which
+/// the strict reader refuses as it does any entity's; the rest as it is.
+fn without_word_colours(dxf: &str) -> String {
+    let lines: Vec<&str> = dxf.lines().collect();
+    let (mut kept, mut entities, mut words) = (String::new(), false, false);
+    for pair in lines.chunks(2) {
+        let [code, value] = pair else { panic!("a group code without its value: {pair:?}") };
+        match code.trim() {
+            "2" if *value == "ENTITIES" => entities = true,
+            "8" => words = *value == "TEXT",
+            "62" if entities && words => continue,
+            _ => {}
+        }
+        kept.push_str(&format!("{code}\n{value}\n"));
+    }
+    kept
+}
+
 /// Sheet 1 of the drawing open, exported as SVG and as a PNG at 150 dpi (A3 is 2481 x 1754 pixels:
 /// 420 and 297 mm are 2480.3 and 1753.9, each side rounded outward), and how many views, dimensions
 /// and notes the export lists out of date: the SVG's text and the PNG file's bytes.
@@ -2090,6 +2111,9 @@ fn the_milestone_plate_runs_the_m2_checkpoint_by_commands_alone() {
     // The checkpoint is about views and dimensions. Its title block documents nothing: a held
     // drawing's views wait for an update, while the design's mass in a title block follows the model.
     run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "documents": null}));
+    // It names its file, so the design has the name it is saved under below from the start.
+    let folder = Folder::new("m2-checkpoint");
+    run(&mut s, "file.save_as", json!({"path": folder.path("plate.solidcraft")}));
     let dimensions: Vec<Value> = made.into_iter().map(|(id, ..)| id).collect();
     let texts = |given: [Option<&str>; 3]| given.map(|t| t.map(str::to_string)).to_vec();
     let plate = texts([Some("100.00"), Some("80.00"), Some("Ø10.00")]);

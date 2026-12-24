@@ -1331,6 +1331,21 @@ fn a_scene_is_for_the_faces_its_title_blocks_text_is_set_in() {
     assert_eq!(missing.scene.fonts, other.scene.fonts);
 }
 
+/// The command's reply matches its schema with coloured words (the date's pattern in the title block) and
+/// underlined ones on the sheet (#27221).
+#[test]
+fn a_scene_with_coloured_and_underlined_words_matches_its_schema() {
+    let (mut s, sheet, _) = front_and_top();
+    let block = serde_json::to_value(solidcraft_geom::title_block::default_block()).unwrap();
+    let title = json!([{"runs": [{"content": {"text": "PUMP"}, "style": {"underline": true}}]}]);
+    run(&mut s, "drawing.sheet.set", json!({"sheet": ids::encode(sheet), "title_block": block, "title_block_overrides": {"title": title}}));
+    let reply = run(&mut s, CMD, json!({"sheet": ids::encode(sheet)}));
+    let items: Vec<&Value> = reply["scene"]["groups"].as_array().unwrap().iter().flat_map(|group| group["items"].as_array().unwrap()).collect();
+    assert!(items.iter().any(|item| item["kind"] == "rule") && items.iter().any(|item| item["ink"].is_string()), "{reply}");
+    let schema = output_schema_for::<SheetSceneResult>();
+    assert!(conforms(schema.as_value(), schema.as_value(), &reply), "{reply}");
+}
+
 /// A title block's text is set for the sheet asked for and the model as it is, whichever was last
 /// (#4890 F5).
 #[test]
