@@ -362,7 +362,7 @@ pub(crate) fn cycle_pick(app: &mut SolveApp) -> bool {
 
 /// Whether the next click is for a line alone, no centre annotation over it: Pick edge or Crossing of Two
 /// Lines is on.
-pub(super) fn wants_line(app: &SolveApp) -> bool {
+pub(crate) fn wants_line(app: &SolveApp) -> bool {
     lock(app).picking_edge || crossing::on(app)
 }
 

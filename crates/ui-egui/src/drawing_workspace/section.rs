@@ -150,7 +150,7 @@ fn remember_place(app: &mut SolveApp, at: OnScreen, drawn: Drawn, (sheet, view):
         let its = match line.shape {
             Shape::Straight([a, b]) => there(a) || there(b) || there(a.lerp(b, 0.5)),
             Shape::Round(centre) => there(centre),
-            Shape::Other => false,
+            Shape::Other | Shape::Point(_) => false,
         };
         edges.extend(line.reference(app).filter(|_| its));
     }

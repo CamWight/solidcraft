@@ -1047,7 +1047,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     if owns_tools {
         // A dimension added by itself would end a drag, a sheet's sketch or another tool's picks.
         let busy = ui.input(|input| input.pointer.any_down()) || app.session.active_sketch.is_some() || crate::drawing_workspace::half_made(app);
-        crate::drawing_workspace::dimension::land(app, &placement_painter, at, sheet, view.stale.is_empty() && !busy);
+        crate::drawing_workspace::dimension::land(app, &painter, at, sheet, view.stale.is_empty() && !busy);
     }
     if placing_dimension
         && annotation.is_none()
@@ -1311,7 +1311,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
             crate::viewport::end_lost_sketch_drag(app, ui);
         }
         if sketching && !working {
-            hint(&painter, free_area(app, canvas), &tr!(app, "sketch_sheet.view_not_drawn"));
+            hint(&painter, free_area(app, canvas), &tr!(app, "sketch_sheet.view_not_drawn"), "sheet:view_not_drawn");
         }
     }
     let first_lines = waiting_views(&painter, &at, &drawing, &view);
