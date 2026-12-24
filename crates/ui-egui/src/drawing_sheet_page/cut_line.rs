@@ -17,6 +17,9 @@
 //! both arrows. Those two are the section's label's (#36886), so their release changes the label and
 //! never the line: nothing is cut again. The tip dragged across the line flips the section, as the
 //! arrow's own dot does: on a short arrow the two are too close together to choose between.
+//!
+//! An end, a corner, or the place where a leg or the line itself is held snaps to what the Section View
+//! tool's points snap to ([`GripSet::snaps`]).
 use cad_values::Vec2;
 use egui::{Color32, CursorIcon, Modifiers, Pos2, Stroke, StrokeKind};
 use serde_json::{Value, json};
@@ -26,7 +29,7 @@ use solidcraft_engine::drawing_scene::CutState;
 use solidcraft_engine::drawing_view::not_cut_yet_kind;
 use solidcraft_engine::geom::prelude::*;
 
-use super::grips::{GRAB_PX, GripSet, Handle, Look, Sheet};
+use super::grips::{GRAB_PX, GripSet, Handle, Look, Sheet, Snaps};
 use super::{HOVER_BAND, OnScreen};
 use crate::SolveApp;
 use crate::drawing_workspace::{kinds, section};
@@ -234,6 +237,23 @@ impl GripSet for Cut {
         (near.dist(p) <= HOVER_BAND / at.scale).then_some(Grip::Whole)
     }
 
+    /// An end or a corner itself; the place of a leg, or of the whole line, that was pressed, so the line
+    /// goes through what it lands on. A full line's end is guided by the other end's paths too, and with
+    /// Shift it keeps to a paper axis in place of the snaps, as the tool's second click does.
+    fn snaps(&self, grip: Grip, press: Vec2, held: Modifiers) -> Option<Snaps> {
+        let full = self.drawn.line.kind() == SectionKind::Full;
+        let place = |run: &[Vec2]| cad_geom::vec_geom::nearest_on_polylines(&[run.to_vec()], press);
+        let (at, from) = match grip {
+            Grip::End(_) if full && held.shift => return None,
+            Grip::End(i) if full => (*self.points.get(i)?, if i == 0 { self.points.last() } else { self.points.first() }),
+            Grip::End(i) | Grip::Corner(i) => (*self.points.get(i)?, None),
+            Grip::Leg(i) => (place(self.points.windows(2).nth(i)?)?, None),
+            Grip::Whole => (place(&self.points)?, None),
+            Grip::Arrow | Grip::Tip(_) | Grip::Letter(_) => return None,
+        };
+        Some(Snaps { view: self.drawn.parent, at, from: from.copied() })
+    }
+
     fn reshape(&self, grip: Grip, press: Vec2, by: Vec2, held: Modifiers) -> Cut {
         let mut cut = self.clone();
         let last = self.points.len().saturating_sub(1);
@@ -294,7 +314,7 @@ impl GripSet for Cut {
     }
 
     fn release(&self) -> Result<Value, String> {
-        if let Some(label) = self.label()? {
+        if let Some(label) = self.label().map_err(|why| crate::i18n::tr_engine_error(&why))? {
             return Ok(section::label_edit(self.drawn.view, label));
         }
         if self.too_short() {
@@ -470,6 +490,35 @@ mod tests {
         assert_eq!(still, c, "not across: nothing changes");
     }
 
+    /// What each grip puts on a snap point (#35226): an end or a corner itself, and the place a leg or the
+    /// line is held at, wherever the pointer took it. Only a full line's end is guided by its other end, and
+    /// Shift, which keeps it to a paper axis, is in place of the snaps. An arrow, its tip and a letter have none.
+    #[test]
+    fn a_grip_snaps_the_point_it_holds() {
+        let c = half();
+        // The first leg runs level from (90, 50) to (100, 50) on the sheet.
+        let press = Vec2::new(94.0, 50.4);
+        let at = |c: &Cut, grip: Grip, held: Modifiers| c.snaps(grip, press, held).map(|s| (s.view, [s.at.x, s.at.y], s.from.map(|p| [p.x, p.y])));
+        let near = |got: Option<(u64, [f64; 2], Option<[f64; 2]>)>, want: [f64; 2]| {
+            let (view, at, from) = got.unwrap();
+            assert!(view == 3 && Vec2::from(at).dist(Vec2::from(want)) < 1e-9 && from.is_none(), "{got:?}, not {want:?}");
+        };
+        near(at(&c, Grip::End(0), NONE), [90.0, 50.0]);
+        near(at(&c, Grip::End(2), Modifiers::SHIFT), [100.0, 40.0]);
+        near(at(&c, Grip::Corner(1), NONE), [100.0, 50.0]);
+        near(at(&c, Grip::Leg(0), NONE), [94.0, 50.0]);
+        near(at(&c, Grip::Whole, NONE), [94.0, 50.0]);
+        for grip in [Grip::Arrow, Grip::Tip(0), Grip::Letter(0)] {
+            assert_eq!(at(&c, grip, NONE), None, "{grip:?}");
+        }
+        let full = cut(SectionKind::Full, &[(-20.0, 0.0), (20.0, 0.0)], ArrowSide::Right, 0.0);
+        for (end, other) in [(0, 1), (1, 0)] {
+            let snaps = full.snaps(Grip::End(end), press, NONE).unwrap();
+            assert_eq!((snaps.at, snaps.from), (full.points[end], Some(full.points[other])));
+            assert_eq!(full.snaps(Grip::End(end), press, Modifiers::SHIFT), None);
+        }
+    }
+
     #[test]
     fn a_line_the_drawing_refuses_says_why_while_dragged() {
         // The corner dragged past the first end turns the line towards its arrows.
@@ -487,7 +536,9 @@ mod tests {
         let steps = cut(SectionKind::Offset, &[(-20.0, 0.0), (0.0, 0.0), (0.0, -20.0), (20.0, -20.0)], ArrowSide::Left, 0.0);
         let past = |c: Cut| c.reshape(Grip::End(0), Vec2::new(90.0, 50.0), Vec2::new(15.0, 0.0), NONE);
         let onto = half().reshape(Grip::End(2), Vec2::new(100.0, 40.0), Vec2::new(0.0, 10.0), NONE);
+        let far = half().reshape(Grip::Letter(0), Vec2::ZERO, Vec2::new(5000.5, 0.0), NONE);
         for (refused, id) in [
+            (far, "diagnostic.cutting_line_letters_far"),
             (past(half()), "diagnostic.cutting_line_half_turn"),
             (past(steps), "diagnostic.cutting_line_legs"),
             (onto, "ui.drawing_section.too_short"),
@@ -671,6 +722,7 @@ mod tests {
             let grip = grips[pick % grips.len()];
             let press = Vec2::new(press.0, press.1);
             let held = if shift { Modifiers::SHIFT } else { NONE };
+            proptest::prop_assert!(c.snaps(grip, press, held).is_none_or(|s| s.at.is_finite()), "{grip:?} snaps {:?}", c.snaps(grip, press, held));
             let moved = c.reshape(grip, press, Vec2::new(by.0, by.1), held);
             proptest::prop_assert!(moved.points.iter().all(|p| p.is_finite()), "{grip:?} gave {:?}", moved.points);
             proptest::prop_assert!(CUT_ARROW_LENGTH_MM.contains(&moved.arrow_length_mm), "{}", moved.arrow_length_mm);

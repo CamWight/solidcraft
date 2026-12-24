@@ -107,15 +107,22 @@ fn snap_points(app: &mut SolveApp, at: OnScreen, marks: &[Vec2], sheet: u64, vie
 /// The pointer at `point` as the tool takes it: onto the nearest of [`snap_points`] within
 /// [`POINT_PX`] on screen, else onto the horizontal or vertical path through each of `from` within
 /// [`ALIGN_PX`] ([`paper_snap`]).
-fn snapped(app: &mut SolveApp, at: OnScreen, marks: &[Vec2], sheet: u64, view: Option<u64>, point: Vec2, from: &[Vec2]) -> PaperSnap {
+pub(crate) fn snapped(app: &mut SolveApp, at: OnScreen, marks: &[Vec2], sheet: u64, view: Option<u64>, point: Vec2, from: &[Vec2]) -> PaperSnap {
     let points = snap_points(app, at, marks, sheet, view, point);
     let scale = edge_pick::at_scale(at);
     paper_snap(point, &points, from, POINT_PX / scale, ALIGN_PX / scale)
 }
 
+/// Tracks the snap point `snap` took, if it took one, for the next moves.
+pub(crate) fn track([newer, older]: &mut [Option<Vec2>; 2], snap: PaperSnap) {
+    if snap.point.is_some() {
+        crate::inference::remember_recent(newer, older, snap.at);
+    }
+}
+
 /// Shows what a snap took: a ring on the point, and a dashed guide from each point whose path it
 /// lies on; and a small cross on each tracked point.
-fn paint_snap(painter: &egui::Painter, at: OnScreen, snap: PaperSnap, from: &[Vec2], tracked: &[Vec2]) {
+pub(crate) fn paint_snap(painter: &egui::Painter, at: OnScreen, snap: PaperSnap, from: &[Vec2], tracked: &[Vec2]) {
     let to = at.screen(snap.at);
     if snap.point.is_some() {
         crate::tools::highlight_point(painter, to);
@@ -216,6 +223,37 @@ pub(crate) fn recut(app: &mut SolveApp, view: u64, line: Result<CuttingLine, Doc
     }
 }
 
+/// The size on paper of the step Add Step puts into a cutting line, in mm: how wide its jog is, and how far
+/// out it goes.
+const STEP_MM: [f64; 2] = [10.0, 5.0];
+
+/// Where a section's cutting line was right-clicked, for its menu's Add Step and Remove Step (#36886).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CutPress {
+    /// The section view.
+    pub(crate) view: u64,
+    /// The place clicked, on the plane of the view the line is drawn on.
+    pub(crate) at: Vec2,
+    /// How many paper millimetres one of that plane's is.
+    pub(crate) scale: f64,
+}
+
+/// The rows the menu of a cutting line `line` has for its steps, clicked at `press`: each one's words, its
+/// icon and the line it makes. Add Step on a full or an offset line, off where it would make a part shorter
+/// on the sheet than the tool draws one ([`LEAST_MM`]) or the line has all the points it may have; Remove
+/// Step on an offset one.
+pub(crate) fn step_rows(line: &CuttingLine, press: CutPress) -> Vec<(&'static str, &'static str, Option<CuttingLine>)> {
+    let [wide, deep] = STEP_MM.map(|mm| mm / press.scale);
+    let long_enough = |line: &CuttingLine| line.points().windows(2).all(|pair| pair[0].dist(pair[1]) * press.scale >= LEAST_MM);
+    let add = || ("ui.drawing_section.add_step", "plus", line.with_step(press.at, wide, deep).ok().filter(long_enough));
+    let remove = || ("ui.drawing_section.remove_step", "delete", line.without_step(press.at).ok());
+    match line.kind() {
+        SectionKind::Full => vec![add()],
+        SectionKind::Offset => vec![add(), remove()],
+        SectionKind::Half | SectionKind::Aligned => Vec::new(),
+    }
+}
+
 /// Starts the tool again when `sheet` isn't the one its clicks were on: clicks on one sheet never
 /// join clicks on another. The sheet page calls it every frame the tool is in hand.
 pub(crate) fn follow_sheet(app: &mut SolveApp, sheet: u64) {
@@ -241,20 +279,13 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
     let snap = |app: &mut SolveApp, view: Option<u64>, from: &[Vec2]| {
         if off { PaperSnap { at: point, point: None, held: [None, None] } } else { snapped(app, at, drawn.marks, sheet, view, point, from) }
     };
-    // A snap point the pointer rests on is tracked for the next moves.
-    let track = |draft: &mut Draft, snap: PaperSnap| {
-        if snap.point.is_some() {
-            let [newer, older] = &mut draft.tracked;
-            crate::inference::remember_recent(newer, older, snap.at);
-        }
-    };
     let tracked: Vec<Vec2> = draft.tracked.iter().flatten().copied().collect();
     match (draft.start, draft.end) {
         (None, _) => {
             let view = draft.parent.or_else(|| view_near(drawn.objects, point));
             let snap = snap(app, view, &tracked);
             paint_snap(painter, at, snap, &tracked, &tracked);
-            track(&mut draft, snap);
+            track(&mut draft.tracked, snap);
             if clicked {
                 match view {
                     Some(view) => draft.start = Some((view, snap.at)),
@@ -271,7 +302,7 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
                 let from: Vec<Vec2> = std::iter::once(a).chain(tracked.iter().copied().filter(|&p| p != a)).collect();
                 let snap = snap(app, Some(view), &from);
                 paint_snap(painter, at, snap, &from, &tracked);
-                track(&mut draft, snap);
+                track(&mut draft.tracked, snap);
                 snap.at
             };
             preview(painter, at, SectionKind::Full, &[a, b], None, Tokens::get().accent);
