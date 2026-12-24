@@ -88,6 +88,7 @@
 //! refuse a pick that doesn't name one thing.
 
 pub mod find_again;
+pub mod look;
 
 use cad_geom::circle_points;
 use cad_geom::det::DetMath;
@@ -338,6 +339,8 @@ pub use solidcraft_sketch::DimensionTolerance;
 /// use. Auxiliary and exact dimensions take no tolerance.
 pub use solidcraft_sketch::DimensionRole;
 
+pub use look::{Inspection, LeaderBends, MAX_INSPECTION_CHARS, SetLook};
+
 /// One dimension of a drawing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -396,6 +399,12 @@ pub struct Dimension {
     /// dimension saved before then, so an older drawing draws as it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extension_from_point: bool,
+    /// How it is marked for inspection, when it is ([`Inspection`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<Inspection>,
+    /// An ordinate set's look; any other's chooses nothing.
+    #[serde(default, skip_serializing_if = "SetLook::is_default")]
+    pub set_look: SetLook,
 }
 
 /// What a dimension read, and where, the last time everything it measures was found: what its sheet
@@ -965,12 +974,17 @@ pub struct DimensionSpacing {
     /// no offset or drag, more than 0 and at most [`MAX_SIDE_MM`]. A linear, length, chain or set one
     /// takes its side by itself. A dimension keeps the offset it was placed with.
     pub offset_mm: f64,
+    /// How far apart a baseline set's dimension lines stand, more than 0 and at most [`MAX_SIDE_MM`],
+    /// placed sets included; never so near that a text runs into the next line. None: as far as their
+    /// text height takes. Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_mm: Option<f64>,
 }
 
 impl DimensionSpacing {
     /// The spacing a drawing with none of its own uses: the 10 mm every new dimension has always
     /// taken, so such a drawing places as before.
-    pub const DEFAULT: Self = Self { offset_mm: 10.0 };
+    pub const DEFAULT: Self = Self { offset_mm: 10.0, line_mm: None };
 }
 
 impl Drawing {
@@ -1006,12 +1020,28 @@ impl Drawing {
         self.dimension_spacing = (spacing != DimensionSpacing::DEFAULT).then_some(spacing);
     }
 
-    /// Its own spacing's rule ([`DimensionSpacing::offset_mm`]).
+    /// Its own spacing's rules ([`DimensionSpacing`]).
     pub(super) fn check_dimension_spacing(&self) -> Result<()> {
         let Some(spacing) = &self.dimension_spacing else { return Ok(()) };
-        require(spacing.offset_mm > 0.0 && spacing.offset_mm <= MAX_SIDE_MM, || {
-            format!("the drawing's dimension offset is more than 0 and at most {MAX_SIDE_MM} mm")
-        })
+        let fits = |mm: f64| mm > 0.0 && mm <= MAX_SIDE_MM;
+        require(fits(spacing.offset_mm), || format!("the drawing's dimension offset is more than 0 and at most {MAX_SIDE_MM} mm"))?;
+        require(spacing.line_mm.is_none_or(fits), || format!("the drawing's dimension line spacing is more than 0 and at most {MAX_SIDE_MM} mm"))
+    }
+
+    /// How many decimals a new dimension's number starts with: its own, else [`DEFAULT_DECIMALS`].
+    pub fn decimals(&self) -> u8 {
+        self.decimals.unwrap_or(DEFAULT_DECIMALS)
+    }
+
+    /// Sets how many decimals a new dimension starts with. The default is kept as none, so a drawing
+    /// set back to it saves as before.
+    pub fn set_decimals(&mut self, decimals: u8) {
+        self.decimals = (decimals != DEFAULT_DECIMALS).then_some(decimals);
+    }
+
+    /// Its own decimals' rule, a dimension's.
+    pub(super) fn check_decimals(&self) -> Result<()> {
+        require(self.decimals() <= MAX_DECIMALS, || format!("the drawing's decimals are 0 to {MAX_DECIMALS}"))
     }
 
     /// The dimensions' rules (the module's notes). The views are checked first, so they are in id
@@ -1146,6 +1176,7 @@ impl Drawing {
             format!("the model dimension it shows is named in 1 to {MAX_MODEL_NAME_BYTES} bytes, without control characters")
         })?;
         solidcraft_sketch::tolerance::check_annotation(d.role, d.tolerance.as_ref(), None, d.kind.is_angle()).map_err(DocError::Invalid)?;
+        look::check(d)?;
         match &d.override_text {
             Some(text) => check_text(text, "the text shown instead of its number"),
             None => Ok(()),
@@ -2557,6 +2588,7 @@ impl Document {
             Some(set) => at.split_first().ok_or(Invalid("a set has no origin")).and_then(|(o, t)| measure::distances(&basis, *o, t, direction, set)),
         }
         .ok()?;
+        d.set_look.grown(&mut members);
         // What the member between points `from` and `to` read, when it was seen measured the same way.
         let read = |from: usize, to: usize| {
             if kind.set() != set || kind.direction() != Some(direction) {
@@ -3400,6 +3432,7 @@ impl<'a> Lookup<'a> {
                 if let DimensionKind::Ordinate { grows: Some(way), .. } = &d.kind {
                     set = set.growing(basis, *origin, targets, *way);
                 }
+                d.set_look.grown(&mut set.members);
                 let origin_3d = in_3d.first().copied().unwrap_or(true);
                 for (member, target_3d) in set.members.iter_mut().zip(in_3d.iter().skip(1)) {
                     if !origin_3d || !*target_3d {
@@ -4862,7 +4895,7 @@ fn shown(d: &Dimension, status: Status, found: Option<Found>, units: &str, forma
         label,
         tolerance,
         warnings,
-        members: members.into_iter().map(|m| Member { measured: m, text: length(m) }).collect(),
+        members: members.into_iter().map(|m| Member { measured: m, text: length(d.set_look.read(m)) }).collect(),
         exact,
         points,
         reach,

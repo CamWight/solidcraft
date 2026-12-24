@@ -16,8 +16,11 @@ pub(crate) mod breaks;
 pub(crate) mod browser;
 pub(crate) mod centre_line;
 pub(crate) mod centre_mark;
+pub(crate) mod crossing;
 pub(crate) mod detail;
 pub(crate) mod dimension;
+mod dimension_look;
+mod dimension_own;
 pub(crate) mod dimension_set;
 pub(crate) mod drawing_settings;
 pub(crate) mod edge_pick;
@@ -28,6 +31,7 @@ pub(crate) mod gdt;
 pub(crate) mod insert_image;
 pub(crate) mod kinds;
 mod margins;
+mod model_dimensions;
 pub(crate) mod note;
 mod panels;
 pub(crate) mod parts_list;
@@ -84,6 +88,10 @@ pub struct State {
     placed_set: Option<dimension_set::Placed>,
     /// Which way the Dimension tool's linear dimensions measure, kept from one to the next (#32740).
     dimension_lock: dimension::Lock,
+    /// Crossing of Two Lines while the Dimension, Ordinate or Baseline tool, or Add Points, takes one (#36966).
+    crossing: Option<crossing::Crossing>,
+    /// What a box over the sheet can take for a set, read as it starts ([`dimension_set::on_box`]).
+    box_points: Option<dimension_set::BoxPoints>,
     /// The centre annotation the Dimension tool picked, a pitch circle alone or one end of a
     /// distance (#32487); none while it picks lines only.
     dimension_centre: Option<dimension::CentreDraft>,
@@ -107,6 +115,8 @@ pub struct State {
     centre_align: Option<Vec<u64>>,
     /// The automatic centre mark or line a click on the sheet picked (#32487): Delete hides it.
     pub(crate) auto_mark: Option<PickedAutoMark>,
+    /// What the Model Dimensions card chooses (#36966).
+    model_dimensions: Option<model_dimensions::Draft>,
     parts_list: Option<parts_list::Draft>,
     /// What placing a table works from: its size and the lines it snaps to, made when the tool starts on a sheet
     /// and again when the design changes.
@@ -194,6 +204,8 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.dimension_set = None;
         app.drawing_workspace.placed_set = None;
         dimension::stop_picking_edge(app);
+        app.drawing_workspace.crossing = None;
+        app.drawing_workspace.box_points = None;
         app.drawing_workspace.centre_hover = None;
         app.drawing_workspace.prefer_hidden_dimension = false;
         app.drawing_workspace.edge_hover = None;
@@ -526,9 +538,10 @@ pub(crate) fn half_made(app: &SolveApp) -> bool {
 
 /// Drops the picks of the tool in hand, Dimension's, Ordinate's or Baseline's, Balloon's or Center
 /// Line's, or the picking of another shape for a fill, and keeps the tool or card: the first Esc, as in
-/// a sketch. Whether there were any.
+/// a sketch. Crossing of Two Lines, while it is on, goes first and the picks stay. Whether there were any.
 pub(crate) fn clear_picks(app: &mut SolveApp) -> bool {
-    dimension::clear_picks(app)
+    crossing::stop(app)
+        || dimension::clear_picks(app)
         || dimension_set::clear_picks(app)
         || balloon::clear_picks(app)
         || centre_line::clear_picks(app)
@@ -564,39 +577,16 @@ pub fn can_open_options(id: &str) -> bool {
 /// Planned ribbon ids whose click runs a working command on the open drawing (#18985, #18995). The
 /// ids stay planned, so a script calls the real commands; the click passes what the page knows.
 fn runs_for_the_sheet(id: &str) -> bool {
-    matches!(
-        id,
-        "drawing.update.planned"
-            | "drawing.check.planned"
-            | "drawing.revision_table"
-            | "drawing.view.flat_pattern"
-            | "drawing.dimension.from_model.planned"
-    )
+    matches!(id, "drawing.update.planned" | "drawing.check.planned" | "drawing.revision_table" | "drawing.view.flat_pattern")
 }
 
-/// Runs `id`'s command: Flat Pattern View on the sheet shown, Model Dimensions on the view selected
-/// on it, Update, Check Drawing and Revision Table on the open drawing. A refusal, Check Drawing's
-/// answer or what Model Dimensions added goes on the status line.
+/// Runs `id`'s command: Flat Pattern View on the sheet shown, Update, Check Drawing and Revision Table on
+/// the open drawing. A refusal or Check Drawing's answer goes on the status line.
 fn run_for_the_sheet(app: &mut SolveApp, id: &str) {
     let encode = solidcraft_engine::doc::ids::encode;
     if id == "drawing.view.flat_pattern" {
         if let Err(why) = app.run("drawing.view.flat", serde_json::json!({"sheet": active_sheet(app).map(encode)})) {
             app.set_status(why, true);
-        }
-        return;
-    }
-    if id == "drawing.dimension.from_model.planned" {
-        let Some(view) = crate::drawing_sheet_page::selected_drawing_view(app) else {
-            app.set_status(tr!(app, "ui.drawing_ribbon.select_view_first").to_string(), true);
-            return;
-        };
-        match app.run("drawing.dimension.from_model", serde_json::json!({"view": encode(view)})) {
-            Ok(reply) => {
-                let count = |list: &str| reply[list].as_array().map_or(0, Vec::len).to_string();
-                let text = tr!(app, "ui.drawing_ribbon.model_dimensions_added", added = &count("added"), skipped = &count("skipped"));
-                app.set_status(text, false);
-            }
-            Err(why) => app.set_status(why, true),
         }
         return;
     }
@@ -668,6 +658,8 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.dimension_set = None;
     app.drawing_workspace.placed_set = None;
     dimension::stop_picking_edge(app);
+    app.drawing_workspace.crossing = None;
+    app.drawing_workspace.box_points = None;
     app.drawing_workspace.centre_hover = None;
     app.drawing_workspace.prefer_hidden_dimension = false;
     app.drawing_workspace.edge_hover = None;
@@ -679,6 +671,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.balloon = None;
     app.drawing_workspace.balloon_edit = None;
     app.drawing_workspace.image = None;
+    app.drawing_workspace.model_dimensions = None;
     app.drawing_workspace.parts_list = None;
     app.drawing_workspace.shown_for = None;
     app.drawing_workspace.add_sheet = None;
@@ -881,6 +874,7 @@ pub fn start_from(app: &mut SolveApp, id: &str, opener: Option<Rect>) -> bool {
         "drawing.view.base.planned" | "drawing.view.pictorial" => "drawing.view.base",
         "drawing.view.projected.planned" => "drawing.view.projected",
         "drawing.dimension" | "drawing.dimension.ordinate" | "drawing.dimension.baseline" => "drawing.dimension.add",
+        "drawing.dimension.from_model.planned" => "drawing.dimension.from_model",
         "drawing.note" => "drawing.note.add",
         "drawing.gdt" => "drawing.gdt.frame.add",
         "drawing.datum" => "drawing.gdt.datum.add",
@@ -927,6 +921,7 @@ pub fn start_from(app: &mut SolveApp, id: &str, opener: Option<Rect>) -> bool {
             gdt::start(app, gdt::Kind::Datum, None);
             app.drawing_workspace.options = Tool::for_command(id);
         }
+        "drawing.dimension.from_model.planned" => model_dimensions::start(app),
         _ if runs_for_the_sheet(id) => run_for_the_sheet(app, id),
         _ => app.drawing_workspace.options = Tool::for_command(id),
     }
@@ -1414,9 +1409,9 @@ fn open_sheet_menu(app: &mut SolveApp, drawing: u64, row: MenuRow, anchor: ui_ki
     app.drawing_workspace.sheet_menu = Some(SheetMenu { owner: (app.session.uid, drawing), row, anchor, first: true });
 }
 
-/// Opens Repair Annotations for `view` alone.
-pub(crate) fn repair_view(app: &mut SolveApp, view: u64) {
-    app.drawing_workspace.repair = repair::Repair::open(app, vec![view]);
+/// Opens Repair Annotations for `views` alone.
+pub(crate) fn repair_views(app: &mut SolveApp, views: Vec<u64>) {
+    app.drawing_workspace.repair = repair::Repair::open(app, views);
 }
 
 /// Opens the styles of end `end` (0 the first, 1 the second) of `dimension`'s lines as a menu at `at`.
@@ -1506,7 +1501,8 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
                 up,
                 down,
                 Item::sep(),
-                Item::action(repair::REPAIR, tr!(app, "cmd.drawing.annotations.repair"), "edit"),
+                Item::action(repair::REPAIR, tr!(app, "cmd.drawing.annotations.repair"), "edit")
+                    .off_because((!drawing.views.iter().any(|view| view.sheet == sheet_id)).then(|| tr!(app, "ui.drawing_repair.none").into())),
                 Item::action("delete", tr!(app, "cmd.drawing_sheet_delete"), "delete")
                     .off_because((drawing.sheets.len() <= 1).then(|| tr!(app, "ui.drawing_sheets.last_sheet").into())),
             ]
@@ -1810,6 +1806,7 @@ pub(crate) fn tool_card(app: &mut SolveApp, ctx: &egui::Context) {
         Some(Tool::PlacedSymbol(placed)) => placed_symbol::card(app, ctx, placed),
         Some(Tool::Fill(selected)) => fill::card(app, ctx, selected),
         Some(Tool::PartsList(selected)) => parts_list::card(app, ctx, selected),
+        Some(Tool::ModelDimensions) => model_dimensions::card(app, ctx),
         _ => {}
     }
 }
@@ -2353,6 +2350,129 @@ mod tests {
         assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
         pick(&mut h, "As the drawing");
         assert_eq!(own(&h), None, "follows its drawing again");
+    }
+
+    /// Opens dimension `id`'s card and picks `option` in its row `row`, then OK.
+    fn pick_on_card(h: &mut Harness, id: u64, row: &str, option: &str) {
+        use serde_json::json;
+        edit_object(&mut h.app, "dimension", id);
+        h.frames(4);
+        h.step(&json!({"click": {"handle": format!("dialog:{row}")}})).unwrap();
+        h.frames(3);
+        let at = crate::scenario::rect_of(&format!("dialog:{row}:{option}")).unwrap_or_else(|| panic!("the {option} choice")).center();
+        h.step(&json!({"click": [at.x, at.y]})).unwrap();
+        h.frames(3);
+        h.step(&json!({"widget": "OK"})).unwrap();
+        h.frames(3);
+    }
+
+    /// A dimension's card marks it for inspection with the label and the rate typed there, and clears it again,
+    /// one undo step each (#36966). A label too long for the frame can't be sent.
+    #[test]
+    fn a_dimensions_card_marks_it_for_inspection() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::dimension::{Inspection, MAX_INSPECTION_CHARS};
+        let mut h = Harness::new();
+        let id = toleranced_dimension_open(&mut h, "mm", json!({"plus": 0.1, "minus": 0.1}));
+        let frame = |h: &Harness| h.app.session.drawing("test").unwrap().dimension(id).and_then(|d| d.inspection.clone());
+        let tick = |h: &mut Harness| {
+            edit_object(&mut h.app, "dimension", id);
+            h.frames(4);
+            h.step(&json!({"widget": tr!("ui.drawing_panel.inspection")})).unwrap();
+            h.frames(3);
+        };
+        let typed = |h: &mut Harness, row: &str, text: &str| {
+            h.step(&json!({"click": {"handle": format!("dialog:{row}")}})).unwrap();
+            h.step(&json!({"text": text})).unwrap();
+            h.frames(2);
+        };
+        let ok = |h: &mut Harness| {
+            h.step(&json!({"widget": "OK"})).unwrap();
+            h.frames(3);
+        };
+        let steps = h.app.session.undo.len();
+        assert_eq!(frame(&h), None);
+        tick(&mut h);
+        typed(&mut h, tr!("ui.drawing_panel.inspection_label"), "A1");
+        typed(&mut h, tr!("ui.drawing_panel.inspection_rate"), " 100% ");
+        ok(&mut h);
+        assert_eq!(frame(&h), Some(Inspection { label: Some("A1".into()), rate: Some("100%".into()) }));
+        assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+        tick(&mut h);
+        ok(&mut h);
+        assert_eq!((frame(&h), h.app.session.undo.len()), (None, steps + 2), "cleared in one step");
+        tick(&mut h);
+        typed(&mut h, tr!("ui.drawing_panel.inspection_label"), &"9".repeat(MAX_INSPECTION_CHARS + 1));
+        ok(&mut h);
+        assert_eq!((frame(&h), h.app.session.undo.len()), (None, steps + 2), "OK can't be pressed");
+    }
+
+    /// A dimension's card gives it a text height and a length format of its own, one undo step each, and an
+    /// emptied height or As the drawing follows the drawing again (#36966). Text that is no height can't be sent.
+    /// A drawing in millimetres has no fractions to offer.
+    #[test]
+    fn a_dimensions_card_sets_its_own_text_height_and_length_format() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::length_format::LengthFormat;
+        let mut h = Harness::new();
+        let id = toleranced_dimension_open(&mut h, "in", json!({"plus": 0.1, "minus": 0.1}));
+        let own = |h: &Harness| h.app.session.drawing("test").unwrap().dimension(id).map(|d| (d.text_height, d.length_format)).unwrap();
+        let height = |h: &mut Harness, typed: &str| {
+            edit_object(&mut h.app, "dimension", id);
+            h.frames(4);
+            h.step(&json!({"click": {"handle": "dialog:Text height"}})).unwrap();
+            h.step(&json!({"key": "A", "cmd": true})).unwrap();
+            h.step(&json!({"key": "Backspace"})).unwrap();
+            if !typed.is_empty() {
+                h.step(&json!({"text": typed})).unwrap();
+            }
+            h.step(&json!({"widget": "OK"})).unwrap();
+            h.frames(3);
+        };
+        assert_eq!(own(&h), (None, None));
+        let steps = h.app.session.undo.len();
+        height(&mut h, "7");
+        assert_eq!(own(&h), (Some(7.0), None));
+        assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+        height(&mut h, "tall");
+        assert_eq!(own(&h).0, Some(7.0), "OK can't be pressed");
+        close_panel(&mut h.app);
+        height(&mut h, "");
+        assert_eq!(own(&h).0, None, "follows its drawing again");
+
+        pick_on_card(&mut h, id, "Length format", "Fractional inches");
+        assert_eq!(own(&h).1, Some(LengthFormat::FractionalInch { denominator: 16 }));
+        pick_on_card(&mut h, id, "Round to", "1/64");
+        assert_eq!(own(&h).1, Some(LengthFormat::FractionalInch { denominator: 64 }));
+        pick_on_card(&mut h, id, "Length format", "Decimal");
+        assert_eq!(own(&h).1, Some(LengthFormat::Decimal));
+        pick_on_card(&mut h, id, "Length format", "As the drawing");
+        assert_eq!(own(&h).1, None);
+
+        h.app.run("drawing.set", json!({"units": "mm"})).unwrap();
+        edit_object(&mut h.app, "dimension", id);
+        h.frames(4);
+        assert!(crate::scenario::handle_at("dialog:Length format").is_none(), "no fractions in millimetres");
+    }
+
+    /// An angle's card reads the larger angle between its lines, and the smaller again.
+    #[test]
+    fn an_angles_card_chooses_the_larger_angle() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::dimension::DimensionKind;
+        let mut h = Harness::new();
+        drawing_with_a_view(&mut h).unwrap();
+        let view = solidcraft_engine::doc::ids::encode(h.app.session.drawing("test").unwrap().views[0].id);
+        h.app.run("drawing.dimension.add", json!({"view": view, "kind": {"angle": {"a": [20, 0, 0], "b": [0, 0, 1.5]}}})).unwrap();
+        let id = h.app.session.drawing("test").unwrap().dimensions[0].id;
+        let larger = |h: &Harness| match h.app.session.drawing("test").unwrap().dimension(id).unwrap().kind {
+            DimensionKind::Angle { other_side, .. } => other_side,
+            ref other => panic!("not an angle: {other:?}"),
+        };
+        for (option, now) in [("Larger", true), ("Smaller", false)] {
+            pick_on_card(&mut h, id, "Angle shown", option);
+            assert_eq!(larger(&h), now, "{option}");
+        }
     }
 
     /// The view card's Automatic center marks box turns the view's rule on and off again with Apply,
@@ -3742,9 +3862,69 @@ mod tests {
         assert!(h.app.run("drawing.view.pictorial", json!({})).is_err());
     }
 
-    /// The ribbon's Flat Pattern View and Model Dimensions run their commands (#18995): Model
-    /// Dimensions on the view selected on the sheet, saying what it added, and Flat Pattern View on the
-    /// sheet shown. Each is one undo step; a refusal goes on the status line and changes nothing.
+    /// The Model Dimensions card brings in only the features ticked, in one undo step, and says why others were
+    /// left out (#36966). With none ticked it can't; and it works on the view selected, also when that changes
+    /// while it is open.
+    #[test]
+    fn the_model_dimensions_card_brings_in_the_ticked_features_only() {
+        use serde_json::json;
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.run("sketch.create", json!({"plane": "XY", "name": "Plate"})).unwrap();
+        let sides = h.app.run("sketch.rectangle.two_point", json!({"p0": [0, 0], "p1": [60, 40]})).unwrap()["sides"].clone();
+        h.app.run("sketch.dimension", json!({"entities": [sides["bottom"]], "value": 60})).unwrap();
+        h.app.run("sketch.dimension", json!({"entities": [sides["right"]], "value": 40})).unwrap();
+        h.app.run("sketch.finish", json!({})).unwrap();
+        let extrude = h.app.run("solid.extrude", json!({"sketch": "Plate", "distance": 10, "body_name": "Plate"})).unwrap()["feature"].clone();
+        let sketch = h.app.session.doc.find_feature("Plate").unwrap().id;
+        enter(&mut h.app, true).unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        let mut view = |direction: &str, y: f64| {
+            let added = h.app.run("drawing.view.base", json!({"sheet":"Sheet 1","view":direction,"scale":"1:1","position_mm":[150,y]})).unwrap();
+            solidcraft_engine::doc::ids::decode(added["view"].as_str().unwrap()).unwrap()
+        };
+        let (top, front) = (view("top", 180.0), view("front", 90.0));
+        let drawing = h.app.session.open_drawing.unwrap();
+        let select = |h: &mut Harness, object: u64| {
+            h.app.run("select.set", json!({"items": [solidcraft_engine::Sel::Drawing { drawing, object }]})).unwrap();
+            h.frames(3);
+        };
+        let on = |h: &Harness, view: u64| h.app.session.drawing("test").unwrap().dimensions.iter().filter(|d| d.view == view).count();
+        let tick = |h: &mut Harness, id: &str| {
+            h.step(&json!({"click": {"handle": format!("drawing:model_dimensions:source:{id}")}})).unwrap();
+            h.frames(2);
+        };
+        select(&mut h, top);
+        assert!(start(&mut h.app, "drawing.dimension.from_model.planned"));
+        h.frames(4);
+        h.step(&json!({"click": {"handle": "drawing:model_dimensions:chosen"}})).unwrap();
+        h.frames(2);
+        let _ = h.step(&json!({"widget": "Apply"}));
+        h.frames(2);
+        assert_eq!(on(&h, top), 0, "nothing is ticked");
+        let steps = h.app.session.undo.len();
+        tick(&mut h, &sketch.to_string());
+        h.step(&json!({"widget": "Apply"})).unwrap();
+        h.frames(3);
+        assert_eq!((on(&h, top), h.app.session.undo.len()), (2, steps + 1), "the sketch's two, in one undo step");
+
+        select(&mut h, front);
+        tick(&mut h, &sketch.to_string());
+        tick(&mut h, &extrude.to_string());
+        h.step(&json!({"widget": "Apply"})).unwrap();
+        h.frames(3);
+        assert_eq!((on(&h, top), on(&h, front)), (2, 1), "the extrude's distance goes on the view selected now");
+        let shown = tr!("ui.drawing_model_dimensions.already_shown", count = "2");
+        assert!(h.widget(&shown).is_some(), "the card says the sketch's two are already on the drawing");
+        h.step(&json!({"key": "Escape"})).unwrap();
+        h.frames(2);
+        assert!(h.app.drawing_workspace.options.is_none(), "Esc closes the card");
+        assert_eq!(on(&h, front), 1, "and keeps what came in");
+    }
+
+    /// The ribbon's Flat Pattern View and Model Dimensions run their commands (#18995): Model Dimensions from
+    /// its card, for the view selected on the sheet, saying what it added, and Flat Pattern View on the sheet
+    /// shown. Each is one undo step; a refusal goes on the status line and changes nothing.
     #[test]
     fn flat_pattern_and_model_dimensions_buttons_run_their_commands() {
         use serde_json::json;
@@ -3768,9 +3948,15 @@ mod tests {
         crate::test_support::click(&mut h, "button:drawing.dimension.from_model.planned");
         assert_eq!(status(&h), Some((tr!(h.app, "ui.drawing_ribbon.select_view_first").to_string(), true)), "nothing selected");
         assert_eq!(dimensions(&h), 0);
+        assert!(h.app.drawing_workspace.options.is_none(), "no card without a view");
         let drawing = h.app.session.open_drawing.unwrap();
         h.app.run("select.set", json!({"items": [solidcraft_engine::Sel::Drawing { drawing, object: top }]})).unwrap();
         crate::test_support::click(&mut h, "button:drawing.dimension.from_model.planned");
+        h.frames(4);
+        assert_eq!(dimensions(&h), 0, "the card is open; nothing comes in before OK");
+        h.step(&json!({"widget": "OK"})).unwrap();
+        h.frames(4);
+        assert!(h.app.drawing_workspace.options.is_none(), "OK closes the card");
         assert_eq!(dimensions(&h), 2, "the top view shows the box's length and width: {:?}", h.app.status);
         let said = tr!(h.app, "ui.drawing_ribbon.model_dimensions_added", added = "2", skipped = "1");
         assert_eq!(status(&h), Some((said, false)), "its height is left out");
@@ -5204,6 +5390,56 @@ mod tests {
         assert_eq!((offset_now(&h), before.0), (before, 12.345678));
     }
 
+    /// The text height, decimals and line spacing rows (#36966) each save what is typed or picked in one
+    /// undo step, a decimal comma read as a point. A line spacing too small for the text is refused with the
+    /// smallest that fits, and an emptied one follows the text height again. What isn't a number says so.
+    #[test]
+    fn the_dimension_text_rows_save_once_each_and_refuse_what_does_not_fit() {
+        use serde_json::json;
+
+        const HEIGHT: &str = "drawing:drawing_settings:text_height";
+        const LINES: &str = "drawing:drawing_settings:line_spacing";
+        let mut h = drawing_open(json!({}));
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        let now = |h: &Harness| {
+            let drawing = the_drawing(h);
+            (drawing.text_height, drawing.decimals(), drawing.dimension_spacing().line_mm, h.app.session.undo.len())
+        };
+        let typed = |h: &mut Harness, row: &str, text: &str| {
+            h.app.status = None;
+            retype(h, row, text);
+            h.step(&json!({"key":"Enter"})).unwrap();
+            h.frames(3);
+            h.app.status.clone().filter(|(_, _, error)| *error).map(|(reason, ..)| reason)
+        };
+        let steps = now(&h).3;
+        assert_eq!(now(&h), (3.5, 2, None, steps));
+
+        assert_eq!(typed(&mut h, HEIGHT, "2,5"), None);
+        assert_eq!(now(&h), (2.5, 2, None, steps + 1), "a decimal comma");
+        h.step(&json!({"click":{"handle":"dialog:Decimals"}})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"dialog:list:drawing_settings_decimals:3"}})).unwrap();
+        h.frames(3);
+        assert_eq!(now(&h), (2.5, 3, None, steps + 2));
+        assert_eq!(typed(&mut h, LINES, "12"), None);
+        assert_eq!(now(&h), (2.5, 3, Some(12.0), steps + 3));
+
+        let refused = typed(&mut h, LINES, "3").expect("too near for the text");
+        assert!(refused.contains("3.5 mm"), "the smallest that fits: {refused}");
+        assert!(typed(&mut h, HEIGHT, "60").is_some_and(|why| why.contains("50")), "the command's own limit");
+        for row in [HEIGHT, LINES] {
+            assert_eq!(typed(&mut h, row, "abc").as_deref(), Some("Type a number in mm, such as 10"), "{row}");
+        }
+        assert_eq!(now(&h), (2.5, 3, Some(12.0), steps + 3), "a refusal changes nothing");
+
+        assert_eq!(typed(&mut h, LINES, ""), None);
+        assert_eq!(now(&h), (2.5, 3, None, steps + 4), "emptied, it follows the text height");
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(now(&h).2, Some(12.0));
+    }
+
     /// The Browser's drawing row has a menu whose Drawing Settings opens the window on that drawing.
     #[test]
     fn browser_drawing_row_menu_opens_drawing_settings() {
@@ -5436,6 +5672,36 @@ mod tests {
         sheet_menu_entry(&mut h, b, "Move down");
         assert_eq!(sheet_ids(&h), [a, b, c]);
         assert_eq!(h.app.session.undo.len(), steps + 2);
+    }
+
+    /// The sheet menu's Repair Annotations opens its sheet and looks at every view on it; on a sheet with no view
+    /// there is nothing to look at and it is off.
+    #[test]
+    fn sheet_menu_repairs_the_annotations_of_every_view_on_it() {
+        let (mut h, [a, b, _]) = three_sheets();
+        for y in [80, 200] {
+            let view = serde_json::json!({"sheet": "Sheet 1", "view": "front", "scale": "1:1", "position_mm": [150, y]});
+            let view = h.app.run("drawing.view.base", view).unwrap()["view"].clone();
+            h.app.run("drawing.dimension.add", serde_json::json!({"view": view, "kind": {"length": {"edge": [20, 0, 3]}}})).unwrap();
+        }
+        h.frames(8);
+        enter(&mut h.app, false).unwrap();
+        let block = h.app.session.doc.features[0].id.to_string();
+        h.app.run("timeline.delete", serde_json::json!({"feature": block})).unwrap();
+        h.app.run("solid.box", serde_json::json!({"length": 40, "width": 20, "height": 3, "body_name": "Again"})).unwrap();
+        enter(&mut h.app, true).unwrap();
+        h.frames(8);
+        sheet_menu_entry(&mut h, b, "Repair Annotations");
+        assert!(h.app.drawing_workspace.repair.is_none(), "nothing stands on it");
+
+        let steps = h.app.session.undo.len();
+        sheet_menu_entry(&mut h, a, "Repair Annotations");
+        assert_eq!(active_sheet(&h.app), Some(a));
+        assert!(h.widget("Can be put back: 2 of 2").is_some(), "one on each view");
+        h.step(&serde_json::json!({"click": {"handle": "dialog:ok"}})).unwrap();
+        h.frames(3);
+        assert_eq!(h.app.session.undo.len(), steps + 1, "both in one undo step");
+        assert!(h.app.drawing_workspace.repair.is_none(), "none is left, so the window closes");
     }
 
     /// The File menu offers Drawing Settings… only in Drawing with a drawing open.

@@ -3784,6 +3784,10 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         if drawing && k == Key::Tab && mods.is_none() && crate::drawing_workspace::dimension::cycle_pick(app) {
             continue;
         }
+        // O makes the Ordinate or Baseline tool's point under the pointer its origin (#36966).
+        if drawing && k == Key::O && mods.is_none() && crate::drawing_workspace::dimension_set::make_origin_under(app) {
+            continue;
+        }
         // Backspace drops the Ordinate or Baseline tool's last pick (#33833) before it hides
         // or deletes anything.
         if drawing && k == Key::Backspace && mods.is_none() && crate::drawing_workspace::dimension_set::drop_last(app) {

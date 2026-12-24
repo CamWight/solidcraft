@@ -25,6 +25,12 @@ pub fn paper_point(frame: &ViewFrame, map: &BreakMap, paper: Vec2) -> Result<Opt
     placed::paper_point(&placement(frame)?, map.geometry(), paper).map_err(invalid)
 }
 
+/// [`paper_point`], and for one a break takes out the middle of the gap it leaves: where it is, and whether
+/// it is shown there.
+pub fn paper_point_or_gap(frame: &ViewFrame, map: &BreakMap, paper: Vec2) -> Result<(Vec2, bool)> {
+    placed::paper_point_or_gap(&placement(frame)?, map.geometry(), paper).map_err(invalid)
+}
+
 /// A displayed point in the original model plane. An empty paper gap has no point.
 pub fn model_point(frame: &ViewFrame, map: Option<&BreakMap>, paper: Vec2) -> Result<Option<Vec2>> {
     placed::model_point(&placement(frame)?, map.map(BreakMap::geometry), paper).map_err(invalid)

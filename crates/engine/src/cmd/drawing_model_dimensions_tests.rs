@@ -278,6 +278,46 @@ fn the_filters_narrow_together() {
     assert!(refused(&mut s, json!({"view": front, "body": "Nothing"})).contains("has no body `Nothing`"));
 }
 
+/// Several features at once are one call and one undo step: a sketch and the extrude, listed, bring in what each
+/// brings in alone, and a sketch that isn't listed stays out. The list narrows with a body, an empty one brings
+/// nothing in, and a name the design hasn't or too many names are refused. The sources a window lists are these
+/// three, in timeline order, and none that is suppressed.
+#[test]
+fn a_list_of_features_brings_in_those_only() {
+    let (mut s, extrude) = plate();
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Other"}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 100], [30, 100]], "ids": ["other"]}));
+    run(&mut s, "sketch.dimension", json!({"entities": ["other"], "value": 30}));
+    run(&mut s, "sketch.finish", json!({}));
+    let top = view(&mut s, json!("top"), [120.0, 180.0]);
+    let [plate_sketch, other] = ["Plate", "Other"].map(|name| s.doc.find_feature(name).unwrap().id);
+    let listed: Vec<u64> = dimension_sources(&s).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(listed, [plate_sketch, extrude, other]);
+
+    let undo = s.undo.len();
+    let from = |reply: &Value| -> Vec<u64> {
+        let all = reply["added"].as_array().unwrap().iter().chain(reply["skipped"].as_array().unwrap());
+        let mut ids: Vec<u64> = all.map(|x| x["from"]["sketch"].as_u64().or(x["from"]["feature"].as_u64()).unwrap()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    };
+    let reply = brought(&mut s, &top, json!({"features": ["Plate", extrude.to_string()]}));
+    assert_eq!(from(&reply), [plate_sketch, extrude], "{reply}");
+    assert_eq!((reply["added"].as_array().unwrap().len(), s.undo.len()), (2, undo + 1), "{reply}");
+    run(&mut s, "edit.undo", json!({}));
+    let by_extrude = brought(&mut s, &top, json!({"features": [extrude.to_string()]}));
+    assert_eq!(from(&by_extrude), [plate_sketch, extrude], "a feature brings its sketch's in too: {by_extrude}");
+    assert_eq!(from(&brought(&mut s, &top, json!({"features": ["Other", "Plate"], "body": "Plate"}))), [plate_sketch]);
+    assert_eq!(from(&brought(&mut s, &top, json!({"features": []}))), Vec::<u64>::new());
+    assert!(refused(&mut s, json!({"view": top, "features": ["Plate", "Nothing"]})).contains("has no feature `Nothing`"));
+    refused(&mut s, json!({"view": top, "features": vec!["Plate"; 1001]}));
+    refused(&mut s, json!({"view": top, "features": "Plate"}));
+
+    run(&mut s, "timeline.suppress", json!({"feature": other, "suppressed": true}));
+    assert!(dimension_sources(&s).iter().all(|(id, _)| *id != other), "a suppressed sketch isn't listed");
+}
+
 /// The record: a brought-in dimension saves which model dimension it shows, edit keeps it, add
 /// never sets it, a copy of its view doesn't carry it (or it would show twice), and deleting the
 /// dimension frees its model dimension to come in again. It follows the model: the sketch's 100

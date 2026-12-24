@@ -102,6 +102,8 @@ fn measured() -> (Drawing, [u64; 3]) {
             first_end: None,
             second_end: None,
             extension_from_point: false,
+            inspection: None,
+            set_look: Default::default(),
         })]);
     }
     d.validate().unwrap();
@@ -177,8 +179,8 @@ fn a_dimensions_length_format_is_saved_only_when_it_sets_one() {
 }
 
 /// A broken view keeps its linear, length and angle dimensions (#34337: an angle on a broken view
-/// was refused whatever its edges), through a save and a read, and still refuses a kind the break
-/// can't lay out yet, a radius.
+/// was refused whatever its edges), and a chain and both kinds of set (#36966), through a save and a read,
+/// and still refuses a kind the break can't lay out yet, a radius.
 #[test]
 fn broken_views_keep_linear_and_angle_dimensions_and_refuse_unmapped_dimension_kinds() {
     use crate::drawing::view::ViewBreaks;
@@ -197,7 +199,21 @@ fn broken_views_keep_linear_and_angle_dimensions_and_refuse_unmapped_dimension_k
     let angle = radial.dimensions.iter().position(|dimension| matches!(dimension.kind, DimensionKind::Angle { .. })).unwrap();
     Arc::make_mut(&mut radial.dimensions[angle]).kind = DimensionKind::Radial { edge: edge("F3:hole"), diameter: false, linear: None };
     let why = radial.validate().unwrap_err().to_string();
-    assert!(why.contains("a radial, sphere, cone, chain, baseline or ordinate dimension on a broken view"), "{why}");
+    assert!(why.contains("a radial, sphere or cone dimension on a broken view"), "{why}");
+
+    let points = [["F1:front|F1:bottom", "F1:front|F1:left"], ["F1:front|F1:bottom", "F1:front|F1:right"], ["F1:front|F1:top", "F1:front|F1:right"]];
+    let [origin, right, top] = points.map(|edges| corner(&edges));
+    let direction = LinearDirection::Horizontal;
+    for kind in [
+        DimensionKind::Chain { points: vec![origin.clone(), right.clone(), top.clone()], direction },
+        DimensionKind::Baseline { origin: origin.clone(), targets: vec![right.clone(), top.clone()], direction },
+        DimensionKind::Ordinate { origin, targets: vec![right, top], direction, grows: None },
+    ] {
+        let mut set = drawing.clone();
+        Arc::make_mut(&mut set.dimensions[angle]).kind = kind;
+        set.validate().unwrap();
+        assert_eq!(Drawing::from_json(&set.to_json().unwrap()).unwrap(), set);
+    }
 }
 
 /// A dimension saves what it measures by name, its offset, its text's place and its decimals, and
@@ -515,6 +531,8 @@ fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     })]);
     d.validate().unwrap();
     let radial_id = ids::encode(id);
@@ -558,6 +576,8 @@ fn a_linear_diameter_saves_its_way_and_keeps_its_rules() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         role: Default::default(),
     })]);
     d.validate().unwrap();
@@ -598,6 +618,8 @@ fn a_dimensions_own_text_direction_is_saved_and_an_old_one_follows_its_drawing()
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         role: Default::default(),
     })]);
     d.validate().unwrap();
@@ -643,6 +665,8 @@ fn a_chain_saves_its_points_in_order_and_keeps_its_rules() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     })]);
     d.validate().unwrap();
     let chain_id = ids::encode(id);
@@ -707,6 +731,8 @@ fn a_baseline_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     };
     d.add_dimensions([Arc::new(dimension)]);
     d.validate().unwrap();
@@ -774,6 +800,8 @@ fn an_ordinate_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     };
     d.add_dimensions([Arc::new(dimension)]);
     d.validate().unwrap();
@@ -840,6 +868,8 @@ fn a_cylinder_sphere_or_cone_dimension_saves_its_face() {
             first_end: None,
             second_end: None,
             extension_from_point: false,
+            inspection: None,
+            set_look: Default::default(),
         })]);
         d.validate().unwrap();
         let encoded = ids::encode(id);
@@ -1001,6 +1031,8 @@ fn a_silhouettes_dimension_saves_each_face_and_side() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     })]);
     d.validate().unwrap();
     let silhouettes = ids::encode(id);
@@ -2095,7 +2127,7 @@ fn a_dimension_spacing_saves_only_when_set_and_a_newer_field_is_kept() {
     assert_eq!((d.dimension_spacing(), DimensionSpacing::DEFAULT.offset_mm), (DimensionSpacing::DEFAULT, 10.0));
     assert!(file(&d).get("dimension_spacing").is_none(), "none saved");
 
-    let wide = DimensionSpacing { offset_mm: 14.0 };
+    let wide = DimensionSpacing { offset_mm: 14.0, ..DimensionSpacing::DEFAULT };
     d.set_dimension_spacing(wide);
     d.validate().unwrap();
     assert_eq!(file(&d)["dimension_spacing"], json!({"offset_mm": 14.0}));
@@ -2105,8 +2137,10 @@ fn a_dimension_spacing_saves_only_when_set_and_a_newer_field_is_kept() {
 
     for offset_mm in [0.0, -1.0, MAX_SIDE_MM * 2.0, f64::NAN, f64::INFINITY] {
         let mut bad = d.clone();
-        bad.dimension_spacing = Some(DimensionSpacing { offset_mm });
+        bad.dimension_spacing = Some(DimensionSpacing { offset_mm, line_mm: None });
         assert!(bad.validate().is_err(), "{offset_mm}");
+        bad.dimension_spacing = Some(DimensionSpacing { offset_mm: 10.0, line_mm: Some(offset_mm) });
+        assert!(bad.validate().is_err(), "lines {offset_mm} apart");
     }
     for spacing in [json!({"offset_mm": -5.0}), json!({"offset_mm": "wide"}), json!({"offset_mm": 12.0, "gap_mm": 1.0}), json!(12.0)] {
         let mut bad = file(&d);
@@ -2123,6 +2157,39 @@ fn a_dimension_spacing_saves_only_when_set_and_a_newer_field_is_kept() {
     assert_eq!(opened.newer_file.as_ref().unwrap().not_understood, ["field `future_spacing`"]);
     assert_eq!((opened.dimension_spacing(), opened.dimension(linear).is_some()), (DimensionSpacing::DEFAULT, true), "the rest opens");
     assert_eq!(file(&opened)["future_spacing"], future["future_spacing"], "a save keeps it as it was");
+}
+
+/// #36966: a drawing's decimals for new dimensions and its line spacing are saved only when they are set,
+/// read back, and leave a drawing that sets neither saving byte for byte as before. Decimals a dimension
+/// can't show are refused, in the record and in a file.
+#[test]
+fn a_drawings_decimals_and_line_spacing_save_only_when_set() {
+    let (mut d, _) = measured();
+    let before = d.to_json().unwrap();
+    assert_eq!((d.decimals(), d.dimension_spacing().line_mm), (DEFAULT_DECIMALS, None));
+    assert!(file(&d).get("decimals").is_none(), "none saved");
+
+    d.set_decimals(3);
+    d.set_dimension_spacing(DimensionSpacing { line_mm: Some(12.0), ..d.dimension_spacing() });
+    d.validate().unwrap();
+    let saved = file(&d);
+    assert_eq!((&saved["decimals"], &saved["dimension_spacing"]), (&json!(3), &json!({"offset_mm": 10.0, "line_mm": 12.0})));
+    let opened = Drawing::from_json(&d.to_json().unwrap()).unwrap();
+    assert_eq!((opened.decimals(), opened.dimension_spacing().line_mm), (3, Some(12.0)), "they read back");
+
+    d.set_decimals(DEFAULT_DECIMALS);
+    d.set_dimension_spacing(DimensionSpacing::DEFAULT);
+    assert_eq!(d.to_json().unwrap(), before, "back at the defaults it saves as before");
+
+    for decimals in 0..=u8::MAX {
+        d.set_decimals(decimals);
+        assert_eq!(d.validate().is_ok(), decimals <= MAX_DECIMALS, "{decimals}");
+    }
+    for decimals in [json!(7), json!(-1), json!(2.5), json!("2")] {
+        let mut bad = serde_json::from_str::<Value>(&before).unwrap();
+        bad["decimals"] = decimals.clone();
+        assert!(Drawing::from_json(&bad.to_string()).is_err(), "{decimals}");
+    }
 }
 
 /// A dimension's tolerance or fit code saves only when set, roundtrips across save/reopen,
@@ -2274,6 +2341,8 @@ fn a_line_intersection_point_saves_validates_and_exposes_both_references() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         length_format: None,
     })]);
     d.validate().unwrap();
@@ -2357,6 +2426,8 @@ fn a_pitch_dimension_saves_its_circle_by_id_and_whether_it_is_a_diameter() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         text_direction: None,
     })]);
     d.validate().unwrap();
@@ -2454,6 +2525,8 @@ fn a_centres_dimension_saves_its_ends_by_id_and_refuses_a_slanted_line() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         text_direction: None,
     })]);
     d.validate().unwrap();
@@ -2526,6 +2599,8 @@ fn a_chain_saves_a_centre_point_by_id_and_a_linear_corner_refuses_one() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         text_direction: None,
     };
     d.add_dimensions([Arc::new(record)]);
@@ -2582,6 +2657,8 @@ fn a_centre_angle_saves_its_radii_by_circle_and_hole() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
         text_direction: None,
     })]);
     d.validate().unwrap();
@@ -2640,4 +2717,87 @@ fn an_angles_line_saves_an_edge_bare_and_an_axis_by_its_face() {
     assert!(serde_json::from_value::<AngleArm>(json!({"edge": edge})).is_err());
     let long = ModelFace { body: "B".into(), origin_feature: 1, name: "F".repeat(MAX_REFERENCE_NAME_BYTES + 1), path: Vec::new() };
     assert!(check_arm(&AngleArm::axis(long)).is_err());
+}
+
+/// A dimension saves the frame that marks it for inspection and an ordinate set its look only when they are
+/// set (#36966), so an older drawing opens as it was and saves the same; an empty frame is one. Only an
+/// ordinate set has a look, and a label or a rate is short and on one line.
+#[test]
+fn a_dimensions_looks_are_saved_only_when_set() {
+    let (d, added) = measured();
+    let id = ids::encode(added[0]);
+    for key in ["inspection", "set_look"] {
+        assert!(dim(&mut file(&d), &id).get(key).is_none(), "{key}");
+    }
+    let frames = [
+        (Inspection::default(), json!({})),
+        (Inspection { label: Some("A1".into()), rate: None }, json!({"label": "A1"})),
+        (Inspection { label: Some("検査".into()), rate: Some("100%".into()) }, json!({"label": "検査", "rate": "100%"})),
+    ];
+    for (frame, saved) in frames {
+        let mut own = d.clone();
+        let at = own.dimension_index(added[0]).unwrap();
+        Arc::make_mut(&mut own.dimensions[at]).inspection = Some(frame);
+        let mut v = file(&own);
+        assert_eq!(dim(&mut v, &id)["inspection"], saved);
+        assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), own);
+    }
+    for hostile in [json!({"label": ""}), json!({"rate": "  "}), json!({"label": "A\n1"}), json!({"rate": "9".repeat(MAX_INSPECTION_CHARS + 1)})] {
+        let why = refused(&d, |v| dim(v, &id)["inspection"] = hostile.clone());
+        assert!(why.contains("each 1 to 32 characters on one line"), "{hostile}: {why}");
+    }
+    for hostile in [json!("A1"), json!({"label": 1}), json!({"colour": "red"})] {
+        assert_ne!(refused(&d, |v| dim(v, &id)["inspection"] = hostile.clone()), "read", "{hostile}");
+    }
+    let why = refused(&d, |v| dim(v, &id)["set_look"] = json!({"unsigned": true}));
+    assert!(why.contains("only an ordinate set has `set_look`"), "{why}");
+
+    let mut set = d.clone();
+    let at = set.dimension_index(added[0]).unwrap();
+    Arc::make_mut(&mut set.dimensions[at]).kind = sets(&six())[2].clone();
+    let plain = file(&set);
+    let look = SetLook { reversed: true, bends: LeaderBends::Never, ..SetLook::default() };
+    Arc::make_mut(&mut set.dimensions[at]).set_look = look;
+    let mut v = file(&set);
+    assert_eq!(dim(&mut v, &id)["set_look"], json!({"reversed": true, "bends": "never"}));
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), set);
+    for hostile in [json!({"bends": "sometimes"}), json!({"unsigned": 1}), json!({"tall": true})] {
+        assert_ne!(refused(&set, |v| dim(v, &id)["set_look"] = hostile.clone()), "read", "{hostile}");
+    }
+    Arc::make_mut(&mut set.dimensions[at]).set_look = SetLook::default();
+    assert_eq!(file(&set), plain, "a look set back to today's saves nothing");
+}
+
+/// Fuzz (#36966): whatever is typed as a frame's label is either refused or saved and read back as typed.
+#[test]
+fn any_inspection_text_is_refused_or_read_back() {
+    let (d, [id, ..]) = measured();
+    let at = d.dimension_index(id).unwrap();
+    let mut seed = 0x3696_6005_u64;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let of = ['A', '1', ' ', '%', '\n', '\t', '\0', '"', '\\', '検', '\u{202e}', '\u{1f600}', '\u{85}', '\u{3000}'];
+    let (mut kept, mut turned_down) = (0, 0);
+    for _ in 0..2_000 {
+        let text: String = (0..random(40)).map(|_| of[random(if random(2) == 0 { 4 } else { of.len() as u64 }) as usize]).collect();
+        let mut own = d.clone();
+        Arc::make_mut(&mut own.dimensions[at]).inspection = Some(Inspection { label: Some(text.clone()), rate: None });
+        let fits = text.chars().count() <= MAX_INSPECTION_CHARS && !text.trim().is_empty() && !text.contains(char::is_control);
+        match own.validate() {
+            Ok(()) => {
+                assert!(fits, "{text:?}");
+                assert_eq!(Drawing::from_json(&own.to_json().unwrap()).unwrap(), own, "{text:?}");
+                kept += 1;
+            }
+            Err(_) => {
+                assert!(!fits, "{text:?}");
+                turned_down += 1;
+            }
+        }
+    }
+    assert!(kept > 100 && turned_down > 100, "{kept} {turned_down}");
 }

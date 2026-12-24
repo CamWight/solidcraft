@@ -79,7 +79,8 @@ fn set_breaks(s: &mut Session, value: &Value) -> Result<Value> {
     serde_json::to_value(ViewBreakResult { view: ids::encode(id), count, shortening_mm }).map_err(|e| bad(SAVE, e.to_string()))
 }
 
-/// A cut must leave each resolved dimension anchor somewhere its extension line can attach.
+/// A cut must leave each resolved dimension anchor somewhere its extension line can attach, and of a
+/// chain or a set at least one number.
 /// Read all of this view's dimensions together, in the same model state the view draws.
 fn check_view_dimension_anchors(s: &Session, drawing: &Drawing, view: u64) -> Result<()> {
     let dimensions: Vec<_> = drawing.dimensions.iter().filter(|dimension| dimension.view == view).collect();
@@ -119,12 +120,13 @@ fn dimension_anchor_frame(drawing: &Drawing, id: u64, cmd: &str) -> Result<Optio
 }
 
 fn check_anchors(dimension: &Dimension, resolved: &Resolved, frame: &ViewFrame, map: &BreakMap, cmd: &str) -> Result<()> {
-    for point in &resolved.points {
-        let retained =
-            solidcraft_feature_drawing::view_break::paper_point(frame, map, frame.to_paper(*point)).map_err(|why| bad(cmd, why.to_string()))?;
-        if retained.is_none() {
-            return Err(bad(cmd, format!("dimension {} has an anchor inside a removed break span", ids::encode(dimension.id))));
-        }
+    let hidden = (resolved.points.iter())
+        .map(|point| solidcraft_feature_drawing::view_break::paper_point(frame, map, frame.to_paper(*point)).map(|kept| kept.is_none()))
+        .collect::<std::result::Result<Vec<bool>, _>>()
+        .map_err(|why| bad(cmd, why.to_string()))?;
+    // A chain or a set draws the numbers it can and says that the others are missing (#36966).
+    if !crate::drawing_dimension_paper::draws_between_breaks(&dimension.kind, &hidden) {
+        return Err(bad(cmd, format!("dimension {} has an anchor inside a removed break span", ids::encode(dimension.id))));
     }
     // An angle is laid out on its two edges' lines (#34337): a break may move each one, but a
     // line it crosses at a slant would be drawn turned, so the angle shown would not be the one

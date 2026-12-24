@@ -53,6 +53,8 @@ const CENTRES_TRIED: usize = 4;
 /// How far the tip of a circular edge's unit axis may lie from the line of a sketch's normal for
 /// the edge to turn about that normal.
 const ALONG: f64 = 1e-6;
+/// The most features one call can name.
+const MAX_FEATURES: usize = 1000;
 /// An extrude's parameter this command brings in, by its label.
 const EXTRUDE_DISTANCE: &str = "Distance";
 
@@ -66,7 +68,7 @@ pub static COMMANDS: &[CommandSpec] =
         .output(output_schema_for::<FromModelResult>)
         .params(
             "view: a saved view's id or unambiguous saved Browser name, printed label text, or structural label (trimmed, case-sensitive; ids take priority); sketch?: a sketch's id or name (only its dimensions); feature?: a feature's id or name (only its \
-             own dimensions and its sketch's); body?: a body's name (only dimensions of features that made a face of it); the filters \
+             own dimensions and its sketch's); features?: up to 1000 of them, each a feature or a sketch, by id or name; body?: a body's name (only dimensions of features that made a face of it); the filters \
              narrow together → {added: [{dimension, from}], skipped: [{from, reason, why, shown_as?}]}, in timeline order, then the \
              sketch's own order: the model's own dimensions brought into the view as dimensions of the drawing, each placed where \
              drawing.dimension.add places one (they can overlap: nothing is laid out). from is {kind: sketch, sketch, constraint} or \
@@ -188,6 +190,8 @@ fn place_one(s: &mut Session, staged: &mut Drawing, view: u64, measure: Measure)
         second_end: None,
         tolerance: None,
         role: None,
+        inspection: None,
+        set_look: Default::default(),
         choose_diameter: false,
         fit_sheet,
         clear_face_ends: false,
@@ -217,7 +221,7 @@ fn place_one(s: &mut Session, staged: &mut Drawing, view: u64, measure: Measure)
 fn candidates(s: &Session, request: &FromModelParams, basis: &Plane) -> Result<Vec<Candidate>> {
     // By the one rule every name lookup follows (#11258, #28953): the design's own feature of the
     // name, since only those come in; a name several features share there is refused with their ids.
-    let find = |named: &Option<String>, keep: fn(&Feature) -> bool| -> Result<Option<&Feature>> {
+    let find = |named: Option<&str>, keep: fn(&Feature) -> bool| -> Result<Option<&Feature>> {
         let Some(named) = named else { return Ok(None) };
         let found = match s.doc.find_one_feature_in(named, Some(0), keep) {
             Ok(None) => s.doc.find_one_feature_in(named, Some(0), |_| true),
@@ -232,13 +236,26 @@ fn candidates(s: &Session, request: &FromModelParams, basis: &Plane) -> Result<V
             }
         }
     };
-    let sketch = find(&request.sketch, |f| matches!(f.kind, FeatureKind::Sketch { .. }))?;
+    let sketch = find(request.sketch.as_deref(), |f| matches!(f.kind, FeatureKind::Sketch { .. }))?;
     if let Some(f) = sketch
         && !matches!(f.kind, FeatureKind::Sketch { .. })
     {
         return Err(bad(FROM_MODEL, format!("`{}` is not a sketch", short(&f.name))));
     }
-    let feature = find(&request.feature, |_| true)?;
+    let feature = find(request.feature.as_deref(), |_| true)?;
+    let listed = match &request.features {
+        Some(list) if list.len() > MAX_FEATURES => {
+            return Err(bad(FROM_MODEL, format!("features has {} names; at most {MAX_FEATURES} at once", list.len())));
+        }
+        Some(list) => {
+            let mut ids = HashSet::new();
+            for named in list {
+                ids.extend(find(Some(named.as_str()), |_| true)?.map(|f| f.id));
+            }
+            Some(ids)
+        }
+        None => None,
+    };
     let state = s.model.state();
     let made = match &request.body {
         Some(name) => {
@@ -256,6 +273,7 @@ fn candidates(s: &Session, request: &FromModelParams, basis: &Plane) -> Result<V
         if let FeatureKind::Sketch { sketch: drawn, .. } = &f.kind {
             let wanted = sketch.is_none_or(|x| x.id == f.id)
                 && feature.is_none_or(|x| x.id == f.id || x.kind.input_sketches().contains(&f.id))
+                && listed.as_ref().is_none_or(|l| l.contains(&f.id) || users(f.id).any(|g| l.contains(&g.id)))
                 && made.as_ref().is_none_or(|m| users(f.id).any(|g| m.contains(&g.id)));
             if !wanted {
                 continue;
@@ -272,7 +290,10 @@ fn candidates(s: &Session, request: &FromModelParams, basis: &Plane) -> Result<V
                 out.push(Candidate { from, model: ModelDimension::Sketch { sketch: f.id, constraint: c.id.clone() }, plan });
             }
         } else {
-            let wanted = sketch.is_none() && feature.is_none_or(|x| x.id == f.id) && made.as_ref().is_none_or(|m| m.contains(&f.id));
+            let wanted = sketch.is_none()
+                && feature.is_none_or(|x| x.id == f.id)
+                && listed.as_ref().is_none_or(|l| l.contains(&f.id))
+                && made.as_ref().is_none_or(|m| m.contains(&f.id));
             if !wanted {
                 continue;
             }
@@ -297,6 +318,22 @@ fn candidates(s: &Session, request: &FromModelParams, basis: &Plane) -> Result<V
         }
     }
     Ok(out)
+}
+
+/// The design's own sketches and features this command can bring dimensions in from, as (id, name) in timeline
+/// order: each sketch with a dimension, and each feature of a kind [`candidates`] supports. A suppressed one
+/// isn't in the model, so it is left out. Reads the design only: nothing is measured.
+pub fn dimension_sources(s: &Session) -> Vec<(u64, String)> {
+    let gives = |f: &Feature| match &f.kind {
+        FeatureKind::Sketch { sketch, .. } => sketch.constraints.iter().any(|c| c.kind.is_dimension()),
+        FeatureKind::Extrude { .. }
+        | FeatureKind::Box { .. }
+        | FeatureKind::Cylinder { .. }
+        | FeatureKind::Fillet { .. }
+        | FeatureKind::Hole { .. } => true,
+        _ => false,
+    };
+    s.doc.features.iter().filter(|f| f.component == 0 && !f.suppressed && gives(f)).map(|f| (f.id, f.name.clone())).collect()
 }
 
 fn in_component() -> (SkipReason, String) {

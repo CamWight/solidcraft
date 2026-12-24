@@ -5,7 +5,12 @@
 //! circle ([`set_point`]), picked over the model line under it as the Dimension tool picks it. A point
 //! picked again is refused, and so is a target past the engine's [`MAX_SET_TARGETS`], a line with no
 //! such point, a line of another view and any line of a view a set can't be placed on, a broken one: so
-//! the first click says why, not the last.
+//! the first click says why, not the last. The crossing of two lines is a point too ([`crossing`]).
+//!
+//! A box dragged over the view takes every visible corner and hole in it at once ([`on_box`]): Shift or no
+//! key adds them, Ctrl takes them out. Of those a box took, the set measures one for each place along its
+//! way ([`measured`]), as a row of holes over another reads the same. Any point can be made the origin
+//! before the set is placed, with O over it ([`make_origin_under`]) or with its row on the card.
 //!
 //! From the first target on, the set follows the pointer as the placed one will be, laid out by
 //! `drawing.dimension.add` itself (the Dimension tool's [`laid_out`]): its line passes through the
@@ -22,23 +27,31 @@
 use cad_geom::sketch::{farthest_way, line_direction};
 use cad_values::Vec2;
 use serde_json::{Value, json};
-use solidcraft_engine::cmd::{DrawingNoCorner, DrawingSetPoint, drawing_picked_corner, drawing_set_points};
+use solidcraft_engine::cmd::{DrawingNoCorner, DrawingSetPoint, drawing_named_points, drawing_picked_corner, drawing_set_points};
 use solidcraft_engine::doc::drawing::dimension::{MAX_SET_TARGETS, SetKind, check_set_targets};
+use solidcraft_engine::doc::drawing::measure::LinearDirection;
 use solidcraft_engine::doc::ids;
 use solidcraft_engine::drawing_dimension_paper::Turn;
-use solidcraft_engine::drawing_scene::{self, SheetObject};
+use solidcraft_engine::drawing_scene::{self, DrawnPoint, SheetObject};
 use solidcraft_engine::geom::{Vec2Geom, paper::ObjectKind};
 use solidcraft_engine::sketch::{LinearAxis, linear_axis};
 use solidcraft_theme::Tokens;
 
-use super::dimension::{COMMAND, Preview, across, centre_at, click_sets_way, hovered_centre, laid_out, lock, lock_rows, set_point};
+use super::dimension::{COMMAND, Preview, across, centre_at, click_sets_way, hovered_centre, laid_out, lock, lock_rows, set_point, wants_line};
 use super::edge_pick::{Of, Picked, RELAYOUT_PX, Shape, at_scale, hovered, paint_pick, pick};
-use super::{Tool, close_panel};
+use super::{Tool, close_panel, crossing};
 use crate::{
     SolveApp,
     drawing_sheet_page::OnScreen,
+    selection::BoxSel,
     ui_kit::{self, Button},
 };
+
+/// The most points a set being placed holds, and a box takes at once: more than a set has targets, as those
+/// in line are measured once ([`measured`]). Each is named on the model as the box ends.
+const MAX_HELD: usize = 256;
+/// How many of a set's points the tool's card lists; the rest are on the sheet.
+const MAX_ROWS: usize = 12;
 
 /// A set's picks and its preview, on one sheet as of one revision of the design.
 pub(super) struct Draft {
@@ -54,6 +67,10 @@ pub(super) struct Draft {
     points: Vec<Point>,
     /// Where the pointer was last on the sheet: where Enter places the set with no preview to go by.
     at: Vec2,
+    /// How near that a point is under it.
+    band: f64,
+    /// The point whose row on the card the pointer is over: shown on the sheet.
+    lit: Option<usize>,
     preview: Option<Preview>,
     /// How many previews were laid out: the work-per-move test reads it.
     #[cfg(test)]
@@ -68,6 +85,8 @@ struct Point {
     /// The edge it was picked on, on the view's own axes, when that runs neither across nor up the view:
     /// a way the set can measure.
     tilted: Option<[Vec2; 2]>,
+    /// A box took it, with others: it is measured unless one in line with it is ([`measured`]).
+    boxed: bool,
 }
 
 fn kind_name(kind: SetKind) -> &'static str {
@@ -95,7 +114,74 @@ fn set_axis(drawn: &[Vec2], points: &[Vec2], at: Vec2) -> &'static str {
     if across > up { "vertical" } else { "horizontal" }
 }
 
+/// The way a set's `direction` runs on the view's own axes, as [`Draft::direction`] or the direction lock
+/// gives it; none for one that names no single way.
+fn way_of(direction: &Value) -> Option<Vec2> {
+    match direction.as_str() {
+        Some("horizontal") => Some(Vec2::X),
+        Some("vertical") => Some(Vec2::Y),
+        Some(_) => None,
+        None => {
+            let along = |i: usize| direction.get("along")?.get(i)?.as_f64();
+            line_direction(Vec2::ZERO, Vec2::new(along(0)?, along(1)?))
+        }
+    }
+}
+
+/// Which of a set's `points` (each its place on the view and whether a box took it, the origin first) it
+/// measures along `way`: the origin, every point clicked, and of those a box took one for each place along
+/// the way not measured yet, the nearest to the pointer at `to` across it, whose line there is the shortest.
+/// In their own order. With no one way, all of them.
+fn measured(points: &[(Vec2, bool)], way: Option<Vec2>, to: Option<Vec2>) -> Vec<usize> {
+    /// Two points this near along the way read the same distance.
+    const IN_LINE_MM: f64 = 1e-6;
+    let Some(way) = way else { return (0..points.len()).collect() };
+    let (mut kept, boxed): (Vec<usize>, Vec<usize>) = (0..points.len()).partition(|i| *i == 0 || points.get(*i).is_some_and(|(_, boxed)| !boxed));
+    let mut taken: Vec<f64> = kept.iter().filter_map(|i| points.get(*i)).map(|(p, _)| p.dot(way)).collect();
+    let mut boxed: Vec<(usize, f64, f64)> = (boxed.into_iter())
+        .filter_map(|i| points.get(i).map(|(p, _)| (i, p.dot(way), to.map_or(0.0, |to| (*p - to).dot(way.perp()).abs()))))
+        .collect();
+    boxed.sort_by(|a, b| a.2.total_cmp(&b.2));
+    for (i, along, _) in boxed {
+        if !taken.iter().any(|t| (t - along).abs() <= IN_LINE_MM) {
+            taken.push(along);
+            kept.push(i);
+        }
+    }
+    kept.sort_unstable();
+    kept
+}
+
 impl Draft {
+    /// A set of `kind` with nothing picked yet, on `view` of `sheet`, whose objects are `objects`.
+    #[allow(clippy::too_many_arguments)]
+    fn on(app: &SolveApp, sheet: u64, view: u64, turn: Turn, kind: SetKind, objects: &[SheetObject], at: Vec2, band: f64) -> Draft {
+        Draft {
+            sheet,
+            revision: app.session.revision,
+            view,
+            kind,
+            turn,
+            drawn: drawn_corners(objects, view, turn),
+            points: Vec::new(),
+            at,
+            band,
+            lit: None,
+            preview: None,
+            #[cfg(test)]
+            laid_out: 0,
+        }
+    }
+
+    /// Makes point `n` the origin; the one before it becomes a target.
+    fn make_origin(&mut self, n: usize) {
+        if n < self.points.len() {
+            let point = self.points.remove(n);
+            self.points.insert(0, point);
+            self.preview = None;
+        }
+    }
+
     /// Which way the set measures, `points` being its own on the view's axes. With the pointer at `at`
     /// it is along a tilted edge picked, the last one first, while the pointer is beside that edge: as
     /// the Dimension tool measures the edge itself ([`linear_axis`]). Else it is as [`set_axis`] says.
@@ -119,13 +205,17 @@ impl Draft {
     /// the distance a new dimension takes when none is given; or why not yet. It measures the way
     /// `locked` says, else by where the pointer is ([`Draft::direction`]).
     fn params(&self, locked: Option<Value>, at: Option<Vec2>) -> Result<Value, String> {
-        let [origin, targets @ ..] = self.points.as_slice() else { return Err(String::new()) };
-        check_set_targets(self.kind, targets.len()).map_err(|why| crate::i18n::tr_diagnostic(&why.to_string()))?;
         let on_view: Vec<Vec2> = self.points.iter().map(|p| self.turn.back(p.at)).collect();
+        let to = at.map(|at| self.turn.back(at));
+        let direction = locked.unwrap_or_else(|| self.direction(&on_view, to));
+        let places: Vec<(Vec2, bool)> = on_view.iter().zip(&self.points).map(|(p, point)| (*p, point.boxed)).collect();
+        let points: Vec<&Point> = measured(&places, way_of(&direction), to).into_iter().filter_map(|i| self.points.get(i)).collect();
+        let [origin, targets @ ..] = points.as_slice() else { return Err(String::new()) };
+        check_set_targets(self.kind, targets.len()).map_err(|why| crate::i18n::tr_diagnostic(&why.to_string()))?;
         let set = json!({
             "origin": origin.corner,
             "targets": targets.iter().map(|p| &p.corner).collect::<Vec<_>>(),
-            "direction": locked.unwrap_or_else(|| self.direction(&on_view, at.map(|at| self.turn.back(at)))),
+            "direction": direction,
         });
         let mut params = json!({"view": ids::encode(self.view), "kind": {kind_name(self.kind): set}});
         if let Some(at) = at {
@@ -139,15 +229,25 @@ impl Draft {
         if already_in(self.points.iter().map(|p| p.at), point.at) {
             return Err(tr!("ui.drawing_set_tool.twice").to_owned());
         }
-        // The origin and MAX_SET_TARGETS targets are in: one more is past the engine's cap.
-        if self.points.len() > MAX_SET_TARGETS {
-            let why = check_set_targets(self.kind, self.points.len()).err().map(|why| why.to_string()).unwrap_or_default();
+        // The origin and MAX_SET_TARGETS targets clicked are in: one more is past the engine's cap. Those a
+        // box took are counted once they are measured ([`Draft::params`]).
+        let clicked = self.points.iter().filter(|p| !p.boxed).count();
+        if !point.boxed && clicked > MAX_SET_TARGETS {
+            let why = check_set_targets(self.kind, clicked).err().map(|why| why.to_string()).unwrap_or_default();
             return Err(crate::i18n::tr_diagnostic(&why));
+        }
+        if self.points.len() >= MAX_HELD {
+            return Err(too_many(self.points.len() + 1));
         }
         self.points.push(point);
         self.preview = None;
         Ok(())
     }
+}
+
+/// Why a box that holds `count` points is not taken.
+fn too_many(count: usize) -> String {
+    tr!("ui.drawing_set_tool.box_too_many", count = &count.to_string(), max = &MAX_HELD.to_string())
 }
 
 /// [`Draft::params`] with the direction lock as it is now, or why its Rotated has no way to run yet: a
@@ -174,7 +274,7 @@ fn point_of(app: &SolveApp, view: u64, picked: &Picked, at: Vec2) -> Result<Poin
         Shape::Straight([a, b]) => Some([a, b]).filter(|[a, b]| across((*b - *a).perp()).is_object()),
         _ => None,
     };
-    Ok(Point { corner, at, tilted })
+    Ok(Point { corner, at, tilted, boxed: false })
 }
 
 /// The corners of the box round what `view` draws, among a sheet's `objects`, on the view's own axes.
@@ -197,12 +297,57 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) {
     };
     let (finished, cancelled) = super::inset(ui, |ui| {
         ui_kit::text(ui, &text, ui_kit::Text::Note(key));
+        let hint = "ui.drawing_set_tool.box_hint";
+        ui_kit::text(ui, solidcraft_ui_text::tr_by_id(hint), ui_kit::Text::Note(hint));
         lock_rows(app, ui);
+        crossing::row(app, ui);
+        picked_rows(app, ui);
         super::panels::finish_row(ui, true)
     });
     if cancelled || finished && finish(app) {
         close_panel(app);
     }
+}
+
+/// The points picked so far on the tool's card, the first [`MAX_ROWS`]: each with Make Origin and a bin, as
+/// a placed set's have ([`Placed::rows`]). The one the pointer is over is shown on the sheet.
+fn picked_rows(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let Some(draft) = app.drawing_workspace.dimension_set.as_mut() else { return };
+    ui_kit::section_heading(ui, tr!("ui.points"));
+    let (mut lit, mut press) = (None, None);
+    for n in 0..draft.points.len().min(MAX_ROWS) {
+        let (over, pressed) = point_row(ui, n, "", true);
+        lit = lit.or(over.then_some(n));
+        press = press.or(pressed);
+    }
+    if let Some(more) = draft.points.len().checked_sub(MAX_ROWS + 1) {
+        let key = "ui.drawing_set_tool.more_points";
+        ui_kit::text(ui, &tr!("ui.drawing_set_tool.more_points", count = &(more + 1).to_string()), ui_kit::Text::Note(key));
+    }
+    draft.lit = lit;
+    match press {
+        Some(Press::Origin(target)) => draft.make_origin(target + 1),
+        Some(Press::Remove(target)) => {
+            draft.points.remove(target + 1);
+            draft.preview = None;
+        }
+        None => {}
+    }
+}
+
+/// O (#36966): the point of the set being placed that the pointer is on becomes its origin. Whether the
+/// tool took the key: only over one of its points, so elsewhere O is left to the rest of the app.
+pub(crate) fn make_origin_under(app: &mut SolveApp) -> bool {
+    if super::placing_dimension_set(app).is_none() {
+        return false;
+    }
+    let Some(draft) = app.drawing_workspace.dimension_set.as_mut() else { return false };
+    let away = draft.points.iter().map(|p| p.at.dist(draft.at)).enumerate().filter(|(_, away)| *away <= draft.band);
+    let Some((n, _)) = away.min_by(|a, b| a.1.total_cmp(&b.1)) else { return false };
+    if n > 0 {
+        draft.make_origin(n);
+    }
+    true
 }
 
 /// The panel's Finish button: places the set beside the part, the pointer being on the button and not
@@ -282,7 +427,7 @@ pub(crate) fn place_preview(app: &mut SolveApp) -> bool {
 
 /// What a click at `point` on `sheet` picks for a set on view `of` (none: on whichever it lands): the
 /// view, its turn and the point. None on empty paper; an error, in words, on a line with no point to
-/// measure, of another view, or of a view that can't hold a set. A centre annotation nearer than the
+/// measure or of another view. A centre annotation nearer than the
 /// model line there, or as near, is picked instead of it, unless Tab asked for the line ([`centre_at`]).
 fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Option<u64>) -> Option<Result<(u64, Turn, Point), String>> {
     let no_point = || tr!("ui.drawing_set_tool.no_point").to_owned();
@@ -297,13 +442,10 @@ fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Opt
     if of.is_some_and(|of| of != view) {
         return Some(Err(tr!("ui.drawing_set_tool.other_view").to_owned()));
     }
-    if let Some(Err(why)) = app.session.drawing(COMMAND).ok().map(|d| d.check_set_view(view)) {
-        return Some(Err(crate::i18n::tr_diagnostic(&why.to_string())));
-    }
     let new = match (centre, line) {
         (Some(hit), _) => {
             let new = set_point(app, &hit, point).ok_or(DrawingNoCorner::None);
-            new.map(|(corner, at)| (view, hit.turn, Point { corner, at, tilted: None }))
+            new.map(|(corner, at)| (view, hit.turn, Point { corner, at, tilted: None, boxed: false }))
         }
         (None, Some((_, picked))) => point_of(app, view, &picked, point).map(|new| (view, picked.turn, new)),
         (None, None) => Err(DrawingNoCorner::None),
@@ -314,12 +456,35 @@ fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Opt
     }))
 }
 
+/// The crossing of two lines picked on `view` as a set's point, as [`clicked_point`] gives one.
+fn crossed_point(view: u64, crossed: Picked) -> Result<(u64, Turn, Point), String> {
+    let turn = crossed.turn;
+    match (crossed.of, crossed.shape) {
+        (Of::Point(corner), Shape::Point(at)) => Ok((view, turn, Point { corner, at, tilted: None, boxed: false })),
+        _ => Err(tr!("ui.drawing_set_tool.no_point").to_owned()),
+    }
+}
+
 /// A click at `point` on the paper of `sheet`, whose objects are `objects`: on a line of a view, that
-/// line's point goes into the set; on empty paper the set is placed there. A line with no point to
-/// measure, of another view than the set's or of one that can't hold a set does neither, and the status
-/// bar says so.
-fn click(app: &mut SolveApp, draft: &mut Option<Draft>, sheet: u64, point: Vec2, band: f64, kind: SetKind, objects: &[SheetObject]) {
-    let (view, turn, new) = match clicked_point(app, sheet, point, band, draft.as_ref().map(|d| d.view)) {
+/// line's point goes into the set, or the crossing it gave (`crossed`); on empty paper the set is placed
+/// there. A line with no point to measure or of another view than the set's
+/// does neither, and the status bar says so.
+#[allow(clippy::too_many_arguments)]
+fn click(
+    app: &mut SolveApp,
+    draft: &mut Option<Draft>,
+    sheet: u64,
+    point: Vec2,
+    band: f64,
+    crossed: Option<(u64, Picked)>,
+    kind: SetKind,
+    objects: &[SheetObject],
+) {
+    let picked = match crossed {
+        Some((view, crossed)) => Some(crossed_point(view, crossed)),
+        None => clicked_point(app, sheet, point, band, draft.as_ref().map(|d| d.view)),
+    };
+    let (view, turn, new) = match picked {
         Some(Ok(picked)) => picked,
         Some(Err(why)) => return app.set_status(why, true),
         None => {
@@ -329,19 +494,7 @@ fn click(app: &mut SolveApp, draft: &mut Option<Draft>, sheet: u64, point: Vec2,
             return;
         }
     };
-    let d = draft.get_or_insert_with(|| Draft {
-        sheet,
-        revision: app.session.revision,
-        view,
-        kind,
-        turn,
-        drawn: drawn_corners(objects, view, turn),
-        points: Vec::new(),
-        at: point,
-        preview: None,
-        #[cfg(test)]
-        laid_out: 0,
-    });
+    let d = draft.get_or_insert_with(|| Draft::on(app, sheet, view, turn, kind, objects, point, band));
     if let Err(why) = d.add(new) {
         app.set_status(why, true);
     }
@@ -363,15 +516,23 @@ pub(crate) fn on_sheet(
     // tool.
     let clicked = clicked && !click_sets_way(app, sheet, point, band);
     let mut draft = app.drawing_workspace.dimension_set.take().filter(|d| d.sheet == sheet && d.revision == revision && d.kind == kind);
+    let (clicked, crossed) = crossing::taken(app, sheet, point, band, clicked, draft.as_ref().map(|d| d.view));
     if clicked {
-        click(app, &mut draft, sheet, point, band, kind, objects);
+        click(app, &mut draft, sheet, point, band, crossed, kind, objects);
     }
+    crossing::paint(app, painter, at, sheet);
     shade(app, painter, at, sheet, point, band, draft.as_ref().map(|d| d.view));
     if let Some(d) = &mut draft {
-        d.at = point;
+        (d.at, d.band) = (point, band);
         let stale = d.preview.as_ref().is_none_or(|p| p.at.dist(point) * at_scale(at) > RELAYOUT_PX);
         if stale && d.points.len() > 1 {
-            d.preview = params_for(app, d, Some(point)).ok().map(|params| laid_out(app, &params, point));
+            // What a box took and can't be measured, the card says before the click; too few clicked, it
+            // asks for more.
+            let over = d.points.iter().any(|p| p.boxed);
+            d.preview = match params_for(app, d, Some(point)) {
+                Ok(params) => Some(laid_out(app, &params, point)),
+                Err(why) => over.then_some(Preview { at: point, marks: None, refused: Some(why) }),
+            };
             #[cfg(test)]
             {
                 d.laid_out += 1;
@@ -379,6 +540,9 @@ pub(crate) fn on_sheet(
         }
         let accent = Tokens::get().accent;
         mark(painter, at, d.points.iter().map(|p| p.at));
+        if let Some(lit) = d.lit.and_then(|n| d.points.get(n)) {
+            painter.circle_filled(at.screen(lit.at), 4.0, accent);
+        }
         if let Some(marks) = d.preview.as_ref().and_then(|p| p.marks.as_ref()) {
             at.paint_preview(painter, marks, Vec2::ZERO, accent);
         }
@@ -393,8 +557,8 @@ fn shade(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen, sheet: u64, 
     let on_set = |view: u64| of.is_none_or(|of| of == view);
     let line = hovered(app, at, sheet, point, band, true);
     let stroke = line.as_ref().map(|(_, line)| line.stroke.as_slice());
-    // With Pick edge on the click takes the line's way, never the annotation over it.
-    let centre = if lock(app).picking_edge { None } else { hovered_centre(app, at, sheet, point, band, stroke) };
+    // With Pick edge or Crossing of Two Lines on the click takes the line, never the annotation over it.
+    let centre = if wants_line(app) { None } else { hovered_centre(app, at, sheet, point, band, stroke) };
     if let Some(hit) = centre {
         if on_set(hit.view) {
             paint_pick(painter, at, Shape::Other, &hit.path);
@@ -431,7 +595,9 @@ pub(super) struct Placed {
     numbers: Vec<String>,
     /// Whether each target can be made the origin, as far as the numbers say ([`origins`]).
     origins: Vec<bool>,
-    /// Why the set isn't on its sheet though all its points are there, in words.
+    /// Which of `points` a break of the view takes out.
+    in_break: Vec<usize>,
+    /// Why the set, or some of its numbers, isn't on its sheet though all its points are there, in words.
     why: Option<String>,
     /// Whether clicks on the sheet add points: Add Points.
     adding: bool,
@@ -452,8 +618,11 @@ pub(super) fn placed(app: &mut SolveApp, id: u64) -> Option<Placed> {
     let members = || read["members"].as_array().into_iter().flatten();
     let numbers = members().map(|m| m["text"].as_str().unwrap_or_default().to_owned()).collect();
     let values: Vec<f64> = members().filter_map(|m| m["value"].as_f64()).collect();
+    let hidden = read["layout"]["in_break"].as_array().into_iter().flatten();
+    let in_break: Vec<usize> = hidden.filter_map(|n| usize::try_from(n.as_u64()?).ok()).collect();
     // A lost point's row says what is wrong with a lost set.
-    let why = read["why"].as_str().filter(|_| read["status"] != "ok" && points.iter().all(|p| p.found)).map(crate::i18n::tr_diagnostic);
+    let why = if read["status"] != "ok" { &read["why"] } else { &read["layout_why"] };
+    let why = why.as_str().filter(|_| points.iter().all(|p| p.found)).map(crate::i18n::tr_diagnostic);
     Some(Placed {
         dimension: id,
         revision: app.session.revision,
@@ -461,6 +630,7 @@ pub(super) fn placed(app: &mut SolveApp, id: u64) -> Option<Placed> {
         points,
         numbers,
         origins: origins(kind, &values),
+        in_break,
         why,
         adding: was.is_some_and(|set| set.adding),
     })
@@ -475,7 +645,57 @@ fn origins(kind: SetKind, values: &[f64]) -> Vec<bool> {
     values.iter().map(|v| kind == SetKind::Ordinate || *v == farthest && in_line(*v) == 1).collect()
 }
 
+/// What a row of a set's points asks: this target, by its number among the targets, made the origin or
+/// taken out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Press {
+    Origin(usize),
+    Remove(usize),
+}
+
+/// One point of a set, in the tool's card or a placed set's options: its name, what it reads, and for a
+/// target (the origin is the first, `n` 0) Make Origin, where it `can` be one, and a bin. Whether the
+/// pointer is over it, and what was pressed.
+fn point_row(ui: &mut egui::Ui, n: usize, reading: &str, can: bool) -> (bool, Option<Press>) {
+    let target = n.checked_sub(1);
+    let name = if target.is_some() { tr!("ui.drawing_set_tool.point", number = &n.to_string()) } else { tr!("ui.origin").to_owned() };
+    let mut press = None;
+    let row = ui.push_id(n, |ui| {
+        ui.horizontal(|ui| {
+            ui_kit::text(ui, &name, ui_kit::Text::Inline);
+            ui_kit::text(ui, reading, ui_kit::Text::MonoInline);
+            let Some(target) = target else { return };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let remove = ui_kit::bin_button(ui, tr!("ui.drawing_set_tool.remove_point"));
+                crate::scenario::publish_handle(&format!("drawing:set:remove:{n}"), remove.rect.center());
+                if remove.clicked() {
+                    press = Some(Press::Remove(target));
+                }
+                let make = |ui: &mut egui::Ui| ui_kit::button(ui, tr!("ui.drawing_set_tool.make_origin"), Button::Normal);
+                let origin = ui.add_enabled_ui(can, make).inner;
+                crate::scenario::publish_handle(&format!("drawing:set:make_origin:{n}"), origin.rect.center());
+                if origin.clicked() {
+                    press = Some(Press::Origin(target));
+                }
+            });
+        })
+        .response
+        .contains_pointer()
+    });
+    (row.inner, press)
+}
+
 impl Placed {
+    /// Crossing of Two Lines in the set's options: it gives Add Points its next point, so it turns that on
+    /// and goes off with it.
+    pub(super) fn crossing_row(&mut self, app: &mut SolveApp, ui: &mut egui::Ui) {
+        if crossing::row(app, ui) {
+            self.adding = true;
+        } else if !self.adding {
+            crossing::stop(app);
+        }
+    }
+
     /// The set's points in its options: a row each with its number, Make Origin and a bin, then Add
     /// Points. What was pressed, as `drawing.dimension.edit`'s `set`.
     pub(super) fn rows(&mut self, ui: &mut egui::Ui) -> Option<Value> {
@@ -486,30 +706,16 @@ impl Placed {
         }
         for (n, point) in self.points.iter().enumerate() {
             let target = n.checked_sub(1);
-            let name = if target.is_some() { tr!("ui.drawing_set_tool.point", number = &n.to_string()) } else { tr!("ui.origin").to_owned() };
             let number = target.and_then(|target| self.numbers.get(target)).map_or("", String::as_str);
-            let reading = if point.found { number } else { tr!("ui.drawing_set_tool.not_matched") };
-            ui.push_id(n, |ui| {
-                ui.horizontal(|ui| {
-                    ui_kit::text(ui, &name, ui_kit::Text::Inline);
-                    ui_kit::text(ui, reading, ui_kit::Text::MonoInline);
-                    let Some(target) = target else { return };
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let remove = ui_kit::bin_button(ui, tr!("ui.drawing_set_tool.remove_point"));
-                        crate::scenario::publish_handle(&format!("drawing:set:remove:{n}"), remove.rect.center());
-                        if remove.clicked() {
-                            change = Some(json!({"targets": {"remove": [target]}}));
-                        }
-                        let make = |ui: &mut egui::Ui| ui_kit::button(ui, tr!("ui.drawing_set_tool.make_origin"), Button::Normal);
-                        let can = point.found && self.origins.get(target).copied().unwrap_or(true);
-                        let origin = ui.add_enabled_ui(can, make).inner;
-                        crate::scenario::publish_handle(&format!("drawing:set:make_origin:{n}"), origin.rect.center());
-                        if origin.clicked() {
-                            change = Some(json!({"origin": {"target": target}}));
-                        }
-                    });
-                });
-            });
+            let hidden = self.in_break.contains(&n);
+            let taken = hidden.then(|| tr!("ui.drawing_set_tool.in_break", number = if target.is_some() { number } else { "0" }));
+            let reading = if point.found { taken.as_deref().unwrap_or(number) } else { tr!("ui.drawing_set_tool.not_matched") };
+            let can = point.found && target.and_then(|target| self.origins.get(target)).copied().unwrap_or(true);
+            match point_row(ui, n, reading, can).1 {
+                Some(Press::Origin(target)) => change = Some(json!({"origin": {"target": target}})),
+                Some(Press::Remove(target)) => change = Some(json!({"targets": {"remove": [target]}})),
+                None => {}
+            }
         }
         if self.adding {
             let key = "ui.drawing_set_tool.adding";
@@ -555,9 +761,19 @@ pub(crate) fn start_adding(app: &mut SolveApp, id: u64) {
     app.drawing_workspace.placed_set = placed(app, id).map(|set| Placed { adding: true, ..set });
 }
 
+/// Opens set `id`'s options with Add Points on and Crossing of Two Lines on for its next point: the
+/// right-click menu's Crossing of Two Lines.
+pub(crate) fn start_crossing(app: &mut SolveApp, id: u64) {
+    start_adding(app, id);
+    crossing::start(app);
+}
+
 /// Turns Add Points off, the options staying open. Whether it was on.
 pub(crate) fn stop_adding(app: &mut SolveApp) -> bool {
     let on = adding(app).is_some();
+    if on {
+        crossing::stop(app);
+    }
     if let Some(set) = &mut app.drawing_workspace.placed_set {
         set.adding = false;
     }
@@ -579,7 +795,13 @@ pub(crate) fn add_on_sheet(
     let Some(set) = adding(app).and_then(|id| placed(app, id)) else { return };
     // Another sheet than the set's has none of its lines.
     if objects.iter().any(|o| o.kind == ObjectKind::View && o.object == set.view) {
-        match clicked.then(|| clicked_point(app, sheet, point, band, Some(set.view))).flatten() {
+        let (clicked, crossed) = crossing::taken(app, sheet, point, band, clicked, Some(set.view));
+        let picked = match crossed {
+            Some((view, crossed)) => Some(crossed_point(view, crossed)),
+            None => clicked.then(|| clicked_point(app, sheet, point, band, Some(set.view))).flatten(),
+        };
+        crossing::paint(app, painter, at, sheet);
+        match picked {
             Some(Ok((.., new))) if already_in(set.points.iter().filter_map(|p| p.at), new.at) => {
                 app.set_status(tr!("ui.drawing_set_tool.twice"), true);
             }
@@ -596,10 +818,179 @@ pub(crate) fn add_on_sheet(
     app.drawing_workspace.placed_set = Some(set);
 }
 
+/// The points a box over a sheet can take, read once as the box starts ([`drawing_scene::points_shown`]).
+pub(super) struct BoxPoints {
+    sheet: u64,
+    revision: u64,
+    drawn: u64,
+    points: Vec<DrawnPoint>,
+}
+
+/// A box or lasso dragged over `sheet`, whose objects are `objects`, with the Ordinate or Baseline tool in
+/// hand or Add Points on (#36966): while it is dragged the points it holds are dotted, of the set's view
+/// alone once it has one, and at its end (`done`) they go into the set, or with Ctrl (`remove`) out of it.
+pub(crate) fn on_box(
+    app: &mut SolveApp,
+    painter: &egui::Painter,
+    at: OnScreen,
+    sheet: u64,
+    objects: &[SheetObject],
+    done: Option<BoxSel>,
+    remove: bool,
+) {
+    let Some(drawn_box) = done.as_ref().or(app.viewport.boxsel.as_ref()).cloned() else {
+        app.drawing_workspace.box_points = None;
+        return;
+    };
+    let (revision, drawn) = (app.session.revision, drawing_scene::drawn_serial(&app.session));
+    let kept = app.drawing_workspace.box_points.take().filter(|b| b.sheet == sheet && b.revision == revision && b.drawn == drawn);
+    let kept = kept.unwrap_or_else(|| {
+        let points = drawing_scene::points_shown(&app.session, sheet).unwrap_or_default();
+        BoxPoints { sheet, revision, drawn, points }
+    });
+    let of = match &app.drawing_workspace.placed_set {
+        Some(set) if set.adding => Some(set.view),
+        _ => app.drawing_workspace.dimension_set.as_ref().filter(|d| d.sheet == sheet && d.revision == revision).map(|d| d.view),
+    };
+    let within = |p: Vec2| drawn_box.takes(&[at.screen(p)]);
+    let inside: Vec<DrawnPoint> =
+        if remove { Vec::new() } else { kept.points.iter().filter(|p| of.is_none_or(|of| of == p.view) && within(p.at_mm)).cloned().collect() };
+    if done.is_none() {
+        let own = own_points(app).into_iter().filter(|p| remove && within(*p));
+        for point in inside.iter().map(|p| p.at_mm).chain(own) {
+            painter.circle_filled(at.screen(point), 3.0, Tokens::get().accent);
+        }
+        app.drawing_workspace.box_points = Some(kept);
+        return;
+    }
+    let band = crate::drawing_sheet_page::HOVER_BAND / at_scale(at);
+    let taken = if remove { drop_boxed(app, within) } else { take_box(app, sheet, objects, &inside, band) };
+    if let Err(why) = taken {
+        app.set_status(why, true);
+    }
+}
+
+/// Where the points of the set being placed are on the sheet, or of the placed one with Add Points on.
+fn own_points(app: &SolveApp) -> Vec<Vec2> {
+    match &app.drawing_workspace.placed_set {
+        Some(set) if set.adding => set.points.iter().filter_map(|p| p.at).collect(),
+        _ => app.drawing_workspace.dimension_set.as_ref().map_or_else(Vec::new, |d| d.points.iter().map(|p| p.at).collect()),
+    }
+}
+
+/// Takes the points `within` a box out of the set, a placed set's targets in one undo step; its origin
+/// stays, as its row has no bin. Or why it takes none.
+fn drop_boxed(app: &mut SolveApp, within: impl Fn(Vec2) -> bool) -> Result<(), String> {
+    let nothing = || tr!("ui.drawing_set_tool.box_none").to_owned();
+    if let Some(id) = adding(app) {
+        let points = app.drawing_workspace.placed_set.as_ref().map_or(&[][..], |set| set.points.as_slice());
+        let targets: Vec<usize> =
+            points.iter().enumerate().filter(|(_, p)| p.at.is_some_and(&within)).filter_map(|(n, _)| n.checked_sub(1)).collect();
+        if targets.is_empty() {
+            return Err(nothing());
+        }
+        change(app, id, json!({"targets": {"remove": targets}}));
+        return Ok(());
+    }
+    let Some(mut draft) = app.drawing_workspace.dimension_set.take() else { return Err(nothing()) };
+    let before = draft.points.len();
+    draft.points.retain(|p| !within(p.at));
+    draft.preview = None;
+    let dropped = draft.points.len() < before;
+    app.drawing_workspace.dimension_set = Some(draft).filter(|d| !d.points.is_empty());
+    if dropped { Ok(()) } else { Err(nothing()) }
+}
+
+/// Puts the points a box held into the set being placed, or into the placed one with Add Points on; or why
+/// it changes nothing. `band` is how near on paper the pointer is to what it is on.
+fn take_box(app: &mut SolveApp, sheet: u64, objects: &[SheetObject], inside: &[DrawnPoint], band: f64) -> Result<(), String> {
+    let nothing = || tr!("ui.drawing_set_tool.box_none").to_owned();
+    let view = inside.first().map(|p| p.view).ok_or_else(nothing)?;
+    if inside.iter().any(|p| p.view != view) {
+        return Err(tr!("ui.drawing_set_tool.box_two_views").to_owned());
+    }
+    if inside.len() > MAX_HELD {
+        return Err(too_many(inside.len()));
+    }
+    let drawing = app.session.drawing(COMMAND).map_err(|error| error.to_string())?;
+    let turn = Turn::of(drawing.view(view).map_or(0.0, |view| view.rotation));
+    if let Some(id) = adding(app) {
+        let way = drawing.dimension(id).and_then(|d| along(d.kind.direction()?));
+        let set = placed(app, id).ok_or_else(nothing)?;
+        let has: Vec<Vec2> = set.points.iter().filter_map(|p| p.at).collect();
+        app.drawing_workspace.placed_set = Some(set);
+        // The set's own points count as clicked: a new one in line with any of them reads the same.
+        let new = drawing_named_points(&app.session, view, inside);
+        let places: Vec<(Vec2, bool)> = has.iter().map(|p| (turn.back(*p), false)).chain(new.iter().map(|(_, at)| (turn.back(*at), true))).collect();
+        let add: Vec<&Value> = (measured(&places, way, None).into_iter())
+            .filter_map(|i| i.checked_sub(has.len()))
+            .filter_map(|i| new.get(i))
+            .filter(|(_, at)| !already_in(has.iter().copied(), *at))
+            .map(|(corner, _)| corner)
+            .collect();
+        if add.is_empty() {
+            return Err(nothing());
+        }
+        change(app, id, json!({"targets": {"add": add}}));
+        return Ok(());
+    }
+    let kind = super::placing_dimension_set(app).ok_or_else(nothing)?;
+    let revision = app.session.revision;
+    let draft = app.drawing_workspace.dimension_set.take().filter(|d| d.sheet == sheet && d.revision == revision && d.kind == kind);
+    let mut new = drawing_named_points(&app.session, view, inside);
+    let first = new.first().map(|(_, at)| *at);
+    let mut draft = draft.or_else(|| Some(Draft::on(app, sheet, view, turn, kind, objects, first?, band)));
+    let taken = draft.as_mut().map_or_else(|| Err(nothing()), |draft| draft.take_boxed(&mut new));
+    app.drawing_workspace.dimension_set = draft.filter(|d| !d.points.is_empty());
+    taken
+}
+
+/// The way a placed set's direction runs on its view's own axes: none for one read off its points.
+fn along(direction: LinearDirection) -> Option<Vec2> {
+    match direction {
+        LinearDirection::Horizontal => Some(Vec2::X),
+        LinearDirection::Vertical => Some(Vec2::Y),
+        LinearDirection::Along(way) => line_direction(Vec2::ZERO, way),
+        LinearDirection::Aligned => None,
+    }
+}
+
+impl Draft {
+    /// Takes the points of a box, those the set has already passed over: the first one, for a set with no
+    /// origin yet, the lowest and leftmost on the view, so its numbers run up from it. Refused when the box
+    /// holds no new one, and past [`MAX_HELD`]: the set then keeps what it had.
+    fn take_boxed(&mut self, new: &mut [(Value, Vec2)]) -> Result<(), String> {
+        let turn = self.turn;
+        let from_corner = |at: Vec2| {
+            let p = turn.back(at);
+            p.x + p.y
+        };
+        new.sort_by(|a, b| from_corner(a.1).total_cmp(&from_corner(b.1)));
+        let before = self.points.len();
+        for (corner, at) in new.iter() {
+            if !already_in(self.points.iter().map(|p| p.at), *at) {
+                let taken = self.add(Point { corner: corner.clone(), at: *at, tilted: None, boxed: true });
+                if taken.is_err() {
+                    self.points.truncate(before);
+                    return taken;
+                }
+            }
+        }
+        if self.points.len() == before { Err(tr!("ui.drawing_set_tool.box_none").to_owned()) } else { Ok(()) }
+    }
+}
+
 /// How many points the open set tool has picked, and previews it has laid out, for tests.
 #[cfg(test)]
 pub(crate) fn counts(app: &SolveApp) -> (usize, usize) {
     app.drawing_workspace.dimension_set.as_ref().map_or((0, 0), |d| (d.points.len(), d.laid_out))
+}
+
+/// What the options of a placed set say of its view's breaks: the points one takes out, its origin 0, and why, for
+/// tests.
+#[cfg(test)]
+pub(crate) fn in_break(app: &SolveApp) -> Option<(Vec<usize>, Option<String>)> {
+    app.drawing_workspace.placed_set.as_ref().map(|set| (set.in_break.clone(), set.why.clone()))
 }
 
 /// The points the open set tool has picked, as `drawing.dimension.add` names them, for tests.
@@ -684,7 +1075,7 @@ mod tests {
     #[test]
     fn a_set_measures_along_a_tilted_edge_from_beside_it() {
         let edge = [Vec2::new(0.0, 0.0), Vec2::new(30.0, 40.0)];
-        let point = |at: Vec2, tilted| Point { corner: json!([at.x, at.y]), at, tilted };
+        let point = |at: Vec2, tilted| Point { corner: json!([at.x, at.y]), at, tilted, boxed: false };
         let mut draft = Draft {
             sheet: 1,
             revision: 0,
@@ -694,6 +1085,8 @@ mod tests {
             drawn: vec![Vec2::new(0.0, 0.0), Vec2::new(200.0, 40.0)],
             points: vec![point(edge[0], Some(edge)), point(edge[1], Some(edge))],
             at: Vec2::ZERO,
+            band: 1.0,
+            lit: None,
             preview: None,
             laid_out: 0,
         };
@@ -720,7 +1113,7 @@ mod tests {
     /// reason, which the tool puts in the status bar, and the set keeps what it had.
     #[test]
     fn a_target_past_the_cap_is_refused_and_says_why() {
-        let point = |i: usize| Point { corner: json!({"probe": i}), at: Vec2::new(i as f64, 0.0), tilted: None };
+        let point = |i: usize| Point { corner: json!({"probe": i}), at: Vec2::new(i as f64, 0.0), tilted: None, boxed: false };
         let mut draft = Draft {
             sheet: 1,
             revision: 0,
@@ -730,6 +1123,8 @@ mod tests {
             drawn: Vec::new(),
             points: Vec::new(),
             at: Vec2::ZERO,
+            band: 1.0,
+            lit: None,
             preview: None,
             laid_out: 0,
         };
@@ -740,6 +1135,9 @@ mod tests {
         let why = draft.add(point(MAX_SET_TARGETS + 1)).unwrap_err();
         assert!(why.contains(&MAX_SET_TARGETS.to_string()), "{why}");
         assert_eq!(draft.points.len(), MAX_SET_TARGETS + 1, "the set keeps its origin and {MAX_SET_TARGETS} targets");
+        let mut boxed: Vec<(Value, Vec2)> = (0..MAX_HELD).map(|i| (json!({"probe": i}), Vec2::new(i as f64, 5.0))).collect();
+        assert_eq!(draft.take_boxed(&mut boxed), Err(too_many(MAX_HELD + 1)));
+        assert_eq!(draft.points.len(), MAX_SET_TARGETS + 1, "a box with too many leaves none of its own");
     }
 
     /// A fixed-seed xorshift, so a failure replays.
@@ -822,6 +1220,8 @@ mod tests {
                 drawn: Vec::new(),
                 points: Vec::new(),
                 at: Vec2::ZERO,
+                band: 1.0,
+                lit: None,
                 preview: None,
                 laid_out: 0,
             };
@@ -830,7 +1230,7 @@ mod tests {
                 let corner = json!({"probe": draft.points.len()});
                 let at = Vec2::new(rng.whole(r), rng.whole(r));
                 let (before, twice) = (draft.points.len(), draft.points.iter().any(|p| p.at == at));
-                match draft.add(Point { corner, at, tilted: None }) {
+                match draft.add(Point { corner, at, tilted: None, boxed: false }) {
                     Ok(()) => assert!(!twice && before <= MAX_SET_TARGETS && draft.points.len() == before + 1, "case {case}: taken"),
                     Err(_) => assert!((twice || before > MAX_SET_TARGETS) && draft.points.len() == before, "case {case}: refused"),
                 }
@@ -851,8 +1251,48 @@ mod tests {
         }
     }
 
+    /// Of points a box took, a set measures one for each place along its way, the nearest to the pointer;
+    /// a clicked point and the origin are always measured, and one a box took in line with either is not.
+    #[test]
+    fn a_boxed_point_in_line_with_another_is_measured_once() {
+        let p = |x: f64, y: f64, boxed| (Vec2::new(x, y), boxed);
+        let plate = [p(0.0, 0.0, true), p(80.0, 0.0, true), p(0.0, 40.0, true), p(80.0, 40.0, true), p(20.0, 40.0, true)];
+        let below = Some(Vec2::new(10.0, -20.0));
+        assert_eq!(measured(&plate, Some(Vec2::X), below), [0, 1, 4], "the corner nearest the pointer");
+        assert_eq!(measured(&plate, Some(Vec2::X), Some(Vec2::new(10.0, 60.0))), [0, 3, 4], "from above, the upper corner");
+        assert_eq!(measured(&plate, Some(Vec2::Y), Some(Vec2::new(90.0, 5.0))), [0, 3], "up the plate");
+        let clicked = [p(0.0, 0.0, false), p(80.0, 40.0, false), p(80.0, 0.0, true), p(0.0, 40.0, false)];
+        assert_eq!(measured(&clicked, Some(Vec2::X), below), [0, 1, 3], "every point clicked stays");
+        assert_eq!(measured(&plate, None, below), [0, 1, 2, 3, 4], "no one way");
+        assert!(measured(&[], Some(Vec2::X), below).is_empty());
+    }
+
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(400))]
+        /// Fuzz (#36966): for any points, repeated and in line, clicked or boxed, a set measures its origin and
+        /// every one clicked, in order, no two boxed ones at one place along its way, and leaves out only one
+        /// that is in line with one it measures.
+        #[test]
+        fn a_set_measures_every_place_its_points_reach(
+            points in proptest::collection::vec((-9i32..9, -9i32..9, proptest::bool::ANY), 0..40),
+            (up, to) in (proptest::bool::ANY, proptest::option::of((-30i32..30, -30i32..30))),
+        ) {
+            let at = |x: i32, y: i32| Vec2::new(f64::from(x), f64::from(y));
+            let points: Vec<(Vec2, bool)> = points.iter().map(|(x, y, boxed)| (at(*x, *y), *boxed)).collect();
+            let way = if up { Vec2::Y } else { Vec2::X };
+            let kept = measured(&points, Some(way), to.map(|(x, y)| at(x, y)));
+            proptest::prop_assert!(kept.windows(2).all(|two| two[0] < two[1]) && kept.first().copied().unwrap_or(0) == 0);
+            let along = |i: usize| points[i].0.dot(way);
+            for i in 0..points.len() {
+                if i == 0 || !points[i].1 {
+                    proptest::prop_assert!(kept.contains(&i), "{i} was clicked");
+                }
+                let same = kept.iter().filter(|k| along(**k) == along(i)).count();
+                proptest::prop_assert!(same > 0, "{i} is measured by none");
+                proptest::prop_assert!(!(points[i].1 && i > 0 && kept.contains(&i)) || same == 1, "{i} is measured twice");
+            }
+        }
+
         /// Fuzz (#33834): with points on any tilted edges a set measures along the last one picked that
         /// the pointer is beside, from a tenth of its length before one end to a tenth past the other,
         /// and as [`set_axis`] says beside none of them. With no pointer, its points reach no farther
@@ -870,8 +1310,8 @@ mod tests {
                     [start, start + Vec2::new(*across, if *falls { -*up } else { *up })]
                 })
                 .collect();
-            let on_edges = edges.iter().map(|edge| Point { corner: Value::Null, at: edge[0], tilted: Some(*edge) });
-            let on_holes = holes.iter().map(|(x, y)| Point { corner: Value::Null, at: Vec2::new(*x, *y), tilted: None });
+            let on_edges = edges.iter().map(|edge| Point { corner: Value::Null, at: edge[0], tilted: Some(*edge), boxed: false });
+            let on_holes = holes.iter().map(|(x, y)| Point { corner: Value::Null, at: Vec2::new(*x, *y), tilted: None, boxed: false });
             let draft = Draft {
                 sheet: 1,
                 revision: 0,
@@ -881,6 +1321,8 @@ mod tests {
                 drawn: vec![Vec2::new(-1e3, -1e3), Vec2::new(1e3, 1e3)],
                 points: on_edges.chain(on_holes).collect(),
                 at: Vec2::ZERO,
+                band: 1.0,
+                lit: None,
                 preview: None,
                 laid_out: 0,
             };

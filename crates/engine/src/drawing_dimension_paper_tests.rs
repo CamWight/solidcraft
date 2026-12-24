@@ -37,6 +37,8 @@ fn dimension(kind: DimensionKind, offset_mm: f64, text: TextPlace) -> Dimension 
         last_good: None,
         from_model: None,
         extension_from_point: false,
+        inspection: None,
+        set_look: Default::default(),
     }
 }
 
@@ -2898,6 +2900,28 @@ fn the_text_height_is_the_dimensions_own_or_the_drawings() {
     assert_eq!(text_height_mm(&drawing, &follows), 7.0);
     let own = Dimension { text_height: Some(5.0), ..follows };
     assert_eq!(text_height_mm(&drawing, &own), 5.0);
+
+    // Whatever the drawing's spacing and either text height, a set's lines stand clear of its text.
+    let mut seed = 0x3696_6d5b_u64;
+    let mut between = |low: f64, high: f64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        low + (high - low) * (seed % 10_001) as f64 / 1e4
+    };
+    for _ in 0..2_000 {
+        let (height, line_mm) = (between(1.0, 50.0), between(0.001, 200.0));
+        let dimension = Dimension { text_height: Some(height), ..own.clone() };
+        for own_spacing in [None, Some(line_mm)] {
+            drawing.set_dimension_spacing(solidcraft_doc::drawing::dimension::DimensionSpacing { line_mm: own_spacing, offset_mm: 10.0 });
+            let size = TextSize::of(&drawing, &dimension);
+            assert_eq!(size.height_mm, height);
+            assert!(size.line_spacing_mm >= smallest_line_spacing_mm(height), "{height} text, {own_spacing:?}: {size:?}");
+            if own_spacing.is_some_and(|mm| mm >= smallest_line_spacing_mm(height)) {
+                assert_eq!(Some(size.line_spacing_mm), own_spacing, "as the drawing sets it");
+            }
+        }
+    }
 }
 
 /// A dimension's text is set at the height asked for, and a set's spacing follows it, scaled.
@@ -3243,4 +3267,230 @@ fn linear_extension_lines_start_past_hole_centre_mark_ends() {
     let exts: Vec<&Vec<Vec2>> = on.layout.lines.iter().filter(|(role, _)| *role == LineRole::Extension).map(|(_, l)| l).collect();
     assert!(close(exts[0][0].y, SIZES.gap), "non-centre corner stays at gap: {:?}", exts[0][0]);
     assert!(close(exts[1][0].y, 8.0 + SIZES.gap), "centre endpoint clears mark: {:?}", exts[1][0]);
+}
+
+/// An inspected dimension's number is drawn in one closed frame with round ends (#36966), which is its text
+/// box: its label before the number and its rate after it, a line between each two, everything inside. A short
+/// number's frame is no narrower than a circle, and a basic one keeps its box within the frame.
+#[test]
+fn an_inspected_dimension_draws_its_number_in_a_round_ended_frame() {
+    let plain = dimension(length(LinearDirection::Horizontal), 10.0, TextPlace::Centred);
+    let r = read(&[[0.0, 0.0], [80.0, 0.0]], "80.00");
+    let frame_of = |label: Option<&str>, rate: Option<&str>| Some(Inspection { label: label.map(Into::into), rate: rate.map(Into::into) });
+    let says = [
+        (frame_of(None, None), vec!["80.00"]),
+        (frame_of(Some("A1"), None), vec!["A1", "80.00"]),
+        (frame_of(None, Some("100%")), vec!["80.00", "100%"]),
+        (frame_of(Some("A1"), Some("100%")), vec!["A1", "80.00", "100%"]),
+    ];
+    for (inspection, texts) in says {
+        let on = laid(&Dimension { inspection, ..plain.clone() }, &r, &view_at("1:1")).unwrap();
+        let closed: Vec<&Vec<Seg2>> =
+            on.group.items.iter().filter_map(|item| if let Item::Stroke { path, closed: true, .. } = item { Some(path) } else { None }).collect();
+        assert_eq!(closed.len(), 1, "{texts:?}: one frame");
+        let arcs: Vec<f64> = closed[0].iter().filter_map(|seg| if let Seg2::Arc { radius, .. } = seg { Some(*radius) } else { None }).collect();
+        let frame = closed[0].iter().fold(Aabb2::EMPTY, |all, seg| all.union(&seg.bounds()));
+        assert!(!arcs.is_empty() && arcs.iter().all(|radius| close(*radius, frame.size().y * 0.5)), "{texts:?}: round ends {arcs:?} in {frame:?}");
+        let around: Aabb2 = on.layout.text_boxes[0].into_iter().collect();
+        assert!(around.min.dist(frame.min) < 1e-9 && around.max.dist(frame.max) < 1e-9, "{around:?} for {frame:?}");
+        let set = runs(&on.group);
+        assert_eq!(set.iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), texts);
+        assert!(set.windows(2).all(|two| two[0].origin.x + measured(&two[0].text) < two[1].origin.x), "{texts:?}: side by side");
+        assert!(set.iter().all(|run| frame.min.x < run.origin.x && run.origin.x + measured(&run.text) < frame.max.x), "{texts:?}: inside");
+        // A line from the frame's top to its bottom between each two.
+        let across = |line: &&Vec<Vec2>| line.len() == 2 && close(line[0].x, line[1].x) && close((line[0].y - line[1].y).abs(), frame.size().y);
+        assert_eq!(parts(&on.group).0.iter().filter(across).count(), texts.len() - 1, "{texts:?}");
+        let mut scene = Scene::new(Vec2::new(420.0, 297.0), vec![on.group]);
+        scene.add_fonts(on.fonts);
+        scene.validate().unwrap();
+    }
+    let short =
+        laid(&Dimension { inspection: frame_of(None, None), ..plain.clone() }, &read(&[[0.0, 0.0], [80.0, 0.0]], "8"), &view_at("1:1")).unwrap();
+    let round: Aabb2 = short.layout.text_boxes[0].into_iter().collect();
+    assert!(round.size().x >= round.size().y - 1e-9, "{round:?}");
+    let basic = Dimension { inspection: frame_of(None, None), role: DimensionRole::Exact, ..plain };
+    let both = laid(&basic, &r, &view_at("1:1")).unwrap().group;
+    let mut frames: Vec<f64> = both
+        .items
+        .iter()
+        .filter_map(|item| if let Item::Stroke { path, closed: true, .. } = item { Some(path) } else { None })
+        .map(|path| path.iter().fold(Aabb2::EMPTY, |all, seg| all.union(&seg.bounds())).size().x)
+        .collect();
+    frames.sort_by(f64::total_cmp);
+    assert!(matches!(frames[..], [inner, outer] if inner < outer), "{frames:?}");
+}
+
+/// Every number of an inspected set stands in a frame of its own, and the origin's 0, which measures nothing,
+/// in none.
+#[test]
+fn an_inspected_sets_numbers_each_have_a_frame() {
+    let mut set = ordinate_of_three();
+    set.0.inspection = Some(Inspection::default());
+    let on = laid(&set.0, &set.1, &view_at("1:1")).unwrap();
+    assert_eq!(on.group.items.iter().filter(|item| matches!(item, Item::Stroke { closed: true, .. })).count(), 3);
+    assert_eq!(runs(&on.group).len(), 4, "the 0 is drawn, without one");
+}
+
+/// An ordinate set from (0, 0) to 30, 10 and 60 along, 15 up, its leaders' ends at 25.
+fn ordinate_of_three() -> (Dimension, Resolved) {
+    let kind = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal, grows: None };
+    let member = |value: f64| Member { measured: Measured { value, foreshortened: false }, text: format!("{value:.2}") };
+    let mut r = read(&[[0.0, 0.0], [30.0, 15.0], [10.0, 15.0], [60.0, 15.0]], "60");
+    r.text = None;
+    r.members = vec![member(30.0), member(10.0), member(60.0)];
+    (dimension(kind, 10.0, TextPlace::Centred), r)
+}
+
+/// An ordinate set's look (#36966) changes only how it is drawn: its origin's leader and 0 left out, a bend in
+/// every leader but the origin's or in none, one line through all the leaders, and an arrow at the origin the
+/// way the numbers grow. Each text box says which member it is.
+#[test]
+fn an_ordinate_set_is_drawn_by_its_look() {
+    use solidcraft_doc::drawing::dimension::SetLook;
+    let (set, r) = ordinate_of_three();
+    let on = |set_look: SetLook, r: &Resolved| laid(&Dimension { set_look, ..set.clone() }, r, &view_at("1:1")).unwrap();
+    let usual = on(SetLook::default(), &r);
+    assert_eq!(usual.layout.text_members, [None, Some(1), Some(0), Some(2)]);
+
+    let hidden = on(SetLook { origin_hidden: true, ..SetLook::default() }, &r);
+    assert_eq!(hidden.layout.text_members, [Some(1), Some(0), Some(2)]);
+    assert_eq!(runs(&hidden.group).iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), ["10.00", "30.00", "60.00"]);
+    assert_eq!(parts(&hidden.group).0.len(), 3, "no leader for the origin");
+
+    // Ends of the leaders, and how many points each has.
+    let leaders = |on: &OnPaper| {
+        let mut ends: Vec<(f64, usize)> = parts(&on.group).0.iter().filter_map(|line| line.last().map(|p| (p.x, line.len()))).collect();
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        ends
+    };
+    let same = |found: Vec<(f64, usize)>, wanted: &[(f64, usize)]| {
+        found.len() == wanted.len() && found.iter().zip(wanted).all(|(a, b)| close(a.0, b.0) && a.1 == b.1)
+    };
+    let always = leaders(&on(SetLook { bends: LeaderBends::Always, ..SetLook::default() }, &r));
+    assert!(same(always.clone(), &[(0.0, 2), (12.0, 3), (32.0, 3), (62.0, 3)]), "{always:?}");
+    // Two holes 1 apart: moved apart, or left over each other.
+    let mut near = r.clone();
+    near.points[2].x = 29.0;
+    assert!(leaders(&on(SetLook::default(), &near)).iter().any(|(_, points)| *points == 3), "they overlap");
+    let never = leaders(&on(SetLook { bends: LeaderBends::Never, ..SetLook::default() }, &near));
+    assert!(same(never.clone(), &[(0.0, 2), (29.0, 2), (30.0, 2), (60.0, 2)]), "{never:?}");
+
+    let running = on(SetLook { running_line: true, ..SetLook::default() }, &r);
+    let level = |line: &&Vec<Vec2>| line.iter().all(|p| close(p.y, 25.0 - JOG_MM));
+    let lines = parts(&running.group).0;
+    let through: Vec<&Vec<Vec2>> = lines.iter().filter(level).collect();
+    assert!(matches!(through[..], [line] if close(line[0].x, 0.0) && line.last().is_some_and(|p| close(p.x, 60.0))), "{through:?}");
+
+    // To the right, and to the left where the numbers grow that way.
+    let mut left = r.clone();
+    for member in &mut left.members {
+        member.measured.value = -member.measured.value;
+    }
+    for (r, way) in [(&r, 1.0), (&left, -1.0)] {
+        let arrow = on(SetLook { arrow: true, ..SetLook::default() }, r);
+        let fills: Vec<Aabb2> = arrow.group.items.iter().filter(|item| matches!(item, Item::Fill { .. })).map(fill_box).collect();
+        assert_eq!(fills.len(), 1, "one arrow");
+        assert!((fills[0].min.x + fills[0].max.x) * way > 0.0, "{fills:?} for {way}");
+        assert!(usual.group.items.iter().all(|item| !matches!(item, Item::Fill { .. })), "none by default");
+        let without = on(SetLook { arrow: true, origin_hidden: true, ..SetLook::default() }, r);
+        assert!(!without.group.items.iter().any(|item| matches!(item, Item::Fill { .. })), "it goes with the origin's mark");
+    }
+}
+
+/// A set of 64 numbers over any two breaks draws each number whose target the breaks leave, with its own text and
+/// its leader starting over the target's place on the broken view, and says which are left out and why (#36966).
+/// Nothing of it is read from the paper: the texts are the ones it reads on the model.
+#[test]
+fn a_set_of_64_draws_the_numbers_its_breaks_leave() {
+    use solidcraft_geom::drawing_break::Band;
+    let member = |value: f64| Member { measured: Measured { value, foreshortened: false }, text: format!("{value:.2}") };
+    let points: Vec<[f64; 2]> = (0..=64).map(|i| [f64::from(i) * 10.0, 0.0]).collect();
+    let mut r = read(&points, "");
+    r.text = None;
+    r.members = (1..=64).map(|i| member(f64::from(i) * 10.0)).collect();
+    let targets = || vec![corner(); 64];
+    let direction = LinearDirection::Horizontal;
+    let frame = view_at("1:1");
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    let mut random = |low: f64, high: f64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        low + (high - low) * ((seed >> 33) as f64 / f64::from(1_u32 << 31))
+    };
+    for turn in 0..40 {
+        // The first break takes the origin too, every fourth time.
+        let from = if turn % 4 == 0 { -5.0 } else { random(1.0, 100.0) };
+        let first = Band { start: from, end: from + random(20.0, 150.0), gap_mm: 5.0 };
+        let second = Band { start: random(300.0, 400.0), end: random(420.0, 600.0), gap_mm: 5.0 };
+        let map = BreakMap::new(-std::f64::consts::FRAC_PI_2, Vec2::X, frame.scale(), &[first, second]).unwrap();
+        let kept: Vec<Option<Vec2>> = r.points.iter().map(|p| point_on_paper(*p, &frame, Some(&map))).collect();
+        let hidden: Vec<usize> = (0..kept.len()).filter(|i| kept[*i].is_none()).collect();
+        assert!(!hidden.is_empty() && hidden.contains(&0) == (turn % 4 == 0), "{hidden:?}");
+        for kind in [
+            DimensionKind::Ordinate { origin: corner(), targets: targets(), direction, grows: None },
+            DimensionKind::Baseline { origin: corner(), targets: targets(), direction },
+            DimensionKind::Chain { points: vec![corner(); 65], direction },
+        ] {
+            let says = format!("{:?} with {first:?} and {second:?}", kind.set());
+            // The members left: a chain's by both their ends, a baseline set's by its origin and their target, an
+            // ordinate set's by their target alone.
+            let left: Vec<usize> = (0..64)
+                .filter(|&i| match &kind {
+                    DimensionKind::Chain { .. } => kept[i].is_some() && kept[i + 1].is_some(),
+                    DimensionKind::Baseline { .. } => kept[0].is_some() && kept[i + 1].is_some(),
+                    _ => kept[i + 1].is_some(),
+                })
+                .collect();
+            let ordinate = matches!(kind, DimensionKind::Ordinate { .. });
+            let on = laid_over(&dimension(kind, 10.0, TextPlace::Centred), &r, &frame, Some(&map));
+            let Some(on) = on else {
+                assert!(left.is_empty(), "{says}: it has {} numbers to draw", left.len());
+                continue;
+            };
+            let mut drawn: Vec<usize> = on.layout.text_members.iter().filter_map(|member| *member).collect();
+            drawn.sort_unstable();
+            assert_eq!(drawn, left, "{says}");
+            assert_eq!(on.layout.in_break, hidden, "{says}");
+            assert_eq!(on.why.as_deref(), Some(IN_BREAK), "{says}");
+            let mut texts: Vec<&str> = runs(&on.group).iter().map(|run| run.text.as_str()).filter(|text| !text.starts_with('0')).collect();
+            let mut own: Vec<&str> = left.iter().map(|&i| r.members[i].text.as_str()).collect();
+            texts.sort_unstable();
+            own.sort_unstable();
+            assert_eq!(texts, own, "{says}");
+            if ordinate {
+                let mut starts: Vec<f64> = on.layout.lines.iter().map(|(_, line)| line[0].x).collect();
+                let mut places: Vec<f64> = kept.iter().flatten().map(|p| p.x).collect();
+                starts.sort_by(f64::total_cmp);
+                places.sort_by(f64::total_cmp);
+                assert!(starts.len() == places.len() && starts.iter().zip(&places).all(|(a, b)| close(*a, *b)), "{says}: {starts:?} for {places:?}");
+            }
+        }
+    }
+}
+
+/// [`laid`] on a view broken as `breaks`.
+fn laid_over(dimension: &Dimension, resolved: &Resolved, frame: &ViewFrame, breaks: Option<&BreakMap>) -> Option<OnPaper> {
+    let (ends, fonts) = ([EndStyle::default(); 2], PaperFonts::new("", "en", true));
+    let shape = ViewShape::default();
+    paper_group(dimension, resolved, frame, 0.0, breaks, LineGroup::DEFAULT, ends, TextDirection::Aligned, &fonts, shape, TEXT_MM)
+}
+
+/// A chain measured along its own slanted line keeps that line's direction over a break, as the view's edges do
+/// (#36966).
+#[test]
+fn an_aligned_chain_keeps_its_direction_over_a_break() {
+    use solidcraft_geom::drawing_break::Band;
+    let mut r = read(&[[0.0, 0.0], [40.0, 20.0], [160.0, 80.0]], "");
+    r.text = None;
+    r.members =
+        [44.72, 134.16].into_iter().map(|value| Member { measured: Measured { value, foreshortened: false }, text: format!("{value:.2}") }).collect();
+    let chain = dimension(DimensionKind::Chain { points: vec![corner(); 3], direction: LinearDirection::Aligned }, 10.0, TextPlace::Centred);
+    let frame = view_at("1:1");
+    let map = BreakMap::new(-std::f64::consts::FRAC_PI_2, Vec2::X, frame.scale(), &[Band { start: 60.0, end: 140.0, gap_mm: 5.0 }]).unwrap();
+    let (whole, broken) = (laid_over(&chain, &r, &frame, None).unwrap(), laid_over(&chain, &r, &frame, Some(&map)).unwrap());
+    assert_eq!(broken.why, None);
+    let ways = |on: &OnPaper| on.layout.arrows.iter().map(|(_, way)| *way).collect::<Vec<Vec2>>();
+    assert_eq!((ways(&whole).len(), ways(&broken).len()), (4, 4));
+    for (a, b) in ways(&whole).iter().zip(ways(&broken)) {
+        assert!(a.dist(b) < 1e-9, "{a:?} and {b:?}");
+    }
 }

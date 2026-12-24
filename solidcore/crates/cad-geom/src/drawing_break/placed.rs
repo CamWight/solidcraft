@@ -42,6 +42,14 @@ pub fn paper_point(frame: &Placement, map: &BreakMap, paper: Vec2) -> Result<Opt
     map.to_paper(model).map(|p| p.map(|p| p + by))
 }
 
+/// [`paper_point`], and for a point in a removed span the middle of its gap: where it is, and whether
+/// it is shown there ([`BreakMap::to_paper_or_gap`]).
+pub fn paper_point_or_gap(frame: &Placement, map: &BreakMap, paper: Vec2) -> Result<(Vec2, bool)> {
+    let by = frame.origin;
+    let (at, shown) = map.to_paper_or_gap((paper - by) / frame.factor)?;
+    Ok((at + by, shown))
+}
+
 /// A displayed point in the original model plane. An empty paper gap has no point.
 pub fn model_point(frame: &Placement, map: Option<&BreakMap>, paper: Vec2) -> Result<Option<Vec2>> {
     if !paper.is_finite() {

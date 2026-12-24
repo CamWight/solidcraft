@@ -241,6 +241,12 @@ pub struct Drawing {
     /// none saves as before, and a template can carry a spacing into every drawing made from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimension_spacing: Option<DimensionSpacing>,
+    /// How many decimals a new dimension's number starts with ([`Drawing::decimals`]), 0 to
+    /// [`dimension::MAX_DECIMALS`]. None: 2, what every new dimension has always taken. Saved only when
+    /// set, so a drawing with none saves as before, and a template can carry it into every drawing made
+    /// from it. A dimension keeps the decimals it was placed with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u8>,
     /// How its views' letters are given ([`Drawing::give_letter`]). Saved only when it isn't the default.
     #[serde(default, skip_serializing_if = "ViewLetters::is_default")]
     pub view_letters: ViewLetters,
@@ -339,6 +345,7 @@ const RECORD_FIELDS: &[&str] = &[
     "pitch_text",
     "auto_centres",
     "dimension_spacing",
+    "decimals",
     "view_letters",
     "sheets",
     "views",
@@ -684,6 +691,7 @@ impl Drawing {
             pitch_text: None,
             auto_centres: None,
             dimension_spacing: None,
+            decimals: None,
             view_letters: ViewLetters::default(),
             sheets: vec![Arc::new(first)],
             views: Vec::new(),
@@ -1279,6 +1287,7 @@ impl Drawing {
         })?;
         self.check_views()?;
         self.check_dimension_spacing()?;
+        self.check_decimals()?;
         self.check_dimensions()?;
         self.check_tables()?;
         self.check_balloons()?;
@@ -1676,6 +1685,8 @@ struct DrawingWire<'a> {
     #[serde(default)]
     dimension_spacing: Option<DimensionSpacing>,
     #[serde(default)]
+    decimals: Option<u8>,
+    #[serde(default)]
     view_letters: ViewLetters,
     sheets: Vec<Arc<Sheet>>,
     #[serde(default)]
@@ -1749,6 +1760,7 @@ impl DrawingWire<'_> {
             pitch_text: self.pitch_text,
             auto_centres: self.auto_centres,
             dimension_spacing: self.dimension_spacing,
+            decimals: self.decimals,
             view_letters: self.view_letters,
             sheets: self.sheets,
             views: self.views,

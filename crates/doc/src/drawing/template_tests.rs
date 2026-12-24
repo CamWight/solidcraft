@@ -257,7 +257,7 @@ fn a_drawing_saved_as_a_template_keeps_only_its_format() {
 #[test]
 fn a_template_keeps_the_dimension_offset() {
     let mut d = plate();
-    let wide = crate::drawing::dimension::DimensionSpacing { offset_mm: 14.0 };
+    let wide = crate::drawing::dimension::DimensionSpacing { offset_mm: 14.0, line_mm: Some(12.0) };
     d.set_dimension_spacing(wide);
     let template = read(&from_drawing(&d).unwrap().to_json().unwrap()).unwrap();
     let made = instantiate(&template, "Bracket drawing", &BTreeSet::new(), &mut IdSource::seeded(1)).unwrap();

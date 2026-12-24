@@ -1,0 +1,56 @@
+{
+  "en": {
+    "ui.drawing_dimension_tool.size": "Size",
+    "ui.drawing_dimension_tool.size_automatic": "Automatic",
+    "ui.drawing_dimension_tool.size_diameter": "Diameter",
+    "ui.drawing_dimension_tool.size_radius": "Radius"
+  },
+  "ar": {
+    "ui.drawing_dimension_tool.size": "المقاس",
+    "ui.drawing_dimension_tool.size_automatic": "تلقائي",
+    "ui.drawing_dimension_tool.size_diameter": "القطر",
+    "ui.drawing_dimension_tool.size_radius": "نصف القطر"
+  },
+  "de": {
+    "ui.drawing_dimension_tool.size": "Maß",
+    "ui.drawing_dimension_tool.size_automatic": "Automatisch",
+    "ui.drawing_dimension_tool.size_diameter": "Durchmesser",
+    "ui.drawing_dimension_tool.size_radius": "Radius"
+  },
+  "he": {
+    "ui.drawing_dimension_tool.size": "מידה",
+    "ui.drawing_dimension_tool.size_automatic": "אוטומטי",
+    "ui.drawing_dimension_tool.size_diameter": "קוטר",
+    "ui.drawing_dimension_tool.size_radius": "רדיוס"
+  },
+  "ja": {
+    "ui.drawing_dimension_tool.size": "寸法の種類",
+    "ui.drawing_dimension_tool.size_automatic": "自動",
+    "ui.drawing_dimension_tool.size_diameter": "直径",
+    "ui.drawing_dimension_tool.size_radius": "半径"
+  },
+  "ko": {
+    "ui.drawing_dimension_tool.size": "치수 종류",
+    "ui.drawing_dimension_tool.size_automatic": "자동",
+    "ui.drawing_dimension_tool.size_diameter": "지름",
+    "ui.drawing_dimension_tool.size_radius": "반지름"
+  },
+  "vi": {
+    "ui.drawing_dimension_tool.size": "Kích thước",
+    "ui.drawing_dimension_tool.size_automatic": "Tự động",
+    "ui.drawing_dimension_tool.size_diameter": "Đường kính",
+    "ui.drawing_dimension_tool.size_radius": "Bán kính"
+  },
+  "zh": {
+    "ui.drawing_dimension_tool.size": "尺寸",
+    "ui.drawing_dimension_tool.size_automatic": "自动",
+    "ui.drawing_dimension_tool.size_diameter": "直径",
+    "ui.drawing_dimension_tool.size_radius": "半径"
+  },
+  "hi": {
+    "ui.drawing_dimension_tool.size": "माप",
+    "ui.drawing_dimension_tool.size_automatic": "स्वचालित",
+    "ui.drawing_dimension_tool.size_diameter": "व्यास",
+    "ui.drawing_dimension_tool.size_radius": "त्रिज्या"
+  }
+}
