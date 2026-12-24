@@ -2640,8 +2640,9 @@ fn the_title_block_window_keeps_its_width_and_its_rows_in_every_language() {
     let text = ["drawing:title_block:picture", "drawing:title_block:edit_source", "drawing:title_block:logo", "drawing:title_block:info"];
     // The four with a picture first.
     let shown = |id: &str| ["en", "de", "ar", "hi"].contains(&id);
-    let (first, rest): (Vec<_>, Vec<_>) = crate::i18n::LOCALES.iter().partition(|catalog| shown(catalog.id));
-    for catalog in first.into_iter().chain(rest) {
+    let mut catalogs = crate::i18n::LOCALES.to_vec();
+    catalogs.sort_by_key(|catalog| !shown(catalog.id));
+    for catalog in catalogs {
         h.app.preferences.language = catalog.id.to_string();
         h.frames(3);
         assert!(crate::drawing_workspace::title_block::open(&mut h.app, sheet, Some("finish")));
