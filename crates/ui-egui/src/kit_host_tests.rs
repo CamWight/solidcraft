@@ -175,6 +175,33 @@ mod fields {
     use egui::Ui;
     use solidcraft_ui_registry as registry;
 
+    /// A list's entry with no icon paints none, not the icon set's stand-in for a missing one (#19012); its text
+    /// stays in line with the others'.
+    #[test]
+    fn a_dropdown_entry_without_an_icon_paints_none() {
+        crate::test_support::host_data();
+        let painted = |icon: &str| {
+            let ctx = crate::fonts::test_context();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                row(ui, "Kind", |ui| {
+                    ui.set_width(200.0);
+                    dropdown_icons(ui, "kind_no_icon", &mut 0, &[("Plain", icon)]);
+                });
+            });
+            output.textures_delta.clear();
+            let icons =
+                output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default())).count();
+            let text = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Plain" => Some(text.pos),
+                _ => None,
+            });
+            (icons, text.expect("the entry's text"))
+        };
+        let (without, marked) = (painted(""), painted("status_warning"));
+        assert_eq!(without.0 + 1, marked.0, "{without:?} and {marked:?}");
+        assert_eq!(without.1, marked.1, "the text lines up");
+    }
+
     #[test]
     fn dropdown_popups_own_escape_and_return_focus_without_canceling_the_window() {
         use std::cell::Cell;
