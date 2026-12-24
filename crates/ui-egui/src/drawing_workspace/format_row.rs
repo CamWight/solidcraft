@@ -209,7 +209,7 @@ pub(super) fn show<R>(
         let spaced = ui_kit::ValueCombo::new("drawing:title_block:format:spacing", &SPACINGS)
             .range(SPACING_RANGE)
             .suffix("×")
-            .width(72.0)
+            .width(86.0)
             .flat()
             .mark(&|painter, rect, ink| drawn(painter, rect, Glyph::Spacing, ink))
             .hover(tr!("ui.drawing_note.format.spacing"))

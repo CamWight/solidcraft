@@ -1770,6 +1770,7 @@ pub const ELEMENTS: &[Element] = &[
             |ui| text_area(ui, "Text", egui::Id::unique("gallery_tool_box"), &mut words, 2, 200),
         );
         ui.horizontal(|ui| {
+            quiet_label(ui, "Extend", "gallery_extend");
             arrow_pair(ui, "gallery_arrows", [("Up", true), ("There is no row above", false)]);
             quiet_button(ui, "Remove", Some("delete"));
         });

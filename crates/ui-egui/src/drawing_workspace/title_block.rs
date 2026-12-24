@@ -34,7 +34,7 @@ use solidcraft_engine::geom::Aabb2;
 use solidcraft_engine::geom::cell::{Content, HAlign, Part, Source, Warning, right_to_left};
 use solidcraft_engine::geom::paper::Item;
 use solidcraft_engine::geom::title_block::{self, CellKind};
-use solidcraft_engine::sketch::{LineBreaks, Paragraph, Rgb, Rich, Run, TextAlign};
+use solidcraft_engine::sketch::{LineBreaks, Paragraph, Rgb, Rich, Run, RunStyle, TextAlign};
 use solidcraft_engine::title_block_text::{self, CellText, Note, TooLong};
 use solidcraft_kernel::api::record::Vec2;
 use solidcraft_ui_text::Msg;
@@ -257,8 +257,25 @@ fn group_name(group: InfoGroup) -> &'static str {
     })
 }
 
-/// `content` as the picture shows it: each field by its name, green unless it has a colour of its own.
+/// The size a field's name is shown in where the picture can't have it in the cell's own `cap_mm`: letters that reach
+/// far over and under their line (Arabic, Hebrew, the scripts of India, Thai) would touch the label and a date's format.
+fn name_size(name: &str, cap_mm: f64) -> Option<f64> {
+    name.chars().any(|c| ('\u{590}'..='\u{e7f}').contains(&c)).then_some(0.8 * cap_mm)
+}
+
+/// `content` as the picture shows it: each field by its name, green unless it has a colour of its own. The block's own
+/// content of several values (the sheet's number and how many there are) goes by the cell's label: their names one
+/// after the other are too long for it to be read.
 fn named(cell: &Cell, content: &RichContent) -> CellText {
+    let fields = content.parts().0.iter().filter(|part| matches!(part, Part::Field { .. })).count();
+    if fields > 1 && !cell.overridden() {
+        let name = format!("({})", solidcraft_ui_text::bidi::visual(&cell.label));
+        let style = RunStyle { colour: Some(LINKED), size_mm: name_size(&name, cell.text.0), ..RunStyle::default() };
+        let run = Run { content: name.clone(), style };
+        let paragraph = Paragraph { runs: vec![run], align: None, list: Default::default(), indent: 0, line_spacing: 1.0 };
+        let styled = Some(Rich { paragraphs: vec![paragraph] });
+        return CellText { name: cell.name.clone(), text: name, styled, breaks: LineBreaks::AtSpaces, replaced: None };
+    }
     let has_field = content.has_field(|_, _| true);
     let run = |run: &Run<Part>| match &run.content {
         Part::Text(text) => Run { content: text.clone(), style: run.style },
@@ -268,6 +285,7 @@ fn named(cell: &Cell, content: &RichContent) -> CellText {
             let name = solidcraft_ui_text::bidi::visual(&note_format::field_name(field)).into_owned();
             let mut style = run.style;
             style.colour = style.colour.or(Some(LINKED));
+            style.size_mm = style.size_mm.or_else(|| name_size(&name, cell.text.0));
             Run { content: name, style }
         }
     };
@@ -1178,6 +1196,7 @@ fn heading(ui: &mut egui::Ui, draft: &mut Draft) -> bool {
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui_kit::text(ui, &cell.label, ui_kit::Text::Heading("drawing_title_block_cell"));
+            ui.add_space(solidcraft_theme::Tokens::get().space_4);
             // With text typed over it, its value comes from nowhere.
             if !cell.overridden() {
                 let says = match (&linked, window) {

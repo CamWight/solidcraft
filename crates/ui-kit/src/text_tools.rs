@@ -79,6 +79,18 @@ pub fn quiet_button(ui: &mut Ui, label: &str, icon: Option<&str>) -> Response {
     response
 }
 
+/// The quiet word before a control or at a row's end, no wider than itself: a `Text::Hint` takes the row's whole
+/// width. `text` is already in the user's language. Tokens: font_body, form_dim, control_height.
+pub fn quiet_label(ui: &mut Ui, text: &str, key: &str) -> Response {
+    let t = Tokens::get();
+    let words = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.font_body), t.form_dim);
+    let (rect, response) = ui.allocate_exact_size(vec2(words.size().x.ceil(), t.control_height), egui::Sense::hover());
+    ui.painter().galley(egui::pos2(rect.left(), rect.center().y - words.size().y / 2.0), words, t.form_dim);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
+    solidcraft_ui_registry::publish_target(&format!("dialog:label:{key}"), rect);
+    response
+}
+
 /// Two buttons in one frame, an arrow up and an arrow down: what is moved or made larger that way. Each is given
 /// as its tip and whether it can be used, and the tip then says why it can't. Which was clicked: true for up.
 /// Tokens: input fill, hover, form_ink/dim, control_border, control_radius, control_height, space_4/8.
