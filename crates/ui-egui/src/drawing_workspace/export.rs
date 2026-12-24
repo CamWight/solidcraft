@@ -24,6 +24,22 @@ const FORMATS: [(&str, &str, &str); 4] = [
 ];
 pub(super) const DXF_FORMAT: usize = 3;
 
+/// The papers an SVG or a PNG is written on, first the default: (label id, `paper`).
+const PAPERS: [(&str, &str); 3] = [
+    ("ui.sheet_page.colour.white", "white"),
+    ("ui.sheet_page.colour.blueprint", "blueprint"),
+    ("ui.sheet_page.colour.prussian_blue", "prussian_blue"),
+];
+
+/// How a PNG on white paper is colored, first the default: (label id, `colour`, whether its lines can
+/// be told apart by color).
+const COLOURS: [(&str, &str, bool); 4] = [
+    ("ui.drawing_export.colour_grey", "grey", false),
+    ("ui.drawing_export.colour_black_white", "black_white", false),
+    ("ui.drawing_export.colour_rgb", "rgb", true),
+    ("ui.drawing_export.colour_transparent", "transparent", true),
+];
+
 /// The panel's choices, kept while it is open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ExportForm {
@@ -35,6 +51,10 @@ pub(crate) struct ExportForm {
     pub(crate) line_kinds: bool,
     /// A PDF whose text is glyph outlines, not real text.
     pub(crate) text_outlines: bool,
+    /// Index into [`PAPERS`], for an SVG or a PNG.
+    pub(crate) paper: usize,
+    /// Index into [`COLOURS`], for a PNG on white paper.
+    pub(crate) colour: usize,
     /// The provenance stamp, when chosen; none uses the format's default.
     pub(crate) stamp: Option<bool>,
     /// Explicit SVG or PNG selection, or the sheet shown when absent.
@@ -47,12 +67,32 @@ impl ExportForm {
         let (_, format, _) = FORMATS[self.format.min(FORMATS.len() - 1)];
         format != "dxf" && self.stamp.unwrap_or(format == "pdf")
     }
+
+    /// The paper `format` is written on: a PDF and a DXF have no other than white.
+    fn paper(&self, format: &str) -> &'static str {
+        PAPERS[if has_paper(format) { self.paper.min(PAPERS.len() - 1) } else { 0 }].1
+    }
+
+    /// The color choice `format` has here, as [`COLOURS`] lists it: a PNG's on white paper. One on
+    /// blue paper is always in full color.
+    fn colour(&self, format: &str) -> Option<(&'static str, bool)> {
+        let (_, colour, kinds) = COLOURS[self.colour.min(COLOURS.len() - 1)];
+        (format == "png" && self.paper(format) == "white").then_some((colour, kinds))
+    }
+
+    /// Whether the file can show each kind of line in its color: on white paper, a PDF, an SVG and a
+    /// PNG in color. A blue paper has one ink, and a DXF colors its lines by layer.
+    fn shows_line_colours(&self, format: &str) -> bool {
+        match format {
+            "png" => self.colour(format).is_some_and(|(_, kinds)| kinds),
+            _ => format != "dxf" && self.paper(format) == "white",
+        }
+    }
 }
 
-/// Whether the format's file shows the lines' colours: a PDF or SVG does; the panel's PNG is grey
-/// and a DXF colours its lines by layer.
-fn shows_line_colours(format: &str) -> bool {
-    matches!(format, "pdf" | "svg")
+/// Whether `format` is written on a paper of its own color.
+fn has_paper(format: &str) -> bool {
+    matches!(format, "svg" | "png")
 }
 
 fn tr(id: &'static str) -> &'static str {
@@ -67,7 +107,15 @@ fn params(form: &ExportForm, sheet: Option<u64>) -> Value {
         ("pdf", true, _) | (_, _, None) => json!({"format": format}),
         (_, _, Some(sheet)) => json!({"format": format, "sheet": ids::encode(sheet)}),
     };
-    if form.line_kinds && shows_line_colours(format) {
+    // Each default stays the command's own: only another choice is sent.
+    let paper = form.paper(format);
+    if paper != PAPERS[0].1 {
+        params["paper"] = json!(paper);
+    }
+    if let Some((colour, _)) = form.colour(format).filter(|(colour, _)| *colour != COLOURS[0].1) {
+        params["colour"] = json!(colour);
+    }
+    if form.line_kinds && form.shows_line_colours(format) {
         params["lines"] = json!("kinds");
     }
     if format == "pdf" && form.text_outlines {
@@ -313,7 +361,17 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
                 ui_kit::text(ui, tr(note), ui_kit::Text::Note(note));
             }
         }
-        if shows_line_colours(FORMATS[form.format.min(FORMATS.len() - 1)].1) {
+        if has_paper(format) {
+            let options = PAPERS.map(|(label, _)| tr(label));
+            let r = ui_kit::choice_row(ui, tr!("ui.drawing_panel.paper"), "drawing:export:paper", &mut form.paper, &options);
+            crate::scenario::publish_handle("drawing:export:paper", r.rect.center());
+        }
+        if form.colour(format).is_some() {
+            let options = COLOURS.map(|(label, _, _)| tr(label));
+            let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.colour"), "drawing:export:colour", &mut form.colour, &options);
+            crate::scenario::publish_handle("drawing:export:colour", r.rect.center());
+        }
+        if form.shows_line_colours(format) {
             let mut lines = usize::from(form.line_kinds);
             let options = [tr!("ui.drawing_export.lines_black"), tr!("ui.drawing_export.lines_kinds")];
             let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.lines"), "drawing:export:lines", &mut lines, &options);
@@ -354,7 +412,7 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
                 .as_object()
                 .into_iter()
                 .flatten()
-                .filter(|(key, _)| matches!(key.as_str(), "lines" | "line_colours"))
+                .filter(|(key, _)| matches!(key.as_str(), "lines" | "line_colours" | "paper" | "colour"))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             export_selected(app, selected, format, extension, form.stamp, lines);
@@ -634,6 +692,80 @@ pub(super) mod tests {
             json!({"format": "svg", "sheet": id, "stamp": true})
         );
         assert_eq!(params(&ExportForm { format: 3, stamp: Some(true), ..Default::default() }, sheet), json!({"format": "dxf", "sheet": id}));
+    }
+
+    /// The paper goes to an SVG and a PNG, the color to a PNG on white paper, and lines by kind only
+    /// where the file shows them, so no choice the command refuses is ever sent (#38701).
+    #[test]
+    fn paper_and_color_go_only_to_the_files_that_take_them() {
+        let sent = |format, paper, colour| {
+            let mut sent = params(&ExportForm { format, paper, colour, line_kinds: true, ..Default::default() }, None);
+            sent.as_object_mut().unwrap().remove("format");
+            sent
+        };
+        for paper in 0..PAPERS.len() {
+            for colour in 0..COLOURS.len() {
+                assert_eq!(sent(0, paper, colour), json!({"lines": "kinds"}), "a PDF is on white paper");
+                assert_eq!(sent(DXF_FORMAT, paper, colour), json!({}), "a DXF has neither");
+            }
+        }
+        assert_eq!(sent(1, 0, 3), json!({"lines": "kinds"}), "an SVG has no color choice");
+        assert_eq!(sent(1, 2, 0), json!({"paper": "prussian_blue"}), "blue paper has one ink");
+        assert_eq!(sent(2, 0, 0), json!({}), "a gray PNG, as before");
+        assert_eq!(sent(2, 0, 1), json!({"colour": "black_white"}));
+        assert_eq!(sent(2, 0, 2), json!({"colour": "rgb", "lines": "kinds"}));
+        assert_eq!(sent(2, 0, 3), json!({"colour": "transparent", "lines": "kinds"}));
+        assert_eq!(sent(2, 1, 3), json!({"paper": "blueprint"}), "blue paper is always in full color");
+    }
+
+    /// The Export window's Paper and Color reach the files (#38701): a PNG of one sheet with
+    /// transparent paper, then PNGs of the selected sheets on blueprint paper, where Color goes away.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_export_window_sets_a_pictures_paper_and_color() {
+        // A PNG's bits a channel and its color type: 0 gray, 2 color, 6 color with transparency.
+        let kind = |path: &Path| {
+            let bytes = std::fs::read(path).unwrap();
+            assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+            (bytes[24], bytes[25])
+        };
+        let choose = |h: &mut Harness, row: &str, label: &str| {
+            h.step(&json!({"click": {"handle": format!("drawing:export:{row}")}})).unwrap();
+            h.step(&json!({"widget": label})).unwrap();
+            h.frames(4);
+        };
+        let shown = |row: &str| crate::scenario::handle_at(&format!("drawing:export:{row}")).is_some();
+        let mut h = Harness::new();
+        synthetic_drawing(&mut h, 2);
+        h.app.session.execute("file.save_as", &json!({"path": h.dir.join("Synthetic.sc").to_string_lossy()})).unwrap();
+        let one = h.dir.join("one.png");
+        let chosen = one.to_string_lossy().into_owned();
+        h.app.services.pick_save = Some(Box::new(move |_, _| Box::pin(std::future::ready(Some(chosen.clone())))));
+        let output = h.dir.join("Selected pictures");
+        std::fs::create_dir(&output).unwrap();
+        let folder = output.clone();
+        h.app.services.pick_folder = Some(Box::new(move |_| Box::pin(std::future::ready(Some(folder.to_string_lossy().into_owned())))));
+
+        h.step(&json!({"click": {"handle": "button:drawing.export"}})).unwrap();
+        h.frames(4);
+        assert!(!shown("paper") && !shown("colour"), "a PDF is on white paper");
+        choose(&mut h, "format", "PNG (picture)");
+        assert!(shown("paper") && shown("colour") && !shown("lines"), "a gray picture's lines have no colors");
+        choose(&mut h, "colour", "Transparent paper");
+        assert!(shown("lines"), "a color picture's lines have");
+        h.step(&json!({"click": {"handle": "drawing:export:go"}})).unwrap();
+        wait_for_export(&mut h);
+        assert_eq!(kind(&one), (8, 6), "transparent paper");
+
+        h.step(&json!({"click": {"handle": "button:drawing.export"}})).unwrap();
+        h.frames(4);
+        choose(&mut h, "sheets", "Selected sheets");
+        choose(&mut h, "paper", "Blueprint");
+        assert!(!shown("colour") && !shown("lines"), "blue paper is in full color, with one ink");
+        h.step(&json!({"click": {"handle": "drawing:export:go"}})).unwrap();
+        wait_for_export(&mut h);
+        let written = output.join(batch_file_name("Synthetic", "Sheet 1", 1, "png"));
+        assert_eq!(kind(&written), (8, 2), "blueprint paper");
     }
 
     #[test]

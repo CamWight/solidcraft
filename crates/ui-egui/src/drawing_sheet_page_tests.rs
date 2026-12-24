@@ -11396,6 +11396,51 @@ fn a_tables_menu_moves_it_to_another_sheet() {
     }
 }
 
+/// A revision tag's right-click menu, on the sheet and on its Browser row, moves it to another sheet
+/// in one undo step (#38701), where it keeps its place, size and revision. Its own sheet is off. The
+/// status line says where it went, and when the smaller sheet's paper cuts its triangle.
+#[test]
+fn a_revision_tags_menu_moves_it_to_another_sheet() {
+    use solidcraft_engine::doc::ids::{decode, encode};
+    let (mut h, _, pane) = plate_and_detail_sheets();
+    h.app.run("drawing.sheet.set", json!({"sheet": "Detail", "size": {"standard": "a5"}})).unwrap();
+    let row = h.app.run("drawing.revision.add", json!({})).unwrap()["row"].clone();
+    let first = h.app.session.drawing("test").unwrap().sheets[0].id;
+    // A5 is 210 mm wide: the second tag's place is on it, its right corner past the edge.
+    for (x, says) in [(180.0, "Moved to Detail."), (208.0, "Moved to Detail. The tag lies partly outside the paper.")] {
+        let added = h.app.run("drawing.revision.tag.add", json!({"row": row, "sheet": encode(first), "at": [x, 100.0], "size_mm": 10.0})).unwrap();
+        let tag = decode(added["tag"].as_str().unwrap()).unwrap();
+        settle(&mut h);
+        let record = |h: &Harness| h.app.session.drawing("test").unwrap().revision_tag(tag).unwrap().clone();
+        let before = record(&h);
+        let at = crate::scenario::handle_at(&format!("drawing:browser:sheet:{}:revision_tag:{}", encode(first), encode(tag)))
+            .expect("the tag's Browser row");
+        for point in [paper_point_in(pane, x, 100.0), [at.x, at.y]] {
+            h.step(&json!({"click": point, "button": "right"})).unwrap();
+            h.frames(3);
+            let rows = crate::context_menu::describe(&h.app)["items"].as_array().cloned().unwrap_or_default();
+            let flyout = rows.iter().find(|row| row["label"] == "Move Tag to Sheet").unwrap_or_else(|| panic!("{rows:?}"));
+            let sheets: Vec<(&str, bool)> =
+                flyout["children"].as_array().unwrap().iter().map(|row| (row["label"].as_str().unwrap(), row["enabled"] == true)).collect();
+            assert_eq!(sheets, [("Sheet 1", false), ("Detail", true)], "its own sheet is off");
+            h.call("ui.menu", json!({"close": true}));
+        }
+        let steps = h.app.session.undo.len();
+        h.step(&json!({"click": [at.x, at.y], "button": "right"})).unwrap();
+        h.frames(3);
+        crate::context_menu::pick(&mut h.app, "Detail").unwrap();
+        h.frames(3);
+        let moved = record(&h);
+        assert_eq!((moved.at, moved.size_mm, moved.row), (before.at, before.size_mm, before.row), "all but its sheet stays");
+        assert!(moved.sheet != first, "it is on the other sheet");
+        assert_eq!(status(&h), Some(says));
+        assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(record(&h).sheet, first, "one Undo puts it back");
+        h.frames(3);
+    }
+}
+
 /// Renumber from a parts list's own menu says in the status line why it was refused: the menu runs
 /// it as it runs any command, and a command that fails puts its reason there (#3874).
 /// Here a file makes the list name a linked design while its menu is open.
