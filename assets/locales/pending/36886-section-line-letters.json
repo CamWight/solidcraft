@@ -78,5 +78,15 @@
     "ui.drawing_panel.show_letter": "显示字母",
     "ui.drawing_section.reset_arrow_length": "重置箭头长度",
     "ui.drawing_section.reset_letters": "重置字母位置"
+  },
+  "hi": {
+    "diagnostic.cutting_line_arrow_length": "कटान रेखा के तीर 3 से 50 mm लंबे होते हैं",
+    "diagnostic.cutting_line_letters_far": "कटान रेखा के अक्षर अपनी सामान्य जगह से अधिकतम 5000 mm दूर होते हैं",
+    "diagnostic.cutting_line_look_no_other_view": "`arrow_length_mm` और `line_letters` अनुभाग दृश्य के हैं: किसी अन्य दृश्य में कटान रेखा नहीं होती",
+    "ui.drawing_panel.arrow_length": "तीर की लंबाई",
+    "ui.drawing_panel.arrow_length_unread": "3 से 50 mm तक की तीर की लंबाई लिखें।",
+    "ui.drawing_panel.show_letter": "अक्षर दिखाएँ",
+    "ui.drawing_section.reset_arrow_length": "तीर की लंबाई रीसेट करें",
+    "ui.drawing_section.reset_letters": "अक्षरों की स्थिति रीसेट करें"
   }
 }

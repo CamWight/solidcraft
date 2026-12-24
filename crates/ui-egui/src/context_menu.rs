@@ -376,6 +376,9 @@ pub struct MenuState {
     /// The model line under the cursor when the sheet's menu opened: its view and the body that
     /// drew it, which Hide in This View leaves out of that view (#22107).
     pub drawing_line: Option<(u64, solidcraft_engine::drawing_view::Shown)>,
+    /// The section's cutting line under the cursor when the sheet's menu opened, and where: Add Step and
+    /// Remove Step go there (#36886).
+    pub(crate) cut_press: Option<crate::drawing_workspace::section::CutPress>,
     /// The parts list under the cursor when the sheet's menu opened. A table is not one of the
     /// selection's objects, so the menu is the list's, and Renumber numbers that list (#22861).
     pub(crate) parts_list: Option<u64>,
@@ -1313,6 +1316,18 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 let mut item = cmd(app, "drawing.view.edit", tr!(app, "ui.drawing_panel.flip_direction")).with(params).on(flipped.is_ok());
                 item.icon = "pattern_flip".into();
                 v.push(item);
+            }
+            // Its cutting line, right-clicked, takes a step at that place and gives one up again (#36886), one
+            // undo step each.
+            if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
+                && let Some(press) = app.menu.cut_press.filter(|press| press.view == *one)
+            {
+                for (key, icon, stepped) in crate::drawing_workspace::section::step_rows(line, press) {
+                    let params = stepped.as_ref().map_or(json!({}), |line| crate::drawing_workspace::section::line_edit(*one, line));
+                    let mut item = cmd(app, "drawing.view.edit", app.tr_by_id(key)).with(params).on(stepped.is_some());
+                    item.icon = icon.into();
+                    v.push(item);
+                }
             }
             // The letter and the arrows of its cutting line are its label's (#36886): shown or hidden, and
             // put back when moved or given a length of their own, one undo step each.
@@ -3798,11 +3813,13 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
             Some(Sel::Drawing { object, .. }) => app.session.drawing("drawing.inspect").is_ok_and(|drawing| drawing.view(*object).is_some()),
             _ => false,
         };
+        let cut = if over_view { crate::drawing_sheet_page::cut_under(app, at) } else { None };
         let line = if over_view { crate::drawing_sheet_page::line_under(app, at) } else { None };
         let list = crate::drawing_sheet_page::parts_list_under(app);
         let cell = title_cell_under(app, at);
         open_on_sheet(app, at, held, under);
         app.menu.drawing_line = line;
+        app.menu.cut_press = cut;
         app.menu.parts_list = list;
         app.menu.title_cell = cell;
         return;
@@ -3924,6 +3941,7 @@ pub(crate) fn open_on_sheet(app: &mut SolveApp, at: Pos2, held: crate::tool_modi
     app.menu.profile_sketch = None;
     app.menu.plane = None;
     app.menu.drawing_line = None;
+    app.menu.cut_press = None;
     app.menu.parts_list = None;
     app.menu.title_cell = None;
     crate::select_other::close(app);
