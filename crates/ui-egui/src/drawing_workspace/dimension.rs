@@ -515,14 +515,15 @@ impl Lock {
         Some(json!(axis_name(self.orientation.axis(|| linear_axis(a, b, at)))))
     }
 
-    /// Rotated's way on the view: the picked edge's run, else the unit way at the typed angle.
+    /// Rotated's way on the view: the picked edge's run, else the unit way at the typed angle, which
+    /// is 0 while the field is empty.
     fn rotation(&self, doc: &Document) -> Result<Vec2, String> {
         if let Some(way) = self.along {
             return Ok(way);
         }
         let label = tr!("ui.drawing_dimension_tool.angle");
         crate::length_input::no_definition(&self.angle, label)?;
-        let angle = crate::length_input::eval(doc, &self.angle, Kind::Angle).map_err(|error| format!("{label}: {error}"))?;
+        let angle = crate::length_input::eval_or_zero(doc, &self.angle, Kind::Angle).map_err(|error| format!("{label}: {error}"))?;
         Ok(Vec2::from_angle(angle))
     }
 }
@@ -561,6 +562,13 @@ pub(crate) fn set_orientation(app: &mut SolveApp, orientation: DimensionOrientat
 pub(crate) fn set_rotated(app: &mut SolveApp, angle: &str) {
     let lock = Lock { rotated: true, angle: angle.into(), along: None, ..lock(app).clone() };
     set_lock(app, lock);
+}
+
+/// The card's Rotated choice: the angle typed before, or 0 the first time, so the field never opens
+/// empty.
+fn choose_rotated(app: &mut SolveApp) {
+    let angle = lock(app).angle.trim().to_owned();
+    set_rotated(app, if angle.is_empty() { "0" } else { &angle });
 }
 
 fn axis_name(axis: LinearAxis) -> &'static str {
@@ -711,7 +719,7 @@ fn lock_rows(app: &mut SolveApp, ui: &mut egui::Ui) {
     if changed {
         match DimensionOrientation::ALL.get(selected) {
             Some(choice) => set_orientation(app, *choice),
-            None => set_rotated(app, &current.angle),
+            None => choose_rotated(app),
         }
     }
     if !lock(app).rotated {
@@ -912,7 +920,7 @@ fn laid_out(app: &SolveApp, params: &Value, at: Vec2) -> Preview {
 }
 
 /// Whether `picks` make a dimension with the pointer at `at`, whichever way the lock has it measure:
-/// a Rotated angle not typed yet doesn't refuse a second pick.
+/// a Rotated angle that can't be read yet doesn't refuse a second pick.
 fn makes_a_dimension(app: &mut SolveApp, picks: &[Picked], at: Vec2) -> bool {
     let lock = std::mem::take(&mut app.drawing_workspace.dimension_lock);
     let makes = kind_for(app, picks, at).is_some();
@@ -1561,7 +1569,14 @@ mod tests {
             let (direction, value) = measured(&app);
             assert!(direction == name && near(value, want), "{name}: {direction} {value}");
         }
+        choose_rotated(&mut app);
+        assert_eq!(lock(&app).angle, "0", "Rotated opens at 0 the first time");
+        set_rotated(&mut app, "");
+        assert!(lock(&app).rotation(&app.session.doc).is_ok(), "an emptied field is 0, not an error");
+        assert!(near(measured(&app).1, 30.0), "and measures level");
         set_rotated(&mut app, "30");
+        choose_rotated(&mut app);
+        assert_eq!(lock(&app).angle, "30", "choosing Rotated again keeps the typed angle");
         let (direction, value) = measured(&app);
         let way = (direction["along"][0].as_f64().unwrap(), direction["along"][1].as_f64().unwrap());
         let (sin, cos) = cad_geom::det::sin_cos(30f64.to_radians());
