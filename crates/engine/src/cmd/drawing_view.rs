@@ -3280,6 +3280,8 @@ fn section(s: &mut Session, p: &Value) -> Result<Value> {
 /// How far a tied point may go to where its place on the part is read exactly, in millimetres: what a sheet's own
 /// rounding makes, never a move anybody sees.
 const TIE_ROUNDING_MM: f64 = 1e-3;
+/// The most ties a new cutting line is given: the schema's own cap.
+const MAX_TIES: usize = 64;
 
 /// The sketch that holds `line`, a new cutting line on view `parent` of `d`, to the places on the part it was
 /// drawn on (`ties`, #36887), with the line it draws, a rounding from the one drawn. A tie that can't be made is
@@ -3293,27 +3295,32 @@ fn tied(s: &Session, d: &Drawing, parent: u64, line: &CuttingLine, ties: &[TiePa
     if let Some(tie) = ties.iter().find(|tie| tie.point >= line.points().len()) {
         return Err(bad(SECTION, format!("the cutting line has no point {}: they are numbered from 0", tie.point)));
     }
-    let turned = d.resolve_view(parent).is_ok_and(|view| view.rotation != 0.0);
+    if ties.len() > MAX_TIES {
+        return Err(bad(SECTION, format!("a cutting line has at most {MAX_TIES} ties")));
+    }
+    let turned = d.view(parent).is_some_and(|view| view.rotation != 0.0);
     let mut sketch = cut_sketch::of_line(line).map_err(|e| bad(SECTION, e.to_string()))?;
-    let (mut made, mut on) = (0usize, 0usize);
+    // Of several ties of one point that would hold it alike (the two rims of a hole, say), the first that can
+    // be made.
+    let mut made: Vec<(usize, Hold)> = Vec::new();
     for tie in ties {
         let hold = tie.hold.map_or(Hold::On, |hold| hold.0);
-        if turned && hold != Hold::On {
+        let held = made.iter().any(|(point, by)| *point == tie.point && (*by == Hold::On || *by == hold));
+        if held || (turned && hold != Hold::On) {
             continue;
         }
         let mut with = sketch.clone();
         let place = super::sketch_project::view_edge_point(s, d, parent, &mut with, &tie.edge, tie.near.0, TIE_ROUNDING_MM, SECTION);
         if place.is_ok_and(|place| cut_sketch::tie(&mut with, line, tie.point, hold, place).is_ok()) {
             sketch = with;
-            made += 1;
-            on += usize::from(hold == Hold::On);
+            made.push((tie.point, hold));
         }
     }
-    if made == 0 {
+    if made.is_empty() {
         return Ok(None);
     }
     // Held to two places the line runs from one to the other; held to one, it keeps the way it was drawn.
-    if on < 2 {
+    if made.iter().filter(|(_, hold)| *hold == Hold::On).count() < 2 {
         cut_sketch::keep_way(&mut sketch, line).map_err(|e| bad(SECTION, e.to_string()))?;
     }
     let mut staged = Drawing::clone(d);

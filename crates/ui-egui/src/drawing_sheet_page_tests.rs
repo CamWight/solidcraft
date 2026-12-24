@@ -14693,6 +14693,74 @@ fn the_section_menu_flips_it() {
     assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
 }
 
+/// A double-click on a section's cutting line, or its menu's Edit Section Line, opens the line's sketch
+/// (#36887), and Finish leaves the section and the history as they were when nothing was changed. A dimension
+/// given there cuts the section again in one undo step; the menu then takes the sketch away and leaves the line.
+#[test]
+fn the_cutting_line_opens_as_a_sketch_and_finish_cuts_again_in_one_step() {
+    let (mut h, front, section) = plate_section(full_line());
+    let (before, letter, place) = section_kept(&h, section);
+    let undo = h.app.session.undo.len();
+    let of_line = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().cut_sketch(section).cloned();
+    let open = |h: &Harness| h.app.session.active_sheet_sketch.as_ref().map(|entry| entry.sketch);
+    let menu = |h: &mut Harness| {
+        h.step(&json!({"click": on_screen(140.0, 182.0), "button": "right"})).unwrap();
+        h.frames(3);
+        menu_labels(h)
+    };
+    h.step(&json!({"click": on_screen(140.0, 182.0), "double": true})).unwrap();
+    settle(&mut h);
+    let record = of_line(&h).expect("the line's sketch");
+    assert_eq!((open(&h), record.owner), (Some(record.id), solidcraft_engine::doc::drawing::Owner::View(front)));
+    h.app.finish_sketch();
+    settle(&mut h);
+    assert_eq!((open(&h), of_line(&h), h.app.session.undo.len()), (None, None, undo), "nothing changed, nothing made");
+
+    let rows = menu(&mut h);
+    assert!(rows.iter().any(|row| row == "Edit Section Line") && !rows.iter().any(|row| row == "Remove Line Sketch"), "{rows:?}");
+    crate::context_menu::pick(&mut h.app, "Edit Section Line").unwrap();
+    settle(&mut h);
+    let line = of_line(&h).expect("the line's sketch").sketch.curves[0].id.clone();
+    assert!(open(&h).is_some());
+    h.app.run("sketch.dimension", json!({"entities": [line], "value": "60 mm"})).unwrap();
+    h.app.finish_sketch();
+    settle(&mut h);
+    let (now, letter_now, place_now) = section_kept(&h, section);
+    let points = now.points();
+    assert!(open(&h).is_none() && (points[0].dist(points[1]) - 60.0).abs() < 1e-6, "{now:?}");
+    assert_eq!((letter_now, place_now, h.app.session.undo.len()), (letter, place, undo + 1), "one undo step");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((section_kept(&h, section).0, of_line(&h)), (before, None));
+    h.app.run("edit.redo", json!({})).unwrap();
+    settle(&mut h);
+
+    let rows = menu(&mut h);
+    assert!(rows.iter().any(|row| row == "Remove Line Sketch"), "{rows:?}");
+    crate::context_menu::pick(&mut h.app, "Remove Line Sketch").unwrap();
+    settle(&mut h);
+    assert_eq!((section_kept(&h, section).0, of_line(&h)), (now, None), "the line stays");
+}
+
+/// Lines that make no cutting line keep the sketch open when Finish is pressed, and the status line says why
+/// (#36887). Cancel leaves the section as it was.
+#[test]
+fn finish_on_lines_that_make_no_cutting_line_says_why() {
+    let (mut h, _, section) = plate_section(full_line());
+    let (before, ..) = section_kept(&h, section);
+    h.step(&json!({"click": on_screen(140.0, 182.0), "double": true})).unwrap();
+    settle(&mut h);
+    h.app.run("sketch.line", json!({"points": [[0, 0], [5, 0]]})).unwrap();
+    h.app.finish_sketch();
+    settle(&mut h);
+    assert!(h.app.session.active_sheet_sketch.is_some(), "still open");
+    let said = h.app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+    assert!(said.contains("join end to end"), "{said}");
+    h.app.cancel_sketch();
+    settle(&mut h);
+    assert!(h.app.session.active_sheet_sketch.is_none());
+    assert_eq!(section_kept(&h, section).0, before);
+}
+
 /// A step goes into a section's cutting line where its menu was opened, and comes out again (#36886): Add
 /// Step makes a jog out and back round that place, away from the arrows, with both ends where they were;
 /// Remove Step on it, offered only while there is one, gives the line back. One undo step each, and the

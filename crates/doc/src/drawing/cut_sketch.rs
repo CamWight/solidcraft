@@ -166,7 +166,7 @@ pub fn moved_onto(sketch: &Sketch, was: &CuttingLine, to: &CuttingLine) -> Optio
 
 /// `sketch`, which draws `was`, made to draw `to`, which has other points: a step put in or taken out, a full
 /// line made a half one. A line and a point that `to` still has stay, with all that holds them; every other
-/// line is made again. With it, how many of the user's dimensions and ties went with a line or a point
+/// line is made again, and a line that was held level or upright still is. With it, how many of the user's dimensions and ties went with a line or a point
 /// that is gone.
 pub fn rebuilt(sketch: &Sketch, was: &CuttingLine, to: &CuttingLine) -> Result<(Sketch, usize)> {
     let run = Run::of(sketch, was)?;
@@ -208,6 +208,11 @@ pub fn rebuilt(sketch: &Sketch, was: &CuttingLine, to: &CuttingLine) -> Result<(
     square(&mut made, to.kind(), &lines, |line| line >= first_new)?;
     let gone: Vec<usize> = run.lines.iter().map(|(line, _)| *line).filter(|line| !kept.contains(line)).collect();
     made.remove_curves(&gone);
+    let level =
+        |sketch: &Sketch| sketch.constraints.iter().any(|c| matches!(c.kind, ConstraintKind::Horizontal { .. } | ConstraintKind::Vertical { .. }));
+    if level(sketch) && !level(&made) {
+        keep_way(&mut made, to)?;
+    }
     let gone = before.saturating_sub(held(&made));
     Ok((made, gone))
 }

@@ -2872,6 +2872,50 @@ fn view_edge_design() -> (crate::Document, crate::Model, u64, u64) {
     (doc, model, id, view)
 }
 
+/// The sketch of a section's cutting line is on the view the section cuts, one for each section, and goes with
+/// the section (#36887). It is no object of the sheet's. A drawing without one is saved as before.
+#[test]
+fn a_cutting_lines_sketch_belongs_to_its_section() {
+    use cutting_line::{ArrowSide, CuttingLine, SectionKind};
+    let (doc, _, id, view) = view_edge_design();
+    let mut d = (**doc.drawing(id).unwrap()).clone();
+    assert!(!d.to_json().unwrap().contains("\"cuts\""), "a sketch that isn't a line's says nothing of it");
+    let line = CuttingLine::new(SectionKind::Full, vec![Vec2::new(40.0, -10.0), Vec2::new(40.0, 40.0)], ArrowSide::Right).unwrap();
+    let section = 9_000_001;
+    let cut = View {
+        id: section,
+        kind: ViewKind::Section { parent: view, line: line.clone() },
+        place: ViewPlace::At([320.0, 150.0]),
+        ..d.view(view).unwrap().clone()
+    };
+    d.add_views([Arc::new(View { settings: ViewOverrides::default(), ..cut })]);
+    d.give_letter(section).unwrap();
+    d.validate().unwrap();
+    let sketch = cut_sketch::of_line(&line).unwrap();
+    let record = SheetSketch { id: 9_000_002, owner: Owner::View(view), name: "Section line A".into(), sketch, format: false, cuts: Some(section) };
+    d.sketches.push(Arc::new(record.clone()));
+    d.validate().unwrap();
+    assert_eq!(d.cut_sketch(section).unwrap().id, record.id);
+    assert!(!d.has_object(record.id));
+    let saved = d.to_json().unwrap();
+    assert_eq!(Drawing::from_json(&saved).unwrap(), d, "saved and read again");
+
+    let wrong = [
+        ("on the section itself", SheetSketch { owner: Owner::View(section), ..record.clone() }),
+        ("of a view that is no section", SheetSketch { cuts: Some(view), ..record.clone() }),
+        ("of a view that isn't there", SheetSketch { cuts: Some(9_000_009), ..record.clone() }),
+        ("in the sheet's format", SheetSketch { format: true, ..record.clone() }),
+    ];
+    for (what, one) in wrong {
+        let mut bad = d.clone();
+        *bad.sketches.last_mut().unwrap() = Arc::new(one);
+        assert!(bad.validate().is_err(), "{what}");
+    }
+    let mut two = d.clone();
+    two.sketches.push(Arc::new(SheetSketch { id: 9_000_003, ..record }));
+    assert!(two.validate().is_err(), "two sketches of one line");
+}
+
 /// The view sketch of `drawing` in `doc`, with a link added to the edge through `at` (the design's
 /// frame) placed through `path`, at a placeholder line: the record and the link's id.
 fn with_view_edge(doc: &crate::Document, model: &crate::Model, drawing: u64, at: Vec3, path: &[u64]) -> (Drawing, String) {
