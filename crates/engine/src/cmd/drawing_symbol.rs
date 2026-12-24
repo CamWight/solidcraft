@@ -254,7 +254,7 @@ fn placed_attach(s: &mut Session, p: &Value) -> Result<Value> {
     let view = placed.anchor.view().filter(|_| placed.anchor.on_model()).ok_or_else(|| {
         bad(PLACED_ATTACH, format!("placed symbol {} is on nothing of a view's model: place it on an edge or a corner instead", ids::encode(id)))
     })?;
-    placed.anchor = anchor(s, &record, request.to.on(ViewIdParam(view)), AtEdge::Middle, PLACED_ATTACH)?;
+    placed.anchor = anchor(s, &record, request.to.on(ViewIdParam(ids::encode(view))), AtEdge::Middle, PLACED_ATTACH)?;
     check_on_view(s, &record, &placed.anchor, placed.anchor.references(), PLACED_ATTACH)?;
     let reply = placed_answer(&placed)?;
     s.edit_drawing(PLACED_ATTACH, |d| {

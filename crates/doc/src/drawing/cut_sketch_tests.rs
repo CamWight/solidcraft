@@ -1,4 +1,5 @@
 use super::*;
+use crate::drawing::cutting_line::ArrowSide;
 
 use solidcraft_sketch::{LinkGeom, LinkKind, LinkSource};
 

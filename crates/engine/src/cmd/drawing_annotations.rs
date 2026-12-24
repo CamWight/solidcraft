@@ -29,7 +29,7 @@ pub static COMMANDS: &[CommandSpec] =
         .contract(&REPAIR_CONTRACT)
         .output(output_schema_for::<RepairResult>)
         .params(
-            "views: ids of views of the open drawing; dry_run?: true to answer what would become of each, changing nothing → {items: \
+            "views: views of the open drawing, by id or name; dry_run?: true to answer what would become of each, changing nothing → {items: \
              [{object, view, kind, outcome: back, needs_you or cant, lost, found, reason?, why?}], back, needs_you, cant, not_read?: [{view, why}], \
              dry_run}. Looks for each lost dimension, centre annotation, frame, datum feature, note, balloon and placed symbol of those views where it was \
              last seen, and puts it onto the thing of the same kind that stands there. Only when exactly one does: with two there, or none, or \
@@ -56,14 +56,11 @@ impl Known for LastPlaces<'_> {
 fn repair(s: &mut Session, p: &Value) -> Result<Value> {
     let request: RepairParams = crate::schema::read(REPAIR, p)?;
     let dry_run = request.dry_run == Some(true);
-    let views: BTreeSet<u64> = request.views.iter().map(|view| view.0).collect();
+    let views: BTreeSet<u64> = request.views.iter().map(|view| view.resolve(s, REPAIR)).collect::<Result<_>>()?;
     if views.is_empty() {
         return Err(bad(REPAIR, "`views` names at least one view"));
     }
     let before = s.drawing(REPAIR)?.clone();
-    if let Some(unknown) = views.iter().find(|view| before.view(**view).is_none()) {
-        return Err(bad(REPAIR, format!("the drawing open has no view {}", ids::encode(*unknown))));
-    }
     if !s.has_finished_model() {
         return Err(bad(REPAIR, "the design isn't built to its end: move the timeline's marker to the end first"));
     }

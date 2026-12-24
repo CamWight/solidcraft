@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use solidcraft_geom::prelude::*;
 use solidcraft_sketch::{ConstraintKind, CurveKind, Sketch};
 
-use super::cutting_line::{ArrowSide, CuttingLine, MIN_LENGTH, SectionKind};
+use super::cutting_line::{CuttingLine, MIN_LENGTH, SectionKind};
 use crate::{DocError, Result};
 
 /// How far apart the ends of two lines may be and still meet, and how far a corner may be from square, in
