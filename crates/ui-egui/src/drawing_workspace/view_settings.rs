@@ -243,7 +243,7 @@ impl Pictorial {
             PictorialKind::Scales => {
                 let mut scales = [0.0; 3];
                 for (scale, typed) in scales.iter_mut().zip(&self.scales) {
-                    *scale = typed.trim().parse::<f64>().ok()?;
+                    *scale = ui_kit::parse_number(typed)?;
                 }
                 Axonometry::Scales(scales)
             }
@@ -1050,6 +1050,8 @@ mod tests {
         let scales = |x: &str, y: &str, depth: &str| Pictorial { kind: PictorialKind::Scales, scales: [x, y, depth].map(str::to_owned) };
         assert_eq!(scales("1", "1", "5").value(), None, "the depth is more than the other two allow");
         assert_eq!(scales("1", "", "1").value(), None);
+        assert_eq!(scales("1", "0,9", "0,6").value(), Some(Axonometry::Scales([1.0, 0.9, 0.6])), "a decimal comma reads as a point");
+        assert_eq!(parse_angle_deg("22,5°"), Some(22.5));
         let typed = texts(&["1", "0", ".", "-", "e", "9", "inf", "NaN", " "], 11, 3000);
         for three in typed.chunks_exact(3) {
             if let Some(Axonometry::Scales(read)) = scales(&three[0], &three[1], &three[2]).value() {
