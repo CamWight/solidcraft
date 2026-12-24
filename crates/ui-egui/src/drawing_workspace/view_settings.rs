@@ -821,7 +821,7 @@ impl Settings {
                 overlays.remove(index);
             }
             let room = overlays.len() < MAX_OVERLAYS;
-            if ui_kit::button(ui, tr!("ui.drawing_view_settings.overlay_add"), Button::Enabled(room)).clicked() && room {
+            if ui_kit::button(ui, tr!("ui.drawing_view_settings.overlay_add"), ui_kit::Button::Enabled(room)).clicked() && room {
                 overlays.push(match doc.assembly.studies.first() {
                     Some(study) if self.facts.joints.is_empty() => Position::Study { id: study.id, step: "0".into() },
                     _ => Position::Joints(BTreeMap::new()),

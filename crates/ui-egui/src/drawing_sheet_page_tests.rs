@@ -3724,7 +3724,11 @@ fn center_line_card_says_what_to_pick_and_wraps_it_in_german() {
     h.app.preferences.language = "de".into();
     h.app.preferences.ui_scale = 1.5;
     h.frames(6);
-    let hint = result(&h.app).unwrap();
+    // The card reads it while a frame draws in the app's language; here no frame is running.
+    let hint = {
+        let _german = solidcraft_ui_text::scope("de");
+        result(&h.app).unwrap()
+    };
     assert!(hint.starts_with("Wählen Sie Bohrungen zum Verbinden"), "{hint}");
     let tokens = solidcraft_theme::Tokens::get();
     let one_line = |text: &str, size: f32| {
@@ -11346,7 +11350,7 @@ fn a_tables_menu_moves_it_to_another_sheet() {
     use solidcraft_engine::doc::ids::{decode, encode};
     for kind in ["parts_list", "revision"] {
         let (mut h, _, pane) = plate_and_detail_sheets();
-        let set = json!({"place": {"at": [230.0, 120.0]}});
+        let set = json!({"place": {"at": [220.0, 120.0]}});
         let added = h.app.run("drawing.table.add", json!({"sheet": "Sheet 1", "kind": kind, "set": set})).unwrap();
         let table = decode(added["table"].as_str().unwrap()).unwrap();
         h.app.run("drawing.revision.add", json!({"set": {"description": "First"}})).unwrap();
@@ -11524,11 +11528,9 @@ fn edit_view_apply_keeps_a_body_left_out_on_its_own_when_it_is_its_components_on
     // Unticking the door and applying leaves the door out and keeps the knob out on its own.
     crate::drawing_workspace::edit_object(&mut h.app, "view", view);
     h.frames(4);
-    let tick = h.widget("Door").expect("the door has a row");
-    h.step(&json!({"click": tick})).unwrap();
+    h.step(&json!({"widget": "Door"})).unwrap();
     h.frames(2);
-    let apply = h.widget("Apply").unwrap();
-    h.step(&json!({"click": apply})).unwrap();
+    h.step(&json!({"widget": "Apply"})).unwrap();
     settle(&mut h);
 
     let inspected = h.app.session.execute("drawing.view.inspect", &json!({"view": solidcraft_engine::doc::ids::encode(view)})).unwrap();
@@ -11568,12 +11570,10 @@ fn edit_view_lists_the_bodies_and_a_tick_chooses_what_it_draws() {
     assert!(h.widget("Untick a body or a component to leave it out of this view.").is_some(), "the list shows");
     assert!(h.widget("Carcass").is_some(), "with every body of the source, the drawn ones too");
     assert!(h.widget("ⓘ From the parent view").is_some(), "and says the list is the parent's");
-    let tick = h.widget("Door").expect("the door has a row");
-    h.step(&json!({"click": tick})).unwrap();
+    h.step(&json!({"widget": "Door"})).unwrap();
     h.frames(2);
     let undo = h.app.session.undo.len();
-    let apply = h.widget("Apply").unwrap();
-    h.step(&json!({"click": apply})).unwrap();
+    h.step(&json!({"widget": "Apply"})).unwrap();
     settle(&mut h);
     assert_eq!(hidden_bodies(&h, top), Some(Vec::new()), "the projected view's own list hides none");
     assert_eq!(hidden_bodies(&h, view), Some(vec![door]), "its parent still leaves the door out");
@@ -11583,20 +11583,16 @@ fn edit_view_lists_the_bodies_and_a_tick_chooses_what_it_draws() {
     // Unticking the carcass in the base view leaves it out on its own, the door already being out.
     crate::drawing_workspace::edit_object(&mut h.app, "view", view);
     h.frames(4);
-    let tick = h.widget("Carcass").expect("the carcass has a row");
-    h.step(&json!({"click": tick})).unwrap();
+    h.step(&json!({"widget": "Carcass"})).unwrap();
     h.frames(2);
     assert!(h.widget("Tick at least one body.").is_some(), "with nothing ticked the panel says why");
     let undo = h.app.session.undo.len();
-    let apply = h.widget("Apply").unwrap();
-    h.step(&json!({"click": apply})).unwrap();
+    h.step(&json!({"widget": "Apply"})).unwrap();
     h.frames(2);
     assert_eq!(h.app.session.undo.len(), undo, "and Apply is off");
-    let tick = h.widget("Door").unwrap();
-    h.step(&json!({"click": tick})).unwrap();
+    h.step(&json!({"widget": "Door"})).unwrap();
     h.frames(2);
-    let apply = h.widget("Apply").unwrap();
-    h.step(&json!({"click": apply})).unwrap();
+    h.step(&json!({"widget": "Apply"})).unwrap();
     settle(&mut h);
     let carcass = solidcraft_engine::doc::drawing_view::HiddenBody { path: Vec::new(), body: "Carcass".into() };
     assert_eq!(hidden_bodies(&h, view), Some(vec![carcass]), "the carcass is left out, the door drawn again");
@@ -11613,8 +11609,7 @@ fn edit_view_lists_the_bodies_and_a_tick_chooses_what_it_draws() {
         h.frames(3);
     };
     let apply = |h: &mut Harness| {
-        let at = h.widget("Apply").unwrap();
-        h.step(&json!({"click": at})).unwrap();
+        h.step(&json!({"widget": "Apply"})).unwrap();
         settle(h);
     };
     assert_eq!(shows(&h), solidcraft_engine::doc::drawing_view::Shows::All);

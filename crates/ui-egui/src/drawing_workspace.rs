@@ -2875,13 +2875,33 @@ mod tests {
         assert_eq!(marks(&h), None, "undone in one step");
         h.app.run("edit.redo", json!({})).unwrap();
         h.frames(2);
-        edit(&mut h.app, view, egui::pos2(400.0, 300.0));
-        h.frames(4);
-        h.step(&json!({"widget": "Follow parent view or drawing"})).unwrap();
-        h.frames(2);
-        h.step(&json!({"widget": "OK"})).unwrap();
-        h.frames(2);
-        assert_eq!(marks(&h).map(|rule| rule.kinds), Some(None), "it follows the drawing's again, marks still on");
+        // In a window that shows the whole panel, and in one where it scrolls.
+        for height in [1600, 1000] {
+            h.call("ui.resize", json!({"width": 1600, "height": height}));
+            h.frames(4);
+            edit(&mut h.app, view, egui::pos2(400.0, 300.0));
+            h.frames(4);
+            let shown = |h: &Harness| {
+                let at = h.widget("Follow parent view or drawing");
+                let over = at.and_then(|[x, y]| h.ctx.layer_id_at(egui::pos2(x as f32, y as f32)));
+                format!(
+                    "{height} px high: button {at:?} under {over:?}, panel {:?}, {:?}",
+                    crate::scenario::rect_of("drawing:panel:body"),
+                    h.app.status
+                )
+            };
+            let before = shown(&h);
+            h.step(&json!({"widget": "Follow parent view or drawing"})).unwrap();
+            h.frames(2);
+            assert!(h.widget("Follow parent view or drawing").is_none(), "the button was pressed: before {before}, now {}", shown(&h));
+            h.step(&json!({"widget": "OK"})).unwrap();
+            h.frames(2);
+            assert_eq!(h.app.drawing_workspace.options, None, "OK closed the panel: {}", shown(&h));
+            assert_eq!(marks(&h).map(|rule| rule.kinds), Some(None), "it follows the drawing's again, marks still on: {}", shown(&h));
+            h.app.run("edit.undo", json!({})).unwrap();
+            h.frames(2);
+            assert!(marks(&h).unwrap().kinds.is_some(), "one undo brings its own kinds back");
+        }
     }
 
     /// Edit View's Hole patterns row gives the view kinds of its own with hole grids' lines on, the
@@ -3734,7 +3754,6 @@ mod tests {
             ("DRAWING ANNOTATE", "drawing.centre_line", Tool::CentreLine),
             ("DRAWING ANNOTATE", "drawing.note", Tool::Note(None)),
             ("DRAWING ANNOTATE", "drawing.hole_callout.planned", Tool::Callout(solidcraft_engine::doc::drawing::callout::CalloutKind::Hole, None)),
-            ("DRAWING ANNOTATE", "drawing.note.chamfer", Tool::Callout(solidcraft_engine::doc::drawing::callout::CalloutKind::Chamfer, None)),
             ("DRAWING ANNOTATE", "drawing.gdt", Tool::Gdt(None)),
             ("DRAWING ANNOTATE", "drawing.datum", Tool::Datum(None)),
             ("DRAWING PARTS", "drawing.parts_list", Tool::PartsList(None)),
@@ -3752,6 +3771,15 @@ mod tests {
             let spec = solidcraft_engine::find_command(id).unwrap();
             assert!(!crate::toolbar::coming_soon(&h.app, spec), "{id} is drawn as a working tool, not faded");
         }
+        // Chamfer Note is in its panel's list, not on a button of its own.
+        close_panel(&mut h.app);
+        h.app.ui.tab = "DRAWING ANNOTATE".into();
+        h.frames(4);
+        h.step(&serde_json::json!({"click":{"handle":"panel:DRAWING ANNOTATE:NOTES"}})).unwrap();
+        h.step(&serde_json::json!({"click":{"handle":"toolbar:drawing.note.chamfer"}})).unwrap();
+        h.frames(4);
+        let chamfer = Tool::Callout(solidcraft_engine::doc::drawing::callout::CalloutKind::Chamfer, None);
+        assert_eq!(h.app.drawing_workspace.options, Some(chamfer), "the Notes list opens the chamfer note tool");
         let auxiliary = solidcraft_engine::find_command("drawing.view.auxiliary.planned").unwrap();
         assert!(crate::toolbar::coming_soon(&h.app, auxiliary), "Auxiliary View opens nothing yet: faded, coming soon");
         assert_eq!(h.app.tr_by_id("ui.drawing_ribbon.planned"), "Coming soon");
@@ -4980,7 +5008,10 @@ mod tests {
         drawing_with_a_view(&mut h).unwrap();
         h.app.run("drawing.sheet.add", json!({"line_group": null})).unwrap();
         let (first, view) = (the_drawing(&h).sheets[0].id, the_drawing(&h).views[0].id);
-        select_sheet(&mut h.app, first);
+        // Adding a sheet opens it as the focused view (#20937): the first sheet is focused again.
+        let drawing = h.app.session.open_drawing.unwrap();
+        crate::sheet_views::open_in(&mut h.app, drawing, first, false).unwrap();
+        h.frames(4);
         h.app.drawing_workspace.settings_open = true;
         h.frames(4);
         let groups = |h: &Harness| the_drawing(h).sheets.iter().map(|sheet| sheet.line_group).collect::<Vec<_>>();
