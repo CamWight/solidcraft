@@ -201,7 +201,7 @@ pub fn navigation_separator_source(ui: &mut Ui, id: &str, label: &str, dragging:
 /// A draggable tile with an add button: `icon` before its label (none: a rule), as the Navigation bar's
 /// slots have it.
 pub fn navigation_tile(ui: &mut Ui, id: &str, label: &str, icon: &str, dragging: bool) -> (Response, Response) {
-    tile(ui, id, label, "", dragging, &|painter, rect, ink| {
+    tile(ui, id, label, "", dragging, TileRoom::slot(), &|painter, rect, ink| {
         if icon.is_empty() {
             painter.vline(rect.center().x, rect.y_range(), egui::Stroke::new(NAV_BORDER, ink));
         } else {
@@ -213,20 +213,37 @@ pub fn navigation_tile(ui: &mut Ui, id: &str, label: &str, icon: &str, dragging:
 /// [`navigation_tile`] with the dotted drag mark of a panel's header in place of an icon, and `note` after its
 /// label in dim words: something that is dragged to its place, and where it comes from.
 pub fn grip_tile(ui: &mut Ui, id: &str, label: &str, note: &str, dragging: bool) -> (Response, Response) {
-    tile(ui, id, label, note, dragging, &|painter, rect, ink| super::history::paint_grip(painter, rect.center(), ink))
+    let snug = TileRoom { inset: 6.0, icon: 12.0, gap: 5.0, add: 20.0, end: 2.0 };
+    tile(ui, id, label, note, dragging, snug, &|painter, rect, ink| super::history::paint_grip(painter, rect.center(), ink))
 }
 
-fn tile(ui: &mut Ui, id: &str, label: &str, note: &str, dragging: bool, mark: super::SearchIcon<'_>) -> (Response, Response) {
+/// The room a tile leaves round what it shows: before its mark, the mark, between its parts, its add button and
+/// after that.
+#[derive(Clone, Copy)]
+struct TileRoom {
+    inset: f32,
+    icon: f32,
+    gap: f32,
+    add: f32,
+    end: f32,
+}
+
+impl TileRoom {
+    /// A navigation bar's slot, by the design's sizes.
+    fn slot() -> Self {
+        Self { inset: NAV_TILE_INSET, icon: NAV_TILE_ICON, gap: NAV_TILE_GAP, add: NAV_TILE_ADD, end: Tokens::get().space_4 }
+    }
+}
+
+fn tile(ui: &mut Ui, id: &str, label: &str, note: &str, dragging: bool, room: TileRoom, mark: super::SearchIcon<'_>) -> (Response, Response) {
     let t = Tokens::get();
     let text = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(NAV_TEXT), t.form_ink);
     let note = (!note.is_empty()).then(|| ui.painter().layout_no_wrap(note.to_owned(), FontId::proportional(t.font_small), t.form_dim));
-    let words = text.size().x + note.as_ref().map_or(0.0, |note| NAV_TILE_GAP + note.size().x);
-    let width = (2.0 * NAV_BORDER + NAV_TILE_INSET + NAV_TILE_ICON + NAV_TILE_GAP + words + NAV_TILE_GAP + NAV_TILE_ADD + t.space_4)
-        .min(ui.max_rect().width().max(0.0));
+    let words = text.size().x + note.as_ref().map_or(0.0, |note| room.gap + note.size().x);
+    let width = (2.0 * NAV_BORDER + room.inset + room.icon + room.gap + words + room.gap + room.add + room.end).min(ui.max_rect().width().max(0.0));
     let (rect, _) = ui.allocate_exact_size(vec2(width, NAV_TILE_HEIGHT), Sense::hover());
     let response = ui.interact(rect, ui.scope_id().with((id, "tile")), Sense::click_and_drag());
-    let add_rect =
-        Rect::from_center_size(pos2(rect.right() - NAV_BORDER - t.space_4 - NAV_TILE_ADD / 2.0, rect.center().y), vec2(NAV_TILE_ADD, NAV_TILE_ADD));
+    let add_rect = Rect::from_center_size(pos2(rect.right() - NAV_BORDER - room.end - room.add / 2.0, rect.center().y), vec2(room.add, room.add));
     let add = ui.interact(add_rect, ui.scope_id().with((id, "add")), Sense::click());
     let mut painter = ui.painter().clone();
     if dragging {
@@ -239,15 +256,13 @@ fn tile(ui: &mut Ui, id: &str, label: &str, note: &str, dragging: bool, mark: su
         egui::Stroke::new(NAV_BORDER, t.control_border),
         egui::StrokeKind::Inside,
     );
-    let icon_rect = Rect::from_center_size(
-        pos2(rect.left() + NAV_BORDER + NAV_TILE_INSET + NAV_TILE_ICON / 2.0, rect.center().y),
-        vec2(NAV_TILE_ICON, NAV_TILE_ICON),
-    );
+    let icon_rect =
+        Rect::from_center_size(pos2(rect.left() + NAV_BORDER + room.inset + room.icon / 2.0, rect.center().y), vec2(room.icon, room.icon));
     mark(&painter, icon_rect, t.form_dim);
     let shown = painter
-        .with_clip_rect(rect.intersect(ui.clip_rect()).intersect(Rect::from_min_max(rect.min, pos2(add_rect.left() - NAV_TILE_GAP, rect.bottom()))));
-    let left = icon_rect.right() + NAV_TILE_GAP;
-    let after = left + text.size().x + NAV_TILE_GAP;
+        .with_clip_rect(rect.intersect(ui.clip_rect()).intersect(Rect::from_min_max(rect.min, pos2(add_rect.left() - room.gap, rect.bottom()))));
+    let left = icon_rect.right() + room.gap;
+    let after = left + text.size().x + room.gap;
     shown.galley(pos2(left, rect.center().y - text.size().y / 2.0), text, t.form_ink);
     if let Some(note) = note {
         shown.galley(pos2(after, rect.center().y - note.size().y / 2.0), note, t.form_dim);

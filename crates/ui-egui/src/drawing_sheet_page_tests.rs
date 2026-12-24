@@ -2672,6 +2672,15 @@ fn the_title_block_window_keeps_its_width_and_its_rows_in_every_language() {
                         assert!(!pair[0].shrink(0.5).intersects(pair[1]), "{tag}: {row:?} run into each other: {places:?}");
                     }
                 }
+                // The ready-made cells stand on one row in English, as approved.
+                if catalog.id == "en" {
+                    let tiles = crate::scenario::rects("drawing:title_layout:tile:");
+                    let own = rect("drawing:title_layout:new_cell");
+                    assert!(
+                        tiles.len() >= 4 && tiles.iter().all(|(_, tile)| (tile.center().y - own.center().y).abs() < 2.0),
+                        "{tag}: {tiles:?}, {own:?}"
+                    );
+                }
             } else {
                 for name in text {
                     across(name);

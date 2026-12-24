@@ -4248,6 +4248,8 @@ pub struct BlockPicture {
     pub cells: Vec<(String, Aabb2)>,
     /// The logos in the scene, in the block's order.
     pub logos: Vec<BlockLogo>,
+    /// Which of the scene's text runs, counted from the first, are the cells' labels.
+    pub labels: Vec<usize>,
     /// What each cell's text says of itself once printed, by the cell's name: what doesn't fit, or why it is
     /// left off.
     pub notes: Vec<(String, title_block_text::Note)>,
@@ -4294,11 +4296,12 @@ pub fn title_block_picture(s: &Session, d: &Drawing, sheet: u64, cells: &[CellTe
     let group = block_group(&placed, record.id, d.projection, projection_symbol_line_group(record, d.line_group), &logos, &set);
     let mut scene = Scene::new(record.sheet.size_mm().map_err(|e| bad(CMD, e.to_string()))?, vec![group]);
     scene.add_fonts(set.fonts);
+    let labels = set.labels;
     scene.validate().map_err(|e| bad(CMD, e.to_string()))?;
     let is_text = |cell: &solidcraft_geom::title_block::Cell| matches!(cell.kind, solidcraft_geom::title_block::CellKind::Text(_));
     let cells = block.cells.iter().zip(&placed.cells).filter(|(cell, _)| is_text(cell)).map(|(cell, placed)| (cell.name.clone(), placed.rect));
     let logos = images::logos(s, d, sheet, &logos, record.dpi);
-    Ok(Some(BlockPicture { scene, outline: placed.outline, cells: cells.collect(), logos, notes, pending }))
+    Ok(Some(BlockPicture { scene, outline: placed.outline, cells: cells.collect(), logos, labels, notes, pending }))
 }
 
 /// Sheet `record`'s title block text, its cells as `cells` gives them, set on paper in `lettering`'s

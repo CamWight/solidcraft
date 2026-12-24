@@ -1312,7 +1312,11 @@ impl Layout {
                 ui.horizontal_wrapped(|ui| {
                     for cell in list {
                         let dragging = matches!(&self.drag, Some(Drag { what: What::New(dragged), .. }) if dragged.name == cell.name);
-                        let (tile, add) = ui_kit::grip_tile(ui, &cell.name, &self.called(&cell), filled_from(&cell), dragging);
+                        let (tile, add) = ui_kit::grip_tile(ui, &cell.name, &self.called(&cell), "", dragging);
+                        let from = filled_from(&cell);
+                        if !from.is_empty() {
+                            ui_kit::Container::tooltip(&tile, from);
+                        }
                         crate::scenario::publish_target(&format!("drawing:title_layout:add:{}", cell.name), add.rect);
                         crate::scenario::publish_target(&format!("drawing:title_layout:tile:{}", cell.name), tile.rect);
                         if add.clicked() || tile.clicked() {

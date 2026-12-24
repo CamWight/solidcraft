@@ -51,6 +51,8 @@ pub(crate) use layout::KeptLocks;
 
 /// How a linked value's name shows in the picture.
 const LINKED: Rgb = Rgb([0x0b, 0x7a, 0x3b]);
+/// How a cell's label shows in the picture: lighter than its value, and still easy to read on white.
+const LABEL: Rgb = Rgb([0x5a, 0x5f, 0x6b]);
 /// The most the picture is high, in screen points.
 const PICTURE_HEIGHT: f32 = 220.0;
 /// The window's width, in form cards: the text tools on one row with the longest word a language has.
@@ -657,10 +659,16 @@ impl Draft {
         };
         self.asked = Some(of);
         match drawn {
-            Ok(Some(drawn)) => {
+            Ok(Some(mut drawn)) => {
                 if drawn.pending {
                     self.asked = None;
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                // The labels a little lighter than the values, in this picture alone: the sheet prints both in black.
+                let runs = drawn.scene.groups.iter_mut().flat_map(|group| &mut group.items);
+                let runs = runs.filter_map(|item| if let Item::Text(run) = item { Some(run) } else { None });
+                for (_, run) in runs.enumerate().filter(|(at, _)| drawn.labels.contains(at)) {
+                    run.ink = Some(LABEL);
                 }
                 let marks = Marks::of(&drawn.scene, 0, super::note::PREVIEW_TOLERANCE_MM).in_own_colours();
                 self.pixels.show(drawn.logos);

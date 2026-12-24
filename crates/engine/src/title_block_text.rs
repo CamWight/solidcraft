@@ -72,6 +72,8 @@ pub enum Note {
 #[derive(Debug, Default)]
 pub struct Laid {
     texts: Vec<(CellLines, Vec2)>,
+    /// Which of them are the cells' labels.
+    labels: Vec<usize>,
     /// The date formats under its dates ([`date_hint`]), kept apart from the text they only explain.
     hints: Vec<(PaperLines, Vec2)>,
     pub notes: Vec<(String, Note)>,
@@ -84,6 +86,8 @@ pub struct Laid {
 #[derive(Clone, Debug, Default)]
 pub struct Set {
     pub runs: Vec<TextRun>,
+    /// Which of the runs are the cells' labels, for a picture that tells them from the values.
+    pub labels: Vec<usize>,
     /// What the block's styled cells draw beside their runs: underlines and strikethroughs.
     pub strokes: Vec<RichStroke>,
     /// The frame's text, set apart from the block's ([`lay_frame`]): it belongs to the border, which
@@ -583,9 +587,15 @@ pub(crate) fn lay_printed(
             let above = label.unwrap_or(value_box.max.y + PADDING_MM);
             clear_of_edges(set, text, [value_box.min.y - PADDING_MM, above], right_to_left, fonts);
         }
-        for text in [label, value].into_iter().flatten() {
+        for (is_label, text) in [(true, label), (false, value)] {
+            let Some(text) = text else { continue };
             match Outcome::from(text) {
-                Outcome::Set(text) => out.texts.push(text),
+                Outcome::Set(text) => {
+                    if is_label {
+                        out.labels.push(out.texts.len());
+                    }
+                    out.texts.push(text);
+                }
                 Outcome::Pending => out.pending = true,
                 Outcome::Refused(why) => notes.push(Note::Refused(why)),
             }
@@ -1267,9 +1277,13 @@ impl Laid {
     /// so what was measured is set.
     pub fn set(&self) -> Set {
         let mut out = Set { too_long: self.too_long(), ..Set::default() };
-        for (lines, at) in &self.texts {
+        for (index, (lines, at)) in self.texts.iter().enumerate() {
             if let Some(set) = lines.set(*at) {
+                let first = out.runs.len();
                 out.runs.extend(set.runs);
+                if self.labels.contains(&index) {
+                    out.labels.extend(first..out.runs.len());
+                }
                 out.fonts.extend(set.fonts);
                 out.strokes.extend(set.strokes);
             }
