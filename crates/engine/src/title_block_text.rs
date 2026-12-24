@@ -718,6 +718,10 @@ const HINT_INK: Rgb = Rgb([0x73, 0x73, 0x73]);
 const HINT_GAP_MM: f64 = 0.7;
 const HINT_LEAST_GAP_MM: f64 = 0.5;
 
+/// How far a hint stands into the padding under its cell's text, in millimetres: in the built-in block that leaves as
+/// much between the label and the date as between the date and the hint, and between the hint and the line.
+const HINT_DROP_MM: f64 = 0.3;
+
 /// The cell `text` with the size and side its value has where styled content gives it its own, and where a line at
 /// that side starts in `value_box`: so what stands under a date goes with it. `at` is where the value starts.
 fn as_set(text: &TextCell, shown: Option<&CellText>, lines: &CellLines, value_box: Aabb2, at: Vec2) -> (TextCell, Vec2) {
@@ -742,7 +746,7 @@ fn as_set(text: &TextCell, shown: Option<&CellText>, lines: &CellLines, value_bo
 /// The drawing's date format as its pattern (`DD/MM/YYYY`), small under the date of a cell that shows a
 /// revision's (#22084), so whoever fills the cell in or reads it knows which format the drawing writes:
 /// its line with where it starts, and the baseline the date moves to, the two centred in `value_box`
-/// together. It prints and exports as the cell's other text.
+/// together, the hint [`HINT_DROP_MM`] further down. It prints and exports as the cell's other text.
 ///
 /// `at` is where the date's own line starts, and the hint starts at the same side. A cell too low or too
 /// narrow for both has no hint, and its date stays where it was. Nor is there one for
@@ -764,7 +768,7 @@ fn date_hint(
     let style = TextStyle { align: text_align(text.align.on_paper(right_to_left)), ..TextStyle::default() };
     let lines = fonts.lines(dates.pattern()?, HINT_CAP_MM, None, &style).ok().filter(|lines| widest(&lines.lines) <= room.x + EPS)?;
     let hint_y = value_box.center().y - (text.cap_mm + gap + HINT_CAP_MM) / 2.0;
-    Some(((lines, Vec2::new(at.x, hint_y)), hint_y + HINT_CAP_MM + gap))
+    Some(((lines, Vec2::new(at.x, hint_y - HINT_DROP_MM)), hint_y + HINT_CAP_MM + gap))
 }
 
 /// The least a value is shrunk to fit its box's width, as a part of its cap height.
