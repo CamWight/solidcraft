@@ -1750,6 +1750,33 @@ pub const ELEMENTS: &[Element] = &[
     element!("mixed_color_field", |ui, _| {
         mixed_color_field(ui, &mut [120, 150, 180], Some(&mut 0.5), Some("Mixed"));
     }),
+    element!("text_tools", |ui, state| {
+        let letter = |painter: &egui::Painter, rect: egui::Rect, ink: egui::Color32| {
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, "B", egui::FontId::proportional(12.5), ink);
+        };
+        let mut words = "Unless stated: ±0.2 mm".to_owned();
+        tool_box(
+            ui,
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    text_tool(ui, "Bold", &letter, true);
+                    text_tool(ui, "Not bold", &letter, false);
+                    text_color_tool(ui, &mut [120, 150, 180], false, false, "Text colour");
+                    let mut size = 2.5;
+                    ValueCombo::new("gallery_flat_combo", &[2.5, 3.5]).suffix(" mm").flat().mark(&letter).show(ui, &mut size);
+                    quiet_button(ui, "Logo…", None);
+                });
+            },
+            |ui| text_area(ui, "Text", egui::Id::unique("gallery_tool_box"), &mut words, 2, 200),
+        );
+        ui.horizontal(|ui| {
+            arrow_pair(ui, "gallery_arrows", [("Up", true), ("There is no row above", false)]);
+            quiet_button(ui, "Remove", Some("delete"));
+        });
+        picture_bed(ui, |ui| text(ui, "A picture stands here.", Text::Hint("gallery_picture_bed")));
+        width_kept(ui, "gallery_group", |ui| checkbox(ui, "A group", &mut state.checked));
+        text(ui, &format!("{:.0} wide", kept_width(ui, "gallery_group")), Text::Hint("gallery_group_width"));
+    }),
     element!("named_icon_button", |ui, _| {
         crate::actions::named_icon_button(ui, "Inspect", "inspect", Button::Normal);
         crate::actions::named_icon_button(ui, "Inspect", "inspect", Button::SmallSelected);

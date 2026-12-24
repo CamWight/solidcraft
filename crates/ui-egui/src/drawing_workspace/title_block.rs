@@ -1030,12 +1030,14 @@ fn warning_line(ui: &mut egui::Ui, text: &str, tone: ui_kit::StatusTone) {
 /// of it. What a click asked of its logo.
 fn text(ui: &mut egui::Ui, draft: &mut Draft, can_choose: bool) -> Option<logo::Ask> {
     let mut ask = None;
+    // Before the name's row, which can give the cell a text or its own back.
+    let over = draft.cells.get(draft.picked)?.overridden();
     let mut go = heading(ui, draft);
     let items: Vec<ui_kit::InfoItem> =
         draft.info.iter().map(|info| ui_kit::InfoItem { group: &info.group, token: &info.name, value: &info.value }).collect();
     let cell = draft.cells.get_mut(draft.picked)?;
     let id = text_id(ui, cell);
-    let (over, done) = (cell.overridden(), cell.styled.steps());
+    let done = cell.styled.steps();
     let floor = ui.clip_rect().bottom();
     let picked = std::cell::Cell::new(None);
     // Both halves act on the cell, one after the other.
