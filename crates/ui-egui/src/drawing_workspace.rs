@@ -4832,6 +4832,31 @@ mod tests {
         assert_eq!(h.app.session.undo.len(), steps + 2);
     }
 
+    /// Drawing Settings' Units row (#38701): the model's units or one of its own, one undo step each,
+    /// and a unit only the command offers shows as itself.
+    #[test]
+    fn drawing_settings_set_the_drawings_units() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::Units;
+
+        let mut h = drawing_open(json!({}));
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        assert_eq!(the_drawing(&h).units, Units::FollowModel);
+        assert!(h.widget("Model's units").is_some());
+        let steps = h.app.session.undo.len();
+        for (step, (key, units)) in [("in", Units::Fixed { unit: "in".into() }), ("follow_model", Units::FollowModel)].into_iter().enumerate() {
+            h.step(&json!({"click":{"handle":"dialog:Units"}})).unwrap();
+            h.frames(3);
+            h.step(&json!({"click":{"handle":format!("dialog:list:drawing_settings_units:{key}")}})).unwrap();
+            h.frames(3);
+            assert_eq!((the_drawing(&h).units.clone(), h.app.session.undo.len()), (units, steps + step + 1), "{key}");
+        }
+        h.app.run("drawing.set", json!({"units": "yd"})).unwrap();
+        h.frames(2);
+        assert!(h.widget("yd").is_some(), "a unit the list doesn't offer shows as itself");
+    }
+
     /// Drawing Settings open on a new drawing, with its folded part `title` opened.
     fn drawing_settings_part(title: &str) -> Harness {
         use serde_json::json;

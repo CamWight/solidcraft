@@ -7,8 +7,9 @@
 //! Its folding parts for centre marks and lines are [`super::centre_settings`].
 
 use serde_json::{Value, json};
-use solidcraft_engine::doc::drawing::{Drawing, Updates};
+use solidcraft_engine::doc::drawing::{Drawing, Units, Updates};
 use solidcraft_engine::geom::{cell::Projection, paper::line::LineGroup};
+use solidcraft_engine::schema::browser::DESIGN_UNITS;
 
 use crate::SolveApp;
 use crate::ui_kit;
@@ -194,6 +195,9 @@ fn rows(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing, font_filter: &
         help(ui, label, "ui.drawing_settings.deferred_help");
     }
 
+    if let Some(units) = units_row(ui, drawing) {
+        changes.push((COMMAND, "units", json!(units)));
+    }
     changes.extend(super::centre_settings::rows(app, ui, drawing));
 
     ui.separator();
@@ -237,6 +241,29 @@ fn pick(
         });
     });
     picked.filter(|index| Some(*index) != selected)
+}
+
+/// The units the drawing's dimensions are written in: the model's, or one of the units a design can
+/// have. The one picked, when it isn't the drawing's already, as `drawing.set` takes it.
+fn units_row(ui: &mut egui::Ui, drawing: &Drawing) -> Option<String> {
+    const FOLLOW: &str = "follow_model";
+    let label = tr!("ui.units");
+    let own = match &drawing.units {
+        Units::FollowModel => None,
+        Units::Fixed { unit } => Some(unit.as_str()),
+    };
+    // A unit only a command sets (yards, microns) is listed too while the drawing has it.
+    let other = own.filter(|unit| !DESIGN_UNITS.contains(unit));
+    let keys: Vec<&str> = std::iter::once(FOLLOW).chain(DESIGN_UNITS).chain(other).collect();
+    let name = |key: &str| if key == FOLLOW { tr!("ui.drawing_settings.units_follow").to_string() } else { key.to_string() };
+    let current = own.unwrap_or(FOLLOW);
+    let selected = keys.iter().position(|key| *key == current);
+    let options = || keys.iter().map(|key| (key.to_string(), name(key))).collect();
+    let picked = pick(ui, label, "drawing_settings_units", &name(current), options, selected);
+    if own.is_some() {
+        help(ui, label, "ui.drawing_settings.units_help");
+    }
+    picked.and_then(|index| keys.get(index)).map(|key| key.to_string())
 }
 
 /// The font row: the built-in font first, then the installed families (listed once in the

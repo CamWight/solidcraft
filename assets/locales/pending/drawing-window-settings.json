@@ -15,7 +15,9 @@
     "ui.drawing_settings.new_views": "New views start with center marks",
     "ui.drawing_settings.number_unread": "Type a number, such as 2.5.",
     "ui.drawing_settings.pitch_text": "Pitch circle text",
-    "ui.drawing_settings.pitch_text_help": "New pitch circle dimensions start with this text. Leave it empty for the standard text."
+    "ui.drawing_settings.pitch_text_help": "New pitch circle dimensions start with this text. Leave it empty for the standard text.",
+    "ui.drawing_settings.units_follow": "Model's units",
+    "ui.drawing_settings.units_help": "Dimensions are written in these units, whatever the model's are."
   },
   "ar": {
     "ui.drawing_centre_mark_tool.show_hidden": "إظهار علامات المركز المخفية",
@@ -33,7 +35,9 @@
     "ui.drawing_settings.new_views": "تبدأ المساقط الجديدة بعلامات المركز",
     "ui.drawing_settings.number_unread": "اكتب رقمًا، مثل 2.5.",
     "ui.drawing_settings.pitch_text": "نص دائرة الخطوة",
-    "ui.drawing_settings.pitch_text_help": "تبدأ أبعاد دائرة الخطوة الجديدة بهذا النص. اتركه فارغًا للنص القياسي."
+    "ui.drawing_settings.pitch_text_help": "تبدأ أبعاد دائرة الخطوة الجديدة بهذا النص. اتركه فارغًا للنص القياسي.",
+    "ui.drawing_settings.units_follow": "وحدات النموذج",
+    "ui.drawing_settings.units_help": "تُكتب الأبعاد بهذه الوحدات، أيًّا كانت وحدات النموذج."
   },
   "de": {
     "ui.drawing_centre_mark_tool.show_hidden": "Ausgeblendete Mittelpunktmarkierungen einblenden",
@@ -51,7 +55,9 @@
     "ui.drawing_settings.new_views": "Neue Ansichten beginnen mit Mittelpunktmarkierungen",
     "ui.drawing_settings.number_unread": "Geben Sie eine Zahl ein, zum Beispiel 2,5.",
     "ui.drawing_settings.pitch_text": "Text am Lochkreis",
-    "ui.drawing_settings.pitch_text_help": "Neue Lochkreismaße beginnen mit diesem Text. Leer lassen für den Standardtext."
+    "ui.drawing_settings.pitch_text_help": "Neue Lochkreismaße beginnen mit diesem Text. Leer lassen für den Standardtext.",
+    "ui.drawing_settings.units_follow": "Einheiten des Modells",
+    "ui.drawing_settings.units_help": "Maße werden in diesen Einheiten geschrieben, unabhängig von denen des Modells."
   },
   "en-GB": {
     "ui.drawing_centre_mark_tool.show_hidden": "Show Hidden Centre Marks",
@@ -76,7 +82,9 @@
     "ui.drawing_settings.new_views": "מבטים חדשים מתחילים עם סימוני מרכז",
     "ui.drawing_settings.number_unread": "הקלידו מספר, למשל 2.5.",
     "ui.drawing_settings.pitch_text": "טקסט מעגל קידוח",
-    "ui.drawing_settings.pitch_text_help": "מידות חדשות של מעגל קידוח מתחילות בטקסט הזה. השאירו ריק לטקסט הרגיל."
+    "ui.drawing_settings.pitch_text_help": "מידות חדשות של מעגל קידוח מתחילות בטקסט הזה. השאירו ריק לטקסט הרגיל.",
+    "ui.drawing_settings.units_follow": "יחידות המודל",
+    "ui.drawing_settings.units_help": "המידות נכתבות ביחידות אלה, בלי קשר ליחידות המודל."
   },
   "hi": {
     "ui.drawing_centre_mark_tool.show_hidden": "छिपे केंद्र चिह्न दिखाएँ",
@@ -94,7 +102,9 @@
     "ui.drawing_settings.new_views": "नए दृश्य केंद्र चिह्नों के साथ शुरू होते हैं",
     "ui.drawing_settings.number_unread": "कोई संख्या लिखें, जैसे 2.5।",
     "ui.drawing_settings.pitch_text": "पिच वृत्त का पाठ",
-    "ui.drawing_settings.pitch_text_help": "नए पिच वृत्त आयाम इसी पाठ से शुरू होते हैं। मानक पाठ के लिए खाली छोड़ें।"
+    "ui.drawing_settings.pitch_text_help": "नए पिच वृत्त आयाम इसी पाठ से शुरू होते हैं। मानक पाठ के लिए खाली छोड़ें।",
+    "ui.drawing_settings.units_follow": "मॉडल की इकाइयाँ",
+    "ui.drawing_settings.units_help": "मॉडल की इकाइयाँ कुछ भी हों, आयाम इन्हीं इकाइयों में लिखे जाते हैं।"
   },
   "ja": {
     "ui.drawing_centre_mark_tool.show_hidden": "非表示の中心マークを表示",
@@ -112,7 +122,9 @@
     "ui.drawing_settings.new_views": "新しいビューに中心マークを付ける",
     "ui.drawing_settings.number_unread": "2.5 のような数値を入力してください。",
     "ui.drawing_settings.pitch_text": "ピッチ円の文字",
-    "ui.drawing_settings.pitch_text_help": "新しいピッチ円の寸法はこの文字で始まります。空欄にすると標準の文字になります。"
+    "ui.drawing_settings.pitch_text_help": "新しいピッチ円の寸法はこの文字で始まります。空欄にすると標準の文字になります。",
+    "ui.drawing_settings.units_follow": "モデルの単位",
+    "ui.drawing_settings.units_help": "モデルの単位に関係なく、寸法はこの単位で表示されます。"
   },
   "ko": {
     "ui.drawing_centre_mark_tool.show_hidden": "숨긴 중심 마크 표시",
@@ -130,7 +142,9 @@
     "ui.drawing_settings.new_views": "새 뷰에 중심 마크 표시",
     "ui.drawing_settings.number_unread": "2.5와 같은 숫자를 입력하세요.",
     "ui.drawing_settings.pitch_text": "피치원 텍스트",
-    "ui.drawing_settings.pitch_text_help": "새 피치원 치수는 이 텍스트로 시작합니다. 비워 두면 표준 텍스트를 씁니다."
+    "ui.drawing_settings.pitch_text_help": "새 피치원 치수는 이 텍스트로 시작합니다. 비워 두면 표준 텍스트를 씁니다.",
+    "ui.drawing_settings.units_follow": "모델의 단위",
+    "ui.drawing_settings.units_help": "모델의 단위와 관계없이 치수를 이 단위로 표시합니다."
   },
   "vi": {
     "ui.drawing_centre_mark_tool.show_hidden": "Hiện các dấu tâm đã ẩn",
@@ -148,7 +162,9 @@
     "ui.drawing_settings.new_views": "Hình chiếu mới có sẵn dấu tâm",
     "ui.drawing_settings.number_unread": "Hãy nhập một số, ví dụ 2.5.",
     "ui.drawing_settings.pitch_text": "Chữ của vòng tròn bước",
-    "ui.drawing_settings.pitch_text_help": "Kích thước vòng tròn bước mới bắt đầu bằng chữ này. Để trống để dùng chữ chuẩn."
+    "ui.drawing_settings.pitch_text_help": "Kích thước vòng tròn bước mới bắt đầu bằng chữ này. Để trống để dùng chữ chuẩn.",
+    "ui.drawing_settings.units_follow": "Đơn vị của mô hình",
+    "ui.drawing_settings.units_help": "Kích thước được ghi theo đơn vị này, bất kể đơn vị của mô hình."
   },
   "zh": {
     "ui.drawing_centre_mark_tool.show_hidden": "显示隐藏的中心标记",
@@ -166,6 +182,8 @@
     "ui.drawing_settings.new_views": "新视图自带中心标记",
     "ui.drawing_settings.number_unread": "请输入数字，例如 2.5。",
     "ui.drawing_settings.pitch_text": "节圆文字",
-    "ui.drawing_settings.pitch_text_help": "新的节圆尺寸以此文字开始。留空则使用标准文字。"
+    "ui.drawing_settings.pitch_text_help": "新的节圆尺寸以此文字开始。留空则使用标准文字。",
+    "ui.drawing_settings.units_follow": "模型的单位",
+    "ui.drawing_settings.units_help": "无论模型使用什么单位，尺寸都以此单位书写。"
   }
 }
