@@ -2642,6 +2642,7 @@ fn the_title_block_window_keeps_its_width_and_its_rows_in_every_language() {
         h.app.preferences.language = catalog.id.to_string();
         h.frames(3);
         assert!(crate::drawing_workspace::title_block::open(&mut h.app, sheet, Some("finish")));
+        h.frames(6);
         for layout in [false, true] {
             click_in_window(&mut h, if layout { "drawing:title_block:tab:layout" } else { "drawing:title_block:tab:text" });
             h.frames(4);
@@ -2664,7 +2665,9 @@ fn the_title_block_window_keeps_its_width_and_its_rows_in_every_language() {
                     }
                 }
             } else {
-                text.iter().for_each(|name| drop(across(name)));
+                for name in text {
+                    across(name);
+                }
             }
             if ["en", "de", "ar", "hi"].contains(&catalog.id) {
                 picture(&mut h, &format!("{}-{}", catalog.id, if layout { "layout" } else { "text" }));
