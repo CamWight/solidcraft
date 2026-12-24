@@ -42,7 +42,7 @@
 //! position as well, it goes beside or above the title block when that holds it larger than
 //! the sheet's centre does (#29386).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cad_geom::section_line::{self, LineUp};
@@ -970,8 +970,9 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let resolve = |d: &Drawing, ids: &[u64]| ids.iter().map(|id| d.resolve_view(*id).ok()).collect::<Vec<Option<ResolvedView>>>();
     let before = resolve(s.drawing(EDIT)?, &descendants);
     let slide = if set.line.is_some() { picture_slid(s, id, |d| change(d, id, set, &found).map(drop))? } else { None };
+    let runs = if set.line.is_some() || set.view.is_some() { lines_run(s, id, |d| change(d, id, set, &found).map(drop))? } else { BTreeMap::new() };
     let changed = s.edit_drawing(EDIT, |d| {
-        let changed = d.keeping_children(id, |d| change(d, id, &request.set, &found))?;
+        let changed = d.keeping_children(id, &runs, |d| change(d, id, &request.set, &found))?;
         if let Some(by) = slide {
             d.slide_placed_on(id, by);
         }
@@ -1011,6 +1012,37 @@ fn picture_slid(s: &Session, id: u64, edit: impl FnOnce(&mut Drawing) -> Result<
     let by = now.to_paper(middle);
     let same_way = cad_geom::affine::directions_parallel(was.basis().normal().into(), now.basis().normal().into(), cad_geom::affine::PARALLEL_ANGLE);
     Ok((same_way && by.len() > EPS).then_some(by))
+}
+
+/// The way the line of each dimension that runs as its points do runs on its view now, by dimension, on view
+/// `id` and those made from it, for a line that stays on its side of the part when `edit` shows one of them
+/// turned round, as a flipped section is ([`Drawing::keeping_children`], #36886). The model is read only then.
+/// One whose points aren't found is left out.
+fn lines_run(s: &Session, id: u64, edit: impl FnOnce(&mut Drawing) -> Result<()>) -> Result<BTreeMap<u64, Vec2>> {
+    let d: &Drawing = s.drawing(EDIT)?;
+    let views = d.with_projected(&BTreeSet::from([id]));
+    let runs = |one: &&Arc<Dimension>| views.contains(&one.view) && one.kind.runs_as_its_points();
+    let wanted: Vec<(u64, u64)> = d.dimensions.iter().filter(runs).map(|one| (one.id, one.view)).collect();
+    if wanted.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut now = Drawing::clone(d);
+    edit(&mut now)?;
+    let basis = |d: &Drawing, view: u64| d.resolve_view(view).ok().map(|view| view.basis);
+    let turned = |view: &u64| {
+        let (was, now) = (basis(d, *view), basis(&now, *view));
+        was.zip(now).is_some_and(|(was, now)| was.shown_turned_round(&now, solidcraft_doc::drawing::cutting_line::PARALLEL))
+    };
+    if !views.iter().any(turned) {
+        return Ok(BTreeMap::new());
+    }
+    let read = ViewSessions::new(s).read_on(d, &wanted, solidcraft_doc::Document::resolve_dimensions).unwrap_or_default();
+    let run = |((dimension, view), read): (&(u64, u64), &solidcraft_doc::drawing::dimension::Resolved)| {
+        let basis = basis(d, *view)?;
+        let points: Vec<Vec2> = read.points.iter().map(|p| basis.to_local(*p)).collect();
+        Some((*dimension, crate::drawing_dimension_paper::run_of(&d.dimension(*dimension)?.kind, &points)?))
+    };
+    Ok(wanted.iter().zip(&read).filter_map(run).collect())
 }
 
 /// The display settings a linked view takes from its parent: every inheritable one but the scale,
