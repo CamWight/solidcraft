@@ -1299,6 +1299,7 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
     let list = app.menu.parts_list.filter(|_| drawing.is_some());
     if let Some(table) = list {
         v.push(cmd(app, "drawing.parts_list.renumber", "Renumber").with(json!({"table": encode(table)})));
+        v.push(table_to_sheet_flyout(app, table));
         v.push(Item::sep());
     }
     let chosen = if list.is_some() { Vec::new() } else { crate::drawing_workspace::selected_objects(app) };
@@ -1338,6 +1339,8 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 item.icon = "restore".into();
                 v.push(item);
             }
+        } else if drawing.tables.by_id(*one).is_some() {
+            v.push(table_to_sheet_flyout(app, *one));
         }
     }
     if !chosen.is_empty() {
@@ -1403,6 +1406,8 @@ pub(crate) fn title_logo(app: &mut SolveApp, remove: bool, p: Value) {
     });
 }
 pub(crate) const COPY_TO_SHEET: &str = "drawing.view.copy_to_sheet";
+/// The command that moves a table to another sheet, by its `set.sheet`.
+pub(crate) const TABLE_EDIT: &str = "drawing.table.edit";
 
 /// One row per sheet of the open drawing: a pick moves (or copies) view `view` there. A view lined
 /// up with its parent is placed apart when it moves, and a copy takes the views lined up with it
@@ -1411,25 +1416,64 @@ fn to_sheet_rows(app: &SolveApp, view: u64, copy: bool) -> Vec<Item> {
     use solidcraft_engine::doc::ids::encode;
     let Ok(drawing) = app.session.drawing("drawing.inspect") else { return Vec::new() };
     let Some(on) = drawing.view(view).map(|record| record.sheet) else { return Vec::new() };
-    let here = tr!(app, "ui.drawing_view_to_sheet.here").to_string();
+    let view = encode(view);
+    if copy {
+        return sheet_rows(app, drawing, COPY_TO_SHEET, None, |to| json!({"view": view, "sheet": to, "with_linked": true}));
+    }
+    let here = Some((on, tr!(app, "ui.drawing_view_to_sheet.here")));
+    sheet_rows(app, drawing, MOVE_TO_SHEET, here, |to| json!({"view": view, "sheet": to, "break_alignment": true}))
+}
+
+/// One row per sheet of `drawing`, each running `command` with what `params` makes of the sheet's
+/// id. The sheet `here` names is off, with its reason.
+fn sheet_rows(
+    app: &SolveApp,
+    drawing: &solidcraft_engine::doc::drawing::Drawing,
+    command: &str,
+    here: Option<(u64, &str)>,
+    params: impl Fn(String) -> Value,
+) -> Vec<Item> {
     drawing
         .sheets
         .iter()
         .map(|sheet| {
-            let (view, to) = (encode(view), encode(sheet.id));
-            let mut row = if copy {
-                cmd(app, COPY_TO_SHEET, &sheet.name).with(json!({"view": view, "sheet": to, "with_linked": true}))
-            } else {
-                cmd(app, MOVE_TO_SHEET, &sheet.name).with(json!({"view": view, "sheet": to, "break_alignment": true}))
-            };
+            let mut row = cmd(app, command, &sheet.name).with(params(solidcraft_engine::doc::ids::encode(sheet.id)));
             row.icon = "".into();
-            row.off_because((!copy && sheet.id == on).then(|| here.clone()))
+            row.off_because(here.filter(|(on, _)| *on == sheet.id).map(|(_, why)| why.to_string()))
         })
         .collect()
 }
 
-/// Run a Move or Copy to sheet row, and say on the status line where the view went, which views
-/// now lie outside that sheet's drawing area, or why the drawing refused it, in its own words.
+/// Move Table to Sheet: a row per sheet of the open drawing, the table's own off. The table keeps
+/// its place there: its corner, or its point on the paper.
+fn table_to_sheet_flyout(app: &SolveApp, table: u64) -> Item {
+    let mut flyout = cmd(app, TABLE_EDIT, tr!(app, "ui.drawing_table_to_sheet.move"));
+    flyout.icon = "move".into();
+    if let Ok(drawing) = app.session.drawing("drawing.inspect")
+        && let Some(on) = drawing.tables.by_id(table).map(|record| record.sheet)
+    {
+        let table = solidcraft_engine::doc::ids::encode(table);
+        let here = Some((on, tr!(app, "ui.drawing_table_to_sheet.here")));
+        flyout.children = sheet_rows(app, drawing, TABLE_EDIT, here, |to| json!({"table": table, "set": {"sheet": to}}));
+    }
+    flyout
+}
+
+/// Whether table `table`'s outline, as `drawing.table.inspect` lays it out, leaves its sheet's paper.
+/// A table that can't be laid out yet is taken to be on it.
+fn table_off_paper(app: &mut SolveApp, table: &Value) -> bool {
+    let Ok(read) = app.run("drawing.table.inspect", json!({"table": table})) else { return false };
+    let Ok([x0, y0, x1, y1]) = serde_json::from_value::<[f64; 4]>(read["outline_mm"].clone()) else { return false };
+    let sheet = read["sheet"].as_str().and_then(solidcraft_engine::doc::ids::decode);
+    let size = app.session.drawing("drawing.inspect").ok().and_then(|drawing| {
+        let record = drawing.sheets.iter().find(|record| Some(record.id) == sheet)?;
+        record.sheet.size_mm().ok()
+    });
+    size.is_some_and(|size| x0 < 0.0 || y0 < 0.0 || x1 > size.x || y1 > size.y)
+}
+
+/// Run a Move or Copy to sheet row, and say on the status line where the view or table went, what
+/// now lies outside that sheet's drawing area or paper, or why the drawing refused it, in its own words.
 pub(crate) fn to_sheet(app: &mut SolveApp, id: &str, p: Value) {
     let out = match app.run(id, p) {
         Ok(out) => out,
@@ -1445,6 +1489,8 @@ pub(crate) fn to_sheet(app: &mut SolveApp, id: &str, p: Value) {
     let outside = out["outside"].as_array().map_or(0, Vec::len);
     let message = if outside > 0 {
         tr!(app, "ui.drawing_view_to_sheet.outside", sheet = &name, count = &outside.to_string())
+    } else if id == TABLE_EDIT && table_off_paper(app, &out["table"]) {
+        tr!(app, "ui.drawing_table_to_sheet.outside", sheet = &name)
     } else if id == COPY_TO_SHEET {
         tr!(app, "ui.drawing_view_to_sheet.copied", sheet = &name)
     } else {

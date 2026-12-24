@@ -9422,6 +9422,60 @@ fn right_click_on_a_parts_list_renumbers_it() {
     assert_eq!(h.app.session.undo.len(), steps + 1, "in one undo step");
 }
 
+/// A table's right-click menu, on the sheet and on its Browser row, moves it to another sheet in one
+/// undo step (#38701): a parts list under the pointer, and a revision table. Its own sheet is off. The
+/// status line says where it went, and when the smaller sheet's paper no longer holds it.
+#[test]
+fn a_tables_menu_moves_it_to_another_sheet() {
+    use solidcraft_engine::doc::ids::{decode, encode};
+    for kind in ["parts_list", "revision"] {
+        let (mut h, _, pane) = plate_and_detail_sheets();
+        let set = json!({"place": {"at": [230.0, 120.0]}});
+        let added = h.app.run("drawing.table.add", json!({"sheet": "Sheet 1", "kind": kind, "set": set})).unwrap();
+        let table = decode(added["table"].as_str().unwrap()).unwrap();
+        h.app.run("drawing.revision.add", json!({"set": {"description": "First"}})).unwrap();
+        let first = h.app.session.drawing("test").unwrap().sheets[0].id;
+        settle(&mut h);
+        let sheet_now = |h: &Harness| {
+            let drawing = h.app.session.drawing("test").unwrap();
+            let on = drawing.tables.by_id(table).unwrap().sheet;
+            drawing.sheets.iter().find(|sheet| sheet.id == on).unwrap().name.clone()
+        };
+        // The menu of the table under the pointer, then of its Browser row, offers the same move.
+        let row = format!("drawing:browser:sheet:{}:table:{}", encode(first), encode(table));
+        let at = crate::scenario::handle_at(&row).unwrap_or_else(|| panic!("{kind}: the table's Browser row"));
+        let objects = drawing_scene::extract(&mut h.app.session, first).unwrap().objects;
+        let drawn = objects.iter().find(|one| one.object == table).expect("the table is drawn");
+        let middle = (drawn.bounds_mm.min + drawn.bounds_mm.max) * 0.5;
+        for point in [paper_point_in(pane, middle.x, middle.y), [at.x, at.y]] {
+            h.step(&json!({"click": point, "button": "right"})).unwrap();
+            h.frames(3);
+            let rows = crate::context_menu::describe(&h.app)["items"].as_array().cloned().unwrap_or_default();
+            let flyout = rows.iter().find(|row| row["label"] == "Move Table to Sheet").unwrap_or_else(|| panic!("{kind}: {rows:?}"));
+            let sheets: Vec<(&str, bool)> =
+                flyout["children"].as_array().unwrap().iter().map(|row| (row["label"].as_str().unwrap(), row["enabled"] == true)).collect();
+            assert_eq!(sheets, [("Sheet 1", false), ("Detail", true)], "{kind}: its own sheet is off");
+            assert!(!rows.iter().any(|row| row["label"] == "Move View to Sheet"), "{kind}: the table's menu, not a view's");
+            h.call("ui.menu", json!({"close": true}));
+        }
+        for (size, says) in [("a3", "Moved to Detail."), ("a5", "Moved to Detail. The table lies partly outside the paper.")] {
+            h.app.run("drawing.sheet.set", json!({"sheet": "Detail", "size": {"standard": size}})).unwrap();
+            h.frames(3);
+            let before = h.app.session.drawing("test").unwrap().clone();
+            let steps = h.app.session.undo.len();
+            h.step(&json!({"click": [at.x, at.y], "button": "right"})).unwrap();
+            h.frames(3);
+            crate::context_menu::pick(&mut h.app, "Detail").unwrap();
+            h.frames(3);
+            assert_eq!((sheet_now(&h).as_str(), status(&h)), ("Detail", Some(says)), "{kind}");
+            assert_eq!(h.app.session.undo.len(), steps + 1, "{kind}: one undo step");
+            h.app.run("edit.undo", json!({})).unwrap();
+            assert_eq!(h.app.session.drawing("test").unwrap(), &before, "{kind}: one Undo puts it back");
+            h.frames(3);
+        }
+    }
+}
+
 /// Renumber from a parts list's own menu says in the status line why it was refused: the menu runs
 /// it as it runs any command, and a command that fails puts its reason there (#3874).
 /// Here a file makes the list name a linked design while its menu is open.
