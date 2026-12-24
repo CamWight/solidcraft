@@ -163,15 +163,16 @@ pub(crate) fn excludable_automatic_marks(s: &Session, view: u64) -> Result<Vec<V
 pub const MAX_AUTO_MARK_BAND_MM: f64 = 50.0;
 
 /// The automatic mark or centre line of view `view` drawn nearest `point_mm` on its sheet, within
-/// `band_mm` ([`auto_mark_hit`]): of the view as the sheet last drew it, so none while it is out of
-/// date or failed.
+/// `band_mm` ([`auto_mark_hit`]). The sheet is drawn first where it isn't yet, as every command reads
+/// it ([`as_shown`]). Refused while a deferred drawing holds the view: its marks may have moved.
 pub(crate) fn automatic_mark_at(s: &mut Session, view: u64, point_mm: Vec2, band_mm: f64) -> Result<Option<AutoMarkState>> {
-    let Some(sheet) = s.drawing(CMD)?.view(view).map(|record| record.sheet) else { return Ok(None) };
-    let answer = extract(s, sheet)?;
-    if answer.stale.contains(&view) {
-        return Ok(None);
+    let d = s.drawing(CMD)?.clone();
+    let Some(sheet) = d.view(view).map(|record| record.sheet) else { return Ok(None) };
+    let shown = as_shown(s, &d, sheet)?;
+    if shown.out_of_date.contains(&(view, ObjectKind::View)) {
+        return Err(bad(CMD, "the view is out of date in this deferred drawing: drawing.update draws it from the model as it is now"));
     }
-    let marks: Vec<_> = answer.auto_marks.iter().filter(|mark| mark.view == view).cloned().collect();
+    let marks: Vec<_> = shown.auto_marks.into_iter().filter(|mark| mark.view == view).collect();
     Ok(auto_mark_hit(&marks, point_mm, band_mm).and_then(|at| marks.get(at)).cloned())
 }
 
