@@ -283,3 +283,115 @@ fn a_cell_too_narrow_for_a_label_in_some_language_is_widened() {
     let wider = rect(&now(&h), "units");
     assert!(wider[2] - wider[0] > units[2] - units[0] && !too_long(&h).contains(&"units".to_string()), "{units:?} to {wider:?}, {:?}", too_long(&h));
 }
+
+/// The text box's own words of cell `name`, in the block or taken out of it.
+fn typed_in(h: &Harness, name: &str) -> Option<String> {
+    let draft = draft(h);
+    draft.cells.iter().chain(&draft.kept).find(|cell| cell.name == name).map(|cell| cell.styled.text.clone())
+}
+
+/// `text` typed over the picked cell on the Text tab, then the Layout tab again.
+fn type_over(h: &mut Harness, name: &str, text: &str) {
+    click(h, "drawing:title_block:tab:text");
+    click(h, &format!("drawing:title_block:cell:{name}"));
+    key(h, json!({"key": "A", "cmd": true}));
+    h.step(&json!({"text": text})).unwrap();
+    h.frames(2);
+    click(h, "drawing:title_block:tab:layout");
+}
+
+/// A change of the design under the open window keeps what was typed: in a cell that is new here, and in one taken
+/// out here, which has it again when it is put back.
+#[test]
+fn a_change_under_the_window_keeps_the_text_of_new_and_removed_cells() {
+    let mut h = opened();
+    click(&mut h, "drawing:title_layout:new_cell");
+    key(&mut h, json!({"key": "Enter"}));
+    type_over(&mut h, "cell_1", "ACME");
+    type_over(&mut h, "finish", "Black oxide");
+    click(&mut h, "drawing:title_layout:cell:finish");
+    click(&mut h, "drawing:title_layout:remove");
+    h.app.run("drawing.set", json!({"name": "Bracket"})).unwrap();
+    h.frames(4);
+    assert_eq!((typed_in(&h, "cell_1").as_deref(), typed_in(&h, "finish").as_deref()), (Some("ACME"), Some("Black oxide")));
+    click(&mut h, "drawing:title_layout:add:finish");
+    click(&mut h, "dialog:OK");
+    let sheet = &h.app.session.drawing("drawing.inspect").unwrap().sheets[0];
+    let over = |name: &str| sheet.title_block_overrides.get(name).and_then(|text| text.typed_text()).map(str::to_owned);
+    assert_eq!((over("cell_1").as_deref(), over("finish").as_deref()), (Some("ACME"), Some("Black oxide")));
+}
+
+/// A new cell is named as no cell of any sheet is, nor as one taken out here, so no other cell's text prints in it.
+#[test]
+fn a_new_cell_shares_its_name_with_no_other_sheets() {
+    let mut h = opened();
+    click(&mut h, "drawing:title_layout:new_cell");
+    key(&mut h, json!({"key": "Enter"}));
+    click(&mut h, "dialog:OK");
+    h.app.run("drawing.sheet.add", json!({"name": "Sheet 2", "title_block": "built-in"})).unwrap();
+    h.frames(4);
+    let second = h.app.session.drawing("drawing.inspect").unwrap().sheets[1].id;
+    assert!(open_layout(&mut h.app, second));
+    h.frames(6);
+    let own = |h: &Harness| now(h).cells.iter().filter(|cell| cell.name.starts_with("cell_")).map(|cell| cell.name.clone()).collect::<Vec<_>>();
+    assert_eq!(own(&h), Vec::<String>::new());
+    click(&mut h, "drawing:title_layout:new_cell");
+    key(&mut h, json!({"key": "Enter"}));
+    assert_eq!(own(&h), ["cell_2"]);
+    click(&mut h, "drawing:title_layout:remove");
+    click(&mut h, "drawing:title_layout:new_cell");
+    key(&mut h, json!({"key": "Enter"}));
+    assert_eq!(own(&h), ["cell_3"], "not the name of the one taken out, whose text waits");
+}
+
+/// In a drawing that reads from the right, a label's box left as it was changes nothing: the label is still the
+/// built-in one, in every language.
+#[test]
+fn a_label_left_as_it_was_stays_built_in_in_every_direction() {
+    for language in ["ar", "he", "en"] {
+        let mut h = opened();
+        click(&mut h, "dialog:Cancel");
+        h.app.run("drawing.set", json!({"language": language})).unwrap();
+        open(&mut h);
+        for name in ["created_by", "date_of_issue", "material"] {
+            click(&mut h, &format!("drawing:title_layout:cell:{name}"));
+            click(&mut h, "drawing:title_layout:label");
+            key(&mut h, json!({"key": "Enter"}));
+        }
+        assert!(!draft(&h).layout.edited(), "{language}");
+    }
+}
+
+/// With the closed language list in hand, Up and Down go through the languages and Delete is not the cells'. A
+/// drawing in a language the app has no catalog of its own for has its tag first, and comes back to it.
+#[test]
+fn the_language_list_takes_its_keys() {
+    let mut h = opened();
+    click(&mut h, "dialog:Cancel");
+    h.app.run("drawing.set", json!({"language": "fr-CA"})).unwrap();
+    open(&mut h);
+    let picked = draft(&h).layout.picked.clone();
+    let cells = now(&h).cells.len();
+    click(&mut h, "drawing:title_layout:language");
+    key(&mut h, json!({"key": "Delete"}));
+    key(&mut h, json!({"key": "Escape"}));
+    assert!(is_open(&h.app) && now(&h).cells.len() == cells, "the open list's keys aren't the cells'");
+    assert!(h.widget("fr-CA").is_some(), "the drawing's own language by its tag");
+    key(&mut h, json!({"key": "ArrowDown"}));
+    assert!(draft(&h).layout.preview().is_some(), "the next language");
+    key(&mut h, json!({"key": "ArrowUp"}));
+    assert_eq!(draft(&h).layout.preview(), None, "the drawing's own again");
+    assert_eq!(draft(&h).layout.picked, picked);
+}
+
+/// A click on a cell of the sheet goes to it on the Layout tab too.
+#[test]
+fn a_cell_clicked_on_the_sheet_is_picked_on_the_layout_tab() {
+    let mut h = opened();
+    let sheet = h.app.session.drawing("drawing.inspect").unwrap().sheets[0].id;
+    assert!(super::super::open(&mut h.app, sheet, Some("finish")));
+    h.frames(3);
+    assert_eq!(draft(&h).layout.picked(), Some("finish"));
+    click(&mut h, "drawing:title_block:tab:text");
+    assert_eq!(super::super::picked(&h.app).as_deref(), Some("Finish"));
+}

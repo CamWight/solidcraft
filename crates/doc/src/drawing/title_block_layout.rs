@@ -136,16 +136,18 @@ fn named<'a>(block: &'a TitleBlock, name: &str) -> Option<&'a Cell> {
     block.cells.iter().find(|cell| cell.name == name)
 }
 
-/// `cell_1`, or the first after it no cell of `block` is named: a cell of one's own.
-pub fn free_name(block: &TitleBlock) -> String {
-    (1..=title_block::MAX_CELLS + 1).map(|n| format!("cell_{n}")).find(|name| named(block, name).is_none()).unwrap_or_default()
+/// `cell_1`, or the first after it that isn't `taken`: a cell of one's own. Typed text and logos are kept by their
+/// cells' names, so a name another sheet's block has, or one that has text, is taken too.
+pub fn free_name(taken: impl Fn(&str) -> bool) -> String {
+    (1u64..).map(|n| format!("cell_{n}")).find(|name| !taken(name)).unwrap_or_default()
 }
 
 /// How wide and high a cell of one's own is before its place says otherwise, in millimetres.
 const OWN_MM: [f64; 2] = [40.0, 10.0];
 
-/// An empty cell of one's own labelled `label`, in the letters most of `block`'s cells have.
-pub fn own_cell(block: &TitleBlock, label: &str) -> Cell {
+/// An empty cell of one's own labelled `label`, in the letters most of `block`'s cells have, named as none of its
+/// cells is and none of `used`.
+pub fn own_cell(block: &TitleBlock, used: &BTreeSet<String>, label: &str) -> Cell {
     let label = Label { text: PaperText::typed(label), cap_mm: 1.8, align: CellAlign::Start };
     let text = TextCell {
         content: Content(Vec::new()),
@@ -157,7 +159,10 @@ pub fn own_cell(block: &TitleBlock, label: &str) -> Cell {
         date_format: false,
     };
     let rect_mm = [-OWN_MM[X], 0.0, 0.0, OWN_MM[Y]];
-    dressed(block, Cell { name: free_name(block), rect_mm, label: Some(label), kind: CellKind::Text(text) })
+    dressed(
+        block,
+        Cell { name: free_name(|name| used.contains(name) || named(block, name).is_some()), rect_mm, label: Some(label), kind: CellKind::Text(text) },
+    )
 }
 
 fn side(rect: Rect, axis: usize) -> f64 {
@@ -739,7 +744,7 @@ pub fn move_cell(block: &TitleBlock, locked: &Locks, name: &str, place: &Place, 
         _ => {}
     }
     // Put in under a name no cell has, so that the old one can then be taken out by its own.
-    let new = Cell { name: free_name(block), ..block.cells[at].clone() };
+    let new = Cell { name: free_name(|name| named(block, name).is_some()), ..block.cells[at].clone() };
     let under = new.name.clone();
     let mut held = locked.clone();
     if held.remove(name) {
@@ -760,6 +765,8 @@ pub fn move_cell(block: &TitleBlock, locked: &Locks, name: &str, place: &Place, 
 /// stays empty. Refused when a locked cell would have to get higher for the block's outline ([`settled`]).
 pub fn remove(block: &TitleBlock, locked: &Locks, name: &str) -> Result<(TitleBlock, Cell), Refused> {
     let (to, cell) = taken_out(block, locked, name)?;
+    // Its last cell can go: the rule wants one, and OK says so.
+    let to = if to.cells.is_empty() { to } else { checked(to)? };
     Ok((kept(to, block, locked)?, cell))
 }
 
@@ -795,7 +802,8 @@ fn fill(block: &mut TitleBlock, locked: &Locks, hole: Rect) {
         if !block.cells.is_empty() {
             let high = side(hole, Y);
             for cell in block.cells.iter_mut().filter(|cell| cell.rect_mm[1] > hole[3] - SAME_MM) {
-                cell.rect_mm[1] -= high;
+                // On the row below exactly: a rounding under it would be an overlap.
+                cell.rect_mm[1] = if same(cell.rect_mm[1], hole[3]) { hole[1] } else { cell.rect_mm[1] - high };
                 cell.rect_mm[3] -= high;
             }
             block.size_mm.y -= high;

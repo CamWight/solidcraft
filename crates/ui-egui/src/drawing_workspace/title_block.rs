@@ -67,6 +67,8 @@ struct Cell {
     /// Its content as the window read it: `styled` differs once it is edited.
     read: RichContent,
     styled: Styled,
+    /// Its mass in the unit the block saves for it, when it saves one: Design Info has the drawing's own unit.
+    mass: Option<String>,
     /// Where the plain text it had when the window read it breaks: text typed since breaks by its script.
     breaks: LineBreaks,
     /// The built-in message it showed when the window read it, and one picked here since: a template's words, which
@@ -285,6 +287,7 @@ fn printed(cell: &Cell, info: &[Info]) -> CellText {
     }
     let says = |part: &Part| match part {
         Part::Text(text) => text.clone(),
+        Part::Field { source: Source::Component, key, .. } if key == "mass" && cell.mass.is_some() => cell.mass.clone().unwrap_or_default(),
         Part::Field { source, key, .. } => {
             info.iter().find(|info| info.source == *source && info.key == *key).map(|info| info.value.clone()).unwrap_or_default()
         }
@@ -344,6 +347,7 @@ fn read_cell(drawing: &Drawing, record: &Sheet, cell: &title_block::Cell, shown:
         label: called(&drawing.language, cell),
         styled: Styled::of(read.rich().clone()),
         breaks: shown.breaks,
+        mass: None,
         logo: logo::Logo::read(text.image.is_some()),
         own,
         read,
@@ -354,6 +358,15 @@ fn read_cell(drawing: &Drawing, record: &Sheet, cell: &title_block::Cell, shown:
         sources: sources(&text.content),
         property,
     })
+}
+
+/// Gives each of `cells` whose cell of `block` saves a mass unit the mass of what sheet `at` documents in it.
+fn weigh(app: &SolveApp, tree: &mut Tree<'_>, drawing: &Drawing, at: usize, block: &title_block::TitleBlock, cells: &mut [Cell]) {
+    for cell in cells {
+        let own = block.cells.iter().find(|own| own.name == cell.name);
+        let unit = own.and_then(|own| if let CellKind::Text(text) = &own.kind { text.mass_unit } else { None });
+        cell.mass = unit.map(|unit| title_block_text::mass_in(&app.session, tree, drawing, at, unit));
+    }
 }
 
 /// What the block calls `cell`: its label as a sheet in `language` prints it, in display order, else its name.
@@ -407,7 +420,8 @@ impl Draft {
         let logos = block.cells.iter().filter(has_logo).map(|cell| (cell.name.as_str(), None));
         let texts = with_logos(&drawing, sheet, logos).ok()?;
         let shown = title_block_text::shown(&app.session, &mut tree, &texts, at);
-        let cells: Vec<Cell> = block.cells.iter().filter_map(|cell| read_cell(&drawing, record, cell, &shown)).collect();
+        let mut cells: Vec<Cell> = block.cells.iter().filter_map(|cell| read_cell(&drawing, record, cell, &shown)).collect();
+        weigh(app, &mut tree, &drawing, at, block, &mut cells);
         let resolved = drawing.resolved_sheet(record).ok()?;
         let layout = layout::Layout::read(&drawing, &resolved, app.drawing_workspace.title_block_locks.get(&(app.session.uid, drawing.id, sheet)))?;
         let info = title_block_text::design_info(&app.session, &mut tree, &drawing, at)
@@ -447,10 +461,17 @@ impl Draft {
         let mut fresh = Draft::read(app, self.sheet)?;
         let picked = self.cells.get(self.picked).map(|cell| cell.name.clone());
         fresh.layout = self.layout.follow(fresh.layout);
-        // A cell taken out here is in no block to read again: it waits as it is.
-        let gone: Vec<Cell> = self.kept.into_iter().filter(|cell| !fresh.cells.iter().any(|read| read.name == cell.name)).collect();
-        for edited in self.cells {
-            let Some(cell) = fresh.cells.iter_mut().find(|cell| cell.name == edited.name) else { continue };
+        // What was typed goes with its cell, in the block or taken out here. A cell the saved block hasn't got, new here
+        // or taken out before, waits as it is, and [`Draft::sort`] puts it where the layout has it.
+        let mut waiting: Vec<Cell> = Vec::new();
+        let taken_out = self.kept.into_iter().map(|cell| (cell, true));
+        for (edited, out) in self.cells.into_iter().map(|cell| (cell, false)).chain(taken_out) {
+            let Some(cell) = fresh.cells.iter_mut().find(|cell| cell.name == edited.name) else {
+                if out || edited.edited() || edited.logo.step().is_some() {
+                    waiting.push(edited);
+                }
+                continue;
+            };
             // One that reads as it did keeps its box too: its caret, and what an undo in it gives back.
             if edited.edited() || edited.read == cell.read {
                 (cell.styled, cell.given) = (edited.styled, edited.given);
@@ -460,7 +481,7 @@ impl Draft {
         fresh.pick(picked.as_deref());
         (fresh.window, fresh.error, fresh.whole, fresh.focus) = (self.window, self.error, self.whole, self.focus);
         (fresh.pixels, fresh.choosing, fresh.arranging) = (self.pixels, self.choosing, self.arranging);
-        fresh.kept = gone;
+        fresh.kept = waiting;
         fresh.sort(app);
         Some(fresh)
     }
@@ -479,12 +500,13 @@ impl Draft {
                 let state = app.session.model.state();
                 let mut tree = Tree::new(&app.session.doc, &state);
                 let shown = title_block_text::shown(&app.session, &mut tree, &arranged, at);
-                let new: Vec<Cell> = block
+                let mut new: Vec<Cell> = block
                     .cells
                     .iter()
                     .filter(|cell| is_new(cell))
                     .filter_map(|cell| read_cell(&arranged, &arranged.sheets[at], cell, &shown))
                     .collect();
+                weigh(app, &mut tree, &arranged, at, block, &mut new);
                 all.extend(new);
             }
         }
@@ -627,6 +649,9 @@ pub(crate) fn open(app: &mut SolveApp, sheet: u64, cell: Option<&str>) -> bool {
         if (draft.document, Some(draft.drawing)) == shown && draft.sheet == sheet {
             draft.window = window;
             draft.pick(cell);
+            if cell.is_some() {
+                draft.layout.pick(cell);
+            }
             return true;
         }
         if draft.holds(&app.session) {
@@ -811,6 +836,7 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         draft.sort(app);
     }
     draft.draw(app, &drawing, ctx);
+    draft.work_out_every(&drawing);
     if draft.arranging && !draft.layout.dragging() {
         draft.layout.check_labels(ctx, &drawing, draft.sheet);
     }

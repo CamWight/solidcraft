@@ -20,7 +20,8 @@
 //! **Cost:** a drag works the block out again only when the pointer reaches another half millimetre, and the
 //! picture is laid out once for each of those; no command runs and the sheet isn't drawn.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use egui::{Color32, CursorIcon, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::{Value, json};
@@ -123,6 +124,9 @@ pub(super) struct Layout {
     /// The cells taken out here, and the ones only other sheets have.
     out: Vec<Cell>,
     others: Vec<Cell>,
+    /// Every cell name the drawing's sheets have, in a block or with typed text, and every one this window gave: a
+    /// new cell gets none of them.
+    used: BTreeSet<String>,
     /// What the sheet's border has for the block.
     room: Vec2,
     back: Vec<Step>,
@@ -139,6 +143,10 @@ pub(super) struct Layout {
     labels: Labels,
     /// The label being typed for this cell.
     naming: Option<(String, String)>,
+    /// The language list has the keyboard: the arrows and Delete are its own.
+    listing: bool,
+    /// What OK would do to the other sheets, worked out once for each layout and each state of the drawing.
+    others_get: Option<((u64, usize), Rc<Every>)>,
 }
 
 /// The built-in labels in every language: worked out one language a frame, and again when the layout changes.
@@ -203,6 +211,9 @@ impl Layout {
             }
         }
         let has = |name: &String| block.cells.iter().any(|cell| cell.name == *name);
+        let blocks = drawing.sheets.iter().filter_map(|sheet| sheet.title_block.as_ref()).flat_map(|block| &block.cells);
+        let texts = drawing.sheets.iter().flat_map(|sheet| sheet.title_block_overrides.keys().chain(sheet.title_block_content.keys()));
+        let used = blocks.map(|cell| &cell.name).chain(texts).cloned().collect();
         Some(Layout {
             language: drawing.language.clone(),
             now: block.clone(),
@@ -211,6 +222,7 @@ impl Layout {
             picked: None,
             out: Vec::new(),
             others,
+            used,
             room: border.drawing_border.size(),
             read: block,
             back: Vec::new(),
@@ -223,14 +235,25 @@ impl Layout {
             preview: None,
             labels: Labels::default(),
             naming: None,
+            listing: false,
+            others_get: None,
         })
     }
 
     /// This tab's edits kept over `fresh`, read since from a drawing that changed under the window: only when
     /// the saved block is still the one they started from. Else they are dropped, and the window says so.
     pub fn follow(self, mut fresh: Layout) -> Layout {
+        fresh.used.extend(self.used.iter().cloned());
         if fresh.read == self.read {
-            return Layout { language: fresh.language, others: fresh.others, room: fresh.room, drag: None, ..self };
+            return Layout {
+                language: fresh.language,
+                others: fresh.others,
+                used: fresh.used,
+                room: fresh.room,
+                drag: None,
+                others_get: None,
+                ..self
+            };
         }
         if self.edited() {
             fresh.says = Some(tr!("ui.drawing_title_layout.changed_under").to_owned());
@@ -330,7 +353,7 @@ impl Layout {
     fn rename(&mut self, name: &str, to: &str) {
         let to = to.trim();
         let Some(at) = self.now.cells.iter().position(|cell| cell.name == name) else { return };
-        if to.is_empty() || self.called(&self.now.cells[at]) == to {
+        if to.is_empty() || self.reads(&self.now.cells[at]) == to {
             return;
         }
         let mut block = self.now.clone();
@@ -381,6 +404,13 @@ impl Layout {
         called(&self.language, cell)
     }
 
+    /// The same in reading order, as a text box has it: in Arabic and Hebrew the words of [`Self::called`] stand the
+    /// other way round.
+    fn reads(&self, cell: &Cell) -> String {
+        let label = cell.label.as_ref().map(|label| solidcraft_engine::paper_words::resolve(&self.language, &label.text));
+        label.map_or_else(|| cell.name.clone(), std::borrow::Cow::into_owned)
+    }
+
     fn cell(&self, name: &str) -> Option<&Cell> {
         self.now.cells.iter().find(|cell| cell.name == name)
     }
@@ -398,6 +428,7 @@ impl Layout {
         self.keep_step();
         self.now = block;
         let now = &self.now;
+        self.used.extend(now.cells.iter().map(|cell| cell.name.clone()));
         self.out.retain(|cell| !now.cells.iter().any(|has| has.name == cell.name));
         self.out.extend(out);
         // A cell that isn't in the block has no size to hold.
@@ -491,6 +522,8 @@ impl Layout {
         let mut refused = Refused::NoRoom;
         for place in places {
             match title_block_layout::put(&self.now, &self.locked, cell.clone(), &place, self.room) {
+                // Beside a narrow cell, neither would have room for its text: a row of its own then.
+                Ok((block, _)) if matches!(place, Place::Right(_)) && self.crowded(&block, &name) => {}
                 Ok((block, out)) => {
                     self.take(block, out);
                     return self.pick(Some(&name));
@@ -499,6 +532,13 @@ impl Layout {
             }
         }
         self.refuse(&refused);
+    }
+
+    /// Whether `block`, with the new cell `name` in it, has that cell or one it took room from narrower than
+    /// [`ROOMY_MM`], and not so before.
+    fn crowded(&self, block: &TitleBlock, name: &str) -> bool {
+        let narrow = |cell: &Cell| size_of(cell.rect_mm)[0] < ROOMY_MM - 1e-6;
+        block.cells.iter().any(|cell| narrow(cell) && (cell.name == name || self.cell(&cell.name).is_some_and(|was| !narrow(was))))
     }
 
     /// Width (`width` true) or height of cell `name` typed as `to`: one step however many numbers it goes
@@ -654,6 +694,10 @@ impl Layout {
         } else if take(Modifiers::COMMAND, Key::Z) {
             self.undo(false);
         }
+        // An open list, or the closed one that has the keyboard, goes through its entries.
+        if self.listing || egui::Popup::is_any_open(ui.ctx()) {
+            return;
+        }
         let Some(picked) = self.picked.clone() else { return };
         if take(Modifiers::NONE, Key::Delete) {
             return self.remove(&picked);
@@ -682,7 +726,7 @@ pub(super) struct Every {
     blocks: Vec<(u64, TitleBlock)>,
     /// The names of the ones whose own layout goes.
     replaced: Vec<String>,
-    /// The ones that lose typed text, each with the cells' labels.
+    /// The ones that lose typed text or a logo, each with the cells' labels.
     lost: Vec<(String, Vec<String>)>,
     /// The ones too small for the block, each with its room.
     small: Vec<(String, Vec2)>,
@@ -721,7 +765,9 @@ fn every(drawing: &Drawing, sheet: u64, block: &TitleBlock) -> Every {
         {
             every.small.push((other.name.clone(), border.drawing_border.size()));
         }
-        let gone = |cell: &&Cell| other.typed(&cell.name).is_some() && !theirs.cells.iter().any(|kept| kept.name == cell.name);
+        let logo = |cell: &Cell| matches!(&cell.kind, CellKind::Text(text) if text.image.is_some());
+        let holds = |cell: &Cell| other.typed(&cell.name).is_some() || logo(cell);
+        let gone = |cell: &&Cell| holds(cell) && !theirs.cells.iter().any(|kept| kept.name == cell.name);
         let lost: Vec<String> = own.cells.iter().filter(gone).map(|cell| called(&drawing.language, cell)).collect();
         if !lost.is_empty() {
             every.lost.push((other.name.clone(), lost));
@@ -732,18 +778,33 @@ fn every(drawing: &Drawing, sheet: u64, block: &TitleBlock) -> Every {
 }
 
 impl Draft {
+    /// What OK would do to the other sheets: as [`Draft::work_out_every`] kept it, else worked out now.
+    fn every(&self, drawing: &Drawing) -> Rc<Every> {
+        let of = (self.layout.changes, std::ptr::from_ref(drawing).addr());
+        let kept = self.layout.others_get.as_ref().filter(|(known, _)| *known == of).map(|(_, every)| Rc::clone(every));
+        kept.unwrap_or_else(|| Rc::new(every(drawing, self.sheet, &self.layout.now)))
+    }
+
+    /// Works that out once for the frames until the layout or the drawing changes. `drawing` is the record the
+    /// session has, which stays where it is until it changes.
+    pub(super) fn work_out_every(&mut self, drawing: &Drawing) {
+        let every = self.layout.every.then(|| self.every(drawing));
+        let of = (self.layout.changes, std::ptr::from_ref(drawing).addr());
+        self.layout.others_get = every.map(|every| (of, every));
+    }
+
     /// What the layout sends: the block for this sheet, or for every one that has a block.
     pub(super) fn layout_steps(&self, drawing: &Drawing) -> Vec<(&'static str, Value)> {
         let set = |(sheet, block): (u64, TitleBlock)| ("drawing.sheet.set", json!({"sheet": encode(sheet), "title_block": block}));
         let layout = &self.layout;
-        let blocks = if layout.every { every(drawing, self.sheet, &layout.now).blocks } else { vec![(self.sheet, layout.now.clone())] };
+        let blocks = if layout.every { self.every(drawing).blocks.clone() } else { vec![(self.sheet, layout.now.clone())] };
         // This sheet's comes first, and only when it changed.
         blocks.into_iter().filter(|(sheet, _)| *sheet != self.sheet || layout.edited()).map(set).collect()
     }
 
     /// Whether every sheet it is for has room for the block.
     pub(super) fn layout_fits(&self, drawing: &Drawing) -> bool {
-        !self.layout.every || every(drawing, self.sheet, &self.layout.now).fits()
+        !self.layout.every || self.every(drawing).fits()
     }
 
     /// The Layout tab.
@@ -761,9 +822,38 @@ impl Draft {
         self.layout.to_add(ui);
         self.lost_here(ui);
         self.languages(ui, long);
-        self.layout.use_on(ui, drawing, self.sheet);
+        self.use_on(ui, drawing);
         if let Some(error) = &self.error {
             ui_kit::text(ui, error, ui_kit::Text::Report("error", true));
+        }
+    }
+
+    /// Which sheets get it, how large it is, and what the others lose.
+    fn use_on(&mut self, ui: &mut egui::Ui, drawing: &Drawing) {
+        let layout = &mut self.layout;
+        let [width, height, across, up] = [layout.now.size_mm.x, layout.now.size_mm.y, layout.room.x, layout.room.y].map(mm);
+        let mut chosen = usize::from(layout.every);
+        ui_kit::row(ui, tr!("ui.drawing_title_layout.use_on"), |ui| {
+            let labels = [tr!("ui.drawing_title_layout.this_sheet"), tr!("ui.drawing_title_layout.every_sheet")];
+            let targets = ["drawing:title_layout:this_sheet", "drawing:title_layout:every_sheet"];
+            ui_kit::segmented(ui, &mut chosen, &labels, ui_kit::Segments { targets: &targets, ..Default::default() });
+        });
+        layout.every = chosen == 1;
+        let size = tr!("ui.drawing_title_layout.block_size", width = &width, height = &height, across = &across, up = &up);
+        ui_kit::text(ui, &size, ui_kit::Text::Note("drawing_title_layout_size"));
+        if !layout.every {
+            return;
+        }
+        let every = self.every(drawing);
+        for (name, room) in &every.small {
+            let says = tr!("ui.drawing_title_layout.too_small", sheet = name, width = &mm(room.x), height = &mm(room.y));
+            ui_kit::status_line(ui, &says, ui_kit::StatusTone::Error);
+        }
+        if !every.replaced.is_empty() {
+            ui_kit::status_line(ui, &tr!("ui.drawing_title_layout.replaced", sheets = &every.replaced.join(", ")), ui_kit::StatusTone::Dim);
+        }
+        for (name, cells) in &every.lost {
+            ui_kit::status_line(ui, &tr!("ui.drawing_title_layout.lost_on", sheet = name, cells = &cells.join(", ")), ui_kit::StatusTone::Warning);
         }
     }
 
@@ -780,14 +870,20 @@ impl Draft {
             }
             // The drawing's own first, then the others as Drawing Settings lists them.
             let own = self.layout.language.clone();
-            let mut order: Vec<usize> = (0..locales.len()).filter(|at| locales[*at].id != own).collect();
-            order.splice(0..0, locales.iter().position(|locale| locale.id == own));
-            let names: Vec<String> = order.iter().map(|at| locales[*at].display_name().into_owned()).collect();
-            let sign = |at: &usize| self.layout.labels.done.too_long.iter().any(|(_, languages)| languages.contains(at));
+            // One the app has no catalog of its own for (`fr-CA`) goes by its tag.
+            let own_at = locales.iter().position(|locale| locale.id == own);
+            let others = (0..locales.len()).filter(|at| Some(*at) != own_at).map(Some);
+            let order: Vec<Option<usize>> = std::iter::once(own_at).chain(others).collect();
+            let name =
+                |at: &Option<usize>| at.and_then(|at| locales.get(at)).map_or_else(|| own.clone(), |locale| locale.display_name().into_owned());
+            let names: Vec<String> = order.iter().map(name).collect();
+            let sign =
+                |at: &Option<usize>| at.is_some_and(|at| self.layout.labels.done.too_long.iter().any(|(_, languages)| languages.contains(&at)));
             let options: Vec<(&str, &str)> =
                 order.iter().zip(&names).map(|(at, name)| (name.as_str(), if sign(at) { "status_warning" } else { "" })).collect();
             let shown = self.layout.preview().unwrap_or(&own);
-            let mut chosen = order.iter().position(|at| locales[*at].id == shown).unwrap_or(0);
+            let id = |at: Option<usize>| at.and_then(|at| locales.get(at)).map(|locale| locale.id);
+            let mut chosen = order.iter().position(|at| id(*at) == Some(shown)).unwrap_or(0);
             let before = chosen;
             let list = ui
                 .scope(|ui| {
@@ -796,6 +892,7 @@ impl Draft {
                 })
                 .inner;
             crate::scenario::publish_target("drawing:title_layout:language", list.rect);
+            self.layout.listing = list.has_focus();
             // The kit's list doesn't go through its entries while it is closed.
             if list.has_focus() && !egui::Popup::is_any_open(ui.ctx()) {
                 let take = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
@@ -806,7 +903,7 @@ impl Draft {
                 }
             }
             if chosen != before {
-                self.layout.preview = order.get(chosen).map(|at| locales[*at].id);
+                self.layout.preview = order.get(chosen).copied().and_then(id);
             }
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 if long {
@@ -1123,7 +1220,7 @@ impl Layout {
                 let heading = heading.on_hover_cursor(CursorIcon::Text);
                 ui_kit::Container::tooltip(&heading, tr!("ui.drawing_title_layout.label_tip"));
                 if heading.clicked() {
-                    self.naming = Some((cell.name.clone(), solidcraft_ui_text::bidi::visual(&self.called(cell)).into_owned()));
+                    self.naming = Some((cell.name.clone(), self.reads(cell)));
                     ui.memory_mut(|memory| memory.data.insert_temp(id, true));
                 }
             }
@@ -1213,7 +1310,7 @@ impl Layout {
         let list = self.list();
         // What the interface calls it comes in display order; ordering it once more gives the words as they are read.
         let new_cell = solidcraft_ui_text::bidi::visual(tr!("ui.drawing_title_layout.new_cell")).into_owned();
-        let own = title_block_layout::own_cell(&self.now, &new_cell);
+        let own = title_block_layout::own_cell(&self.now, &self.used, &new_cell);
         ui.horizontal(|ui| {
             ui_kit::text(ui, tr!("ui.drawing_title_layout.to_add"), ui_kit::Text::Heading("drawing_title_layout_add"));
             let how = if self.now.cells.len() < MAX_CELLS { tr!("ui.drawing_title_layout.how") } else { tr!("ui.drawing_title_layout.full") };
@@ -1258,34 +1355,6 @@ impl Layout {
         });
     }
 
-    /// Which sheets get it, how large it is, and what the others lose.
-    fn use_on(&mut self, ui: &mut egui::Ui, drawing: &Drawing, sheet: u64) {
-        let [width, height, across, up] = [self.now.size_mm.x, self.now.size_mm.y, self.room.x, self.room.y].map(mm);
-        let mut chosen = usize::from(self.every);
-        ui_kit::row(ui, tr!("ui.drawing_title_layout.use_on"), |ui| {
-            let labels = [tr!("ui.drawing_title_layout.this_sheet"), tr!("ui.drawing_title_layout.every_sheet")];
-            let targets = ["drawing:title_layout:this_sheet", "drawing:title_layout:every_sheet"];
-            ui_kit::segmented(ui, &mut chosen, &labels, ui_kit::Segments { targets: &targets, ..Default::default() });
-        });
-        self.every = chosen == 1;
-        let size = tr!("ui.drawing_title_layout.block_size", width = &width, height = &height, across = &across, up = &up);
-        ui_kit::text(ui, &size, ui_kit::Text::Note("drawing_title_layout_size"));
-        if !self.every {
-            return;
-        }
-        let every = every(drawing, sheet, &self.now);
-        for (name, room) in &every.small {
-            let says = tr!("ui.drawing_title_layout.too_small", sheet = name, width = &mm(room.x), height = &mm(room.y));
-            ui_kit::status_line(ui, &says, ui_kit::StatusTone::Error);
-        }
-        if !every.replaced.is_empty() {
-            ui_kit::status_line(ui, &tr!("ui.drawing_title_layout.replaced", sheets = &every.replaced.join(", ")), ui_kit::StatusTone::Dim);
-        }
-        for (name, cells) in &every.lost {
-            ui_kit::status_line(ui, &tr!("ui.drawing_title_layout.lost_on", sheet = name, cells = &cells.join(", ")), ui_kit::StatusTone::Warning);
-        }
-    }
-
     /// The picture's size: all of it in view, or twice that.
     pub fn zoom(&mut self, ui: &mut egui::Ui) {
         let mut chosen = usize::from(self.twice);
@@ -1294,6 +1363,9 @@ impl Layout {
         self.twice = chosen == 1;
     }
 }
+
+/// The least width that leaves a cell room for its text, in millimetres: the built-in block's narrowest.
+const ROOMY_MM: f64 = 20.0;
 
 /// How wide the box of a cell's label is.
 const LABEL_WIDTH: f32 = 170.0;

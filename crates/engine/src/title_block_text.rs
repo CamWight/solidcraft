@@ -230,6 +230,12 @@ pub fn design_info(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize) -> 
     SheetValues::reading(s, tree, d, at, Reads { weighs: true, sheets: true, parameters: true }).with(None, info_rows)
 }
 
+/// The mass of the component sheet `at` of `d` documents, as a cell that saves `unit` shows it: empty with none.
+pub fn mass_in(s: &Session, tree: &mut Tree<'_>, d: &Drawing, at: usize, unit: MassUnit) -> String {
+    let mass = Content(vec![Part::Field { source: Source::Component, key: "mass".into(), format: Default::default() }]);
+    SheetValues::reading(s, tree, d, at, Reads { weighs: true, sheets: false, parameters: false }).with(Some(unit), |values| values.text(&mass))
+}
+
 /// What a sheet's fields need read beyond the drawing's own.
 #[derive(Clone, Copy)]
 struct Reads {

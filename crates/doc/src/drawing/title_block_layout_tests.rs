@@ -81,7 +81,7 @@ fn the_list_and_the_block_hold_each_ready_made_cell_once() {
 fn an_own_cell_goes_in_with_its_label() {
     let mut block = default_block();
     for (n, label) in ["Customer", "Order number"].into_iter().enumerate() {
-        let own = own_cell(&block, label);
+        let own = own_cell(&block, &BTreeSet::new(), label);
         assert_eq!(own.name, format!("cell_{}", n + 1));
         assert_eq!(own.label.as_ref().map(|label| (label.text.typed_text(), label.cap_mm)), Some((Some(label), 1.8)));
         block = put(&block, &Locks::new(), own, &Place::Row(block.size_mm.y), ROOM).unwrap().0;
@@ -345,10 +345,10 @@ fn two_cells_swap_and_one_moves_along_its_row_as_wide_as_it_is() {
 fn a_block_as_full_as_it_may_be_still_moves_its_cells() {
     let mut block = iso_7200_block();
     while block.cells.len() < title_block::MAX_CELLS {
-        let new = Cell { name: free_name(&block), ..iso_7200_block().cells.remove(18) };
+        let new = Cell { name: free_name(|name| named(&block, name).is_some()), ..iso_7200_block().cells.remove(18) };
         block = put(&block, &Locks::new(), new, &Place::Row(block.size_mm.y), Vec2::new(400.0, 1000.0)).unwrap().0;
     }
-    let one_more = Cell { name: free_name(&block), ..iso_7200_block().cells.remove(18) };
+    let one_more = Cell { name: free_name(|name| named(&block, name).is_some()), ..iso_7200_block().cells.remove(18) };
     assert!(matches!(put(&block, &Locks::new(), one_more, &Place::Right("title".into()), ROOM), Err(Refused::Check(_))));
     let moved = move_cell(&block, &Locks::new(), "mass", &Place::Right("title".into()), Vec2::new(400.0, 1000.0)).unwrap();
     assert_eq!(names(&moved.cells), names(&block.cells));
@@ -413,7 +413,7 @@ fn a_row_changes_places_with_the_next_and_rows_a_cell_covers_move_together() {
 fn a_row_that_comes_to_lie_on_the_thicker_outline_gets_as_high_as_it_needs() {
     let block = iso_7200_block();
     // A row above the 12 mm one, so that this is inside: there the title's letters just fit it.
-    let own = Cell { name: free_name(&block), ..iso_7200_block().cells.remove(18) };
+    let own = Cell { name: free_name(|name| named(&block, name).is_some()), ..iso_7200_block().cells.remove(18) };
     let (tight, _) = put(&block, &Locks::new(), own, &Place::Row(61.0), ROOM).unwrap();
     let tight = move_cell(&tight, &Locks::new(), "title", &Place::On("scale".into()), ROOM).unwrap();
     let high = side(rect(&tight, "title"), Y);
@@ -635,5 +635,38 @@ proptest! {
             let all: Vec<Cell> = block.cells.iter().chain(&list).cloned().collect();
             prop_assert_eq!(&names(&all), &every, "{:?}", step);
         }
+    }
+}
+
+/// A cell of one's own gets a name nothing in the drawing has: another sheet's text of the same name would print in it.
+#[test]
+fn an_own_cells_name_is_free_in_the_whole_drawing() {
+    let block = default_block();
+    let used: BTreeSet<String> = ["cell_1", "cell_2", "cell_4"].map(String::from).into();
+    assert_eq!(own_cell(&block, &used, "Customer").name, "cell_3");
+    let with = TitleBlock { cells: vec![Cell { name: "cell_1".into(), ..block.cells[0].clone() }], ..block };
+    assert_eq!(own_cell(&with, &BTreeSet::new(), "Customer").name, "cell_2");
+}
+
+/// Rows at heights that aren't whole steps: a row taken out leaves the one above exactly on the one below, a block
+/// its own rule takes.
+#[test]
+fn a_row_of_odd_height_taken_out_leaves_a_block_that_stands() {
+    let cell = |name: &str, low: f64, high: f64| {
+        let mut cell = default_block().cells.remove(0);
+        (cell.name, cell.label, cell.rect_mm) = (name.into(), None, [-60.0, low, 0.0, high]);
+        if let CellKind::Text(text) = &mut cell.kind {
+            text.cap_mm = 1.8;
+        }
+        cell
+    };
+    for [a, b, c] in [[4.7, 12.8, 18.8], [5.3, 11.9, 20.1], [7.1, 14.3, 21.7]] {
+        let cells = vec![cell("low", 0.0, a), cell("middle", a, b), cell("high", b, c)];
+        let block = TitleBlock { size_mm: Vec2::new(60.0, c), cells, ..default_block() };
+        block.validate().unwrap();
+        let (to, gone) = remove(&block, &Locks::new(), "middle").unwrap();
+        assert_eq!(gone.name, "middle");
+        to.validate().unwrap();
+        assert_eq!(named(&to, "low").unwrap().rect_mm[3], named(&to, "high").unwrap().rect_mm[1]);
     }
 }
