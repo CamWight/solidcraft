@@ -64,6 +64,26 @@ pub fn mixed_color_field(ui: &mut Ui, rgb: &mut [u8; 3], opacity: Option<&mut f6
     response
 }
 
+/// The same picker as a tool of a text box's row: a letter with a bar under it in the colour, on a square with no
+/// border. `None` is the text's own colour, whose bar has the letter's ink; `mixed` shows no bar: what is selected
+/// has several colours. `tip`, already in the user's language, is its tip. Tokens: control_height, control_radius,
+/// hover, form_ink, font_label, space_2/6.
+pub fn text_color_tool(ui: &mut Ui, rgb: &mut [u8; 3], own: bool, mixed: bool, tip: &str) -> Response {
+    let t = Tokens::get();
+    let (rect, response) = ui.allocate_exact_size(vec2(t.control_height, t.control_height), Sense::click());
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, t.control_radius, t.hover);
+    }
+    let letter = rect.center() - vec2(0.0, t.space_2);
+    ui.painter().text(letter, egui::Align2::CENTER_CENTER, "A", crate::type_face::semibold(t.font_label), t.form_ink);
+    if !mixed {
+        let bar = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - t.space_6), vec2(t.font_label - 1.0, 3.0));
+        let ink = if own { t.form_ink } else { solidcraft_theme::srgb(rgb.map(|c| f32::from(c) / 255.0)) };
+        ui.painter().rect_filled(bar, 0.0, ink);
+    }
+    color_popup(ui, response, rgb, None, mixed).backing_on_hover_text(tip)
+}
+
 /// The same picker drawn as a sample of a [`super::centred_swatch_grid`]: the colour of the
 /// user's own beside the listed ones, ringed as they are when it is the one in use.
 pub fn color_field_swatch(ui: &mut Ui, rgb: &mut [u8; 3], selected: bool, tip: &str) -> Response {

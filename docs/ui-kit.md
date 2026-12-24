@@ -731,7 +731,12 @@ All surfaces, ink and sizing come from existing theme tokens. The existing plain
 stop icons stand in for shield-check and power, which are absent from the icon set.
 `path_chip` supplies a clipped mono path and adjacent action, `empty_box` the dashed empty
 state, `list_frame` the border for virtualised library rows, and `tool_row_frame` the one around a
-row of small tools (`border`, `space_4`). Report viewports publish
+row of small tools (`border`, `space_4`). A text box with its tools is one `tool_box`: `text_tool`
+squares and `quiet_button` words with no border, `text_color_tool` for the text's colour, and
+`ValueCombo::flat` with a `mark` before its number, on a strip over the box, which draws no frame of
+its own there. `arrow_pair` is an up and a down arrow in one frame, `picture_bed` the darker bed under a
+picture, and `width_kept` with `kept_width` tell, before a group is drawn, whether it fits beside another.
+Report viewports publish
 `dialog:list:KEY`, `dialog:list:KEY:viewport` and `dialog:list:KEY:content_width` alongside
 the table's `dialog:table:…` targets. These components use the table, typography, colour
 and spacing tokens; report actions remain immediate.

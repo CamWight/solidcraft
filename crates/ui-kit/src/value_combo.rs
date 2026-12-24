@@ -39,12 +39,27 @@ pub struct ValueCombo<'a> {
     width: f32,
     hover: &'a str,
     mixed: Option<&'a str>,
+    flat: bool,
+    mark: Option<crate::SearchIcon<'a>>,
 }
 
 impl<'a> ValueCombo<'a> {
     /// A combo named `name` (its id and its handles' prefix) offering `presets`.
     pub fn new(name: &'a str, presets: &'a [f64]) -> Self {
-        Self { name, presets, range: f64::MIN..=f64::MAX, speed: 0.05, prefix: "", suffix: "", decimals: None, width: 80.0, hover: "", mixed: None }
+        Self {
+            name,
+            presets,
+            range: f64::MIN..=f64::MAX,
+            speed: 0.05,
+            prefix: "",
+            suffix: "",
+            decimals: None,
+            width: 80.0,
+            hover: "",
+            mixed: None,
+            flat: false,
+            mark: None,
+        }
     }
 
     /// The values the box takes when typed or dragged; a preset outside it is still offered.
@@ -97,14 +112,37 @@ impl<'a> ValueCombo<'a> {
         self
     }
 
+    /// No box round it until the pointer or the keyboard is on it: one of a row of tools.
+    pub fn flat(mut self) -> Self {
+        self.flat = true;
+        self
+    }
+
+    /// A picture before the number: what the number is of.
+    pub fn mark(mut self, mark: crate::SearchIcon<'a>) -> Self {
+        self.mark = Some(mark);
+        self
+    }
+
     /// Draw it. The response is the number's, marked changed when a preset was picked too.
     pub fn show(self, ui: &mut Ui, value: &mut f64) -> egui::Response {
         let t = Tokens::get();
         let decimals = self.decimals.unwrap_or_else(|| preset_decimals(self.presets));
         let (rect, _) = ui.allocate_exact_size(vec2(self.width, t.control_height), egui::Sense::hover());
         let radius = f32::from(t.control_radius);
-        ui.painter().rect_filled(rect, radius, t.input_fill());
-        let number = egui::Rect::from_min_max(rect.min + vec2(2.0, 1.0), egui::pos2(rect.right() - ARROW_WIDTH, rect.bottom() - 1.0));
+        if !self.flat {
+            ui.painter().rect_filled(rect, radius, t.input_fill());
+        } else if ui.is_enabled() && ui.rect_contains_pointer(rect) {
+            ui.painter().rect_filled(rect, radius, t.hover);
+        }
+        let before = if let Some(mark) = self.mark {
+            let side = t.control_height - 2.0 * t.space_4;
+            mark(ui.painter(), egui::Rect::from_min_size(rect.min + vec2(t.space_4, t.space_4), vec2(side, side)), t.form_ink);
+            t.space_4 + side
+        } else {
+            2.0
+        };
+        let number = egui::Rect::from_min_max(rect.min + vec2(before, 1.0), egui::pos2(rect.right() - ARROW_WIDTH, rect.bottom() - 1.0));
         let arrow_rect = egui::Rect::from_min_max(egui::pos2(rect.right() - ARROW_WIDTH, rect.top()), rect.max);
         let id = ui.make_persistent_id(egui::IdSalt::new(self.name));
 
@@ -243,8 +281,11 @@ impl<'a> ValueCombo<'a> {
             field.mark_changed();
         }
 
-        let ring = if field.has_focus() || open || ui.rect_contains_pointer(rect) { t.accent } else { t.control_border };
-        ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, ring), egui::StrokeKind::Inside);
+        let in_use = field.has_focus() || open;
+        let ring = if in_use || ui.rect_contains_pointer(rect) { t.accent } else { t.control_border };
+        if in_use || !self.flat {
+            ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, ring), egui::StrokeKind::Inside);
+        }
         let ink = if arrow.hovered() || open { t.accent } else { t.text_dim };
         let chevron = egui::Rect::from_center_size(arrow_rect.center(), vec2(10.0, 10.0));
         crate::dropdown_indicator(ui.painter(), chevron, ink);
