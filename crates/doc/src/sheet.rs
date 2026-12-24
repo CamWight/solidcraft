@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use solidcraft_geom::prelude::*;
 use solidcraft_geom::{Aabb2, Ring};
 
+use crate::display_units::{NumberFormat, rewritten_in};
 use crate::expr::{self, Kind, Value};
 use crate::{DocError, Document, Result};
 
@@ -871,12 +872,19 @@ impl BendInfo {
     /// inner radius, times `scale` (a drawing's units per mm) with at most `digits` decimals. The
     /// one text a flat pattern's DXF and the folded sheet's bend notes both show.
     pub fn note(&self, display: AngleDisplay, scale: f64, digits: usize) -> String {
+        self.note_in(display, scale, digits, NumberFormat::default())
+    }
+
+    /// [`BendInfo::note`] with its angle and radius in the number format `number`: what a drawing's sheet
+    /// writes, its numbers as its dimensions have them.
+    pub fn note_in(&self, display: AngleDisplay, scale: f64, digits: usize, number: NumberFormat) -> String {
+        let written = |value: f64, digits: usize| rewritten_in(&compact_number(value, digits), number);
         format!(
             "B{} {} {}° R{}",
             self.index,
             if self.up { "UP" } else { "DOWN" },
-            compact_number(display.of(self.angle_deg), 3),
-            compact_number(self.radius * scale, digits)
+            written(display.of(self.angle_deg), 3),
+            written(self.radius * scale, digits)
         )
     }
 }
@@ -1477,6 +1485,28 @@ mod tests {
             assert!((AngleDisplay::Bend.of(bend.angle_deg) - deg).abs() < 1e-9);
             assert!((AngleDisplay::Included.of(bend.angle_deg) - included).abs() < 1e-9);
         }
+    }
+
+    /// A bend's note takes a drawing's decimal mark for its angle and its radius, and drops the same zeros.
+    #[test]
+    fn a_bends_note_takes_a_number_format() {
+        let bend = |angle_deg: f64, radius: f64| BendInfo {
+            index: 1,
+            angle_deg,
+            radius,
+            up: true,
+            allowance: 0.0,
+            k_factor: None,
+            length: 100.0,
+            start: Vec2::ZERO,
+            end: Vec2::new(100.0, 0.0),
+        };
+        let comma = NumberFormat { marker: crate::display_units::DecimalMarker::Comma, ..NumberFormat::default() };
+        let bent = bend(22.5, 2.5);
+        assert_eq!(bent.note_in(AngleDisplay::Bend, 1.0, 3, comma), "B1 UP 22,5° R2,5");
+        assert_eq!(bent.note_in(AngleDisplay::Included, 1.0, 3, comma), "B1 UP 157,5° R2,5");
+        assert_eq!(bend(90.0, 1.0).note_in(AngleDisplay::Bend, 1.0, 3, comma), "B1 UP 90° R1");
+        assert_eq!(bent.note(AngleDisplay::Bend, 1.0, 3), "B1 UP 22.5° R2.5", "a flat pattern's own DXF, as before");
     }
 
     #[test]

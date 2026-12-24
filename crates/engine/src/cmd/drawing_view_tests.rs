@@ -6145,6 +6145,20 @@ fn a_flat_views_bend_note_reads_its_radius_in_the_drawings_units() {
     assert_eq!(written(&s), "B1 UP 90° R1");
 }
 
+/// A flat view writes its bend notes' numbers with the decimal mark of the drawing's profile, and is drawn
+/// again when that changes.
+#[test]
+fn a_comma_profile_reaches_a_flat_views_bend_note() {
+    let mut s = sheet_plate();
+    let (id, _) = flat_view(&mut s, json!({"sheet": "Sheet 1", "body": "Plate", "scale": "1:1"}));
+    in_the_model(&mut s, "sheet.bend_notes.add", json!({"body": "Plate"}));
+    let written = |s: &Session| flat_texts(s, id).into_iter().map(|(text, ..)| text).collect::<String>();
+    run(&mut s, "drawing.set", json!({"units": "in", "profile": "iso_129_1"}));
+    assert_eq!(written(&s), "B1 UP 90° R0,0394");
+    run(&mut s, "drawing.set", json!({"profile": "asme_y14_5"}));
+    assert_eq!(written(&s), "B1 UP 90° R0.0394");
+}
+
 /// A flat view saved with its design and opened again in a new session keeps its body and turn, and
 /// draws the same lines.
 #[test]
