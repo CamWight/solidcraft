@@ -485,6 +485,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
             ObjectKind::Dimension => Some("dimension"),
             ObjectKind::Note => Some("note"),
             ObjectKind::PartsList => Some("parts_list"),
+            ObjectKind::TitleBlock => Some("title_block"),
             _ => None,
         };
         if let Some(kind) = kind {

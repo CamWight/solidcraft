@@ -17,6 +17,7 @@ mod first_sheet;
 pub(crate) mod note;
 mod panels;
 pub(crate) mod placement;
+mod title_block;
 
 use panels::Tool;
 
@@ -31,6 +32,7 @@ pub struct State {
     note: Option<note::Draft>,
     view_edit: Option<panels::ViewEdit>,
     dimension: Option<dimension::Draft>,
+    title_block: Option<title_block::Rows>,
     add_sheet: Option<panels::AddSheet>,
     rename_sheet: Option<u64>,
     sheet_menu: Option<SheetMenu>,
@@ -63,6 +65,7 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.note = None;
         app.drawing_workspace.view_edit = None;
         app.drawing_workspace.dimension = None;
+        app.drawing_workspace.title_block = None;
         app.drawing_workspace.add_sheet = None;
         app.drawing_workspace.rename_sheet = None;
         app.drawing_workspace.sheet_menu = None;
@@ -113,6 +116,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.note = None;
     app.drawing_workspace.view_edit = None;
     app.drawing_workspace.dimension = None;
+    app.drawing_workspace.title_block = None;
     app.drawing_workspace.add_sheet = None;
     app.drawing_workspace.first_sheet = None;
     app.drawing_workspace.settings = None;
@@ -151,6 +155,8 @@ pub(super) fn edit_object(app: &mut SolveApp, kind: &str, object: u64) {
         "dimension" => Tool::Dimension(Some(object)),
         "note" => Tool::Note(Some(object)),
         "parts_list" => Tool::PartsList(Some(object)),
+        // A title block's object is its sheet.
+        "title_block" => Tool::TitleBlock(object),
         _ => return,
     };
     close_panel(app);
@@ -822,6 +828,8 @@ fn panel_fields(app: &mut SolveApp, ui: &mut egui::Ui) {
         if panels::view_editor(app, ui, view) {
             close_panel(app);
         }
+    } else if let Some(Tool::TitleBlock(sheet)) = app.drawing_workspace.options {
+        title_block::editor(app, ui, sheet);
     } else if placing_dimension(app) {
         dimension::panel(app, ui);
     } else if let Some(tool) = app.drawing_workspace.options {
@@ -936,6 +944,100 @@ mod tests {
         assert!(matches!(projected.kind, ViewKind::Projected { side: ProjectedSide::Right, .. }));
         assert!(matches!(projected.place, ViewPlace::Aligned(_)));
         assert_eq!(drawing.view_centre(base.id).unwrap().y, drawing.view_centre(projected.id).unwrap().y);
+    }
+
+    /// A drawing of a steel box with the title block's editor opened by a double-click on the block
+    /// itself, as a user opens it: the sheet's id.
+    fn title_block_editor() -> (Harness, u64) {
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", serde_json::json!({"length":40,"width":20,"height":3,"body_name":"Plate"})).unwrap();
+        h.app.run("material.assign", serde_json::json!({"bodies":["Plate"],"material":"Steel"})).unwrap();
+        enter(&mut h.app, true).unwrap();
+        h.app.run("drawing.create", serde_json::json!({})).unwrap();
+        h.frames(6);
+        let drawing = h.app.session.drawing("drawing.inspect").unwrap().clone();
+        let sheet = drawing.sheets.first().unwrap();
+        let (outline, size) = (sheet.title_block_outline().unwrap().unwrap(), sheet.sheet.size_mm().unwrap());
+        let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+        let centre = outline.center();
+        // Paper millimetres run up from the sheet's lower-left corner.
+        let x = paper.left() + paper.width() * (centre.x / size.x) as f32;
+        let y = paper.bottom() - paper.height() * (centre.y / size.y) as f32;
+        h.step(&serde_json::json!({"click":[x, y], "double": true})).unwrap();
+        h.frames(4);
+        assert_eq!(h.app.drawing_workspace.options, Some(Tool::TitleBlock(sheet.id)), "a double-click on the block opens its editor");
+        (h, sheet.id)
+    }
+
+    fn row<'h>(h: &'h Harness, name: &str) -> &'h title_block::Row {
+        h.app.drawing_workspace.title_block.as_ref().unwrap().rows.iter().find(|row| row.name == name).unwrap()
+    }
+
+    /// The editor lists each text cell of the block with its value and where it comes from, and
+    /// reads them once while nothing changes, not once per frame (#19010).
+    #[test]
+    fn double_clicking_the_title_block_lists_its_cells() {
+        let (mut h, _) = title_block_editor();
+        let drawing = h.app.session.drawing("drawing.inspect").unwrap().clone();
+        let block = drawing.sheets.first().unwrap().title_block.clone().unwrap();
+        let texts: Vec<&str> = block
+            .cells
+            .iter()
+            .filter(|cell| matches!(&cell.kind, solidcraft_engine::geom::title_block::CellKind::Text(text) if text.image.is_none()))
+            .map(|cell| cell.name.as_str())
+            .collect();
+        let listed: Vec<&str> = h.app.drawing_workspace.title_block.as_ref().unwrap().rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(listed, texts, "every text cell, in the block's order");
+        let design = h.app.session.doc.name.clone();
+        assert_eq!((row(&h, "title").value.as_str(), row(&h, "title").from.as_str()), (design.as_str(), "Model"));
+        assert_eq!((row(&h, "material").value.as_str(), row(&h, "material").property.as_deref()), ("Steel", None));
+        assert_eq!((row(&h, "legal_owner").from.as_str(), row(&h, "legal_owner").property.as_deref()), ("Drawing properties", Some("organization")));
+        assert_eq!(row(&h, "identification_number").property.as_deref(), Some("part_number"));
+        assert_eq!((row(&h, "created_by").from.as_str(), row(&h, "created_by").property.as_deref()), ("Revision table", None));
+        h.frames(20);
+        assert_eq!(h.app.drawing_workspace.title_block.as_ref().unwrap().reads, 1, "read once while nothing changed");
+    }
+
+    /// Typing over a cell sets its typed-over text in one undo step, and undo brings back the text
+    /// typed before; an emptied cell reads its value again. A Value that reads a drawing property
+    /// sets that property (#19010).
+    #[test]
+    fn the_title_block_editor_types_over_cells_and_sets_properties() {
+        let (mut h, sheet) = title_block_editor();
+        let overrides = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().sheets[0].title_block_overrides.clone();
+        h.app
+            .run(
+                "drawing.sheet.set",
+                serde_json::json!({"sheet": solidcraft_engine::doc::ids::encode(sheet), "title_block_overrides": {"title": "Old title"}}),
+            )
+            .unwrap();
+        h.frames(3);
+        let (undo, reads) = (h.app.session.undo.len(), h.app.drawing_workspace.title_block.as_ref().unwrap().reads);
+        h.run(&serde_json::json!([{"click": {"handle": "grid:sc_title_block_cells:title:typed"}}, {"key": "A", "cmd": true}, {"text": "Bracket"}, {"key": "Enter"}]))
+            .unwrap();
+        h.frames(4);
+        assert_eq!(overrides(&h).get("title").map(String::as_str), Some("Bracket"));
+        assert_eq!(h.app.session.undo.len(), undo + 1, "one edit, one undo step");
+        assert_eq!(row(&h, "title").typed, "Bracket");
+        assert_eq!(h.app.drawing_workspace.title_block.as_ref().unwrap().reads, reads + 1, "read again once, after the edit");
+        h.app.run("edit.undo", serde_json::json!({})).unwrap();
+        h.frames(3);
+        assert_eq!(overrides(&h).get("title").map(String::as_str), Some("Old title"), "undo brings back the text typed before");
+        h.run(&serde_json::json!([{"click": {"handle": "grid:sc_title_block_cells:title:typed"}}, {"key": "A", "cmd": true}, {"key": "Backspace"}, {"key": "Enter"}]))
+            .unwrap();
+        h.frames(4);
+        assert_eq!(overrides(&h).get("title"), None, "an emptied cell reads its value again");
+        h.run(&serde_json::json!([{"click": {"handle": "grid:sc_title_block_cells:legal_owner:value"}}, {"text": "Acme Ltd"}, {"key": "Enter"}]))
+            .unwrap();
+        h.frames(4);
+        let drawing = h.app.session.drawing("drawing.inspect").unwrap().clone();
+        assert_eq!(drawing.properties.text("organization"), Some("Acme Ltd"));
+        assert_eq!(row(&h, "legal_owner").value, "Acme Ltd", "the cell reads it");
+        // A Value from the model can't be typed in: the design's name stays.
+        h.run(&serde_json::json!([{"click": {"handle": "grid:sc_title_block_cells:title:value"}}, {"text": "Nope"}, {"key": "Enter"}])).unwrap();
+        h.frames(4);
+        assert_eq!(row(&h, "title").value, h.app.session.doc.name);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

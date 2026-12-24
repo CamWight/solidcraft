@@ -120,7 +120,11 @@ fn show_objects(app: &mut SolveApp, rows: &mut Rows<'_>, drawing: &Drawing, shee
     ] {
         if present {
             let label = app.tr(label).to_string();
-            row(rows, &format!("{key}:{kind}"), Row { depth: 2, label: &label, icon, name: true, ..Row::default() }, NodeMenu::None);
+            let hit = row(rows, &format!("{key}:{kind}"), Row { depth: 2, label: &label, icon, name: true, ..Row::default() }, NodeMenu::None);
+            if kind == "title-block" && hit.events.iter().any(|event| matches!(event, Event::Open(_))) {
+                select_sheet(app, sheet.id);
+                edit_object(app, "title_block", sheet.id);
+            }
         }
     }
 
