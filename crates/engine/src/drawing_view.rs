@@ -1497,9 +1497,13 @@ pub fn outside(s: &Session, drawing: &Drawing, views: &[u64], cmd: &str) -> Resu
 /// without cutting (#35960). A cut only takes away, and a view sits with the middle of what it keeps on
 /// its centre, so its box is never past that of its uncut bodies, all of them, put there; with nothing
 /// kept it is the placeholder's. False when either leaves the room, or when that isn't what places the
-/// view (a detail, breaks, overlays, reference parts shown further): the cut then tells.
+/// view (a detail, breaks, overlays, reference parts shown further, an aligned cut, whose turned arm can
+/// reach past the uncut bodies): the cut then tells.
 fn room_for_any_cut(sessions: &mut ViewSessions, view: &DrawnView, centre: Vec2, room: &Room, cmd: &str) -> bool {
-    let cuts = view.cut.as_ref().is_some_and(|cut| not_cut_yet_kind(cut.line.kind()).is_none());
+    let cuts = view.cut.as_ref().is_some_and(|cut| match cut.line.kind() {
+        SectionKind::Full | SectionKind::Half | SectionKind::Offset => true,
+        SectionKind::Aligned => false,
+    });
     let grows = view.reference_shown_percent > 0.0 || !view.overlays.value.is_empty();
     if !cuts || grows || view.detail.is_some() || view.breaks.is_some() {
         return false;
