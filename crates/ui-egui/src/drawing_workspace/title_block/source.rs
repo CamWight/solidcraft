@@ -2,9 +2,9 @@
 //! or the button under it, opens the window that value is changed in, over this one, which stays as it is and shows the
 //! new value once that window has saved it.
 //!
-//! - **A name or a text of the design**, or of the component the sheet documents: its properties window, the field ready
-//!   to type in. It is a step of the design, which its own undo takes back: a drawing's undo goes through the drawing's
-//!   steps alone.
+//! - **The Title and the other texts of the design**, or of the component the sheet documents: its properties window, the
+//!   field ready to type in, the description for the Title. It is a step of the design, which its own undo takes back: a
+//!   drawing's undo goes through the drawing's steps alone.
 //! - **A parameter, the scale, the units, the language, a revision's row**: their own windows.
 //! - **The material and the mass** are the bodies', picked in the design: going there leaves this window waiting for when
 //!   the drawing is in front again.
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::drawing::Drawing;
 use solidcraft_engine::doc::drawing::rich_content::RichContent;
-use solidcraft_engine::doc::metadata::{Owner, keys};
+use solidcraft_engine::doc::metadata::{DESCRIPTION, Owner, keys};
 use solidcraft_engine::geom::cell::{Part, Source};
 
 use super::{Draft, property, property_label};
@@ -26,9 +26,6 @@ use crate::{SolveApp, ui_kit};
 pub(super) struct Shows {
     /// Its component; 0: the design.
     pub component: u64,
-    pub name: String,
-    /// How many placements it has: a component's rename is every one's.
-    copies: usize,
     /// The file it is in, when that isn't this design.
     pub file: Option<String>,
 }
@@ -39,28 +36,15 @@ impl Shows {
         let shows = drawing.sheets.iter().find(|record| record.id == sheet)?.documents.as_ref()?;
         let file = drawing.sources.iter().find(|source| source.id == shows.source)?.path.clone();
         let component = shows.component;
-        if file.is_some() || component == 0 {
-            return Some(Shows { component, name: doc.name.clone(), copies: 1, file });
-        }
-        let record = doc.components.iter().find(|record| record.id == component)?;
-        let copies = doc.occurrences.iter().filter(|placed| placed.component == component).count();
-        Some(Shows { component, name: record.name.clone(), copies, file })
-    }
-
-    /// The line that says it will be called `name` with OK, and how many placements that is.
-    fn will_be(&self, name: &str) -> String {
-        match (self.component, self.copies) {
-            (0, _) => tr!("ui.drawing_title_source.design_will_be", name = name),
-            (_, copies) if copies > 1 => tr!("ui.drawing_title_source.copies_will_be", name = name, count = &copies.to_string()),
-            _ => tr!("ui.drawing_title_source.component_will_be", name = name),
-        }
+        let there = file.is_some() || component == 0 || doc.components.iter().any(|record| record.id == component);
+        there.then_some(Shows { component, file })
     }
 }
 
 /// Where a linked value is changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
-    /// The properties window of what the sheet documents, by its field: the name's, or a text's key.
+    /// The properties window of what the sheet documents, by its field's key.
     Properties(&'static str),
     Parameters,
     Material,
@@ -78,7 +62,8 @@ pub(super) enum Place {
 pub(super) fn place(source: Source, key: &str) -> Option<Place> {
     let text = |key: &str| keys(Owner::Component).find(|known| known.name == key).map(|known| Place::Properties(known.name));
     Some(match (source, key) {
-        (Source::Component, "name") => Place::Properties(crate::design_properties::NAME),
+        (Source::Component, "title") => Place::Properties(DESCRIPTION),
+        (Source::Component, "name") => Place::Says("ui.drawing_title_source.name_in_browser"),
         (Source::Component, "material" | "mass") => Place::Material,
         (Source::Component, key) => text(key.strip_prefix("properties.").unwrap_or(key)).unwrap_or(Place::Says("ui.drawing_title_source.in_design")),
         (Source::Drawing, "language" | "units" | "name") => Place::Drawings,
@@ -125,11 +110,6 @@ impl Draft {
 
     /// The lines under the picked cell's text about where its value comes from.
     pub(super) fn source_lines(&mut self, ui: &mut egui::Ui) {
-        if let (Some(name), Some(shows)) = (&self.rename, &self.shows)
-            && self.picked_place() == Some(Place::Properties(crate::design_properties::NAME))
-        {
-            ui_kit::text(ui, &shows.will_be(name), ui_kit::Text::Note("drawing_title_source_rename"));
-        }
         let Some(place) = self.saying else { return };
         if self.picked_place().is_some_and(|now| now != place) || (self.picked_place().is_none() && place != Place::Typed) {
             // Another cell, or its link is gone.
@@ -144,19 +124,6 @@ impl Draft {
             _ => return,
         };
         ui_kit::text(ui, &says, ui_kit::Text::Note("drawing_title_source"));
-    }
-
-    /// Gives what the sheet documents the name typed over the cell ([`Draft::rename`]), once the drawing has the rest: a
-    /// step of the design.
-    pub(super) fn send_rename(&self, app: &mut SolveApp) -> Result<(), String> {
-        let (Some(name), Some(shows)) = (&self.rename, &self.shows) else { return Ok(()) };
-        let name = crate::context_menu::component_name(&app.session.doc, shows.component, name);
-        app.run("component.rename", json!({"component": shows.component, "name": name})).map(drop)
-    }
-
-    /// What the picture shows for field `key` of `source` when OK would change it.
-    pub(super) fn changed_to(&self, source: Source, key: &str) -> Option<&str> {
-        self.rename.as_deref().filter(|_| matches!((source, key), (Source::Component, "name")))
     }
 }
 

@@ -35,10 +35,7 @@ const OTHERS_ROWS: f32 = 6.0;
 pub struct DesignProperties {
     /// Whose they are: a component of the design; 0: the design itself.
     pub component: u64,
-    /// Its name when the window opened, and as edited.
-    pub opened_name: String,
-    pub name: String,
-    /// The field that takes the keyboard in the first frame, by its key; [`NAME`]: the name's.
+    /// The field that takes the keyboard in the first frame, by its key.
     focus: Option<&'static str>,
     /// Opened from a drawing's title block, whose own undo doesn't reach what changes here.
     from_drawing: bool,
@@ -64,9 +61,6 @@ pub struct DesignProperties {
     refused: Option<(Vec<String>, Option<u8>, [bool; 3])>,
 }
 
-/// The name's row, beside the keys of the properties.
-pub const NAME: &str = "name";
-
 impl DesignProperties {
     pub fn new(app: &SolveApp) -> Self {
         Self::of(app, 0)
@@ -76,15 +70,13 @@ impl DesignProperties {
     fn of(app: &SolveApp, component: u64) -> Self {
         let doc = &app.session.doc;
         let part = doc.components.iter().find(|part| part.id == component);
-        let (component, name, m) = part.map_or((0, &doc.name, &doc.metadata), |part| (part.id, &part.name, &part.metadata));
+        let (component, m) = part.map_or((0, &doc.metadata), |part| (part.id, &part.metadata));
         let opened: Vec<String> = keys(Owner::Design).map(|k| m.text(k.name).unwrap_or_default().to_string()).collect();
         let opened_level = m.cache_level();
         let saved = m.also_export();
         let opened_also = ALSO_EXPORT_FORMATS.map(|f| saved.contains(&f));
         DesignProperties {
             component,
-            opened_name: name.clone(),
-            name: name.clone(),
             focus: None,
             from_drawing: false,
             fields: opened.clone(),
@@ -98,20 +90,9 @@ impl DesignProperties {
         }
     }
 
-    /// Everything typed: the fields, then the name.
-    fn typed(&self) -> Vec<String> {
-        self.fields.iter().chain([&self.name]).cloned().collect()
-    }
-
-    /// The new name, when it was changed to one.
-    fn renamed(&self) -> Option<&str> {
-        let name = self.name.trim();
-        (!name.is_empty() && name != self.opened_name).then_some(name)
-    }
-
     /// Show why OK was refused, for as long as the fields stay as they are.
     fn refuse(&mut self, error: String) {
-        self.refused = Some((self.typed(), self.level, self.also));
+        self.refused = Some((self.fields.clone(), self.level, self.also));
         self.error = Some(error);
     }
 
@@ -140,29 +121,25 @@ pub fn open(app: &mut SolveApp) {
     app.design_properties = Some(DesignProperties::new(app));
 }
 
-/// Open the window on component `component` (0: the design) with the keyboard in the field of `key`, or in the name's
-/// ([`NAME`]): from a value a drawing's title block shows (#19012).
+/// Open the window on component `component` (0: the design) with the keyboard in the field of `key`: from a value a
+/// drawing's title block shows (#19012).
 pub(crate) fn open_at(app: &mut SolveApp, component: u64, key: &'static str) {
     app.design_properties = Some(DesignProperties { focus: Some(key), from_drawing: true, ..DesignProperties::of(app, component) });
 }
 
-/// Apply the edits, in one undo step; the window stays open with the reason when they are refused.
+/// Apply the edits; the window stays open with the reason when they are refused.
 fn apply(app: &mut SolveApp, d: &mut DesignProperties) -> bool {
-    let (values, component) = (d.changes(), d.component);
-    let mut steps: Vec<(&str, Value)> = Vec::new();
-    if !values.is_empty() {
-        steps.push(if component == 0 {
-            ("document.metadata.set", serde_json::json!({ "values": values }))
-        } else {
-            ("component.metadata.set", serde_json::json!({ "component": component, "values": values }))
-        });
+    let values = d.changes();
+    if values.is_empty() {
+        return true;
     }
-    if let Some(name) = d.renamed() {
-        let name = crate::context_menu::component_name(&app.session.doc, component, name);
-        steps.push(("component.rename", serde_json::json!({ "component": component, "name": name })));
-    }
-    match app.run_as_one(&steps) {
-        Ok(()) => true,
+    let done = if d.component == 0 {
+        app.run("document.metadata.set", serde_json::json!({ "values": values }))
+    } else {
+        app.run("component.metadata.set", serde_json::json!({ "component": d.component, "values": values }))
+    };
+    match done {
+        Ok(_) => true,
         Err(e) => {
             d.refuse(e);
             false
@@ -230,7 +207,7 @@ fn also_save_rows(app: &SolveApp, ui: &mut egui::Ui, d: &mut DesignProperties) {
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(mut d) = app.design_properties.take() else { return };
     // A refused OK's message is about the fields it ran with (#641): once they change, it goes.
-    if d.refused.as_ref().is_some_and(|(typed, level, also)| *typed != d.typed() || *level != d.level || *also != d.also) {
+    if d.refused.as_ref().is_some_and(|(fields, level, also)| *fields != d.fields || *level != d.level || *also != d.also) {
         d.error = None;
         d.refused = None;
     }
@@ -256,11 +233,6 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 egui::TextEdit::store_state(ui.ctx(), field.id, state);
             }
         };
-        ui_kit::row(ui, tr!("ui.drawing_title_source.name"), |ui| {
-            let (_, _, field) = ui_kit::scrollable_text_field_response(ui, &mut d.name, &d.opened_name);
-            take(ui, NAME, &field, &d.name);
-            crate::scenario::publish_target("design_properties:name", field.rect);
-        });
         for (i, k) in keys(Owner::Design).enumerate() {
             let (key, label) = (k.name, solidcraft_ui_text::tr_by_id(k.label));
             let Some(field) = d.fields.get_mut(i) else { continue };
@@ -1004,30 +976,27 @@ mod tests {
 
     use crate::scenario::Harness;
 
-    /// Opened from a drawing on a component: its name and its texts, the field asked for ready to type in, saved in one
-    /// step of the design; what a design alone has isn't there, and a line says where its undo is (#19012). A name
-    /// another component has gets a number, and a component that goes closes the window.
+    /// Opened from a drawing on a component: its texts, the field asked for ready to type in, saved in one step of the
+    /// design; what a design alone has isn't there, and a line says where its undo is (#19012). A component that goes
+    /// closes the window.
     #[test]
     fn the_properties_window_opens_on_a_components_field() {
         let mut h = Harness::new();
-        for name in ["Lug", "Bracket"] {
-            h.app.run("component.create", json!({"name": name})).unwrap();
-        }
-        let id = h.app.session.doc.components.iter().find(|c| c.name == "Bracket").unwrap().id;
+        h.app.run("component.create", json!({"name": "Bracket"})).unwrap();
+        let id = h.app.session.doc.components[0].id;
         let steps = h.app.session.undo.len();
         super::open_at(&mut h.app, id, solidcraft_engine::doc::metadata::FINISH);
         h.frames(4);
         assert!(h.widget(crate::tr!("ui.drawing_title_source.undo_in_design")).is_some());
         assert!(h.widget(crate::tr!("ui.design_properties.exports")).is_none(), "a part has no exports of its own");
         h.step(&json!({"text": "Zinc"})).unwrap();
-        h.app.design_properties.as_mut().unwrap().name = "Lug".into();
         h.step(&json!({"click": {"handle": "dialog:OK"}})).unwrap();
         h.frames(3);
         assert!(h.app.design_properties.is_none());
-        let part = h.app.session.doc.components.iter().find(|c| c.id == id).unwrap();
-        assert_eq!((part.name.as_str(), part.metadata.text("finish")), ("Lug (2)", Some("Zinc")));
+        assert_eq!(h.app.session.doc.components[0].metadata.text("finish"), Some("Zinc"));
+        assert!(h.app.session.doc.metadata.text("finish").is_none(), "not the design's");
         assert_eq!(h.app.session.undo.len(), steps + 1);
-        super::open_at(&mut h.app, id, super::NAME);
+        super::open_at(&mut h.app, id, solidcraft_engine::doc::metadata::DESCRIPTION);
         h.app.run("component.delete", json!({"component": id})).unwrap();
         h.frames(3);
         assert!(h.app.design_properties.is_none(), "its component is gone");

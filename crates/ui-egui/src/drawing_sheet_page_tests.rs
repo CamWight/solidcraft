@@ -2101,41 +2101,29 @@ fn the_title_block_window_keeps_a_built_in_note_until_it_is_typed_over() {
     assert_eq!(over(&h), note);
 }
 
-/// The name typed over the Title says that only this cell changes, and its button renames the design as well, with OK:
-/// the cell shows the linked name, and the rename is a step of the design (#19012).
+/// Text typed over a cell that reads the design says that only this cell changes (#19012).
 #[test]
-fn a_title_typed_over_can_rename_the_design_too() {
+fn text_over_a_linked_cell_says_that_only_the_cell_changes() {
     let (mut h, _) = plate_sheet();
-    let was = h.app.session.doc.name.clone();
-    click_title_block(&mut h, Some("title"));
-    assert!(crate::scenario::rect_of("drawing:title_block:rename").is_none(), "nothing typed yet");
-    type_in_title_cell(&mut h, "title", "Mounting plate");
-    assert!(h.widget(crate::tr!("ui.drawing_title_source.only_this")).is_some());
-    click_in_window(&mut h, "drawing:title_block:rename");
-    assert_eq!(h.app.session.doc.name, was, "nothing before OK");
-    type_in_title_cell(&mut h, "created_by", "A. Person");
-    click_in_window(&mut h, "dialog:OK");
-    assert_eq!(h.app.session.doc.name, "Mounting plate");
-    assert_eq!((typed_over(&h, "title"), typed_over(&h, "created_by").0.as_deref()), ((None, None), Some("A. Person")));
-    // The drawing's undo takes back the drawing's step alone.
-    h.app.run("edit.undo", json!({})).unwrap();
-    assert_eq!((h.app.session.doc.name.as_str(), typed_over(&h, "created_by").0), ("Mounting plate", None));
-    // The material isn't a name: the line, and no button.
-    click_title_block(&mut h, Some("material"));
-    type_in_title_cell(&mut h, "material", "Steel plate");
-    assert!(h.widget(crate::tr!("ui.drawing_title_source.only_this")).is_some());
-    assert!(crate::scenario::rect_of("drawing:title_block:rename").is_none());
+    for cell in ["title", "material", "finish"] {
+        click_title_block(&mut h, Some(cell));
+        assert!(h.widget(crate::tr!("ui.drawing_title_source.only_this")).is_none(), "{cell}: nothing typed yet");
+        type_in_title_cell(&mut h, cell, "Mounting plate");
+        assert!(h.widget(crate::tr!("ui.drawing_title_source.only_this")).is_some(), "{cell}");
+        click_in_window(&mut h, "dialog:Cancel");
+    }
 }
 
 /// A double-click on a linked value opens the design's properties over the window, with that value's field ready to
-/// type in. OK there saves it as a step of the design; the Title Block window has what was typed in it still, and shows
-/// the new value.
+/// type in: the description for the Title, which is the drawing's title, also while it still shows the name. OK there
+/// saves it as a step of the design; the Title Block window has what was typed in it still, and shows the new value.
 #[test]
 fn a_double_click_on_a_linked_value_opens_the_designs_properties_on_it() {
     let (mut h, _) = plate_sheet();
+    let name = h.app.session.doc.name.clone();
     click_title_block(&mut h, Some("created_by"));
     type_in_title_cell(&mut h, "created_by", "A. Person");
-    for (cell, text) in [("title", "Mounting plate"), ("finish", "Black oxide")] {
+    for (cell, key, text) in [("title", "description", "Mounting plate, left"), ("finish", "finish", "Black oxide")] {
         // Past the double click's time, so the click before isn't the first of it.
         h.frames(30);
         h.step(&json!({"click": {"handle": format!("drawing:title_block:cell:{cell}")}, "double": true})).unwrap();
@@ -2146,9 +2134,9 @@ fn a_double_click_on_a_linked_value_opens_the_designs_properties_on_it() {
         click_in_window(&mut h, "dialog:OK");
         assert!(h.app.design_properties.is_none(), "{cell}");
         assert!(crate::drawing_workspace::title_block::is_open(&h.app), "{cell}");
+        assert_eq!(h.app.session.doc.metadata.text(key), Some(text), "{cell}");
     }
-    let doc = &h.app.session.doc;
-    assert_eq!((doc.name.as_str(), doc.metadata.text("finish")), ("Mounting plate", Some("Black oxide")));
+    assert_eq!(h.app.session.doc.name, name, "the name is the Browser's");
     let created = title_cell_label(&h, "created_by");
     assert_eq!(crate::drawing_workspace::title_block::field(&h.app, &created), Some(("A. Person".to_owned(), true)));
 }

@@ -59,13 +59,15 @@ pub(super) fn field_name(part: &Part) -> String {
 /// What a field reads, in the app's language: a property, or the parameter's or the free property's
 /// own name.
 pub(super) fn field_label(source: Source, key: &str) -> String {
-    use solidcraft_engine::doc::drawing::fields::SHEET_METAL;
-    use solidcraft_engine::doc::metadata::{Owner, keys};
+    use solidcraft_engine::doc::drawing::fields::{SHEET_METAL, TITLE};
+    use solidcraft_engine::doc::metadata::{DESCRIPTION, Owner, keys};
     let listed = FIELDS.iter().find(|(of, ..)| *of == source).filter(|(.., known)| known.contains(&key));
     if let Some((_, name, _)) = listed {
         return solidcraft_ui_text::tr_by_id(&format!("ui.drawing_note.format.field.{name}.{key}")).to_owned();
     }
     match source {
+        // The title is the description, where it is changed too.
+        Source::Component if key == TITLE => field_label(source, DESCRIPTION),
         Source::Component if SHEET_METAL.contains(&key) => solidcraft_ui_text::tr_by_id(&format!("ui.drawing_title_block.field.{key}")).to_owned(),
         Source::Revision => solidcraft_ui_text::tr_by_id(&format!("ui.drawing_title_block.field.{key}")).to_owned(),
         _ => {

@@ -3700,13 +3700,6 @@ pub(crate) fn start_inline_rename(app: &mut SolveApp, what: RenameWhat, at: Pos2
     }
 }
 
-/// `name` for component `c` of `doc` (0: the design, whose name nothing else takes): the next free number when another
-/// component has it.
-pub(crate) fn component_name(doc: &solidcraft_engine::doc::Document, c: u64, name: &str) -> String {
-    let taken = |n: &str| c != 0 && doc.components.iter().any(|k| k.id != c && k.name == n);
-    if taken(name) { solidcraft_engine::doc::copy_name(name, taken) } else { name.to_owned() }
-}
-
 pub(crate) fn commit_rename(app: &mut SolveApp, r: &Rename) -> Result<(), String> {
     let name = r.text.trim().to_string();
     if name.is_empty() {
@@ -3723,7 +3716,10 @@ pub(crate) fn commit_rename(app: &mut SolveApp, r: &Rename) -> Result<(), String
         RenameWhat::Feature(f) => app.run("timeline.rename", json!({ "feature": f, "name": name })).map(|_| ()),
         RenameWhat::Component(c) => {
             // A name another component has takes the next free number: `Bracket` → `Bracket (2)`.
-            let name = component_name(&app.session.doc, *c, &name);
+            let c = *c;
+            let doc = &app.session.doc;
+            let taken = |n: &str| doc.components.iter().any(|k| k.id != c && k.name == n);
+            let name = if taken(&name) { solidcraft_engine::doc::copy_name(&name, taken) } else { name };
             app.run("component.rename", json!({ "component": c, "name": name })).map(|_| ())
         }
         RenameWhat::Group(g) => app.run("browser.rename_group", json!({ "group": g, "name": name })).map(|_| ()),
