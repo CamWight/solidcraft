@@ -112,7 +112,7 @@ pub fn text(h: &Hardware, style: &TextStyle) -> Result<Vec<String>> {
         Some(mm) => {
             let whole = style.units == "mm" && (mm - mm.round()).abs() < 1e-9;
             let decimals = if whole { 0 } else { style.decimals };
-            format!(" × {}", display_units::length_number(mm, &style.units, decimals))
+            format!(" × {}", display_units::length_number_in(mm, &style.units, decimals, style.number))
         }
         None => String::new(),
     };
@@ -140,7 +140,13 @@ mod tests {
     use super::*;
 
     fn style() -> TextStyle {
-        TextStyle { units: "mm".into(), decimals: 2, language: "en".into(), count: Default::default() }
+        TextStyle {
+            units: "mm".into(),
+            decimals: 2,
+            language: "en".into(),
+            count: Default::default(),
+            number: display_units::NumberFormat::default(),
+        }
     }
 
     fn hardware(kind: HardwareKind, length: Option<f64>, count: usize) -> Hardware {
@@ -170,6 +176,15 @@ mod tests {
         assert_eq!(text(&nuts, &after).unwrap(), ["FLUSH NUT M5 (x2)"]);
         let stud = hardware(HardwareKind::Stud, Some(10.0), 1);
         assert_eq!(text(&stud, &de).unwrap(), ["EINPRESSBOLZEN M4 × 10"]);
+    }
+
+    /// A length has the drawing's decimal mark.
+    #[test]
+    fn a_comma_profile_writes_a_hardware_length_with_a_comma() {
+        let number = display_units::NumberFormat { marker: display_units::DecimalMarker::Comma, ..Default::default() };
+        let comma = TextStyle { number, ..style() };
+        assert_eq!(text(&hardware(HardwareKind::Standoff, Some(6.35), 1), &comma).unwrap(), ["STANDOFF M4 × 6,35"]);
+        assert_eq!(text(&hardware(HardwareKind::Stud, Some(10.0), 2), &comma).unwrap(), ["2× STUD M4 × 10"]);
     }
 
     #[test]

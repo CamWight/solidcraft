@@ -42,6 +42,14 @@ pub fn length_number(mm: f64, units: &str, decimals: u8) -> String {
     format!("{:.*}", length_precision(value, units, decimals), value)
 }
 
+/// [`length_number`] of a length that isn't negative, written in the number format `f`: its decimal mark,
+/// digit groups and leading zero. It keeps its trailing zeros whatever `f` says, so the decimals it is
+/// given to still show.
+pub fn length_number_in(mm: f64, units: &str, decimals: u8, f: NumberFormat) -> String {
+    let digits = length_number(mm, units, decimals);
+    if mm.is_finite() && mm >= 0.0 { decimal_text(&digits, false, &NumberFormat { trailing_zeros: true, ..f }) } else { digits }
+}
+
 /// A length in millimetres in `units`, with `decimals` (for display).
 pub fn format_length(mm: f64, units: &str, decimals: u8) -> String {
     let (_, u) = unit_scale(units);

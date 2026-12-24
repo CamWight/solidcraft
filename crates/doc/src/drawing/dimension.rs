@@ -4885,13 +4885,13 @@ fn shown(d: &Dimension, status: Status, found: Option<Found>, units: &str, forma
     let measured = found.as_ref().map(|f| f.measured);
     let label = found.as_ref().and_then(|f| f.label.or_else(|| label_of(&d.kind)));
     let length = |m: Measured| profiled_label(LabelKind::Length, m.value, units, d.decimals, format, number);
-    let number = measured.zip(label).map(|(m, kind)| profiled_label(kind, m.value, units, d.decimals, format, number));
+    let says = measured.zip(label).map(|(m, kind)| profiled_label(kind, m.value, units, d.decimals, format, number));
     let (members, points, reach, exact) = found.map_or_else(Default::default, |f| (f.members, f.points, f.reach, f.exact));
-    let (text, tolerance, warnings) = resolve_display(d, measured, label, number.as_deref(), units, format);
+    let (text, tolerance, warnings) = resolve_display(d, measured, label, says.as_deref(), units, format, number);
     Resolved {
         status,
         text: text.map(|text| in_role(d.role, text)),
-        number,
+        number: says,
         label,
         tolerance,
         warnings,
@@ -4999,7 +4999,9 @@ pub fn in_role(role: DimensionRole, text: String) -> String {
 }
 
 /// Formats `d`'s displayed text, optional structured ISO 129-1 tolerance layout, and any warnings
-/// from `measured` and `label` in `units`.
+/// from `measured` and `label` in `units`. The tolerance is written in the drawing's `written`, as the value
+/// `number` is, but keeps its trailing zeros: both deviations and both limits show the decimals they
+/// are given to.
 fn resolve_display(
     d: &Dimension,
     measured: Option<Measured>,
@@ -5007,7 +5009,9 @@ fn resolve_display(
     number: Option<&str>,
     units: &str,
     format: LengthFormat,
+    written: NumberFormat,
 ) -> (Option<String>, Option<ResolvedTolerance>, Vec<String>) {
+    let written = NumberFormat { trailing_zeros: true, ..written };
     let plain_fallback = || d.override_text.as_deref().map_or_else(|| number.map(str::to_string), |t| Some(text_shown(t, number)));
     let (Some(m), Some(kind), Some(num_str), Some(tol)) = (measured, label, number, d.tolerance.as_ref()) else {
         return (plain_fallback(), None, Vec::new());
@@ -5033,13 +5037,8 @@ fn resolve_display(
         }
         DimensionTolerance::PlusMinus { plus, minus } => {
             let tol_decimals = d.decimals.max(needed_decimals(*plus * display_scale)).max(needed_decimals(*minus * display_scale)).min(MAX_DECIMALS);
-            let style = DimensionStyle {
-                unit: unit.into(),
-                number: NumberFormat::default(),
-                decimals: d.decimals,
-                tolerance_decimals: tol_decimals,
-                repeat: Repeat::Times,
-            };
+            let style =
+                DimensionStyle { unit: unit.into(), number: written, decimals: d.decimals, tolerance_decimals: tol_decimals, repeat: Repeat::Times };
             let tol_enum = if is_symmetric(*plus, *minus) {
                 Tolerance::Symmetric { deviation: *plus }
             } else {
@@ -5099,13 +5098,8 @@ fn resolve_display(
         }
         DimensionTolerance::Limits { upper, lower } => {
             let tol_decimals = d.decimals.max(needed_decimals(*upper * display_scale)).max(needed_decimals(*lower * display_scale)).min(MAX_DECIMALS);
-            let style = DimensionStyle {
-                unit: unit.into(),
-                number: NumberFormat::default(),
-                decimals: d.decimals,
-                tolerance_decimals: tol_decimals,
-                repeat: Repeat::Times,
-            };
+            let style =
+                DimensionStyle { unit: unit.into(), number: written, decimals: d.decimals, tolerance_decimals: tol_decimals, repeat: Repeat::Times };
             let Ok((upper_str, lower_str)) = format_limits_pair(*upper, *lower, expr_kind, &style) else {
                 return (plain_fallback(), None, warnings);
             };
