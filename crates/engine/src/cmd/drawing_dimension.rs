@@ -1458,7 +1458,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
                     })?;
                 (dimension.view, kept, direction)
             };
-            let added = named_points(s, view, direction, &targets.add)?;
+            let added = members_named(s, view, direction, &targets.add)?;
             Some(kept.into_iter().chain(added).collect::<Vec<_>>())
         }
     };
@@ -1588,7 +1588,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
 /// A set's points named as add names them: a centre annotation of view `view`, or a corner among the bodies
 /// it draws (#25952). One where no corner is can be a circle's or an arc's outermost point along
 /// `direction`, the set's own (#28247).
-fn named_points(s: &Session, view: u64, direction: LinearDirection, points: &[SetPointParam]) -> Result<Vec<ModelPoint>> {
+fn members_named(s: &Session, view: u64, direction: LinearDirection, points: &[SetPointParam]) -> Result<Vec<ModelPoint>> {
     let resolved = s.drawing(EDIT)?.resolve_view(view).ok();
     let along = resolved.as_ref().and_then(|resolved| along_view(&resolved.basis, direction));
     let drawn = resolved.map(|resolved| crate::drawing_view::DrawnView::new(s, resolved));
@@ -1622,7 +1622,7 @@ fn new_origin(s: &Session, id: u64, given: &OriginSet) -> Result<(ModelPoint, Op
             Ok((made, Some(targets)))
         }
         OriginSet::Point(point) => {
-            let named = named_points(s, dimension.view, *direction, std::slice::from_ref(point))?;
+            let named = members_named(s, dimension.view, *direction, std::slice::from_ref(point))?;
             let origin = named.into_iter().next().ok_or_else(|| bad(EDIT, "`origin` names no point"))?;
             Ok((origin, None))
         }
