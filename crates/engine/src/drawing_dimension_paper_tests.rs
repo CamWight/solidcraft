@@ -1398,7 +1398,7 @@ fn a_baseline_set_stacks_its_members_nearest_first() {
 /// 30.00 and 60.00, each centred on its leader. None is moved, so none jogs.
 #[test]
 fn an_ordinate_set_shows_each_number_at_its_leaders_end() {
-    let kind = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal };
+    let kind = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal, grows: None };
     let member = |value: f64| Member { measured: Measured { value, foreshortened: false }, text: format!("{value:.2}") };
     let mut r = read(&[[0.0, 0.0], [30.0, 15.0], [10.0, 15.0], [60.0, 15.0]], "60");
     r.text = None;
@@ -1435,7 +1435,7 @@ fn an_ordinate_set_shows_each_number_at_its_leaders_end() {
 /// off each corner, as before.
 #[test]
 fn an_ordinate_leader_on_a_turned_view_starts_past_its_outline() {
-    let kind = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal };
+    let kind = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal, grows: None };
     // Its points as the turned view's frame puts them on paper.
     let mut r = read(&[[0.0, 0.0], [0.0, 60.0]], "60");
     r.text = None;
@@ -1540,7 +1540,7 @@ fn a_flat_dimension_to_a_bend_line_starts_past_the_flats_outline() {
 /// set's line stands 10 past the outline on the view's own axes (y 30), not 10 past that box turned back.
 #[test]
 fn an_ordinate_set_on_a_view_turned_45_degrees_stands_10_past_its_outline() {
-    let kind = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal };
+    let kind = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal, grows: None };
     let (sin, cos) = (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2);
     let turned = |p: [f64; 2]| Vec2::new(cos * p[0] - sin * p[1], sin * p[0] + cos * p[1]);
     let at = |p: [f64; 2]| {
@@ -1595,7 +1595,7 @@ fn an_ordinate_set_on_a_view_turned_45_degrees_stands_10_past_its_outline() {
 /// its number. A number that has room stays on its leader.
 #[test]
 fn ordinate_numbers_that_would_overlap_move_apart_and_their_leaders_jog() {
-    let kind = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal };
+    let kind = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal, grows: None };
     let member = |value: f64| Member { measured: Measured { value, foreshortened: false }, text: format!("{value:.2}") };
     let mut r = read(&[[0.0, 0.0], [30.0, 15.0], [31.0, 15.0], [60.0, 15.0], [60.0, 5.0]], "60");
     r.text = None;
@@ -1631,7 +1631,7 @@ fn ordinate_numbers_that_would_overlap_move_apart_and_their_leaders_jog() {
 /// -20.00, first along it, left of the origin's 0. The layout is the one a set on one side gets.
 #[test]
 fn an_ordinate_before_its_origin_is_one_more_place_along_its_line() {
-    let kind = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal };
+    let kind = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal, grows: None };
     let member = |value: f64| Member { measured: Measured { value, foreshortened: false }, text: format!("{value:.2}") };
     let mut r = read(&[[30.0, 15.0], [10.0, 15.0], [60.0, 15.0]], "30");
     r.text = None;
@@ -2174,7 +2174,7 @@ fn hostile_points_and_offsets_never_panic() {
             DimensionKind::Radial { edge: edge(), diameter: true, linear: Some(LinearDirection::Along(Vec2::new(pick(&mut next), pick(&mut next)))) },
             DimensionKind::Chain { points: Vec::new(), direction: LinearDirection::Aligned },
             DimensionKind::Baseline { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal },
-            DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Aligned },
+            DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Aligned, grows: None },
             DimensionKind::Cylinder { face: face() },
             DimensionKind::Sphere { face: face() },
             DimensionKind::Cone { face: face() },
@@ -2380,7 +2380,7 @@ fn a_sets_line_is_dragged_past_its_outermost_point() {
     holes.members = vec![member(10.0), member(30.0), member(60.0)];
     let at = Vec2::new;
     let baseline = DimensionKind::Baseline { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal };
-    let ordinate = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal };
+    let ordinate = DimensionKind::Ordinate { origin: corner(), targets: Vec::new(), direction: LinearDirection::Horizontal, grows: None };
     let drag = |kind: &DimensionKind, shape: ViewShape<'_>, p: Vec2| {
         let d = dimension(kind.clone(), 10.0, TextPlace::Centred);
         dragged(&d, &holes, &frame, 0.0, None, TextDirection::Aligned, &fonts, shape, Drag::Line(p), TEXT_MM).map(|(offset_mm, text)| Dimension {

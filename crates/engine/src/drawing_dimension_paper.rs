@@ -1466,6 +1466,19 @@ fn across(a: [Vec2; 2], b: [Vec2; 2], direction: LinearDirection, offset: f64, p
     Some(vec![linear(p, q, coords, offset, place, text)])
 }
 
+/// The way the line of a dimension of `kind` that runs as its points do ([`DimensionKind::runs_as_its_points`])
+/// runs on its view, either way along it, from what it measures there (`points`, as [`Resolved::points`]
+/// orders them). None when they say no way.
+pub(crate) fn run_of(kind: &DimensionKind, points: &[Vec2]) -> Option<Vec2> {
+    match (kind, points) {
+        (DimensionKind::Cylinder { .. } | DimensionKind::Silhouettes { .. } | DimensionKind::Faces { .. }, &[a0, a1, b0, b1]) => {
+            across_ends([a0, a1], [b0, b1], LinearDirection::Aligned, 1.0).map(|(_, _, coords)| coords.unit)
+        }
+        (_, [first, .., last]) => Some(*last - *first),
+        _ => None,
+    }
+}
+
 /// The ends a line across two silhouettes or faces (each from one end to the other) runs between: on
 /// `side` (1 or -1, [`side_of`]). With the line's coordinates. A cylinder's
 /// tangent the view sees end-on is one point on paper, the tangent of its arc: the line is then

@@ -4478,6 +4478,43 @@ fn a_cutting_lines_letters_turn_with_its_parent_and_flip_with_its_arrows() {
     assert_eq!((look(&mut s), s.undo.len()), (letters, steps), "one undo step");
 }
 
+/// A section flipped to look the other way keeps its ordinate set's signs, and an aligned dimension's line on
+/// its side of the part (#36886): an upright one's offset turns over with the picture, a level one's doesn't.
+/// One undo step puts all of it back, and a set given its direction again grows the usual way.
+#[test]
+fn a_flipped_section_keeps_ordinate_signs_and_aligned_lines_on_their_side() {
+    let mut s = block_drawing();
+    let (_, front) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [150.0, 150.0]}));
+    let line = |arrows: &str| json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": arrows});
+    let (_, section) = create(&mut s, SECTION, json!({"parent": ids::encode(front), "line": line("right"), "place": {"at": [300.0, 60.0]}}));
+    let add = |s: &mut Session, kind: Value| {
+        let made = run(s, "drawing.dimension.add", json!({"view": ids::encode(section), "kind": kind, "offset_mm": 12.0}));
+        made["dimension"].clone()
+    };
+    let upright = add(&mut s, json!({"length": {"edge": [100, 50, 10], "direction": "aligned"}}));
+    let level = add(&mut s, json!({"length": {"edge": [100, 25, 20], "direction": "aligned"}}));
+    let set = add(&mut s, json!({"ordinate": {"origin": [100, 50, 0], "targets": [[100, 0, 0]], "direction": "horizontal"}}));
+    let read = |s: &mut Session| {
+        let mut read = |dimension: &Value| run(s, "drawing.dimension.inspect", json!({"dimension": dimension}));
+        let offsets = [&upright, &level].map(|dimension| read(dimension)["record"]["offset_mm"].as_f64().unwrap());
+        (offsets, read(&set)["members"][0]["value"].as_f64().unwrap())
+    };
+    let before = read(&mut s);
+    assert!(before.0 == [12.0, 12.0] && (before.1.abs() - 50.0).abs() < 1e-9, "{before:?}");
+    let (kept, steps) = (s.drawing("test").unwrap().clone(), s.undo.len());
+    edit_view(&mut s, section, json!({"line": line("left")}));
+    assert_eq!(read(&mut s), ([-12.0, 12.0], before.1), "flipped");
+    let usual = json!({"dimension": set, "set": {"direction": "horizontal"}});
+    assert_eq!(run(&mut s, "drawing.dimension.edit", usual)["changed"], json!(["direction"]));
+    assert_eq!(read(&mut s).1, -before.1, "rightwards on the flipped view");
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((s.drawing("test").unwrap().clone(), s.undo.len()), (kept.clone(), steps), "one undo step");
+    edit_view(&mut s, section, json!({"line": line("left")}));
+    edit_view(&mut s, section, json!({"line": line("right")}));
+    assert_eq!(*s.drawing("test").unwrap(), kept, "flipped back, as it was");
+}
+
 /// [`three_views`] in `projection`, with a view projected above the front view and lined up at y 220:
 /// the session, and the front view's, the right view's and that view's ids.
 fn lined_up_views(projection: Projection) -> (Session, [u64; 3]) {
