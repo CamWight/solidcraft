@@ -3598,7 +3598,11 @@ fn center_line_card_says_what_to_pick_and_wraps_it_in_german() {
     h.app.preferences.language = "de".into();
     h.app.preferences.ui_scale = 1.5;
     h.frames(6);
-    let hint = result(&h.app).unwrap();
+    // The card reads it while a frame draws in the app's language; here no frame is running.
+    let hint = {
+        let _german = solidcraft_ui_text::scope("de");
+        result(&h.app).unwrap()
+    };
     assert!(hint.starts_with("Wählen Sie Bohrungen zum Verbinden"), "{hint}");
     let tokens = solidcraft_theme::Tokens::get();
     let one_line = |text: &str, size: f32| {
