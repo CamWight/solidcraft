@@ -139,6 +139,61 @@ fn a_lost_hole_keeps_the_line_and_only_the_screen_and_the_check_say_so() {
     assert_eq!(checked["findings"].as_array().unwrap().iter().filter(named).count(), 1, "{checked}");
 }
 
+/// The hole a line is tied to is gone, and the line has a dimension with a formula too: the dimension still holds, and
+/// moves the line's end with its parameter, while the tie leaves the line where the hole last was. The hole back by
+/// an undo, the line follows it again.
+#[test]
+fn a_dimension_holds_a_line_whose_hole_is_gone() {
+    let (mut s, d, _, cut, hole) = tied_section();
+    let lines = open_line(&mut s, cut);
+    run(&mut s, "sketch.dimension", json!({"entities": [lines[0]], "value": "Len * 0.625"}));
+    run(&mut s, "sketch.finish", json!({}));
+    let shape = |s: &Session| {
+        let points = line_of(s, d, cut);
+        assert_eq!(points[0][0], points[1][0], "upright still: {points:?}");
+        (points[0][0], ((points[1][1] - points[0][1]).abs() * 100.0).round() / 100.0)
+    };
+    assert_eq!(shape(&s), (50.0, 50.0));
+    let lost = |s: &Session| cut_sketch::is_lost(&drawn(s, d).cut_sketch(cut).unwrap().sketch);
+    with_the_model(&mut s, |s| {
+        run(s, "timeline.delete", json!({"feature": hole}));
+    });
+    assert!(lost(&s) && shape(&s) == (50.0, 50.0));
+    with_the_model(&mut s, |s| {
+        run(s, "parameters.change", json!({"name": "Len", "expression": "96 mm"}));
+    });
+    assert!(lost(&s) && shape(&s) == (50.0, 60.0), "{:?}", line_of(&s, d, cut));
+    with_the_model(&mut s, |s| {
+        run(s, "edit.undo", json!({}));
+        run(s, "edit.undo", json!({}));
+        run(s, "parameters.change", json!({"name": "Len", "expression": "96 mm"}));
+    });
+    assert!(!lost(&s) && shape(&s) == (66.0, 60.0), "{:?}", line_of(&s, d, cut));
+}
+
+/// The part changes while a tied line's sketch is open, and the sketch is cancelled halfway: what was drawn in it goes,
+/// and the line is where the part has the hole now, not where the sketch was opened.
+#[test]
+fn a_cancelled_sketch_leaves_the_line_on_the_part_as_it_is_now() {
+    let (mut s, d, _, cut, _) = tied_section();
+    let sketch = drawn(&s, d).cut_sketch(cut).unwrap().id;
+    open_line(&mut s, cut);
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [5, 0]], "ids": ["stray"]}));
+    // A model command may end the edit, and is refused with why while the lines make no cutting line.
+    let changed = s.execute("parameters.change", &json!({"name": "Len", "expression": "100 mm"})).is_ok();
+    if s.active_sheet_sketch.is_some() {
+        run(&mut s, "sketch.cancel", json!({}));
+    }
+    let record = drawn(&s, d).cut_sketch(cut).expect("it keeps its sketch");
+    assert!(record.id == sketch && record.sketch.curve_index("stray").is_none());
+    if !changed {
+        with_the_model(&mut s, |s| {
+            run(s, "parameters.change", json!({"name": "Len", "expression": "100 mm"}));
+        });
+    }
+    assert!(line_of(&s, d, cut).iter().all(|p| p[0] == 70.0), "{:?}", line_of(&s, d, cut));
+}
+
 /// The sketch of a line that had none: a dimension with a formula and Finish is one undo step, which takes back
 /// the line and the sketch together. The section keeps its line until Finish. The formula then moves
 /// the line with its parameter, tied to no edge.
