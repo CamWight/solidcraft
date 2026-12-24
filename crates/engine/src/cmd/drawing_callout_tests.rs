@@ -184,15 +184,47 @@ fn a_chamfer_note_reads_the_chamfer_picked() {
     assert!(refused(&mut s, CHAMFER, json!({"view": view, "edge": {"point": RIM}, "at": [0, 0]})).contains("no Chamfer feature"));
 }
 
-/// The preview is the callout as it will be placed, and adds nothing.
+/// The preview is the callout as it will be placed, wherever the pointer takes it, and adds nothing.
 #[test]
-fn the_preview_adds_nothing() {
-    let (s, view) = block();
+fn the_preview_is_the_callout_and_adds_nothing() {
+    let (mut s, view) = block();
     let before = s.drawing("test").unwrap().to_json().unwrap();
     let p = json!({"view": view, "edge": {"point": RIM}, "at": [-70, 40]});
-    let scene = crate::drawing_scene::callout_preview_scene(&s, CalloutKind::Hole, &p).unwrap();
-    assert_eq!(scene.groups.len(), 1);
+    let mut draft = crate::drawing_callout::Draft::new(&s, CalloutKind::Hole, &p).unwrap();
+    let shown = [[-70.0, 40.0], [60.0, -30.0]].map(|at| draft.scene(&s, at).unwrap());
     assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+    // Each place as an add there draws it.
+    for (at, shown) in [[-70.0, 40.0], [60.0, -30.0]].into_iter().zip(shown) {
+        let placed = add(&mut s, &view, json!({"at": at}));
+        let d = s.drawing("test").unwrap().clone();
+        let scene = crate::drawing_scene::build(&s, &d, d.sheets[0].id).unwrap();
+        let id = ids::decode(placed["note"].as_str().unwrap()).unwrap();
+        let drawn = scene.scene.groups.iter().find(|group| group.object == id).unwrap();
+        assert_eq!(drawn.items, shown.groups[0].items, "at {at:?}");
+        run(&mut s, "edit.undo", json!({}));
+    }
+}
+
+/// Let go of anywhere, a leader's end lands on the edge where the view draws it nearest: here on the rim, a quarter
+/// turn on from where it was picked.
+#[test]
+fn a_leader_let_go_of_lands_on_the_edge_as_the_view_draws_it() {
+    let (mut s, view) = block();
+    let note = add(&mut s, &view, json!({}))["note"].clone();
+    let id = ids::decode(&view).unwrap();
+    let name = |s: &Session, point: [f64; 3]| {
+        let pick = solidcraft_doc::drawing::dimension::EdgePick::Point(cad_values::Vec3::new(point[0], point[1], point[2]));
+        let edge = s.doc.edge_reference(&s.model, &pick, &[]).unwrap();
+        s.doc.edge_pick(&s.model, &edge).unwrap()
+    };
+    let solidcraft_doc::drawing::dimension::EdgePick::Index { body, index } = name(&s, RIM) else { panic!("an index") };
+    // The hole is drawn at (170, 150), 3 mm in radius.
+    let at = crate::drawing_callout::place_on_edge(&s, id, &body, index, &[], cad_values::Vec2::new(180.0, 150.0)).unwrap();
+    assert!((at.x - 23.0).abs() < 0.01 && (at.y - 30.0).abs() < 0.3 && (at.z - 20.0).abs() < 1e-9, "{at:?}");
+    let pinned = edit(&mut s, &note, json!({"edge": {"point": [at.x, at.y, at.z]}, "at_edge": "picked"}));
+    let tip = &pinned["layout"]["arrows"][0]["tip"];
+    assert!((number(&tip[0]) - 173.0).abs() < 0.01, "{pinned}");
+    assert_eq!(crate::drawing_callout::place_on_edge(&s, id, "Gone", index, &[], cad_values::Vec2::ZERO), None);
 }
 
 /// Hostile values in each place: refused or placed, never a panic.

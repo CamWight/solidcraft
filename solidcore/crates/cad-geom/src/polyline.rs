@@ -2,10 +2,10 @@
 //! it the point nearest a given one lies (a drawing leader's end on an edge, #22195). Points are
 //! [`Vec3`].
 
-use cad_values::Vec3;
+use cad_values::{Vec2, Vec3};
 
 use crate::affine::distance_along;
-use crate::vec_geom::Vec3Geom;
+use crate::vec_geom::{Vec2Geom, Vec3Geom};
 
 /// The polyline's pieces, each from one point to the next.
 fn pieces(line: &[Vec3]) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
@@ -93,11 +93,72 @@ pub fn polyline_fraction_at(line: &[Vec3], at: Vec3) -> Option<f64> {
     best.map(|(_, f)| f.clamp(0.0, 1.0))
 }
 
+/// How far along polyline `line` the place lies that is drawn nearest `at`, as a part of its own
+/// length (0 to 1): `seen` is each of its points as a view draws it. A leader's end dragged on a
+/// drawing lands there. `None` when the polyline has no length or `seen` is not its points, one for
+/// one.
+#[must_use]
+pub fn polyline_fraction_seen_at(line: &[Vec3], seen: &[Vec2], at: Vec2) -> Option<f64> {
+    let total: f64 = pieces(line).map(|(a, b)| a.dist(b)).sum();
+    if !(total > 0.0 && total.is_finite() && at.is_finite()) || seen.len() != line.len() {
+        return None;
+    }
+    let (mut acc, mut best) = (0.0, None::<(f64, f64)>);
+    for ((a, b), (p, q)) in pieces(line).zip(seen.iter().zip(seen.iter().skip(1))) {
+        let l = a.dist(b);
+        let d = *q - *p;
+        // A piece seen end on is one point: its start.
+        let s = if d.len2() > 0.0 {
+            ((at - *p).dot(d) / d.len2()).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let gap = (*p + d * s).dist(at);
+        if best.is_none_or(|(g, _)| gap < g) {
+            best = Some((gap, (acc + s * l) / total));
+        }
+        acc += l;
+    }
+    best.map(|(_, f)| f.clamp(0.0, 1.0))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{polyline_fraction_at, polyline_point_at};
+    use super::{polyline_fraction_at, polyline_fraction_seen_at, polyline_point_at};
     use crate::vec_geom::Vec3Geom;
-    use cad_values::Vec3;
+    use cad_values::{Vec2, Vec3};
+
+    /// The place drawn nearest a point, by the line's own length: the second leg runs away from the
+    /// viewer, drawn at a tenth of its length, and still counts for its whole length.
+    #[test]
+    fn the_place_seen_nearest_a_point_is_measured_by_the_lines_own_length() {
+        let line = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::new(10.0, 3.0, 30.0),
+        ];
+        let seen = line.map(|p| Vec2::new(p.x, p.y));
+        let total = 10.0 + line[1].dist(line[2]);
+        let at = |x: f64, y: f64| polyline_fraction_seen_at(&line, &seen, Vec2::new(x, y));
+        assert!((at(5.0, -2.0).unwrap() - 5.0 / total).abs() < 1e-12);
+        let mid = at(12.0, 1.5).unwrap();
+        assert!(
+            (mid - (10.0 + line[1].dist(line[2]) / 2.0) / total).abs() < 1e-12,
+            "{mid}"
+        );
+        assert_eq!(at(-5.0, 0.0), Some(0.0));
+        assert_eq!(at(f64::NAN, 0.0), None);
+        assert_eq!(
+            polyline_fraction_seen_at(&line, &seen[..2], Vec2::new(0.0, 0.0)),
+            None
+        );
+        // Seen end on, a line is one point: its start.
+        let on_end = [Vec2::new(1.0, 1.0); 3];
+        assert_eq!(
+            polyline_fraction_seen_at(&line, &on_end, Vec2::new(4.0, 4.0)),
+            Some(0.0)
+        );
+    }
 
     /// A drawing leader on an edge's polyline (#22195): the fraction of its length nearest a
     /// picked point, and the point a fraction along it, are each other's inverse and measure by

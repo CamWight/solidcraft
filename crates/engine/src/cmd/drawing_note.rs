@@ -437,6 +437,20 @@ pub(crate) fn alone_on_view(
     view: u64,
 ) -> std::result::Result<(OnPaper, Vec2, Scene), String> {
     let on = view_on_sheet(s, d, view, note.paths().next().is_some(), INSPECT).map_err(|why| why.to_string())?;
+    let (paper, alone) = laid_out(s, d, note, r, text, view, &on)?;
+    Ok((paper, on.centre, alone))
+}
+
+/// [`alone_on_view`] once its view is measured (`on`): the note's group, and the note alone on its sheet.
+pub(crate) fn laid_out(
+    s: &Session,
+    d: &Drawing,
+    note: &Note,
+    r: &Resolved,
+    text: &str,
+    view: u64,
+    on: &crate::drawing_view::ViewOnSheet,
+) -> std::result::Result<(OnPaper, Scene), String> {
     let tips = note_tips(s, d, note, r, &on.frame, INSPECT);
     // Asks for a font to fall back to and doesn't wait: add and its dry run run on the window thread.
     let paper = note_group_at(
@@ -448,7 +462,7 @@ pub(crate) fn alone_on_view(
         &PaperFonts::new(&d.font, &d.language, false),
     );
     let alone = alone_scene(&paper, on.centre, on.size)?;
-    Ok((paper, on.centre, alone))
+    Ok((paper, alone))
 }
 
 /// Where `note` of `d`, read as `r` and saying `text`, sits on its sheet now (sheet `at` of `d`), as

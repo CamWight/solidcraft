@@ -1433,6 +1433,15 @@ impl Document {
         found.pieces.first().and_then(|(_, line)| cad_geom::polyline::polyline_fraction_at(line, at))
     }
 
+    /// [`Document::along_edge`] of the place on `edge` that a view draws nearest `at`, on paper: `seen` says
+    /// where the view draws a point of the model. Where a leader's end let go of on a sheet lands.
+    pub fn along_edge_seen(&self, model: &Model, edge: &ModelEdge, seen: impl Fn(Vec3) -> Vec2, at: Vec2) -> Option<f64> {
+        let found = Lookup::new(self, model).edges(edge).ok().filter(|found| found.whole)?;
+        let (_, line) = found.pieces.first()?;
+        let drawn: Vec<Vec2> = line.iter().map(|p| seen(*p)).collect();
+        cad_geom::polyline::polyline_fraction_seen_at(line, &drawn, at)
+    }
+
     /// The face `pick` names, by its persistent name, as [`Document::edge_reference`] names an edge:
     /// a point must be on one face of one body (to the body's pick tolerance).
     pub fn face_reference(&self, model: &Model, pick: &EdgePick, path: &[u64]) -> Result<ModelFace> {

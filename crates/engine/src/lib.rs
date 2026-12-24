@@ -8706,6 +8706,8 @@ pub(crate) enum Unsolvable {
     Keep,
 }
 
+pub(crate) use last_read::DimensionValues;
+
 /// A design as its file holds it: `doc` with what is hidden in it and what its dimensions last read.
 /// `live` with what a computation that began at `start` and ended at `ran` hid (in `ran`, not
 /// in `start`) or showed (in `start`, not in `ran`). Sets keep this linear in the lists' length.

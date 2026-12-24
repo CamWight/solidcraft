@@ -87,7 +87,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_doc::bom::{Tree, Unlisted};
 use solidcraft_doc::drawing::balloon::{Balloon, RowRead, balloon_rows};
-use solidcraft_doc::drawing::callout::CalloutKind;
 use solidcraft_doc::drawing::centre_mark::{CentreBreaks, CentreStyle};
 use solidcraft_doc::drawing::cutting_line::CuttingLine;
 use solidcraft_doc::drawing::dimension::{self, Dimension, DimensionKind};
@@ -343,6 +342,9 @@ pub struct NoteState {
     pub status: dimension::Status,
     /// Whether it is in the scene. A lost note keeps its text there, without a leader.
     pub drawn: bool,
+    /// Each leader it draws, on the sheet in millimetres: where its arrow's tip is and the point its line runs
+    /// to first. Its anchor's comes first, when that is found, then its branches' in order.
+    pub leaders_mm: Vec<[Vec2; 2]>,
     /// Why not, or why its text or leader is left out.
     pub why: Option<String>,
 }
@@ -3088,18 +3090,7 @@ struct SheetText {
 /// Added on a copy of the session, so nothing is added and no undo step made. What the Note tool
 /// previews while the note follows the pointer.
 pub fn note_preview_scene(s: &Session, params: &serde_json::Value) -> Result<Scene> {
-    added_note_scene(s, "drawing.note.add", params)
-}
-
-/// The callout of a hole or a chamfer `params` would add (`kind` says which: `drawing.hole_callout.add`'s
-/// or `drawing.chamfer_note.add`'s), as [`note_preview_scene`] draws a note. What the Hole Callout and
-/// Chamfer Note tools preview while the callout follows the pointer.
-pub fn callout_preview_scene(s: &Session, kind: CalloutKind, params: &serde_json::Value) -> Result<Scene> {
-    added_note_scene(s, crate::drawing_callout::add_command(kind), params)
-}
-
-/// The note `cmd` adds with `params` on a copy of the session, alone on its sheet.
-fn added_note_scene(s: &Session, cmd: &str, params: &serde_json::Value) -> Result<Scene> {
+    let cmd = "drawing.note.add";
     let mut copy = s.scratch();
     let reply = copy.execute(cmd, params)?;
     let id = reply["note"].as_str().and_then(ids::decode).ok_or_else(|| bad(cmd, "the note wasn't added"))?;
@@ -3113,10 +3104,7 @@ fn added_note_scene(s: &Session, cmd: &str, params: &serde_json::Value) -> Resul
     let read = ViewSessions::new(&copy).read_on(&d, &[(id, view)], Document::resolve_notes).map_err(|e| bad(cmd, e.to_string()))?;
     let resolved = read.into_iter().next().ok_or_else(|| bad(cmd, "the note wasn't read"))?;
     let state = copy.model.state();
-    let text = match crate::drawing_callout::says(&copy, &d, note, &resolved) {
-        Some(said) => said.map_err(|why| bad(cmd, why))?,
-        None => note_text(&copy, &d, note, &mut Tree::new(&copy.doc, &state)),
-    };
+    let text = note_text(&copy, &d, note, &mut Tree::new(&copy.doc, &state));
     crate::cmd::note_alone_on_view(&copy, &d, note, &resolved, &text, view).map(|(.., scene)| scene).map_err(|why| bad(cmd, why))
 }
 
@@ -3591,7 +3579,14 @@ impl Assembly {
             }
             let status = one.status.clone();
             match one.kind {
-                ObjectKind::Note => self.notes.push(NoteState { note: one.dimension, view: Some(one.view), status, drawn, why }),
+                ObjectKind::Note => {
+                    let drawn_leaders = one.layout.lines.iter().filter(|(role, _)| *role == crate::drawing_dimension_paper::LineRole::Leader);
+                    let ends = |points: &Vec<Vec2>| Some([*points.first()?, *points.get(1)?]);
+                    let leaders_mm = placed_centre.filter(|_| drawn).map_or_else(Vec::new, |centre| {
+                        drawn_leaders.filter_map(|(_, points)| ends(points)).map(|leader| leader.map(|p| p + centre)).collect()
+                    });
+                    self.notes.push(NoteState { note: one.dimension, view: Some(one.view), status, drawn, leaders_mm, why })
+                }
                 ObjectKind::Balloon => {
                     let row = one.row.clone().unwrap_or(RowRead::NoList(Vec::new()));
                     let tip_mm = placed_centre.zip(one.tip_mm).map(|(centre, tip)| centre + tip);
@@ -3627,7 +3622,7 @@ impl Assembly {
                 };
             match kind {
                 ObjectKind::RevisionTag => self.tags.push(TagState { tag: one.object, drawn, why }),
-                _ => self.notes.push(NoteState { note: one.object, view: None, status: dimension::Status::Ok, drawn, why }),
+                _ => self.notes.push(NoteState { note: one.object, view: None, status: dimension::Status::Ok, drawn, leaders_mm: Vec::new(), why }),
             }
         }
     }
