@@ -190,7 +190,7 @@ impl LabelFields {
         if self.above && !was.above {
             set.insert("offset".into(), Value::Null);
         }
-        (!set.is_empty()).then(|| Value::Object(set))
+        (!set.is_empty()).then_some(Value::Object(set))
     }
 }
 
@@ -1053,9 +1053,9 @@ mod tests {
         assert_eq!(scales("1", "0,9", "0,6").value(), Some(Axonometry::Scales([1.0, 0.9, 0.6])), "a decimal comma reads as a point");
         assert_eq!(parse_angle_deg("22,5°"), Some(22.5));
         let typed = texts(&["1", "0", ".", "-", "e", "9", "inf", "NaN", " "], 11, 3000);
-        for three in typed.chunks_exact(3) {
-            if let Some(Axonometry::Scales(read)) = scales(&three[0], &three[1], &three[2]).value() {
-                assert!(read.iter().all(|scale| scale.is_finite() && *scale > 0.0), "{three:?}");
+        for [x, y, depth] in typed.as_chunks::<3>().0 {
+            if let Some(Axonometry::Scales(read)) = scales(x, y, depth).value() {
+                assert!(read.iter().all(|scale| scale.is_finite() && *scale > 0.0), "{x:?} {y:?} {depth:?}");
             }
         }
     }

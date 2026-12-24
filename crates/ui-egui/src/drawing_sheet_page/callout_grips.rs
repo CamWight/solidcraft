@@ -85,7 +85,7 @@ impl GripSet for Leaders {
     fn reshape(&self, grip: usize, _: Vec2, by: Vec2, _: Modifiers) -> Leaders {
         let mut moved = self.clone();
         if let Some([tip, _]) = moved.ends.get_mut(grip) {
-            *tip = *tip + by;
+            *tip += by;
         }
         moved
     }
