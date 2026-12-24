@@ -2438,6 +2438,7 @@ fn a_logo_chosen_and_removed_before_ok_is_no_step() {
 #[test]
 fn a_property_changed_for_the_whole_drawing_outlives_an_undo_under_the_window() {
     let (mut h, _) = plate_sheet();
+    let document_type = typed_over(&h, "document_type");
     h.app.run("drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block_overrides": {"document_type": "R&D"}})).unwrap();
     click_title_block(&mut h, Some("legal_owner"));
     type_in_title_cell(&mut h, "legal_owner", "ACME Tools");
@@ -2447,7 +2448,8 @@ fn a_property_changed_for_the_whole_drawing_outlives_an_undo_under_the_window() 
     click_in_window(&mut h, "dialog:OK");
     let drawing = h.app.session.drawing("drawing.inspect").unwrap();
     assert_eq!(drawing.properties.text("organization"), Some("ACME Tools"));
-    assert_eq!((typed_over(&h, "document_type"), typed_over(&h, "legal_owner")), ((None, None), (None, None)));
+    assert_ne!(document_type.0.as_deref(), Some("R&D"));
+    assert_eq!((typed_over(&h, "document_type"), typed_over(&h, "legal_owner")), (document_type, (None, None)), "the template's own again");
 }
 
 /// Text typed over a cell whose own value is empty is typed over it all the same: the window offers the
@@ -2505,14 +2507,14 @@ fn the_title_block_windows_size_box_says_when_a_selection_has_several() {
     click_in_window(&mut h, "drawing:title_block:text");
     h.step(&json!({"key": "A", "cmd": true})).unwrap();
     h.frames(3);
-    assert!(h.widget("Mixed").is_some(), "the whole text is 5 and 7 mm");
-    pick(&mut h, 2);
+    assert!(h.widget("Mixed").is_some(), "the whole text is 3.5 and 7 mm");
+    pick(&mut h, 1);
     h.frames(2);
     assert!(h.widget("Mixed").is_none());
     click_in_window(&mut h, "dialog:OK");
     let content = typed_over(&h, "title").1.expect("styled content");
     let sizes: Vec<_> = content.rich().paragraphs.iter().flat_map(|p| &p.runs).map(|run| run.style.size_mm).collect();
-    assert!(!sizes.is_empty() && sizes.iter().all(|size| *size == Some(3.5)), "{sizes:?}");
+    assert!(!sizes.is_empty() && sizes.iter().all(|size| *size == Some(2.5)), "{sizes:?}");
 }
 
 /// Japanese typed in the window breaks between its characters; a cell saved before it could, and not

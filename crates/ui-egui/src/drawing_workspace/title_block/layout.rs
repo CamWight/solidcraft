@@ -894,8 +894,15 @@ impl Draft {
                 .inner;
             crate::scenario::publish_target("drawing:title_layout:language", list.rect);
             self.layout.listing = list.has_focus();
+            let closed = !egui::Popup::is_any_open(ui.ctx());
+            if list.has_focus() {
+                // Up and Down would take the keyboard to the control above or below; in the open list they go
+                // through its entries that way.
+                let filter = egui::EventFilter { vertical_arrows: closed, ..Default::default() };
+                ui.memory_mut(|memory| memory.set_focus_lock_filter(list.id, filter));
+            }
             // The kit's list doesn't go through its entries while it is closed.
-            if list.has_focus() && !egui::Popup::is_any_open(ui.ctx()) {
+            if list.has_focus() && closed {
                 let take = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
                 if take(Key::ArrowDown) {
                     chosen = (chosen + 1).min(order.len().saturating_sub(1));

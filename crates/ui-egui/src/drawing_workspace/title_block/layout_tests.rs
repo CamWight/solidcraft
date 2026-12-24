@@ -383,7 +383,10 @@ fn the_language_list_takes_its_keys() {
     assert!(is_open(&h.app) && now(&h).cells.len() == cells, "the open list's keys aren't the cells'");
     assert!(h.widget("fr-CA").is_some(), "the drawing's own language by its tag");
     key(&mut h, json!({"key": "ArrowDown"}));
-    assert!(draft(&h).layout.preview().is_some(), "the next language");
+    let first = draft(&h).layout.preview();
+    key(&mut h, json!({"key": "ArrowDown"}));
+    assert!(first.is_some() && draft(&h).layout.preview().is_some_and(|next| Some(next) != first), "one language on with each");
+    key(&mut h, json!({"key": "ArrowUp"}));
     key(&mut h, json!({"key": "ArrowUp"}));
     assert_eq!(draft(&h).layout.preview(), None, "the drawing's own again");
     assert_eq!(draft(&h).layout.picked, picked);
