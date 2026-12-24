@@ -385,8 +385,7 @@ fn a_frame_on_an_axis_whose_hole_is_cut_open_keeps_its_box_without_a_leader() {
         let built = crate::drawing_scene::build(s, &d, d.sheets[0].id).unwrap();
         let group = built.scene.groups.iter().find(|g| g.kind == ObjectKind::FeatureFrame).expect("the frame is drawn");
         let f = d.feature_frame(id).unwrap();
-        let layout =
-            crate::drawing_scene::gdt::frame_items_in(&f.frame(d.gdt_standard_in_use()), s.doc.drawing_units(&d), Default::default()).unwrap();
+        let layout = crate::drawing_scene::gdt::frame_items_in(&f.frame(d.gdt_standard_in_use()), s.doc.drawing_units(&d)).unwrap();
         assert!(group.items.len() >= layout.items.len(), "the frame's box is drawn whole");
         let leader = &group.items[layout.items.len()..];
         let arrow = leader.iter().any(|i| matches!(i, Item::Fill { .. })) && leader.iter().any(|i| matches!(i, Item::Stroke { .. }));
