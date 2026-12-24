@@ -2753,11 +2753,12 @@ fn a_centre_angle_saves_its_radii_by_circle_and_hole() {
 #[test]
 fn a_text_follows_a_parameters_rename() {
     let text = "Width {{{parameter.Width}}} {parameter.Width2} {drawing.properties.Width}\n{value} {position} {parameter.Width}";
-    assert!(text_reads_parameter(text, "Width") && !text_reads_parameter(text, "Height"));
+    assert!(text_reads_parameter(text, &|name| name == "Width") && !text_reads_parameter(text, &|name| name == "Height"));
     let want = "Width {{{parameter.Breadth}}} {parameter.Width2} {drawing.properties.Width}\n{value} {position} {parameter.Breadth}";
-    assert_eq!(text_with_parameter_renamed(text, "Width", "Breadth"), (want.to_owned(), 2));
+    let to = |name: &str| (name == "Width").then_some("Breadth");
+    assert_eq!(text_with_parameters_renamed(text, &to), (want.to_owned(), 2));
     for other in ["{value} Width", "a } on its own", ""] {
-        assert_eq!(text_with_parameter_renamed(other, "Width", "Breadth"), (other.to_owned(), 0));
+        assert_eq!(text_with_parameters_renamed(other, &to), (other.to_owned(), 0));
     }
 }
 

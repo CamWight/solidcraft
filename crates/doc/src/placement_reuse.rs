@@ -1306,6 +1306,7 @@ fn same_geometry_inputs(a: &Document, b: &Document) -> bool {
         // Which parts the built beads touch: read from the beads, never an input.
         weld_touches: _,
         body_name_log: _,
+        param_name_log: _,
         newer_file: _,
         render,
         format,

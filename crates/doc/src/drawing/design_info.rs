@@ -17,7 +17,7 @@ use solidcraft_geom::revision::Field;
 use solidcraft_geom::title_block::CellKind;
 
 use super::Drawing;
-use super::dimension::{text_reads_parameter, text_with_parameter_renamed};
+use super::dimension::{text_reads_parameter, text_with_parameters_renamed};
 use super::fields::{COMPONENT, DRAWING, Documented, FieldState, ParamGroup, SHEET, SHEET_METAL, Values};
 pub use super::fields::{field_token, parse_field_token};
 use super::rich_content::RichContent;
@@ -101,17 +101,17 @@ pub fn info_rows(values: &Values) -> Vec<InfoRow> {
     rows
 }
 
-/// Whether `content` reads the parameter `name`.
-fn names(content: &Content, name: &str) -> bool {
-    content.0.iter().any(|part| matches!(part, Part::Field { source: Source::Parameter, key, .. } if key == name))
+/// Whether `content` reads a parameter that `named` picks.
+fn names(content: &Content, named: &dyn Fn(&str) -> bool) -> bool {
+    content.0.iter().any(|part| matches!(part, Part::Field { source: Source::Parameter, key, .. } if named(key)))
 }
 
-/// The parameter fields of `content` that read `old` read `new`: how many.
-fn rename(content: &mut Content, old: &str, new: &str) -> usize {
+/// Each parameter field of `content` under the name `to` gives it: how many that renamed.
+fn rename<'a>(content: &mut Content, to: &dyn Fn(&str) -> Option<&'a str>) -> usize {
     let mut renamed = 0;
     for part in &mut content.0 {
         if let Part::Field { source: Source::Parameter, key, .. } = part
-            && key == old
+            && let Some(new) = to(key)
         {
             *key = new.to_string();
             renamed += 1;
@@ -121,40 +121,45 @@ fn rename(content: &mut Content, old: &str, new: &str) -> usize {
 }
 
 /// [`names`] and [`rename`] for styled content: a note's, or what is typed over a cell.
-fn styled_names(content: &RichContent, name: &str) -> bool {
-    content.has_field(|source, key| source == Source::Parameter && key == name)
+fn styled_names(content: &RichContent, named: &dyn Fn(&str) -> bool) -> bool {
+    content.has_field(|source, key| source == Source::Parameter && named(key))
 }
 
-fn styled_rename(content: &mut RichContent, old: &str, new: &str) -> usize {
+fn styled_rename<'a>(content: &mut RichContent, to: &dyn Fn(&str) -> Option<&'a str>) -> usize {
     content.rename_fields(|source, key| {
-        let reads = source == Source::Parameter && key == old;
-        if reads {
+        let new = if source == Source::Parameter { to(key) } else { None };
+        if let Some(new) = new {
             *key = new.to_string();
         }
-        reads
+        new.is_some()
     })
 }
 
 impl Drawing {
-    /// Whether any of its texts reads the parameter `name`.
-    pub fn reads_parameter(&self, name: &str) -> bool {
+    /// Whether any of its texts reads a parameter that `named` picks.
+    pub fn reads_parameter(&self, named: &dyn Fn(&str) -> bool) -> bool {
         let blocks = self.sheets.iter().filter_map(|sheet| sheet.title_block.as_ref()).flat_map(|block| &block.cells);
-        blocks.filter_map(|cell| if let CellKind::Text(text) = &cell.kind { Some(&text.content) } else { None }).any(|c| names(c, name))
-            || self.sheets.iter().flat_map(|sheet| sheet.title_block_content.values()).any(|content| styled_names(content, name))
-            || self.notes.iter().any(|note| styled_names(&note.content, name))
+        blocks.filter_map(|cell| if let CellKind::Text(text) = &cell.kind { Some(&text.content) } else { None }).any(|c| names(c, named))
+            || self.sheets.iter().flat_map(|sheet| sheet.title_block_content.values()).any(|content| styled_names(content, named))
+            || self.notes.iter().any(|note| styled_names(&note.content, named))
             || self
                 .dimensions
                 .iter()
                 .filter_map(|d| d.override_text.as_deref())
                 .chain(self.pitch_text.as_deref())
-                .any(|t| text_reads_parameter(t, name))
-            || self.symbols.iter().flat_map(|symbol| &symbol.pieces).any(|piece| matches!(piece, Piece::Text { content, .. } if names(content, name)))
+                .any(|t| text_reads_parameter(t, named))
+            || self
+                .symbols
+                .iter()
+                .flat_map(|symbol| &symbol.pieces)
+                .any(|piece| matches!(piece, Piece::Text { content, .. } if names(content, named)))
     }
 
-    /// The parameter `old` renamed `new` in the design: each of its texts that reads `old` (a title
-    /// block's cell, a note, a dimension's text, a symbol's) reads `new`, as each formula naming it does. How many
-    /// fields changed. A record that reads no such field is left as it is (it stays shared).
-    pub fn rename_parameter_fields(&mut self, old: &str, new: &str) -> usize {
+    /// Parameters of the design renamed at one time, each to the name `to` gives it: each of its texts that
+    /// reads one (a title block's cell, a note, a dimension's text, a symbol's) follows, as each formula naming
+    /// it does. How many fields changed. A record that reads no such field is left as it is (it stays shared).
+    pub fn rename_parameter_fields<'a>(&mut self, to: &dyn Fn(&str) -> Option<&'a str>) -> usize {
+        let old = &|name: &str| to(name).is_some();
         let mut renamed = 0;
         for sheet in &mut self.sheets {
             let reads = sheet
@@ -164,23 +169,23 @@ impl Drawing {
             if reads && let Some(block) = &mut Arc::make_mut(sheet).title_block {
                 for cell in &mut block.cells {
                     if let CellKind::Text(text) = &mut cell.kind {
-                        renamed += rename(&mut text.content, old, new);
+                        renamed += rename(&mut text.content, to);
                     }
                 }
             }
         }
         for sheet in self.sheets.iter_mut().filter(|sheet| sheet.title_block_content.values().any(|content| styled_names(content, old))) {
             for content in Arc::make_mut(sheet).title_block_content.values_mut() {
-                renamed += styled_rename(content, old, new);
+                renamed += styled_rename(content, to);
             }
         }
         for note in self.notes.iter_mut().filter(|note| styled_names(&note.content, old)) {
-            renamed += styled_rename(&mut Arc::make_mut(note).content, old, new);
+            renamed += styled_rename(&mut Arc::make_mut(note).content, to);
         }
         let reads = |text: &Option<String>| text.as_deref().is_some_and(|text| text_reads_parameter(text, old));
         let mut follow = |text: &mut Option<String>| {
             if let Some(text) = text {
-                let (now, times) = text_with_parameter_renamed(text, old, new);
+                let (now, times) = text_with_parameters_renamed(text, to);
                 *text = now;
                 renamed += times;
             }
@@ -195,7 +200,7 @@ impl Drawing {
         for symbol in self.symbols.iter_mut().filter(|symbol| symbol.pieces.iter().any(reads)) {
             for piece in &mut Arc::make_mut(symbol).pieces {
                 if let Piece::Text { content, .. } = piece {
-                    renamed += rename(content, old, new);
+                    renamed += rename(content, to);
                 }
             }
         }

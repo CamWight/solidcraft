@@ -1630,6 +1630,7 @@ impl Document {
             }
             let lookup = |key: &str| names.get(key).copied();
             next.apply_parameter_rename(&ParameterRename { old, new, lookup: &lookup, numeric: &|e| expr::rename_references(e, &lookup) })?;
+            next.note_param_renames(edits.iter().cloned());
         }
         // If moving or renaming a namespace restores the path of a pre-existing orphaned
         // qualified parameter, rebind it cleanly now that conflicting member renames have run.
@@ -2628,6 +2629,7 @@ impl Document {
         let target = if old.contains('.') || namespace.is_some() { namespace } else { previous };
         next.user_parameter_groups.bind(new, target);
         let count = next.apply_parameter_rename(&ParameterRename { old, new, lookup: &|key| (key == old).then_some(new), numeric: rename })?;
+        next.note_param_renames([(old.to_string(), new.to_string())]);
         *self = next;
         Ok(count)
     }
@@ -2866,8 +2868,8 @@ impl Document {
             std::mem::take(&mut next.param_comments).into_iter().map(|(key, comment)| (lookup(&key).map_or(key, str::to_owned), comment)).collect();
         // The parameter fields of the drawings it holds, as its formulas (a drawing in a file of its
         // own can't follow: its field then reads unknown).
-        for drawing in next.drawings.iter_mut().filter(|d| d.reads_parameter(old)) {
-            n += std::sync::Arc::make_mut(drawing).rename_parameter_fields(old, new);
+        for drawing in next.drawings.iter_mut().filter(|d| d.reads_parameter(&|name| lookup(name).is_some())) {
+            n += std::sync::Arc::make_mut(drawing).rename_parameter_fields(lookup);
         }
         Ok(n)
     }

@@ -8991,7 +8991,8 @@ fn a_dimensions_text_shows_the_fields_of_its_sheet_and_follows_them() {
 }
 
 /// A parameter a dimension's text reads (#19010) is followed through a rename, as a title block's cell and a
-/// note follow it, and one undo gives both back; so does the text new pitch circles start with.
+/// note follow it; so does the text new pitch circles start with. The rename is a step of the model's: undone and
+/// redone there, the texts go with it. A step of the drawing's own, redone after a rename, reads the name of now.
 #[test]
 fn a_dimensions_text_follows_a_parameters_rename() {
     let (mut s, view) = holed_front_view();
@@ -9013,8 +9014,28 @@ fn a_dimensions_text_follows_a_parameters_rename() {
     run(&mut s, "parameters.rename", json!({"name": "Width", "new_name": "Breadth"}));
     assert_eq!(text(&mut s), ("Ø12.00 OF 45 mm".to_owned(), "{value} OF {parameter.Breadth}".to_owned()));
     assert_eq!(s.doc.drawings[0].pitch_text.as_deref(), Some("{value} ON {parameter.Breadth}"));
+    let reads = |name: &str| ("Ø12.00 OF 45 mm".to_owned(), format!("{{value}} OF {{parameter.{name}}}"));
+
+    // The drawing's own step, taken back, the parameter renamed again, and the step redone.
     run(&mut s, "edit.undo", json!({}));
-    assert_eq!(text(&mut s), before);
+    assert_eq!(text(&mut s), ("Ø12.00".to_owned(), String::new()), "the drawing's undo takes its own step");
+    run(&mut s, "parameters.rename", json!({"name": "Breadth", "new_name": "Span"}));
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(text(&mut s), reads("Span"));
+
+    // The model's steps, with the drawing closed.
+    let drawing = ids::encode(s.drawing("test").unwrap().id);
+    let mut in_the_model = |step: &str| {
+        run(&mut s, "drawing.close", json!({}));
+        run(&mut s, step, json!({}));
+        run(&mut s, "drawing.open", json!({"drawing": drawing}));
+        (text(&mut s), s.doc.drawings[0].pitch_text.clone())
+    };
+    let both = |name: &str| (reads(name), Some(format!("{{value}} ON {{parameter.{name}}}")));
+    assert_eq!(in_the_model("edit.undo"), both("Breadth"));
+    assert_eq!(in_the_model("edit.undo"), both("Width"));
+    assert_eq!(both("Width").0, before);
+    assert_eq!(in_the_model("edit.redo"), both("Breadth"));
 }
 
 /// A sheet already drawn follows the fields a dimension's text names, as the window and a deferred drawing's
@@ -9029,7 +9050,9 @@ fn a_drawn_sheets_dimension_follows_a_changed_field() {
     edit(&mut s, &added["dimension"], json!({"override_text": "{value} DWG {drawing.number}"}));
     let sheet = s.drawing("test").unwrap().sheets[0].id;
     let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
+    // As the page draws: it asks for the sheet, which starts the views it lacks, and asks again once they're made.
     let shown = |s: &mut Session| {
+        crate::drawing_scene::extract(s, sheet).unwrap();
         while crate::drawing_scene::step(s) {}
         let view = crate::drawing_scene::extract(s, sheet).unwrap();
         serde_json::to_value(view.scene.groups.iter().find(|group| group.object == id).expect("the dimension is drawn")).unwrap()

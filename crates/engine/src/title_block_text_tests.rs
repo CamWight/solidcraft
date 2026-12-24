@@ -2397,6 +2397,32 @@ fn a_parameter_field_follows_the_designs_parameter_through_a_change_a_rename_and
     assert_eq!(cell_text(&s, &cell), solidcraft_geom::cell::MISSING, "a deleted parameter shows missing");
 }
 
+/// A cell reading a parameter of a named group (`frame.width`) follows the group's rename, which renames every
+/// parameter in it at one time, and that rename's undo and redo.
+#[test]
+fn a_parameter_field_follows_its_groups_rename_and_its_undo() {
+    let (mut s, _) = drawing();
+    let group = run(&mut s, "parameters.group.create", json!({"name": "frame", "namespace": true}))["group"]["id"].clone();
+    run(&mut s, "parameters.add", json!({"name": "frame.depth", "expression": "30 mm"}));
+    run(&mut s, "parameters.add", json!({"name": "frame.width", "expression": "40 mm"}));
+    let cell = with_cell(&mut s, parameter("frame.width"));
+    assert_eq!(cell_text(&s, &cell), "40 mm");
+    run(&mut s, "drawing.close", json!({}));
+    let reads = |s: &Session, name: &str| {
+        assert!(s.doc.param(name).is_some(), "{name}");
+        let block = s.doc.drawings[0].sheets[0].title_block.as_ref().unwrap();
+        let there = block.cells.iter().find(|c| c.name == cell).unwrap();
+        let CellKind::Text(text) = &there.kind else { panic!("the cell is a text cell") };
+        assert_eq!((&text.content, cell_text(s, &cell).as_str()), (&parameter(name), "40 mm"));
+    };
+    run(&mut s, "parameters.group.rename", json!({"group": group, "name": "case"}));
+    reads(&s, "case.width");
+    run(&mut s, "edit.undo", json!({}));
+    reads(&s, "frame.width");
+    run(&mut s, "edit.redo", json!({}));
+    reads(&s, "case.width");
+}
+
 /// Design Info's rows for the sheet: the design's fields (its name, its mass weighed), the sheet's,
 /// and its parameters by kind, each reading what the field on paper would; the parameters are read
 /// once per design change.

@@ -486,20 +486,20 @@ pub fn text_with_fields(text: &str, read: impl Fn(FieldSource, &str) -> String) 
     })
 }
 
-/// Whether `text` reads the design's parameter `name`.
-pub(super) fn text_reads_parameter(text: &str, name: &str) -> bool {
-    text_fields(text).0.iter().any(|part| matches!(part, Part::Field { source: FieldSource::Parameter, key, .. } if key == name))
+/// Whether `text` reads one of the design's parameters that `named` picks.
+pub(super) fn text_reads_parameter(text: &str, named: &dyn Fn(&str) -> bool) -> bool {
+    text_fields(text).0.iter().any(|part| matches!(part, Part::Field { source: FieldSource::Parameter, key, .. } if named(key)))
 }
 
-/// `text` reading the parameter `new` wherever it reads `old`, and how many times it did. Any other text is
-/// given back as it is written.
-pub(super) fn text_with_parameter_renamed(text: &str, old: &str, new: &str) -> (String, usize) {
+/// `text` with each parameter it reads under the name `to` gives it, and how many of them that renamed. Any
+/// other text is given back as it is written.
+pub(super) fn text_with_parameters_renamed<'a>(text: &str, to: &dyn Fn(&str) -> Option<&'a str>) -> (String, usize) {
     let mut renamed = 0;
     let mut pieces = text_pieces(text).unwrap_or_default();
     for piece in &mut pieces {
         if let TextPiece::Field { source: FieldSource::Parameter, name } = piece
             && let Some((source, key)) = name.split_once('.')
-            && key == old
+            && let Some(new) = to(key)
         {
             *name = format!("{source}.{new}");
             renamed += 1;
