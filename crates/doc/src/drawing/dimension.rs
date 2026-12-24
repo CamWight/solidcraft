@@ -505,7 +505,16 @@ pub enum DimensionKind {
     /// shows them: a dimension each, stacked on paper.
     Baseline { origin: ModelPoint, targets: Vec<ModelPoint>, direction: LinearDirection },
     /// The same distances as a baseline set's, each shown at the end of a leader from its target.
-    Ordinate { origin: ModelPoint, targets: Vec<ModelPoint>, direction: LinearDirection },
+    Ordinate {
+        origin: ModelPoint,
+        targets: Vec<ModelPoint>,
+        direction: LinearDirection,
+        /// The way on the view its numbers grow, once the view is turned round, so that each keeps its sign
+        /// (#36886). None: rightwards on a level set, up on an upright one, towards its last target on any
+        /// other ([`measure::from_origin`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grows: Option<Vec2>,
+    },
     /// A whole cylinder's diameter between its two silhouettes, on a view that doesn't look along
     /// its axis: the cylinder a face of it lies on.
     Cylinder { face: ModelFace },
@@ -711,20 +720,38 @@ impl LinearDirection {
 
 impl Dimension {
     /// Keeps it on the same part of its view's picture, once the view is seen as `to` takes its
-    /// directions: the way it measures, so its number stays, the side its line is on and its text's place.
-    /// An `aligned` line runs as its points do, which the drawing alone doesn't know: its side is a level
-    /// line's.
-    pub(super) fn carry(&mut self, to: impl Fn(Vec2) -> Vec2) {
+    /// directions: the way it measures and an ordinate set's numbers grow, so its numbers stay, the side its
+    /// line is on and its text's place. The line of one that runs as its points do
+    /// ([`DimensionKind::runs_as_its_points`]) ran along `runs` on the view before, which the drawing alone
+    /// doesn't know: without it an `aligned` one's side is a level line's, and a cylinder's stays as it is.
+    pub(super) fn carry(&mut self, to: impl Fn(Vec2) -> Vec2, runs: Option<Vec2>) {
         if let TextPlace::At(at) = &mut self.text {
             *at = to((*at).into()).into();
         }
-        let Some(direction) = self.kind.direction_mut() else { return };
-        let was = *direction;
-        *direction = was.carried(&to);
+        let grew = self.kind.grows();
+        let (was, now) = match self.kind.direction_mut() {
+            Some(direction) => {
+                let was = *direction;
+                *direction = was.carried(&to);
+                (was, *direction)
+            }
+            None if runs.is_some() => (LinearDirection::Aligned, LinearDirection::Aligned),
+            None => return,
+        };
+        let runs = runs.unwrap_or(Vec2::X);
         let line = |way: LinearDirection, seen: Vec2| LineCoords::forward(way, seen).map(|line| line.normal);
-        let sides = line(was, Vec2::X).zip(line(*direction, to(Vec2::X)));
+        let sides = line(was, runs).zip(line(now, to(runs)));
         if self.offset_mm != 0.0 && sides.is_some_and(|(was, now)| !same_way(to(was), now)) {
             self.offset_mm = -self.offset_mm;
+        }
+        if let (Some(grew), DimensionKind::Ordinate { grows, .. }) = (grew, &mut self.kind) {
+            let way = to(grew);
+            // The usual way is saved as none, so a second flip leaves the set as it was.
+            *grows = match now {
+                LinearDirection::Horizontal => (way.x < 0.0).then(|| Vec2::new(-1.0, 0.0)),
+                LinearDirection::Vertical => (way.y < 0.0).then(|| Vec2::new(0.0, -1.0)),
+                LinearDirection::Aligned | LinearDirection::Along(_) => Some(way),
+            };
         }
     }
 }
@@ -753,6 +780,37 @@ impl DimensionKind {
             | DimensionKind::Torus { .. }
             | DimensionKind::FlatRadial { .. } => None,
         }
+    }
+
+    /// The way on its view an ordinate set's numbers grow, where its points don't say it: none for a set
+    /// whose numbers grow towards its last target, and for any other kind.
+    fn grows(&self) -> Option<Vec2> {
+        let DimensionKind::Ordinate { direction, grows, .. } = self else { return None };
+        grows.or(match direction {
+            LinearDirection::Horizontal => Some(Vec2::X),
+            LinearDirection::Vertical => Some(Vec2::Y),
+            LinearDirection::Aligned | LinearDirection::Along(_) => None,
+        })
+    }
+
+    /// Whether its line runs as what it measures lies on its view: an `aligned` one's from its first point to
+    /// its last, and a cylinder's square to its axis.
+    #[must_use]
+    pub fn runs_as_its_points(&self) -> bool {
+        matches!(
+            self,
+            DimensionKind::Cylinder { .. }
+                | DimensionKind::Linear { direction: LinearDirection::Aligned, .. }
+                | DimensionKind::Length { direction: LinearDirection::Aligned, .. }
+                | DimensionKind::Chain { direction: LinearDirection::Aligned, .. }
+                | DimensionKind::Baseline { direction: LinearDirection::Aligned, .. }
+                | DimensionKind::Ordinate { direction: LinearDirection::Aligned, .. }
+                | DimensionKind::Silhouettes { direction: LinearDirection::Aligned, .. }
+                | DimensionKind::Faces { direction: LinearDirection::Aligned, .. }
+                | DimensionKind::Centres { direction: LinearDirection::Aligned, .. }
+                | DimensionKind::FlatDistance { direction: LinearDirection::Aligned, .. }
+                | DimensionKind::FlatLength { direction: LinearDirection::Aligned, .. }
+        )
     }
 
     /// The direction it measures along, for a kind that has one.
@@ -1018,7 +1076,10 @@ impl Drawing {
                 require(d.tolerance.is_none(), || "a chain shows its members' numbers, never a tolerance".into())?;
                 require(d.role.is_normal(), || "a chain's members are normal dimensions, never auxiliary or exact".into())?;
             }
-            DimensionKind::Baseline { origin, targets, direction } | DimensionKind::Ordinate { origin, targets, direction } => {
+            DimensionKind::Baseline { origin, targets, direction } | DimensionKind::Ordinate { origin, targets, direction, .. } => {
+                if let DimensionKind::Ordinate { grows: Some(way), .. } = &d.kind {
+                    check_direction(LinearDirection::Along(*way), Reading::Projected)?;
+                }
                 d.kind.set().map_or(Ok(()), |set| check_set_targets(set, targets.len()))?;
                 std::iter::once(origin).chain(targets).try_for_each(|point| self.check_set_point(point, d.view, *direction))?;
                 check_direction(*direction, Reading::Projected)?;
@@ -3322,7 +3383,7 @@ impl<'a> Lookup<'a> {
                 }
                 Ok(Found { members: chain.members, ..Found::new(chain.overall, points, exact) })
             }
-            DimensionKind::Baseline { origin, targets, direction } | DimensionKind::Ordinate { origin, targets, direction } => {
+            DimensionKind::Baseline { origin, targets, direction } | DimensionKind::Ordinate { origin, targets, direction, .. } => {
                 let along = along_view(basis, *direction);
                 let found = std::iter::once(origin)
                     .chain(targets)
@@ -3336,6 +3397,9 @@ impl<'a> Lookup<'a> {
                 // An ordinate set reads a target before its origin as negative, a baseline set refuses it.
                 let kind = if baseline { SetKind::Baseline } else { SetKind::Ordinate };
                 let mut set = measure::from_origin(basis, *origin, targets, *direction, kind).map_err(unmeasurable)?;
+                if let DimensionKind::Ordinate { grows: Some(way), .. } = &d.kind {
+                    set = set.growing(basis, *origin, targets, *way);
+                }
                 let origin_3d = in_3d.first().copied().unwrap_or(true);
                 for (member, target_3d) in set.members.iter_mut().zip(in_3d.iter().skip(1)) {
                     if !origin_3d || !*target_3d {

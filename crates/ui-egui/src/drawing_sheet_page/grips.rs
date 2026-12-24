@@ -6,10 +6,13 @@
 //! drag of each reshapes it, and what its release sends or why the drawing would refuse it ([`GripSet`]). This module takes the press, follows the
 //! pointer with nothing sent, previews the shape (in the error colour, with the rule's words, while
 //! the drawing would refuse it) and on release runs the kind's one command: one undo step, or a status
-//! line saying why nothing was sent. Esc, an undo, another selection or the pan and zoom tools drop
+//! line saying why nothing was sent. A kind may say which point of its shape a drag puts on the points the
+//! placing tool snaps to ([`GripSet::snaps`]). Esc, an undo, another selection or the pan and zoom tools drop
 //! the drag with nothing sent. A dimension's end can also be carried with no button down, from the
-//! right-click menu ([`carry_end`]): the next click on something it goes onto drops it there. The workspace's table of kinds says which record shows which grips
+//! right-click menu ([`carry_end`]): the next click on something it goes onto drops it there. The workspace's
+//! table of kinds says which record shows which grips
 //! ([`kinds::grips`]).
+use cad_geom::paper_snap::PaperSnap;
 use cad_values::Vec2;
 use egui::{CursorIcon, Modifiers, PointerButton, Pos2, Rect, Stroke, StrokeKind, vec2};
 use serde_json::Value;
@@ -21,7 +24,10 @@ use solidcraft_engine::{
 use solidcraft_theme::Tokens;
 
 use super::{OnScreen, centre_ends, cut_line, detail_region, dimension_grips, leader_ends, symbol_grips, view_tools};
-use crate::{SolveApp, drawing_workspace::kinds};
+use crate::{
+    SolveApp,
+    drawing_workspace::{kinds, section},
+};
 
 /// How near the pointer must be to a handle to take it (screen points).
 pub(super) const GRAB_PX: f32 = 8.0;
@@ -45,6 +51,17 @@ pub(super) struct Handle<G> {
     pub name: String,
 }
 
+/// What a drag of a grip snaps ([`GripSet::snaps`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Snaps {
+    /// The view whose lines and centre are snapped to.
+    pub view: u64,
+    /// The point of the shape that lands on them, where it is before the drag.
+    pub at: Vec2,
+    /// A point whose horizontal and vertical paths guide it too.
+    pub from: Option<Vec2>,
+}
+
 /// What one kind of gripped object offers.
 pub(super) trait GripSet: Clone + PartialEq {
     type Grip: Copy + PartialEq + std::fmt::Debug;
@@ -59,6 +76,11 @@ pub(super) trait GripSet: Clone + PartialEq {
     /// then drags by itself: a detail's move, and a dimension's text, line and arrowheads.
     fn yields(&self, _grip: Self::Grip) -> bool {
         false
+    }
+    /// What a drag of `grip`, pressed at `press` with `held` keys, snaps as the Section View tool's points do;
+    /// none: it follows the pointer as it is.
+    fn snaps(&self, _grip: Self::Grip, _press: Vec2, _held: Modifiers) -> Option<Snaps> {
+        None
     }
     /// This shape as the pointer, pressed at `press` on `grip`, has moved `by` on paper, with `held` keys.
     fn reshape(&self, grip: Self::Grip, press: Vec2, by: Vec2, held: Modifiers) -> Self;
@@ -92,6 +114,10 @@ pub(super) struct Drag<S: GripSet> {
     revision: u64,
     /// It follows the pointer with no button down, and a click drops it ([`carry_end`]).
     carried: bool,
+    /// What the pointer snapped to last, with the points whose paths guided it, to be shown.
+    snap: Option<(PaperSnap, Vec<Vec2>)>,
+    /// The two snap points it rested on last, newer first ([`section::Draft::tracked`]).
+    tracked: [Option<Vec2>; 2],
 }
 
 /// The drag under way, of whichever kind.
@@ -174,7 +200,7 @@ pub(super) fn grip_at<S: GripSet>(set: &S, at: OnScreen, screen: Pos2) -> Option
 }
 
 fn drag<S: GripSet>(app: &SolveApp, from: S, grip: S::Grip, pointer: Vec2) -> Drag<S> {
-    Drag { live: from.clone(), from, grip, pointer, revision: app.session.revision, carried: false }
+    Drag { live: from.clone(), from, grip, pointer, revision: app.session.revision, carried: false, snap: None, tracked: [None, None] }
 }
 
 /// The end whose grip is at `screen`, of the dimension selected alone: that dimension, and which of its
@@ -210,8 +236,8 @@ fn take<S: GripSet>(app: &SolveApp, set: S, at: OnScreen, screen: Pos2, press: V
 
 /// The drag a press at the press origin starts, and the record it selects first, if any: a grip of
 /// the record selected alone, else the line of a section not selected, which takes the section and
-/// moves its whole line (as a detail's outline takes its detail). `placed_under`: something placed on
-/// the sheet that drags by itself is under the press.
+/// moves its whole line (as a detail's outline takes its detail), or the letter pressed alone.
+/// `placed_under`: something placed on the sheet that drags by itself is under the press.
 fn taken(app: &SolveApp, response: &egui::Response, at: OnScreen, sheet: Sheet, placed_under: bool) -> Option<(Option<u64>, Live)> {
     let screen = response.ctx.input(|input| input.pointer.press_origin())?;
     if crate::shell::covered(app, screen) {
@@ -240,7 +266,9 @@ fn taken(app: &SolveApp, response: &egui::Response, at: OnScreen, sheet: Sheet, 
     if drawing_scene::hit(sheet.objects, press, band).is_some_and(|hit| view_tools::placed(hit.kind) && view_tools::is_selected(app, hit.object)) {
         return None;
     }
-    Some((Some(cut.object()), Live::Cut(drag(app, cut, cut_line::Grip::Whole, press))))
+    // It shows no handles yet: a letter moves alone, and the line or an arrow moves the whole line.
+    let grip = cut.off_handle(at, screen).unwrap_or(cut_line::Grip::Whole);
+    Some((Some(cut.object()), Live::Cut(drag(app, cut, grip, press))))
 }
 
 /// Whether a primary drag now starts as a grip's.
@@ -262,20 +290,51 @@ pub(super) fn start(app: &mut SolveApp, response: &egui::Response, at: OnScreen,
     Some(live)
 }
 
-/// Follow the pointer; on release keep the shape, as one undo step. `None`: the drag is over. One carried
-/// ([`carry_end`]) goes on after a click that keeps nothing.
-pub(super) fn follow(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Response, at: OnScreen, live: Live) -> Option<Live> {
+/// Follow the pointer on `sheet`, whose centre marks' middles are `marks`; on release keep the shape, as one
+/// undo step. `None`: the drag is over. One carried ([`carry_end`]) goes on after a click that keeps nothing.
+pub(super) fn follow(
+    app: &mut SolveApp,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    at: OnScreen,
+    (sheet, marks): (u64, &[Vec2]),
+    live: Live,
+) -> Option<Live> {
+    let on = (sheet, marks);
     match live {
-        Live::Cut(drag) => follow_set(app, ui, response, at, drag).map(Live::Cut),
-        Live::Region(drag) => follow_set(app, ui, response, at, drag).map(Live::Region),
-        Live::Symbol(drag) => follow_set(app, ui, response, at, drag).map(Live::Symbol),
-        Live::Centre(drag) => follow_set(app, ui, response, at, drag).map(Live::Centre),
-        Live::Dimension(drag) => follow_set(app, ui, response, at, *drag).map(|drag| Live::Dimension(Box::new(drag))),
-        Live::Leaders(drag) => follow_set(app, ui, response, at, *drag).map(|drag| Live::Leaders(Box::new(drag))),
+        Live::Cut(drag) => follow_set(app, ui, response, at, on, drag).map(Live::Cut),
+        Live::Region(drag) => follow_set(app, ui, response, at, on, drag).map(Live::Region),
+        Live::Symbol(drag) => follow_set(app, ui, response, at, on, drag).map(Live::Symbol),
+        Live::Centre(drag) => follow_set(app, ui, response, at, on, drag).map(Live::Centre),
+        Live::Dimension(drag) => follow_set(app, ui, response, at, on, *drag).map(|drag| Live::Dimension(Box::new(drag))),
+        Live::Leaders(drag) => follow_set(app, ui, response, at, on, *drag).map(|drag| Live::Leaders(Box::new(drag))),
     }
 }
 
-fn follow_set<S: GripSet>(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Response, at: OnScreen, mut drag: Drag<S>) -> Option<Drag<S>> {
+/// How far the drag of `drag`'s grip moved it, `by` on paper, once the point the grip snaps ([`GripSet::snaps`])
+/// is where the Section View tool would take it, by the same rule ([`section::snapped`]). The suppress-snap
+/// keys leave it with the pointer.
+fn snapped_by<S: GripSet>(app: &mut SolveApp, at: OnScreen, (sheet, marks): (u64, &[Vec2]), drag: &mut Drag<S>, by: Vec2, held: Modifiers) -> Vec2 {
+    drag.snap = None;
+    let snaps = drag.from.snaps(drag.grip, drag.pointer, held).filter(|_| !crate::prefs::suppress_sketch_snap_held(app, held));
+    let Some(snaps) = snaps else { return by };
+    let tracked = drag.tracked.into_iter().flatten().filter(|p| Some(*p) != snaps.from);
+    let from: Vec<Vec2> = snaps.from.into_iter().chain(tracked).collect();
+    let snap = section::snapped(app, at, marks, sheet, Some(snaps.view), snaps.at + by, &from);
+    section::track(&mut drag.tracked, snap);
+    let to = if snap.point.is_none() && snap.held == [None, None] { by } else { snap.at - snaps.at };
+    drag.snap = Some((snap, from));
+    to
+}
+
+fn follow_set<S: GripSet>(
+    app: &mut SolveApp,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    at: OnScreen,
+    on: (u64, &[Vec2]),
+    mut drag: Drag<S>,
+) -> Option<Drag<S>> {
     let still_selected = matches!(app.session.selection.as_slice(), [Sel::Drawing { object, .. }] if *object == drag.from.object());
     if drag.revision != app.session.revision || !still_selected {
         return None;
@@ -286,7 +345,9 @@ fn follow_set<S: GripSet>(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Re
         return (drag.carried || ui.input(|input| input.pointer.primary_down())).then_some(drag);
     };
     let held = ui.input(|input| input.modifiers);
-    let now = drag.from.reshape(drag.grip, drag.pointer, at.paper(pointer) - drag.pointer, held);
+    let by = at.paper(pointer) - drag.pointer;
+    let by = snapped_by(app, at, on, &mut drag, by, held);
+    let now = drag.from.reshape(drag.grip, drag.pointer, by, held);
     let before = std::mem::replace(&mut drag.live, now);
     drag.live.aim(app, ui.ctx(), at, &before);
     // A click that moved a little is a drag to egui, and still the drop of an end carried.
@@ -356,6 +417,10 @@ fn paint_set<S: GripSet>(
     let refused = drag.and_then(|drag| {
         let refused = drag.live.release().err();
         drag.live.paint_live(painter, at, if refused.is_some() { tk.error } else { tk.accent });
+        if let Some((snap, from)) = &drag.snap {
+            let tracked: Vec<Vec2> = drag.tracked.iter().flatten().copied().collect();
+            section::paint_snap(painter, at, *snap, from, &tracked);
+        }
         refused.map(|why| Said::Refused(tr!("ui.drawing_section.refused", why = &why)))
     });
     let under = drag.map(|drag| drag.grip).or_else(|| hover.and_then(|p| grip_at(set, at, p)));

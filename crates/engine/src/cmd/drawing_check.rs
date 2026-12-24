@@ -143,6 +143,7 @@ fn on_sheet(d: &Drawing, sheet: u64, shown: SheetScene) -> Result<Vec<Finding>> 
             ObjectKind::PlacedSymbol => CheckedKind::Symbol,
             ObjectKind::FeatureFrame if !invalid.contains(&failure.object) => CheckedKind::FeatureFrame,
             ObjectKind::DatumFeature => CheckedKind::DatumFeature,
+            ObjectKind::ViewLabel => CheckedKind::ViewLabel,
             _ => return None,
         };
         Some(finding(FindingKind::Failed, sheet, object(kind, failure.object), failure.reason))
@@ -257,6 +258,15 @@ pub(super) fn outside_sheet(d: &Drawing, sheet: u64, shown: &SheetScene, cmd: &s
             out.push(off_paper(kind, placed.object));
         }
     }
+    // A click finds a cutting line's letters by the line, so they are no objects of their own.
+    for cut in shown.cuts.iter().filter(|cut| cut.letters_mm().into_iter().any(off)) {
+        out.push(finding(
+            FindingKind::OutsideSheet,
+            sheet,
+            object(CheckedKind::View, cut.view),
+            "a letter of its cutting line lies off the paper".into(),
+        ));
+    }
     // Automatic marks are not selectable objects. Check their accepted scene groups directly,
     // naming their owning view once even if several marks cross the paper edge.
     let views: HashSet<_> = shown.views.iter().map(|view| view.view).collect();
@@ -369,11 +379,22 @@ fn references(s: &Session, d: &Drawing, sheets: &[u64], held: &HashSet<(u64, Obj
     let placed = placed.iter().zip(read_placed).map(|((id, _, sheet), end)| (*sheet, object(CheckedKind::Symbol, *id), end.status));
     out.extend(placed.filter_map(|(sheet, object, status)| status_finding(sheet, object, status)));
     // A view sketch's link keeps its last place when its edge is lost, so nothing on the sheet says so.
+    // A cutting line's is its section's: the line is drawn where it last was.
     for record in d.sketches.iter().filter(|record| read(record.id, ObjectKind::Sketch)) {
         let Some(sheet) = record.owner.view().and_then(on) else { continue };
         for state in super::drawing_sketch::link_states(s, &mut sessions, d, record) {
-            let found = status_finding(sheet, object(CheckedKind::Sketch, record.id), state.status);
-            out.extend(found.map(|f| Finding { why: format!("link {}: {}", state.link, f.why), ..f }));
+            let of = record.cuts.map_or_else(|| object(CheckedKind::Sketch, record.id), |section| object(CheckedKind::View, section));
+            let found = status_finding(sheet, of, state.status);
+            let of = if record.cuts.is_some() { "its cutting line's link" } else { "link" };
+            out.extend(found.map(|f| Finding { why: format!("{of} {}: {}", state.link, f.why), ..f }));
+        }
+    }
+    let open = s.active_sheet_sketch.as_ref().map(|entry| entry.sketch);
+    for section in super::drawing_sketch::out_of_step(d) {
+        let record = d.cut_sketch(section).filter(|record| Some(record.id) != open);
+        if let Some(sheet) = record.and_then(|record| record.owner.view()).and_then(on) {
+            let why = "its cutting line isn't where its sketch has it, so the part doesn't move it: edit the section line and finish its sketch";
+            out.push(finding(FindingKind::Failed, sheet, object(CheckedKind::View, section), why.into()));
         }
     }
     Ok(out)

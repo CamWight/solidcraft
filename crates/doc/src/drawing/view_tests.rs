@@ -1,6 +1,6 @@
 use cad_geom::det::DetMath;
 use solidcraft_geom::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cad_values::Vec3;
@@ -1294,6 +1294,58 @@ fn an_older_drawings_sections_with_a_hidden_letter_keep_their_cutting_line_hidde
     assert_eq!(kept["views"], newer["views"], "and the section is kept through a save");
 }
 
+/// A section's label saves its arrows' length and its letters' places only when they are set (#36886),
+/// and reads them back; a drawing without them is saved as it was. A length out of range doesn't
+/// refuse the drawing: it opens with the label as saved, and its cutting line gives the reason. A
+/// build that doesn't know the keys sets the section aside, opens the rest and keeps the section
+/// through a save.
+#[test]
+fn a_sections_arrow_length_and_letter_places_are_saved_only_when_set() {
+    let (mut d, mut id_source, [front, ..]) = three();
+    let cuts = [60.0, 100.0].map(|y| add(&mut d, &mut id_source, section(front), ViewPlace::At([150.0, y]), ViewOverrides::default()));
+    for cut in cuts {
+        d.give_letter(cut).unwrap();
+    }
+    let plain = d.to_json().unwrap();
+    assert!(!plain.contains("arrow_length_mm") && !plain.contains("line_letters"), "{plain}");
+    assert_eq!(Drawing::from_json(&plain).unwrap().to_json().unwrap(), plain, "an older drawing is saved as it was");
+
+    let label = view_mut(&mut d, cuts[0]).label.as_mut().unwrap();
+    (label.arrow_length_mm, label.line_letters) = (Some(12.5), Some([[4.0, -2.5], [0.0, 0.0]]));
+    let saved = d.to_json().unwrap();
+    assert_eq!(Drawing::from_json(&saved).unwrap(), d, "saved and read back");
+
+    let mut newer: Value = serde_json::from_str(&saved.replace("arrow_length_mm", "a_later_key")).unwrap();
+    newer["format"] = json!(DRAWING.format_string(DRAWING.current() + 1));
+    let rest = Drawing::from_json(&newer.to_string()).unwrap();
+    assert!(rest.view(cuts[0]).is_none() && rest.view(cuts[1]).is_some() && rest.view(front).is_some(), "only that section is set aside");
+    let kept: Value = serde_json::from_str(&rest.to_json().unwrap()).unwrap();
+    assert_eq!(kept["views"], newer["views"], "and it is kept through a save");
+
+    view_mut(&mut d, cuts[0]).label.as_mut().unwrap().arrow_length_mm = Some(500.0);
+    assert_eq!(Drawing::from_json(&d.to_json().unwrap()).unwrap(), d, "a bad length still opens");
+}
+
+/// The lengths and places a cutting line's arrows and letters take, at their limits, and the reason
+/// for each other.
+#[test]
+fn a_cutting_lines_look_is_kept_to_its_limits() {
+    for length in [3.0, 12.5, 50.0] {
+        check_line_look(Some(length), None).unwrap();
+    }
+    for length in [2.99, 50.01, 0.0, -3.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let why = check_line_look(Some(length), None).unwrap_err().to_string();
+        assert!(why.contains("a cutting line's arrows are 3 to 50 mm long"), "{length}: {why}");
+    }
+    check_line_look(None, Some([[5000.0, -5000.0], [0.0, 0.0]])).unwrap();
+    for off in [5000.1, f64::NAN, f64::INFINITY] {
+        for letters in [[[off, 0.0], [0.0, 0.0]], [[0.0, 0.0], [0.0, off]]] {
+            let why = check_line_look(None, Some(letters)).unwrap_err().to_string();
+            assert!(why.contains("a cutting line's letters are at most 5000 mm from their usual place"), "{letters:?}: {why}");
+        }
+    }
+}
+
 /// A section view keeps its rules on reading: placed at a point, a line that keeps the cutting line's
 /// rules, a parent the drawing has, no unknown field.
 #[test]
@@ -1976,7 +2028,7 @@ fn a_flipped_section_keeps_its_details_round_the_same_model_point() {
             }
         }
         let cut_along = |d: &mut Drawing, to: CuttingLine| {
-            d.keeping_children(cut, |d| -> Result<()> {
+            d.keeping_children(cut, &BTreeMap::new(), |d| -> Result<()> {
                 let ViewKind::Section { line, .. } = &mut view_mut(d, cut).kind else { panic!("a section") };
                 *line = to;
                 Ok(())
@@ -2059,7 +2111,7 @@ fn a_flipped_section_keeps_the_sections_and_auxiliary_views_made_from_it() {
                 all
             };
             let cut_along = |d: &mut Drawing, to: CuttingLine| {
-                d.keeping_children(cut, |d| -> Result<()> {
+                d.keeping_children(cut, &BTreeMap::new(), |d| -> Result<()> {
                     let ViewKind::Section { line, .. } = &mut view_mut(d, cut).kind else { panic!("a section") };
                     *line = to;
                     Ok(())
@@ -2083,8 +2135,7 @@ fn a_flipped_section_keeps_the_sections_and_auxiliary_views_made_from_it() {
 /// which mirrors the picture: every dimension reads the same number from the same side of the model, its
 /// text where it was beside it, and a balloon, its tip and a frame with its leader's end go with what they point
 /// at, on a view turned on its sheet too, on a detail of the section and on a section cut from it. So do
-/// chain, baseline and ordinate sets, but for the signs of a level or upright ordinate set, which grow
-/// rightward or up on its view as before. On a slanted cut, whose picture isn't mirrored about an axis, a
+/// chain, baseline and ordinate sets, a level or upright ordinate set's signs too. On a slanted cut, whose picture isn't mirrored about an axis, a
 /// level dimension measures along a direction of its own. A second flip gives every place back. Lines, ends
 /// and places are taken at random.
 #[test]
@@ -2147,7 +2198,7 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
                     0 => (DimensionKind::Linear { a: origin, b: corner.clone(), direction, reading: Reading::Projected }, vec![third, first]),
                     1 => (DimensionKind::Chain { points: vec![corner.clone(); 4], direction }, points.to_vec()),
                     2 => (DimensionKind::Baseline { origin, targets, direction }, vec![first, last, second, third]),
-                    _ => (DimensionKind::Ordinate { origin, targets, direction }, vec![second, last, first, third]),
+                    _ => (DimensionKind::Ordinate { origin, targets, direction, grows: None }, vec![second, last, first, third]),
                 };
                 d.add_dimensions([Arc::new(Dimension {
                     id,
@@ -2168,9 +2219,8 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
                     second_end: None,
                     extension_from_point: false,
                 })]);
-                // Its model points, on the view's plane, and whether its numbers' signs are the view's.
-                let signs = at == 3 && !matches!(direction, LinearDirection::Along(_));
-                dimensions.push((id, signs, points.into_iter().map(|p| basis.to_world(p)).collect::<Vec<Vec3>>()));
+                // Its model points, on the view's plane.
+                dimensions.push((id, points.into_iter().map(|p| basis.to_world(p)).collect::<Vec<Vec3>>()));
             }
         }
         let mut place = || [next(60.0), next(60.0)];
@@ -2206,7 +2256,7 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
         // What each says about the model: numbers, then places and directions in the design's frame.
         let said = |d: &Drawing| -> (Vec<f64>, Vec<Vec3>) {
             let (mut numbers, mut places) = (Vec::new(), Vec::new());
-            for (id, signs, points) in &dimensions {
+            for (id, points) in &dimensions {
                 let dimension = d.dimension(*id).unwrap();
                 let basis = d.resolve_view(dimension.view).unwrap().basis;
                 let way = dimension.kind.direction().unwrap();
@@ -2214,10 +2264,13 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
                 let members = match dimension.kind {
                     DimensionKind::Chain { .. } => measure::chain(&basis, points, way).unwrap().members,
                     DimensionKind::Baseline { .. } => measure::from_origin(&basis, *first, rest, way, SetKind::Baseline).unwrap().members,
-                    DimensionKind::Ordinate { .. } => measure::from_origin(&basis, *first, rest, way, SetKind::Ordinate).unwrap().members,
+                    DimensionKind::Ordinate { grows, .. } => {
+                        let set = measure::from_origin(&basis, *first, rest, way, SetKind::Ordinate).unwrap();
+                        grows.map_or(set.clone(), |way| set.growing(&basis, *first, rest, way)).members
+                    }
                     _ => vec![measure::linear(&basis, *first, rest[0], way, Reading::Projected).unwrap()],
                 };
-                numbers.extend(members.iter().map(|member| if *signs { member.value.abs() } else { member.value }));
+                numbers.extend(members.iter().map(|member| member.value));
                 let line = LineCoords::forward(way, Vec2::X).unwrap();
                 places.push(basis.dir_to_world(line.normal * dimension.offset_mm));
                 let TextPlace::At(at) = dimension.text else { panic!("a placed text") };
@@ -2241,7 +2294,7 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
             a.0.len() == b.0.len() && a.0.iter().zip(&b.0).all(|(a, b)| (a - b).abs() < 1e-6) && a.1.iter().zip(&b.1).all(|(a, b)| near(*a, *b))
         };
         let cut_along = |d: &mut Drawing, to: CuttingLine| {
-            d.keeping_children(cut, |d| -> Result<()> {
+            d.keeping_children(cut, &BTreeMap::new(), |d| -> Result<()> {
                 let ViewKind::Section { line, .. } = &mut view_mut(d, cut).kind else { panic!("a section") };
                 *line = to;
                 Ok(())
@@ -2279,6 +2332,14 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
             assert_eq!(level, Some(LinearDirection::Horizontal), "{a:?} to {b:?}: a level dimension stays level");
         }
         cut_along(&mut d, line.clone());
+        if turn % 3 != 2 {
+            // Saved as before: a level or upright ordinate set says nothing of the way its numbers grow.
+            let told = dimensions.iter().filter(|(id, _)| {
+                let kind = &d.dimension(*id).unwrap().kind;
+                matches!(kind, DimensionKind::Ordinate { direction, grows: Some(_), .. } if !matches!(direction, LinearDirection::Along(_)))
+            });
+            assert_eq!(told.count(), 0, "{a:?} to {b:?}");
+        }
         assert!(same(&said(&d), &before), "{a:?} to {b:?}: flipped back");
         for (.., mark) in placed {
             assert_eq!(ends_of(&d, mark), arms, "{a:?} to {b:?}: its arms too");
@@ -2290,6 +2351,157 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
         let kept = tip(&d);
         cut_along(&mut d, slid.unwrap());
         assert!(same(&said(&d), &before) && tip(&d) == kept, "{a:?} to {b:?}: a line slid");
+    }
+}
+
+/// The line of a dimension that runs as its points do, an aligned one or a cylinder's, stays on its side
+/// of the part through a flip and back (#36886), whichever way it runs on the view: level, upright, where
+/// the side an offset means turns over, or any way between, on level, upright and slanted cuts. One whose
+/// points can't be read keeps the side a level line has.
+#[test]
+fn a_flipped_section_keeps_an_aligned_line_on_its_side_of_the_part() {
+    use crate::drawing::dimension::{Dimension, ModelFace, ModelPoint, TextPlace};
+    use crate::drawing::line_maths::LineCoords;
+    use crate::drawing::measure::{LinearDirection, Reading};
+    let corner: ModelPoint = serde_json::from_value(json!({"body": "Plate", "origin_feature": 7, "edges": ["F1:top"]})).unwrap();
+    let face: ModelFace = serde_json::from_value(json!({"body": "Plate", "origin_feature": 7, "name": "F1:top"})).unwrap();
+    let ways = [[1.0, 0.0], [0.0, 1.0], [0.0, -1.0], [3.0, 1.0], [-1.0, 4.0], [1e-3, 1.0], [-1e-3, 1.0]].map(Vec2::from);
+    for (a, b) in [([-30.0, 5.0], [30.0, 5.0]), ([7.0, -30.0], [7.0, 30.0]), ([-30.0, -12.0], [30.0, 19.0])] {
+        let line = CuttingLine::new(SectionKind::Full, vec![a.into(), b.into()], ArrowSide::Right).unwrap();
+        let (mut d, mut id_source, front) = front();
+        let kind = ViewKind::Section { parent: front, line: line.clone() };
+        let cut = add(&mut d, &mut id_source, kind, ViewPlace::At([320.0, 60.0]), ViewOverrides::default());
+        let basis = |d: &Drawing| d.resolve_view(cut).unwrap().basis;
+        let mut placed = Vec::new();
+        for (k, way) in ways.into_iter().enumerate() {
+            for cylinder in [false, true] {
+                let kind = if cylinder {
+                    DimensionKind::Cylinder { face: face.clone() }
+                } else {
+                    let (a, b) = (corner.clone(), corner.clone());
+                    DimensionKind::Linear { a, b, direction: LinearDirection::Aligned, reading: Reading::Projected }
+                };
+                assert!(kind.runs_as_its_points());
+                let id = d.allocate_id(&mut id_source).unwrap();
+                d.add_dimensions([Arc::new(Dimension {
+                    id,
+                    view: cut,
+                    kind,
+                    offset_mm: if k % 2 == 0 { 8.0 } else { -8.0 },
+                    text: TextPlace::Centred,
+                    decimals: 2,
+                    override_text: None,
+                    tolerance: None,
+                    role: Default::default(),
+                    last_good: None,
+                    from_model: None,
+                    text_height: None,
+                    text_direction: None,
+                    length_format: None,
+                    first_end: None,
+                    second_end: None,
+                    extension_from_point: false,
+                })]);
+                placed.push((id, basis(&d).dir_to_world(way)));
+            }
+        }
+        // The way each line runs on the view now, and the way across the model its offset takes it.
+        let runs = |d: &Drawing| placed.iter().map(|(id, way)| (*id, basis(d).dir_to_local(*way))).collect::<BTreeMap<u64, Vec2>>();
+        let sides = |d: &Drawing| -> Vec<Vec3> {
+            let side = |(id, run): (&u64, &Vec2)| {
+                let line = LineCoords::forward(LinearDirection::Aligned, *run).unwrap();
+                basis(d).dir_to_world(line.normal * d.dimension(*id).unwrap().offset_mm)
+            };
+            runs(d).iter().map(side).collect()
+        };
+        let flip = |d: &mut Drawing, to: CuttingLine, runs: &BTreeMap<u64, Vec2>| {
+            d.keeping_children(cut, runs, |d| -> Result<()> {
+                let ViewKind::Section { line, .. } = &mut view_mut(d, cut).kind else { panic!("a section") };
+                *line = to;
+                Ok(())
+            })
+            .unwrap();
+        };
+        let (before, first) = (sides(&d), d.clone());
+        let same = |d: &Drawing| sides(d).iter().zip(&before).all(|(now, was)| (*now - *was).len() < 1e-6);
+        let ran = runs(&d);
+        flip(&mut d, line.flipped().unwrap(), &ran);
+        assert!(same(&d), "{a:?} to {b:?}: flipped: {before:?} became {:?}", sides(&d));
+        let ran = runs(&d);
+        flip(&mut d, line.clone(), &ran);
+        assert!(same(&d), "{a:?} to {b:?}: flipped back");
+        // Nothing read off the model: an aligned one keeps the side a level line has, a cylinder's offset stays.
+        let mut unread = first.clone();
+        flip(&mut unread, line.flipped().unwrap(), &BTreeMap::new());
+        let offsets = |d: &Drawing| [placed[0].0, placed[1].0].map(|id| d.dimension(id).unwrap().offset_mm);
+        // The picture is mirrored left to right by an upright cut's flip and top to bottom by a level one's.
+        let level = if a[1] == b[1] { -8.0 } else { 8.0 };
+        assert!(
+            offsets(&unread)[1] == 8.0 && (offsets(&unread)[0] == level || (a[0] != b[0] && a[1] != b[1])),
+            "{a:?} to {b:?}: {:?}",
+            offsets(&unread)
+        );
+    }
+}
+
+/// The letters of a cutting line stay past their arrows and by the same spot of the line (#36886). A flip
+/// takes a moved letter to the line's other side with its arrow, on a parent turned on its sheet too, and a
+/// second flip gives its place back; letters the same edit places stay where it says. A parent turned from
+/// front to back mirrors them with its picture, and a line only slid leaves them.
+#[test]
+fn a_cutting_lines_moved_letters_stay_with_their_arrows() {
+    let letters = [[4.0, -2.5], [0.0, 1.0]];
+    let near = |d: &Drawing, cut: u64, want: [[f64; 2]; 2]| {
+        let now = d.view(cut).unwrap().label.as_ref().unwrap().line_letters.unwrap();
+        assert!(now.iter().zip(want).all(|(a, b)| (Vec2::from(*a) - Vec2::from(b)).len() < 1e-9), "{now:?}, not {want:?}");
+    };
+    let slanted = [[-30.0, -40.0], [30.0, 40.0]];
+    // The line on the parent's plane, the parent's turn, and each letter once the line is flipped.
+    for (points, turn, flipped) in [
+        ([[-30.0, 5.0], [30.0, 5.0]], 0.0, [[4.0, 2.5], [0.0, -1.0]]),
+        ([[7.0, -30.0], [7.0, 30.0]], 0.0, [[-4.0, -2.5], [0.0, 1.0]]),
+        ([[7.0, -30.0], [7.0, 30.0]], 90.0, [[4.0, 2.5], [0.0, -1.0]]),
+        // Mirrored in the way (0.6, 0.8).
+        (slanted, 0.0, [[-3.52, 3.14], [0.96, 0.28]]),
+    ] {
+        let line = CuttingLine::new(SectionKind::Full, points.map(Vec2::from).to_vec(), ArrowSide::Right).unwrap();
+        let (mut d, mut id_source, front) = front();
+        view_mut(&mut d, front).rotation = turn;
+        let kind = ViewKind::Section { parent: front, line: line.clone() };
+        let cut = add(&mut d, &mut id_source, kind, ViewPlace::At([320.0, 60.0]), ViewOverrides::default());
+        view_mut(&mut d, cut).label = Some(ViewLabel { line_letters: Some(letters), ..ViewLabel::new("A".into()) });
+        let set = |d: &mut Drawing, to: CuttingLine, given: Option<[[f64; 2]; 2]>| {
+            d.keeping_children(cut, &BTreeMap::new(), |d| -> Result<()> {
+                let view = view_mut(d, cut);
+                let ViewKind::Section { line, .. } = &mut view.kind else { panic!("a section") };
+                *line = to;
+                if given.is_some() {
+                    view.label.as_mut().unwrap().line_letters = given;
+                }
+                Ok(())
+            })
+            .unwrap();
+        };
+        set(&mut d, line.flipped().unwrap(), None);
+        near(&d, cut, flipped);
+        set(&mut d, line.clone(), None);
+        near(&d, cut, letters);
+        let slid = points.map(|p| Vec2::from(p) + Vec2::new(1.0, 2.0)).to_vec();
+        set(&mut d, CuttingLine::new(SectionKind::Full, slid, ArrowSide::Right).unwrap(), None);
+        near(&d, cut, letters);
+        let given = [[1.0, 2.0], [3.0, 4.0]];
+        set(&mut d, line.flipped().unwrap(), Some(given));
+        assert_eq!(d.view(cut).unwrap().label.as_ref().unwrap().line_letters, Some(given), "where the same edit puts them");
+        if turn == 0.0 {
+            view_mut(&mut d, cut).label.as_mut().unwrap().line_letters = Some(letters);
+            d.keeping_children(front, &BTreeMap::new(), |d| -> Result<()> {
+                let ViewKind::Base { view, .. } = &mut view_mut(d, front).kind else { panic!("a base view") };
+                *view = ViewDirection::Named(NamedView::Back);
+                Ok(())
+            })
+            .unwrap();
+            near(&d, cut, letters.map(|[x, y]| [-x, y]));
+        }
     }
 }
 
@@ -2315,7 +2527,7 @@ fn a_front_view_turned_to_the_back_keeps_what_is_placed_on_its_picture() {
     let end_overshoot_mm = Some([1.0, 2.0, 3.0, 4.0]);
     d.add_centre_marks([Arc::new(CentreMark { id: mark, view: front, edge, overshoot_mm: 2.0, end_overshoot_mm, along: None })]);
     let look = |d: &mut Drawing, to: NamedView| {
-        d.keeping_children(front, |d| -> Result<()> {
+        d.keeping_children(front, &BTreeMap::new(), |d| -> Result<()> {
             let ViewKind::Base { view, .. } = &mut view_mut(d, front).kind else { panic!("a base view") };
             *view = ViewDirection::Named(to);
             Ok(())

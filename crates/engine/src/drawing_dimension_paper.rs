@@ -62,7 +62,7 @@ pub(crate) fn text_height_mm(drawing: &Drawing, dimension: &Dimension) -> f64 {
 /// in unless it chooses another style ([`terminator`]).
 pub(crate) const ARROW: Terminator = Terminator::Arrow { shape: ArrowShape::Filled, length_mm: SIZES.arrow, angle: PI / 9.0 };
 /// [`ARROW`]'s length from tip to base, in paper millimetres.
-pub(crate) const ARROW_LEN_MM: f64 = SIZES.arrow;
+pub const ARROW_LEN_MM: f64 = SIZES.arrow;
 
 /// What a dimension line or a leader `line_mm` wide ends in for `style`: an arrowhead of
 /// [`ARROW`]'s size, an oblique stroke as long, or a dot or an open circle [`DOT_PER_LINE_WIDTH`]
@@ -1785,6 +1785,19 @@ pub(crate) fn face_end_clearance(
 fn across(a: [Vec2; 2], b: [Vec2; 2], direction: LinearDirection, offset: f64, place: &TextPlace, text: Text) -> Option<Vec<Piece>> {
     let (p, q, coords) = across_ends(a, b, direction, side_of(offset))?;
     Some(vec![linear(p, q, coords, offset, place, text)])
+}
+
+/// The way the line of a dimension of `kind` that runs as its points do ([`DimensionKind::runs_as_its_points`])
+/// runs on its view, either way along it, from what it measures there (`points`, as [`Resolved::points`]
+/// orders them). None when they say no way.
+pub(crate) fn run_of(kind: &DimensionKind, points: &[Vec2]) -> Option<Vec2> {
+    match (kind, points) {
+        (DimensionKind::Cylinder { .. } | DimensionKind::Silhouettes { .. } | DimensionKind::Faces { .. }, &[a0, a1, b0, b1]) => {
+            across_ends([a0, a1], [b0, b1], LinearDirection::Aligned, 1.0).map(|(_, _, coords)| coords.unit)
+        }
+        (_, [first, .., last]) => Some(*last - *first),
+        _ => None,
+    }
 }
 
 /// The ends a line across two silhouettes or faces (each from one end to the other) runs between: on

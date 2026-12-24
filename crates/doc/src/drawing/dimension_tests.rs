@@ -755,7 +755,7 @@ fn an_ordinate_set_saves_its_origin_and_targets_and_keeps_its_rules() {
     let (view, id) = (d.views[0].id, d.allocate_id(&mut IdSource::seeded(SEED + 1)).unwrap());
     let origin = corner(&["F1:front|F1:bottom", "F1:front|F1:left"]);
     let target = ModelPoint::Body(BodyPoint { centre: true, ..body_corner(&["F3:hole|F1:front"]) });
-    let kind = DimensionKind::Ordinate { origin, targets: vec![target], direction: LinearDirection::Vertical };
+    let kind = DimensionKind::Ordinate { origin, targets: vec![target], direction: LinearDirection::Vertical, grows: None };
     let dimension = Dimension {
         id,
         view,
@@ -798,6 +798,14 @@ fn an_ordinate_set_saves_its_origin_and_targets_and_keeps_its_rules() {
     assert_eq!(instead, rule("a set shows each target's number, never a text instead"));
     let zero = refused(&d, |v| dim(v, &set_id)["kind"]["ordinate"]["direction"] = json!({"along": [0.0, 0.0]}));
     assert_eq!(zero, rule("the direction to measure along is zero or not finite"));
+    // The way its numbers grow is saved only on a set whose view was turned round, and is a direction.
+    let mut turned = file(&d);
+    dim(&mut turned, &set_id)["kind"]["ordinate"]["grows"] = json!([0.0, -1.0]);
+    let read = Drawing::from_json(&turned.to_string()).unwrap();
+    assert!(matches!(read.dimension(id).unwrap().kind, DimensionKind::Ordinate { grows: Some(way), .. } if way == Vec2::new(0.0, -1.0)));
+    assert_eq!(file(&read), turned, "saved as it was read");
+    let nowhere = refused(&d, |v| dim(v, &set_id)["kind"]["ordinate"]["grows"] = json!([0.0, 0.0]));
+    assert_eq!(nowhere, rule("the direction to measure along is zero or not finite"));
     let no_origin = refused(&d, |v| dim(v, &set_id)["kind"]["ordinate"]["origin"]["edges"] = json!(["F1:front|F1:bottom"]));
     assert_eq!(no_origin, rule(&format!("a corner is where 2 to {MAX_VERTEX_EDGES} named edges meet")));
 }
@@ -1292,7 +1300,7 @@ fn sets(points: &[ModelPoint]) -> [DimensionKind; 3] {
     [
         DimensionKind::Chain { points: points.to_vec(), direction },
         DimensionKind::Baseline { origin: origin.clone(), targets: targets.clone(), direction },
-        DimensionKind::Ordinate { origin, targets, direction },
+        DimensionKind::Ordinate { origin, targets, direction, grows: None },
     ]
 }
 

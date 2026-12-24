@@ -775,6 +775,17 @@ pub fn tr_engine_error(error: &str) -> String {
             "A dimension on a sheet can't define a parameter. Type a value, or an expression that uses the design's parameters.",
             "sketch.error.paper_definition",
         ),
+        ("the cutting line is held by its sketch's dimensions and ties: double-click the line to change them", "diagnostic.cutting_line_held"),
+        ("a cutting line is made of straight lines: make any other curve construction", "diagnostic.cutting_line_not_straight"),
+        ("the sketch has no line to cut along", "diagnostic.cutting_line_none_drawn"),
+        ("a cutting line's lines join end to end in one run that never branches or closes", "diagnostic.cutting_line_not_one_run"),
+        ("finish or cancel the sketch of its cutting line first", "diagnostic.cutting_line_sketch_open"),
+        ("a half section's cutting line turns a square corner", "diagnostic.cutting_line_half_corner"),
+        ("an offset section's cutting line has an even number of points, 4 or more", "diagnostic.cutting_line_offset_points"),
+        ("an offset section's cutting line turns only square corners", "diagnostic.cutting_line_offset_corners"),
+        ("a cutting line's arrows are 3 to 50 mm long", "diagnostic.cutting_line_arrow_length"),
+        ("a cutting line's letters are at most 5000 mm from their usual place", "diagnostic.cutting_line_letters_far"),
+        ("`arrow_length_mm` and `line_letters` are a section view's: no other view has a cutting line", "diagnostic.cutting_line_look_no_other_view"),
     ] {
         if text == english {
             return tr_by_id(id).to_string();
@@ -1047,6 +1058,29 @@ mod tests {
             ("only a section view has a cutting line to line up", "diagnostic.cutting_line_none_to_line_up", "drawing.view.edit"),
             ("only a full section's straight cutting line can be lined up so far", "diagnostic.cutting_line_only_full_lines_up", "drawing.view.edit"),
             ("`linear` is a radial diameter's", "diagnostic.drawing_dimension_linear_is_radial", "drawing.dimension.edit"),
+            (
+                "the cutting line is held by its sketch's dimensions and ties: double-click the line to change them",
+                "diagnostic.cutting_line_held",
+                "drawing.view.edit",
+            ),
+            ("a cutting line is made of straight lines: make any other curve construction", "diagnostic.cutting_line_not_straight", "sketch.finish"),
+            ("the sketch has no line to cut along", "diagnostic.cutting_line_none_drawn", "sketch.finish"),
+            (
+                "a cutting line's lines join end to end in one run that never branches or closes",
+                "diagnostic.cutting_line_not_one_run",
+                "sketch.finish",
+            ),
+            ("finish or cancel the sketch of its cutting line first", "diagnostic.cutting_line_sketch_open", "drawing.view.edit"),
+            ("a half section's cutting line turns a square corner", "diagnostic.cutting_line_half_corner", "sketch.finish"),
+            ("an offset section's cutting line has an even number of points, 4 or more", "diagnostic.cutting_line_offset_points", "sketch.finish"),
+            ("an offset section's cutting line turns only square corners", "diagnostic.cutting_line_offset_corners", "sketch.finish"),
+            ("a cutting line's arrows are 3 to 50 mm long", "diagnostic.cutting_line_arrow_length", "drawing.view.edit"),
+            ("a cutting line's letters are at most 5000 mm from their usual place", "diagnostic.cutting_line_letters_far", "drawing.view.edit"),
+            (
+                "`arrow_length_mm` and `line_letters` are a section view's: no other view has a cutting line",
+                "diagnostic.cutting_line_look_no_other_view",
+                "drawing.view.edit",
+            ),
         ] {
             assert_eq!(Locale::for_language("en").text(id), engine, "{id}");
             for language in ["de", "ja", "zh", "ko", "vi", "ar", "he"] {

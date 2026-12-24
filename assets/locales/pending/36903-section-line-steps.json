@@ -1,0 +1,38 @@
+{
+  "en": {
+    "ui.drawing_section.add_step": "Add Step",
+    "ui.drawing_section.remove_step": "Remove Step"
+  },
+  "ar": {
+    "ui.drawing_section.add_step": "إضافة درجة",
+    "ui.drawing_section.remove_step": "إزالة الدرجة"
+  },
+  "de": {
+    "ui.drawing_section.add_step": "Stufe hinzufügen",
+    "ui.drawing_section.remove_step": "Stufe entfernen"
+  },
+  "he": {
+    "ui.drawing_section.add_step": "הוספת מדרגה",
+    "ui.drawing_section.remove_step": "הסרת המדרגה"
+  },
+  "ja": {
+    "ui.drawing_section.add_step": "段を追加",
+    "ui.drawing_section.remove_step": "段を削除"
+  },
+  "ko": {
+    "ui.drawing_section.add_step": "단 추가",
+    "ui.drawing_section.remove_step": "단 제거"
+  },
+  "vi": {
+    "ui.drawing_section.add_step": "Thêm bậc",
+    "ui.drawing_section.remove_step": "Xóa bậc"
+  },
+  "zh": {
+    "ui.drawing_section.add_step": "添加转折",
+    "ui.drawing_section.remove_step": "移除转折"
+  },
+  "hi": {
+    "ui.drawing_section.add_step": "चरण जोड़ें",
+    "ui.drawing_section.remove_step": "चरण हटाएँ"
+  }
+}

@@ -61,6 +61,10 @@ pub struct SheetSketch {
     /// sheet, read-only to the sketch commands, and replaced when a template is applied.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub format: bool,
+    /// The section view whose cutting line it is ([`super::cut_sketch`]), on the view that section cuts.
+    /// It holds the line and is never drawn on the sheet itself.
+    #[serde(default, with = "crate::ids::option", skip_serializing_if = "Option::is_none")]
+    pub cuts: Option<u64>,
 }
 
 fn invalid(message: impl Into<String>) -> DocError {
@@ -482,7 +486,7 @@ impl Drawing {
         solved: Option<solidcraft_sketch::SolveReport>,
     ) -> Result<SolvedSheetSketch> {
         let original = self.sheet_sketch(sketch).ok_or_else(|| invalid("the selected drawing has no such sheet sketch"))?;
-        let candidate = SheetSketch { id: original.id, owner: original.owner, name: original.name.clone(), sketch: working, format: original.format };
+        let candidate = SheetSketch { sketch: working, ..(**original).clone() };
         let Some(report) = solved else { return solve_record(design, self, original, candidate, false) };
         check_payload(&candidate)?;
         solved_record(self, original, candidate.sketch, report)

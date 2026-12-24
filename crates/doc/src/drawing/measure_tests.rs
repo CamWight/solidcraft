@@ -367,6 +367,33 @@ fn an_edited_aligned_set_keeps_its_line() {
     }
 }
 
+/// An ordinate set told which way its numbers grow (#36886) reads them so on a view from the front or from
+/// behind, whichever way its line runs and wherever its last target is; a target in line with its origin
+/// still reads 0, never -0, and the farthest as it did.
+#[test]
+fn an_ordinate_sets_numbers_grow_the_way_it_is_told() {
+    let at = |x: f64, z: f64| Vec3::new(x, 0.0, z);
+    let back = NamedView::Back.basis();
+    for (origin, targets, want) in [
+        (at(30.0, 5.0), vec![at(10.0, 5.0), at(30.0, 9.0), at(60.0, 5.0)], [-20.0, 0.0, 30.0]),
+        (at(30.0, 5.0), vec![at(60.0, 5.0), at(30.0, 9.0), at(10.0, 5.0)], [30.0, 0.0, -20.0]),
+    ] {
+        for (basis, x) in [(front(), Vec2::X), (back, -Vec2::X)] {
+            assert!((basis.dir_to_world(x) - Vec3::X).len() < 1e-12, "the model's x on the view");
+            for direction in [Horizontal, Along(x), Along(-x)] {
+                let set = from_origin(&basis, origin, &targets, direction, Ordinate).unwrap();
+                for (way, sign) in [(x, 1.0), (-x, -1.0)] {
+                    let told = set.clone().growing(&basis, origin, &targets, way);
+                    let read: Vec<f64> = told.members.iter().map(|member| member.value).collect();
+                    assert!(read.iter().zip(want).all(|(v, w)| close(*v, w * sign)), "{direction:?}, {way:?}: {read:?}");
+                    assert!(read[1] == 0.0 && read[1].is_sign_positive(), "{read:?}");
+                    assert_eq!(told.farthest, set.farthest);
+                }
+            }
+        }
+    }
+}
+
 /// A cylinder along X seen from the front has its silhouettes above and below its axis, and so does
 /// one leaning back toward Y; in the isometric view every way is square to the axis and the view's
 /// normal. Seen along its axis, a cylinder has no silhouettes.

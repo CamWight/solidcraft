@@ -588,6 +588,19 @@ pub(crate) fn page_shown(app: &SolveApp) -> Option<(u64, OnScreen)> {
     app.drawing_workspace.page.drawn_at
 }
 
+/// The section whose cutting line is under screen point `at` on the sheet the last frame drew, and where on
+/// the line's plane that is: its menu's Add Step and Remove Step go there. None where the line has no grips
+/// either: the section, or the view it is drawn on, is drawn out of date.
+pub(crate) fn cut_under(app: &mut SolveApp, at: Pos2) -> Option<crate::drawing_workspace::section::CutPress> {
+    let (sheet, on_screen) = app.drawing_workspace.page.drawn_at?;
+    let point = on_screen.paper(at);
+    let drawn = drawing_scene::extract(&mut app.session, sheet).ok()?;
+    let view = drawing_scene::cut_at(&drawn.cuts, point, HOVER_BAND / on_screen.scale)?;
+    let cut = drawn.cuts.iter().find(|cut| cut.view == view)?;
+    let stale = drawn.stale.contains(&view) || drawn.stale.contains(&cut.parent);
+    (!stale).then(|| crate::drawing_workspace::section::CutPress { view, at: cut.to_plane(point), scale: cut.map.scale() })
+}
+
 /// The sheet shown and the point on its paper under screen point `at`, as the page last drew it.
 pub(crate) fn paper_under(app: &SolveApp, at: Pos2) -> Option<(u64, Vec2)> {
     let (sheet, on_screen) = app.drawing_workspace.page.drawn_at?;
@@ -1134,6 +1147,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         balloons: &view.balloons,
         lost_ends: &view.lost_ends,
         centres: &view.centres,
+        marks: &view.mark_middles,
         free: free_area(app, canvas),
     }
     .show(app, ui, placing);
@@ -1187,8 +1201,14 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
             crate::context_menu::open(app, point, held);
         }
     }
+    // A cutting line whose sketch lost the edge it was tied to is drawn over in the warning colour (#36887),
+    // here only: the scene, which is what is printed and exported, has the line as ever.
+    for cut in view.cuts.iter().filter(|cut| cut.lost) {
+        cut_line::paint_lost(&painter, at, cut);
+    }
     // A double-click on an arrow of a section's cutting line flips the section (#32740); elsewhere on
-    // the line it opens the section's options, as a double-click on the section does.
+    // the line it opens the line's sketch (#36887), and on a letter the section's options, as a
+    // double-click on the section does.
     let on_arrow = owns_tools
         && response.double_clicked()
         && !placing
@@ -1196,7 +1216,15 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
             // On an arrowhead of the dimension selected, it opens the styles of that end (#32542).
             cut_line::flip_at(app, at, sheet_grips, screen) || dimension_grips::open_end_styles_at(app, at, sheet_grips, screen)
         });
-    if owns_tools
+    let on_line = on_paper.filter(|_| owns_tools && response.double_clicked() && !placing && !on_arrow).and_then(|point| {
+        let section = drawing_scene::cut_at(&view.cuts, point, HOVER_BAND / at.scale)?;
+        let cut = view.cuts.iter().find(|cut| cut.view == section)?;
+        let sketched = crate::drawing_workspace::kinds::grips(&drawing, section).is_some();
+        (sketched && !cut.letters_mm().iter().any(|letter| letter.contains(point))).then_some(section)
+    });
+    if let Some(section) = on_line {
+        crate::drawing_workspace::section::edit_line(app, section);
+    } else if owns_tools
         && response.double_clicked()
         && !placing
         && !on_arrow

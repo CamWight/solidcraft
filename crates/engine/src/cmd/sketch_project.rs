@@ -1577,14 +1577,73 @@ fn view_edges_on(
         // the view draws, which another configuration can build with others.
         let on = if matches!(pick.pick, EdgePick::Index { .. }) { from } else { s };
         let edge = on.doc.edge_reference(&on.model, &pick.pick, &pick.path).map_err(|e| bad(cmd, e.to_string()))?;
-        super::drawing_view::check_drawn(s, d, view, [Reference::Edge(&edge)], cmd)?;
-        let curves = from.doc.view_edge_curves(&from.model, d, view, &edge).map_err(|status| {
-            let (word, why, _) = super::drawing_dimension::status_words(status);
-            bad(cmd, format!("{}: {}", edge.to_source().describe(), why.unwrap_or_else(|| word.into())))
-        })?;
-        edges.push((edge, curves));
+        edges.push(drawn_edge(s, from, d, view, edge, cmd)?);
     }
     Ok(edges)
+}
+
+/// `edge` with the curves a link to it makes in a sketch of view `view` of `d`, read on `from`, the session
+/// the view draws from; refused where the view doesn't draw it.
+fn drawn_edge(s: &Session, from: &Session, d: &Drawing, view: u64, edge: ModelEdge, cmd: &str) -> Result<(ModelEdge, Vec<LinkGeom>)> {
+    super::drawing_view::check_drawn(s, d, view, [Reference::Edge(&edge)], cmd)?;
+    let curves = from.doc.view_edge_curves(&from.model, d, view, &edge).map_err(|status| {
+        let (word, why, _) = super::drawing_dimension::status_words(status);
+        bad(cmd, format!("{}: {}", edge.to_source().describe(), why.unwrap_or_else(|| word.into())))
+    })?;
+    Ok((edge, curves))
+}
+
+/// The point of `sk`, a sketch of view `view` of `d`, at the end, the centre or the middle of an edge the view
+/// draws nearest `near`, for something to be held to: the edge is linked first, as construction, so the
+/// point follows the part. `edge` is a pick as `drawing.dimension.add` takes one, or the name a drawing's
+/// record gives an edge. An error where the edge has no such place within `within` of `near`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn view_edge_point(
+    s: &Session,
+    d: &Drawing,
+    view: u64,
+    sk: &mut Sketch,
+    edge: &Value,
+    near: Vec2,
+    within: f64,
+    cmd: &str,
+) -> Result<usize> {
+    const EDGE: &str = "the edge";
+    let read = |e: serde_json::Error| bad(cmd, e.to_string());
+    let edge: ModelEdge = if edge.get("name").is_some() {
+        serde_json::from_value(edge.clone()).map_err(read)?
+    } else {
+        let pick: EdgeParam = serde_json::from_value(edge.clone()).map_err(read)?;
+        s.doc.edge_reference(&s.model, &pick.pick, &pick.path).map_err(|e| bad(cmd, e.to_string()))?
+    };
+    let mut sessions = crate::drawing_view::ViewSessions::new(s);
+    let from = super::drawing_sketch::link_source(s, &mut sessions, d, view).map_err(|why| bad(cmd, why))?;
+    let drawn = [(EDGE.to_string(), drawn_edge(s, from, d, view, edge, cmd)?)];
+    let mut end = OwnSnap::End(EDGE.into(), near);
+    end.link(sk, &drawn, cmd)?;
+    let curve = match &end {
+        OwnSnap::End(id, _) => sk.curve_index(id),
+        _ => None,
+    };
+    let curve = curve.ok_or_else(|| bad(cmd, "that edge has no line here"))?;
+    let link = sk.curves.get(curve).and_then(|curve| curve.link.clone());
+    if let Some(link) = &link {
+        mark_construction(sk, link);
+    }
+    // An edge that makes several curves has no one middle.
+    let whole = link.is_some_and(|link| sk.link_curves(&link).len() == 1);
+    let snap = match sk.shape(curve) {
+        Some(solidcraft_sketch::Shape::Line { a, b }) if whole && a.lerp(b, 0.5).dist(near) < a.dist(near).min(b.dist(near)) => {
+            OwnSnap::Mid(sk.curves.get(curve).map(|curve| curve.id.clone()).unwrap_or_default())
+        }
+        _ => end,
+    };
+    let point = snap.add(sk, cmd)?;
+    let point = sk.point_index(&point).ok_or_else(|| bad(cmd, "that edge has no end or centre"))?;
+    if sk.point(point).is_none_or(|at| at.dist(near) > within) {
+        return Err(bad(cmd, "that edge has no end, centre or middle there"));
+    }
+    Ok(point)
 }
 
 /// How the text of a snap or a reference names an edge a view draws, where it would name a curve of

@@ -14161,6 +14161,25 @@ fn a_drag_on_the_line_of_a_section_out_of_date_moves_nothing_and_says_why() {
     }
 }
 
+/// A drag on a letter of the cutting line of a section not selected takes the section and moves that
+/// letter alone (#36886): one undo step, the line as it was, and no view drawn again, so nothing is cut.
+#[test]
+fn a_drag_on_a_letter_of_an_unselected_section_moves_the_letter_alone() {
+    let (mut h, _, section) = plate_section(full_line());
+    let kept = section_kept(&h, section);
+    let letter = cut_now(&mut h, section).letters_mm()[1].center();
+    let (undo, drawn) = (h.app.session.undo.len(), drawing_scene::drawn_serial(&h.app.session));
+    h.step(&json!({"drag": [on_screen(letter.x, letter.y), on_screen(letter.x + 10.0, letter.y - 6.0)], "steps": 6})).unwrap();
+    settle(&mut h);
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().id;
+    assert_eq!(h.app.session.selection, vec![Sel::Drawing { drawing, object: section }], "the section is taken");
+    let now = cut_now(&mut h, section).letters_mm()[1].center();
+    assert!((now - letter - Vec2::new(10.0, -6.0)).len() < 0.05, "{letter:?} to {now:?}");
+    assert_eq!(section_kept(&h, section), kept, "the line, the letter and the place are as they were");
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+    assert_eq!(drawing_scene::drawn_serial(&h.app.session), drawn, "no view is drawn again");
+}
+
 /// A drag that starts on the cutting line of a section selected with other things moves them all
 /// together (#32740), as from anything selected: the parent under the line stays, unselected.
 #[test]
@@ -14340,6 +14359,44 @@ fn dragging_a_cutting_lines_end_moves_the_cut_in_one_undo_step_and_keeps_letter_
     assert_eq!(section_kept(&h, section).0, before, "undone in one step");
 }
 
+/// A dragged cutting line snaps to what the Section View tool snaps to (#35226): its end let go near the
+/// front view's top right corner, (165, 185) on the sheet, lands on it, a line held by its middle goes
+/// through it, an end nearly straight up from the other end is straight up from it, and a half line's leg
+/// goes level with the corner it is let go near. The suppress-snap keys leave each with the pointer. One undo step each.
+#[test]
+fn a_dragged_cutting_line_snaps_to_the_views_corners_and_to_its_other_end() {
+    let near_corner = (164.3, 184.4);
+    let corner = Vec2::new(165.0, 185.0);
+    let drag = |line: Value, from: Value, to: (f64, f64), free: bool| {
+        let (mut h, _, section) = plate_section(line);
+        select_only(&mut h, section);
+        let undo = h.app.session.undo.len();
+        h.step(&json!({"drag": [from, on_screen(to.0, to.1)], "steps": 6, "alt": free})).unwrap();
+        settle(&mut h);
+        assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+        cut_now(&mut h, section).points_mm()
+    };
+    let end = json!({"handle": "cut_end_1"});
+    let now = drag(full_line(), end.clone(), near_corner, false);
+    assert!(near_points(&now, &[(140.0, 170.0), (corner.x, corner.y)], 1e-6), "the end on the corner: {now:?}");
+    let now = drag(full_line(), end.clone(), near_corner, true);
+    assert!(near_points(&now, &[(140.0, 170.0), near_corner], 0.05), "snaps off, the end with the pointer: {now:?}");
+
+    let (mut h, _, section) = plate_section(full_line());
+    // Held at (140, 183), clear of every grip: the place held goes onto the corner.
+    h.step(&json!({"drag": [on_screen(140.0, 183.0), on_screen(near_corner.0, near_corner.1)], "steps": 6})).unwrap();
+    settle(&mut h);
+    let now = cut_now(&mut h, section).points_mm();
+    assert!(near_points(&now, &[(165.0, 172.0), (165.0, 192.0)], 0.05) && (now[0].x - corner.x).abs() < 1e-6, "through the corner: {now:?}");
+
+    // 1 mm off upright over the other end, within reach of the path up through it.
+    let now = drag(full_line(), end, (141.0, 200.0), false);
+    assert!((now[1].x - now[0].x).abs() < 1e-9 && (now[1].y - 200.0).abs() < 0.05, "upright: {now:?}");
+
+    let now = drag(half_line(), json!({"handle": "cut_leg_0"}), near_corner, false);
+    assert!(near_points(&now, &[(125.0, corner.y), (140.0, corner.y), (140.0, 190.0)], 1e-6), "the leg level with the corner: {now:?}");
+}
+
 /// A half line's leg slides square to itself and its corner slides both legs (#32740): each drag one
 /// undo step, the turn square on the parent's plane every time.
 #[test]
@@ -14355,10 +14412,11 @@ fn sliding_a_half_lines_leg_and_corner_keeps_it_square() {
     assert!((slid[0].x - 125.0).abs() < 0.05 && (slid[1].x - 140.0).abs() < 0.05 && slid[0].y > 181.0, "only up, square to the leg: {slid:?}");
     assert!((slid[0].y - slid[1].y).abs() < 1e-6 && (slid[2] - Vec2::new(140.0, 190.0)).len() < 0.05, "{slid:?}");
     select_only(&mut h, section);
-    h.step(&json!({"drag": [{"handle": "cut_corner_1"}, on_screen(143.0, slid[1].y)], "steps": 6})).unwrap();
+    // To a place clear of the view's centre and its top edge's middle, which the corner snaps to.
+    h.step(&json!({"drag": [{"handle": "cut_corner_1"}, on_screen(150.0, slid[1].y)], "steps": 6})).unwrap();
     settle(&mut h);
     let cornered = cut_now(&mut h, section).points_mm();
-    assert!((cornered[1].x - 143.0).abs() < 0.05 && (cornered[2].x - 143.0).abs() < 0.05 && (cornered[0].x - 125.0).abs() < 0.05, "{cornered:?}");
+    assert!((cornered[1].x - 150.0).abs() < 0.05 && (cornered[2].x - 150.0).abs() < 0.05 && (cornered[0].x - 125.0).abs() < 0.05, "{cornered:?}");
     let (line, ..) = section_kept(&h, section);
     let &[a, b, c] = line.points() else { panic!("three points: {line:?}") };
     assert!((b - a).dot(c - b).abs() < 1e-6, "square at the corner: {line:?}");
@@ -14601,15 +14659,16 @@ fn a_cutting_line_drag_runs_no_command_until_release() {
     assert_eq!(h.app.session.undo.len(), undo + 1, "the release runs one");
 }
 
-/// A section selected alone shows its line's grips: its ends, a slide grip on its leg and a grip on
-/// each arrow. With another view selected too, or nothing, there are none (#32740).
+/// A section selected alone shows its line's grips: its letters, its arrows' tips, its ends, a slide
+/// grip on its leg and a grip on each arrow. With another view selected too, or nothing, there are none (#32740).
 #[test]
 fn a_selected_section_views_line_shows_grips_and_two_selected_show_none() {
     let (mut h, front, section) = plate_section(full_line());
     let grips = || crate::scenario::handles("cut_").into_iter().map(|(name, _)| name).collect::<Vec<_>>();
     assert!(grips().is_empty(), "nothing selected: {:?}", grips());
     select_only(&mut h, section);
-    assert_eq!(grips(), ["cut_end_0", "cut_end_1", "cut_leg_0", "cut_arrow_0", "cut_arrow_1"]);
+    let labels = ["cut_letter_0", "cut_letter_1", "cut_tip_0", "cut_tip_1"];
+    assert_eq!(grips(), [labels.as_slice(), &["cut_end_0", "cut_end_1", "cut_leg_0", "cut_arrow_0", "cut_arrow_1"]].concat());
     let drawing = h.app.session.drawing("drawing.inspect").unwrap().id;
     h.app.session.selection = vec![Sel::Drawing { drawing, object: section }, Sel::Drawing { drawing, object: front }];
     h.frames(2);
@@ -14625,13 +14684,176 @@ fn the_section_menu_flips_it() {
     h.step(&json!({"click": on_screen(140.0, 182.0), "button": "right"})).unwrap();
     h.frames(3);
     let rows = menu_labels(&h);
-    assert!(rows.iter().any(|row| row == "Flip direction"), "{rows:?}");
-    crate::context_menu::pick(&mut h.app, "Flip direction").unwrap();
+    assert!(rows.iter().any(|row| row == "Flip Direction"), "{rows:?}");
+    crate::context_menu::pick(&mut h.app, "Flip Direction").unwrap();
     settle(&mut h);
     let (line, letter_now, place_now) = section_kept(&h, section);
     assert_eq!(line.arrows(), before.flipped().unwrap().arrows());
     assert_eq!((letter_now, place_now), (letter, place));
     assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+}
+
+/// A double-click on a section's cutting line, or its menu's Edit Section Line, opens the line's sketch
+/// (#36887), and Finish leaves the section and the history as they were when nothing was changed. A dimension
+/// given there cuts the section again in one undo step; the menu then takes the sketch away and leaves the line.
+#[test]
+fn the_cutting_line_opens_as_a_sketch_and_finish_cuts_again_in_one_step() {
+    let (mut h, front, section) = plate_section(full_line());
+    let (before, letter, place) = section_kept(&h, section);
+    let undo = h.app.session.undo.len();
+    let of_line = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().cut_sketch(section).cloned();
+    let open = |h: &Harness| h.app.session.active_sheet_sketch.as_ref().map(|entry| entry.sketch);
+    let menu = |h: &mut Harness| {
+        h.step(&json!({"click": on_screen(140.0, 182.0), "button": "right"})).unwrap();
+        h.frames(3);
+        menu_labels(h)
+    };
+    h.step(&json!({"click": on_screen(140.0, 182.0), "double": true})).unwrap();
+    settle(&mut h);
+    let record = of_line(&h).expect("the line's sketch");
+    assert_eq!((open(&h), record.owner), (Some(record.id), solidcraft_engine::doc::drawing::Owner::View(front)));
+    h.app.finish_sketch();
+    settle(&mut h);
+    assert_eq!((open(&h), of_line(&h), h.app.session.undo.len()), (None, None, undo), "nothing changed, nothing made");
+
+    let rows = menu(&mut h);
+    assert!(rows.iter().any(|row| row == "Edit Section Line") && !rows.iter().any(|row| row == "Remove Line Sketch"), "{rows:?}");
+    crate::context_menu::pick(&mut h.app, "Edit Section Line").unwrap();
+    settle(&mut h);
+    let line = of_line(&h).expect("the line's sketch").sketch.curves[0].id.clone();
+    assert!(open(&h).is_some());
+    h.app.run("sketch.dimension", json!({"entities": [line], "value": "60 mm"})).unwrap();
+    h.app.finish_sketch();
+    settle(&mut h);
+    let (now, letter_now, place_now) = section_kept(&h, section);
+    let points = now.points();
+    assert!(open(&h).is_none() && (points[0].dist(points[1]) - 60.0).abs() < 1e-6, "{now:?}");
+    assert_eq!((letter_now, place_now, h.app.session.undo.len()), (letter, place, undo + 1), "one undo step");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((section_kept(&h, section).0, of_line(&h)), (before, None));
+    h.app.run("edit.redo", json!({})).unwrap();
+    settle(&mut h);
+
+    let rows = menu(&mut h);
+    assert!(rows.iter().any(|row| row == "Remove Line Sketch"), "{rows:?}");
+    crate::context_menu::pick(&mut h.app, "Remove Line Sketch").unwrap();
+    settle(&mut h);
+    assert_eq!((section_kept(&h, section).0, of_line(&h)), (now, None), "the line stays");
+}
+
+/// Lines that make no cutting line keep the sketch open when Finish is pressed, and the status line says why
+/// (#36887). Cancel leaves the section as it was.
+#[test]
+fn finish_on_lines_that_make_no_cutting_line_says_why() {
+    let (mut h, _, section) = plate_section(full_line());
+    let (before, ..) = section_kept(&h, section);
+    h.step(&json!({"click": on_screen(140.0, 182.0), "double": true})).unwrap();
+    settle(&mut h);
+    h.app.run("sketch.line", json!({"points": [[0, 0], [5, 0]]})).unwrap();
+    h.app.finish_sketch();
+    settle(&mut h);
+    assert!(h.app.session.active_sheet_sketch.is_some(), "still open");
+    let said = h.app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+    assert!(said.contains("join end to end"), "{said}");
+    h.app.cancel_sketch();
+    settle(&mut h);
+    assert!(h.app.session.active_sheet_sketch.is_none());
+    assert_eq!(section_kept(&h, section).0, before);
+}
+
+/// A step goes into a section's cutting line where its menu was opened, and comes out again (#36886): Add
+/// Step makes a jog out and back round that place, away from the arrows, with both ends where they were;
+/// Remove Step on it, offered only while there is one, gives the line back. One undo step each, and the
+/// section keeps its letter and its place.
+#[test]
+fn the_line_menu_adds_a_step_and_takes_it_out() {
+    use solidcraft_engine::doc::drawing::cutting_line::SectionKind;
+    let (mut h, _, section) = plate_section(full_line());
+    let (before, letter, place) = section_kept(&h, section);
+    let undo = h.app.session.undo.len();
+    let open = |h: &mut Harness, x: f64, y: f64| {
+        h.step(&json!({"click": on_screen(x, y), "button": "right"})).unwrap();
+        h.frames(3);
+        menu_labels(h).into_iter().filter(|row| row.ends_with(" Step")).collect::<Vec<String>>()
+    };
+    // The line runs up x 140 from 170 to 190 with its arrows right: a third of it is 6.667 mm.
+    assert_eq!(open(&mut h, 140.0, 182.0), ["Add Step"]);
+    crate::context_menu::pick(&mut h.app, "Add Step").unwrap();
+    settle(&mut h);
+    let (low, high) = (182.0 - 10.0 / 3.0, 182.0 + 10.0 / 3.0);
+    let stepped = [(140.0, 170.0), (140.0, low), (135.0, low), (135.0, high), (140.0, high), (140.0, 190.0)];
+    let now = cut_now(&mut h, section);
+    assert!(near_points(&now.points_mm(), &stepped, 0.05), "{now:?}");
+    let points = now.points_mm();
+    assert!((points[0] - Vec2::new(140.0, 170.0)).len() < 1e-9 && (points[5] - Vec2::new(140.0, 190.0)).len() < 1e-9, "the ends stay: {points:?}");
+    let (line, letter_now, place_now) = section_kept(&h, section);
+    assert_eq!((line.kind(), letter_now, place_now), (SectionKind::Offset, letter.clone(), place), "letter and place kept");
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+
+    assert_eq!(open(&mut h, 140.0, 172.0), ["Add Step", "Remove Step"]);
+    crate::context_menu::pick(&mut h.app, "Remove Step").unwrap();
+    settle(&mut h);
+    let (line, letter_now, place_now) = section_kept(&h, section);
+    assert_eq!((line.kind(), letter_now, place_now), (SectionKind::Full, letter, place));
+    assert!(line.points().iter().zip(before.points()).all(|(a, b)| (*a - *b).len() < 1e-9), "the line there was: {line:?}");
+    assert_eq!(h.app.session.undo.len(), undo + 2, "one undo step");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(section_kept(&h, section).0.kind(), SectionKind::Offset, "an undo gives the step back");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(section_kept(&h, section).0, before);
+
+    // The section view's own menu, away from the line, has no place to put a step.
+    let rows = open(&mut h, place.x, place.y);
+    assert!(rows.is_empty(), "{rows:?}");
+}
+
+/// Section `section`'s label's own arrow length and letter places, and whether its letter shows.
+fn label_look(h: &Harness, section: u64) -> (Option<f64>, Option<[[f64; 2]; 2]>, bool) {
+    let label = h.app.session.drawing("drawing.inspect").unwrap().view(section).unwrap().label.clone().unwrap();
+    (label.arrow_length_mm, label.line_letters, label.show_letter)
+}
+
+/// A letter of a section's cutting line dragged on the sheet moves by the drag, and an arrow's tip
+/// dragged out makes both arrows longer (#36886): one undo step each, the line as it was. The
+/// section's menu offers a reset only for what is changed, and hides and shows the letter.
+#[test]
+fn a_letter_and_an_arrow_are_dragged_and_reset() {
+    let (mut h, _, section) = plate_section(full_line());
+    let kept = section_kept(&h, section);
+    let menu = |h: &mut Harness, label: &str| {
+        h.step(&json!({"click": on_screen(140.0, 182.0), "button": "right"})).unwrap();
+        h.frames(3);
+        let rows: Vec<String> = menu_labels(h).into_iter().filter(|row| row.starts_with("Reset ")).collect();
+        crate::context_menu::pick(&mut h.app, label).unwrap();
+        settle(h);
+        rows
+    };
+    let (zero, to) = (on_screen(0.0, 0.0), on_screen(10.0, -6.0));
+    let by = egui::vec2(to[0] - zero[0], to[1] - zero[1]);
+    let undo = h.app.session.undo.len();
+    for (k, handle) in ["cut_letter_1", "cut_tip_0"].into_iter().enumerate() {
+        select_only(&mut h, section);
+        let from = crate::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle} is shown"));
+        drag_in_frames(&mut h, from, by, 6);
+        release(&mut h, from + by);
+        settle(&mut h);
+        assert_eq!(h.app.session.undo.len(), undo + k + 1, "{handle}: one undo step");
+    }
+    let (Some(length), Some([first, last]), true) = label_look(&h, section) else { panic!("{:?}", label_look(&h, section)) };
+    assert_eq!(first, [0.0, 0.0], "the other letter stays");
+    assert!((Vec2::from(last) - Vec2::new(10.0, -6.0)).len() < 0.05, "{last:?}");
+    assert!((length - 13.0).abs() < 0.05, "3 mm and the 10 dragged along it: {length}");
+    let drawn = cut_now(&mut h, section);
+    assert!(drawn.arrows_mm().iter().all(|(base, tip)| (base.dist(*tip) - length).abs() < 1e-9), "both arrows: {drawn:?}");
+
+    assert_eq!(menu(&mut h, "Reset Letter Positions"), ["Reset Letter Positions", "Reset Arrow Length"]);
+    assert_eq!(label_look(&h, section), (Some(length), None, true));
+    assert_eq!(menu(&mut h, "Reset Arrow Length"), ["Reset Arrow Length"]);
+    assert_eq!(label_look(&h, section), (None, None, true));
+    assert!(menu(&mut h, "Show Letter").is_empty(), "nothing left to reset");
+    assert_eq!(label_look(&h, section), (None, None, false));
+    assert_eq!(h.app.session.undo.len(), undo + 5, "one undo step each");
+    assert_eq!(section_kept(&h, section), kept, "the line, the letter and the place are as they were");
 }
 
 /// Presses `handle` of `object` selected alone, moves it, drops the drag each way (Esc, an undo,
@@ -14758,6 +14980,8 @@ fn each_grip_set_cancels_on_undo_selection_and_navigation() {
 
     let (mut h, _, section) = plate_section(full_line());
     drop_each_way(&mut h, section, "cut_end_1", &move |h| format!("{:?}", section_kept(h, section)));
+    drop_each_way(&mut h, section, "cut_letter_0", &move |h| format!("{:?}", label_look(h, section)));
+    drop_each_way(&mut h, section, "cut_tip_0", &move |h| format!("{:?}", label_look(h, section)));
 
     let (mut h, _) = plate_sheet();
     let symbol = placed_symbol(&mut h, false, json!({}));

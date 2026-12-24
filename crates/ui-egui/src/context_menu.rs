@@ -376,6 +376,9 @@ pub struct MenuState {
     /// The model line under the cursor when the sheet's menu opened: its view and the body that
     /// drew it, which Hide in This View leaves out of that view (#22107).
     pub drawing_line: Option<(u64, solidcraft_engine::drawing_view::Shown)>,
+    /// The section's cutting line under the cursor when the sheet's menu opened, and where: Add Step and
+    /// Remove Step go there (#36886).
+    pub(crate) cut_press: Option<crate::drawing_workspace::section::CutPress>,
     /// The parts list under the cursor when the sheet's menu opened. A table is not one of the
     /// selection's objects, so the menu is the list's, and Renumber numbers that list (#22861).
     pub(crate) parts_list: Option<u64>,
@@ -1324,6 +1327,54 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 let mut item = cmd(app, "drawing.view.edit", tr!(app, "ui.drawing_panel.flip_direction")).with(params).on(flipped.is_ok());
                 item.icon = "pattern_flip".into();
                 v.push(item);
+            }
+            // Its cutting line as a sketch, where dimensions and ties to the part hold it (#36887), as by a
+            // double-click on the line; and the sketch taken away, which leaves the line where it is.
+            if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
+                && line.kind() != solidcraft_engine::doc::drawing::cutting_line::SectionKind::Aligned
+            {
+                let params = crate::drawing_workspace::section::line_sketch(*one);
+                v.push(cmd(app, "drawing.sketch.create", app.tr_by_id("ui.drawing_section.edit_line")).with(params));
+                if drawing.cut_sketch(*one).is_some() {
+                    let params = json!({"view": encode(*one), "set": {"line_sketch": false}});
+                    let mut item = cmd(app, "drawing.view.edit", app.tr_by_id("ui.drawing_section.release_line")).with(params);
+                    item.icon = "delete".into();
+                    v.push(item);
+                }
+            }
+            // Its cutting line, right-clicked, takes a step at that place and gives one up again (#36886), one
+            // undo step each.
+            if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
+                && let Some(press) = app.menu.cut_press.filter(|press| press.view == *one)
+            {
+                for (key, icon, stepped) in crate::drawing_workspace::section::step_rows(line, press) {
+                    let params = stepped.as_ref().map_or(json!({}), |line| crate::drawing_workspace::section::line_edit(*one, line));
+                    let mut item = cmd(app, "drawing.view.edit", app.tr_by_id(key)).with(params).on(stepped.is_some());
+                    item.icon = icon.into();
+                    v.push(item);
+                }
+            }
+            // The letter and the arrows of its cutting line are its label's (#36886): shown or hidden, and
+            // put back when moved or given a length of their own, one undo step each.
+            if let Some(ViewKind::Section { .. }) = drawing.view(*one).map(|view| &view.kind)
+                && let Some(label) = drawing.view(*one).and_then(|view| view.label.as_ref()).filter(|label| label.shown)
+            {
+                let edit = |key: &str, part: Value| {
+                    cmd(app, "drawing.view.edit", app.tr_by_id(key)).with(crate::drawing_workspace::section::label_edit(*one, part))
+                };
+                let mut item = edit("ui.drawing_panel.show_letter", json!({"show_letter": !label.show_letter}));
+                item.checked = Some(label.show_letter);
+                v.push(item);
+                for (changed, key, part) in [
+                    (label.line_letters.is_some(), "ui.drawing_section.reset_letters", "line_letters"),
+                    (label.arrow_length_mm.is_some(), "ui.drawing_section.reset_arrow_length", "arrow_length_mm"),
+                ] {
+                    if changed {
+                        let mut item = edit(key, json!({part: null}));
+                        item.icon = "restore".into();
+                        v.push(item);
+                    }
+                }
             }
             // A full section's straight cutting line lines up on the sheet (#33230), one undo step each.
             if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
@@ -3839,11 +3890,13 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
             Some(Sel::Drawing { object, .. }) => app.session.drawing("drawing.inspect").is_ok_and(|drawing| drawing.view(*object).is_some()),
             _ => false,
         };
+        let cut = if over_view { crate::drawing_sheet_page::cut_under(app, at) } else { None };
         let line = if over_view { crate::drawing_sheet_page::line_under(app, at) } else { None };
         let list = crate::drawing_sheet_page::parts_list_under(app);
         let cell = title_cell_under(app, at);
         open_on_sheet(app, at, held, under);
         app.menu.drawing_line = line;
+        app.menu.cut_press = cut;
         app.menu.parts_list = list;
         app.menu.dimension_end = end;
         app.menu.title_cell = cell;
@@ -3966,6 +4019,7 @@ pub(crate) fn open_on_sheet(app: &mut SolveApp, at: Pos2, held: crate::tool_modi
     app.menu.profile_sketch = None;
     app.menu.plane = None;
     app.menu.drawing_line = None;
+    app.menu.cut_press = None;
     app.menu.parts_list = None;
     app.menu.dimension_end = None;
     app.menu.title_cell = None;

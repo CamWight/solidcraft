@@ -357,7 +357,7 @@ fn added(s: &mut Session, request: AddParams) -> Result<Value> {
         KindParam::Ordinate { origin, targets, direction } => {
             check_set_targets(SetKind::Ordinate, targets.len()).map_err(|why| bad(ADD, why.to_string()))?;
             let targets = targets.iter().map(set_point).collect::<Result<_>>()?;
-            DimensionKind::Ordinate { origin: set_point(&origin)?, targets, direction: direction.unwrap_or(LinearDirection::Aligned) }
+            DimensionKind::Ordinate { origin: set_point(&origin)?, targets, direction: direction.unwrap_or(LinearDirection::Aligned), grows: None }
         }
     };
     if let Some(origin) = origin_of(&kind) {
@@ -1921,6 +1921,12 @@ fn change(
             "a dimension to the outermost point of a circle or an arc measures along the direction it was added with: add a new dimension for another",
         ));
     }
+    // An ordinate set given its direction grows that direction's usual way, as a new one's numbers do.
+    if set.direction.is_some()
+        && let DimensionKind::Ordinate { grows, .. } = &mut dimension.kind
+    {
+        *grows = None;
+    }
     match &mut dimension.kind {
         DimensionKind::Linear { direction, reading, .. } | DimensionKind::Length { direction, reading, .. } => {
             if set.other_side.is_some() {
@@ -1964,7 +1970,7 @@ fn change(
             }
             *direction = set.direction.unwrap_or(*direction);
         }
-        DimensionKind::Baseline { origin, targets, direction } | DimensionKind::Ordinate { origin, targets, direction } => {
+        DimensionKind::Baseline { origin, targets, direction } | DimensionKind::Ordinate { origin, targets, direction, .. } => {
             if set.reading.is_some() || set.other_side.is_some() {
                 return Err(bad(EDIT, "a set has only `direction`, `origin` and `targets`: it reads as the view shows it"));
             }
@@ -2204,6 +2210,14 @@ fn linear_of(kind: &DimensionKind) -> Option<LinearDirection> {
     }
 }
 
+/// The way an ordinate set on a view that was turned round grows its numbers; none for any other.
+fn grows_of(kind: &DimensionKind) -> Option<Vec2> {
+    match kind {
+        DimensionKind::Ordinate { grows, .. } => *grows,
+        _ => None,
+    }
+}
+
 /// The names of the fields that differ between `a` and `b`, two states of one dimension.
 fn changed_fields(a: &Dimension, b: &Dimension) -> Vec<String> {
     let (x, y) = (kind_settings(&a.kind), kind_settings(&b.kind));
@@ -2219,7 +2233,7 @@ fn changed_fields(a: &Dimension, b: &Dimension) -> Vec<String> {
         ("role", a.role != b.role),
         ("first_end", a.first_end != b.first_end),
         ("second_end", a.second_end != b.second_end),
-        ("direction", x.0 != y.0),
+        ("direction", x.0 != y.0 || grows_of(&a.kind) != grows_of(&b.kind)),
         ("reading", x.1 != y.1),
         ("other_side", x.2 != y.2),
         ("diameter", x.3 != y.3),

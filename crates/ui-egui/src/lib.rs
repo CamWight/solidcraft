@@ -7724,6 +7724,10 @@ fn view_sketch_note(note: &Value) -> String {
     match note["kind"].as_str() {
         Some("constraints_removed") => tr!("ui.view_sketch.constraints_removed", sketch = sketch),
         Some("not_solved") => tr!("ui.view_sketch.not_solved", sketch = sketch),
+        Some("ties_removed") => {
+            let count = note["count"].as_u64().unwrap_or_default().to_string();
+            tr!("ui.view_sketch.ties_removed", sketch = sketch, count = &count)
+        }
         _ => note["why"].as_str().unwrap_or_default().to_string(),
     }
 }

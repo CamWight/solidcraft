@@ -554,6 +554,8 @@ pub(super) struct Canvas<'a> {
     pub lost_ends: &'a [LostEnd],
     /// The manual centre marks and lines drawn, with their ends ([`drawing_scene::SheetView::centres`]).
     pub centres: &'a [CentreState],
+    /// The middle of each centre mark drawn ([`drawing_scene::SheetView::mark_middles`]).
+    pub marks: &'a [Vec2],
     pub free: Rect,
 }
 
@@ -740,7 +742,7 @@ impl Canvas<'_> {
         }
 
         if let Some(live) = state.grip.take() {
-            state.grip = grips::follow(app, ui, self.response, self.at, live);
+            state.grip = grips::follow(app, ui, self.response, self.at, (self.sheet, self.marks), live);
         }
         let mut refused = None;
         if !tool {
