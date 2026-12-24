@@ -2190,6 +2190,29 @@ fn a_mixed_number_typed_into_a_track_field_is_stored_as_its_value() {
     }
 }
 
+/// An entry with no icon paints none, not the icon set's stand-in for a missing one; its text stays where it is.
+#[test]
+fn a_dropdown_entry_without_an_icon_paints_none() {
+    let drawn = |icon: &str| {
+        let ctx = context();
+        let run = || {
+            raw_frame(&ctx, egui::RawInput::default(), |ui| {
+                scope(ui, |ui| {
+                    ui.set_width(240.0);
+                    row(ui, "Kind", |ui| super::dropdown_icons(ui, "kind_no_icon", &mut 0, &[("Plain", icon)]));
+                })
+            })
+        };
+        run();
+        let output = run();
+        let text = text_shapes(&output).find(|text| text.galley.job.text == "Plain").map(|text| text.pos).unwrap();
+        (output.shapes.len(), text)
+    };
+    let (without, with) = (drawn(""), drawn("no such icon"));
+    assert!(without.0 < with.0, "{without:?} and {with:?}");
+    assert_eq!(without.1, with.1, "the text lines up");
+}
+
 #[test]
 fn dropdown_marks_response_changed_only_when_selection_changes() {
     for variant in ["choice_row", "dropdown_icons", "dropdown_previews"] {

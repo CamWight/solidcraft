@@ -1618,7 +1618,11 @@ pub(super) fn leading_icon_rect(ui: &Ui, rect: egui::Rect) -> egui::Rect {
     egui::Rect::from_center_size(egui::pos2(rect.left() + ui.spacing().button_padding.x + t.space_8, rect.center().y), vec2(t.space_16, t.space_16))
 }
 
+/// An entry without an icon keeps the place empty, so its text lines up with the others'.
 fn paint_dropdown_icon(ui: &Ui, rect: egui::Rect, icon: &str) {
+    if icon.is_empty() {
+        return;
+    }
     let rect = leading_icon_rect(ui, rect);
     crate::icons::paint_ink(ui.painter(), rect, icon, Tokens::get().form_ink);
     solidcraft_ui_registry::publish_rect(&format!("dialog:dropdown_icon:{icon}"), rect);
