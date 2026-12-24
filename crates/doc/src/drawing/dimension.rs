@@ -3115,6 +3115,12 @@ impl<'a> Lookup<'a> {
         Lookup { doc, model, state: model.state(), named: BTreeMap::new(), curved: BTreeMap::new(), leads: BTreeMap::new(), flats: BTreeMap::new() }
     }
 
+    /// How many bodies' edge names it has worked out.
+    #[cfg(test)]
+    pub(super) fn named_bodies(&self) -> usize {
+        self.named.len()
+    }
+
     /// `d` of `drawing` as [`Document::resolve_dimensions`] reads it on `view`.
     fn now(&mut self, drawing: &Drawing, d: &Dimension, view: &ResolvedView, units: &str, number: NumberFormat) -> Resolved {
         let read = self.resolve(drawing, d, view, units, d.length_format.unwrap_or(drawing.length_format), number);
