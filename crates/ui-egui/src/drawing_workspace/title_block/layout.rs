@@ -1147,6 +1147,9 @@ impl Layout {
         let [width, height] = size_of(cell.rect_mm);
         let mut held = false;
         for (is_width, value, word) in [(true, width, tr!("ui.drawing_title_layout.width")), (false, height, tr!("ui.drawing_title_layout.height"))] {
+            if !is_width {
+                ui.add_space(Tokens::get().space_8);
+            }
             ui_kit::quiet_label(ui, word, if is_width { "title_layout_width" } else { "title_layout_height" });
             let mut typed = value;
             let most = if is_width { self.room.x } else { self.room.y };
@@ -1282,6 +1285,7 @@ impl Layout {
             }
         }
         let [row_up, row_down] = [true, false].map(|up| title_block_layout::move_row(&self.now, &self.locked, &name, up));
+        ui.add_space(Tokens::get().space_8);
         ui_kit::quiet_label(ui, tr!("ui.drawing_title_layout.move_row"), "title_layout_move_row");
         let words = [(tr!("ui.drawing_title_layout.row_up"), row_up.is_some()), (tr!("ui.drawing_title_layout.row_down"), row_down.is_some())];
         let clicked = ui_kit::arrow_pair(ui, "drawing:title_layout:move_row", words);

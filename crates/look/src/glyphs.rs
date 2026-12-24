@@ -79,11 +79,11 @@ pub fn badge(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
             ));
             p.line_segment([pos2(top.x - 3.2, top.y + 1.0), pos2(top.x - 3.2, body.top())], s);
         }
-        // The same padlock open: its body an outline, its shackle raised and out of the body on one side.
+        // The same padlock open: its body an outline, its shackle raised, with room between it and the body on one side.
         "unlock" => {
             let body = Rect::from_min_max(pos2(r.left() + 1.5, r.center().y - 0.5), pos2(r.right() - 1.5, r.bottom() - 0.5));
             p.rect_stroke(body, 1.5, s, egui::StrokeKind::Inside);
-            let top = pos2(r.center().x, r.top() + 3.0);
+            let top = pos2(r.center().x, r.top() + 2.6);
             let mut shackle: Vec<_> = (0..=8)
                 .map(|k| {
                     let a = std::f32::consts::PI * (k as f32 / 8.0);
@@ -91,7 +91,6 @@ pub fn badge(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
                 })
                 .collect();
             shackle.insert(0, pos2(top.x - 3.2, body.top() + 0.6));
-            shackle.push(pos2(top.x + 3.2, top.y + 2.0));
             p.add(egui::Shape::line(shackle, s));
         }
         "pin" => {
