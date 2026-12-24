@@ -28,6 +28,7 @@ use solidcraft_engine::doc::drawing::view::{CUT_ARROW_LENGTH_MM, ViewKind, check
 use solidcraft_engine::drawing_scene::CutState;
 use solidcraft_engine::drawing_view::not_cut_yet_kind;
 use solidcraft_engine::geom::prelude::*;
+use solidcraft_theme::Tokens;
 
 use super::grips::{GRAB_PX, GripSet, Handle, Look, Sheet, Snaps};
 use super::{HOVER_BAND, OnScreen};
@@ -358,6 +359,14 @@ pub(super) fn waits_at(sheet: Sheet, point: Vec2, band: f64) -> bool {
         .is_some_and(|view| kinds::grips(sheet.drawing, view).is_some() && Cut::of(sheet, view).is_none())
 }
 
+/// Draws `cut`'s line and arrows over the sheet's own in the warning colour: what it was tied to is gone.
+pub(super) fn paint_lost(painter: &egui::Painter, at: OnScreen, cut: &CutState) {
+    let stroke = Stroke::new(1.5, Tokens::get().warning);
+    for pair in cut.strokes_mm().iter().flat_map(|run| run.windows(2)) {
+        painter.line_segment([at.screen(pair[0]), at.screen(pair[1])], stroke);
+    }
+}
+
 /// A double-click on an arrow of a section's line at `screen`: the section flips to look the other way,
 /// in one `drawing.view.edit` (one undo step), and keeps its letter and its place. False when no
 /// arrow of a line with grips is there, or a text lies over it: the double-click is that text's.
@@ -400,7 +409,7 @@ mod tests {
         let map = Similarity2::new(scale, angle, Vec2::ZERO).unwrap();
         let (centre, letters) = (Vec2::new(100.0, 50.0), [Vec2::ZERO; 2]);
         let over = Default::default();
-        Cut::drawn(CutState { view: 7, parent: 3, line, map, centre, letter_half: None, over, arrow_length_mm: 3.0, letters })
+        Cut::drawn(CutState { view: 7, parent: 3, line, map, centre, letter_half: None, over, arrow_length_mm: 3.0, letters, lost: false })
     }
 
     fn near(a: &[Vec2], b: &[(f64, f64)]) -> bool {

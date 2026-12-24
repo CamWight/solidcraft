@@ -574,6 +574,9 @@ pub(crate) fn prepare_sheet_start(app: &mut SolveApp, command: &str, params: &mu
     let decode = |key| params.get(key).and_then(serde_json::Value::as_str).and_then(solidcraft_engine::doc::ids::decode);
     let sheet = if command == "drawing.sketch.edit" {
         decode("sketch").and_then(|id| record.sheet_sketch(id)).and_then(|sketch| record.sketch_sheet(sketch))
+    } else if params.get("cutting_line").and_then(serde_json::Value::as_bool) == Some(true) {
+        // A section's cutting line is drawn on the view it cuts, which can be on another sheet.
+        decode("owner").and_then(|section| record.cutting_line(section)).and_then(|(parent, _)| record.view(parent)).map(|view| view.sheet)
     } else {
         decode("owner").and_then(|owner| {
             record.sheets.iter().any(|sheet| sheet.id == owner).then_some(owner).or_else(|| record.view(owner).map(|view| view.sheet))

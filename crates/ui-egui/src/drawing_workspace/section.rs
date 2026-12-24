@@ -12,14 +12,18 @@
 //! the first. The two snap points the pointer rested on last are tracked, as in a sketch: the paths
 //! through them guide both points too, and where two cross. The sketch's suppress-snap keys turn
 //! that off.
+//! A full line's point taken on an edge's end or middle, or a hole's centre, is tied to it (#36887), and so
+//! is one taken level with it or straight above or below it: the line then follows the part. A point taken on nothing,
+//! or on the view's own centre, is tied to nothing. A half line isn't tied.
 
 use cad_geom::paper_snap::{PaperSnap, paper_snap};
 use egui::{Color32, Stroke};
 use serde_json::json;
 use solidcraft_engine::doc::DocError;
 use solidcraft_engine::doc::drawing::cutting_line::{ArrowSide, CuttingLine, SectionKind};
+use solidcraft_engine::doc::drawing::dimension::ModelEdge;
 use solidcraft_engine::doc::ids;
-use solidcraft_engine::drawing_scene::SheetObject;
+use solidcraft_engine::drawing_scene::{self, SheetObject};
 use solidcraft_engine::geom::cell::Projection;
 use solidcraft_engine::geom::paper::ObjectKind;
 use solidcraft_engine::geom::prelude::*;
@@ -60,6 +64,18 @@ pub(crate) struct Draft {
     /// paths through them guide the line's points ([`crate::inference::remember_recent`]).
     pub(crate) tracked: [Option<Vec2>; 2],
 }
+
+/// A place on the part the line snapped to, on the sheet, and the edges it may be the end, the middle or the
+/// centre of: the command ties the line to the first that has it.
+pub(crate) type Place = (Vec2, Vec<ModelEdge>);
+
+/// The most places the tool remembers. Then only those the line or its guides use are kept.
+const MAX_PLACES: usize = 32;
+/// How far apart two places on the sheet may be and still be one, in millimetres: a rounding's.
+const SAME_MM: f64 = 1e-9;
+/// How far from a centre mark's middle its nearest stroke may be, in paper mm: past the gap a drawing's
+/// centre style leaves there.
+const MARK_REACH_MM: f64 = 5.0;
 
 fn tr(id: &'static str) -> &'static str {
     solidcraft_ui_text::tr_by_id(id)
@@ -118,6 +134,73 @@ pub(crate) fn track([newer, older]: &mut [Option<Vec2>; 2], snap: PaperSnap) {
     if snap.point.is_some() {
         crate::inference::remember_recent(newer, older, snap.at);
     }
+}
+
+/// Remembers what on the part the snap point `snap` took is, for the line to be tied to: the line of `view`,
+/// on `sheet`, under the pointer at `point`, or the circle of the centre mark there. The view's own centre is on nothing.
+/// Each place is looked up once.
+fn remember_place(app: &mut SolveApp, at: OnScreen, drawn: Drawn, (sheet, view): (u64, u64), point: Vec2, snap: PaperSnap, draft: &Draft) {
+    let there = |q: Vec2| q.dist(snap.at) <= SAME_MM;
+    if snap.point.is_none() || app.drawing_workspace.section_places.iter().any(|(q, _)| there(*q)) {
+        return;
+    }
+    let band = HOVER_BAND / edge_pick::at_scale(at);
+    let mut edges = Vec::new();
+    if let Some((_, line)) = edge_pick::hovered(app, at, sheet, point, band, true).filter(|(of, line)| *of == view && !line.is_outline()) {
+        let its = match line.shape {
+            Shape::Straight([a, b]) => there(a) || there(b) || there(a.lerp(b, 0.5)),
+            Shape::Round(centre) => there(centre),
+            Shape::Other => false,
+        };
+        edges.extend(line.reference(app).filter(|_| its));
+    }
+    if drawn.marks.iter().any(|middle| there(*middle)) {
+        let marks = drawn.objects.iter().filter(|o| o.kind == ObjectKind::CentreMark && o.bounds_mm.contains(snap.at));
+        if let Ok(drawing) = app.session.drawing("drawing.inspect") {
+            edges.extend(marks.filter_map(|o| drawing.centre_mark(o.object)).filter(|mark| mark.view == view).map(|mark| mark.edge.clone()));
+        }
+        let automatic = drawing_scene::automatic_mark_at(&mut app.session, view, snap.at, band.max(MARK_REACH_MM));
+        edges.extend(automatic.ok().flatten().into_iter().flat_map(|mark| mark.sources));
+    }
+    if edges.is_empty() {
+        return;
+    }
+    let places = &mut app.drawing_workspace.section_places;
+    if places.len() >= MAX_PLACES {
+        let used = |q: Vec2| {
+            draft.start.map(|(_, a)| a).into_iter().chain(draft.end).chain(draft.tracked.into_iter().flatten()).any(|p| p.dist(q) <= SAME_MM)
+        };
+        places.retain(|(q, _)| used(*q));
+    }
+    places.push((snap.at, edges));
+}
+
+/// The command's `ties` for a full line from `a` to `b`: a point on one of `places` is tied to it, and one on
+/// the horizontal or the vertical through a place is held level with it or upright from it. A line drawn
+/// level keeps that by itself, so its second end isn't held level again.
+fn ties(places: &[Place], ends: [Vec2; 2]) -> Vec<serde_json::Value> {
+    let on = ends.map(|p| places.iter().find(|(q, _)| q.dist(p) <= SAME_MM));
+    let mut out = Vec::new();
+    for (i, p) in ends.into_iter().enumerate() {
+        let mut hold = |(q, edges): &Place, hold: &str| {
+            out.extend(edges.iter().map(|edge| json!({"point": i, "edge": edge, "near": [q.x, q.y], "hold": hold})));
+        };
+        let mine = on.get(i).copied().flatten();
+        if let Some(place) = mine {
+            hold(place, "on");
+            continue;
+        }
+        let other = ends.into_iter().zip(on).nth(1 - i);
+        let ways: [(&str, fn(Vec2) -> f64); 2] = [("level", |v| v.y), ("upright", |v| v.x)];
+        for (name, along) in ways {
+            let same = |q: Vec2| (along(q) - along(p)).abs() <= SAME_MM;
+            let kept = other.is_some_and(|(q, tied)| same(q) && (i == 1 || tied.is_some()));
+            if let Some(place) = places.iter().find(|(q, _)| same(*q)).filter(|_| !kept) {
+                hold(place, name);
+            }
+        }
+    }
+    out
 }
 
 /// Shows what a snap took: a ring on the point, and a dashed guide from each point whose path it
@@ -209,6 +292,19 @@ pub(crate) fn label_edit(view: u64, label: serde_json::Value) -> serde_json::Val
     json!({"view": ids::encode(view), "set": {"label": label}})
 }
 
+/// Opens the sketch of section view `view`'s cutting line, to dimension it and tie it to the part (#36887): a
+/// double-click on the line. A refusal is said on the status line.
+pub(crate) fn edit_line(app: &mut SolveApp, view: u64) {
+    if let Err(error) = crate::sketch_view::enter_sheet_sketch(app, "drawing.sketch.create", line_sketch(view)) {
+        app.set_status(crate::i18n::tr_engine_error(&error), true);
+    }
+}
+
+/// The `drawing.sketch.create` that opens the sketch of section view `view`'s cutting line.
+pub(crate) fn line_sketch(view: u64) -> serde_json::Value {
+    json!({"owner": ids::encode(view), "cutting_line": true})
+}
+
 /// Sends section view `view`'s new cutting line as one `drawing.view.edit`, one undo step (#32740):
 /// Edit View's Flip and Kind, the section's menu's Flip and its line's grips. A line the drawing's
 /// rule refuses sends nothing: the status line gives the rule's words.
@@ -259,6 +355,7 @@ pub(crate) fn step_rows(line: &CuttingLine, press: CutPress) -> Vec<(&'static st
 pub(crate) fn follow_sheet(app: &mut SolveApp, sheet: u64) {
     let draft = app.drawing_workspace.section.unwrap_or_default();
     if draft.sheet != Some(sheet) {
+        app.drawing_workspace.section_places.clear();
         app.drawing_workspace.section = Some(Draft { sheet: Some(sheet), half: draft.half, ..Draft::default() });
     }
 }
@@ -286,6 +383,9 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
             let snap = snap(app, view, &tracked);
             paint_snap(painter, at, snap, &tracked, &tracked);
             track(&mut draft.tracked, snap);
+            if let Some(view) = view {
+                remember_place(app, at, drawn, (sheet, view), point, snap, &draft);
+            }
             if clicked {
                 match view {
                     Some(view) => draft.start = Some((view, snap.at)),
@@ -303,6 +403,7 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
                 let snap = snap(app, Some(view), &from);
                 paint_snap(painter, at, snap, &from, &tracked);
                 track(&mut draft.tracked, snap);
+                remember_place(app, at, drawn, (sheet, view), point, snap, &draft);
                 snap.at
             };
             preview(painter, at, SectionKind::Full, &[a, b], None, Tokens::get().accent);
@@ -323,8 +424,14 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen
             preview(painter, at, kind, &points, long_enough.then_some((side(arrows), ARROW_MM)), Tokens::get().accent);
             if clicked && long_enough {
                 let kind_name = if draft.half { "half" } else { "full" };
-                match app.run("drawing.view.section", params(parent, kind_name, &points, arrows)) {
+                let mut params = params(parent, kind_name, &points, arrows);
+                let ties = if draft.half { Vec::new() } else { ties(&app.drawing_workspace.section_places, [a, b]) };
+                if !ties.is_empty() {
+                    params["ties"] = ties.into();
+                }
+                match app.run("drawing.view.section", params) {
                     Ok(_) => {
+                        app.drawing_workspace.section_places.clear();
                         app.drawing_workspace.section = None;
                         super::close_panel(app);
                         return;

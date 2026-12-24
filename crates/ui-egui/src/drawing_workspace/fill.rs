@@ -184,7 +184,7 @@ pub(super) fn card(app: &mut SolveApp, ctx: &egui::Context, selected: Option<u64
 /// Whether the sheet shown has a sketch of the user's own, on it or on a view of it.
 fn has_sketch(app: &SolveApp, drawing: &Drawing) -> bool {
     let sheet = crate::drawing_sheet_page::active_sheet(app);
-    sheet.is_some() && drawing.sketches.iter().any(|sketch| !sketch.format && drawing.sketch_sheet(sketch) == sheet)
+    sheet.is_some() && drawing.sketches.iter().any(|sketch| !sketch.format && sketch.cuts.is_none() && drawing.sketch_sheet(sketch) == sheet)
 }
 
 /// Whether the shape fill `fill` was given is gone from its sketch, read once for the design as it is.

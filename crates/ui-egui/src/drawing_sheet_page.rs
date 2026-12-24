@@ -1201,8 +1201,14 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
             crate::context_menu::open(app, point, held);
         }
     }
+    // A cutting line whose sketch lost the edge it was tied to is drawn over in the warning colour (#36887),
+    // here only: the scene, which is what is printed and exported, has the line as ever.
+    for cut in view.cuts.iter().filter(|cut| cut.lost) {
+        cut_line::paint_lost(&painter, at, cut);
+    }
     // A double-click on an arrow of a section's cutting line flips the section (#32740); elsewhere on
-    // the line it opens the section's options, as a double-click on the section does.
+    // the line it opens the line's sketch (#36887), and on a letter the section's options, as a
+    // double-click on the section does.
     let on_arrow = owns_tools
         && response.double_clicked()
         && !placing
@@ -1210,7 +1216,15 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
             // On an arrowhead of the dimension selected, it opens the styles of that end (#32542).
             cut_line::flip_at(app, at, sheet_grips, screen) || dimension_grips::open_end_styles_at(app, at, sheet_grips, screen)
         });
-    if owns_tools
+    let on_line = on_paper.filter(|_| owns_tools && response.double_clicked() && !placing && !on_arrow).and_then(|point| {
+        let section = drawing_scene::cut_at(&view.cuts, point, HOVER_BAND / at.scale)?;
+        let cut = view.cuts.iter().find(|cut| cut.view == section)?;
+        let sketched = crate::drawing_workspace::kinds::grips(&drawing, section).is_some();
+        (sketched && !cut.letters_mm().iter().any(|letter| letter.contains(point))).then_some(section)
+    });
+    if let Some(section) = on_line {
+        crate::drawing_workspace::section::edit_line(app, section);
+    } else if owns_tools
         && response.double_clicked()
         && !placing
         && !on_arrow
