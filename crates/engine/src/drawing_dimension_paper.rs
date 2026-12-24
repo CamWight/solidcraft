@@ -931,7 +931,7 @@ fn along_model<'a>(dimension: &'a Dimension, resolved: &Resolved, frame: &ViewFr
         return Cow::Borrowed(dimension);
     }
     let seen = |p: &Vec3| turn.back(frame.to_paper(*p));
-    let way = resolved.points.first().zip(resolved.points.last()).and_then(|(a, b)| (seen(b) - seen(a)).normalized());
+    let way = resolved.points.first().zip(resolved.points.last()).and_then(|(a, b)| sketch::line_direction(seen(a), seen(b)));
     let (Some(way), Some(LinearDirection::Aligned)) = (way, dimension.kind.direction()) else { return Cow::Borrowed(dimension) };
     let mut own = dimension.clone();
     match &mut own.kind {
@@ -1118,7 +1118,7 @@ fn inspected(text: Text, inspection: &Inspection, lettering: &PaperFonts, cap_mm
         // Down from the frame's top to its own.
         let to = Vec2::new(at, part.half.y - radius);
         runs.extend(part.runs.into_iter().map(|run| TextRun { origin: run.origin + to, ..run }));
-        let middle = Rigid2::along_unit(Vec2::X, Vec2::new(at + part.half.x - half.x, 0.0));
+        let middle = Rigid2::along_unit(Vec2::X, Vec2::new(at, radius) + Vec2::new(part.half.x, 0.0) - half);
         frame.extend(part.frame.into_iter().map(|ring| ring.moved(&middle)));
         fonts.push(part.fonts);
         at += part.half.x * 2.0;

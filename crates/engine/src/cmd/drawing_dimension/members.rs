@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use cad_values::Vec2;
 use serde_json::Value;
 use solidcraft_doc::drawing::dimension::{
     CentreEnd, Dimension, DimensionKind, ModelPoint, Resolved, SetKind, SetLook, Status, TextPlace, check_set_targets,
@@ -16,7 +17,6 @@ use solidcraft_doc::drawing::measure::{self, LinearDirection, Reading, kept_line
 use solidcraft_doc::drawing::{Drawing, OnSheet};
 use solidcraft_doc::ids;
 use solidcraft_geom::EPS;
-use solidcraft_geom::prelude::*;
 
 use super::{DimensionDrag, Ready, answer, no_dimension, origin_of, targets_of};
 use crate::drawing_dimension_paper::{Drag, baseline_offsets};
@@ -138,8 +138,8 @@ pub(super) fn join(s: &mut Session, p: &Value) -> Result<Value> {
     let no_way = || bad(JOIN, "it has no direction on its view");
     let direction = way(&open, set, &was.ready.read).ok_or_else(no_way)?;
     let theirs = way(&open, loose, &other.read).ok_or_else(no_way)?;
-    let line = |direction| LineCoords::forward(direction, Vec2::X).map(|coords| coords.unit);
-    if !line(direction).zip(line(theirs)).is_some_and(|(a, b)| a.cross(b).abs() <= SAME_WAY) {
+    let line = |direction| LineCoords::forward(direction, Vec2::X);
+    if !line(direction).zip(line(theirs)).is_some_and(|(own, other)| own.across(other.unit).abs() <= SAME_WAY) {
         return Err(bad(JOIN, "it measures along another direction than the set"));
     }
     let own = targets_of(&set.kind);

@@ -24,7 +24,7 @@
 //! A placed set's points are changed in its options, as its other settings are ([`Placed`]): each has a
 //! row that makes it the origin or takes it out, and with Add Points on, a click on a line of the set's
 //! view adds that line's point. Each is one `drawing.dimension.edit`, one undo step.
-use cad_geom::sketch::{farthest_way, line_direction};
+use cad_geom::sketch::{self, farthest_way, line_direction};
 use cad_values::Vec2;
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::{DrawingNoCorner, DrawingSetPoint, drawing_named_points, drawing_picked_corner, drawing_set_points};
@@ -137,9 +137,9 @@ fn measured(points: &[(Vec2, bool)], way: Option<Vec2>, to: Option<Vec2>) -> Vec
     const IN_LINE_MM: f64 = 1e-6;
     let Some(way) = way else { return (0..points.len()).collect() };
     let (mut kept, boxed): (Vec<usize>, Vec<usize>) = (0..points.len()).partition(|i| *i == 0 || points.get(*i).is_some_and(|(_, boxed)| !boxed));
-    let mut taken: Vec<f64> = kept.iter().filter_map(|i| points.get(*i)).map(|(p, _)| p.dot(way)).collect();
+    let mut taken: Vec<f64> = kept.iter().filter_map(|i| points.get(*i)).map(|(p, _)| sketch::along(*p, way)).collect();
     let mut boxed: Vec<(usize, f64, f64)> = (boxed.into_iter())
-        .filter_map(|i| points.get(i).map(|(p, _)| (i, p.dot(way), to.map_or(0.0, |to| (*p - to).dot(way.perp()).abs()))))
+        .filter_map(|i| points.get(i).map(|(p, _)| (i, sketch::along(*p, way), to.map_or(0.0, |to| sketch::along(*p - to, way.perp()).abs()))))
         .collect();
     boxed.sort_by(|a, b| a.2.total_cmp(&b.2));
     for (i, along, _) in boxed {
@@ -961,10 +961,8 @@ impl Draft {
     /// holds no new one, and past [`MAX_HELD`]: the set then keeps what it had.
     fn take_boxed(&mut self, new: &mut [(Value, Vec2)]) -> Result<(), String> {
         let turn = self.turn;
-        let from_corner = |at: Vec2| {
-            let p = turn.back(at);
-            p.x + p.y
-        };
+        // Up and to the right alike. Only the order counts, so it needn't be a unit.
+        let from_corner = |at: Vec2| sketch::along(turn.back(at), Vec2::new(1.0, 1.0));
         new.sort_by(|a, b| from_corner(a.1).total_cmp(&from_corner(b.1)));
         let before = self.points.len();
         for (corner, at) in new.iter() {

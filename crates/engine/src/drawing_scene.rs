@@ -1342,16 +1342,11 @@ fn stroke_points(path: &[Seg2]) -> Vec<Vec2> {
 }
 
 /// `points` with one left at each place on the paper: the first of those that share it.
-fn once_each(mut points: Vec<DrawnPoint>) -> Vec<DrawnPoint> {
-    points.sort_by(|a, b| a.at_mm.x.total_cmp(&b.at_mm.x));
-    let mut kept: Vec<DrawnPoint> = Vec::new();
-    for point in points {
-        let here = |other: &DrawnPoint| other.at_mm.dist(point.at_mm) <= SAME_END_MM;
-        if !kept.iter().rev().take_while(|other| point.at_mm.x - other.at_mm.x <= SAME_END_MM).any(here) {
-            kept.push(point);
-        }
-    }
-    kept
+fn once_each(points: Vec<DrawnPoint>) -> Vec<DrawnPoint> {
+    let places: Vec<Vec2> = points.iter().map(|point| point.at_mm).collect();
+    let mut points: Vec<Option<DrawnPoint>> = points.into_iter().map(Some).collect();
+    let kept = cad_geom::vec_geom::one_per_place(&places, SAME_END_MM);
+    kept.into_iter().filter_map(|i| points.get_mut(i).and_then(Option::take)).collect()
 }
 
 /// A centre annotation, by what it is and its record's id ([`CentreHit`]), or the hole centre an
