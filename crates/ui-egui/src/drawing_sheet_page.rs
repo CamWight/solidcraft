@@ -588,6 +588,19 @@ pub(crate) fn page_shown(app: &SolveApp) -> Option<(u64, OnScreen)> {
     app.drawing_workspace.page.drawn_at
 }
 
+/// The section whose cutting line is under screen point `at` on the sheet the last frame drew, and where on
+/// the line's plane that is: its menu's Add Step and Remove Step go there. None where the line has no grips
+/// either: the section, or the view it is drawn on, is drawn out of date.
+pub(crate) fn cut_under(app: &mut SolveApp, at: Pos2) -> Option<crate::drawing_workspace::section::CutPress> {
+    let (sheet, on_screen) = app.drawing_workspace.page.drawn_at?;
+    let point = on_screen.paper(at);
+    let drawn = drawing_scene::extract(&mut app.session, sheet).ok()?;
+    let view = drawing_scene::cut_at(&drawn.cuts, point, HOVER_BAND / on_screen.scale)?;
+    let cut = drawn.cuts.iter().find(|cut| cut.view == view)?;
+    let stale = drawn.stale.contains(&view) || drawn.stale.contains(&cut.parent);
+    (!stale).then(|| crate::drawing_workspace::section::CutPress { view, at: cut.to_plane(point), scale: cut.map.scale() })
+}
+
 /// The sheet shown and the point on its paper under screen point `at`, as the page last drew it.
 pub(crate) fn paper_under(app: &SolveApp, at: Pos2) -> Option<(u64, Vec2)> {
     let (sheet, on_screen) = app.drawing_workspace.page.drawn_at?;
@@ -1134,6 +1147,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         balloons: &view.balloons,
         lost_ends: &view.lost_ends,
         centres: &view.centres,
+        marks: &view.mark_middles,
         free: free_area(app, canvas),
     }
     .show(app, ui, placing);
