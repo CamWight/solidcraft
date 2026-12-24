@@ -451,18 +451,23 @@ fn group_ends(id: u64, centre: Vec2, radii: [f64; 2], overshoot: [f64; 4], line_
     Ok(Group { object: id, kind: ObjectKind::CentreMark, items })
 }
 
-/// The ends of a manual centre mark's arms, or of a centre line, where `mark`'s group draws them
-/// before gaps are cut, in its record's order: for the grips that drag them on the sheet. None for an
-/// automatic mark, a pitch circle or a GD&T frame, and for one not drawn whole (a detail window cut).
+/// The ends of a manual centre mark's arms, of a centre line, or of a pitch circle's radial lines (the
+/// outer one of each), where `mark`'s group draws them before gaps are cut, in its record's order: for
+/// the grips that drag them on the sheet. None for an automatic mark or a GD&T frame, and for one not
+/// drawn whole (a detail window cut).
 pub(super) fn ends(mark: &Mark) -> Option<CentreState> {
     use solidcraft_kernel::api::record::Seg2;
     if mark.object == mark.view {
         return None;
     }
-    let lines: Vec<(Vec2, Vec2)> = mark
-        .group
-        .as_ref()?
-        .items
+    let items = mark.group.as_ref()?.items.as_slice();
+    // A pitch circle is its two halves, then a line through each hole ([`circle_group`]).
+    let half = |item: &Item| matches!(item, Item::Stroke { path, .. } if matches!(path.as_slice(), [Seg2::Arc { .. }]));
+    let (round, straight) = match items {
+        [a, b, rest @ ..] if half(a) && half(b) => (true, rest),
+        _ => (false, items),
+    };
+    let lines: Vec<(Vec2, Vec2)> = straight
         .iter()
         .map(|item| match item {
             Item::Stroke { path, .. } => match path.as_slice() {
@@ -479,7 +484,11 @@ pub(super) fn ends(mark: &Mark) -> Option<CentreState> {
             let [plus_x, plus_y, minus_x, minus_y] = ARMS;
             vec![end(plus_x, px, nx), end(plus_y, py, ny), end(minus_x, nx, px), end(minus_y, ny, py)]
         }
-        (ObjectKind::CentreLine, &[(a, b)]) => {
+        // Each runs from its inner end out ([`drawing_centre_mark::pitch_circle`]).
+        (ObjectKind::CentreLine, through) if round && !through.is_empty() => {
+            through.iter().map(|&(inner, outer)| end("hole", outer, inner)).collect()
+        }
+        (ObjectKind::CentreLine, &[(a, b)]) if !round => {
             let [past_a, past_b] = ENDS;
             vec![end(past_a, a, b), end(past_b, b, a)]
         }

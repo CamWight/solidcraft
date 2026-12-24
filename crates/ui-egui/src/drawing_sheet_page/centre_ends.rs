@@ -1,9 +1,10 @@
-//! A selected centre mark's or centre line's ends dragged along their own lines, to set how far each
-//! runs past the hole (#32422). The one object selected has a grip on each end, as a selected
+//! A selected centre mark's, centre line's or pitch circle's ends dragged along their own lines, to set
+//! how far each runs past the hole (#32422, #38701). The one object selected has a grip on each end, as a selected
 //! detail's region has on its outline (`detail_region`). Only the dragged end previews while
 //! dragging, in the accent colour. Letting go runs one `drawing.center_mark.edit` or
 //! `drawing.center_line.edit` with that `end`, so a drag is one undo step and nothing is measured
-//! per frame. With Shift every end takes the dragged end's length. Lengths are paper millimetres
+//! per frame. With Shift every end takes the dragged end's length. A pitch circle has one length for
+//! every hole, so its ends always go together (`drawing.center_circle.edit`). Lengths are paper millimetres
 //! past the rim or the joined point, as the record keeps them; where the ends are drawn is the
 //! engine's ([`CentreState`]).
 use cad_geom::circle_points::{along, moved_along};
@@ -15,7 +16,7 @@ use solidcraft_engine::{
         ids::encode,
     },
     drawing_scene::{CentreEnd, CentreState},
-    geom::paper::{MAX_SIDE_MM, ObjectKind},
+    geom::paper::MAX_SIDE_MM,
 };
 use solidcraft_kernel::api::record::Vec2;
 use solidcraft_theme::Tokens;
@@ -29,10 +30,29 @@ const GRAB_PX: f32 = 8.0;
 /// Each end as the sheet drew it, with how far it runs past its rim or point now.
 type Ends = Vec<(CentreEnd, f64)>;
 
+/// What the ends are of: which command sets their length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Of {
+    Mark,
+    Line,
+    Circle,
+}
+
+impl Of {
+    /// The command that sets a length, and its key for the object.
+    fn edit(self) -> (&'static str, &'static str) {
+        match self {
+            Of::Mark => ("drawing.center_mark.edit", "mark"),
+            Of::Line => ("drawing.center_line.edit", "line"),
+            Of::Circle => ("drawing.center_circle.edit", "circle"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Drag {
     object: u64,
-    kind: ObjectKind,
+    of: Of,
     ends: Ends,
     /// The end taken, by its place in `ends`.
     taken: usize,
@@ -40,29 +60,36 @@ pub(super) struct Drag {
     pointer: Vec2,
     /// How far the taken end runs past its rim or point now.
     live: f64,
-    /// Shift is held: every end takes `live`.
+    /// Every end takes `live`: Shift is held, or it is a pitch circle.
     all: bool,
     revision: u64,
 }
 
-/// The centre mark or line selected alone, and its ends. None while its view is drawn out of date
-/// (`stale`): the ends are its last drawing, and a length read from them could be stale. None too
-/// on a detail view, whose window may cut an end short.
-fn target(app: &SolveApp, drawing: &Drawing, centres: &[CentreState], stale: &[u64]) -> Option<(u64, ObjectKind, Ends)> {
+/// The centre mark, line or pitch circle selected alone, and its ends. None while its view is drawn
+/// out of date (`stale`): the ends are its last drawing, and a length read from them could be stale.
+/// None too on a detail view, whose window may cut an end short.
+fn target(app: &SolveApp, drawing: &Drawing, centres: &[CentreState], stale: &[u64]) -> Option<(u64, Of, Ends)> {
     let [solidcraft_engine::Sel::Drawing { drawing: of, object }] = app.session.selection.as_slice() else { return None };
     if *of != drawing.id {
         return None;
     }
-    let (view, lengths) = match drawing.centre_mark(*object) {
-        Some(mark) => (mark.view, mark.ends().to_vec()),
-        None => drawing.centre_line(*object).map(|line| (line.view, line.ends().to_vec()))?,
+    let state = centres.iter().find(|state| state.object == *object)?;
+    let (of, view, lengths) = if let Some(mark) = drawing.centre_mark(*object) {
+        (Of::Mark, mark.view, mark.ends().to_vec())
+    } else if let Some(line) = drawing.centre_line(*object) {
+        (Of::Line, line.view, line.ends().to_vec())
+    } else {
+        let circle = drawing.centre_circle(*object)?;
+        (Of::Circle, circle.view, vec![circle.overshoot_mm; circle.holes.len()])
     };
     if stale.contains(&view) || drawing.view(view).is_some_and(|v| matches!(v.kind, ViewKind::Detail { .. })) {
         return None;
     }
     // The engine lists the ends in the record's order, so each pairs with its own length.
-    let state = centres.iter().find(|state| state.object == *object).filter(|state| state.ends.len() == lengths.len())?;
-    Some((*object, state.kind, state.ends.iter().copied().zip(lengths).collect()))
+    if state.ends.len() != lengths.len() {
+        return None;
+    }
+    Some((*object, of, state.ends.iter().copied().zip(lengths).collect()))
 }
 
 /// The end a press at `screen` takes: the nearest grip in reach.
@@ -71,24 +98,24 @@ fn grip_at(ends: &[(CentreEnd, f64)], at: OnScreen, screen: Pos2) -> Option<usiz
     crate::selection::nearest_glyph(on_screen, screen, GRAB_PX).map(|(i, _)| i)
 }
 
-/// A drag starting on a grip of the selected centre mark or line.
+/// A drag starting on a grip of the selected centre mark, line or pitch circle.
 fn press(app: &SolveApp, response: &egui::Response, at: OnScreen, drawing: &Drawing, centres: &[CentreState], stale: &[u64]) -> Option<Drag> {
     let screen = response.ctx.input(|input| input.pointer.press_origin())?;
     if crate::shell::covered(app, screen) {
         return None;
     }
-    let (object, kind, ends) = target(app, drawing, centres, stale)?;
+    let (object, of, ends) = target(app, drawing, centres, stale)?;
     let taken = grip_at(&ends, at, screen)?;
     let live = ends.get(taken)?.1;
-    Some(Drag { object, kind, ends, taken, pointer: at.paper(screen), live, all: false, revision: app.session.revision })
+    Some(Drag { object, of, ends, taken, pointer: at.paper(screen), live, all: of == Of::Circle, revision: app.session.revision })
 }
 
-/// Whether a primary drag now starts on a grip of the selected centre mark or line.
+/// Whether a primary drag now starts on a grip of the selected centre mark, line or pitch circle.
 pub(super) fn owns(app: &SolveApp, response: &egui::Response, at: OnScreen, drawing: &Drawing, centres: &[CentreState], stale: &[u64]) -> bool {
     response.dragged_by(PointerButton::Primary) && press(app, response, at, drawing, centres, stale).is_some()
 }
 
-/// A drag that starts on a grip of the selected centre mark or line (`None`: it isn't one).
+/// A drag that starts on a grip of the selected centre mark, line or pitch circle (`None`: it isn't one).
 pub(super) fn start(
     app: &SolveApp,
     response: &egui::Response,
@@ -117,21 +144,19 @@ pub(super) fn drag(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Response,
     };
     let (end, length) = drag.ends.get(drag.taken).copied()?;
     drag.live = reach(&end, length, at.paper(pointer) - drag.pointer);
-    drag.all = ui.input(|input| input.modifiers.shift);
+    drag.all = drag.of == Of::Circle || ui.input(|input| input.modifiers.shift);
     if !response.drag_stopped_by(PointerButton::Primary) {
         return Some(drag);
     }
     let changed = if drag.all { drag.ends.iter().any(|(_, length)| *length != drag.live) } else { drag.live != length };
     if changed {
-        let mut params = match drag.kind {
-            ObjectKind::CentreMark => json!({"mark": encode(drag.object), "overshoot_mm": drag.live}),
-            _ => json!({"line": encode(drag.object), "overshoot_mm": drag.live}),
-        };
+        let (command, key) = drag.of.edit();
+        let mut params = json!({"overshoot_mm": drag.live});
+        params[key] = json!(encode(drag.object));
         // Without `end` the edit sets every end.
         if !drag.all {
             params["end"] = json!(end.key);
         }
-        let command = if drag.kind == ObjectKind::CentreMark { "drawing.center_mark.edit" } else { "drawing.center_line.edit" };
         if let Err(error) = app.run(command, params) {
             app.set_status(error, true);
         }
@@ -139,7 +164,7 @@ pub(super) fn drag(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Response,
     None
 }
 
-/// The selected centre mark's or line's grips, and while one is dragged, each end it moves in the
+/// The selected centre mark's, line's or pitch circle's grips, and while one is dragged, each end it moves in the
 /// accent colour from its rim or point.
 pub(super) fn paint(
     app: &SolveApp,
@@ -152,7 +177,7 @@ pub(super) fn paint(
     drag: Option<&Drag>,
     hover: Option<Pos2>,
 ) {
-    let Some((object, _, ends)) = target(app, drawing, centres, stale) else { return };
+    let Some((object, of, ends)) = target(app, drawing, centres, stale) else { return };
     let drag = drag.filter(|drag| drag.object == object);
     let tk = Tokens::get();
     let under = drag.map(|drag| drag.taken).or_else(|| hover.and_then(|p| grip_at(&ends, at, p)));
@@ -167,7 +192,9 @@ pub(super) fn paint(
         let r = Rect::from_center_size(p, vec2(8.0, 8.0));
         painter.rect_filled(r, 1.0, if under == Some(i) { tk.accent } else { tk.panel });
         painter.rect_stroke(r, 1.0, Stroke::new(1.5, tk.accent), StrokeKind::Middle);
-        crate::scenario::publish_handle(&format!("centre_end_{}", end.key), p);
+        // A pitch circle's ends share a key, so each is told by its hole's place.
+        let place = if of == Of::Circle { i.to_string() } else { String::new() };
+        crate::scenario::publish_handle(&format!("centre_end_{}{place}", end.key), p);
     }
     if under.is_some() {
         ui.ctx().set_cursor_icon(if drag.is_some() { CursorIcon::Grabbing } else { CursorIcon::Grab });

@@ -313,12 +313,12 @@ pub struct BalloonState {
     pub why: Option<String>,
 }
 
-/// One end of a manual centre mark's arm or of a centre line, where the sheet drew it, for a grip
-/// that drags it along its own line ([`CentreState`]).
+/// One end of a manual centre mark's arm, of a centre line or of a pitch circle's radial line, where
+/// the sheet drew it, for a grip that drags it along its own line ([`CentreState`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CentreEnd {
     /// Which end, as the edit commands name it: a mark's arm `+x`, `+y`, `-x` or `-y` (along the
-    /// sheet), or a line's `a` or `b`.
+    /// sheet), or a line's `a` or `b`. A pitch circle's are all `hole`: its command takes no end.
     pub key: &'static str,
     /// Where the end is drawn, on the sheet in millimetres.
     pub end_mm: Vec2,
@@ -326,8 +326,9 @@ pub struct CentreEnd {
     pub from_mm: Vec2,
 }
 
-/// A manual centre mark or centre line in the scene, with its ends in its record's order
-/// ([`ARMS`](solidcraft_doc::drawing::centre_mark::ARMS), [`ENDS`](solidcraft_doc::drawing::centre_line::ENDS)),
+/// A manual centre mark, centre line or pitch circle in the scene, with its ends in its record's order
+/// ([`ARMS`](solidcraft_doc::drawing::centre_mark::ARMS), [`ENDS`](solidcraft_doc::drawing::centre_line::ENDS),
+/// or a pitch circle's holes: the outer end of the radial line through each),
 /// read from its strokes before gaps are cut round what crosses them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CentreState {

@@ -10408,6 +10408,61 @@ fn a_centre_mark_arm_drags_longer_in_one_undo_step() {
     assert!(line.overshoot_mm == 2.0 && own[0] == 2.0 && (own[1] - 7.0).abs() < 0.5, "{line:?}");
 }
 
+/// A pitch circle placed with the Center Line tool has a grip on the outer end of each hole's radial
+/// line when it is selected, and a real drag of any of them sets the one length they share, in one undo
+/// step (#38701). A drag in past the rim stops there, and Delete takes the circle away.
+#[test]
+fn a_pitch_circles_ends_drag_together_in_one_undo_step() {
+    let (mut h, _) = bolt_circle_plate();
+    for (x, y) in RIMS {
+        click_paper(&mut h, x, y);
+    }
+    crate::drawing_workspace::centre_line::apply(&mut h.app);
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert!(!crate::drawing_workspace::placing_centre_line(&h.app), "the tool is put away");
+    settle(&mut h);
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap();
+    let (drawing_id, circle) = (drawing.id, drawing.centre_circles[0].id);
+    let overshoot = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().centre_circle(circle).unwrap().overshoot_mm;
+    assert_eq!(overshoot(&h), 2.0);
+    let on_screen = |h: &Harness, p: Vec2| {
+        let (_, at) = h.app.drawing_workspace.page.drawn_at.expect("sheet drawn");
+        let p = at.screen(p);
+        [p.x, p.y]
+    };
+    // Holes 3 mm out from (140, 180), their rims 0.75 mm: the first hole's line ends at 3 + 0.75 + 2.
+    let outer = Vec2::new(145.75, 180.0);
+    let select = |h: &mut Harness| {
+        h.step(&json!({"click": on_screen(h, Vec2::new(142.1, 182.1))})).unwrap();
+        h.frames(2);
+        assert_eq!(view_tools::selected(&h.app, drawing_id), vec![circle], "a click selects the circle");
+    };
+    select(&mut h);
+    for hole in 0..4 {
+        assert!(crate::scenario::handle_at(&format!("centre_end_hole{hole}")).is_some(), "a grip for hole {hole}");
+    }
+    let steps = h.app.session.undo.len();
+    h.step(&json!({"drag": [{"handle": "centre_end_hole0"}, on_screen(&h, outer + Vec2::new(8.0, 0.0))], "steps": 6})).unwrap();
+    h.frames(3);
+    assert!((overshoot(&h) - 10.0).abs() < 0.5, "{}", overshoot(&h));
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(overshoot(&h), 2.0, "undo puts them back");
+    settle(&mut h);
+
+    // The next hole's end, back past the centre: every line stops at its rim.
+    select(&mut h);
+    h.step(&json!({"drag": [{"handle": "centre_end_hole1"}, on_screen(&h, Vec2::new(140.0, 170.0))], "steps": 6})).unwrap();
+    h.frames(3);
+    assert_eq!(overshoot(&h), 0.0, "past the centre the lines end on the rims");
+    settle(&mut h);
+    select(&mut h);
+    h.step(&json!({"key": "Delete"})).unwrap();
+    h.frames(3);
+    assert_eq!(centre_records(&h), (0, 0, 0), "Delete takes the circle away");
+}
+
 /// Ideal width is the paper width at 100 % true size, at least one pixel. Above 100 % it stays
 /// there; below 100 % it thins with the zoom, down to one pixel. Real width follows the zoom.
 /// 1 mm stays twice 0.5 mm once both are above the pixel floor.
