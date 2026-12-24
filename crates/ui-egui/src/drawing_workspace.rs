@@ -4158,6 +4158,41 @@ mod tests {
         assert_eq!(edges(&h), Some(TangentEdges::Hide));
     }
 
+    /// Sheet Settings' Line group gives the sheet a group of its own, which its views draw in, or the
+    /// drawing's again. Each pick is one undo step, and picking the group it has is none (#38701).
+    #[test]
+    fn sheet_settings_give_one_sheet_its_own_line_group() {
+        use serde_json::json;
+        use solidcraft_engine::geom::paper::line::LineGroup;
+        let mut h = Harness::new();
+        h.call("ui.resize", json!({"width": 1280, "height": 1600}));
+        drawing_with_a_view(&mut h).unwrap();
+        h.app.run("drawing.sheet.add", json!({"line_group": null})).unwrap();
+        let (first, view) = (the_drawing(&h).sheets[0].id, the_drawing(&h).views[0].id);
+        select_sheet(&mut h.app, first);
+        h.app.drawing_workspace.settings_open = true;
+        h.frames(4);
+        let groups = |h: &Harness| the_drawing(h).sheets.iter().map(|sheet| sheet.line_group).collect::<Vec<_>>();
+        let drawn = |h: &Harness| the_drawing(h).resolve_view(view).unwrap().line_group.value;
+        assert_eq!((groups(&h), drawn(&h)), (vec![None, None], LineGroup::Mm0_5), "the drawing's");
+        let pick = |h: &mut Harness, key: &str| {
+            h.step(&json!({"click": {"handle": "dialog:Line group"}})).unwrap();
+            h.frames(3);
+            h.step(&json!({"click": {"handle": format!("dialog:list:drawing_sheet_line_group:{key}")}})).unwrap();
+            h.frames(3);
+        };
+        let steps = h.app.session.undo.len();
+        for _ in 0..2 {
+            pick(&mut h, "0.7");
+            assert_eq!((groups(&h), drawn(&h)), (vec![Some(LineGroup::Mm0_7), None], LineGroup::Mm0_7), "this sheet only");
+            assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step, and none for the same group");
+        }
+        pick(&mut h, "drawing");
+        assert_eq!((groups(&h), drawn(&h)), (vec![None, None], LineGroup::Mm0_5));
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(drawn(&h), LineGroup::Mm0_7, "one undo brings its own group back");
+    }
+
     /// A drawing in `units` with one length dimension of `tolerance`, its options panel open: its id.
     fn toleranced_dimension_open(h: &mut Harness, units: &str, tolerance: serde_json::Value) -> u64 {
         use serde_json::json;

@@ -14,6 +14,7 @@ use solidcraft_engine::geom::{
     drawing_sheet::{DrawingBorderProfile, Orientation, PaperSize, Sheet as Paper, SheetSize},
     drawing_view::{NamedView, Scale},
     paper::annotate::EndStyle,
+    paper::line::LineGroup,
     title_block::{self, TitleBlock},
 };
 use solidcraft_engine::render::VisualStyle;
@@ -1455,7 +1456,7 @@ pub(super) fn sheet_settings(app: &mut SolveApp, ui: &mut egui::Ui) {
         super::sheet_settings_actions(app, ui);
         ui_kit::settings_form(ui, t.form_label_width + t.space_24, |ui| {
             sheet_notice(app, ui, &drawing, sheet);
-            sheet_fields(app, ui, sheet, owner);
+            sheet_fields(app, ui, &drawing, sheet, owner);
             length_format_fields(app, ui, &drawing);
             tangent_edges_field(app, ui, &drawing);
             title_block_design_field(app, ui, &drawing, sheet);
@@ -1599,7 +1600,39 @@ fn sheet_scale_field(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet) {
     }
 }
 
-fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u64, u64, u64)) {
+/// The ISO 128 line group the sheet's views are drawn in: the drawing's, which the first entry names,
+/// or one of its own. A view that chooses its own group keeps it.
+fn line_group_field(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing, sheet: &Sheet) {
+    let name = |group: LineGroup| serde_json::to_value(group).ok().and_then(|name| name.as_str().map(str::to_owned)).unwrap_or_default();
+    let follows = tr!("ui.drawing_panel.line_group_drawing", width = &name(drawing.line_group));
+    let own = sheet.line_group.map(name);
+    let current = own.as_ref().map_or_else(|| follows.clone(), |own| format!("{own} mm"));
+    let label = tr!("ui.drawing_settings.line_group");
+    let mut chosen = None;
+    ui_kit::row(ui, label, |ui| {
+        ui_kit::dropdown_menu(ui, "drawing_sheet_line_group", &current, |ui| {
+            if ui_kit::list_picker(ui, "drawing_sheet_line_group:drawing", &follows, own.is_none()).clicked() {
+                chosen = Some(None);
+                ui.close();
+            }
+            for group in LineGroup::NAMES {
+                let picked = own.as_deref() == Some(group);
+                if ui_kit::list_picker(ui, &format!("drawing_sheet_line_group:{group}"), &format!("{group} mm"), picked).clicked() {
+                    chosen = Some(Some(group));
+                    ui.close();
+                }
+            }
+        });
+    });
+    ui_kit::below_row_control(ui, label, ui.available_width(), |ui| {
+        settings_note(ui, "ui.drawing_settings.line_group_help");
+    });
+    if let Some(group) = chosen.filter(|group| *group != own.as_deref()) {
+        change_sheet(app, sheet.id, "line_group", json!(group));
+    }
+}
+
+fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing, sheet: &Sheet, owner: (u64, u64, u64)) {
     let context = ui.ctx().clone();
     let name_id = ui.make_persistent_id(("sheet_settings_name", app.session.uid, sheet.id));
     let mut name = context.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| sheet.name.clone());
@@ -1743,6 +1776,7 @@ fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u6
         // A filled arrow is what a sheet without a choice draws, so it is saved as none.
         change_sheet(app, sheet.id, "terminator", if style == EndStyle::default() { Value::Null } else { json!(style.name()) });
     }
+    line_group_field(app, ui, drawing, sheet);
     next_sheet_section(ui, "ui.drawing_panel.counting");
     let mut count = !sheet.excluded.count;
     if ui_kit::checkbox(ui, tr!("ui.drawing_panel.count_sheet"), &mut count).changed() {

@@ -1,0 +1,29 @@
+{
+  "en": {
+    "ui.drawing_panel.line_group_drawing": "As the drawing · {width} mm"
+  },
+  "de": {
+    "ui.drawing_panel.line_group_drawing": "Wie die Zeichnung · {width} mm"
+  },
+  "ar": {
+    "ui.drawing_panel.line_group_drawing": "كما في الرسم · {width} مم"
+  },
+  "he": {
+    "ui.drawing_panel.line_group_drawing": "כמו השרטוט · {width} mm"
+  },
+  "ja": {
+    "ui.drawing_panel.line_group_drawing": "図面と同じ · {width} mm"
+  },
+  "ko": {
+    "ui.drawing_panel.line_group_drawing": "도면과 같음 · {width} mm"
+  },
+  "vi": {
+    "ui.drawing_panel.line_group_drawing": "Theo bản vẽ · {width} mm"
+  },
+  "zh": {
+    "ui.drawing_panel.line_group_drawing": "与图纸相同 · {width} mm"
+  },
+  "hi": {
+    "ui.drawing_panel.line_group_drawing": "ड्रॉइंग जैसा · {width} mm"
+  }
+}
