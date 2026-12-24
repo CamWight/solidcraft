@@ -99,7 +99,9 @@ use super::view::{MAX_BODY_BYTES, ResolvedView, ViewKind};
 use super::{Drawing, Units, add_by_id, in_id_order, require};
 use crate::config::MAX_REFERENCE_NAME_BYTES;
 use crate::construct::{MAX_VERTEX_EDGES, point_tolerance, shared_ends};
-use crate::display_units::{NumberFormat, decimal_text, format_value, unit_scale};
+use crate::display_units::{
+    AlternateLengthText, AlternatePlacement, AlternateUnit, NumberFormat, Shown, alternate_length, decimal_text, format_value, unit_scale,
+};
 use crate::expr;
 use crate::format::MAX_REAL;
 use crate::tolerance::{
@@ -348,6 +350,10 @@ pub struct Dimension {
     /// always a decimal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length_format: Option<LengthFormat>,
+    /// Its own second unit (#22084): none, or a unit of its own; otherwise the drawing's
+    /// ([`super::Drawing::alternate_unit`]). An angle never shows one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternate_unit: Option<SecondUnit>,
     /// Tolerance or ISO 286 fit code on this dimension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tolerance: Option<DimensionTolerance>,
@@ -374,6 +380,83 @@ pub struct Dimension {
     /// dimension saved before then, so an older drawing draws as it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extension_from_point: bool,
+}
+
+impl Dimension {
+    /// The second unit its lengths show (#22084): its own choice, else the drawing's.
+    pub fn second_unit<'a>(&'a self, drawing: &'a Drawing) -> Option<&'a AlternateUnit> {
+        match &self.alternate_unit {
+            None => drawing.alternate_unit.as_ref(),
+            Some(SecondUnit::None) => None,
+            Some(SecondUnit::Unit(unit)) => Some(unit),
+        }
+    }
+}
+
+/// A dimension's own choice of second unit, over the drawing's (#22084).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecondUnit {
+    /// No second value, whatever the drawing shows.
+    None,
+    /// This unit, its decimals and its place.
+    Unit(AlternateUnit),
+}
+
+/// A length's second value in `alternate`'s unit (#22084), converted from the unrounded `mm` with
+/// the drawing's number rules: none in the first unit itself, or for a value no unit can write. A
+/// length before its origin that reads as zero is at it, as the first value is.
+fn second_value(mm: f64, units: &str, alternate: &AlternateUnit, number: &NumberFormat) -> Option<AlternateLengthText> {
+    let scale = |unit: &str| expr::unit_info(unit).map(|(_, scale)| scale);
+    if scale(units).is_some_and(|first| Some(first) == scale(&alternate.unit)) {
+        return None;
+    }
+    let at = |mm: f64| alternate_length(mm, units, alternate, number).ok();
+    let shown = at(mm)?;
+    if mm < 0.0 && at(-mm).zip(at(0.0)).is_some_and(|(away, zero)| away.number.text == zero.number.text) {
+        return at(0.0);
+    }
+    Some(shown)
+}
+
+/// The second unit's limits for a tolerance from `lower` to `upper` (model millimetres, #22084),
+/// each rounded inward at its decimals so its range never reaches past the first unit's: the upper
+/// limit down and the lower up. Written `upper/lower`, as limits are, with the unit's mark. None
+/// where [`second_value`] shows none, or when the decimals are too few to show any of the range.
+fn second_limits(lower: f64, upper: f64, units: &str, alternate: &AlternateUnit, number: &NumberFormat) -> Option<AlternateLengthText> {
+    let mark = second_value(upper, units, alternate, number)?.unit;
+    let scale = expr::unit_info(&alternate.unit).map(|(_, scale)| scale)?;
+    let step = 10_f64.det_powi(i32::from(alternate.decimals));
+    // A limit already on a step stays there, however its millimetres round.
+    let inward = |mm: f64, up: bool| {
+        let steps = mm / scale * step;
+        let slack = 1e-9 * steps.abs().max(1.0);
+        (if up { (steps - slack).ceil() } else { (steps + slack).floor() }) / step * scale
+    };
+    let (high, low) = (inward(upper, false), inward(lower, true));
+    if high < low {
+        return None;
+    }
+    let (high, low) = (second_value(high, units, alternate, number)?, second_value(low, units, alternate, number)?);
+    let number = Shown { text: format!("{}/{}", high.number.text, low.number.text), value: high.number.value };
+    Some(AlternateLengthText { number, unit: mark, place: alternate.place })
+}
+
+/// `text`, a dimension's text showing `number`, with that number's `second` value: in brackets
+/// after the number (a `{value}` in the dimension's own `template` carries both), or on a line
+/// under the whole text.
+fn with_second_value(text: Option<String>, number: &str, template: Option<&str>, second: &AlternateLengthText) -> Option<String> {
+    match second.place {
+        AlternatePlacement::Brackets => {
+            let mut both = number.to_owned();
+            second.push_to(&mut both);
+            Some(template.map_or_else(|| both.clone(), |template| text_shown(template, Some(&both))))
+        }
+        AlternatePlacement::Below => text.map(|mut text| {
+            second.push_to(&mut text);
+            text
+        }),
+    }
 }
 
 /// One of the model's own dimensions, by what defines it: ids, so it is still the same one after
@@ -709,6 +792,9 @@ impl Drawing {
         require(d.length_format.is_none_or(|format| format.validate().is_ok()), || {
             "its length format rounds to 1/2, 1/4, 1/8, 1/16, 1/32 or 1/64".into()
         })?;
+        require(!matches!(&d.alternate_unit, Some(SecondUnit::Unit(unit)) if unit.validate().is_err()), || {
+            "its second unit is a length unit with at most 8 decimals".into()
+        })?;
         require(d.last_good.is_none_or(is_last_good), || format!("its last good value is from 0 to {MAX_REAL}"))?;
         let name_fits = |model: &ModelDimension| {
             let name = model.name();
@@ -931,6 +1017,9 @@ pub struct Resolved {
     pub label: Option<LabelKind>,
     /// Structured tolerance layout when the dimension displays a tolerance or fit code.
     pub tolerance: Option<ResolvedTolerance>,
+    /// The second unit's line under a stacked `tolerance` (#22084), which is laid out from its
+    /// parts; `text` has it after a line break. None otherwise.
+    pub second_line: Option<String>,
     /// Warnings about how the dimension reads (such as rounding moving the nominal outside tolerance).
     pub warnings: Vec<String>,
     /// A chain's members, from its first point to its last, or a set's, one for each target in its
@@ -1992,7 +2081,7 @@ impl Document {
             .map(|id| {
                 let d = drawing.dimension(*id).ok_or_else(|| DocError::Unknown(format!("dimension {}", ids::encode(*id))))?;
                 let view = drawing.resolve_view(d.view)?;
-                Ok(lookup.resolve(d, &view, units, d.length_format.unwrap_or(drawing.length_format), number))
+                Ok(lookup.resolve(d, &view, units, d.length_format.unwrap_or(drawing.length_format), number, d.second_unit(drawing)))
             })
             .collect()
     }
@@ -2437,27 +2526,88 @@ impl<'a> Lookup<'a> {
         Lookup { doc, model, state: model.state(), named: BTreeMap::new(), curved: BTreeMap::new(), leads: BTreeMap::new(), flats: BTreeMap::new() }
     }
 
-    fn resolve(&mut self, d: &Dimension, view: &ResolvedView, units: &str, format: LengthFormat, number: NumberFormat) -> Resolved {
+    fn resolve(
+        &mut self,
+        d: &Dimension,
+        view: &ResolvedView,
+        units: &str,
+        format: LengthFormat,
+        rules: NumberFormat,
+        alternate: Option<&AlternateUnit>,
+    ) -> Resolved {
+        // A text that shows the measured number follows the model, as a plain dimension does: only
+        // one that hides the number is typed over it.
+        let hides_number = d.override_text.as_deref().is_some_and(|text| !text_shows_value(text));
         let (status, found) = match self.measure(d, view) {
-            // A text that shows the measured number follows the model, as a plain dimension does:
-            // only one that hides the number is typed over it.
-            Ok(found) => {
-                (if d.override_text.as_deref().is_some_and(|text| !text_shows_value(text)) { Status::Overridden } else { Status::Ok }, Some(found))
-            }
+            Ok(found) => (if hides_number { Status::Overridden } else { Status::Ok }, Some(found)),
             Err(status) => (status, None),
         };
         let measured = found.as_ref().map(|f| f.measured);
         let label = found.as_ref().and_then(|f| f.label.or_else(|| label_of(&d.kind)));
-        let length = |m: Measured| profiled_label(LabelKind::Length, m.value, units, d.decimals, format, number);
-        let number = measured.zip(label).map(|(m, kind)| profiled_label(kind, m.value, units, d.decimals, format, number));
+        let second = |mm: f64| alternate.and_then(|alternate| second_value(mm, units, alternate, &rules));
+        let length = |m: Measured| {
+            let mut text = profiled_label(LabelKind::Length, m.value, units, d.decimals, format, rules);
+            if let Some(second) = second(m.value) {
+                second.push_to(&mut text);
+            }
+            text
+        };
+        let number = measured.zip(label).map(|(m, kind)| profiled_label(kind, m.value, units, d.decimals, format, rules));
         let (members, points, reach, exact) = found.map_or_else(Default::default, |f| (f.members, f.points, f.reach, f.exact));
-        let (text, tolerance, warnings) = resolve_display(d, measured, label, number.as_deref(), units, format);
+        let (mut text, tolerance, mut warnings) = resolve_display(d, measured, label, number.as_deref(), units, format);
+        // The second unit goes on a length the text shows: never an angle or a text that hides
+        // the number. With a tolerance it shows the limits it allows, after or under the whole text.
+        let mut tolerance = tolerance;
+        let mut second_line = None;
+        if let (Some(m), Some(kind), Some(shown), Some(alternate)) = (measured, label, number.as_deref(), alternate)
+            && kind != LabelKind::Angle
+            && !hides_number
+            && let Some(nominal) = second(m.value)
+        {
+            // The limits a tolerance allows. A fit code's come from ISO 286, so its second value is
+            // the nominal's, after the code.
+            let limits = match &d.tolerance {
+                Some(DimensionTolerance::PlusMinus { plus, minus }) => Some((m.value - minus, m.value + plus)),
+                Some(DimensionTolerance::Limits { upper, lower }) => Some((*lower, *upper)),
+                None | Some(DimensionTolerance::Fit { .. }) => None,
+            };
+            let second = match limits {
+                None => Some(nominal),
+                Some((lower, upper)) => second_limits(lower, upper, units, alternate, &rules),
+            };
+            match (second, &mut tolerance) {
+                (None, _) => warnings.push("the second unit's decimals can't show this tolerance inside the first unit's".into()),
+                (Some(second), _) if d.tolerance.is_none() => text = with_second_value(text, shown, d.override_text.as_deref(), &second),
+                (Some(second), Some(ResolvedTolerance::Stacked { after, .. } | ResolvedTolerance::Limits { after, .. })) => {
+                    // A stacked tolerance is laid out from its parts: the second value goes after
+                    // them, or on a line of its own under them.
+                    if second.place == AlternatePlacement::Brackets {
+                        second.push_to(after);
+                    } else {
+                        let mut line = String::new();
+                        second.push_to(&mut line);
+                        second_line = Some(line.trim_start().to_owned());
+                    }
+                    text = text.map(|mut text| {
+                        second.push_to(&mut text);
+                        text
+                    });
+                }
+                (Some(second), _) => {
+                    text = text.map(|mut text| {
+                        second.push_to(&mut text);
+                        text
+                    })
+                }
+            }
+        }
         Resolved {
             status,
             text: text.map(|text| in_role(d.role, text)),
             number,
             label,
             tolerance,
+            second_line,
             warnings,
             members: members.into_iter().map(|m| Member { measured: m, text: length(m) }).collect(),
             exact,

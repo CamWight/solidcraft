@@ -98,6 +98,7 @@ fn measured() -> (Drawing, [u64; 3]) {
             from_model: None,
             text_height: None,
             length_format: None,
+            alternate_unit: None,
             first_end: None,
             second_end: None,
             extension_from_point: false,
@@ -510,6 +511,7 @@ fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
         from_model: None,
         text_height: None,
         length_format: None,
+        alternate_unit: None,
         first_end: None,
         second_end: None,
         extension_from_point: false,
@@ -557,6 +559,7 @@ fn a_chain_saves_its_points_in_order_and_keeps_its_rules() {
         from_model: None,
         text_height: None,
         length_format: None,
+        alternate_unit: None,
         first_end: None,
         second_end: None,
         extension_from_point: false,
@@ -620,6 +623,7 @@ fn a_baseline_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         from_model: None,
         text_height: None,
         length_format: None,
+        alternate_unit: None,
         first_end: None,
         second_end: None,
         extension_from_point: false,
@@ -686,6 +690,7 @@ fn an_ordinate_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         from_model: None,
         text_height: None,
         length_format: None,
+        alternate_unit: None,
         first_end: None,
         second_end: None,
         extension_from_point: false,
@@ -743,6 +748,7 @@ fn a_cylinder_sphere_or_cone_dimension_saves_its_face() {
             from_model: None,
             text_height: None,
             length_format: None,
+            alternate_unit: None,
             first_end: None,
             second_end: None,
             extension_from_point: false,
@@ -903,6 +909,7 @@ fn a_silhouettes_dimension_saves_each_face_and_side() {
         from_model: None,
         text_height: None,
         length_format: None,
+        alternate_unit: None,
         first_end: None,
         second_end: None,
         extension_from_point: false,
@@ -1824,6 +1831,7 @@ fn a_line_intersection_point_saves_validates_and_exposes_both_references() {
         second_end: None,
         extension_from_point: false,
         length_format: None,
+        alternate_unit: None,
     })]);
     d.validate().unwrap();
     let dim_id = ids::encode(id);
@@ -1865,6 +1873,113 @@ fn a_cones_apex_is_the_end_of_its_seam_alone() {
         .collect();
     assert_eq!(alone.len(), 1, "only the seam ends alone: {alone:?}");
     assert!(alone[0].1.len() == 1 && alone[0].1[0].dist(Vec3::new(0.0, 0.0, 20.0)) < 1e-9, "at the apex: {alone:?}");
+}
+
+/// A second unit (#22084) writes a length again from its unrounded value: in brackets after the
+/// number (a text of the dimension's own carries both where it shows the number), or on a line under
+/// the whole text. Never the first unit again; the drawing's decimal mark; a length before its
+/// origin that reads as zero reads 0; nothing for a value no unit writes.
+#[test]
+fn a_second_unit_writes_the_length_again_after_or_under_it() {
+    use crate::display_units::DecimalMarker;
+    use AlternatePlacement::{Below, Brackets};
+    let inch = |place| AlternateUnit { unit: "in".into(), decimals: 3, place };
+    let point = NumberFormat::default();
+    let second = |mm, units, unit: &AlternateUnit, rules: &NumberFormat| second_value(mm, units, unit, rules).map(|s| s.number.text);
+    let after = second_value(25.0, "mm", &inch(Brackets), &point).unwrap();
+    assert_eq!((after.number.text.as_str(), after.unit), ("0.984", "in"));
+    assert_eq!(with_second_value(Some("25".into()), "25", None, &after).as_deref(), Some("25 [0.984 in]"));
+    assert_eq!(with_second_value(Some("Ø25".into()), "Ø25", None, &after).as_deref(), Some("Ø25 [0.984 in]"), "the sign stays on the first");
+    let template = Some("4X {value} THRU");
+    assert_eq!(with_second_value(Some("4X 25 THRU".into()), "25", template, &after).as_deref(), Some("4X 25 [0.984 in] THRU"));
+    let below = second_value(25.0, "mm", &inch(Below), &point).unwrap();
+    assert_eq!(with_second_value(Some("4X 25 THRU".into()), "25", template, &below).as_deref(), Some("4X 25 THRU\n0.984 in"));
+    assert_eq!(with_second_value(None, "25", None, &below), None, "no text, no line under it");
+    // From the unrounded length: 25.4 mm reads 25 at no decimals, but its inch is exactly 1.
+    assert_eq!(second(25.4, "mm", &inch(Brackets), &point).as_deref(), Some("1.000"));
+    let mm = AlternateUnit { unit: "mm".into(), decimals: 1, place: Brackets };
+    assert_eq!(second(25.4, "in", &mm, &point).as_deref(), Some("25.4"), "millimetres under inches");
+    for (first, unit) in [("mm", &mm), ("in", &inch(Brackets)), ("inch", &inch(Brackets))] {
+        assert_eq!(second(25.4, first, unit, &point), None, "{first}: never the first unit again");
+    }
+    let comma = NumberFormat { marker: DecimalMarker::Comma, ..point };
+    assert_eq!(second(25.0, "mm", &inch(Brackets), &comma).as_deref(), Some("0,984"), "the drawing's decimal mark");
+    assert_eq!(second(-0.0001, "mm", &inch(Brackets), &point).as_deref(), Some("0.000"), "at the origin, not -0");
+    assert!(second(-25.4, "mm", &inch(Brackets), &point).is_some_and(|text| text.ends_with("1.000") && text != "1.000"), "before it");
+    for value in [f64::NAN, f64::INFINITY] {
+        assert_eq!(second(value, "mm", &inch(Brackets), &point), None, "{value}");
+    }
+}
+
+/// A drawing's second unit and a dimension's own choice (#22084) are saved only when set and read
+/// back: the dimension's is none or a unit of its own, and without one it takes the drawing's. A
+/// unit that isn't a length, too many decimals or an unknown place is refused.
+#[test]
+fn a_second_unit_is_saved_only_when_set() {
+    let (d, added) = measured();
+    let id = ids::encode(added[0]);
+    let mut v = file(&d);
+    assert!(v.get("alternate_unit").is_none() && dim(&mut v, &id).get("alternate_unit").is_none(), "none, unsaved");
+    let inch = AlternateUnit { unit: "in".into(), decimals: 3, place: AlternatePlacement::Brackets };
+    let mut set = d.clone();
+    set.alternate_unit = Some(inch.clone());
+    let v = file(&set);
+    assert_eq!(v["alternate_unit"], json!({"unit": "in", "decimals": 3, "place": "brackets"}));
+    let read = Drawing::from_json(&v.to_string()).unwrap();
+    assert_eq!(read, set);
+    assert_eq!(read.dimension(added[0]).and_then(|own| own.second_unit(&read)), Some(&inch), "the drawing's");
+    let millimetres = AlternateUnit { unit: "mm".into(), decimals: 1, place: AlternatePlacement::Below };
+    for (choice, saved, shown) in [
+        (SecondUnit::None, json!("none"), None),
+        (SecondUnit::Unit(millimetres.clone()), json!({"unit": {"unit": "mm", "decimals": 1, "place": "below"}}), Some(&millimetres)),
+    ] {
+        let mut own = set.clone();
+        let at = own.dimension_index(added[0]).unwrap();
+        Arc::make_mut(&mut own.dimensions[at]).alternate_unit = Some(choice.clone());
+        let mut v = file(&own);
+        assert_eq!(dim(&mut v, &id)["alternate_unit"], saved);
+        let read = Drawing::from_json(&v.to_string()).unwrap();
+        let read_one = read.dimension(added[0]).unwrap();
+        assert_eq!((read_one.alternate_unit.as_ref(), read_one.second_unit(&read)), (Some(&choice), shown));
+    }
+    let why = refused(&d, |v| v["alternate_unit"] = json!({"unit": "kg", "decimals": 2, "place": "brackets"}));
+    assert!(why.contains("second unit"), "{why}");
+    let why = refused(&d, |v| dim(v, &id)["alternate_unit"] = json!({"unit": {"unit": "in", "decimals": 9, "place": "below"}}));
+    assert!(why.contains("second unit"), "{why}");
+    for hostile in [
+        json!({"unit": " in", "decimals": 2, "place": "brackets"}),
+        json!({"unit": "in", "decimals": 2, "place": "left"}),
+        json!({"unit": "in", "decimals": 2}),
+        json!({"unit": "in", "decimals": 2, "place": "below", "colour": 1}),
+        json!("in"),
+    ] {
+        assert_ne!(refused(&d, |v| v["alternate_unit"] = hostile.clone()), "read", "{hostile}");
+    }
+    for hostile in [json!("drawing"), json!({"unit": "in"}), json!({"inch": {"unit": "in", "decimals": 2, "place": "below"}}), json!(3)] {
+        assert_ne!(refused(&d, |v| dim(v, &id)["alternate_unit"] = hostile.clone()), "read", "{hostile}");
+    }
+}
+
+/// A tolerance's limits in the second unit (#22084) are rounded inward at its decimals, so they never
+/// reach past the first unit's: the upper limit down, the lower up, and a limit already on a step
+/// stays there. Too few decimals to show any of the range show none.
+#[test]
+fn a_second_unit_rounds_a_tolerance_inward() {
+    let unit = |name: &str, decimals| AlternateUnit { unit: name.into(), decimals, place: AlternatePlacement::Brackets };
+    let point = NumberFormat::default();
+    let limits = |lower, upper, units, alternate: &AlternateUnit| second_limits(lower, upper, units, alternate, &point).map(|s| s.number.text);
+    // 25 ±0.1 mm is 0.98031 to 0.98819 in: inward, 0.981 to 0.988.
+    assert_eq!(limits(24.9, 25.1, "mm", &unit("in", 3)).as_deref(), Some("0.988/0.981"));
+    assert_eq!(limits(25.4, 25.654, "mm", &unit("in", 3)).as_deref(), Some("1.010/1.000"), "on a step, kept");
+    assert_eq!(limits(25.0, 25.01, "mm", &unit("in", 2)), None, "0.98425 to 0.98465 shows nothing at 2 decimals");
+    assert_eq!(limits(25.0, 25.0, "mm", &unit("in", 2)), None, "a zero range off a step");
+    assert_eq!(limits(25.4, 25.4, "mm", &unit("in", 2)).as_deref(), Some("1.00/1.00"), "a zero range on one");
+    assert_eq!(limits(24.9, 25.1, "mm", &unit("mm", 2)), None, "never the first unit");
+    assert_eq!(limits(f64::NAN, 25.1, "mm", &unit("in", 3)), None);
+    let shown = second_limits(24.9, 25.1, "mm", &unit("in", 3), &point).unwrap();
+    let mut text = "25 ±0.1".to_owned();
+    shown.push_to(&mut text);
+    assert_eq!(text, "25 ±0.1 [0.988/0.981 in]");
 }
 
 /// An angle's line (#33251) is saved as an angle's edge always was, bare, or as `{"axis": face}`
