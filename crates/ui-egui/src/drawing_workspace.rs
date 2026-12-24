@@ -69,6 +69,8 @@ pub struct State {
     browser_bodies: std::collections::HashMap<u64, (u64, view_bodies::ReadFrom, Option<std::sync::Arc<[view_bodies::Listed]>>)>,
     detail: Option<detail::Draft>,
     section: Option<section::Draft>,
+    /// The places on the part the Section View tool's line snapped to, with the edges each is of.
+    section_places: Vec<section::Place>,
     detail_edit: Option<detail::DetailEdit>,
     breaks: Option<breaks::Draft>,
     export: Option<export::ExportForm>,
@@ -942,6 +944,7 @@ pub(crate) fn start_section(app: &mut SolveApp, parent: u64) -> bool {
     if sheet.is_none() || !start(app, "drawing.view.section.planned") || !placing_section(app) {
         return false;
     }
+    app.drawing_workspace.section_places.clear();
     app.drawing_workspace.section = Some(section::Draft { sheet, parent: Some(parent), ..section::Draft::default() });
     true
 }

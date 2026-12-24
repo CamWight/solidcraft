@@ -1328,6 +1328,20 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 item.icon = "pattern_flip".into();
                 v.push(item);
             }
+            // Its cutting line as a sketch, where dimensions and ties to the part hold it (#36887), as by a
+            // double-click on the line; and the sketch taken away, which leaves the line where it is.
+            if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
+                && line.kind() != solidcraft_engine::doc::drawing::cutting_line::SectionKind::Aligned
+            {
+                let params = crate::drawing_workspace::section::line_sketch(*one);
+                v.push(cmd(app, "drawing.sketch.create", app.tr_by_id("ui.drawing_section.edit_line")).with(params));
+                if drawing.cut_sketch(*one).is_some() {
+                    let params = json!({"view": encode(*one), "set": {"line_sketch": false}});
+                    let mut item = cmd(app, "drawing.view.edit", app.tr_by_id("ui.drawing_section.release_line")).with(params);
+                    item.icon = "delete".into();
+                    v.push(item);
+                }
+            }
             // Its cutting line, right-clicked, takes a step at that place and gives one up again (#36886), one
             // undo step each.
             if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
