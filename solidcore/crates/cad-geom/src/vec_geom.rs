@@ -321,6 +321,27 @@ pub fn nearest_on_polylines(lines: &[Vec<Vec2>], to: Vec2) -> Option<Vec2> {
     best.map(|(_, foot)| foot)
 }
 
+/// Which of `points` to keep so that no two lie within `tol` of each other: from the least `x` up, each
+/// one that is farther than `tol` from every one kept before it, and of points at the same `x` the first
+/// given. In that order. Only the kept points within `tol` in `x` are compared, so it costs a sort and
+/// one pass over points that are spread out.
+#[must_use]
+pub fn one_per_place(points: &[Vec2], tol: f64) -> Vec<usize> {
+    let mut order: Vec<(usize, Vec2)> = points.iter().copied().enumerate().collect();
+    order.sort_by(|(_, a), (_, b)| a.x.total_cmp(&b.x));
+    let mut kept: Vec<(usize, Vec2)> = Vec::new();
+    for (i, point) in order {
+        let mut near = kept
+            .iter()
+            .rev()
+            .take_while(|(_, other)| point.x - other.x <= tol);
+        if !near.any(|(_, other)| other.dist(point) <= tol) {
+            kept.push((i, point));
+        }
+    }
+    kept.into_iter().map(|(i, _)| i).collect()
+}
+
 /// Runs of a polyline outside a rectangle given by its corners in order, with
 /// `gap` extra space on all sides. The boundary itself can be drawn. An empty
 /// rectangle or one with a side too short to give a direction cuts nothing.
@@ -883,6 +904,30 @@ mod tests {
         let no_length = [vec![point, point], vec![point], Vec::new()];
         assert_eq!(nearest_on_polylines(&no_length, Vec2::new(4.0, 7.0)), None);
         assert_eq!(nearest_on_polylines(&[], Vec2::new(4.0, 7.0)), None);
+    }
+
+    /// One point stays at each place, the first of those there, from the least `x` up.
+    #[test]
+    fn one_point_is_kept_at_each_place() {
+        let at = |x: f64, y: f64| Vec2::new(x, y);
+        let points = [
+            at(5.0, 0.0),
+            at(0.0, 0.0),
+            at(5.0, 0.0),
+            at(0.005, 0.0),
+            at(0.0, 3.0),
+        ];
+        assert_eq!(one_per_place(&points, 0.01), [1, 4, 0]);
+        // Side by side in x but apart in y, and just past the tolerance.
+        assert_eq!(
+            one_per_place(&[at(1.0, 0.0), at(1.0, 0.02), at(1.02, 0.0)], 0.01),
+            [0, 1, 2]
+        );
+        assert_eq!(one_per_place(&[], 0.01), [0usize; 0]);
+        assert_eq!(
+            one_per_place(&[at(f64::NAN, 0.0), at(1.0, 1.0)], 0.01),
+            [1, 0]
+        );
     }
 
     /// `toward` keeps a direction that points from one point to the other, reverses one that points
