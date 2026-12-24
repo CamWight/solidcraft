@@ -7414,6 +7414,48 @@ fn repair_annotations_puts_back_what_it_can_in_one_undo_step() {
     assert!(h.widget("Can be put back: 1 of 2").is_some(), "and the window asks again");
 }
 
+/// With several views selected their menu repairs them together (#36966): what is lost on both goes back in one
+/// undo step, and with one of them selected only its own does.
+#[test]
+fn repair_annotations_takes_the_views_selected() {
+    let (mut h, front) = plate_sheet();
+    let id = |text: &str| solidcraft_engine::doc::ids::decode(text).unwrap();
+    let made = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "view": "front", "scale": "1:2", "position_mm": [140, 80]})).unwrap();
+    let below = made["view"].as_str().unwrap().to_owned();
+    h.app.run("drawing.dimension.add", json!({"view": below, "kind": {"length": {"edge": [50, 0, 20]}}})).unwrap();
+    settle(&mut h);
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    let plate = h.app.session.doc.features[0].id.to_string();
+    h.app.run("timeline.delete", json!({"feature": plate})).unwrap();
+    h.app.run("solid.box", json!({"length": 100, "width": 80, "height": 20, "body_name": "Plate again"})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    let dimensions = dimension_ids(&h);
+    assert_eq!(dimensions.len(), 2, "one on each view");
+    let lost = |h: &mut Harness| {
+        let read = |object: &u64| json!({"dimension": solidcraft_engine::doc::ids::encode(*object)});
+        dimensions.iter().filter(|object| h.app.run("drawing.dimension.inspect", read(object)).unwrap()["status"] == "lost").count()
+    };
+    assert_eq!(lost(&mut h), 2);
+    let drawing = h.app.session.open_drawing.unwrap();
+    let steps = h.app.session.undo.len();
+    for (views, says, left) in [(vec![id(&below)], "Can be put back: 1 of 1", 1), (vec![id(&front), id(&below)], "Can be put back: 2 of 2", 0)] {
+        let items: Vec<_> = views.iter().map(|view| solidcraft_engine::Sel::Drawing { drawing, object: *view }).collect();
+        h.app.run("select.set", json!({"items": items})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click": on_screen(140.0, 80.0), "button": "right"})).unwrap();
+        h.frames(3);
+        crate::context_menu::pick(&mut h.app, "Repair Annotations").unwrap();
+        h.frames(3);
+        assert!(h.widget(says).is_some(), "{says}");
+        h.step(&json!({"click": {"handle": "dialog:ok"}})).unwrap();
+        h.frames(3);
+        assert_eq!((lost(&mut h), h.app.session.undo.len()), (left, steps + 1), "{says}: in one undo step");
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(3);
+    }
+}
+
 /// A lost balloon's end is dragged onto another edge of its part as a note's is (#36966), and a manual arrow tip
 /// it had doesn't take the press or stay. The box's top edge, chamfered 5 down, was at y 160; its front face now
 /// ends at y 155.

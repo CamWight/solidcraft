@@ -1318,7 +1318,7 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
         if drawing.view(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit View", "edit").with(object.clone()));
             v.push(act("ui.drawingRenameView", "Rename", "rename").with(object.clone()));
-            v.push(act("ui.drawingRepair", tr!(app, "cmd.drawing.annotations.repair"), "edit").with(object.clone()));
+            v.push(repair_row(app, &chosen));
             v.push(
                 tool(app, "drawing.view.projected.planned", "Projected View", drawing.can_project_from(*one).is_ok())
                     .with(json!({"parent": encode(*one)})),
@@ -1412,6 +1412,10 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
         // Of two sets the first selected takes the other's numbers.
         v.extend(joins(*a, *b).or_else(|| joins(*b, *a)));
     }
+    // Several views are looked at together, in one undo step (#36966).
+    if chosen.len() > 1 && drawing.is_some_and(|drawing| chosen.iter().all(|id| drawing.view(*id).is_some())) {
+        v.push(repair_row(app, &chosen));
+    }
     // Selected centre marks turn to lie along a straight edge picked next, or go back on the
     // sheet's axes (#32487).
     if let Some(drawing) = drawing
@@ -1455,6 +1459,12 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
     v.push(cmd(app, "edit.undo", "Undo").on(!app.session.undo.is_empty()));
     v.push(cmd(app, "edit.redo", "Redo").on(!app.session.redo.is_empty()));
     v
+}
+
+/// Repair Annotations for `views`, which opens its window.
+fn repair_row(app: &SolveApp, views: &[u64]) -> Item {
+    let views: Vec<String> = views.iter().copied().map(solidcraft_engine::doc::ids::encode).collect();
+    act("ui.drawingRepair", tr!(app, "cmd.drawing.annotations.repair"), "edit").with(json!({"views": views}))
 }
 
 /// Join to Set: dimension `one` becomes a number of `set`.

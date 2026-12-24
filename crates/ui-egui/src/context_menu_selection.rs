@@ -120,9 +120,8 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
             }
         }
         "ui.drawingRepair" => {
-            if let Some(view) = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
-                crate::drawing_workspace::repair_view(app, view);
-            }
+            let views = strs(p, "views").iter().filter_map(|view| solidcraft_engine::doc::ids::decode(view)).collect();
+            crate::drawing_workspace::repair_views(app, views);
         }
         "ui.drawingHideBody" => {
             if let Some(view) = p.get("view").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode)

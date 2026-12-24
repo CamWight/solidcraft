@@ -1346,9 +1346,9 @@ fn open_sheet_menu(app: &mut SolveApp, drawing: u64, row: MenuRow, anchor: ui_ki
     app.drawing_workspace.sheet_menu = Some(SheetMenu { owner: (app.session.uid, drawing), row, anchor, first: true });
 }
 
-/// Opens Repair Annotations for `view` alone.
-pub(crate) fn repair_view(app: &mut SolveApp, view: u64) {
-    app.drawing_workspace.repair = repair::Repair::open(app, vec![view]);
+/// Opens Repair Annotations for `views` alone.
+pub(crate) fn repair_views(app: &mut SolveApp, views: Vec<u64>) {
+    app.drawing_workspace.repair = repair::Repair::open(app, views);
 }
 
 /// Opens the styles of end `end` (0 the first, 1 the second) of `dimension`'s lines as a menu at `at`.
@@ -1438,7 +1438,8 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
                 up,
                 down,
                 Item::sep(),
-                Item::action(repair::REPAIR, tr!(app, "cmd.drawing.annotations.repair"), "edit"),
+                Item::action(repair::REPAIR, tr!(app, "cmd.drawing.annotations.repair"), "edit")
+                    .off_because((!drawing.views.iter().any(|view| view.sheet == sheet_id)).then(|| tr!(app, "ui.drawing_repair.none").into())),
                 Item::action("delete", tr!(app, "cmd.drawing_sheet_delete"), "delete")
                     .off_because((drawing.sheets.len() <= 1).then(|| tr!(app, "ui.drawing_sheets.last_sheet").into())),
             ]
@@ -5431,6 +5432,36 @@ mod tests {
         sheet_menu_entry(&mut h, b, "Move down");
         assert_eq!(sheet_ids(&h), [a, b, c]);
         assert_eq!(h.app.session.undo.len(), steps + 2);
+    }
+
+    /// The sheet menu's Repair Annotations opens its sheet and looks at every view on it; on a sheet with no view
+    /// there is nothing to look at and it is off.
+    #[test]
+    fn sheet_menu_repairs_the_annotations_of_every_view_on_it() {
+        let (mut h, [a, b, _]) = three_sheets();
+        for y in [80, 200] {
+            let view = serde_json::json!({"sheet": "Sheet 1", "view": "front", "scale": "1:1", "position_mm": [150, y]});
+            let view = h.app.run("drawing.view.base", view).unwrap()["view"].clone();
+            h.app.run("drawing.dimension.add", serde_json::json!({"view": view, "kind": {"length": {"edge": [20, 0, 3]}}})).unwrap();
+        }
+        h.frames(8);
+        enter(&mut h.app, false).unwrap();
+        let block = h.app.session.doc.features[0].id.to_string();
+        h.app.run("timeline.delete", serde_json::json!({"feature": block})).unwrap();
+        h.app.run("solid.box", serde_json::json!({"length": 40, "width": 20, "height": 3, "body_name": "Again"})).unwrap();
+        enter(&mut h.app, true).unwrap();
+        h.frames(8);
+        sheet_menu_entry(&mut h, b, "Repair Annotations");
+        assert!(h.app.drawing_workspace.repair.is_none(), "nothing stands on it");
+
+        let steps = h.app.session.undo.len();
+        sheet_menu_entry(&mut h, a, "Repair Annotations");
+        assert_eq!(active_sheet(&h.app), Some(a));
+        assert!(h.widget("Can be put back: 2 of 2").is_some(), "one on each view");
+        h.step(&serde_json::json!({"click": {"handle": "dialog:ok"}})).unwrap();
+        h.frames(3);
+        assert_eq!(h.app.session.undo.len(), steps + 1, "both in one undo step");
+        assert!(h.app.drawing_workspace.repair.is_none(), "none is left, so the window closes");
     }
 
     /// The File menu offers Drawing Settings… only in Drawing with a drawing open.
