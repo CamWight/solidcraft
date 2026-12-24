@@ -325,6 +325,7 @@ mod blend_dialog_tests;
 mod boundary_dialog_tests;
 pub(crate) mod display_lod;
 mod drawing_balloon_tool_panel;
+mod drawing_callout_tool_panel;
 mod drawing_center_line_tool_panel;
 mod drawing_check_job;
 mod drawing_detail_tool_panel;

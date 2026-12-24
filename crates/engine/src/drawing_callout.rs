@@ -62,6 +62,11 @@ impl Draft {
         Ok(Draft { drawing, note, resolved, text, view, on })
     }
 
+    /// What it says.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// It alone on its sheet, its text at `at` on paper in millimetres from its view's centre, drawn exactly as
     /// the sheet will draw it once placed there. `s` is the session it was read from.
     pub fn scene(&mut self, s: &Session, at: [f64; 2]) -> std::result::Result<Scene, String> {

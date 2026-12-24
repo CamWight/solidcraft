@@ -14,6 +14,7 @@ use solidcraft_theme::Tokens;
 pub(crate) mod balloon;
 pub(crate) mod breaks;
 pub(crate) mod browser;
+pub(crate) mod callout;
 pub(crate) mod centre_line;
 pub(crate) mod centre_mark;
 pub(crate) mod detail;
@@ -82,6 +83,11 @@ pub struct State {
     prefer_hidden_dimension: bool,
     balloon: Option<balloon::Draft>,
     balloon_edit: Option<balloon::Edit>,
+    /// The Hole Callout and Chamfer Note tools' options and picks, a placed callout's card, and what the
+    /// line last under the pointer is to one (#36468).
+    callout: Option<callout::Draft>,
+    callout_edit: Option<callout::Edit>,
+    callout_hover: Option<callout::Hover>,
     /// The picture Insert Image places next (#19031).
     image: Option<insert_image::Draft>,
     /// The Center Line tool's overshoot and the holes it has picked (#19942).
@@ -184,6 +190,9 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.auto_mark = None;
         app.drawing_workspace.balloon = None;
         app.drawing_workspace.balloon_edit = None;
+        app.drawing_workspace.callout = None;
+        app.drawing_workspace.callout_edit = None;
+        app.drawing_workspace.callout_hover = None;
         app.drawing_workspace.image = None;
         app.drawing_workspace.parts_list = None;
         app.drawing_workspace.shown_for = None;
@@ -471,10 +480,15 @@ pub(crate) fn placing_balloon(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::Balloon(None))
 }
 
-/// Drops the picks of the tool in hand, Dimension's, Balloon's or Center Line's, and keeps the tool:
-/// the first Esc, as in a sketch. Whether there were any.
+/// Whether the Hole Callout or Chamfer Note tool, or a placed callout's selector, takes the sheet's clicks.
+pub(crate) fn placing_callout(app: &SolveApp) -> bool {
+    callout::takes_clicks(app)
+}
+
+/// Drops the picks of the tool in hand, Dimension's, Balloon's, a callout's or Center Line's, and keeps the
+/// tool: the first Esc, as in a sketch. Whether there were any.
 pub(crate) fn clear_picks(app: &mut SolveApp) -> bool {
-    dimension::clear_picks(app) || balloon::clear_picks(app) || centre_line::clear_picks(app)
+    dimension::clear_picks(app) || balloon::clear_picks(app) || callout::clear_picks(app) || centre_line::clear_picks(app)
 }
 
 /// Whether a command works on a drawing's sheet: the drawing's own commands, and the design
@@ -614,6 +628,9 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.auto_mark = None;
     app.drawing_workspace.balloon = None;
     app.drawing_workspace.balloon_edit = None;
+    app.drawing_workspace.callout = None;
+    app.drawing_workspace.callout_edit = None;
+    app.drawing_workspace.callout_hover = None;
     app.drawing_workspace.image = None;
     app.drawing_workspace.parts_list = None;
     app.drawing_workspace.shown_for = None;
@@ -662,9 +679,9 @@ pub(crate) fn hide_picked_auto_mark(app: &mut SolveApp) -> bool {
 /// Finish, from a placing tool's card or a right-click on the sheet (D08): the tool in hand keeps
 /// what it made and is put away. Center Line with a line or circle started keeps it and stays in
 /// hand for the next one ([`centre_line::finish_set`]). Only Cancel (Escape, the card's close
-/// button) drops picks. Whether a panel closed.
+/// button) drops picks. A placed callout's selector is turned off, and its card stays. Whether a panel closed.
 pub(crate) fn finish_tool(app: &mut SolveApp) -> bool {
-    if placing_centre_line(app) && centre_line::finish_set(app) {
+    if (placing_centre_line(app) && centre_line::finish_set(app)) || callout::stop_picking(app) {
         return false;
     }
     close_panel(app)
@@ -817,6 +834,8 @@ pub fn start_from(app: &mut SolveApp, id: &str, opener: Option<Rect>) -> bool {
         "drawing.datum" => "drawing.gdt.datum.add",
         "drawing.parts_list" => "drawing.table.add",
         "drawing.balloon" => "drawing.balloon.add",
+        "drawing.hole_callout.planned" => "drawing.hole_callout.add",
+        "drawing.note.chamfer" => "drawing.chamfer_note.add",
         "drawing.centre_mark" => "drawing.center_mark.add",
         "drawing.centre_line" => "drawing.center_line.add",
         "drawing.image" => "drawing.image.add",
@@ -945,8 +964,8 @@ pub(crate) fn edit(app: &mut SolveApp, object: u64, at: egui::Pos2) {
 
 /// A double-click on a dimension or a one-line note edits its text where it is, in the box a
 /// sketch dimension's value is typed in (true: the box opened at `at`). Anything else (a view, a
-/// table, a chain dimension, a note with fields or several lines) has no single text: its options
-/// open instead ([`edit_object`]).
+/// table, a chain dimension, a note with fields or several lines, a callout, whose text is the
+/// model's) has no single text: its options open instead ([`edit_object`]).
 pub(crate) fn edit_in_place(app: &mut SolveApp, object: u64, at: egui::Pos2) -> bool {
     use crate::dim_view::SheetText;
     use solidcraft_engine::geom::cell::Part;
@@ -964,7 +983,7 @@ pub(crate) fn edit_in_place(app: &mut SolveApp, object: u64, at: egui::Pos2) -> 
             return false;
         }
         (SheetText::Dimension(object), "ui.drawing_panel.dimension", text.to_owned())
-    } else if let Some(note) = drawing.notes.by_id(object) {
+    } else if let Some(note) = drawing.notes.by_id(object).filter(|note| note.callout.is_none()) {
         let text = note.content.0.iter().map(|part| if let Part::Text(text) = part { Some(text.as_str()) } else { None }).collect::<Option<String>>();
         let Some(text) = text.filter(|text| !text.contains('\n')) else { return false };
         (SheetText::Note(object), "ui.drawing_panel.note", text)
@@ -1058,7 +1077,11 @@ pub(super) fn edit_object(app: &mut SolveApp, kind: &str, object: u64) {
         kinds::Editor::View if detail::is_detail(app, object) => Tool::Detail(Some(object)),
         kinds::Editor::View => Tool::Edit(Some(object)),
         kinds::Editor::Dimension => Tool::Dimension(Some(object)),
-        kinds::Editor::Note => Tool::Note(Some(object)),
+        // A callout of a hole or a chamfer is a note with a card of its own (#36468).
+        kinds::Editor::Note => match callout::kind_of(app, object) {
+            Some(kind) => Tool::Callout(kind, Some(object)),
+            None => Tool::Note(Some(object)),
+        },
         kinds::Editor::Balloon => Tool::Balloon(Some(object)),
         kinds::Editor::RevisionTag => Tool::RevisionTag(Some(object)),
         kinds::Editor::PartsList => Tool::PartsList(Some(object)),
@@ -1680,6 +1703,8 @@ pub(crate) fn tool_card(app: &mut SolveApp, ctx: &egui::Context) {
         Some(Tool::Image) => insert_image::card(app, ctx),
         Some(Tool::Balloon(None)) => balloon::card(app, ctx),
         Some(Tool::Balloon(Some(placed))) => balloon::editor(app, ctx, placed),
+        Some(Tool::Callout(kind, None)) => callout::card(app, ctx, kind),
+        Some(Tool::Callout(kind, Some(placed))) => callout::editor(app, ctx, kind, placed),
         Some(Tool::RevisionTag(selected)) => revision_tag::card(app, ctx, selected),
         Some(Tool::PlacedSymbol(placed)) => placed_symbol::card(app, ctx, placed),
         Some(Tool::PartsList(selected)) => parts_list::card(app, ctx, selected),
@@ -3375,6 +3400,8 @@ mod tests {
             ("DRAWING ANNOTATE", "drawing.centre_mark", Tool::CentreMark),
             ("DRAWING ANNOTATE", "drawing.centre_line", Tool::CentreLine),
             ("DRAWING ANNOTATE", "drawing.note", Tool::Note(None)),
+            ("DRAWING ANNOTATE", "drawing.hole_callout.planned", Tool::Callout(solidcraft_engine::doc::drawing::callout::CalloutKind::Hole, None)),
+            ("DRAWING ANNOTATE", "drawing.note.chamfer", Tool::Callout(solidcraft_engine::doc::drawing::callout::CalloutKind::Chamfer, None)),
             ("DRAWING ANNOTATE", "drawing.gdt", Tool::Gdt(None)),
             ("DRAWING ANNOTATE", "drawing.datum", Tool::Datum(None)),
             ("DRAWING PARTS", "drawing.parts_list", Tool::PartsList(None)),

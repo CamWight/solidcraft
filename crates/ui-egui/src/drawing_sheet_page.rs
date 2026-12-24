@@ -30,6 +30,7 @@
 
 use cad_geom::det::DetMath;
 
+mod callout_grips;
 mod centre_ends;
 mod cut_line;
 mod detail_region;
@@ -805,7 +806,18 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     // As in the model, a primary drag the navigation does not take is a box selection.
     let mut box_free = true;
     if !owns_tools
-        || !view_tools::owns_drag(app, &response, before_navigation, &drawing, &view.objects, &view.cuts, &view.stale, &view.balloons, &view.centres)
+        || !view_tools::owns_drag(
+            app,
+            &response,
+            before_navigation,
+            &drawing,
+            &view.objects,
+            &view.cuts,
+            &view.stale,
+            &view.balloons,
+            &view.centres,
+            &view.notes,
+        )
     {
         with_sheet_camera(app, |app| {
             let input = crate::navigation::handle(app, ui, canvas, &response, crate::navigation::NavCanvas::DrawingSheet);
@@ -939,6 +951,12 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         let clicked = response.clicked() && !response.double_clicked();
         crate::drawing_workspace::balloon::on_sheet(app, &painter, at, sheet, point, band, clicked);
     }
+    let placing_callout = owns_tools && crate::drawing_workspace::placing_callout(app);
+    if placing_callout && let Some(point) = hover {
+        // As the Dimension tool's: the second click of a double-click is not one of the tool's.
+        let clicked = response.clicked() && !response.double_clicked();
+        crate::drawing_workspace::callout::on_sheet(app, &painter, at, sheet, point, band, clicked);
+    }
     let placing_image = owns_tools && crate::drawing_workspace::placing_image(app);
     if placing_image && let Some(point) = on_paper {
         let image_painter = painter.with_clip_rect(sheet_rect.intersect(painter.clip_rect()));
@@ -978,6 +996,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         || placing_table
         || placing_dimension
         || placing_balloon
+        || placing_callout
         || placing_image
         || placing_centre_mark
         || placing_centre_line
@@ -995,6 +1014,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         stale: &view.stale,
         balloons: &view.balloons,
         centres: &view.centres,
+        notes: &view.notes,
         free: free_area(app, canvas),
     }
     .show(app, ui, placing);
@@ -1028,7 +1048,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     }
     // A double-click on an arrow of a section's cutting line flips the section (#32740); elsewhere on
     // the line it opens the section's options, as a double-click on the section does.
-    let sheet_grips = grips::Sheet { drawing: &drawing, objects: &view.objects, cuts: &view.cuts, centres: &view.centres, stale: &view.stale };
+    let sheet_grips =
+        grips::Sheet { drawing: &drawing, objects: &view.objects, cuts: &view.cuts, centres: &view.centres, notes: &view.notes, stale: &view.stale };
     let flipped = owns_tools
         && response.double_clicked()
         && !placing

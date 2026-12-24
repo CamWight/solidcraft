@@ -115,6 +115,8 @@ pub(crate) enum Grips {
     PlacedSymbol,
     /// A centre mark's or centre line's ends, each along its own line (#32422).
     CentreEnds,
+    /// The arrow tips of a callout of a hole or a chamfer (#36468).
+    CalloutTips,
 }
 
 /// The grips record `object` of `drawing` shows when it is selected alone: none for a kind with none
@@ -129,9 +131,9 @@ pub(crate) fn grips(drawing: &Drawing, object: u64) -> Option<Grips> {
         },
         RecordKind::PlacedSymbol => Some(Grips::PlacedSymbol),
         RecordKind::CentreMark | RecordKind::CentreLine => Some(Grips::CentreEnds),
+        RecordKind::Note => drawing.notes.by_id(object)?.callout.as_ref().map(|_| Grips::CalloutTips),
         RecordKind::Balloon
         | RecordKind::Dimension
-        | RecordKind::Note
         | RecordKind::CentreCircle
         | RecordKind::SheetImage
         | RecordKind::RevisionTag

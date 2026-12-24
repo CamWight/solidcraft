@@ -9,7 +9,7 @@ use solidcraft_engine::{
     geom::cell::{HAlign, MAX_TEXT_BYTES, Part},
 };
 use solidcraft_theme::Tokens;
-use std::sync::Arc;
+use std::{ops::RangeInclusive, sync::Arc};
 
 use super::close_panel;
 use crate::{
@@ -20,7 +20,7 @@ use crate::{
 /// The choices of the alignment control, in the order it lists them: where the note's text stands
 /// from its place.
 /// with the word the commands take for each.
-const ALIGNS: [(HAlign, &str, &str, &str); 3] = [
+pub(super) const ALIGNS: [(HAlign, &str, &str, &str); 3] = [
     (HAlign::Left, "left", "ui.drawing_note.align_left", "drawing:note:align:left"),
     (HAlign::Centre, "centre", "ui.drawing_note.align_centre", "drawing:note:align:centre"),
     (HAlign::Right, "right", "ui.drawing_note.align_right", "drawing:note:align:right"),
@@ -56,12 +56,17 @@ pub(super) struct Draft {
 /// else a number of millimetres, with or without its unit, in [`WRAP_MM`]; Err for anything else,
 /// the unit alone (`mm`) or twice (`10mmmm`) among it: only an empty field takes the width away.
 fn wrap_mm(typed: &str) -> Result<Option<f64>, ()> {
+    typed_mm(typed, &WRAP_MM)
+}
+
+/// A size typed on a card, by [`wrap_mm`]'s rule: none when it is empty, else millimetres in `range`.
+pub(super) fn typed_mm(typed: &str, range: &RangeInclusive<f64>) -> Result<Option<f64>, ()> {
     let typed = typed.trim();
     if typed.is_empty() {
         return Ok(None);
     }
     let number = typed.strip_suffix("mm").unwrap_or(typed).trim();
-    number.parse::<f64>().ok().filter(|width| WRAP_MM.contains(width)).map(Some).ok_or(())
+    number.parse::<f64>().ok().filter(|size| range.contains(size)).map(Some).ok_or(())
 }
 
 /// How finely a preview's letters are flattened, on paper.

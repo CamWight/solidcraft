@@ -206,4 +206,31 @@ mod tests {
             (100.0, None, 0.0)
         );
     }
+
+    /// Fuzz: whatever the line, its drawing and the point, the place is none or on the line.
+    #[test]
+    fn a_place_seen_on_any_line_is_on_it() {
+        let odd = [0.0, -0.0, 1.0, 1e-300, -1e300, f64::NAN, f64::INFINITY];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let pick = usize::try_from(state % 40).unwrap_or(0);
+            let plain = f64::from(u32::try_from(state >> 32).unwrap_or(0) % 2000) / 10.0 - 100.0;
+            odd.get(pick).copied().unwrap_or(plain)
+        };
+        for round in 0..4000 {
+            let line: Vec<Vec3> = (0..round % 6)
+                .map(|_| Vec3::new(next(), next(), next()))
+                .collect();
+            let seen: Vec<Vec2> = line.iter().map(|_| Vec2::new(next(), next())).collect();
+            let at = Vec2::new(next(), next());
+            let place = polyline_fraction_seen_at(&line, &seen, at);
+            assert!(
+                place.is_none_or(|f| (0.0..=1.0).contains(&f)),
+                "{line:?} {seen:?} {at:?}: {place:?}"
+            );
+        }
+    }
 }

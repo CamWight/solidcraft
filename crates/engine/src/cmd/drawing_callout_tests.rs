@@ -77,6 +77,11 @@ fn a_callout_reads_the_hole_picked_and_its_leader_stops_on_the_rim() {
     let arrow = &reply["layout"]["arrows"][0];
     let centre = [0, 1].map(|i| number(&arrow["tip"][i]) + 3.0 * number(&arrow["points"][i]));
     assert!((centre[0] - 170.0).abs() < 1e-6 && (centre[1] - 150.0).abs() < 1e-6, "on the rim, towards the centre: {arrow}");
+    // The sheet has the tip there too, for its grip.
+    let d = s.drawing("test").unwrap().clone();
+    let sheet = crate::drawing_scene::build(&s, &d, d.sheets[0].id).unwrap();
+    let [[tip, _]] = sheet.notes[0].leaders_mm[..] else { panic!("one leader: {:?}", sheet.notes) };
+    assert!((tip.x - number(&arrow["tip"][0])).abs() < 1e-9 && (tip.y - number(&arrow["tip"][1])).abs() < 1e-9, "{tip:?}");
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "one undo step");
 }
