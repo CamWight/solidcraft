@@ -10,7 +10,7 @@ use solidcraft_theme::Tokens;
 use solidcraft_ui_text::tr_by_id;
 
 use super::note_format::{SIZE_RANGE_MM, SIZES_MM, SPACING_RANGE, SPACINGS, Styled, Toggle};
-use crate::ui_kit::{self, BackingTooltipExt as _};
+use crate::ui_kit;
 
 /// What a tool draws on its button.
 #[derive(Clone, Copy)]

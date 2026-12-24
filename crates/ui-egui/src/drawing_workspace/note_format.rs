@@ -397,7 +397,7 @@ fn layout(text: &str, shown: &str, spans: &[rich_editor::Span], size: f32, wrap:
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap;
     if text != shown {
-        job.append(text, 0.0, format(&RunStyle::default(), false, size));
+        job.append(text, 0.0, format(&RunStyle::default(), None, size));
         return job;
     }
     let bytes: Vec<usize> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
