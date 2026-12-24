@@ -181,6 +181,8 @@ pub(crate) struct Draft {
     whole: Vec<(&'static str, String)>,
     /// What the sheet documents.
     shows: Option<source::Shows>,
+    /// The drawing has a revision table, whose window changes a revision's row; without one, a new revision is added.
+    revision_table: bool,
     /// The line about the picked cell's linked value, once it was asked for.
     saying: Option<source::Place>,
     /// The text box takes the selection `styled` has.
@@ -471,6 +473,7 @@ impl Draft {
             info,
             whole: Vec::new(),
             shows: source::Shows::read(&app.session.doc, &drawing, sheet),
+            revision_table: drawing.tables.iter().any(|table| super::table_window::is_revision_table(app, table.id)),
             saying: None,
             select: false,
             going: None,
@@ -1150,16 +1153,23 @@ fn heading(ui: &mut egui::Ui, draft: &mut Draft) -> bool {
     let language = draft.layout.language().to_owned();
     let elsewhere = draft.shows.as_ref().is_some_and(|shows| shows.file.is_some());
     let component = draft.shows.as_ref().is_some_and(|shows| shows.component != 0);
+    let no_table = !draft.revision_table;
     let Some(cell) = draft.cells.get_mut(draft.picked) else { return false };
     let id = text_id(ui, cell);
     let mut go = false;
     let row = |ui: &mut egui::Ui| {
         let linked = source::first_link(&cell.content());
-        let window = linked.as_ref().filter(|_| !elsewhere).and_then(|(place, _)| place.window(component));
+        let place = linked.as_ref().map(|(place, _)| *place);
+        // No table to open: its button adds a revision, and is called what the ribbon's is.
+        let adds = place == Some(source::Place::Revisions) && no_table;
+        let window = place.filter(|_| !elsewhere && !adds).and_then(|place| place.window(component));
         if linked.is_some() {
             // A double-click does it too; the button says that it can be done, and Tab reaches it.
-            let says =
-                window.map_or_else(|| tr!("ui.drawing_title_source.edit").to_owned(), |window| tr!("ui.drawing_title_source.open", window = window));
+            let says = match window {
+                Some(window) => tr!("ui.drawing_title_source.open", window = window),
+                None if adds => tr!("cmd.drawing_revision").to_owned(),
+                None => tr!("ui.drawing_title_source.edit").to_owned(),
+            };
             let edit = ui_kit::button(ui, says, ui_kit::Button::Normal);
             crate::scenario::publish_target("drawing:title_block:edit_source", edit.rect);
             go = edit.clicked();

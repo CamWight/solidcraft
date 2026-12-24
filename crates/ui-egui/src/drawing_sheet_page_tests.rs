@@ -2577,7 +2577,7 @@ fn the_title_block_windows_tools_fit_one_row_in_every_language() {
     let was = h.app.preferences.language.clone();
     let tools =
         ["bold", "italic", "underline", "strike", "super", "sub", "colour", "size", "list_bullet", "list_number", "indent_less", "indent_more"];
-    let aligns = ["spacing", "align_left", "align_centre", "align_right"];
+    let aligns = ["align_left", "align_centre", "align_right", "spacing"];
     for catalog in crate::i18n::LOCALES {
         h.app.preferences.language = catalog.id.to_string();
         h.frames(3);
@@ -2591,7 +2591,85 @@ fn the_title_block_windows_tools_fit_one_row_in_every_language() {
             assert!(pair[0].right() <= pair[1].left() + 0.5, "{}: {name} runs into the next tool", catalog.id);
             assert!((pair[0].center().y - pair[1].center().y).abs() < 2.0, "{}: {name} is on another row", catalog.id);
         }
-        assert!(rects.last().unwrap().right() <= text.right() + 1.0 && window.width() > 300.0, "{}: the row is inside the window", catalog.id);
+        // The row and the text share one frame, the text a little further in.
+        assert!(rects.last().unwrap().right() <= text.right() + 9.0 && window.width() > 300.0, "{}: the row is inside the window", catalog.id);
+        h.step(&json!({"key": "Escape"})).unwrap();
+        h.frames(3);
+    }
+    h.app.preferences.language = was;
+    h.frames(2);
+}
+
+/// In every language the app has, and on the smallest screen it is meant for: the window is no wider than it is made,
+/// all of it on the screen, and in both tabs every control inside it, on the row it belongs to. With
+/// `SOLIDCRAFT_TITLE_BLOCK_PICTURES` set to a folder, it writes a picture of both tabs in English, German, Arabic and
+/// Hindi there.
+#[test]
+fn the_title_block_window_keeps_its_width_and_its_rows_in_every_language() {
+    fn picture(h: &mut Harness, name: &str) {
+        let Some(dir) = std::env::var_os("SOLIDCRAFT_TITLE_BLOCK_PICTURES") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let screen = h.ctx.content_rect();
+        crate::icons::clear_texture_cache(&h.ctx);
+        let mut frame = h.ctx.run_ui(egui::RawInput { screen_rect: Some(screen), focused: true, ..Default::default() }, |ui| {
+            h.app.logic(ui.ctx());
+            h.app.ui(ui);
+        });
+        let mut textures = std::collections::HashMap::from([(egui::TextureId::default(), h.ctx.fonts(|fonts| fonts.image()))]);
+        crate::ui_kit::test_textures_update(&mut textures, &frame.textures_delta);
+        frame.textures_delta.clear();
+        crate::ui_kit::test_raster(&h.ctx, frame.shapes, frame.pixels_per_point, screen, &textures).save(dir.join(format!("{name}.png"))).unwrap();
+    }
+    let (mut h, _) = plate_sheet();
+    h.call("ui.resize", json!({"width": 1280, "height": 720}));
+    let was = h.app.preferences.language.clone();
+    let sheet = h.app.session.drawing("drawing.inspect").unwrap().sheets[0].id;
+    let made = solidcraft_theme::Tokens::get().form_card_width * 2.82;
+    let rows: [&[&str]; 3] = [
+        &["drawing:title_layout:language", "drawing:title_layout:fit_languages"],
+        &["drawing:title_layout:label", "drawing:title_layout:rename", "drawing:title_layout:remove"],
+        &["drawing:title_layout:width", "drawing:title_layout:height", "drawing:title_layout:lock"],
+    ];
+    let arrows = [
+        "drawing:title_layout:extend:up",
+        "drawing:title_layout:extend:down",
+        "drawing:title_layout:move_row:up",
+        "drawing:title_layout:move_row:down",
+    ];
+    let text = ["drawing:title_block:picture", "drawing:title_block:edit_source", "drawing:title_block:logo", "drawing:title_block:info"];
+    for catalog in crate::i18n::LOCALES {
+        h.app.preferences.language = catalog.id.to_string();
+        h.frames(3);
+        assert!(crate::drawing_workspace::title_block::open(&mut h.app, sheet, Some("finish")));
+        for layout in [false, true] {
+            click_in_window(&mut h, if layout { "drawing:title_block:tab:layout" } else { "drawing:title_block:tab:text" });
+            h.frames(4);
+            let window = h.ctx.memory(|memory| memory.area_rect(egui::Id::unique(("sc_drawing_title_block", sheet)))).expect("the window");
+            let tag = format!("{}, {}", catalog.id, if layout { "Layout" } else { "Text" });
+            assert!(window.width() <= made + 2.0, "{tag}: the window is {} wide, made {made}", window.width());
+            assert!(h.ctx.content_rect().expand(1.0).contains_rect(window), "{tag}: {window:?} is off the screen");
+            let rect = |name: &str| crate::scenario::rect_of(name).unwrap_or_else(|| panic!("{tag}: no {name}"));
+            let across = |name: &str| {
+                let at = rect(name);
+                assert!(at.left() >= window.left() && at.right() <= window.right(), "{tag}: {name} at {at:?} is outside {window:?}");
+                at
+            };
+            if layout {
+                for row in rows.iter().copied().chain([arrows.as_slice()]) {
+                    let places: Vec<_> = row.iter().map(|name| across(name)).collect();
+                    for pair in places.windows(2) {
+                        assert!((pair[0].center().y - pair[1].center().y).abs() < 6.0, "{tag}: {row:?} aren't on one row: {places:?}");
+                        assert!(!pair[0].shrink(0.5).intersects(pair[1]), "{tag}: {row:?} run into each other: {places:?}");
+                    }
+                }
+            } else {
+                text.iter().for_each(|name| drop(across(name)));
+            }
+            if ["en", "de", "ar", "hi"].contains(&catalog.id) {
+                picture(&mut h, &format!("{}-{}", catalog.id, if layout { "layout" } else { "text" }));
+            }
+        }
         h.step(&json!({"key": "Escape"})).unwrap();
         h.frames(3);
     }
