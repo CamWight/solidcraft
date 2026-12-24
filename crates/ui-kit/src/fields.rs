@@ -8,7 +8,7 @@ use crate::BackingTooltipExt as _;
 use crate::{Container, Surface};
 use egui::{Response, RichText, Ui, vec2};
 use solidcraft_theme::Tokens;
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 /// One alignment policy for every kit text input. Align the galley itself rather than
 /// approximating font metrics with integer margins (Plex Mono and Sans differ).
@@ -2944,6 +2944,39 @@ pub fn text_area(ui: &mut Ui, label: &str, id: egui::Id, value: &mut String, row
         info
     });
     response
+}
+
+/// A multiline editor whose text shows its own styles, laid out by `layouter`: a drawing note's bold and
+/// coloured words. Controls beside it act on what is selected in it, so the selection outlives a click on
+/// them: `kept` is the selection the caller has, in characters, and the box takes it back while another
+/// control has the keyboard. egui 0.38 leaves such a box only its caret. Returned: the selection now, or none
+/// while the box doesn't have the keyboard, when the caller's own stands.
+pub fn styled_text_area(
+    ui: &mut Ui,
+    id: egui::Id,
+    value: &mut String,
+    rows: usize,
+    kept: &Range<usize>,
+    layouter: &mut dyn FnMut(&Ui, &dyn egui::TextBuffer, f32) -> Arc<egui::Galley>,
+) -> (Response, Option<Range<usize>>) {
+    let output = egui::TextEdit::multiline(value).id(id).desired_rows(rows.clamp(1, 16)).desired_width(f32::INFINITY).layouter(layouter).show(ui);
+    let mut response = output.response.response;
+    let held = output.cursor_range.is_some() || response.has_focus() || response.changed();
+    // An empty one is left alone: a box never clicked has no caret, and its first focus puts it at the end.
+    if !held && !kept.is_empty() {
+        let at = egui::text::CCursor::new;
+        let mut state = output.state;
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(kept.start), at(kept.end))));
+        state.store(ui.ctx(), id);
+    }
+    super::text_menu::menu(ui, &mut response, value, super::text_menu::Field::LINES);
+    // As the menu leaves it: a right click in the selection keeps it, and Cut, Paste and Select All set it.
+    let state = (held || response.has_focus() || response.changed()).then(|| egui::TextEdit::load_state(ui.ctx(), id)).flatten();
+    let selection = state.and_then(|state| state.cursor.char_range()).map(|range| {
+        let [from, to] = range.sorted_cursors();
+        from.index.0..to.index.0
+    });
+    (response, selection)
 }
 
 /// A template text for [`token_text_area`]. `{name}` is a token for each name the caller gives

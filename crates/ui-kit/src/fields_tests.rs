@@ -2452,6 +2452,48 @@ fn a_focused_value_field_is_known_and_a_text_cell_is_not() {
     assert_eq!(focused(text_id), None);
 }
 
+/// A selection in styled text is there after a click on a control beside it, so a second style goes on the
+/// same words; while the box doesn't have the keyboard it reports none.
+#[test]
+fn a_styled_text_area_keeps_its_selection_over_a_click_elsewhere() {
+    let (ctx, id) = (crate::test_support::context(), egui::Id::unique("styled_text"));
+    let (text, rect) = (RefCell::new("Bracket".to_owned()), Cell::new(egui::Rect::NOTHING));
+    let (kept, told) = (RefCell::new(0..0), RefCell::new(None));
+    let frame = |events: Vec<egui::Event>| {
+        menu_frame(&ctx, events, |ui| {
+            let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                ui.fonts_mut(|fonts| fonts.layout(text.as_str().to_owned(), egui::FontId::proportional(12.0), egui::Color32::BLACK, wrap))
+            };
+            let selection = kept.borrow().clone();
+            let (response, now) = styled_text_area(ui, id, &mut text.borrow_mut(), 3, &selection, &mut layouter);
+            rect.set(response.rect);
+            if let Some(now) = &now {
+                *kept.borrow_mut() = now.clone();
+            }
+            *told.borrow_mut() = now;
+        });
+    };
+    let click = |at: egui::Pos2| {
+        frame(pointer(at, true));
+        frame(pointer(at, false));
+    };
+    frame(vec![]);
+    assert_eq!(*told.borrow(), None, "never clicked");
+    click(rect.get().center());
+    select(&ctx, id, 2, 5);
+    frame(vec![]);
+    assert_eq!(*told.borrow(), Some(2..5));
+    for _ in 0..2 {
+        click(egui::pos2(300.0, 390.0));
+        frame(vec![]);
+        assert!(!ctx.memory(|memory| memory.has_focus(id)), "the click took the keyboard");
+        assert_eq!((told.borrow().clone(), selection(&ctx, id)), (None, Some((2, 5))));
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        frame(vec![]);
+        assert_eq!(*told.borrow(), Some(2..5), "the same words when the keyboard comes back");
+    }
+}
+
 // The template field of the Edit Dimension window (#32090): no edit leaves half a token.
 
 /// The names a dimension's text template reads. The kit takes them as data; doc owns the grammar.
