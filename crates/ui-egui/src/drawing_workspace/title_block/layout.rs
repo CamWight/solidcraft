@@ -819,7 +819,7 @@ impl Draft {
         ui_kit::status_line(ui, &says, if refused { ui_kit::StatusTone::Warning } else { ui_kit::StatusTone::Dim });
         self.layout.sizes(ui);
         self.layout.rows(ui);
-        self.layout.to_add(ui);
+        self.layout.cells_to_add(ui);
         self.lost_here(ui);
         self.languages(ui, long);
         self.use_on(ui, drawing);
@@ -1314,7 +1314,7 @@ impl Layout {
     }
 
     /// The cells the block hasn't got: a click on + puts one in, and one can be dragged onto the picture.
-    fn to_add(&mut self, ui: &mut egui::Ui) {
+    fn cells_to_add(&mut self, ui: &mut egui::Ui) {
         let list = self.list();
         // What the interface calls it comes in display order; ordering it once more gives the words as they are read.
         let new_cell = solidcraft_ui_text::bidi::visual(tr!("ui.drawing_title_layout.new_cell")).into_owned();

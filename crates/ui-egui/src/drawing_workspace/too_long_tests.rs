@@ -124,7 +124,7 @@ fn the_window_says_what_is_too_long_under_its_picture() {
     assert!(title_block::open(&mut h.app, sheet, Some("material")));
     h.frames(6);
     let says = crate::tr!("ui.drawing_title_block.too_long_cells", cells = "Finish");
-    let at = |name: &str| -> Rect { rect_of(name).unwrap_or_else(|| panic!("no {name}")).into() };
+    let at = |name: &str| -> Rect { rect_of(name).unwrap_or_else(|| panic!("no {name}")) };
     let line = at(&format!("dialog:status:{says}"));
     let (picture, tools) = (at("drawing:title_block:picture"), at("drawing:title_block:format:bold"));
     assert!(line.top() >= picture.bottom() && line.bottom() <= tools.top(), "{line:?} between {picture:?} and {tools:?}");

@@ -42,7 +42,7 @@ fn rect(block: &TitleBlock, name: &str) -> [f64; 4] {
 }
 
 fn on_screen(name: &str) -> Rect {
-    rect_of(&format!("drawing:title_layout:cell:{name}")).unwrap_or_else(|| panic!("{name} isn't on the picture")).into()
+    rect_of(&format!("drawing:title_layout:cell:{name}")).unwrap_or_else(|| panic!("{name} isn't on the picture"))
 }
 
 fn drag(h: &mut Harness, from: Pos2, to: Pos2) {
@@ -96,7 +96,7 @@ fn a_cell_swaps_is_dragged_off_and_comes_back_with_its_text() {
     assert_eq!((rect(&now(&h), "finish"), rect(&now(&h), "material")), (rect(&before, "material"), rect(&before, "finish")));
     drag(&mut h, material, finish);
     assert_eq!(now(&h), before);
-    let off = rect_of("drawing:title_layout:picture").map(Rect::from).unwrap().left_center() - vec2(400.0, 0.0);
+    let off = rect_of("drawing:title_layout:picture").unwrap().left_center() - vec2(400.0, 0.0);
     drag(&mut h, finish, off);
     assert!(!now(&h).cells.iter().any(|cell| cell.name == "finish"));
     assert!(draft(&h).kept.iter().any(|cell| cell.name == "finish" && cell.overridden()));
@@ -396,7 +396,7 @@ fn the_language_list_takes_its_keys() {
 #[test]
 fn the_languages_stand_under_the_cells_to_add() {
     let _h = opened();
-    let at = |target: &str| -> Rect { rect_of(target).unwrap_or_else(|| panic!("no {target}")).into() };
+    let at = |target: &str| -> Rect { rect_of(target).unwrap_or_else(|| panic!("no {target}")) };
     let (tile, list) = (at("drawing:title_layout:new_cell"), at("drawing:title_layout:language"));
     let gap = list.top() - tile.bottom();
     assert!((0.0..=24.0).contains(&gap), "{gap} points between them");
