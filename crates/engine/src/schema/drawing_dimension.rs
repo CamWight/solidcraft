@@ -1339,6 +1339,10 @@ pub struct DimensionLayoutResult {
     /// ordinate set's origin's 0 and the word of a lost one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub text_members: Vec<Option<usize>>,
+    /// Which of a chain's or a set's points a break of its view takes out, by their places in its record (a
+    /// set's origin 0, then its targets from 1): the numbers measured to them aren't drawn.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub in_break: Vec<usize>,
     /// What it measures, each reference where it is taken hold of: a corner, an angle's line at its
     /// middle, a circle where the arrow points; one that both ends come from is listed at each. One that is
     /// lost is where it was last seen. Only
@@ -1394,7 +1398,8 @@ pub struct DimensionResult {
     /// Where it sits on its view's sheet now, the model read as it is now; none when it isn't drawn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<DimensionLayoutResult>,
-    /// Why it has no layout, or no box for its text, when `status` doesn't already say it.
+    /// Why it has no layout, no box for its text, or not every number of a chain or a set, when `status`
+    /// doesn't already say it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout_why: Option<String>,
     /// What to know about it: a view edited since to leave out what it points at.

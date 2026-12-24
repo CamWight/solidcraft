@@ -10510,3 +10510,126 @@ fn an_inspection_dimension_is_set_drawn_exported_and_cleared() {
     let new = json!({"view": ids::encode(view), "kind": {"linear": {"a": [0, 0, 0], "b": [0, 0, 30], "direction": "vertical"}}, "inspection": {"rate": "50%"}});
     assert_eq!(run(&mut s, ADD, new)["record"]["inspection"], json!({"rate": "50%"}), "a new one is given it too");
 }
+
+/// `view` broken at `bands`, each from, to, with 2 mm of paper left of each: along the view, or `across` it, up its
+/// height. None mends it.
+fn broken_at(s: &mut Session, view: u64, across: bool, bands: &[[f64; 2]]) -> Result<Value> {
+    let breaks: Vec<Value> = bands.iter().map(|[start, end]| json!({"start": start, "end": end, "gap_mm": 2})).collect();
+    let (angle, axis) = if across { (0.0, [0, 1]) } else { (-std::f64::consts::FRAC_PI_2, [1, 0]) };
+    s.execute("drawing.view.break", &json!({"view": ids::encode(view), "angle_rad": angle, "shortening_axis": axis, "breaks": breaks}))
+}
+
+/// The texts of the numbers `id` draws, in order.
+fn texts_on_sheet(s: &mut Session, id: &Value) -> Vec<String> {
+    numbers_on_sheet(s, id).into_iter().map(|(text, _)| text).collect()
+}
+
+/// A set or a chain on a view keeps its numbers when the view is broken, once or twice, along or across: they are
+/// true lengths of the model, and only the places they point at close up (#36966). A break over a target leaves
+/// that number out and says so, in the reply, on the sheet and in Check Drawing; moved off it, the number is back.
+#[test]
+fn a_set_keeps_its_numbers_across_breaks_and_says_which_one_a_break_takes_out() {
+    for named in ["ordinate", "baseline", "chain"] {
+        let (mut s, view, holes) = holes_at(&[10.0, 30.0, 60.0]);
+        // The hole at 30 is point 2 of each, and an end of two of the chain's numbers.
+        let (kind, left): (Value, &[&str]) = if named == "chain" {
+            (json!({"chain": {"points": [[0, 0, 0], holes[0], holes[1], holes[2]], "direction": "horizontal"}}), &["10.00"])
+        } else {
+            (json!({named: {"origin": [0, 0, 0], "targets": [holes[2], holes[1], holes[0]], "direction": "horizontal"}}), &["10.00", "60.00"])
+        };
+        let added = add(&mut s, view, kind);
+        let id = added["dimension"].clone();
+        let whole = run(&mut s, INSPECT, json!({"dimension": id}));
+        let first = numbers_on_sheet(&mut s, &id);
+        assert_eq!(first.len(), 3, "{whole}");
+        // Between two holes, between both twos, and across the view below them.
+        let clear: [(bool, &[[f64; 2]], f64); 3] =
+            [(false, &[[40.0, 50.0]], 8.0), (false, &[[15.0, 25.0], [40.0, 50.0]], 16.0), (true, &[[3.0, 9.0]], 0.0)];
+        for (across, bands, closed) in clear {
+            broken_at(&mut s, view, across, bands).unwrap();
+            let read = run(&mut s, INSPECT, json!({"dimension": id}));
+            assert_eq!(read["members"], whole["members"], "{bands:?}: read on the model");
+            assert!(read.get("layout_why").is_none() && read["layout"].get("in_break").is_none(), "{read}");
+            let now = numbers_on_sheet(&mut s, &id);
+            assert_eq!(now.len(), 3, "{read}");
+            if named == "ordinate" {
+                let apart = |on: &[(String, Vec2)]| on[2].1.x - on[0].1.x;
+                assert!((apart(&first) - apart(&now) - closed).abs() < 1e-6, "{bands:?}: {first:?} then {now:?}");
+            }
+        }
+
+        broken_at(&mut s, view, false, &[[25.0, 35.0]]).unwrap();
+        let read = run(&mut s, INSPECT, json!({"dimension": id}));
+        assert_eq!((read["status"].as_str(), &read["members"]), (Some("ok"), &whole["members"]), "{read}");
+        assert_eq!(read["layout"]["in_break"], json!([2]), "{read}");
+        let why = json!(crate::drawing_dimension_paper::IN_BREAK);
+        assert_eq!((&read["layout_why"], &scene_why(&mut s, &added)), (&why, &why), "{read}");
+        assert_eq!(texts_on_sheet(&mut s, &id), left, "{read}");
+        let checked = run(&mut s, "drawing.check", json!({}));
+        let listed: Vec<&Value> =
+            checked["findings"].as_array().unwrap().iter().filter(|f| f["object"]["id"] == id && f["kind"] == "failed").collect();
+        assert!(matches!(listed[..], [f] if f["why"] == why), "{checked}");
+
+        broken_at(&mut s, view, false, &[[40.0, 50.0]]).unwrap();
+        assert_eq!(texts_on_sheet(&mut s, &id).len(), 3, "moved off it");
+        broken_at(&mut s, view, false, &[]).unwrap();
+        assert!(same_numbers(&numbers_on_sheet(&mut s, &id), &first), "the view is whole again");
+    }
+}
+
+/// A break over a set's origin leaves an ordinate set's numbers, with no 0 and no leader for it, as they still read
+/// from there. Nothing of a baseline set can be drawn then, so that is refused in either order, as a break over an
+/// ordinate set's only target is, and changes nothing (#36966).
+#[test]
+fn a_break_over_a_sets_origin_or_its_last_number() {
+    let (mut s, view, holes) = holes_at(&[10.0, 30.0, 60.0]);
+    let over_30 = [[25.0, 35.0]];
+    let ordinate = json!({"ordinate": {"origin": holes[1], "targets": [holes[0], holes[2]], "direction": "horizontal"}});
+    let ordinate = add(&mut s, view, ordinate)["dimension"].clone();
+    broken_at(&mut s, view, false, &over_30).unwrap();
+    let read = run(&mut s, INSPECT, json!({"dimension": ordinate}));
+    assert_eq!((&read["layout"]["in_break"], &read["layout"]["text_members"]), (&json!([0]), &json!([0, 1])), "{read}");
+    assert_eq!(texts_on_sheet(&mut s, &ordinate), ["-20.00", "30.00"], "{read}");
+
+    let baseline = json!({"baseline": {"origin": holes[1], "targets": [holes[2], [80, 0, 0]], "direction": "horizontal"}});
+    let why = refused(&mut s, json!({"view": ids::encode(view), "kind": baseline}));
+    assert!(why.contains("anchor inside a removed break span"), "{why}");
+    broken_at(&mut s, view, false, &[]).unwrap();
+    add(&mut s, view, baseline);
+    let (before, steps) = (s.drawing("test").unwrap().clone(), s.undo.len());
+    let why = broken_at(&mut s, view, false, &over_30).unwrap_err().to_string();
+    assert!(why.contains("anchor inside a removed break span"), "{why}");
+    assert_eq!((s.drawing("test").unwrap(), s.undo.len()), (&before, steps), "nothing changed");
+
+    let (mut s, view, holes) = holes_at(&[10.0]);
+    add(&mut s, view, json!({"ordinate": {"origin": [0, 0, 0], "targets": [holes[0]], "direction": "horizontal"}}));
+    assert!(broken_at(&mut s, view, false, &[[5.0, 15.0]]).is_err(), "the set's only number");
+}
+
+/// A break across a view, with a set that measures up it: the hole's number goes and the top's stays (#36966).
+#[test]
+fn a_break_across_a_view_takes_out_a_number_of_a_set_that_runs_up_it() {
+    let (mut s, view, holes) = holes_at(&[10.0]);
+    let up = json!({"ordinate": {"origin": [0, 0, 0], "targets": [holes[0], [0, 0, 30]], "direction": "vertical"}});
+    let up = add(&mut s, view, up)["dimension"].clone();
+    assert_eq!(texts_on_sheet(&mut s, &up), ["15.00", "30.00"]);
+    broken_at(&mut s, view, true, &[[11.0, 19.0]]).unwrap();
+    assert_eq!(texts_on_sheet(&mut s, &up), ["30.00"]);
+}
+
+/// Detach from Set refuses a number a break takes out, which would be a dimension with no place on its view, and
+/// takes out any other, which stays where it was drawn (#36966).
+#[test]
+fn a_number_in_a_break_isnt_taken_out_of_its_set() {
+    let (mut s, view, holes) = holes_at(&[10.0, 30.0, 60.0]);
+    let id = add(&mut s, view, json!({"ordinate": {"origin": [0, 0, 0], "targets": holes, "direction": "horizontal"}}))["dimension"].clone();
+    broken_at(&mut s, view, false, &[[25.0, 35.0]]).unwrap();
+    let (first, before) = (numbers_on_sheet(&mut s, &id), s.drawing("test").unwrap().clone());
+    let why = s.execute(DETACH, &json!({"dimension": id, "target": 1})).unwrap_err().to_string();
+    assert!(why.contains("a break in its view takes out what it measures"), "{why}");
+    assert_eq!(s.drawing("test").unwrap(), &before);
+    let loose = detached(&mut s, &id, 2);
+    let mut both = [numbers_on_sheet(&mut s, &id), numbers_on_sheet(&mut s, &loose)].concat();
+    in_order(&mut both);
+    assert!(same_numbers(&both, &first), "{both:?} for {first:?}");
+}

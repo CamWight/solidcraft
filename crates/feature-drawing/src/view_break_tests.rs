@@ -470,3 +470,51 @@ fn several_breaks_keep_each_positive_width_piece_and_opposite_end_holes() {
         assert_eq!(radius, 3.0);
     }
 }
+
+/// A point a break takes out stands in the middle of the gap it leaves, at its own height, and one that is kept
+/// where the view draws it (#36966). So points along the shortening axis keep their order on paper, whichever
+/// way the breaks run.
+#[test]
+fn a_hidden_point_stands_in_the_middle_of_its_gap() {
+    use std::f64::consts::FRAC_PI_2;
+    let frame = frame();
+    let on = |p: Vec2| frame.paper_map().apply(p);
+    let bands = [Band { start: 30.0, end: 70.0, gap_mm: 5.0 }, Band { start: 130.0, end: 170.0, gap_mm: 7.0 }];
+    let two = BreakMap::new(-FRAC_PI_2, Vec2::X, frame.scale(), &bands).unwrap();
+    for (x, at, shown) in
+        [(30.0, 30.0, true), (31.0, 32.5, false), (69.0, 32.5, false), (70.0, 35.0, true), (150.0, 98.5, false), (170.0, 102.0, true)]
+    {
+        let (paper, kept) = paper_point_or_gap(&frame, &two, on(Vec2::new(x, 12.0))).unwrap();
+        near(paper, on(Vec2::new(at, 12.0)));
+        assert_eq!(kept, shown, "x = {x}");
+    }
+
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = |low: f64, high: f64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        low + (high - low) * ((seed >> 33) as f64 / f64::from(1_u32 << 31))
+    };
+    for _ in 0..200 {
+        let level = random(0.0, 1.0) < 0.5;
+        // Cuts within 60 degrees of square to the shortening axis.
+        let (axis, square) = if level { (Vec2::X, FRAC_PI_2) } else { (Vec2::Y, 0.0) };
+        let line = square + random(-1.0, 1.0);
+        let first = random(-80.0, 0.0);
+        let bands = [
+            Band { start: first, end: first + random(20.0, 40.0), gap_mm: random(1.0, 6.0) },
+            Band { start: first + 50.0, end: first + random(75.0, 120.0), gap_mm: random(1.0, 6.0) },
+        ];
+        let map = BreakMap::new(line, axis, frame.scale(), &bands).unwrap();
+        let across = random(-20.0, 20.0);
+        let mut last = f64::NEG_INFINITY;
+        for step in 0..120 {
+            let along = -150.0 + 3.0 * f64::from(step);
+            let point = if level { Vec2::new(along, across) } else { Vec2::new(across, along) };
+            let (paper, shown) = paper_point_or_gap(&frame, &map, on(point)).unwrap();
+            assert_eq!(paper_point(&frame, &map, on(point)).unwrap(), shown.then_some(paper), "{bands:?} at {point:?}");
+            let (now, height) = if level { (paper.x, paper.y - on(point).y) } else { (paper.y, paper.x - on(point).x) };
+            assert!(height.abs() < 1e-8 && now >= last - 1e-8, "{bands:?} at {point:?}: {paper:?} after {last}");
+            last = now;
+        }
+    }
+}

@@ -114,9 +114,14 @@ fn on_sheet(d: &Drawing, sheet: u64, shown: SheetScene) -> Result<Vec<Finding>> 
     let outside = outside_sheet(d, sheet, &shown, CHECK)?;
     let own: BTreeMap<u64, u64> = shown.dimensions.iter().map(|state| (state.dimension, state.view)).collect();
     let mut out: Vec<Finding> = shown.views.iter().filter_map(|view| view_finding(sheet, view)).collect();
-    let dimensions =
-        shown.dimensions.into_iter().filter_map(|state| status_finding(sheet, object(CheckedKind::Dimension, state.dimension), state.status));
-    out.extend(dimensions);
+    // One that reads as it should can still be missing from the paper, or some of its numbers: it says why.
+    // One on a view that isn't drawn is the view's finding.
+    out.extend(shown.dimensions.into_iter().filter_map(|state| {
+        let object = object(CheckedKind::Dimension, state.dimension);
+        let missing = state.why.filter(|why| why != crate::drawing_scene::NOT_DRAWN);
+        let missing = missing.map(|why| finding(FindingKind::Failed, sheet, object.clone(), why));
+        status_finding(sheet, object, state.status).or(missing)
+    }));
     out.extend(shown.tables.iter().filter_map(|table| table_finding(sheet, table)));
     out.extend(shown.notes.into_iter().filter_map(|note| {
         if note.view.is_some() || note.drawn {

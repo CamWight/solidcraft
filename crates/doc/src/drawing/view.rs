@@ -181,7 +181,7 @@ pub struct AutoMarks {
 }
 
 /// Why a dimension that a break can't lay out yet is refused on a broken view.
-const NOT_ON_A_BROKEN_VIEW: &str = "not supported yet: a radial, sphere, cone, chain, baseline or ordinate dimension on a broken view";
+const NOT_ON_A_BROKEN_VIEW: &str = "not supported yet: a radial, sphere or cone dimension on a broken view";
 
 /// The most bytes a view's name has, as a sheet's name has.
 pub const MAX_VIEW_NAME_BYTES: usize = super::MAX_NAME_BYTES;
@@ -1137,7 +1137,9 @@ impl Drawing {
             // geometry; a shaft's length between its end faces and its diameter between its
             // silhouettes are among them. An angle is laid out on its two edges' lines, which a
             // break moves without turning while neither crosses it at a slant: the commands that
-            // add a dimension or a break check that on the model (#34337).
+            // add a dimension or a break check that on the model (#34337). A chain or a set is
+            // laid out between its points too, and leaves out the numbers whose points a break
+            // takes out (#36966).
             matches!(
                 dimension.kind,
                 DimensionKind::Linear { .. }
@@ -1146,6 +1148,9 @@ impl Drawing {
                     | DimensionKind::Faces { .. }
                     | DimensionKind::Silhouettes { .. }
                     | DimensionKind::Cylinder { .. }
+                    | DimensionKind::Chain { .. }
+                    | DimensionKind::Baseline { .. }
+                    | DimensionKind::Ordinate { .. }
             )
         });
         require(mapped, || NOT_ON_A_BROKEN_VIEW.into())?;
@@ -1153,13 +1158,6 @@ impl Drawing {
         contents.views.clear();
         contents.dimensions.clear();
         require(contents.is_empty(), || "not supported yet: annotations or sketches on a broken view, other than linear and angle dimensions".into())
-    }
-
-    /// Whether an ordinate or baseline set can be placed on view `view`: not on a broken one, as
-    /// [`Self::check_broken_view_contents`] refuses it once placed, in the same words. The tools ask it
-    /// before the first point is picked.
-    pub fn check_set_view(&self, view: u64) -> Result<()> {
-        require(self.view(view).is_none_or(|view| view.breaks.is_none()), || NOT_ON_A_BROKEN_VIEW.into())
     }
 
     /// Whether a view can be made from view `parent`, the one rule a new view, a saved one and a

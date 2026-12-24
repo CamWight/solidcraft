@@ -658,6 +658,8 @@ impl LocaleNames for Locale {
             "diagnostic.drawing_lines_on_paper",
             "diagnostic.drawing_lines_parallel",
             "diagnostic.drawing_lines_same",
+            "diagnostic.drawing_number_in_break",
+            "diagnostic.drawing_numbers_in_break",
             "diagnostic.drawing_ordinate_set_size",
             "diagnostic.drawing_point_outside_detail",
             "diagnostic.drawing_set_lines_outside",

@@ -2108,29 +2108,46 @@ fn move_on_paper(h: &mut Harness, x: f32, y: f32) {
     h.frames(1);
 }
 
-/// A broken view can't hold a set (#33833): the first click on it says why and picks nothing, for both
-/// tools, and the tool stays in hand, so the same set can start on a whole view at once.
+/// A set is placed across a break by clicks, as on a whole view, and reads the plate's own lengths (#36966). A break
+/// then put over one of its holes leaves that number out: the set's options say which and why, with its row still
+/// there. The break deleted, the number is back and nothing is said.
 #[test]
-fn a_set_tool_refuses_a_broken_view_at_the_first_click() {
-    use crate::drawing_workspace::dimension_set::counts;
+fn a_set_is_placed_across_a_break_and_says_which_number_a_break_takes_out() {
+    use crate::drawing_workspace::dimension_set::{counts, in_break};
     for command in ["drawing.dimension.ordinate", "drawing.dimension.baseline"] {
         let mut h = holes_in_a_row(command);
-        // The same front view again, 100 mm below, with the plate's middle taken out.
+        // The same front view again, 100 mm below, broken between its holes at 50 and 80: 8 mm of paper goes and
+        // 3 are left, so the hole at 80 is drawn at 150 in place of 155.
         let made = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 80]})).unwrap();
-        let breaks = json!([{"start": 35, "end": 65, "gap_mm": 5}]);
-        h.app.run("drawing.view.break", json!({"view": made["view"], "angle_rad": -std::f64::consts::FRAC_PI_2, "breaks": breaks})).unwrap();
-        settle(&mut h);
+        let put = |h: &mut Harness, breaks: Value| {
+            h.app.run("drawing.view.break", json!({"view": made["view"], "angle_rad": -std::f64::consts::FRAC_PI_2, "breaks": breaks})).unwrap();
+            settle(h);
+            h.frames(3);
+        };
+        put(&mut h, json!([{"start": 57, "end": 73, "gap_mm": 3}]));
         let before = dimension_ids(&h);
-        h.app.status = None;
-        // Its bottom edge, left of the break.
-        click_paper(&mut h, 127.0, 75.0);
-        assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 0), "{command}: nothing is picked");
-        let (text, _, error) = h.app.status.clone().expect("the status bar says why");
-        let why = solidcraft_ui_text::Locale::for_language("en").text("diagnostic.drawing_dimension_on_broken_view");
-        assert!(error && text.contains(why), "{command}: {text}");
-        click_paper(&mut h, 118.0, 175.0);
-        click_paper(&mut h, 127.0, 180.0);
-        assert_eq!(counts(&h.app).0, 2, "{command}: the tool is still in hand, on the whole view");
+        for (x, y) in [(118.0, 75.0), (127.0, 80.0), (142.0, 80.0), (152.0, 80.0)] {
+            click_paper(&mut h, x, y);
+        }
+        assert_eq!(counts(&h.app).0, 4, "{command}: the corner and three holes");
+        click_paper(&mut h, 135.0, 60.0);
+        let read = added_dimension(&mut h, &before);
+        assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["20.00".to_owned(), "50.00".into(), "80.00".into()]), "{read}");
+        let set = dimension_ids(&h).into_iter().find(|id| !before.contains(id)).expect("the set");
+        crate::drawing_workspace::close_panel(&mut h.app);
+        select_set(&mut h, set);
+        assert_eq!(in_break(&h.app), Some((Vec::new(), None)), "{command}: all of it is drawn");
+
+        put(&mut h, json!([{"start": 35, "end": 65, "gap_mm": 5}]));
+        select_set(&mut h, set);
+        let why = solidcraft_ui_text::Locale::for_language("en").text("diagnostic.drawing_numbers_in_break").to_owned();
+        assert_eq!(in_break(&h.app), Some((vec![2], Some(why))), "{command}: the hole at 50, the second target");
+        assert!(crate::scenario::handle_at("drawing:set:remove:2").is_some(), "{command}: its row is there");
+        assert_eq!(set_reads(&mut h, set), ["20.00", "50.00", "80.00"], "{command}: read on the model");
+
+        put(&mut h, json!([]));
+        select_set(&mut h, set);
+        assert_eq!(in_break(&h.app), Some((Vec::new(), None)), "{command}: the whole view has them all");
     }
 }
 

@@ -14,6 +14,7 @@ use cad_geom::det::DetMath;
 use cad_geom::in_line::in_line_reach;
 use cad_geom::rigid::Rigid2;
 use cad_geom::sketch;
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
@@ -21,8 +22,8 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use cad_values::{Seg2, Vec2, Vec3};
 use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::dimension::{
-    Dimension, DimensionKind, DimensionRole, Inspection, LabelKind, LeaderBends, MemberStand, ModelPoint, Resolved, ResolvedTolerance, TextPlace,
-    at_pitch_centre,
+    Dimension, DimensionKind, DimensionRole, Inspection, LabelKind, LeaderBends, Member, MemberStand, ModelPoint, Resolved, ResolvedTolerance,
+    TextPlace, at_pitch_centre,
 };
 use solidcraft_doc::drawing::flat_ref::FlatRef;
 use solidcraft_doc::drawing::line_maths::{LineCoords, covers, side_of, spread_along};
@@ -444,6 +445,9 @@ pub struct Layout {
     /// Which of a chain's or a set's members each of `text_boxes` is the number of, in their order: none for
     /// an ordinate set's origin's 0, for the word of a lost one, and for a text that is no member's.
     pub text_members: Vec<Option<usize>>,
+    /// Which of a chain's or a set's points a break of its view takes out, by their places as its kind names
+    /// them (a set's origin first, then its targets): what is measured to one isn't drawn.
+    pub in_break: Vec<usize>,
     /// The drawing's centre annotations the dimension measures, by id: its painted lines and text
     /// boxes never break them ([`DimensionKind::centre_annotations`]).
     pub measures: Vec<u64>,
@@ -625,7 +629,9 @@ pub(crate) fn laid_out(
     let text_height_mm = size.height_mm;
     let line_mm = LineKind::Thin.width_mm(group);
     let turn = Turn::of(rotation);
-    let on = anchor_points(resolved, frame, turn, breaks)?;
+    let dimension = &*along_model(dimension, resolved, frame, turn, breaks);
+    let anchors = anchor_points(dimension, resolved, frame, turn, breaks)?;
+    let on = anchors.on.as_slice();
     // A break that turns one of an angle's lines, crossing it at a slant, leaves no place to show
     // the angle it reads (#34337); adding either is refused, but the model can move under them.
     if let (DimensionKind::Angle { .. }, Some(map)) = (&dimension.kind, breaks) {
@@ -636,7 +642,7 @@ pub(crate) fn laid_out(
         }
     }
     let reach = match &dimension.kind {
-        DimensionKind::FlatDistance { a, b, direction, .. } => flat_reach(&on, [a, b], *direction, shape, turn),
+        DimensionKind::FlatDistance { a, b, direction, .. } => flat_reach(on, [a, b], *direction, shape, turn),
         _ => reach_segments(resolved, frame, turn, breaks),
     };
     // Its own direction, where it sets one, else the drawing's.
@@ -656,7 +662,7 @@ pub(crate) fn laid_out(
         drawn.text(number, at, Vec2::X);
     } else if let DimensionKind::Ordinate { direction, .. } = &dimension.kind {
         let outline = Outline::of(shape, turn);
-        ordinate(&on, *direction, dimension, resolved, &outline, &set, stack_mm_for(text_height_mm), line_mm, word, &mut drawn)?;
+        ordinate(&anchors, *direction, dimension, resolved, &outline, &set, stack_mm_for(text_height_mm), line_mm, word, &mut drawn)?;
     } else {
         // A dimension from an older drawing starts its extension lines from its points, as it did.
         let lines = if dimension.extension_from_point { None } else { shape.lines };
@@ -666,7 +672,7 @@ pub(crate) fn laid_out(
         } else {
             Vec::new()
         };
-        let laid = pieces(dimension, resolved, &on, &reach, &centre_strokes, edges, &set, text, size.line_spacing_mm)?;
+        let laid = pieces(dimension, resolved, &anchors, &reach, &centre_strokes, edges, &set, text, size.line_spacing_mm)?;
         let mut pieces: Vec<Piece> = laid.into_iter().map(|piece| if in_paper { turn_piece(turn, rotation, piece) } else { piece }).collect();
         let (mut says, mut outward) = (None, None);
         if word.is_some() {
@@ -716,7 +722,7 @@ pub(crate) fn laid_out(
     let crosses = match (word, beside) {
         (None, _) => Vec::new(),
         (Some(_), Some(at)) => vec![at],
-        (Some(_), None) => lost_ends(dimension, resolved, &on, &drawn.arrows, turn),
+        (Some(_), None) => lost_ends(dimension, resolved, &anchors, &drawn.arrows, turn),
     };
     let Drawn { turn, mut lines, arrows, texts, fonts, why, pending, mut laid, frames, growth, strikes, .. } = drawn;
     laid.arrows.clone_from(&arrows);
@@ -737,6 +743,9 @@ pub(crate) fn laid_out(
         marks.extend(mark);
     }
     laid.measures = dimension.kind.centre_annotations();
+    let place = |i: usize| resolved.placed.get(i).copied().unwrap_or(i);
+    laid.in_break = anchors.hidden.iter().enumerate().filter(|(_, hidden)| **hidden).map(|(i, _)| place(i)).collect();
+    let why = why.or_else(|| anchors.undrawn.contains(&true).then(|| IN_BREAK.to_owned()));
     // Keep an angle's complete arc for inspection and dragging. Break only the printed
     // strokes, including a run-on beyond either arrow, at the final, turned text box.
     let angular_text = match dimension.kind {
@@ -805,12 +814,13 @@ fn says_lost(pieces: &[Piece], sizes: &DimSizes) -> Option<usize> {
 }
 
 /// Where the crosses of a lost `dimension` go, centred on its view as its group is: the points that are
-/// lost of those it measures (`on`, on the view's own axes, as [`Resolved::points`] orders them), the
-/// middle of an angle's lost line, and on a circle where its arrow pointed (`arrows`, on paper).
-fn lost_ends(dimension: &Dimension, resolved: &Resolved, on: &[Vec2], arrows: &[(Vec2, Vec2)], turn: Turn) -> Vec<Vec2> {
+/// lost of those it measures (`anchors`, on the view's own axes, as [`Resolved::points`] orders them) and
+/// that no break takes out, the middle of an angle's lost line, and on a circle where its arrow pointed
+/// (`arrows`, on paper).
+fn lost_ends(dimension: &Dimension, resolved: &Resolved, anchors: &Anchors, arrows: &[(Vec2, Vec2)], turn: Turn) -> Vec<Vec2> {
     let middle = |a: Vec2, b: Vec2| (a + b) * 0.5;
     let side = side_of(dimension.offset_mm);
-    let ends = match (&dimension.kind, on) {
+    let ends = match (&dimension.kind, anchors.on.as_slice()) {
         (DimensionKind::Angle { .. } | DimensionKind::CentreAngle { .. } | DimensionKind::Cone { .. }, &[a0, a1, b0, b1]) => {
             vec![middle(a0, a1), middle(b0, b1)]
         }
@@ -833,7 +843,7 @@ fn lost_ends(dimension: &Dimension, resolved: &Resolved, on: &[Vec2], arrows: &[
         ) => return arrows.first().map(|(tip, _)| *tip).into_iter().collect(),
         (_, points) => points.to_vec(),
     };
-    let lost = |k: usize| resolved.lost_ends.get(k).copied().unwrap_or(true);
+    let lost = |k: usize| resolved.lost_ends.get(k).copied().unwrap_or(true) && !anchors.is_hidden(k);
     ends.into_iter().enumerate().filter(|(k, _)| lost(*k)).map(|(_, p)| turn.on(p)).collect()
 }
 
@@ -852,10 +862,85 @@ pub(crate) fn point_on_paper(point: Vec3, frame: &ViewFrame, breaks: Option<&Bre
     }
 }
 
+/// Why a chain or a set on a broken view draws only some of its numbers.
+pub(crate) const IN_BREAK: &str = "some of its numbers aren't drawn: a break in its view takes out what they measure";
+
+/// Where a dimension's points stand on its view's own axes, as [`Resolved::points`] orders them.
+#[derive(Default)]
+struct Anchors {
+    on: Vec<Vec2>,
+    /// Whether a break takes each of them out: `on` then has the middle of the gap it leaves, where nothing
+    /// is drawn.
+    hidden: Vec<bool>,
+    /// Which of a chain's or a set's members aren't drawn for that ([`members_in_break`]); empty for others.
+    undrawn: Vec<bool>,
+}
+
+impl Anchors {
+    fn is_hidden(&self, point: usize) -> bool {
+        self.hidden.get(point).copied().unwrap_or(false)
+    }
+
+    /// Whether member `number` of a chain or a set is drawn.
+    fn draws(&self, number: usize) -> bool {
+        !self.undrawn.get(number).copied().unwrap_or(false)
+    }
+}
+
 /// Measurements and text come from the original model. Only their anchors move on paper.
-/// A point removed by a cut has no position where an extension line could attach.
-fn anchor_points(resolved: &Resolved, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Option<Vec<Vec2>> {
-    resolved.points.iter().map(|p| point_on_view(*p, frame, turn, breaks)).collect()
+/// A point removed by a cut has no position where an extension line could attach, so a dimension with one
+/// has none, but for a chain or a set with a number left to draw ([`draws_between_breaks`]).
+fn anchor_points(dimension: &Dimension, resolved: &Resolved, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Option<Anchors> {
+    let place = |p: &Vec3| {
+        let paper = frame.to_paper(*p);
+        let (at, shown) = match breaks {
+            Some(map) => solidcraft_feature_drawing::view_break::paper_point_or_gap(frame, map, paper).ok()?,
+            None => (paper, true),
+        };
+        Some((turn.back(at), !shown))
+    };
+    let (on, hidden): (Vec<Vec2>, Vec<bool>) = resolved.points.iter().map(place).collect::<Option<Vec<_>>>()?.into_iter().unzip();
+    let undrawn = members_in_break(&dimension.kind, &hidden).unwrap_or_default();
+    draws_between_breaks(&dimension.kind, &hidden).then_some(Anchors { on, hidden, undrawn })
+}
+
+/// Which members of a chain or a set aren't drawn when breaks take out those of its points that are `hidden`:
+/// a chain's or a baseline set's line needs both the points it runs between, and an ordinate set's number its
+/// target alone. None for any other kind, which needs every point.
+fn members_in_break(kind: &DimensionKind, hidden: &[bool]) -> Option<Vec<bool>> {
+    let (first, rest) = hidden.split_first()?;
+    match kind {
+        DimensionKind::Chain { .. } => Some(hidden.iter().zip(rest).map(|(from, to)| *from || *to).collect()),
+        DimensionKind::Baseline { .. } => Some(rest.iter().map(|target| *first || *target).collect()),
+        DimensionKind::Ordinate { .. } => Some(rest.to_vec()),
+        _ => None,
+    }
+}
+
+/// Whether a dimension of `kind` has something to draw when breaks take out those of its points that are
+/// `hidden`: the one rule for its layout and for what a break and a dimension on a broken view are refused for.
+pub(crate) fn draws_between_breaks(kind: &DimensionKind, hidden: &[bool]) -> bool {
+    !hidden.contains(&true) || members_in_break(kind, hidden).is_some_and(|undrawn| undrawn.contains(&false))
+}
+
+/// `dimension` as it is laid out on its view: on a broken one, a chain or a set measured along its own points
+/// runs the way they lie on the model, as the view's edges keep their directions there, whichever way the
+/// break moves the points.
+fn along_model<'a>(dimension: &'a Dimension, resolved: &Resolved, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Cow<'a, Dimension> {
+    if breaks.is_none() || !(dimension.kind.set().is_some() || matches!(dimension.kind, DimensionKind::Chain { .. })) {
+        return Cow::Borrowed(dimension);
+    }
+    let seen = |p: &Vec3| turn.back(frame.to_paper(*p));
+    let way = resolved.points.first().zip(resolved.points.last()).and_then(|(a, b)| (seen(b) - seen(a)).normalized());
+    let (Some(way), Some(LinearDirection::Aligned)) = (way, dimension.kind.direction()) else { return Cow::Borrowed(dimension) };
+    let mut own = dimension.clone();
+    match &mut own.kind {
+        DimensionKind::Chain { direction, .. } | DimensionKind::Baseline { direction, .. } | DimensionKind::Ordinate { direction, .. } => {
+            *direction = LinearDirection::Along(way);
+            Cow::Owned(own)
+        }
+        _ => Cow::Borrowed(dimension),
+    }
 }
 
 /// Where each of `dimension`'s references is taken hold of to put it onto something else, by the slot
@@ -874,10 +959,10 @@ pub(crate) fn grip_ends(
     layout: &Layout,
 ) -> Vec<(SlotParam, Vec2)> {
     let turn = Turn::of(rotation);
-    let on = anchor_points(resolved, frame, turn, breaks).unwrap_or_default();
+    let anchors = anchor_points(dimension, resolved, frame, turn, breaks).unwrap_or_default();
     let middle = |a: Vec2, b: Vec2| (a + b) * 0.5;
     let side = side_of(dimension.offset_mm);
-    let ends: Vec<(SlotParam, Vec2)> = match (&dimension.kind, on.as_slice()) {
+    let ends: Vec<(SlotParam, Vec2)> = match (&dimension.kind, anchors.on.as_slice()) {
         (DimensionKind::Length { .. }, &[a, b]) if resolved.status.is_lost() => vec![(SlotParam::Edge, a), (SlotParam::Edge, b)],
         (DimensionKind::Linear { .. } | DimensionKind::Length { .. }, &[a, b]) => vec![(SlotParam::A, a), (SlotParam::B, b)],
         (DimensionKind::Angle { .. }, &[a0, a1, b0, b1]) => vec![(SlotParam::A, middle(a0, a1)), (SlotParam::B, middle(b0, b1))],
@@ -898,7 +983,7 @@ pub(crate) fn grip_ends(
                 let k = if resolved.placed.is_empty() { i } else { *resolved.placed.get(i)? };
                 points.get(k).filter(|point| on_model(point)).map(|_| (slot(k), *p))
             };
-            on.iter().enumerate().filter_map(at).collect()
+            on.iter().enumerate().filter(|(i, _)| !anchors.is_hidden(*i)).filter_map(at).collect()
         }
         // The arrow is laid out on paper already, turned with its view.
         (DimensionKind::Radial { .. }, _) => return layout.arrows.first().map(|(tip, _)| (SlotParam::Edge, *tip)).into_iter().collect(),
@@ -1198,7 +1283,7 @@ fn extend_reach(anchor: Vec2, coords: LineCoords, segments: &[(Vec2, Vec2)], exi
     acc.map(|(lo, _, hi, _)| (lo, hi))
 }
 
-/// What `dimension` lays out, from what it measures on paper (`on`, as [`Resolved::points`] orders
+/// What `dimension` lays out, from what it measures on paper (`anchors`, as [`Resolved::points`] orders
 /// them), a member's text set by `set` and its own by `text`, a baseline set's lines `line_spacing_mm`
 /// apart. A linear dimension's extension lines reach along a rim seen edge-on
 /// or a corner's edge (`reach`) and, from a hole's centre, past its centre mark or line
@@ -1208,7 +1293,7 @@ fn extend_reach(anchor: Vec2, coords: LineCoords, segments: &[(Vec2, Vec2)], exi
 fn pieces(
     dimension: &Dimension,
     resolved: &Resolved,
-    on: &[Vec2],
+    anchors: &Anchors,
     reach: &[Vec<(Vec2, Vec2)>; 2],
     centre_strokes: &[(Vec2, Vec2)],
     edges: Edges<'_>,
@@ -1217,7 +1302,7 @@ fn pieces(
     line_spacing_mm: f64,
 ) -> Option<Vec<Piece>> {
     let (offset, place) = (dimension.offset_mm, &dimension.text);
-    match (&dimension.kind, on) {
+    match (&dimension.kind, anchors.on.as_slice()) {
         (DimensionKind::Linear { a: a_ref, b: b_ref, direction, .. }, &[a, b]) => {
             let coords = LineCoords::forward(*direction, b - a)?;
             // A rim seen edge-on or a corner's edge (#31612), past a hole's centre mark, else a
@@ -1275,8 +1360,8 @@ fn pieces(
             DimensionKind::Radial { diameter, .. } | DimensionKind::Pitch { diameter, .. } | DimensionKind::FlatRadial { diameter, .. },
             &[centre, start, mid, end],
         ) => Some(vec![radial(centre, [start, mid, end], *diameter, offset, place, text())?]),
-        (DimensionKind::Chain { direction, .. }, points) => chain(points, *direction, offset, resolved, edges, set),
-        (DimensionKind::Baseline { direction, .. }, points) => baseline(points, *direction, offset, resolved, edges, set, line_spacing_mm),
+        (DimensionKind::Chain { direction, .. }, _) => chain(anchors, *direction, offset, resolved, edges, set),
+        (DimensionKind::Baseline { direction, .. }, _) => baseline(anchors, *direction, offset, resolved, edges, set, line_spacing_mm),
         // As a circle's or an arc's, on the arc of its contour it reads on.
         (DimensionKind::Sphere { .. }, &[centre, start, mid, end]) => {
             let diameter = resolved.label == Some(LabelKind::SphericalDiameter);
@@ -1395,13 +1480,14 @@ pub(crate) fn dragged_with(
     // Its own direction, where it sets one, else the drawing's.
     let sizes = sizes(dimension.text_direction.unwrap_or(text_direction));
     let turn = Turn::of(rotation);
-    let on = anchor_points(resolved, frame, turn, breaks).ok_or(NotDragged::NoPlace)?;
+    let dimension = &*along_model(dimension, resolved, frame, turn, breaks);
+    let anchors = anchor_points(dimension, resolved, frame, turn, breaks).ok_or(NotDragged::NoPlace)?;
     let drag = match drag {
         Drag::Text(p) => Drag::Text(turn.back(p)),
         Drag::Line(p) => Drag::Line(turn.back(p)),
     };
     let (offset, place) = (dimension.offset_mm, dimension.text);
-    match (&dimension.kind, on.as_slice(), drag) {
+    match (&dimension.kind, anchors.on.as_slice(), drag) {
         (
             DimensionKind::Linear { direction, .. }
             | DimensionKind::Length { direction, .. }
@@ -1655,14 +1741,16 @@ fn centred(a: Vec2, b: Vec2, coords: LineCoords, across: f64, text: Text) -> Pie
 /// A chain's members, each a line from one point to the next, all on one line `offset` from the
 /// middle of the chain's two ends, each member's text set by `set`. Each point's extension line
 /// starts past a visible edge in line with it (`edges`), as a linear dimension's does.
+/// A member to a point a break takes out isn't drawn.
 fn chain(
-    points: &[Vec2],
+    anchors: &Anchors,
     direction: LinearDirection,
     offset: f64,
     resolved: &Resolved,
     edges: Edges<'_>,
     set: &impl Fn(Says<'_>) -> Text,
 ) -> Option<Vec<Piece>> {
+    let points = anchors.on.as_slice();
     let (first, last) = (*points.first()?, *points.last()?);
     let coords = LineCoords::forward(direction, last - first)?;
     let line = coords.across((first + last) * 0.5) + offset;
@@ -1673,7 +1761,12 @@ fn chain(
         let text = resolved.members.get(i).map(|m| m.text.as_str());
         let ends = [reach.get(i).copied().flatten(), reach.get(i + 1).copied().flatten()];
         let piece = || centred(*a, *b, coords, line - coords.across((*a + *b) * 0.5), set(Says::Member(text)));
-        (stand != Some(&MemberStand::Gap)).then(|| Piece { reach: ends, found: stand == Some(&MemberStand::Found), member: Some(i), ..piece() })
+        (stand != Some(&MemberStand::Gap) && anchors.draws(i)).then(|| Piece {
+            reach: ends,
+            found: stand == Some(&MemberStand::Found),
+            member: Some(i),
+            ..piece()
+        })
     };
     Some(points.iter().zip(points.iter().skip(1)).enumerate().filter_map(member).collect())
 }
@@ -1682,8 +1775,9 @@ fn chain(
 /// `stack_mm` apart, nearest target first, from `offset` past the outermost point on its side, so
 /// every line clears what it measures. Targets that read the same keep their order. Each point's
 /// extension line starts past a visible edge in line with it (`edges`), as a linear dimension's does.
+/// A target a break takes out has no line, and the others' close up.
 fn baseline(
-    points: &[Vec2],
+    anchors: &Anchors,
     direction: LinearDirection,
     offset: f64,
     resolved: &Resolved,
@@ -1691,8 +1785,8 @@ fn baseline(
     set: &impl Fn(Says<'_>) -> Text,
     stack_mm: f64,
 ) -> Option<Vec<Piece>> {
-    let (origin, targets) = points.split_first()?;
-    let (coords, lines) = baseline_lines(points, direction, offset, resolved, stack_mm)?;
+    let (origin, targets) = anchors.on.split_first()?;
+    let (coords, lines) = baseline_lines(anchors, direction, offset, resolved, stack_mm)?;
     let reach = |p: Vec2| square_reach(&coords, edges.reach(p, coords.normal));
     // The origin's once: every member starts from it.
     let from_origin = reach(*origin);
@@ -1706,28 +1800,29 @@ fn baseline(
 }
 
 /// Where a baseline set's lines stand ([`baseline`]): the line they run along, and for each of its targets
-/// by its number, nearest first, how far its line is from the middle of what it measures, as a linear
+/// that is drawn, by its number, nearest first, how far its line is from the middle of what it measures, as a linear
 /// dimension's `offset_mm` counts it.
 fn baseline_lines(
-    points: &[Vec2],
+    anchors: &Anchors,
     direction: LinearDirection,
     offset: f64,
     resolved: &Resolved,
     stack_mm: f64,
 ) -> Option<(LineCoords, Vec<(usize, f64)>)> {
+    let points = anchors.on.as_slice();
     let (origin, targets) = points.split_first()?;
     let coords = set_coords(points, direction)?;
     let side = side_of(offset);
     let outer = coords.reach(points, side);
     let value = |i: usize| resolved.members.get(i).map_or(0.0, |m| m.measured.value);
-    let mut nearest_first: Vec<(usize, &Vec2)> = targets.iter().enumerate().collect();
+    let mut nearest_first: Vec<(usize, &Vec2)> = targets.iter().enumerate().filter(|(i, _)| anchors.draws(*i)).collect();
     nearest_first.sort_by(|(a, _), (b, _)| value(*a).total_cmp(&value(*b)));
     let line =
         |(k, (i, target)): (usize, (usize, &Vec2))| (i, outer + offset + side * stack_mm * k as f64 - coords.across((*origin + *target) * 0.5));
     Some((coords, nearest_first.into_iter().enumerate().map(line).collect()))
 }
 
-/// The targets of baseline set `dimension` by their numbers, nearest first, each with the offset a linear
+/// The targets of baseline set `dimension` that are drawn, by their numbers, nearest first, each with the offset a linear
 /// dimension from the set's origin to it takes to stand on its line: the set read as `resolved` and drawn as
 /// [`paper_group`] draws it.
 pub(crate) fn baseline_offsets(
@@ -1738,12 +1833,14 @@ pub(crate) fn baseline_offsets(
     breaks: Option<&BreakMap>,
     size: TextSize,
 ) -> Option<Vec<(usize, f64)>> {
+    let turn = Turn::of(rotation);
+    let dimension = &*along_model(dimension, resolved, frame, turn, breaks);
     let DimensionKind::Baseline { direction, .. } = &dimension.kind else { return None };
-    let on = anchor_points(resolved, frame, Turn::of(rotation), breaks)?;
-    baseline_lines(&on, *direction, dimension.offset_mm, resolved, size.line_spacing_mm).map(|(_, lines)| lines)
+    let anchors = anchor_points(dimension, resolved, frame, turn, breaks)?;
+    baseline_lines(&anchors, *direction, dimension.offset_mm, resolved, size.line_spacing_mm).map(|(_, lines)| lines)
 }
 
-/// An ordinate set: the origin (the first of `points`), shown as 0, and each nonzero target, each with a
+/// An ordinate set: the origin (the first of `anchors`), shown as 0, and each nonzero target, each with a
 /// leader out to one line `offset` past the outermost point on its side, or past its view's
 /// `outline` there when that reaches further (at least [`SHORTEST_SET_MM`]: an offset under it, 0
 /// included, draws the line there), and its number past the leader's end, reading along it.
@@ -1766,8 +1863,11 @@ pub(crate) fn baseline_offsets(
 /// A lost set's numbers stay where they were, and `word` goes under the one at the end of its line their
 /// lower sides face, where none of the others is. Where some of them are still found, those are drawn as
 /// they are, and `word` stands on the line of the last lost number, on its outer side.
+///
+/// A target a break takes out has no number, and an origin one takes out is drawn as a hidden one: the others
+/// still read from it.
 fn ordinate(
-    points: &[Vec2],
+    anchors: &Anchors,
     direction: LinearDirection,
     dimension: &Dimension,
     resolved: &Resolved,
@@ -1779,24 +1879,23 @@ fn ordinate(
     out: &mut Drawn,
 ) -> Option<()> {
     let (offset, look) = (dimension.offset_mm, dimension.set_look);
+    let points = anchors.on.as_slice();
     let (origin, targets) = points.split_first()?;
+    let origin_hidden = look.origin_hidden || anchors.is_hidden(0);
     let coords = set_coords(points, direction)?;
     // Each its point, its number, which member's it is and whether it is lost.
     let part = !resolved.stands.is_empty();
     let lost = word.is_some() && !(part && resolved.lost_ends.first() == Some(&false));
     let mut places = Vec::with_capacity(points.len());
-    if !look.origin_hidden {
+    if !origin_hidden {
         places.push((*origin, set(Says::Origin), None, lost));
     }
     // The origin's 0, where it is drawn, also covers targets at the same distance along the measured
     // axis; a target on either side of it keeps its own number (#15539).
-    places.extend(
-        targets.iter().zip(&resolved.members).enumerate().filter(|(_, (_, member))| look.origin_hidden || member.measured.value.abs() > EPS).map(
-            |(i, (&target, member))| {
-                (target, set(Says::Member(Some(&member.text))), Some(i), word.is_some() && resolved.stands.get(i) != Some(&MemberStand::Found))
-            },
-        ),
-    );
+    let numbered = |(i, (_, member)): &(usize, (&Vec2, &Member))| anchors.draws(*i) && (origin_hidden || member.measured.value.abs() > EPS);
+    places.extend(targets.iter().zip(&resolved.members).enumerate().filter(numbered).map(|(i, (&target, member))| {
+        (target, set(Says::Member(Some(&member.text))), Some(i), word.is_some() && resolved.stands.get(i) != Some(&MemberStand::Found))
+    }));
     places.sort_by(|(p, ..), (q, ..)| coords.along(*p).total_cmp(&coords.along(*q)));
     // Each number's height lies along the set's line: the tallest one's, and a gap, apart.
     let pitch = places.iter().map(|(_, text, ..)| text.half.y * 2.0).fold(0.0, f64::max) + SIZES.gap;
@@ -1808,8 +1907,7 @@ fn ordinate(
         // Each a jog further from the origin than its point, and the origin's own straight.
         LeaderBends::Always => {
             let out = |along: f64| if along < zero - EPS { along - JOG_MM } else { along + JOG_MM };
-            let bent =
-                |(p, along): (&(Vec2, Text, Option<usize>, bool), &f64)| if p.0 == *origin && !look.origin_hidden { *along } else { out(*along) };
+            let bent = |(p, along): (&(Vec2, Text, Option<usize>, bool), &f64)| if p.0 == *origin && !origin_hidden { *along } else { out(*along) };
             spread_along(&places.iter().zip(&ideal).map(bent).collect::<Vec<f64>>(), pitch).ok()?
         }
         LeaderBends::Never => ideal.clone(),
@@ -1910,7 +2008,7 @@ fn ordinate(
         out.lost = word.is_some() && !some_found;
         out.line(LineRole::Dimension, ends.to_vec());
     }
-    if look.arrow && !look.origin_hidden && !lost {
+    if look.arrow && !origin_hidden && !lost {
         out.lost = false;
         let outer = if chosen.0 > 0.0 { positive } else { negative };
         let from = at(zero, outer + chosen.0 * (chosen.1.max(SHORTEST_SET_MM) - JOG_MM));
@@ -2024,8 +2122,8 @@ pub(crate) fn face_end_clearance(
     breaks: Option<&BreakMap>,
 ) -> Option<[f64; 2]> {
     let DimensionKind::Faces { direction, .. } = &dimension.kind else { return None };
-    let points = anchor_points(resolved, frame, Turn::of(rotation), breaks)?;
-    let &[a0, a1, b0, b1] = points.as_slice() else { return None };
+    let anchors = anchor_points(dimension, resolved, frame, Turn::of(rotation), breaks)?;
+    let &[a0, a1, b0, b1] = anchors.on.as_slice() else { return None };
     let extra = |side| {
         let (p, q, coords) = across_ends([a0, a1], [b0, b1], *direction, side)?;
         Some((coords.across(p) - coords.across(q)).abs() * 0.5)

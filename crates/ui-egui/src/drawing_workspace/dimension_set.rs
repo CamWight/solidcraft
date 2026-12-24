@@ -427,7 +427,7 @@ pub(crate) fn place_preview(app: &mut SolveApp) -> bool {
 
 /// What a click at `point` on `sheet` picks for a set on view `of` (none: on whichever it lands): the
 /// view, its turn and the point. None on empty paper; an error, in words, on a line with no point to
-/// measure, of another view, or of a view that can't hold a set. A centre annotation nearer than the
+/// measure or of another view. A centre annotation nearer than the
 /// model line there, or as near, is picked instead of it, unless Tab asked for the line ([`centre_at`]).
 fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Option<u64>) -> Option<Result<(u64, Turn, Point), String>> {
     let no_point = || tr!("ui.drawing_set_tool.no_point").to_owned();
@@ -441,9 +441,6 @@ fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Opt
     };
     if of.is_some_and(|of| of != view) {
         return Some(Err(tr!("ui.drawing_set_tool.other_view").to_owned()));
-    }
-    if let Some(Err(why)) = app.session.drawing(COMMAND).ok().map(|d| d.check_set_view(view)) {
-        return Some(Err(crate::i18n::tr_diagnostic(&why.to_string())));
     }
     let new = match (centre, line) {
         (Some(hit), _) => {
@@ -460,10 +457,7 @@ fn clicked_point(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, of: Opt
 }
 
 /// The crossing of two lines picked on `view` as a set's point, as [`clicked_point`] gives one.
-fn crossed_point(app: &SolveApp, view: u64, crossed: Picked) -> Result<(u64, Turn, Point), String> {
-    if let Some(Err(why)) = app.session.drawing(COMMAND).ok().map(|d| d.check_set_view(view)) {
-        return Err(crate::i18n::tr_diagnostic(&why.to_string()));
-    }
+fn crossed_point(view: u64, crossed: Picked) -> Result<(u64, Turn, Point), String> {
     let turn = crossed.turn;
     match (crossed.of, crossed.shape) {
         (Of::Point(corner), Shape::Point(at)) => Ok((view, turn, Point { corner, at, tilted: None, boxed: false })),
@@ -473,7 +467,7 @@ fn crossed_point(app: &SolveApp, view: u64, crossed: Picked) -> Result<(u64, Tur
 
 /// A click at `point` on the paper of `sheet`, whose objects are `objects`: on a line of a view, that
 /// line's point goes into the set, or the crossing it gave (`crossed`); on empty paper the set is placed
-/// there. A line with no point to measure, of another view than the set's or of one that can't hold a set
+/// there. A line with no point to measure or of another view than the set's
 /// does neither, and the status bar says so.
 #[allow(clippy::too_many_arguments)]
 fn click(
@@ -487,7 +481,7 @@ fn click(
     objects: &[SheetObject],
 ) {
     let picked = match crossed {
-        Some((view, crossed)) => Some(crossed_point(app, view, crossed)),
+        Some((view, crossed)) => Some(crossed_point(view, crossed)),
         None => clicked_point(app, sheet, point, band, draft.as_ref().map(|d| d.view)),
     };
     let (view, turn, new) = match picked {
@@ -601,7 +595,9 @@ pub(super) struct Placed {
     numbers: Vec<String>,
     /// Whether each target can be made the origin, as far as the numbers say ([`origins`]).
     origins: Vec<bool>,
-    /// Why the set isn't on its sheet though all its points are there, in words.
+    /// Which of `points` a break of the view takes out.
+    in_break: Vec<usize>,
+    /// Why the set, or some of its numbers, isn't on its sheet though all its points are there, in words.
     why: Option<String>,
     /// Whether clicks on the sheet add points: Add Points.
     adding: bool,
@@ -622,8 +618,11 @@ pub(super) fn placed(app: &mut SolveApp, id: u64) -> Option<Placed> {
     let members = || read["members"].as_array().into_iter().flatten();
     let numbers = members().map(|m| m["text"].as_str().unwrap_or_default().to_owned()).collect();
     let values: Vec<f64> = members().filter_map(|m| m["value"].as_f64()).collect();
+    let hidden = read["layout"]["in_break"].as_array().into_iter().flatten();
+    let in_break: Vec<usize> = hidden.filter_map(|n| usize::try_from(n.as_u64()?).ok()).collect();
     // A lost point's row says what is wrong with a lost set.
-    let why = read["why"].as_str().filter(|_| read["status"] != "ok" && points.iter().all(|p| p.found)).map(crate::i18n::tr_diagnostic);
+    let why = if read["status"] != "ok" { &read["why"] } else { &read["layout_why"] };
+    let why = why.as_str().filter(|_| points.iter().all(|p| p.found)).map(crate::i18n::tr_diagnostic);
     Some(Placed {
         dimension: id,
         revision: app.session.revision,
@@ -631,6 +630,7 @@ pub(super) fn placed(app: &mut SolveApp, id: u64) -> Option<Placed> {
         points,
         numbers,
         origins: origins(kind, &values),
+        in_break,
         why,
         adding: was.is_some_and(|set| set.adding),
     })
@@ -707,7 +707,9 @@ impl Placed {
         for (n, point) in self.points.iter().enumerate() {
             let target = n.checked_sub(1);
             let number = target.and_then(|target| self.numbers.get(target)).map_or("", String::as_str);
-            let reading = if point.found { number } else { tr!("ui.drawing_set_tool.not_matched") };
+            let hidden = self.in_break.contains(&n);
+            let taken = hidden.then(|| tr!("ui.drawing_set_tool.in_break", number = if target.is_some() { number } else { "0" }));
+            let reading = if point.found { taken.as_deref().unwrap_or(number) } else { tr!("ui.drawing_set_tool.not_matched") };
             let can = point.found && target.and_then(|target| self.origins.get(target)).copied().unwrap_or(true);
             match point_row(ui, n, reading, can).1 {
                 Some(Press::Origin(target)) => change = Some(json!({"origin": {"target": target}})),
@@ -795,7 +797,7 @@ pub(crate) fn add_on_sheet(
     if objects.iter().any(|o| o.kind == ObjectKind::View && o.object == set.view) {
         let (clicked, crossed) = crossing::taken(app, sheet, point, band, clicked, Some(set.view));
         let picked = match crossed {
-            Some((view, crossed)) => Some(crossed_point(app, view, crossed)),
+            Some((view, crossed)) => Some(crossed_point(view, crossed)),
             None => clicked.then(|| clicked_point(app, sheet, point, band, Some(set.view))).flatten(),
         };
         crossing::paint(app, painter, at, sheet);
@@ -911,7 +913,6 @@ fn take_box(app: &mut SolveApp, sheet: u64, objects: &[SheetObject], inside: &[D
         return Err(too_many(inside.len()));
     }
     let drawing = app.session.drawing(COMMAND).map_err(|error| error.to_string())?;
-    drawing.check_set_view(view).map_err(|why| crate::i18n::tr_diagnostic(&why.to_string()))?;
     let turn = Turn::of(drawing.view(view).map_or(0.0, |view| view.rotation));
     if let Some(id) = adding(app) {
         let way = drawing.dimension(id).and_then(|d| along(d.kind.direction()?));
@@ -979,6 +980,13 @@ impl Draft {
 #[cfg(test)]
 pub(crate) fn counts(app: &SolveApp) -> (usize, usize) {
     app.drawing_workspace.dimension_set.as_ref().map_or((0, 0), |d| (d.points.len(), d.laid_out))
+}
+
+/// What the options of a placed set say of its view's breaks: the points one takes out, its origin 0, and why, for
+/// tests.
+#[cfg(test)]
+pub(crate) fn in_break(app: &SolveApp) -> Option<(Vec<usize>, Option<String>)> {
+    app.drawing_workspace.placed_set.as_ref().map(|set| (set.in_break.clone(), set.why.clone()))
 }
 
 /// The points the open set tool has picked, as `drawing.dimension.add` names them, for tests.

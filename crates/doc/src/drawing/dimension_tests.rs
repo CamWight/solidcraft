@@ -178,8 +178,8 @@ fn a_dimensions_length_format_is_saved_only_when_it_sets_one() {
 }
 
 /// A broken view keeps its linear, length and angle dimensions (#34337: an angle on a broken view
-/// was refused whatever its edges), through a save and a read, and still refuses a kind the break
-/// can't lay out yet, a radius.
+/// was refused whatever its edges), and a chain and both kinds of set (#36966), through a save and a read,
+/// and still refuses a kind the break can't lay out yet, a radius.
 #[test]
 fn broken_views_keep_linear_and_angle_dimensions_and_refuse_unmapped_dimension_kinds() {
     use crate::drawing::view::ViewBreaks;
@@ -198,7 +198,21 @@ fn broken_views_keep_linear_and_angle_dimensions_and_refuse_unmapped_dimension_k
     let angle = radial.dimensions.iter().position(|dimension| matches!(dimension.kind, DimensionKind::Angle { .. })).unwrap();
     Arc::make_mut(&mut radial.dimensions[angle]).kind = DimensionKind::Radial { edge: edge("F3:hole"), diameter: false, linear: None };
     let why = radial.validate().unwrap_err().to_string();
-    assert!(why.contains("a radial, sphere, cone, chain, baseline or ordinate dimension on a broken view"), "{why}");
+    assert!(why.contains("a radial, sphere or cone dimension on a broken view"), "{why}");
+
+    let points = [["F1:front|F1:bottom", "F1:front|F1:left"], ["F1:front|F1:bottom", "F1:front|F1:right"], ["F1:front|F1:top", "F1:front|F1:right"]];
+    let [origin, right, top] = points.map(|edges| corner(&edges));
+    let direction = LinearDirection::Horizontal;
+    for kind in [
+        DimensionKind::Chain { points: vec![origin.clone(), right.clone(), top.clone()], direction },
+        DimensionKind::Baseline { origin: origin.clone(), targets: vec![right.clone(), top.clone()], direction },
+        DimensionKind::Ordinate { origin, targets: vec![right, top], direction },
+    ] {
+        let mut set = drawing.clone();
+        Arc::make_mut(&mut set.dimensions[angle]).kind = kind;
+        set.validate().unwrap();
+        assert_eq!(Drawing::from_json(&set.to_json().unwrap()).unwrap(), set);
+    }
 }
 
 /// A dimension saves what it measures by name, its offset, its text's place and its decimals, and

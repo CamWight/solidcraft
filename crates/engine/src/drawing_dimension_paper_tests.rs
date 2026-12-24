@@ -3392,3 +3392,101 @@ fn an_ordinate_set_is_drawn_by_its_look() {
         assert!(!without.group.items.iter().any(|item| matches!(item, Item::Fill { .. })), "it goes with the origin's mark");
     }
 }
+
+/// A set of 64 numbers over any two breaks draws each number whose target the breaks leave, with its own text and
+/// its leader starting over the target's place on the broken view, and says which are left out and why (#36966).
+/// Nothing of it is read from the paper: the texts are the ones it reads on the model.
+#[test]
+fn a_set_of_64_draws_the_numbers_its_breaks_leave() {
+    use solidcraft_geom::drawing_break::Band;
+    let member = |value: f64| Member { measured: Measured { value, foreshortened: false }, text: format!("{value:.2}") };
+    let points: Vec<[f64; 2]> = (0..=64).map(|i| [f64::from(i) * 10.0, 0.0]).collect();
+    let mut r = read(&points, "");
+    r.text = None;
+    r.members = (1..=64).map(|i| member(f64::from(i) * 10.0)).collect();
+    let targets = || vec![corner(); 64];
+    let direction = LinearDirection::Horizontal;
+    let frame = view_at("1:1");
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    let mut random = |low: f64, high: f64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        low + (high - low) * ((seed >> 33) as f64 / f64::from(1_u32 << 31))
+    };
+    for turn in 0..40 {
+        // The first break takes the origin too, every fourth time.
+        let from = if turn % 4 == 0 { -5.0 } else { random(1.0, 100.0) };
+        let first = Band { start: from, end: from + random(20.0, 150.0), gap_mm: 5.0 };
+        let second = Band { start: random(300.0, 400.0), end: random(420.0, 600.0), gap_mm: 5.0 };
+        let map = BreakMap::new(-std::f64::consts::FRAC_PI_2, Vec2::X, frame.scale(), &[first, second]).unwrap();
+        let kept: Vec<Option<Vec2>> = r.points.iter().map(|p| point_on_paper(*p, &frame, Some(&map))).collect();
+        let hidden: Vec<usize> = (0..kept.len()).filter(|i| kept[*i].is_none()).collect();
+        assert!(!hidden.is_empty() && hidden.contains(&0) == (turn % 4 == 0), "{hidden:?}");
+        for kind in [
+            DimensionKind::Ordinate { origin: corner(), targets: targets(), direction },
+            DimensionKind::Baseline { origin: corner(), targets: targets(), direction },
+            DimensionKind::Chain { points: vec![corner(); 65], direction },
+        ] {
+            let says = format!("{:?} with {first:?} and {second:?}", kind.set());
+            // The members left: a chain's by both their ends, a baseline set's by its origin and their target, an
+            // ordinate set's by their target alone.
+            let left: Vec<usize> = (0..64)
+                .filter(|&i| match &kind {
+                    DimensionKind::Chain { .. } => kept[i].is_some() && kept[i + 1].is_some(),
+                    DimensionKind::Baseline { .. } => kept[0].is_some() && kept[i + 1].is_some(),
+                    _ => kept[i + 1].is_some(),
+                })
+                .collect();
+            let ordinate = matches!(kind, DimensionKind::Ordinate { .. });
+            let on = laid_over(&dimension(kind, 10.0, TextPlace::Centred), &r, &frame, Some(&map));
+            let Some(on) = on else {
+                assert!(left.is_empty(), "{says}: it has {} numbers to draw", left.len());
+                continue;
+            };
+            let mut drawn: Vec<usize> = on.layout.text_members.iter().filter_map(|member| *member).collect();
+            drawn.sort_unstable();
+            assert_eq!(drawn, left, "{says}");
+            assert_eq!(on.layout.in_break, hidden, "{says}");
+            assert_eq!(on.why.as_deref(), Some(IN_BREAK), "{says}");
+            let mut texts: Vec<&str> = runs(&on.group).iter().map(|run| run.text.as_str()).filter(|text| !text.starts_with('0')).collect();
+            let mut own: Vec<&str> = left.iter().map(|&i| r.members[i].text.as_str()).collect();
+            texts.sort_unstable();
+            own.sort_unstable();
+            assert_eq!(texts, own, "{says}");
+            if ordinate {
+                let mut starts: Vec<f64> = on.layout.lines.iter().map(|(_, line)| line[0].x).collect();
+                let mut places: Vec<f64> = kept.iter().flatten().map(|p| p.x).collect();
+                starts.sort_by(f64::total_cmp);
+                places.sort_by(f64::total_cmp);
+                assert!(starts.len() == places.len() && starts.iter().zip(&places).all(|(a, b)| close(*a, *b)), "{says}: {starts:?} for {places:?}");
+            }
+        }
+    }
+}
+
+/// [`laid`] on a view broken as `breaks`.
+fn laid_over(dimension: &Dimension, resolved: &Resolved, frame: &ViewFrame, breaks: Option<&BreakMap>) -> Option<OnPaper> {
+    let (ends, fonts) = ([EndStyle::default(); 2], PaperFonts::new("", "en", true));
+    let shape = ViewShape::default();
+    paper_group(dimension, resolved, frame, 0.0, breaks, LineGroup::DEFAULT, ends, TextDirection::Aligned, &fonts, shape, TEXT_MM)
+}
+
+/// A chain measured along its own slanted line keeps that line's direction over a break, as the view's edges do
+/// (#36966).
+#[test]
+fn an_aligned_chain_keeps_its_direction_over_a_break() {
+    use solidcraft_geom::drawing_break::Band;
+    let mut r = read(&[[0.0, 0.0], [40.0, 20.0], [160.0, 80.0]], "");
+    r.text = None;
+    r.members =
+        [44.72, 134.16].into_iter().map(|value| Member { measured: Measured { value, foreshortened: false }, text: format!("{value:.2}") }).collect();
+    let chain = dimension(DimensionKind::Chain { points: vec![corner(); 3], direction: LinearDirection::Aligned }, 10.0, TextPlace::Centred);
+    let frame = view_at("1:1");
+    let map = BreakMap::new(-std::f64::consts::FRAC_PI_2, Vec2::X, frame.scale(), &[Band { start: 60.0, end: 140.0, gap_mm: 5.0 }]).unwrap();
+    let (whole, broken) = (laid_over(&chain, &r, &frame, None).unwrap(), laid_over(&chain, &r, &frame, Some(&map)).unwrap());
+    assert_eq!(broken.why, None);
+    let ways = |on: &OnPaper| on.layout.arrows.iter().map(|(_, way)| *way).collect::<Vec<Vec2>>();
+    assert_eq!((ways(&whole).len(), ways(&broken).len()), (4, 4));
+    for (a, b) in ways(&whole).iter().zip(ways(&broken)) {
+        assert!(a.dist(b) < 1e-9, "{a:?} and {b:?}");
+    }
+}

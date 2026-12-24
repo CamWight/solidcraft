@@ -230,11 +230,12 @@ pub static COMMANDS: &[CommandSpec] = &[
              now, in paper mm from the sheet's lower-left corner, its lines before an arrowhead stops one: {extension_lines, \
              dimension_lines: [[[x, y], ..]], arrows: [{tip, points: the unit direction, end: first or second}], text_boxes: [[4 corners]]: start and end \
              on the line's side, then end and start on the far side, text_members?: which of a chain's or a set's members each box is \
-             the number of, or null} (none when it isn't drawn; one the sheet leaves out for its \
+             the number of, or null, in_break?: which of a chain's or a set's points a break of the view takes out, a set's origin \
+             0 and then its targets} (none when it isn't drawn; one the sheet leaves out for its \
              limits, or on a view whose lines fail, still has one, and drawing.scene's drawn says; a lost one's is where it was last \
              seen, if it was, with no arrows for what is lost; none while its text waits for a \
-             font, which is never waited for here), layout_why?: why it has no layout, or no box for its text, when status \
-             doesn't say}. Read-only; no model is evaluated.",
+             font, which is never waited for here), layout_why?: why it has no layout, no box for its text, or not every number of \
+             a chain or a set, when status doesn't say}. Read-only; no model is evaluated.",
         ),
     CommandSpec::new(SNAPS, "Drawing Dimension Snaps", crate::checked!("drawing.dimension.snaps", snaps))
         .icon("dimension")
@@ -1558,8 +1559,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
                 change(&mut staged, id, set, Members { origin: origin.clone(), targets: targets.clone(), direction }, None, tolerance.clone())?;
             }
         }
-        // Baseline/ordinate targets are unsupported on broken views. Keep their existing
-        // validation separate from the exact anchor check for a broken linear dimension.
+        // What it measures now has to have a place on a broken view, as when it is added.
         if broken {
             let dimension = staged.dimension(id).ok_or_else(|| no_dimension(EDIT, id))?;
             let read = crate::drawing_view::ViewSessions::new(s)
@@ -2577,6 +2577,7 @@ fn layout_on_sheet(s: &Session, d: &Drawing, dimension: &Dimension, r: &Resolved
             .collect(),
         text_boxes: paper.layout.text_boxes.iter().map(|corners| corners.each_ref().map(at)).collect(),
         text_members: if r.members.is_empty() { Vec::new() } else { paper.layout.text_members.clone() },
+        in_break: paper.layout.in_break.clone(),
         ends: (grip_ends(dimension, r, &on.frame, on.rotation, on.breaks.as_ref(), &paper.layout).iter())
             .map(|(slot, p)| GripEndResult { slot: *slot, at: at(p) })
             .collect(),

@@ -277,6 +277,9 @@ fn settle(s: &Session, d: &mut Drawing, id: u64, sign: Option<(usize, f64)>, hel
         Status::Unmeasurable(why) | Status::Lost(why, _) => return Err(bad(cmd, why.clone())),
         _ => {}
     }
+    // A number whose target a break takes out would be a dimension with no place on its view.
+    crate::cmd::drawing_break::check_dimension_anchors(d, &ready.dimension, &ready.read, cmd)
+        .map_err(|_| bad(cmd, "a break in its view takes out what it measures"))?;
     let now = |number: usize| ready.read.members.get(number).map_or(0.0, |member| member.measured.value);
     let turned = sign.is_some_and(|(number, before)| now(number) * before < 0.0);
     let stands = ready.dimension.offset_mm;
