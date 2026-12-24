@@ -10699,3 +10699,631 @@ fn balloon_tool_points_at_the_edge_drawn_on_a_section() {
     assert_eq!(balloons.len(), 1, "{:?}", status(&h));
     assert_eq!(balloons[0].edge, bush_round_edge(&h, part, [0.0, 0.0, 8.0], 30.0), "it points at the flange's rim");
 }
+
+/// One key event as the platform sends it. A press of a key already down is its repeat, as egui tells it.
+fn key_event(key: egui::Key, pressed: bool, shift: bool) -> egui::Event {
+    let modifiers = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+    egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }
+}
+
+/// Presses `key`, or, while it is down, repeats it.
+fn press_key(h: &mut Harness, key: egui::Key, shift: bool) {
+    h.frame_with(vec![key_event(key, true, shift)]);
+}
+
+fn let_key_go(h: &mut Harness, key: egui::Key) {
+    h.frame_with(vec![key_event(key, false, false)]);
+}
+
+fn tap_key(h: &mut Harness, key: egui::Key, shift: bool) {
+    press_key(h, key, shift);
+    let_key_go(h, key);
+}
+
+/// More than the second that ends a run of arrow presses.
+fn pause_keys(h: &mut Harness) {
+    let frame = std::mem::replace(&mut h.frame_seconds, 1.2);
+    h.frame();
+    h.frame_seconds = frame;
+}
+
+/// Where `object` is on paper: a view's centre, a note's or a table's own place, a dimension's text.
+fn place_of(h: &mut Harness, object: u64) -> Vec2 {
+    use solidcraft_engine::doc::drawing::table::Place;
+    let d = h.app.session.drawing("drawing.inspect").unwrap().clone();
+    if d.view(object).is_some() {
+        d.view_centre(object).unwrap()
+    } else if let Some(note) = d.notes.by_id(object) {
+        note.at.into()
+    } else if let Some(table) = d.tables.by_id(object) {
+        match table.place {
+            Place::At(at) | Place::Anchor { offset_mm: at, .. } => at.into(),
+        }
+    } else {
+        text_of(h, object).0
+    }
+}
+
+/// The plate sheet with a note on it, selected: the harness, the front view and the note.
+fn plate_note_selected() -> (Harness, u64, u64) {
+    let (mut h, front) = plate_sheet();
+    let note = h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": [300, 230], "content": "DEBURR"})).unwrap();
+    let note = solidcraft_engine::doc::ids::decode(note["note"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    select_drawing_objects(&mut h, &[note]);
+    h.frames(2);
+    (h, solidcraft_engine::doc::ids::decode(&front).unwrap(), note)
+}
+
+/// The plate sheet's front view with a hole, its center mark and a note, with no tool in hand: the
+/// harness, the front view, the mark and the note.
+fn plate_with_a_centre_mark() -> (Harness, u64, u64, u64) {
+    let (mut h, front) = holed_plate_dimensioning();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.centre_mark"));
+    h.frames(4);
+    click_paper(&mut h, 143.0, 180.0);
+    crate::drawing_workspace::close_panel(&mut h.app);
+    let note = h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": [300, 230], "content": "DEBURR"})).unwrap();
+    let note = solidcraft_engine::doc::ids::decode(note["note"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    let mark = h.app.session.drawing("drawing.inspect").unwrap().centre_marks.first().expect("the hole's edge is marked").id;
+    (h, solidcraft_engine::doc::ids::decode(&front).unwrap(), mark, note)
+}
+
+/// An arrow key moves what is selected on a sheet 1 mm on the paper that way, and 5 mm with Shift
+/// (#38695): a view, a dimension, a table and a note alike, each press after a pause one undo step.
+#[test]
+fn an_arrow_key_moves_what_is_selected_a_step_on_the_paper() {
+    use egui::Key;
+    let (mut h, front, note) = plate_note_selected();
+    let dimension = h.app.session.drawing("drawing.inspect").unwrap().dimensions[0].id;
+    let table = h.app.run("drawing.table.add", json!({"sheet": "Sheet 1", "kind": "revision"})).unwrap();
+    let table = solidcraft_engine::doc::ids::decode(table["table"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    for (what, object) in [("view", front), ("dimension", dimension), ("table", table), ("note", note)] {
+        select_drawing_objects(&mut h, &[object]);
+        h.frames(2);
+        for (key, shift, by) in [
+            (Key::ArrowUp, false, [0.0, 1.0]),
+            (Key::ArrowDown, false, [0.0, -1.0]),
+            (Key::ArrowRight, false, [1.0, 0.0]),
+            (Key::ArrowLeft, false, [-1.0, 0.0]),
+            (Key::ArrowUp, true, [0.0, 5.0]),
+            (Key::ArrowRight, true, [5.0, 0.0]),
+        ] {
+            pause_keys(&mut h);
+            let (from, undo) = (place_of(&mut h, object), h.app.session.undo.len());
+            tap_key(&mut h, key, shift);
+            let went = place_of(&mut h, object) - from;
+            assert!((went - Vec2::from(by)).len() < 1e-6, "{what}, {key:?}, Shift {shift}: went {went:?}, not {by:?}");
+            assert_eq!(h.app.session.undo.len(), undo + 1, "{what}, {key:?}: one undo step");
+        }
+    }
+    assert!(!crate::dim_view::dragging(), "no drag is left");
+}
+
+/// Presses one after another and a key held down are one run, with one undo step. A pause of a second,
+/// a new selection or another command ends the run.
+#[test]
+fn a_run_of_arrow_presses_is_one_undo_step() {
+    use egui::Key;
+    let (mut h, front, note) = plate_note_selected();
+    let (from, original, undo) = (place_of(&mut h, note), h.app.session.doc.to_json(), h.app.session.undo.len());
+    for _ in 0..3 {
+        tap_key(&mut h, Key::ArrowRight, false);
+    }
+    for _ in 0..5 {
+        press_key(&mut h, Key::ArrowUp, false);
+    }
+    let_key_go(&mut h, Key::ArrowUp);
+    assert!((place_of(&mut h, note) - (from + Vec2::new(3.0, 5.0))).len() < 1e-9);
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step for the whole run");
+    h.step(&json!({"key": "Z", "cmd": true})).unwrap();
+    h.frames(3);
+    assert_eq!(h.app.session.doc.to_json(), original, "Ctrl+Z takes the whole run back");
+
+    select_drawing_objects(&mut h, &[note]);
+    tap_key(&mut h, Key::ArrowRight, false);
+    pause_keys(&mut h);
+    tap_key(&mut h, Key::ArrowRight, false);
+    assert_eq!(h.app.session.undo.len(), undo + 2, "after a second it is another step");
+
+    pause_keys(&mut h);
+    tap_key(&mut h, Key::ArrowRight, false);
+    select_drawing_objects(&mut h, &[front]);
+    tap_key(&mut h, Key::ArrowRight, false);
+    assert_eq!(h.app.session.undo.len(), undo + 4, "another selection is another step");
+
+    pause_keys(&mut h);
+    tap_key(&mut h, Key::ArrowRight, false);
+    h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": [50, 50], "content": "OTHER"})).unwrap();
+    tap_key(&mut h, Key::ArrowRight, false);
+    assert_eq!(h.app.session.undo.len(), undo + 7, "a command run between two presses keeps its own step");
+}
+
+/// Five presses end where one press with Shift does: the steps are counted, not added up as lengths.
+#[test]
+fn five_arrow_presses_end_where_one_with_shift_does() {
+    let (mut h, front, note) = plate_note_selected();
+    h.app.run("drawing.set", json!({"units": "in"})).unwrap();
+    let dimension = h.app.session.drawing("drawing.inspect").unwrap().dimensions[0].id;
+    for object in [front, dimension, note] {
+        select_drawing_objects(&mut h, &[object]);
+        h.frames(2);
+        for _ in 0..5 {
+            tap_key(&mut h, egui::Key::ArrowUp, false);
+        }
+        let pressed = h.app.session.doc.to_json();
+        h.app.run("edit.undo", json!({})).unwrap();
+        select_drawing_objects(&mut h, &[object]);
+        h.frames(2);
+        tap_key(&mut h, egui::Key::ArrowUp, true);
+        assert!(same_places(&pressed, &h.app.session.doc.to_json()), "object {object}");
+        pause_keys(&mut h);
+    }
+}
+
+/// A key held down moves once for its first press and once when it goes up. Between, the sheet shows
+/// what moves where it goes, and nothing runs.
+#[test]
+fn a_held_arrow_key_moves_on_the_press_and_on_the_release_alone() {
+    use egui::Key;
+    let (mut h, _, note) = plate_note_selected();
+    let dimension = h.app.session.drawing("drawing.inspect").unwrap().dimensions[0].id;
+    for (what, object) in [("note", note), ("dimension", dimension)] {
+        select_drawing_objects(&mut h, &[object]);
+        h.frames(2);
+        let (from, undo) = (place_of(&mut h, object), h.app.session.undo.len());
+        press_key(&mut h, Key::ArrowRight, false);
+        assert!((place_of(&mut h, object) - (from + Vec2::new(1.0, 0.0))).len() < 1e-6, "{what}: the press moves it at once");
+        assert!(crate::dim_view::preview().is_none(), "{what}: with no moving copy, so a tap doesn't flash");
+        let (pressed, revision) = (h.app.session.doc.to_json(), h.app.session.revision);
+        for _ in 0..20 {
+            press_key(&mut h, Key::ArrowRight, false);
+        }
+        h.frames(10);
+        assert_eq!((h.app.session.doc.to_json(), h.app.session.revision), (pressed, revision), "{what}: a held key runs nothing");
+        let (_, way, whole) = crate::dim_view::preview().unwrap_or_else(|| panic!("{what}: the sheet shows it where it goes"));
+        assert_eq!((way, whole), (Vec2::new(20.0, 0.0), Vec2::new(21.0, 0.0)), "{what}");
+        let_key_go(&mut h, Key::ArrowRight);
+        assert!(crate::dim_view::preview().is_none(), "{what}: it landed");
+        assert!((place_of(&mut h, object) - (from + Vec2::new(21.0, 0.0))).len() < 1e-6, "{what}: where it was shown");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{what}: one undo step");
+    }
+}
+
+/// Two arrows held together add up, and the way lands when the last goes up.
+#[test]
+fn two_arrow_keys_held_together_add_up() {
+    use egui::Key;
+    let (mut h, _, note) = plate_note_selected();
+    let (from, undo) = (place_of(&mut h, note), h.app.session.undo.len());
+    press_key(&mut h, Key::ArrowRight, false);
+    press_key(&mut h, Key::ArrowRight, false);
+    press_key(&mut h, Key::ArrowUp, true);
+    press_key(&mut h, Key::ArrowUp, true);
+    let_key_go(&mut h, Key::ArrowRight);
+    assert!(crate::dim_view::led_by_keys(), "Up is still down");
+    let_key_go(&mut h, Key::ArrowUp);
+    assert!((place_of(&mut h, note) - (from + Vec2::new(2.0, 10.0))).len() < 1e-9);
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+}
+
+/// A view lined up with its parent moves along that line only: across it, it stays, with no undo step,
+/// and the status line says why. The views lined up with a moved view follow it.
+#[test]
+fn an_arrow_key_keeps_a_lined_up_view_on_its_line() {
+    use egui::Key;
+    let (mut h, front, _) = plate_note_selected();
+    let right = h.app.session.drawing("drawing.inspect").unwrap().views.iter().map(|view| view.id).find(|&view| view != front).unwrap();
+    select_drawing_objects(&mut h, &[right]);
+    h.frames(2);
+    let (from, original, undo) = (place_of(&mut h, right), h.app.session.doc.to_json(), h.app.session.undo.len());
+    tap_key(&mut h, Key::ArrowUp, false);
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (original, undo), "it stays, with no undo step");
+    let why = tr!("ui.sheet_move.stayed", why = tr!("ui.sheet_move.lined_up"));
+    assert_eq!(status(&h), Some(why.as_str()));
+    h.app.status = None;
+    tap_key(&mut h, Key::ArrowRight, false);
+    assert!((place_of(&mut h, right) - (from + Vec2::new(1.0, 0.0))).len() < 1e-9, "along its line it moves");
+    assert_eq!(status(&h), None);
+
+    select_drawing_objects(&mut h, &[front]);
+    h.frames(2);
+    let (front_from, right_from) = (place_of(&mut h, front), place_of(&mut h, right));
+    tap_key(&mut h, Key::ArrowUp, false);
+    let up = Vec2::new(0.0, 1.0);
+    assert!((place_of(&mut h, front) - (front_from + up)).len() < 1e-9);
+    assert!((place_of(&mut h, right) - (right_from + up)).len() < 1e-9, "the view lined up with it follows");
+}
+
+/// What can't move stays and the status line gives the first reason and how many more stayed, while the
+/// rest of the selection moves. A center mark selected with its view goes with it, and nothing is said.
+#[test]
+fn an_arrow_key_says_why_something_stays_and_moves_the_rest() {
+    use egui::Key;
+    let (mut h, front, mark, note) = plate_with_a_centre_mark();
+    let sits = "it sits on what it marks: it moves with its view";
+    assert_eq!(tr!("diagnostic.drawing_move_sits_on_mark"), sits, "the engine's own words, which the window translates");
+    select_drawing_objects(&mut h, &[mark]);
+    h.frames(2);
+    let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    tap_key(&mut h, Key::ArrowRight, false);
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (original, undo), "a center mark stays");
+    assert_eq!(status(&h), Some(tr!("ui.sheet_move.stayed", why = sits).as_str()));
+    let d = h.app.session.drawing("drawing.inspect").unwrap();
+    let shown = view_tools::preview_moves(d, &[], &[mark, note], Vec2::new(1.0, 0.0));
+    assert_eq!(shown, [(Vec2::new(1.0, 0.0), vec![note])], "nor is the mark shown going with a held key");
+
+    let right = h.app.session.drawing("drawing.inspect").unwrap().views.iter().map(|view| view.id).find(|&view| view != front).unwrap();
+    select_drawing_objects(&mut h, &[mark, right, note]);
+    h.frames(2);
+    let from = place_of(&mut h, note);
+    tap_key(&mut h, Key::ArrowUp, false);
+    assert!((place_of(&mut h, note) - (from + Vec2::new(0.0, 1.0))).len() < 1e-9, "the note moves");
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+    assert_eq!(status(&h), Some(tr!("ui.sheet_move.stayed_more", why = sits, n = "1").as_str()), "the mark and the lined-up view stay");
+
+    select_drawing_objects(&mut h, &[front, mark]);
+    h.frames(2);
+    h.app.status = None;
+    let from = place_of(&mut h, front);
+    tap_key(&mut h, Key::ArrowRight, false);
+    assert!((place_of(&mut h, front) - (from + Vec2::new(1.0, 0.0))).len() < 1e-9);
+    assert_eq!(status(&h), None, "the mark went with its view");
+}
+
+/// The arrows stay with whatever has the keyboard: a text typed on the sheet, a menu, a table's window,
+/// the Browser and a tool in hand. With Ctrl or Alt, and with nothing selected, they do nothing.
+#[test]
+fn an_arrow_key_leaves_the_sheet_alone_while_something_else_has_the_keys() {
+    use egui::Key;
+    let taps = |h: &mut Harness, what: &str| {
+        let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+        for key in [Key::ArrowUp, Key::ArrowRight] {
+            for shift in [false, true] {
+                tap_key(h, key, shift);
+            }
+        }
+        assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (original, undo), "{what}");
+    };
+    let (mut h, _, note) = plate_note_selected();
+    let at = screen_of(&mut h, note);
+    h.step(&json!({"click": [at.x, at.y], "double": true})).unwrap();
+    h.frames(4);
+    assert!(crate::dim_view::editing(), "the note's text is open");
+    taps(&mut h, "a text being typed");
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(4);
+
+    h.step(&json!({"click": [at.x, at.y], "button": "right"})).unwrap();
+    h.frames(3);
+    assert!(h.app.viewport.context_menu.is_some(), "the menu is open");
+    taps(&mut h, "an open menu");
+    crate::context_menu::close(&mut h.app);
+    h.frames(3);
+
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.balloon"));
+    h.frames(4);
+    select_drawing_objects(&mut h, &[note]);
+    taps(&mut h, "a tool in hand");
+    crate::drawing_workspace::close_panel(&mut h.app);
+    h.frames(3);
+
+    select_drawing_objects(&mut h, &[]);
+    h.frames(2);
+    taps(&mut h, "nothing selected");
+
+    select_drawing_objects(&mut h, &[note]);
+    h.frames(2);
+    let original = h.app.session.doc.to_json();
+    for modifiers in [egui::Modifiers::COMMAND, egui::Modifiers::CTRL, egui::Modifiers::ALT] {
+        for pressed in [true, false] {
+            let arrow = egui::Event::Key { key: Key::ArrowUp, physical_key: None, pressed, repeat: false, modifiers };
+            h.frame_with_modifiers(vec![arrow], modifiers);
+        }
+        assert_eq!(h.app.session.doc.to_json(), original, "{modifiers:?}");
+    }
+    h.frame_with_modifiers(Vec::new(), egui::Modifiers::NONE);
+    tap_key(&mut h, Key::ArrowUp, false);
+    assert_ne!(h.app.session.doc.to_json(), original, "with the sheet's keys back it moves");
+
+    // A cell typed in the revision table's window.
+    let (mut h, table) = sheet_with_revision_table(1);
+    h.step(&json!({"click": on_screen(63.0, 110.0), "double": true})).unwrap();
+    h.frames(4);
+    assert!(revision_page_open(), "the double-click opens its window");
+    select_drawing_objects(&mut h, &[table]);
+    taps(&mut h, "the table's window");
+    let (_, keys) = revision_rows(&h);
+    h.step(&json!({"click": on_revision_grid(&format!("grid:drawing_revision_rows:{}:description", keys[0]))})).unwrap();
+    h.frames(3);
+    taps(&mut h, "an open cell");
+
+    // The Browser, after a click on one of its rows; a click on the sheet takes the keys back.
+    let (mut h, [_, newest]) = revised_sheet();
+    h.app.ui.show_browser = true;
+    let tag = tag_at(&mut h, newest, [300.0, 200.0]);
+    h.frames(6);
+    let label = solidcraft_ui_text::format("ui.drawing_browser_revision_tag", &[("number", "1")]);
+    h.step(&json!({"click": {"handle": format!("row:{label}")}})).unwrap();
+    h.frames(3);
+    assert!(h.app.tree.content.browser_focused(), "a click on a row gives the Browser the keyboard");
+    select_drawing_objects(&mut h, &[tag]);
+    taps(&mut h, "the Browser");
+    let at = screen_of(&mut h, tag);
+    h.step(&json!({"click": [at.x, at.y]})).unwrap();
+    h.frames(3);
+    assert!(!h.app.tree.content.browser_focused(), "a click on the sheet takes the keyboard back");
+    let undo = h.app.session.undo.len();
+    tap_key(&mut h, Key::ArrowUp, false);
+    assert_eq!(h.app.session.undo.len(), undo + 1, "and the tag moves");
+}
+
+/// Esc with an arrow down puts everything back to where the run began, its first press and the taps
+/// before it too, and the held key moves nothing more until it is pressed again. Esc with none down
+/// clears the selection, as before.
+#[test]
+fn esc_during_a_held_arrow_key_puts_the_run_back() {
+    use egui::Key;
+    let (mut h, _, note) = plate_note_selected();
+    let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    for repeats in [0, 4] {
+        tap_key(&mut h, Key::ArrowUp, false);
+        press_key(&mut h, Key::ArrowRight, false);
+        for _ in 0..repeats {
+            press_key(&mut h, Key::ArrowRight, false);
+        }
+        press_key(&mut h, Key::Escape, false);
+        assert!(crate::dim_view::preview().is_none(), "nothing is shown moving");
+        assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (original.clone(), undo), "after {repeats} repeats");
+        let_key_go(&mut h, Key::Escape);
+        for _ in 0..3 {
+            press_key(&mut h, Key::ArrowRight, false);
+        }
+        let_key_go(&mut h, Key::ArrowRight);
+        assert_eq!(h.app.session.doc.to_json(), original, "the key still held moves nothing more");
+        assert!(h.app.session.has_selection(), "the selection stays");
+    }
+    let from = place_of(&mut h, note);
+    tap_key(&mut h, Key::ArrowRight, false);
+    assert!((place_of(&mut h, note) - (from + Vec2::new(1.0, 0.0))).len() < 1e-9, "a new press moves it");
+    tap_key(&mut h, Key::Escape, false);
+    assert!(!h.app.session.has_selection(), "Esc with no arrow down clears the selection");
+    assert!((place_of(&mut h, note) - (from + Vec2::new(1.0, 0.0))).len() < 1e-9, "and what landed stays");
+}
+
+/// A held key lands what it shows when the window loses the focus, when a tool starts, and when the
+/// pointer is pressed, whose drag then starts from there.
+#[test]
+fn a_held_arrow_key_lands_when_the_keys_or_the_pointer_go_elsewhere() {
+    use egui::Key;
+    let hold = |h: &mut Harness| {
+        pause_keys(h);
+        for _ in 0..4 {
+            press_key(h, Key::ArrowRight, false);
+        }
+        assert!(crate::dim_view::led_by_keys(), "the key is held");
+    };
+    let (mut h, _, note) = plate_note_selected();
+    let (from, undo) = (place_of(&mut h, note), h.app.session.undo.len());
+    let four = Vec2::new(4.0, 0.0);
+    hold(&mut h);
+    h.window_unfocused = true;
+    h.frame();
+    assert!(!crate::dim_view::dragging());
+    assert!((place_of(&mut h, note) - (from + four)).len() < 1e-9, "the focus lost lands it");
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+    h.window_unfocused = false;
+    h.frame();
+
+    hold(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.balloon"));
+    h.frame();
+    assert!(!crate::dim_view::dragging());
+    assert!((place_of(&mut h, note) - (from + four * 2.0)).len() < 1e-9, "a tool started lands it");
+    let_key_go(&mut h, Key::ArrowRight);
+    crate::drawing_workspace::close_panel(&mut h.app);
+    h.frames(3);
+    select_drawing_objects(&mut h, &[note]);
+    h.frames(2);
+
+    let at = screen_of(&mut h, note);
+    hold(&mut h);
+    drag_in_frames(&mut h, at, egui::vec2(40.0, 0.0), 10);
+    assert!(crate::dim_view::dragging() && !crate::dim_view::led_by_keys(), "the pointer's drag took over");
+    press_key(&mut h, Key::ArrowRight, false);
+    let way = crate::dim_view::preview().expect("the drag shows where it goes").2;
+    release(&mut h, at + egui::vec2(40.0, 0.0));
+    let_key_go(&mut h, Key::ArrowRight);
+    assert!((place_of(&mut h, note) - (from + four * 3.0 + way)).len() < 1e-6, "the keys' way, then the drag's, and no key under the drag");
+    assert_eq!(h.app.session.undo.len(), undo + 4, "a step for each");
+}
+
+/// On a provisional design (its tab still rebuilding) a held key asks for one move, when it goes up:
+/// commands asked for wait for the rebuild, where Esc couldn't take them back.
+#[test]
+fn an_arrow_key_on_a_provisional_design_moves_only_when_it_goes_up() {
+    use egui::Key;
+    let (mut h, _, note) = plate_note_selected();
+    let (from, original) = (place_of(&mut h, note), h.app.session.doc.to_json());
+    let moves = |h: &Harness| h.app.rebuild_queue.iter().filter(|(_, id, _)| id == "drawing.object.move").count();
+    h.app.session.provisional = true;
+    for _ in 0..3 {
+        press_key(&mut h, Key::ArrowRight, false);
+    }
+    assert_eq!(moves(&h), 0, "nothing waits while the key is down: {:?}", h.app.rebuild_queue);
+    press_key(&mut h, Key::Escape, false);
+    let_key_go(&mut h, Key::Escape);
+    let_key_go(&mut h, Key::ArrowRight);
+    assert_eq!(moves(&h), 0, "Esc left no move waiting");
+    for _ in 0..3 {
+        press_key(&mut h, Key::ArrowRight, false);
+    }
+    let_key_go(&mut h, Key::ArrowRight);
+    assert_eq!(moves(&h), 1, "one move waits: {:?}", h.app.rebuild_queue);
+    assert_eq!(h.app.session.doc.to_json(), original);
+    h.app.session.provisional = false;
+    crate::file_load::run_after_rebuild(&mut h.app);
+    assert!((place_of(&mut h, note) - (from + Vec2::new(3.0, 0.0))).len() < 1e-9, "by the whole way");
+}
+
+/// An undo with a key still down takes the run back and drops what was only shown.
+#[test]
+fn an_undo_during_a_held_arrow_key_takes_the_run_back() {
+    use egui::Key;
+    let (mut h, _, note) = plate_note_selected();
+    let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    for _ in 0..4 {
+        press_key(&mut h, Key::ArrowRight, false);
+    }
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frame();
+    assert!(!crate::dim_view::dragging());
+    select_drawing_objects(&mut h, &[note]);
+    press_key(&mut h, Key::ArrowRight, false);
+    let_key_go(&mut h, Key::ArrowRight);
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (original, undo), "nothing moved after the undo");
+}
+
+/// On a drawing in inches a step is 0.05 in, and 0.25 in with Shift, whether the drawing gives the unit
+/// or follows its design.
+#[test]
+fn an_arrow_key_steps_in_inches_on_an_inch_drawing() {
+    use egui::Key;
+    for follows in [false, true] {
+        let (mut h, _, note) = plate_note_selected();
+        if follows {
+            h.app.run("drawing.set", json!({"units": "follow_model"})).unwrap();
+            h.app.run("document.units", json!({"units": "in"})).unwrap();
+        } else {
+            h.app.run("drawing.set", json!({"units": "in"})).unwrap();
+        }
+        select_drawing_objects(&mut h, &[note]);
+        h.frames(2);
+        let from = place_of(&mut h, note);
+        tap_key(&mut h, Key::ArrowRight, false);
+        tap_key(&mut h, Key::ArrowUp, true);
+        let went = place_of(&mut h, note) - from;
+        assert!((went - Vec2::new(1.27, 6.35)).len() < 1e-9, "follows the design {follows}: {went:?}");
+    }
+}
+
+/// The keys and steps, for any key and modifiers and any unit's name: one way or none, never both ways
+/// at once, and never no length.
+#[test]
+fn arrow_steps_are_whole_and_their_length_is_always_one_of_two() {
+    use egui::{Key, Modifiers};
+    for key in Key::ALL {
+        for bits in 0..32_u8 {
+            let on = |bit: u8| bits & (1 << bit) != 0;
+            let mods = Modifiers { alt: on(0), ctrl: on(1), shift: on(2), mac_cmd: on(3), command: on(4) };
+            let arrow = matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown);
+            let free = !(mods.alt || mods.ctrl || mods.mac_cmd || mods.command);
+            let steps = nudge::steps(*key, mods);
+            assert_eq!(steps.is_some(), arrow && free, "{key:?} {mods:?}");
+            if let Some([across, up]) = steps {
+                assert_eq!(across.abs() + up.abs(), if mods.shift { 5 } else { 1 }, "{key:?}");
+            }
+        }
+    }
+    for inch in ["in", "inch"] {
+        assert!((nudge::step_mm(inch) - 1.27).abs() < 1e-12, "{inch}");
+    }
+    for unit in ["mm", "cm", "m", "ft", "", "deg"] {
+        assert_eq!(nudge::step_mm(unit), 1.0, "{unit}");
+    }
+    let mut seed = 0x3869_5000_u64;
+    let mut random = || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as u32
+    };
+    for _ in 0..2_000 {
+        let length = random() % 6;
+        let name: String = (0..length).map(|_| char::from_u32(random() % 0x250).unwrap_or('?')).collect();
+        let step = nudge::step_mm(&name);
+        assert!((step - 1.0).abs() < 1e-12 || (step - 1.27).abs() < 1e-12, "{name:?}: {step}");
+    }
+}
+
+/// Any list of presses, repeats, releases, pauses, selections and undos: what is selected is always at
+/// the sum of the steps since the start, shown or landed, and one undo for each run brings it back.
+#[test]
+fn any_arrow_presses_end_at_the_sum_of_their_steps() {
+    use egui::Key;
+    const KEYS: [(Key, [i64; 2]); 4] = [(Key::ArrowLeft, [-1, 0]), (Key::ArrowRight, [1, 0]), (Key::ArrowUp, [0, 1]), (Key::ArrowDown, [0, -1])];
+    let (mut h, front, note) = plate_note_selected();
+    let origin = place_of(&mut h, note);
+    let original = h.app.session.doc.to_json();
+    for start in [1_u64, 38_695, 0xDEAD_BEEF] {
+        let mut seed = start;
+        let mut random = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        // The steps so far, where each run on the undo history began, whether a run is open, and the key down.
+        let (mut at, mut began, mut open, mut down) = ([0_i64; 2], Vec::<[i64; 2]>::new(), false, None::<usize>);
+        let undo = h.app.session.undo.len();
+        for turn in 0..80 {
+            let what = random(10);
+            match (what, down) {
+                // Pressed, or repeated while it is down.
+                (0..=5, held) => {
+                    let k = held.unwrap_or_else(|| random(4) as usize);
+                    let shift = random(3) == 0;
+                    press_key(&mut h, KEYS[k].0, shift);
+                    if held.is_none() && !open {
+                        began.push(at);
+                        open = true;
+                    }
+                    if open {
+                        let by = if shift { 5 } else { 1 };
+                        at = [at[0] + by * KEYS[k].1[0], at[1] + by * KEYS[k].1[1]];
+                    }
+                    down = Some(k);
+                }
+                (6 | 7, Some(k)) => {
+                    let_key_go(&mut h, KEYS[k].0);
+                    down = None;
+                }
+                (6 | 7, None) => {
+                    pause_keys(&mut h);
+                    open = false;
+                }
+                (8, _) => {
+                    select_drawing_objects(&mut h, &[front]);
+                    h.frame();
+                    select_drawing_objects(&mut h, &[note]);
+                    h.frame();
+                    open = false;
+                }
+                _ => {
+                    if let Some(before) = began.pop() {
+                        h.app.run("edit.undo", json!({})).unwrap();
+                        h.frame();
+                        select_drawing_objects(&mut h, &[note]);
+                        h.frame();
+                        at = before;
+                        open = false;
+                    }
+                }
+            }
+            let shown = if crate::dim_view::led_by_keys() { crate::dim_view::preview().unwrap().1 } else { Vec2::ZERO };
+            let expected = origin + Vec2::new(at[0] as f64, at[1] as f64);
+            let place = place_of(&mut h, note) + shown;
+            assert!((place - expected).len() < 1e-6, "seed {start}, turn {turn} ({what}): at {place:?}, not {expected:?}");
+            assert_eq!(h.app.session.undo.len(), undo + began.len(), "seed {start}, turn {turn} ({what}): one undo step for each run");
+        }
+        if let Some(k) = down {
+            let_key_go(&mut h, KEYS[k].0);
+        }
+        for _ in &began {
+            h.app.run("edit.undo", json!({})).unwrap();
+        }
+        assert_eq!(h.app.session.doc.to_json(), original, "seed {start}: the undos bring back the start");
+        select_drawing_objects(&mut h, &[note]);
+        pause_keys(&mut h);
+    }
+}
