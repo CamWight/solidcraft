@@ -402,16 +402,7 @@ pub(super) fn text_box(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled) -> 
         put_caret(ui, id, styled);
     }
     let mut now = styled.text.clone();
-    let output = egui::TextEdit::multiline(&mut now).id(id).desired_rows(4).desired_width(f32::INFINITY).layouter(&mut layouter).show(ui);
-    let mut response = output.response.response;
-    ui_kit::text_field_menu(ui, &mut response, &mut now, ui_kit::TextFieldMenu::LINES);
-    // As the menu leaves it: a right click in the selection keeps it, and Cut, Paste and Select All set it.
-    let selected = output.cursor_range.is_some() || response.has_focus() || response.changed();
-    let state = selected.then(|| egui::TextEdit::load_state(ui.ctx(), id)).flatten();
-    let range = state.and_then(|state| state.cursor.char_range()).map(|r| {
-        let (a, b) = (r.primary.index.0, r.secondary.index.0);
-        a.min(b)..a.max(b)
-    });
+    let (response, range) = ui_kit::styled_text_area(ui, id, &mut now, 4, &styled.selection, &mut layouter);
     if response.changed() {
         let caret = range.as_ref().map_or(now.chars().count(), |r| r.end);
         styled.typed(&now, caret);

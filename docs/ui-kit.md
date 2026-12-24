@@ -354,8 +354,7 @@ rules. Its compass is 110 pt; the 48 pt Shots strip clears the docks by 8 pt.
   read-only or a password, or the clipboard holds no text (always in the web app,
   where Ctrl+V pastes). A kit helper calls it right after adding its `TextEdit`;
   the edit marks the response changed and gives the focus back, so owners that
-  commit on lost focus keep the field. A host's own `TextEdit`, where the kit has no
-  field for it (a drawing's styled text), calls it as `text_field_menu`. Filters inside menus and drop-downs have no
+  commit on lost focus keep the field. Filters inside menus and drop-downs have no
   menu of their own. Rows publish `menu:text_cut`, `menu:text_copy`,
   `menu:text_paste` and `menu:text_select_all`.
 - Scenario handles and accessible labels are API. Consolidated options preserve
@@ -450,6 +449,7 @@ table. Panel/Window/Confirm compositions also have dedicated geometry and intera
 | `expandable_cell_editor` | A single-line table cell with a trailing mini-button inside its frame opening a wrapped overlay at least 30 monospace characters wide and five rows tall; Enter or leaving the field finishes editing, and pasted line breaks become spaces | field tokens, `form_close_size`, popup frame |
 | `menu_filter` | The filter at the top of a long menu: search glyph, frameless editor and a rule under them, so it does not read as an entry; the caller filters and owns focus | `space_8/16`, `font_label`, `form_dim/ink`, `dialog_rule` |
 | `text_area` | Bounded multiline JSON/data editor | field tokens |
+| `styled_text_area` | A multiline editor that shows its text's own styles (a drawing's note), laid out by the caller's layouter; the selection stays while a control beside it is clicked | egui's own text box |
 | `token_text_area`, `TokenText` | A template editor (a dimension's text): the caller's `{name}` tokens are drawn as chips and kept whole on every edit (a deletion touching one takes it all, text put inside one goes after it, no caret rests inside one); `{{` and `}}` stay literal braces; the text never passes the caller's byte cap | field tokens, `form_ink`, `accent_soft`, `selected_ink` |
 | `dropdown`, `dropdown_menu`, `compact_dropdown_menu` | Indexed choices or caller-supplied menu controls | `control_height`, `text_dim`, form tokens |
 | `searchable_dropdown`, `SearchOption` | Case-insensitive partial-name choices in a focused search box; Up/Down highlight and scroll to a result, Enter picks it (the current choice when unfiltered, else the first match before an arrow is used), Esc closes only the popup; optional custom-value action and pending message | dropdown tokens |
