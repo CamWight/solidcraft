@@ -1037,16 +1037,22 @@ fn a_fit_with_no_block_is_the_borders() {
     }
 }
 
-/// The base view on a real sheet, its built-in block 180 x 61 mm on the border's lower-right corner
+/// The base view on a real sheet, its ISO 7200 block 180 x 61 mm on the border's lower-right corner
 /// (230 to 410 across, 10 to 71 up): at 2:1 the 100 x 20 view at (210, 110) would reach down to 90, within
 /// a band of the block (92.5), so it is 1.5:1, down to 95, and listed as nothing. Over the block no scale will do, and that says
 /// so; with a scale given it goes there and is listed, as ever. A sheet with no block fits as the border
 /// says, a band in; one too small for a band fits nothing; and a block the paper can't hold is refused
-/// where it's set.
+/// where it's set. The built-in block, 45 mm high, leaves the 2:1 view more than a band.
 #[test]
 fn a_base_view_fits_around_the_sheets_block() {
     let mut s = block_drawing();
     run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": "built-in"}));
+    let (low, _) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "position_mm": [210, 110]}));
+    assert_eq!(low["scale"]["text"], "2:1", "{low}");
+    assert_box(&low, [110.0, 90.0], [310.0, 130.0]);
+
+    let mut s = block_drawing();
+    run(&mut s, "drawing.sheet.set", json!({"sheet": "Sheet 1", "title_block": "iso-7200"}));
     let (off, _) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "position_mm": [210, 110]}));
     assert_eq!(off["scale"]["text"], "1.5:1", "{off}");
     assert_box(&off, [135.0, 95.0], [285.0, 125.0]);

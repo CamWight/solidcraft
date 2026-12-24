@@ -586,11 +586,17 @@ fn the_reference_is_the_name_of_the_file_the_drawing_is_in() {
         assert_eq!(read(&mut s), ["Left bracket", stem], "{file}");
         assert_eq!(window(&mut s, stem), 1, "{file}: on the window's sheet at once");
         find(&runs(&s, sheet), stem);
+        // An export and a check from the window run on a copy, which has no file to save to.
+        let mut copy = s.scratch_as_shown();
+        assert_eq!(read(&mut copy), ["Left bracket", stem], "{file}: a copy's");
+        find(&runs(&copy, sheet), stem);
+        assert!(!unsaved(&mut copy), "{file}: Check Drawing on a copy");
     }
     assert!(!unsaved(&mut s));
     // Kept in a drawing file of its own, it is that file's name, and stays so when the design is saved.
     run(&mut s, "drawing.save_file", json!({"path": folder.path("Shop print.scdwg")}));
     assert_eq!(read(&mut s), ["Left bracket", "Shop print"]);
+    assert_eq!(read(&mut s.scratch_as_shown()), ["Left bracket", "Shop print"]);
     assert_eq!(window(&mut s, "Shop print"), 1);
     run(&mut s, "file.save_as", json!({"path": folder.path("Elsewhere.sc")}));
     assert_eq!(read(&mut s), ["Left bracket", "Shop print"]);
