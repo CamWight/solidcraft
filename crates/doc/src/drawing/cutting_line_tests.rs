@@ -207,6 +207,99 @@ fn a_switch_between_full_and_half_turns_at_the_middle_and_back() {
     assert_eq!(offset.switched(Full).unwrap_err().to_string(), "only a full or a half section's cutting line switches between the two");
 }
 
+/// A step goes into a full or an offset line at the place clicked, away from its arrows, with both
+/// ends where they were and the section looking the same way (#36886); taken out again the line is as
+/// it was, a full one when its last step goes. A step out of a staircase slides the later leg.
+#[test]
+fn a_step_goes_in_and_comes_out_and_the_ends_stay() {
+    use ArrowSide::{Left, Right};
+    use SectionKind::{Aligned, Half, Offset};
+    let parent = NamedView::Front.basis();
+    for (arrows, out) in [(Left, -4.0), (Right, 4.0)] {
+        let straight = full((0.0, 5.0), (90.0, 5.0), arrows);
+        let stepped = straight.with_step(Vec2::new(40.0, 5.5), 10.0, 4.0).unwrap();
+        let y = 5.0 + out;
+        let want = [(0.0, 5.0), (35.0, 5.0), (35.0, y), (45.0, y), (45.0, 5.0), (90.0, 5.0)];
+        assert_eq!(stepped, line(Offset, &want, arrows).unwrap());
+        assert_eq!(stepped.basis(&parent).unwrap(), straight.basis(&parent).unwrap(), "it looks the same way");
+        assert_eq!(stepped.without_step(Vec2::new(44.0, y)).unwrap(), straight);
+        let towards = straight.with_step(Vec2::new(40.0, 5.0), 10.0, -4.0).unwrap();
+        assert_eq!(towards.points()[2], Vec2::new(35.0, 5.0 - out));
+    }
+    let stairs = line(Offset, &[(0.0, 0.0), (50.0, 0.0), (50.0, 20.0), (80.0, 20.0), (80.0, 25.0), (110.0, 25.0)], Left).unwrap();
+    let left = line(Offset, &[(0.0, 0.0), (80.0, 0.0), (80.0, 25.0), (110.0, 25.0)], Left).unwrap();
+    assert_eq!(stairs.without_step(Vec2::new(50.0, 10.0)).unwrap(), left);
+    assert_eq!(left.without_step(Vec2::ZERO).unwrap(), full((0.0, 0.0), (110.0, 0.0), Left));
+
+    // Steps go in until the line has its most points.
+    let mut most = full((0.0, 0.0), (1000.0, 0.0), Left);
+    while let Ok(more) = most.with_step(Vec2::new(990.0, 0.0), 1.0, 1.0) {
+        most = more;
+    }
+    assert_eq!(most.points().len(), 30);
+    let refused = |made: Result<CuttingLine>| made.unwrap_err().to_string();
+    assert_eq!(refused(most.with_step(Vec2::ZERO, 1.0, 1.0)), "a cutting line has 2 to 32 points");
+    let straight = full((0.0, 0.0), (90.0, 0.0), Left);
+    assert_eq!(refused(straight.without_step(Vec2::ZERO)), "this cutting line has no step to take out");
+    for (at, wide, deep) in [(f64::NAN, 1.0, 1.0), (1.0, 0.0, 1.0), (1.0, f64::NAN, 1.0), (1.0, 1.0, 0.0), (1.0, 1.0, f64::INFINITY)] {
+        let why = refused(straight.with_step(Vec2::new(at, 0.0), wide, deep));
+        assert_eq!(why, "a step goes at a point of the cutting line and has a width and a depth");
+    }
+    assert_eq!(refused(straight.with_step(Vec2::ZERO, 1.0, 1e300)), "a cutting line's points are finite and within 1e12 mm");
+    let half = line(Half, &[(-5.0, 20.0), (20.0, 20.0), (20.0, 45.0)], Right).unwrap();
+    let aligned = line(Aligned, &[(0.0, 0.0), (10.0, 0.0), (20.0, 10.0)], Right).unwrap();
+    for other in [half, aligned] {
+        let steps = "only a full or an offset section's cutting line has steps";
+        assert_eq!(refused(other.with_step(Vec2::ZERO, 1.0, 1.0)), steps);
+        assert_eq!(refused(other.without_step(Vec2::ZERO)), steps);
+    }
+}
+
+/// Fuzz (#36886): seeded steps put into and taken out of lines of any size lying any way, clicked
+/// anywhere, never panic; what is made is a cutting line that starts and looks as the one before, a
+/// step put in keeps the last end too, and taking steps out always ends in a full line.
+#[test]
+fn seeded_steps_always_leave_a_cutting_line() {
+    let mut rng = Lcg(0x3688_6002);
+    let mut made = [0usize; 2];
+    for case in 0..2000 {
+        let scale = 10f64.det_powf(rng.unit() * 6.0 - 1.0);
+        let place = |rng: &mut Lcg| Vec2::new(rng.unit() - 0.5, rng.unit() - 0.5) * (2.0 * scale);
+        let a = place(&mut rng);
+        let b = a + Vec2::from_angle(rng.unit() * std::f64::consts::TAU) * (scale * (0.1 + rng.unit()));
+        let arrows = if rng.unit() < 0.5 { ArrowSide::Left } else { ArrowSide::Right };
+        let mut cut = CuttingLine::new(SectionKind::Full, vec![a, b], arrows).unwrap();
+        let way = cut.first_way().1;
+        for _ in 0..12 {
+            let at = place(&mut rng);
+            let put_in = rng.unit() < 0.6;
+            let (wide, deep) = (scale * rng.unit(), scale * (rng.unit() - 0.5));
+            let next = if put_in { cut.with_step(at, wide, deep) } else { cut.without_step(at) };
+            let Ok(next) = next else { continue };
+            made[usize::from(put_in)] += 1;
+            let (was, now) = (cut.points(), next.points());
+            assert_eq!(now[0], was[0], "case {case}");
+            assert!(!put_in || (now.len() == was.len() + 4 && now.last() == was.last()), "case {case}");
+            assert!(next.first_way().1.dot(way) > 1.0 - 1e-6, "case {case}: it looks another way");
+            assert_eq!(next.kind() == SectionKind::Full, now.len() == 2, "case {case}");
+            cut = next;
+        }
+        while cut.kind() == SectionKind::Offset {
+            let steps = cut.points().len();
+            match cut.without_step(a) {
+                Ok(next) => cut = next,
+                // Two legs a rounding apart after many small steps are refused in the line's own words.
+                Err(why) => {
+                    assert!(why.to_string().contains("an offset section's"), "case {case}: {why}");
+                    break;
+                }
+            }
+            assert!(cut.points().len() < steps, "case {case}");
+        }
+    }
+    assert!(made.iter().all(|n| *n > 1000), "{made:?}");
+}
+
 /// Every rule refuses with its own message, at and past its bounds; at a tolerance's exact value
 /// the line is kept ([`PARALLEL`] is 1e-9; the second vector of each is of length 1 exactly).
 #[test]
