@@ -1,12 +1,15 @@
 //! Apply Drawing Template and Save as Drawing Template (#19035), on the Browser's drawing row.
 //! Apply opens a window that lists this design's kind of built-ins and a template file, and shows
 //! what a dry run of the one picked says before anything changes; its Apply is one undo step. Save
-//! asks for a `.scdwgt` file with the save picker, as the engine always writes one. The menu items and `ui.start` of either command
-//! open them; `engine.execute` never does.
+//! asks for a `.scdwgt` file with the save picker, as the engine always writes one. The window's Import
+//! SVG… makes a template from another program's sheet format (#38701): it reads the file picked, asks
+//! where to save the template, picks that and says what the file held and what was left out. The menu
+//! items and `ui.start` of either command open them; `engine.execute` never does.
 
 use serde_json::{Value, json};
 use solidcraft_engine::doc::drawing::{Drawing, Sheet, template};
 use solidcraft_engine::doc::ids;
+use solidcraft_engine::geom::drawing_sheet::PaperSize;
 use solidcraft_engine::io::{DRAWING_EXT, TEMPLATE_EXT};
 use solidcraft_theme::Tokens;
 
@@ -17,6 +20,9 @@ use crate::ui_kit::{self, BackingTooltipExt as _};
 pub(super) const APPLY: &str = "drawing.template.apply";
 /// The command Save runs, and the id the menu and `ui.start` start it by.
 pub(super) const SAVE: &str = "drawing.template.save";
+
+/// The command Import SVG… runs.
+const IMPORT: &str = "drawing.template.import";
 
 /// The Apply window while it is open.
 pub(super) struct ApplyTemplate {
@@ -30,6 +36,17 @@ pub(super) struct ApplyTemplate {
     /// the engine's refusal. Asked again when the choice or the revision changes, or a file is picked
     /// again.
     answer: Option<(String, u64, Result<Value, String>)>,
+    /// What the last import answered, or why it was refused, until another template is picked.
+    imported: Option<Result<Value, String>>,
+}
+
+/// What the window's body asked for this frame.
+#[derive(Default)]
+struct Asked {
+    /// The built-in clicked.
+    built_in: Option<&'static str>,
+    file: bool,
+    import: bool,
 }
 
 fn tr(id: &str) -> &str {
@@ -44,7 +61,7 @@ impl ApplyTemplate {
             .into_iter()
             .filter_map(|name| Some((name, template::title(name)?)))
             .collect();
-        Some(Self { owner: (app.session.uid, drawing.id), built_ins, chosen: None, answer: None })
+        Some(Self { owner: (app.session.uid, drawing.id), built_ins, chosen: None, answer: None, imported: None })
     }
 
     /// Runs the dry run of the choice when it has no answer at this revision. Never while a picker
@@ -89,7 +106,7 @@ pub(super) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let revision = app.session.revision;
     let ready = form.ready(revision);
     let picker = app.services.pick_open.is_some() && !app.file_picker_busy();
-    let mut asked = (None, false);
+    let mut asked = Asked::default();
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_drawing_apply_template"), "import", tr("cmd.drawing_template_apply"))
         .actions(tr("ui.apply"), tr("ui.cancel"), None)
         .show(ctx, ready.is_some(), |ui| asked = body(ui, &form, &drawing, revision, picker));
@@ -110,11 +127,14 @@ pub(super) fn show(app: &mut SolveApp, ctx: &egui::Context) {
             Err(error) => app.set_status(error, true),
         }
     }
-    let (picked, browse) = asked;
-    if let Some(name) = picked {
+    if let Some(name) = asked.built_in {
         form.chosen = Some(name.to_string());
+        form.imported = None;
     }
-    if browse {
+    if asked.import {
+        import_svg(app, form.owner);
+    }
+    if asked.file {
         let owner = form.owner;
         pick_template_file(app, move |app, path| {
             if let Some(form) = app.drawing_workspace.apply_template.as_mut().filter(|form| form.owner == owner) {
@@ -122,38 +142,132 @@ pub(super) fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 // A built-in can't change, so it keeps its answer.
                 form.chosen = Some(path);
                 form.answer = None;
+                form.imported = None;
             }
         });
     }
     app.drawing_workspace.apply_template = Some(form);
 }
 
-/// The window's body: the built-ins, the file button and the dry run's answer. The built-in
-/// clicked, and whether the file button was. Each built-in's handle is `drawing:template:<name>`,
-/// the file button's `drawing:template:file`.
-fn body(ui: &mut egui::Ui, form: &ApplyTemplate, drawing: &Drawing, revision: u64, picker: bool) -> (Option<&'static str>, bool) {
+/// Import SVG…: asks for the file, reads it, then asks where to save the template it makes and picks
+/// that. A file that can't be read says why in the window and asks for no name. A cancel at either
+/// picker changes nothing.
+fn import_svg(app: &mut SolveApp, owner: (u64, u64)) {
+    app.pick_open_for(&["svg"], move |app, file| {
+        let Some(file) = file.filter(|_| window_of(app, owner).is_some()) else { return };
+        if let Err(why) = app.run(IMPORT, json!({"file": file, "dry_run": true})) {
+            return note_import(app, owner, Err(why));
+        }
+        let stem = std::path::Path::new(&file).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        app.pick_save(&format!("{stem}.{TEMPLATE_EXT}"), &[TEMPLATE_EXT], move |app, path| {
+            let Some(path) = path.filter(|_| window_of(app, owner).is_some()) else { return };
+            let reply = app.run(IMPORT, json!({"file": file, "path": path}));
+            note_import(app, owner, reply);
+        });
+    });
+}
+
+/// The open Apply window, when it is still the one of design tab and drawing `owner`.
+fn window_of(app: &mut SolveApp, owner: (u64, u64)) -> Option<&mut ApplyTemplate> {
+    app.drawing_workspace.apply_template.as_mut().filter(|form| form.owner == owner)
+}
+
+/// Keeps what an import answered for the window to show, and picks the template it wrote.
+fn note_import(app: &mut SolveApp, owner: (u64, u64), reply: Result<Value, String>) {
+    let Some(form) = window_of(app, owner) else { return };
+    if let Some(path) = reply.as_ref().ok().and_then(|reply| reply["path"].as_str()) {
+        form.chosen = Some(path.to_owned());
+        form.answer = None;
+    }
+    form.imported = Some(reply);
+}
+
+/// What an import made of the file, a line each: the sheet and how much is on it, the texts that fill
+/// in, the fields that keep their text, and what was left out. `reply` is `drawing.template.import`'s.
+fn import_lines(reply: &Value) -> Vec<String> {
+    let count = |key: &str| reply[key].as_u64().unwrap_or_default().to_string();
+    let standard = serde_json::from_value::<PaperSize>(reply["sheet"]["standard"].clone()).ok();
+    let side = |at: usize| reply["sheet"]["size_mm"][at].as_f64().unwrap_or_default();
+    let paper = standard.map_or_else(|| format!("{:.0} × {:.0} mm", side(0), side(1)), super::panels::size_caption);
+    let (curves, texts) = (count("curves"), count("texts"));
+    let made = [("paper", paper.as_str()), ("curves", curves.as_str()), ("texts", texts.as_str())];
+    let mut lines = vec![solidcraft_ui_text::format("ui.drawing_template.imported", &made)];
+    let fields = reply["fields"].as_array().map(Vec::as_slice).unwrap_or_default();
+    for (id, fills) in [("ui.drawing_template.fills_in", true), ("ui.drawing_template.keeps_text", false)] {
+        let named = fields.iter().filter(|field| (field["cell"].is_string() || field["property"].is_string()) == fills);
+        let names: Vec<&str> = named.filter_map(|field| field["name"].as_str()).collect();
+        if !names.is_empty() {
+            lines.push(solidcraft_ui_text::format(id, &[("names", &names.join(", "))]));
+        }
+    }
+    // The command's kinds, told apart as far as someone can act on them.
+    let kinds: [(&str, fn(&str) -> bool); 5] = [
+        ("ui.drawing_template.skipped_turned", |kind| kind == "turned text"),
+        ("ui.drawing_template.skipped_runs", |kind| kind == "text after its first run"),
+        ("ui.drawing_template.skipped_points", |kind| kind == "point"),
+        ("ui.drawing_template.skipped_curves", |kind| kind == "curve"),
+        ("ui.drawing_template.skipped_text", |_| true),
+    ];
+    let mut counts = [0u64; 5];
+    for skipped in reply["skipped"].as_array().into_iter().flatten() {
+        let kind = skipped["kind"].as_str().unwrap_or_default();
+        if let Some(count) = kinds.iter().position(|(_, is)| is(kind)).and_then(|at| counts.get_mut(at)) {
+            *count = count.saturating_add(skipped["count"].as_u64().unwrap_or_default());
+        }
+    }
+    let left: Vec<String> =
+        kinds.iter().zip(counts).filter(|(_, count)| *count > 0).map(|((id, _), count)| format!("{} ({count})", tr(id))).collect();
+    if !left.is_empty() {
+        lines.push(solidcraft_ui_text::format("ui.drawing_template.left_out", &[("items", &left.join(", "))]));
+    }
+    lines
+}
+
+/// The window's body: the built-ins, the file and import buttons, what an import made and the dry
+/// run's answer; and what was clicked. Each built-in's handle is `drawing:template:<name>`, the
+/// buttons' `drawing:template:file` and `drawing:template:import`.
+fn body(ui: &mut egui::Ui, form: &ApplyTemplate, drawing: &Drawing, revision: u64, picker: bool) -> Asked {
     ui_kit::section_heading(ui, tr("ui.drawing_template.built_in"));
-    let mut picked = None;
+    let mut asked = Asked::default();
     for (name, title) in &form.built_ins {
         let row = ui_kit::list_picker(ui, name, title, form.chosen.as_deref() == Some(*name));
         crate::scenario::publish_target(&format!("drawing:template:{name}"), row.rect);
         if row.clicked() {
-            picked = Some(*name);
+            asked.built_in = Some(*name);
         }
     }
     ui.add_space(Tokens::get().space_8);
-    let file = ui_kit::button(ui, tr("ui.drawing_template.file"), ui_kit::Button::Enabled(picker))
-        .backing_on_disabled_hover_text(tr("ui.drawing_first.unavailable"));
-    crate::scenario::publish_target("drawing:template:file", file.rect);
+    ui.horizontal_wrapped(|ui| {
+        for (id, handle, clicked) in [
+            ("ui.drawing_template.file", "drawing:template:file", &mut asked.file),
+            ("ui.drawing_template.import", "drawing:template:import", &mut asked.import),
+        ] {
+            let button =
+                ui_kit::button(ui, tr(id), ui_kit::Button::Enabled(picker)).backing_on_disabled_hover_text(tr("ui.drawing_first.unavailable"));
+            crate::scenario::publish_target(handle, button.rect);
+            *clicked = button.clicked();
+        }
+    });
     if let Some(path) = form.file() {
         let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(path);
         ui_kit::text(ui, name, ui_kit::Text::Note("drawing_template_file"));
+    }
+    match &form.imported {
+        Some(Ok(reply)) => {
+            for line in import_lines(reply) {
+                ui_kit::text(ui, &line, ui_kit::Text::Report("drawing_template_imported", false));
+            }
+        }
+        Some(Err(why)) => {
+            ui_kit::text(ui, &crate::i18n::tr_diagnostic(why), ui_kit::Text::Error("drawing_template_import_error"));
+        }
+        None => {}
     }
     if let Some(reply) = form.answer(revision) {
         ui.separator();
         answer(ui, drawing, reply);
     }
-    (picked, file.clicked())
+    asked
 }
 
 /// What the dry run says: the engine's refusal, or each sheet that changes with the typed text it
@@ -232,4 +346,51 @@ pub(super) fn save(app: &mut SolveApp) {
             Err(error) => app.set_status(error, true),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each thing an import reports has its line, and what isn't there has none.
+    #[test]
+    fn an_import_says_what_it_made_and_what_it_left_out() {
+        let reply = json!({
+            "sheet": {"size_mm": [297.0, 210.0], "standard": "a4", "orientation": "landscape"},
+            "curves": 7,
+            "texts": 5,
+            "fields": [
+                {"name": "title", "text": "Bracket", "cell": "title"},
+                {"name": "Project", "text": "J-17", "property": "project"},
+                {"name": "Customer", "text": "ANY"},
+            ],
+            "skipped": [{"kind": "turned text", "count": 2}, {"kind": "empty text", "count": 1}, {"kind": "text over 4096 bytes", "count": 3}],
+        });
+        assert_eq!(
+            import_lines(&reply),
+            [
+                "Template made: A4 · 297 × 210 mm. Lines: 7. Texts: 5.",
+                "Filled in from the drawing: title, Project",
+                "Kept as plain text: Customer",
+                "Left out: turned text (2), text that is empty or can't be printed (4)",
+            ]
+        );
+        let plain = json!({"sheet": {"size_mm": [500.0, 250.0], "orientation": "landscape"}, "curves": 1, "texts": 0, "fields": []});
+        assert_eq!(import_lines(&plain), ["Template made: 500 × 250 mm. Lines: 1. Texts: 0."]);
+    }
+
+    /// No reply, however broken, panics or says less than its first line.
+    #[test]
+    fn any_import_reply_gives_its_lines() {
+        let values =
+            [json!(null), json!(-1), json!(u64::MAX), json!("turned text"), json!([]), json!([[], {}, 3]), json!([{"kind": 4, "count": u64::MAX}])];
+        let skipped = json!([{"kind": "curve", "count": u64::MAX}, {"kind": "curve", "count": u64::MAX}, {"kind": "new kind", "count": 1}]);
+        for a in &values {
+            assert!(!import_lines(a).is_empty());
+            for b in values.iter().chain([&skipped]) {
+                let reply = json!({"sheet": {"size_mm": a, "standard": b}, "curves": b, "texts": a, "fields": b, "skipped": b});
+                assert!(!import_lines(&reply).is_empty(), "{reply}");
+            }
+        }
+    }
 }

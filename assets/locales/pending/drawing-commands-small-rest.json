@@ -12,7 +12,17 @@
     "ui.drawing_standard.iso": "Isometric view",
     "ui.drawing_standard.gap": "Gap around (mm)",
     "ui.drawing_standard.gap_unread": "Type a gap from 0 to 1000 mm, or leave it empty.",
-    "ui.drawing_standard.fix_first": "Correct the angle, scale or gap first."
+    "ui.drawing_standard.fix_first": "Correct the angle, scale or gap first.",
+    "ui.drawing_template.import": "Import SVG…",
+    "ui.drawing_template.imported": "Template made: {paper}. Lines: {curves}. Texts: {texts}.",
+    "ui.drawing_template.fills_in": "Filled in from the drawing: {names}",
+    "ui.drawing_template.keeps_text": "Kept as plain text: {names}",
+    "ui.drawing_template.left_out": "Left out: {items}",
+    "ui.drawing_template.skipped_turned": "turned text",
+    "ui.drawing_template.skipped_runs": "text after a change of style",
+    "ui.drawing_template.skipped_text": "text that is empty or can't be printed",
+    "ui.drawing_template.skipped_points": "points",
+    "ui.drawing_template.skipped_curves": "lines too short or doubled"
   },
   "de": {
     "ui.drawing_panel.line_group_drawing": "Wie die Zeichnung · {width} mm",
@@ -27,7 +37,17 @@
     "ui.drawing_standard.iso": "Isometrische Ansicht",
     "ui.drawing_standard.gap": "Abstand (mm)",
     "ui.drawing_standard.gap_unread": "Geben Sie einen Abstand von 0 bis 1000 mm ein oder lassen Sie das Feld leer.",
-    "ui.drawing_standard.fix_first": "Korrigieren Sie zuerst Winkel, Maßstab oder Abstand."
+    "ui.drawing_standard.fix_first": "Korrigieren Sie zuerst Winkel, Maßstab oder Abstand.",
+    "ui.drawing_template.import": "SVG importieren…",
+    "ui.drawing_template.imported": "Vorlage erstellt: {paper}. Linien: {curves}. Texte: {texts}.",
+    "ui.drawing_template.fills_in": "Aus der Zeichnung ausgefüllt: {names}",
+    "ui.drawing_template.keeps_text": "Bleibt einfacher Text: {names}",
+    "ui.drawing_template.left_out": "Ausgelassen: {items}",
+    "ui.drawing_template.skipped_turned": "gedrehter Text",
+    "ui.drawing_template.skipped_runs": "Text nach einem Stilwechsel",
+    "ui.drawing_template.skipped_text": "leerer oder nicht druckbarer Text",
+    "ui.drawing_template.skipped_points": "Punkte",
+    "ui.drawing_template.skipped_curves": "zu kurze oder doppelte Linien"
   },
   "ar": {
     "ui.drawing_panel.line_group_drawing": "كما في الرسم · {width} مم",
@@ -42,7 +62,17 @@
     "ui.drawing_standard.iso": "مسقط متساوي القياس",
     "ui.drawing_standard.gap": "الفجوة حولها (مم)",
     "ui.drawing_standard.gap_unread": "أدخل فجوة من 0 إلى 1000 مم، أو اترك الحقل فارغًا.",
-    "ui.drawing_standard.fix_first": "صحِّح الزاوية أو المقياس أو الفجوة أولًا."
+    "ui.drawing_standard.fix_first": "صحِّح الزاوية أو المقياس أو الفجوة أولًا.",
+    "ui.drawing_template.import": "استيراد SVG…",
+    "ui.drawing_template.imported": "أُنشئ القالب: {paper}. الخطوط: {curves}. النصوص: {texts}.",
+    "ui.drawing_template.fills_in": "يُملأ من الرسم: {names}",
+    "ui.drawing_template.keeps_text": "يبقى نصًا عاديًا: {names}",
+    "ui.drawing_template.left_out": "تُرك: {items}",
+    "ui.drawing_template.skipped_turned": "نص مُدار",
+    "ui.drawing_template.skipped_runs": "نص بعد تغيّر النمط",
+    "ui.drawing_template.skipped_text": "نص فارغ أو لا يمكن طباعته",
+    "ui.drawing_template.skipped_points": "نقاط",
+    "ui.drawing_template.skipped_curves": "خطوط قصيرة جدًا أو مكررة"
   },
   "he": {
     "ui.drawing_panel.line_group_drawing": "כמו השרטוט · {width} mm",
@@ -57,7 +87,17 @@
     "ui.drawing_standard.iso": "מבט איזומטרי",
     "ui.drawing_standard.gap": "מרווח מסביב (mm)",
     "ui.drawing_standard.gap_unread": "יש להקליד מרווח מ-0 עד 1000 mm, או להשאיר ריק.",
-    "ui.drawing_standard.fix_first": "יש לתקן קודם את הזווית, קנה המידה או המרווח."
+    "ui.drawing_standard.fix_first": "יש לתקן קודם את הזווית, קנה המידה או המרווח.",
+    "ui.drawing_template.import": "ייבוא SVG…",
+    "ui.drawing_template.imported": "התבנית נוצרה: {paper}. קווים: {curves}. טקסטים: {texts}.",
+    "ui.drawing_template.fills_in": "מתמלא מהשרטוט: {names}",
+    "ui.drawing_template.keeps_text": "נשאר טקסט רגיל: {names}",
+    "ui.drawing_template.left_out": "הושמט: {items}",
+    "ui.drawing_template.skipped_turned": "טקסט מסובב",
+    "ui.drawing_template.skipped_runs": "טקסט אחרי שינוי סגנון",
+    "ui.drawing_template.skipped_text": "טקסט ריק או שאי אפשר להדפיס",
+    "ui.drawing_template.skipped_points": "נקודות",
+    "ui.drawing_template.skipped_curves": "קווים קצרים מדי או כפולים"
   },
   "ja": {
     "ui.drawing_panel.line_group_drawing": "図面と同じ · {width} mm",
@@ -72,7 +112,17 @@
     "ui.drawing_standard.iso": "等角ビュー",
     "ui.drawing_standard.gap": "周囲の間隔 (mm)",
     "ui.drawing_standard.gap_unread": "0～1000 mm の間隔を入力するか、空のままにします。",
-    "ui.drawing_standard.fix_first": "先に角度、尺度、間隔を修正してください。"
+    "ui.drawing_standard.fix_first": "先に角度、尺度、間隔を修正してください。",
+    "ui.drawing_template.import": "SVG をインポート…",
+    "ui.drawing_template.imported": "テンプレートを作成しました: {paper}。線: {curves}。文字: {texts}。",
+    "ui.drawing_template.fills_in": "図面から記入: {names}",
+    "ui.drawing_template.keeps_text": "通常の文字のまま: {names}",
+    "ui.drawing_template.left_out": "除外: {items}",
+    "ui.drawing_template.skipped_turned": "回転した文字",
+    "ui.drawing_template.skipped_runs": "書式が変わった後の文字",
+    "ui.drawing_template.skipped_text": "空または印刷できない文字",
+    "ui.drawing_template.skipped_points": "点",
+    "ui.drawing_template.skipped_curves": "短すぎる線または重複した線"
   },
   "ko": {
     "ui.drawing_panel.line_group_drawing": "도면과 같음 · {width} mm",
@@ -87,7 +137,17 @@
     "ui.drawing_standard.iso": "등각 뷰",
     "ui.drawing_standard.gap": "주변 간격(mm)",
     "ui.drawing_standard.gap_unread": "0~1000 mm 간격을 입력하거나 비워 두십시오.",
-    "ui.drawing_standard.fix_first": "먼저 각도, 축척 또는 간격을 고치십시오."
+    "ui.drawing_standard.fix_first": "먼저 각도, 축척 또는 간격을 고치십시오.",
+    "ui.drawing_template.import": "SVG 가져오기…",
+    "ui.drawing_template.imported": "템플릿을 만들었습니다: {paper}. 선: {curves}. 텍스트: {texts}.",
+    "ui.drawing_template.fills_in": "도면에서 채움: {names}",
+    "ui.drawing_template.keeps_text": "일반 텍스트로 유지: {names}",
+    "ui.drawing_template.left_out": "제외됨: {items}",
+    "ui.drawing_template.skipped_turned": "회전된 텍스트",
+    "ui.drawing_template.skipped_runs": "서식이 바뀐 뒤의 텍스트",
+    "ui.drawing_template.skipped_text": "비어 있거나 인쇄할 수 없는 텍스트",
+    "ui.drawing_template.skipped_points": "점",
+    "ui.drawing_template.skipped_curves": "너무 짧거나 중복된 선"
   },
   "vi": {
     "ui.drawing_panel.line_group_drawing": "Theo bản vẽ · {width} mm",
@@ -102,7 +162,17 @@
     "ui.drawing_standard.iso": "Hình chiếu đẳng cự",
     "ui.drawing_standard.gap": "Khoảng hở (mm)",
     "ui.drawing_standard.gap_unread": "Nhập khoảng hở từ 0 đến 1000 mm hoặc để trống.",
-    "ui.drawing_standard.fix_first": "Hãy sửa góc, tỷ lệ hoặc khoảng hở trước."
+    "ui.drawing_standard.fix_first": "Hãy sửa góc, tỷ lệ hoặc khoảng hở trước.",
+    "ui.drawing_template.import": "Nhập SVG…",
+    "ui.drawing_template.imported": "Đã tạo mẫu: {paper}. Nét: {curves}. Chữ: {texts}.",
+    "ui.drawing_template.fills_in": "Điền từ bản vẽ: {names}",
+    "ui.drawing_template.keeps_text": "Giữ là chữ thường: {names}",
+    "ui.drawing_template.left_out": "Bỏ qua: {items}",
+    "ui.drawing_template.skipped_turned": "chữ xoay",
+    "ui.drawing_template.skipped_runs": "chữ sau khi đổi kiểu",
+    "ui.drawing_template.skipped_text": "chữ trống hoặc không in được",
+    "ui.drawing_template.skipped_points": "điểm",
+    "ui.drawing_template.skipped_curves": "nét quá ngắn hoặc trùng"
   },
   "zh": {
     "ui.drawing_panel.line_group_drawing": "与图纸相同 · {width} mm",
@@ -117,7 +187,17 @@
     "ui.drawing_standard.iso": "等轴测视图",
     "ui.drawing_standard.gap": "四周间距 (mm)",
     "ui.drawing_standard.gap_unread": "请输入 0 到 1000 mm 的间距，或留空。",
-    "ui.drawing_standard.fix_first": "请先更正角度、比例或间距。"
+    "ui.drawing_standard.fix_first": "请先更正角度、比例或间距。",
+    "ui.drawing_template.import": "导入 SVG…",
+    "ui.drawing_template.imported": "已生成模板：{paper}。线条：{curves}。文字：{texts}。",
+    "ui.drawing_template.fills_in": "从图纸填入：{names}",
+    "ui.drawing_template.keeps_text": "保留为普通文字：{names}",
+    "ui.drawing_template.left_out": "已略去：{items}",
+    "ui.drawing_template.skipped_turned": "旋转的文字",
+    "ui.drawing_template.skipped_runs": "样式改变后的文字",
+    "ui.drawing_template.skipped_text": "空白或无法打印的文字",
+    "ui.drawing_template.skipped_points": "点",
+    "ui.drawing_template.skipped_curves": "过短或重复的线"
   },
   "hi": {
     "ui.drawing_panel.line_group_drawing": "ड्रॉइंग जैसा · {width} mm",
@@ -132,6 +212,16 @@
     "ui.drawing_standard.iso": "आइसोमेट्रिक दृश्य",
     "ui.drawing_standard.gap": "चारों ओर अंतर (mm)",
     "ui.drawing_standard.gap_unread": "0 से 1000 mm तक का अंतर लिखें, या खाली छोड़ें।",
-    "ui.drawing_standard.fix_first": "पहले कोण, पैमाना या अंतर ठीक करें।"
+    "ui.drawing_standard.fix_first": "पहले कोण, पैमाना या अंतर ठीक करें।",
+    "ui.drawing_template.import": "SVG आयात करें…",
+    "ui.drawing_template.imported": "टेम्पलेट बना: {paper}। रेखाएँ: {curves}। पाठ: {texts}।",
+    "ui.drawing_template.fills_in": "ड्रॉइंग से भरा जाता है: {names}",
+    "ui.drawing_template.keeps_text": "सादा पाठ रहता है: {names}",
+    "ui.drawing_template.left_out": "छोड़ा गया: {items}",
+    "ui.drawing_template.skipped_turned": "घुमाया गया पाठ",
+    "ui.drawing_template.skipped_runs": "शैली बदलने के बाद का पाठ",
+    "ui.drawing_template.skipped_text": "खाली या न छपने वाला पाठ",
+    "ui.drawing_template.skipped_points": "बिंदु",
+    "ui.drawing_template.skipped_curves": "बहुत छोटी या दोहरी रेखाएँ"
   }
 }

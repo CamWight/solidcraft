@@ -5095,6 +5095,69 @@ mod tests {
         assert_eq!(size(&h), SheetSize::Standard(PaperSize::A3), "Apply restyles the drawing from it");
     }
 
+    /// Apply Drawing Template's Import SVG… makes a template from another program's sheet format (#38701):
+    /// it asks for the file, then for the name to save under, picks the template it wrote and says what
+    /// the file held. Apply then restyles the drawing. A file that isn't a sheet format says why and
+    /// asks for no name, and a cancel at either picker changes nothing.
+    #[test]
+    fn an_svg_sheet_format_is_imported_as_a_template_and_applied() {
+        use serde_json::json;
+        use solidcraft_engine::geom::drawing_sheet::{PaperSize, SheetSize};
+        use std::{cell::RefCell, rc::Rc};
+
+        let mut h = drawing_open(json!({}));
+        let size = |h: &Harness| the_drawing(h).sheets[0].sheet.size;
+        let format = r#"<svg xmlns="http://www.w3.org/2000/svg" width="297mm" height="210mm" viewBox="0 0 297 210">
+            <line x1="10" y1="10" x2="287" y2="10" stroke="black"/><line x1="10" y1="20" x2="287" y2="20" stroke="black"/>
+            <text x="190" y="188" font-size="5" data-field="title">Bracket</text>
+            <text x="20" y="100" font-size="5" transform="rotate(-90 20 100)">UP</text></svg>"#;
+        std::fs::write(h.dir.join("acme.svg"), format).unwrap();
+        std::fs::write(h.dir.join("broken.svg"), "not a drawing").unwrap();
+        let path = |h: &Harness, name: &str| h.dir.join(name).to_string_lossy().into_owned();
+        let (open, save): (Rc<RefCell<Option<String>>>, Rc<RefCell<Option<String>>>) = Default::default();
+        let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+        let (answer, seen) = (open.clone(), asked.clone());
+        h.app.services.pick_open = Some(Box::new(move |filters| {
+            seen.borrow_mut().push(format!("open {}", filters[0].extensions.join(" ")));
+            Box::pin(std::future::ready(answer.borrow_mut().take()))
+        }));
+        let (answer, seen) = (save.clone(), asked.clone());
+        h.app.services.pick_save = Some(Box::new(move |name, extensions| {
+            seen.borrow_mut().push(format!("save {name} {}", extensions.join(" ")));
+            Box::pin(std::future::ready(answer.borrow_mut().take()))
+        }));
+        let import = |h: &mut Harness, svg: Option<&str>, to: Option<&str>| {
+            *open.borrow_mut() = svg.map(|name| path(h, name));
+            *save.borrow_mut() = to.map(|name| path(h, name));
+            asked.borrow_mut().clear();
+            h.step(&json!({"click":{"handle":"drawing:template:import"}})).unwrap();
+            h.frames(6);
+            asked.borrow().clone()
+        };
+        let report = |name: &str| crate::scenario::rect_of(&format!("dialog:report:{name}")).is_some();
+
+        let (doc, steps) = (h.app.session.doc.clone(), h.app.session.undo.len());
+        drawing_menu(&mut h, "Apply Drawing Template");
+        assert_eq!(import(&mut h, None, None), ["open svg"], "cancelled at the file");
+        assert_eq!(import(&mut h, Some("broken.svg"), Some("no.scdwgt")), ["open svg"], "a file it can't read asks for no name");
+        assert!(report("drawing_template_import_error") && !h.dir.join("no.scdwgt").exists());
+        assert_eq!(import(&mut h, Some("acme.svg"), None), ["open svg", "save acme.scdwgt scdwgt"], "cancelled at the name");
+        assert_eq!(crate::scenario::count_of("dialog:ok:enabled"), Some(0.0), "nothing picked yet");
+
+        import(&mut h, Some("acme.svg"), Some("Acme A4.scdwgt"));
+        assert!(h.dir.join("Acme A4.scdwgt").is_file());
+        assert!(report("drawing_template_imported") && !report("drawing_template_import_error"));
+        for line in ["Template made: A4 · 297 × 210 mm. Lines: 2. Texts: 1.", "Filled in from the drawing: title", "Left out: turned text (1)"] {
+            assert!(h.widget(line).is_some(), "{line}");
+        }
+        assert!(std::sync::Arc::ptr_eq(&h.app.session.doc, &doc), "importing changes nothing in the design");
+        h.step(&json!({"click":{"handle":"dialog:ok"}})).unwrap();
+        h.frames(3);
+        assert_eq!((size(&h), h.app.session.undo.len()), (SheetSize::Standard(PaperSize::A4), steps + 1), "Apply takes the template made");
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(size(&h), SheetSize::Standard(PaperSize::A3));
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn new_sheet_view_menu_keeps_its_model_window_when_existing_sheets_are_elsewhere() {
