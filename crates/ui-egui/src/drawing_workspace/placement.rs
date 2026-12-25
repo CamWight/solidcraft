@@ -189,6 +189,25 @@ pub(super) fn sources(doc: &Document) -> Vec<(String, Option<Vec<u64>>)> {
 /// The most paper gap `drawing.view.standard` takes round its views, in millimetres.
 const MAX_GAP_MM: f64 = 1000.0;
 
+/// Whether a view that `reply` of `drawing.view.standard` names lies over one its sheet had before. The command
+/// places them by the sheet's room alone, so a second set lands on the first and nothing seems to have happened.
+fn lie_over_others(app: &mut SolveApp, reply: &Value) -> bool {
+    let made: Vec<&str> = ["view", "top", "right", "iso"].iter().filter_map(|part| reply[part].as_str()).collect();
+    let sheet = reply["sheet"].as_str().and_then(solidcraft_engine::doc::ids::decode);
+    let Ok(drawing) = app.session.drawing("drawing.inspect") else { return false };
+    let had: Vec<String> =
+        drawing.views.iter().filter(|view| Some(view.sheet) == sheet).map(|view| encode(view.id)).filter(|id| !made.contains(&id.as_str())).collect();
+    let mut boundary = |id: &str| {
+        let read = app.session.execute("drawing.view.inspect", &json!({"view": id})).ok()?;
+        let corner = |end: &str| Some([read["boundary_mm"][end][0].as_f64()?, read["boundary_mm"][end][1].as_f64()?]);
+        corner("min").zip(corner("max"))
+    };
+    let made: Vec<_> = made.into_iter().filter_map(&mut boundary).collect();
+    had.iter()
+        .filter_map(|id| boundary(id))
+        .any(|(low, high)| made.iter().any(|(from, to)| (0..2).all(|axis| from[axis] < high[axis] && low[axis] < to[axis])))
+}
+
 /// What Place standard views asks for besides the panel's own rows (#38701).
 struct StandardViews {
     /// The largest scale at which they fit, rather than the panel's Scale.
@@ -518,7 +537,7 @@ impl Placement {
 
     /// Places the standard views when their button was clicked, in one undo step: whether it did, so
     /// the tool is done. The status line says how many lie outside the drawing area at a scale that
-    /// doesn't fit, or why they were refused, which keeps the panel.
+    /// doesn't fit, or that they lie over views the sheet had, or why they were refused, which keeps the panel.
     pub(super) fn place_standard(&mut self, app: &mut SolveApp, sheet_scale: Option<Scale>) -> bool {
         if !std::mem::take(&mut self.standard.asked) {
             return false;
@@ -529,6 +548,8 @@ impl Placement {
                 let outside = reply["outside"].as_array().map_or(0, Vec::len);
                 if outside > 0 {
                     app.set_status(tr!("ui.drawing_settings.outside", count = &outside.to_string()), false);
+                } else if lie_over_others(app, &reply) {
+                    app.set_status(tr!("ui.drawing_standard.over_others"), false);
                 }
                 true
             }

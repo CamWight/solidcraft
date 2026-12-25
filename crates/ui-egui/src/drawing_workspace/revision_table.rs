@@ -300,7 +300,9 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, table: Option<u64>, 
     let issued_floor = issued_floor.max(ui_kit::ContentWidth::button(ui, tr!("ui.drawing_revision_table.issue")));
     let state = ui_kit::Grid::state_of(GRID);
     let keys_here = ui_kit::grid_has_keyboard(ui.ctx()) || editing(ui.ctx());
-    let keyboard = ui_kit::Grid::selection(ui.ctx(), state).filter(|_| keys_here).map(|(row, col, ..)| (row, col));
+    // One cell alone: a range of cells holds no button to press.
+    let one_cell = |(top, bottom, left, right): (usize, usize, usize, usize)| (top == bottom && left == right).then_some((top, left));
+    let keyboard = ui_kit::Grid::selection(ui.ctx(), state).filter(|_| keys_here).and_then(one_cell);
     let across = ui.max_rect().x_range();
     let mut rows = Rows { record: &record, rows, headings, floors, issued_floor, across, keyboard, removed: None, issue: None, dated: None };
     let out = ui_kit::Grid::new(GRID).quiet().empty(tr!("ui.drawing_revision_table.empty")).show(ui, &mut rows);
@@ -322,8 +324,9 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, table: Option<u64>, 
     // runs first, as its own undo step, then the click's command.
     let edited = match &steps[..] {
         [] => Ok(()),
-        // One row: its answer may warn that an issued revision's copy keeps what it read.
-        [(command, params)] => app.run(command, params.clone()).map(|reply| show_warnings(app, &reply)),
+        // One row. The answer's warning, that an issued copy keeps what it read, is what the row says itself: it
+        // reads "Changed since issue", and its tip shows the copy.
+        [(command, params)] => app.run(command, params.clone()).map(drop),
         _ => app.run_as_one(&steps),
     };
     if let Err(error) = &edited {
@@ -334,8 +337,7 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, table: Option<u64>, 
         if out.add_row {
             app.run("drawing.revision.add", json!({"set": crate::revision_dialog::new_row(app, None)})).map(|_| ())
         } else if let Some((row, date)) = dated {
-            // Like a typed edit, its answer may warn that an issued revision's copy keeps what it read.
-            app.run("drawing.revision.edit", json!({"row": ids::encode(row), "set": {"date": date}})).map(|reply| show_warnings(app, &reply))
+            app.run("drawing.revision.edit", json!({"row": ids::encode(row), "set": {"date": date}})).map(drop)
         } else if let Some(row) = issue {
             app.run("drawing.revise", json!({"row": ids::encode(row)})).map(|_| ())
         } else if let Some(row) = removed {
@@ -353,13 +355,4 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, table: Option<u64>, 
         app.set_status(notice, false);
     }
     overflow
-}
-
-/// A row edit's warnings, if it gave any, on the status line: an issued revision's copy keeps what
-/// it read.
-fn show_warnings(app: &mut SolveApp, reply: &Value) {
-    let warnings: Vec<&str> = reply["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    if !warnings.is_empty() {
-        app.set_status(warnings.join("; "), false);
-    }
 }
