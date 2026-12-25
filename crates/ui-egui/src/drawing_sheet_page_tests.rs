@@ -15491,6 +15491,38 @@ fn dimension_tool_on_a_section_being_cut(line: Value) -> (Harness, impl FnOnce()
     (h, cut)
 }
 
+/// The Dimension tool takes a view's line right under the view's label, and one inside the outline a
+/// detail has on its parent. On the label's words the label is what is pointed at, to be dragged.
+#[test]
+fn the_dimension_tool_takes_the_lines_beside_a_label_and_inside_a_details_outline() {
+    let (mut h, front) = block_sheet(20.0);
+    let line = json!({"kind": "full", "points": [[50, -10], [50, 30]], "arrows": "right"});
+    let section = h.app.run("drawing.view.section", json!({"parent": front, "line": line, "place": {"at": [280, 100]}})).unwrap();
+    let round = json!({"circle": {"centre": [50, 20], "radius": 20}});
+    h.app.run("drawing.view.detail", json!({"parent": front, "boundary": round, "place": {"at": [300, 200]}})).unwrap();
+    settle(&mut h);
+    let section = solidcraft_engine::doc::ids::decode(section["view"].as_str().unwrap()).unwrap();
+    let sheet = h.app.session.drawing("test").unwrap().sheets[0].id;
+    let shown = drawing_scene::extract(&mut h.app.session, sheet).unwrap();
+    let label = shown.objects.iter().find(|o| o.object == section && o.kind == ObjectKind::ViewLabel && o.bounds_mm.min.x > 200.0).unwrap().bounds_mm;
+    let words = (label.min + label.max) * 0.5;
+    assert!(label.min.y > 105.0 && label.min.y < 108.0, "the label is close above the section's top line: {label:?}");
+
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    move_on_paper(&mut h, words.x as f32, words.y as f32);
+    h.frames(2);
+    let over = |h: &Harness| h.app.drawing_workspace.page.hover.clone();
+    assert!(matches!(over(&h), Some(solidcraft_engine::Sel::Drawing { object, .. }) if object == section), "{:?}", over(&h));
+    for (place, x, y) in [("under the section's label", 280.0, 105.0), ("inside the detail's outline", 135.0, 185.0)] {
+        h.frames(30);
+        click_paper(&mut h, x, y);
+        h.frames(2);
+        assert!(crate::drawing_workspace::dimension::has_picks(&h.app), "{place}: {:?}", status(&h));
+        assert!(crate::drawing_workspace::clear_picks(&mut h.app), "{place}");
+    }
+}
+
 /// The text of each dimension not in `before`, in order.
 fn added_texts(h: &mut Harness, before: &[u64]) -> Vec<String> {
     let added: Vec<u64> = dimension_ids(h).into_iter().filter(|id| !before.contains(id)).collect();

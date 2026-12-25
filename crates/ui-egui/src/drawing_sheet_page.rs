@@ -1043,6 +1043,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         .and_then(|p| drawing_scene::hit(&view.objects, p, band).map(|hit| (p, hit)))
         .filter(|(_, hit)| view_tools::placed(hit.kind))
         .filter(|(p, hit)| hit.kind != ObjectKind::Dimension || view_tools::over_text(app, hit.object, *p, band))
+        .filter(|(p, hit)| hit.kind != ObjectKind::ViewLabel || view_tools::over_label(&view.objects, hit.object, *p))
         .map(|(_, hit)| hit);
     if owns_tools {
         // A dimension added by itself would end a drag, a sheet's sketch or another tool's picks.
