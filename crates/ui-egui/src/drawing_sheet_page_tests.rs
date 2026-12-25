@@ -8991,7 +8991,7 @@ fn parts_list_panel_renumber_closes_the_gaps_in_one_step() {
     h.frames(3);
     assert_eq!(items(&mut h), [json!(1), json!(2)], "numbered again with no gap");
     assert_eq!(h.app.session.undo.len(), steps + 1, "in one undo step");
-    assert!(table_of(&h, id).id == id && crate::scenario::handle_at("drawing:parts_list:row_height").is_some(), "the card stays open");
+    assert!(table_of(&h, id).id == id && crate::scenario::handle_at("drawing:parts_list:renumber").is_some(), "the card stays open");
 }
 
 /// A row height or width that isn't a size the list can have, or no column shown, is refused
