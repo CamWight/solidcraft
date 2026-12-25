@@ -3,10 +3,7 @@ use cad_values::Vec2;
 use serde_json::json;
 use solidcraft_engine::{
     doc::{
-        drawing::{
-            note::{Note, WRAP_MM},
-            rich_content::RichContent,
-        },
+        drawing::{note::Note, rich_content::RichContent},
         ids,
     },
     geom::cell::{HAlign, MAX_TEXT_BYTES, Part},
@@ -48,25 +45,11 @@ pub(super) struct Draft {
     legacy: bool,
     /// The note being edited has linked fields: each is edited as one piece, kept live.
     fields: bool,
-    /// The width its lines wrap to, in millimetres, as typed: empty for lines as long as the text (#25829).
-    wrap: String,
     /// Last record displayed, so only locally edited fields are written when the card closes.
     saved: Option<Arc<Note>>,
-    /// The preview last drawn: for this text, with the pointer here, on this sheet, aligned so, wrapped
-    /// to this width. Drawn again only when one of them changes.
-    shown: Option<(Rich<Part>, Vec2, u64, Option<HAlign>, Option<f64>, Option<crate::drawing_sheet_page::Marks>)>,
-}
-
-/// The wrap width typed in the Wrap width field: None when it is empty (lines as long as the text),
-/// else a number of millimetres, with a decimal point or comma and with or without its unit, in [`WRAP_MM`]; Err for anything else,
-/// the unit alone (`mm`) or twice (`10mmmm`) among it: only an empty field takes the width away.
-fn wrap_mm(typed: &str) -> Result<Option<f64>, ()> {
-    let typed = typed.trim();
-    if typed.is_empty() {
-        return Ok(None);
-    }
-    let number = typed.strip_suffix("mm").unwrap_or(typed).trim();
-    ui_kit::parse_number(number).filter(|width| WRAP_MM.contains(width)).map(Some).ok_or(())
+    /// The preview last drawn: for this text, with the pointer here, on this sheet, aligned so. Drawn
+    /// again only when one of them changes.
+    shown: Option<(Rich<Part>, Vec2, u64, Option<HAlign>, Option<crate::drawing_sheet_page::Marks>)>,
 }
 
 /// How finely a preview's letters are flattened, on paper.
@@ -94,9 +77,6 @@ impl Draft {
             return;
         }
         let last = self.saved.as_deref().filter(|last| last.id == note.id);
-        if last.is_none_or(|last| wrap_mm(&self.wrap) == Ok(last.wrap_mm)) {
-            self.wrap = note.wrap_mm.map(|width| format!("{width} mm")).unwrap_or_default();
-        }
         if last.is_none_or(|last| self.align == last.align) {
             self.align = note.align;
         }
@@ -160,14 +140,6 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64
             if index != shown {
                 draft.align = ALIGNS.get(index).map(|(align, ..)| *align);
             }
-            // Empty: each line is as long as its text. A width wraps its lines between words, as
-            // the preview shows while it is placed.
-            ui_kit::text_row(ui, tr!("ui.drawing_note.wrap"), &mut draft.wrap, tr!("ui.drawing_note.wrap_none"));
-            let wrap = wrap_mm(&draft.wrap);
-            if wrap.is_err() {
-                ui_kit::text(ui, tr!("ui.drawing_note.wrap_range"), ui_kit::Text::Error("drawing_note_wrap_range"));
-            }
-            valid &= wrap.is_ok();
             if selected.is_none() {
                 ui_kit::text(ui, tr!("ui.drawing_note.place"), ui_kit::Text::Note("drawing_note_place"));
             }
@@ -187,17 +159,14 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64
         && let Some(draft) = app.drawing_workspace.note.as_ref()
     {
         let Some(saved) = draft.saved.as_deref() else { return };
+        // Only what this card edits: the width its lines wrap to is set on the sheet, by the dots at its
+        // sides, while the card is open too.
         let mut set = json!({});
         if saved.content.rich() != &draft.styled.rich {
             set["content"] = content(&draft.styled.rich);
         }
         if let Some(align) = draft.align.filter(|align| Some(*align) != saved.align) {
             set["align"] = json!(word(align));
-        }
-        if let Ok(width) = wrap_mm(&draft.wrap)
-            && width != saved.wrap_mm
-        {
-            set["wrap_mm"] = json!(width);
         }
         let params = json!({"note": ids::encode(id), "set": set});
         match app.run("drawing.note.edit", params) {
@@ -210,25 +179,22 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64
 }
 
 pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: crate::drawing_sheet_page::OnScreen, point: Vec2, sheet: u64, clicked: bool) {
-    if !app.drawing_workspace.note.as_ref().is_some_and(|draft| ready(&draft.styled) && wrap_mm(&draft.wrap).is_ok()) {
+    if !app.drawing_workspace.note.as_ref().is_some_and(|draft| ready(&draft.styled)) {
         return;
     }
     let Some(mut draft) = app.drawing_workspace.note.take() else { return };
-    let wrap = wrap_mm(&draft.wrap).ok().flatten();
-    let mut params = json!({"anchor":{"sheet":ids::encode(sheet)}, "at":[point.x, point.y], "content":content(&draft.styled.rich), "align": draft.align.map(word)});
-    if let Some(width) = wrap {
-        params["wrap_mm"] = json!(width);
-    }
+    let params = json!({"anchor":{"sheet":ids::encode(sheet)}, "at":[point.x, point.y], "content":content(&draft.styled.rich), "align": draft.align.map(word)});
     // The note as the sheet will draw it once placed: its own group, in the drawing's lettering, at
     // its paper size, in the accent colour as every preview on the sheet is.
-    let fresh = draft.shown.as_ref().is_some_and(|(rich, at, on, align, width, _)| {
-        *rich == draft.styled.rich && *at == point && *on == sheet && *align == draft.align && *width == wrap
-    });
+    let fresh = draft
+        .shown
+        .as_ref()
+        .is_some_and(|(rich, at, on, align, _)| *rich == draft.styled.rich && *at == point && *on == sheet && *align == draft.align);
     if !fresh {
         let marks = solidcraft_engine::drawing_scene::note_preview_scene(&app.session, &params)
             .ok()
             .map(|scene| crate::drawing_sheet_page::Marks::of(&scene, 0, PREVIEW_TOLERANCE_MM));
-        draft.shown = Some((draft.styled.rich.clone(), point, sheet, draft.align, wrap, marks));
+        draft.shown = Some((draft.styled.rich.clone(), point, sheet, draft.align, marks));
     }
     if let Some((.., Some(marks))) = &draft.shown {
         at.paint_preview(painter, marks, Vec2::ZERO, Tokens::get().accent);
@@ -246,49 +212,5 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: crate::d
             }
             Err(error) => app.set_status(error, true),
         }
-    }
-}
-
-#[cfg(test)]
-mod wrap_tests {
-    use super::*;
-
-    /// The Wrap width field of an open editor follows a width a grip on the sheet set (#27222); one
-    /// typed there and not kept yet stays.
-    #[test]
-    fn the_wrap_field_follows_a_width_dragged_on_the_sheet() {
-        let note = |wrap: Option<f64>| -> Arc<Note> {
-            let mut note =
-                json!({"id": ids::encode(9), "anchor": {"sheet": ids::encode(1)}, "at": [10.0, 10.0], "content": [{"text": "DEBURR ALL"}]});
-            if let Some(width) = wrap {
-                note["wrap_mm"] = json!(width);
-            }
-            Arc::new(serde_json::from_value(note).unwrap())
-        };
-        let mut draft = Draft::default();
-        draft.read(&note(None));
-        assert_eq!(draft.wrap, "");
-        draft.read(&note(Some(62.3)));
-        assert_eq!((draft.wrap.as_str(), wrap_mm(&draft.wrap)), ("62.3 mm", Ok(Some(62.3))));
-        draft.wrap = "40".into();
-        draft.read(&note(Some(70.0)));
-        assert_eq!(draft.wrap, "40", "typed and not kept yet");
-    }
-
-    #[test]
-    fn a_wrap_width_is_a_number_with_or_without_its_unit_and_only_an_empty_field_clears_it() {
-        assert_eq!(wrap_mm(""), Ok(None));
-        assert_eq!(wrap_mm("   "), Ok(None));
-        assert_eq!(wrap_mm("90"), Ok(Some(90.0)));
-        assert_eq!(wrap_mm(" 90 mm "), Ok(Some(90.0)));
-        assert_eq!(wrap_mm("90mm"), Ok(Some(90.0)));
-        // A decimal comma, as every other number field takes.
-        assert_eq!([wrap_mm("40,5"), wrap_mm("40,5 mm")], [Ok(Some(40.5)); 2]);
-        // The unit alone, or twice, is a mistake, not a request to take the width away.
-        assert_eq!(wrap_mm("mm"), Err(()));
-        assert_eq!(wrap_mm(" mm "), Err(()));
-        assert_eq!(wrap_mm("10mmmm"), Err(()));
-        assert_eq!(wrap_mm("ten"), Err(()));
-        assert_eq!(wrap_mm("0"), Err(()));
     }
 }
