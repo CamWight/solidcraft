@@ -18,6 +18,11 @@ use crate::drawing_view::{ViewOnSheet, ViewSessions, view_on_sheet};
 use crate::params::bad;
 use crate::{Result, Session};
 
+/// The warning of a callout whose hole has copies that read otherwise, after how many there are.
+pub const READ_OTHERWISE: &str = " copies of its hole read otherwise and are not counted: give them a callout of their own";
+/// The start of the warning of a callout whose typed text leaves the model's out.
+pub const TYPED_OVER: &str = "its text doesn't follow the model";
+
 /// What callout `note` of `d` says, its note read as `r`: none for any other note and for one whose hole
 /// or chamfer isn't found, which keeps its last text ([`last`]); or why what is found can't be written.
 pub(crate) fn says(s: &Session, d: &Drawing, note: &Note, r: &Resolved) -> Option<std::result::Result<String, String>> {

@@ -2,6 +2,8 @@
 //! drawing tool card ([`crate::drawing_tool_panel`]). The tools and the callout they edit live in
 //! `drawing_workspace::callout`; this builds only the cards' fields and actions.
 
+use std::borrow::Cow;
+
 use solidcraft_engine::doc::drawing::callout::{CALLOUT_TOKEN, CalloutKind};
 use solidcraft_engine::doc::drawing::dimension::MAX_TEXT_BYTES;
 
@@ -75,6 +77,19 @@ fn options<'a>(form: &'a mut Form, words: &'a Words, arrow: bool, typed: &'a mut
     fields
 }
 
+/// What a callout says, as its card's row shows it: a long text's start, so the options below stay in sight. The
+/// sheet shows all of it.
+fn brief(says: &str) -> Cow<'_, str> {
+    const LINES: usize = 4;
+    const CHARS: usize = 100;
+    let end = says.char_indices().nth(CHARS).map_or(says.len(), |(at, _)| at);
+    let end = says.match_indices('\n').nth(LINES - 1).map_or(end, |(at, _)| at.min(end));
+    match says.split_at(end) {
+        (all, "") => Cow::Borrowed(all),
+        (start, _) => Cow::Owned(format!("{}…", start.trim_end())),
+    }
+}
+
 /// What a callout of `kind` reads, as its selector is labelled.
 fn reads(kind: CalloutKind) -> &'static str {
     match kind {
@@ -101,6 +116,7 @@ pub(crate) struct Placing<'a> {
 pub(crate) fn placing(app: &mut SolveApp, ctx: &egui::Context, kind: CalloutKind, form: &mut Form, shown: Placing<'_>) -> (bool, Option<Action>) {
     let (mut pick, mut clear, mut typed) = (false, false, false);
     let words = Words::new();
+    let says = shown.says.map(brief);
     let answer = drawing_tool_panel::placing(app, ctx, CARD, command(kind), title(kind), None, |_, body| {
         let edge = Control::Pick {
             label: reads(kind),
@@ -114,7 +130,7 @@ pub(crate) fn placing(app: &mut SolveApp, ctx: &egui::Context, kind: CalloutKind
             clear: &mut clear,
         };
         let mut fields = vec![Field::control("drawing:callout:pick", edge)];
-        if let Some(says) = shown.says {
+        if let Some(says) = &says {
             fields.push(Field::value("drawing:callout:says", tr!("ui.drawing_callout.says"), says));
         }
         if let Some(warning) = shown.warning {
@@ -164,11 +180,12 @@ pub(crate) fn editing(app: &mut SolveApp, ctx: &egui::Context, kind: CalloutKind
     let mut no_clear = [false; 2];
     let [clear_reads, clear_leaders] = &mut no_clear;
     let words = Words::new();
+    let says = brief(shown.says);
     let secondary = Some(SecondaryAction::ApplyAndContinue("Apply"));
     let actions = ToolActions { secondary, ..ToolActions::confirm(shown.refused.is_none()) };
     let card = Card { key: CARD, command: command(kind), title: title(kind), actions };
     let answer = drawing_tool_panel::show(app, ctx, card, |_, body| {
-        let mut fields = vec![Field::value("drawing:callout:says", tr!("ui.drawing_callout.says"), shown.says)];
+        let mut fields = vec![Field::value("drawing:callout:says", tr!("ui.drawing_callout.says"), &says)];
         if let Some(why) = shown.lost {
             fields.push(Field::warning("drawing:callout:lost", why));
         }
@@ -210,4 +227,19 @@ pub(crate) fn editing(app: &mut SolveApp, ctx: &egui::Context, kind: CalloutKind
         body.fields(fields);
     });
     (pressed, answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::brief;
+
+    /// A callout of a usual length shows whole on its card; a long text or one of many lines, its start.
+    #[test]
+    fn a_card_shows_the_start_of_a_long_text() {
+        for says in ["", "3× Ø6.00 THRU", "4× Ø6.60 THRU\n⌴ Ø11.00 ↧ 6.40\nM6×1 - 6H\nTYP"] {
+            assert_eq!(brief(says), says);
+        }
+        assert_eq!(brief(&"Ø".repeat(4000)), format!("{}…", "Ø".repeat(100)));
+        assert_eq!(brief("a\nb\nc\nd\ne"), "a\nb\nc\nd…");
+    }
 }

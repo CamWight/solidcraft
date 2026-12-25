@@ -28,7 +28,7 @@ use std::sync::LazyLock;
 
 use crate::SolveApp;
 use crate::drawing_sheet_page::{active_sheet, select_sheet};
-use crate::ui_kit::{self, BackingTooltipExt as _, Button};
+use crate::ui_kit::{self, Action, BackingTooltipExt as _, Button};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tool {
@@ -348,6 +348,8 @@ pub(super) struct ViewEdit {
     read_from: Option<ReadFrom>,
     /// Its other settings: references, line group, link, turn, label, configuration and position (#38701).
     settings: Settings,
+    /// Why its rows can't be saved as they read; empty when a row says it itself.
+    refused: Option<String>,
 }
 
 /// Edit View's Shows (#22107). As shown in the design is `shows: "design"`; All bodies and Chosen
@@ -593,7 +595,42 @@ fn marks_rows(ui: &mut egui::Ui, marks: &mut MarksEdit) -> bool {
     kinds.is_some()
 }
 
-pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64>) -> bool {
+/// Edit View's Cancel, Apply and OK, fixed under its rows (or above them, where the person keeps dialog buttons), so
+/// they show however few of the rows fit. The button pressed, and the height they take under the rows. Nothing for
+/// any other tool.
+pub(super) fn view_buttons(app: &SolveApp, ui: &mut egui::Ui) -> (Option<Action>, f32) {
+    if app.drawing_workspace.placement.is_some() || !matches!(app.drawing_workspace.options, Some(Tool::Edit(_))) {
+        return (None, 0.0);
+    }
+    // As the rows read when last drawn; `view_editor` asks them again before it saves.
+    let refused = app.drawing_workspace.view_edit.as_ref().map_or(Some(""), |edit| edit.refused.as_deref());
+    let row = |ui: &mut egui::Ui| {
+        super::inset(ui, |ui| {
+            ui.horizontal(|ui| {
+                let mut pressed = ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked().then_some(Action::Cancel);
+                for (label, action) in [(tr!("ui.apply"), Action::Apply), (tr!("ui.heading_ok"), Action::Ok)] {
+                    let button = ui.add_enabled_ui(refused.is_none(), |ui| ui_kit::button(ui, label, Button::Normal)).inner;
+                    if button.clicked() {
+                        pressed = Some(action);
+                    }
+                    if let Some(why) = refused.filter(|why| !why.is_empty()) {
+                        button.backing_on_disabled_hover_text(why);
+                    }
+                }
+                pressed
+            })
+            .inner
+        })
+    };
+    if ui_kit::DialogButtons::current(ui.ctx()) == ui_kit::DialogButtons::Top {
+        return (row(ui), 0.0);
+    }
+    let footer = ui_kit::Panel::pinned_footer(ui, "drawing_view_buttons", 1, row);
+    (footer.inner, footer.response.rect.height())
+}
+
+/// Edit View's rows. `pressed`: its button pressed this frame ([`view_buttons`]). Whether it is done.
+pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64>, pressed: Option<Action>) -> bool {
     let sheet = active_sheet(app);
     let drawing = app.session.drawing("drawing.inspect").ok();
     let available: Vec<_> =
@@ -647,7 +684,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
     let Some((view, scale, (style, tangent), from, inherited, flat, has_parent, exploded, base_direction, (name, given_name), marks, saved)) =
         resolved
     else {
-        return ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked();
+        return matches!(pressed, Some(Action::Cancel));
     };
     // The press-in hardware holes a flat pattern view can have a callout of (#20112).
     let holes = app
@@ -701,6 +738,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
                 shows: ShowsChoice::All,
                 read_from: None,
                 settings: Settings::new(app, view, saved.clone()),
+                refused: None,
             }
         });
     edit.settings.refresh(app, saved);
@@ -716,7 +754,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
     let styles = VisualStyle::ALL;
     let labels = visual_style_labels();
     let mut index = styles.iter().position(|candidate| *candidate == edit.style).unwrap_or_default();
-    let (cancel, apply, ok) = super::inset(ui, |ui| {
+    edit.refused = super::inset(ui, |ui| {
         let mut valid = true;
         // Its name (#24734): empty shows, greyed out, the name the app gives it.
         ui_kit::section_heading(ui, tr!("ui.drawing_panel.view"));
@@ -847,24 +885,19 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
                 });
             }
         }
-        // Say why Apply is greyed out, right above it: the row may be in a folded section.
+        // Say why Apply is greyed out: the row may be in a folded section. The button says it too.
         let marks_on = edit.marks.as_ref().is_some_and(|marks| marks.on);
-        if let Some(problem) = edit.settings.problem(&app.session.doc, edit.style, edit.exploded, marks_on) {
-            valid = false;
-            ui_kit::text(ui, &problem, ui_kit::Text::Error("drawing_view_settings_problem"));
+        let problem = edit.settings.problem(&app.session.doc, edit.style, edit.exploded, marks_on);
+        if let Some(problem) = &problem {
+            ui_kit::text(ui, problem, ui_kit::Text::Error("drawing_view_settings_problem"));
         }
-        ui.separator();
-        ui.horizontal(|ui| {
-            let cancel = ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked();
-            let apply = ui.add_enabled_ui(valid, |ui| ui_kit::button(ui, tr!("ui.apply"), Button::Normal)).inner.clicked();
-            let ok = ui.add_enabled_ui(valid, |ui| ui_kit::button(ui, tr!("ui.heading_ok"), Button::Normal)).inner.clicked();
-            (cancel, apply, ok)
-        })
-        .inner
+        problem.or_else(|| (!valid).then(String::new))
     });
-    if cancel {
-        return true;
-    }
+    let (apply, ok) = match pressed {
+        Some(Action::Cancel) => return true,
+        pressed if edit.refused.is_none() => (matches!(pressed, Some(Action::Apply)), matches!(pressed, Some(Action::Ok))),
+        _ => (false, false),
+    };
     if orient_apply
         && let Some(named) = edit.orientation
         && let Some(degrees) = super::placement::parse_angle_deg(&edit.angle)

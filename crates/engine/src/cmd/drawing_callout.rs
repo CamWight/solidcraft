@@ -18,6 +18,7 @@ use super::CommandSpec;
 use super::drawing_balloon::leader_along;
 use super::drawing_note::answer;
 use super::drawing_view::check_drawn;
+use crate::drawing_callout::{READ_OTHERWISE, TYPED_OVER};
 use crate::params::bad;
 use crate::schema::drawing_balloon::AtEdge;
 use crate::schema::drawing_callout::{AddParams, CalloutResult, CalloutSet};
@@ -231,10 +232,10 @@ pub(super) fn warnings(note: &Note, r: &Resolved) -> Vec<String> {
     if let Some(Reading::Found(Measured::Hole(hole))) = &r.callout
         && hole.unlike > 0
     {
-        out.push(format!("{} copies of its hole read otherwise and are not counted: give them a callout of their own", hole.unlike));
+        out.push(format!("{}{READ_OTHERWISE}", hole.unlike));
     }
     if !callout.follows_model() {
-        out.push(format!("its text doesn't follow the model: put {} where the model's text goes", solidcraft_doc::drawing::callout::CALLOUT_TOKEN));
+        out.push(format!("{TYPED_OVER}: put {} where the model's text goes", solidcraft_doc::drawing::callout::CALLOUT_TOKEN));
     }
     out
 }

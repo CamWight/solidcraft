@@ -1915,10 +1915,11 @@ pub(crate) fn inspector_title(app: &SolveApp) -> &str {
 }
 
 pub(crate) fn inspector_contents(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let (pressed, footer) = panels::view_buttons(app, ui);
     let top = ui.next_widget_position().y;
-    let body = egui::ScrollArea::vertical().id_salt("drawing_inspector").min_scrolled_height(0.0).show(ui, |ui| panel_fields(app, ui));
+    let body = egui::ScrollArea::vertical().id_salt("drawing_inspector").min_scrolled_height(0.0).show(ui, |ui| panel_fields(app, ui, pressed));
     publish_body(&body);
-    crate::panel_runtime::report_content_extent(ui, top, body.content_size.y, false);
+    crate::panel_runtime::report_content_extent(ui, top, body.content_size.y + footer, false);
 }
 
 /// The panel's scrolling body, for scenarios: a click on a Sheet Settings handle scrolled out of it
@@ -1947,7 +1948,8 @@ fn panel_body(app: &mut SolveApp, ui: &mut egui::Ui) {
         });
     }
     ui.separator();
-    let body = egui::ScrollArea::vertical().show(ui, |ui| panel_fields(app, ui));
+    let (pressed, _) = panels::view_buttons(app, ui);
+    let body = egui::ScrollArea::vertical().show(ui, |ui| panel_fields(app, ui, pressed));
     publish_body(&body);
 }
 
@@ -1961,7 +1963,8 @@ pub(crate) fn inset<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) 
     inner
 }
 
-fn panel_fields(app: &mut SolveApp, ui: &mut egui::Ui) {
+/// The panel's rows. `pressed`: the button of Edit View's pressed this frame ([`panels::view_buttons`]).
+fn panel_fields(app: &mut SolveApp, ui: &mut egui::Ui, pressed: Option<ui_kit::Action>) {
     if let Some(mut placement) = app.drawing_workspace.placement.take() {
         let mut picked = None;
         let finished = inset(ui, |ui| {
@@ -1986,7 +1989,7 @@ fn panel_fields(app: &mut SolveApp, ui: &mut egui::Ui) {
     } else if let Some(Tool::Gdt(_) | Tool::Datum(_)) = app.drawing_workspace.options {
         gdt::panel(app, ui);
     } else if let Some(Tool::Edit(view)) = app.drawing_workspace.options {
-        if panels::view_editor(app, ui, view) {
+        if panels::view_editor(app, ui, view, pressed) {
             close_panel(app);
         }
     } else if app.drawing_workspace.options == Some(Tool::Break) {
@@ -2902,6 +2905,41 @@ mod tests {
             h.frames(2);
             assert!(marks(&h).unwrap().kinds.is_some(), "one undo brings its own kinds back");
         }
+    }
+
+    /// Edit View's Cancel, Apply and OK show in a small window without scrolling its rows, which are higher than the
+    /// window, and OK pressed there saves what was changed (#38701).
+    #[test]
+    fn a_views_panel_shows_its_buttons_in_a_small_window() {
+        use crate::scenario::{count_of, rect_of};
+        use serde_json::json;
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+        enter(&mut h.app, true).unwrap();
+        h.frames(4);
+        h.app.run("drawing.create", json!({})).unwrap();
+        let made = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "view": "top"})).unwrap();
+        let view = solidcraft_engine::doc::ids::decode(made["view"].as_str().unwrap()).unwrap();
+        h.call("ui.resize", json!({"width": 1000, "height": 720}));
+        h.frames(4);
+        edit(&mut h.app, view, egui::pos2(400.0, 300.0));
+        h.frames(4);
+        let rows = rect_of("drawing:panel:body").unwrap();
+        assert!(count_of("drawing:panel:body:content_height").unwrap() > f64::from(rows.height()), "the rows are higher than the panel");
+        h.step(&json!({"widget": "Tangent edges"})).unwrap();
+        h.frames(2);
+        assert_eq!(count_of("drawing:panel:body:scroll_y"), Some(0.0), "nothing was scrolled");
+        for name in ["Cancel", "Apply", "OK"] {
+            let [x, y] = h.widget(name).unwrap_or_else(|| panic!("{name} shows"));
+            assert!(y > f64::from(rows.bottom()) && y < 720.0 && x < 1000.0, "{name} is under the rows, in the window: {x}, {y}, {rows:?}");
+        }
+        let ok = h.widget("OK").unwrap();
+        h.step(&json!({"click": ok})).unwrap();
+        h.frames(2);
+        assert_eq!(h.app.drawing_workspace.options, None, "OK closes the panel: {:?}", h.app.status);
+        let own = h.app.session.drawing("drawing.inspect").unwrap().view(view).unwrap().settings.tangent_edges;
+        assert!(own.is_some(), "and saves the tick");
     }
 
     /// Edit View's Hole patterns row gives the view kinds of its own with hole grids' lines on, the

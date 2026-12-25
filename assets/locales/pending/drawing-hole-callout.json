@@ -28,9 +28,12 @@
     "ui.drawing_callout.pick_reads": "Click the edge the callout reads its text from.",
     "ui.drawing_callout.picked_many": "{feature}, {count} leaders",
     "ui.drawing_callout.place": "Click empty paper to place it. Click another one of the same feature to add a leader.",
+    "ui.drawing_callout.read_otherwise": "Copies of this hole that read otherwise and are not counted: {count}. Give them a callout of their own.",
     "ui.drawing_callout.reads_it": "The callout reads this one, so it keeps its leader.",
     "ui.drawing_callout.says": "Shows",
     "ui.drawing_callout.text_hint": "{token} stands for the text from the model.",
+    "ui.drawing_callout.text_refused": "The text can show only {token}. Type {open} or {close} for a brace.",
+    "ui.drawing_callout.typed_over": "The text doesn't follow the model. Put {token} where the model's text goes.",
     "ui.drawing_callout.unread": "Its feature is suppressed or its edge can't be told from others. It shows its last text."
   },
   "ar": {
@@ -62,9 +65,12 @@
     "ui.drawing_callout.pick_reads": "انقر على الحافة التي تقرأ الملاحظة نصها منها.",
     "ui.drawing_callout.picked_many": "{feature}، {count} خطوط إشارة",
     "ui.drawing_callout.place": "انقر على مكان فارغ في الورقة لوضعها. انقر على عنصر آخر من الميزة نفسها لإضافة خط إشارة.",
+    "ui.drawing_callout.read_otherwise": "نسخ هذا الثقب التي تُقرأ بشكل مختلف ولا تُحسب: {count}. أضف لها ملاحظة خاصة بها.",
     "ui.drawing_callout.reads_it": "تقرأ الملاحظة هذا العنصر، لذا يبقى خط إشارته.",
     "ui.drawing_callout.says": "تعرض",
     "ui.drawing_callout.text_hint": "يمثل {token} النص المأخوذ من النموذج.",
+    "ui.drawing_callout.text_refused": "يمكن للنص أن يعرض {token} فقط. اكتب {open} أو {close} للحصول على قوس معقوف.",
+    "ui.drawing_callout.typed_over": "النص لا يتبع النموذج. ضع {token} في مكان النص المأخوذ من النموذج.",
     "ui.drawing_callout.unread": "الميزة موقوفة أو لا يمكن تمييز حافتها عن غيرها. تعرض الملاحظة آخر نص لها."
   },
   "de": {
@@ -96,9 +102,12 @@
     "ui.drawing_callout.pick_reads": "Klicken Sie auf die Kante, von der die Angabe ihren Text liest.",
     "ui.drawing_callout.picked_many": "{feature}, {count} Hinweislinien",
     "ui.drawing_callout.place": "Klicken Sie auf eine freie Stelle, um sie zu platzieren. Klicken Sie auf ein weiteres Element desselben Features, um eine Hinweislinie hinzuzufügen.",
+    "ui.drawing_callout.read_otherwise": "Kopien dieser Bohrung, die anders lauten und nicht gezählt werden: {count}. Geben Sie ihnen eine eigene Angabe.",
     "ui.drawing_callout.reads_it": "Die Angabe liest dieses Element, daher behält es seine Hinweislinie.",
     "ui.drawing_callout.says": "Zeigt",
     "ui.drawing_callout.text_hint": "{token} steht für den Text aus dem Modell.",
+    "ui.drawing_callout.text_refused": "Der Text kann nur {token} anzeigen. Geben Sie {open} oder {close} für eine geschweifte Klammer ein.",
+    "ui.drawing_callout.typed_over": "Der Text folgt dem Modell nicht. Setzen Sie {token} dort ein, wo der Text aus dem Modell stehen soll.",
     "ui.drawing_callout.unread": "Das Feature ist unterdrückt, oder seine Kante ist nicht eindeutig. Die Angabe zeigt ihren letzten Text."
   },
   "en-GB": {
@@ -133,9 +142,12 @@
     "ui.drawing_callout.pick_reads": "יש ללחוץ על הקצה שממנו ההערה קוראת את הטקסט שלה.",
     "ui.drawing_callout.picked_many": "{feature}, {count} קווי הפניה",
     "ui.drawing_callout.place": "יש ללחוץ על מקום ריק בגיליון כדי למקם אותה. לחיצה על פריט נוסף של אותה תכונה מוסיפה קו הפניה.",
+    "ui.drawing_callout.read_otherwise": "עותקים של החור הזה שנקראים אחרת ואינם נספרים: {count}. יש להוסיף להם הערה משלהם.",
     "ui.drawing_callout.reads_it": "ההערה קוראת את הפריט הזה, ולכן קו ההפניה שלו נשאר.",
     "ui.drawing_callout.says": "מציגה",
     "ui.drawing_callout.text_hint": "{token} מייצג את הטקסט מהמודל.",
+    "ui.drawing_callout.text_refused": "הטקסט יכול להציג רק את {token}. יש להקליד {open} או {close} עבור סוגר מסולסל.",
+    "ui.drawing_callout.typed_over": "הטקסט אינו עוקב אחר המודל. יש להציב {token} במקום של הטקסט מהמודל.",
     "ui.drawing_callout.unread": "התכונה מושבתת או שלא ניתן להבחין בין הקצה שלה לאחרים. ההערה מציגה את הטקסט האחרון שלה."
   },
   "hi": {
@@ -167,9 +179,12 @@
     "ui.drawing_callout.pick_reads": "उस किनारे पर क्लिक करें जिससे कॉलआउट अपना टेक्स्ट पढ़ता है।",
     "ui.drawing_callout.picked_many": "{feature}, {count} लीडर",
     "ui.drawing_callout.place": "इसे रखने के लिए खाली काग़ज़ पर क्लिक करें। लीडर जोड़ने के लिए उसी फ़ीचर के दूसरे पर क्लिक करें।",
+    "ui.drawing_callout.read_otherwise": "इस छेद की वे प्रतियाँ जिनका माप अलग है और जो गिनी नहीं गईं: {count}। उन्हें अपना अलग कॉलआउट दें।",
     "ui.drawing_callout.reads_it": "कॉलआउट इसी को पढ़ता है, इसलिए इसका लीडर बना रहता है।",
     "ui.drawing_callout.says": "दिखाता है",
     "ui.drawing_callout.text_hint": "{token} मॉडल से आए टेक्स्ट की जगह है।",
+    "ui.drawing_callout.text_refused": "टेक्स्ट केवल {token} दिखा सकता है। ब्रेस के लिए {open} या {close} टाइप करें।",
+    "ui.drawing_callout.typed_over": "टेक्स्ट मॉडल का अनुसरण नहीं करता। जहाँ मॉडल का टेक्स्ट आना चाहिए, वहाँ {token} रखें।",
     "ui.drawing_callout.unread": "इसका फ़ीचर दबाया गया है या इसका किनारा दूसरों से अलग नहीं पहचाना जा सकता। यह अपना पिछला टेक्स्ट दिखाता है।"
   },
   "ja": {
@@ -201,9 +216,12 @@
     "ui.drawing_callout.pick_reads": "注記の文字を読み取るエッジをクリックしてください。",
     "ui.drawing_callout.picked_many": "{feature}、引出線 {count} 本",
     "ui.drawing_callout.place": "用紙の空いた場所をクリックして配置します。同じフィーチャーの別のものをクリックすると引出線を追加します。",
+    "ui.drawing_callout.read_otherwise": "この穴のコピーのうち、内容が異なるため数えていないもの: {count}。別の注記を付けてください。",
     "ui.drawing_callout.reads_it": "注記はこれを読み取っているため、引出線は残ります。",
     "ui.drawing_callout.says": "表示内容",
     "ui.drawing_callout.text_hint": "{token} はモデルから読み取った文字を表します。",
+    "ui.drawing_callout.text_refused": "文字に表示できるのは {token} だけです。波かっこを入力するには {open} または {close} と入力します。",
+    "ui.drawing_callout.typed_over": "文字はモデルに追従しません。モデルの文字を入れる位置に {token} を入力してください。",
     "ui.drawing_callout.unread": "フィーチャーが抑制されているか、エッジを他と区別できません。最後の文字を表示しています。"
   },
   "ko": {
@@ -235,9 +253,12 @@
     "ui.drawing_callout.pick_reads": "주석이 텍스트를 읽을 모서리를 클릭하세요.",
     "ui.drawing_callout.picked_many": "{feature}, 지시선 {count}개",
     "ui.drawing_callout.place": "용지의 빈 곳을 클릭하여 배치합니다. 같은 피처의 다른 항목을 클릭하면 지시선을 추가합니다.",
+    "ui.drawing_callout.read_otherwise": "이 구멍의 복사본 중 내용이 달라 세지 않은 수: {count}. 별도의 주석을 추가하세요.",
     "ui.drawing_callout.reads_it": "주석이 이 항목을 읽으므로 지시선이 유지됩니다.",
     "ui.drawing_callout.says": "표시 내용",
     "ui.drawing_callout.text_hint": "{token}은(는) 모델에서 읽은 텍스트를 나타냅니다.",
+    "ui.drawing_callout.text_refused": "텍스트에는 {token}만 표시할 수 있습니다. 중괄호는 {open} 또는 {close}로 입력하세요.",
+    "ui.drawing_callout.typed_over": "텍스트가 모델을 따르지 않습니다. 모델의 텍스트가 들어갈 자리에 {token}을(를) 넣으세요.",
     "ui.drawing_callout.unread": "피처가 억제되었거나 모서리를 다른 것과 구별할 수 없습니다. 마지막 텍스트를 표시합니다."
   },
   "vi": {
@@ -269,9 +290,12 @@
     "ui.drawing_callout.pick_reads": "Nhấp vào cạnh mà chú thích đọc nội dung.",
     "ui.drawing_callout.picked_many": "{feature}, {count} đường dẫn",
     "ui.drawing_callout.place": "Nhấp vào chỗ trống trên giấy để đặt. Nhấp vào chỗ khác của cùng đối tượng để thêm đường dẫn.",
+    "ui.drawing_callout.read_otherwise": "Số bản sao của lỗ này có nội dung khác và không được tính: {count}. Hãy thêm chú thích riêng cho chúng.",
     "ui.drawing_callout.reads_it": "Chú thích đọc chỗ này nên đường dẫn của nó được giữ lại.",
     "ui.drawing_callout.says": "Hiển thị",
     "ui.drawing_callout.text_hint": "{token} là phần chữ lấy từ mô hình.",
+    "ui.drawing_callout.text_refused": "Phần chữ chỉ có thể hiển thị {token}. Nhập {open} hoặc {close} để có dấu ngoặc nhọn.",
+    "ui.drawing_callout.typed_over": "Phần chữ không theo mô hình. Đặt {token} vào chỗ của phần chữ lấy từ mô hình.",
     "ui.drawing_callout.unread": "Đối tượng đang bị tắt hoặc không phân biệt được cạnh của nó với cạnh khác. Chú thích hiển thị nội dung gần nhất."
   },
   "zh": {
@@ -303,9 +327,12 @@
     "ui.drawing_callout.pick_reads": "单击标注读取文字的边。",
     "ui.drawing_callout.picked_many": "{feature}，{count} 条引线",
     "ui.drawing_callout.place": "单击图纸空白处进行放置。单击同一特征的另一处可添加引线。",
+    "ui.drawing_callout.read_otherwise": "此孔的副本中内容不同且未计入的数量：{count}。请为它们另加标注。",
     "ui.drawing_callout.reads_it": "标注读取此处，因此保留其引线。",
     "ui.drawing_callout.says": "显示内容",
     "ui.drawing_callout.text_hint": "{token} 代表来自模型的文字。",
+    "ui.drawing_callout.text_refused": "文字只能显示 {token}。要输入花括号，请键入 {open} 或 {close}。",
+    "ui.drawing_callout.typed_over": "文字不随模型变化。请在模型文字的位置输入 {token}。",
     "ui.drawing_callout.unread": "该特征已被抑制，或无法将其边与其他边区分。标注显示上次的文字。"
   }
 }

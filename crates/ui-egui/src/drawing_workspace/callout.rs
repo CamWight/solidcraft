@@ -16,13 +16,13 @@ use cad_values::{Seg2, Vec2};
 use serde_json::{Map, Value, json};
 use solidcraft_engine::doc::{
     drawing::{
-        callout::{CalloutKind, Source},
+        callout::{CALLOUT_TOKEN, CalloutKind, Source, text_reads},
         hole_callout::CountPlace,
         note::{Anchor, Branch, CAP_MM, Note, WRAP_MM},
     },
     ids,
 };
-use solidcraft_engine::drawing_callout::{self, add_command, place_on_edge};
+use solidcraft_engine::drawing_callout::{self, READ_OTHERWISE, TYPED_OVER, add_command, place_on_edge};
 use solidcraft_engine::geom::Vec2Geom;
 use solidcraft_theme::Tokens;
 
@@ -114,6 +114,9 @@ impl Form {
 
     /// Why what is typed can't be used, in the card's words.
     fn refused(&self) -> Option<String> {
+        if !text_reads(&self.text) {
+            return Some(tr!("ui.drawing_callout.text_refused", token = CALLOUT_TOKEN, open = "{{", close = "}}"));
+        }
         if note::typed_mm(&self.height, &CAP_MM).is_err() {
             let (min, max) = (CAP_MM.start().to_string(), CAP_MM.end().to_string());
             return Some(tr!("ui.drawing_callout.height_range", min = &min, max = &max));
@@ -472,7 +475,7 @@ fn place(app: &mut SolveApp, kind: CalloutKind, picks: Picks, form: &mut Form, p
             None
         }
         Err(error) => {
-            app.set_status(error, true);
+            app.set_status(crate::friendly_error(add_command(kind), &error), true);
             Some(picks)
         }
     }
@@ -485,7 +488,12 @@ fn feature_name(app: &SolveApp, id: u64) -> String {
 
 /// What the engine warns of, in the window's language, a line each; none when it warns of nothing.
 fn warned<'a>(warnings: impl Iterator<Item = &'a str>) -> Option<String> {
-    let lines: Vec<String> = warnings.map(crate::i18n::tr_diagnostic).collect();
+    let said = |warning: &str| match warning.strip_suffix(READ_OTHERWISE) {
+        Some(count) => tr!("ui.drawing_callout.read_otherwise", count = count),
+        None if warning.starts_with(TYPED_OVER) => tr!("ui.drawing_callout.typed_over", token = CALLOUT_TOKEN),
+        None => crate::i18n::tr_diagnostic(warning),
+    };
+    let lines: Vec<String> = warnings.map(said).collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
@@ -563,12 +571,15 @@ pub(crate) fn kind_of(app: &SolveApp, id: u64) -> Option<CalloutKind> {
     Some(app.session.drawing("drawing.inspect").ok()?.notes.by_id(id)?.callout.as_ref()?.of.kind())
 }
 
-/// One change to callout `id`, one undo step. Whether it was made; a refusal goes on the status line.
+/// One change to callout `id`, one undo step. Whether it was made; a refusal goes on the status line, without
+/// the note's id, which the window shows nowhere.
 fn change(app: &mut SolveApp, id: u64, set: Value) -> bool {
-    match app.run("drawing.note.edit", json!({"note": ids::encode(id), "set": set})) {
+    const EDIT: &str = "drawing.note.edit";
+    match app.run(EDIT, json!({"note": ids::encode(id), "set": set})) {
         Ok(_) => true,
         Err(error) => {
-            app.set_status(error, true);
+            let why = error.replace(&format!("note {}: ", ids::encode(id)), "");
+            app.set_status(crate::friendly_error(EDIT, &why), true);
             false
         }
     }
@@ -731,6 +742,31 @@ mod tests {
         let mut form = Form { text: "typed".into(), ..was.clone() };
         form.follow(&was, &now);
         assert_eq!(form, Form { text: "typed".into(), ..now });
+    }
+
+    /// A text with a name or a brace the callout can't show is refused on the card, before it is sent, in words that
+    /// name no command.
+    #[test]
+    fn a_card_refuses_a_text_it_cant_show() {
+        let typed = |text: &str| Form { text: text.into(), ..Form::new(CalloutKind::Hole) }.refused();
+        for text in ["", "TYP", "{callout} TYP", "{{x}} {callout}"] {
+            assert_eq!(typed(text), None, "{text:?}");
+        }
+        for text in ["{x}", "{callout", "TYP }"] {
+            assert_eq!(typed(text).as_deref(), Some("The text can show only {callout}. Type {{ or }} for a brace."), "{text:?}");
+        }
+    }
+
+    /// The engine's warnings are said in the card's own words, each a sentence.
+    #[test]
+    fn a_cards_warnings_are_its_own_words() {
+        let copies = format!("2{READ_OTHERWISE}");
+        let typed = format!("{TYPED_OVER}: put {CALLOUT_TOKEN} where the model's text goes");
+        let said = warned([copies.as_str(), typed.as_str()].into_iter()).unwrap();
+        let [copies, typed] = said.lines().collect::<Vec<_>>()[..] else { panic!("a line each: {said}") };
+        assert_eq!(copies, "Copies of this hole that read otherwise and are not counted: 2. Give them a callout of their own.");
+        assert_eq!(typed, "The text doesn't follow the model. Put {callout} where the model's text goes.");
+        assert_eq!(warned(std::iter::empty()), None);
     }
 
     proptest::proptest! {

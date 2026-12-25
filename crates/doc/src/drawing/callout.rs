@@ -31,6 +31,12 @@ use crate::{DocError, Document, Model, ModelState, Result};
 pub const CALLOUT_TOKEN: &str = "{callout}";
 const TEXT: Template = Template { token: "callout", of: "a callout's text", is: "text from the model" };
 
+/// Whether `text` can be a callout's: it names nothing in braces but [`CALLOUT_TOKEN`], and has no brace
+/// on its own.
+pub fn text_reads(text: &str) -> bool {
+    TEXT.check(text).is_ok()
+}
+
 /// What a callout reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
