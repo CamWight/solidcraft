@@ -79,6 +79,13 @@ pub(crate) fn show(
     let anchor = crate::frame::offset_anchor(docked, moved, drag_bounds, side);
     let frame = ui_kit::Panel::feature_frame(ctx, app.ui.layout, side);
     let panel = ui_kit::Panel::new(card.title, egui::Id::unique(card.key), anchor, drag_bounds, side, frame);
+    // Long labels and buttons in the current language widen the card, as they do a model tool's (`dialogs::show`).
+    let grow_key = egui::Id::unique(("sc_drawing_tool_grow", card.key));
+    let wants = |key| ctx.data(|data| data.get_temp::<f32>(key)).unwrap_or(0.0);
+    let (labels, buttons) = (wants(grow_key), wants(ui_kit::Panel::actions_width_key(grow_key)));
+    let room = (viewport.width() - solidcraft_theme::Tokens::get().space_24).max(panel.width);
+    let width = (panel.width + labels).max(buttons).min(room);
+    let panel = panel.width(width).grow_label(grow_key);
     let spec = solidcraft_engine::find_command(card.command);
     let header = ToolHeader { icon: spec.as_ref().map_or("", |s| s.icon), title: card.title };
     // A placing tool's card has Finish in place of OK and Cancel (D08).

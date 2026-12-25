@@ -4008,7 +4008,9 @@ fn a_placed_callouts_card_edits_it() {
     h.frames(4);
     assert!(in_a_card(&h), "a tool card");
     let undo = h.app.session.undo.len();
-    h.step(&json!({"click": {"handle": "drawing:callout:count:none"}})).unwrap();
+    h.step(&json!({"click": {"handle": "drawing:callout:count"}})).unwrap();
+    h.frames(3);
+    h.step(&json!({"click": {"handle": "dialog:Quantity:Hidden"}})).unwrap();
     h.frames(2);
     assert_eq!(note_text(&mut h, id), "3× Ø6.00 THRU", "nothing is sent before Apply");
     let apply = h.widget("Apply").unwrap();
@@ -4032,6 +4034,57 @@ fn a_placed_callouts_card_edits_it() {
     h.step(&json!({"widget": tr!("ui.cancel")})).unwrap();
     h.frames(2);
     assert!(crate::scenario::rect_of("dialog:card").is_none(), "Cancel closes it");
+}
+
+/// Nothing on the callout tool's card is cut off or leaves it, in any language its words have: not a label, nor the
+/// choice a row shows, nor a button. In German each row's longest choice shows whole too.
+#[test]
+fn a_callout_cards_words_show_whole_in_every_language() {
+    /// The texts cut with "…" in `within`.
+    fn cut(shape: &egui::Shape, within: egui::Rect, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| cut(shape, within, out)),
+            egui::Shape::Text(text) if text.galley.elided && within.contains(text.pos) => out.push(text.galley.text().to_owned()),
+            _ => {}
+        }
+    }
+    let whole = |h: &Harness, when: &str| {
+        let card = crate::scenario::rect_of("dialog:card").unwrap();
+        let mut found = Vec::new();
+        for shown in &h.shapes {
+            cut(&shown.shape, card, &mut found);
+        }
+        assert_eq!(found, Vec::<String>::new(), "cut off: {when}");
+        let cancel = crate::scenario::rect_of("dialog:cancel").unwrap();
+        assert!(cancel.left() >= card.left() + 4.0 && cancel.right() <= card.right() - 4.0, "{when}: {cancel:?} in {card:?}");
+    };
+    let (mut h, view) = callout_sheet();
+    crate::fonts::setup_fonts(&h.ctx);
+    let placed = h.app.run("drawing.hole_callout.add", json!({"view": view, "edge": {"point": [20, 33, 20]}, "at": [-80, 70]})).unwrap();
+    let id = solidcraft_engine::doc::ids::decode(placed["note"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    for tool in [false, true] {
+        if tool {
+            assert!(crate::drawing_workspace::start(&mut h.app, "drawing.hole_callout.planned"));
+        } else {
+            crate::drawing_workspace::edit_object(&mut h.app, "note", id);
+        }
+        for language in ["en", "de", "ar", "he", "hi", "ja", "ko", "vi", "zh"] {
+            h.app.preferences.language = language.into();
+            h.frames(6);
+            whole(&h, &format!("{language}, placing: {tool}"));
+        }
+        h.app.preferences.language = "de".into();
+        h.frames(6);
+        let rows = [("count", "Anzahl", "Ausgeblendet"), ("align", "Ausrichtung", "Zentriert"), ("arrow", "Pfeil", "An der Klickstelle")];
+        for (key, row, longest) in rows.into_iter().filter(|(key, ..)| tool || *key != "arrow") {
+            h.step(&json!({"click": {"handle": format!("drawing:callout:{key}")}})).unwrap();
+            h.frames(3);
+            h.step(&json!({"click": {"handle": format!("dialog:{row}:{longest}")}})).unwrap();
+            h.frames(3);
+            whole(&h, &format!("{row}: {longest}, placing: {tool}"));
+        }
+    }
 }
 
 /// A callout's arrow tip drags to another hole, which it then reads and points at where it was let go of, in one undo

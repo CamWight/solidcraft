@@ -5081,6 +5081,42 @@ mod tests {
         assert_eq!(drawn(&h), LineGroup::Mm0_7, "one undo brings its own group back");
     }
 
+    /// A long choice ends in its row: Line group, which names what it follows, never widens Edit View or Sheet
+    /// Settings in German, so the rows under it keep their right edge (#38701).
+    #[test]
+    fn a_long_choice_never_widens_the_drawing_panel() {
+        use crate::scenario::rect_of;
+        use serde_json::json;
+        use solidcraft_engine::doc::ids;
+        /// The panel's rows, and its Line group list, in `language`.
+        fn shown(h: &mut Harness, language: &str) -> [egui::Rect; 2] {
+            h.app.preferences.language = language.into();
+            h.frames(6);
+            let _language = solidcraft_ui_text::scope(language);
+            let list = format!("dialog:widget:{}", tr!("ui.drawing_settings.line_group"));
+            [rect_of("drawing:panel:body").unwrap(), rect_of(&list).unwrap_or_else(|| panic!("no {list}"))]
+        }
+        let mut h = Harness::new();
+        h.call("ui.resize", json!({"width": 1280, "height": 1600}));
+        crate::fonts::setup_fonts(&h.ctx);
+        drawing_with_a_view(&mut h).unwrap();
+        let front = the_drawing(&h).views[0].id;
+        h.app.run("drawing.view.projected", json!({"parent": ids::encode(front), "side": "right"})).unwrap();
+        let right = the_drawing(&h).views.iter().find(|view| view.kind.parent().is_some()).unwrap().id;
+        for editing in [true, false] {
+            if editing {
+                edit(&mut h.app, right, egui::pos2(400.0, 300.0));
+            } else {
+                close_panel(&mut h.app);
+                h.app.drawing_workspace.settings_open = true;
+            }
+            let [rows, list] = shown(&mut h, "en");
+            let [german_rows, german_list] = shown(&mut h, "de");
+            assert!(german_rows.right() <= rows.right() + 0.5, "editing a view {editing}: {german_rows:?}, in English {rows:?}");
+            assert!(german_list.right() <= list.right() + 0.5, "editing a view {editing}: {german_list:?}, in English {list:?}");
+        }
+    }
+
     /// A drawing in `units` with one length dimension of `tolerance`, its options panel open: its id.
     fn toleranced_dimension_open(h: &mut Harness, units: &str, tolerance: serde_json::Value) -> u64 {
         use serde_json::json;

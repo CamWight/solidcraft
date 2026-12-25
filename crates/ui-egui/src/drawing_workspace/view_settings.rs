@@ -587,7 +587,7 @@ impl Settings {
         let current = match self.now.line_group {
             Some(group) => format!("{} mm", name(group)),
             // What it follows is known while it follows it.
-            None if self.saved.own.line_group.is_none() => format!("{follow} ({} mm)", name(self.saved.resolved.line_group.value)),
+            None if self.saved.own.line_group.is_none() => format!("{} mm · {follow}", name(self.saved.resolved.line_group.value)),
             None => follow.to_string(),
         };
         let options = || {

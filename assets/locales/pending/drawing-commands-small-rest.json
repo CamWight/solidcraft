@@ -1,6 +1,6 @@
 {
   "en": {
-    "ui.drawing_panel.line_group_drawing": "As the drawing · {width} mm",
+    "ui.drawing_panel.line_group_drawing": "{width} mm · As the drawing",
     "ui.drawing_table_to_sheet.move": "Move Table to Sheet",
     "ui.drawing_table_to_sheet.here": "The table is on this sheet.",
     "ui.drawing_table_to_sheet.outside": "Moved to {sheet}. The table lies partly outside the paper.",
@@ -26,7 +26,7 @@
     "ui.drawing_template.skipped_curves": "lines too short or doubled"
   },
   "de": {
-    "ui.drawing_panel.line_group_drawing": "Wie die Zeichnung · {width} mm",
+    "ui.drawing_panel.line_group_drawing": "{width} mm · Wie die Zeichnung",
     "ui.drawing_table_to_sheet.move": "Tabelle auf Blatt verschieben",
     "ui.drawing_table_to_sheet.here": "Die Tabelle ist auf diesem Blatt.",
     "ui.drawing_table_to_sheet.outside": "Nach {sheet} verschoben. Die Tabelle liegt teilweise außerhalb des Papiers.",
@@ -52,7 +52,7 @@
     "ui.drawing_template.skipped_curves": "zu kurze oder doppelte Linien"
   },
   "ar": {
-    "ui.drawing_panel.line_group_drawing": "كما في الرسم · {width} مم",
+    "ui.drawing_panel.line_group_drawing": "{width} مم · كما في الرسم",
     "ui.drawing_table_to_sheet.move": "نقل الجدول إلى ورقة",
     "ui.drawing_table_to_sheet.here": "هذا الجدول على هذه الورقة.",
     "ui.drawing_table_to_sheet.outside": "نُقل إلى {sheet}. يقع جزء من الجدول خارج الورق.",
@@ -78,7 +78,7 @@
     "ui.drawing_template.skipped_curves": "خطوط قصيرة جدًا أو مكررة"
   },
   "he": {
-    "ui.drawing_panel.line_group_drawing": "כמו השרטוט · {width} mm",
+    "ui.drawing_panel.line_group_drawing": "{width} mm · כמו השרטוט",
     "ui.drawing_table_to_sheet.move": "העברת טבלה לגיליון",
     "ui.drawing_table_to_sheet.here": "הטבלה נמצאת בגיליון הזה.",
     "ui.drawing_table_to_sheet.outside": "הועבר אל {sheet}. חלק מהטבלה נמצא מחוץ לנייר.",
@@ -104,7 +104,7 @@
     "ui.drawing_template.skipped_curves": "קווים קצרים מדי או כפולים"
   },
   "ja": {
-    "ui.drawing_panel.line_group_drawing": "図面と同じ · {width} mm",
+    "ui.drawing_panel.line_group_drawing": "{width} mm · 図面と同じ",
     "ui.drawing_table_to_sheet.move": "表をシートに移動",
     "ui.drawing_table_to_sheet.here": "この表はこのシートにあります。",
     "ui.drawing_table_to_sheet.outside": "{sheet} に移動しました。表の一部が用紙の外にあります。",
@@ -130,7 +130,7 @@
     "ui.drawing_template.skipped_curves": "短すぎる線または重複した線"
   },
   "ko": {
-    "ui.drawing_panel.line_group_drawing": "도면과 같음 · {width} mm",
+    "ui.drawing_panel.line_group_drawing": "{width} mm · 도면과 같음",
     "ui.drawing_table_to_sheet.move": "시트로 표 이동",
     "ui.drawing_table_to_sheet.here": "이 표는 이 시트에 있습니다.",
     "ui.drawing_table_to_sheet.outside": "{sheet}(으)로 이동했습니다. 표의 일부가 용지 밖에 있습니다.",
@@ -156,7 +156,7 @@
     "ui.drawing_template.skipped_curves": "너무 짧거나 중복된 선"
   },
   "vi": {
-    "ui.drawing_panel.line_group_drawing": "Theo bản vẽ · {width} mm",
+    "ui.drawing_panel.line_group_drawing": "{width} mm · Theo bản vẽ",
     "ui.drawing_table_to_sheet.move": "Chuyển bảng sang tờ",
     "ui.drawing_table_to_sheet.here": "Bảng đang ở trên tờ này.",
     "ui.drawing_table_to_sheet.outside": "Đã chuyển sang {sheet}. Một phần bảng nằm ngoài khổ giấy.",
@@ -182,7 +182,7 @@
     "ui.drawing_template.skipped_curves": "nét quá ngắn hoặc trùng"
   },
   "zh": {
-    "ui.drawing_panel.line_group_drawing": "与图纸相同 · {width} mm",
+    "ui.drawing_panel.line_group_drawing": "{width} mm · 与图纸相同",
     "ui.drawing_table_to_sheet.move": "将表格移到图纸",
     "ui.drawing_table_to_sheet.here": "该表格已在此图纸上。",
     "ui.drawing_table_to_sheet.outside": "已移至 {sheet}。表格有一部分超出纸张。",
@@ -208,7 +208,7 @@
     "ui.drawing_template.skipped_curves": "过短或重复的线"
   },
   "hi": {
-    "ui.drawing_panel.line_group_drawing": "ड्रॉइंग जैसा · {width} mm",
+    "ui.drawing_panel.line_group_drawing": "{width} mm · ड्रॉइंग जैसा",
     "ui.drawing_table_to_sheet.move": "तालिका को शीट पर ले जाएँ",
     "ui.drawing_table_to_sheet.here": "तालिका इसी शीट पर है।",
     "ui.drawing_table_to_sheet.outside": "{sheet} पर ले जाया गया। तालिका का कुछ भाग कागज़ के बाहर है।",
