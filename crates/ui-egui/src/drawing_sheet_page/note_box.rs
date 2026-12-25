@@ -5,9 +5,9 @@
 //! whichever way the text is aligned. The width stops at the widest word and at a note's own limits
 //! ([`NoteDrag::width_dragged`]). Release sends one `drawing.note.edit` (one undo step) of the width,
 //! with the note's place where its alignment doesn't hold the other side by itself. A double-click on a
-//! grip takes the width away, as emptying the Wrap field does. It works with the note's card open too.
-//! Only the dragged note is laid out, and only when the width changes. The drag never leaves what the
-//! drawing takes, so it has no refusal to say.
+//! grip takes the width away. The window sets a note's width here only, its card open or not. Only the
+//! dragged note is laid out, and only when the width changes. The drag never leaves what the drawing
+//! takes, so it has no refusal to say.
 use std::rc::Rc;
 
 use cad_values::Vec2;

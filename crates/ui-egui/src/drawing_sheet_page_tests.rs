@@ -592,63 +592,6 @@ fn drawing_canvas_places_and_moves_views_and_notes_outside_the_sheet() {
     assert_eq!(drawing.notes[0].content.joined().0, [solidcraft_engine::geom::cell::Part::Text("CHECK".into())]);
 }
 
-#[test]
-fn an_open_note_editor_preserves_external_wrap_width_changes_and_saves_an_explicit_clear() {
-    use solidcraft_engine::geom::cell::HAlign;
-    let (mut h, _) = plate_sheet();
-    let made = h.app.run("drawing.note.add", json!({"anchor":{"sheet":"Sheet 1"},"at":[60,40],"content":"Deburr all edges"})).unwrap();
-    let id = solidcraft_engine::doc::ids::decode(made["note"].as_str().unwrap()).unwrap();
-    let open = |h: &mut Harness| {
-        crate::drawing_workspace::edit_object(&mut h.app, "note", id);
-        h.frames(4);
-    };
-    let click = |h: &mut Harness, name: &str| {
-        let at = crate::scenario::rect_of(name).unwrap().center();
-        h.step(&json!({"click":[at.x,at.y]})).unwrap();
-        h.frames(2);
-    };
-    let external_width = |h: &mut Harness, width: f64| {
-        h.app.run("drawing.note.edit", json!({"note":made["note"],"set":{"wrap_mm":width}})).unwrap();
-        h.frames(3);
-    };
-    let saved = |h: &Harness| {
-        let note = h.app.session.drawing("drawing.inspect").unwrap().notes.by_id(id).unwrap();
-        (note.wrap_mm, note.align)
-    };
-    // Before the card opens, save a width we can undo while it remains open.
-    external_width(&mut h, 30.0);
-    open(&mut h);
-    h.app.run("edit.undo", json!({})).unwrap();
-    h.frames(3);
-    click(&mut h, "dialog:widget:Wrap width");
-    h.step(&json!({"text":"25"})).unwrap();
-    click(&mut h, "dialog:button::OK");
-    assert_eq!(saved(&h), (Some(25.0), Some(HAlign::Left)));
-
-    open(&mut h);
-    click(&mut h, "dialog:widget:Wrap width");
-    h.step(&json!({"key":"A","cmd":true})).unwrap();
-    h.step(&json!({"key":"Backspace"})).unwrap();
-    external_width(&mut h, 40.0);
-    click(&mut h, "dialog:button::OK");
-    assert_eq!(saved(&h), (None, Some(HAlign::Left)));
-
-    // A width-only edit must leave an externally changed note's linked content and alignment intact.
-    open(&mut h);
-    click(&mut h, "dialog:widget:Wrap width");
-    h.step(&json!({"text":"25"})).unwrap();
-    let linked = json!([{"text":"Sheet "},{"field":{"source":"sheet","key":"number"}}]);
-    h.app.run("drawing.note.edit", json!({"note":made["note"],"set":{"content":linked,"align":"right"}})).unwrap();
-    h.frames(3);
-    assert!(crate::scenario::rect_of("drawing:note:text").is_some(), "linked content is edited with each field whole");
-    click(&mut h, "dialog:button::OK");
-    assert_eq!(saved(&h), (Some(25.0), Some(HAlign::Right)));
-    let note = h.app.session.drawing("drawing.inspect").unwrap().notes.by_id(id).unwrap();
-    assert!(
-        matches!(note.content.joined().0.as_slice(), [solidcraft_engine::geom::cell::Part::Text(prefix), solidcraft_engine::geom::cell::Part::Field { .. }] if prefix == "Sheet ")
-    );
-}
-
 /// The width of a note's lines is set on the sheet, its card open or not (#27222): with the card open the note
 /// shows its frame and its dots, a drag of one keeps the width in one undo step and leaves the card open, and the
 /// card's OK then keeps that width, whether the text was edited meanwhile or not. What a script changes under the
@@ -670,6 +613,7 @@ fn an_open_note_editors_ok_keeps_a_width_dragged_on_the_sheet() {
         crate::drawing_workspace::edit_object(&mut h.app, "note", note);
         h.frames(4);
         assert!(crate::scenario::rect_of("drawing:note:text").is_some(), "the card is open");
+        assert!(crate::scenario::handle_at("dialog:widget:Wrap width").is_none(), "it has no width of its own");
         if let Some(text) = typed {
             click(&mut h, "drawing:note:text");
             h.step(&json!({"key":"A","cmd":true})).unwrap();
@@ -13054,7 +12998,7 @@ fn a_note_side_dragged_too_far_stops_at_the_widest_word() {
     assert!(WRAP_MM.contains(&width) && width > 100.0, "{width}");
 }
 
-/// A double-click on a side grip takes the note's width away, as emptying the Wrap field does: one
+/// A double-click on a side grip takes the note's width away: one
 /// undo step, its place kept, and its text isn't opened for editing; on a note with no width it sends
 /// nothing (#27222).
 #[test]

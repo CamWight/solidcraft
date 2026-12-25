@@ -563,7 +563,7 @@ impl NoteDrag {
     }
 }
 
-/// The steps a dragged side sets a note's wrap width in, in millimetres: what the Wrap field shows.
+/// The steps a dragged side sets a note's wrap width in, in millimetres.
 const WRAP_STEP_MM: f64 = 0.1;
 /// How far a box's side may slip before its note's place is moved to hold it: rounding.
 const SLIP_MM: f64 = 1e-9;
