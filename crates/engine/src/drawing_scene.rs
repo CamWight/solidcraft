@@ -3546,6 +3546,7 @@ fn carries_text(kind: ObjectKind) -> bool {
             | ObjectKind::Balloon
             | ObjectKind::FeatureFrame
             | ObjectKind::DatumFeature
+            | ObjectKind::WeldAnnotation
             | ObjectKind::ViewLabel
             | ObjectKind::PlacedSymbol
             | ObjectKind::RevisionTag
@@ -3772,11 +3773,12 @@ impl Assembly {
 
     /// With the drawing's centre style breaking at text, the boxes of the rest of what carries text
     /// ([`carries_text`]) join what breaks a centre annotation: the GD&T frames and datum features of
-    /// the views placed, the sheet's `texts` (its own notes, its revision tags and the placed symbols'
-    /// text), and the views' `labels` with each detail's and section's letters on its parent, where
-    /// [`Assembly::add_labels`] will put them. A view's notes and balloons joined with
-    /// [`Assembly::add_dimensions`]. Whatever the style, the frames, the datum features and the text of
-    /// the weld symbols among `marks` lie over a section's cutting line, if the sheet has one.
+    /// the views placed, the text of the weld symbols among `marks`, the sheet's `texts` (its own
+    /// notes, its revision tags and the placed symbols' text), and the views' `labels` with each
+    /// detail's and section's letters on its parent, where [`Assembly::add_labels`] will put them. A
+    /// view's notes and balloons joined with [`Assembly::add_dimensions`]. Whatever the style, the
+    /// frames, the datum features and the weld symbols' text lie over a section's cutting line, if the
+    /// sheet has one.
     fn add_text_obstacles(&mut self, s: &Session, drawing: &Drawing, marks: &[Mark], texts: &[SheetText], labels: &[SetLabel]) {
         let break_at_text = self.centre_style.break_at_text;
         if !break_at_text && labels.iter().all(|label| label.cut.is_none()) {

@@ -6577,6 +6577,24 @@ fn every_text_breaks_a_centre_line_when_asked() {
     assert_eq!(bytes(&broken.scene), bytes(&built(&s, sheet).scene));
 }
 
+/// Breaking at text takes a weld symbol's text too (#33763), and only its text: with the symbol's size on the
+/// post's centre line, about y = 175, the line runs whole until the style asks, then breaks once, round
+/// that text. The provider and a one-shot build agree.
+#[test]
+fn a_weld_symbols_text_breaks_a_centre_line_when_asked() {
+    let (mut s, sheet, front, line) = post_with_centre_line();
+    let (_, size) = weld_with_text_at_x(&mut s, sheet, front, [20.0, 0.0, 20.0], 150.0, 25.0);
+    assert!(size.min.x < 150.0 && size.max.x > 150.0 && size.min.y > 115.0 && size.max.y < 185.0, "on the line: {size:?}");
+    let pieces = pieces_along_y(group_of(&settled(&mut s, sheet).scene, line));
+    assert!(same_pieces(&pieces, &[(115.0, 185.0)]), "off by default: {pieces:?}");
+
+    run(&mut s, "drawing.center_style.set", json!({"break_at_text": true}));
+    let broken = settled(&mut s, sheet);
+    let pieces = pieces_along_y(group_of(&broken.scene, line));
+    assert!(same_pieces(&pieces, &[(115.0, size.min.y - 1.0), (size.max.y + 1.0, 185.0)]), "round its text, {size:?}: {pieces:?}");
+    assert_eq!(bytes(&broken.scene), bytes(&built(&s, sheet).scene));
+}
+
 /// Breaking at text takes a detail's and a section's letters on their parent too (#32487). A section
 /// cut across the front view at z = 18 (paper y = 154), its arrows down, puts its first letter under
 /// the arrow on the post's centre line, its top 5 mm below the cut at y = 149. A detail circle on the
