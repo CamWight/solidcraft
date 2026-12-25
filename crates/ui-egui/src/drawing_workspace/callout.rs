@@ -430,7 +430,18 @@ fn tool_on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen, shee
         (None, Some(target)) => {
             let place = target.place(app, point);
             // The click may have drawn a view again first.
-            Some(Picks { sheet, revision: app.session.revision, leaders: vec![(target, place)], shown: None })
+            let mut picks = Picks { sheet, revision: app.session.revision, leaders: vec![(target, place)], shown: None };
+            if draft.form.refused().is_none() {
+                picks.read(app, kind, &draft.form);
+            }
+            // One no callout can be placed on, in a view with breaks say, is refused here, before its options are filled in.
+            match picks.shown.as_ref().and_then(|shown| shown.draft.as_ref().err()).cloned() {
+                Some(why) => {
+                    say(app, &why);
+                    None
+                }
+                None => Some(picks),
+            }
         }
         (Some(mut picks), Some(target)) => {
             if first.is_some_and(|(_, feature)| feature == target.of.feature()) {

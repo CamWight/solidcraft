@@ -3980,6 +3980,29 @@ fn hole_callout_tool_places_one_callout_for_the_holes_picked() {
     assert!(!crate::drawing_workspace::placing_callout(&h.app), "the next leaves the tool");
 }
 
+/// A hole in a view with breaks, which takes no callout yet, is refused at the click that picks it, in words that name
+/// no command. The same click picks it once the breaks are gone.
+#[test]
+fn a_callout_in_a_view_with_breaks_is_refused_at_the_first_click() {
+    use crate::drawing_workspace::callout::leaders_picked;
+    let (mut h, view) = callout_sheet();
+    let breaks = |h: &mut Harness, bands: serde_json::Value| {
+        h.app.run("drawing.view.break", json!({"view": view, "angle_rad": -std::f64::consts::FRAC_PI_2, "breaks": bands})).unwrap();
+        settle(h);
+    };
+    // Between the first two holes: what is left of it keeps its place.
+    breaks(&mut h, json!([{"start": 30, "end": 40, "gap_mm": 5}]));
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.hole_callout.planned"));
+    h.frames(4);
+    click_paper(&mut h, 173.0, 150.0);
+    assert_eq!(leaders_picked(&h.app), 0);
+    let why = status(&h).unwrap();
+    assert!(why.contains("on a broken view") && !why.contains("invalid parameters") && !why.contains('`'), "{why}");
+    breaks(&mut h, json!([]));
+    click_paper(&mut h, 173.0, 150.0);
+    assert_eq!(leaders_picked(&h.app), 1);
+}
+
 /// The Chamfer Note tool is the same tool on a chamfer's edges (#13028).
 #[test]
 fn chamfer_note_tool_places_a_note_of_the_chamfer_picked() {
