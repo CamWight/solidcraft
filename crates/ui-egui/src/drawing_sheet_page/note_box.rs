@@ -1,12 +1,13 @@
-//! A note's width, gripped on its sheet (#27222). Selected alone, a note shows a square on the left
-//! and the right middle of its text's box, along its lines (which lie level whichever way its view
-//! is turned). A drag of one sets the width its lines wrap to, and the text reflows under the
-//! pointer, its leaders meeting the new box; the other side stays where it is, whichever way the text
-//! is aligned. The width stops at the widest word and at a note's own limits ([`NoteDrag::width_dragged`]).
-//! Release sends one `drawing.note.edit` (one undo step) of the width, with the note's place where its
-//! alignment doesn't hold the other side by itself. A double-click on a grip takes the width away, as
-//! emptying the Wrap field does. Only the dragged note is laid out, and only when the width changes. The
-//! drag never leaves what the drawing takes, so it has no refusal to say.
+//! A note's width, gripped on its sheet (#27222). Selected alone, a note shows a thin frame round its
+//! text's box and a square on the left and the right middle of it, along its lines (which lie level
+//! whichever way its view is turned). A drag of one sets the width its lines wrap to, and the text
+//! reflows under the pointer, its leaders meeting the new box; the other side stays where it is,
+//! whichever way the text is aligned. The width stops at the widest word and at a note's own limits
+//! ([`NoteDrag::width_dragged`]). Release sends one `drawing.note.edit` (one undo step) of the width,
+//! with the note's place where its alignment doesn't hold the other side by itself. A double-click on a
+//! grip takes the width away, as emptying the Wrap field does. It works with the note's card open too.
+//! Only the dragged note is laid out, and only when the width changes. The drag never leaves what the
+//! drawing takes, so it has no refusal to say.
 use std::rc::Rc;
 
 use cad_values::Vec2;
@@ -101,6 +102,16 @@ impl NoteBox {
         }
     }
 
+    /// A thin frame round its text, as wide as its lines may be: always there while the note is selected
+    /// alone, and round what a drag shows. Its leaders are outside it.
+    fn paint_frame(&self, painter: &egui::Painter, at: OnScreen, colour: Color32) {
+        let [left, right] = self.sides();
+        let text = self.laid().map_or(self.drawn, |laid| laid.text_box);
+        let frame = at.rect(&Aabb2 { min: Vec2::new(left, text.min.y), max: Vec2::new(right, text.max.y) });
+        painter.rect_stroke(frame, 0.0, Stroke::new(1.0, colour.gamma_multiply(0.45)), StrokeKind::Middle);
+        crate::scenario::publish_rect("drawing:note:frame", frame);
+    }
+
     /// The box its text takes where the drag has it, for tests of what the drag shows.
     #[cfg(test)]
     pub(super) fn shown(&self) -> Option<Aabb2> {
@@ -186,13 +197,14 @@ impl GripSet for NoteBox {
         Ok(json!({"note": encode(self.id), "set": set}))
     }
 
-    /// The note as the release draws it, in a thin frame as wide as its lines may be.
+    /// The note as the release draws it, in its frame.
     fn paint_live(&self, painter: &egui::Painter, at: OnScreen, colour: Color32) {
         self.paint_ink(painter, at, colour);
-        let [left, right] = self.sides();
-        let text = self.laid().map_or(self.drawn, |laid| laid.text_box);
-        let frame = Aabb2 { min: Vec2::new(left, text.min.y), max: Vec2::new(right, text.max.y) };
-        painter.rect_stroke(at.rect(&frame), 0.0, Stroke::new(1.0, colour.gamma_multiply(0.45)), StrokeKind::Middle);
+        self.paint_frame(painter, at, colour);
+    }
+
+    fn paint_still(&self, painter: &egui::Painter, at: OnScreen, colour: Color32) {
+        self.paint_frame(painter, at, colour);
     }
 
     fn cursor(_: NoteSide) -> CursorIcon {

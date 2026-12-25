@@ -541,6 +541,13 @@ fn note_tool_places_text_on_the_active_sheet() {
     let drawing = h.app.session.drawing("drawing.inspect").unwrap();
     let note = &drawing.notes[0];
     assert_eq!(note.content.joined().0, vec![solidcraft_engine::geom::cell::Part::Text("Deburr all edges".to_owned())]);
+    // Just placed, it is selected, in its frame with the dots that set its width (#27222).
+    let (drawing, note) = (drawing.id, note.id);
+    settle(&mut h);
+    assert_eq!(h.app.session.selection, [Sel::Drawing { drawing, object: note }]);
+    assert!(crate::scenario::rect_of("drawing:note:frame").is_some());
+    let dots: Vec<_> = crate::scenario::handles("note_").into_iter().map(|(name, _)| name).collect();
+    assert_eq!(dots, ["note_left", "note_right"]);
 }
 
 #[test]
@@ -640,6 +647,64 @@ fn an_open_note_editor_preserves_external_wrap_width_changes_and_saves_an_explic
     assert!(
         matches!(note.content.joined().0.as_slice(), [solidcraft_engine::geom::cell::Part::Text(prefix), solidcraft_engine::geom::cell::Part::Field { .. }] if prefix == "Sheet ")
     );
+}
+
+/// The width of a note's lines is set on the sheet, its card open or not (#27222): with the card open the note
+/// shows its frame and its dots, a drag of one keeps the width in one undo step and leaves the card open, and the
+/// card's OK then keeps that width, whether the text was edited meanwhile or not. What a script changes under the
+/// card stays too.
+#[test]
+fn an_open_note_editors_ok_keeps_a_width_dragged_on_the_sheet() {
+    use solidcraft_engine::geom::cell::{HAlign, Part};
+    let (mut h, note) = wide_note("left");
+    let id = solidcraft_engine::doc::ids::encode(note);
+    let click = |h: &mut Harness, name: &str| {
+        let at = crate::scenario::rect_of(name).unwrap_or_else(|| panic!("no {name}")).center();
+        h.step(&json!({"click":[at.x,at.y]})).unwrap();
+        h.frames(2);
+    };
+    let words = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().notes.by_id(note).unwrap().content.joined().0;
+    let mut last = None;
+    for typed in [None, Some("PAINT IT AFTER THIS AND NOT BEFORE")] {
+        select_only(&mut h, note);
+        crate::drawing_workspace::edit_object(&mut h.app, "note", note);
+        h.frames(4);
+        assert!(crate::scenario::rect_of("drawing:note:text").is_some(), "the card is open");
+        if let Some(text) = typed {
+            click(&mut h, "drawing:note:text");
+            h.step(&json!({"key":"A","cmd":true})).unwrap();
+            h.step(&json!({"text":text})).unwrap();
+        }
+        assert!(crate::scenario::rect_of("drawing:note:frame").is_some(), "{typed:?}: its frame shows beside the card");
+        let undo = h.app.session.undo.len();
+        let from = crate::scenario::handle_at("note_right").expect("its dots too");
+        let by = egui::vec2(-60.0, 0.0);
+        drag_in_frames(&mut h, from, by, 6);
+        release(&mut h, from + by);
+        settle(&mut h);
+        let width = note_kept(&h, note).0;
+        assert!(width.is_some() && width != last, "{typed:?}: dragged from {last:?} to {width:?}");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{typed:?}: one undo step");
+        assert!(crate::scenario::rect_of("drawing:note:text").is_some(), "{typed:?}: the card stays open");
+        click(&mut h, "dialog:button::OK");
+        settle(&mut h);
+        assert_eq!(note_kept(&h, note).0, width, "{typed:?}: OK keeps it");
+        if let Some(text) = typed {
+            assert_eq!(words(&h), [Part::Text(text.into())], "with the new text");
+        }
+        last = width;
+    }
+    // An OK with nothing edited keeps linked content and an alignment changed under the card.
+    crate::drawing_workspace::edit_object(&mut h.app, "note", note);
+    h.frames(4);
+    let linked = json!([{"text":"Sheet "},{"field":{"source":"sheet","key":"number"}}]);
+    h.app.run("drawing.note.edit", json!({"note":id,"set":{"content":linked,"align":"right","wrap_mm":25}})).unwrap();
+    h.frames(3);
+    assert!(crate::scenario::rect_of("drawing:note:text").is_some(), "linked content is edited with each field whole");
+    click(&mut h, "dialog:button::OK");
+    let kept = h.app.session.drawing("drawing.inspect").unwrap().notes.by_id(note).unwrap();
+    assert_eq!((kept.wrap_mm, kept.align), (Some(25.0), Some(HAlign::Right)));
+    assert!(matches!(kept.content.joined().0.as_slice(), [Part::Text(prefix), Part::Field { .. }] if prefix == "Sheet "));
 }
 
 /// The format bar (#27221): text selected in the note's box and made bold, underlined and lettered by
@@ -12743,6 +12808,69 @@ fn a_selected_note_shows_a_grip_on_each_side() {
     settle(&mut h);
     select_only(&mut h, note);
     assert!(grips().is_empty(), "a note of the sheet's format: {:?}", grips());
+}
+
+/// A note selected alone has a thin frame round its text all the time, on the text only: a leader stays outside it, it
+/// lies level on a turned view, and text read from the right has it too. A note too small for dots still has its
+/// frame. While a dot is dragged the frame is as wide as the lines may be; with nothing or two notes selected there
+/// is none (#27222).
+#[test]
+fn a_selected_notes_frame_is_round_its_text_all_the_time() {
+    let (mut h, front) = plate_sheet();
+    let turned = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 80]})).unwrap()["view"].clone();
+    h.app.run("drawing.view.edit", json!({"view": turned, "set": {"rotation": 30}})).unwrap();
+    settle(&mut h);
+    let edge = |view: &Value| json!({"edge": {"view": view, "edge": {"point": [50, 0, 20]}}});
+    let words = "DEBURR ALL SHARP EDGES BEFORE PAINTING";
+    let mut notes = Vec::new();
+    for (what, params) in [
+        ("plain", json!({"anchor": {"sheet": "Sheet 1"}, "at": [330, 230], "content": words})),
+        ("wrapped", json!({"anchor": {"sheet": "Sheet 1"}, "at": [330, 180], "content": words, "wrap_mm": 40})),
+        ("with a leader", json!({"anchor": edge(&json!(front)), "at": [40, -60], "content": words})),
+        ("with a leader on a turned view", json!({"anchor": edge(&turned), "at": [90, 20], "content": words})),
+        ("on a turned view", json!({"anchor": {"view": turned}, "at": [-90, -20], "content": words})),
+        (
+            "read from the right",
+            json!({"anchor": {"sheet": "Sheet 1"}, "at": [330, 130], "content": "\u{0623}\u{0632}\u{0644} \u{0627}\u{0644}\u{062d}\u{0648}\u{0627}\u{0641} 0.2 mm", "align": "right"}),
+        ),
+        ("small", json!({"anchor": {"sheet": "Sheet 1"}, "at": [330, 100], "content": "I"})),
+    ] {
+        let made = h.app.run("drawing.note.add", params).unwrap_or_else(|why| panic!("{what}: {why}"));
+        notes.push((what, solidcraft_engine::doc::ids::decode(made["note"].as_str().unwrap()).unwrap()));
+    }
+    settle(&mut h);
+    let frame = || crate::scenario::rect_of("drawing:note:frame");
+    h.app.session.selection.clear();
+    h.frames(2);
+    assert_eq!(frame(), None, "nothing selected");
+    for (what, note) in &notes {
+        select_only(&mut h, *note);
+        let text = note_box_now(&mut h, *note);
+        for frames in [1, 20] {
+            h.frames(frames);
+            let shown = frame().unwrap_or_else(|| panic!("{what}: no frame"));
+            let [left, bottom] = on_screen(text.min.x, text.min.y);
+            let [right, top] = on_screen(text.max.x, text.max.y);
+            for (is, was) in [(shown.left(), left), (shown.right(), right), (shown.top(), top), (shown.bottom(), bottom)] {
+                assert!((is - was).abs() < 1.0, "{what}: {shown:?} round {text:?}");
+            }
+        }
+        assert_eq!(crate::scenario::handle_at("note_right").is_none(), *what == "small", "{what}: its dots");
+    }
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().id;
+    h.app.session.selection = notes[..2].iter().map(|(_, object)| Sel::Drawing { drawing, object: *object }).collect();
+    h.frames(2);
+    assert_eq!(frame(), None, "two selected");
+
+    let (_, plain) = notes[0];
+    select_only(&mut h, plain);
+    let still = frame().expect("its frame");
+    let from = crate::scenario::handle_at("note_right").expect("the side's grip");
+    let by = egui::vec2(-still.width() * 0.5, 0.0);
+    drag_in_frames(&mut h, from, by, 6);
+    let live = frame().expect("its frame while dragged");
+    assert!((live.width() - still.width() * 0.5).abs() < 2.0 && live.height() > still.height() * 1.5, "{live:?} from {still:?}");
+    release(&mut h, from + by);
 }
 
 /// A side of a note dragged reflows its text under the pointer with nothing sent, the other side held

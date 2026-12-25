@@ -236,8 +236,13 @@ pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: crate::d
     app.drawing_workspace.note = Some(draft);
     if clicked {
         match app.run("drawing.note.add", params) {
-            Ok(_) => {
+            Ok(made) => {
                 close_panel(app);
+                // Selected, so its frame and the dots that set its width show at once.
+                let placed = made["note"].as_str().and_then(ids::decode).zip(app.session.open_drawing);
+                if let Some((object, drawing)) = placed {
+                    crate::viewport::select(app, Some(solidcraft_engine::Sel::Drawing { drawing, object }), false, false);
+                }
             }
             Err(error) => app.set_status(error, true),
         }

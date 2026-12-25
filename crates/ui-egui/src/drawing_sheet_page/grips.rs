@@ -74,6 +74,8 @@ pub(super) trait GripSet: Clone + PartialEq {
     fn release(&self) -> Result<Value, String>;
     /// The shape while it is dragged, in `colour`.
     fn paint_live(&self, painter: &egui::Painter, at: OnScreen, colour: egui::Color32);
+    /// What shows with the grips while none is dragged, in `colour`: nothing but a note's frame.
+    fn paint_still(&self, _painter: &egui::Painter, _at: OnScreen, _colour: egui::Color32) {}
     /// The pointer over `grip`; a grab is shown grabbing while it drags.
     fn cursor(grip: Self::Grip) -> CursorIcon;
     /// Whether [`GripSet::paint_live`] draws all of the record's own ink, so the sheet leaves it out
@@ -397,6 +399,9 @@ fn paint_set<S: GripSet>(
         drag.live.paint_live(painter, at, if refused.is_some() { tk.error } else { tk.accent });
         refused.map(|why| tr!("ui.drawing_section.refused", why = &why))
     });
+    if drag.is_none() {
+        set.paint_still(painter, at, tk.accent);
+    }
     let under = drag.map(|drag| drag.grip).or_else(|| hover.and_then(|p| grip_at(set, at, p)));
     for handle in set.handles(at) {
         let p = at.screen(handle.at);
