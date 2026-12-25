@@ -9030,18 +9030,17 @@ fn list_with_tall_panel(h: &mut Harness) -> u64 {
     list_with_panel(h)
 }
 
-/// Turns the wheel over the open card until `handle` stands clear of its title and its buttons.
+/// Turns the wheel over the open card until `handle` stands clear of its title and its buttons. A row
+/// scrolled out of the card has no handle: it is looked for down to the last row, then back up.
 fn wheel_to(h: &mut Harness, handle: &str) {
     let rect = |name: &str| crate::scenario::rect_of(name).unwrap_or_else(|| panic!("no {name}"));
-    for _ in 0..24 {
+    for search in [-80.0; 24].into_iter().chain([80.0; 24]) {
         let (header, footer) = (rect("dialog:header"), rect("dialog:footer"));
-        let at = crate::scenario::handle_at(handle).unwrap_or_else(|| panic!("no {handle}"));
-        let delta = if at.y > footer.top() - 12.0 {
-            -80.0
-        } else if at.y < header.bottom() + 12.0 {
-            80.0
-        } else {
-            return;
+        let delta = match crate::scenario::handle_at(handle) {
+            Some(at) if at.y > footer.top() - 12.0 => -80.0,
+            Some(at) if at.y < header.bottom() + 12.0 => 80.0,
+            Some(_) => return,
+            None => search,
         };
         h.call("ui.scroll", json!({"x": header.center().x, "y": (header.bottom() + footer.top()) * 0.5, "delta": delta}));
         h.frames(6);
