@@ -1255,7 +1255,9 @@ impl Layout {
         let labels = done.too_long.iter().filter_map(|(name, languages)| Some(format!("{} ({})", self.called(self.cell(name)?), named(languages))));
         let labels: Vec<String> = labels.collect();
         if !labels.is_empty() {
-            warning_line(ui, &tr!("ui.drawing_title_layout.labels_long", labels = &labels.join(", ")), ui_kit::StatusTone::Warning);
+            let button = tr!("ui.drawing_title_layout.fit_languages");
+            let says = tr!("ui.drawing_title_layout.labels_long", labels = &labels.join(", "), button = button);
+            warning_line(ui, &says, ui_kit::StatusTone::Warning);
         }
         if !done.unchecked.is_empty() {
             let says = tr!("ui.drawing_title_layout.labels_unchecked", languages = &named(&done.unchecked));
