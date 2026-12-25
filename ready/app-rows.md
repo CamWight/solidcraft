@@ -1,8 +1,8 @@
 # #27222: rows for the app. Takes the place of rows.md
-Written 25 Dec from the code at 690b0a8dab; keys and help brought up to 48e60883db (which keeps the Wrap width row). Nothing here has been run. PASS / FAIL / NOT RUN each; a missing part is a FAIL.
+Written 25 Dec from the code at 690b0a8dab; brought up to the corner dots, the keys and the help on 25 Dec, 18:5xZ. Nothing here has been run. PASS / FAIL / NOT RUN each; a missing part is a FAIL.
 
 **How:** in the window, by pointer and keys sent through the control channel; commands only set up and read. After each row: one undo takes it back, save and open gives the same, no `ui.` words on screen. Report as "through the control channel, not by hand".
-**Rows marked [row]** depend on Cam's answer about the Wrap width row: K = it stays, G = it goes. Run only the set that applies.
+**The Wrap width row goes** (Cam, 25 Dec 18:30Z: "Drop the wrap width row"). The dots are on the corners (Cam, same message).
 **Files:** `bracket-notes` (../real-use.py: a machined bracket with a general note, a note with fields, a note with a crossed-out line); `heavy` (heavy.py: A1, 4 views, 200 notes, plain and styled); `old` (a drawing saved by 0.70.0 with plain notes, one with a width, one with a leader).
 
 ## H. Help first
@@ -10,7 +10,7 @@ Written 25 Dec from the code at 690b0a8dab; keys and help brought up to 48e60883
 - H2 Which help page tells about notes on a drawing? None found in docs/book at 690b0a8dab. Say so, or write one.
 
 ## A. Place
-- A1 Note tool, type, click on the sheet: the preview is what is placed; the card closes; the note is selected with its frame and two grips.
+- A1 Note tool, type, click on the sheet: the preview is what is placed; the card closes; the note is selected with its frame and a dot on each corner.
 - A2 Style before placing: a bold word, a color, a numbered list, a field. The preview shows them.
 - A3 Leave by Esc and by Cancel at each step, change tool, sheet and tab halfway: nothing placed, nothing left behind.
 - A4 Place at the sheet's edge and past it: the warning is said.
@@ -32,15 +32,15 @@ Written 25 Dec from the code at 690b0a8dab; keys and help brought up to 48e60883
 - B13 OK, Cancel, Esc, another note clicked, the sheet changed with an edit not saved: what happens to the edit is said or kept. One undo per OK, none when nothing changed.
 
 ## C. The width on the sheet
-- C1 Frame and grips on a selected note, card open or closed; none with two notes or nothing selected; none on a note of the sheet's template. A tiny note has no grips until zoomed in.
-- C2 Drag the right grip in and out, then the left: lines wrap under the pointer, the other side stays, one undo step.
+- C1 Frame and four corner dots on a selected note, none on its sides, card open or closed; none with two notes or nothing selected; none on a note of the sheet's template. The pointer over each dot shows left-right. A low note has only the lower two, zoomed in all four; a tiny one has none until zoomed in.
+- C2 Drag each of the four dots in and out, also straight up and down: lines wrap under the pointer, the opposite side stays, up and down does nothing, the dots stay on the frame's corners, one undo step.
 - C3 Past the widest word: stops. Past the other side: stops. Past the sheet's edge: nothing lost.
-- C4 Double-click a grip: as long as its text again, one step; its words don't open. On a note with no width: no step.
+- C4 Double-click each of the four dots: as long as its text again, one step; its words don't open. On a note with no width: no step.
 - C5 Esc, Ctrl+Z, wheel, middle button, right-click, Alt+Tab and a release outside the window during a drag.
 - C6 The same with left, middle and right alignment, Arabic text, a view turned 30 degrees, and a leader (it meets the new box).
-- C7 Change the text on the card, drag a grip, then OK: both kept. Same with Cancel: the width stays, the text goes back.
-- C8 [K] Wrap width row: 40, `40,5`, `40.5 mm`, empty, `abc`, 0, 5001: taken, or refused in words. A drag shows in the row. Drag, then OK with the row not touched: the drag's width stays.
-- C8 [G] No Wrap width row, and no words left of it, in all seven languages. A note with a width saved by main keeps it after OK, and a grip changes it.
+- C7 Change the text on the card, drag a dot, then OK: both kept. Same with Cancel: the width stays, the text goes back.
+- C8 No Wrap width row, and no words left of it, in all seven languages. A note with a width saved by main keeps it after OK, and a dot changes it.
+- C9 Look: the dots don't cover a leader's end, a word, or the frame of a note beside it.
 
 ## D. Move, delete, undo
 - D1 Drag the text itself: the note moves, its width stays. With its leader; on a view; to where it covers another note.
@@ -69,7 +69,7 @@ Written 25 Dec from the code at 690b0a8dab; keys and help brought up to 48e60883
 ## G. Hard use
 - G1 2,000 letters; one word of 300 letters; 300 lines (plain opens as before; one bold word in it is refused in words); 1,024 style changes; an emoji; `{x}`, `<b>`; control characters pasted.
 - G2 Paste from a word processor and from a web page: plain text, said nowhere as an error.
-- G3 Ten quick double-clicks on a grip; twenty colors one after another; grips dragged while the card's text is changed.
+- G3 Ten quick double-clicks on a dot; twenty colors one after another; dots dragged while the card's text is changed.
 - G4 Bold in the built-in font, in a font with a bold face, in a missing font; bold Japanese.
 - G5 Dark theme: black, yellow and dark blue words readable on screen; the PDF keeps the chosen colors.
 - G6 1280 x 720, 960 x 600 and 1000 px wide: every control of the card reached, OK in sight or by scrolling.
@@ -96,7 +96,7 @@ Main's app of the same day with `heavy plain`; ours with `heavy plain` and `heav
 | T2 Still frame | NOT RUN | NOT RUN | NOT RUN |
 | T3 Pan and zoom, middle and longest frame | NOT RUN | NOT RUN | NOT RUN |
 | T4 Drag a note | NOT RUN | NOT RUN | NOT RUN |
-| T5 Drag a grip | not in main | NOT RUN | NOT RUN |
+| T5 Drag a corner dot | not in main | NOT RUN | NOT RUN |
 | T6 OK on the card, until the sheet shows it | NOT RUN | NOT RUN | NOT RUN |
 | T7 PDF, seconds and size | NOT RUN | NOT RUN | NOT RUN |
 | T8 One note of 2,000 letters with 60 style changes: typing, and T5 | not in main | not needed | NOT RUN |
@@ -111,11 +111,10 @@ FAIL if ours, plain is more than 10 % slower than main, or a frame in T5 or T8 i
 - R5 The width dragged on a plain note: 0.70.0 shows it, as main's files with a width.
 
 ## P. Pictures (Cam sees them first; none with a cut-off, an overlap or a box that runs over)
-1. The Note card with a styled note selected, its frame and grips on the sheet. Beside it: the same in main.
-2. A grip in the middle of a drag: before, during, after, side by side.
+1. The Note card with a styled note selected, its frame and corner dots on the sheet. Beside it: the same in main.
+2. A corner dot in the middle of a drag: before, during, after, side by side.
 3. The bracket sheet whole, at 1280 x 720.
 4. The general note close up: heading, numbers, letters, the red words.
 5. The PDF of the sheet with "By line kind", close up.
 6. The Edit Dimension window with a preview; the same dimension on the sheet with each text position.
-7. The card in German and in Arabic.
-8. [K] the card with the Wrap width row, [G] without it.
+7. The card in German and in Arabic, without the Wrap width row.
