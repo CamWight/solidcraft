@@ -123,11 +123,12 @@ pub(super) struct Drag<S: GripSet> {
 /// The drag under way, of whichever kind.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Live {
-    Cut(Drag<cut_line::Cut>),
+    /// Boxed, as it is far larger than the others.
+    Cut(Box<Drag<cut_line::Cut>>),
     Region(Drag<detail_region::Region>),
     Symbol(Drag<symbol_grips::Placed>),
     Centre(Drag<centre_ends::Ends>),
-    /// Boxed, as it is far larger than the others.
+    /// Boxed, as [`Live::Cut`] is.
     Dimension(Box<Drag<dimension_grips::Dimension>>),
     Leaders(Box<Drag<leader_ends::Leaders>>),
 }
@@ -245,7 +246,7 @@ fn taken(app: &SolveApp, response: &egui::Response, at: OnScreen, sheet: Sheet, 
     }
     let press = at.paper(screen);
     let selected = match shown(app, sheet) {
-        Some(Shown::Cut(set)) => take(app, set, at, screen, press, placed_under).map(Live::Cut),
+        Some(Shown::Cut(set)) => take(app, set, at, screen, press, placed_under).map(|drag| Live::Cut(Box::new(drag))),
         Some(Shown::Region(set)) => take(app, set, at, screen, press, placed_under).map(Live::Region),
         Some(Shown::Symbol(set)) => take(app, set, at, screen, press, placed_under).map(Live::Symbol),
         Some(Shown::Centre(set)) => take(app, set, at, screen, press, placed_under).map(Live::Centre),
@@ -268,7 +269,7 @@ fn taken(app: &SolveApp, response: &egui::Response, at: OnScreen, sheet: Sheet, 
     }
     // It shows no handles yet: a letter moves alone, and the line or an arrow moves the whole line.
     let grip = cut.off_handle(at, screen).unwrap_or(cut_line::Grip::Whole);
-    Some((Some(cut.object()), Live::Cut(drag(app, cut, grip, press))))
+    Some((Some(cut.object()), Live::Cut(Box::new(drag(app, cut, grip, press)))))
 }
 
 /// Whether a primary drag now starts as a grip's.
@@ -302,7 +303,7 @@ pub(super) fn follow(
 ) -> Option<Live> {
     let on = (sheet, marks);
     match live {
-        Live::Cut(drag) => follow_set(app, ui, response, at, on, drag).map(Live::Cut),
+        Live::Cut(drag) => follow_set(app, ui, response, at, on, *drag).map(|drag| Live::Cut(Box::new(drag))),
         Live::Region(drag) => follow_set(app, ui, response, at, on, drag).map(Live::Region),
         Live::Symbol(drag) => follow_set(app, ui, response, at, on, drag).map(Live::Symbol),
         Live::Centre(drag) => follow_set(app, ui, response, at, on, drag).map(Live::Centre),
@@ -388,7 +389,7 @@ pub(super) fn paint(
 ) -> Option<Said> {
     let shown = shown(app, sheet)?;
     match (shown, live) {
-        (Shown::Cut(set), Some(Live::Cut(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
+        (Shown::Cut(set), Some(Live::Cut(drag))) => paint_set(ui, painter, at, &set, Some(&**drag), hover),
         (Shown::Region(set), Some(Live::Region(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
         (Shown::Symbol(set), Some(Live::Symbol(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),
         (Shown::Centre(set), Some(Live::Centre(drag))) => paint_set(ui, painter, at, &set, Some(drag), hover),

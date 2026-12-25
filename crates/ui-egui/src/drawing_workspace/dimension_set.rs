@@ -1281,13 +1281,13 @@ mod tests {
             let kept = measured(&points, Some(way), to.map(|(x, y)| at(x, y)));
             proptest::prop_assert!(kept.windows(2).all(|two| two[0] < two[1]) && kept.first().copied().unwrap_or(0) == 0);
             let along = |i: usize| points[i].0.dot(way);
-            for i in 0..points.len() {
-                if i == 0 || !points[i].1 {
+            for (i, (_, boxed)) in points.iter().enumerate() {
+                if i == 0 || !boxed {
                     proptest::prop_assert!(kept.contains(&i), "{i} was clicked");
                 }
                 let same = kept.iter().filter(|k| along(**k) == along(i)).count();
                 proptest::prop_assert!(same > 0, "{i} is measured by none");
-                proptest::prop_assert!(!(points[i].1 && i > 0 && kept.contains(&i)) || same == 1, "{i} is measured twice");
+                proptest::prop_assert!(!(*boxed && i > 0 && kept.contains(&i)) || same == 1, "{i} is measured twice");
             }
         }
 
