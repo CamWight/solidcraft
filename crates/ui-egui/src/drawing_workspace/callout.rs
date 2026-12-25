@@ -775,7 +775,7 @@ mod tests {
         let typed = format!("{TYPED_OVER}: put {CALLOUT_TOKEN} where the model's text goes");
         let said = warned([copies.as_str(), typed.as_str()].into_iter()).unwrap();
         let [copies, typed] = said.lines().collect::<Vec<_>>()[..] else { panic!("a line each: {said}") };
-        assert_eq!(copies, "Copies of this hole that read otherwise and are not counted: 2. Give them a callout of their own.");
+        assert_eq!(copies, "Holes made with this one that read otherwise and are not counted: 2. Give them a callout of their own.");
         assert_eq!(typed, "The text doesn't follow the model. Put {callout} where the model's text goes.");
         assert_eq!(warned(std::iter::empty()), None);
     }

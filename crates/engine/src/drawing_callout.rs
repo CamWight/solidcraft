@@ -18,8 +18,9 @@ use crate::drawing_view::{ViewOnSheet, ViewSessions, view_on_sheet};
 use crate::params::bad;
 use crate::{Result, Session};
 
-/// The warning of a callout whose hole has copies that read otherwise, after how many there are.
-pub const READ_OTHERWISE: &str = " copies of its hole read otherwise and are not counted: give them a callout of their own";
+/// The warning of a callout when other holes of its feature, or copies of them, read otherwise, after how many
+/// there are.
+pub const READ_OTHERWISE: &str = " holes made with it read otherwise and are not counted: give them a callout of their own";
 /// The start of the warning of a callout whose typed text leaves the model's out.
 pub const TYPED_OVER: &str = "its text doesn't follow the model";
 
@@ -75,7 +76,7 @@ impl Draft {
     }
 
     /// What to know of it that is no refusal, as the add would answer: a typed text that doesn't follow the
-    /// model, copies of its hole that read otherwise.
+    /// model, holes made with it that read otherwise.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
