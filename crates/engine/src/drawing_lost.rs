@@ -229,16 +229,17 @@ impl Ends {
 
 /// What the drawings' dimensions last read this session, by drawing and dimension id, and where, and where
 /// every other annotation was last found. Only the file's copy of the document keeps any of it
-/// ([`crate::as_saved`]).
+/// ([`crate::as_saved`]). A step of the model keeps it as it was then ([`crate::Snapshot`]), so undo and redo
+/// put it back with the model it was read from; each map is shared until one of them changes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct DimensionValues {
     /// Each number a command read: the file's last good value.
-    read: BTreeMap<(u64, u64), f64>,
+    read: Arc<BTreeMap<(u64, u64), f64>>,
     /// What each dimension read and where, as a sheet last drew it or a command last read it, for each thing
     /// it has measured, the newest last: a repair undone goes back to where the dimension stood before it.
-    seen: BTreeMap<(u64, u64), Vec<(DimensionKind, Arc<LastSeen>)>>,
+    seen: Arc<BTreeMap<(u64, u64), Vec<(DimensionKind, Arc<LastSeen>)>>>,
     /// Where the ends of everything else were last found, by drawing, object and end.
-    places: BTreeMap<(u64, u64, String), LastSeen>,
+    places: Arc<BTreeMap<(u64, u64, String), LastSeen>>,
 }
 
 impl DimensionValues {
@@ -247,7 +248,9 @@ impl DimensionValues {
     }
 
     pub(crate) fn insert(&mut self, key: (u64, u64), value: f64) {
-        self.read.insert(key, value);
+        if self.read.get(&key) != Some(&value) {
+            Arc::make_mut(&mut self.read).insert(key, value);
+        }
     }
 
     /// Each number a command read, for [`solidcraft_doc::Document::keep_last_good`].
@@ -259,8 +262,15 @@ impl DimensionValues {
     pub(crate) fn keep_places(&mut self, key: (u64, u64), places: &Places) {
         for (name, stands) in places {
             if let Stands::Found(at) = stands {
-                self.places.insert((key.0, key.1, name.clone()), at.clone());
+                self.place((key.0, key.1, name.clone()), at.clone());
             }
+        }
+    }
+
+    /// The end `key` was last found `at`.
+    fn place(&mut self, key: (u64, u64, String), at: LastSeen) {
+        if self.places.get(&key) != Some(&at) {
+            Arc::make_mut(&mut self.places).insert(key, at);
         }
     }
 
@@ -275,10 +285,10 @@ impl DimensionValues {
     /// [`solidcraft_doc::Document::keep_last_places`].
     pub(crate) fn last_places(&self) -> BTreeMap<(u64, u64), Vec<LastPlace>> {
         let mut all: BTreeMap<(u64, u64), Vec<LastPlace>> = BTreeMap::new();
-        for ((drawing, object, name), at) in &self.places {
+        for ((drawing, object, name), at) in self.places.iter() {
             all.entry((*drawing, *object)).or_default().push(LastPlace::new(name.clone(), at));
         }
-        for (key, seen) in &self.seen {
+        for (key, seen) in self.seen.iter() {
             all.entry(*key).or_default().extend(seen.iter().map(|(kind, last)| LastPlace::new(named(kind), last)));
         }
         all
@@ -287,7 +297,10 @@ impl DimensionValues {
     /// Dimension `key`, measuring `kind`, was read, with the `last` place it was found at, when it has one.
     pub(crate) fn saw(&mut self, key: (u64, u64), kind: &DimensionKind, last: Option<Arc<LastSeen>>) {
         let Some(last) = last else { return };
-        let seen = self.seen.entry(key).or_default();
+        if self.seen.get(&key).and_then(|seen| seen.last()).is_some_and(|(of, at)| of == kind && *at == last) {
+            return;
+        }
+        let seen = Arc::make_mut(&mut self.seen).entry(key).or_default();
         seen.retain(|(of, _)| of != kind);
         seen.push((kind.clone(), last));
     }
@@ -357,7 +370,7 @@ impl DimensionValues {
         }
         for (was, now) in before.ends_named(old).iter().zip(after.ends_named(new)) {
             if let Some(at) = self.last_place(before, old, was) {
-                self.places.insert((key.0, key.1, now), at);
+                self.place((key.0, key.1, now), at);
             }
         }
     }

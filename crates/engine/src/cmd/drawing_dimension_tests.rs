@@ -9630,7 +9630,11 @@ fn the_drawings_line_spacing_stands_a_baseline_sets_lines_apart() {
     near(apart(&mut s), 12.0);
     let id = top_edge(&mut s, view, 23.0);
     top_edge(&mut s, view, 30.0);
-    let snaps = snaps_of(&mut s, &id);
+    // The set's lines below the part have snaps beside them too: the one past the part's own offset is asked for.
+    let mut snaps = snaps_of(&mut s, &id);
+    let across = snaps["across"].as_array_mut().unwrap();
+    let part = across.iter().find(|snap| snap["kind"] == "part_offset").unwrap()["at_mm"].as_f64().unwrap();
+    across.retain(|snap| snap["at_mm"].as_f64().unwrap() > part);
     near(offset_dragged_to(&mut s, &id, snap_point(&snaps, "spacing", Some(json!(1)))), 18.0);
 
     for (line_mm, says) in [(json!(4.4), "at least 4.5 mm"), (json!(0), "at least 4.5 mm"), (json!(-12), "at least 4.5 mm"), (json!(5001), "at most")]
