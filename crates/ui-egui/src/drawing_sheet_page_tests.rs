@@ -802,6 +802,89 @@ fn a_right_click_in_a_notes_text_opens_the_text_menu() {
     assert!(kept.rich().paragraphs[0].runs.iter().all(|run| run.style.bold), "{kept:?}");
 }
 
+/// Ctrl+B, Ctrl+I and Ctrl+U style a note's words while its text has the keyboard (#27221): the words selected, or
+/// with nothing selected what is typed next, on and off again. Ctrl+U takes no text away, as it does in a plain
+/// box. Without the keyboard in the text, or with Alt held too, they do nothing. The buttons' tips name them.
+#[test]
+fn ctrl_b_i_and_u_style_a_notes_words_while_its_text_has_the_keyboard() {
+    let (mut h, _) = plate_sheet();
+    let made = h.app.run("drawing.note.add", json!({"anchor":{"sheet":"Sheet 1"},"at":[60,40],"content":"Deburr all edges"})).unwrap();
+    let id = solidcraft_engine::doc::ids::decode(made["note"].as_str().unwrap()).unwrap();
+    let click = |h: &mut Harness, name: &str| {
+        let at = crate::scenario::rect_of(name).unwrap_or_else(|| panic!("no {name}")).center();
+        h.step(&json!({"click":[at.x,at.y]})).unwrap();
+        h.frames(2);
+    };
+    let key = |h: &mut Harness, key: &str, alt: bool| {
+        h.step(&json!({"key":key,"ctrl":true,"alt":alt})).unwrap();
+        h.frames(2);
+    };
+    // Each run's words, with whether they are bold, italic and underlined.
+    let runs = |h: &Harness| -> Vec<(String, [bool; 3])> {
+        let note = h.app.session.drawing("drawing.inspect").unwrap().notes.by_id(id).unwrap();
+        let words = |part: &solidcraft_engine::geom::cell::Part| match part {
+            solidcraft_engine::geom::cell::Part::Text(text) => text.clone(),
+            field => panic!("a text, not {field:?}"),
+        };
+        let paragraphs = &note.content.rich().paragraphs;
+        paragraphs.iter().flat_map(|p| &p.runs).map(|run| (words(&run.content), [run.style.bold, run.style.italic, run.style.underline])).collect()
+    };
+    let open = |h: &mut Harness| {
+        crate::drawing_workspace::edit_object(&mut h.app, "note", id);
+        h.frames(4);
+    };
+    h.ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+    let steps = h.app.session.undo.len();
+    open(&mut h);
+    for letter in ["B", "I", "U"] {
+        key(&mut h, letter, false);
+    }
+    click(&mut h, "drawing:note:text");
+    key(&mut h, "A", false);
+    for letter in ["B", "I"] {
+        key(&mut h, letter, true);
+    }
+    click(&mut h, "dialog:button::OK");
+    assert_eq!(runs(&h), [("Deburr all edges".into(), [false; 3])], "not without the keyboard, and not with Alt");
+    assert_eq!(h.app.session.undo.len(), steps, "nothing sent");
+
+    open(&mut h);
+    click(&mut h, "drawing:note:text");
+    key(&mut h, "A", false);
+    for letter in ["B", "I", "U"] {
+        key(&mut h, letter, false);
+    }
+    click(&mut h, "dialog:button::OK");
+    assert_eq!(runs(&h), [("Deburr all edges".into(), [true; 3])]);
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+
+    // Off again for the words, and with nothing selected on for what is typed next.
+    open(&mut h);
+    click(&mut h, "drawing:note:text");
+    key(&mut h, "A", false);
+    for letter in ["B", "I", "U"] {
+        key(&mut h, letter, false);
+    }
+    key(&mut h, "End", false);
+    key(&mut h, "U", false);
+    h.step(&json!({"text": " TWICE"})).unwrap();
+    h.frames(2);
+    for (button, name, chord) in [
+        ("bold", "Bold", Some("Ctrl+B")),
+        ("italic", "Italic", Some("Ctrl+I")),
+        ("underline", "Underline", Some("Ctrl+U")),
+        ("strike", "Strikethrough", None),
+    ] {
+        let at = crate::scenario::rect_of(&format!("drawing:note:format:{button}")).unwrap().center();
+        h.step(&json!({"move":[at.x,at.y]})).unwrap();
+        h.frames(60);
+        let tip = chord.map_or(name.to_owned(), |chord| format!("{name} ({})", crate::ui_kit::chord_label(chord)));
+        assert!(texts(&h.shapes).contains(&tip), "{tip}: {:?}", texts(&h.shapes));
+    }
+    click(&mut h, "dialog:button::OK");
+    assert_eq!(runs(&h), [("Deburr all edges".into(), [false; 3]), (" TWICE".into(), [false, false, true])]);
+}
+
 /// A field from the bar's Fields menu goes in at the caret by clicks, what is typed next goes after it, and the
 /// saved note reads it live.
 #[test]

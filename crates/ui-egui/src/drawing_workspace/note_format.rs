@@ -91,6 +91,17 @@ impl Toggle {
             }
         }
     }
+
+    /// The key that turns it on and off with Ctrl while the text has the keyboard, and the two as its
+    /// button's tip names them.
+    fn key(self) -> Option<(egui::Key, &'static str)> {
+        match self {
+            Toggle::Bold => Some((egui::Key::B, "Ctrl+B")),
+            Toggle::Italic => Some((egui::Key::I, "Ctrl+I")),
+            Toggle::Underline => Some((egui::Key::U, "Ctrl+U")),
+            Toggle::Strike | Toggle::Super | Toggle::Sub => None,
+        }
+    }
 }
 
 /// What was done in the editor, to undo and redo. Two texts are the same whatever led to them.
@@ -389,6 +400,14 @@ fn layout(text: &str, shown: &str, spans: &[rich_editor::Span], size: f32, wrap:
 /// The note's text in a box that shows its styles, with every text field's right-click menu; the selection
 /// is read back into `styled`.
 pub(super) fn text_box(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled) -> egui::Response {
+    // The style keys act only while the text itself has the keyboard: elsewhere they are the app's.
+    if ui.memory(|memory| memory.has_focus(id)) {
+        for toggle in style_keys(ui) {
+            styled.toggle(toggle);
+            // The bar was drawn before this.
+            ui.ctx().request_repaint();
+        }
+    }
     let size = Tokens::get().font_label;
     let shown = styled.text.clone();
     let spans = rich_editor::spans(&styled.rich, &field_name);
@@ -418,6 +437,25 @@ pub(super) fn text_box(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled) -> 
     response
 }
 
+/// The style keys pressed now, in order, taken so that nothing else acts on them: a plain text box takes the
+/// text before the caret away on Ctrl+U. Only Ctrl with the letter, no other key held; held down, it counts once.
+fn style_keys(ui: &egui::Ui) -> Vec<Toggle> {
+    let mut styles = Vec::new();
+    ui.input_mut(|input| {
+        input.events.retain(|event| {
+            let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = event else { return true };
+            let keyed = [Toggle::Bold, Toggle::Italic, Toggle::Underline];
+            let style = keyed.into_iter().find(|toggle| toggle.key().is_some_and(|(own, _)| own == *key));
+            let Some(style) = style.filter(|_| modifiers.matches_exact(egui::Modifiers::COMMAND)) else { return true };
+            if !repeat {
+                styles.push(style);
+            }
+            false
+        });
+    });
+    styles
+}
+
 /// The undo (false) or redo (true) pressed now, taken so that nothing else acts on it.
 fn undo_keys(ui: &egui::Ui) -> Option<bool> {
     let command = egui::Modifiers::COMMAND;
@@ -441,7 +479,8 @@ pub(super) fn put_caret(ui: &egui::Ui, id: egui::Id, styled: &Styled) {
 /// One toggle button of the bar: `mark` on it, `name` its tooltip, selected while on.
 fn toggle_button(ui: &mut egui::Ui, styled: &mut Styled, toggle: Toggle, mark: &str, name: &str, target: &str) {
     let on = styled.is_on(toggle);
-    let response = ui_kit::button(ui, mark, if on { Button::SmallSelected } else { Button::Small }).backing_on_hover_text(name);
+    let tip = toggle.key().map_or_else(|| name.to_owned(), |(_, chord)| format!("{name} ({})", ui_kit::chord_label(chord)));
+    let response = ui_kit::button(ui, mark, if on { Button::SmallSelected } else { Button::Small }).backing_on_hover_text(tip);
     crate::scenario::publish_rect(target, response.rect);
     if response.clicked() {
         styled.toggle(toggle);
