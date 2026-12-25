@@ -59,6 +59,12 @@ fn edit(s: &mut Session, note: &Value, callout: Value) -> Value {
     inspect(s, note)
 }
 
+/// Sheet 1 of the drawing open, drawn at once, as an export draws it: it waits for a font a text needs.
+fn sheet_now(s: &Session) -> crate::drawing_scene::SheetScene {
+    let d = s.drawing("test").unwrap();
+    crate::drawing_scene::build(s, d, d.sheets[0].id).unwrap()
+}
+
 fn number(v: &Value) -> f64 {
     v.as_f64().unwrap_or_else(|| panic!("{v}"))
 }
@@ -78,8 +84,7 @@ fn a_callout_reads_the_hole_picked_and_its_leader_stops_on_the_rim() {
     let centre = [0, 1].map(|i| number(&arrow["tip"][i]) + 3.0 * number(&arrow["points"][i]));
     assert!((centre[0] - 170.0).abs() < 1e-6 && (centre[1] - 150.0).abs() < 1e-6, "on the rim, towards the centre: {arrow}");
     // The sheet has the tip there too, for its grip.
-    let d = s.drawing("test").unwrap().clone();
-    let sheet = crate::drawing_scene::build(&s, &d, d.sheets[0].id).unwrap();
+    let sheet = sheet_now(&s);
     let [[tip, _]] = sheet.notes[0].leaders_mm[..] else { panic!("one leader: {:?}", sheet.notes) };
     assert!((tip.x - number(&arrow["tip"][0])).abs() < 1e-9 && (tip.y - number(&arrow["tip"][1])).abs() < 1e-9, "{tip:?}");
     run(&mut s, "edit.undo", json!({}));
@@ -100,6 +105,8 @@ fn a_callout_follows_its_hole_and_stays_when_the_hole_goes() {
     assert_eq!((&off["status"], &off["text"]), (&json!("suppressed"), &json!("Ø7.00 ↧ 5.00")), "{off}");
     in_the_model(&mut s, "timeline.suppress", json!({"feature": "H", "suppressed": false}));
     in_the_model(&mut s, "timeline.delete", json!({"feature": "H"}));
+    // `↧` may need a font to fall back to, which a layout never waits for.
+    sheet_now(&s);
     let lost = inspect(&mut s, &note);
     assert_eq!(lost["status"], "lost", "{lost}");
     assert_eq!(lost["text"], "Ø7.00 ↧ 5.00", "the text it last had, not the one it was placed with: {lost}");
@@ -120,10 +127,11 @@ fn a_callouts_options_are_edited() {
     assert_eq!((&typed["text"], &typed["callout"]["follows_model"]), (&json!("REAM"), &json!(false)), "{typed}");
     assert!(typed["warnings"][0].as_str().unwrap().contains("doesn't follow the model"), "{typed}");
     assert_eq!(edit(&mut s, &note, json!({"text": null, "decimals": null, "count": "after"}))["text"], "Ø6.00 THRU");
-    // Pinned where it was picked, then aimed at the centre again.
+    // Pinned where it was picked, then aimed at the centre again. A picked place is kept along the edge's drawn
+    // line, whose short straight pieces run 0.009 mm inside this circle.
     let pinned = edit(&mut s, &note, json!({"edge": {"point": RIM}, "at_edge": "picked"}));
     let tip = &pinned["layout"]["arrows"][0]["tip"];
-    assert!((number(&tip[0]) - 170.0).abs() < 1e-6 && (number(&tip[1]) - 153.0).abs() < 1e-6, "{pinned}");
+    assert!((number(&tip[0]) - 170.0).abs() < 0.02 && (number(&tip[1]) - 153.0).abs() < 0.02, "{pinned}");
     assert!(pinned["record"]["anchor"]["edge"].get("along").is_some(), "{pinned}");
     assert!(edit(&mut s, &note, json!({"at_edge": "middle"}))["record"]["anchor"]["edge"].get("along").is_none());
     let moved = edit(&mut s, &note, json!({"edge": {"point": OTHER}}));
@@ -173,7 +181,7 @@ fn one_callout_points_at_several_holes_of_its_feature() {
 fn a_chamfer_note_reads_the_chamfer_picked() {
     let (mut s, view) = block();
     let p = json!({"view": view, "edge": {"point": [50, 2, 20]}, "at": [0, -60]});
-    let reply = run(&mut s, CHAMFER, p.clone());
+    let reply = run(&mut s, CHAMFER, p);
     assert_eq!((&reply["text"], &reply["status"]), (&json!("2.00 × 45°"), &json!("ok")), "{reply}");
     assert_eq!(reply["callout"]["kind"], "chamfer", "{reply}");
     let note = reply["note"].clone();
@@ -184,9 +192,11 @@ fn a_chamfer_note_reads_the_chamfer_picked() {
         json!({"feature": chamfer, "command": "solid.chamfer", "params": {"edges": [[50, 0, 20]], "distance": 3}}),
     );
     assert_eq!(inspect(&mut s, &note)["text"], "3.00 × 45°");
-    // Each tool takes its own edges.
-    assert!(refused(&mut s, HOLE, p).contains("no Hole feature"));
-    assert!(refused(&mut s, CHAMFER, json!({"view": view, "edge": {"point": RIM}, "at": [0, 0]})).contains("no Chamfer feature"));
+    // Each tool takes its own edges. The chamfer's is at y = 3 now.
+    let said = refused(&mut s, HOLE, json!({"view": view, "edge": {"point": [50, 3, 20]}, "at": [0, -60]}));
+    assert!(said.contains("no Hole feature"), "{said}");
+    let said = refused(&mut s, CHAMFER, json!({"view": view, "edge": {"point": RIM}, "at": [0, 0]}));
+    assert!(said.contains("no Chamfer feature"), "{said}");
 }
 
 /// The preview is the callout as it will be placed, wherever the pointer takes it, and adds nothing.
