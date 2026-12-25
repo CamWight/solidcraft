@@ -166,14 +166,14 @@ impl LastPlace {
         self
     }
 
-    /// Whether it says what `other` does: every point within one of `parts` of a millimetre, and every
-    /// number the same to the digits one is kept to.
+    /// Whether it says what `other` does: every point nearer than one of `parts` of a millimetre, and every
+    /// number the same to the digits one is kept to. A whole part is another place, so one rounded to it stays there.
     fn says(&self, other: &LastPlace, parts: f64) -> bool {
         let near = |a: &f64, b: &f64, step: f64| (a - b).abs() <= step;
         let points = self.points.iter().flatten().zip(other.points.iter().flatten());
         self.points.len() == other.points.len()
             && self.values.len() == other.values.len()
-            && points.into_iter().all(|(a, b)| near(a, b, 1.0 / parts))
+            && points.into_iter().all(|(a, b)| near(a, b, 0.9 / parts))
             && self.values.iter().zip(&other.values).all(|(a, b)| near(a, b, 1.5 / VALUE_PARTS))
     }
 
@@ -277,6 +277,19 @@ impl Drawing {
         self.last_places = Arc::new(self.places_with(&BTreeMap::new()));
     }
 
+    /// `at`, where end `of` of annotation `object` was last found, as its file keeps it: what is lost is drawn
+    /// from there, so its sheet prints the same before the file is closed and once it is opened again.
+    pub fn as_kept(&self, object: u64, of: &str, at: &LastSeen) -> LastSeen {
+        let parts = self.place_parts(self.view_under(object));
+        LastPlace::new(of.to_string(), at).kept(parts, self.last_places.get(object, of)).at()
+    }
+
+    /// To how many parts of a millimetre a place on `view`, or on no view, is kept ([`parts_of_mm`]).
+    fn place_parts(&self, view: Option<u64>) -> f64 {
+        let resolved = view.and_then(|view| self.resolve_view(view).ok());
+        parts_of_mm(resolved.map_or(1.0, |view| view.scale.value.factor()))
+    }
+
     /// The last place of each end its annotations have: as `seen` has it, by drawing and annotation id, else
     /// as it is kept already.
     fn places_with(&self, seen: &BTreeMap<(u64, u64), Vec<LastPlace>>) -> LastPlaces {
@@ -287,10 +300,7 @@ impl Drawing {
         for object in objects {
             let now = seen.get(&(of, object));
             let view = self.view_under(object);
-            let parts = *parts.entry(view).or_insert_with(|| {
-                let resolved = view.and_then(|view| self.resolve_view(view).ok());
-                parts_of_mm(resolved.map_or(1.0, |view| view.scale.value.factor()))
-            });
+            let parts = *parts.entry(view).or_insert_with(|| self.place_parts(view));
             // Two leaders to one edge end at one place.
             let mut ends = self.ends_named(object);
             let mut said = BTreeSet::new();

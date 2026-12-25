@@ -220,6 +220,25 @@ fn a_place_that_says_the_same_leaves_the_file_as_it_was() {
     assert_eq!((value(&again), value(&longer)), (vec![4.0], vec![4.000_001]), "a number that changed is saved, wherever it is");
 }
 
+/// A lost end is drawn from the place its file keeps, however often it is drawn before the save: also from a
+/// little over a step beside the place the file has, which rounding brings back to a whole step.
+#[test]
+fn a_lost_end_is_drawn_from_the_place_its_file_keeps() {
+    let (d, on) = annotated();
+    let d = keeping(&d, &all_placed(&d, &on, 12.345));
+    for x in [12.345_2, 12.345_95, 12.346_05, 12.347_3] {
+        let seen = all_placed(&d, &on, x);
+        let file = keeping(&d, &seen);
+        for ((_, object), places) in &seen {
+            for place in places {
+                let drawn = d.as_kept(*object, &place.of, &place.at());
+                assert_eq!(Some(&drawn), file.last_places.get(*object, &place.of).map(LastPlace::at).as_ref(), "{x}");
+                assert_eq!(d.as_kept(*object, &place.of, &drawn), drawn, "{x}: drawn again");
+            }
+        }
+    }
+}
+
 /// A name is a file's: the same in every build. It changes with the reference and with nothing else.
 #[test]
 fn an_ends_name_never_changes() {

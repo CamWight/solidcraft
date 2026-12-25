@@ -13,7 +13,7 @@ use super::members::{DETACH, JOIN};
 use super::*;
 use crate::drawing_dimension_paper::GAP_MM;
 use crate::drawing_dimension_paper::tests::measured;
-use crate::drawing_scene::tests::{REOPENED_MM, in_the_model, milestone_plate_script, near_json, near_json_within, reopened};
+use crate::drawing_scene::tests::{LAST_PLACE_MM, in_the_model, milestone_plate_script, near_json, reopened};
 use crate::schema::tests::conforms;
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
@@ -4753,13 +4753,8 @@ fn lines_of(sheet: &crate::drawing_scene::SheetScene, added: &Value) -> Option<V
 
 /// Whether two of [`lines_of`]'s answers are the same lines, as [`near_json`] has it.
 fn same_lines(a: &Option<Value>, b: &Option<Value>) -> bool {
-    lines_within(a, b, 1e-9)
-}
-
-/// [`same_lines`] with every number within `within`.
-fn lines_within(a: &Option<Value>, b: &Option<Value>, within: f64) -> bool {
     match (a, b) {
-        (Some(a), Some(b)) => near_json_within(a, b, within),
+        (Some(a), Some(b)) => near_json(a, b),
         (None, None) => true,
         _ => false,
     }
@@ -4830,7 +4825,7 @@ fn every_dimensions_last_place_is_saved_and_a_lost_one_is_drawn_there() {
     };
     for (added, text) in [(&five[0], "Ø10.00LOST"), (&five[4], "50.00LOST")] {
         let (here, there) = (lines_of(&here, added), lines_of(&there, added));
-        assert!(lines_within(&here, &there, REOPENED_MM), "opened again, drawn the same: {here:?} {there:?}");
+        assert!(same_lines(&here, &there), "opened again, drawn the same: {here:?} {there:?}");
         assert_eq!(texts(there.as_ref().unwrap()), text);
     }
     // Two solid strokes a cross, and one through the number.
@@ -4910,7 +4905,7 @@ fn a_set_keeps_its_other_numbers_when_a_hole_is_deleted() {
         if gone == 2 {
             let mut opened = reopened(&mut s, drawing, "part-lost.solidcraft");
             let again = sheet_now(&opened);
-            assert!(sets.iter().all(|added| lines_within(&lines_of(&again, added), &lines_of(&sheet, added), REOPENED_MM)), "opened again");
+            assert!(sets.iter().all(|added| same_lines(&lines_of(&again, added), &lines_of(&sheet, added))), "opened again");
             let mut edited = reopened(&mut s, drawing, "part-lost-edited.solidcraft");
             for added in &sets[1..] {
                 let refused = opened.execute(EDIT, &json!({"dimension": added["dimension"], "set": {"origin": {"target": 2}}}));
@@ -5367,8 +5362,13 @@ fn grip_places(reply: &Value) -> Vec<(Value, Vec2)> {
 
 /// Whether `reply`'s ends are `want`, slot for slot in order, each within 1e-6 mm.
 fn assert_ends(reply: &Value, want: &[(Value, [f64; 2])]) {
+    assert_ends_within(reply, want, 1e-6);
+}
+
+/// [`assert_ends`], each within `within` mm.
+fn assert_ends_within(reply: &Value, want: &[(Value, [f64; 2])], within: f64) {
     let ends = grip_places(reply);
-    let same = ends.len() == want.len() && ends.iter().zip(want).all(|((slot, at), (name, p))| slot == name && at.dist(Vec2::from(*p)) < 1e-6);
+    let same = ends.len() == want.len() && ends.iter().zip(want).all(|((slot, at), (name, p))| slot == name && at.dist(Vec2::from(*p)) < within);
     assert!(same, "wanted {want:?}: {ends:?} in {reply}");
 }
 
@@ -6384,7 +6384,8 @@ fn a_lost_hole_is_put_back_onto_another_hole() {
     let gone = inspect(&mut s, &round);
     let ends: Vec<_> = grip_places(&round).into_iter().map(|(slot, at)| (slot, [at.x, at.y])).collect();
     assert_eq!((gone["status"].as_str(), ends.len()), (Some("lost"), 1), "{gone}");
-    assert_ends(&gone, &ends);
+    // Where the arrow met the rim is no round number.
+    assert_ends_within(&gone, &ends, LAST_PLACE_MM);
 
     let onto = Vec2::new(223.0, 150.0);
     for (added, slot, text) in [(&chain, json!(2), vec!["10.00", "50.00", "20.00"]), (&round, json!("edge"), vec![round["text"].as_str().unwrap()])] {
