@@ -3958,7 +3958,7 @@ fn hole_callout_tool_places_one_callout_for_the_holes_picked() {
     assert_eq!(leaders_picked(&h.app), 2, "a hole picked again loses its leader");
     click_paper(&mut h, 204.0, 170.0);
     assert_eq!(leaders_picked(&h.app), 2, "a hole of another feature");
-    assert_eq!(status(&h), Some("Pick another one of the same feature. The callout reads one feature."));
+    assert_eq!(status(&h), Some("This edge belongs to another feature. Pick an edge of the callout's own feature."));
     assert_eq!(h.app.session.undo.len(), undo, "nothing is saved yet");
     click_paper(&mut h, 120.0, 220.0);
     let placed = notes(&h);

@@ -2,27 +2,27 @@
   "en": {
     "ui.drawing_revision_table.changed": "Changed since issue",
     "ui.drawing_revision_table.issue": "Issue",
-    "ui.drawing_revision_table.issue_hint": "Keeps a copy of this row as it reads now. A row is issued once.",
+    "ui.drawing_revision_table.issue_hint": "Saves this row as it is now, so later changes to it show. You can issue a row only once.",
     "ui.drawing_revision_table.issued": "Issued",
     "ui.drawing_revision_table.issued_as": "When issued: {was}",
     "ui.drawing_revision_table.remove_issued": "Remove issued revision {revision}?",
-    "ui.drawing_revision_table.remove_issued_detail": "The row goes from the revision table. The drawing keeps its issued copy and does not give the number out again.",
+    "ui.drawing_revision_table.remove_issued_detail": "This removes the row from the revision table. The drawing keeps a record of the issued row, and its number isn't used again.",
     "ui.drawing_revision_table.rev": "Rev."
   },
   "de": {
     "ui.drawing_revision_table.changed": "Seit Freigabe geändert",
     "ui.drawing_revision_table.issue": "Freigeben",
-    "ui.drawing_revision_table.issue_hint": "Bewahrt eine Kopie dieser Zeile, wie sie jetzt lautet. Eine Zeile wird einmal freigegeben.",
+    "ui.drawing_revision_table.issue_hint": "Speichert diese Zeile im jetzigen Stand, damit spätere Änderungen sichtbar sind. Eine Zeile kann nur einmal freigegeben werden.",
     "ui.drawing_revision_table.issued": "Freigegeben",
     "ui.drawing_revision_table.issued_as": "Bei Freigabe: {was}",
     "ui.drawing_revision_table.remove_issued": "Freigegebene Revision {revision} entfernen?",
-    "ui.drawing_revision_table.remove_issued_detail": "Die Zeile verschwindet aus der Revisionstabelle. Die Zeichnung behält ihre freigegebene Kopie und vergibt die Nummer nicht noch einmal.",
+    "ui.drawing_revision_table.remove_issued_detail": "Die Zeile wird aus der Revisionstabelle entfernt. Die Zeichnung behält die freigegebene Fassung, und die Nummer wird nicht wieder verwendet.",
     "ui.drawing_revision_table.rev": "Rev."
   },
   "ar": {
     "ui.drawing_revision_table.changed": "تغيّرت بعد الإصدار",
     "ui.drawing_revision_table.issue": "إصدار",
-    "ui.drawing_revision_table.issue_hint": "يحفظ نسخة من هذا الصف كما هو الآن. يُصدَر الصف مرة واحدة.",
+    "ui.drawing_revision_table.issue_hint": "يحفظ هذا الصف كما هو الآن لتظهر التغييرات اللاحقة فيه. لا يمكن إصدار الصف إلا مرة واحدة.",
     "ui.drawing_revision_table.issued": "مُصدَرة",
     "ui.drawing_revision_table.issued_as": "عند الإصدار: {was}",
     "ui.drawing_revision_table.remove_issued": "إزالة المراجعة المُصدَرة {revision}؟",
@@ -32,7 +32,7 @@
   "he": {
     "ui.drawing_revision_table.changed": "השתנתה מאז ההנפקה",
     "ui.drawing_revision_table.issue": "הנפקה",
-    "ui.drawing_revision_table.issue_hint": "שומר עותק של השורה כפי שהיא עכשיו. שורה מונפקת פעם אחת.",
+    "ui.drawing_revision_table.issue_hint": "שומר את השורה כפי שהיא עכשיו, כך ששינויים מאוחרים יותר בה ייראו. אפשר להנפיק שורה פעם אחת בלבד.",
     "ui.drawing_revision_table.issued": "הונפקה",
     "ui.drawing_revision_table.issued_as": "בעת ההנפקה: {was}",
     "ui.drawing_revision_table.remove_issued": "להסיר את הגרסה {revision} שהונפקה?",
@@ -42,7 +42,7 @@
   "ja": {
     "ui.drawing_revision_table.changed": "発行後に変更",
     "ui.drawing_revision_table.issue": "発行",
-    "ui.drawing_revision_table.issue_hint": "この行の現在の内容の写しを残します。1 つの行を発行できるのは 1 回です。",
+    "ui.drawing_revision_table.issue_hint": "この行の現在の内容を保存し、後の変更がわかるようにします。1 つの行を発行できるのは 1 回だけです。",
     "ui.drawing_revision_table.issued": "発行済み",
     "ui.drawing_revision_table.issued_as": "発行時: {was}",
     "ui.drawing_revision_table.remove_issued": "発行済みの改訂 {revision} を削除しますか?",
@@ -52,7 +52,7 @@
   "ko": {
     "ui.drawing_revision_table.changed": "발행 후 변경됨",
     "ui.drawing_revision_table.issue": "발행",
-    "ui.drawing_revision_table.issue_hint": "이 행의 현재 내용을 사본으로 보관합니다. 행은 한 번만 발행할 수 있습니다.",
+    "ui.drawing_revision_table.issue_hint": "이 행의 현재 내용을 저장하여 이후 변경이 표시되도록 합니다. 행은 한 번만 발행할 수 있습니다.",
     "ui.drawing_revision_table.issued": "발행됨",
     "ui.drawing_revision_table.issued_as": "발행 당시: {was}",
     "ui.drawing_revision_table.remove_issued": "발행된 개정 {revision}을(를) 제거할까요?",
@@ -62,7 +62,7 @@
   "vi": {
     "ui.drawing_revision_table.changed": "Đã đổi sau khi phát hành",
     "ui.drawing_revision_table.issue": "Phát hành",
-    "ui.drawing_revision_table.issue_hint": "Giữ một bản sao của hàng này như hiện tại. Mỗi hàng chỉ phát hành một lần.",
+    "ui.drawing_revision_table.issue_hint": "Lưu hàng này như hiện tại để các thay đổi sau đó được hiển thị. Mỗi hàng chỉ phát hành được một lần.",
     "ui.drawing_revision_table.issued": "Đã phát hành",
     "ui.drawing_revision_table.issued_as": "Khi phát hành: {was}",
     "ui.drawing_revision_table.remove_issued": "Xóa bản sửa đổi {revision} đã phát hành?",
@@ -72,7 +72,7 @@
   "zh": {
     "ui.drawing_revision_table.changed": "发布后已更改",
     "ui.drawing_revision_table.issue": "发布",
-    "ui.drawing_revision_table.issue_hint": "保留此行当前内容的副本。每行只能发布一次。",
+    "ui.drawing_revision_table.issue_hint": "保存此行当前的内容，以便显示之后的更改。每行只能发布一次。",
     "ui.drawing_revision_table.issued": "已发布",
     "ui.drawing_revision_table.issued_as": "发布时：{was}",
     "ui.drawing_revision_table.remove_issued": "移除已发布的修订 {revision}？",
@@ -82,7 +82,7 @@
   "hi": {
     "ui.drawing_revision_table.changed": "जारी होने के बाद बदली",
     "ui.drawing_revision_table.issue": "जारी करें",
-    "ui.drawing_revision_table.issue_hint": "इस पंक्ति की अभी की प्रति रखता है। एक पंक्ति एक ही बार जारी होती है।",
+    "ui.drawing_revision_table.issue_hint": "इस पंक्ति को अभी जैसी है वैसी सहेजता है, ताकि बाद के बदलाव दिखें। एक पंक्ति केवल एक बार जारी की जा सकती है।",
     "ui.drawing_revision_table.issued": "जारी",
     "ui.drawing_revision_table.issued_as": "जारी होते समय: {was}",
     "ui.drawing_revision_table.remove_issued": "जारी संशोधन {revision} हटाएँ?",

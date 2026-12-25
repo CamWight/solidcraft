@@ -764,7 +764,7 @@ mod tests {
             assert_eq!(typed(text), None, "{text:?}");
         }
         for text in ["{x}", "{callout", "TYP }"] {
-            assert_eq!(typed(text).as_deref(), Some("The text can show only {callout}. Type {{ or }} for a brace."), "{text:?}");
+            assert_eq!(typed(text).as_deref(), Some("Only {callout} can be in braces. To show a brace, type {{ or }}."), "{text:?}");
         }
     }
 
@@ -775,7 +775,7 @@ mod tests {
         let typed = format!("{TYPED_OVER}: put {CALLOUT_TOKEN} where the model's text goes");
         let said = warned([copies.as_str(), typed.as_str()].into_iter()).unwrap();
         let [copies, typed] = said.lines().collect::<Vec<_>>()[..] else { panic!("a line each: {said}") };
-        assert_eq!(copies, "Holes made with this one that read otherwise and are not counted: 2. Give them a callout of their own.");
+        assert_eq!(copies, "Not counted: 2. These holes are different from this one and need their own callout.");
         assert_eq!(typed, "The text doesn't follow the model. Put {callout} where the model's text goes.");
         assert_eq!(warned(std::iter::empty()), None);
     }

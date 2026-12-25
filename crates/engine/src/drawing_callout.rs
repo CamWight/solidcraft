@@ -20,7 +20,7 @@ use crate::{Result, Session};
 
 /// The warning of a callout when other holes of its feature, or copies of them, read otherwise, after how many
 /// there are.
-pub const READ_OTHERWISE: &str = " not counted: holes made with it that read otherwise, for a callout of their own";
+pub const READ_OTHERWISE: &str = " not counted: different from this hole, so use a separate callout";
 /// The start of the warning of a callout whose typed text leaves the model's out.
 pub const TYPED_OVER: &str = "its text doesn't follow the model";
 
