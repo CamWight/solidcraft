@@ -246,6 +246,29 @@ impl DimensionValues {
         }
     }
 
+    /// Puts back what a step of the model had, `then`, and keeps what only this session's reading since has: a
+    /// dimension added after the step, or what one measures since.
+    pub(crate) fn put_back(&mut self, then: DimensionValues) {
+        let now = std::mem::replace(self, then);
+        for (key, value) in now.read.iter() {
+            if !self.read.contains_key(key) {
+                Arc::make_mut(&mut self.read).insert(*key, *value);
+            }
+        }
+        for (key, at) in now.places.iter() {
+            if !self.places.contains_key(key) {
+                Arc::make_mut(&mut self.places).insert(key.clone(), at.clone());
+            }
+        }
+        for (key, kinds) in now.seen.iter() {
+            let had = self.seen.get(key).map_or(&[][..], Vec::as_slice);
+            let since: Vec<_> = kinds.iter().filter(|(kind, _)| had.iter().all(|(of, _)| of != kind)).cloned().collect();
+            if !since.is_empty() {
+                Arc::make_mut(&mut self.seen).entry(*key).or_default().splice(0..0, since);
+            }
+        }
+    }
+
     /// Each number a command read, for [`solidcraft_doc::Document::keep_last_good`].
     pub(crate) fn read(&self) -> &BTreeMap<(u64, u64), f64> {
         &self.read

@@ -7027,7 +7027,7 @@ impl Session {
             c.active_sheet_sketch.filter(|entry| self.checked_sheet_sketch_owner(&self.view_context, Some(entry), &self.doc).is_ok());
         self.open_drawing = c.open_drawing;
         self.pending_moves = c.pending_moves;
-        self.dimension_values = c.dimension_values;
+        self.dimension_values.put_back(c.dimension_values);
         self.exploded = c.exploded;
         self.pending_move_records = c.pending_move_records;
         self.pending_joint_bases = c.pending_joint_bases;
