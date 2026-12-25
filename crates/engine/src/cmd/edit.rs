@@ -642,7 +642,7 @@ fn go_to(s: &mut Session, mut snap: Snapshot, cmd: &str) -> Result<Snapshot> {
     s.visibility = snap.visibility;
     // What is lost after this was last found in the model as it is now, not in the one undone.
     if is_model_step && let Some(values) = snap.dimension_values {
-        s.dimension_values = values;
+        s.dimension_values.put_back(values);
     }
     s.history_traversals = s.history_traversals.wrapping_add(1);
     s.clear_selection();
