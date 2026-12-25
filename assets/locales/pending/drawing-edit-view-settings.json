@@ -64,7 +64,7 @@
     "ui.drawing_view_settings.study_steps": "0 to {last}",
     "ui.drawing_view_settings.too_many_joints": "Type values for 64 joints at most. Leave the others empty.",
     "ui.drawing_view_settings.turn_broken": "A view with breaks can't be turned yet.",
-    "ui.drawing_view_settings.turn_help": "Turns the view on the sheet. Its dimensions turn with it and keep their values. A view lined up with its parent no longer is.",
+    "ui.drawing_view_settings.turn_help": "Turns the view on the sheet. Its dimensions turn with it and keep their values. If it was lined up with its parent, it no longer is.",
     "ui.drawing_view_settings.turn_on_sheet": "Turn on sheet",
     "ui.drawing_view_settings.turn_parent": "A view with a section, auxiliary or detail view made from it can't be turned yet.",
     "ui.drawing_view_settings.turn_unread": "Type the turn on the sheet in degrees, such as 90."
