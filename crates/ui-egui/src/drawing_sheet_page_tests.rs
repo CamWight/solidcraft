@@ -10962,6 +10962,34 @@ fn a_detail_regions_handle_and_inside_reshape_it_in_one_undo_step_each() {
     assert!(near_box(outline_box(&mut h, detail), (130.0, 170.0), (150.0, 190.0)), "and the radius");
 }
 
+/// A grip's drag ends where the button came up, as a view's does (#39113), though the pointer went on
+/// in that same frame.
+#[test]
+fn a_grips_drag_ends_where_the_button_came_up() {
+    let (mut h, front) = plate_sheet();
+    let detail = selected_detail(&mut h, &front, json!({"circle": {"centre": [140, 180], "radius": 10}}));
+    let by = egui::vec2(20.0, 0.0);
+    let mut kept = Vec::new();
+    for moves_on in [false, true] {
+        // The undo below clears the selection, and only a selected region shows its grips.
+        select_only(&mut h, detail);
+        let from = crate::scenario::handle_at("detail_region_radius").expect("the region's radius grip");
+        drag_in_frames(&mut h, from, by, 6);
+        let button = egui::PointerButton::Primary;
+        let mut events = vec![egui::Event::PointerButton { pos: from + by, button, pressed: false, modifiers: egui::Modifiers::NONE }];
+        if moves_on {
+            events.push(egui::Event::PointerMoved(from + by + egui::vec2(60.0, 0.0)));
+        }
+        h.frame_with(events);
+        settle(&mut h);
+        kept.push(outline_box(&mut h, detail));
+        h.app.run("edit.undo", json!({})).unwrap();
+        settle(&mut h);
+    }
+    assert!(kept[0].max.x > 150.5, "the drag made the region larger: {kept:?}");
+    assert!((kept[0].max - kept[1].max).len() < 1e-6, "let go alone and with the pointer moving on: {kept:?}");
+}
+
 /// A drag on a detail's outline when the detail isn't selected takes the detail and moves its region
 /// (#25423), never the detail's own label beside it. A note placed inside a selected detail's region
 /// still drags as itself: only a press on nothing else moves the region.
