@@ -167,7 +167,8 @@ pub struct CalloutValues {
     /// one does (same diameter, through or blind to the same depth below their own start face).
     pub count: usize,
     /// How many copies read otherwise (another diameter, through where this is blind, blind to
-    /// another depth): not in `count`. Absent when none.
+    /// another depth), and how many of the feature's holes have another thread on their wall, or
+    /// none: not in `count`. Absent when none.
     #[serde(skip_serializing_if = "is_zero")]
     pub unlike: usize,
     /// The drilled diameter (for a tapped hole, the tap drill).
