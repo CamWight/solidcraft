@@ -8455,11 +8455,12 @@ fn an_end_dropped_on_a_cut_circle_takes_only_a_point_the_view_draws() {
 }
 
 /// A disc of radius 20 with a quarter of its top half cut out from 5 mm past its axis both ways, drawn from
-/// the top, its axis at (200, 150), and a horizontal dimension between the ends of the top's arc: the session
-/// and the dimension. The arc runs 299° round from the cut's upper end, so its middle is at 225°, and the round
+/// the top, and a horizontal dimension between the ends of the top's arc: the session, the dimension and where
+/// the disc's axis is on the sheet. The view is placed by the box of what it draws, whose rims are short lines, so
+/// the axis is a few thousandths of a millimetre off the view's place, (200, 150). The arc runs 299° round from the cut's upper end, so its middle is at 225°, and the round
 /// side's seam, at some quarter of a turn, cuts it in two away from there: a cut right through the disc would
 /// leave that side no seam.
-fn notched_disc() -> (Session, Value) {
+fn notched_disc() -> (Session, Value, Vec2) {
     let mut s = Session::default();
     run(&mut s, "solid.cylinder", json!({"radius": 20, "height": 10, "base": [0, 0, 0], "axis": "Z", "body_name": "Disc"}));
     let quarter = json!({"length": 20, "width": 20, "height": 6, "corner": [5, 5, 5], "operation": "cut", "targets": ["Disc"]});
@@ -8471,30 +8472,33 @@ fn notched_disc() -> (Session, Value) {
     let end = 375f64.sqrt();
     let kind = json!({"linear": {"a": [5.0, end, 10.0], "b": [end, 5.0, 10.0], "direction": "horizontal"}});
     let dimension = add(&mut s, view, kind)["dimension"].clone();
-    (s, dimension)
+    let placed = crate::drawing_view::view_on_sheet(&s, s.drawing("test").unwrap(), view, true, "test").unwrap();
+    let axis = placed.centre + placed.frame.to_paper(Vec3::new(0.0, 0.0, 10.0));
+    assert!(axis.dist(Vec2::new(200.0, 150.0)) < 0.01, "{axis:?}");
+    (s, dimension, axis)
 }
 
-/// The point of [`notched_disc`]'s arc at `degrees`, on the sheet.
-fn on_the_disc(degrees: f64) -> Vec2 {
+/// The point at `degrees` of [`notched_disc`]'s arc, which is about `axis` on the sheet.
+fn on_the_disc(axis: Vec2, degrees: f64) -> Vec2 {
     let turn = degrees.to_radians();
-    Vec2::new(200.0 + 20.0 * turn.det_cos(), 150.0 + 20.0 * turn.det_sin())
+    axis + Vec2::new(20.0 * turn.det_cos(), 20.0 * turn.det_sin())
 }
 
 /// #32542: an end dropped on the middle of an arc a seam cuts takes the middle of the whole arc, and the
 /// dimension reads to there. Dropped on the arc away from its middle and its ends, it takes the centre.
 #[test]
 fn an_end_dropped_on_the_middle_of_an_arc_a_seam_cuts_takes_it() {
-    let (mut s, dimension) = notched_disc();
+    let (mut s, dimension, axis) = notched_disc();
     for degrees in [224.0, 226.0] {
-        let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
-        assert!(target.at_mm.unwrap().dist(on_the_disc(225.0)) < 1e-6, "{degrees}: {target:?}");
+        let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(axis, degrees)).unwrap();
+        assert!(target.at_mm.unwrap().dist(on_the_disc(axis, 225.0)) < 1e-6, "{degrees}: {target:?}");
         let attached = run(&mut s, ATTACH, json!({"dimension": dimension, "slot": "b", "pick": target.pick}));
         assert!((attached["value"].as_f64().unwrap() - (5.0 + 200f64.sqrt())).abs() < 1e-6, "{degrees}: {attached}");
         assert_eq!(attached["record"]["kind"]["linear"]["b"]["end_of_first"], "midpoint", "{degrees}: {attached}");
     }
     for degrees in [210.0, 240.0] {
-        let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
-        assert!(target.at_mm.unwrap().dist(Vec2::new(200.0, 150.0)) < 1e-6, "{degrees}: {target:?}");
+        let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(axis, degrees)).unwrap();
+        assert!(target.at_mm.unwrap().dist(axis) < 1e-6, "{degrees}: {target:?}");
     }
 }
 
@@ -8502,18 +8506,17 @@ fn an_end_dropped_on_the_middle_of_an_arc_a_seam_cuts_takes_it() {
 /// centre, at whichever quarter of the disc the seam is; dropped by an end of the arc, it takes that end.
 #[test]
 fn an_end_dropped_where_a_seam_cuts_an_arc_takes_its_centre() {
-    let (mut s, dimension) = notched_disc();
-    let centre = Vec2::new(200.0, 150.0);
+    let (mut s, dimension, axis) = notched_disc();
     for quarter in [0.0, 90.0, 180.0, 270.0] {
         for degrees in [quarter - 1.0, quarter, quarter + 1.0] {
-            let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
-            assert!(target.at_mm.unwrap().dist(centre) < 1e-6, "{degrees}: {target:?}");
+            let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(axis, degrees)).unwrap();
+            assert!(target.at_mm.unwrap().dist(axis) < 1e-6, "{degrees}: {target:?}");
         }
     }
     let end = 375f64.sqrt();
     for (degrees, x, y) in [(76.5, 5.0, end), (13.5, end, 5.0)] {
-        let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
-        assert!(target.at_mm.unwrap().dist(centre + Vec2::new(x, y)) < 1e-6, "{degrees}: {target:?}");
+        let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(axis, degrees)).unwrap();
+        assert!(target.at_mm.unwrap().dist(axis + Vec2::new(x, y)) < 1e-6, "{degrees}: {target:?}");
     }
 }
 
