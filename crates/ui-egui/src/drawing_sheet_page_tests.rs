@@ -8950,10 +8950,11 @@ fn parts_list_panel_press_in_hardware_box_changes_the_list_at_once() {
 
     let hardware = |h: &Harness, id| matches!(table_of(h, id).kind, Kind::PartsList(list) if list.hardware);
     let mut h = assembly_sheet();
-    let id = list_with_tall_panel(&mut h);
+    let id = list_with_panel(&mut h);
     assert!(hardware(&h, id), "a new list has the hardware rows");
     retype(&mut h, "drawing:parts_list:row_height", "9");
     let steps = h.app.session.undo.len();
+    wheel_to(&mut h, "drawing:parts_list:press_in_hardware");
     h.step(&json!({"click": {"handle": "drawing:parts_list:press_in_hardware"}})).unwrap();
     h.frames(3);
     assert_eq!(h.app.session.undo.len(), steps + 1, "one step");
@@ -8961,6 +8962,7 @@ fn parts_list_panel_press_in_hardware_box_changes_the_list_at_once() {
     h.step(&json!({"widget": "Apply"})).unwrap();
     h.frames(3);
     assert_eq!(table_of(&h, id).table.row_height_mm, 9.0, "the typed row height waited for Apply");
+    wheel_to(&mut h, "drawing:parts_list:press_in_hardware");
     h.step(&json!({"click": {"handle": "drawing:parts_list:press_in_hardware"}})).unwrap();
     h.frames(2);
     h.step(&json!({"widget": "Cancel"})).unwrap();
@@ -8973,7 +8975,7 @@ fn parts_list_panel_press_in_hardware_box_changes_the_list_at_once() {
 #[test]
 fn parts_list_panel_renumber_closes_the_gaps_in_one_step() {
     let mut h = assembly_sheet();
-    let id = list_with_tall_panel(&mut h);
+    let id = list_with_panel(&mut h);
     h.app.session.model_focus = true;
     h.app.run("assembly.bom.item.set", json!({"levels": "flat", "row": "2", "item": 7})).unwrap();
     h.app.session.model_focus = false;
@@ -8984,6 +8986,7 @@ fn parts_list_panel_renumber_closes_the_gaps_in_one_step() {
     };
     assert_eq!(items(&mut h), [json!(1), json!(7)], "a gap to close");
     let steps = h.app.session.undo.len();
+    wheel_to(&mut h, "drawing:parts_list:renumber");
     h.step(&json!({"click": {"handle": "drawing:parts_list:renumber"}})).unwrap();
     h.frames(3);
     assert_eq!(items(&mut h), [json!(1), json!(2)], "numbered again with no gap");
@@ -9025,6 +9028,61 @@ fn parts_list_panel_refuses_hostile_values_without_a_step() {
 fn list_with_tall_panel(h: &mut Harness) -> u64 {
     h.call("ui.resize", json!({"width": 1400, "height": 1300}));
     list_with_panel(h)
+}
+
+/// Turns the wheel over the open card until `handle` stands clear of its title and its buttons.
+fn wheel_to(h: &mut Harness, handle: &str) {
+    let rect = |name: &str| crate::scenario::rect_of(name).unwrap_or_else(|| panic!("no {name}"));
+    for _ in 0..24 {
+        let (header, footer) = (rect("dialog:header"), rect("dialog:footer"));
+        let at = crate::scenario::handle_at(handle).unwrap_or_else(|| panic!("no {handle}"));
+        let delta = if at.y > footer.top() - 12.0 {
+            -80.0
+        } else if at.y < header.bottom() + 12.0 {
+            80.0
+        } else {
+            return;
+        };
+        h.call("ui.scroll", json!({"x": header.center().x, "y": (header.bottom() + footer.top()) * 0.5, "delta": delta}));
+        h.frames(6);
+    }
+    panic!("the wheel never brings {handle} into view");
+}
+
+/// In a small window the card scrolls its rows between its title and its buttons, which stay in view: the wheel
+/// reaches every row, and what is chosen there goes in with Apply.
+#[test]
+fn parts_list_panel_reaches_every_row_and_button_in_a_small_window() {
+    use solidcraft_engine::doc::drawing::table::{Kind, MassUnit};
+
+    for (width, height) in [(1280, 720), (960, 600)] {
+        let mut h = assembly_sheet();
+        let id = list_with_panel(&mut h);
+        h.call("ui.resize", json!({"width": width, "height": height}));
+        h.frames(6);
+        let rows =
+            ["row_height", "heading:top", "column:mass:shown", "edit_column", "mass_unit:lb", "mass_decimals", "press_in_hardware", "renumber"];
+        let in_view = |h: &Harness, row: &str| {
+            let (window, footer) = (h.ctx.content_rect(), crate::scenario::rect_of("dialog:footer").unwrap());
+            let header = crate::scenario::rect_of("dialog:header").unwrap();
+            assert!(window.contains_rect(header) && window.contains_rect(footer), "{width}x{height}, {row}: {header:?} {footer:?} in {window:?}");
+            for button in ["dialog:cancel", "dialog:apply", "dialog:ok"] {
+                let at = crate::scenario::handle_at(button).unwrap_or_else(|| panic!("no {button}"));
+                assert!(footer.contains(at), "{width}x{height}, {row}: {button} at {at:?} in {footer:?}");
+            }
+        };
+        in_view(&h, "opened");
+        for row in rows {
+            wheel_to(&mut h, &format!("drawing:parts_list:{row}"));
+            in_view(&h, row);
+        }
+        wheel_to(&mut h, "drawing:parts_list:mass_unit:lb");
+        h.step(&json!({"click": {"handle": "drawing:parts_list:mass_unit:lb"}})).unwrap();
+        h.frames(2);
+        h.step(&json!({"click": {"handle": "dialog:apply"}})).unwrap();
+        h.frames(3);
+        assert!(matches!(table_of(&h, id).kind, Kind::PartsList(list) if list.mass.unit == MassUnit::Lb), "{width}x{height}: chosen and applied");
+    }
 }
 
 /// Picks `option` in the card's dropdown published as `handle`, whose row is labelled `row`.
