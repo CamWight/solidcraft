@@ -17,6 +17,9 @@ pub struct Drawing {
     /// The view being drawn (none: a picture's setup), and when it was asked for.
     view: Option<u64>,
     asked: web_time::Instant,
+    /// A test holds its answer back ([`begin_held`]): waiting for it would never end.
+    #[cfg(test)]
+    held: bool,
 }
 
 /// One line in the log for each view drawn: how long its lines took to work out, how long they
@@ -33,8 +36,12 @@ fn log_view(view: u64, worked: std::time::Duration, total: std::time::Duration) 
     );
 }
 
-/// Whether no drawing view is being drawn on a worker thread.
+/// Whether no drawing view is being drawn on a worker thread. One a test holds back is not waited for.
 pub fn idle(app: &SolveApp) -> bool {
+    #[cfg(test)]
+    if app.drawing_job.as_ref().is_some_and(|drawing| drawing.held) {
+        return true;
+    }
     app.drawing_job.is_none()
 }
 
@@ -80,7 +87,13 @@ pub fn tick(app: &mut SolveApp) -> bool {
             let _ = tx.send((done, began.elapsed()));
         });
         if worker.is_ok() {
-            app.drawing_job = Some(Drawing { done: rx, view, asked });
+            app.drawing_job = Some(Drawing {
+                done: rx,
+                view,
+                asked,
+                #[cfg(test)]
+                held: false,
+            });
             return true;
         }
         // No thread to draw on: draw here, as before.
@@ -95,7 +108,7 @@ pub fn tick(app: &mut SolveApp) -> bool {
 pub(crate) fn begin_held(app: &mut SolveApp) -> impl FnOnce() + use<> {
     let job = drawing_scene::begin(&mut app.session).unwrap();
     let (tx, done) = std::sync::mpsc::channel();
-    app.drawing_job = Some(Drawing { done, view: job.view(), asked: web_time::Instant::now() });
+    app.drawing_job = Some(Drawing { done, view: job.view(), asked: web_time::Instant::now(), held: true });
     move || tx.send((job.run(), std::time::Duration::ZERO)).unwrap()
 }
 

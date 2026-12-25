@@ -4988,7 +4988,11 @@ fn center_line_card_says_what_to_pick_and_wraps_it_in_german() {
     h.app.preferences.language = "de".into();
     h.app.preferences.ui_scale = 1.5;
     h.frames(6);
-    let hint = result(&h.app).unwrap();
+    // The card reads it while a frame draws in the app's language; here no frame is running.
+    let hint = {
+        let _german = solidcraft_ui_text::scope("de");
+        result(&h.app).unwrap()
+    };
     assert!(hint.starts_with("Wählen Sie Bohrungen zum Verbinden"), "{hint}");
     let tokens = solidcraft_theme::Tokens::get();
     let one_line = |text: &str, size: f32| {
@@ -7664,7 +7668,9 @@ fn repair_annotations_puts_back_what_it_can_in_one_undo_step() {
     let dimension = h.app.session.drawing("drawing.inspect").unwrap().dimensions[0].id;
     let status = |h: &mut Harness, kind: &str, object: u64| {
         let object = solidcraft_engine::doc::ids::encode(object);
-        h.app.run(&format!("drawing.{kind}.inspect"), json!({kind: object})).unwrap()["status"].clone()
+        let reply = h.app.run(&format!("drawing.{kind}.inspect"), json!({kind: object})).unwrap();
+        // A note's own status is its anchor's, the view: its leader has one of its own.
+        if kind == "note" { reply["branches"][0]["status"].clone() } else { reply["status"].clone() }
     };
     assert_eq!((status(&mut h, "dimension", dimension), status(&mut h, "note", note)), (json!("lost"), json!("lost")));
 
@@ -7836,9 +7842,10 @@ fn an_end_grip_let_go_elsewhere_changes_nothing() {
             "escape" | "in line" => egui::Pos2::from(on_screen(118.0, 175.0)),
             "empty paper" => egui::Pos2::from(on_screen(140.0, 120.0)),
             _ => {
-                // The right view is lined up with the front one: its top edge is at y 185 too.
+                // The right view is lined up with the front one: its top edge is at y 185 too. The views are
+                // kept in the order of their random ids.
                 let d = h.app.session.drawing("drawing.inspect").unwrap();
-                let centre = d.view_centre(d.views[1].id).unwrap();
+                let centre = d.views.iter().filter_map(|view| d.view_centre(view.id)).find(|centre| centre.x > 165.0).unwrap();
                 egui::Pos2::from(on_screen(centre.x + 5.0, 185.0))
             }
         };
@@ -15479,6 +15486,8 @@ fn dimension_tool_on_a_section_being_cut(line: Value) -> (Harness, impl FnOnce()
     assert!(drawing_scene::recutting(&h.app.session, sheet));
     assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
     h.frames(4);
+    let open = crate::drawing_workspace::placing_dimension(&h.app);
+    assert!(open && drawing_scene::recutting(&h.app.session, sheet), "the tool is open while the section is cut: {open} {:?}", status(&h));
     (h, cut)
 }
 

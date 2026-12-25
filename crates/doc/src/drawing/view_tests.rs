@@ -2465,8 +2465,8 @@ fn a_cutting_lines_moved_letters_stay_with_their_arrows() {
         ([[-30.0, 5.0], [30.0, 5.0]], 0.0, [[4.0, 2.5], [0.0, -1.0]]),
         ([[7.0, -30.0], [7.0, 30.0]], 0.0, [[-4.0, -2.5], [0.0, 1.0]]),
         ([[7.0, -30.0], [7.0, 30.0]], 90.0, [[4.0, 2.5], [0.0, -1.0]]),
-        // Mirrored in the way (0.6, 0.8).
-        (slanted, 0.0, [[-3.52, 3.14], [0.96, 0.28]]),
+        // Mirrored in the way (0.6, 0.8): twice how far each runs along it, less itself.
+        (slanted, 0.0, [[0.48 - 4.0, 0.64 + 2.5], [0.96, 1.28 - 1.0]]),
     ] {
         let line = CuttingLine::new(SectionKind::Full, points.map(Vec2::from).to_vec(), ArrowSide::Right).unwrap();
         let (mut d, mut id_source, front) = front();

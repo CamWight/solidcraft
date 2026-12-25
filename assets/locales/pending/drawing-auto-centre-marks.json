@@ -143,7 +143,7 @@
     "ui.drawing_panel.auto_holes": "छेद",
     "ui.drawing_panel.auto_limits_unread": "त्रिज्याएँ 0 से 1000000 mm तक होती हैं, सबसे बड़ी त्रिज्या 0 से अधिक होती है और सबसे छोटी से कम नहीं; चाप कोण 0 से 360 तक होता है।",
     "ui.drawing_panel.auto_marks": "स्वचालित केंद्र चिह्न",
-    "ui.drawing_panel.auto_max_radius": "सबसे बड़ी त्रिज्या (खाली: कोई नहीं)",
+    "ui.drawing_panel.auto_max_radius": "सबसे बड़ी त्रिज्या",
     "ui.drawing_panel.auto_min_arc": "न्यूनतम चाप कोण",
     "ui.drawing_panel.auto_min_radius": "सबसे छोटी त्रिज्या",
     "ui.drawing_panel.auto_patterns": "छेद पैटर्न (पंक्तियाँ और ग्रिड)",

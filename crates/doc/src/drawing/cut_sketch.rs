@@ -93,11 +93,11 @@ impl Run {
             lines.push((line, if back { [b, a] } else { [a, b] }));
         }
         let mut run = Run { lines, points: Vec::new() };
-        run.read(&at)?;
+        run.read(at)?;
         if run.runs_back(was) {
             run.lines.reverse();
             run.lines.iter_mut().for_each(|(_, ends)| ends.reverse());
-            run.read(&at)?;
+            run.read(at)?;
         }
         Ok(run)
     }

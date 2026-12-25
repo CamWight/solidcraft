@@ -1344,9 +1344,10 @@ fn handle_input(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::
         } else {
             None
         };
-        // Ctrl+left drag from empty space orbits in every preset (Cmd on macOS). A Ctrl+click
-        // still selects, and Ctrl on geometry still drags it without snapping.
-        let ctrl_orbit = (mods.ctrl || mods.command) && !mods.shift && !mods.alt && empty_space(app);
+        // Ctrl+left drag from empty space orbits in every preset (Cmd on macOS), where the view can
+        // turn: on a flat page it is the page's own drag. A Ctrl+click still selects, and Ctrl on
+        // geometry still drags it without snapping.
+        let ctrl_orbit = caps.orbit && (mods.ctrl || mods.command) && !mods.shift && !mods.alt && empty_space(app);
         // A left press during a middle drag is the preset's chord (NX: zoom), not a pick (#22063).
         let chord = middle.then(|| crate::prefs::nav_chord(app, crate::prefs::NavButton::Left)).flatten();
         app.viewport.primary_nav = chord.or(preset).or(ctrl_orbit.then_some(NavMode::Orbit));

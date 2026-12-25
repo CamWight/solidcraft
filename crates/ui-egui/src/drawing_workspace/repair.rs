@@ -148,8 +148,9 @@ pub(super) fn show(app: &mut SolveApp, ctx: &egui::Context) {
             Err(error) => app.set_status(error, true),
         }
     }
-    if let Some(lost) = clicked {
-        super::select_sheet(app, lost.sheet);
+    if let Some(lost) = clicked
+        && super::show_sheet(app, drawing.id, lost.sheet)
+    {
         crate::viewport::select(app, Some(Sel::Drawing { drawing: drawing.id, object: lost.object }), false, false);
     }
     app.drawing_workspace.repair = Some(form);
