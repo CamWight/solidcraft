@@ -1,0 +1,289 @@
+Joined test branch 52fd36b2a2: engine, 4959 passed, 42 failed. First lines of each failure, cut at 1500 characters.
+
+failures:
+
+---- cmd::delete::tests::a_selected_sheet_sketch_is_deleted_with_its_fill_in_one_undo_step stdout ----
+
+thread 'cmd::delete::tests::a_selected_sheet_sketch_is_deleted_with_its_fill_in_one_undo_step' (18608) panicked at crates\engine\src\cmd\delete.rs:1741:97:
+called `Result::unwrap_err()` on an `Ok` value: Object {"balloons": Array [], "bodies": Array [], "centre_circles": Array [], "centre_lines": Array [], "centre_marks": Array [], "deleted": Array [], "deleted_joints": Array [], "dimensions": Array [], "fills": Array [String("fq84vzf4n6e9b")], "finished_sketch": String("Sheet sketch 1"), "notes": Array [], "placed_symbols": Array [], "sketches": Array [String("fw1w8n49t3h9k")], "skipped": Array [], "tables": Array [], "tags": Array [], "views": Array [], "would_fail": Array []}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- cmd::drawing::tests::a_closed_shape_of_any_curves_takes_a_hatch stdout ----
+
+thread 'cmd::drawing::tests::a_closed_shape_of_any_curves_takes_a_hatch' (34008) panicked at crates\engine\src\cmd\drawing_tests.rs:12:42:
+drawing.sketch.fill: invalid parameters for `drawing.sketch.fill`: invalid parameters for `drawing.scene`: drawing aedynqazexbkd sheet 3nzncpaxrqjbe sketch 62vxf5njs9yyg fill ebmv7qj284njk: hatch pattern: geometry work budget exhausted
+
+---- cmd::drawing_annotations::tests::what_has_no_known_place_still_has_an_end_to_drag stdout ----
+
+thread 'cmd::drawing_annotations::tests::what_has_no_known_place_still_has_an_end_to_drag' (10384) panicked at crates\engine\src\cmd\drawing_annotations_tests.rs:175:5:
+assertion `left == right` failed
+  left: [(8038860125427613648, 0), (8774184046711961503, 0), (11031983771611555949, 0)]
+ right: [(8038860125427613648, 0), (8774184046711961503, 0), (9073454657342354093, 1), (11031983771611555949, 0)]
+
+---- cmd::drawing_annotations::tests::what_is_still_lost_holds_nothing_else_up stdout ----
+
+thread 'cmd::drawing_annotations::tests::what_is_still_lost_holds_nothing_else_up' (26628) panicked at crates\engine\src\cmd\drawing_annotations_tests.rs:110:5:
+assertion `left == right` failed: only the note's second leader
+  left: []
+ right: [(17354553458840872165, 2)]
+
+---- cmd::drawing_balloon::tests::a_repaired_balloon_points_at_its_new_edge stdout ----
+
+thread 'cmd::drawing_balloon::tests::a_repaired_balloon_points_at_its_new_edge' (34944) panicked at crates\engine\src\cmd\drawing_balloon_tests.rs:348:104:
+nothing at Vec2 { x: 120.0, y: 140.0 }
+
+---- cmd::drawing_balloon::tests::a_lost_balloon_is_drawn_the_same_in_the_file_opened_again stdout ----
+
+thread 'cmd::drawing_balloon::tests::a_lost_balloon_is_drawn_the_same_in_the_file_opened_again' (29144) panicked at crates\engine\src\drawing_scene_tests.rs:6295:9:
+17683206354843241030: {"items":[{"closed":true,"kind":"stroke","path":[{"center":[260.0,190.0],"radius":5.0,"start":0.0,"sweep":6.283185307179586,"type":"arc"}],"width_mm":0.25},{"closed":false,"kind":"stroke","path":[{"a":[139.907209,146.547566],"b":[255.29830192753542,188.29881358006165],"type":"line"}],"pattern":{"lengths_mm":[4.5,1.5],"phase_mm":0.0},"width_mm":0.25},{"closed":false,"kind":"stroke","path":[{"a":[138.407209,145.047566],"b":[141.407209,148.047566],"type":"line"}],"width_mm":0.5},{"closed":false,"kind":"stroke","path":[{"a":[138.407209,148.047566],"b":[141.407209,145.047566],"type":"line"}],"width_mm":0.5},{"angle":0.0,"clusters":[{"glyphs":{"end":1,"start":0},"text":{"end":1,"start":0}},{"glyphs":{"end":2,"start":1},"text":{"end":2,"start":1}},{"glyphs":{"end":3,"start":2},"text":{"end":3,"start":2}},{"glyphs":{"end":4,"start":3},"text":{"end":4,"start":3}}],"font":[175,2,219,200,131,155,124,173,174,21,229,40,170,61,159,248,92,84,91,113,91,85,29,33,139,243,138,147,126,231,226,176],"glyphs":[{"advance":2.8293115684882895,"id":47,"rise":0.0,"x":0.0},{"advance":3.9570617459190918,"id":50,"rise":0.0,"x":2.8293115684882895},{"advance":3.3931866572036906,"id":54,"rise":0.0,"x":6.786373314407381},{"advance":3.1075230660042585,"id":55,"rise":0.0,"x":10.179559971611072}],"kind":"text","origin":[253.35645848119233,179.1501064584812],"rtl":false,"scale":0.00248403122782115,"slant":0.0,"text":"LOST"}],"kind":"lost","object":17683206354843241030} {"items":[{"closed":tru
+
+---- cmd::drawing_centre_mark::tests::a_centre_annotation_is_no_end_to_take_hold_of stdout ----
+
+thread 'cmd::drawing_centre_mark::tests::a_centre_annotation_is_no_end_to_take_hold_of' (3532) panicked at crates\engine\src\cmd\drawing_centre_mark_tests.rs:10:52:
+drawing.dimension.add: invalid parameters for `drawing.dimension.add`: a target lies before its origin along the line
+
+---- cmd::drawing_dimension::tests::a_baseline_number_is_taken_out_onto_a_line_of_its_own_and_joined_again stdout ----
+
+thread 'cmd::drawing_dimension::tests::a_baseline_number_is_taken_out_onto_a_line_of_its_own_and_joined_again' (24696) panicked at crates\engine\src\cmd\drawing_dimension_tests.rs:10372:17:
+10.00 at -10: [("10.00", Vec2 { x: 182.7653300212917, y: 127.75 }), ("30.00", Vec2 { x: 175.0, y: 120.75 }), ("60.00", Vec2 { x: 190.0, y: 113.75 })] for [("10.00", Vec2 { x: 165.0, y: 127.75 }), ("30.00", Vec2 { x: 175.0, y: 120.75 }), ("60.00", Vec2 { x: 190.0, y: 113.75 })]
+
+---- cmd::drawing_dimension::tests::a_dragged_dimensions_scene_is_its_scene_after_the_move stdout ----
+
+thread 'cmd::drawing_dimension::tests::a_dragged_dimensions_scene_is_its_scene_after_the_move' (33676) panicked at crates\engine\src\cmd\drawing_dimension_tests.rs:20:54:
+drawing.dimension.add: invalid parameters for `drawing.dimension.add`: a chain has 3 to 64 points
+
+---- cmd::drawing_dimension::tests::a_lost_dimension_is_put_back_by_dropping_its_end_on_its_view stdout ----
+
+thread 'cmd::drawing_dimension::tests::a_lost_dimension_is_put_back_by_dropping_its_end_on_its_view' (21104) panicked at crates\engine\src\cmd\drawing_dimension_tests.rs:20:54:
+drawing.dimension.add: invalid parameters for `drawing.dimension.add`: a chain has 3 to 64 points
+
+---- cmd::drawing_dimension::tests::a_lost_hole_is_put_back_onto_another_hole stdout ----
+
+thread 'cmd::drawing_dimension::tests::a_lost_hole_is_put_back_onto_another_hole' (33428) panicked at crates\engine\src\cmd\drawing_dimension_tests.rs:6383:9:
+assertion `left == right` failed: 2: {"dimension":"8tjg79wnk55w6","exact":true,"first_end":"filled_arrow","foreshortened":false,"layout":{"arrows":[{"end":"first","points":[1.0,0.0],"tip":[160.0,125.0]},{"end":"second","points":[-1.0,-0.0],"tip":[170.0,125.0]},{"end":"first","points":[-1.0,-0.0],"tip":[170.0,125.0]},{"end":"second","points":[1.0,0.0],"tip":[220.0,125.0]},{"end":"first","points":[1.0,0.0],"tip":[220.0,125.0]},{"end":"second","points":[-1.0,-0.0],"tip":[240.0,125.0]}],"dimension_lines":[[[154.6,125.0],[175.4,125.0]],[[170.0,125.0],[220.0,125.0]],[[214.6,125.0],[245.4,125.0]]],"ends":[{"at":[160.0,135.0],"slot":0},{"at":[170.0,150.0],"slot":1},{"at":[220.0,150.0],"slot":2},{"at":[240.0,135.0],"slot":3}],"extension_lines":[[[160.0,134.0],[160.0,123.0]],[[170.0,149.0],[170.0,123.0]],[[220.0,149.0],[220.0,123.0]],[[240.0,134.0],[240.0,123.0]]],"text_boxes":[[[158.6346699787083,126.0],[171.3653300212917,126.0],[171.3653300212917,129.5],[158.6346699787083,129.5]],[[188.6346699787083,126.0],[201.3653300212917,126.0],[201.3653300212917,129.5],[188.6346699787083,129.5]],[[223.6346699787083,126.0],[236.3653300212917,126.0],[236.3653300212917,129.5],[223.6346699787083,129.5]]],"text_members":[0,1,2]},"members":[{"text":"10.00","value":10.0},{"text":"50.00","value":50.0},{"text":"20.00","value":20.0}],"record":{"decimals":2,"id":"8tjg79wnk55w6","kind":{"chain":{"direction":"horizontal","points":[{"body":"Box","edges":["F1:-x|F1:-z","F1:-x|F1:-y","F1:-y|F1:-z"],"origin_feat
+  left: (Some("ok"), None)
+ right: (Some("ok"), Some("10.00\n50.00\n20.00"))
+
+---- cmd::drawing_dimension::tests::a_set_keeps_its_other_numbers_when_a_hole_is_deleted stdout ----
+
+thread 'cmd::drawing_dimension::tests::a_set_keeps_its_other_numbers_when_a_hole_is_deleted' (32524) panicked at crates\engine\src\cmd\drawing_dimension_tests.rs:4892:13:
+hole 0 of set 0: [] for [("14.00", Vec2 { x: 182.6346699787083, y: 133.5 }), ("16.00", Vec2 { x: 197.6346699787083, y: 133.5 }), ("18.00", Vec2 { x: 214.6346699787083, y: 133.5 })]
+
+---- cmd::drawing_dimension::tests::an_end_dropped_on_the_middle_of_an_arc_a_seam_cuts_takes_it stdout ----
+
+thread 'cmd::drawing_dimension::tests::an_end_dropped_on_the_middle_of_an_arc_a_seam_cuts_takes_it' (25536) panicked at crates\engine\src\cmd\drawing_dimension_tests.rs:9519:9:
+224: AttachTarget { pick: Object {"corner": Object {"midpoint": Object {"body": String("Disc"), "index": Number(3)}, "path": Array []}}, at_mm: Some(Vec2 { x: 185.8546945862843, y: 135.8552374301143 }) }
+
+---- cmd::drawing_dimension::tests::an_end_dropped_where_a_seam_cuts_an_arc_takes_its_centre stdout ----
+
+thread 'cmd::drawing_dimension::tests::an_end_dropped_where_a_seam_cuts_an_arc_takes_its_centre' (29712) panicked at crates\engine\src\cmd\drawing_dimension_tests.rs:9539:13:
+-1: AttachTarget { pick: Object {"corner": Object {"centre": Object {"body": String("Disc"), "index": Number(3)}, "path": Array []}}, at_mm: Some(Vec2 { x: 199.99683021001525, y: 149.99737305384525 }) }
+
+---- cmd::drawing_dimension::tests::every_dimensions_last_place_is_saved_and_a_lost_one_is_drawn_there stdout ----
+
+thread 'cmd::drawing_dimension::tests::every_dimensions_last_place_is_saved_and_a_lost_one_is_drawn_there' (22412) panicked at crates\engine\src\cmd\drawing_dimension_tests.rs:4828:9:
+opened again, drawn the same: Some(Object {"items": Array [Object {"closed": Bool(false), "kind": String("stroke"), "path": Array [Object {"a": Array [Number(133.44529457169344), Number(168.0422227939843)], "b": Array [Number(138.43918699100016), Number(174.33082806274092)], "type": String("line")}], "pattern": Object {"lengths_mm": Array [Number(4.5), Number(1.5)], "phase_mm": Number(0.0)}, "width_mm": Number(0.25)}, Object {"angle": Number(0.0), "clusters": Array [Object {"glyphs": Object {"end": Number(1), "start": Number(0)}, "text": Object {"end": Number(2), "start": Number(0)}}, Object {"glyphs": Object {"end": Number(2), "start": Number(1)}, "text": Object {"end": Number(3), "start": Number(2)}}, Object {"glyphs": Object {"end": Number(3), "start": Number(2)}, "text": Object {"end": Number(4), "start": Number(3)}}, Object {"glyphs": Object {"end": Number(4), "start": Number(3)}, "text": Object {"end": Number(5), "start": Number(4)}}, Object {"glyphs": Object {"end": Number(5), "start": Number(4)}, "text": Object {"end": Number(6), "start": Number(5)}}, Object {"glyphs": Object {"end": Number(6), "start": Number(5)}, "text": Object {"end": Number(7), "start": Number(6)}}], "font": Array [Number(175), Number(2), Number(219), Number(200), Number(131), Number(155), Number(124), Number(173), Number(174), Number(21), Number(229), Number(40), Number(170), Number(61), Number(159), Number(248), Number(92), Number(84), Number(91), Number(113), Number(91), Number(85), Number(29),
+
+---- cmd::drawing_dimension::tests::repair_refuses_missing_occurrence_without_changing_the_sheet stdout ----
+
+thread 'cmd::drawing_dimension::tests::repair_refuses_missing_occurrence_without_changing_the_sheet' (37216) panicked at crates\engine\src\cmd\drawing_dimension_tests.rs:7828:17:
+assertion `left == right` failed
+  left: String("lost")
+ right: "balloon"
+
+---- cmd::drawing_dimension::tests::the_drawings_line_spacing_stands_a_baseline_sets_lines_apart stdout ----
+
+thread 'cmd::drawing_dimension::tests::the_drawings_line_spacing_stands_a_baseline_sets_lines_apart' (29784) panicked at crates\engine\src\cmd\drawing_dimension_tests.rs:20:54:
+drawing.dimension.add: invalid parameters for `drawing.dimension.add`: no corner at [40, 0, 30]
+
+---- cmd::drawing_dimension::tests::two_edges_give_the_crossing_of_their_lines stdout ----
+
+thread 'cmd::drawing_dimension::tests::two_edges_give_the_crossing_of_their_lines' (29684) panicked at crates\engine\src\cmd\drawing_dimension_tests.rs:1764:67:
+called `Result::unwrap_err()` on an `Ok` value: (Object {"intersection": Object {"a": Object {"edge": Object {"body": String("Box"), "index": Number(1), "path": Array []}}, "b": Object {"edge": Object {"body": String("Box"), "index": Number(2), "path": Array []}}}}, Vec2 { x: 234.0, y: 165.0 })
+
+---- cmd::drawing_export::tests::the_milestone_plate_follows_its_model_and_undo_brings_its_sheet_back stdout ----
+
+thread 'cmd::drawing_export::tests::the_milestone_plate_follows_its_model_and_undo_brings_its_sheet_back' (12332) panicked at crates\engine\src\cmd\drawing_export_tests.rs:2037:9:
+assertion `left == right` failed: case 87: opened again
+  left: String("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"420mm\" height=\"297mm\" viewBox=\"0 0 420 297\" fill=\"none\" stroke=\"#000\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n<g data-object=\"15652237427932776427\" data-kind=\"drawing_border\">\n<path stroke-width=\"0.7\" d=\"M10 287L410 287L410 10L10 10Z\"/>\n<path fill=\"#000\" stroke=\"none\" d=\"M33.972853 9.1625L33.972853 8.782443L34.86462 8.782443L34.86462 6.089753L34.074698 6.653628L34.074698 6.231343L34.901881 5.6625L35.31423 5.6625L35.31423 8.782443L36.166253 8.782443L36.166253 9.1625Z\"/>\n<path fill=\"#000\" stroke=\"none\" d=\"M33.972853 291.3375L33.972853 290.957443L34.86462 290.957443L34.86462 288.264753L34.074698 288.828628L34.074698 288.406343L34.901881 287.8375L35.31423 287.8375L35.31423 290.957443L36.166253 290.957443L36.166253 291.3375Z\"/>\n<path fill=\"#000\" stroke=\"none\" d=\"M83.841199 9.1625L83.841199 8.847028Q83.967885 8.556396 84.150461 8.334076Q84.333038 8.111755 84.534244 7.931663Q84.735451 7.75157 84.932931 7.59756Q85.130412 7.44355 85.28939 7.28954Q85.448368 7.135531 85.546487 6.966616Q85.644606 6.797702 85.644606 6.584076Q85.644606 6.295928 85.475692 6.13695Q85.306778 5.977972 85.00621 5.977972Q84.720546 5.977972 84.535486 6.133224Q84.350426 6.288476 84.318133 6.569171L83.861072 6.526943Q83.910752 6.107142 84.21753 5.858738Q84.524308 5.610335 85.00621 5.610335Q85.535309 5.610335 85.81973 5.85998Q86.104152 6.109626 86.104152 6.5
+ right: String("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"420mm\" height=\"297mm\" viewBox=\"0 0 420 297\" fill=\"none\" stroke=\"#000\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n<g data-object=\"15652237427932776427\" data-kind=\"drawing_border\">\n<path stroke-width=\"0.7\" d=\"M10 287L410 287L410 10L10 10Z\"/>\n<path fill=\"#000\" stroke=\"none\" d=\"M33.972853 9.1625L33.972853 8.782443L34.86462 8.782443L34.86462 6.089753L34.074698 6.653628L34.074698 6.231343L34.901881 5.6625L35.31423 5.6625L35.31423 8.782443L36.166253 8.782443L36.166253 9.1625Z\"/>\n<path fill=\"#000\" stroke=\"none\" d=\"M33.972853 291.3375L33.972853 290.957443L34.86462 290.957443L34.86462 288.264753L34.074698 288.828628L34.074698 288.406343L34.901881 287.8375L35.31423 287.8375L35.31423 290.957443L36.166253 290.957443L36.166253 291.3375Z\"/>\n<path fill=\"#000\" stroke=\"none\" d=\"M83.841199 9.1625L83.841199 8.847028Q83.967885 8.556396 84.150461 8.334076Q84.333038 8.111755 84.534244 7.931663Q84.735451 7.75157 84.932931 7.59756Q85.130412 7.44355 85.28939 7.28954Q85.448368 7.135531 85.546487 6.966616Q85.644606 6.797702 85.644606 6.584076Q85.644606 6.295928 85.475692 6.13695Q85.306778 5.977972 85.00621 5.977972Q84.720546 5.977972 84.535486 6.133224Q84.350426 6.288476 84.318133 6.569171L83.861072 6.526943Q83.910752 6.107142 84.21753 5.858738Q84.524308 5.610335 85.00621 5.610335Q85.535309 5.610335 85.81973 5.85998Q86.104152 6.109626 86.104152 6.5
+
+---- cmd::drawing_gdt::tests::a_lost_frame_and_datum_are_put_back_onto_what_they_are_dropped_on stdout ----
+
+thread 'cmd::drawing_gdt::tests::a_lost_frame_and_datum_are_put_back_onto_what_they_are_dropped_on' (22952) panicked at crates\engine\src\cmd\drawing_gdt_tests.rs:461:78:
+called `Option::unwrap()` on a `None` value
+
+---- cmd::drawing_gdt::tests::sketch_project_names_an_annotation_plane_and_a_spacing_is_measured_between_centres stdout ----
+
+thread 'cmd::drawing_gdt::tests::sketch_project_names_an_annotation_plane_and_a_spacing_is_measured_between_centres' (35348) panicked at crates\engine\src\cmd\drawing_gdt_tests.rs:9:52:
+sketch.project: `sketch.project` is not available right now: no sketch is being edited (Create Sketch or Edit Sketch first)
+
+---- cmd::drawing_hardware_callout::tests::a_callouts_own_leader_isnt_pointed_elsewhere stdout ----
+
+thread 'cmd::drawing_hardware_callout::tests::a_callouts_own_leader_isnt_pointed_elsewhere' (32252) panicked at crates\engine\src\cmd\drawing_hardware_callout_tests.rs:59:5:
+invalid parameters for `drawing.note.attach`: this note has no leader 0: 0 is its anchor's, when that points at something, and it has no branches
+
+---- cmd::drawing_note::tests::a_dropped_leader_goes_onto_a_corner_or_the_edge stdout ----
+
+thread 'cmd::drawing_note::tests::a_dropped_leader_goes_onto_a_corner_or_the_edge' (28728) panicked at crates\engine\src\cmd\drawing_note_tests.rs:454:100:
+nothing at 130
+
+---- cmd::drawing_note::tests::a_note_not_drawn_has_no_layout_and_says_why stdout ----
+
+thread 'cmd::drawing_note::tests::a_note_not_drawn_has_no_layout_and_says_why' (34664) panicked at crates\engine\src\cmd\drawing_note_tests.rs:961:5:
+assertion `left == right` failed
+  left: [Vec2 { x: 252.22498225691982, y: 188.25 }, Vec2 { x: 253.35645848119233, y: 182.4001064584812 }]
+ right: [Vec2 { x: 252.22498225691982, y: 188.25 }]
+
+---- cmd::drawing_note::tests::a_notes_lost_leader_is_put_back_alone stdout ----
+
+thread 'cmd::drawing_note::tests::a_notes_lost_leader_is_put_back_alone' (29844) panicked at crates\engine\src\cmd\drawing_note_tests.rs:369:40:
+[]
+
+---- cmd::drawing_revision::tests::a_revision_tag_draws_on_its_sheet stdout ----
+
+thread 'cmd::drawing_revision::tests::a_revision_tag_draws_on_its_sheet' (29948) panicked at crates\engine\src\cmd\drawing_revision_tests.rs:416:5:
+assertion `left == right` failed: {"dimensions":[],"fills":[],"objects":[{"bounds_mm":{"max":[420.0,297.0],"min":[0.0,0.0]},"kind":"drawing_border","object":"03x0ynebz4cqa"},{"bounds_mm":{"max":[106.52679205110007,55.773502691896255],"min":[93.77377572746629,41.21367448797664]},"kind":"revision_tag","object":"2paphzp2e3ayc"}],"scene":{"fonts":[{"embed":"subset","face":0,"family":"Liberation Sans","glyphs":{"114":{"advance":819,"outline":[{"segs":[{"a":[696.0,1145.0],"apex":[696.0,1026.0],"b":[611.5,943.0],"type":"conic","w":1.0},{"a":[611.5,943.0],"apex":[527.0,860.0],"b":[409.0,860.0],"type":"conic","w":1.0},{"a":[409.0,860.0],"apex":[291.0,860.0],"b":[206.5,944.0],"type":"conic","w":1.0},{"a":[206.5,944.0],"apex":[122.0,1028.0],"b":[122.0,1145.0],"type":"conic","w":1.0},{"a":[122.0,1145.0],"apex":[122.0,1262.0],"b":[205.5,1346.0],"type":"conic","w":1.0},{"a":[205.5,1346.0],"apex":[289.0,1430.0],"b":[409.0,1430.0],"type":"conic","w":1.0},{"a":[409.0,1430.0],"apex":[529.0,1430.0],"b":[612.5,1347.0],"type":"conic","w":1.0},{"a":[612.5,1347.0],"apex":[696.0,1264.0],"b":[696.0,1145.0],"type":"conic","w":1.0}]},{"segs":[{"a":[587.0,1145.0],"apex":[587.0,1221.0],"b":[535.5,1273.0],"type":"conic","w":1.0},{"a":[535.5,1273.0],"apex":[484.0,1325.0],"b":[409.0,1325.0],"type":"conic","w":1.0},{"a":[409.0,1325.0],"apex":[334.0,1325.0],"b":[282.5,1272.0],"type":"conic","w":1.0},{"a":[282.5,1272.0],"apex":[231.0,1219.0],"b":[231.0,1145.0],"type":"conic","w":1.0},{"a":[231.0,1145.0],"apex"
+  left: (0, Array [Object {"drawn": Bool(true), "tag": String("2paphzp2e3ayc")}])
+ right: (1, Array [Object {"drawn": Bool(true), "tag": String("2paphzp2e3ayc")}])
+
+---- cmd::drawing_symbol::tests::a_lost_symbol_is_put_back_onto_what_it_is_dropped_on stdout ----
+
+thread 'cmd::drawing_symbol::tests::a_lost_symbol_is_put_back_onto_what_it_is_dropped_on' (38196) panicked at crates\engine\src\cmd\drawing_symbol_tests.rs:425:100:
+nothing at 180
+
+---- cmd::drawing_symbol::tests::a_symbol_goes_only_where_placing_it_would_put_it stdout ----
+
+thread 'cmd::drawing_symbol::tests::a_symbol_goes_only_where_placing_it_would_put_it' (7020) panicked at crates\engine\src\cmd\drawing_symbol_tests.rs:12:54:
+drawing.view.edit: invalid parameters for `drawing.view.edit`: the source and hide leave no bodies to draw
+
+---- cmd::drawing_view::tests::a_cutting_lines_letters_turn_with_its_parent_and_flip_with_its_arrows stdout ----
+
+thread 'cmd::drawing_view::tests::a_cutting_lines_letters_turn_with_its_parent_and_flip_with_its_arrows' (18152) panicked at crates\engine\src\cmd\drawing_view_tests.rs:25:23:
+called `Result::unwrap()` on an `Err` value: BadParams { cmd: "drawing.view.edit", msg: "view 3p75e0zvq8zw1: not supported yet: a section, auxiliary, looking or detail view of a turned view" }
+
+---- cmd::sketch_store::tests::one_design_copy::store_commands_undo_to_the_design_before stdout ----
+
+thread 'cmd::sketch_store::tests::one_design_copy::store_commands_undo_to_the_design_before' (31304) panicked at crates\engine\src\cmd\sketch_store.rs:388:55:
+sketch.project: `sketch.project` is not available right now: no sketch is being edited (Create Sketch or Edit Sketch first)
+
+---- crash::tests::a_command_panic_is_reported_once_with_the_design_and_the_command stdout ----
+
+thread 'crash::tests::a_command_panic_is_reported_once_with_the_design_and_the_command' (27580) panicked at crates\engine\src\crash_tests.rs:478:5:
+[String("RINvMs4_NtCsdmMeQVjY5nw_10rayon_core8registryNtB6_8Registry15in_worker_crossNCINvMNtB8_11thread_poolNtB1i_10ThreadPool7installNCNCNCINvNtCseWpOHMHccsn_27solidcraft_kernel_solidcore3par20map_with_local_poolsluNCNvNtNtCsaZWJbJmZnRM_17solidcraft_engine5crash5"), String("solidcraft_engine::cmd::control_net::pick_net"), String("solidcraft_engine::schema::check::run_checked_as"), String("<solidcraft_engine::cmd::diagnostics::COMMANDS::{closure#7} as core::ops::function::FnOnce<(&mut solidcraft_engine::Session, &serde_json::value::Value)>>::call_once"), String("<solidcraft_engine::Session>::execute_spec_inner"), String("<solidcraft_engine::Session>::execute_spec"), String("<solidcraft_engine::Session>::edit_drawing::<u64, solidcraft_engine::cmd::drawing_revision::revise_against::{closure#2}>"), String("<solidcraft_engine::Session>::execute"), String("solidcraft_engine::crash::tests::child"), String("<solidcraft_engine::cmd::kept_body::COMMANDS::{closure#0} as core::ops::function::FnOnce<(&mut solidcraft_engine::Session, &serde_json::value::Value)>>::call_once")]
+
+---- drawing_dimension_paper::tests::a_chains_gap_draws_nothing stdout ----
+
+thread 'drawing_dimension_paper::tests::a_chains_gap_draws_nothing' (7800) panicked at crates\engine\src\drawing_dimension_paper_tests.rs:2120:9:
+a line in the gap: [Vec2 { x: -5.4, y: 10.0 }, Vec2 { x: 25.4, y: 10.0 }]
+
+---- drawing_scene::tests::a_lost_symbol_and_a_tag_with_no_row_say_so stdout ----
+
+thread 'drawing_scene::tests::a_lost_symbol_and_a_tag_with_no_row_say_so' (9304) panicked at crates\engine\src\drawing_scene_tests.rs:6418:5:
+[LostEnd { object: 12878465640141073104, view: 8306389192140111410, end: 0, at_mm: Vec2 { x: 152.4536045, y: 148.273783 } }]
+
+---- drawing_scene::tests::a_notes_branches_are_drawn_and_a_lost_one_is_dashed_to_where_it_was stdout ----
+
+thread 'drawing_scene::tests::a_notes_branches_are_drawn_and_a_lost_one_is_dashed_to_where_it_was' (38208) panicked at crates\engine\src\drawing_scene_tests.rs:6177:5:
+NoteState { note: 8147258560573074630, view: Some(8306389192140111410), status: Ok, drawn: false, why: Some("paper scene: a font's table holds exactly the glyphs its runs place") }
+
+---- drawing_scene::tests::a_pick_on_a_sections_last_cut_follows_a_changed_design stdout ----
+
+thread 'drawing_scene::tests::a_pick_on_a_sections_last_cut_follows_a_changed_design' (31312) panicked at crates\engine\src\drawing_scene_tests.rs:14812:5:
+assertion failed: recutting(&s, sheet)
+
+---- drawing_scene::tests::a_rolled_back_history_loses_nothing_and_keeps_what_is_saved stdout ----
+
+thread 'drawing_scene::tests::a_rolled_back_history_loses_nothing_and_keeps_what_is_saved' (35032) panicked at crates\engine\src\drawing_scene_tests.rs:6294:90:
+drawn as lost
+
+---- drawing_scene::tests::ordinate_layout_probe::paper::tests::a_chains_gap_draws_nothing stdout ----
+
+thread 'drawing_scene::tests::ordinate_layout_probe::paper::tests::a_chains_gap_draws_nothing' (35768) panicked at crates\engine\src\drawing_dimension_paper_tests.rs:2120:9:
+a line in the gap: [Vec2 { x: -5.4, y: 10.0 }, Vec2 { x: 25.4, y: 10.0 }]
+
+---- drawing_scene::tests::what_is_lost_is_drawn_the_same_in_the_file_opened_again stdout ----
+
+thread 'drawing_scene::tests::what_is_lost_is_drawn_the_same_in_the_file_opened_again' (956) panicked at crates\engine\src\drawing_scene_tests.rs:6294:90:
+drawn as lost
+
+---- drawing_scene::tests::the_window_keeps_what_a_command_keeps stdout ----
+
+thread 'drawing_scene::tests::the_window_keeps_what_a_command_keeps' (35436) panicked at crates\engine\src\drawing_scene_tests.rs:5630:5:
+assertion `left == right` failed
+  left: [([(16, (16352, 12)), (15, (16368, 12)), (14, (16360, 12)), (13, (16360, 12)), (12, (16376, 12)), (11, (16376, 12)), (10, (16384, 12)), (9, (16376, 12)), (8, (16344, 12)), (7, (16376, 12)), (6, (16352, 12)), (5, (16384, 12)), (4, (16384, 12)), (3, (16376, 12)), (2, (16376, 12)), (1, (16376, 12))], Some((16344, 24))), ([(4, (16376, 12)), (16, (16352, 12)), (15, (16368, 12)), (14, (16360, 12)), (13, (16360, 12)), (12, (16376, 12)), (11, (16376, 12)), (10, (16384, 12)), (9, (16376, 12)), (8, (16344, 12)), (7, (16376, 12)), (6, (16352, 12)), (5, (16384, 12)), (3, (16376, 12)), (2, (16376, 12)), (1, (16376, 12))], Some((16344, 24))), ([(4, (16384, 12)), (16, (16352, 12)), (15, (16368, 12)), (14, (16360, 12)), (13, (16360, 12)), (12, (16376, 12)), (11, (16376, 12)), (10, (16384, 12)), (9, (16376, 12)), (8, (16344, 12)), (7, (16376, 12)), (6, (16352, 12)), (5, (16384, 12)), (3, (16376, 12)), (2, (16376, 12)), (1, (16376, 12))], Some((16344, 24))), ([(4, (16384, 12)), (16, (16352, 12)), (15, (16368, 12)), (14, (16360, 12)), (13, (16360, 12)), (12, (16376, 12)), (11, (16376, 12)), (10, (16384, 12)), (9, (16376, 12)), (8, (16344, 12)), (6, (16352, 12)), (5, (16384, 12)), (3, (16376, 12)), (2, (16376, 12)), (1, (16376, 12))], Some((16344, 24)))]
+ right: [([(16, (16376, 12)), (15, (16376, 12)), (14, (16376, 12)), (13, (16360, 12)), (12, (16352, 12)), (11, (16384, 12)), (10, (16376, 12)), (9, (16376, 12)), (8, (16376, 12)), (7, (16344, 12)), (6, (16384, 12)), (5, (16376, 12)), (4, (16360, 12)), (3, (16352, 12)), (2, (16384, 12)), (1, (16368, 12))], Some((16344, 24))), ([(4, (16376, 12)), (16, (16376, 12)), (15, (16376, 12)), (14, (16376, 12)), (13, (16360, 12)), (12, (16352, 12)), (11, (16384, 12)), (10, (16376, 12)), (9, (16376, 12)), (8, (16376, 12)), (7, (16344, 12)), (6, (16384, 12)), (5, (16376, 12)), (3, (16352, 12)), (2, (16384, 12)), (1, (16368, 12))], Some((16344, 24))), ([(4, (16360, 12)), (16, (16376, 12)), (15, (16376, 12)), (14, (16376, 12)), (13, (16360, 12)), (12, (16352, 12)), (11, (16384, 12)), (10, (16376, 12)), (9, (16376, 12)), (8, (16376, 12)), (7, (16344, 12)), (6, (16384, 12)), (5, (16376, 12)), (3, (16352, 12)), (2, (16384, 12)), (1, (16368, 12))], Some((16344, 24))), ([(4, (16360, 12)), (16, (16376, 12)), (15, (16376, 12)), (14, (16376, 12)), (13, (16360, 12)), (12, (16352, 12)), (11, (16384, 12)), (10, (16376, 12)), (9, (16376, 12)), (8, (16376, 12)), (6, (16384, 12)), (5, (16376, 12)), (3, (16352, 12)), (2, (16384, 12)), (1, (16368, 12))], Some((16344, 24)))]
+
+---- schema::drawing_dimension::tests::schemas_and_the_key_check_agree stdout ----
+
+thread 'schema::drawing_dimension::tests::schemas_and_the_key_check_agree' (23944) panicked at crates\engine\src\schema\test_helpers.rs:153:5:
+assertion `left == right` failed
+  left: ["decimals", "dry_run", "first_end", "fraction_denominator", "inspection", "kind", "length_format", "line_through_mm", "offset_mm", "override_text", "role", "second_end", "set_look", "text", "text_height", "text_to_mm", "tolerance", "view"]
+ right: ["decimals", "dry_run", "first_end", "fraction_denominator", "kind", "length_format", "line_through_mm", "offset_mm", "override_text", "role", "second_end", "text", "text_height", "text_to_mm", "tolerance", "view"]
+
+---- schema::drawing_sketch::tests::cancel_authors_no_parameter_keys stdout ----
+
+thread 'schema::drawing_sketch::tests::cancel_authors_no_parameter_keys' (30364) panicked at crates\engine\src\schema\test_helpers.rs:153:5:
+assertion `left == right` failed
+  left: ["cutting_line", "name", "owner", "view"]
+ right: ["name", "owner", "view"]
+
+---- schema::tests::every_length_and_point_field_is_listed stdout ----
+
+thread 'schema::tests::every_length_and_point_field_is_listed' (6048) panicked at crates\engine\src\schema\tests.rs:1636:5:
+tests/units/length_fields.txt is out of date (LENGTH_FIELDS_BLESS=1 rewrites it)
+new: [
+    "drawing.view.section .ties[]<TieParam>.near Point2",
+]
+gone: []
+
+
+failures:
+    cmd::delete::tests::a_selected_sheet_sketch_is_deleted_with_its_fill_in_one_undo_step
+    cmd::drawing::tests::a_closed_shape_of_any_curves_takes_a_hatch
+    cmd::drawing_annotations::tests::what_has_no_known_place_still_has_an_end_to_drag
+    cmd::drawing_annotations::tests::what_is_still_lost_holds_nothing_else_up
+    cmd::drawing_balloon::tests::a_lost_balloon_is_drawn_the_same_in_the_file_opened_again
+    cmd::drawing_balloon::tests::a_repaired_balloon_points_at_its_new_edge
+    cmd::drawing_centre_mark::tests::a_centre_annotation_is_no_end_to_take_hold_of
+    cmd::drawing_dimension::tests::a_baseline_number_is_taken_out_onto_a_line_of_its_own_and_joined_again
+    cmd::drawing_dimension::tests::a_dragged_dimensions_scene_is_its_scene_after_the_move
+    cmd::drawing_dimension::tests::a_lost_dimension_is_put_back_by_dropping_its_end_on_its_view
+    cmd::drawing_dimension::tests::a_lost_hole_is_put_back_onto_another_hole
+    cmd::drawing_dimension::tests::a_set_keeps_its_other_numbers_when_a_hole_is_deleted
+    cmd::drawing_dimension::tests::an_end_dropped_on_the_middle_of_an_arc_a_seam_cuts_takes_it
+    cmd::drawing_dimension::tests::an_end_dropped_where_a_seam_cuts_an_arc_takes_its_centre
+    cmd::drawing_dimension::tests::every_dimensions_last_place_is_saved_and_a_lost_one_is_drawn_there
+    cmd::drawing_dimension::tests::repair_refuses_missing_occurrence_without_changing_the_sheet
+    cmd::drawing_dimension::tests::the_drawings_line_spacing_stands_a_baseline_sets_lines_apart
+    cmd::drawing_dimension::tests::two_edges_give_the_crossing_of_their_lines
+    cmd::drawing_export::tests::the_milestone_plate_follows_its_model_and_undo_brings_its_sheet_back
+    cmd::drawing_gdt::tests::a_lost_frame_and_datum_are_put_back_onto_what_they_are_dropped_on
+    cmd::drawing_gdt::tests::sketch_project_names_an_annotation_plane_and_a_spacing_is_measured_between_centres
+    cmd::drawing_hardware_callout::tests::a_callouts_own_leader_isnt_pointed_elsewhere
+    cmd::drawing_note::tests::a_dropped_leader_goes_onto_a_corner_or_the_edge
+    cmd::drawing_note::tests::a_note_not_drawn_has_no_layout_and_says_why
+    cmd::drawing_note::tests::a_notes_lost_leader_is_put_back_alone
+    cmd::drawing_revision::tests::a_revision_tag_draws_on_its_sheet
+    cmd::drawing_symbol::tests::a_lost_symbol_is_put_back_onto_what_it_is_dropped_on
+    cmd::drawing_symbol::tests::a_symbol_goes_only_where_placing_it_would_put_it
+    cmd::drawing_view::tests::a_cutting_lines_letters_turn_with_its_parent_and_flip_with_its_arrows
+    cmd::sketch_store::tests::one_design_copy::store_commands_undo_to_the_design_before
+    crash::tests::a_command_panic_is_reported_once_with_the_design_and_the_command
+    drawing_dimension_paper::tests::a_chains_gap_draws_nothing
+    drawing_scene::tests::a_lost_symbol_and_a_tag_with_no_row_say_so
+    drawing_scene::tests::a_notes_branches_are_drawn_and_a_lost_one_is_dashed_to_where_it_was
+    drawing_scene::tests::a_pick_on_a_sections_last_cut_follows_a_changed_design
+    drawing_scene::tests::a_rolled_back_history_loses_nothing_and_keeps_what_is_saved
+    drawing_scene::tests::ordinate_layout_probe::paper::tests::a_chains_gap_draws_nothing
+    drawing_scene::tests::the_window_keeps_what_a_command_keeps
+    drawing_scene::tests::what_is_lost_is_drawn_the_same_in_the_file_opened_again
+    schema::drawing_dimension::tests::schemas_and_the_key_check_agree
+    schema::drawing_sketch::tests::cancel_authors_no_parameter_keys
+    schema::tests::every_length_and_point_field_is_listed
+
+test result: FAILED. 4959 passed; 42 failed; 19 ignored; 0 measured; 7932 filtered out; finished in 365.87s
+
+error: test failed, to rerun pass `-p solidcraft-engine --lib`
+error: 1 target failed:
+    `-p solidcraft-engine --lib`
