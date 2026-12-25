@@ -554,7 +554,11 @@ fn a_thread_cut_into_a_holes_wall_is_in_its_callout() {
     assert_eq!(lines(&callout(&mut s, "Through")), ["M6 ↧ 10.00", "Ø5.00 THRU"]);
     // A chamfered end and a clearance move the thread's rim and its wall outward.
     hole(&mut s, [10.0, 50.0, 40.0], 6.8, json!({"depth": 12, "name": "Eased"}));
-    run(&mut s, "solid.thread", json!({"face": [13.4, 50, 34], "designation": "M8", "tip": "start", "clearance": 0.1, "modeled": true}));
+    run(
+        &mut s,
+        "solid.thread",
+        json!({"face": [13.4, 50, 34], "designation": "M8", "from": [13.4, 50, 40], "tip": "start", "clearance": 0.1, "modeled": true}),
+    );
     assert_eq!(lines(&callout(&mut s, "Eased")), ["M8 ↧ 12.00"]);
     // An edit of the thread: the callout follows it.
     run(&mut s, "timeline.edit", json!({"feature": "Cut", "set": {"class": "6H"}}));
