@@ -5794,7 +5794,9 @@ fn what_is_lost_after_an_undone_edit_stands_where_the_hole_was() {
         assert!(near_json(&lines(&after), &lines(&straight)), "{id}: {} {}", lines(&after), lines(&straight));
     }
     assert_eq!(number(&mut s), was, "the number it had");
-    check_lost_reopened(&mut s, sheet, &on);
+    let all: Vec<u64> = on.into_iter().chain([dimension]).collect();
+    let mut opened = check_lost_reopened(&mut s, sheet, &all);
+    assert!(near_json(&number(&mut opened), &was), "the number its file has");
 }
 
 /// What has lost its hole is drawn the same in the file opened again, though no sheet was drawn between the
