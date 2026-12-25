@@ -53,7 +53,7 @@ fn options<'a>(form: &'a mut Form, words: &'a Words, arrow: bool, typed: &'a mut
         Field::hint("drawing:callout:text_hint", &words.text_hint),
         Field::choice("drawing:callout:decimals", tr!("ui.drawing_panel.decimals"), decimals, &words.decimals).target("drawing:callout:decimals"),
         Field::choice("drawing:callout:count", tr!("ui.drawing_callout.count"), count, &words.counts).target("drawing:callout:count"),
-        Field::text("drawing:callout:height", tr!("ui.drawing_callout.height"), height, tr!("ui.drawing_panel.default"))
+        Field::text("drawing:callout:height", tr!("ui.drawing_callout.height"), height, tr!("ui.drawing_panel.auto"))
             .target("drawing:callout:height"),
         Field::text("drawing:callout:wrap", tr!("ui.drawing_note.wrap"), wrap, tr!("ui.drawing_note.wrap_none")).target("drawing:callout:wrap"),
         Field::choice("drawing:callout:align", tr!("ui.drawing_note.align"), align, &words.aligns).target("drawing:callout:align"),
