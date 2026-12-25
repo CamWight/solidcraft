@@ -162,12 +162,17 @@ pub(super) fn saved_view_row(
         none.into_iter().chain(doc.named_views.iter().enumerate().map(|(at, saved)| (at.to_string(), saved.name.clone()))).collect()
     };
     let some = !doc.named_views.is_empty();
-    let row = ui.add_enabled_ui(some, |ui| super::drawing_settings::pick(ui, label, handle, shown, options, selected));
-    crate::scenario::publish_handle(handle, row.response.rect.right_center() - vec2(12.0, 0.0));
-    if !some {
-        super::drawing_settings::help(ui, label, "ui.drawing_view_settings.no_saved_views");
-    }
-    let index = row.inner?;
+    let rows = |ui: &mut egui::Ui| {
+        let row = ui.add_enabled_ui(some, |ui| super::drawing_settings::pick(ui, label, handle, shown, options, selected));
+        crate::scenario::publish_handle(handle, row.response.rect.right_center() - vec2(12.0, 0.0));
+        if !some {
+            super::drawing_settings::help(ui, label, "ui.drawing_view_settings.no_saved_views");
+        }
+        row.inner
+    };
+    // A name too long for the column the panel's rows share (German's) gets a column of its own width.
+    let (t, wide) = (Tokens::get(), ui_kit::ContentWidth::label(ui, label));
+    let index = if wide > t.form_label_width + t.space_24 { ui_kit::settings_form(ui, wide, rows) } else { rows(ui) }?;
     match index.checked_sub(first) {
         None => Some(None),
         Some(at) => doc.named_views.get(at).and_then(|saved| Some(Some((saved.name.clone(), saved_direction(saved)?)))),

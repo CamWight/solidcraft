@@ -129,6 +129,7 @@ pub(crate) fn show(
     }
     // The card covers the sheet under it, as a model tool's card covers the view.
     app.viewport.dialog_rect = response.filter(|_| painted).map(|r| r.response.rect);
+    app.drawing_workspace.card = app.viewport.dialog_rect;
     if let Some(rect) = app.viewport.dialog_rect {
         crate::scenario::publish_rect("dialog:outer", rect);
         crate::scenario::publish_rect("dialog:card", rect);

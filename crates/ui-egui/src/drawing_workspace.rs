@@ -124,6 +124,9 @@ pub struct State {
     strip: Option<Rect>,
     strip_sizes: [Option<egui::Vec2>; 2],
     settings: Option<Rect>,
+    /// Where the drawing tool's card was last painted ([`tool_card`]). The sheet's messages are placed before the
+    /// card is drawn, by when the window's own record of its dialogs is cleared, and keep clear of it by this.
+    pub(crate) card: Option<Rect>,
     /// A table's editor open in its own window ([`table_window`]).
     table_window: Option<table_window::TableWindow>,
     /// What was selected in the other workspace when Drawing was entered (Design's selection while
@@ -1710,6 +1713,7 @@ pub fn chrome(app: &mut SolveApp, ui: &mut egui::Ui, domain: Rect) {
 /// The card of the drawing tool in hand, or of the placed object being edited, for each tool drawn
 /// as a card ([`Tool::carded`]) rather than in the drawing's docked panel.
 pub(crate) fn tool_card(app: &mut SolveApp, ctx: &egui::Context) {
+    app.drawing_workspace.card = None;
     match app.drawing_workspace.options.filter(|_| active(app)) {
         Some(Tool::Detail(view)) => detail::card(app, ctx, view),
         Some(Tool::CentreMark) => centre_mark::card(app, ctx),
@@ -3517,6 +3521,25 @@ mod tests {
             let camera = json!({"target": [0, 0, 0], "yaw": yaw, "pitch": 0.4, "distance": 200});
             h.app.run("view.save", json!({"name": name, "camera": camera})).unwrap();
         }
+        crate::fonts::setup_fonts(&h.ctx);
+        /// Whether each text `label` painted in `shape` is cut with "...".
+        fn cut(shape: &egui::Shape, label: &str, out: &mut Vec<bool>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| cut(shape, label, out)),
+                egui::Shape::Text(text) if text.galley.text() == label => out.push(text.galley.elided),
+                _ => {}
+            }
+        }
+        // The row's name is longer in German than the column the panel's rows share, and still shows whole.
+        let in_german = |h: &mut Harness, panel: &str| {
+            h.app.preferences.language = "de".into();
+            h.frames(6);
+            let mut found = Vec::new();
+            h.shapes.iter().for_each(|shown| cut(&shown.shape, "Gespeicherte Ansicht", &mut found));
+            assert_eq!(found, [false], "{panel}");
+            h.app.preferences.language = "en".into();
+            h.frames(6);
+        };
         let ways: Vec<_> = h.app.session.doc.named_views.iter().map(|saved| placement::saved_direction(saved).unwrap()).collect();
         assert_ne!(ways[0], ways[1]);
         enter(&mut h.app, true).unwrap();
@@ -3524,6 +3547,7 @@ mod tests {
         h.frames(6);
         h.step(&json!({"click": {"handle": "button:drawing.view.base.planned"}})).unwrap();
         h.frames(6);
+        in_german(&mut h, "Base View");
         pick_from(&mut h, "drawing:placement:saved_view", "0");
         let paper = crate::scenario::rect_of("sheet:paper").unwrap();
         let at = [paper.left() + paper.width() * 0.35, paper.center().y];
@@ -3540,6 +3564,7 @@ mod tests {
         assert_eq!(looks(&h), ways[0], "placed as the saved view looks");
         let steps = h.app.session.undo.len();
         edit_view(&mut h, view);
+        in_german(&mut h, "Edit View");
         pick_from(&mut h, "drawing:edit:saved_view", "1");
         press(&mut h, "OK");
         assert_eq!(looks(&h), ways[1]);

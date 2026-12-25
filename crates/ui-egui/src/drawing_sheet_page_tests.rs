@@ -4110,6 +4110,32 @@ fn a_callout_cards_words_show_whole_in_every_language() {
     }
 }
 
+/// A message shows whole beside a drawing tool's card that reaches down to the message's corner, and is back in the
+/// corner once the card is gone.
+#[test]
+fn a_message_keeps_clear_of_a_drawing_tools_card() {
+    let (mut h, _) = callout_sheet();
+    crate::fonts::setup_fonts(&h.ctx);
+    h.call("ui.resize", json!({"width": 1280, "height": 720}));
+    let said = |h: &mut Harness| {
+        h.app.set_status("A message long enough to take more than one line of the corner it is shown in.".into(), true);
+        h.frames(4);
+        crate::scenario::rect_of("toast").unwrap()
+    };
+    let corner = said(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.hole_callout.planned"));
+    h.frames(4);
+    let beside = said(&mut h);
+    let card = crate::scenario::rect_of("dialog:card").unwrap();
+    assert!(corner.intersects(card), "the card covers the corner: {corner:?}, {card:?}");
+    assert!(!beside.intersects(card), "{beside:?} in {card:?}");
+    assert!(beside.left() >= 0.0 && (beside.width() - corner.width()).abs() < 0.5, "at its full width: {beside:?}");
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(3);
+    assert!(crate::scenario::rect_of("dialog:card").is_none());
+    assert_eq!(said(&mut h), corner);
+}
+
 /// A drawing tool's card settles on its width, which follows the one it was last drawn with: left alone it neither
 /// moves nor asks for more frames than in English, in a wide window and in one that has no room for its choices.
 #[test]
