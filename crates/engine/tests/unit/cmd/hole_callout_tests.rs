@@ -504,6 +504,29 @@ fn a_tapped_hole_takes_every_thread_the_hole_feature_takes() {
     assert_eq!(lines(&unc), ["1/4-20 UNC ↧ 12.00"]);
 }
 
+/// A plain hole that a later Thread feature marks shows that thread, with its class, hand and
+/// length (#36468). A hole beside it of the same size keeps its own text, and a thread that is cut
+/// into the wall changes the hole, which the callout says.
+#[test]
+fn a_thread_marked_on_a_holes_wall_is_in_its_callout() {
+    let mut s = crate::session();
+    bearing_block(&mut s);
+    run(&mut s, "solid.hole", json!({"position": [90, 30, 40], "diameter": 6.8, "depth": 12, "name": "Marked"}));
+    run(&mut s, "solid.hole", json!({"position": [90, 50, 40], "diameter": 6.8, "depth": 12, "name": "Plain"}));
+    run(&mut s, "solid.hole", json!({"position": [10, 30, 40], "diameter": 5, "name": "Through"}));
+    assert_eq!(lines(&callout(&mut s, "Marked")), ["Ø6.80 ↧ 12.00"]);
+    // The whole wall: the thread takes the hole's own line.
+    run(&mut s, "solid.thread", json!({"face": [93.4, 30, 34], "designation": "M8", "class": "6H", "hand": "left"}));
+    assert_eq!(lines(&callout(&mut s, "Marked")), ["M8-6H-LH ↧ 12.00"]);
+    // Ten millimetres from the top of a through hole: the thread and the drill each have a line.
+    run(&mut s, "solid.thread", json!({"face": [12.5, 30, 35], "designation": "M6", "length": 10, "from": [12.5, 30, 40]}));
+    assert_eq!(lines(&callout(&mut s, "Through")), ["M6 ↧ 10.00", "Ø5.00 THRU"]);
+    assert_eq!(lines(&callout(&mut s, "Plain")), ["Ø6.80 ↧ 12.00"], "the hole beside them has no thread");
+    run(&mut s, "solid.thread", json!({"face": [93.4, 50, 34], "designation": "M8", "modeled": true}));
+    let cut = callout(&mut s, "Plain");
+    assert_eq!(cut["status"], "failed", "{cut}");
+}
+
 /// BTUSALLC/solidcraft issue 19: the Hole feature's saved hand and tolerance class are part of the
 /// thread's designation (ISO 965-1: `M22x1-6H`, then `-LH` for a left-hand thread; ASME B1.1:
 /// `1/4-20 UNC-2B`, `-LH` likewise), read from the feature, never typed into the callout.
