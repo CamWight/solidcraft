@@ -3576,9 +3576,8 @@ fn docked_card<'a>(
     // label growth, and the choices' part then makes up the difference (#32575).
     let grown_key = window_id.with(CARD_GROWN);
     let grown = ctx.data(|d| d.get_temp::<f32>(grown_key)).unwrap_or(0.0);
-    let shortfall = ctx.data_mut(|d| d.remove_temp::<f32>(ui_kit::Panel::choice_shortfall_key(grow_key)));
     let room = (vp.width() - t.space_24 - t.form_card_width - label_grow).max(0.0);
-    let choice_grow = shortfall.map_or(0.0, |lacking| (grown + lacking - label_grow).clamp(0.0, t.form_card_width.min(room)));
+    let choice_grow = choice_growth(ctx, grow_key, grown, label_grow, t.form_card_width.min(room));
     let max_width = (docked.x - drag_bounds.left()).max(crate::frame::DIALOG_MIN_W);
     let width = (t.form_card_width + label_grow + choice_grow).min(max_width);
     ctx.data_mut(|d| d.insert_temp(grown_key, width - t.form_card_width));
@@ -3586,6 +3585,15 @@ fn docked_card<'a>(
         .width(width)
         .grow_label(grow_key);
     Some((panel, drag_key, moved, docked))
+}
+
+/// How much wider than its labels need the card growing under `grow_key` is for its dropdowns to show
+/// their longest choice in full, at most `most`: `grown` is all it had grown when they were drawn, and
+/// `label_grow` what its labels ask for now. Takes the dropdowns' note
+/// ([`ui_kit::Panel::choice_shortfall_key`]), so a card without one asks for nothing.
+pub(crate) fn choice_growth(ctx: &egui::Context, grow_key: egui::Id, grown: f32, label_grow: f32, most: f32) -> f32 {
+    let shortfall = ctx.data_mut(|d| d.remove_temp::<f32>(ui_kit::Panel::choice_shortfall_key(grow_key)));
+    shortfall.map_or(0.0, |lacking| (grown + lacking - label_grow).clamp(0.0, most.max(0.0)))
 }
 
 /// Where a docked card keeps how much wider than a plain card it was last drawn.

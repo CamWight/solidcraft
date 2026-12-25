@@ -79,12 +79,20 @@ pub(crate) fn show(
     let anchor = crate::frame::offset_anchor(docked, moved, drag_bounds, side);
     let frame = ui_kit::Panel::feature_frame(ctx, app.ui.layout, side);
     let panel = ui_kit::Panel::new(card.title, egui::Id::unique(card.key), anchor, drag_bounds, side, frame);
-    // Long labels and buttons in the current language widen the card, as they do a model tool's (`dialogs::show`).
+    // Long labels, choices and buttons in the current language widen the card, as they do a model tool's
+    // (`dialogs::show`) and a plugin's ([`crate::plugin_menu::choice_growth`]).
     let grow_key = egui::Id::unique(("sc_drawing_tool_grow", card.key));
     let wants = |key| ctx.data(|data| data.get_temp::<f32>(key)).unwrap_or(0.0);
     let (labels, buttons) = (wants(grow_key), wants(ui_kit::Panel::actions_width_key(grow_key)));
     let room = (viewport.width() - solidcraft_theme::Tokens::get().space_24).max(panel.width);
-    let width = (panel.width + labels).max(buttons).min(room);
+    let grown_key = grow_key.with("grown");
+    let grown = wants(grown_key);
+    let choices = crate::plugin_menu::choice_growth(ctx, grow_key, grown, labels, panel.width.min(room - panel.width - labels));
+    let width = (panel.width + labels + choices).max(buttons).min(room);
+    if (width - panel.width - grown).abs() > 0.5 {
+        ctx.data_mut(|data| data.insert_temp(grown_key, width - panel.width));
+        ctx.request_repaint();
+    }
     let panel = panel.width(width).grow_label(grow_key);
     let spec = solidcraft_engine::find_command(card.command);
     let header = ToolHeader { icon: spec.as_ref().map_or("", |s| s.icon), title: card.title };

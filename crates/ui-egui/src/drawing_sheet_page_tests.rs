@@ -3987,7 +3987,7 @@ fn a_callout_in_a_view_with_breaks_is_refused_at_the_first_click() {
     use crate::drawing_workspace::callout::leaders_picked;
     let (mut h, view) = callout_sheet();
     let breaks = |h: &mut Harness, bands: serde_json::Value| {
-        h.app.run("drawing.view.break", json!({"view": view, "angle_rad": 0, "breaks": bands})).unwrap();
+        h.app.run("drawing.view.break", json!({"view": view, "angle_rad": 0, "shortening_axis": [0, 1], "breaks": bands})).unwrap();
         settle(h);
     };
     // Above the row of holes: what is below the break keeps its place.
