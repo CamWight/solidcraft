@@ -6308,6 +6308,36 @@ pub(crate) fn check_lost_reopened(s: &mut Session, sheet: u64, on: &[u64]) -> Se
     opened
 }
 
+/// A size drawn once and undone with the drawing closed is no size the hole had when it goes (#36966): the
+/// lost dimension reads the hole's own, not the wider one's, and its lines and the ends of a note, a datum
+/// feature, a frame, a centre mark and a symbol stand where they do when nothing was edited before.
+#[test]
+fn what_is_lost_after_an_undone_edit_stands_where_the_hole_was() {
+    let (mut s, sheet, drawing, on) = annotated_hole();
+    settled(&mut s, sheet);
+    let dimension = s.drawing("test").unwrap().dimensions[0].id;
+    let number = |s: &mut Session| run(s, "drawing.dimension.inspect", json!({"dimension": ids::encode(dimension)}))["last_good"].clone();
+    let file = in_its_file(&s).to_json().unwrap();
+    delete_hole(&mut s, &drawing);
+    let (straight, was) = (built(&s, sheet), number(&mut s));
+    assert!(was.is_number(), "{was}");
+    in_the_model(&mut s, "edit.undo", json!({}));
+    settled(&mut s, sheet);
+
+    in_the_model(&mut s, "timeline.edit", json!({"feature": "Hole", "set": {"radius": 8}}));
+    settled(&mut s, sheet);
+    assert_ne!(in_its_file(&s).to_json().unwrap(), file, "the wider hole was drawn");
+    in_the_model(&mut s, "edit.undo", json!({}));
+    delete_hole(&mut s, &drawing);
+    let after = built(&s, sheet);
+    for id in on.into_iter().chain([dimension]) {
+        let lines = |scene: &SheetScene| serde_json::to_value(lost_of(&scene.scene, id).expect("drawn as lost")).unwrap();
+        assert!(near_json(&lines(&after), &lines(&straight)), "{id}: {} {}", lines(&after), lines(&straight));
+    }
+    assert_eq!(number(&mut s), was, "the number it had");
+    check_lost_reopened(&mut s, sheet, &on);
+}
+
 /// What has lost its hole is drawn the same in the file opened again, though no sheet was drawn between the
 /// delete and the save (#36966): the hole's end of a note, a datum feature, a frame, a centre mark and a symbol. The file
 /// has everything's place before anything is lost, so the loss, its undo and another drawing of the sheet

@@ -416,7 +416,7 @@ fn a_revision_tag_draws_on_its_sheet() {
     let as_lost = |g: &&Value| g["kind"] == "lost" && g["object"] == object;
     let as_lost = lost["scene"]["groups"].as_array().unwrap().iter().filter(as_lost).count();
     assert_eq!((drawn(&lost).len(), as_lost, &lost["tags"]), (0, 1, &json!([{"tag": tag, "drawn": true}])), "{lost}");
-    run(&mut s, "edit.undo", json!({}));
+    s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(drawn(&scene(&mut s, &sheet)).len(), 1, "its row is back");
 
     // Too small for its text: its triangle alone, and why.

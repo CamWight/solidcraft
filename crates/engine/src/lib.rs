@@ -1188,6 +1188,9 @@ pub struct Snapshot {
     /// instead of evaluating them again. Never anything but a shortcut: a feature whose inputs
     /// differ from the ones it had there is evaluated as usual.
     pub evaluated: Option<solidcraft_doc::KeptEvaluation>,
+    /// Where the drawings' annotations were last found then ([`Session::dimension_values`]), which the
+    /// model's steps put back with the model they were read from. None: the step leaves them alone.
+    pub(crate) dimension_values: Option<drawing_lost::DimensionValues>,
 }
 
 impl Snapshot {
@@ -1215,6 +1218,7 @@ impl Snapshot {
             numbers: Vec::new(),
             section: None,
             evaluated: None,
+            dimension_values: Some(s.dimension_values.clone()),
         }
     }
 
@@ -1241,6 +1245,7 @@ impl Snapshot {
             numbers: Vec::new(),
             section: None,
             evaluated: None,
+            dimension_values: None,
         }
     }
 
@@ -1268,6 +1273,7 @@ impl Snapshot {
             numbers: self.numbers.clone(),
             section: self.section.clone(),
             evaluated: None,
+            dimension_values: self.dimension_values.clone(),
         }
     }
 }
@@ -2206,6 +2212,8 @@ pub struct LiveEdit {
 /// The design, editing sessions, open drawing, pending positions, undo history and section at an `edit.checkpoint`.
 #[derive(Clone)]
 pub(crate) struct Checkpoint {
+    /// Where the drawings' annotations were last found then ([`Session::dimension_values`]).
+    dimension_values: drawing_lost::DimensionValues,
     pub id: u64,
     pub document_id: String,
     pub doc: Arc<Document>,
@@ -6929,6 +6937,7 @@ impl Session {
         let id = self.next_checkpoint;
         self.next_checkpoint += 1;
         self.checkpoints.push(Checkpoint {
+            dimension_values: self.dimension_values.clone(),
             id,
             document_id: self.document_id.clone(),
             doc: self.doc.clone(),
@@ -7018,6 +7027,7 @@ impl Session {
             c.active_sheet_sketch.filter(|entry| self.checked_sheet_sketch_owner(&self.view_context, Some(entry), &self.doc).is_ok());
         self.open_drawing = c.open_drawing;
         self.pending_moves = c.pending_moves;
+        self.dimension_values = c.dimension_values;
         self.exploded = c.exploded;
         self.pending_move_records = c.pending_move_records;
         self.pending_joint_bases = c.pending_joint_bases;

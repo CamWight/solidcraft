@@ -2264,6 +2264,7 @@ fn finish_edit_history(s: &mut Session, entry: &SketchEntry, marker: Option<usiz
         || entry.visibility != s.visibility
         || section.is_some();
     let folded_steps = s.undo.get(start..).unwrap_or_default().iter().map(|snap| snap.steps).sum::<usize>().max(1);
+    let dimension_values = s.undo.get(start).and_then(|first| first.dimension_values.clone());
     s.undo.truncate(start);
     if changed {
         s.undo.push(Snapshot {
@@ -2287,6 +2288,7 @@ fn finish_edit_history(s: &mut Session, entry: &SketchEntry, marker: Option<usiz
             numbers: Vec::new(),
             section,
             evaluated: None,
+            dimension_values,
         });
         s.trim_undo_history();
     }
