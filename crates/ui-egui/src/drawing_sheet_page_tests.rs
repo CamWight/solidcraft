@@ -5922,9 +5922,10 @@ fn an_end_grip_let_go_elsewhere_changes_nothing() {
             "escape" | "in line" => egui::Pos2::from(on_screen(118.0, 175.0)),
             "empty paper" => egui::Pos2::from(on_screen(140.0, 120.0)),
             _ => {
-                // The right view is lined up with the front one: its top edge is at y 185 too.
+                // The right view is lined up with the front one: its top edge is at y 185 too. The views are
+                // kept in the order of their random ids.
                 let d = h.app.session.drawing("drawing.inspect").unwrap();
-                let centre = d.view_centre(d.views[1].id).unwrap();
+                let centre = d.views.iter().filter_map(|view| d.view_centre(view.id)).find(|centre| centre.x > 165.0).unwrap();
                 egui::Pos2::from(on_screen(centre.x + 5.0, 185.0))
             }
         };
