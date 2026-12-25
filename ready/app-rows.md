@@ -1,12 +1,12 @@
 # #27222: rows for the app. Takes the place of rows.md
-Written 25 Dec from the code at 690b0a8dab. Nothing here has been run. PASS / FAIL / NOT RUN each; a missing part is a FAIL.
+Written 25 Dec from the code at 690b0a8dab; keys and help brought up to 48e60883db (which keeps the Wrap width row). Nothing here has been run. PASS / FAIL / NOT RUN each; a missing part is a FAIL.
 
 **How:** in the window, by pointer and keys sent through the control channel; commands only set up and read. After each row: one undo takes it back, save and open gives the same, no `ui.` words on screen. Report as "through the control channel, not by hand".
 **Rows marked [row]** depend on Cam's answer about the Wrap width row: K = it stays, G = it goes. Run only the set that applies.
 **Files:** `bracket-notes` (../real-use.py: a machined bracket with a general note, a note with fields, a note with a crossed-out line); `heavy` (heavy.py: A1, 4 views, 200 notes, plain and styled); `old` (a drawing saved by 0.70.0 with plain notes, one with a width, one with a leader).
 
 ## H. Help first
-- H1 Command help: does `drawing.note.add` name styled text, lists and colors? In the code at 690b0a8dab the written help for `content` names only text and fields: likely FAIL.
+- H1 Command help: does `drawing.note.add` name styled text, lists and colors? Written at 48e60883db: read it in the app.
 - H2 Which help page tells about notes on a drawing? None found in docs/book at 690b0a8dab. Say so, or write one.
 
 ## A. Place
@@ -27,7 +27,7 @@ Written 25 Dec from the code at 690b0a8dab. Nothing here has been run. PASS / FA
 - B8 Lists: none, bullets, numbers, letters; 12 items (10. to 12. clear of the text); an inner list, then the outer goes on counting; indent out and in to the limit.
 - B9 Line spacing: list, typed, 0.5, 5, 9. Alignment of one paragraph and of the note; a note saved before alignments keeps its own choice.
 - B10 Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z in the card: styles and typing, never the drawing behind it.
-- B11 Ctrl+B, Ctrl+I, Ctrl+U. #27221 asks for them. No code for them found at 690b0a8dab: FAIL until written.
+- B11 Ctrl+B, Ctrl+I, Ctrl+U on selected words and with nothing selected; Ctrl+U takes no text away; the three tips name the keys. With the keyboard in another box, or in none, the note stays as it was. AltGr with B, I or U types its letter.
 - B12 Right-click in the text: the text menu, and its Paste goes into the text.
 - B13 OK, Cancel, Esc, another note clicked, the sheet changed with an edit not saved: what happens to the edit is said or kept. One undo per OK, none when nothing changed.
 
