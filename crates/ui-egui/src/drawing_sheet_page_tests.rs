@@ -4118,7 +4118,7 @@ fn a_message_keeps_clear_of_a_drawing_tools_card() {
     crate::fonts::setup_fonts(&h.ctx);
     h.call("ui.resize", json!({"width": 1280, "height": 720}));
     let said = |h: &mut Harness| {
-        h.app.set_status("A message long enough to take more than one line of the corner it is shown in.".into(), true);
+        h.app.set_status("A message long enough to take more than one line of the corner it is shown in.", true);
         h.frames(4);
         crate::scenario::rect_of("toast").unwrap()
     };
