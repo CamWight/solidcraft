@@ -38,6 +38,13 @@ pub(super) struct Hover {
     hit: Option<(u64, Picked)>,
 }
 
+impl Hover {
+    /// Whether a line is under the pointer, for the Dimension tool's Tab ([super::dimension::cycle_pick]).
+    pub(super) fn has_line(&self) -> bool {
+        self.hit.is_some()
+    }
+}
+
 /// A line picked on a view: what drew it, how the drawing commands name that, and its shape on
 /// paper.
 #[derive(Clone, Debug)]
@@ -367,6 +374,12 @@ fn hovered_in(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f
 /// Paper points per millimetre on screen.
 pub(super) fn at_scale(at: OnScreen) -> f64 {
     at.screen(Vec2::new(1.0, 0.0)).x as f64 - at.screen(Vec2::ZERO).x as f64
+}
+
+/// The body whose line is under the pointer, for tests.
+#[cfg(test)]
+pub(crate) fn hovered_body(app: &SolveApp) -> Option<&str> {
+    app.drawing_workspace.edge_hover.as_ref().and_then(|h| h.hit.as_ref().map(|(_, picked)| picked.body.as_str()))
 }
 
 /// What is shaded under the pointer, for tests: its shape on paper.
