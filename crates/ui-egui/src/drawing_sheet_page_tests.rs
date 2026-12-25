@@ -8894,7 +8894,7 @@ fn parts_list_panel_chooses_the_mass_unit_and_decimals_with_the_other_fields() {
         Kind::Revision => panic!("a parts list"),
     };
     let mut h = assembly_sheet();
-    let id = list_with_panel(&mut h);
+    let id = list_with_tall_panel(&mut h);
     let before = mass(&h, id);
     assert_eq!(before, (MassFormat { unit: MassUnit::Kg, decimals: 2 }, true), "a new list names its unit");
     retype(&mut h, "drawing:parts_list:row_height", "9");
@@ -8950,7 +8950,7 @@ fn parts_list_panel_press_in_hardware_box_changes_the_list_at_once() {
 
     let hardware = |h: &Harness, id| matches!(table_of(h, id).kind, Kind::PartsList(list) if list.hardware);
     let mut h = assembly_sheet();
-    let id = list_with_panel(&mut h);
+    let id = list_with_tall_panel(&mut h);
     assert!(hardware(&h, id), "a new list has the hardware rows");
     retype(&mut h, "drawing:parts_list:row_height", "9");
     let steps = h.app.session.undo.len();
@@ -8973,7 +8973,7 @@ fn parts_list_panel_press_in_hardware_box_changes_the_list_at_once() {
 #[test]
 fn parts_list_panel_renumber_closes_the_gaps_in_one_step() {
     let mut h = assembly_sheet();
-    let id = list_with_panel(&mut h);
+    let id = list_with_tall_panel(&mut h);
     h.app.session.model_focus = true;
     h.app.run("assembly.bom.item.set", json!({"levels": "flat", "row": "2", "item": 7})).unwrap();
     h.app.session.model_focus = false;
