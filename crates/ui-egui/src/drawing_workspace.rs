@@ -5685,6 +5685,35 @@ mod tests {
         assert!(h.app.drawing_workspace.repair.is_none(), "none is left, so the window closes");
     }
 
+    /// A click on a lost item in the Repair Annotations list shows its sheet and stays there, with the item
+    /// selected, also when another sheet has come on screen since.
+    #[test]
+    fn repair_list_click_shows_the_lost_items_sheet() {
+        let (mut h, [a, b, _]) = three_sheets();
+        let view = serde_json::json!({"sheet": "Sheet 1", "view": "front", "scale": "1:1", "position_mm": [150, 80]});
+        let view = h.app.run("drawing.view.base", view).unwrap()["view"].clone();
+        let made = h.app.run("drawing.dimension.add", serde_json::json!({"view": view, "kind": {"length": {"edge": [20, 0, 3]}}})).unwrap();
+        let lost = made["dimension"].as_str().unwrap().to_owned();
+        h.frames(8);
+        enter(&mut h.app, false).unwrap();
+        let block = h.app.session.doc.features[0].id.to_string();
+        h.app.run("timeline.delete", serde_json::json!({"feature": block})).unwrap();
+        h.app.run("solid.box", serde_json::json!({"length": 7, "width": 5, "height": 2, "body_name": "Other"})).unwrap();
+        enter(&mut h.app, true).unwrap();
+        h.frames(8);
+        sheet_menu_entry(&mut h, a, "Repair Annotations");
+        h.frames(3);
+        let drawing = h.app.session.drawing("test").unwrap().id;
+        crate::sheet_views::open_in(&mut h.app, drawing, b, false).unwrap();
+        h.frames(3);
+        assert_eq!(active_sheet(&h.app), Some(b), "another sheet is on screen");
+        h.step(&serde_json::json!({"click": {"handle": format!("dialog:list:{lost}")}})).unwrap();
+        h.frames(8);
+        assert_eq!(active_sheet(&h.app), Some(a), "the lost dimension's sheet, for good");
+        let object = solidcraft_engine::doc::ids::decode(&lost).unwrap();
+        assert_eq!(h.app.session.selection, vec![solidcraft_engine::Sel::Drawing { drawing, object }]);
+    }
+
     /// The File menu offers Drawing Settings… only in Drawing with a drawing open.
     #[test]
     fn file_menu_offers_drawing_settings_only_with_a_drawing_open() {
