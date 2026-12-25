@@ -324,8 +324,9 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, table: Option<u64>, 
     // runs first, as its own undo step, then the click's command.
     let edited = match &steps[..] {
         [] => Ok(()),
-        // One row: its answer may warn that an issued revision's copy keeps what it read.
-        [(command, params)] => app.run(command, params.clone()).map(|reply| show_warnings(app, &reply)),
+        // One row. The answer's warning, that an issued copy keeps what it read, is what the row says itself: it
+        // reads "Changed since issue", and its tip shows the copy.
+        [(command, params)] => app.run(command, params.clone()).map(drop),
         _ => app.run_as_one(&steps),
     };
     if let Err(error) = &edited {
@@ -336,8 +337,7 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, table: Option<u64>, 
         if out.add_row {
             app.run("drawing.revision.add", json!({"set": crate::revision_dialog::new_row(app, None)})).map(|_| ())
         } else if let Some((row, date)) = dated {
-            // Like a typed edit, its answer may warn that an issued revision's copy keeps what it read.
-            app.run("drawing.revision.edit", json!({"row": ids::encode(row), "set": {"date": date}})).map(|reply| show_warnings(app, &reply))
+            app.run("drawing.revision.edit", json!({"row": ids::encode(row), "set": {"date": date}})).map(drop)
         } else if let Some(row) = issue {
             app.run("drawing.revise", json!({"row": ids::encode(row)})).map(|_| ())
         } else if let Some(row) = removed {
@@ -355,13 +355,4 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, table: Option<u64>, 
         app.set_status(notice, false);
     }
     overflow
-}
-
-/// A row edit's warnings, if it gave any, on the status line: an issued revision's copy keeps what
-/// it read.
-fn show_warnings(app: &mut SolveApp, reply: &Value) {
-    let warnings: Vec<&str> = reply["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    if !warnings.is_empty() {
-        app.set_status(warnings.join("; "), false);
-    }
 }
