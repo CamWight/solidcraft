@@ -344,6 +344,21 @@ fn remember_sheet_selection(app: &mut SolveApp) {
     }
 }
 
+/// Brings `sheet` of `drawing` on screen, in its own view, and makes it the one the tools work on.
+/// Whether it is there: the status line says why not.
+fn show_sheet(app: &mut SolveApp, drawing: u64, sheet: u64) -> bool {
+    match crate::sheet_views::open_in(app, drawing, sheet, false) {
+        Ok(_) => {
+            select_sheet(app, sheet);
+            true
+        }
+        Err(error) => {
+            app.set_status(error, true);
+            false
+        }
+    }
+}
+
 /// A committed Sheet focus restores that sheet's picks; Model selection stays in its own slot.
 pub(crate) fn focus_sheet_selection(app: &mut SolveApp) {
     if !app.drawing_workspace.selection_is_drawings {
@@ -1506,8 +1521,9 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
                 }
             }
             repair::REPAIR => {
-                select_sheet(app, sheet_id);
-                start(app, repair::REPAIR);
+                if show_sheet(app, drawing_id, sheet_id) {
+                    start(app, repair::REPAIR);
+                }
             }
             "add" => {
                 if let Some(form) = panels::AddSheet::open_after(app, Some(sheet_id)) {
@@ -2806,8 +2822,18 @@ mod tests {
         let menu = crate::context_menu::describe(&h.app);
         let rows: Vec<&str> = menu["items"].as_array().unwrap().iter().filter_map(|item| item["label"].as_str()).collect();
         assert_eq!(
-            &rows[..7],
-            ["Edit View", "Rename", "Projected View", "Section View", "Move View to Sheet", "Copy View to Sheet", "Delete"],
+            &rows[..9],
+            [
+                "Edit View",
+                "Rename",
+                "Repair Annotations",
+                "Projected View",
+                "Section View",
+                "Model Dimensions",
+                "Move View to Sheet",
+                "Copy View to Sheet",
+                "Delete"
+            ],
             "{rows:?}"
         );
         crate::context_menu::close(&mut h.app);

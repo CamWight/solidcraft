@@ -7387,7 +7387,9 @@ fn repair_annotations_puts_back_what_it_can_in_one_undo_step() {
     let dimension = h.app.session.drawing("drawing.inspect").unwrap().dimensions[0].id;
     let status = |h: &mut Harness, kind: &str, object: u64| {
         let object = solidcraft_engine::doc::ids::encode(object);
-        h.app.run(&format!("drawing.{kind}.inspect"), json!({kind: object})).unwrap()["status"].clone()
+        let reply = h.app.run(&format!("drawing.{kind}.inspect"), json!({kind: object})).unwrap();
+        // A note's own status is its anchor's, the view: its leader has one of its own.
+        if kind == "note" { reply["branches"][0]["status"].clone() } else { reply["status"].clone() }
     };
     assert_eq!((status(&mut h, "dimension", dimension), status(&mut h, "note", note)), (json!("lost"), json!("lost")));
 
