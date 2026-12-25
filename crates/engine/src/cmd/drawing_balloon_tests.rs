@@ -334,7 +334,7 @@ fn a_repaired_balloon_points_at_its_new_edge() {
         let (was, ends) = state(&mut s);
         assert!(ends.is_empty(), "{ends:?}");
         in_the_model(&mut s, "component.activate", json!({"component": component}));
-        in_the_model(&mut s, "solid.fillet", json!({"edges": [[40, 0, 0]], "radius": 5, "body": "Box"}));
+        in_the_model(&mut s, "solid.chamfer", json!({"edges": [[40, 0, 0]], "distance": 5, "body": "Box"}));
         in_the_model(&mut s, "component.activate", json!({"component": "root"}));
         let (lost, ends) = state(&mut s);
         let [end] = ends.as_slice() else { panic!("{set}: {ends:?}") };
@@ -342,7 +342,7 @@ fn a_repaired_balloon_points_at_its_new_edge() {
         assert!(end.at_mm.dist(was.tip_mm.unwrap()) < 1e-9, "{set}: {end:?} was {was:?}");
         assert_eq!(lost.tip_mm, None, "{set}: no tip to drag");
 
-        // The view's middle, (105, 15), is at (200, 150): Base's top edge is 145 up, the fillet's front one 140.
+        // The view's middle, (105, 15), is at (200, 150): Base's top edge is 145 up, the chamfer's front one 140.
         let mut dropped = |x: f64, y: f64| {
             let at = Vec2::new(x, y);
             let hit = crate::drawing_scene::line_at(&mut s, sheet, at, 1.0).unwrap().unwrap_or_else(|| panic!("nothing at {at:?}"));

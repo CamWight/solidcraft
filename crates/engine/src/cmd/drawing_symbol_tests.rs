@@ -382,7 +382,7 @@ fn inspect_reads_a_placement_on_its_views_configuration_row() {
     assert!(point.iter().zip([60.0, 0.0, 20.0]).all(|(a, b)| (a - b).abs() < 1e-6), "Long's edge middle: {point:?}");
 }
 
-/// [`viewed`]'s mark placed on the box's top front edge and drawn once, then that edge filleted away: the session,
+/// [`viewed`]'s mark placed on the box's top front edge and drawn once, then that edge chamfered away: the session,
 /// the sheet, the view, the occurrence, the mark and the placement.
 fn lost_placement() -> (Session, u64, u64, u64, Value, Value) {
     use crate::drawing_scene::tests::in_the_model;
@@ -392,7 +392,7 @@ fn lost_placement() -> (Session, u64, u64, u64, Value, Value) {
     let placed = place_one(&mut s, json!({"symbol": mark, "anchor": edge, "at": [60, 40], "scale": 2, "angle": 30, "answers": {"rev": "C"}}));
     run(&mut s, "drawing.scene", json!({"sheet": ids::encode(sheet)}));
     in_the_model(&mut s, "component.activate", json!({"component": "Bracket"}));
-    in_the_model(&mut s, "solid.fillet", json!({"edges": [[40, 0, 30]], "radius": 2, "body": "Box"}));
+    in_the_model(&mut s, "solid.chamfer", json!({"edges": [[40, 0, 30]], "distance": 2, "body": "Box"}));
     in_the_model(&mut s, "component.activate", json!({"component": "root"}));
     (s, sheet, view, part, mark, placed["placement"].clone())
 }
@@ -419,7 +419,7 @@ fn a_lost_symbol_is_put_back_onto_what_it_is_dropped_on() {
     assert!(end.at_mm.dist(Vec2::new(200.0, 165.0)) < 1e-9, "{end:?}");
 
     let (before, steps) = (saved(&s), s.undo.len());
-    // The fillet's front edge, 28 up, runs from (160, 163) to (240, 163).
+    // The chamfer's front edge, 28 up, runs from (160, 163) to (240, 163).
     for (x, point) in [(160.4, [0.0, 0.0, 28.0]), (180.0, [40.0, 0.0, 28.0]), (200.0, [40.0, 0.0, 28.0])] {
         let at = Vec2::new(x, 163.0);
         let hit = crate::drawing_scene::line_at(&mut s, sheet, at, 1.0).unwrap().unwrap_or_else(|| panic!("nothing at {x}"));
@@ -454,6 +454,8 @@ fn a_lost_symbol_is_put_back_onto_what_it_is_dropped_on() {
 #[test]
 fn a_symbol_goes_only_where_placing_it_would_put_it() {
     let (mut s, _, view, part, mark, id) = lost_placement();
+    // A second copy, so the view still draws something once the first is hidden.
+    crate::drawing_scene::tests::in_the_model(&mut s, "occurrence.copy", json!({"occurrence": part, "translate": [100, 0, 0]}));
     let v = ids::encode(view);
     let on_view = place_one(&mut s, json!({"symbol": mark, "anchor": {"view": v}, "at": [0, 0]}))["placement"].clone();
     let on_sheet = place_one(&mut s, json!({"symbol": mark, "anchor": {"sheet": "Sheet 1"}, "at": [10, 10]}))["placement"].clone();

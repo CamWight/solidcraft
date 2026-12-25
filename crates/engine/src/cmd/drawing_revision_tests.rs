@@ -381,8 +381,8 @@ fn a_sheets_delete_takes_its_tags_and_hostile_tags_are_refused() {
 }
 
 /// A tag draws on its sheet as one revision tag group, its triangle and the revision it shows, and
-/// the scene lists it as drawn. Its own text replaces the revision; a deleted row leaves it drawn as
-/// it was; a tag too small for its text keeps its triangle and says why; a tag on another sheet is
+/// the scene lists it as drawn. Its own text replaces the revision; a deleted row leaves it drawn, as
+/// lost (#36966), until the row is back; a tag too small for its text keeps its triangle and says why; a tag on another sheet is
 /// in that sheet's scene only; a deleted tag leaves the scene.
 #[test]
 fn a_revision_tag_draws_on_its_sheet() {
@@ -409,11 +409,15 @@ fn a_revision_tag_draws_on_its_sheet() {
     assert_eq!(shown["tags"], json!([{"tag": tag, "drawn": true}]));
     assert!(shown["objects"].as_array().unwrap().iter().any(|o| o["kind"] == "revision_tag" && o["object"] == json!(tag)));
 
-    // Its own text, then its row deleted: drawn as it was.
+    // Its own text, then its row deleted: drawn as lost.
     run(&mut s, TAG_EDIT, json!({"tag": tag, "set": {"text": "AB"}}));
     run(&mut s, DELETE, json!({"row": row}));
     let lost = scene(&mut s, &sheet);
-    assert_eq!((drawn(&lost).len(), &lost["tags"]), (1, &json!([{"tag": tag, "drawn": true}])), "{lost}");
+    let as_lost = |g: &&Value| g["kind"] == "lost" && g["object"] == object;
+    let as_lost = lost["scene"]["groups"].as_array().unwrap().iter().filter(as_lost).count();
+    assert_eq!((drawn(&lost).len(), as_lost, &lost["tags"]), (0, 1, &json!([{"tag": tag, "drawn": true}])), "{lost}");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(drawn(&scene(&mut s, &sheet)).len(), 1, "its row is back");
 
     // Too small for its text: its triangle alone, and why.
     run(&mut s, TAG_EDIT, json!({"tag": tag, "set": {"size_mm": 1.0}}));

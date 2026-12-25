@@ -173,11 +173,11 @@ fn a_lost_frame_and_datum_are_put_back_onto_what_they_are_dropped_on() {
         crate::drawing_scene::as_shown(s, &d, sheet).unwrap().lost_ends
     };
     assert!(ends(&mut s).is_empty());
-    in_the_model(&mut s, "solid.fillet", json!({"edges": [[40, 0, 30]], "radius": 2, "body": "Box"}));
+    in_the_model(&mut s, "solid.chamfer", json!({"edges": [[40, 0, 30]], "distance": 2, "body": "Box"}));
     let was = ends(&mut s);
     assert_eq!(was.len(), 2, "{was:?}");
 
-    // The box's middle, (40, 15), is at (200, 150): the fillet's front edge, 28 up, is at y 163.
+    // The box's middle, (40, 15), is at (200, 150): the chamfer's front edge, 28 up, is at y 163.
     let at = cad_values::Vec2::new(180.0, 163.0);
     let hit = crate::drawing_scene::line_at(&mut s, sheet, at, 1.0).unwrap().unwrap();
     let solidcraft_kernel::hlr::Source::Edge { edge: index, .. } = hit.source else { panic!("an outline") };

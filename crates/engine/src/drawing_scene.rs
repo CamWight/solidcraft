@@ -3666,8 +3666,8 @@ struct Assembly {
     groups: Vec<(u8, Group)>,
     /// The groups that joined, as a paper scene counts them.
     records: usize,
-    /// One group checked alone on the sheet before it joins, so one past the limits leaves out only
-    /// itself, and checking costs one pass over each group.
+    /// One object's groups checked alone on the sheet before they join, so one past the limits leaves out
+    /// only itself, and checking costs one pass over each group.
     alone: Scene,
     states: Vec<ViewState>,
     /// Each of `states`' views' centre and boundary (centred on the view), for its label.
@@ -3715,22 +3715,34 @@ impl Assembly {
 
     // Sheet sketches are already in paper coordinates: preserve signed zeroes by cloning.
     fn admit(&mut self, source: &Group, fonts: &[Font], of: DrawnFor, group: impl FnOnce() -> Group) -> std::result::Result<Aabb2, LeftOut> {
+        self.admit_all(source.records(), fonts, of, std::iter::once_with(group))
+    }
+
+    /// Joins `groups`, one object's, which share `fonts` and are `records` records in all: they are checked
+    /// together, as a scene's font has only the glyphs its texts place, so all of them join or none does. The
+    /// box round them.
+    fn admit_all(
+        &mut self,
+        records: usize,
+        fonts: &[Font],
+        of: DrawnFor,
+        groups: impl IntoIterator<Item = Group>,
+    ) -> std::result::Result<Aabb2, LeftOut> {
         self.alone.add_fonts(fonts.iter().cloned());
-        let more = source.records().saturating_add(self.scene.font_records_beyond(&self.alone.fonts));
+        let more = records.saturating_add(self.scene.font_records_beyond(&self.alone.fonts));
         if self.records.saturating_add(more) > MAX_RECORDS {
             self.alone.fonts.clear();
             return Err(LeftOut::TooManyRecords);
         }
-        self.alone.groups.push(group());
+        self.alone.groups.extend(groups);
         if let Err(e) = self.alone.validate() {
             self.alone.groups.clear();
             self.alone.fonts.clear();
             return Err(LeftOut::Invalid(e.to_string()));
         }
         self.records += more;
-        let bounds = self.alone.groups.first().map_or(Aabb2::EMPTY, |one| group_bounds(one, &self.alone.fonts));
-        let band = source.kind.band(of);
-        self.groups.extend(self.alone.groups.drain(..).map(|joined| (band, joined)));
+        let bounds = self.alone.groups.iter().fold(Aabb2::EMPTY, |all, one| all.union(&group_bounds(one, &self.alone.fonts)));
+        self.groups.extend(self.alone.groups.drain(..).map(|joined| (joined.kind.band(of), joined)));
         self.scene.add_fonts(std::mem::take(&mut self.alone.fonts));
         Ok(bounds)
     }
@@ -3743,15 +3755,16 @@ impl Assembly {
             let mut why = one.why.clone();
             let mut drawn = false;
             let placed_centre = self.placed.get(&one.view).map(|(_, centre)| *centre);
+            // What is found of it and what it has lost: one object, so both are drawn or neither.
+            let parts = || one.group.iter().chain(&one.lost);
+            let records = parts().map(|part| part.records()).sum();
             match (placed_centre, &one.group) {
                 (None, _) => why = Some(NOT_DRAWN.into()),
                 // Nothing of it can be drawn, and it says why: it isn't in the scene.
                 (Some(_), Some(group)) if left_blank(group, why.as_deref()) => {}
-                (Some(centre), Some(group)) => match self.add(group, &one.fonts, centre, DrawnFor::View) {
+                (Some(centre), Some(_)) => match self.admit_all(records, &one.fonts, DrawnFor::View, parts().map(|part| moved(part, centre))) {
                     Ok(bounds_mm) => {
                         drawn = true;
-                        let lost = one.lost.as_ref().and_then(|lost| self.add(lost, &one.fonts, centre, DrawnFor::View).ok());
-                        let bounds_mm = lost.map_or(bounds_mm, |lost| bounds_mm.union(&lost));
                         self.beside.entry(one.view).or_default().push(Aabb2 { min: bounds_mm.min - centre, max: bounds_mm.max - centre });
                         let text = one.layout.text_boxes.iter().map(|corners| corners.map(|p| p + centre));
                         if one.kind == ObjectKind::Dimension {
