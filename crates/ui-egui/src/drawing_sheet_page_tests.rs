@@ -4110,6 +4110,34 @@ fn a_callout_cards_words_show_whole_in_every_language() {
     }
 }
 
+/// A drawing tool's card settles on its width, which follows the one it was last drawn with: left alone it neither
+/// moves nor asks for more frames than in English, in a wide window and in one that has no room for its choices.
+#[test]
+fn a_drawing_tools_card_settles_on_its_width() {
+    for size in [[1600.0_f32, 1000.0_f32], [640.0, 480.0]] {
+        let (mut h, _) = callout_sheet();
+        crate::fonts::setup_fonts(&h.ctx);
+        h.call("ui.resize", json!({"width": size[0], "height": size[1]}));
+        assert!(crate::drawing_workspace::start(&mut h.app, "drawing.hole_callout.planned"));
+        let mut at_rest = |language: &str| {
+            h.app.preferences.language = language.into();
+            h.frames(6);
+            let card = || crate::scenario::rect_of("dialog:card").unwrap();
+            let settled = card();
+            for _ in 0..8 {
+                h.frame();
+                let now = card();
+                assert!((now.width() - settled.width()).abs() < 0.5, "{size:?} {language}: {settled:?}, then {now:?}");
+            }
+            assert!(settled.left() >= 0.0 && settled.right() <= size[0], "{size:?} {language}: within the window: {settled:?}");
+            h.frames_at_rest(1.0, 0.016)
+        };
+        let (english, german) = (at_rest("en"), at_rest("de"));
+        assert!(german <= english + 2, "{size:?}: no endless redraw: {german} frames at rest, {english} in English");
+        assert!(at_rest("en") <= english + 2, "{size:?}: nor once it is narrower again");
+    }
+}
+
 /// A callout's arrow tip drags to another hole, which it then reads and points at where it was let go of, in one undo
 /// step; let go of over no hole, it goes back and says why.
 #[test]
