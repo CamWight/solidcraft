@@ -18,6 +18,7 @@ use solidcraft_engine::doc::drawing_view::{
     Exploded, MAX_OVERLAYS, MAX_POSE_JOINTS, MAX_REFERENCE_SHOWN_PERCENT, Pose, TangentEdges, ViewConfiguration, ViewDirection, ViewOverrides,
 };
 use solidcraft_engine::doc::expr::{Kind, round_reported};
+use solidcraft_engine::drawing_view::not_drawable_apart;
 use solidcraft_engine::geom::cell::{Projection, check_label};
 use solidcraft_engine::geom::drawing_view::NamedView;
 use solidcraft_engine::geom::paper::line::LineGroup;
@@ -878,8 +879,14 @@ impl Settings {
             None => parent.is_some_and(|parent| !parent.overlays.value.is_empty()),
         };
         drawn.overlays.value = if overlaid { [Pose::Designed].into() } else { [].into() };
-        if let Some(why) = solidcraft_engine::drawing_view::not_drawable_apart(&drawn) {
-            return Some(crate::i18n::tr_engine_error(why));
+        if let Some(why) = not_drawable_apart(&drawn) {
+            // The rule names no row. When the reference parts' style alone shades the view, the view's own style is
+            // not the one to change.
+            drawn.reference_style.value = style;
+            return Some(match not_drawable_apart(&drawn) {
+                Some(_) => crate::i18n::tr_engine_error(why),
+                None => tr!("ui.drawing_view_settings.reference_shaded", row = tr!("ui.drawing_panel.reference_style")),
+            });
         }
         let apart = !designed || drawn.exploded.value != Exploded::Assembled || drawn.configuration.value != ViewConfiguration::Active;
         (marks && apart).then(|| tr!("ui.drawing_view_settings.marks_with_apart").to_string())
@@ -1026,6 +1033,31 @@ mod tests {
             (state >> 33) as usize % below
         };
         (0..count).map(|_| (0..next(5)).map(|_| pieces[next(pieces.len())]).collect()).collect()
+    }
+
+    /// A view that can't draw its parts apart while it is shaded says which row shades it: the reference parts'
+    /// style, when that one alone does (#38701).
+    #[test]
+    fn a_shaded_reference_style_is_named_as_what_keeps_a_view_from_being_drawn_apart() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        let made = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "view": "top"})).unwrap();
+        let id = solidcraft_engine::doc::ids::decode(made["view"].as_str().unwrap()).unwrap();
+        let drawing = h.app.session.drawing("drawing.inspect").unwrap();
+        let saved = Saved::of(drawing, drawing.view(id).unwrap(), &drawing.resolve_view(id).unwrap());
+        let mut settings = Settings::new(&h.app, id, saved);
+        let style = |shaded: bool| VisualStyle::ALL.into_iter().find(|style| style.is_shaded() == shaded).unwrap();
+        let mut said = |own: bool, reference: bool| {
+            settings.now.reference_style = style(reference);
+            settings.problem(&h.app.session.doc, style(own), Some(Exploded::View(1)), false)
+        };
+        assert_eq!(said(false, false), None, "lines alone draw apart");
+        let of_view = said(true, false).unwrap();
+        assert!(of_view.contains("visual style"), "{of_view}");
+        assert_eq!(said(true, true), Some(of_view), "both: the view's own is named first");
+        let of_reference = said(false, true).unwrap();
+        assert!(of_reference.contains("Reference style"), "{of_reference}");
     }
 
     #[test]
