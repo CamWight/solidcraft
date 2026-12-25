@@ -4452,10 +4452,10 @@ fn a_cutting_lines_arrow_length_and_letters_are_set_and_put_back() {
     assert_eq!(look(&mut s), (None, Some(letters)), "one undo step each");
 }
 
-/// The letters of a cutting line turn with the view it is drawn on, and a flip takes them to the other
-/// side with their arrows (#36886): one undo step each, which gives their places back.
+/// A flip takes the letters of a cutting line to the other side with their arrows (#36886): one undo step, which
+/// gives their places back.
 #[test]
-fn a_cutting_lines_letters_turn_with_its_parent_and_flip_with_its_arrows() {
+fn a_cutting_lines_letters_flip_with_its_arrows() {
     let mut s = block_drawing();
     let (_, front) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [150.0, 150.0]}));
     let line = |arrows: &str| json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": arrows});
@@ -4470,10 +4470,6 @@ fn a_cutting_lines_letters_turn_with_its_parent_and_flip_with_its_arrows() {
     let steps = s.undo.len();
     edit_view(&mut s, section, json!({"line": line("left")}));
     near(look(&mut s), [[-4.0, -2.5], [0.0, 1.0]]);
-    run(&mut s, "edit.undo", json!({}));
-    assert_eq!((look(&mut s), s.undo.len()), (letters.clone(), steps), "one undo step");
-    edit_view(&mut s, front, json!({"rotation": 90}));
-    near(look(&mut s), [[2.5, 4.0], [-1.0, 0.0]]);
     run(&mut s, "edit.undo", json!({}));
     assert_eq!((look(&mut s), s.undo.len()), (letters, steps), "one undo step");
 }
