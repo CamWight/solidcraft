@@ -560,12 +560,9 @@ fn marks_rows(ui: &mut egui::Ui, marks: &mut MarksEdit) -> bool {
     ui_kit::checkbox(ui, tr!("ui.drawing_panel.auto_axes"), &mut marks.axes);
     ui_kit::checkbox(ui, tr!("ui.drawing_panel.auto_bolt_circles"), &mut marks.bolt_circles);
     ui_kit::checkbox(ui, tr!("ui.drawing_panel.auto_patterns"), &mut marks.patterns);
-    // The fields hold a few digits, so in a narrow panel the labels take the room they need.
-    ui_kit::scope_grow(ui, egui::Id::new("drawing:auto_marks:limits"), |ui| {
-        ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_min_radius"), &mut marks.min_radius, "0");
-        ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_max_radius"), &mut marks.max_radius, tr!("ui.drawing_panel.none"));
-        ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_min_arc"), &mut marks.min_arc, "360");
-    });
+    ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_min_radius"), &mut marks.min_radius, "0");
+    ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_max_radius"), &mut marks.max_radius, "");
+    ui_kit::text_row(ui, tr!("ui.drawing_panel.auto_min_arc"), &mut marks.min_arc, "360");
     let kinds = marks.kinds();
     if kinds.is_none() {
         ui_kit::text(ui, tr!("ui.drawing_panel.auto_limits_unread"), ui_kit::Text::Error("ui.drawing_panel.auto_limits_unread"));
