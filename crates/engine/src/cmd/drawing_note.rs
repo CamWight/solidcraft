@@ -237,10 +237,10 @@ fn attach(s: &mut Session, p: &Value) -> Result<Value> {
     let view = note.anchor.view().ok_or_else(|| no_leader(request.leader))?;
     let mut alone = Note { anchor: Anchor::View(view), branches: Vec::new(), ..note.clone() };
     match request.leader.checked_sub(1) {
-        None if !note.anchor.on_model() => return Err(no_leader(0)),
         None if note.hardware.is_some() => {
             return Err(bad(ATTACH, "a hardware callout's own leader stays on the hole its text is read from: add a callout for another hole"));
         }
+        None if !note.anchor.on_model() => return Err(no_leader(0)),
         None => {
             note.anchor = anchor(s, &record, request.to.on(ViewIdParam(ids::encode(view))), request.at_edge, ATTACH)?;
             alone.anchor = note.anchor.clone();

@@ -6,7 +6,7 @@ use solidcraft_geom::paper::NoPictures;
 use solidcraft_io::paper::{PngColour, paper_png};
 
 use super::*;
-use crate::drawing_scene::tests::{front_and_top, in_the_model, milestone_plate_script, nest, reopened};
+use crate::drawing_scene::tests::{REOPENED_MM, front_and_top, in_the_model, milestone_plate_script, nest, reopened};
 use crate::schema::output_schema_for;
 use crate::schema::tests::conforms;
 use crate::tests::{Folder, png_size};
@@ -2003,9 +2003,37 @@ fn sized_as(sizes: [[f64; 2]; 3], expected: [[f64; 2]; 3]) -> bool {
     sizes.into_iter().zip(expected).all(|(size, expected)| same_size(size, expected))
 }
 
+/// The first piece of SVG `a` that `b` hasn't at the same place, with `b`'s, a number that isn't whole counting
+/// as the same within `within`. None when they are the same picture.
+fn first_difference(a: &str, b: &str, within: f64) -> Option<(String, String)> {
+    let number = |c: char| c.is_ascii_digit() || c == '.' || c == '-';
+    let pieces = |svg: &str| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut was = None;
+        for c in svg.chars() {
+            match out.last_mut().filter(|_| was == Some(number(c))) {
+                Some(piece) => piece.push(c),
+                None => out.push(c.into()),
+            }
+            was = Some(number(c));
+        }
+        out
+    };
+    let near = |a: &str, b: &str| {
+        let both = a.parse::<f64>().ok().zip(b.parse::<f64>().ok());
+        (a.contains('.') || b.contains('.')) && both.is_some_and(|(a, b)| (a - b).abs() < within)
+    };
+    let (a, b) = (pieces(a), pieces(b));
+    if let Some((a, b)) = a.iter().zip(&b).find(|(a, b)| a != b && !near(a, b)) {
+        return Some((a.clone(), b.clone()));
+    }
+    (a.len() != b.len()).then(|| (format!("{} pieces", a.len()), format!("{} pieces", b.len())))
+}
+
 /// The plate's model edited with its drawing closed (acceptance cases 85 to 87, #4894): each view's
 /// lines follow with the hand sizes, in the export and on the window's page, and each edit saved and
-/// opened again exports the same SVG. Undo brings back the sheet before it byte for byte, and redo
+/// opened again exports the same SVG, what the deleted bore's dimensions lost within
+/// [`REOPENED_MM`] (#36966). Undo brings back the sheet before it byte for byte, and redo
 /// the one after it. The edited model's own geometry is oracle cases 85 to 87's (tests/oracle), and
 /// what the dimensions read across these edits is in drawing_dimension_tests.rs (#8288).
 #[test]
@@ -2034,7 +2062,10 @@ fn the_milestone_plate_follows_its_model_and_undo_brings_its_sheet_back() {
         let after = sheet(&mut s);
         assert_ne!(after, before, "case {case}");
         let mut opened = reopened(&mut s, drawing, "plate.solidcraft");
-        assert_eq!(sheet(&mut opened), after, "case {case}: opened again");
+        let again = sheet(&mut opened);
+        // Only case 87 loses anything: its file keeps the lost places to a thousandth of a millimetre.
+        let within = if case == 87 { REOPENED_MM } else { 0.0 };
+        assert_eq!(first_difference(again.as_str().unwrap(), after.as_str().unwrap(), within), None, "case {case}: opened again");
         in_the_model(&mut s, "edit.undo", json!({}));
         assert_eq!(sheet(&mut s), before, "case {case}: undone");
         in_the_model(&mut s, "edit.redo", json!({}));

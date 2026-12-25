@@ -2105,19 +2105,20 @@ fn the_word_of_a_partly_lost_set_is_clear_of_all_of_it() {
 fn a_chains_gap_draws_nothing() {
     let kind = DimensionKind::Chain { points: Vec::new(), direction: LinearDirection::Horizontal };
     let member = |value: f64| Member { measured: Measured { value, foreshortened: false }, text: format!("{value:.2}") };
-    let mut resolved = read(&[[0.0, 0.0], [20.0, 0.0], [75.0, 0.0], [110.0, 0.0], [150.0, 0.0]], "");
+    // Each span has room for its number and arrows, so none of its line runs on past its ends.
+    let mut resolved = read(&[[0.0, 0.0], [40.0, 0.0], [95.0, 0.0], [130.0, 0.0], [175.0, 0.0]], "");
     (resolved.text, resolved.status) = (None, Status::Lost("gone".into(), Vec::new()));
-    resolved.members = [20.0, 55.0, 35.0, 40.0].map(member).to_vec();
+    resolved.members = [40.0, 55.0, 35.0, 45.0].map(member).to_vec();
     resolved.stands = vec![MemberStand::Found, MemberStand::Gap, MemberStand::Found, MemberStand::Lost];
     resolved.lost_ends = vec![false, false, false, false, true];
     let part = laid(&dimension(kind, 10.0, TextPlace::Centred), &resolved, &view_at("1:1")).unwrap();
-    assert_eq!(runs(&part.group).iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), ["20.00", "35.00"]);
+    assert_eq!(runs(&part.group).iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), ["40.00", "35.00"]);
     let lost = part.lost.unwrap();
-    assert!(runs(&lost).iter().all(|run| ["40.00", "LOST"].contains(&run.text.as_str())), "{lost:?}");
+    assert!(runs(&lost).iter().all(|run| ["45.00", "LOST"].contains(&run.text.as_str())), "{lost:?}");
     let level = |line: &Vec<Vec2>| close(line[0].y, line[line.len() - 1].y);
     for line in parts(&part.group).0.iter().chain(&parts(&lost).0).filter(|line| level(line)) {
         let (from, to) = (line[0].x.min(line[line.len() - 1].x), line[0].x.max(line[line.len() - 1].x));
-        assert!(to < 20.0 + 1e-6 || from > 75.0 - 1e-6, "a line in the gap: {line:?}");
+        assert!(to < 40.0 + 1e-6 || from > 95.0 - 1e-6, "a line in the gap: {line:?}");
     }
     assert_eq!(parts(&part.group).1.len(), 4);
 }

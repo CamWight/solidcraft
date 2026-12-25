@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn cancel_authors_no_parameter_keys() {
         assert_keys(input_schema_for::<Empty>(), &[]);
-        assert_keys(input_schema_for::<super::Create>(), &["name", "owner", "view"]);
+        assert_keys(input_schema_for::<super::Create>(), &["cutting_line", "name", "owner", "view"]);
         assert_keys(input_schema_for::<super::Edit>(), &["sketch", "view"]);
     }
 

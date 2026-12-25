@@ -829,7 +829,7 @@ impl CommandSpec {
         if names_sketch
             && self.part != Part::Drawing
             && !s.sheet_sketching()
-            && std::ptr::fn_addr_eq(self.enabled, in_sketch as Enabled)
+            && [in_sketch as Enabled, sketch_project::projects_here].iter().any(|open| std::ptr::fn_addr_eq(self.enabled, *open))
             && self.contract.is_some_and(|c| c.allowed_keys().contains("sketch"))
         {
             return Ok(());

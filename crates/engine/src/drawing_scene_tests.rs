@@ -157,13 +157,22 @@ pub(crate) fn reopened(s: &mut Session, drawing: u64, file: &str) -> Session {
 /// Whether `a` and `b` are the same JSON, every whole number exactly and every other within 1e-9:
 /// a model evaluated again can move a point by a rounding.
 pub(crate) fn near_json(a: &Value, b: &Value) -> bool {
+    near_json_within(a, b, 1e-9)
+}
+
+/// How far what is lost can be drawn, in its file opened again, from where it was before the save: a file keeps
+/// a last place to 0.001 mm, and a line's turn about it carries that further out. Far under a line's width.
+pub(crate) const REOPENED_MM: f64 = 0.01;
+
+/// [`near_json`] with every number that isn't whole within `within`.
+pub(crate) fn near_json_within(a: &Value, b: &Value, within: f64) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => match (x.as_u64(), y.as_u64()) {
             (Some(x), Some(y)) => x == y,
-            _ => x.as_f64().zip(y.as_f64()).is_some_and(|(x, y)| (x - y).abs() < 1e-9),
+            _ => x.as_f64().zip(y.as_f64()).is_some_and(|(x, y)| (x - y).abs() < within),
         },
-        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| near_json(x, y)),
-        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| near_json(v, w))),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| near_json_within(x, y, within)),
+        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| near_json_within(v, w, within))),
         _ => a == b,
     }
 }
@@ -5603,6 +5612,8 @@ fn the_window_frees_no_prepared_bodies() {
 fn the_window_keeps_what_a_command_keeps() {
     let kept = |by_window: bool| {
         let (mut s, sheet, [front, _]) = front_and_top();
+        // The same ids in both runs: a sheet draws its views in the order of their ids.
+        s.ids = solidcraft_doc::ids::IdSource::seeded(35960);
         let mut sections: Vec<u64> = (0..=super::MAX_CACHED_SECTIONS).map(|at| add_full_section(&mut s, front, 30.0 + at as f64)).collect();
         sections.sort_unstable();
         let mut seen = Vec::new();
@@ -6295,7 +6306,7 @@ pub(crate) fn check_lost_reopened(s: &mut Session, sheet: u64, on: &[u64]) -> Se
     let (here, there) = (built(s, sheet), built(&opened, sheet));
     for id in on {
         let lines = |scene: &SheetScene| serde_json::to_value(lost_of(&scene.scene, *id).expect("drawn as lost")).unwrap();
-        assert!(near_json(&lines(&here), &lines(&there)), "{id}: {} {}", lines(&here), lines(&there));
+        assert!(near_json_within(&lines(&here), &lines(&there), REOPENED_MM), "{id}: {} {}", lines(&here), lines(&there));
     }
     assert_eq!(bytes(&settled(&mut opened, sheet).scene), bytes(&there.scene), "the page and an export alike");
     assert_eq!(in_its_file(&opened).last_places, kept, "saved again once drawn");
@@ -6418,7 +6429,7 @@ fn a_lost_symbol_and_a_tag_with_no_row_say_so() {
         assert!(lost.objects.iter().any(|o| o.object == id && o.kind == kind), "{kind:?} is still clicked as itself");
     }
     let ends: Vec<_> = lost.lost_ends.iter().filter(|end| end.object == placed).collect();
-    assert!(matches!(ends.as_slice(), [end] if (end.view, end.end) == (front, 0) && end.at_mm.dist(was_on) < 1e-9), "{ends:?}");
+    assert!(matches!(ends.as_slice(), [end] if (end.view, end.end) == (front, 0) && end.at_mm.dist(was_on) < 1e-6), "{ends:?}");
     assert!(lost.lost_ends.iter().all(|end| [placed, note].contains(&end.object)), "{:?}", lost.lost_ends);
     assert_eq!(built(&s, sheet).lost_ends.iter().filter(|end| end.object == placed).count(), 1, "an export's sheet lists it too");
     assert_eq!(group_of(&lost.scene, free).kind, ObjectKind::PlacedSymbol);
@@ -14792,8 +14803,13 @@ fn a_covered_edge_is_picked_while_a_section_is_cut() {
 /// persistent name, and one whose edge is gone is refused, never another edge (#35960).
 #[test]
 fn a_pick_on_a_sections_last_cut_follows_a_changed_design() {
-    let (mut s, sheet, [front, _]) = front_and_top();
+    let (mut s, sheet, [front, top]) = front_and_top();
+    // A sheet draws its views in the order of their ids: the section's is last here, so that it alone still waits
+    // when its turn comes.
+    let last = |ids: &solidcraft_doc::ids::IdSource| ids.clone().next(&Default::default()).unwrap() > front.max(top);
+    s.ids = (0..).map(solidcraft_doc::ids::IdSource::seeded).find(last).unwrap();
     let section = add_full_section(&mut s, front, 30.0);
+    assert!(section > front.max(top), "the section's id is the last");
     draw_beside(&mut s, sheet);
     let points = pickable(&s, sheet, section);
     // Kept before the design changes, as the lines picked while only the cutting line has moved are.

@@ -342,7 +342,7 @@ fn a_note_with_three_leaders_follows_the_model_and_loses_only_its_own() {
 }
 
 /// A note on [`placed`]'s Box with three leaders, the bottom front edge's, a corner's and the top front edge's,
-/// drawn once, then the top edge filleted away: the session, the sheet, the view, the copy it points at and what
+/// drawn once, then the top edge chamfered away: the session, the sheet, the view, the copy it points at and what
 /// its add answered.
 fn third_leader_lost() -> (Session, u64, u64, u64, Value) {
     let (mut s, sheet, view, [bracket, _]) = placed();
@@ -351,7 +351,7 @@ fn third_leader_lost() -> (Session, u64, u64, u64, Value) {
     let added = run(&mut s, ADD, json!({"anchor": anchor, "at": [60, 40], "content": "Deburr", "branches": branches}));
     s.execute("drawing.scene", &json!({"sheet": ids::encode(sheet)})).unwrap();
     in_the_model(&mut s, "component.activate", json!({"component": "Bracket"}));
-    in_the_model(&mut s, "solid.fillet", json!({"edges": [[40, 0, 30]], "radius": 2, "body": "Box"}));
+    in_the_model(&mut s, "solid.chamfer", json!({"edges": [[40, 0, 30]], "distance": 2, "body": "Box"}));
     in_the_model(&mut s, "component.activate", json!({"component": "root"}));
     (s, sheet, view, bracket, added)
 }
@@ -448,7 +448,7 @@ fn a_dropped_leader_goes_onto_a_corner_or_the_edge() {
     use crate::cmd::{DrawingAttachView, DrawingNoAttach, DrawingPointedLine, drawing_leader_target_on};
     let (mut s, sheet, view, _, added) = third_leader_lost();
     let object = ids::decode(added["note"].as_str().unwrap()).unwrap();
-    // The fillet's front edge, 28 up, runs from (110, 163) to (190, 163).
+    // The chamfer's front edge, 28 up, runs from (110, 163) to (190, 163).
     for (x, end) in [(110.4, [0.0, 0.0, 28.0]), (130.0, [40.0, 0.0, 28.0]), (150.0, [40.0, 0.0, 28.0])] {
         let at = Vec2::new(x, 163.0);
         let hit = crate::drawing_scene::line_at(&mut s, sheet, at, 1.0).unwrap().unwrap_or_else(|| panic!("nothing at {x}"));
@@ -923,7 +923,7 @@ fn a_note_with_three_leaders_lands_once_per_side() {
 /// Its view drawing nothing (both copies hidden, as a file can hold it: a placeholder) or one the sheet
 /// can't draw yet (shaded, in a position of its own): "its view isn't drawn", as the sheet says. Lost
 /// (its edge filleted away): its text box alone and nothing more than its status, as the sheet keeps
-/// its text without a leader. On an exploded view it is drawn where that view draws the moved copy
+/// its text without a leader, with the word that it is lost under it (#36966). On an exploded view it is drawn where that view draws the moved copy
 /// (#13048): its arrow's tip is the sheet's.
 #[test]
 fn a_note_not_drawn_has_no_layout_and_says_why() {
@@ -958,7 +958,8 @@ fn a_note_not_drawn_has_no_layout_and_says_why() {
     let (leaders, arrows, text_box) = laid_out(&lost);
     assert!(leaders.is_empty() && arrows.is_empty(), "{lost}");
     let corners = text_box.unwrap_or_else(|| panic!("no text box: {lost}"));
-    assert_eq!(drawn_parts(&sheet_now(&s), &lost).2, vec![corners[0]]);
+    let texts = drawn_parts(&sheet_now(&s), &lost).2;
+    assert!(texts.len() == 2 && texts[0] == corners[0] && texts[1].y < corners[0].y, "{texts:?} for {corners:?}");
 
     let (mut s, _, view, [_, second]) = placed();
     let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});

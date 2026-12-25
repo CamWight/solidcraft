@@ -1242,7 +1242,9 @@ fn a_centre_annotation_is_no_end_to_take_hold_of() {
     let set = |origin: &Value, targets: Value| json!({"baseline": {"origin": origin, "targets": targets, "direction": "horizontal"}});
     let from_corner = of_kind(&mut s, set(&corner, json!([{"mark": mark}, far])));
     assert_eq!(slots(&from_corner), [json!("origin"), json!(1)], "{from_corner}");
-    let from_mark = of_kind(&mut s, set(&json!({"mark": mark}), json!([corner, far])));
+    // An ordinate set, whose targets can lie on both sides of its origin.
+    let both_sides = json!({"ordinate": {"origin": {"mark": mark}, "targets": [corner, far], "direction": "horizontal"}});
+    let from_mark = of_kind(&mut s, both_sides);
     assert_eq!(slots(&from_mark), [json!(0), json!(1)], "{from_mark}");
 
     let radius = |hole: usize| json!({"radius": {"circle": circle, "hole": hole}});
