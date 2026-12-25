@@ -282,6 +282,9 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, table: Option<u64>, 
     // A record kept per sheet lists each sheet's own rows.
     let scope = if record.per_sheet { sheet } else { None };
     let rows: Vec<&RevisionRow> = record.rows().iter().filter(|r| r.sheet == scope).collect();
+    // Every word of the grid is in the window's language already. Read as an English label again, German's "Datum",
+    // its date, is GD&T's datum, "Bezug".
+    let labels = solidcraft_ui_text::resolved_labels();
     // Each text column shows its heading and its longest text in full, so nothing is cut off; one
     // very long text stops at its widest and elides, so it can't push the other columns away.
     let card = solidcraft_theme::Tokens::get().form_card_width;
@@ -306,6 +309,7 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, table: Option<u64>, 
     let across = ui.max_rect().x_range();
     let mut rows = Rows { record: &record, rows, headings, floors, issued_floor, across, keyboard, removed: None, issue: None, dated: None };
     let out = ui_kit::Grid::new(GRID).quiet().empty(tr!("ui.drawing_revision_table.empty")).show(ui, &mut rows);
+    drop(labels);
     let overflow = out.overflow;
     let steps = steps(&rows.rows, &out.edits);
     let issue = rows.issue;

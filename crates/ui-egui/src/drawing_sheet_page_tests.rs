@@ -1519,6 +1519,17 @@ fn a_revision_rows_remove_shows_on_its_row_alone() {
     assert_eq!(shown(&keys), [true, false], "the keyboard's cell is on the first");
 }
 
+/// The revision window's date column is headed Datum in German: a heading in the window's language is not read as an
+/// English label, whose Datum is GD&T's, Bezug.
+#[test]
+fn a_german_revision_windows_date_is_headed_datum() {
+    let (mut h, table) = sheet_with_revision_table(1);
+    h.call("ui.prefs", json!({"language": "de"}));
+    crate::drawing_workspace::edit_object(&mut h.app, "revision_table", table);
+    h.frames(6);
+    assert!(h.widget("Datum").is_some() && h.widget("Bezug").is_none(), "the date's heading");
+}
+
 /// The space bar presses the button in the keyboard's cell and no other. In each of nine rows, as many as there are
 /// columns, it changes no revision from a text cell, open for typing or not, and neither do Delete and Enter on an empty one. On
 /// Issue it issues that row, on Remove it removes that row, and on a range of cells it does nothing.
