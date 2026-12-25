@@ -160,7 +160,7 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64
     {
         let Some(saved) = draft.saved.as_deref() else { return };
         // Only what this card edits: the width its lines wrap to is set on the sheet, by the dots at its
-        // sides, while the card is open too.
+        // corners, while the card is open too.
         let mut set = json!({});
         if saved.content.rich() != &draft.styled.rich {
             set["content"] = content(&draft.styled.rich);

@@ -1039,8 +1039,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         }
     }
     // A double-click on an arrow of a section's cutting line flips the section (#32740); elsewhere on
-    // the line it opens the section's options, as a double-click on the section does. One on a side
-    // grip of a note takes its wrap width away (#27222); elsewhere on the note it edits its text.
+    // the line it opens the section's options, as a double-click on the section does. One on a corner
+    // of a note's frame takes its wrap width away (#27222); elsewhere on the note it edits its text.
     let sheet_grips = grips::Sheet::of(&drawing, &view);
     let gripped = owns_tools
         && response.double_clicked()

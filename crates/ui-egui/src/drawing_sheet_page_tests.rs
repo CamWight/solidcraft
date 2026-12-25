@@ -541,13 +541,13 @@ fn note_tool_places_text_on_the_active_sheet() {
     let drawing = h.app.session.drawing("drawing.inspect").unwrap();
     let note = &drawing.notes[0];
     assert_eq!(note.content.joined().0, vec![solidcraft_engine::geom::cell::Part::Text("Deburr all edges".to_owned())]);
-    // Just placed, it is selected, in its frame with the dots that set its width (#27222).
+    // Just placed, it is selected, in its frame with the dots at its corners that set its width (#27222).
     let (drawing, note) = (drawing.id, note.id);
     settle(&mut h);
     assert_eq!(h.app.session.selection, [Sel::Drawing { drawing, object: note }]);
     assert!(crate::scenario::rect_of("drawing:note:frame").is_some());
     let dots: Vec<_> = crate::scenario::handles("note_").into_iter().map(|(name, _)| name).collect();
-    assert_eq!(dots, ["note_left", "note_right"]);
+    assert!(dots.ends_with(&["note_bottom_left".into(), "note_bottom_right".into()]), "{dots:?}");
 }
 
 #[test]
@@ -621,7 +621,7 @@ fn an_open_note_editors_ok_keeps_a_width_dragged_on_the_sheet() {
         }
         assert!(crate::scenario::rect_of("drawing:note:frame").is_some(), "{typed:?}: its frame shows beside the card");
         let undo = h.app.session.undo.len();
-        let from = crate::scenario::handle_at("note_right").expect("its dots too");
+        let from = crate::scenario::handle_at("note_bottom_right").expect("its dots too");
         let by = egui::vec2(-60.0, 0.0);
         drag_in_frames(&mut h, from, by, 6);
         release(&mut h, from + by);
@@ -12736,7 +12736,7 @@ fn a_cutting_line_drag_meets_the_wheel_the_middle_button_a_lost_focus_and_the_wi
 }
 
 /// Every set on the shared grips (#32740), a detail's region, a cutting line, a placed symbol, a
-/// centre mark's arms and a note's sides, drops its drag on Esc, an undo, another selection and the pan tool: letting go
+/// centre mark's arms and a note's corners, drops its drag on Esc, an undo, another selection and the pan tool: letting go
 /// then sends nothing, and the next drag works.
 #[test]
 fn each_grip_set_cancels_on_undo_selection_and_navigation() {
@@ -12760,9 +12760,9 @@ fn each_grip_set_cancels_on_undo_selection_and_navigation() {
     let arms = move |h: &Harness| format!("{:?}", h.app.session.drawing("drawing.inspect").unwrap().centre_mark(mark));
     drop_each_way(&mut h, mark, "centre_end_+x", &arms);
 
-    for side in ["note_left", "note_right"] {
-        let (mut h, note) = wide_note("left");
-        drop_each_way(&mut h, note, side, &move |h| format!("{:?}", note_kept(h, note)));
+    for corner in NOTE_CORNERS {
+        let (mut h, note) = tall_note("left");
+        drop_each_way(&mut h, note, corner, &move |h| format!("{:?}", note_kept(h, note)));
     }
 }
 
@@ -12775,6 +12775,17 @@ fn wide_note(align: &str) -> (Harness, u64) {
     settle(&mut h);
     h.app.session.selection.clear();
     h.frames(2);
+    (h, note)
+}
+
+/// The dots of a selected note, in the order they are drawn.
+const NOTE_CORNERS: [&str; 4] = ["note_top_left", "note_top_right", "note_bottom_left", "note_bottom_right"];
+
+/// [`wide_note`] on a few lines, high enough on screen for a dot on each of its corners.
+fn tall_note(align: &str) -> (Harness, u64) {
+    let (mut h, note) = wide_note(align);
+    h.app.run("drawing.note.edit", json!({"note": solidcraft_engine::doc::ids::encode(note), "set": {"wrap_mm": 60}})).unwrap();
+    settle(&mut h);
     (h, note)
 }
 
@@ -12800,20 +12811,28 @@ fn note_box_dragged(h: &Harness) -> Option<Aabb2> {
     }
 }
 
-/// A note selected alone shows a grip in the middle of each side of its text's box; with nothing
-/// selected, two notes, or a note of the sheet's format there are none, nor on a note too small on
-/// screen to leave its middle free (#27222).
+/// A note selected alone shows a dot on each corner of its text's box and none on its sides, the pointer over
+/// each pointing left and right; with nothing selected, two notes, or a note of the sheet's format there are
+/// none, nor on a note too narrow on screen to leave its middle free (#27222).
 #[test]
-fn a_selected_note_shows_a_grip_on_each_side() {
-    let (mut h, note) = wide_note("left");
+fn a_selected_note_shows_a_dot_on_each_corner() {
+    let (mut h, note) = tall_note("left");
     let grips = || crate::scenario::handles("note_").into_iter().map(|(name, _)| name).collect::<Vec<_>>();
     assert!(grips().is_empty(), "nothing selected: {:?}", grips());
     select_only(&mut h, note);
-    assert_eq!(grips(), ["note_left", "note_right"]);
+    assert_eq!(grips(), NOTE_CORNERS);
     let b = note_box_now(&mut h, note);
-    for (name, x) in [("note_left", b.min.x), ("note_right", b.max.x)] {
-        let (at, [wx, wy]) = (crate::scenario::handle_at(name).unwrap(), on_screen(x, b.center().y));
+    for (name, x, y) in [
+        ("note_top_left", b.min.x, b.max.y),
+        ("note_top_right", b.max.x, b.max.y),
+        ("note_bottom_left", b.min.x, b.min.y),
+        ("note_bottom_right", b.max.x, b.min.y),
+    ] {
+        let (at, [wx, wy]) = (crate::scenario::handle_at(name).unwrap(), on_screen(x, y));
         assert!((at.x - wx).abs() < 1.0 && (at.y - wy).abs() < 1.0, "{name} at {at:?}, not ({wx}, {wy})");
+        h.step(&json!({"move": [at.x, at.y]})).unwrap();
+        h.frames(2);
+        assert_eq!(h.output.cursor_icon, egui::CursorIcon::ResizeHorizontal, "{name}");
     }
     let small = h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": [300, 230], "content": "I"})).unwrap();
     let small = solidcraft_engine::doc::ids::decode(small["note"].as_str().unwrap()).unwrap();
@@ -12837,12 +12856,54 @@ fn a_selected_note_shows_a_grip_on_each_side() {
     assert!(grips().is_empty(), "a note of the sheet's format: {:?}", grips());
 }
 
+/// A note so low on screen that the two dots of a side would touch shows the lower one of each side only, and one
+/// that is high enough shows all four; a drag that puts the low one on more lines shows the upper ones as soon as
+/// there is room (#27222).
+#[test]
+fn a_low_note_shows_only_its_lower_dots() {
+    let (mut h, note) = wide_note("left");
+    let id = solidcraft_engine::doc::ids::encode(note);
+    let shown = || crate::scenario::handles("note_").into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    for (cap_mm, dots) in [(1.0, &NOTE_CORNERS[2..]), (7.0, &NOTE_CORNERS[..])] {
+        h.app.run("drawing.note.edit", json!({"note": id, "set": {"cap_mm": cap_mm}})).unwrap();
+        settle(&mut h);
+        select_only(&mut h, note);
+        let frame = crate::scenario::rect_of("drawing:note:frame").expect("its frame");
+        assert_eq!(shown(), dots, "{cap_mm} mm letters: {frame:?}");
+    }
+    // 1.5 mm letters: one line is too low for both dots of a side, five are not.
+    h.app.run("drawing.note.edit", json!({"note": id, "set": {"cap_mm": 1.5}})).unwrap();
+    settle(&mut h);
+    select_only(&mut h, note);
+    assert_eq!(shown(), NOTE_CORNERS[2..]);
+    let frame = crate::scenario::rect_of("drawing:note:frame").expect("its frame");
+    let from = crate::scenario::handle_at("note_bottom_right").expect("its dot");
+    drag_in_frames(&mut h, from, egui::vec2(-frame.width() * 0.75, 0.0), 6);
+    let live = crate::scenario::rect_of("drawing:note:frame").expect("its frame while dragged");
+    assert!(live.height() > frame.height() * 3.0, "on more lines: {live:?} from {frame:?}");
+    assert_eq!(shown(), NOTE_CORNERS, "{live:?}");
+    release(&mut h, from);
+}
+
 /// A note selected alone has a thin frame round its text all the time, on the text only: a leader stays outside it, it
-/// lies level on a turned view, and text read from the right has it too. A note too small for dots still has its
-/// frame. While a dot is dragged the frame is as wide as the lines may be; with nothing or two notes selected there
-/// is none (#27222).
+/// lies level on a turned view, and text read from the right has it too. Its dots stand on the frame's corners,
+/// while one is dragged too. A note too small for dots still has its frame. While a dot is dragged the frame is as
+/// wide as the lines may be; with nothing or two notes selected there is none (#27222).
 #[test]
 fn a_selected_notes_frame_is_round_its_text_all_the_time() {
+    let dots_on_the_frame = |what: &str| {
+        let frame = crate::scenario::rect_of("drawing:note:frame").expect("its frame");
+        for (name, at) in crate::scenario::handles("note_") {
+            let corner = match name.as_str() {
+                "note_top_left" => frame.left_top(),
+                "note_top_right" => frame.right_top(),
+                "note_bottom_left" => frame.left_bottom(),
+                "note_bottom_right" => frame.right_bottom(),
+                other => panic!("{what}: {other} is no corner"),
+            };
+            assert!(at.distance(corner) < 1.0, "{what}: {name} at {at:?}, not {corner:?}");
+        }
+    };
     let (mut h, front) = plate_sheet();
     let turned = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 80]})).unwrap()["view"].clone();
     h.app.run("drawing.view.edit", json!({"view": turned, "set": {"rotation": 30}})).unwrap();
@@ -12882,7 +12943,8 @@ fn a_selected_notes_frame_is_round_its_text_all_the_time() {
                 assert!((is - was).abs() < 1.0, "{what}: {shown:?} round {text:?}");
             }
         }
-        assert_eq!(crate::scenario::handle_at("note_right").is_none(), *what == "small", "{what}: its dots");
+        assert_eq!(crate::scenario::handle_at("note_bottom_right").is_none(), *what == "small", "{what}: its dots");
+        dots_on_the_frame(what);
     }
     let drawing = h.app.session.drawing("drawing.inspect").unwrap().id;
     h.app.session.selection = notes[..2].iter().map(|(_, object)| Sel::Drawing { drawing, object: *object }).collect();
@@ -12892,29 +12954,31 @@ fn a_selected_notes_frame_is_round_its_text_all_the_time() {
     let (_, plain) = notes[0];
     select_only(&mut h, plain);
     let still = frame().expect("its frame");
-    let from = crate::scenario::handle_at("note_right").expect("the side's grip");
+    let from = crate::scenario::handle_at("note_bottom_right").expect("the corner's dot");
     let by = egui::vec2(-still.width() * 0.5, 0.0);
     drag_in_frames(&mut h, from, by, 6);
+    dots_on_the_frame("while dragged");
     let live = frame().expect("its frame while dragged");
     assert!((live.width() - still.width() * 0.5).abs() < 2.0 && live.height() > still.height() * 1.5, "{live:?} from {still:?}");
     release(&mut h, from + by);
 }
 
-/// A side of a note dragged reflows its text under the pointer with nothing sent, the other side held
+/// Each corner of a note, dragged, reflows its text under the pointer with nothing sent, the other side held
 /// whichever way the text is aligned; let go, one `drawing.note.edit` keeps what the drag showed, one
 /// undo step that one undo takes back, and the width is a tenth of a millimetre's (#27222).
 #[test]
-fn a_dragged_note_side_reflows_its_text_and_saves_one_step() {
+fn a_dragged_note_corner_reflows_its_text_and_saves_one_step() {
     for align in ["left", "centre", "right"] {
-        for side in ["note_left", "note_right"] {
-            let what = format!("{align}, {side}");
-            let (mut h, note) = wide_note(align);
+        for corner in NOTE_CORNERS {
+            let what = format!("{align}, {corner}");
+            let left = corner.ends_with("left");
+            let (mut h, note) = tall_note(align);
             select_only(&mut h, note);
             let (was, kept) = (note_box_now(&mut h, note), note_kept(&h, note));
             let (doc, undo, revision) = (h.app.session.doc.to_json(), h.app.session.undo.len(), h.app.session.revision);
-            let from = crate::scenario::handle_at(side).expect("the side's grip");
+            let from = crate::scenario::handle_at(corner).expect("the corner's dot");
             let half = f32::abs(on_screen(was.max.x, 0.0)[0] - on_screen(was.min.x, 0.0)[0]) * 0.5;
-            let by = egui::vec2(if side == "note_left" { half } else { -half }, 6.0);
+            let by = egui::vec2(if left { half } else { -half }, 6.0);
             drag_in_frames(&mut h, from, by, 6);
             let shown = note_box_dragged(&h).unwrap_or_else(|| panic!("{what}: the drag lays the note out"));
             assert!(shown.max.y - shown.min.y > (was.max.y - was.min.y) * 1.5, "{what}: on more lines: {shown:?} from {was:?}");
@@ -12928,14 +12992,14 @@ fn a_dragged_note_side_reflows_its_text_and_saves_one_step() {
             assert_eq!(h.app.session.undo.len(), undo + 1, "{what}: one undo step");
             let now = note_box_now(&mut h, note);
             assert!(now.min.dist(shown.min) < 1e-6 && now.max.dist(shown.max) < 1e-6, "{what}: kept as shown: {now:?} for {shown:?}");
-            let held = if side == "note_left" { now.max.x - was.max.x } else { now.min.x - was.min.x };
+            let held = if left { now.max.x - was.max.x } else { now.min.x - was.min.x };
             assert!(held.abs() < 1e-6, "{what}: the other side moved {held}");
             let width = note_kept(&h, note).0.expect("a width");
             assert!((width - (was.max.x - was.min.x) * 0.5).abs() < 0.6, "{what}: half as wide: {width}");
             assert!(((width * 10.0).round() - width * 10.0).abs() < 1e-9, "{what}: {width}");
-            // The grips stand on the new box.
-            let at = crate::scenario::handle_at(side).expect("the side's grip still");
-            let x = if side == "note_left" { now.min.x } else { now.max.x };
+            // The dots stand on the new box.
+            let at = crate::scenario::handle_at(corner).expect("the corner's dot still");
+            let x = if left { now.min.x } else { now.max.x };
             assert!((at.x - on_screen(x, 0.0)[0]).abs() < 1.0, "{what}: {at:?}");
             h.app.run("edit.undo", json!({})).unwrap();
             settle(&mut h);
@@ -12947,10 +13011,10 @@ fn a_dragged_note_side_reflows_its_text_and_saves_one_step() {
 /// A drag lays the note out only when its width changes by a tenth of a millimetre: a pointer held
 /// still, or moved up and down, lays nothing out, and the sheet is not made again (#27222).
 #[test]
-fn a_note_side_drag_lays_out_only_a_changed_width() {
+fn a_note_corner_drag_lays_out_only_a_changed_width() {
     let (mut h, note) = wide_note("left");
     select_only(&mut h, note);
-    let from = crate::scenario::handle_at("note_right").expect("the side's grip");
+    let from = crate::scenario::handle_at("note_bottom_right").expect("the corner's dot");
     let _ = note_box::layouts::take();
     drag_in_frames(&mut h, from, egui::vec2(-40.0, 0.0), 4);
     let laid = note_box::layouts::take();
@@ -12972,11 +13036,11 @@ fn a_note_side_drag_lays_out_only_a_changed_width() {
 /// Dragged past its other side, a note stops at its widest word; dragged as far as the pointer goes
 /// the other way it stays within the widths a note may have (#27222).
 #[test]
-fn a_note_side_dragged_too_far_stops_at_the_widest_word() {
+fn a_note_corner_dragged_too_far_stops_at_the_widest_word() {
     use solidcraft_engine::doc::drawing::note::WRAP_MM;
     let (mut h, note) = wide_note("left");
     select_only(&mut h, note);
-    let from = crate::scenario::handle_at("note_right").expect("the side's grip");
+    let from = crate::scenario::handle_at("note_bottom_right").expect("the corner's dot");
     let by = egui::vec2(on_screen(20.0, 0.0)[0] - from.x, 0.0);
     drag_in_frames(&mut h, from, by, 6);
     release(&mut h, from + by);
@@ -12990,7 +13054,7 @@ fn a_note_side_dragged_too_far_stops_at_the_widest_word() {
     let lines: Vec<&str> = group.items.iter().filter_map(|item| if let Item::Text(run) = item { Some(run.text.trim()) } else { None }).collect();
     assert!(lines.contains(&"PAINTING"), "the widest word whole on its line: {lines:?}");
     // Its grip is taken again, far off the sheet the other way.
-    let from = crate::scenario::handle_at("note_right").expect("the side's grip still");
+    let from = crate::scenario::handle_at("note_bottom_right").expect("the corner's dot still");
     drag_in_frames(&mut h, from, egui::vec2(5000.0, 0.0), 6);
     release(&mut h, from + egui::vec2(5000.0, 0.0));
     settle(&mut h);
@@ -12998,28 +13062,27 @@ fn a_note_side_dragged_too_far_stops_at_the_widest_word() {
     assert!(WRAP_MM.contains(&width) && width > 100.0, "{width}");
 }
 
-/// A double-click on a side grip takes the note's width away: one
+/// A double-click on any corner's dot takes the note's width away: one
 /// undo step, its place kept, and its text isn't opened for editing; on a note with no width it sends
 /// nothing (#27222).
 #[test]
-fn a_double_click_on_a_note_side_fits_it_to_its_text() {
-    for side in ["note_left", "note_right"] {
-        let (mut h, note) = wide_note("left");
-        let id = solidcraft_engine::doc::ids::encode(note);
-        h.app.run("drawing.note.edit", json!({"note": id, "set": {"wrap_mm": 60}})).unwrap();
-        settle(&mut h);
+fn a_double_click_on_a_note_corner_fits_it_to_its_text() {
+    for corner in NOTE_CORNERS {
+        let (mut h, note) = tall_note("left");
         select_only(&mut h, note);
         let (undo, place) = (h.app.session.undo.len(), note_kept(&h, note).1);
-        h.step(&json!({"click": {"handle": side}, "double": true})).unwrap();
+        h.step(&json!({"click": {"handle": corner}, "double": true})).unwrap();
         settle(&mut h);
-        assert_eq!(note_kept(&h, note), (None, place), "{side}: no width, its place kept");
-        assert_eq!(h.app.session.undo.len(), undo + 1, "{side}: one undo step");
-        assert!(!crate::dim_view::editing(), "{side}: its text isn't opened for editing");
+        assert_eq!(note_kept(&h, note), (None, place), "{corner}: no width, its place kept");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{corner}: one undo step");
+        assert!(!crate::dim_view::editing(), "{corner}: its text isn't opened for editing");
         select_only(&mut h, note);
         h.frames(60);
-        h.step(&json!({"click": {"handle": side}, "double": true})).unwrap();
+        // On one line only the lower dots may have room.
+        let left = crate::scenario::handle_at(corner).map_or_else(|| corner.replace("top", "bottom"), |_| corner.to_owned());
+        h.step(&json!({"click": {"handle": left}, "double": true})).unwrap();
         settle(&mut h);
-        assert_eq!((note_kept(&h, note).0, h.app.session.undo.len()), (None, undo + 1), "{side}: nothing to take away");
+        assert_eq!((note_kept(&h, note).0, h.app.session.undo.len()), (None, undo + 1), "{corner}: nothing to take away");
     }
 }
 
@@ -13035,7 +13098,7 @@ fn a_dragged_leader_note_shows_once_with_its_leader_at_the_new_box() {
     settle(&mut h);
     select_only(&mut h, note);
     let was = note_box_now(&mut h, note);
-    let from = crate::scenario::handle_at("note_left").expect("the side's grip");
+    let from = crate::scenario::handle_at("note_bottom_left").expect("the corner's dot");
     let by = egui::vec2((on_screen(was.max.x, 0.0)[0] - on_screen(was.min.x, 0.0)[0]) * 0.5, 0.0);
     drag_in_frames(&mut h, from, by, 6);
     assert_eq!(h.app.drawing_workspace.page.view_tools.gripped_alone(), Some(note), "the sheet leaves it out");

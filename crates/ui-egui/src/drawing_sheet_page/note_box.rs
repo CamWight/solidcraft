@@ -1,13 +1,13 @@
 //! A note's width, gripped on its sheet (#27222). Selected alone, a note shows a thin frame round its
-//! text's box and a square on the left and the right middle of it, along its lines (which lie level
-//! whichever way its view is turned). A drag of one sets the width its lines wrap to, and the text
-//! reflows under the pointer, its leaders meeting the new box; the other side stays where it is,
-//! whichever way the text is aligned. The width stops at the widest word and at a note's own limits
-//! ([`NoteDrag::width_dragged`]). Release sends one `drawing.note.edit` (one undo step) of the width,
-//! with the note's place where its alignment doesn't hold the other side by itself. A double-click on a
-//! grip takes the width away. The window sets a note's width here only, its card open or not. Only the
-//! dragged note is laid out, and only when the width changes. The drag never leaves what the drawing
-//! takes, so it has no refusal to say.
+//! text's box, along its lines (which lie level whichever way its view is turned), and a square on each
+//! corner of it: only on the lower two while the frame is too low on screen for both of a side. A drag of
+//! any of them sets the width its lines wrap to, and nothing else: the text reflows under the pointer, its
+//! leaders meeting the new box; the other side stays where it is, whichever way the text is aligned. The
+//! width stops at the widest word and at a note's own limits ([`NoteDrag::width_dragged`]). Release sends
+//! one `drawing.note.edit` (one undo step) of the width, with the note's place where its alignment doesn't
+//! hold the other side by itself. A double-click on a corner takes the width away. The window sets a note's
+//! width here only, its card open or not. Only the dragged note is laid out, and only when the width
+//! changes. The drag never leaves what the drawing takes, so it has no refusal to say.
 use std::rc::Rc;
 
 use cad_values::Vec2;
@@ -18,12 +18,19 @@ use solidcraft_engine::cmd::{NoteDrag, NoteSide};
 use solidcraft_engine::doc::ids::encode;
 use solidcraft_engine::geom::Aabb2;
 
-use super::grips::{GRAB_PX, GripSet, Handle, Look, Sheet, grip_at};
+use super::grips::{GRAB_PX, GripSet, Handle, LINE_PX, Look, SQUARE_PX, Sheet, grip_at};
 use super::{Marks, OnScreen};
 use crate::SolveApp;
 use crate::drawing_workspace::{kinds, note::PREVIEW_TOLERANCE_MM};
 
 const EDIT: &str = "drawing.note.edit";
+
+/// A corner of a note's frame: the side a drag of it moves, and which end of that side it is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Corner {
+    side: NoteSide,
+    upper: bool,
+}
 
 /// A note's text box as its grips have it.
 #[derive(Clone)]
@@ -77,6 +84,13 @@ impl NoteBox {
         Some(NoteBox { id, drawn: state.text_box_mm?, ready: None, dragged: None })
     }
 
+    /// Its frame on paper: round its text, as wide as its lines may be.
+    fn frame(&self) -> Aabb2 {
+        let [left, right] = self.sides();
+        let text = self.laid().map_or(self.drawn, |laid| laid.text_box);
+        Aabb2 { min: Vec2::new(left, text.min.y), max: Vec2::new(right, text.max.y) }
+    }
+
     /// The left and the right of the width its lines wrap to while a side is dragged, else of its box.
     fn sides(&self) -> [f64; 2] {
         let now = self.kept().map_or(self.drawn, |kept| kept.text_box);
@@ -105,9 +119,7 @@ impl NoteBox {
     /// A thin frame round its text, as wide as its lines may be: always there while the note is selected
     /// alone, and round what a drag shows. Its leaders are outside it.
     fn paint_frame(&self, painter: &egui::Painter, at: OnScreen, colour: Color32) {
-        let [left, right] = self.sides();
-        let text = self.laid().map_or(self.drawn, |laid| laid.text_box);
-        let frame = at.rect(&Aabb2 { min: Vec2::new(left, text.min.y), max: Vec2::new(right, text.max.y) });
+        let frame = at.rect(&self.frame());
         painter.rect_stroke(frame, 0.0, Stroke::new(1.0, colour.gamma_multiply(0.45)), StrokeKind::Middle);
         crate::scenario::publish_rect("drawing:note:frame", frame);
     }
@@ -135,7 +147,7 @@ impl PartialEq for NoteBox {
 }
 
 impl GripSet for NoteBox {
-    type Grip = NoteSide;
+    type Grip = Corner;
 
     fn command(&self) -> &'static str {
         EDIT
@@ -145,20 +157,29 @@ impl GripSet for NoteBox {
         self.id
     }
 
-    /// The left and the right middle of its box. None on a box too narrow on screen to leave its
-    /// middle free of them: a drag there moves the note.
-    fn handles(&self, at: OnScreen) -> Vec<Handle<NoteSide>> {
-        let [left, right] = self.sides();
-        if self.dragged.is_none() && (right - left) * at.scale < 3.0 * f64::from(GRAB_PX) {
+    /// The corners of its frame, the upper two only where they don't touch the lower ones. None on a frame
+    /// too narrow on screen to leave its middle free of them: a drag there moves the note.
+    fn handles(&self, at: OnScreen) -> Vec<Handle<Corner>> {
+        let frame = self.frame();
+        let size = frame.size() * at.scale;
+        if self.dragged.is_none() && size.x < 3.0 * f64::from(GRAB_PX) {
             return Vec::new();
         }
-        let y = self.drawn.center().y;
-        let handle = |grip, x, name: &str| Handle { grip, at: Vec2::new(x, y), look: Look::Square, name: name.into() };
-        vec![handle(NoteSide::Left, left, "note_left"), handle(NoteSide::Right, right, "note_right")]
+        let corner = |side, upper, name: &str| {
+            let x = if side == NoteSide::Left { frame.min.x } else { frame.max.x };
+            let y = if upper { frame.max.y } else { frame.min.y };
+            Handle { grip: Corner { side, upper }, at: Vec2::new(x, y), look: Look::Square, name: name.into() }
+        };
+        let mut corners = Vec::with_capacity(4);
+        if size.y > f64::from(SQUARE_PX + LINE_PX) {
+            corners.extend([corner(NoteSide::Left, true, "note_top_left"), corner(NoteSide::Right, true, "note_top_right")]);
+        }
+        corners.extend([corner(NoteSide::Left, false, "note_bottom_left"), corner(NoteSide::Right, false, "note_bottom_right")]);
+        corners
     }
 
     /// A press on the text itself moves the note, as an unselected one does: no grip takes it.
-    fn off_handle(&self, _: OnScreen, _: Pos2) -> Option<NoteSide> {
+    fn off_handle(&self, _: OnScreen, _: Pos2) -> Option<Corner> {
         None
     }
 
@@ -167,13 +188,13 @@ impl GripSet for NoteBox {
         self
     }
 
-    fn reshape(&self, grip: NoteSide, press: Vec2, by: Vec2, held: Modifiers) -> NoteBox {
+    fn reshape(&self, grip: Corner, press: Vec2, by: Vec2, held: Modifiers) -> NoteBox {
         self.reshape_on(self, grip, press, by, held)
     }
 
     /// Laid out again only when the width it wraps to changes; a width it can't be laid out at leaves
     /// it where it was.
-    fn reshape_on(&self, last: &NoteBox, side: NoteSide, _: Vec2, by: Vec2, _: Modifiers) -> NoteBox {
+    fn reshape_on(&self, last: &NoteBox, Corner { side, .. }: Corner, _: Vec2, by: Vec2, _: Modifiers) -> NoteBox {
         let out = match side {
             NoteSide::Left => -by.x,
             NoteSide::Right => by.x,
@@ -207,7 +228,7 @@ impl GripSet for NoteBox {
         self.paint_frame(painter, at, colour);
     }
 
-    fn cursor(_: NoteSide) -> CursorIcon {
+    fn cursor(_: Corner) -> CursorIcon {
         CursorIcon::ResizeHorizontal
     }
 
@@ -220,7 +241,7 @@ impl GripSet for NoteBox {
     }
 }
 
-/// A double-click at `screen` on a side grip of the note selected alone: its width goes, so each line
+/// A double-click at `screen` on a corner of the note selected alone: its width goes, so each line
 /// is as long as its text, in one `drawing.note.edit` (one undo step; none for a note with no width).
 /// False when no such grip is there.
 pub(super) fn fit_at(app: &mut SolveApp, at: OnScreen, sheet: Sheet, screen: Pos2) -> bool {

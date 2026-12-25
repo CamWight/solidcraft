@@ -115,7 +115,8 @@ pub(crate) enum Grips {
     PlacedSymbol,
     /// A centre mark's or centre line's ends, each along its own line (#32422).
     CentreEnds,
-    /// A note's text box: its left and right sides, which set the width its lines wrap to (#27222).
+    /// A note's text box: its corners, which move its left and right sides and so set the width its lines
+    /// wrap to (#27222).
     NoteSides,
 }
 

@@ -596,7 +596,7 @@ impl Canvas<'_> {
             && let Some(live) = grips::start(app, self.response, self.at, self.sheet(), placed_under)
         {
             // A grip of what is selected alone (a section's cutting line, a detail's region, a
-            // placed symbol, a centre mark's or line's end, a note's side), or a section's cutting
+            // placed symbol, a centre mark's or line's end, a note's corner), or a section's cutting
             // line, before what lies under it.
             state.grip = Some(live);
         } else if !navigating

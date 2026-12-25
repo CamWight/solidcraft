@@ -24,6 +24,9 @@ use crate::{SolveApp, drawing_workspace::kinds};
 
 /// How near the pointer must be to a handle to take it (screen points).
 pub(super) const GRAB_PX: f32 = 8.0;
+/// How wide a [`Look::Square`] is drawn, and the line round every handle (screen points).
+pub(super) const SQUARE_PX: f32 = 8.0;
+pub(super) const LINE_PX: f32 = 1.5;
 
 /// How a handle is drawn: a point of the shape, a slide along a side, a flip, or a see-through dot
 /// that leaves what is under it showing (what moves a whole region).
@@ -406,10 +409,10 @@ fn paint_set<S: GripSet>(
     for handle in set.handles(at) {
         let p = at.screen(handle.at);
         let fill = if under == Some(handle.grip) { tk.accent } else { tk.panel };
-        let line = Stroke::new(1.5, tk.accent);
+        let line = Stroke::new(LINE_PX, tk.accent);
         match handle.look {
             Look::Square => {
-                let r = Rect::from_center_size(p, vec2(8.0, 8.0));
+                let r = Rect::from_center_size(p, vec2(SQUARE_PX, SQUARE_PX));
                 painter.rect_filled(r, 1.0, fill);
                 painter.rect_stroke(r, 1.0, line, StrokeKind::Middle);
             }
