@@ -300,7 +300,9 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, table: Option<u64>, 
     let issued_floor = issued_floor.max(ui_kit::ContentWidth::button(ui, tr!("ui.drawing_revision_table.issue")));
     let state = ui_kit::Grid::state_of(GRID);
     let keys_here = ui_kit::grid_has_keyboard(ui.ctx()) || editing(ui.ctx());
-    let keyboard = ui_kit::Grid::selection(ui.ctx(), state).filter(|_| keys_here).map(|(row, col, ..)| (row, col));
+    // One cell alone: a range of cells holds no button to press.
+    let one_cell = |(top, bottom, left, right): (usize, usize, usize, usize)| (top == bottom && left == right).then_some((top, left));
+    let keyboard = ui_kit::Grid::selection(ui.ctx(), state).filter(|_| keys_here).and_then(one_cell);
     let across = ui.max_rect().x_range();
     let mut rows = Rows { record: &record, rows, headings, floors, issued_floor, across, keyboard, removed: None, issue: None, dated: None };
     let out = ui_kit::Grid::new(GRID).quiet().empty(tr!("ui.drawing_revision_table.empty")).show(ui, &mut rows);

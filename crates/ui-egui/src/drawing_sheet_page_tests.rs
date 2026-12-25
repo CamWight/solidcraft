@@ -1519,6 +1519,52 @@ fn a_revision_rows_remove_shows_on_its_row_alone() {
     assert_eq!(shown(&keys), [true, false], "the keyboard's cell is on the first");
 }
 
+/// The space bar presses the button in the keyboard's cell and no other. In each of nine rows, as many as there are
+/// columns, it changes no revision from a text cell, open for typing or not, and neither do Delete and Enter on an empty one. On
+/// Issue it issues that row, on Remove it removes that row, and on a range of cells it does nothing.
+#[test]
+fn the_space_bar_presses_only_the_button_of_its_own_cell() {
+    let (mut h, table) = sheet_with_revision_table(0);
+    for row in 1..=9 {
+        h.app.run("drawing.revision.add", json!({"set": {"description": format!("Change {row}")}})).unwrap();
+    }
+    crate::drawing_workspace::edit_object(&mut h.app, "revision_table", table);
+    h.frames(6);
+    let keys = revision_rows(&h).1;
+    let grid = crate::ui_kit::Grid::state_of("drawing_revision_rows");
+    let issued = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().revisions.issued().len();
+    // Shown is column 0, then the five texts, Issued and Remove.
+    let (designer, issue, remove) = (3, 6, 7);
+    let press_space = |h: &mut Harness, row: usize, col: usize| {
+        crate::ui_kit::Grid::select(&h.ctx, grid, &keys[row], row, col);
+        h.frames(2);
+        h.step(&json!({"key": "Space"})).unwrap();
+        h.frames(3);
+    };
+    let all = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().revisions.clone();
+    let before = all(&h);
+    for row in 0..keys.len() {
+        press_space(&mut h, row, designer);
+        assert_eq!(all(&h), before, "Space on a text of row {row}");
+        h.run(&json!([{"key": "F2"}, {"key": "Space"}, {"text": " "}, {"key": "Escape"}])).unwrap();
+        h.frames(3);
+        assert_eq!(all(&h), before, "a space typed in a text of row {row}");
+        h.run(&json!([{"key": "Delete"}, {"key": "Enter"}])).unwrap();
+        h.frames(3);
+        assert_eq!(all(&h), before, "Delete and Enter on an empty text of row {row}");
+    }
+    crate::ui_kit::Grid::select(&h.ctx, grid, &keys[0], 0, issue);
+    h.frames(2);
+    h.run(&json!([{"key": "ArrowDown", "shift": true}, {"key": "Space"}])).unwrap();
+    h.frames(3);
+    assert_eq!(issued(&h), 0, "two Issue cells picked");
+    press_space(&mut h, 1, issue);
+    assert_eq!(issued(&h), 1, "Space on Issue issues the row");
+    assert!(crate::scenario::rect_of(&format!("drawing:revision:issue:{}", keys[1])).is_none(), "and that row alone");
+    press_space(&mut h, 8, remove);
+    assert_eq!(revision_rows(&h).1, keys[..8], "Space on Remove removes that row");
+}
+
 /// Issue Revision on the ribbon works: it opens the drawing's revisions, on a sheet with no revision table too, where
 /// a row is added and issued. With a table on the sheet the window is that table's.
 #[test]
