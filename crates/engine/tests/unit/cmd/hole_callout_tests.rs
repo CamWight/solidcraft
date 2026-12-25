@@ -522,6 +522,9 @@ fn a_thread_marked_on_a_holes_wall_is_in_its_callout() {
     run(&mut s, "solid.thread", json!({"face": [12.5, 30, 35], "designation": "M6", "length": 10, "from": [12.5, 30, 40]}));
     assert_eq!(lines(&callout(&mut s, "Through")), ["M6 ↧ 10.00", "Ø5.00 THRU"]);
     assert_eq!(lines(&callout(&mut s, "Plain")), ["Ø6.80 ↧ 12.00"], "the hole beside them has no thread");
+    // The same thread with its class and hand typed in its designation reads the same.
+    run(&mut s, "solid.thread", json!({"face": [93.4, 50, 34], "designation": "M8-6H-LH"}));
+    assert_eq!(lines(&callout(&mut s, "Plain")), ["M8-6H-LH ↧ 12.00"]);
 }
 
 /// #36468: a Thread feature that cuts its thread into a hole's wall sets the wall to the thread's own

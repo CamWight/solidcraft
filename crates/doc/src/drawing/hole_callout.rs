@@ -860,6 +860,14 @@ fn runs_whole_wall(doc: &Document, t: &ThreadInfo) -> Option<bool> {
     Some(length.is_none() && up_to.is_none() && offset.is_none())
 }
 
+/// The size of the thread `t` without its class and hand, which the callout writes itself. Its designation
+/// carries them only when they were typed in it (`M8-6H-LH`), not when they were set on their own.
+fn size_alone(t: &ThreadInfo) -> &str {
+    let whole = t.designation.as_str();
+    let size = if t.hand == ThreadHand::Left { whole.strip_suffix("-LH").unwrap_or(whole) } else { whole };
+    t.class.as_deref().and_then(|class| size.strip_suffix(class)?.strip_suffix('-')).unwrap_or(size)
+}
+
 /// Whether two holes have the same thread on their walls, or neither has one: one designation,
 /// class and hand, and one length where either has a length of its own.
 fn same_thread(doc: &Document, a: Option<&ThreadInfo>, b: Option<&ThreadInfo>) -> bool {
@@ -869,7 +877,7 @@ fn same_thread(doc: &Document, a: Option<&ThreadInfo>, b: Option<&ThreadInfo>) -
         (Some(true), _) | (_, Some(true)) => true,
         _ => same_length(a.end - a.start, b.end - b.start),
     };
-    length && a.designation == b.designation && a.class == b.class && a.hand == b.hand
+    length && size_alone(a) == size_alone(b) && a.class == b.class && a.hand == b.hand
 }
 
 /// The internal thread on the wall of the copy `s` of a hole of radius `r`.
@@ -923,19 +931,10 @@ fn later_thread<'a>(
         let in_the_hole = to > near && depth.is_none_or(|depth| from < depth - near);
         in_the_hole.then_some((t, to, whole))
     })?;
-    // The list's designation carries its class and hand; the callout writes each itself.
-    let left = thread.hand == ThreadHand::Left;
-    let size = if left { thread.designation.strip_suffix("-LH") } else { Some(thread.designation.as_str()) };
-    let size = size.and_then(|size| match &thread.class {
-        Some(class) => size.strip_suffix(class.as_str())?.strip_suffix('-'),
-        None => Some(size),
-    });
+    let size = size_alone(thread);
     let depth = (!whole && reach.is_finite()).then_some(reach);
-    let cut = cut_thread(vals, &doc.feature(thread.feature)?.kind, thread, size.unwrap_or(&thread.designation), r);
-    Some(match size {
-        Some(size) => LaterThread { on: thread, cut, size: size.to_string(), class: thread.class.clone(), hand: Some(thread.hand), depth },
-        None => LaterThread { on: thread, cut, size: thread.designation.clone(), class: None, hand: None, depth },
-    })
+    let cut = cut_thread(vals, &doc.feature(thread.feature)?.kind, thread, size, r);
+    Some(LaterThread { on: thread, cut, size: size.to_string(), class: thread.class.clone(), hand: Some(thread.hand), depth })
 }
 
 /// The bore of a hole as a model has it.
