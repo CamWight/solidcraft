@@ -1,4 +1,4 @@
-A drawing made in French (or any other language) printed English text: title block labels, parts list and revision table headings, and view labels. With this PR, every word SolidCraft writes on a drawing prints in the drawing's own language. Text people typed stays as they typed it.
+A drawing made in French (or any other language) printed English text: title block labels, parts list and revision table headings, and view labels. With this PR, every word the app writes on a drawing prints in the drawing's own language. Text people typed stays as they typed it.
 
 A new drawing also starts with a smaller title block, 170 x 45 mm. Saved drawings keep the block they have.
 
@@ -15,6 +15,7 @@ Three more things start differently in a new drawing. The Title is the design's 
 - **Typed text stays as typed.** Anything someone typed over a cell, a heading or a label is saved and printed as typed, in every language.
 - **Old drawings print as before.** A drawing saved before this PR has its words as typed English text, and it prints and saves exactly as it did. A block saved with the English built-in labels still counts as the built-in block in the sheet panel.
 - **A drawing made in the app takes the app's language.** Scripts and the CLI keep `en` unless they ask for another.
+- **The command-line program still prints English words.** It has no language catalogs, so a drawing in Arabic exported with it gets the right-to-left layout with English labels and headings. The file keeps its built-in messages, and the app prints them in the drawing's language.
 - **An untitled design's name prints in the drawing's language**, as its tab shows it (Untitled, Sketch1, Body2, Component3).
 - **Paper words use the screen's own words where it has them.** 62 new messages in the pending catalog files, with text in 38 languages beside English; Lao lacks four of them and Malay one, which print in English.
 - **The screen's labels don't change.** A screen label whose English matches a paper word, such as "Assembly" or "Scale", shows what it showed before. The paper words are read only by id (`READ_BY_ID_ONLY`, as main does for the Measure messages).
@@ -43,9 +44,9 @@ The new one in English, French, Arabic and Japanese:
 **Why:** today's block takes too much of a small sheet. On A4 upright it leaves 10 mm of width beside it and takes 61 mm of height. The new one is 16 mm lower and 10 mm narrower: 7,650 instead of 10,980 square millimetres, 30% less.
 
 **What changes in it**
-- **Title is the description** from Design Properties, or the component's own when the sheet documents one. Without a description it is the name, as today. It has no limit of 25 characters any more. Release 0.70 and older show the name there.
+- **Title is the description** from Design Properties, or the component's own when the sheet documents one. Without a description it is the name, as today. It has no limit of 25 characters any more. Releases up to 0.72 show the name there.
 - Its values are 2.5 mm high and its labels 1.8 mm, the smallest letters ISO 3098 has. The title and the reference are 3.5 mm. Today they are 3.5, 2.5 and 5 mm.
-- **Reference** takes the place of Identification number: it's the name of the file, without its extension.
+- **Reference** takes the place of Identification number: it's the name of the file, without its extension. A design saved under another name shows the new one.
 - **Revision, Document status and Department** aren't in it. ISO 7200 asks for an identification number, so the new block isn't an ISO 7200 one; the old one stays for that.
 
 **What stays**
@@ -136,7 +137,7 @@ New tests:
 
 ## Checked in the app
 
-Through the app's control channel, with clicks and keys, on a release build of this branch:
+Through the app's control channel, with clicks and keys, on a release build of this branch from before the last merge of main:
 - A new drawing has the 170 x 45 mm block; Title shows the description and Reference the file's name.
 - Drawing Settings, "Dates as": each of the five forms prints in the block at once.
 - Drawing Settings, "Language": German words print at once, typed text stays, and one undo gives English back.
