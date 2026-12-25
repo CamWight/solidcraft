@@ -4426,8 +4426,16 @@ mod tests {
         click(&mut h, "drawing:placement:standard");
         assert_eq!((added(&h).len(), h.app.session.undo.len()), (4, steps + 1), "beside the view it had, in one undo step");
         assert!(!placing_view(&h.app) && h.app.drawing_workspace.options.is_none(), "the tool is done");
-        h.app.run("edit.undo", json!({})).unwrap();
-        assert!(added(&h).is_empty(), "one Undo takes them all");
+        // A second set lands on the first: the status line says so, or nothing would seem to have happened.
+        h.app.status = None;
+        open(&mut h);
+        click(&mut h, "drawing:placement:standard");
+        let said = h.app.status.as_ref().map(|status| status.0.clone());
+        assert_eq!((added(&h).len(), said.as_deref()), (8, Some("The new views lie over other views on this sheet. Drag them apart.")));
+        for _ in 0..2 {
+            h.app.run("edit.undo", json!({})).unwrap();
+        }
+        assert!(added(&h).is_empty(), "one Undo takes each set");
 
         // Looking from the top, hidden lines too, at 1:2, 12 mm round them, no isometric view.
         open(&mut h);
