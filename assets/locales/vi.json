@@ -7912,7 +7912,6 @@
   "ui.drawing_note.align_left": "Trái",
   "ui.drawing_note.align_right": "Phải",
   "ui.drawing_note.align_saved": "Giữa (như trước)",
-  "ui.drawing_note.fields": "Ghi chú này chứa các trường liên kết.",
   "ui.drawing_note.place": "Bấm vào tờ bản vẽ để đặt ghi chú.",
   "ui.drawing_offscreen.recenter": "Căn giữa tờ",
   "ui.drawing_panel.after_sheet": "Sau tờ",

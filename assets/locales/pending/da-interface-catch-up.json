@@ -3658,7 +3658,6 @@
     "ui.drawing_note.align_left": "Venstre",
     "ui.drawing_note.align_right": "Højre",
     "ui.drawing_note.align_saved": "Centreret (som før)",
-    "ui.drawing_note.fields": "Denne note indeholder linkede felter.",
     "ui.drawing_note.place": "Klik på arket for at placere noten.",
     "ui.drawing_offscreen.recenter": "Centrér ark",
     "ui.drawing_panel.after_sheet": "Efter ark",

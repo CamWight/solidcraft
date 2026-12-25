@@ -7911,7 +7911,6 @@
   "ui.drawing_note.align_left": "Esquerra",
   "ui.drawing_note.align_right": "Dreta",
   "ui.drawing_note.align_saved": "Centre (com abans)",
-  "ui.drawing_note.fields": "Aquesta nota conté camps vinculats.",
   "ui.drawing_note.place": "Feu clic al full per col·locar la nota.",
   "ui.drawing_offscreen.recenter": "Centrar el full",
   "ui.drawing_panel.after_sheet": "Després del full",

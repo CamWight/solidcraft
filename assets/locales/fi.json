@@ -6683,7 +6683,6 @@
   "ui.drawing_note.align_left": "Vasen",
   "ui.drawing_note.align_right": "Oikea",
   "ui.drawing_note.align_saved": "Keskitetty (kuten ennen)",
-  "ui.drawing_note.fields": "Tämä huomautus sisältää linkitettyjä kenttiä.",
   "ui.drawing_note.place": "Sijoita huomautus napsauttamalla arkkia.",
   "ui.drawing_offscreen.recenter": "Keskitä arkki",
   "ui.drawing_panel.after_sheet": "Arkin jälkeen",

@@ -7131,7 +7131,6 @@
   "ui.drawing_note.align_left": "По левому краю",
   "ui.drawing_note.align_right": "По правому краю",
   "ui.drawing_note.align_saved": "По центру (как раньше)",
-  "ui.drawing_note.fields": "Это примечание содержит связанные поля.",
   "ui.drawing_note.place": "Щёлкните на листе, чтобы разместить примечание.",
   "ui.drawing_offscreen.recenter": "Лист по центру",
   "ui.drawing_panel.after_sheet": "После листа",

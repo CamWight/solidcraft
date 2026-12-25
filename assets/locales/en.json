@@ -7912,7 +7912,6 @@
   "ui.drawing_note.align_left": "Left",
   "ui.drawing_note.align_right": "Right",
   "ui.drawing_note.align_saved": "Center (as before)",
-  "ui.drawing_note.fields": "This note contains linked fields.",
   "ui.drawing_note.place": "Click the sheet to place the note.",
   "ui.drawing_offscreen.recenter": "Center sheet",
   "ui.drawing_panel.after_sheet": "After sheet",

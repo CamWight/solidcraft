@@ -43,8 +43,6 @@ pub(super) struct Draft {
     /// The note being edited was saved before alignments: the control has a fourth entry for its layout
     /// (the block centred, its lines starting at the block's left edge), selected while `align` is None.
     legacy: bool,
-    /// The note being edited has linked fields: each is edited as one piece, kept live.
-    fields: bool,
     /// Last record displayed, so only locally edited fields are written when the card closes.
     saved: Option<Arc<Note>>,
     /// The preview last drawn: for this text, with the pointer here, on this sheet, aligned so. Drawn
@@ -57,11 +55,6 @@ pub(crate) const PREVIEW_TOLERANCE_MM: f64 = 0.01;
 
 fn ready(styled: &Styled) -> bool {
     !styled.text.trim().is_empty() && styled.text.len() <= MAX_TEXT_BYTES
-}
-
-/// Whether `note`'s text has a linked field.
-fn has_fields(note: &Note) -> bool {
-    note.content.joined().0.iter().any(|part| matches!(part, Part::Field { .. }))
 }
 
 /// The content `drawing.note.add` and `.edit` take for `rich`: plain parts when it has no style or
@@ -82,7 +75,6 @@ impl Draft {
         }
         self.legacy = note.align.is_none();
         if last.is_none_or(|last| last.content != note.content) {
-            self.fields = has_fields(note);
             // Text not edited here follows the record; an edit stays until OK or Cancel.
             if last.is_none_or(|previous| previous.content.rich() == &self.styled.rich) {
                 self.styled = Styled::of(note.content.rich().clone());
@@ -104,9 +96,6 @@ pub(super) fn editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64
     let (cancel, save) = super::inset(ui, |ui| {
         let mut valid = false;
         if let Some(draft) = app.drawing_workspace.note.as_mut() {
-            if draft.fields {
-                ui_kit::text(ui, tr!("ui.drawing_note.fields"), ui_kit::Text::Note("drawing_note_fields"));
-            }
             let height = draft.saved.as_ref().and_then(|note| note.cap_mm).unwrap_or(note_format::BOX_TEXT_MM);
             let id = ui.scope_id().with("note_text");
             let done = draft.styled.steps();

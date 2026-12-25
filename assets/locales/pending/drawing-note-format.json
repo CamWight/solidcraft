@@ -28,7 +28,7 @@
     "ui.drawing_note.format.indent_less": "Decrease indent",
     "ui.drawing_note.format.indent_more": "Increase indent",
     "ui.drawing_note.format.spacing": "Line spacing",
-    "ui.drawing_note.format.align_note": "As the note",
+    "ui.drawing_note.format.align_note": "Same as the note",
     "ui.drawing_note.format.fields": "Field",
     "ui.drawing_note.format.fields_hint": "Adds a value from the model, the drawing or the sheet. It updates when that value changes.",
     "ui.drawing_note.format.field.component": "Component",

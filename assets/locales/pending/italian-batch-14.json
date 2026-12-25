@@ -2790,7 +2790,6 @@
     "ui.drawing_note.align_left": "Sinistra",
     "ui.drawing_note.align_right": "Destra",
     "ui.drawing_note.align_saved": "Centro (come prima)",
-    "ui.drawing_note.fields": "Questa nota contiene campi collegati.",
     "ui.drawing_note.place": "Fai clic sul foglio per posizionare la nota.",
     "ui.drawing_offscreen.recenter": "Centra il foglio",
     "ui.drawing_panel.after_sheet": "Dopo il foglio",

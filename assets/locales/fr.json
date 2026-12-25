@@ -7912,7 +7912,6 @@
   "ui.drawing_note.align_left": "À gauche",
   "ui.drawing_note.align_right": "À droite",
   "ui.drawing_note.align_saved": "Centré (comme précédemment)",
-  "ui.drawing_note.fields": "Cette note contient des champs liés.",
   "ui.drawing_note.place": "Cliquez sur la feuille pour placer la note.",
   "ui.drawing_offscreen.recenter": "Recentrer la feuille",
   "ui.drawing_panel.after_sheet": "Après la feuille",

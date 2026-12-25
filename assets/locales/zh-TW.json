@@ -6083,7 +6083,6 @@
   "ui.drawing_first.template_description": "復用工程圖模板中的圖紙和標題欄。",
   "ui.drawing_first.title": "設置工程圖",
   "ui.drawing_first.unavailable": "此操作目前不可用。",
-  "ui.drawing_note.fields": "此註釋包含鏈接字段。",
   "ui.drawing_note.place": "點擊圖紙以放置註釋。",
   "ui.drawing_offscreen.recenter": "將圖紙居中",
   "ui.drawing_panel.after_sheet": "插入到圖紙之後",

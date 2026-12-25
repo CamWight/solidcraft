@@ -7842,7 +7842,6 @@
   "ui.drawing_note.align_left": "Links",
   "ui.drawing_note.align_right": "Rechts",
   "ui.drawing_note.align_saved": "Zentriert (wie bisher)",
-  "ui.drawing_note.fields": "Diese Notiz enthält verknüpfte Felder.",
   "ui.drawing_note.place": "Klicken Sie auf das Blatt, um die Notiz zu platzieren.",
   "ui.drawing_offscreen.recenter": "Blatt zentrieren",
   "ui.drawing_panel.after_sheet": "Nach Blatt",

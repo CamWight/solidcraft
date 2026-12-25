@@ -7912,7 +7912,6 @@
   "ui.drawing_note.align_left": "左",
   "ui.drawing_note.align_right": "右",
   "ui.drawing_note.align_saved": "居中（同之前）",
-  "ui.drawing_note.fields": "此注释包含链接字段。",
   "ui.drawing_note.place": "点击图纸以放置注释。",
   "ui.drawing_offscreen.recenter": "将图纸居中",
   "ui.drawing_panel.after_sheet": "插入到图纸之后",

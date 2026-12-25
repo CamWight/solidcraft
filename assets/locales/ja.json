@@ -7912,7 +7912,6 @@
   "ui.drawing_note.align_left": "左",
   "ui.drawing_note.align_right": "右",
   "ui.drawing_note.align_saved": "中央（従来どおり）",
-  "ui.drawing_note.fields": "この注記にはリンクされたフィールドがあります。",
   "ui.drawing_note.place": "シートをクリックして注記を配置します。",
   "ui.drawing_offscreen.recenter": "シートを中央に表示",
   "ui.drawing_panel.after_sheet": "挿入位置",

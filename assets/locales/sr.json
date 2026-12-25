@@ -6412,7 +6412,6 @@
   "ui.drawing_note.align_left": "Лево",
   "ui.drawing_note.align_right": "Десно",
   "ui.drawing_note.align_saved": "Центар (као раније)",
-  "ui.drawing_note.fields": "Ова напомена садржи повезана поља.",
   "ui.drawing_note.place": "Кликните на лист да поставите напомену.",
   "ui.drawing_offscreen.recenter": "Центрирај лист",
   "ui.drawing_panel.after_sheet": "После листа",

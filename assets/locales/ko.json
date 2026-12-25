@@ -7878,7 +7878,6 @@
   "ui.drawing_note.align_left": "왼쪽",
   "ui.drawing_note.align_right": "오른쪽",
   "ui.drawing_note.align_saved": "가운데(이전과 같음)",
-  "ui.drawing_note.fields": "이 주석에는 연결된 필드가 있습니다.",
   "ui.drawing_note.place": "시트를 클릭하여 주석을 배치하세요.",
   "ui.drawing_offscreen.recenter": "시트 가운데 맞춤",
   "ui.drawing_panel.after_sheet": "이 시트 뒤에",

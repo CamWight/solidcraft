@@ -7234,7 +7234,6 @@
   "ui.drawing_note.align_left": "Vlevo",
   "ui.drawing_note.align_right": "Vpravo",
   "ui.drawing_note.align_saved": "Na střed (jako dřív)",
-  "ui.drawing_note.fields": "Tato poznámka obsahuje propojená pole.",
   "ui.drawing_note.place": "Kliknutím na list umístíte poznámku.",
   "ui.drawing_offscreen.recenter": "Na střed listu",
   "ui.drawing_panel.after_sheet": "Za listem",

@@ -6727,7 +6727,6 @@
   "ui.drawing_note.align_left": "Esquerda",
   "ui.drawing_note.align_right": "Direita",
   "ui.drawing_note.align_saved": "Centro (como antes)",
-  "ui.drawing_note.fields": "Esta nota contém campos vinculados.",
   "ui.drawing_note.place": "Clique na folha para posicionar a nota.",
   "ui.drawing_offscreen.recenter": "Centralizar folha",
   "ui.drawing_panel.after_sheet": "Após a folha",

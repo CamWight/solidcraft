@@ -6424,7 +6424,6 @@
   "ui.drawing_note.align_left": "Ліворуч",
   "ui.drawing_note.align_right": "Праворуч",
   "ui.drawing_note.align_saved": "По центру (як раніше)",
-  "ui.drawing_note.fields": "Ця примітка містить пов’язані поля.",
   "ui.drawing_note.place": "Клацніть аркуш, щоб розмістити примітку.",
   "ui.drawing_offscreen.recenter": "Центрувати аркуш",
   "ui.drawing_panel.after_sheet": "Після аркуша",
