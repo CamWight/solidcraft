@@ -52,7 +52,7 @@ use solidcraft_geom::paper::MAX_SIDE_MM;
 use solidcraft_geom::paper::line::LineGroup;
 use solidcraft_render::VisualStyle;
 
-use super::cutting_line::{CuttingLine, PARALLEL};
+use super::cutting_line::{CuttingLine, PARALLEL, SectionKind};
 use super::dimension::{DimensionKind, ModelEdge, TextPlace, check_edge};
 use super::fold::{Axonometry, auxiliary_basis, looking_basis, pictorial_basis};
 use super::gdt::{AxisPick, Controls};
@@ -613,11 +613,18 @@ pub struct Setting<T> {
     pub set_by: SetBy,
 }
 
+/// A section view id in [`Drawing::thin_section_hatches`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct HatchedSection(#[serde(with = "crate::ids")] pub u64);
+
 /// What a section view cuts with: its cutting line, and the plane it is drawn in, its parent's basis.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cut {
     pub line: CuttingLine,
     pub parent: Plane,
+    /// A detail of the section keeps its hatching, too.
+    pub hatch_thin_faces: bool,
 }
 
 /// A view as it draws: the source it draws, which way it looks, and each setting with who gave it.
@@ -741,6 +748,30 @@ impl DetailBoundary {
 
     /// The region as geometry, refused when it isn't one ([`Boundary`]'s rules).
     pub fn geometry(&self) -> Result<Boundary> {
+        // A design file holds no number larger than `MAX_REAL`: a region given with one was taken, and
+        // the drawing then saved but did not open again.
+        let held = |name: &str, x: f64| {
+            if x.abs() > crate::format::MAX_REAL {
+                return Err(DocError::Invalid(format!(
+                    "a detail view's boundary: `{name}` is {x:e}, past what a design file holds ({:e} either way); a design with it would not open again",
+                    crate::format::MAX_REAL
+                )));
+            }
+            Ok(())
+        };
+        match *self {
+            DetailBoundary::Circle { centre, radius } => {
+                held("centre[0]", centre[0])?;
+                held("centre[1]", centre[1])?;
+                held("radius", radius)?;
+            }
+            DetailBoundary::Rectangle { min, max } => {
+                held("min[0]", min[0])?;
+                held("min[1]", min[1])?;
+                held("max[0]", max[0])?;
+                held("max[1]", max[1])?;
+            }
+        }
         let made = match *self {
             DetailBoundary::Circle { centre, radius } => Boundary::circle(Vec2::from(centre), radius),
             DetailBoundary::Rectangle { min, max } => Boundary::rectangle(Vec2::from(min), Vec2::from(max)),
@@ -1017,8 +1048,8 @@ impl Drawing {
         any
     }
 
-    /// Moves the notes, balloons, feature control frames, datum features and placed symbols on view `id`
-    /// by `to`, and says whether there are any: their places, a balloon's tip and a face's leader end are
+    /// Moves the notes, balloons, feature control frames, datum features, weld annotations and placed
+    /// symbols on view `id` by `to`, and says whether there are any: their places, a balloon's tip and a face's leader end are
     /// paper offsets from the view's centre. The one list of what has such a place, for a view turned on its
     /// sheet, one shown from behind and one whose picture slides on its centre
     /// ([`Drawing::slide_placed_on`]). A note or a symbol on the sheet stays; a symbol keeps its own angle.
@@ -1053,6 +1084,12 @@ impl Drawing {
             datum.at = to(datum.at);
             move_end(&mut datum.controls);
         }
+        for weld in self.weld_annotations.iter_mut().filter(|weld| weld.view == id) {
+            any = true;
+            let weld = Arc::make_mut(weld);
+            weld.at = to(weld.at);
+            move_end(&mut weld.controls);
+        }
         for placed in self.placed_symbols.iter_mut().filter(|placed| placed.anchor.view() == Some(id)) {
             any = true;
             let placed = Arc::make_mut(placed);
@@ -1066,11 +1103,24 @@ impl Drawing {
         self.views.binary_search_by_key(&id, |v| v.id).ok()
     }
 
+    /// Only a section can choose this. Offset legs share a common pattern phase.
+    pub fn hatch_thin_faces(&self, id: u64) -> Option<bool> {
+        match &self.view(id)?.kind {
+            ViewKind::Section { line, .. } if line.kind() != SectionKind::Offset => Some(self.thin_section_hatches.contains(&HatchedSection(id))),
+            _ => None,
+        }
+    }
+
     /// The views' rules (the module's notes).
     pub(super) fn check_views(&self) -> Result<()> {
         require(self.views.len() <= MAX_VIEWS, || format!("a drawing has at most {MAX_VIEWS} views"))?;
         // In id order, so each view after this is found by halves.
         require(in_id_order(&self.views, |v| v.id), || "a drawing lists its views by id".into())?;
+        for &HatchedSection(id) in &self.thin_section_hatches {
+            require(matches!(self.view(id).map(|v| &v.kind), Some(ViewKind::Section { .. })), || {
+                format!("only a section view can hatch thin faces, and {} is not one", ids::encode(id))
+            })?;
+        }
         let mut broken = Vec::new();
         for view in &self.views {
             self.check_view(view).map_err(|e| DocError::Invalid(format!("view {}: {e}", ids::encode(view.id))))?;
@@ -1322,7 +1372,11 @@ impl Drawing {
                     let parent = basis;
                     basis = line.basis(&parent)?;
                     // Only the view itself and a detail of it are cut: a view projected from a section view isn't.
-                    cut = (view.id == id || detailed == Some(view.id)).then(|| Cut { line: line.clone(), parent });
+                    cut = (view.id == id || detailed == Some(view.id)).then(|| Cut {
+                        line: line.clone(),
+                        parent,
+                        hatch_thin_faces: self.hatch_thin_faces(view.id).unwrap_or(false),
+                    });
                 }
                 ViewKind::Auxiliary { toward: [x, y], .. } => basis = auxiliary_basis(&basis, Vec2::new(*x, *y), self.projection)?,
                 ViewKind::Looking { look, .. } => basis = looking_basis(&basis, *look)?,

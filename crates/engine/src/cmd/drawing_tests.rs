@@ -1724,6 +1724,9 @@ fn one_of_each_kind() -> (Session, Vec<(drawing::RecordKind, u64)>) {
     let symbol = run(&mut s, "drawing.symbol.define", json!({"name": "Mark", "pieces": stroke}))["symbol"].clone();
     let frame = json!({"view": view, "controls": {"edge": [50, 0, 100]}, "at": [40, 40], "characteristic": "flatness", "tolerance_mm": 0.05});
     let datum = json!({"view": view, "controls": {"edge": [50, 0, 100]}, "at": [0, 30]});
+    let fillet = json!({"kind": "fillet", "size": {"kind": "leg", "mm": 5}, "length_mm": null, "intermittent": null, "contour": null});
+    let fillet = json!({"arrow_side": fillet, "other_side": null, "all_round": false, "field": false, "tail": null});
+    let weld = json!({"view": view, "controls": {"edge": [50, 0, 100]}, "at": [30, 50], "weld": fillet});
     let line = json!({"view": view, "a": [0, 0, 0], "b": [100, 0, 0], "overshoot_mm": 2.0});
     let circle = json!({"view": view, "holes": [hole(0), hole(1), hole(2)], "overshoot_mm": 2.0});
     let id = |v: &Value| ids::decode(v.as_str().unwrap()).unwrap();
@@ -1742,6 +1745,7 @@ fn one_of_each_kind() -> (Session, Vec<(drawing::RecordKind, u64)>) {
         (RecordKind::RevisionTag, made("drawing.revision.tag.add", json!({"row": row, "sheet": sheet, "at": [40.0, 40.0]}), "tag")),
         (RecordKind::FeatureFrame, made("drawing.gdt.frame.add", frame, "frame")),
         (RecordKind::DatumFeature, made("drawing.gdt.datum.add", datum, "datum")),
+        (RecordKind::WeldAnnotation, made("drawing.manual_weld.add", weld, "weld")),
         (RecordKind::Table, made("drawing.table.add", json!({"sheet": sheet, "kind": "parts_list"}), "table")),
     ];
     let sketch = run(&mut s, "drawing.sketch.create", json!({"owner": sheet}))["sketch"].clone();
@@ -1783,6 +1787,7 @@ fn delete_and_move_treat_each_kind_as_before() {
         | RecordKind::RevisionTag
         | RecordKind::FeatureFrame
         | RecordKind::DatumFeature
+        | RecordKind::WeldAnnotation
         | RecordKind::Table => None,
     };
     let placed: Vec<&(RecordKind, u64)> = records.iter().filter(|(kind, _)| *kind != RecordKind::View).collect();
@@ -1812,6 +1817,7 @@ fn delete_and_move_treat_each_kind_as_before() {
         RecordKind::RevisionTag => "tags",
         RecordKind::FeatureFrame => "feature_frames",
         RecordKind::DatumFeature => "datum_features",
+        RecordKind::WeldAnnotation => "weld_annotations",
         RecordKind::Table => "tables",
         RecordKind::Sketch => "sketches",
         RecordKind::Fill => "fills",
@@ -5860,6 +5866,106 @@ fn a_drawing_file_opens_on_the_design_it_draws_and_saves_back_to_its_file() {
     // Opened again on the same design, the drawing is the one already there.
     let again = run(&mut opened, "drawing.open_file", json!({"path": file}));
     assert_eq!((opened.doc.drawings.len(), &again["drawing"]), (1, &made["id"]));
+}
+
+/// Save As leaves the drawing file alone (#39388): it still draws the original, also when that was
+/// opened read-only. The new file holds the drawing itself, with what was changed since, and its
+/// later saves don't touch the original's drawing file either. The reply names the drawing.
+#[test]
+fn save_as_leaves_the_drawing_file_drawing_the_original() {
+    for read_only in [false, true] {
+        let folder = Folder::new(if read_only { "drawing-file-save-as-read-only" } else { "drawing-file-save-as" });
+        let (part, file, copy) = (folder.path("bracket.scprt"), folder.path("bracket.scdwg"), folder.path("variant.scprt"));
+        let mut s = design();
+        run(&mut s, "file.save_as", json!({"path": part}));
+        run(&mut s, "drawing.create", json!({"name": "Bracket drawing"}));
+        run(&mut s, "drawing.save_file", json!({"path": file}));
+        run(&mut s, "file.save", json!({}));
+        let (part_before, file_before) = (std::fs::read(&part).unwrap(), std::fs::read(&file).unwrap());
+
+        let mut opened = Session::default();
+        run(&mut opened, "doc.open", json!({"path": file, "read_only": read_only}));
+        run(&mut opened, "drawing.set", json!({"name": "Variant drawing"}));
+        let saved = run(&mut opened, "file.save_as", json!({"path": copy}));
+        assert_eq!(saved["drawings_moved_in"], json!(["Variant drawing"]), "{saved}");
+        assert!(!opened.is_dirty() && opened.drawing_files.is_empty(), "read_only {read_only}");
+        run(&mut opened, "drawing.set", json!({"name": "Later"}));
+        let saved = run(&mut opened, "file.save", json!({}));
+        assert!(saved.get("drawings_moved_in").is_none(), "{saved}");
+        assert!(std::fs::read(&file).unwrap() == file_before, "the drawing file is as it was, read_only {read_only}");
+        assert!(std::fs::read(&part).unwrap() == part_before, "the original is as it was, read_only {read_only}");
+        let names: Vec<String> =
+            solidcraft_io::read_design(&std::fs::read(&copy).unwrap()).unwrap().drawings.iter().map(|d| d.name.clone()).collect();
+        assert_eq!(names, ["Later"], "the new file holds the drawing");
+
+        let mut original = Session::default();
+        run(&mut original, "doc.open", json!({"path": file}));
+        assert_eq!(original.path.as_deref(), Some(part.as_str()), "the drawing file opens the original");
+        assert_eq!(open_one(&original).name, "Bracket drawing");
+        // The copy's drawing can go to a drawing file of its own again.
+        run(&mut opened, "drawing.save_file", json!({"path": folder.path("variant.scdwg")}));
+        run(&mut opened, "file.save", json!({}));
+        assert!(solidcraft_io::read_design(&std::fs::read(&copy).unwrap()).unwrap().drawings.is_empty());
+    }
+}
+
+/// Only another file counts as Save As: the design's own file under another spelling still writes
+/// the drawing to its drawing file. A Save As that fails changes neither the drawing file nor
+/// where the drawing is kept.
+#[test]
+fn the_designs_own_file_and_a_failed_save_as_keep_the_drawing_file() {
+    let folder = Folder::new("drawing-file-save-own");
+    let (part, file) = (folder.path("bracket.scprt"), folder.path("bracket.scdwg"));
+    let mut s = design();
+    run(&mut s, "file.save_as", json!({"path": part}));
+    run(&mut s, "drawing.create", json!({"name": "First"}));
+    run(&mut s, "drawing.save_file", json!({"path": file}));
+    run(&mut s, "file.save", json!({}));
+    let before = std::fs::read(&file).unwrap();
+
+    let taken = folder.path("taken.scprt");
+    std::fs::create_dir(&taken).unwrap();
+    refused(&mut s, "file.save_as", json!({"path": taken}));
+    assert!(std::fs::read(&file).unwrap() == before, "a failed Save As leaves the drawing file");
+    assert_eq!((s.path.as_deref(), s.drawing_files.len()), (Some(part.as_str()), 1));
+
+    run(&mut s, "drawing.set", json!({"name": "Second"}));
+    let own = std::path::Path::new(&part);
+    let spelt = own.parent().unwrap().join(".").join("bracket.scprt").to_string_lossy().into_owned();
+    let saved = run(&mut s, "file.save_as", json!({"path": spelt}));
+    assert!(saved.get("drawings_moved_in").is_none(), "{saved}");
+    assert_eq!(solidcraft_io::read_drawing_file(&file).unwrap().name, "Second");
+    assert!(solidcraft_io::read_design(&std::fs::read(&part).unwrap()).unwrap().drawings.is_empty());
+    assert_eq!(s.drawing_files.len(), 1);
+}
+
+/// The window saves on a copy of the session and takes the result up: after Save As its drawing
+/// files are the original's there too, and after a plain save they are kept.
+#[test]
+fn a_save_as_taken_up_from_a_copy_forgets_the_drawing_file() {
+    let folder = Folder::new("drawing-file-save-adopt");
+    let (part, file) = (folder.path("bracket.scprt"), folder.path("bracket.scdwg"));
+    let mut s = design();
+    run(&mut s, "file.save_as", json!({"path": part}));
+    run(&mut s, "drawing.create", json!({"name": "First"}));
+    run(&mut s, "drawing.save_file", json!({"path": file}));
+    let saved_beside = |s: &mut Session, command: &str, params: Value| {
+        let mut copy = s.scratch();
+        copy.path.clone_from(&s.path);
+        copy.disk = s.disk;
+        run(&mut copy, command, params);
+        s.adopt_save(&copy);
+    };
+    saved_beside(&mut s, "file.save", json!({}));
+    assert_eq!(s.drawing_files.len(), 1, "its own file");
+    let before = std::fs::read(&file).unwrap();
+    let copy = folder.path("variant.scprt");
+    saved_beside(&mut s, "file.save_as", json!({"path": copy}));
+    assert!(s.drawing_files.is_empty() && !s.is_dirty());
+    run(&mut s, "drawing.set", json!({"name": "Second"}));
+    run(&mut s, "file.save", json!({}));
+    assert!(std::fs::read(&file).unwrap() == before, "the original's drawing file is as it was");
+    assert_eq!(solidcraft_io::read_design(&std::fs::read(&copy).unwrap()).unwrap().drawings[0].name, "Second");
 }
 
 /// The web app renames a stored drawing file: the design that keeps its drawing there saves to

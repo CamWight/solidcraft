@@ -163,6 +163,10 @@ fn move_objects(s: &mut Session, p: &Value) -> Result<Value> {
                 way(Some(datum.view))
                     .is_none_or(|way| nudge(&mut d.datum_features, original.datum_features.index_of(id), |x| x.at = shifted(x.at, way)))
             }),
+            Some(RecordKind::WeldAnnotation) => original.weld_annotation(id).is_some_and(|weld| {
+                way(Some(weld.view))
+                    .is_none_or(|way| nudge(&mut d.weld_annotations, original.weld_annotations.index_of(id), |w| w.at = shifted(w.at, way)))
+            }),
             Some(RecordKind::PlacedSymbol) => original.placed_symbols.by_id(id).is_some_and(|placed| {
                 way(placed.anchor.view())
                     .is_none_or(|way| nudge(&mut d.placed_symbols, original.placed_symbols.index_of(id), |p| p.at = shifted(p.at, way)))

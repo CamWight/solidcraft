@@ -141,6 +141,8 @@ pub use marks::CENTRE_MARK_OVERSHOOT_MM;
 use marks::Mark;
 #[path = "drawing_scene_gdt.rs"]
 pub mod gdt;
+#[path = "drawing_scene_manual_weld.rs"]
+pub mod manual_weld;
 #[path = "drawing_scene_marks.rs"]
 mod marks;
 
@@ -596,8 +598,8 @@ pub struct SheetView {
     pub tables: Vec<TableState>,
     /// Each revision tag on the sheet, in the drawing's order, as it last was.
     pub tags: Vec<TagState>,
-    /// A title block's, a dimension's, a note's, a balloon's or a table's text waits for the search for a font to fall back to: the
-    /// page extracts again on its next tick, and the text is set once the search has answered.
+    /// A title block's, a dimension's, a note's, a balloon's, a table's or a weld symbol's text waits for the search for a font to fall
+    /// back to: the page extracts again on its next tick, and the text is set once the search has answered.
     pub waiting_for_fonts: bool,
     /// Centre annotations omitted and why, as last shown.
     pub annotation_failures: Vec<AnnotationFailure>,
@@ -789,6 +791,7 @@ pub fn hit_by(kind: RecordKind) -> &'static [HitBy] {
         | RecordKind::RevisionTag
         | RecordKind::FeatureFrame
         | RecordKind::DatumFeature
+        | RecordKind::WeldAnnotation
         | RecordKind::Table
         | RecordKind::Sketch
         | RecordKind::Fill => &[HitBy::Box],
@@ -937,18 +940,18 @@ fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool
     // The group is centred on the view, as it was drawn.
     // Break marks and section outlines can touch a genuine model edge. Only strokes with a
     // model source compete for a model pick, even when a decoration is painted over that edge.
-    let pickable = || group.items.iter().enumerate().filter(|(at, _)| owners.items.get(*at).is_some_and(Option::is_some));
     let point = point_mm - centre;
     // Section edges belong to the cut solid, not necessarily the original model.
     let prefer_hidden = prefer_hidden && entry.view.cut.is_none();
     let hidden = if prefer_hidden {
         // A dashed model stroke has one continuous path, including its gaps.
-        let dashed = pickable().filter(|(_, item)| matches!(item, Item::Stroke { pattern: Some(_), .. }));
+        let pickable = group.items.iter().enumerate().filter(|(at, _)| owners.items.get(*at).is_some_and(Option::is_some));
+        let dashed = pickable.filter(|(_, item)| matches!(item, Item::Stroke { pattern: Some(_), .. }));
         nearest_indexed_stroke(dashed, point, band_mm)
     } else {
         None
     };
-    let Some((at, distance_mm)) = hidden.or_else(|| nearest_indexed_stroke(pickable(), point, band_mm)) else { return Ok(None) };
+    let Some((at, distance_mm)) = hidden.or_else(|| owners.nearest(&group.items, point, band_mm)) else { return Ok(None) };
     let Some((shown, source)) = owners.items.get(at).copied().flatten() else { return Ok(None) };
     let Some(Item::Stroke { path, .. }) = group.items.get(at) else { return Ok(None) };
     let (shown, source, distance_mm, path) = if prefer_hidden
@@ -1678,6 +1681,7 @@ fn built_sheet(
     }
     let mut marks = gdt::groups(s, drawing, &mark_frames, &datum_lines);
     marks.extend(centre_marks);
+    marks.extend(manual_weld::groups(s, drawing, &mark_frames, true));
     for state in &assembly.states {
         if !assembly.placed.contains_key(&state.view) {
             marks.extend(marks::unframed(drawing, state.view, &state.status));
@@ -1690,7 +1694,7 @@ fn built_sheet(
             mark.group = Some(moved(group, *centre));
         }
     }
-    assembly.add_text_obstacles(s, drawing, &texts, &labels);
+    assembly.add_text_obstacles(s, drawing, &marks, &texts, &labels);
     assembly.add_centre_annotations(marks);
     assembly.add_labels(&labels);
     // Tables paint in their own band, under the sheet's own notes, so a note placed on one stays readable.
@@ -2072,9 +2076,70 @@ struct Owners {
     bodies: Vec<Shown>,
     items: Vec<Option<(usize, Source)>>,
     covered_edges: Vec<(usize, Source, Seg2)>,
+    /// Built on the first pick, in view-local millimetres. A move keeps this group and its
+    /// owners together. Drawing new lines replaces both, including this index.
+    picks: std::sync::OnceLock<Option<solidcraft_geom::Bvh>>,
 }
 
 impl Owners {
+    /// The tree only rules out runs of strokes. Measure the remaining pieces exactly as in a
+    /// scan, resolving ties by paint order even when the tree visits a later run first.
+    fn nearest(&self, items: &[Item], point: Vec2, band: f64) -> Option<(usize, f64)> {
+        let mut best: Option<(usize, f64)> = None;
+        self.pick_runs(items, point, band, |first, count| {
+            let Some(rest) = items.get(first..) else { return };
+            let pickable = rest.iter().take(count).enumerate().filter_map(|(i, item)| {
+                let at = first + i;
+                self.items.get(at)?.as_ref().map(|_| (at, item))
+            });
+            if let Some((at, d)) = nearest_indexed_stroke(pickable, point, band)
+                && best.is_none_or(|(before, near)| d < near || (d == near && at > before))
+            {
+                best = Some((at, d));
+            }
+        });
+        best
+    }
+
+    /// Visit candidate runs by start and length. Keep small views on the scan and bound the
+    /// index to 32K boxes per picked view, grouping consecutive items on very large drawings.
+    fn pick_runs(&self, items: &[Item], point: Vec2, band: f64, mut visit: impl FnMut(usize, usize)) {
+        if items.len() < 256 {
+            return visit(0, items.len());
+        }
+        let run = items.len().div_ceil(32_768);
+        let Some(tree) = self.picks.get_or_init(|| self.pick_tree(items, run)) else {
+            return visit(0, items.len());
+        };
+        // Grow the boxes, as the scan does, so the inclusive test rounds the same way. The
+        // zoom-dependent pick band is never baked into the index.
+        let p = point.extend(0.0);
+        tree.visit(|bounds| bounds.inflated(band).contains(p), |i| visit(i as usize * run, run));
+    }
+
+    /// Empty runs have no model lines. If any bounds or allocation fail, keep using the scan.
+    fn pick_tree(&self, items: &[Item], run: usize) -> Option<solidcraft_geom::Bvh> {
+        use solidcraft_geom::{Aabb3, Bvh};
+        let mut boxes = Vec::new();
+        boxes.try_reserve_exact(items.len().div_ceil(run)).ok()?;
+        for (chunk, owners) in items.chunks(run).zip(self.items.chunks(run)) {
+            let mut bounds = Aabb3::EMPTY;
+            for (item, owner) in chunk.iter().zip(owners) {
+                let (Item::Stroke { path, .. }, Some(_)) = (item, owner) else { continue };
+                for seg in path {
+                    let b = seg.bounds();
+                    if b.is_empty() || !b.min.is_finite() || !b.max.is_finite() {
+                        return None;
+                    }
+                    bounds.add(b.min.extend(0.0));
+                    bounds.add(b.max.extend(0.0));
+                }
+            }
+            boxes.push(bounds);
+        }
+        Bvh::try_new(&boxes).ok()
+    }
+
     /// The nearest exact edge behind the ordinary pick. Do not swap a body's front and
     /// rear rims or reach past the selected stroke to another edge nearby.
     fn covered_under(&self, front: usize, point: Vec2, band: f64, distance: f64) -> Option<(usize, Source, Seg2, f64)> {
@@ -2459,7 +2524,7 @@ fn draw(
             } else {
                 Vec::new()
             };
-            let owners = Some(Arc::new(Owners { bodies: set.into_owned().bodies, items, covered_edges }));
+            let owners = Some(Arc::new(Owners { bodies: set.into_owned().bodies, items, covered_edges, picks: Default::default() }));
             Drawn {
                 group: Some(Arc::new(group)),
                 status: Status::Drawn,
@@ -3558,6 +3623,8 @@ struct Assembly {
     dimensions: Vec<DimensionState>,
     notes: Vec<NoteState>,
     annotation_failures: Vec<AnnotationFailure>,
+    /// A mark whose lettering waits for the search for a font to fall back to.
+    fonts_pending: bool,
     auto_marks: Vec<AutoMarkState>,
     /// Each manual centre mark, centre line and pitch circle that joined, with its ends or rays.
     centres: Vec<CentreState>,
@@ -3708,14 +3775,15 @@ impl Assembly {
     /// the views placed, the sheet's `texts` (its own notes, its revision tags and the placed symbols'
     /// text), and the views' `labels` with each detail's and section's letters on its parent, where
     /// [`Assembly::add_labels`] will put them. A view's notes and balloons joined with
-    /// [`Assembly::add_dimensions`]. Whatever the style, the frames and datum features lie over a section's
-    /// cutting line, if the sheet has one.
-    fn add_text_obstacles(&mut self, s: &Session, drawing: &Drawing, texts: &[SheetText], labels: &[SetLabel]) {
+    /// [`Assembly::add_dimensions`]. Whatever the style, the frames, the datum features and the text of
+    /// the weld symbols among `marks` lie over a section's cutting line, if the sheet has one.
+    fn add_text_obstacles(&mut self, s: &Session, drawing: &Drawing, marks: &[Mark], texts: &[SheetText], labels: &[SetLabel]) {
         let break_at_text = self.centre_style.break_at_text;
         if !break_at_text && labels.iter().all(|label| label.cut.is_none()) {
             return;
         }
         let mut found = gdt::text_boxes(s, drawing, &self.placed);
+        found.extend(manual_weld::text_boxes(marks));
         self.over.extend(found.iter().map(|(_, corners)| *corners));
         if !break_at_text {
             return;
@@ -3773,19 +3841,24 @@ impl Assembly {
 
     /// Adds an annotation independently, retaining its failure without rejecting other content.
     fn add_centre_annotation(&mut self, mark: Mark, gaps: &mut solidcraft_feature_drawing::drawing_centre_mark::GapCutter<'_>) {
+        // Its text waits for a font to fall back to: leave it out until the search has answered.
+        if mark.pending {
+            self.fonts_pending = true;
+            return;
+        }
         let (ends, middle) = (marks::ends(&mark), marks::middle(&mark));
         let mut why = mark.why;
         if let Some(group) = mark.group {
-            // A frame or a datum box is never cut: its lines cross nothing it must clear.
-            let gdt = matches!(mark.kind, ObjectKind::FeatureFrame | ObjectKind::DatumFeature);
-            let group = match if gdt { Ok(group) } else { marks::cut_gaps(group, gaps) } {
+            // A frame, a datum box or a weld symbol is never cut: its lines cross nothing it must clear.
+            let never_cut = matches!(mark.kind, ObjectKind::FeatureFrame | ObjectKind::DatumFeature | ObjectKind::WeldAnnotation);
+            let group = match if never_cut { Ok(group) } else { marks::cut_gaps(group, gaps) } {
                 Ok(group) => group,
                 Err(reason) => {
                     self.annotation_failures.push(AnnotationFailure { object: mark.object, view: mark.view, kind: mark.kind, reason });
                     return;
                 }
             };
-            match self.add(&group, &[], Vec2::ZERO, DrawnFor::View) {
+            match self.add(&group, &mark.fonts, Vec2::ZERO, DrawnFor::View) {
                 Ok(bounds_mm) => {
                     if mark.object != mark.view {
                         self.objects.extend(SheetObject::on_paper(mark.object, mark.kind, bounds_mm, None).map(banded(DrawnFor::View)));
@@ -4185,6 +4258,7 @@ fn assemble<D: Borrow<Drawn>>(
         sketches,
         fills,
         annotation_failures: Vec::new(),
+        fonts_pending: false,
         auto_marks: Vec::new(),
         centres: Vec::new(),
         mark_middles: Vec::new(),
@@ -5028,6 +5102,10 @@ struct Inputs {
     /// The GD&T frames and datum features in the views, and the standard they are drawn in.
     frames: Vec<Arc<solidcraft_doc::drawing::gdt::FeatureFrame>>,
     datums: Vec<Arc<solidcraft_doc::drawing::gdt::DatumFeature>>,
+    /// The weld annotations in the views, with what each draws from.
+    welds: Vec<Arc<solidcraft_doc::drawing::weld::WeldAnnotation>>,
+    /// The drafting profile id and length decimals when the sheet has weld annotations.
+    weld_profile: Option<(String, u8)>,
     gdt_standard: solidcraft_geom::gdt::Standard,
     /// Views whose centre references cannot be read from the host design.
     centre_foreign_views: Vec<u64>,
@@ -5253,6 +5331,11 @@ impl Cache {
         let circles = d.centre_circles.iter().filter(|circle| ids.contains(&circle.view)).cloned().collect();
         let frames = d.feature_frames.iter().filter(|f| ids.contains(&f.view)).cloned().collect();
         let datums = d.datum_features.iter().filter(|x| ids.contains(&x.view)).cloned().collect();
+        let welds: Vec<_> = d.weld_annotations.iter().filter(|w| ids.contains(&w.view)).cloned().collect();
+        let weld_profile = (!welds.is_empty()).then(|| {
+            let profile = d.drafting_profile();
+            (profile.id.clone(), profile.length_decimals)
+        });
         let automatic =
             d.views.iter().filter(|view| ids.contains(&view.id)).filter_map(|view| Some((view.id, followed_marks(d, view.id)?))).collect();
         let images = crate::drawing_pictures::groups(d, record.id);
@@ -5281,6 +5364,8 @@ impl Cache {
             centre_style: d.centre_style,
             frames,
             datums,
+            welds,
+            weld_profile,
             gdt_standard: d.gdt_standard_in_use(),
             centre_foreign_views,
             centre_flat_views,
@@ -5496,6 +5581,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
         || !d.centre_circles.is_empty()
         || !d.feature_frames.is_empty()
         || !d.datum_features.is_empty()
+        || !d.weld_annotations.is_empty()
         || d.views.iter().any(|v| v.centre_marks.is_some());
     let reference_statuses: Vec<_> =
         if has_marks { s.model.results.iter().map(|r| (r.id, r.skipped, r.error.clone())).collect() } else { Vec::new() };
@@ -5543,8 +5629,9 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
     let out_of_date = cache.stale_dimensions(&d, &on, &state, &lettering, revision);
     let of = |kind: ObjectKind| out_of_date.iter().filter(|record| record.kind() == kind).map(Annotation::id).collect::<Vec<u64>>();
     let (stale_dimensions, stale_notes, stale_balloons) = (of(ObjectKind::Dimension), of(ObjectKind::Note), of(ObjectKind::Balloon));
-    let waiting_for_fonts = pending || handed_back || !cache.waiting_dimensions(&d, &on, &state, &lettering, revision).is_empty();
+    let mut waiting_for_fonts = pending || handed_back || !cache.waiting_dimensions(&d, &on, &state, &lettering, revision).is_empty();
     let inputs = cache.inputs(&d, record, &on);
+    let mut marks_pending = false;
     let (
         scene,
         views,
@@ -5567,6 +5654,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
         Some(last)
             if !last.pending
                 && !pending
+                && (inputs.welds.is_empty() || last.lettering == lettering)
                 && last.inputs == inputs
                 && last.cells == cells
                 && last.text.faces() == text.faces()
@@ -5578,6 +5666,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
                     && inputs.lines.is_empty()
                     && inputs.frames.is_empty()
                     && inputs.datums.is_empty()
+                    && inputs.welds.is_empty()
                     && inputs.automatic.is_empty())
                     || Arc::ptr_eq(&last.state, &state)) =>
         {
@@ -5613,8 +5702,9 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
             // Resolve centre marks against the accepted view frames before sheet content joins.
             let datum_lines = dimension_lines(inputs.dimensions.iter().filter_map(|(id, _)| cache.dimensions.get(id).map(|e| &e.drawn)));
             let (mark_groups, fresh_marks) = provider_marks(s, &d, &on, &state, &assembly.placed, &assembly.states, &datum_lines);
-            assembly.add_text_obstacles(s, &d, &notes, &labels);
+            assembly.add_text_obstacles(s, &d, &mark_groups, &notes, &labels);
             assembly.add_centre_annotations(mark_groups);
+            marks_pending = assembly.fonts_pending;
             let cache = &mut s.drawing_scenes;
             for (view, marks) in fresh_marks {
                 if let Some(entry) = cache.views.get_mut(&view) {
@@ -5660,6 +5750,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
             )
         }
     };
+    waiting_for_fonts |= marks_pending;
     let (pictures, drawing_pictures) = sheet_pictures(s, &d, &on, &state);
     let answer = SheetView {
         scene,
@@ -5705,7 +5796,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
         notes,
         labels,
         tables,
-        pending,
+        pending: pending || marks_pending,
         serial,
         inputs,
         reference_statuses,
@@ -5738,7 +5829,7 @@ fn provider_marks(
     } else {
         Err(Unmeasured::NoBodies)
     };
-    let resolved = marks::groups(s, d, &frames, automatic.then_some(&shown), dimensions);
+    let resolved = marks::groups(s, d, &frames, automatic.then_some(&shown), dimensions, false);
     let owner = |object| {
         d.centre_mark(object)
             .map(|m| m.view)
@@ -5746,6 +5837,7 @@ fn provider_marks(
             .or_else(|| d.centre_circle(object).map(|c| c.view))
             .or_else(|| d.feature_frame(object).map(|f| f.view))
             .or_else(|| d.datum_feature(object).map(|x| x.view))
+            .or_else(|| d.weld_annotation(object).map(|w| w.view))
             .or_else(|| d.view(object).map(|view| view.id))
     };
     let mut by_view: BTreeMap<u64, Vec<Mark>> = BTreeMap::new();
@@ -5787,10 +5879,19 @@ fn provider_marks(
     }
     // A retained host-model group must not survive if its view now names another design.
     for group in &mut groups {
+        let weld = group.kind == ObjectKind::WeldAnnotation;
         let why = if crate::drawing_view::centre_on_another_design(d, group.view) {
-            Some("centre annotations on a view of another design are not supported yet")
+            Some(if weld {
+                "weld annotations on a view of another design are not supported yet"
+            } else {
+                "centre annotations on a view of another design are not supported yet"
+            })
         } else if d.view(group.view).and_then(crate::drawing_view::no_model_edges).is_some() {
-            Some("centre annotations on a flat pattern view are not supported yet")
+            Some(if weld {
+                "weld annotations on a flat pattern view are not supported yet"
+            } else {
+                "centre annotations on a flat pattern view are not supported yet"
+            })
         } else {
             None
         };
@@ -6132,6 +6233,7 @@ impl ViewJob {
         let marks = if drawn.frame.is_some() {
             let mut all = gdt::groups(from, &drawing, &frames, &dimension_lines(lines.iter()));
             all.extend(centre_marks);
+            all.extend(manual_weld::groups(from, &drawing, &frames, false));
             all
         } else {
             marks::unframed(&drawing, ticket.view, &drawn.status)

@@ -93,11 +93,12 @@ pub(crate) fn editor(drawing: &Drawing, object: u64) -> Option<Editor> {
         RecordKind::FeatureFrame => Some(Editor::FeatureFrame),
         RecordKind::DatumFeature => Some(Editor::DatumFeature),
         RecordKind::PlacedSymbol => Some(Editor::PlacedSymbol),
-        // No editor yet (#32740): centre annotations, an image, a sheet sketch and its fills.
+        // No editor yet (#32740): centre annotations, an image, a weld symbol (#33763), a sheet sketch and its fills.
         RecordKind::CentreMark
         | RecordKind::CentreLine
         | RecordKind::CentreCircle
         | RecordKind::SheetImage
+        | RecordKind::WeldAnnotation
         | RecordKind::Sketch
         | RecordKind::Fill => None,
     }
@@ -137,6 +138,7 @@ pub(crate) fn grips(drawing: &Drawing, object: u64) -> Option<Grips> {
         | RecordKind::RevisionTag
         | RecordKind::FeatureFrame
         | RecordKind::DatumFeature
+        | RecordKind::WeldAnnotation
         | RecordKind::Table
         | RecordKind::Sketch
         | RecordKind::Fill => None,
@@ -166,10 +168,11 @@ pub(crate) fn browser_row(kind: RecordKind) -> Option<BrowserRow> {
         RecordKind::PlacedSymbol => row(6, "placed_symbol", ""),
         // Views are listed as a tree of their own, each under the view it is projected from.
         RecordKind::View => None,
-        // Not listed yet, so they have no Open either (#32740): GD&T frames and datums, centre
-        // annotations, sheet sketches and their fills.
+        // Not listed yet, so they have no Open either (#32740): GD&T frames and datums, weld symbols,
+        // centre annotations, sheet sketches and their fills.
         RecordKind::FeatureFrame
         | RecordKind::DatumFeature
+        | RecordKind::WeldAnnotation
         | RecordKind::CentreMark
         | RecordKind::CentreLine
         | RecordKind::CentreCircle
@@ -182,7 +185,7 @@ pub(crate) fn browser_row(kind: RecordKind) -> Option<BrowserRow> {
 /// dimension's text, a note (hole and hardware callouts are notes), a balloon, a GD&T frame or datum
 /// feature, a table, a revision tag, an image, a view's label and a placed symbol. A view drags by its
 /// own drag, which snaps; a centre mark or line sits on what it marks; a sheet sketch moves by editing
-/// it; the sheet's borders and title block stay put.
+/// it; a weld symbol moves by command only so far (#33763); the sheet's borders and title block stay put.
 pub(crate) fn drags_alone(kind: ObjectKind) -> bool {
     match kind {
         ObjectKind::Dimension
@@ -197,6 +200,7 @@ pub(crate) fn drags_alone(kind: ObjectKind) -> bool {
         | ObjectKind::ViewLabel
         | ObjectKind::PlacedSymbol => true,
         ObjectKind::View
+        | ObjectKind::WeldAnnotation
         | ObjectKind::CentreMark
         | ObjectKind::CentreLine
         | ObjectKind::Sketch
@@ -226,6 +230,7 @@ pub(crate) fn double_click_opens(kind: ObjectKind) -> bool {
         | ObjectKind::PlacedSymbol => true,
         ObjectKind::ViewLabel
         | ObjectKind::SheetImage
+        | ObjectKind::WeldAnnotation
         | ObjectKind::CentreMark
         | ObjectKind::CentreLine
         | ObjectKind::Sketch
@@ -249,6 +254,7 @@ pub(crate) fn covers_title_cells(kind: ObjectKind) -> bool {
         | ObjectKind::RevisionTag
         | ObjectKind::FeatureFrame
         | ObjectKind::DatumFeature
+        | ObjectKind::WeldAnnotation
         | ObjectKind::ViewLabel
         | ObjectKind::SheetImage
         | ObjectKind::CentreMark

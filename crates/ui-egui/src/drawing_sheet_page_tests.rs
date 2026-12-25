@@ -1715,6 +1715,36 @@ fn a_dimensions_offset_shows_short_keeps_its_digits_and_takes_a_decimal_comma() 
     }
 }
 
+#[test]
+fn edit_view_applies_thin_section_hatching_in_one_undo_step() {
+    let (mut h, front) = plate_sheet();
+    let line = json!({"kind": "full", "points": [[50, -10], [50, 30]], "arrows": "left"});
+    let section = h.app.run("drawing.view.section", json!({"parent": front, "line": line})).unwrap();
+    let view = solidcraft_engine::doc::ids::decode(section["view"].as_str().unwrap()).unwrap();
+    let saved = |h: &Harness| h.app.session.drawing("test").unwrap().hatch_thin_faces(view);
+    crate::drawing_workspace::edit_object(&mut h.app, "view", solidcraft_engine::doc::ids::decode(&front).unwrap());
+    h.frames(4);
+    assert!(h.widget("Hatch thin faces").is_none());
+    crate::drawing_workspace::edit_object(&mut h.app, "view", view);
+    h.frames(4);
+    let tick = h.widget("Hatch thin faces").unwrap();
+    h.step(&json!({"click": tick})).unwrap();
+    h.frames(2);
+    assert_eq!(saved(&h), Some(false));
+    let apply = h.widget("Apply").unwrap();
+    h.step(&json!({"click": apply})).unwrap();
+    settle(&mut h);
+    assert_eq!(saved(&h), Some(true));
+    h.app.run("edit.undo", json!({})).unwrap();
+    settle(&mut h);
+    assert_eq!(saved(&h), Some(false));
+    // The open editor must reread after undo, so another Apply doesn't re-enable it.
+    let apply = h.widget("Apply").unwrap();
+    h.step(&json!({"click": apply})).unwrap();
+    settle(&mut h);
+    assert_eq!(saved(&h), Some(false));
+}
+
 /// The Edit View card reads a scale typed as one number or a fraction (#29971): `3` applies as 3:1
 /// and `1/4` as 1:4. Text it can't read says how to write a scale, where Apply was only greyed out.
 #[test]
@@ -5298,6 +5328,7 @@ fn the_kind_table_answers_as_before() {
         | ObjectKind::CentreLine
         | ObjectKind::Sketch
         | ObjectKind::Fill
+        | ObjectKind::WeldAnnotation
         | ObjectKind::Provenance => (false, false),
     };
     let every = [
@@ -5320,6 +5351,7 @@ fn the_kind_table_answers_as_before() {
         ObjectKind::PlacedSymbol,
         ObjectKind::FeatureFrame,
         ObjectKind::DatumFeature,
+        ObjectKind::WeldAnnotation,
         ObjectKind::Provenance,
     ];
     for kind in every {
@@ -5399,6 +5431,8 @@ fn the_browser_selection_and_title_cell_lists_answer_as_before() {
         // As before: a GD&T frame and a datum have no Browser row, so no Open there, though both have an
         // editor. A bug, kept here as it is; a later commit of #32740 lists them.
         RecordKind::FeatureFrame | RecordKind::DatumFeature => None,
+        // A weld symbol (#33763) has no row on main either.
+        RecordKind::WeldAnnotation => None,
         RecordKind::CentreMark | RecordKind::CentreLine | RecordKind::CentreCircle | RecordKind::Sketch | RecordKind::Fill => None,
     };
     let records = [
@@ -5414,6 +5448,7 @@ fn the_browser_selection_and_title_cell_lists_answer_as_before() {
         RecordKind::RevisionTag,
         RecordKind::FeatureFrame,
         RecordKind::DatumFeature,
+        RecordKind::WeldAnnotation,
         RecordKind::Table,
         RecordKind::Sketch,
         RecordKind::Fill,
@@ -5442,6 +5477,7 @@ fn the_browser_selection_and_title_cell_lists_answer_as_before() {
         ObjectKind::PlacedSymbol,
         ObjectKind::FeatureFrame,
         ObjectKind::DatumFeature,
+        ObjectKind::WeldAnnotation,
         ObjectKind::Provenance,
     ];
     for kind in drawn {

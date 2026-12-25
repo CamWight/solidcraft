@@ -772,6 +772,7 @@ fn each_record_list_names_its_own_kind() {
         | RecordKind::RevisionTag
         | RecordKind::FeatureFrame
         | RecordKind::DatumFeature
+        | RecordKind::WeldAnnotation
         | RecordKind::Table => true,
         RecordKind::Sketch | RecordKind::Fill => false,
     };
@@ -788,6 +789,7 @@ fn each_record_list_names_its_own_kind() {
         RecordKind::RevisionTag,
         RecordKind::FeatureFrame,
         RecordKind::DatumFeature,
+        RecordKind::WeldAnnotation,
         RecordKind::Table,
         RecordKind::Sketch,
         RecordKind::Fill,
