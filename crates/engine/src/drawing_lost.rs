@@ -264,9 +264,10 @@ impl DimensionValues {
         }
     }
 
-    /// Where end `name` of `object` of `drawing` was last found: this session, else as its file saved it.
+    /// Where end `name` of `object` of `drawing` was last found, as its file keeps it ([`Drawing::as_kept`]):
+    /// this session, else as that file has it.
     pub(crate) fn last_place(&self, drawing: &Drawing, object: u64, name: &str) -> Option<LastSeen> {
-        let seen = self.places.get(&(drawing.id, object, name.to_string())).cloned();
+        let seen = self.places.get(&(drawing.id, object, name.to_string())).map(|at| drawing.as_kept(object, name, at));
         seen.or_else(|| drawing.last_places.get(object, name).map(LastPlace::at))
     }
 
@@ -311,13 +312,14 @@ impl DimensionValues {
         Some((read, keep))
     }
 
-    /// Where `record` of `drawing` was last found and what it read there, with what it measured then: this
-    /// session, else as its file saved it, else this session measuring something else (a changed direction, a
-    /// set's other targets).
+    /// Where `record` of `drawing` was last found and what it read there, as its file keeps it
+    /// ([`Drawing::as_kept`]), with what it measured then: this session, else as that file has it, else this
+    /// session measuring something else (a changed direction, a set's other targets).
     fn last_seen<'a>(&'a self, drawing: &Drawing, record: &'a Dimension) -> Option<(&'a DimensionKind, Arc<LastSeen>)> {
         let seen = self.seen.get(&(drawing.id, record.id)).map_or(&[][..], Vec::as_slice);
-        let same = seen.iter().find(|(of, _)| *of == record.kind).map(|(of, last)| (of, last.clone()));
-        let other = || seen.last().map(|(of, last)| (of, last.clone()));
+        let kept = |of: &DimensionKind, last: &LastSeen| Arc::new(drawing.as_kept(record.id, &named(of), last));
+        let same = seen.iter().find(|(of, _)| *of == record.kind).map(|(of, last)| (of, kept(of, last)));
+        let other = || seen.last().map(|(of, last)| (of, kept(of, last)));
         same.or_else(|| Some((&record.kind, Self::saved(drawing, record)?))).or_else(other)
     }
 
