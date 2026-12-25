@@ -1957,7 +1957,9 @@ impl Marks {
     fn made_beside(&self, painter: &egui::Painter, at: &OnScreen, key: &InkKey, gpu: &crate::gpu::mesh_picture::MeshPictures) -> Option<Self> {
         let (ink, marks) = self.beside.lock().ok()?.take(painter, at, key, self.wanted, gpu)?;
         let mut marks = marks?;
-        self.keep_whole(&mut self.ink.lock().ok()?, key, f32::from_bits(key.ppp));
+        if let Ok(mut kept) = self.ink.lock() {
+            self.keep_whole(&mut kept, key, f32::from_bits(key.ppp));
+        }
         marks.whole = Mutex::new(self.whole.lock().ok()?.take());
         marks.ink = Mutex::new(Some(ink));
         Some(marks)
