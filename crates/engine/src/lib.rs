@@ -44,6 +44,7 @@ pub mod generator;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gpg;
 pub mod kernel_case;
+pub mod let_go;
 pub mod licences;
 mod mesh_lines;
 pub mod occurrences;

@@ -81,7 +81,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cad_values::{Loop2, Region2, Seg2, Vec2};
+use cad_values::{Loop2, Region2, Seg2, Vec2, Vec3};
 use solidcraft_doc::bom::{Tree, Unlisted};
 use solidcraft_doc::drawing::balloon::{Balloon, RowRead, balloon_rows};
 use solidcraft_doc::drawing::cutting_line::CuttingLine;
@@ -117,9 +117,10 @@ use crate::drawing_dimension_paper::ViewShape;
 use crate::drawing_picture::{PictureRows, over_budget, picture_items, view_parts, view_pictures};
 use crate::drawing_table_paper::SheetTables;
 use crate::drawing_view::{
-    CHORD_MM, Choice, DrawnView, KeptKind, LineRequest, MIN_MODEL_CHORD_MM, MeasuredSection, PreparedBodies, Shown, ShownSet, Stats, Styles,
+    CHORD_MM, Choice, DrawnView, KeptKind, LineRequest, MIN_MODEL_CHORD_MM, Measure, MeasuredSection, PreparedBodies, Shown, ShownSet, Stats, Styles,
     Unmeasured, ViewSessions, copy_for, drawn_view, paper_lines,
 };
+use crate::let_go::LetGo;
 use crate::occurrences::DesignHidden;
 use crate::params::bad;
 use crate::title_block_text::{self, CellText, Set};
@@ -617,21 +618,185 @@ pub struct LineHit {
 /// can't be drawn, or isn't in the scene, has no lines. A view of another configuration evaluates a
 /// copy of the design; the design is unchanged.
 pub fn line_at(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64) -> Result<Option<LineHit>> {
-    line_in(s, sheet, point_mm, band_mm, true, false)
+    line_in(s, sheet, point_mm, band_mm, PickFrom::Drawn, false)
 }
 
 /// [`line_at`] as the sheet shows it now, drawing nothing: a view out of date has no lines until
 /// the provider has drawn it beside the window. For a pick that follows the pointer, which must
 /// not draw a view on the window's thread each time the pointer moves.
 pub fn line_shown_at(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64) -> Result<Option<LineHit>> {
-    line_in(s, sheet, point_mm, band_mm, false, false)
+    line_in(s, sheet, point_mm, band_mm, PickFrom::Shown, false)
 }
 
 /// A dimension pick on a non-section view. Prefer the nearest hidden stroke in the band,
 /// then a hidden edge covered by a different body. Otherwise use the normal pick.
 /// A hover (draw = false) reads only the sheet as it currently shows.
 pub fn line_preferring_hidden(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool) -> Result<Option<LineHit>> {
-    line_in(s, sheet, point_mm, band_mm, draw, true)
+    line_in(s, sheet, point_mm, band_mm, if draw { PickFrom::Drawn } else { PickFrom::Shown }, true)
+}
+
+/// Whether every view of sheet `sheet` out of date, as last extracted, is a section being cut again
+/// that still shows its last cut (#35960). A click can then take a line without waiting for the cut
+/// ([`line_on_last_cut`]). Any other view out of date is drawn first ([`line_at`]).
+pub fn recutting(s: &Session, sheet: u64) -> bool {
+    let Ok(d) = s.drawing(CMD) else { return false };
+    let cache = &s.drawing_scenes;
+    let Some(last) = cache.last.as_ref().filter(|last| last.sheet == sheet && Arc::ptr_eq(&last.drawing, d)) else { return false };
+    let stale = &last.answer.stale;
+    if stale.is_empty() || held(s, d) {
+        return false;
+    }
+    let Ok(on) = views_on(s, d, sheet) else { return false };
+    let sessions = ViewSessions::new(s);
+    let cut_from_the_design = |view: &DrawnView| view.cut.is_some() && sessions.choice(view).is_placed();
+    stale.iter().all(|id| {
+        let now = on.iter().any(|(view, now, _)| view == id && cut_from_the_design(now));
+        now && cache.views.get(id).is_some_and(|last| last.drawn.group.is_some() && cut_from_the_design(&last.view))
+    })
+}
+
+/// The line under `point_mm` as the sheet shows it, a section being cut again too ([`recutting`]),
+/// drawing nothing. It names its edge or face on the model it was drawn from ([`keep_line`]). With
+/// `prefer_hidden` a view that isn't a section gives its hidden lines first ([`line_preferring_hidden`]).
+pub fn line_on_last_cut(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, prefer_hidden: bool) -> Result<Option<LineHit>> {
+    line_in(s, sheet, point_mm, band_mm, PickFrom::LastCut, prefer_hidden)
+}
+
+/// How a view was last drawn on its sheet ([`drawn_as`]): [`DrawnAs::carry`] says where a point of it
+/// is once the view is drawn again or moved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawnAs {
+    /// The view about its centre, and its centre on the sheet.
+    frame: ViewFrame,
+    centre: Vec2,
+}
+
+impl DrawnAs {
+    /// Where `at`, a point of the sheet on the view drawn as this, is on the view drawn as `now`
+    /// ([`ViewFrame::carry`]).
+    pub fn carry(&self, at: Vec2, now: &DrawnAs) -> Option<Vec2> {
+        Some(self.frame.carry(at - self.centre, &now.frame)? + now.centre)
+    }
+}
+
+/// How view `view` of the drawing open was last drawn; none when it couldn't be.
+pub fn drawn_as(s: &Session, view: u64) -> Option<DrawnAs> {
+    let entry = s.drawing_scenes.views.get(&view)?;
+    let centre = s.drawing(CMD).ok()?.view_centre(view).ok()?;
+    Some(DrawnAs { frame: entry.drawn.frame?, centre })
+}
+
+/// A line picked on a section's last cut, kept to be found on its new one ([`line_again`]).
+#[derive(Clone, Debug)]
+pub struct KeptLine {
+    /// The line, naming its edge or face on `state`, the model its view was drawn from.
+    hit: LineHit,
+    state: Arc<ModelState>,
+    /// How its view was drawn.
+    pub drawn: DrawnAs,
+    /// That edge or face on the model as it was at the click ([`since`]).
+    found: (Arc<ModelState>, Source),
+    /// Which of a cylinder's outlines it is ([`outline_side`]).
+    side: Option<Vec3>,
+}
+
+/// Keeps `hit`, a line of a view as last drawn; none when the part no longer has its edge or face.
+/// Only a click asks: naming a large body takes long.
+pub fn keep_line(s: &Session, hit: LineHit) -> Result<Option<KeptLine>> {
+    let now = s.world_state()?;
+    let (Some(entry), Some(drawn)) = (s.drawing_scenes.views.get(&hit.view), drawn_as(s, hit.view)) else { return Ok(None) };
+    let Some(source) = since(s, &entry.state, &now, &hit) else { return Ok(None) };
+    let side = outline_side(&entry.state, &drawn.frame, &hit.body, hit.source, middle(&hit.path).map(|at| at - drawn.centre));
+    Ok(Some(KeptLine { state: entry.state.clone(), drawn, found: (now, source), side, hit }))
+}
+
+/// What a kept line is on its view's new drawing ([`line_again`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Again {
+    Line(LineHit),
+    /// The part has that edge or face no more, or the view doesn't draw it, or draws only a
+    /// cylinder's other outline.
+    Gone,
+    /// The view looks along another line, so what was picked is seen another way.
+    Turned,
+    /// The view couldn't be drawn, so it has no lines.
+    NotDrawn,
+}
+
+/// `line` as its view draws it now: the stroke of that edge or face, on that side of a cylinder,
+/// nearest to where the pick was on the model.
+pub fn line_again(s: &Session, line: &KeptLine) -> Result<Again> {
+    let view = line.hit.view;
+    let (Some(entry), Some(now), true) = (s.drawing_scenes.views.get(&view), drawn_as(s, view), has_pickable_lines(s, view)) else {
+        return Ok(Again::NotDrawn);
+    };
+    let Some(near) = middle(&line.hit.path).and_then(|at| line.drawn.carry(at, &now)) else { return Ok(Again::Turned) };
+    let state = s.world_state()?;
+    let (asked, found) = &line.found;
+    let source = if Arc::ptr_eq(asked, &state) { Some(*found) } else { since(s, &line.state, &state, &line.hit) };
+    let Some(source) = source else { return Ok(Again::Gone) };
+    let same_source = |of: Source| match (of, source) {
+        (Source::Edge { edge: a, .. }, Source::Edge { edge: b, .. }) => a == b,
+        (Source::Silhouette { face: a }, Source::Silhouette { face: b }) => a == b,
+        _ => false,
+    };
+    let same_side = |body: &Shown, path: &[Seg2]| match (line.side, outline_side(&entry.state, &now.frame, body, source, middle(path))) {
+        (None, None) => true,
+        (Some(was), Some(now)) => solidcraft_kernel::direction_cosine(was.into(), now.into()).is_some_and(|cos| cos > 0.0),
+        _ => false,
+    };
+    let picked = &line.hit.body;
+    let same =
+        |body: &Shown, of: Source, path: &[Seg2]| body.body == picked.body && body.path == picked.path && same_source(of) && same_side(body, path);
+    let d = s.drawing(CMD)?;
+    let Some(sheet) = d.view(view).map(|view| view.sheet) else { return Ok(Again::Gone) };
+    let shown = line_of(s, d, sheet, view, near, f64::INFINITY, false, same)?;
+    // What was picked under another body's edge ([`line_preferring_hidden`]) has no stroke there, though
+    // the rest of its edge may.
+    let covered = entry.drawn.owners.as_ref().and_then(|owners| owners.covered_like(near - now.centre, same));
+    let covered = covered.filter(|(.., distance)| shown.as_ref().is_none_or(|shown| *distance < shown.distance_mm));
+    let again = |(body, source, seg, distance_mm): (&Shown, Source, Seg2, f64)| LineHit {
+        view,
+        body: body.clone(),
+        source,
+        distance_mm,
+        path: shifted(&[seg], now.centre),
+        turn: crate::drawing_dimension_paper::Turn::of(entry.view.rotation),
+    };
+    Ok(covered.map(again).or(shown).map_or(Again::Gone, Again::Line))
+}
+
+/// The edge or face `hit` names on `was`, on `now`, the model now, found by its persistent name; none
+/// when the part no longer has it.
+fn since(s: &Session, was: &Arc<ModelState>, now: &Arc<ModelState>, hit: &LineHit) -> Option<Source> {
+    if Arc::ptr_eq(was, now) {
+        return Some(hit.source);
+    }
+    let Shown { index, path, body, .. } = &hit.body;
+    let was = was.bodies.get(*index)?;
+    match hit.source {
+        Source::Edge { edge, tangent } => s.doc.edge_since(&s.model, was, edge, body, path).map(|edge| Source::Edge { edge, tangent }),
+        Source::Silhouette { face } => s.doc.face_since(&s.model, was, face, body, path).map(|face| Source::Silhouette { face }),
+    }
+}
+
+/// Which way from its cylinder's axis the outline through `at` lies, in the model: a cylinder's two
+/// outlines share their face, and this tells them apart whatever moved between two drawings. `state`
+/// is what the view was drawn from, `at` is on paper from its centre. None for an edge, or an outline
+/// of another surface, any of whose lines gives its size.
+fn outline_side(state: &ModelState, frame: &ViewFrame, body: &Shown, source: Source, at: Option<Vec2>) -> Option<Vec3> {
+    let Source::Silhouette { face } = source else { return None };
+    let surface = solidcraft_kernel::face_surface(&state.bodies.get(body.index)?.body, face)?;
+    let solidcraft_kernel::FaceSurface::Cylinder { origin, axis, .. } = surface else { return None };
+    let way = solidcraft_doc::drawing::measure::silhouette_side(&frame.basis(), Vec3::from(axis)).ok()?;
+    // Square to the view's normal, so how deep in the view the point lies doesn't tell.
+    let off = frame.on_plane(at?) - origin;
+    solidcraft_kernel::direction_cosine(off.into(), way.into()).map(|cos| if cos > 0.0 { way } else { -way })
+}
+
+/// The middle of a stroke's middle piece, where it is asked which line it is.
+fn middle(path: &[Seg2]) -> Option<Vec2> {
+    path.get(path.len() / 2).map(|seg| seg.point_at(0.5))
 }
 
 /// Whether view `view`, as last drawn, has a line a click can pick ([`line_at`]): a stroke a body
@@ -645,10 +810,22 @@ pub fn has_pickable_lines(s: &Session, view: u64) -> bool {
     })
 }
 
-/// [`line_at`], drawing the sheet's views out of date first when `draw`, else leaving them out.
-fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool, prefer_hidden: bool) -> Result<Option<LineHit>> {
+/// Which of a sheet's lines a pick takes ([`line_in`]).
+#[derive(Clone, Copy, PartialEq)]
+enum PickFrom {
+    /// Those drawn now: views out of date are drawn first.
+    Drawn,
+    /// Those shown, of views up to date.
+    Shown,
+    /// Those shown, of views out of date too.
+    LastCut,
+}
+
+/// The line under `point_mm`, of those `from` takes, a hidden one first when
+/// `prefer_hidden` ([`line_preferring_hidden`]).
+fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, from: PickFrom, prefer_hidden: bool) -> Result<Option<LineHit>> {
     let d = s.drawing(CMD)?.clone();
-    let answer = if draw {
+    let answer = if from == PickFrom::Drawn {
         extract(s, sheet)?;
         settle(s, &d);
         extract(s, sheet)?
@@ -660,17 +837,38 @@ fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool
     // Following the pointer, a view out of date has no lines until it is drawn beside the window.
     // A drawing held until it is updated draws nothing meanwhile: there, as for a click, the lines
     // picked are those the view shows, of the model as it was.
-    let drawing_soon = !draw && !held(s, &d) && answer.stale.contains(&view);
+    let drawing_soon = from == PickFrom::Shown && !held(s, &d) && answer.stale.contains(&view);
     if drawing_soon || !answer.views.iter().any(|v| v.view == view && v.status == Status::Drawn) {
         return Ok(None);
     }
-    let centre = views_on(s, &d, sheet)?.into_iter().find(|(id, ..)| *id == view).map(|(.., centre)| centre);
+    line_of(s, &d, sheet, view, point_mm, band_mm, prefer_hidden, |_, _, _| true)
+}
+
+/// The line of view `view` nearest `point_mm`, within `band_mm`, as last drawn, of those whose body,
+/// source and stroke, from the view's centre, `wanted` takes; a hidden one first when `prefer_hidden`.
+fn line_of(
+    s: &Session,
+    d: &Drawing,
+    sheet: u64,
+    view: u64,
+    point_mm: Vec2,
+    band_mm: f64,
+    prefer_hidden: bool,
+    wanted: impl Fn(&Shown, Source, &[Seg2]) -> bool,
+) -> Result<Option<LineHit>> {
+    let centre = views_on(s, d, sheet)?.into_iter().find(|(id, ..)| *id == view).map(|(.., centre)| centre);
     let (Some(centre), Some(entry)) = (centre, s.drawing_scenes.views.get(&view)) else { return Ok(None) };
     let Drawn { group: Some(group), owners: Some(owners), .. } = &entry.drawn else { return Ok(None) };
     // The group is centred on the view, as it was drawn.
     // Break marks and section outlines can touch a genuine model edge. Only strokes with a
     // model source compete for a model pick, even when a decoration is painted over that edge.
-    let pickable = || group.items.iter().enumerate().filter(|(at, _)| owners.items.get(*at).is_some_and(Option::is_some));
+    let owner = |at: usize| owners.items.get(at).copied().flatten().and_then(|(shown, source)| Some((shown, owners.bodies.get(shown)?, source)));
+    let pickable = || {
+        group.items.iter().enumerate().filter(|(at, item)| match (owner(*at), item) {
+            (Some((_, body, source)), Item::Stroke { path, .. }) => wanted(body, source, path),
+            _ => false,
+        })
+    };
     let point = point_mm - centre;
     // Section edges belong to the cut solid, not necessarily the original model.
     let prefer_hidden = prefer_hidden && entry.view.cut.is_none();
@@ -682,7 +880,7 @@ fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool
         None
     };
     let Some((at, distance_mm)) = hidden.or_else(|| nearest_indexed_stroke(pickable(), point, band_mm)) else { return Ok(None) };
-    let Some((shown, source)) = owners.items.get(at).copied().flatten() else { return Ok(None) };
+    let Some((shown, _, source)) = owner(at) else { return Ok(None) };
     let Some(Item::Stroke { path, .. }) = group.items.get(at) else { return Ok(None) };
     let (shown, source, distance_mm, path) = if prefer_hidden
         && hidden.is_none()
@@ -690,6 +888,7 @@ fn line_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool
     {
         (back, edge, distance, shifted(&[seg], centre))
     } else {
+        // Moved as the sheet draws it ([`moved`]).
         (shown, source, distance_mm, shifted(path, centre))
     };
     let Some(body) = owners.bodies.get(shown).cloned() else { return Ok(None) };
@@ -822,17 +1021,29 @@ pub(crate) fn preview_cache(s: &Session) -> Cache {
     Cache { boxes: Some((open, boxes)), ..Cache::default() }
 }
 
+/// View `id` of `d` as the page last drew it, while it would draw it so now, as `view`: the page's
+/// views are of the design as it places its parts, with no move pending. `sessions` are of `s`.
+fn kept_now<'a>(s: &'a Session, sessions: &ViewSessions, d: &Drawing, id: u64, view: &DrawnView) -> Option<&'a Entry> {
+    let cache = &s.drawing_scenes;
+    if !s.pending_moves.is_empty() || cache.drawing != Some(d.id) {
+        return None;
+    }
+    let state = s.world_state().ok()?;
+    let entry = cache.views.get(&id).filter(|entry| !entry.retold && cache.fresh(id, &state, view))?;
+    sessions.choice(view).is_placed().then_some(entry)
+}
+
+/// What view `id` of `d`, drawing as `view` does, measured when the page drew it, while it would draw
+/// it so now ([`kept_now`]): a command placing it then measures nothing again, nor cuts a section (#35960).
+pub(crate) fn kept_measure(s: &Session, sessions: &ViewSessions, d: &Drawing, id: u64, view: &DrawnView) -> Option<Measure> {
+    kept_now(s, sessions, d, id, view)?.drawn.measure
+}
+
 /// View `id` of `d`'s box, lines and centre-mark strokes as [`view_shape_now`] reads them.
 fn drawn_now(s: &Session, d: &Drawing, id: u64) -> Option<(Option<Aabb2>, Option<Arc<Group>>, Vec<(Vec2, Vec2)>)> {
     let view = DrawnView::of(s, d, d.resolve_view(id).ok()?);
-    // As the sheet: the page's lines are of the design as it places its parts, with no move pending.
-    if s.pending_moves.is_empty() && s.drawing_scenes.drawing == Some(d.id) {
-        let cache = &s.drawing_scenes;
-        let state = s.world_state().ok()?;
-        let kept = cache.views.get(&id).filter(|entry| !entry.retold && cache.fresh(id, &state, &view));
-        if let Some(entry) = kept.filter(|_| ViewSessions::new(s).choice(&view).is_placed()) {
-            return Some((entry.drawn.boundary, entry.drawn.group.clone(), centre_strokes_for_view(s, d, id, entry)));
-        }
+    if let Some(entry) = kept_now(s, &ViewSessions::new(s), d, id, &view) {
+        return Some((entry.drawn.boundary, entry.drawn.group.clone(), centre_strokes_for_view(s, d, id, entry)));
     }
     let copy = (!s.pending_moves.is_empty()).then(|| designed(s));
     let s = copy.as_ref().unwrap_or(s);
@@ -1061,9 +1272,9 @@ fn built_sheet(
                             if let Some(cut) = &view.cut {
                                 let mut scratch = PreparedBodies::default();
                                 if kept {
-                                    let mut section = lent_sections.take(*id, cut);
+                                    let mut section = lent_sections.take(*id, cut, &mut LetGo::default());
                                     let drawn = draw(from, failing, own, &overlays, &mut scratch, Some(&mut section), *id, view);
-                                    lent_sections.keep(*id, section);
+                                    lent_sections.keep(*id, section, &mut LetGo::default());
                                     drawn
                                 } else {
                                     draw(from, failing, own, &overlays, &mut scratch, None, *id, view)
@@ -1260,7 +1471,7 @@ fn record_built(s: &mut Session, d: &Drawing, recorded: Vec<RecordedView>) {
         cache.serial = cache.serial.wrapping_add(1);
         cache.keep_dimensions(records, lines, &state, view_serial, &lettering, revision, d);
     }
-    cache.keep_within(SHEET_KEPT_BYTES);
+    cache.keep_within(SHEET_KEPT_BYTES, &mut LetGo::default());
 }
 
 /// Sheet `sheet` of `d`, the drawing open, as a command reads it: drawn at once ([`build`]), or for a
@@ -1282,13 +1493,15 @@ pub fn as_shown(s: &mut Session, d: &Drawing, sheet: u64) -> Result<SheetScene> 
         }
         let result = built_sheet(s, d, sheet, true, &mut lent_prepared, &mut lent_sections);
         if reuse {
+            // A command frees what it lets go of here, before it answers.
+            let mut gone = LetGo::default();
             if let Some(mut prepared) = lent_prepared {
-                prepared.rest();
+                prepared.rest(&mut gone);
                 s.drawing_scenes.prepared = Some(prepared);
             }
-            lent_sections.prune(d);
+            lent_sections.prune(d, &mut gone);
             s.drawing_scenes.section_prepared = lent_sections;
-            s.drawing_scenes.keep_within(SHEET_KEPT_BYTES);
+            s.drawing_scenes.keep_within(SHEET_KEPT_BYTES, &mut gone);
         }
         let built = result?;
         record_built(s, d, built.recorded);
@@ -1455,6 +1668,8 @@ struct Drawn {
     stats: Option<Stats>,
     /// Its boundary, centred on the view as its lines are.
     boundary: Option<Aabb2>,
+    /// What it measured, which its boundary was placed by: none when nothing drew it.
+    measure: Option<Measure>,
     /// The original model-plane box, before a saved break shortens its display.
     plane_box: Option<Aabb2>,
     /// Original solid strokes kept only for broken views, bounded by cut_to_breaks.
@@ -1526,6 +1741,15 @@ impl Owners {
             }
         }
         best
+    }
+
+    /// The covered edge nearest `point` of those `wanted` takes, by its body, source and piece.
+    fn covered_like(&self, point: Vec2, wanted: impl Fn(&Shown, Source, &[Seg2]) -> bool) -> Option<(&Shown, Source, Seg2, f64)> {
+        let of = |&(shown, source, seg): &(usize, Source, Seg2)| {
+            let body = self.bodies.get(shown).filter(|body| wanted(body, source, &[seg]))?;
+            Some((body, source, seg, seg.point_at(seg.closest_param(point)).dist(point)))
+        };
+        self.covered_edges.iter().filter_map(of).min_by(|a, b| a.3.total_cmp(&b.3))
     }
 }
 
@@ -1734,6 +1958,7 @@ fn draw(
         status,
         stats: None,
         boundary,
+        measure: Some(placing),
         plane_box: None,
         unbroken: None,
         frame: None,
@@ -1901,6 +2126,7 @@ fn draw(
                 status: Status::Drawn,
                 stats: Some(lines.stats),
                 boundary,
+                measure: Some(placing),
                 plane_box: Some(around),
                 unbroken,
                 frame: Some(frame),
@@ -2231,6 +2457,7 @@ fn draw_flat(s: &Session, id: u64, view: &DrawnView, of: &FlatOf) -> Drawn {
         status,
         stats: None,
         boundary,
+        measure: Some(placing),
         plane_box: None,
         unbroken: None,
         frame: None,
@@ -2268,6 +2495,7 @@ fn draw_flat(s: &Session, id: u64, view: &DrawnView, of: &FlatOf) -> Drawn {
         status: Status::Drawn,
         stats: None,
         boundary,
+        measure: Some(placing),
         plane_box: None,
         unbroken: None,
         frame: Some(frame),
@@ -3749,7 +3977,7 @@ pub struct Cache {
     /// The drawing it is for.
     drawing: Option<u64>,
     /// Other drawings displayed by live Sheet tiles. Only this root owns the map; parked
-    /// entries have no nested caches or kept lines. The host's bounded view registry caps it.
+    /// entries have no nested caches, kept lines or [`Self::let_go`]. The host's bounded view registry caps it.
     parked: BTreeMap<u64, Box<Cache>>,
     /// The sheet last extracted: the one [`step`] brings up to date.
     sheet: Option<u64>,
@@ -3773,6 +4001,9 @@ pub struct Cache {
     prepared: Option<Box<PreparedBodies>>,
     /// Recently drawn sections' prepared cut bodies and scale-independent HLR drawings.
     section_prepared: SectionCaches,
+    /// What [`begin`] and [`finish`] let go of, for the window to have freed on a worker
+    /// ([`take_let_go`]): the one place it waits. Everything else frees what it lets go of itself.
+    let_go: LetGo,
     /// Held only between building a new section and accepting or rolling back its command.
     pub(crate) staged_section: Option<Box<StagedSection>>,
     last: Option<Assembled>,
@@ -3816,7 +4047,6 @@ struct SectionPrepared {
     cut: Cut,
     measured: Option<MeasuredSection>,
     prepared: Box<PreparedBodies>,
-    retained: (usize, usize),
 }
 
 // Each entry also holds its cut model state, even if it prepared no exact lines.
@@ -3828,13 +4058,15 @@ struct SectionCaches {
 }
 
 impl SectionCaches {
-    fn take(&mut self, id: u64, cut: &Cut) -> SectionPrepared {
-        self.remove(id).filter(|section| section.cut == *cut).unwrap_or_else(|| SectionPrepared {
-            cut: cut.clone(),
-            measured: None,
-            prepared: Box::default(),
-            retained: (0, 0),
-        })
+    /// View `id`'s store while its cut is still `cut`; else an empty one, and the old goes to `gone`.
+    fn take(&mut self, id: u64, cut: &Cut, gone: &mut LetGo) -> SectionPrepared {
+        match self.remove(id) {
+            Some(section) if section.cut == *cut => section,
+            replaced => {
+                gone.hold(replaced);
+                SectionPrepared { cut: cut.clone(), measured: None, prepared: Box::default() }
+            }
+        }
     }
 
     fn remove(&mut self, id: u64) -> Option<SectionPrepared> {
@@ -3842,14 +4074,14 @@ impl SectionCaches {
         self.recent.remove(index).map(|(_, section)| section)
     }
 
-    fn keep(&mut self, id: u64, mut section: SectionPrepared) {
-        let _ = self.remove(id);
-        section.prepared.rest();
+    fn keep(&mut self, id: u64, mut section: SectionPrepared, gone: &mut LetGo) {
+        gone.hold(self.remove(id));
+        section.prepared.rest(gone);
         let (bytes, lines) = section.prepared.retained_hlr();
         if bytes > PreparedBodies::KEPT_BYTES || lines > PreparedBodies::KEPT_LINES {
+            gone.hold([section]);
             return;
         }
-        section.retained = (bytes, lines);
         self.recent.push_front((id, section));
         let (mut bytes, mut lines) = (0usize, 0usize);
         let count = self
@@ -3857,13 +4089,13 @@ impl SectionCaches {
             .iter()
             .take(MAX_CACHED_SECTIONS)
             .take_while(|(_, section)| {
-                let (next_bytes, next_lines) = section.retained;
+                let (next_bytes, next_lines) = section.prepared.retained_hlr();
                 bytes = bytes.saturating_add(next_bytes);
                 lines = lines.saturating_add(next_lines);
                 bytes <= PreparedBodies::KEPT_BYTES && lines <= PreparedBodies::KEPT_LINES
             })
             .count();
-        self.recent.truncate(count);
+        gone.hold(self.recent.split_off(count));
     }
 
     /// Each section's store, the one drawn longest ago first.
@@ -3871,15 +4103,10 @@ impl SectionCaches {
         self.recent.iter_mut().rev().map(|(_, section)| &mut *section.prepared).collect()
     }
 
-    /// Counts again what each section keeps, after the sheet let go of some of it.
-    fn recount(&mut self) {
-        for (_, section) in &mut self.recent {
-            section.retained = section.prepared.retained_hlr();
+    fn prune(&mut self, drawing: &Drawing, gone: &mut LetGo) {
+        while let Some(at) = self.recent.iter().position(|(id, _)| !drawing.views.iter().any(|view| view.id == *id)) {
+            gone.hold(self.recent.remove(at));
         }
-    }
-
-    fn prune(&mut self, drawing: &Drawing) {
-        self.recent.retain(|(id, _)| drawing.views.iter().any(|view| view.id == *id));
     }
 }
 
@@ -4259,11 +4486,11 @@ impl Assembled {
 const SHEET_KEPT_BYTES: usize = 512 << 20;
 
 impl Cache {
-    /// Lets go of what the sheet keeps until its stores together hold at most `most` bytes: each
+    /// Lets go, to `gone`, of what the sheet keeps until its stores together hold at most `most` bytes: each
     /// kind in turn, quickest to make again first ([`KeptKind::ALL`]), from the section drawn longest
     /// ago to the design's own store last. Optional break-edit sources go first, oldest view first;
     /// discarding them changes no drawing, and preflight can project them again when needed.
-    fn keep_within(&mut self, most: usize) {
+    fn keep_within(&mut self, most: usize, gone: &mut LetGo) {
         let mut stores: Vec<&mut PreparedBodies> = self.section_prepared.stores_oldest_first();
         if let Some(prepared) = self.prepared.as_deref_mut() {
             stores.push(prepared);
@@ -4279,7 +4506,7 @@ impl Cache {
                     break;
                 }
                 over = over.saturating_sub(entry.drawn.break_source_bytes());
-                entry.drawn.unbroken = None;
+                gone.hold(entry.drawn.unbroken.take());
             }
         }
         for kind in KeptKind::ALL {
@@ -4288,27 +4515,28 @@ impl Cache {
                     break;
                 }
                 let before = store.kept_bytes(kind);
-                store.shrink(kind, before.saturating_sub(over));
+                store.shrink(kind, before.saturating_sub(over), gone);
                 over = over.saturating_sub(before.saturating_sub(store.kept_bytes(kind)));
             }
         }
-        self.section_prepared.recount();
     }
 
     /// Takes back what a view's job prepared when [`finish_view`] drops its lines (cancelled, or asked
     /// from what has changed since): the next view's job carries it to its own world state
     /// ([`PreparedBodies::carry`]) instead of preparing every body again. What another view put back
-    /// meanwhile stays.
-    fn take_back(&mut self, view: u64, prepared: Option<Box<PreparedBodies>>, section: Option<Box<SectionPrepared>>) {
+    /// meanwhile stays, and the job's goes to `gone`.
+    fn take_back(&mut self, view: u64, prepared: Option<Box<PreparedBodies>>, section: Option<Box<SectionPrepared>>, gone: &mut LetGo) {
         if self.prepared.is_none() {
             self.prepared = prepared;
+        } else {
+            gone.hold(prepared);
         }
-        if let Some(section) = section
-            && !self.section_prepared.recent.iter().any(|(id, _)| *id == view)
-        {
-            self.section_prepared.keep(view, *section);
+        if self.section_prepared.recent.iter().any(|(id, _)| *id == view) {
+            gone.hold(section);
+        } else if let Some(section) = section {
+            self.section_prepared.keep(view, *section, gone);
         }
-        self.keep_within(SHEET_KEPT_BYTES);
+        self.keep_within(SHEET_KEPT_BYTES, gone);
     }
 
     /// What [`as_shown`] reads of the drawing open, for a copy of the session that exports it
@@ -4355,7 +4583,7 @@ impl Cache {
                 self.dimensions.insert(*record, DimensionEntry { view_serial, serial: view_serial, ..held.clone() });
             }
         }
-        self.keep_within(SHEET_KEPT_BYTES);
+        self.keep_within(SHEET_KEPT_BYTES, &mut LetGo::default());
     }
 
     /// Drawing `drawing`'s entries kept when it closed, back as its views' and dimensions', numbered
@@ -4956,7 +5184,9 @@ pub fn step(s: &mut Session) -> bool {
 /// [`step`], whose picture bands stop once `spent` says so: it is asked after each band.
 fn step_within(s: &mut Session, spent: &mut dyn FnMut() -> bool) -> bool {
     let Some((d, on, state)) = drawable(s) else { return false };
-    let Some(work) = next(s, &d, &on, &state) else {
+    // Drawn here, so freed here.
+    let mut gone = LetGo::default();
+    let Some(work) = next(s, &d, &on, &state, &mut gone) else {
         s.drawing_scenes.picturing = None;
         return false;
     };
@@ -4964,7 +5194,7 @@ fn step_within(s: &mut Session, spent: &mut dyn FnMut() -> bool) -> bool {
         Next::View(id, view) => {
             let near = neighbours(&d, id, &s.drawing_scenes.boxes(&on));
             let done = job_for(s, &d, id, view.clone(), state.clone(), near).run();
-            finish_view(s, done);
+            finish_view(s, done, &mut gone);
         }
         Next::Dimensions(stale) => step_dimensions(s, &d, &on, &state, stale),
         Next::Fills => step_fill(s, &d),
@@ -4980,7 +5210,7 @@ fn step_within(s: &mut Session, spent: &mut dyn FnMut() -> bool) -> bool {
         }
         Next::Bands => draw_bands(s, spent),
     }
-    next(s, &d, &on, &state).is_some()
+    next(s, &d, &on, &state, &mut gone).is_some()
 }
 
 fn fills_waiting(s: &mut Session, d: &Arc<Drawing>) -> bool {
@@ -5073,18 +5303,19 @@ enum Next<'a> {
     Bands,
 }
 
-/// What [`drawable`]'s `d`, `on` and `state` have the provider do next; None when nothing waits.
-fn next<'a>(s: &mut Session, d: &Arc<Drawing>, on: &'a [(u64, DrawnView, Vec2)], state: &Arc<ModelState>) -> Option<Next<'a>> {
+/// What [`drawable`]'s `d`, `on` and `state` have the provider do next; None when nothing waits. What
+/// the sheet needs no more goes to `gone`.
+fn next<'a>(s: &mut Session, d: &Arc<Drawing>, on: &'a [(u64, DrawnView, Vec2)], state: &Arc<ModelState>, gone: &mut LetGo) -> Option<Next<'a>> {
     if let Some((id, view, _)) = on.iter().find(|(id, view, _)| !s.drawing_scenes.fresh(*id, state, view)) {
         return Some(Next::View(*id, view));
     }
     // No view left to draw: the meshes go, and what a view drawn again can still use stays, within
     // what the sheet keeps.
     if let Some(prepared) = &mut s.drawing_scenes.prepared {
-        prepared.rest();
+        prepared.rest(gone);
     }
-    s.drawing_scenes.section_prepared.prune(d);
-    s.drawing_scenes.keep_within(SHEET_KEPT_BYTES);
+    s.drawing_scenes.section_prepared.prune(d, gone);
+    s.drawing_scenes.keep_within(SHEET_KEPT_BYTES, gone);
     let stale = s.drawing_scenes.stale_dimensions(d, on, state, &Lettering::of(s, d), s.revision);
     if !stale.is_empty() {
         return Some(Next::Dimensions(stale));
@@ -5111,8 +5342,9 @@ type ShownFor = (Arc<ModelState>, std::result::Result<ShownSet, Unmeasured>);
 pub struct Job(Work);
 
 enum Work {
-    View(ViewJob),
-    Picture(PictureJob),
+    // Boxed: each has a session of its own, about 16 KB, and a `Job` moves between threads.
+    View(Box<ViewJob>),
+    Picture(Box<PictureJob>),
     Image(images::ImageJob),
 }
 
@@ -5174,6 +5406,9 @@ struct ViewJob {
     /// For a placed section view, its own cut bodies' prepared cache, kept apart from `prepared`.
     /// Boxed: a job moves between threads.
     section_prepared: Option<Box<SectionPrepared>>,
+    /// The store of the cut this one replaces, for the job to free before it cuts: a moved section's
+    /// old bodies then never add to the new ones'.
+    replaced: LetGo,
     /// The boxes of the other views on its sheet as the cache last drew them, from its centre: what its
     /// ordinate sets keep off ([`neighbours`]).
     neighbours: Vec<Aabb2>,
@@ -5212,7 +5447,13 @@ struct ViewDone {
 impl ViewJob {
     /// Works the view's lines, dimensions and notes out: the one long piece of work, on any thread.
     fn run(self) -> ViewDone {
-        let ViewJob { copy, refused, later, placed, base, drawing, ticket, shown, mut prepared, mut section_prepared, neighbours } = self;
+        let ViewJob { copy, refused, later, placed, base, drawing, ticket, shown, mut prepared, mut section_prepared, replaced, neighbours } = self;
+        drop(replaced);
+        // What was prepared of another world state serves this one as far as its bodies are the same
+        // ([`PreparedBodies::carry`]); the rest is freed here, off the window's thread.
+        if let Some(prepared) = &mut prepared {
+            prepared.carry(&ticket.state);
+        }
         // A view of another configuration: its copy, made here ([`copy_for`]). A panic while it is made
         // fails the view, as `Session::execute` fails a command, and the view is then up to date: its
         // job isn't asked for again until the design changes.
@@ -5274,7 +5515,12 @@ impl ViewJob {
         };
         let shown = placed.then_some((state, shown));
         let prepared = placed.then_some(prepared).flatten();
-        let section_prepared = placed.then_some(section_prepared).flatten();
+        let mut section_prepared = placed.then_some(section_prepared).flatten();
+        // A section's store rests once it has drawn ([`SectionCaches::keep`]): here, so that taking
+        // it up has nothing left to free.
+        if let Some(section) = &mut section_prepared {
+            section.prepared.rest(&mut LetGo::default());
+        }
         ViewDone { ticket, drawn, shows, dimensions, lines, marks, shown, prepared, section_prepared }
     }
 }
@@ -5321,13 +5567,16 @@ pub(crate) mod copy_panics {
 /// request, without cancelling another visible drawing's work.
 pub fn begin(s: &mut Session) -> Option<Job> {
     let (d, on, state) = drawable(s)?;
-    match next(s, &d, &on, &state)? {
+    let mut gone = LetGo::default();
+    let work = next(s, &d, &on, &state, &mut gone);
+    s.drawing_scenes.let_go.append(gone);
+    match work? {
         Next::View(id, view) => {
             let near = neighbours(&d, id, &s.drawing_scenes.boxes(&on));
-            Some(Job(Work::View(job_for(s, &d, id, view.clone(), state, near))))
+            Some(Job(Work::View(Box::new(job_for(s, &d, id, view.clone(), state, near)))))
         }
         Next::Images => images::job(s).map(|job| Job(Work::Image(job))),
-        Next::PictureSetup(waiting) => picture_job(s, waiting, &state).map(|job| Job(Work::Picture(job))),
+        Next::PictureSetup(waiting) => picture_job(s, waiting, &state).map(|job| Job(Work::Picture(Box::new(job)))),
         Next::Dimensions(_) | Next::Fills | Next::Sketches | Next::Bands => None,
     }
 }
@@ -5351,24 +5600,22 @@ fn job_for(s: &mut Session, d: &Arc<Drawing>, id: u64, view: DrawnView, state: A
             Err(why) => (designed(s), Some(why), None, None, None),
         }
     };
-    // What was prepared of another world state serves this one as far as its bodies are the same
-    // ([`PreparedBodies::carry`]). A section view borrows its own per-view cache and leaves the
-    // sheet's uncut prepared bodies for other views; a view of another state of the design borrows
-    // none.
+    // The job carries what was prepared to its world state. A section view borrows its own per-view
+    // cache and leaves the sheet's uncut prepared bodies for other views; a view of another state of
+    // the design borrows none.
+    let mut replaced = LetGo::default();
     let (prepared, section_prepared) = if placed {
         if let Some(cut) = &view.cut {
-            let sp = s.drawing_scenes.section_prepared.take(id, cut);
+            let sp = s.drawing_scenes.section_prepared.take(id, cut, &mut replaced);
             (None, Some(Box::new(sp)))
         } else {
-            let mut prepared = s.drawing_scenes.prepared.take().unwrap_or_default();
-            prepared.carry(&state);
-            (Some(prepared), None)
+            (Some(s.drawing_scenes.prepared.take().unwrap_or_default()), None)
         }
     } else {
         (None, None)
     };
     let ticket = Ticket { request, drawing: d.id, view: id, resolved: view, state, revision: s.revision, lettering };
-    ViewJob { copy, refused, later, placed, base, drawing: d.clone(), ticket, shown, prepared, section_prepared, neighbours }
+    ViewJob { copy, refused, later, placed, base, drawing: d.clone(), ticket, shown, prepared, section_prepared, replaced, neighbours }
 }
 
 /// Takes a job's work into the cache when it is for its latest request and nothing it was asked from
@@ -5384,13 +5631,17 @@ pub fn finish(s: &mut Session, done: Done) -> bool {
     let previous = s.open_drawing;
     if previous != Some(drawing) {
         if !s.drawing_scenes.parked.contains_key(&drawing) {
+            if let Worked::View(done) = done.0 {
+                s.drawing_scenes.let_go.hold([done]);
+            }
             return false;
         }
         s.open_drawing = Some(drawing);
         forget_closed(s);
     }
+    let mut gone = LetGo::default();
     let accepted = match done.0 {
-        Worked::View(done) => finish_view(s, *done),
+        Worked::View(done) => finish_view(s, *done, &mut gone),
         Worked::Picture(done) => finish_picture(s, *done),
         Worked::Image(done) => images::finish(s, *done),
     };
@@ -5398,52 +5649,58 @@ pub fn finish(s: &mut Session, done: Done) -> bool {
         s.open_drawing = previous;
         forget_closed(s);
     }
+    s.drawing_scenes.let_go.append(gone);
     accepted
 }
 
+/// What [`begin`] and [`finish`] have let go of since the last ask, for the window to drop on a
+/// worker: freeing a large design's bodies would hold it.
+pub fn take_let_go(s: &mut Session) -> LetGo {
+    std::mem::take(&mut s.drawing_scenes.let_go)
+}
+
 /// [`finish`] for a view's lines: nothing they were asked from has changed, the drawing, the model
-/// and the view as it resolves.
-fn finish_view(s: &mut Session, done: ViewDone) -> bool {
+/// and the view as it resolves. What the view needs no more goes to `gone`.
+fn finish_view(s: &mut Session, done: ViewDone, gone: &mut LetGo) -> bool {
     let ViewDone { ticket, drawn, shows, dimensions, lines, marks, shown, prepared, section_prepared } = done;
-    if s.drawing_scenes.requested != Some(ticket.request) {
-        s.drawing_scenes.take_back(ticket.view, prepared, section_prepared);
-        return false;
+    let latest = s.drawing_scenes.requested == Some(ticket.request);
+    if latest {
+        s.drawing_scenes.requested = None;
     }
-    s.drawing_scenes.requested = None;
     // Any change to the document since, even one undone, moves the revision: so the drawing, its
     // dimensions' records and its lettering (units, font, language) are as they were.
-    let holds = s.revision == ticket.revision
+    let holds = latest
+        && s.revision == ticket.revision
         && s.world_state().is_ok_and(|state| Arc::ptr_eq(&state, &ticket.state))
         && s.drawing(CMD).ok().and_then(|d| drawn_view(s, d, ticket.view).ok()).is_some_and(|view| view == ticket.resolved);
-    if !holds {
-        s.drawing_scenes.take_back(ticket.view, prepared, section_prepared);
-        return false;
-    }
-    let Ok(d) = s.drawing(CMD).cloned() else {
-        s.drawing_scenes.take_back(ticket.view, prepared, section_prepared);
+    let Some(d) = s.drawing(CMD).ok().filter(|_| holds).cloned() else {
+        s.drawing_scenes.take_back(ticket.view, prepared, section_prepared, gone);
+        gone.hold([(drawn, lines, marks, shown)]);
         return false;
     };
     let centre_key = ViewCentreKey::of(&d, ticket.view);
     let cache = &mut s.drawing_scenes;
     if shown.is_some() {
-        cache.shown = shown;
+        gone.hold(std::mem::replace(&mut cache.shown, shown));
     }
     if prepared.is_some() {
-        cache.prepared = prepared;
+        gone.hold(std::mem::replace(&mut cache.prepared, prepared));
     }
     if let Some(sp) = section_prepared {
-        cache.section_prepared.keep(ticket.view, *sp);
+        cache.section_prepared.keep(ticket.view, *sp, gone);
     }
     cache.serial = cache.serial.wrapping_add(1);
     let serial = cache.serial;
     // Its last pictures show, stale, until they are drawn again.
-    let pixels = cache.views.remove(&ticket.view).map(|e| e.pixels).unwrap_or_default();
+    let mut replaced = cache.views.remove(&ticket.view);
+    let pixels = replaced.as_mut().map(|e| std::mem::take(&mut e.pixels)).unwrap_or_default();
+    gone.hold(replaced);
     let entry = Entry { state: ticket.state.clone(), shows, view: ticket.resolved, drawn, marks, centre_key, serial, pixels, retold: false };
     cache.views.insert(ticket.view, entry);
     cache.keep_dimensions(dimensions, lines, &ticket.state, serial, &ticket.lettering, ticket.revision, &d);
     // Include the new view's optional original strokes, also when it was the last view to draw
     // (a sheet with none waiting asks [`next`] nothing more).
-    cache.keep_within(SHEET_KEPT_BYTES);
+    cache.keep_within(SHEET_KEPT_BYTES, gone);
     #[cfg(test)]
     {
         cache.projections += 1;
@@ -5553,10 +5810,11 @@ pub(crate) fn finish_new_section(s: &mut Session, staged: StagedSection) {
         return;
     }
     cache.select_drawing(drawing);
-    let mut section = cache.section_prepared.take(id, &cut);
+    let mut gone = LetGo::default();
+    let mut section = cache.section_prepared.take(id, &cut, &mut gone);
     section.measured = Some(measured);
-    cache.section_prepared.keep(id, section);
-    cache.keep_within(SHEET_KEPT_BYTES);
+    cache.section_prepared.keep(id, section, &mut gone);
+    cache.keep_within(SHEET_KEPT_BYTES, &mut gone);
 }
 
 /// Sets the text of each dimension and note on `on` that waited for its font, once the search has
@@ -5950,6 +6208,7 @@ pub(crate) fn forget_closed(s: &mut Session) {
     let mut current = std::mem::take(&mut s.drawing_scenes);
     let mut parked = std::mem::take(&mut current.parked);
     let mut kept = std::mem::take(&mut current.kept);
+    let let_go = std::mem::take(&mut current.let_go);
     let retired: Vec<_> = parked.keys().copied().filter(|id| !live.contains(id) || s.doc.drawing(*id).is_none()).collect();
     for drawing in retired {
         if let Some(cache) = parked.remove(&drawing)
@@ -5975,6 +6234,7 @@ pub(crate) fn forget_closed(s: &mut Session) {
     kept.retain(|drawing| s.doc.drawings.iter().any(|record| record.id == drawing));
     current.parked = parked;
     current.kept = kept;
+    current.let_go = let_go;
     s.drawing_scenes = current;
 }
 

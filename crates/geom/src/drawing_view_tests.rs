@@ -499,3 +499,25 @@ fn a_sides_free_axis_is_x_beside_its_parent_and_y_above_or_below() {
         assert_eq!((side.along(p), side.on_free_axis(p, 9.0)), (4.0, Vec2::new(3.0, 9.0)), "{side:?}");
     }
 }
+
+/// A place on a view is carried to the same view drawn another way by the point of the model's plane
+/// under it: at another scale, about another middle, and from the other side, where it is mirrored.
+/// Turned to look along another line, the view has no one place for it.
+#[test]
+fn a_place_on_a_view_is_carried_to_the_view_drawn_another_way() {
+    let frame = |view: NamedView, scale: &str, middle: Vec2| ViewFrame::new(view.basis(), scale.parse().unwrap(), middle, Vec2::ZERO).unwrap();
+    let was = frame(NamedView::Front, "1:2", Vec2::new(10.0, 20.0));
+    // 40 along X and 50 up in the model, wherever along Y.
+    let (at, p) = (Vec2::new(15.0, 15.0), Vec3::new(40.0, 7.0, 50.0));
+    assert!(was.to_paper(p).dist(at) < EPS && was.to_paper(was.on_plane(at)).dist(at) < EPS);
+    for (now, there) in [
+        (frame(NamedView::Front, "2:1", Vec2::new(10.0, 20.0)), Vec2::new(60.0, 60.0)),
+        (frame(NamedView::Front, "1:2", Vec2::new(30.0, 20.0)), Vec2::new(5.0, 15.0)),
+        (frame(NamedView::Back, "1:2", Vec2::new(-10.0, 20.0)), Vec2::new(-15.0, 15.0)),
+    ] {
+        assert!(was.carry(at, &now).unwrap().dist(there) < 1e-9, "{:?} on {now:?}", was.carry(at, &now));
+    }
+    for turned in [NamedView::Top, NamedView::Right, NamedView::IsoFrontRight] {
+        assert_eq!(was.carry(at, &frame(turned, "1:2", Vec2::ZERO)), None, "{turned:?}");
+    }
+}
