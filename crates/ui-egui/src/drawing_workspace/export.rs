@@ -24,21 +24,20 @@ const FORMATS: [(&str, &str, &str); 4] = [
 ];
 pub(super) const DXF_FORMAT: usize = 3;
 
-/// The papers an SVG or a PNG is written on, first the default: (label id, `paper`).
-const PAPERS: [(&str, &str); 3] = [
+/// The papers a picture is written on, first the default: (label id, `paper`). [`papers`] says which a format has.
+static PAPERS: [(&str, &str); 4] = [
     ("ui.sheet_page.colour.white", "white"),
     ("ui.sheet_page.colour.blueprint", "blueprint"),
     ("ui.sheet_page.colour.prussian_blue", "prussian_blue"),
+    ("ui.drawing_export.paper_transparent", TRANSPARENT),
 ];
 
-/// How a PNG on white paper is colored, first the default: (label id, `colour`, whether its lines can
-/// be told apart by color).
-const COLOURS: [(&str, &str, bool); 4] = [
-    ("ui.drawing_export.colour_grey", "grey", false),
-    ("ui.drawing_export.colour_black_white", "black_white", false),
-    ("ui.drawing_export.colour_rgb", "rgb", true),
-    ("ui.drawing_export.colour_transparent", "transparent", true),
-];
+/// No paper behind a PNG, which the command takes as its `colour`.
+const TRANSPARENT: &str = "transparent";
+
+/// How a PNG on white paper is colored, first the default: (label id, `colour`).
+const COLOURS: [(&str, &str); 3] =
+    [("ui.drawing_export.colour_grey", "grey"), ("ui.drawing_export.colour_black_white", "black_white"), ("ui.drawing_export.colour_rgb", "rgb")];
 
 /// The panel's choices, kept while it is open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,7 +50,7 @@ pub(crate) struct ExportForm {
     pub(crate) line_kinds: bool,
     /// A PDF whose text is glyph outlines, not real text.
     pub(crate) text_outlines: bool,
-    /// Index into [`PAPERS`], for an SVG or a PNG.
+    /// Index into [`PAPERS`], for an SVG or a PNG. One the format doesn't have is white there.
     pub(crate) paper: usize,
     /// Index into [`COLOURS`], for a PNG on white paper.
     pub(crate) colour: usize,
@@ -73,31 +72,38 @@ impl ExportForm {
         format != "dxf" && self.stamp.unwrap_or(format == "pdf")
     }
 
+    /// The paper `format` is written on, by its place in [`papers`].
+    fn paper_at(&self, format: &str) -> usize {
+        if self.paper < papers(format).len() { self.paper } else { 0 }
+    }
+
     /// The paper `format` is written on: a PDF and a DXF have no other than white.
     fn paper(&self, format: &str) -> &'static str {
-        PAPERS[if has_paper(format) { self.paper.min(PAPERS.len() - 1) } else { 0 }].1
+        papers(format).get(self.paper).map_or(PAPERS[0].1, |paper| paper.1)
     }
 
-    /// The color choice `format` has here, as [`COLOURS`] lists it: a PNG's on white paper. One on
-    /// blue paper is always in full color.
-    fn colour(&self, format: &str) -> Option<(&'static str, bool)> {
-        let (_, colour, kinds) = COLOURS[self.colour.min(COLOURS.len() - 1)];
-        (format == "png" && self.paper(format) == "white").then_some((colour, kinds))
+    /// The color choice `format` has here: a PNG's on white paper. One on blue or no paper is always in full color.
+    fn colour(&self, format: &str) -> Option<&'static str> {
+        (format == "png" && self.paper(format) == PAPERS[0].1).then(|| COLOURS[self.colour.min(COLOURS.len() - 1)].1)
     }
 
-    /// Whether the file can show each kind of line in its color: on white paper, a PDF, an SVG and a
-    /// PNG in color. A blue paper has one ink, and a DXF colors its lines by layer.
+    /// Whether the file can show each kind of line in its color: on white paper, a PDF, an SVG and a PNG in full
+    /// color, and a PNG on no paper. A blue paper has one ink, and a DXF colors its lines by layer.
     fn shows_line_colours(&self, format: &str) -> bool {
         match format {
-            "png" => self.colour(format).is_some_and(|(_, kinds)| kinds),
-            _ => format != "dxf" && self.paper(format) == "white",
+            "png" => self.colour(format) == Some("rgb") || self.paper(format) == TRANSPARENT,
+            _ => format != "dxf" && self.paper(format) == PAPERS[0].1,
         }
     }
 }
 
-/// Whether `format` is written on a paper of its own color.
-fn has_paper(format: &str) -> bool {
-    matches!(format, "svg" | "png")
+/// The papers of [`PAPERS`] that `format` is written on. An SVG on white has nothing behind its lines anyway.
+fn papers(format: &str) -> &'static [(&'static str, &'static str)] {
+    match format {
+        "png" => &PAPERS,
+        "svg" => &PAPERS[..3],
+        _ => &PAPERS[..1],
+    }
 }
 
 fn tr(id: &'static str) -> &'static str {
@@ -114,10 +120,12 @@ fn params(form: &ExportForm, sheet: Option<u64>) -> Value {
     };
     // Each default stays the command's own: only another choice is sent.
     let paper = form.paper(format);
-    if paper != PAPERS[0].1 {
+    if paper == TRANSPARENT {
+        params["colour"] = json!(paper);
+    } else if paper != PAPERS[0].1 {
         params["paper"] = json!(paper);
     }
-    if let Some((colour, _)) = form.colour(format).filter(|(colour, _)| *colour != COLOURS[0].1) {
+    if let Some(colour) = form.colour(format).filter(|colour| *colour != COLOURS[0].1) {
         params["colour"] = json!(colour);
     }
     if form.line_kinds && form.shows_line_colours(format) {
@@ -476,13 +484,19 @@ fn rows(app: &SolveApp, ui: &mut egui::Ui, form: &mut ExportForm) {
         let note = if format == "dxf" { "ui.drawing_export.dxf_note" } else { "ui.drawing_export.one_sheet" };
         ui_kit::text(ui, tr(note), ui_kit::Text::Note(note));
     }
-    if has_paper(format) {
-        let options = PAPERS.map(|(label, _)| tr(label));
-        let r = ui_kit::choice_row(ui, tr!("ui.drawing_panel.paper"), "drawing:export:paper", &mut form.paper, &options);
+    let papers = papers(format);
+    if papers.len() > 1 {
+        let options: Vec<&str> = papers.iter().map(|paper| tr(paper.0)).collect();
+        let mut paper = form.paper_at(format);
+        let r = ui_kit::choice_row(ui, tr!("ui.drawing_panel.paper"), "drawing:export:paper", &mut paper, &options);
+        // Unchanged, a PNG keeps its own while another format is looked at.
+        if paper != form.paper_at(format) {
+            form.paper = paper;
+        }
         crate::scenario::publish_handle("drawing:export:paper", r.rect.center());
     }
     if form.colour(format).is_some() {
-        let options = COLOURS.map(|(label, _, _)| tr(label));
+        let options = COLOURS.map(|(label, _)| tr(label));
         let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.colour"), "drawing:export:colour", &mut form.colour, &options);
         crate::scenario::publish_handle("drawing:export:colour", r.rect.center());
     }
@@ -803,17 +817,20 @@ pub(super) mod tests {
                 assert_eq!(sent(DXF_FORMAT, paper, colour), json!({}), "a DXF has neither");
             }
         }
-        assert_eq!(sent(1, 0, 3), json!({"lines": "kinds"}), "an SVG has no color choice");
+        assert_eq!(sent(1, 0, 2), json!({"lines": "kinds"}), "an SVG has no color choice");
+        assert_eq!(sent(1, 3, 0), json!({"lines": "kinds"}), "nor transparent paper: on white it has none already");
         assert_eq!(sent(1, 2, 0), json!({"paper": "prussian_blue"}), "blue paper has one ink");
         assert_eq!(sent(2, 0, 0), json!({}), "a gray PNG, as before");
-        assert_eq!(sent(2, 0, 1), json!({"colour": "black_white"}));
+        assert_eq!(sent(2, 0, 1), json!({"colour": "black_white"}), "its lines have no colors");
         assert_eq!(sent(2, 0, 2), json!({"colour": "rgb", "lines": "kinds"}));
-        assert_eq!(sent(2, 0, 3), json!({"colour": "transparent", "lines": "kinds"}));
-        assert_eq!(sent(2, 1, 3), json!({"paper": "blueprint"}), "blue paper is always in full color");
+        for colour in 0..COLOURS.len() {
+            assert_eq!(sent(2, 3, colour), json!({"colour": "transparent", "lines": "kinds"}), "transparent paper is always in full color");
+            assert_eq!(sent(2, 1, colour), json!({"paper": "blueprint"}), "so is blue paper, with one ink");
+        }
     }
 
-    /// The Export window's Paper and Color reach the files (#38701): a PNG of one sheet with
-    /// transparent paper, then PNGs of the selected sheets on blueprint paper, where Color goes away.
+    /// The Export window's Paper and Color reach the files (#38701), and Line colors shows for full color only: a PNG
+    /// of one sheet with transparent paper, then PNGs of the selected sheets on blueprint paper, where Color goes away.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_export_window_sets_a_pictures_paper_and_color() {
@@ -845,11 +862,27 @@ pub(super) mod tests {
         assert!(!shown("paper") && !shown("colour"), "a PDF is on white paper");
         choose(&mut h, "format", "PNG (picture)");
         assert!(shown("paper") && shown("colour") && !shown("lines"), "a gray picture's lines have no colors");
-        choose(&mut h, "colour", "Transparent paper");
+        choose(&mut h, "colour", "Black and white");
+        assert!(!shown("lines"), "nor have a black and white one's");
+        choose(&mut h, "colour", "Full color");
         assert!(shown("lines"), "a color picture's lines have");
+        choose_half(&mut h, "Line colors", "Colored");
+        choose(&mut h, "colour", "Grayscale");
+        let form = h.app.drawing_workspace.export.clone().unwrap();
+        assert!(!shown("lines") && params(&form, None) == json!({"format": "png"}), "colored lines have no effect in gray");
+        // Transparent is a paper, a PNG's only.
+        choose(&mut h, "paper", "Transparent");
+        assert!(!shown("colour") && shown("lines"), "transparent paper is in full color");
+        choose(&mut h, "format", "SVG (vector)");
+        h.step(&json!({"click": {"handle": "drawing:export:paper"}})).unwrap();
+        assert!(h.widget("Transparent").is_none() && h.widget("Blueprint").is_some(), "an SVG's papers are as they were");
+        h.step(&json!({"widget": "White"})).unwrap();
+        h.frames(4);
+        choose(&mut h, "format", "PNG (picture)");
+        assert!(!shown("colour"), "the PNG's paper is kept");
         h.step(&json!({"click": {"handle": "drawing:export:go"}})).unwrap();
         wait_for_export(&mut h);
-        assert_eq!(kind(&one), (8, 6), "transparent paper");
+        assert_eq!(kind(&one), (8, 6), "color with transparency");
 
         h.step(&json!({"click": {"handle": "button:drawing.export"}})).unwrap();
         h.frames(4);
