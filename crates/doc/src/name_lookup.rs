@@ -97,6 +97,11 @@ impl BodyEdges {
         self.edges.names.get(i).map(String::as_str)
     }
 
+    /// The faces edge `i` separates.
+    pub(crate) fn faces_of(&self, i: usize) -> &[usize] {
+        self.edge_faces.get(i).map_or(&[], Vec::as_slice)
+    }
+
     /// Whether edge `i`'s name follows exact history: the faces it separates do, and it isn't one
     /// of several edges between them, numbered by where they lie.
     pub(crate) fn verified(&self, i: usize) -> bool {

@@ -223,7 +223,9 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let request: EditParams = crate::schema::read(EDIT, p)?;
     let id = request.note.0;
+    let repicked = request.set.callout.as_ref().is_some_and(|set| set.edge.is_some() || set.at_edge.is_some());
     let callout = request.set.callout.map(|set| super::drawing_callout::edited(s, id, set, EDIT)).transpose()?;
+    let led = super::drawing_callout::led(s, id, callout.as_ref(), repicked, request.set.at, EDIT)?;
     let branches = request.set.branches.map(|set| new_branches(s, id, callout.as_ref(), set)).transpose()?;
     let changed = s.edit_drawing(EDIT, |d| {
         let at = d.notes.index_of(id).ok_or_else(|| bad(EDIT, format!("the drawing has no note {}", ids::encode(id))))?;
@@ -233,6 +235,20 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(place) = request.set.at.filter(|place| *place != note.at) {
             note.at = place;
             changed.push("at".to_string());
+        }
+        let callout = match (callout, &led) {
+            (Some(new), Some(led)) => Some(Note { anchor: led.anchor.clone(), branches: led.branches.clone(), ..new }),
+            (new, _) => new,
+        };
+        if let Some(led) = led {
+            if led.anchor != note.anchor {
+                note.anchor = led.anchor;
+                changed.push("anchor".to_string());
+            }
+            if led.branches != note.branches {
+                note.branches = led.branches;
+                changed.push("branches".to_string());
+            }
         }
         if let Some(new) = callout {
             if new.anchor != note.anchor {

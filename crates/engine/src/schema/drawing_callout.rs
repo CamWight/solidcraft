@@ -51,7 +51,8 @@ pub struct AddParams {
     #[schemars(schema_with = "align_schema")]
     pub align: Option<HAlign>,
     /// Where its leader ends on the edge: `middle` (the default: a round edge's leader aims at its centre and stops
-    /// on its rim, another's ends on its middle) or `picked`, the edge's `point`.
+    /// on its rim, another's ends on its middle; a chamfer's leader ends on the edge of the chamfer nearest the text)
+    /// or `picked`, the edge's `point`.
     #[serde(default)]
     pub at_edge: AtEdge,
     /// Other edges of the same feature, each with a leader of its own: 16 leaders in all, `edge`'s included.

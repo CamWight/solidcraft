@@ -5,7 +5,7 @@
 use cad_values::{Vec2, Vec3};
 
 use crate::affine::distance_along;
-use crate::vec_geom::{Vec2Geom, Vec3Geom};
+use crate::vec_geom::{Vec2Geom, Vec3Geom, polyline_distance};
 
 /// The polyline's pieces, each from one point to the next.
 fn pieces(line: &[Vec3]) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
@@ -123,11 +123,73 @@ pub fn polyline_fraction_seen_at(line: &[Vec3], seen: &[Vec2], at: Vec2) -> Opti
     best.map(|(_, f)| f.clamp(0.0, 1.0))
 }
 
+/// How much nearer or longer one line drawn on paper is than another before the two are told apart,
+/// in millimetres; a line no longer than this is drawn as a point.
+const SAME_ON_PAPER: f64 = 1e-6;
+
+/// Which of `lines`, each as it is drawn on paper, lies nearest `at`. Of lines as near as each other,
+/// such as two whose shared corner is the nearest, it is the longest, then the first. A line drawn as
+/// one point, seen end on, and one with a point drawn nowhere are passed over; `None` when that
+/// leaves none.
+#[must_use]
+pub fn nearest_polyline(lines: &[Vec<Vec2>], at: Vec2) -> Option<usize> {
+    let mut best: Option<(usize, f64, f64)> = None;
+    for (i, line) in lines.iter().enumerate() {
+        let drawn: Vec<Vec3> = line.iter().map(|p| Vec3::new(p.x, p.y, 0.0)).collect();
+        let long: f64 = pieces(&drawn).map(|(a, b)| a.dist(b)).sum();
+        let gap = polyline_distance(Vec3::new(at.x, at.y, 0.0), &drawn);
+        if !(long.is_finite() && long > SAME_ON_PAPER && gap.is_finite()) {
+            continue;
+        }
+        let better = best.is_none_or(|(_, near, length)| {
+            gap < near - SAME_ON_PAPER
+                || (gap <= near + SAME_ON_PAPER && long > length + SAME_ON_PAPER)
+        });
+        if better {
+            best = Some((i, gap, long));
+        }
+    }
+    best.map(|(i, ..)| i)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{polyline_fraction_at, polyline_fraction_seen_at, polyline_point_at};
+    use super::{
+        nearest_polyline, polyline_fraction_at, polyline_fraction_seen_at, polyline_point_at,
+    };
     use crate::vec_geom::Vec3Geom;
     use cad_values::{Vec2, Vec3};
+
+    /// A chamfer's four edges as a view draws them, 100 by 2: the side a point is on is the nearest; off
+    /// a corner, where two are as near, the long one is, in any order. A line seen end on, a torn one
+    /// and no line at all are never the answer.
+    #[test]
+    fn the_nearest_line_drawn_is_the_side_a_point_is_on() {
+        let line = |a: [f64; 2], b: [f64; 2]| vec![Vec2::new(a[0], a[1]), Vec2::new(b[0], b[1])];
+        let outer = line([0.0, 0.0], [100.0, 0.0]);
+        let end = line([100.0, 0.0], [100.0, 2.0]);
+        let inner = line([100.0, 2.0], [0.0, 2.0]);
+        let start = line([0.0, 2.0], [0.0, 0.0]);
+        let lines = [start, inner, end, outer];
+        let nearest = |x: f64, y: f64| nearest_polyline(&lines, Vec2::new(x, y));
+        assert_eq!(nearest(80.0, -60.0), Some(3));
+        assert_eq!(nearest(50.0, 0.9), Some(3));
+        assert_eq!(nearest(50.0, 1.1), Some(1));
+        assert_eq!(nearest(140.0, 1.0), Some(2));
+        assert_eq!(nearest(-9.0, 1.0), Some(0));
+        assert_eq!(nearest(110.0, -60.0), Some(3));
+        assert_eq!(nearest(110.0, 60.0), Some(1));
+        assert_eq!(nearest(f64::NAN, 0.0), None);
+        // Drawn one on the other, the first.
+        let twice = [lines[3].clone(), lines[3].clone()];
+        assert_eq!(nearest_polyline(&twice, Vec2::new(1.0, 1.0)), Some(0));
+        let point = line([5.0, 5.0], [5.0, 5.0]);
+        let torn = line([5.0, 5.0], [f64::NAN, 5.0]);
+        let odd = [point, torn, Vec::new(), lines[3].clone()];
+        assert_eq!(nearest_polyline(&odd, Vec2::new(5.0, 5.0)), Some(3));
+        assert_eq!(nearest_polyline(&odd[..3], Vec2::new(5.0, 5.0)), None);
+        assert_eq!(nearest_polyline(&[], Vec2::ZERO), None);
+    }
 
     /// The place drawn nearest a point, by the line's own length: the second leg runs away from the
     /// viewer, drawn at a tenth of its length, and still counts for its whole length.

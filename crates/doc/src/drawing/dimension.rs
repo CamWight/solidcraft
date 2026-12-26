@@ -3262,6 +3262,31 @@ impl<'a> Lookup<'a> {
         Ok(Edges { pieces: indices.iter().filter_map(placed).collect(), whole, exact, body: i, frame })
     }
 
+    /// The edges round the one face, of the two `edge` separates, whose name `cut` takes: each as a
+    /// reference names it with its line in the design's frame, `edge` first. An edge between two such
+    /// faces is of neither. None when `edge` isn't found as one edge, or is of no one such face.
+    pub(super) fn round_face(&mut self, edge: &ModelEdge, cut: impl Fn(&str) -> bool) -> Vec<(ModelEdge, Vec<Vec3>)> {
+        let Some(found) = self.edges(edge).ok().filter(|found| found.whole) else { return Vec::new() };
+        let Some(faces) = self.state.bodies.get(found.body).map(face_names) else { return Vec::new() };
+        let Some(&(at, _)) = found.pieces.first() else { return Vec::new() };
+        let Ok(names) = self.names(found.body) else { return Vec::new() };
+        let is_cut = |f: &usize| faces.get(*f).is_some_and(|name| cut(name));
+        let cut_face = |e: usize| match names.faces_of(e) {
+            [a, b] if is_cut(a) != is_cut(b) => Some(if is_cut(a) { *a } else { *b }),
+            _ => None,
+        };
+        let Some(face) = cut_face(at) else { return Vec::new() };
+        let others = (0..names.mesh.edges.len()).filter(|e| *e != at && names.faces_of(*e).contains(&face) && cut_face(*e) == Some(face));
+        std::iter::once(at)
+            .chain(others)
+            .filter_map(|e| {
+                let named = ModelEdge { name: names.name(e)?.to_string(), ..edge.clone() };
+                let line = names.mesh.edges.get(e)?.iter().map(|p| apply_point(&found.frame, *p)).collect();
+                check_edge(&named).is_ok().then_some((named, line))
+            })
+            .collect()
+    }
+
     /// [`Document::finds_one`]: the one edge (or the one piece left of it), the corner, the one face.
     fn finds_one(&mut self, reference: Reference<'_>) -> bool {
         match reference {

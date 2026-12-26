@@ -5,12 +5,13 @@
 
 use std::sync::Arc;
 
+use cad_geom::polyline::nearest_polyline;
 use cad_values::{Vec2, Vec3};
 use serde_json::Value;
 use solidcraft_doc::drawing::Drawing;
-use solidcraft_doc::drawing::callout::{CalloutKind, Reading};
-use solidcraft_doc::drawing::dimension::EdgePick;
-use solidcraft_doc::drawing::note::{Note, Resolved};
+use solidcraft_doc::drawing::callout::{CalloutKind, Reading, Source};
+use solidcraft_doc::drawing::dimension::{EdgePick, ModelEdge};
+use solidcraft_doc::drawing::note::{Anchor, Branch, Note, Resolved};
 use solidcraft_doc::{Document, ids};
 use solidcraft_geom::paper::Scene;
 
@@ -38,6 +39,63 @@ pub(crate) fn last<'a>(s: &'a Session, d: &Drawing, note: &Note) -> Option<&'a s
     s.dimension_values.text(d.id, note.id)
 }
 
+/// The edges leaders of `note` end on that were given no place of their own along them, its anchor's first.
+fn unplaced(note: &mut Note) -> impl Iterator<Item = &mut ModelEdge> {
+    let anchor = match &mut note.anchor {
+        Anchor::Edge { edge, along: None, .. } => Some(edge),
+        _ => None,
+    };
+    anchor.into_iter().chain(note.branches.iter_mut().filter_map(|branch| if let Branch::Edge(edge) = branch { Some(edge) } else { None }))
+}
+
+/// Where the leaders of a chamfer's note that were given no place of their own ([`unplaced`], in its order)
+/// can end: the edges of each one's chamfer, and the line its view draws each as, from the view's centre.
+/// Empty for any other note.
+struct Ends(Vec<(Vec<ModelEdge>, Vec<Vec<Vec2>>)>);
+
+impl Ends {
+    fn read(s: &Session, d: &Drawing, note: &Note, view: u64, on: &ViewOnSheet) -> Ends {
+        let Some(Source::Chamfer(chamfer)) = note.callout.as_ref().map(|callout| &callout.of) else { return Ends(Vec::new()) };
+        let mut sessions = ViewSessions::new(s);
+        let mut edges_of = |edge: &ModelEdge| {
+            let found = sessions.read_on(d, &[(0, view)], |doc, model, _, _| Ok(vec![doc.chamfer_edges(model, edge, chamfer.feature)]));
+            let edges = found.ok().and_then(|mut found| found.pop()).unwrap_or_default();
+            edges.into_iter().map(|(edge, line)| (edge, line.iter().map(|p| on.frame.to_paper(*p)).collect())).unzip()
+        };
+        Ends(unplaced(&mut note.clone()).map(|edge| edges_of(&*edge)).collect())
+    }
+
+    /// Puts each of those leaders of `note` on the edge of its chamfer nearest the note's text, so it never runs
+    /// across the chamfer; one already the end of another leader is left to it. Whether any went to another edge.
+    fn nearest(&self, note: &mut Note) -> bool {
+        let at = Vec2::new(note.at[0], note.at[1]);
+        let mut ends: Vec<ModelEdge> = unplaced(note).map(|edge| ModelEdge::clone(edge)).collect();
+        let mut moved = false;
+        for (i, (edge, (edges, lines))) in unplaced(note).zip(&self.0).enumerate() {
+            let Some(nearest) = nearest_polyline(lines, at).and_then(|i| edges.get(i)).filter(|nearest| !ends.contains(nearest)) else {
+                continue;
+            };
+            edge.clone_from(nearest);
+            if let Some(end) = ends.get_mut(i) {
+                end.clone_from(nearest);
+            }
+            moved = true;
+        }
+        moved
+    }
+}
+
+/// Puts the leaders of a chamfer's note `note` of `d`, just placed or moved, on the edges of its chamfer nearest
+/// its text ([`Ends::nearest`]). Any other note, a leader given a place of its own, and a note on a view that isn't
+/// drawn are left as they are.
+pub(crate) fn lead_to_nearest(s: &Session, d: &Drawing, note: &mut Note) {
+    let chamfer = note.callout.as_ref().is_some_and(|callout| callout.of.kind() == CalloutKind::Chamfer);
+    let Some(view) = note.anchor.view().filter(|_| chamfer) else { return };
+    if let Ok(on) = view_on_sheet(s, d, view, true, add_command(CalloutKind::Chamfer)) {
+        Ends::read(s, d, note, view, &on).nearest(note);
+    }
+}
+
 /// A callout about to be placed, read once: what the Hole Callout and Chamfer Note tools show while it
 /// follows the pointer. Only its text and its leaders are laid out again for each place.
 pub struct Draft {
@@ -48,6 +106,7 @@ pub struct Draft {
     warnings: Vec<String>,
     view: u64,
     on: ViewOnSheet,
+    ends: Ends,
 }
 
 impl Draft {
@@ -62,12 +121,12 @@ impl Draft {
         let drawing = copy.drawing(cmd)?.clone();
         let note = drawing.notes.by_id(id).cloned().ok_or_else(|| bad(cmd, "the callout wasn't added"))?;
         let view = note.anchor.view().ok_or_else(|| bad(cmd, "the callout is on no view"))?;
-        let read = ViewSessions::new(&copy).read_on(&drawing, &[(id, view)], Document::resolve_notes);
-        let resolved = read.map_err(|e| bad(cmd, e.to_string()))?.into_iter().next().ok_or_else(|| bad(cmd, "the callout wasn't read"))?;
+        let resolved = read_note(&copy, &drawing, id, view).map_err(|why| bad(cmd, why))?;
         let text = says(&copy, &drawing, &note, &resolved).ok_or_else(|| bad(cmd, "the callout wasn't read"))?.map_err(|why| bad(cmd, why))?;
         let on = view_on_sheet(&copy, &drawing, view, true, cmd).map_err(|why| bad(cmd, why))?;
         let warnings = reply["warnings"].as_array().into_iter().flatten().filter_map(|why| why.as_str().map(str::to_owned)).collect();
-        Ok(Draft { drawing, note, resolved, text, warnings, view, on })
+        let ends = Ends::read(&copy, &drawing, &note, view, &on);
+        Ok(Draft { drawing, note, resolved, text, warnings, view, on, ends })
     }
 
     /// What it says.
@@ -85,8 +144,21 @@ impl Draft {
     /// the sheet will draw it once placed there. `s` is the session it was read from.
     pub fn scene(&mut self, s: &Session, at: [f64; 2]) -> std::result::Result<Scene, String> {
         self.note.at = at;
+        if self.ends.nearest(&mut self.note) {
+            let drawing = Arc::make_mut(&mut self.drawing);
+            if let Some(kept) = drawing.notes.index_of(self.note.id).and_then(|at| drawing.notes.get_mut(at)) {
+                *kept = Arc::new(self.note.clone());
+            }
+            self.resolved = read_note(s, &self.drawing, self.note.id, self.view)?;
+        }
         crate::cmd::note_laid_out(s, &self.drawing, &self.note, &self.resolved, &self.text, self.view, &self.on).map(|(_, scene)| scene)
     }
+}
+
+/// Note `id` of `d`, on view `view`, as the model has it now.
+fn read_note(s: &Session, d: &Drawing, id: u64, view: u64) -> std::result::Result<Resolved, String> {
+    let read = ViewSessions::new(s).read_on(d, &[(id, view)], Document::resolve_notes).map_err(|e| e.to_string())?;
+    read.into_iter().next().ok_or_else(|| "the callout wasn't read".to_string())
 }
 
 /// The place in the model on edge `edge` of body `body` (placed through the occurrences `path`) that view

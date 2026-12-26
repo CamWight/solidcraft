@@ -150,7 +150,14 @@ fn move_objects(s: &mut Session, p: &Value) -> Result<Value> {
                     stays(id, "it is part of its sheet's format: apply another template to change it");
                     continue;
                 }
-                way(note.anchor.view()).is_none_or(|way| nudge(&mut d.notes, original.notes.index_of(id), |n| n.at = shifted(n.at, way)))
+                way(note.anchor.view()).is_none_or(|way| {
+                    let mut placed = note.clone();
+                    placed.at = shifted(note.at, way);
+                    if placed.at != note.at {
+                        crate::drawing_callout::lead_to_nearest(s, &original, &mut placed);
+                    }
+                    nudge(&mut d.notes, original.notes.index_of(id), |n| *n = placed)
+                })
             }
             Some(RecordKind::Balloon) => original.balloons.by_id(id).is_some_and(|balloon| {
                 way(Some(balloon.view)).is_none_or(|way| nudge(&mut d.balloons, original.balloons.index_of(id), |b| b.at = shifted(b.at, way)))

@@ -18,7 +18,7 @@ use super::CommandSpec;
 use super::drawing_balloon::leader_along;
 use super::drawing_note::answer;
 use super::drawing_view::check_drawn;
-use crate::drawing_callout::{READ_OTHERWISE, TYPED_OVER};
+use crate::drawing_callout::{READ_OTHERWISE, TYPED_OVER, lead_to_nearest};
 use crate::params::bad;
 use crate::schema::drawing_balloon::AtEdge;
 use crate::schema::drawing_callout::{AddParams, CalloutResult, CalloutSet};
@@ -60,7 +60,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&CHAMFER_CONTRACT)
         .output(output_schema_for::<NoteResult>)
         .params(
-            "as drawing.hole_callout.add, for a chamfer: edge is an edge of the face a Chamfer feature cut, the leader ends on its middle, and \
+            "as drawing.hole_callout.add, for a chamfer: edge is an edge of the face a Chamfer feature cut; the leader ends on the middle of that \
+             face's edge nearest the text, and goes to another when the text is moved nearer it (at_edge: picked keeps it at `point`); \
              count?: none (default), before or after writes how many edges the feature cuts → what drawing.note.inspect answers for it. Its \
              text is what drawing.chamfer_note answers (`2 × 45°`) and follows the model. One undo step; edit it with drawing.note.edit (`callout`).",
         ),
@@ -108,6 +109,7 @@ fn add(s: &mut Session, p: &Value, cmd: &str, kind: CalloutKind) -> Result<Value
         format: false,
     };
     check_drawn(s, &record, view, note.references(), cmd)?;
+    lead_to_nearest(s, &record, &mut note);
     note.id = record.allocate_id(&mut s.ids).map_err(|e| bad(cmd, e.to_string()))?;
     let note = with_text(s, &record, note, true, cmd)?;
     let id = note.id;
@@ -207,6 +209,21 @@ pub(super) fn edited(s: &Session, id: u64, set: CalloutSet, cmd: &str) -> Result
         callout.count = count.into();
     }
     with_text(s, record, note, picked, cmd)
+}
+
+/// Note `id` of the open drawing once `edited` ([`edited`]'s answer, if its callout changes) and moved to `at`, with
+/// its leaders on the chamfer's edges nearest its text there. None when it stays where it is and its leader's pick
+/// wasn't changed (`repicked`): a saved note's leader ends where it was saved until then.
+pub(super) fn led(s: &Session, id: u64, edited: Option<&Note>, repicked: bool, at: Option<[f64; 2]>, cmd: &str) -> Result<Option<Note>> {
+    let record = s.drawing(cmd)?;
+    let Some(mut note) = edited.or_else(|| record.notes.by_id(id)).cloned() else { return Ok(None) };
+    let to = at.filter(|at| *at != note.at);
+    if to.is_none() && !repicked {
+        return Ok(None);
+    }
+    note.at = to.unwrap_or(note.at);
+    lead_to_nearest(s, record, &mut note);
+    Ok(Some(note))
 }
 
 /// What a reply says of callout `note`, read as `r`; none for any other note.

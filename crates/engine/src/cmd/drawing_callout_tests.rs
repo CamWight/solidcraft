@@ -199,6 +199,93 @@ fn a_chamfer_note_reads_the_chamfer_picked() {
     assert!(said.contains("no Chamfer feature"), "{said}");
 }
 
+/// Where the leader of the note in `reply` ends on the sheet.
+fn tip(reply: &Value) -> [f64; 2] {
+    let tip = &reply["layout"]["arrows"][0]["tip"];
+    [number(&tip[0]), number(&tip[1])]
+}
+
+fn at(place: [f64; 2], wanted: [f64; 2]) -> bool {
+    place.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 0.01)
+}
+
+/// The middles of the chamfer's two long edges in the block's top view: the outer one at y = 0, the inner at y = 2.
+const OUTER: [f64; 2] = [200.0, 120.0];
+const INNER: [f64; 2] = [200.0, 122.0];
+
+/// Whichever edge of a chamfer is picked, its leader ends on the one nearest the text, so it never runs across the
+/// chamfer; the text moved to the other side takes it along, in the same undo step.
+#[test]
+fn a_chamfer_notes_leader_ends_on_the_edge_nearest_its_text() {
+    let (mut s, view) = block();
+    for picked in [[50, 2, 20], [50, 0, 18]] {
+        for (text, wanted) in [([0.0, -60.0], OUTER), ([0.0, 40.0], INNER)] {
+            let p = json!({"view": view, "edge": {"point": picked}, "at": text});
+            let shown = crate::drawing_callout::Draft::new(&s, CalloutKind::Chamfer, &json!({"view": view, "edge": {"point": picked}, "at": [0, 0]}));
+            let shown = shown.unwrap().scene(&s, text).unwrap();
+            let reply = run(&mut s, CHAMFER, p);
+            assert!(at(tip(&reply), wanted), "picked {picked:?}, text at {text:?}: {reply}");
+            let id = ids::decode(reply["note"].as_str().unwrap()).unwrap();
+            let sheet = sheet_now(&s);
+            let drawn = sheet.scene.groups.iter().find(|group| group.object == id).unwrap();
+            assert_eq!(drawn.items, shown.groups[0].items, "the preview at {text:?}");
+            run(&mut s, "edit.undo", json!({}));
+        }
+    }
+    let note = run(&mut s, CHAMFER, json!({"view": view, "edge": {"point": [50, 2, 20]}, "at": [0, -60]}))["note"].clone();
+    run(&mut s, EDIT, json!({"note": note, "set": {"at": [0, 40]}}));
+    assert!(at(tip(&inspect(&mut s, &note)), INNER));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(at(tip(&inspect(&mut s, &note)), OUTER), "the text and its leader go back in one step");
+    run(&mut s, "drawing.object.move", json!({"objects": [note], "by_mm": [0, 100]}));
+    assert!(at(tip(&inspect(&mut s, &note)), INNER));
+    // Past the chamfer's end, its short edge there is the nearest.
+    run(&mut s, EDIT, json!({"note": note, "set": {"at": [90, -29]}}));
+    assert!(at(tip(&inspect(&mut s, &note)), [250.0, 121.0]));
+}
+
+/// A place picked or dragged on a chamfer's edge stays the leader's end, wherever the text goes; put back to the
+/// default, the leader ends on the nearest edge again.
+#[test]
+fn a_place_picked_on_a_chamfer_stays_its_leaders_end() {
+    let (mut s, view) = block();
+    let p = json!({"view": view, "edge": {"point": [30, 2, 20]}, "at": [0, -60], "at_edge": "picked"});
+    let reply = run(&mut s, CHAMFER, p);
+    let picked = [180.0, 122.0];
+    assert!(at(tip(&reply), picked), "{reply}");
+    let note = reply["note"].clone();
+    run(&mut s, EDIT, json!({"note": note, "set": {"at": [10, -70]}}));
+    assert!(at(tip(&inspect(&mut s, &note)), picked));
+    run(&mut s, "drawing.object.move", json!({"objects": [note], "by_mm": [0, 5]}));
+    assert!(at(tip(&inspect(&mut s, &note)), picked));
+    assert!(at(tip(&edit(&mut s, &note, json!({"at_edge": "middle"}))), OUTER));
+}
+
+/// A chamfer note saved with its leader on the farther edge opens, is drawn and has its text edited as it was
+/// saved: only moving it chooses the edge again. A hole's leader never moves to another edge.
+#[test]
+fn a_saved_chamfer_note_keeps_its_leaders_place() {
+    let (mut s, view) = block();
+    let note = run(&mut s, CHAMFER, json!({"view": view, "edge": {"point": [50, 2, 20]}, "at": [0, 40]}))["note"].clone();
+    let id = ids::decode(note.as_str().unwrap()).unwrap();
+    s.edit_drawing(EDIT, |d| {
+        let at = d.notes.index_of(id).unwrap();
+        Arc::make_mut(&mut d.notes[at]).at = [0.0, -60.0];
+        Ok(())
+    })
+    .unwrap();
+    let drawing = s.drawing("test").unwrap().id;
+    let mut s = reopened(&mut s, drawing, "chamfer.solidcraft");
+    assert!(at(tip(&inspect(&mut s, &note)), INNER));
+    assert!(at(tip(&edit(&mut s, &note, json!({"text": "{callout} TYP"}))), INNER));
+    run(&mut s, EDIT, json!({"note": note, "set": {"at": [0, -61]}}));
+    assert!(at(tip(&inspect(&mut s, &note)), OUTER));
+    let hole = add(&mut s, &view, json!({"at": [-30, 60]}));
+    let saved = hole["record"]["anchor"].clone();
+    run(&mut s, EDIT, json!({"note": hole["note"], "set": {"at": [-30, -60]}}));
+    assert_eq!(inspect(&mut s, &hole["note"])["record"]["anchor"], saved);
+}
+
 /// The preview is the callout as it will be placed, wherever the pointer takes it, and adds nothing.
 #[test]
 fn the_preview_is_the_callout_and_adds_nothing() {

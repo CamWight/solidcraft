@@ -24,8 +24,10 @@
 //! Chamfers made by other features (a cut extrude, an imported body), a Chamfer saved before its
 //! edges had names, and the copies a pattern or a mirror makes are not supported yet.
 
+use cad_values::Vec3;
 use serde::{Deserialize, Serialize};
 
+use super::dimension::{Lookup, ModelEdge};
 use super::feature_note;
 use super::hole_callout::{CountPlace, TextStyle, degrees, length};
 use crate::expr::Kind;
@@ -208,6 +210,17 @@ pub fn of_edge(doc: &Document, edge: &str) -> Result<ChamferRef> {
         }
     }
     found.ok_or_else(|| DocError::Invalid("not supported yet: a chamfer note of an edge that no Chamfer feature made".into()))
+}
+
+impl Document {
+    /// Where the leader of a note of a chamfer that Chamfer `feature` cut can end, when it is given no
+    /// place of its own: the edges of `model` round the face it cut that `edge` is on, each with its
+    /// line in the design's frame, `edge` first. None when `edge` isn't found, or is on two of its faces.
+    pub fn chamfer_edges(&self, model: &Model, edge: &ModelEdge, feature: u64) -> Vec<(ModelEdge, Vec<Vec3>)> {
+        let cut =
+            |name: &str| FaceName::parse(name).is_ok_and(|face| matches!(&face.base, Base::Blend { feature: FeatureId(id), .. } if *id == feature));
+        Lookup::new(self, model).round_face(edge, cut)
+    }
 }
 
 /// Whether face `name` is the face the Chamfer `feature` made on `edge`, read as a name, so either
