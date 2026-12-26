@@ -6,6 +6,8 @@
 //! One type for every kernel and application: the kernel interface re-exports it and the adapter's
 //! path segment is it. The code moved here from the adapter unchanged, operation for operation,
 //! so its results are bit-identical (pinned in the tests below).
+//!
+//! [`joined_arc`] makes one arc of the pieces a seam cut it into.
 
 use cad_values::{MAX_BEZIER_CTRL, Plane, Seg2, Vec2, Vec3};
 
@@ -477,11 +479,255 @@ pub fn runs_square_to(path: &[PathSpan], normal: Vec3, samples: usize, tol: f64)
         })
 }
 
+/// The one open arc that `pieces` make end to end: arcs of one circle in any order and either way
+/// round, as the pieces a seam cuts an edge into. It turns about the first piece's axis. `None` for
+/// a whole circle, which has no ends, and where the pieces don't all run on into each other within
+/// `tol`: a gap, another circle, a segment that is no arc.
+#[must_use]
+pub fn joined_arc(pieces: &[PathSpan], tol: f64) -> Option<PathSpan> {
+    /// The most the axes of one circle's pieces differ by (the sine of the angle).
+    const SAME_AXIS: f64 = 1e-5;
+    let meet = |p: Vec3, q: Vec3| len3(p - q) <= tol;
+    let arc = |piece: &PathSpan| match *piece {
+        PathSpan::Arc {
+            a,
+            center,
+            axis,
+            angle,
+        } => Some((a, center, unit3(axis)?, angle)),
+        _ => None,
+    };
+    let (a, center, k, _) = arc(pieces.first()?)?;
+    let radius = len3(a - center);
+    // Each piece as it runs the one way about `k`: its start, its end and the angle between.
+    let run = |piece: &PathSpan| {
+        let (a, own_center, own_k, angle) = arc(piece)?;
+        let on = meet(own_center, center)
+            && (len3(a - own_center) - radius).abs() <= tol
+            && len3(cross3(own_k, k)) <= SAME_AXIS;
+        let back = angle * crate::vector::dot(own_k.into(), k.into()) < 0.0;
+        let (s, e) = if back {
+            (piece.end(), a)
+        } else {
+            (a, piece.end())
+        };
+        on.then_some((s, e, angle.abs()))
+    };
+    let mut left = pieces.iter().map(run).collect::<Option<Vec<_>>>()?;
+    let (mut start, mut end, mut angle) = left.pop()?;
+    while !left.is_empty() {
+        let next = left
+            .iter()
+            .position(|&(s, e, _)| meet(s, end) || meet(e, start))?;
+        let (s, e, turn) = left.swap_remove(next);
+        if meet(s, end) {
+            end = e;
+        } else {
+            start = s;
+        }
+        angle += turn;
+    }
+    let open = radius * (std::f64::consts::TAU - angle) > tol;
+    open.then_some(PathSpan::Arc {
+        a: start,
+        center,
+        axis: k,
+        angle,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     use cad_values::Vec2;
+
+    /// #32542: the pieces of an arc, two or three, in any order and one of them the other way round,
+    /// are the one arc with its own middle. A whole circle has none, in one piece or in two, nor have
+    /// pieces with a gap between them, on another circle or beside a line.
+    #[test]
+    fn pieces_of_an_arc_join_into_the_one_arc() {
+        let centre = Vec3::new(1.0, 2.0, 3.0);
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let arc = |radius: f64, from: f64, to: f64| {
+            let (from, to) = (from.to_radians(), to.to_radians());
+            let a = rotate_about(centre + Vec3::new(radius, 0.0, 0.0), centre, z, from);
+            PathSpan::Arc {
+                a,
+                center: centre,
+                axis: z,
+                angle: to - from,
+            }
+        };
+        let tol = 1e-7;
+        // From 20 to 300 degrees: its middle is at 160, on none of the joins.
+        let [first, second, third] = [
+            arc(5.0, 20.0, 90.0),
+            arc(5.0, 90.0, 180.0),
+            arc(5.0, 180.0, 300.0),
+        ];
+        let middle = arc(5.0, 160.0, 170.0).start();
+        for pieces in [
+            vec![arc(5.0, 20.0, 300.0)],
+            vec![first, arc(5.0, 90.0, 300.0)],
+            vec![arc(5.0, 90.0, 300.0), first],
+            vec![first, second, third],
+            vec![third, first, second],
+            vec![second, third, first],
+            vec![first, second.reversed(), third],
+            vec![third.reversed(), second, first],
+        ] {
+            let joined = joined_arc(&pieces, tol).unwrap();
+            let (at, _) = joined.along(0.5).unwrap();
+            assert!(len3(at - middle) < 1e-9, "{at:?} of {pieces:?}");
+            let radians = joined.length().unwrap() / 5.0;
+            assert!((radians - 280f64.to_radians()).abs() < 1e-12, "{pieces:?}");
+        }
+
+        let line = PathSpan::Line {
+            a: first.end(),
+            b: centre,
+        };
+        for none in [
+            vec![],
+            vec![arc(5.0, 0.0, 360.0)],
+            vec![arc(5.0, 0.0, 180.0), arc(5.0, 180.0, 360.0)],
+            vec![first, third],
+            vec![first, arc(5.1, 90.0, 180.0)],
+            vec![first, line],
+            vec![line],
+        ] {
+            assert_eq!(joined_arc(&none, tol), None, "{none:?}");
+        }
+    }
+
+    /// Fuzz (#32542): an arc of any size on any plane, cut at random places, its pieces shuffled and
+    /// some the other way round (about the opposite axis, or by a negative angle), joins into the same
+    /// arc; with a piece left out of its inside it joins into none.
+    #[test]
+    fn an_arc_cut_anywhere_joins_again_and_never_over_a_gap() {
+        let mut rng = crate::test_rng::Rng::new(0x3254_2001);
+        let in_box = |rng: &mut crate::test_rng::Rng, r: f64| {
+            Vec3::new(rng.range(-r, r), rng.range(-r, r), rng.range(-r, r))
+        };
+        let shuffle = |rng: &mut crate::test_rng::Rng, pieces: &mut [PathSpan]| {
+            for i in 1..pieces.len() {
+                pieces.swap(i, rng.pick(i + 1));
+            }
+        };
+        for case in 0..2000 {
+            let radius = rng.wide();
+            let center = in_box(&mut rng, 10.0 * radius);
+            let axis = in_box(&mut rng, 1.0);
+            let Some(k) = unit3(axis) else { continue };
+            let Some(out) = unit3(cross3(k, in_box(&mut rng, 1.0))) else {
+                continue;
+            };
+            let at = |angle: f64| rotate_about(center + out * radius, center, k, angle);
+            // No piece, and no gap between the arc's own ends, is near the tolerance.
+            let sweep = rng.range(0.1, std::f64::consts::TAU - 0.1);
+            let tol = 1e-9 * radius;
+            let shares: Vec<f64> = (0..=rng.pick(6)).map(|_| rng.range(0.1, 1.0)).collect();
+            let total: f64 = shares.iter().sum();
+            let (mut from, mut pieces) = (0.0, Vec::new());
+            for share in &shares {
+                let to = from + sweep * share / total;
+                let arc = |a: f64, b: f64| PathSpan::Arc {
+                    a: at(a),
+                    center,
+                    axis,
+                    angle: b - a,
+                };
+                pieces.push(match rng.pick(3) {
+                    0 => arc(from, to),
+                    1 => arc(from, to).reversed(),
+                    _ => arc(to, from),
+                });
+                from = to;
+            }
+            if pieces.len() > 2 {
+                let mut short = pieces.clone();
+                short.remove(1 + rng.pick(pieces.len() - 2));
+                shuffle(&mut rng, &mut short);
+                assert_eq!(joined_arc(&short, tol), None, "case {case}: over a gap");
+            }
+            shuffle(&mut rng, &mut pieces);
+            let joined = joined_arc(&pieces, tol).unwrap();
+            let near = |p: Vec3, q: Vec3| len3(p - q) <= 10.0 * tol;
+            let ([start, end], [a, b]) = ([joined.start(), joined.end()], [at(0.0), at(sweep)]);
+            assert!(
+                (near(start, a) && near(end, b)) || (near(start, b) && near(end, a)),
+                "case {case}: its ends"
+            );
+            let (middle, _) = joined.along(0.5).unwrap();
+            assert!(near(middle, at(sweep / 2.0)), "case {case}: its middle");
+            let radians = joined.length().unwrap() / radius;
+            assert!((radians - sweep).abs() <= 1e-9, "case {case}: its angle");
+        }
+    }
+
+    /// Fuzz (#32542): any finite pieces, however odd, join into an open arc of finite numbers or into
+    /// none, without a panic.
+    #[test]
+    fn any_finite_pieces_join_into_an_open_arc_or_none() {
+        use std::f64::consts::{PI, TAU};
+        const ODD: [f64; 15] = [
+            0.0,
+            -0.0,
+            5e-324,
+            f64::MIN_POSITIVE,
+            1e-9,
+            1.0,
+            -1.0,
+            PI,
+            -PI,
+            TAU,
+            1e150,
+            -1e150,
+            1e300,
+            f64::MAX,
+            f64::MIN,
+        ];
+        let mut rng = crate::test_rng::Rng::new(0x3254_2002);
+        let odd = |rng: &mut crate::test_rng::Rng| ODD[rng.pick(ODD.len())];
+        let point = |rng: &mut crate::test_rng::Rng| Vec3::new(odd(rng), odd(rng), odd(rng));
+        let mut given = 0;
+        for case in 0..4000 {
+            let mut pieces: Vec<PathSpan> = Vec::new();
+            for _ in 0..rng.pick(6) {
+                let piece = match (rng.pick(5), pieces.last()) {
+                    (0, Some(last)) => *last,
+                    (1, Some(last)) => last.reversed(),
+                    (2, _) => PathSpan::Line {
+                        a: point(&mut rng),
+                        b: point(&mut rng),
+                    },
+                    _ => PathSpan::Arc {
+                        a: point(&mut rng),
+                        center: point(&mut rng),
+                        axis: point(&mut rng),
+                        angle: odd(&mut rng),
+                    },
+                };
+                pieces.push(piece);
+            }
+            let Some(joined) = joined_arc(&pieces, odd(&mut rng)) else {
+                continue;
+            };
+            given += 1;
+            let PathSpan::Arc {
+                a, center, angle, ..
+            } = joined
+            else {
+                panic!("case {case}: {joined:?}");
+            };
+            assert!(
+                a.is_finite() && center.is_finite() && (0.0..TAU).contains(&angle),
+                "case {case}: {joined:?} of {pieces:?}"
+            );
+        }
+        assert!(given > 0, "some of them join");
+    }
 
     /// #29057: a circle and a line on XY run square to Z; a line that rises does not; nothing
     /// runs square to a zero normal, and an empty path runs nowhere.
