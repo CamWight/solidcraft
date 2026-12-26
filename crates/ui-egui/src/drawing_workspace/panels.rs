@@ -1928,13 +1928,13 @@ fn change_drawing(app: &mut SolveApp, key: &str, value: Value) {
 }
 
 /// A text field that saves on Enter or on leaving it, and not on Esc, which puts `saved` back. What
-/// is typed is kept by `id`, and only while the field has the keyboard. Returns the text to save,
-/// none while it is `saved`, and the field's response.
+/// is typed is kept by `id`, and only while the field has the keyboard, also when another program is in
+/// front of the window. Returns the text to save, none while it is `saved`, and the field's response.
 pub(super) fn saved_field(ui: &mut egui::Ui, id: egui::Id, saved: String, hint: &str, reserve: f32) -> (Option<String>, egui::Response) {
     let context = ui.ctx().clone();
     let mut text = context.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| saved.clone());
     let (enter, response) = ui_kit::text_field_reserving(ui, &mut text, hint, reserve);
-    if !response.has_focus() {
+    if !context.memory(|memory| memory.has_focus(response.id)) {
         context.data_mut(|data| data.remove::<String>(id));
     } else if response.changed() {
         context.data_mut(|data| data.insert_temp(id, text.clone()));

@@ -5527,6 +5527,25 @@ mod tests {
         h.app.run("edit.undo", json!({})).unwrap();
         h.frames(2);
         assert!(h.widget("20 mm").is_some(), "the row follows an undo");
+
+        // What is typed stays while another program is in front, and Enter saves it once the window is back.
+        for step in [
+            json!({"click":{"handle":"drawing:drawing_settings:min_radius_mm"}}),
+            json!({"key":"A","cmd":true}),
+            json!({"key":"Backspace"}),
+            json!({"text":"2"}),
+        ] {
+            h.step(&step).unwrap();
+        }
+        h.window_unfocused = true;
+        h.frames(3);
+        h.step(&json!({"text":".5"})).unwrap();
+        h.frames(3);
+        h.window_unfocused = false;
+        h.frames(3);
+        h.step(&json!({"key":"Enter"})).unwrap();
+        h.frames(3);
+        assert_eq!(rule(&h).kinds.min_radius_mm, 2.5);
     }
 
     /// Drawing Settings' Center lines part sets every option of the drawing's centre style, one undo
