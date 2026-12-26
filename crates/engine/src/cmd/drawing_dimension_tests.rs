@@ -1757,7 +1757,7 @@ fn two_edges_give_the_crossing_of_their_lines() {
     reads(&width, 80.0, "80.00");
     for (a, b, why) in [
         (top, bottom, "the two lines are parallel"),
-        (top, top, "an intersection needs two different lines"),
+        (top, top, "an intersection needs two distinct lines"),
         (top, behind, CROSS_ON_PAPER),
         (top, round, "isn't straight"),
     ] {
@@ -7439,7 +7439,7 @@ fn skew_parallel_and_hostile_intersection_picks_behave_strictly() {
     // Same line twice is refused.
     let same = json!({"intersection": {"a": {"axis": {"body": "PipeA", "index": fa}}, "b": {"axis": {"body": "PipeA", "index": fa}}}});
     let same_err = refused(&mut s, json!({"view": front_id, "kind": {"linear": {"a": [-20, 0, 10], "b": same}}}));
-    assert!(same_err.contains("two different lines"), "{same_err}");
+    assert!(same_err.contains("distinct"), "{same_err}");
 
     // Flat face passed to `axis` is refused.
     let flat_face = json!({"intersection": {"a": {"axis": {"body": "RefBox", "index": 0}}, "b": {"axis": {"body": "PipeB", "index": fb}}}});

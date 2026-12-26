@@ -2,7 +2,7 @@
   "en": {
     "diagnostic.drawing_lines_on_paper": "the two lines only look crossed in this view: they lie at different depths",
     "diagnostic.drawing_lines_parallel": "the two lines are parallel",
-    "diagnostic.drawing_lines_same": "an intersection needs two different lines",
+    "diagnostic.drawing_lines_same": "an intersection needs two distinct lines",
     "ui.drawing_crossing.button": "Crossing of Two Lines",
     "ui.drawing_crossing.first": "Click the first of two straight lines. The dimension measures to the point where they cross, even if a chamfer or fillet removed the corner.",
     "ui.drawing_crossing.not_a_line": "Click a straight line of a view.",

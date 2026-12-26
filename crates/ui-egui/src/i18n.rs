@@ -1032,7 +1032,7 @@ mod tests {
             ("it has an override text, which a set's number can't show: clear that text first".to_owned(), "diagnostic.drawing_join_own_text"),
             ("the set already has that number".to_owned(), "diagnostic.drawing_join_twice"),
             ("the two lines are parallel".to_owned(), "diagnostic.drawing_lines_parallel"),
-            ("an intersection needs two different lines".to_owned(), "diagnostic.drawing_lines_same"),
+            ("an intersection needs two distinct lines".to_owned(), "diagnostic.drawing_lines_same"),
             ("the two lines only look crossed in this view: they lie at different depths".to_owned(), "diagnostic.drawing_lines_on_paper"),
             ("a file operation is in progress".to_owned(), "a file operation is in progress"),
         ] {

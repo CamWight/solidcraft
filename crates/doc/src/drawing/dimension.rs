@@ -2118,7 +2118,7 @@ impl Document {
         if let CornerPick::Intersection { a, b } = pick {
             let line_a = self.line_reference(model, a)?;
             let line_b = self.line_reference(model, b)?;
-            require(line_a != line_b, || "an intersection needs two different lines".into())?;
+            require(line_a != line_b, || "an intersection needs two distinct lines".into())?;
             let mut lookup = Lookup::new(self, model);
             if let (Ok((la, tol_a, _)), Ok((lb, tol_b, _))) = (lookup.model_line(&line_a, None), lookup.model_line(&line_b, None))
                 && let Err(why) = line_intersection::intersect(la, lb, None, tol_a.max(tol_b))
