@@ -12912,7 +12912,8 @@ fn a_selected_notes_frame_is_round_its_text_all_the_time() {
     let words = "DEBURR ALL SHARP EDGES BEFORE PAINTING";
     let mut notes = Vec::new();
     for (what, params) in [
-        ("plain", json!({"anchor": {"sheet": "Sheet 1"}, "at": [330, 230], "content": words})),
+        // Clear of the side panel: its corner is dragged below.
+        ("plain", json!({"anchor": {"sheet": "Sheet 1"}, "at": [150, 250], "content": words})),
         ("wrapped", json!({"anchor": {"sheet": "Sheet 1"}, "at": [330, 180], "content": words, "wrap_mm": 40})),
         ("with a leader", json!({"anchor": edge(&json!(front)), "at": [40, -60], "content": words})),
         ("with a leader on a turned view", json!({"anchor": edge(&turned), "at": [90, 20], "content": words})),
