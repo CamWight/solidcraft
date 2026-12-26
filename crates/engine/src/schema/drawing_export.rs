@@ -58,7 +58,7 @@ pub struct ExportParams {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ExportText")]
     pub text: Option<ExportText>,
-    /// PDF, SVG and PNG: draw a small provenance line in the sheet's bottom left corner (the
+    /// PDF, SVG and PNG: draw the version stamp, a small line in the sheet's bottom left corner (the
     /// design's name, the drawing revision, a short design ID and provenance hash, and the signer
     /// when the saved design is signed) and, in a PDF or SVG, carry the full values as metadata,
     /// for `file.verify_export`. Default: true for a PDF, false for an SVG or PNG; refused for DXF.
@@ -67,11 +67,16 @@ pub struct ExportParams {
     pub stamp: Option<bool>,
 }
 
-/// Print the whole open drawing: its PDF, written to a file or returned.
+/// Print the open drawing, or one sheet of it: its PDF, written to a file or returned.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct PrintParams {
+    /// The one sheet to print, by id or name, also when it is left out of printing. Not given:
+    /// every sheet not left out of printing.
+    #[serde(default, deserialize_with = "some_sheet", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub sheet: Option<String>,
     /// The .pdf file to write. The app's own print takes the PDF's bytes in-process instead.
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
@@ -84,6 +89,14 @@ pub struct PrintParams {
     /// SolidCraft's.
     #[serde(default)]
     pub line_colours: LineColours,
+    /// How its text is written (text when not given).
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ExportText")]
+    pub text: Option<ExportText>,
+    /// Draw the version stamp, as `drawing.export`'s `stamp` (true when not given).
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub stamp: Option<bool>,
 }
 
 /// [`sheet_ref`], for a key that may be absent (`null` is refused).
@@ -313,7 +326,7 @@ pub struct ExportResult {
     pub sketches: Vec<SheetSceneSketch>,
     /// Each fill and its boundary/expansion status, as drawing.scene reports it.
     pub fills: Vec<SheetSceneFill>,
-    /// The provenance stamp the file carries, when it is stamped.
+    /// The version stamp the file carries, when it is stamped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<super::export_stamp::StampReport>,
     /// Why a stamp that was asked for is not in the file: the file is written all the same.

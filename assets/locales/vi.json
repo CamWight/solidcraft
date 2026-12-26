@@ -7873,8 +7873,6 @@
   "ui.drawing_export.format": "Định dạng",
   "ui.drawing_export.one_sheet": "SVG và PNG chứa tờ đang hiển thị.",
   "ui.drawing_export.pdf": "PDF (vectơ)",
-  "ui.drawing_export.pdf_note": "Một trang đúng khổ giấy của tờ, đường nét và chữ ở dạng vectơ.",
-  "ui.drawing_export.pdf_pages": "Mỗi tờ một trang, theo thứ tự, mỗi trang đúng khổ giấy của tờ đó.",
   "ui.drawing_export.png": "PNG (ảnh)",
   "ui.drawing_export.saved_outside_one": "Đã lưu {path}. 1 đối tượng nằm ngoài tờ bản vẽ.",
   "ui.drawing_export.saved_outside_other": "Đã lưu {path}. {count} đối tượng nằm ngoài tờ bản vẽ.",

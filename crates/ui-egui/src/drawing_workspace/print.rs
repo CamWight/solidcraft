@@ -1,6 +1,7 @@
 //! Print a drawing (Drawing › Review › Output › Print, File › Print…, Ctrl+P in Drawing): the whole
 //! drawing as one PDF, a page per sheet at its true paper size (`drawing.print`), opened in the
-//! system's PDF viewer to print from there. The PDF asks the viewer to print at actual size
+//! system's PDF viewer to print from there. Print in the Export window prints what is chosen there
+//! instead ([`super::export`]). The PDF asks the viewer to print at actual size
 //! (`/PrintScaling /None`), and a note says to keep it at 100 %.
 //!
 //! - **Desktop:** the PDF is written off the window thread, as an export is
@@ -12,7 +13,7 @@
 //! When nothing can open it, the status says so and where the file is: printing never fails
 //! silently.
 
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::SolveApp;
 
@@ -53,8 +54,9 @@ fn private_folder() -> std::io::Result<std::path::PathBuf> {
     Err(std::io::Error::other("no fresh folder for the PDF"))
 }
 
-/// Starts printing the open drawing.
-pub(crate) fn start(app: &mut SolveApp) {
+/// Starts printing the open drawing with `options`, `drawing.print`'s parameters without the path:
+/// none for every printed sheet, as the command prints them.
+pub(crate) fn start(app: &mut SolveApp, options: Map<String, Value>) {
     let name = file_name(app);
     if app.services.open_path.is_some() {
         let folder = match private_folder() {
@@ -66,7 +68,8 @@ pub(crate) fn start(app: &mut SolveApp) {
         };
         let path = folder.join(name).to_string_lossy().into_owned();
         let mut request = crate::file_load::Request::new(&path, crate::file_load::Kind::ExportSheet);
-        request.options = json!({"path": path}).as_object().cloned().unwrap_or_default();
+        request.options = options;
+        request.options.insert("path".into(), json!(path));
         request.print = true;
         if let Err(error) = crate::file_load::begin_request(app, request) {
             app.set_status(error, true);
@@ -74,7 +77,8 @@ pub(crate) fn start(app: &mut SolveApp) {
         return;
     }
     // In a browser: made at once, its bytes as they are, then shown in a new tab.
-    let printed = solidcraft_engine::print_pdf(&mut app.session).map_err(|e| format!("{}: {e}", tr!("ui.drawing_print.failed")));
+    let printed =
+        solidcraft_engine::print_pdf(&mut app.session, &Value::Object(options)).map_err(|e| format!("{}: {e}", tr!("ui.drawing_print.failed")));
     match (printed, &app.services.open_bytes) {
         (Ok(printed), Some(open)) => match open(&name, "application/pdf", &printed.bytes) {
             Ok(()) => {
@@ -196,7 +200,7 @@ mod tests {
                     Ok(())
                 }));
             }
-            start(&mut h.app);
+            start(&mut h.app, Map::new());
             wait(&mut h);
             let paths = opened.lock().unwrap().clone();
             assert_eq!(paths.len(), 1, "desktop {desktop}: the PDF still opens: {paths:?}");
@@ -263,7 +267,7 @@ mod tests {
         h.app.services.open_path = Some(Box::new(|_| Err("no application is set to open PDF files".into())));
         h.app.ui.tab = "DRAWING REVIEW".into();
         h.frames(4);
-        start(&mut h.app);
+        start(&mut h.app, Map::new());
         wait(&mut h);
         let said = h.app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
         assert!(said.contains("no application is set to open PDF files") && said.contains(".pdf"), "{said}");

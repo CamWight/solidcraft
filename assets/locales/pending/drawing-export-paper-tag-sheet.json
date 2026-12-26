@@ -5,6 +5,8 @@
     "ui.drawing_export.colour_grey": "تدرّج رمادي",
     "ui.drawing_export.colour_rgb": "ألوان كاملة",
     "ui.drawing_export.colour_transparent": "ورق شفاف",
+    "ui.drawing_export.lines_note": "اختر ما إذا كان التصدير بخطوط سوداء فقط أو بألوانها.",
+    "ui.drawing_export.print_pdf_only": "تُنشئ الطباعة ملف PDF. اختر PDF للطباعة.",
     "ui.drawing_tag_to_sheet.here": "هذه العلامة على هذه الورقة.",
     "ui.drawing_tag_to_sheet.move": "نقل العلامة إلى ورقة",
     "ui.drawing_tag_to_sheet.outside": "نُقلت إلى {sheet}. يقع جزء من العلامة خارج الورق."
@@ -15,6 +17,8 @@
     "ui.drawing_export.colour_grey": "Graustufen",
     "ui.drawing_export.colour_rgb": "Vollfarbe",
     "ui.drawing_export.colour_transparent": "Transparentes Papier",
+    "ui.drawing_export.lines_note": "Wählen Sie, ob der Export nur schwarze Linien enthält oder auch ihre Farben.",
+    "ui.drawing_export.print_pdf_only": "Drucken erstellt eine PDF-Datei. Wählen Sie PDF, um zu drucken.",
     "ui.drawing_tag_to_sheet.here": "Das Zeichen ist auf diesem Blatt.",
     "ui.drawing_tag_to_sheet.move": "Zeichen auf Blatt verschieben",
     "ui.drawing_tag_to_sheet.outside": "Nach {sheet} verschoben. Das Zeichen liegt teilweise außerhalb des Papiers."
@@ -25,9 +29,14 @@
     "ui.drawing_export.colour_grey": "Grayscale",
     "ui.drawing_export.colour_rgb": "Full color",
     "ui.drawing_export.colour_transparent": "Transparent paper",
+    "ui.drawing_export.lines_note": "Choose if the export is just black lines, or includes their color.",
+    "ui.drawing_export.print_pdf_only": "Print makes a PDF. Choose PDF to print.",
     "ui.drawing_tag_to_sheet.here": "The tag is on this sheet.",
     "ui.drawing_tag_to_sheet.move": "Move Tag to Sheet",
     "ui.drawing_tag_to_sheet.outside": "Moved to {sheet}. The tag lies partly outside the paper."
+  },
+  "en-GB": {
+    "ui.drawing_export.lines_note": "Choose if the export is just black lines, or includes their colour."
   },
   "he": {
     "ui.drawing_export.colour": "צבע",
@@ -35,6 +44,8 @@
     "ui.drawing_export.colour_grey": "גווני אפור",
     "ui.drawing_export.colour_rgb": "צבע מלא",
     "ui.drawing_export.colour_transparent": "נייר שקוף",
+    "ui.drawing_export.lines_note": "בחרו אם הייצוא יכלול קווים שחורים בלבד, או גם את הצבעים שלהם.",
+    "ui.drawing_export.print_pdf_only": "ההדפסה יוצרת קובץ PDF. בחרו PDF כדי להדפיס.",
     "ui.drawing_tag_to_sheet.here": "התג נמצא בגיליון הזה.",
     "ui.drawing_tag_to_sheet.move": "העברת תג לגיליון",
     "ui.drawing_tag_to_sheet.outside": "הועבר אל {sheet}. חלק מהתג נמצא מחוץ לנייר."
@@ -45,6 +56,8 @@
     "ui.drawing_export.colour_grey": "ग्रेस्केल",
     "ui.drawing_export.colour_rgb": "पूर्ण रंग",
     "ui.drawing_export.colour_transparent": "पारदर्शी कागज़",
+    "ui.drawing_export.lines_note": "चुनें कि निर्यात में केवल काली रेखाएँ हों, या उनके रंग भी।",
+    "ui.drawing_export.print_pdf_only": "प्रिंट एक PDF बनाता है। प्रिंट करने के लिए PDF चुनें।",
     "ui.drawing_tag_to_sheet.here": "टैग इसी शीट पर है।",
     "ui.drawing_tag_to_sheet.move": "टैग को शीट पर ले जाएँ",
     "ui.drawing_tag_to_sheet.outside": "{sheet} पर ले जाया गया। टैग का कुछ भाग कागज़ के बाहर है।"
@@ -55,6 +68,8 @@
     "ui.drawing_export.colour_grey": "グレースケール",
     "ui.drawing_export.colour_rgb": "フルカラー",
     "ui.drawing_export.colour_transparent": "透明な用紙",
+    "ui.drawing_export.lines_note": "線を黒だけで書き出すか、線の色も含めるかを選びます。",
+    "ui.drawing_export.print_pdf_only": "印刷ではPDFを作成します。印刷するにはPDFを選んでください。",
     "ui.drawing_tag_to_sheet.here": "この記号はこのシートにあります。",
     "ui.drawing_tag_to_sheet.move": "記号をシートに移動",
     "ui.drawing_tag_to_sheet.outside": "{sheet} に移動しました。記号の一部が用紙の外にあります。"
@@ -65,6 +80,8 @@
     "ui.drawing_export.colour_grey": "회색조",
     "ui.drawing_export.colour_rgb": "전체 색상",
     "ui.drawing_export.colour_transparent": "투명 용지",
+    "ui.drawing_export.lines_note": "검은 선만 내보낼지, 선의 색도 포함할지 선택합니다.",
+    "ui.drawing_export.print_pdf_only": "인쇄는 PDF를 만듭니다. 인쇄하려면 PDF를 선택하세요.",
     "ui.drawing_tag_to_sheet.here": "이 기호는 이 시트에 있습니다.",
     "ui.drawing_tag_to_sheet.move": "시트로 기호 이동",
     "ui.drawing_tag_to_sheet.outside": "{sheet}(으)로 이동했습니다. 기호의 일부가 용지 밖에 있습니다."
@@ -75,6 +92,8 @@
     "ui.drawing_export.colour_grey": "Thang xám",
     "ui.drawing_export.colour_rgb": "Đủ màu",
     "ui.drawing_export.colour_transparent": "Giấy trong suốt",
+    "ui.drawing_export.lines_note": "Chọn bản xuất chỉ có đường nét màu đen, hoặc có cả màu của chúng.",
+    "ui.drawing_export.print_pdf_only": "Lệnh In tạo một tệp PDF. Hãy chọn PDF để in.",
     "ui.drawing_tag_to_sheet.here": "Nhãn đang ở trên tờ này.",
     "ui.drawing_tag_to_sheet.move": "Chuyển nhãn sang tờ",
     "ui.drawing_tag_to_sheet.outside": "Đã chuyển sang {sheet}. Một phần nhãn nằm ngoài khổ giấy."
@@ -85,6 +104,8 @@
     "ui.drawing_export.colour_grey": "灰度",
     "ui.drawing_export.colour_rgb": "全彩色",
     "ui.drawing_export.colour_transparent": "透明纸张",
+    "ui.drawing_export.lines_note": "选择导出时只用黑色线条，还是保留线条的颜色。",
+    "ui.drawing_export.print_pdf_only": "打印会生成 PDF。请选择 PDF 再打印。",
     "ui.drawing_tag_to_sheet.here": "该标记已在此图纸上。",
     "ui.drawing_tag_to_sheet.move": "将标记移到图纸",
     "ui.drawing_tag_to_sheet.outside": "已移至 {sheet}。标记有一部分超出纸张。"

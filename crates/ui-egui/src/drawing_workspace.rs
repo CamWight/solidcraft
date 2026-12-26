@@ -809,7 +809,7 @@ pub fn start_from(app: &mut SolveApp, id: &str, opener: Option<Rect>) -> bool {
     // Print works on the open drawing from any workspace: its key pressed in Design, with a drawing
     // still open, prints that drawing too, rather than running the command with no file (#32638).
     if id == "drawing.print" && app.session.open_drawing.is_some() {
-        print::start(app);
+        print::start(app, serde_json::Map::new());
         return true;
     }
     // Renumber goes by the sheet shown: its only parts list, else the drawing's only one (#3874).
@@ -1919,7 +1919,7 @@ pub(crate) fn inspector_title(app: &SolveApp) -> &str {
 }
 
 pub(crate) fn inspector_contents(app: &mut SolveApp, ui: &mut egui::Ui) {
-    let (pressed, footer) = panels::view_buttons(app, ui);
+    let (pressed, footer) = panels::pinned_buttons(app, ui);
     let top = ui.next_widget_position().y;
     let body = egui::ScrollArea::vertical().id_salt("drawing_inspector").min_scrolled_height(0.0).show(ui, |ui| panel_fields(app, ui, pressed));
     publish_body(&body);
@@ -1952,7 +1952,7 @@ fn panel_body(app: &mut SolveApp, ui: &mut egui::Ui) {
         });
     }
     ui.separator();
-    let (pressed, _) = panels::view_buttons(app, ui);
+    let (pressed, _) = panels::pinned_buttons(app, ui);
     let body = egui::ScrollArea::vertical().show(ui, |ui| panel_fields(app, ui, pressed));
     publish_body(&body);
 }
@@ -1967,7 +1967,7 @@ pub(crate) fn inset<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) 
     inner
 }
 
-/// The panel's rows. `pressed`: the button of Edit View's pressed this frame ([`panels::view_buttons`]).
+/// The panel's rows. `pressed`: the button pressed this frame of those kept in view ([`panels::pinned_buttons`]).
 fn panel_fields(app: &mut SolveApp, ui: &mut egui::Ui, pressed: Option<ui_kit::Action>) {
     if let Some(mut placement) = app.drawing_workspace.placement.take() {
         let mut picked = None;
@@ -2005,7 +2005,7 @@ fn panel_fields(app: &mut SolveApp, ui: &mut egui::Ui, pressed: Option<ui_kit::A
             close_panel(app);
         }
     } else if app.drawing_workspace.options == Some(Tool::Export) {
-        if export::panel(app, ui) {
+        if export::panel(app, ui, pressed) {
             close_panel(app);
         }
     } else if placing_dimension(app) {

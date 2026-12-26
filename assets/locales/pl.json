@@ -6391,8 +6391,6 @@
   "ui.drawing_export.format": "Format",
   "ui.drawing_export.one_sheet": "SVG i PNG zawierają pokazany arkusz.",
   "ui.drawing_export.pdf": "PDF (wektorowy)",
-  "ui.drawing_export.pdf_note": "Jedna strona w formacie papieru arkusza, z liniami i tekstem jako wektory.",
-  "ui.drawing_export.pdf_pages": "Jedna strona na każdy arkusz, w kolejności, każda we własnym formacie papieru.",
   "ui.drawing_export.png": "PNG (obraz)",
   "ui.drawing_export.sheets": "Arkusze",
   "ui.drawing_export.svg": "SVG (wektorowy)",

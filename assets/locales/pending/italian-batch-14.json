@@ -2751,8 +2751,6 @@
     "ui.drawing_export.format": "Formato",
     "ui.drawing_export.one_sheet": "SVG e PNG contengono il foglio mostrato.",
     "ui.drawing_export.pdf": "PDF (vettoriale)",
-    "ui.drawing_export.pdf_note": "Una pagina della dimensione del foglio, con linee e testo vettoriali.",
-    "ui.drawing_export.pdf_pages": "Una pagina per ogni foglio, in ordine, ciascuna della propria dimensione.",
     "ui.drawing_export.png": "PNG (immagine)",
     "ui.drawing_export.saved_outside_one": "Salvato {path}. 1 oggetto si trova fuori dal foglio.",
     "ui.drawing_export.saved_outside_other": "Salvato {path}. {count} oggetti si trovano fuori dal foglio.",

@@ -3619,8 +3619,6 @@
     "ui.drawing_export.format": "Format",
     "ui.drawing_export.one_sheet": "SVG og PNG indeholder det viste ark.",
     "ui.drawing_export.pdf": "PDF (vektor)",
-    "ui.drawing_export.pdf_note": "Én side i arkets papirformat med linjer og tekst som vektorer.",
-    "ui.drawing_export.pdf_pages": "Én side pr. ark i rækkefølge, hver i sit eget papirformat.",
     "ui.drawing_export.png": "PNG (billede)",
     "ui.drawing_export.saved_outside_one": "Gemte {path}. 1 objekt ligger uden for arket.",
     "ui.drawing_export.saved_outside_other": "Gemte {path}. {count} objekter ligger uden for arket.",

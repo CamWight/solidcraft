@@ -7094,8 +7094,6 @@
   "ui.drawing_export.format": "Формат",
   "ui.drawing_export.one_sheet": "SVG и PNG содержат показанный лист.",
   "ui.drawing_export.pdf": "PDF (вектор)",
-  "ui.drawing_export.pdf_note": "Одна страница размером с бумагу листа, линии и текст — векторные.",
-  "ui.drawing_export.pdf_pages": "По странице на каждый лист, по порядку, каждая своего размера бумаги.",
   "ui.drawing_export.png": "PNG (картинка)",
   "ui.drawing_export.sheets": "Листы",
   "ui.drawing_export.svg": "SVG (вектор)",

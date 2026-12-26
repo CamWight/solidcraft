@@ -7873,8 +7873,6 @@
   "ui.drawing_export.format": "Biçim",
   "ui.drawing_export.one_sheet": "SVG ve PNG gösterilen paftayı alır.",
   "ui.drawing_export.pdf": "PDF (vektör)",
-  "ui.drawing_export.pdf_note": "Paftanın kâğıt boyutunda bir sayfa, çizgileri ve metni vektör olarak.",
-  "ui.drawing_export.pdf_pages": "Sırayla her pafta için bir sayfa, her biri kendi kâğıt boyutunda.",
   "ui.drawing_export.png": "PNG (resim)",
   "ui.drawing_export.saved_outside_one": "{path} kaydedildi. 1 nesne paftanın dışında.",
   "ui.drawing_export.saved_outside_other": "{path} kaydedildi. {count} nesne paftanın dışında.",

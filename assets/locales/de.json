@@ -7803,8 +7803,6 @@
   "ui.drawing_export.format": "Format",
   "ui.drawing_export.one_sheet": "SVG und PNG enthalten das angezeigte Blatt.",
   "ui.drawing_export.pdf": "PDF (Vektor)",
-  "ui.drawing_export.pdf_note": "Eine Seite in der Papiergröße des Blatts, Linien und Text als Vektoren.",
-  "ui.drawing_export.pdf_pages": "Eine Seite pro Blatt, der Reihe nach, jede in ihrer eigenen Papiergröße.",
   "ui.drawing_export.png": "PNG (Bild)",
   "ui.drawing_export.saved_outside_one": "Gespeichert: {path}. 1 Objekt liegt außerhalb des Blatts.",
   "ui.drawing_export.saved_outside_other": "Gespeichert: {path}. {count} Objekte liegen außerhalb des Blatts.",

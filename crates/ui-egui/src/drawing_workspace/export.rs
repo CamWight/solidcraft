@@ -1,7 +1,7 @@
 //! The drawing's Export panel (Drawing Review › Output › Export). The file worker writes the sheet
 //! shown, a PDF of every sheet, or separate SVG or PNG files for the sheets selected here. A PDF or
 //! SVG has every line black, or each kind of line in its colour; the selected sheets get the same
-//! choice as one file does.
+//! choice as one file does. Its Print prints the PDF these choices make ([`super::print`]).
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -13,7 +13,7 @@ use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::drawing_sheet_page::active_sheet;
-use crate::ui_kit::{self, BackingTooltipExt, Button};
+use crate::ui_kit::{self, Action, BackingTooltipExt, Button};
 
 /// The formats offered, first the default: (label id, `format`, extension).
 const FORMATS: [(&str, &str, &str); 4] = [
@@ -55,16 +55,21 @@ pub(crate) struct ExportForm {
     pub(crate) paper: usize,
     /// Index into [`COLOURS`], for a PNG on white paper.
     pub(crate) colour: usize,
-    /// The provenance stamp, when chosen; none uses the format's default.
+    /// The version stamp, when chosen; none uses the format's default.
     pub(crate) stamp: Option<bool>,
     /// Explicit SVG or PNG selection, or the sheet shown when absent.
     selected: Option<HashSet<u64>>,
 }
 
 impl ExportForm {
+    /// The `format` chosen, as the command names it.
+    fn format_id(&self) -> &'static str {
+        FORMATS[self.format.min(FORMATS.len() - 1)].1
+    }
+
     /// Whether the export is stamped: the choice, or the format's default. Never for DXF.
     pub(crate) fn stamped(&self) -> bool {
-        let (_, format, _) = FORMATS[self.format.min(FORMATS.len() - 1)];
+        let format = self.format_id();
         format != "dxf" && self.stamp.unwrap_or(format == "pdf")
     }
 
@@ -101,7 +106,7 @@ fn tr(id: &'static str) -> &'static str {
 
 /// The `drawing.export` parameters for `form` on the sheet `sheet`, without the path.
 fn params(form: &ExportForm, sheet: Option<u64>) -> Value {
-    let (_, format, _) = FORMATS[form.format.min(FORMATS.len() - 1)];
+    let format = form.format_id();
     let mut params = match (format, form.all_sheets, sheet) {
         // A PDF naming no sheet holds every sheet, in the drawing's order.
         ("pdf", true, _) | (_, _, None) => json!({"format": format}),
@@ -159,7 +164,7 @@ fn file_name(app: &SolveApp, form: &ExportForm, sheet: Option<u64>) -> String {
     let (_, _, extension) = FORMATS[form.format.min(FORMATS.len() - 1)];
     let drawing = app.session.drawing("drawing.inspect").ok();
     let name = export_name(app, drawing.map(|d| d.as_ref()));
-    let one = !(FORMATS[form.format.min(FORMATS.len() - 1)].1 == "pdf" && form.all_sheets);
+    let one = !(form.format_id() == "pdf" && form.all_sheets);
     let sheet_name = drawing.zip(sheet).and_then(|(d, id)| d.sheets.iter().find(|s| s.id == id).map(|s| s.name.clone()));
     match sheet_name {
         Some(sheet) if one && drawing.is_some_and(|d| d.sheets.len() > 1) => {
@@ -236,8 +241,8 @@ fn batch_file_name(drawing: &str, sheet: &str, number: usize, extension: &str) -
     name
 }
 
-/// The selected sheets, one file each, with lines the line choices one file's export would take (lines and
-/// line_colours, from [params] and [dd_line_colours]).
+/// The selected sheets, one file each, with `lines` the line choices one file's export would take (`lines` and
+/// `line_colours`, from [`params`] and [`add_line_colours`]).
 fn export_selected(
     app: &mut SolveApp,
     selected: &HashSet<u64>,
@@ -277,17 +282,30 @@ fn export_selected(
     });
 }
 
-fn sheet_choices(app: &SolveApp, ui: &mut egui::Ui, form: &mut ExportForm) -> bool {
-    let options = [tr!("ui.drawing_export.this_sheet"), tr!("ui.drawing_export.selected_sheets")];
-    let mut scope = usize::from(form.selected.is_some());
-    let response = ui_kit::choice_row(ui, tr!("ui.drawing_export.sheets"), "drawing:export:sheets", &mut scope, &options);
-    crate::scenario::publish_handle("drawing:export:sheets", response.rect.center());
-    if scope == 0 {
+/// A row of two choices side by side; `on` is the second one. Each half's handle is
+/// `drawing:export:{key}:{half}`, with `halves` (words, half). Where the words don't fit, the kit
+/// draws a dropdown of the same two.
+fn switch(ui: &mut egui::Ui, label: &str, key: &str, on: &mut bool, halves: [(&str, &str); 2]) {
+    let mut chosen = usize::from(*on);
+    let targets = halves.map(|(_, half)| format!("drawing:export:{key}:{half}"));
+    let targets = targets.each_ref().map(String::as_str);
+    ui_kit::row(ui, label, |ui| {
+        ui_kit::segmented(ui, &mut chosen, &halves.map(|(words, _)| words), ui_kit::Segments { targets: &targets, ..Default::default() })
+    });
+    *on = chosen == 1;
+}
+
+/// This sheet or chosen ones, for a format with one file a sheet, and the list to choose them from.
+fn sheet_choices(app: &SolveApp, ui: &mut egui::Ui, form: &mut ExportForm) {
+    let mut several = form.selected.is_some();
+    let halves = [(tr!("ui.drawing_export.this_sheet"), "this"), (tr!("ui.drawing_export.selected_sheets"), "selected")];
+    switch(ui, tr!("ui.drawing_export.sheets"), "sheets", &mut several, halves);
+    if !several {
         form.selected = None;
-        return true;
+        return;
     }
     let Ok(drawing) = app.session.drawing("drawing.inspect") else {
-        return false;
+        return;
     };
     let selected = form.selected.get_or_insert_with(|| active_sheet(app).into_iter().collect());
     // Only the checkboxes scroll, so the footer stays within view on a long drawing.
@@ -324,110 +342,167 @@ fn sheet_choices(app: &SolveApp, ui: &mut egui::Ui, form: &mut ExportForm) -> bo
     );
     let note = "ui.drawing_export.selected_note";
     ui_kit::text(ui, tr!("ui.drawing_export.selected_note"), ui_kit::Text::Note(note));
-    drawing.sheets.iter().any(|sheet| selected.contains(&sheet.id))
 }
 
-/// The panel: its rows, then Cancel and Export. True when it closes.
-pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
-    let mut form = app.drawing_workspace.export.take().unwrap_or_else(|| opening_form(app));
-    let sheets = app.session.drawing("drawing.inspect").map(|d| d.sheets.len()).unwrap_or_default();
+/// Whether `form` offers a file for each of several sheets: an SVG or a PNG of a drawing with more
+/// than one, where a folder can be chosen.
+fn offers_selected(app: &SolveApp, form: &ExportForm) -> bool {
+    let sheets = app.session.drawing("drawing.inspect").map_or(0, |d| d.sheets.len());
     let has_folder = !cfg!(target_arch = "wasm32") && app.services.pick_folder.is_some();
-    let (cancel, go, batch) = super::inset(ui, |ui| {
-        let labels = FORMATS.map(|(label, _, _)| tr(label));
-        let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.format"), "drawing:export:format", &mut form.format, &labels);
-        crate::scenario::publish_handle("drawing:export:format", r.rect.center());
-        let format = FORMATS[form.format.min(FORMATS.len() - 1)].1;
-        let batch = has_folder && sheets > 1 && matches!(format, "svg" | "png");
-        let mut enabled = true;
-        if format == "pdf" {
-            let mut pages = usize::from(form.all_sheets);
-            let options = [tr!("ui.drawing_export.this_sheet"), tr!("ui.drawing_export.all_sheets")];
-            let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.sheets"), "drawing:export:sheets", &mut pages, &options);
-            crate::scenario::publish_handle("drawing:export:sheets", r.rect.center());
-            form.all_sheets = pages == 1;
-            let mut text = usize::from(form.text_outlines);
-            let options = [tr!("ui.drawing_export.text_real"), tr!("ui.drawing_export.text_outlines")];
-            let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.text"), "drawing:export:text", &mut text, &options);
-            crate::scenario::publish_handle("drawing:export:text", r.rect.center());
-            form.text_outlines = text == 1;
-            let note = if form.all_sheets && sheets > 1 { "ui.drawing_export.pdf_pages" } else { "ui.drawing_export.pdf_note" };
-            ui_kit::text(ui, tr(note), ui_kit::Text::Note(note));
-        } else {
-            if batch {
-                enabled = sheet_choices(app, ui, &mut form);
+    has_folder && sheets > 1 && matches!(form.format_id(), "svg" | "png")
+}
+
+/// Whether there is a sheet to export: with sheets to choose, at least one of them chosen.
+fn can_export(app: &SolveApp, form: &ExportForm) -> bool {
+    let Some(selected) = form.selected.as_ref().filter(|_| offers_selected(app, form)) else {
+        return true;
+    };
+    app.session.drawing("drawing.inspect").is_ok_and(|drawing| drawing.sheets.iter().any(|sheet| selected.contains(&sheet.id)))
+}
+
+/// The panel's Cancel, Print and Export, kept in view beside its rows. The button pressed (Print is
+/// [`Action::Apply`], Export [`Action::Ok`]), and the height they take under the rows.
+pub(super) fn buttons(app: &SolveApp, ui: &mut egui::Ui) -> (Option<Action>, f32) {
+    // As the rows were last left; before the first frame, as they will open.
+    let form = app.drawing_workspace.export.clone().unwrap_or_else(|| opening_form(app));
+    let export = if can_export(app, &form) { Button::Primary } else { Button::Enabled(false) };
+    // Print makes a PDF, whatever the file chosen here.
+    let print = Button::Enabled(form.format_id() == "pdf");
+    let row = [
+        (tr!("ui.drawing_export.export"), "go", export, Action::Ok),
+        (tr!("ui.drawing_print.menu"), "print", print, Action::Apply),
+        (tr!("ui.cancel"), "cancel", Button::Normal, Action::Cancel),
+    ];
+    let gap = Tokens::get().space_4;
+    let width: f32 = row.iter().map(|(words, ..)| ui_kit::ContentWidth::button(ui, words) + gap).sum::<f32>() - gap;
+    let one_row = width <= ui.available_width() - 2.0 * Tokens::get().space_12;
+    let draw = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::splat(gap);
+        let mut pressed = None;
+        for (words, handle, look, action) in row {
+            let button = ui_kit::button(ui, words, look);
+            crate::scenario::publish_target(&format!("drawing:export:{handle}"), button.rect);
+            if button.clicked() {
+                pressed = Some(action);
             }
-            if !batch || form.selected.is_none() {
-                let note = if format == "dxf" { "ui.drawing_export.dxf_note" } else { "ui.drawing_export.one_sheet" };
-                ui_kit::text(ui, tr(note), ui_kit::Text::Note(note));
+            if action == Action::Apply {
+                button.backing_on_disabled_hover_text(tr!("ui.drawing_export.print_pdf_only"));
             }
         }
-        if has_paper(format) {
-            let options = PAPERS.map(|(label, _)| tr(label));
-            let r = ui_kit::choice_row(ui, tr!("ui.drawing_panel.paper"), "drawing:export:paper", &mut form.paper, &options);
-            crate::scenario::publish_handle("drawing:export:paper", r.rect.center());
-        }
-        if form.colour(format).is_some() {
-            let options = COLOURS.map(|(label, _, _)| tr(label));
-            let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.colour"), "drawing:export:colour", &mut form.colour, &options);
-            crate::scenario::publish_handle("drawing:export:colour", r.rect.center());
-        }
-        if form.shows_line_colours(format) {
-            let mut lines = usize::from(form.line_kinds);
-            let options = [tr!("ui.drawing_export.lines_black"), tr!("ui.drawing_export.lines_kinds")];
-            let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.lines"), "drawing:export:lines", &mut lines, &options);
-            crate::scenario::publish_handle("drawing:export:lines", r.rect.center());
-            form.line_kinds = lines == 1;
-        }
-        if FORMATS[form.format.min(FORMATS.len() - 1)].1 != "dxf" {
-            let shown = usize::from(form.stamped());
-            let mut stamp = shown;
-            let options = [tr!("ui.drawing_export.stamp_off"), tr!("ui.drawing_export.stamp_on")];
-            let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.stamp"), "drawing:export:stamp", &mut stamp, &options);
-            crate::scenario::publish_handle("drawing:export:stamp", r.rect.center());
-            if stamp != shown {
-                form.stamp = Some(stamp == 1);
+        pressed
+    };
+    super::panels::pinned(ui, "drawing_export_buttons", if one_row { 1 } else { row.len() }, |ui| {
+        super::inset(ui, |ui| {
+            // One under the other where the words are too long for one row.
+            if one_row {
+                let layout = egui::Layout::right_to_left(egui::Align::Center);
+                ui.horizontal(|ui| ui.with_layout(layout, draw).inner).inner
+            } else {
+                ui.with_layout(egui::Layout::top_down(egui::Align::Max), draw).inner
             }
-            ui_kit::text(ui, tr!("ui.drawing_export.stamp_note"), ui_kit::Text::Note("ui.drawing_export.stamp_note"));
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let go = ui_kit::button(ui, tr!("ui.drawing_export.export"), ui_kit::Button::Enabled(enabled));
-                crate::scenario::publish_handle("drawing:export:go", go.rect.center());
-                let cancel = ui_kit::button(ui, tr!("ui.cancel"), Button::Normal);
-                crate::scenario::publish_handle("drawing:export:cancel", cancel.rect.center());
-                (cancel.clicked(), go.clicked(), batch)
-            })
-            .inner
         })
-        .inner
-    });
-    if go {
-        if let Some(selected) = form.selected.as_ref().filter(|_| batch) {
-            let (_, format, extension) = FORMATS[form.format.min(FORMATS.len() - 1)];
-            // The same line choices as one file: the rule is params and dd_line_colours, not a copy.
-            let mut one = params(&form, None);
-            add_line_colours(app, &mut one);
-            let lines = one
-                .as_object()
-                .into_iter()
-                .flatten()
-                .filter(|(key, _)| matches!(key.as_str(), "lines" | "line_colours" | "paper" | "colour"))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            export_selected(app, selected, format, extension, form.stamp, lines);
+    })
+}
+
+/// The `drawing.print` parameters for `form`, a PDF's, on the sheet `sheet`: its sheets, text, lines
+/// and stamp, as the export of the same choices takes them.
+fn print_options(app: &SolveApp, form: &ExportForm, sheet: Option<u64>) -> serde_json::Map<String, Value> {
+    let mut params = params(form, sheet);
+    add_line_colours(app, &mut params);
+    let mut options = params.as_object().cloned().unwrap_or_default();
+    options.remove("format");
+    options
+}
+
+/// The panel's rows. `pressed`: its button pressed this frame ([`buttons`]). True when it closes.
+pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui, pressed: Option<Action>) -> bool {
+    let mut form = app.drawing_workspace.export.take().unwrap_or_else(|| opening_form(app));
+    super::inset(ui, |ui| rows(app, ui, &mut form));
+    let closes = match pressed {
+        Some(Action::Ok) => {
             app.drawing_workspace.export_last = Some(form.clone());
-            // Keep the choice while the folder picker is open. Cancel returns to it.
-            app.drawing_workspace.export = Some(form);
-            return false;
-        } else {
-            app.drawing_workspace.export_last = Some(form.clone());
-            export(app, form);
+            !start_export(app, &form)
         }
-    } else if !cancel {
+        Some(Action::Apply) => {
+            app.drawing_workspace.export_last = Some(form.clone());
+            let options = print_options(app, &form, active_sheet(app));
+            super::print::start(app, options);
+            true
+        }
+        Some(Action::Cancel) => true,
+        Some(Action::None) | None => false,
+    };
+    if !closes {
         app.drawing_workspace.export = Some(form);
     }
-    cancel || go
+    closes
+}
+
+/// Starts the export `form` describes. Whether the panel stays open: it does while the folder for
+/// the selected sheets is chosen, so Cancel there returns to the choice.
+fn start_export(app: &mut SolveApp, form: &ExportForm) -> bool {
+    let Some(selected) = form.selected.as_ref().filter(|_| offers_selected(app, form)) else {
+        export(app, form.clone());
+        return false;
+    };
+    let (_, format, extension) = FORMATS[form.format.min(FORMATS.len() - 1)];
+    // The same line choices as one file: the rule is `params` and `add_line_colours`, not a copy.
+    let mut one = params(form, None);
+    add_line_colours(app, &mut one);
+    let lines = one
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| matches!(key.as_str(), "lines" | "line_colours" | "paper" | "colour"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    export_selected(app, selected, format, extension, form.stamp, lines);
+    true
+}
+
+fn rows(app: &SolveApp, ui: &mut egui::Ui, form: &mut ExportForm) {
+    let labels = FORMATS.map(|(label, _, _)| tr(label));
+    let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.format"), "drawing:export:format", &mut form.format, &labels);
+    crate::scenario::publish_handle("drawing:export:format", r.rect.center());
+    let format = form.format_id();
+    if format == "pdf" {
+        let halves = [(tr!("ui.drawing_export.this_sheet"), "this"), (tr!("ui.drawing_export.all_sheets"), "all")];
+        switch(ui, tr!("ui.drawing_export.sheets"), "sheets", &mut form.all_sheets, halves);
+        let halves = [(tr!("ui.drawing_export.text_real"), "real"), (tr!("ui.drawing_export.text_outlines"), "outlines")];
+        switch(ui, tr!("ui.drawing_export.text"), "text", &mut form.text_outlines, halves);
+    } else if offers_selected(app, form) {
+        sheet_choices(app, ui, form);
+    } else {
+        let note = if format == "dxf" { "ui.drawing_export.dxf_note" } else { "ui.drawing_export.one_sheet" };
+        ui_kit::text(ui, tr(note), ui_kit::Text::Note(note));
+    }
+    if has_paper(format) {
+        let options = PAPERS.map(|(label, _)| tr(label));
+        let r = ui_kit::choice_row(ui, tr!("ui.drawing_panel.paper"), "drawing:export:paper", &mut form.paper, &options);
+        crate::scenario::publish_handle("drawing:export:paper", r.rect.center());
+    }
+    if form.colour(format).is_some() {
+        let options = COLOURS.map(|(label, _, _)| tr(label));
+        let r = ui_kit::choice_row(ui, tr!("ui.drawing_export.colour"), "drawing:export:colour", &mut form.colour, &options);
+        crate::scenario::publish_handle("drawing:export:colour", r.rect.center());
+    }
+    if form.shows_line_colours(format) {
+        let label = tr!("ui.drawing_export.lines");
+        let halves = [(tr!("ui.drawing_export.lines_black"), "black"), (tr!("ui.drawing_export.lines_kinds"), "kinds")];
+        switch(ui, label, "lines", &mut form.line_kinds, halves);
+        super::drawing_settings::help(ui, label, "ui.drawing_export.lines_note");
+    }
+    if format != "dxf" {
+        let label = tr!("ui.drawing_export.stamp");
+        let mut stamped = form.stamped();
+        let halves = [(tr!("ui.drawing_export.stamp_off"), "off"), (tr!("ui.drawing_export.stamp_on"), "on")];
+        switch(ui, label, "stamp", &mut stamped, halves);
+        // Unchanged, each format keeps its own default.
+        if stamped != form.stamped() {
+            form.stamp = Some(stamped);
+        }
+        super::drawing_settings::help(ui, label, "ui.drawing_export.stamp_note");
+    }
 }
 
 #[cfg(test)]
@@ -447,6 +522,25 @@ pub(super) mod tests {
         let objects: std::collections::HashSet<String> = outside.map(|f| f["object"].to_string()).collect();
         assert_eq!(objects.len(), kinds.len(), "{checked}");
         objects.len()
+    }
+
+    /// Picks `option` in the row of two choices `row`: beside the other one, or in the dropdown the kit
+    /// draws where their words don't fit.
+    fn choose_half(h: &mut Harness, row: &str, option: &str) {
+        let half = format!("dialog:{row}:{option}");
+        if crate::scenario::handle_at(&half).is_none() {
+            h.step(&json!({"click": {"handle": format!("dialog:{row}")}})).unwrap();
+            h.frames(2);
+        }
+        h.step(&json!({"click": {"handle": half}})).unwrap();
+        h.frames(4);
+    }
+
+    /// Opens the Export window from the ribbon.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_export(h: &mut Harness) {
+        h.step(&json!({"click": {"handle": "button:drawing.export"}})).unwrap();
+        h.frames(4);
     }
 
     fn wait_for_export(h: &mut Harness) {
@@ -734,7 +828,7 @@ pub(super) mod tests {
             h.step(&json!({"widget": label})).unwrap();
             h.frames(4);
         };
-        let shown = |row: &str| crate::scenario::handle_at(&format!("drawing:export:{row}")).is_some();
+        let shown = |row: &str| ["", ":black"].iter().any(|half| crate::scenario::handle_at(&format!("drawing:export:{row}{half}")).is_some());
         let mut h = Harness::new();
         synthetic_drawing(&mut h, 2);
         h.app.session.execute("file.save_as", &json!({"path": h.dir.join("Synthetic.sc").to_string_lossy()})).unwrap();
@@ -759,7 +853,7 @@ pub(super) mod tests {
 
         h.step(&json!({"click": {"handle": "button:drawing.export"}})).unwrap();
         h.frames(4);
-        choose(&mut h, "sheets", "Selected sheets");
+        choose_half(&mut h, "Sheets", "Selected sheets");
         choose(&mut h, "paper", "Blueprint");
         assert!(!shown("colour") && !shown("lines"), "blue paper is in full color, with one ink");
         h.step(&json!({"click": {"handle": "drawing:export:go"}})).unwrap();
@@ -799,14 +893,173 @@ pub(super) mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn open_selected_svg(h: &mut Harness) {
-        for (handle, label) in
-            [("button:drawing.export", ""), ("drawing:export:format", "SVG (vector)"), ("drawing:export:sheets", "Selected sheets")]
-        {
-            h.step(&json!({"click": {"handle": handle}})).unwrap();
-            if !label.is_empty() {
-                h.step(&json!({"widget": label})).unwrap();
+        open_export(h);
+        h.step(&json!({"click": {"handle": "drawing:export:format"}})).unwrap();
+        h.step(&json!({"widget": "SVG (vector)"})).unwrap();
+        h.frames(4);
+        choose_half(h, "Sheets", "Selected sheets");
+    }
+
+    /// The parameters of each `drawing.print` run from here on, and the PDFs handed to the viewer.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn watch_prints(h: &mut Harness) -> std::sync::Arc<std::sync::Mutex<(Vec<Value>, Vec<Vec<u8>>)>> {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), Vec::new())));
+        let (asked, opened) = (seen.clone(), seen.clone());
+        h.app.session.set_command_check(Some(std::sync::Arc::new(move |id, params, _| {
+            if id == "drawing.print" {
+                asked.lock().unwrap().0.push(params.clone());
+            }
+            Ok(())
+        })));
+        h.app.services.open_path = Some(Box::new(move |path| {
+            opened.lock().unwrap().1.push(std::fs::read(path).unwrap());
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_dir(Path::new(path).parent().unwrap());
+            Ok(())
+        }));
+        seen
+    }
+
+    /// Print in the Export window prints what is chosen there: the sheet shown, also when it is left
+    /// out of printing, or every sheet that isn't; the text; the line colors, yours too; and the
+    /// stamp. The window closes and remembers the choices, as after an export (#38701).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn print_in_the_export_window_prints_its_choices() {
+        let mut h = Harness::new();
+        let ids = synthetic_drawing(&mut h, 3);
+        h.app.run("drawing.sheet.set", json!({"sheet": ids::encode(ids[0]), "excluded": {"print": true}})).unwrap();
+        h.call("ui.prefs", json!({"drawing_dimension_text_colour": [0x12, 0x34, 0x56]}));
+        let seen = watch_prints(&mut h);
+        let print = |h: &mut Harness| {
+            h.step(&json!({"click": {"handle": "drawing:export:print"}})).unwrap();
+            wait_for_export(h);
+            let mut params = seen.lock().unwrap().0.last().cloned().unwrap();
+            assert!(params.as_object_mut().unwrap().remove("path").is_some_and(|path| path.as_str().unwrap().ends_with(".pdf")));
+            assert!(h.app.drawing_workspace.options.is_none(), "the window closes");
+            let pdf = String::from_utf8_lossy(seen.lock().unwrap().1.last().unwrap()).into_owned();
+            assert!(pdf.contains("/PrintScaling /None"), "at actual size");
+            (params, pdf)
+        };
+
+        open_export(&mut h);
+        let (params, pdf) = print(&mut h);
+        assert_eq!(params, json!({"sheet": ids::encode(ids[0])}), "as it opens: the sheet shown, and the command's own defaults");
+        assert!(pdf.contains("/Count 1") && pdf.contains("PROVENANCE"), "one page, stamped");
+
+        open_export(&mut h);
+        for (row, option) in [("Sheets", "All sheets"), ("Text", "Outlines"), ("Line colors", "Colored"), ("Version stamp", "Off")] {
+            choose_half(&mut h, row, option);
+        }
+        let (params, pdf) = print(&mut h);
+        let chosen = json!({"text": "outlines", "lines": "kinds", "line_colours": {"text": [0x12, 0x34, 0x56]}, "stamp": false});
+        assert_eq!(params, chosen);
+        assert!(pdf.contains("/Count 2"), "the two sheets not left out of printing");
+        assert!(!pdf.contains("PROVENANCE") && !pdf.contains("/ToUnicode"), "no stamp, and no text but outlines");
+
+        open_export(&mut h);
+        let form = h.app.drawing_workspace.export.clone().unwrap();
+        assert!(form.all_sheets && form.text_outlines && form.line_kinds && !form.stamped(), "opens with the last choices: {form:?}");
+    }
+
+    /// Print makes a PDF, so it is off with another format chosen, and pressing it does nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn print_is_off_unless_the_format_is_pdf() {
+        let mut h = Harness::new();
+        synthetic_drawing(&mut h, 1);
+        let seen = watch_prints(&mut h);
+        open_export(&mut h);
+        for format in 1..FORMATS.len() {
+            h.app.drawing_workspace.export = Some(ExportForm { format, ..Default::default() });
+            h.frames(4);
+            h.step(&json!({"click": {"handle": "drawing:export:print"}})).unwrap();
+            wait_for_export(&mut h);
+            assert_eq!(h.app.drawing_workspace.options, Some(super::super::Tool::Export), "{}: the window stays", FORMATS[format].1);
+        }
+        assert!(seen.lock().unwrap().0.is_empty(), "nothing is printed");
+    }
+
+    /// Cancel, Print and Export stay in view and apart in a small window with a long list of sheets,
+    /// under the rows or over them as the person keeps dialog buttons, and one under the other where
+    /// a narrow panel can't hold the German words in a row.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_export_windows_buttons_stay_in_view() {
+        let mut h = Harness::new();
+        synthetic_drawing(&mut h, 40);
+        h.call("ui.resize", json!({"width": 960, "height": 600}));
+        open_selected_svg(&mut h);
+        let rect = |handle: &str| crate::scenario::rect_of(handle).unwrap_or_else(|| panic!("{handle}"));
+        let buttons = || ["drawing:export:cancel", "drawing:export:print", "drawing:export:go"].map(rect);
+        for (language, width, stacked) in [("en", 320.0, false), ("de", 240.0, true)] {
+            h.app.preferences.language = language.into();
+            h.app.preferences.drawing_panel_width = width;
+            for place in ["bottom", "top"] {
+                h.call("ui.prefs", json!({"dialog_buttons": place}));
+                h.frames(8);
+                let case = format!("{language}, {place}");
+                let (body, shown) = (rect("drawing:panel:body"), buttons());
+                for button in shown {
+                    assert!(h.ctx.content_rect().contains_rect(button), "{case}: {button:?}");
+                    assert!(body.x_range().contains(button.left()) && body.x_range().contains(button.right()), "{case}: {button:?} in {body:?}");
+                    let clear = if place == "top" { button.bottom() <= body.top() } else { button.top() >= body.bottom() };
+                    assert!(clear, "{case}: {button:?} is clear of the rows {body:?}");
+                }
+                assert!(!shown[0].intersects(shown[1]) && !shown[1].intersects(shown[2]), "{case}: {shown:?}");
+                assert_eq!(shown[0].top() > shown[2].bottom(), stacked, "{case}: {shown:?}");
+                if !stacked {
+                    assert!(shown[0].right() < shown[1].left() && shown[1].right() < shown[2].left(), "{case}: Export last: {shown:?}");
+                }
             }
         }
+    }
+
+    /// In a narrow German panel two choices too long to sit side by side are a dropdown. The row
+    /// keeps its value when it turns into one and back, and the keyboard alone changes it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_row_too_narrow_for_its_two_choices_keeps_its_value_and_its_keys() {
+        let mut h = Harness::new();
+        synthetic_drawing(&mut h, 2);
+        h.app.preferences.drawing_panel_width = 560.0;
+        open_selected_svg(&mut h);
+        let selected = |h: &Harness| h.app.drawing_workspace.export.as_ref().unwrap().selected.is_some();
+        assert!(selected(&h) && crate::scenario::handle_at("drawing:export:sheets:selected").is_some(), "side by side in a wide panel");
+
+        let _language = solidcraft_ui_text::scope("de");
+        h.app.preferences.language = "de".into();
+        h.app.preferences.drawing_panel_width = 240.0;
+        h.frames(8);
+        assert!(crate::scenario::handle_at("drawing:export:sheets:selected").is_none(), "a dropdown in a narrow one");
+        assert!(selected(&h), "the same choice");
+
+        let row = format!("dialog:{}", tr!("ui.drawing_export.sheets"));
+        // Tab until the widget drawn at `handle` has the keyboard.
+        let tab_to = |h: &mut Harness, handle: &str| {
+            for _ in 0..200 {
+                let at = crate::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle}"));
+                let focused = h.ctx.memory(|memory| memory.focused()).and_then(|id| h.ctx.read_response(id));
+                if focused.is_some_and(|response| response.rect.contains(at)) {
+                    return;
+                }
+                h.step(&json!({"key": "Tab"})).unwrap();
+                h.frames(1);
+            }
+            panic!("Tab never reaches {handle}");
+        };
+        tab_to(&mut h, &row);
+        h.step(&json!({"key": "Enter"})).unwrap();
+        h.frames(2);
+        tab_to(&mut h, &format!("{row}:{}", tr!("ui.drawing_export.this_sheet")));
+        h.step(&json!({"key": "Enter"})).unwrap();
+        h.frames(4);
+        assert!(!selected(&h), "chosen by keyboard");
+
+        h.app.preferences.drawing_panel_width = 560.0;
+        h.frames(8);
+        assert!(crate::scenario::handle_at("drawing:export:sheets:this").is_some(), "side by side again");
+        assert!(!selected(&h), "still the same choice");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

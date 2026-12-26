@@ -7873,8 +7873,6 @@
   "ui.drawing_export.format": "Format",
   "ui.drawing_export.one_sheet": "Les formats SVG et PNG exportent la feuille affichée.",
   "ui.drawing_export.pdf": "PDF (vectoriel)",
-  "ui.drawing_export.pdf_note": "Une page au format papier de la feuille, avec les lignes et le texte sous forme vectorielle.",
-  "ui.drawing_export.pdf_pages": "Une page par feuille, dans l’ordre, chacune à son propre format papier.",
   "ui.drawing_export.png": "PNG (image)",
   "ui.drawing_export.saved_outside_one": "{path} enregistré. 1 objet se trouve hors de la feuille.",
   "ui.drawing_export.saved_outside_other": "{path} enregistré. {count} objets se trouvent hors de la feuille.",

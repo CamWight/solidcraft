@@ -7873,8 +7873,6 @@
   "ui.drawing_export.format": "格式",
   "ui.drawing_export.one_sheet": "SVG 和 PNG 导出当前显示的图纸。",
   "ui.drawing_export.pdf": "PDF（矢量）",
-  "ui.drawing_export.pdf_note": "按图纸纸张尺寸输出一页，线条和文字为矢量。",
-  "ui.drawing_export.pdf_pages": "每张图纸一页，按顺序，各自使用自己的纸张尺寸。",
   "ui.drawing_export.png": "PNG（图片）",
   "ui.drawing_export.saved_outside_one": "已保存：{path}。有 1 个对象位于图纸之外。",
   "ui.drawing_export.saved_outside_other": "已保存：{path}。有 {count} 个对象位于图纸之外。",

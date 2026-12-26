@@ -155,7 +155,7 @@ pub struct ExportStepParams {
     /// non-empty `bodies`, and when no body is visible. Default: false, every body.
     #[serde(default)]
     pub visible_only: Option<bool>,
-    /// Add the design's provenance stamp to the header's FILE_DESCRIPTION, for
+    /// Add the design's version stamp to the header's FILE_DESCRIPTION, for
     /// `file.verify_export`. Default: false, the header as before.
     #[serde(default)]
     pub stamp: Option<bool>,
@@ -712,7 +712,7 @@ pub struct ExportParams {
     #[serde(default)]
     #[schemars(schema_with = "tendons_schema")]
     pub tendons: Option<Value>,
-    /// STEP (SolidCraft's own writer) only: add the design's provenance stamp to the header's
+    /// STEP (SolidCraft's own writer) only: add the design's version stamp to the header's
     /// FILE_DESCRIPTION, for `file.verify_export`. Default: false, the header as before; refused
     /// for the other formats.
     #[serde(default)]
@@ -1142,7 +1142,7 @@ pub struct ExportResult {
     /// as it lies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
-    /// STEP with `stamp: true`: the provenance stamp its header carries.
+    /// STEP with `stamp: true`: the version stamp its header carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<super::export_stamp::StampReport>,
     /// STEP with `pmi: true`: the semantic PMI written and what was not.

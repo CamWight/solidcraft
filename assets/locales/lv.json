@@ -7872,8 +7872,6 @@
   "ui.drawing_export.format": "Formāts",
   "ui.drawing_export.one_sheet": "SVG un PNG satur redzamo lapu.",
   "ui.drawing_export.pdf": "PDF (vektoru)",
-  "ui.drawing_export.pdf_note": "Viena lappuse lapas papīra izmērā, tās līnijas un teksts kā vektori.",
-  "ui.drawing_export.pdf_pages": "Katrai lapai viena lappuse, pēc kārtas, katra savā papīra izmērā.",
   "ui.drawing_export.png": "PNG (attēls)",
   "ui.drawing_export.saved_outside_one": "Saglabāts {path}. 1 objekts atrodas ārpus lapas.",
   "ui.drawing_export.saved_outside_other": "Saglabāts {path}. Objekti ārpus lapas: {count}.",

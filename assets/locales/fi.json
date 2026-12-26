@@ -6649,8 +6649,6 @@
   "ui.drawing_export.format": "Muoto",
   "ui.drawing_export.one_sheet": "SVG ja PNG sisältävät näytetyn arkin.",
   "ui.drawing_export.pdf": "PDF (vektori)",
-  "ui.drawing_export.pdf_note": "Yksi sivu arkin paperikoossa, viivat ja teksti vektoreina.",
-  "ui.drawing_export.pdf_pages": "Yksi sivu kullekin arkille järjestyksessä, kukin omassa paperikoossaan.",
   "ui.drawing_export.png": "PNG (kuva)",
   "ui.drawing_export.sheets": "Arkit",
   "ui.drawing_export.svg": "SVG (vektori)",

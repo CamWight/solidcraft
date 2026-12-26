@@ -7872,8 +7872,6 @@
   "ui.drawing_export.format": "Format",
   "ui.drawing_export.one_sheet": "SVG i PNG contenen el full mostrat.",
   "ui.drawing_export.pdf": "PDF (vectorial)",
-  "ui.drawing_export.pdf_note": "Una pàgina amb la mida de paper del full, amb les seves línies i text com a vectors.",
-  "ui.drawing_export.pdf_pages": "Una pàgina per a cada full, en ordre, cadascuna amb la seva pròpia mida de paper.",
   "ui.drawing_export.png": "PNG (imatge)",
   "ui.drawing_export.saved_outside_one": "Desat {path}. 1 objecte queda fora del full.",
   "ui.drawing_export.saved_outside_other": "Desat {path}. {count} objectes queden fora del full.",

@@ -7873,8 +7873,6 @@
   "ui.drawing_export.format": "形式",
   "ui.drawing_export.one_sheet": "SVGとPNGは表示中のシートを出力します。",
   "ui.drawing_export.pdf": "PDF（ベクター）",
-  "ui.drawing_export.pdf_note": "シートの用紙サイズで1ページ。線と文字はベクターです。",
-  "ui.drawing_export.pdf_pages": "シートごとに1ページ、順番どおり、それぞれの用紙サイズで出力します。",
   "ui.drawing_export.png": "PNG（画像）",
   "ui.drawing_export.saved_outside_one": "保存しました: {path}。1 個のオブジェクトがシートの外にあります。",
   "ui.drawing_export.saved_outside_other": "保存しました: {path}。{count} 個のオブジェクトがシートの外にあります。",

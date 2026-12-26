@@ -7873,8 +7873,6 @@
   "ui.drawing_export.format": "תבנית",
   "ui.drawing_export.one_sheet": "SVG ו-PNG שומרים את הגיליון המוצג.",
   "ui.drawing_export.pdf": "PDF (וקטורי)",
-  "ui.drawing_export.pdf_note": "עמוד אחד בגודל הנייר של הגיליון, הקווים והטקסט וקטוריים.",
-  "ui.drawing_export.pdf_pages": "עמוד לכל גיליון, לפי הסדר, כל אחד בגודל הנייר שלו.",
   "ui.drawing_export.png": "PNG (תמונה)",
   "ui.drawing_export.saved_outside_one": "נשמר: {path}. אובייקט אחד נמצא מחוץ לגיליון.",
   "ui.drawing_export.saved_outside_other": "נשמר: {path}. {count} אובייקטים נמצאים מחוץ לגיליון.",

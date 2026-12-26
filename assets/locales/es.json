@@ -7870,8 +7870,6 @@
   "ui.drawing_export.format": "Formato",
   "ui.drawing_export.one_sheet": "SVG y PNG contienen la hoja mostrada.",
   "ui.drawing_export.pdf": "PDF (vectorial)",
-  "ui.drawing_export.pdf_note": "Una página con el tamaño de papel de la hoja, con sus líneas y texto como vectores.",
-  "ui.drawing_export.pdf_pages": "Una página por cada hoja, en orden, cada una con su propio tamaño de papel.",
   "ui.drawing_export.png": "PNG (imagen)",
   "ui.drawing_export.saved_outside_one": "Guardado {path}. 1 objeto queda fuera de la hoja.",
   "ui.drawing_export.saved_outside_other": "Guardado {path}. {count} objetos quedan fuera de la hoja.",

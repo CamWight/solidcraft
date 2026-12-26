@@ -6390,8 +6390,6 @@
   "ui.drawing_export.format": "Формат",
   "ui.drawing_export.one_sheet": "SVG і PNG містять показаний аркуш.",
   "ui.drawing_export.pdf": "PDF (векторний)",
-  "ui.drawing_export.pdf_note": "Одна сторінка розміром з аркуш паперу, його лінії та текст як вектори.",
-  "ui.drawing_export.pdf_pages": "По одній сторінці на кожен аркуш, по порядку, кожна у власному розмірі паперу.",
   "ui.drawing_export.png": "PNG (зображення)",
   "ui.drawing_export.sheets": "Аркуші",
   "ui.drawing_export.svg": "SVG (векторний)",

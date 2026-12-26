@@ -7873,8 +7873,6 @@
   "ui.drawing_export.format": "الصيغة",
   "ui.drawing_export.one_sheet": "يحفظ SVG وPNG الورقة المعروضة.",
   "ui.drawing_export.pdf": "PDF (متجه)",
-  "ui.drawing_export.pdf_note": "صفحة واحدة بمقاس ورق الورقة، خطوطها ونصوصها متجهة.",
-  "ui.drawing_export.pdf_pages": "صفحة لكل ورقة بالترتيب، كل منها بمقاس ورقها.",
   "ui.drawing_export.png": "PNG (صورة)",
   "ui.drawing_export.saved_outside_one": "تم الحفظ في {path}. يقع عنصر واحد خارج الورقة.",
   "ui.drawing_export.saved_outside_other": "تم الحفظ في {path}. يقع {count} من العناصر خارج الورقة.",

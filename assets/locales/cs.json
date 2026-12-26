@@ -7195,8 +7195,6 @@
   "ui.drawing_export.format": "Formát",
   "ui.drawing_export.one_sheet": "SVG a PNG obsahují zobrazený list.",
   "ui.drawing_export.pdf": "PDF (vektorové)",
-  "ui.drawing_export.pdf_note": "Jedna stránka ve velikosti papíru listu, čáry a text jako vektory.",
-  "ui.drawing_export.pdf_pages": "Jedna stránka pro každý list, popořadě, každá ve vlastní velikosti papíru.",
   "ui.drawing_export.png": "PNG (obrázek)",
   "ui.drawing_export.saved_outside_one": "Uloženo {path}. 1 objekt leží mimo list.",
   "ui.drawing_export.saved_outside_other": "Uloženo {path}. Objektů mimo list: {count}.",

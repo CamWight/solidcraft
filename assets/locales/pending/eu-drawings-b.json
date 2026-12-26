@@ -160,8 +160,8 @@
     "ui.drawing_panel.exploded": "Bista lehertua",
     "ui.drawing_panel.exploded_missing": "Bista lehertua falta da",
     "ui.drawing_panel.same_as_parent": "Gurasoaren berdina",
-    "ui.drawing_export.stamp": "Jatorri-zigilua",
-    "ui.drawing_export.stamp_note": "Diseinua, planoaren berrikuspena, haren IDa eta sinadura izendatzen dituen lerro txiki bat, gero diseinuaren aurka egiazta daitekeena.",
+    "ui.drawing_export.stamp": "Bertsio-zigilua",
+    "ui.drawing_export.stamp_note": "Orrian lerro txiki bat inprimatzen du, diseinuaren zein bertsiotatik datorren esaten duena.",
     "ui.drawing_export.stamp_off": "Desaktibatuta",
     "ui.drawing_export.stamp_on": "Aktibatuta"
   }

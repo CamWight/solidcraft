@@ -9,14 +9,14 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct VerifyExportParams {
-    /// The exported file: a .pdf, .svg or .step written with a provenance stamp.
+    /// The exported file: a .pdf, .svg or .step written with a version stamp.
     pub path: String,
     /// The design file to check it against. Default: the design's current file.
     #[serde(default)]
     pub design: Option<String>,
 }
 
-/// What a provenance stamp says, as an export carries it. Digests are SHA-256 in lowercase hex.
+/// What a version stamp says, as an export carries it. Digests are SHA-256 in lowercase hex.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct StampReport {
     /// The design's name.

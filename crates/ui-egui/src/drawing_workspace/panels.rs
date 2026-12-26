@@ -595,16 +595,35 @@ fn marks_rows(ui: &mut egui::Ui, marks: &mut MarksEdit) -> bool {
     kinds.is_some()
 }
 
+/// The buttons the open tool keeps in view beside its rows: Edit View's and Export's. The button
+/// pressed, and the height they take under the rows.
+pub(super) fn pinned_buttons(app: &SolveApp, ui: &mut egui::Ui) -> (Option<Action>, f32) {
+    match app.drawing_workspace.options {
+        Some(Tool::Export) if app.drawing_workspace.placement.is_none() => super::export::buttons(app, ui),
+        _ => view_buttons(app, ui),
+    }
+}
+
+/// `row` fixed under the panel's rows, `lines` buttons tall, or drawn above them where the person
+/// keeps dialog buttons. What it returns, and the height it takes under the rows.
+pub(super) fn pinned<R>(ui: &mut egui::Ui, key: &'static str, lines: usize, row: impl FnOnce(&mut egui::Ui) -> R) -> (R, f32) {
+    if ui_kit::DialogButtons::current(ui.ctx()) == ui_kit::DialogButtons::Top {
+        return (row(ui), 0.0);
+    }
+    let footer = ui_kit::Panel::pinned_footer(ui, key, lines, row);
+    (footer.inner, footer.response.rect.height())
+}
+
 /// Edit View's Cancel, Apply and OK, fixed under its rows (or above them, where the person keeps dialog buttons), so
 /// they show however few of the rows fit. The button pressed, and the height they take under the rows. Nothing for
 /// any other tool.
-pub(super) fn view_buttons(app: &SolveApp, ui: &mut egui::Ui) -> (Option<Action>, f32) {
+fn view_buttons(app: &SolveApp, ui: &mut egui::Ui) -> (Option<Action>, f32) {
     if app.drawing_workspace.placement.is_some() || !matches!(app.drawing_workspace.options, Some(Tool::Edit(_))) {
         return (None, 0.0);
     }
     // As the rows read when last drawn; `view_editor` asks them again before it saves.
     let refused = app.drawing_workspace.view_edit.as_ref().map_or(Some(""), |edit| edit.refused.as_deref());
-    let row = |ui: &mut egui::Ui| {
+    pinned(ui, "drawing_view_buttons", 1, |ui| {
         super::inset(ui, |ui| {
             ui.horizontal(|ui| {
                 let mut pressed = ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked().then_some(Action::Cancel);
@@ -621,12 +640,7 @@ pub(super) fn view_buttons(app: &SolveApp, ui: &mut egui::Ui) -> (Option<Action>
             })
             .inner
         })
-    };
-    if ui_kit::DialogButtons::current(ui.ctx()) == ui_kit::DialogButtons::Top {
-        return (row(ui), 0.0);
-    }
-    let footer = ui_kit::Panel::pinned_footer(ui, "drawing_view_buttons", 1, row);
-    (footer.inner, footer.response.rect.height())
+    })
 }
 
 /// Edit View's rows. `pressed`: its button pressed this frame ([`view_buttons`]). Whether it is done.

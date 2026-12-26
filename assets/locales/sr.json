@@ -6378,8 +6378,6 @@
   "ui.drawing_export.format": "Формат",
   "ui.drawing_export.one_sheet": "SVG и PNG садрже приказани лист.",
   "ui.drawing_export.pdf": "PDF (векторски)",
-  "ui.drawing_export.pdf_note": "Једна страница у величини папира листа, линије и текст као вектори.",
-  "ui.drawing_export.pdf_pages": "По једна страница за сваки лист, редом, свака у сопственој величини папира.",
   "ui.drawing_export.png": "PNG (слика)",
   "ui.drawing_export.sheets": "Листови",
   "ui.drawing_export.svg": "SVG (векторски)",

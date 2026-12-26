@@ -7839,8 +7839,6 @@
   "ui.drawing_export.format": "형식",
   "ui.drawing_export.one_sheet": "SVG와 PNG는 표시된 시트를 담습니다.",
   "ui.drawing_export.pdf": "PDF(벡터)",
-  "ui.drawing_export.pdf_note": "시트 용지 크기의 한 페이지, 선과 글자는 벡터입니다.",
-  "ui.drawing_export.pdf_pages": "시트마다 한 페이지씩 순서대로, 각자의 용지 크기로 씁니다.",
   "ui.drawing_export.png": "PNG(그림)",
   "ui.drawing_export.saved_outside_one": "저장됨: {path}. 객체 1개가 시트 밖에 있습니다.",
   "ui.drawing_export.saved_outside_other": "저장됨: {path}. 객체 {count}개가 시트 밖에 있습니다.",

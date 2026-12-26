@@ -7873,8 +7873,6 @@
   "ui.drawing_export.format": "Format",
   "ui.drawing_export.one_sheet": "SVG and PNG hold the sheet shown.",
   "ui.drawing_export.pdf": "PDF (vector)",
-  "ui.drawing_export.pdf_note": "One page at the sheet's paper size, its lines and text as vectors.",
-  "ui.drawing_export.pdf_pages": "One page for each sheet, in order, each at its own paper size.",
   "ui.drawing_export.png": "PNG (picture)",
   "ui.drawing_export.saved_outside_one": "Saved {path}. 1 object lies outside the sheet.",
   "ui.drawing_export.saved_outside_other": "Saved {path}. {count} objects lie outside the sheet.",

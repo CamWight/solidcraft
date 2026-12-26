@@ -42,8 +42,6 @@
     "ui.drawing_export.format": "Formatua",
     "ui.drawing_export.one_sheet": "SVG eta PNG fitxategiek erakusten den orria dute.",
     "ui.drawing_export.pdf": "PDF (bektoriala)",
-    "ui.drawing_export.pdf_note": "Orrialde bat orriaren paper-tamainan, lerroak eta testua bektore gisa.",
-    "ui.drawing_export.pdf_pages": "Orrialde bat orri bakoitzeko, ordenan, bakoitza bere paper-tamainan.",
     "ui.drawing_export.png": "PNG (irudia)",
     "ui.drawing_export.saved_outside_one": "{path} gordeta. Objektu 1 orritik kanpo dago.",
     "ui.drawing_export.saved_outside_other": "{path} gordeta. {count} objektu orritik kanpo daude.",

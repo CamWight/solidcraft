@@ -7922,8 +7922,6 @@
   "ui.drawing_export.format": "Formato",
   "ui.drawing_export.one_sheet": "SVG e PNG guardam a folha exibida.",
   "ui.drawing_export.pdf": "PDF (vetor)",
-  "ui.drawing_export.pdf_note": "Uma página no tamanho do papel da folha, suas linhas e textos como vetores.",
-  "ui.drawing_export.pdf_pages": "Uma página para cada folha, em ordem, cada uma no seu tamanho de papel.",
   "ui.drawing_export.png": "PNG (imagem)",
   "ui.drawing_export.sheets": "Folhas",
   "ui.drawing_export.svg": "SVG (vetor)",

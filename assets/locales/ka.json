@@ -6921,8 +6921,6 @@
   "ui.drawing_export.format": "ფორმატი",
   "ui.drawing_export.one_sheet": "SVG და PNG ნაჩვენებ ფურცელს შეიცავს.",
   "ui.drawing_export.pdf": "PDF (ვექტორული)",
-  "ui.drawing_export.pdf_note": "ერთი გვერდი ფურცლის ქაღალდის ზომით, მისი ხაზები და ტექსტი ვექტორებად.",
-  "ui.drawing_export.pdf_pages": "თითო გვერდი თითოეული ფურცლისთვის, რიგის მიხედვით, თითოეული საკუთარი ქაღალდის ზომით.",
   "ui.drawing_export.png": "PNG (სურათი)",
   "ui.drawing_export.sheets": "ფურცლები",
   "ui.drawing_export.svg": "SVG (ვექტორული)",
