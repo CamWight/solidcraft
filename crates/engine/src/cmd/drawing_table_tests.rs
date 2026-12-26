@@ -144,6 +144,31 @@ fn a_table_draws_where_its_record_says() {
     assert_eq!(exported["svg"], s.execute("drawing.export", &json!({"sheet": sheet, "format": "svg"})).unwrap()["svg"], "the same bytes");
 }
 
+/// Every kind of table a sheet saves is a table on the sheet (`ObjectKind::is_table`), so each
+/// snaps to the drawing border, the title block and the other tables when placed or dragged. The
+/// match names every kind with no catch-all: a table kind added later can't build until it is added
+/// here, and to `kinds`.
+#[test]
+fn every_kind_of_table_is_a_table_on_the_sheet() {
+    use solidcraft_doc::drawing::table::Kind;
+
+    let mut s = assembly();
+    let sheet = sheet_of(&s);
+    let kinds = ["parts_list", "revision"];
+    for kind in kinds {
+        run(&mut s, ADD, json!({"sheet": sheet, "kind": kind}));
+    }
+    let d = s.drawing("test").unwrap().clone();
+    assert_eq!(d.tables.len(), kinds.len());
+    for record in d.tables.iter() {
+        match record.kind {
+            Kind::PartsList(_) | Kind::Revision => {}
+        }
+        let kind = crate::drawing_table_paper::kind_of(record);
+        assert!(kind.is_table(), "{kind:?}");
+    }
+}
+
 /// A design of one part, with no component placed, lists that part (#19883): a row for it, item 1,
 /// one of it, its heading and that row drawn.
 #[test]
@@ -1441,12 +1466,12 @@ fn the_open_assembly_sheet_follows_a_deleted_holder() {
             assert_eq!(info["status"], if removed { "lost" } else { "ok" });
             assert_eq!(info["row_status"], if removed { "not_found" } else { "ok" });
             assert_eq!((&word["status"], &word["row_status"], &word["drawn"]), (&info["status"], &info["row_status"], &json!(true)));
-            assert_eq!(group["kind"], "balloon");
+            assert_eq!(group["kind"], if removed { "lost" } else { "balloon" });
             let items = group["items"].as_array().unwrap();
             let text = items.iter().filter(|item| item["kind"] == "text").collect::<Vec<_>>();
             let fills = items.iter().filter(|item| item["kind"] == "fill").count();
             if removed {
-                assert!(text.is_empty() && fills == 0, "{group}");
+                assert!(text.len() == 1 && text[0]["text"] == "LOST" && fills == 0, "{group}");
                 assert!(items.iter().any(|item| item["kind"] == "stroke" && item["closed"] == true), "{group}");
             } else {
                 assert_eq!((&info["item"], &word["item"]), (&json!("2"), &json!("2")));
@@ -1530,12 +1555,12 @@ fn the_open_assembly_sheet_tracks_dimensions_in_both_update_modes() {
                 assert_eq!(info["status"], if removed { "lost" } else { "ok" });
                 assert_eq!(info["row_status"], if removed { "not_found" } else { "ok" });
                 assert_eq!((&word["status"], &word["row_status"], &word["drawn"]), (&info["status"], &info["row_status"], &json!(true)));
-                assert_eq!(group["kind"], "balloon");
+                assert_eq!(group["kind"], if removed { "lost" } else { "balloon" });
                 let items = group["items"].as_array().unwrap();
                 let text = items.iter().filter(|item| item["kind"] == "text").collect::<Vec<_>>();
                 let fills = items.iter().filter(|item| item["kind"] == "fill").count();
                 if removed {
-                    assert!(text.is_empty() && fills == 0, "{group}");
+                    assert!(text.len() == 1 && text[0]["text"] == "LOST" && fills == 0, "{group}");
                     assert!(items.iter().any(|item| item["kind"] == "stroke" && item["closed"] == true), "{group}");
                 } else {
                     assert_eq!((&info["item"], &word["item"]), (&json!("2"), &json!("2")));

@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use solidcraft_geom::cell::{Content, HAlign, Part, Source};
 
-use super::drawing_dimension::{ArrowResult, CandidateResult, CornerParam, EdgeParam};
+use super::drawing_dimension::{ArrowResult, CandidateResult, CentrePickParam, CornerParam, EdgeParam};
 use super::drawing_sheet::sheet_ref;
 use super::drawing_view::ViewIdParam;
 
@@ -101,9 +101,16 @@ pub enum AnchorParam {
         view: ViewIdParam,
         corner: CornerParam,
     },
+    /// A centre annotation of the view, by its id: {mark}, {line}, {line_end: {line, end: a or b}}
+    /// or {circle}. Its leader ends on the mark's or the circle's centre, the line's own end, or the
+    /// line's middle.
+    Centre {
+        view: ViewIdParam,
+        centre: CentrePickParam,
+    },
 }
 
-/// Another leader of a note on a view, picked as its anchor's edge or corner is.
+/// Another leader of a note on a view, picked as its anchor's edge, corner or centre annotation is.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum BranchParam {
@@ -111,6 +118,19 @@ pub enum BranchParam {
     Edge(EdgeParam),
     /// Its leader ends on the corner or the centre.
     Corner(CornerParam),
+    /// Its leader ends on a centre annotation of the note's view, as an anchor's does.
+    Centre(CentrePickParam),
+}
+
+impl BranchParam {
+    /// It as the anchor of a note, or of a symbol placed as one is, on `view`.
+    pub fn on(self, view: ViewIdParam) -> AnchorParam {
+        match self {
+            BranchParam::Edge(edge) => AnchorParam::Edge { view, edge },
+            BranchParam::Corner(corner) => AnchorParam::Corner { view, corner },
+            BranchParam::Centre(centre) => AnchorParam::Centre { view, centre },
+        }
+    }
 }
 
 /// What `drawing.note.add` takes.
@@ -163,7 +183,7 @@ pub struct EditParams {
 }
 
 /// What `drawing.note.edit` changes, each only when given. What a note belongs to isn't one of them:
-/// to point at something else, add a new one.
+/// `drawing.note.attach` points a leader at something else.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
@@ -200,6 +220,20 @@ pub struct BranchesSet {
     pub remove: Vec<usize>,
     /// Branches added after those that stay.
     pub add: Vec<BranchParam>,
+}
+
+/// What `drawing.note.attach` takes: the note, which of its leaders, and what that one points at now.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct AttachParams {
+    pub note: NoteIdParam,
+    /// Which leader: 0 its anchor's, then its branches' in order, from 1.
+    pub leader: usize,
+    pub to: BranchParam,
+    /// Where leader 0 ends on an edge, as `drawing.note.add` takes it. The others end on their edges' middles.
+    #[serde(default)]
+    pub at_edge: super::drawing_balloon::AtEdge,
 }
 
 /// What `drawing.note.delete` takes.

@@ -167,7 +167,8 @@ fn save_file(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some((other, _)) = s.drawing_files.iter().find(|(other, path)| **other != id && same_file(Path::new(path), Path::new(&whole_file))) {
         return Err(bad(cmd, format!("{file} is the file of another drawing of this design ({})", ids::encode(*other))));
     }
-    let bytes = file_bytes(s, id, &design, &whole_file).map_err(|e| bad(cmd, e))?;
+    let saved = crate::as_saved(&s.doc, &s.visibility, &s.dimension_values);
+    let bytes = file_bytes(&saved, id, &design, &whole_file).map_err(|e| bad(cmd, e))?;
     solidcraft_io::vfs::check(file).map_err(|e| EngineError::Other(e.to_string()))?;
     solidcraft_io::write_atomic(Path::new(&whole_file), &bytes, false).map_err(|e| EngineError::Other(format!("{file}: {e}")))?;
     let was_kept = s.drawing_files.insert(id, whole_file.clone()).is_some();
@@ -176,11 +177,10 @@ fn save_file(s: &mut Session, p: &Value) -> Result<Value> {
     to_reply(cmd, SaveFileResult { path: whole_file, bytes: bytes.len(), drawing: ids::encode(id), design, moved_out, param_warnings: Vec::new() })
 }
 
-/// The bytes of the drawing file at `file` for the design's drawing `id`, with the design saved at
-/// `design`: the drawing as the design's file would keep it, its own source that file, every source
+/// The bytes of the drawing file at `file` for drawing `id` of the design, `saved` as its file keeps it
+/// ([`crate::as_saved`]) at `design`: the drawing as that has it, its own source that file, every source
 /// kept relative to the drawing file's folder.
-pub(crate) fn file_bytes(s: &Session, id: u64, design: &str, file: &str) -> std::result::Result<Vec<u8>, String> {
-    let saved = crate::as_saved(&s.doc, &s.visibility, &s.dimension_values);
+pub(crate) fn file_bytes(saved: &solidcraft_doc::Document, id: u64, design: &str, file: &str) -> std::result::Result<Vec<u8>, String> {
     let drawing = saved.drawing(id).ok_or_else(|| format!("the design has no drawing {}", ids::encode(id)))?;
     let mut drawing = (**drawing).clone();
     for source in &mut drawing.sources {
@@ -198,12 +198,17 @@ pub(crate) fn file_bytes(s: &Session, id: u64, design: &str, file: &str) -> std:
 /// that file, for the design saved at `design`: before the design's own file, which leaves them
 /// out ([`Session::design_saved`]). A drawing deleted since is not written.
 pub(crate) fn write_all(s: &Session, design: &str) -> Result<()> {
+    if s.drawing_files.is_empty() {
+        return Ok(());
+    }
+    // One copy for all of them: what makes it goes through every drawing.
+    let saved = crate::as_saved(&s.doc, &s.visibility, &s.dimension_values);
     for (&id, file) in &s.drawing_files {
         if s.doc.drawing(id).is_none() {
             continue;
         }
         solidcraft_io::vfs::check(file).map_err(|e| EngineError::Other(e.to_string()))?;
-        let bytes = file_bytes(s, id, design, file).map_err(|e| EngineError::Other(format!("{file}: {e}")))?;
+        let bytes = file_bytes(&saved, id, design, file).map_err(|e| EngineError::Other(format!("{file}: {e}")))?;
         solidcraft_io::write_atomic(Path::new(file), &bytes, false).map_err(|e| EngineError::Other(format!("{file}: {e}")))?;
         // This drawing is complete. A portal replacement cannot be interrupted, but
         // the next drawing and the design's own file can still be stopped.

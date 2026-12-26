@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "KAYBOLDU",
   "policy.set_by_organization": "Kuruluşunuz tarafından ayarlandı",
   "prefs.anti_aliasing_amd_dx12": "Başlangıç testi çoklu örneklemeyle hiçbir şey çizmediği ve 1× ile geçtiği için kenar yumuşatma 1× kullanıyor. Yukarıdan başka bir ayar seçebilirsiniz; test geçerse uygulamak için yeniden başlatın.",
   "prefs.appearance.colour": "Renk",

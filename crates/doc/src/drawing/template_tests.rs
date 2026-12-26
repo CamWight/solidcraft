@@ -243,6 +243,18 @@ fn a_drawing_saved_as_a_template_keeps_only_its_format() {
     assert!(refusal.starts_with("a template draws no design"), "{refusal}");
 }
 
+/// A drawing's dimension offset is part of its format: a template saved from it keeps it, and so does a
+/// drawing made from that.
+#[test]
+fn a_template_keeps_the_dimension_offset() {
+    let mut d = plate();
+    let wide = crate::drawing::dimension::DimensionSpacing { offset_mm: 14.0, line_mm: Some(12.0) };
+    d.set_dimension_spacing(wide);
+    let template = read(&from_drawing(&d).unwrap().to_json().unwrap()).unwrap();
+    let made = instantiate(&template, "Bracket drawing", &BTreeSet::new(), &mut IdSource::seeded(1)).unwrap();
+    assert_eq!((template.dimension_spacing(), made.dimension_spacing()), (wide, wide));
+}
+
 /// A damaged template file, cut short or with a byte changed anywhere, is read or refused, never
 /// a panic.
 #[test]
@@ -331,7 +343,7 @@ fn a_template_drops_centre_annotations_with_their_views() {
     let mut ids = IdSource::seeded(9419);
     let edge = ModelEdge { body: "Part".into(), origin_feature: 1, name: "rim".into(), path: Vec::new() };
     let mark = d.allocate_id(&mut ids).unwrap();
-    d.add_centre_marks([Arc::new(CentreMark { id: mark, view, edge, overshoot_mm: 2.0, end_overshoot_mm: None })]);
+    d.add_centre_marks([Arc::new(CentreMark { id: mark, view, edge, overshoot_mm: 2.0, end_overshoot_mm: None, along: None })]);
     let point = |name: &str| {
         ModelPoint::Body(BodyPoint {
             body: "Part".into(),
@@ -344,7 +356,13 @@ fn a_template_drops_centre_annotations_with_their_views() {
         })
     };
     let line = d.allocate_id(&mut ids).unwrap();
-    d.add_centre_lines([Arc::new(CentreLine { id: line, view, a: point("a"), b: point("b"), overshoot_mm: 2.0, end_overshoot_mm: None })]);
+    d.add_centre_lines([Arc::new(CentreLine {
+        id: line,
+        view,
+        runs: crate::drawing::centre_line::LineEnds::Points { a: point("a"), b: point("b") },
+        overshoot_mm: 2.0,
+        end_overshoot_mm: None,
+    })]);
     d.validate().unwrap();
     let refusal = check(&d).unwrap_err().to_string();
     assert!(refusal.contains("centre marks") && refusal.contains("centre lines"), "{refusal}");
@@ -405,6 +423,9 @@ fn a_template_drops_gdt_and_symbols_with_their_views() {
         })]);
         placed.push(id);
     }
+    let seen = crate::drawing::dimension::LastSeen { points: vec![[0.0; 3]], values: Vec::new() };
+    let of = d.ends_named(datum).remove(0);
+    Arc::make_mut(&mut d.last_places).set(datum, [crate::drawing::last_place::LastPlace::new(of, &seen)]);
     d.validate().unwrap();
     let refusal = check(&d).unwrap_err().to_string();
     assert!(refusal.contains("feature control frames") && refusal.contains("datum features"), "{refusal}");
@@ -413,6 +434,7 @@ fn a_template_drops_gdt_and_symbols_with_their_views() {
     let created = instantiate(&reopened, "New plate", &BTreeSet::new(), &mut IdSource::seeded(26614)).unwrap();
     for drawing in [&template, &reopened, &created] {
         assert!(drawing.views.is_empty() && drawing.feature_frames.is_empty() && drawing.datum_features.is_empty());
+        assert!(drawing.last_places.is_empty(), "nothing of what the views' annotations pointed at");
         assert_eq!(drawing.placed_symbols.len(), 1, "only the symbol on the sheet stays");
         check(drawing).unwrap();
     }

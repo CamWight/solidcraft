@@ -168,6 +168,10 @@ the shortening axis, such as a long bar's side, which the break only slides
 along itself. The angle between a bar's mitred end and its long side is
 therefore kept when the bar is broken in its straight middle. A cut across a
 slanted edge would draw it turned, so it is refused, naming the angle
-dimension. Each cut must meet exactly two distinct profile boundaries, straight
+dimension. A chain, a baseline set and an ordinate set can share a view with a
+break too, and their numbers stay the model's own lengths. A number that needs a
+point inside a removed band isn't drawn, the others are, and the set's options,
+the sheet and Check Drawing say so. A break that would leave nothing of one to
+draw is refused. Each cut must meet exactly two distinct profile boundaries, straight
 or curved. A cut through separated pieces, or through a hole as well as the
 outline, is refused. Shaded styles and mixed-angle cuts need further work.

@@ -133,3 +133,38 @@ fn hostile_places_and_arrows_never_panic() {
         }
     }
 }
+
+/// A lost balloon is its circle and its number, not struck out, with its leader dashed to where its arrow
+/// ended, a cross there and the word under the circle. Where it ended not known, the cross stands beside it.
+#[test]
+fn a_lost_balloon_is_dashed_to_where_its_arrow_ended() {
+    let balloon = balloon([40.0, 30.0]);
+    let lettering = PaperFonts::new("", "en", true);
+    for tip in [Some(Vec2::new(10.0, 30.0)), None] {
+        let mut on = drawn(&balloon, Some("4"), None);
+        lose(&mut on, &balloon, tip, EndStyle::default(), LineGroup::DEFAULT, &lettering);
+        valid(&on);
+        assert_eq!(on.group.kind, ObjectKind::Lost);
+        let texts: Vec<_> = on.group.items.iter().filter_map(|item| if let Item::Text(run) = item { Some(run) } else { None }).collect();
+        assert_eq!(texts.iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), ["4", "LOST"]);
+        assert!(texts[1].origin.y < 30.0 - RADIUS_MM, "under the circle: {:?}", texts[1].origin);
+        assert!(!on.group.items.iter().any(|item| matches!(item, Item::Fill { .. })), "no arrowhead");
+        let open = |solid: bool| -> Vec<(Vec2, Vec2)> {
+            let ends = |item: &Item| match item {
+                Item::Stroke { path, closed: false, pattern, .. } if pattern.is_none() == solid => Some((path[0].start(), path[0].end())),
+                _ => None,
+            };
+            on.group.items.iter().filter_map(ends).collect()
+        };
+        let leader: Vec<_> = tip.map(|tip| (tip, Vec2::new(40.0 - RADIUS_MM, 30.0))).into_iter().collect();
+        let dashed = open(false);
+        assert!(dashed.len() == leader.len() && dashed.iter().zip(&leader).all(|(a, b)| close(a.0, b.0) && close(a.1, b.1)), "{dashed:?}");
+        // Its cross, and no line through its number.
+        let solid = open(true);
+        assert_eq!(solid.len(), 2, "{solid:?}");
+        for (a, b) in solid {
+            let middle = (a + b) * 0.5;
+            assert!(tip.map_or(middle.x < 40.0 - RADIUS_MM && close(middle, Vec2::new(middle.x, 30.0)), |tip| close(middle, tip)), "{middle:?}");
+        }
+    }
+}

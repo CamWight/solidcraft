@@ -1,5 +1,6 @@
 {
   "document.link_check_incomplete": "Sprawdzanie łączy projektu {name} osiągnęło limit. W sprawdzonych łączach nie znaleziono cyklu. Możesz dalej pracować w projekcie.",
+  "drawing.lost": "UTRACONY",
   "policy.set_by_organization": "Ustawione przez Twoją organizację",
   "prefs.anti_aliasing_amd_dx12": "Wygładzanie krawędzi używa 1×, ponieważ test przy uruchomieniu nic nie narysował z wielopróbkowaniem i przeszedł przy 1×. Możesz wybrać inne ustawienie powyżej; uruchom ponownie, aby je zastosować, jeśli test przejdzie.",
   "prefs.appearance.colour": "Kolor",

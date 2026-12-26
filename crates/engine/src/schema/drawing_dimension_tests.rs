@@ -16,6 +16,7 @@ fn schemas_and_the_key_check_agree() {
             "dry_run",
             "first_end",
             "fraction_denominator",
+            "inspection",
             "kind",
             "length_format",
             "line_through_mm",
@@ -23,6 +24,7 @@ fn schemas_and_the_key_check_agree() {
             "override_text",
             "role",
             "second_end",
+            "set_look",
             "text",
             "text_height",
             "text_to_mm",
@@ -41,16 +43,21 @@ fn schemas_and_the_key_check_agree() {
             "direction",
             "first_end",
             "fraction_denominator",
+            "inspection",
             "length_format",
             "line_through_mm",
+            "linear",
             "offset_mm",
+            "origin",
             "other_side",
             "override_text",
             "reading",
             "role",
             "second_end",
+            "set_look",
             "targets",
             "text",
+            "text_direction",
             "text_height",
             "text_to_mm",
             "tolerance",
@@ -59,7 +66,7 @@ fn schemas_and_the_key_check_agree() {
     assert_keys(input_schema_for::<TargetsSet>(), &["add", "remove"]);
 }
 
-/// A repair's slot is one of five words, or a chain's point or a set's target by its number: the
+/// A repair's slot is one of six words, or a chain's point or a set's target by its number: the
 /// last point a chain or the last target a set may have is taken, one past both, a negative number
 /// and another word are refused.
 #[test]
@@ -73,6 +80,10 @@ fn a_slot_is_a_word_or_a_chain_points_number() {
     assert_eq!(read(json!("origin")), Ok(SlotParam::Origin));
     for v in [json!(NUMBERED_SLOTS), json!(-1), json!("c"), json!("Origin"), json!(1.5)] {
         assert!(read(v.clone()).is_err_and(|e| e.contains("a slot is")), "{v}: {:?}", read(v.clone()));
+    }
+    // A slot is written as the word or the number it is read from.
+    for v in [json!("a"), json!("b"), json!("edge"), json!("face"), json!("origin"), json!("circle"), json!(3)] {
+        assert_eq!(serde_json::to_value(read(v.clone()).unwrap()).unwrap(), v);
     }
 }
 
@@ -102,7 +113,8 @@ fn tolerance_contract_accepts_three_shapes_and_refuses_bad_ones() {
 }
 
 /// Attach takes a dimension, a slot, a pick and `dry_run`. Its pick is one of three kinds, each as
-/// add takes it with its own path; none, two kinds, another word and a bare point are refused.
+/// add takes it with its own path, or a face's outline at a point of the sheet; none, two kinds, another
+/// word, a bare point and an outline with no point are refused.
 #[test]
 fn attach_params_have_a_schema() {
     use super::{AttachParams, AttachPickParam};
@@ -111,7 +123,12 @@ fn attach_params_have_a_schema() {
     assert!(matches!(read(json!({"corner": {"point": [0, 0, 0], "path": [7]}})), Ok(AttachPickParam::Corner(c)) if c.path == [7]));
     assert!(matches!(read(json!({"edge": [1, 2, 3]})), Ok(AttachPickParam::Edge(e)) if e.path.is_empty()));
     assert!(matches!(read(json!({"face": {"body": "Box", "index": 2, "path": [3]}})), Ok(AttachPickParam::Face(f)) if f.path == [3]));
+    let outline = read(json!({"outline": {"face": {"body": "Box", "index": 2, "path": [3]}, "at_mm": [4, 5.5]}}));
+    assert!(matches!(outline, Ok(AttachPickParam::Outline { face, at_mm: [4.0, 5.5] }) if face.path == [3]));
     for v in [json!({}), json!({"edge": [0, 0, 0], "face": [0, 0, 0]}), json!({"vertex": [0, 0, 0]}), json!([0, 0, 0])] {
+        assert!(read(v.clone()).is_err_and(|e| e.contains("a pick is")), "{v}: {:?}", read(v.clone()));
+    }
+    for v in [json!({"outline": {"face": [0, 0, 0]}}), json!({"outline": {"face": [0, 0, 0], "at_mm": [1]}}), json!({"outline": [0, 0, 0]})] {
         assert!(read(v.clone()).is_err_and(|e| e.contains("a pick is")), "{v}: {:?}", read(v.clone()));
     }
 }

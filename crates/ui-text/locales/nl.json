@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "VERLOREN",
   "prefs.anti_aliasing_amd_dx12": "Anti-aliasing gebruikt 1×, omdat de opstartcontrole met multisampling niets tekende en bij 1× slaagde. Je kunt hierboven een andere instelling kiezen; start opnieuw op om die toe te passen als de controle slaagt.",
   "prefs.appearance.colour": "Kleur",
   "prefs.bodies_folders": "Lichamenmappen",

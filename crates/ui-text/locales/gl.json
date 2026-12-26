@@ -1,4 +1,5 @@
 {
+  "drawing.lost": "PERDIDA",
   "prefs.anti_aliasing_amd_dx12": "O suavizado usa 1× porque na comprobación de inicio non se debuxou nada con multimostraxe e pasou con 1×. Podes escoller outro axuste arriba; reinicia para aplicalo se a comprobación se supera.",
   "prefs.appearance.colour": "Cor",
   "prefs.bodies_folders": "Cartafoles de corpos",

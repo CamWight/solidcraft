@@ -1,0 +1,47 @@
+{
+  "en": {
+    "diagnostic.drawing_number_in_break": "what it measures is inside a break in its view",
+    "diagnostic.drawing_numbers_in_break": "some of its numbers aren't drawn: what they measure is inside a break in its view",
+    "ui.drawing_set_tool.in_break": "{number} (in the break)"
+  },
+  "ar": {
+    "diagnostic.drawing_number_in_break": "قطعٌ في مسقطه يزيل ما يقيسه",
+    "diagnostic.drawing_numbers_in_break": "بعض أرقامه غير مرسومة: قطعٌ في مسقطه يزيل ما تقيسه",
+    "ui.drawing_set_tool.in_break": "{number} (داخل القطع)"
+  },
+  "de": {
+    "diagnostic.drawing_number_in_break": "ein Bruch in seiner Ansicht entfernt, was es misst",
+    "diagnostic.drawing_numbers_in_break": "einige seiner Zahlen werden nicht gezeichnet: ein Bruch in seiner Ansicht entfernt, was sie messen",
+    "ui.drawing_set_tool.in_break": "{number} (im Bruch)"
+  },
+  "he": {
+    "diagnostic.drawing_number_in_break": "קטיעה במבט שלה מסירה את מה שהיא מודדת",
+    "diagnostic.drawing_numbers_in_break": "חלק מהמספרים שלה אינם מצוירים: קטיעה במבט שלה מסירה את מה שהם מודדים",
+    "ui.drawing_set_tool.in_break": "{number} (בתוך הקטיעה)"
+  },
+  "ja": {
+    "diagnostic.drawing_number_in_break": "ビューの破断により、測定対象が省かれています",
+    "diagnostic.drawing_numbers_in_break": "一部の数値は表示されません。ビューの破断により、測定対象が省かれています",
+    "ui.drawing_set_tool.in_break": "{number}（破断内）"
+  },
+  "ko": {
+    "diagnostic.drawing_number_in_break": "뷰의 파단이 측정 대상을 제거합니다",
+    "diagnostic.drawing_numbers_in_break": "일부 숫자가 그려지지 않습니다. 뷰의 파단이 측정 대상을 제거합니다",
+    "ui.drawing_set_tool.in_break": "{number}(파단 안)"
+  },
+  "vi": {
+    "diagnostic.drawing_number_in_break": "vết cắt lìa trên hình chiếu bỏ đi phần nó đo",
+    "diagnostic.drawing_numbers_in_break": "một số con số không được vẽ: vết cắt lìa trên hình chiếu bỏ đi phần chúng đo",
+    "ui.drawing_set_tool.in_break": "{number} (trong vết cắt lìa)"
+  },
+  "zh": {
+    "diagnostic.drawing_number_in_break": "视图中的断开移除了它所测量的部分",
+    "diagnostic.drawing_numbers_in_break": "部分数值未绘制：视图中的断开移除了它们所测量的部分",
+    "ui.drawing_set_tool.in_break": "{number}（在断开处）"
+  },
+  "hi": {
+    "diagnostic.drawing_number_in_break": "दृश्य का ब्रेक वह भाग हटा देता है जिसे यह मापता है",
+    "diagnostic.drawing_numbers_in_break": "इसकी कुछ संख्याएँ नहीं बनाई गईं: दृश्य का ब्रेक वह भाग हटा देता है जिसे वे मापती हैं",
+    "ui.drawing_set_tool.in_break": "{number} (ब्रेक में)"
+  }
+}

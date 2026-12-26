@@ -7,7 +7,7 @@ use solidcraft_kernel::api::record::Vec2;
 
 use super::*;
 use crate::drawing_hardware_callout::{holes, style};
-use crate::drawing_scene::tests::{in_the_model, plate as sheet_plate, with_the_model};
+use crate::drawing_scene::tests::{in_the_model, plate as sheet_plate, settled, with_the_model};
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
     s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"))
@@ -46,6 +46,47 @@ fn inspect(s: &mut Session, note: u64) -> Value {
 
 fn flat_hardware(s: &mut Session) -> Vec<Value> {
     with_the_model(s, |s| run(s, "sheet.flat_pattern", json!({})))["hardware"].as_array().cloned().unwrap_or_default()
+}
+
+/// A callout's own leader stays on its hole, whose record its text is read from (#36966).
+#[test]
+fn a_callouts_own_leader_isnt_pointed_elsewhere() {
+    let (mut s, [first, _], view) = nuts();
+    let note = add(&mut s, view, first)["note"].clone();
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    let p = json!({"note": note, "leader": 0, "to": {"edge": [0, 0, 0]}});
+    let e = s.execute("drawing.note.attach", &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
+    assert!(e.contains("stays on the hole"), "{e}");
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+}
+
+/// Repair Annotations leaves a callout's own leader where it is too (#36966): with its nut deleted and put in
+/// again, the callout still names the nut that is gone, while a plain note on the same edge goes back. What it
+/// can't put back it says, and changes nothing of.
+#[test]
+fn a_repair_leaves_a_callouts_own_leader() {
+    let (mut s, [first, _], _) = nuts();
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let p = json!({"sheet": ids::encode(sheet), "view": "front", "scale": "1:1", "position_mm": [100, 100]});
+    let front = ids::decode(run(&mut s, "drawing.view.base", p)["view"].as_str().unwrap()).unwrap();
+    let callout = note_id(&add(&mut s, front, first));
+    let mut d = (**s.drawing("test").unwrap()).clone();
+    let plain = d.allocate_id(&mut s.ids).unwrap();
+    let on_the_same_edge = Note { id: plain, hardware: None, at: [80.0, 40.0], ..d.notes.by_id(callout).unwrap().clone() };
+    d.notes.add([Arc::new(on_the_same_edge)]);
+    d.validate().unwrap();
+    s.doc_mut().put_drawing(Arc::new(d));
+    settled(&mut s, sheet);
+    in_the_model(&mut s, "timeline.delete", json!({"feature": first}));
+    in_the_model(&mut s, "sheet.hardware", flush_nut("M5", 20.0));
+
+    let saved = |s: &Session| s.drawing("test").unwrap().notes.by_id(callout).unwrap().clone();
+    let was = saved(&s);
+    let reply = run(&mut s, "drawing.annotations.repair", json!({"views": [ids::encode(front)]}));
+    let item = |id: u64| reply["items"].as_array().unwrap().iter().find(|item| item["object"] == json!(ids::encode(id))).unwrap().clone();
+    assert_eq!(item(plain)["outcome"], "back", "the hole is there again: {reply}");
+    assert_eq!((&item(callout)["outcome"], &item(callout)["found"]), (&json!("cant"), &json!(0)), "{reply}");
+    assert!(saved(&s) == was, "its leader hasn't moved");
 }
 
 /// A callout on a flat pattern view reads "2× FLUSH NUT M5" for two such nuts, is a note that

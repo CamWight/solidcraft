@@ -27,6 +27,7 @@ mod crash_symbols;
 pub mod drawing_balloon_paper;
 pub mod drawing_dimension_paper;
 pub mod drawing_hardware_callout;
+mod drawing_lost;
 pub mod drawing_note_paper;
 pub mod drawing_picture;
 pub mod drawing_pictures;
@@ -1071,6 +1072,9 @@ pub struct Snapshot {
     /// instead of evaluating them again. Never anything but a shortcut: a feature whose inputs
     /// differ from the ones it had there is evaluated as usual.
     pub evaluated: Option<solidcraft_doc::KeptEvaluation>,
+    /// Where the drawings' annotations were last found then ([`Session::dimension_values`]), which the
+    /// model's steps put back with the model they were read from. None: the step leaves them alone.
+    pub(crate) dimension_values: Option<drawing_lost::DimensionValues>,
 }
 
 impl Snapshot {
@@ -1096,6 +1100,7 @@ impl Snapshot {
             numbers: Vec::new(),
             section: None,
             evaluated: None,
+            dimension_values: Some(s.dimension_values.clone()),
         }
     }
 
@@ -1120,6 +1125,7 @@ impl Snapshot {
             numbers: Vec::new(),
             section: None,
             evaluated: None,
+            dimension_values: None,
         }
     }
 
@@ -1145,6 +1151,7 @@ impl Snapshot {
             numbers: self.numbers.clone(),
             section: self.section.clone(),
             evaluated: None,
+            dimension_values: self.dimension_values.clone(),
         }
     }
 }
@@ -2038,10 +2045,10 @@ pub struct Session {
     /// ([`usage`]): the app's own design only, like [`Session::crash_journal`].
     #[cfg(feature = "usage-stats")]
     pub count_usage: bool,
-    /// The last value each drawing dimension read this session, by drawing and dimension: what a
-    /// dimension that can't be measured now last measured. Only the file's copy of the document
-    /// keeps it ([`as_saved`]): a read is no change to undo or to ask about saving.
-    pub(crate) dimension_values: DimensionValues,
+    /// What each drawing dimension last read this session, by drawing and dimension: what a dimension
+    /// that can't be measured now last measured, and where a lost one stood. Only the file's copy of
+    /// the document keeps it ([`as_saved`]): a read is no change to undo or to ask about saving.
+    pub(crate) dimension_values: drawing_lost::DimensionValues,
     /// Live-model evaluations after this session's initialization; never serialized.
     pub(crate) evaluations: usize,
     /// Body-name pinning passes that walked the features (`pin_body_names`), for tests.
@@ -2072,6 +2079,8 @@ pub struct LiveEdit {
 /// The design, editing sessions, open drawing, pending positions, undo history and section at an `edit.checkpoint`.
 #[derive(Clone)]
 pub(crate) struct Checkpoint {
+    /// Where the drawings' annotations were last found then ([`Session::dimension_values`]).
+    dimension_values: drawing_lost::DimensionValues,
     pub id: u64,
     pub document_id: String,
     pub doc: Arc<Document>,
@@ -3423,6 +3432,13 @@ impl Session {
         if let Ok(mut cache) = self.hardware_holes_cache.lock() {
             *cache = None;
         }
+    }
+
+    /// Whether the model is the whole design as it stands: not with the timeline rolled back (an earlier
+    /// sketch open, say), nor with an evaluation put off. What a drawing's annotations point at is lost, or
+    /// is where it is, only against that.
+    pub(crate) fn has_finished_model(&self) -> bool {
+        !(self.doc.rolled_back() || self.sketch_finish_pending || self.model.is_stale())
     }
 
     /// The marker an active temporary sketch edit returns to. `Some(None)` means the end of
@@ -6629,6 +6645,7 @@ impl Session {
         let id = self.next_checkpoint;
         self.next_checkpoint += 1;
         self.checkpoints.push(Checkpoint {
+            dimension_values: self.dimension_values.clone(),
             id,
             document_id: self.document_id.clone(),
             doc: self.doc.clone(),
@@ -6718,6 +6735,7 @@ impl Session {
             c.active_sheet_sketch.filter(|entry| self.checked_sheet_sketch_owner(&self.view_context, Some(entry), &self.doc).is_ok());
         self.open_drawing = c.open_drawing;
         self.pending_moves = c.pending_moves;
+        self.dimension_values.put_back(c.dimension_values);
         self.exploded = c.exploded;
         self.pending_move_records = c.pending_move_records;
         self.pending_joint_bases = c.pending_joint_bases;
@@ -8533,9 +8551,6 @@ pub(crate) enum Unsolvable {
     Keep,
 }
 
-/// What each drawing dimension last read, by drawing and dimension.
-pub(crate) type DimensionValues = std::collections::BTreeMap<(u64, u64), f64>;
-
 /// A design as its file holds it: `doc` with what is hidden in it and what its dimensions last read.
 /// `live` with what a computation that began at `start` and ended at `ran` hid (in `ran`, not
 /// in `start`) or showed (in `start`, not in `ran`). Sets keep this linear in the lists' length.
@@ -8592,15 +8607,20 @@ fn rebase_hidden<T: Eq + std::hash::Hash + Clone>(step: &mut Vec<T>, live: &[T],
     *step = rebased;
 }
 
-pub(crate) fn as_saved<'a>(doc: &'a Document, visibility: &Visibility, dimension_values: &DimensionValues) -> std::borrow::Cow<'a, Document> {
-    if visibility.is_empty() && dimension_values.is_empty() {
+pub(crate) fn as_saved<'a>(
+    doc: &'a Document,
+    visibility: &Visibility,
+    dimension_values: &drawing_lost::DimensionValues,
+) -> std::borrow::Cow<'a, Document> {
+    if visibility.is_empty() && dimension_values.is_empty() && !doc.drawings.iter().any(|drawing| drawing.has_stray_places()) {
         return std::borrow::Cow::Borrowed(doc);
     }
     let mut copy = doc.clone();
     if !visibility.is_empty() {
         copy.visibility = visibility.clone();
     }
-    copy.keep_last_good(dimension_values);
+    copy.keep_last_good(dimension_values.read());
+    copy.keep_last_places(&dimension_values.last_places());
     std::borrow::Cow::Owned(copy)
 }
 

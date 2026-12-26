@@ -8,6 +8,7 @@ use serde_json::{Value, value::RawValue};
 use solidcraft_geom::revision::{self, RevisionRow, Tag};
 
 use super::image::{self, ImageFile, SheetImage};
+use super::last_place;
 use super::table::{Kind, SheetTable};
 use super::view::{View, ViewKind};
 use super::{
@@ -31,6 +32,8 @@ pub struct NewerDrawing {
     pub not_understood: Vec<String>,
     fields: Vec<(String, Retained)>,
     elements: BTreeMap<&'static str, RetainedList>,
+    /// The last places of the annotations among `elements`, by their keys ([`last_place::key`]).
+    places: BTreeMap<String, Value>,
     protected: BTreeSet<u64>,
     pub(super) reserved: BTreeSet<u64>,
     parts: BTreeMap<String, Blob>,
@@ -128,6 +131,7 @@ impl NewerDrawing {
             not_understood: Vec::new(),
             fields: Vec::new(),
             elements: BTreeMap::new(),
+            places: BTreeMap::new(),
             protected: BTreeSet::new(),
             reserved: BTreeSet::new(),
             parts: BTreeMap::new(),
@@ -135,7 +139,11 @@ impl NewerDrawing {
     }
 
     pub(super) fn has_unread_profile(&self) -> bool {
-        self.fields.iter().any(|(field, _)| field == "drafting_profile")
+        self.has_unread("drafting_profile")
+    }
+
+    fn has_unread(&self, key: &str) -> bool {
+        self.fields.iter().any(|(field, _)| field == key)
     }
 
     /// What to tell the user.
@@ -158,14 +166,16 @@ impl NewerDrawing {
             }
         }
 
-        // Keep a future profile whole, including fields this version cannot interpret.
-        if let Some(profile) = top.get("drafting_profile")
-            && !profile.is_null()
-            && crate::drafting_profile::DraftingProfile::from_record(profile.clone()).is_err()
-            && let Some(profile) = top.remove("drafting_profile")
-        {
-            self.not_understood.push("drafting profile".into());
-            self.fields.push(("drafting_profile".into(), Retained::new(profile, raw.get("drafting_profile").copied())));
+        // Keep a future drawing-wide setting whole, including fields this version cannot interpret.
+        for &(key, what) in WHOLE_SETTINGS {
+            if let Some(setting) = top.get(key)
+                && !setting.is_null()
+                && !readable_setting(key, setting)
+                && let Some(setting) = top.remove(key)
+            {
+                self.not_understood.push(what.into());
+                self.fields.push((key.into(), Retained::new(setting, raw.get(key).copied())));
+            }
         }
 
         // Accept the older inline image representation too. Keep all image records in the form
@@ -239,6 +249,7 @@ impl NewerDrawing {
         plan.follow_dependencies();
         plan.keep_unused_images(value);
         plan.take(value, &raw, self);
+        self.take_places(value);
 
         if let Some(revisions) = value.get("revisions")
             && RevisionRecord::deserialize(revisions).map_or(true, |record| record.per_sheet)
@@ -258,6 +269,14 @@ impl NewerDrawing {
             self.not_understood.push("revision record".into());
         }
         Ok(())
+    }
+
+    /// Takes the last places of the records set aside out of `value`: the drawing read from it has no such
+    /// annotations, and would drop them.
+    fn take_places(&mut self, value: &mut Value) {
+        let Some(places) = value.get_mut(last_place::FIELD).and_then(Value::as_object_mut) else { return };
+        let held = self.elements.values().flat_map(|list| &list.held).filter_map(|(_, record)| record_id(&record.value));
+        self.places.extend(held.filter_map(|id| places.remove_entry(&last_place::key(id))));
     }
 
     pub(super) fn remember_references(&mut self, drawing: &Drawing) {
@@ -294,8 +313,11 @@ impl NewerDrawing {
         if self.fields.iter().any(|(field, _)| field == "revisions") && !super::no_revisions(&drawing.revisions) {
             return Err(DocError::Invalid("the revision record was saved by a newer SolidCraft. Update SolidCraft to edit it".into()));
         }
-        if self.has_unread_profile() && drawing.drafting_profile.is_some() {
-            return Err(DocError::Invalid("the drafting profile was saved by a newer SolidCraft; update SolidCraft to edit it".into()));
+        let set = [drawing.drafting_profile.is_some(), drawing.centre_style.is_some(), drawing.auto_centres.is_some()];
+        for (&(key, what), set) in WHOLE_SETTINGS.iter().zip(set) {
+            if set && self.has_unread(key) {
+                return Err(DocError::Invalid(format!("the {what} was saved by a newer SolidCraft; update SolidCraft to edit it")));
+            }
         }
         for (&path, list) in &self.elements {
             let count = editable_count(drawing, path) + list.held.len();
@@ -356,6 +378,14 @@ impl NewerDrawing {
         } else if let Some(revision) = value.get_mut("revisions") {
             *revision = revisions;
         }
+        if !self.places.is_empty() {
+            let mut places = match value.get_mut(last_place::FIELD).map(Value::take) {
+                Some(Value::Object(places)) => places,
+                _ => Default::default(),
+            };
+            places.extend(self.places.clone());
+            restored.insert(last_place::FIELD.into(), SavedValue::Value(Value::Object(places)));
+        }
         merge_fields(value, &mut restored);
         for (key, record) in &self.fields {
             restored.insert(key.clone(), record.saved());
@@ -364,6 +394,20 @@ impl NewerDrawing {
             blob::keep_part(name, part);
         }
         Ok(SavedValue::Object(restored))
+    }
+}
+
+/// The drawing-wide settings a newer build may extend, in `check_edits`' order: one this version
+/// can't read is kept whole, and an edit here must not replace it.
+const WHOLE_SETTINGS: &[(&str, &str)] =
+    &[("drafting_profile", "drafting profile"), ("centre_style", "centre style"), ("auto_centres", "automatic centre marks rule")];
+
+fn readable_setting(key: &str, setting: &Value) -> bool {
+    match key {
+        "drafting_profile" => crate::drafting_profile::DraftingProfile::from_record(setting.clone()).is_ok(),
+        "centre_style" => super::centre_mark::CentreStyle::deserialize(setting).is_ok(),
+        "auto_centres" => super::auto_marks::AutoCentres::deserialize(setting).is_ok(),
+        _ => true,
     }
 }
 
@@ -464,7 +508,7 @@ impl Salvage {
             {
                 self.ids.insert(position, id);
             }
-            let readable = DRAWING.check_numbers(raw, "properties").and_then(|()| {
+            let readable = DRAWING.check_numbers(raw, &["properties"]).and_then(|()| {
                 if path == "sketches" {
                     super::sketch::check_raw_support(raw).map_err(damaged)?;
                 }

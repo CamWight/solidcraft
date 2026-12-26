@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use solidcraft_engine::geom::prelude::*;
 use solidcraft_engine::{
     Sel,
+    cmd::{drawing_line_feature, drawing_sets_to_join},
     doc::{FeatureKind, ModelBody},
 };
 
@@ -366,9 +367,17 @@ pub struct MenuState {
     /// The model line under the cursor when the sheet's menu opened: its view and the body that
     /// drew it, which Hide in This View leaves out of that view (#22107).
     pub drawing_line: Option<(u64, solidcraft_engine::drawing_view::Shown)>,
+    /// The feature that made that line, by its id and name, where Model Dimensions can bring in its
+    /// dimensions alone (#36966).
+    pub(crate) drawing_feature: Option<(u64, String)>,
     /// The parts list under the cursor when the sheet's menu opened. A table is not one of the
     /// selection's objects, so the menu is the list's, and Renumber numbers that list (#22861).
     pub(crate) parts_list: Option<u64>,
+    /// The end of the selected dimension whose grip the sheet's menu opened on, and that dimension:
+    /// Re-attach End moves that one (#32542).
+    pub(crate) dimension_end: Option<(u64, usize)>,
+    /// The set and the one of its numbers the menu was opened on: Detach from Set takes that one out.
+    pub(crate) set_member: Option<(u64, usize)>,
     /// The title block text cell under the cursor when the sheet's menu opened: its sheet, its name
     /// and whether it shows a logo, for Logo... and Remove Logo (#19031).
     pub(crate) title_cell: Option<(u64, String, bool)>,
@@ -1296,6 +1305,7 @@ fn tool(app: &SolveApp, id: &str, label: &str, enabled: bool) -> Item {
 /// The sheet's menu in the Drawing workspace, laid out as a sketch's: what the selection takes
 /// (Edit, Delete), the tools, then Undo and Redo.
 fn drawing_items(app: &SolveApp) -> Vec<Item> {
+    use solidcraft_engine::doc::drawing::view::ViewKind;
     use solidcraft_engine::doc::ids::encode;
     let mut v = Vec::new();
     let drawing = app.session.drawing("drawing.inspect").ok();
@@ -1311,6 +1321,7 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
         if drawing.view(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit View", "edit").with(object.clone()));
             v.push(act("ui.drawingRenameView", "Rename", "rename").with(object.clone()));
+            v.push(repair_row(app, &chosen));
             v.push(
                 tool(app, "drawing.view.projected.planned", "Projected View", drawing.can_project_from(*one).is_ok())
                     .with(json!({"parent": encode(*one)})),
@@ -1318,6 +1329,32 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
             v.push(
                 tool(app, "drawing.view.section.planned", "Section View", drawing.can_section(*one).is_ok()).with(json!({"parent": encode(*one)})),
             );
+            // A section flips from its menu (and its cutting line's) as by a double-click on an
+            // arrow: one `drawing.view.edit` of its line (#32740).
+            if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
+                && crate::drawing_workspace::kinds::grips(drawing, *one).is_some()
+            {
+                let flipped = line.flipped();
+                let params = flipped.as_ref().map_or(json!({}), |line| crate::drawing_workspace::section::line_edit(*one, line));
+                let mut item = cmd(app, "drawing.view.edit", tr!(app, "ui.drawing_panel.flip_direction")).with(params).on(flipped.is_ok());
+                item.icon = "pattern_flip".into();
+                v.push(item);
+            }
+            // A full section's straight cutting line lines up on the sheet (#33230), one undo step each.
+            if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
+                && line.points().len() == 2
+            {
+                for (to, key, icon) in [
+                    ("horizontal", "ui.drawing_section.make_horizontal", "c_horizontal"),
+                    ("vertical", "ui.drawing_section.make_vertical", "c_vertical"),
+                    ("parent_centre", "ui.drawing_section.through_view_centre", "c_midpoint"),
+                ] {
+                    let mut item = cmd(app, "drawing.view.edit", app.tr_by_id(key)).with(json!({"view": encode(*one), "set": {"line_align": to}}));
+                    item.icon = icon.into();
+                    v.push(item);
+                }
+            }
+            v.push(model_dimensions_row(app, *one));
             // A right-click on one of the view's model lines leaves that line's body out of it.
             if let Some((view, shown)) = app.menu.drawing_line.as_ref().filter(|(view, _)| view == one) {
                 v.push(
@@ -1330,8 +1367,37 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 flyout.children = to_sheet_rows(app, *one, copy);
                 v.push(flyout);
             }
-        } else if drawing.dimension(*one).is_some() {
-            v.push(act("ui.drawingEdit", "Edit Text", "edit").with(object));
+        } else if let Some(dimension) = drawing.dimension(*one) {
+            // A chain and a set have no text of their own: Edit opens their options.
+            let text = crate::drawing_workspace::takes_text(&dimension.kind);
+            let label = if text { "Edit Text" } else { tr!(app, "ui.drawing_set_tool.edit") };
+            v.push(act("ui.drawingEdit", label, "edit").with(object.clone()));
+            if dimension.kind.set().is_some() {
+                v.push(act("ui.drawingAddPoints", tr!(app, "ui.drawing_set_tool.add_points"), "drawing_dimension").with(object.clone()));
+                v.push(act("ui.drawingAddCrossing", tr!(app, "ui.drawing_crossing.button"), "drawing_dimension").with(object));
+                let member = app.menu.set_member.filter(|(id, _)| id == one).map(|(_, member)| member);
+                v.push(
+                    cmd(app, "drawing.dimension.detach", tr!(app, "cmd.drawing.dimension.detach"))
+                        .with(json!({"dimension": encode(*one), "target": member}))
+                        .off_because(member.is_none().then(|| tr!(app, "ui.drawing_set_tool.detach_where").to_owned())),
+                );
+            }
+            match drawing_sets_to_join(drawing, *one)[..] {
+                [] => {}
+                [set] => v.push(join_row(app, set, *one)),
+                // Which of them is for the user to say: the set selected too.
+                [set, ..] => v.push(join_row(app, set, *one).off_because(Some(tr!(app, "ui.drawing_set_tool.join_which").to_owned()))),
+            }
+            if let Some((_, end)) = app.menu.dimension_end.filter(|(id, _)| id == one) {
+                let label = tr!(app, "ui.drawing_dimension.reattach_end");
+                v.push(act("ui.drawingReattachEnd", label, "dimension").with(json!({"object": encode(*one), "end": end})));
+            }
+            let styles = crate::drawing_workspace::line_end_items(drawing, *one);
+            if !styles.is_empty() {
+                let mut flyout = cmd(app, "drawing.dimension.edit", tr!(app, "ui.drawing_panel.line_ends"));
+                flyout.children = styles;
+                v.push(flyout);
+            }
         } else if drawing.notes.by_id(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit Note", "edit").with(object));
         } else if let Some(balloon) = drawing.balloons.by_id(*one) {
@@ -1342,6 +1408,31 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
                 item.icon = "restore".into();
                 v.push(item);
             }
+        }
+    }
+    // A set and a dimension selected with it: the one goes into the other.
+    if let ([a, b], Some(drawing)) = (&chosen[..], drawing) {
+        let joins = |set: u64, one: u64| drawing_sets_to_join(drawing, one).contains(&set).then(|| join_row(app, set, one));
+        // Of two sets the first selected takes the other's numbers.
+        v.extend(joins(*a, *b).or_else(|| joins(*b, *a)));
+    }
+    // Several views are looked at together, in one undo step (#36966).
+    if chosen.len() > 1 && drawing.is_some_and(|drawing| chosen.iter().all(|id| drawing.view(*id).is_some())) {
+        v.push(repair_row(app, &chosen));
+    }
+    // Selected centre marks turn to lie along a straight edge picked next, or go back on the
+    // sheet's axes (#32487).
+    if let Some(drawing) = drawing
+        && !chosen.is_empty()
+        && chosen.iter().all(|id| drawing.centre_mark(*id).is_some())
+    {
+        let marks: Vec<String> = chosen.iter().map(|id| encode(*id)).collect();
+        v.push(act(ALIGN_MARKS, tr!(app, "ui.drawing_centre_mark_tool.align_to_edge"), "drawing_centre_mark").with(json!({"marks": marks})));
+        if chosen.iter().any(|id| drawing.centre_mark(*id).is_some_and(|mark| mark.along.is_some())) {
+            let mut item = cmd(app, "drawing.center_mark.align", tr!(app, "ui.drawing_centre_mark_tool.align_to_sheet"))
+                .with(json!({"marks": marks, "edge": null}));
+            item.icon = "restore".into();
+            v.push(item);
         }
     }
     if !chosen.is_empty() {
@@ -1374,6 +1465,41 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
     v
 }
 
+/// Repair Annotations for `views`, which opens its window.
+fn repair_row(app: &SolveApp, views: &[u64]) -> Item {
+    let views: Vec<String> = views.iter().copied().map(solidcraft_engine::doc::ids::encode).collect();
+    act("ui.drawingRepair", tr!(app, "cmd.drawing.annotations.repair"), "edit").with(json!({"views": views}))
+}
+
+/// Model Dimensions for view `view` (#36966): all it can show, or from a right-click on a line of a part of
+/// the design's own, a list of that, the feature that made the line, and its body.
+fn model_dimensions_row(app: &SolveApp, view: u64) -> Item {
+    let of = |label: &str, more: Value| {
+        let mut params = json!({"view": solidcraft_engine::doc::ids::encode(view)});
+        if let (Some(params), Value::Object(more)) = (params.as_object_mut(), more) {
+            params.extend(more);
+        }
+        act(MODEL_DIMENSIONS, label, "dimension").with(params)
+    };
+    let mut row = of(tr!(app, "cmd.drawing_dimension_from_model"), json!({}));
+    if let Some((_, shown)) = app.menu.drawing_line.as_ref().filter(|(of, shown)| *of == view && shown.path.is_empty()) {
+        row.children.push(of(tr!(app, "ui.drawing_model_dimensions.whole_view"), json!({})));
+        if let Some((id, name)) = &app.menu.drawing_feature {
+            row.children.push(of(&tr!(app, "ui.drawing_model_dimensions.of_feature", name = name), json!({"feature": id.to_string()})));
+        }
+        row.children.push(of(&tr!(app, "ui.drawing_model_dimensions.of_body", name = &shown.body), json!({"body": shown.body})));
+    }
+    row
+}
+
+/// Join to Set: dimension `one` becomes a number of `set`.
+fn join_row(app: &SolveApp, set: u64, one: u64) -> Item {
+    use solidcraft_engine::doc::ids::encode;
+    cmd(app, "drawing.dimension.join", tr!(app, "cmd.drawing.dimension.join")).with(json!({"set": encode(set), "dimension": encode(one)}))
+}
+
+pub(crate) const ALIGN_MARKS: &str = "ui.drawingAlignMarks";
+pub(crate) const MODEL_DIMENSIONS: &str = "ui.drawingModelDimensions";
 pub(crate) const MOVE_TO_SHEET: &str = "drawing.view.move_to_sheet";
 pub(crate) const TITLE_LOGO: &str = "ui.drawingTitleLogo";
 pub(crate) const TITLE_LOGO_REMOVE: &str = "ui.drawingTitleLogoRemove";
@@ -3744,18 +3870,24 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
         return;
     }
     if crate::drawing_workspace::active(app) {
-        let under = crate::drawing_sheet_page::hovered(app);
+        // A grip of the dimension selected is on top of the line it measures: the menu is the dimension's.
+        let end = crate::drawing_sheet_page::dimension_end_under(app);
+        let under = if end.is_some() { app.session.selection.first().cloned() } else { crate::drawing_sheet_page::hovered(app) };
         // Over a view on the sheet, the model line under the cursor (Hide in This View, #22107).
         let over_view = match &under {
             Some(Sel::Drawing { object, .. }) => app.session.drawing("drawing.inspect").is_ok_and(|drawing| drawing.view(*object).is_some()),
             _ => false,
         };
         let line = if over_view { crate::drawing_sheet_page::line_under(app, at) } else { None };
+        let feature = line.as_ref().and_then(|hit| drawing_line_feature(&app.session, &hit.body, hit.source));
         let list = crate::drawing_sheet_page::parts_list_under(app);
         let cell = title_cell_under(app, at);
         open_on_sheet(app, at, held, under);
-        app.menu.drawing_line = line;
+        app.menu.drawing_line = line.map(|hit| (hit.view, hit.body));
+        app.menu.drawing_feature = feature;
         app.menu.parts_list = list;
+        app.menu.dimension_end = end;
+        app.menu.set_member = crate::drawing_sheet_page::set_member_under(app, at);
         app.menu.title_cell = cell;
         return;
     }
@@ -3876,7 +4008,10 @@ pub(crate) fn open_on_sheet(app: &mut SolveApp, at: Pos2, held: crate::tool_modi
     app.menu.profile_sketch = None;
     app.menu.plane = None;
     app.menu.drawing_line = None;
+    app.menu.drawing_feature = None;
     app.menu.parts_list = None;
+    app.menu.dimension_end = None;
+    app.menu.set_member = None;
     app.menu.title_cell = None;
     crate::select_other::close(app);
     if let Some(sel) = under {

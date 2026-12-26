@@ -1,0 +1,74 @@
+{
+  "en": {
+    "ui.drawing_model_dimensions.of_body": "Body: {name}",
+    "ui.drawing_model_dimensions.of_feature": "Feature: {name}",
+    "ui.drawing_model_dimensions.whole_view": "Whole view",
+    "ui.drawing_panel.angle_larger": "Larger",
+    "ui.drawing_panel.angle_side": "Angle shown",
+    "ui.drawing_panel.angle_smaller": "Smaller"
+  },
+  "ar": {
+    "ui.drawing_model_dimensions.of_body": "الجسم: {name}",
+    "ui.drawing_model_dimensions.of_feature": "الميزة: {name}",
+    "ui.drawing_model_dimensions.whole_view": "المسقط كله",
+    "ui.drawing_panel.angle_larger": "الأكبر",
+    "ui.drawing_panel.angle_side": "الزاوية المعروضة",
+    "ui.drawing_panel.angle_smaller": "الأصغر"
+  },
+  "de": {
+    "ui.drawing_model_dimensions.of_body": "Körper: {name}",
+    "ui.drawing_model_dimensions.of_feature": "Feature: {name}",
+    "ui.drawing_model_dimensions.whole_view": "Ganze Ansicht",
+    "ui.drawing_panel.angle_larger": "Größerer",
+    "ui.drawing_panel.angle_side": "Gezeigter Winkel",
+    "ui.drawing_panel.angle_smaller": "Kleinerer"
+  },
+  "he": {
+    "ui.drawing_model_dimensions.of_body": "גוף: {name}",
+    "ui.drawing_model_dimensions.of_feature": "תכונה: {name}",
+    "ui.drawing_model_dimensions.whole_view": "כל המבט",
+    "ui.drawing_panel.angle_larger": "הגדולה",
+    "ui.drawing_panel.angle_side": "הזווית המוצגת",
+    "ui.drawing_panel.angle_smaller": "הקטנה"
+  },
+  "ja": {
+    "ui.drawing_model_dimensions.of_body": "ボディ: {name}",
+    "ui.drawing_model_dimensions.of_feature": "フィーチャ: {name}",
+    "ui.drawing_model_dimensions.whole_view": "ビュー全体",
+    "ui.drawing_panel.angle_larger": "大きい方",
+    "ui.drawing_panel.angle_side": "表示する角度",
+    "ui.drawing_panel.angle_smaller": "小さい方"
+  },
+  "ko": {
+    "ui.drawing_model_dimensions.of_body": "바디: {name}",
+    "ui.drawing_model_dimensions.of_feature": "피처: {name}",
+    "ui.drawing_model_dimensions.whole_view": "전체 뷰",
+    "ui.drawing_panel.angle_larger": "큰 각",
+    "ui.drawing_panel.angle_side": "표시할 각도",
+    "ui.drawing_panel.angle_smaller": "작은 각"
+  },
+  "vi": {
+    "ui.drawing_model_dimensions.of_body": "Vật thể: {name}",
+    "ui.drawing_model_dimensions.of_feature": "Tính năng: {name}",
+    "ui.drawing_model_dimensions.whole_view": "Toàn bộ khung nhìn",
+    "ui.drawing_panel.angle_larger": "Lớn hơn",
+    "ui.drawing_panel.angle_side": "Góc hiển thị",
+    "ui.drawing_panel.angle_smaller": "Nhỏ hơn"
+  },
+  "zh": {
+    "ui.drawing_model_dimensions.of_body": "实体: {name}",
+    "ui.drawing_model_dimensions.of_feature": "特征: {name}",
+    "ui.drawing_model_dimensions.whole_view": "整个视图",
+    "ui.drawing_panel.angle_larger": "较大角",
+    "ui.drawing_panel.angle_side": "显示的角度",
+    "ui.drawing_panel.angle_smaller": "较小角"
+  },
+  "hi": {
+    "ui.drawing_model_dimensions.of_body": "बॉडी: {name}",
+    "ui.drawing_model_dimensions.of_feature": "फ़ीचर: {name}",
+    "ui.drawing_model_dimensions.whole_view": "पूरा व्यू",
+    "ui.drawing_panel.angle_larger": "बड़ा",
+    "ui.drawing_panel.angle_side": "दिखाया गया कोण",
+    "ui.drawing_panel.angle_smaller": "छोटा"
+  }
+}

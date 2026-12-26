@@ -31,9 +31,15 @@
 use cad_geom::det::DetMath;
 
 mod centre_ends;
+mod cut_line;
 mod detail_region;
+mod dimension_grips;
+mod grips;
+mod leader_ends;
+mod symbol_grips;
 pub(crate) mod text_snap;
 mod view_tools;
+pub(crate) use view_tools::table_snap_lines;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -130,7 +136,10 @@ const MAX_POINTS: usize = 1 << 22;
 /// How far from a mark's true path its flattened lines may stray, in physical pixels.
 const TOLERANCE_PX: f64 = 0.2;
 /// How close the pointer must come to an object's box to be over it, in points.
-const HOVER_BAND: f64 = 6.0;
+pub(crate) const HOVER_BAND: f64 = 6.0;
+/// How close a table's side, or the placing tool's pointer, must come to a line to snap onto it, in
+/// points: twice the hover band, as a corner is easier to reach than an edge.
+const TABLE_SNAP_BAND: f64 = 2.0 * HOVER_BAND;
 /// The paper's corner radius on screen, in points: very slight (D29).
 const PAPER_CORNER: u8 = 4;
 
@@ -203,6 +212,12 @@ impl SheetColour {
             SheetColour::WhiteOneInk | SheetColour::Blueprint | SheetColour::PrussianBlue => None,
         }
     }
+
+    /// The colour of what has lost its reference to the model on this sheet in a theme (`dark`); a
+    /// sheet whose [`Self::lines`] are one ink draws it in that ink.
+    fn lost(self, t: &Tokens, dark: bool) -> Color32 {
+        if dark && self == SheetColour::Auto { t.paper_dark_lost } else { t.paper_lost }
+    }
 }
 
 /// How light a colour looks, 0 to 1 (Rec. 709 weights on its sRGB values).
@@ -249,15 +264,15 @@ pub fn stage_and_paper(paper: Color32, backdrop: Color32) -> (Color32, Color32) 
 }
 
 /// The stage and paper the page draws on, now, and the colours it draws each kind of line in: ink,
-/// hidden, centre, line and text ([`Marks::paint`]).
-pub fn sheet_colours(app: &SolveApp) -> (Color32, Color32, [Color32; 5]) {
+/// hidden, centre, line, text and lost ([`Marks::paint`]).
+pub fn sheet_colours(app: &SolveApp) -> (Color32, Color32, [Color32; 6]) {
     let t = Tokens::get();
     let dark = solidcraft_theme::is_dark();
     let colour = SheetColour::parse(&app.preferences.drawing_sheet_colour).unwrap_or(SheetColour::White);
     let (paper, ink) = colour.paper(&t, dark);
     let (stage, paper) = stage_and_paper(paper, t.viewport_top);
-    let [hidden, centre, line, text] = line_colours(&app.preferences, &t, colour, dark).unwrap_or([ink; 4]);
-    (stage, paper, [ink, hidden, centre, line, text])
+    let [hidden, centre, line, text, lost] = line_colours(&app.preferences, &t, colour, dark).unwrap_or([ink; 5]);
+    (stage, paper, [ink, hidden, centre, line, text, lost])
 }
 
 /// The colours you chose for each kind of line (Preferences › Design › Drawings), as exports and
@@ -271,14 +286,15 @@ pub fn chosen_line_colours(prefs: &crate::prefs::Prefs) -> LineColours {
     }
 }
 
-/// The colour of each kind of line on a sheet of `colour` in a theme (`dark`): hidden, centre, line
-/// and text, or `None` when every line is the paper's one ink. Yours where you chose one, else the
+/// The colour of each kind of line on a sheet of `colour` in a theme (`dark`): hidden, centre, line,
+/// text and lost, or `None` when every line is the paper's one ink. Yours where you chose one, else the
 /// theme's: a theme file's `paper_lines` or `paper_dark_lines`, else SolidCraft's ([`SheetLines`]).
 /// A note is drawn as a dimension is (its words as text, its leader as a line), so the theme's note
-/// colour isn't read.
-pub fn line_colours(prefs: &crate::prefs::Prefs, t: &Tokens, colour: SheetColour, dark: bool) -> Option<[Color32; 4]> {
-    let [hidden, centre, line, text, _note] = colour.lines(t, dark)?.map(|c| [c.r(), c.g(), c.b()]);
-    let theme = SheetLines { hidden, centre, line, text };
+/// colour isn't read. What is lost is always the theme's ([`SheetColour::lost`]): no one chooses it.
+pub fn line_colours(prefs: &crate::prefs::Prefs, t: &Tokens, colour: SheetColour, dark: bool) -> Option<[Color32; 5]> {
+    let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+    let [hidden, centre, line, text, _note] = colour.lines(t, dark)?.map(rgb);
+    let theme = SheetLines { hidden, centre, line, text, lost: rgb(colour.lost(t, dark)) };
     Some(theme.with(chosen_line_colours(prefs).all()).all().map(crate::theme::model_color))
 }
 
@@ -315,12 +331,18 @@ pub struct Page {
     /// The sheet's pictures' pixels on the GPU: they change apart from the marks, as each is drawn.
     pictures: PictureTextures,
     view_tools: view_tools::State,
+    /// Where the parts of the dimension last asked for are: the one selected alone, for its grips, or
+    /// the one under the pointer with the Dimension tool in hand ([`dimension_grips::read`]).
+    dimension: Option<dimension_grips::Dimension>,
     /// The object under the pointer on the last frame, as the selection names it: what a
     /// right-click's menu is about.
     hover: Option<solidcraft_engine::Sel>,
     /// The parts list under the pointer on the last frame. A table is not one of the selection's
     /// objects, so a right-click's menu finds it here ([`parts_list_under`]).
     parts_list: Option<u64>,
+    /// The end of the selected dimension whose grip the last frame's right-click was on, and that
+    /// dimension: its menu offers Re-attach End ([`dimension_end_under`]).
+    dimension_end: Option<(u64, usize)>,
     /// The sheet the last frame drew and where its paper was on screen: a right-click's menu finds
     /// the model line under the pointer with it ([`line_under`]).
     drawn_at: Option<(u64, OnScreen)>,
@@ -346,8 +368,10 @@ impl Default for Page {
             marks: None,
             pictures: PictureTextures::default(),
             view_tools: Default::default(),
+            dimension: None,
             hover: None,
             parts_list: None,
+            dimension_end: None,
             drawn_at: None,
             shown: None,
             line_width: LineWidthDisplay::Paper,
@@ -494,6 +518,7 @@ pub(crate) fn select_sheet(app: &mut SolveApp, sheet: u64) {
         page.view_tools = Default::default();
         page.hover = None;
         page.parts_list = None;
+        page.dimension_end = None;
         page.drawn_at = None;
         page.shown = None;
     }
@@ -509,14 +534,37 @@ pub(crate) fn parts_list_under(app: &SolveApp) -> Option<u64> {
     app.drawing_workspace.page.parts_list
 }
 
+/// The end of the selected dimension that the right-click just made is on, and that dimension.
+pub(crate) fn dimension_end_under(app: &SolveApp) -> Option<(u64, usize)> {
+    app.drawing_workspace.page.dimension_end
+}
+
+/// The set selected alone and the one of its numbers that screen point `at` is on, as `drawing.dimension.detach`
+/// counts them.
+pub(crate) fn set_member_under(app: &mut SolveApp, at: Pos2) -> Option<(u64, usize)> {
+    let (_, on_screen) = app.drawing_workspace.page.drawn_at?;
+    dimension_grips::member_at(app, on_screen.paper(at), HOVER_BAND / on_screen.scale)
+}
+
+/// Re-attach End, from the right-click menu: end `end` of dimension `object` follows the pointer until a
+/// click puts it onto what is there, by one `drawing.dimension.attach`. Whether it could be taken.
+pub(crate) fn reattach_end(app: &mut SolveApp, object: u64, end: usize) -> bool {
+    view_tools::carry_end(app, object, end)
+}
+
+/// Esc with a grip dragged or an end carried: it goes back where it was, before any panel closes. Whether
+/// there was one.
+pub(crate) fn drop_grip(app: &mut SolveApp) -> bool {
+    view_tools::drop_grip(app)
+}
+
 /// The model line under screen point `at` on the sheet the last frame drew, within the band the
-/// page's hover uses: the view it is in and the body that drew it. Returns `None` over empty
-/// canvas or before the sheet has been drawn.
-pub(crate) fn line_under(app: &mut SolveApp, at: Pos2) -> Option<(u64, solidcraft_engine::drawing_view::Shown)> {
+/// page's hover uses. Returns `None` over empty canvas or before the sheet has been drawn.
+pub(crate) fn line_under(app: &mut SolveApp, at: Pos2) -> Option<drawing_scene::LineHit> {
     let (sheet, on_screen) = app.drawing_workspace.page.drawn_at?;
     let point = on_screen.paper(at);
     let band = HOVER_BAND / on_screen.scale;
-    drawing_scene::line_at(&mut app.session, sheet, point, band).ok().flatten().map(|hit| (hit.view, hit.body))
+    drawing_scene::line_at(&mut app.session, sheet, point, band).ok().flatten()
 }
 
 /// The sheet shown and the point on its paper under screen point `at`, as the page last drew it.
@@ -633,7 +681,7 @@ impl OnScreen {
         let shifted = Self { centre: self.screen(position), target: Vec2::ZERO, scale: self.scale };
         let clip = painter.clip_rect();
         // A preview shows the frames of its pictures: its pixels aren't drawn until it is placed.
-        marks.paint(painter, &shifted, shifted.visible(clip), [ink; 5], painter.ctx().pixels_per_point(), &PictureTextures::default());
+        marks.paint(painter, &shifted, shifted.visible(clip), [ink; 6], painter.ctx().pixels_per_point(), &PictureTextures::default());
     }
 
     fn visible(&self, canvas: Rect) -> Aabb2 {
@@ -794,10 +842,30 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let before_navigation = OnScreen::of(&page.cam, canvas);
     // As in the model, a primary drag the navigation does not take is a box selection.
     let mut box_free = true;
-    if !owns_tools || !view_tools::owns_drag(app, &response, before_navigation, &drawing, &view.objects, &view.stale, &view.balloons, &view.centres) {
+    // Not while its text waits for its font: it would be kept without one.
+    if owns_tools && !view.waiting_for_fonts {
+        dimension_grips::keep(app, &drawing, &view.stale);
+    }
+    // An end carried waits for its click with no button down, so the wheel and the middle button still move the sheet.
+    let carried = view_tools::carrying(app);
+    if !owns_tools
+        || carried
+        || !view_tools::owns_drag(
+            app,
+            &response,
+            before_navigation,
+            &drawing,
+            &view.objects,
+            &view.cuts,
+            &view.stale,
+            &view.balloons,
+            &view.lost_ends,
+            &view.centres,
+        )
+    {
         with_sheet_camera(app, |app| {
             let input = crate::navigation::handle(app, ui, canvas, &response, crate::navigation::NavCaps { orbit: false, pick: false });
-            box_free = input.primary_nav.is_none() && input.mode.is_none();
+            box_free = !carried && input.primary_nav.is_none() && input.mode.is_none();
         });
     } else {
         box_free = false;
@@ -871,7 +939,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     if placing_section {
         crate::drawing_workspace::section::follow_sheet(app, sheet);
         if let Some(point) = hover {
-            crate::drawing_workspace::section::on_sheet(app, &painter, at, &view.objects, sheet, point, response.clicked());
+            let drawn = crate::drawing_workspace::section::Drawn { objects: &view.objects, marks: &view.mark_middles };
+            crate::drawing_workspace::section::on_sheet(app, &painter, at, drawn, sheet, point, response.clicked());
         }
     }
     let placing_break = owns_tools && crate::drawing_workspace::placing_break(app);
@@ -882,18 +951,14 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     if placing_note && let Some(point) = hover {
         crate::drawing_workspace::note::on_sheet(app, &painter, at, point, sheet, response.clicked());
     }
-    // Read before the tool runs, as the note's: the click that places a list opens its panel, and
-    // isn't the sheet's own click too.
-    let placing_parts_list = owns_tools && crate::drawing_workspace::placing_parts_list(app);
-    if placing_parts_list
-        && let Some(point) = hover
-        && let Some(record) = drawing.sheets.iter().find(|record| record.id == sheet)
-    {
-        // Twice the hover band: a corner is easier to reach than an edge.
-        let band = 2.0 * HOVER_BAND / at.scale;
-        // Its corners are those of the sheet as drawn, zone strip included (#26830).
-        let resolved = drawing.resolved_sheet(record).map(std::borrow::Cow::into_owned).unwrap_or_else(|_| record.as_ref().clone());
-        crate::drawing_workspace::parts_list::on_sheet(app, &painter, at, &resolved, point, band, response.clicked());
+    // Read before the tool runs, as the note's: the click that places a table (and opens a list's
+    // panel) isn't the sheet's own click too.
+    let placing_table = owns_tools && crate::drawing_workspace::placing_parts_list(app);
+    if placing_table && let Some(point) = hover {
+        // The suppress-snap keys held: the table goes where the pointer has it, as when it is dragged.
+        let off = crate::prefs::suppress_sketch_snap_held(app, ui.input(|input| input.modifiers));
+        let band = if off { 0.0 } else { TABLE_SNAP_BAND / at.scale };
+        crate::drawing_workspace::table_place::on_sheet(app, &painter, at, &drawing, &view.objects, sheet, point, band, response.clicked());
     }
     // A GD&T tool picks what it controls, then places it; an open editor draws its changes.
     let gdt_open = owns_tools && crate::drawing_workspace::gdt_open(app);
@@ -923,6 +988,20 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         // dimension where the first click picked its edge, on top of the edge.
         let clicks = crate::drawing_workspace::dimension::Clicks::of_frame(response.clicked(), response.double_clicked());
         crate::drawing_workspace::dimension::on_sheet(app, &painter, at, sheet, point, HOVER_BAND / at.scale, clicks);
+    }
+    let placing_set = owns_tools.then(|| crate::drawing_workspace::placing_dimension_set(app)).flatten();
+    if let Some(kind) = placing_set
+        && !view_tools::dragging_dimension()
+        && let Some(point) = hover
+    {
+        // One pick for a double-click, not a pick and a place.
+        let clicked = response.clicked() && !response.double_clicked();
+        crate::drawing_workspace::dimension_set::on_sheet(app, &painter, at, sheet, point, band, clicked, kind, &view.objects);
+    }
+    let adding_points = owns_tools && crate::drawing_workspace::dimension_set::adding(app).is_some();
+    if adding_points && let Some(point) = hover {
+        let clicked = response.clicked() && !response.double_clicked();
+        crate::drawing_workspace::dimension_set::add_on_sheet(app, &painter, at, sheet, point, band, clicked, &view.objects);
     }
     let placing_balloon = owns_tools && crate::drawing_workspace::placing_balloon(app);
     if placing_balloon && let Some(point) = hover {
@@ -966,15 +1045,17 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         || placing_section
         || placing_break
         || placing_note
-        || placing_parts_list
+        || placing_table
         || placing_dimension
+        || placing_set.is_some()
+        || adding_points
         || placing_balloon
         || placing_image
         || placing_centre_mark
         || placing_centre_line
         || placing_tag
         || gdt_clicks;
-    view_tools::Canvas {
+    let refused = view_tools::Canvas {
         interactive: owns_tools,
         at,
         painter: &painter,
@@ -982,18 +1063,27 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         drawing: &drawing,
         sheet,
         objects: &view.objects,
+        cuts: &view.cuts,
         stale: &view.stale,
         balloons: &view.balloons,
+        lost_ends: &view.lost_ends,
         centres: &view.centres,
         free: free_area(app, canvas),
     }
     .show(app, ui, placing);
-    if owns_tools {
+    if placing_set.is_some() || adding_points {
+        // A box takes points for the set, from anywhere on the sheet: a view doesn't drag with the tool in
+        // hand. Not while the next click is for a line.
+        let free = box_free && !crate::drawing_workspace::dimension::wants_line(app);
+        let done = view_tools::drag_box(app, ui, &painter, &response, canvas, free, |_, _| true);
+        let remove = ui.input(|input| input.modifiers.command);
+        crate::drawing_workspace::dimension_set::on_box(app, &painter, at, sheet, &view.objects, done, remove);
+    } else if owns_tools {
         view_tools::box_select(app, ui, &painter, &response, at, &drawing, &view.objects, &view.balloons, canvas, box_free && !placing);
     }
     let selected_balloon = view_tools::sole_selected_balloon(app, &drawing);
     let hovered_balloon_tip = hover_screen.filter(|_| !placing).and_then(|p| view_tools::balloon_tip_at(&view.balloons, selected_balloon, p, at));
-    let hit = hover.filter(|_| !placing).and_then(|p| drawing_scene::hit(&view.objects, p, HOVER_BAND / at.scale)).or(annotation);
+    let hit = hover.filter(|_| !placing).and_then(|p| drawing_scene::hit_sheet(&view.objects, &view.cuts, p, HOVER_BAND / at.scale)).or(annotation);
     let hovered_object = hovered_balloon_tip.map(|(id, _)| id).or_else(|| hit.map(|hit| hit.object));
     app.drawing_workspace.page.hover =
         hovered_object.filter(|object| drawing.has_object(*object)).map(|object| solidcraft_engine::Sel::Drawing { drawing: drawing.id, object });
@@ -1002,6 +1092,16 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     app.drawing_workspace.page.parts_list =
         hit.filter(|hit| hit.kind == ObjectKind::PartsList && hovered_object == Some(hit.object)).map(|hit| hit.object);
     app.drawing_workspace.page.drawn_at = Some((sheet, at));
+    let sheet_grips = grips::Sheet {
+        drawing: &drawing,
+        objects: &view.objects,
+        cuts: &view.cuts,
+        centres: &view.centres,
+        lost_ends: &view.lost_ends,
+        stale: &view.stale,
+    };
+    let right_clicked = response.interact_pointer_pos().filter(|_| owns_tools && !placing && response.secondary_clicked());
+    app.drawing_workspace.page.dimension_end = right_clicked.and_then(|screen| grips::dimension_end_at(app, at, sheet_grips, screen));
     // A right-click, as in the model and a sketch: it finishes the tool in hand, keeping its work as
     // the card's Finish does, or else opens the menu on what is under the pointer.
     if owns_tools
@@ -1009,30 +1109,38 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         && !crate::mouse_gesture::took_press(app)
         && let Some(point) = response.interact_pointer_pos().filter(|point| !crate::shell::covered(app, *point))
     {
-        if placing {
-            crate::drawing_workspace::finish_tool(app);
-        } else {
+        if adding_points {
+            crate::drawing_workspace::dimension_set::stop_adding(app);
+        } else if placing {
+            // A set being placed goes where its preview is first, as Enter places it (#33833); refused, or
+            // with too few points picked, the tool stays with its picks and the status bar says why.
+            let refused = placing_set.is_some()
+                && crate::drawing_workspace::dimension_set::place_preview(app)
+                && crate::drawing_workspace::dimension_set::has_picks(app);
+            if !refused {
+                crate::drawing_workspace::finish_tool(app);
+            }
+        } else if !view_tools::drop_carried(app) {
             let held = crate::tool_modifiers::Held::from_modifiers(ui.input(|input| input.modifiers));
             crate::context_menu::open(app, point, held);
         }
     }
+    // A double-click on an arrow of a section's cutting line flips the section (#32740); elsewhere on
+    // the line it opens the section's options, as a double-click on the section does.
+    let on_arrow = owns_tools
+        && response.double_clicked()
+        && !placing
+        && response.interact_pointer_pos().is_some_and(|screen| {
+            // On an arrowhead of the dimension selected, it opens the styles of that end (#32542).
+            cut_line::flip_at(app, at, sheet_grips, screen) || dimension_grips::open_end_styles_at(app, at, sheet_grips, screen)
+        });
     if owns_tools
         && response.double_clicked()
         && !placing
+        && !on_arrow
         && let Some(hit) = hit
     {
-        let opens = matches!(
-            hit.kind,
-            ObjectKind::View
-                | ObjectKind::Dimension
-                | ObjectKind::Note
-                | ObjectKind::Balloon
-                | ObjectKind::PartsList
-                | ObjectKind::RevisionTable
-                | ObjectKind::RevisionTag
-                | ObjectKind::FeatureFrame
-                | ObjectKind::DatumFeature
-        );
+        let opens = crate::drawing_workspace::kinds::double_click_opens(hit.kind);
         let kind = opens.then(|| crate::drawing_workspace::page_for(&drawing, hit.object)).flatten();
         // A dimension's or a note's text is edited where it is, as a sketch dimension's value is.
         let at = response.interact_pointer_pos().or_else(|| response.hover_pos());
@@ -1046,7 +1154,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     if owns_tools
         && response.double_clicked()
         && !placing
-        && !hit.is_some_and(|hit| drawing.has_object(hit.object) || matches!(hit.kind, ObjectKind::PartsList | ObjectKind::RevisionTable))
+        && !hit.is_some_and(|hit| drawing.has_object(hit.object) || crate::drawing_workspace::kinds::covers_title_cells(hit.kind))
         && let (Some(point), Some(at)) = (on_paper, response.interact_pointer_pos())
     {
         crate::drawing_workspace::edit_title_cell(app, sheet, point, at);
@@ -1071,8 +1179,17 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     {
         marks.paint_lit(&painter, &at, visible, ppp as f32, &app.drawing_workspace.page.pictures, &view.objects, &lit, t.accent);
     }
+    // An automatic centre mark a click picked is lit too, though it is no object of the sheet's own (#32487).
+    if let Some(picked) = crate::drawing_workspace::picked_auto_mark(app)
+        && drawing.view(picked.hit.view).is_some_and(|picked_view| picked_view.sheet == sheet)
+    {
+        paint_strokes(&painter, &at, &picked.hit.strokes, Stroke::new(t.space_2 * 0.75, t.accent));
+    }
     for (r, text, colour, view) in state_words {
         say(&painter, r, text, colour, view);
+    }
+    if let Some((pointer, words)) = refused {
+        view_tools::say_beside(app, &painter, free_area(app, canvas), pointer, &words);
     }
     if owns_tools {
         view_tools::set_balloon_tip_cursor(ui, hovered_balloon_tip.is_some());
@@ -1082,7 +1199,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let waiting = view.stale.len() + view.stale_dimensions.len();
     if working {
         let text = tr!("ui.sheet_page.working", count = &waiting.max(1).to_string());
-        hint(&painter, free_area(app, canvas), &text);
+        hint(&painter, free_area(app, canvas), &text, "sheet:working");
+    } else if view_tools::carrying(app) {
+        hint(&painter, free_area(app, canvas), tr!("ui.drawing_dimension.reattach_hint"), "sheet:reattach");
     }
     let area = free_area(app, canvas);
     if paint_offscreen_arrow(ui, &painter, area, sheet_rect, &t) {
@@ -1189,6 +1308,7 @@ fn kind_name(kind: ObjectKind) -> &'static str {
         ObjectKind::FeatureFrame => "feature_frame",
         ObjectKind::DatumFeature => "datum_feature",
         ObjectKind::Provenance => "provenance",
+        ObjectKind::Lost => "lost",
     }
 }
 
@@ -1254,6 +1374,17 @@ fn view_states(
 }
 
 /// A view's state in words on a chip above its box `r`, for every state alike.
+/// The straight strokes of `items` (paper millimetres) over the sheet in `stroke`: each piece from
+/// its start to its end, which is all of an automatic centre mark's or line's.
+fn paint_strokes(painter: &egui::Painter, at: &OnScreen, items: &[Item], stroke: Stroke) {
+    for item in items {
+        let Item::Stroke { path, .. } = item else { continue };
+        for seg in path {
+            painter.line_segment([at.screen(seg.start()), at.screen(seg.end())], stroke);
+        }
+    }
+}
+
 fn say(painter: &egui::Painter, r: Rect, text: String, colour: Color32, view: u64) {
     let t = Tokens::get();
     let galley = painter.layout_no_wrap(text, egui::FontId::proportional(t.font_label), colour);
@@ -1303,15 +1434,15 @@ pub(crate) fn words(status: &Status, out_of_date: bool) -> Vec<String> {
     words
 }
 
-/// The "views still being drawn" hint, at the top of the free canvas.
-fn hint(painter: &egui::Painter, area: Rect, text: &str) {
+/// A hint at the top of the free canvas, such as "views still being drawn", as `name` for scenarios.
+fn hint(painter: &egui::Painter, area: Rect, text: &str, name: &str) {
     let t = Tokens::get();
     let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.font_label), t.text);
     let at = pos2(area.center().x - galley.size().x / 2.0, area.top() + t.space_8 * 7.0);
     let chip = Rect::from_min_size(at, galley.size()).expand(t.space_4);
     painter.rect_filled(chip, t.space_4, t.panel);
     painter.galley(at, galley, t.text);
-    crate::scenario::publish_rect("sheet:working", chip);
+    crate::scenario::publish_rect(name, chip);
 }
 
 /// The zoom as the navigation bar shows it, in percent: whole above 10 %, to a tenth below.
@@ -1470,7 +1601,7 @@ struct InkKey {
     /// The objects whose marks are left out ([`Marks::paint_except`]).
     except: Vec<u64>,
     scale: u64,
-    colours: [Color32; 5],
+    colours: [Color32; 6],
     ppp: u32,
     options: egui::epaint::TessellationOptions,
     tessellated: bool,
@@ -1492,7 +1623,7 @@ const PHASE_STEPS: f32 = 1024.0;
 impl InkKey {
     /// The key of the marks `only` picks less those of `except`, painted by `painter` at `at`'s scale
     /// in `colours`, kept as `kept_as` says.
-    fn new(painter: &egui::Painter, at: &OnScreen, colours: [Color32; 5], ppp: f32, only: Option<Only<'_>>, except: &[u64], kept_as: KeptAs) -> Self {
+    fn new(painter: &egui::Painter, at: &OnScreen, colours: [Color32; 6], ppp: f32, only: Option<Only<'_>>, except: &[u64], kept_as: KeptAs) -> Self {
         InkKey {
             only: only.map(|only| (only.owners.to_vec(), only.labels.to_vec())),
             except: except.to_vec(),
@@ -1632,15 +1763,15 @@ struct GroupMarks {
 }
 
 impl GroupMarks {
-    /// Each mark with its colour of `colours` (ink, hidden, centre, line, text), by its role (#18989).
-    fn inked(&self, colours: [Color32; 5]) -> impl Iterator<Item = (&Mark, Color32)> {
+    /// Each mark with its colour of `colours` (ink, hidden, centre, line, text, lost), by its role (#18989).
+    fn inked(&self, colours: [Color32; 6]) -> impl Iterator<Item = (&Mark, Color32)> {
         self.marks.iter().enumerate().map(move |(index, mark)| (mark, self.ink_of(index, colours)))
     }
 
     /// The colour of mark `index` of `colours`, by its role.
-    fn ink_of(&self, index: usize, colours: [Color32; 5]) -> Color32 {
-        let [base, hidden, centre, line, text] = colours;
-        self.roles.get(index).map_or(base, |role| role.colour(base, [hidden, centre, line, text]))
+    fn ink_of(&self, index: usize, colours: [Color32; 6]) -> Color32 {
+        let [base, hidden, centre, line, text, lost] = colours;
+        self.roles.get(index).map_or(base, |role| role.colour(base, [hidden, centre, line, text, lost]))
     }
 }
 
@@ -1815,7 +1946,7 @@ impl Marks {
     /// Every mark, each in its role's colour of `colours` (ink, hidden, centre, line, text):
     /// tessellated once for where the sheet is on screen, then the same meshes each frame until it
     /// moves, zooms or changes ([`Marks::ink`]).
-    fn paint(&self, painter: &egui::Painter, at: &OnScreen, visible: Aabb2, colours: [Color32; 5], ppp: f32, pictures: &PictureTextures) {
+    fn paint(&self, painter: &egui::Painter, at: &OnScreen, visible: Aabb2, colours: [Color32; 6], ppp: f32, pictures: &PictureTextures) {
         self.paint_except(painter, at, visible, colours, ppp, pictures, &[]);
     }
 
@@ -1827,7 +1958,7 @@ impl Marks {
         painter: &egui::Painter,
         at: &OnScreen,
         visible: Aabb2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         pictures: &PictureTextures,
         except: &[u64],
@@ -1905,7 +2036,7 @@ impl Marks {
         painter: &egui::Painter,
         at: &OnScreen,
         visible: Aabb2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         only: Option<Only<'_>>,
         except: &[u64],
@@ -1950,7 +2081,7 @@ impl Marks {
         ink: &mut KeptInk,
         area: Rect,
         clip: Rect,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         options: egui::epaint::TessellationOptions,
     ) -> Vec<MadeRun> {
@@ -2000,7 +2131,7 @@ impl Marks {
         painter: &egui::Painter,
         clip: Rect,
         by: egui::Vec2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         options: egui::epaint::TessellationOptions,
     ) -> bool {
@@ -2119,7 +2250,7 @@ impl Marks {
         marks: &[(usize, usize)],
         at: &OnScreen,
         visible: Aabb2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         hair: f32,
         dash_budget: &mut usize,
     ) -> (Vec<egui::Shape>, egui::Mesh) {
@@ -2139,7 +2270,7 @@ impl Marks {
         &self,
         at: &OnScreen,
         visible: Aabb2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         only: Option<Only<'_>>,
         skip_callouts: bool,
@@ -2175,14 +2306,14 @@ impl Marks {
         owners.dedup();
         let only = Only { owners: &owners, labels: &[] };
         let Some(mut kept) = (!self.pictured(Some(only))).then(|| self.lit.lock().ok()).flatten() else {
-            self.paint_some(painter, at, visible, [accent; 5], ppp, pictures, objects, Some(only), false);
+            self.paint_some(painter, at, visible, [accent; 6], ppp, pictures, objects, Some(only), false);
             return;
         };
         // A hover that came and went shows the highlight kept before it again.
         if let Ok(mut before) = self.lit_before.lock() {
-            reuse_kept(&mut kept, &mut before, &InkKey::new(painter, at, [accent; 5], ppp, Some(only), &[], KeptAs::Shapes));
+            reuse_kept(&mut kept, &mut before, &InkKey::new(painter, at, [accent; 6], ppp, Some(only), &[], KeptAs::Shapes));
         }
-        self.paint_kept(&mut kept, painter, at, visible, [accent; 5], ppp, Some(only), &[], false, KeptAs::Shapes);
+        self.paint_kept(&mut kept, painter, at, visible, [accent; 6], ppp, Some(only), &[], false, KeptAs::Shapes);
         drop(kept);
         self.paint_boxes(painter, at, objects, only, accent);
     }
@@ -2201,7 +2332,7 @@ impl Marks {
         moving: &[u64],
         accent: Color32,
     ) {
-        self.paint_some(painter, at, visible, [accent; 5], ppp, pictures, objects, Some(Only { owners: moving, labels: &[] }), true);
+        self.paint_some(painter, at, visible, [accent; 6], ppp, pictures, objects, Some(Only { owners: moving, labels: &[] }), true);
     }
 
     /// What a sheet drag moves, in `accent`, as [`Self::paint_moving`] paints a moving view: every
@@ -2241,7 +2372,7 @@ impl Marks {
     ) {
         let only = Only { owners, labels };
         let paint =
-            |kept: &mut Option<KeptInk>| self.paint_kept(kept, painter, at, visible, [accent; 5], ppp, Some(only), &[], true, KeptAs::Picture);
+            |kept: &mut Option<KeptInk>| self.paint_kept(kept, painter, at, visible, [accent; 6], ppp, Some(only), &[], true, KeptAs::Picture);
         // Pictures are painted from their textures in their place among the marks, as the sheet's are.
         let kept = !self.pictured(Some(only))
             && match slot.checked_sub(1) {
@@ -2258,7 +2389,7 @@ impl Marks {
                     .is_ok_and(|painted| painted.is_some()),
             };
         if !kept {
-            self.paint_some(painter, at, visible, [accent; 5], ppp, pictures, objects, Some(only), true);
+            self.paint_some(painter, at, visible, [accent; 6], ppp, pictures, objects, Some(only), true);
         }
     }
 
@@ -2278,7 +2409,7 @@ impl Marks {
         painter: &egui::Painter,
         at: &OnScreen,
         visible: Aabb2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         pictures: &PictureTextures,
         objects: &[SheetObject],
@@ -2295,7 +2426,7 @@ impl Marks {
         painter: &egui::Painter,
         at: &OnScreen,
         visible: Aabb2,
-        colours: [Color32; 5],
+        colours: [Color32; 6],
         ppp: f32,
         pictures: &PictureTextures,
         objects: &[SheetObject],

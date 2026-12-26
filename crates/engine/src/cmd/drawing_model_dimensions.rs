@@ -24,10 +24,12 @@ use solidcraft_doc::drawing::dimension::{
 use solidcraft_doc::drawing::measure::{LinearDirection, Reading, SilhouetteSide};
 use solidcraft_doc::{Feature, FeatureKind, ModelState, SolvedSketch, ids, naming};
 use solidcraft_geom::prelude::*;
+use solidcraft_kernel::hlr::Source;
 use solidcraft_sketch::{Constraint, ConstraintKind, CurveKind, TwoCircles};
 
 use super::CommandSpec;
 use super::drawing_dimension::{NewDimension, Refused, placed};
+use crate::drawing_view::Shown;
 use crate::params::bad;
 use crate::schema::drawing_model_dimensions::{Added, FromModelParams, FromModelResult, ModelSource, SkipReason, Skipped, SourceKind};
 use crate::schema::{TypedContract, output_schema_for};
@@ -46,6 +48,8 @@ const ON_CIRCLE: f64 = 1.0;
 /// The most measures a distance between two circles tries, one pair of their walls' silhouettes
 /// each, before it is skipped: a wall can be in a few pieces.
 const MAX_TRIED: usize = 16;
+/// The most features one call can name.
+const MAX_FEATURES: usize = 1000;
 /// An extrude's parameter this command brings in, by its label.
 const EXTRUDE_DISTANCE: &str = "Distance";
 
@@ -59,7 +63,7 @@ pub static COMMANDS: &[CommandSpec] =
         .output(output_schema_for::<FromModelResult>)
         .params(
             "view: a saved view's id; sketch?: a sketch's id or name (only its dimensions); feature?: a feature's id or name (only its \
-             own dimensions and its sketch's); body?: a body's name (only dimensions of features that made a face of it); the filters \
+             own dimensions and its sketch's); features?: up to 1000 of them, each a feature or a sketch, by id or name; body?: a body's name (only dimensions of features that made a face of it); the filters \
              narrow together → {added: [{dimension, from}], skipped: [{from, reason, why, shown_as?}]}, in timeline order, then the \
              sketch's own order: the model's own dimensions brought into the view as dimensions of the drawing, each placed where \
              drawing.dimension.add places one (they can overlap: nothing is laid out). from is {kind: sketch, sketch, constraint} or \
@@ -181,6 +185,8 @@ fn place_one(s: &mut Session, staged: &mut Drawing, view: u64, measure: Measure)
         second_end: None,
         tolerance: None,
         role: None,
+        inspection: None,
+        set_look: Default::default(),
         choose_diameter: false,
         fit_sheet,
         clear_face_ends: false,
@@ -210,7 +216,7 @@ fn place_one(s: &mut Session, staged: &mut Drawing, view: u64, measure: Measure)
 fn candidates(s: &Session, request: &FromModelParams, basis: &Plane) -> Result<Vec<Candidate>> {
     // By the one rule every name lookup follows (#11258, #28953): the design's own feature of the
     // name, since only those come in; a name several features share there is refused with their ids.
-    let find = |named: &Option<String>, keep: fn(&Feature) -> bool| -> Result<Option<&Feature>> {
+    let find = |named: Option<&str>, keep: fn(&Feature) -> bool| -> Result<Option<&Feature>> {
         let Some(named) = named else { return Ok(None) };
         let found = match s.doc.find_one_feature_in(named, Some(0), keep) {
             Ok(None) => s.doc.find_one_feature_in(named, Some(0), |_| true),
@@ -225,13 +231,26 @@ fn candidates(s: &Session, request: &FromModelParams, basis: &Plane) -> Result<V
             }
         }
     };
-    let sketch = find(&request.sketch, |f| matches!(f.kind, FeatureKind::Sketch { .. }))?;
+    let sketch = find(request.sketch.as_deref(), |f| matches!(f.kind, FeatureKind::Sketch { .. }))?;
     if let Some(f) = sketch
         && !matches!(f.kind, FeatureKind::Sketch { .. })
     {
         return Err(bad(FROM_MODEL, format!("`{}` is not a sketch", short(&f.name))));
     }
-    let feature = find(&request.feature, |_| true)?;
+    let feature = find(request.feature.as_deref(), |_| true)?;
+    let listed = match &request.features {
+        Some(list) if list.len() > MAX_FEATURES => {
+            return Err(bad(FROM_MODEL, format!("features has {} names; at most {MAX_FEATURES} at once", list.len())));
+        }
+        Some(list) => {
+            let mut ids = HashSet::new();
+            for named in list {
+                ids.extend(find(Some(named.as_str()), |_| true)?.map(|f| f.id));
+            }
+            Some(ids)
+        }
+        None => None,
+    };
     let state = s.model.state();
     let made = match &request.body {
         Some(name) => {
@@ -249,6 +268,7 @@ fn candidates(s: &Session, request: &FromModelParams, basis: &Plane) -> Result<V
         if let FeatureKind::Sketch { sketch: drawn, .. } = &f.kind {
             let wanted = sketch.is_none_or(|x| x.id == f.id)
                 && feature.is_none_or(|x| x.id == f.id || x.kind.input_sketches().contains(&f.id))
+                && listed.as_ref().is_none_or(|l| l.contains(&f.id) || users(f.id).any(|g| l.contains(&g.id)))
                 && made.as_ref().is_none_or(|m| users(f.id).any(|g| m.contains(&g.id)));
             if !wanted {
                 continue;
@@ -265,7 +285,10 @@ fn candidates(s: &Session, request: &FromModelParams, basis: &Plane) -> Result<V
                 out.push(Candidate { from, model: ModelDimension::Sketch { sketch: f.id, constraint: c.id.clone() }, plan });
             }
         } else {
-            let wanted = sketch.is_none() && feature.is_none_or(|x| x.id == f.id) && made.as_ref().is_none_or(|m| m.contains(&f.id));
+            let wanted = sketch.is_none()
+                && feature.is_none_or(|x| x.id == f.id)
+                && listed.as_ref().is_none_or(|l| l.contains(&f.id))
+                && made.as_ref().is_none_or(|m| m.contains(&f.id));
             if !wanted {
                 continue;
             }
@@ -290,6 +313,33 @@ fn candidates(s: &Session, request: &FromModelParams, basis: &Plane) -> Result<V
         }
     }
     Ok(out)
+}
+
+/// The feature that made the line `source` a view draws of `body`, by its id and name, for bringing in its
+/// dimensions alone: at an edge, of the features that made the faces there, the last in the timeline with
+/// dimensions this command knows, its own or its sketch's. None for a part placed through an occurrence,
+/// whose dimensions don't come in. Names the faces of that one body, once per evaluation.
+pub fn line_feature(s: &Session, body: &Shown, source: Source) -> Option<(u64, String)> {
+    let state = s.model.state();
+    let body = state.body(&body.body).filter(|b| body.path.is_empty() && !b.body.is_mesh())?;
+    let faces = match source {
+        Source::Edge { edge, .. } if edge < body.body.topology().edge_count() => body.body.topology().edge_faces(edge),
+        Source::Edge { .. } => return None,
+        Source::Silhouette { face } => vec![face],
+    };
+    let names = naming::face_names(body);
+    let makers: Vec<u64> = faces.into_iter().filter_map(|face| made_by(names.get(face)?)).collect();
+    let gives = |f: &Feature| match &f.kind {
+        FeatureKind::Sketch { sketch, .. } => sketch.constraints.iter().any(|c| c.kind.is_dimension()),
+        FeatureKind::Extrude { .. }
+        | FeatureKind::Box { .. }
+        | FeatureKind::Cylinder { .. }
+        | FeatureKind::Fillet { .. }
+        | FeatureKind::Hole { .. } => true,
+        _ => false,
+    };
+    let known = |f: &Feature| gives(f) || f.kind.input_sketches().into_iter().filter_map(|id| s.doc.feature(id)).any(gives);
+    s.doc.features.iter().rev().find(|f| makers.contains(&f.id) && known(f)).map(|f| (f.id, f.name.clone()))
 }
 
 fn in_component() -> (SkipReason, String) {
@@ -409,7 +459,7 @@ fn sketch_measure(s: &Session, ss: &SolvedSketch, c: &Constraint, basis: &Plane)
         }
         ConstraintKind::Radius { c: curve, value } | ConstraintKind::Diameter { c: curve, value } => {
             let diameter = matches!(c.kind, ConstraintKind::Diameter { .. });
-            length(DimensionKind::Radial { edge: edge(on_round(*curve)?)?, diameter }, *value)
+            length(DimensionKind::Radial { edge: edge(on_round(*curve)?)?, diameter, linear: None }, *value)
         }
         ConstraintKind::Angle { a, b, value, .. } => {
             // The lines' angle, its size as the sketch shows it, which a flip (half a turn more)
@@ -566,7 +616,7 @@ fn round_size(s: &Session, state: &ModelState, f: &Feature, label: &str, round: 
         if let Some(index) = found {
             let pick = EdgePick::Index { body: body.name.clone(), index };
             let edge = s.doc.edge_reference(&s.model, &pick, &[]).map_err(|e| (SkipReason::NotFound, e.to_string()))?;
-            let mut measure = Measure::new(DimensionKind::Radial { edge, diameter }, expected);
+            let mut measure = Measure::new(DimensionKind::Radial { edge, diameter, linear: None }, expected);
             let wall = (round != Round::Fillet)
                 .then(|| {
                     (0..topology.face_count()).find(|&i| {

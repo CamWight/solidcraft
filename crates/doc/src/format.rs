@@ -315,15 +315,15 @@ pub const DRAWING: Family<'static> = Family {
 };
 
 /// Every number a file of a family holds is in range ([`crate::json_budget::check_numbers_str`]),
-/// but for its top-level `kept` field: other tools' data (a design's `metadata`, a drawing's
-/// `properties`), kept as it is and never read as a number (#1015); parsing already bounds its
-/// nesting.
+/// but for its top-level `kept` fields: other tools' data (a design's `metadata`, a drawing's
+/// `properties`), kept as it is and never read as a number (#1015), and what drops a number out of range
+/// itself (a drawing's `last_places`); parsing already bounds their nesting.
 pub(crate) trait CheckNumbers {
-    fn check_numbers(&self, v: &Value, kept: &str) -> Result<()>;
+    fn check_numbers(&self, v: &Value, kept: &[&str]) -> Result<()>;
 }
 
 impl CheckNumbers for Family<'_> {
-    fn check_numbers(&self, v: &Value, kept: &str) -> Result<()> {
+    fn check_numbers(&self, v: &Value, kept: &[&str]) -> Result<()> {
         // The one range rule is the streaming one; a `Value` is written out as text for it.
         let noun = self.noun();
         let check = |value: &Value, depth: usize| -> Result<()> {
@@ -331,7 +331,7 @@ impl CheckNumbers for Family<'_> {
             crate::json_budget::check_numbers_str(&text, noun, depth)
         };
         match v {
-            Value::Object(m) => m.iter().filter(|(k, _)| k.as_str() != kept).try_for_each(|(_, x)| check(x, 1)),
+            Value::Object(m) => m.iter().filter(|(k, _)| !kept.contains(&k.as_str())).try_for_each(|(_, x)| check(x, 1)),
             v => check(v, 0),
         }
     }

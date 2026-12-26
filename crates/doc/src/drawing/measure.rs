@@ -7,6 +7,8 @@
 //! view's scale and place on the sheet never change a measurement.
 
 use cad_geom::det::DetMath;
+use cad_geom::loop_lines::same_way;
+use cad_geom::sketch::{self, last_ahead, turned_toward};
 use serde::{Deserialize, Serialize};
 
 use super::dimension::SetKind;
@@ -136,21 +138,23 @@ pub struct Chain {
 pub fn chain(basis: &Plane, points: &[Vec3], direction: LinearDirection) -> Result<Chain> {
     let (Some(first), Some(last)) = (points.first(), points.last()) else { return Err(Invalid("a chain has no points")) };
     require(points.len() >= 3, "a chain is at least 3 points: 2 make one linear dimension")?;
-    let line = line_of(basis, *first, *last, direction)?;
-    let shown = |d: Vec3| Vec2::new(d.dot(basis.x), d.dot(basis.y));
-    let whole = segment(basis, *first, *last)?;
-    let members = points
-        .iter()
-        .zip(points.iter().skip(1))
-        .map(|(a, b)| {
-            let d = segment(basis, *a, *b)?;
-            let value = shown(d).dot(line);
-            require(value > EPS, "a chain's points run one way along its line: each one past the one before")?;
-            Ok(Measured { value, foreshortened: out_of_plane(basis, d) })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let overall = Measured { value: shown(whole).dot(line), foreshortened: members.iter().any(|m| m.foreshortened) };
+    let members = spans(basis, points, direction)?;
+    require(members.iter().all(|m| m.value > EPS), "a chain's points run one way along its line: each one past the one before")?;
+    let whole = spans(basis, &[*first, *last], direction)?.first().map_or(0.0, |m| m.value);
+    let overall = Measured { value: whole, foreshortened: members.iter().any(|m| m.foreshortened) };
     Ok(Chain { members, overall })
+}
+
+/// How far each of `points` (model points, in order) is past the one before along the line [`chain`]
+/// measures them on: less than 0 for one that is before it, which a chain refuses.
+pub fn spans(basis: &Plane, points: &[Vec3], direction: LinearDirection) -> Result<Vec<Measured>> {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return Err(Invalid("a chain has no points")) };
+    let line = line_of(basis, *first, *last, direction)?;
+    let span = |(a, b): (&Vec3, &Vec3)| {
+        let d = segment(basis, *a, *b)?;
+        Ok(Measured { value: sketch::along(basis.dir_to_local(d), line), foreshortened: out_of_plane(basis, d) })
+    };
+    points.iter().zip(points.iter().skip(1)).map(span).collect()
 }
 
 /// What a set of dimensions from one origin reads: each target's distance from the origin along one
@@ -176,48 +180,79 @@ pub struct FromOrigin {
 ///
 /// The farthest is the target farthest from the origin either way, its value that distance.
 pub fn from_origin(basis: &Plane, origin: Vec3, targets: &[Vec3], direction: LinearDirection, set: SetKind) -> Result<FromOrigin> {
-    let Some(last) = targets.last() else { return Err(Invalid("a set has no targets")) };
-    validate_plane(basis).map_err(|_| Invalid("a view's basis is finite and orthonormal"))?;
-    let points = std::iter::once(&origin).chain(targets);
-    require(points.copied().all(model_point), "a model point is finite and within 1e12 mm of the origin")?;
-    let shown = |target: Vec3| {
-        let d = target - origin;
-        Vec2::new(d.dot(basis.x), d.dot(basis.y))
-    };
-    let axis = axis(direction, shown(*last))?;
-    let line = match (set, direction) {
-        (SetKind::Ordinate, LinearDirection::Horizontal | LinearDirection::Vertical) => LineCoords::turned(axis).unit,
-        (_, LinearDirection::Aligned) => axis,
-        (set, _) => {
-            let along: Vec<f64> = targets.iter().map(|t| shown(*t).dot(axis)).collect();
-            let far = along.iter().copied().fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a });
-            require(far.abs() > EPS, "a set's targets all lie in line with its origin along the line")?;
-            // An ordinate set along a direction keeps its last target on the positive side.
-            let toward = along.last().copied().filter(|to_last| set == SetKind::Ordinate && to_last.abs() > EPS).unwrap_or(far);
-            if toward < 0.0 { -axis } else { axis }
-        }
-    };
-    let members = targets
-        .iter()
-        .map(|target| {
-            let d = *target - origin;
-            let value = shown(*target).dot(line);
-            let value = match set {
-                SetKind::Baseline => {
-                    require(value >= -EPS, "a target lies before its origin along the line")?;
-                    value.max(0.0)
-                }
-                // In line within noise is the origin's own place: 0, and never -0.
-                SetKind::Ordinate if value.abs() <= EPS => 0.0,
-                SetKind::Ordinate => value,
-            };
-            Ok(Measured { value, foreshortened: out_of_plane(basis, d) })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut members = distances(basis, origin, targets, direction, set)?;
+    if set == SetKind::Baseline {
+        require(members.iter().all(|m| m.value >= -EPS), "a target lies before its origin along the line")?;
+        members.iter_mut().for_each(|m| m.value = m.value.max(0.0));
+    }
     let farthest = members.iter().map(|m| Measured { value: m.value.abs(), ..*m }).reduce(|a, b| if b.value > a.value { b } else { a });
     let farthest = farthest.ok_or(Invalid("a set has no targets"))?;
     require(farthest.value > 0.0, "a set's targets all lie in line with its origin along the line")?;
     Ok(FromOrigin { members, farthest })
+}
+
+/// How far each of `targets` is from `origin` along the line [`from_origin`] measures a `set` of that kind
+/// on: less than 0 for one before it, which a baseline set refuses.
+pub fn distances(basis: &Plane, origin: Vec3, targets: &[Vec3], direction: LinearDirection, set: SetKind) -> Result<Vec<Measured>> {
+    let Some(last) = targets.last() else { return Err(Invalid("a set has no targets")) };
+    validate_plane(basis).map_err(|_| Invalid("a view's basis is finite and orthonormal"))?;
+    let points = std::iter::once(&origin).chain(targets);
+    require(points.copied().all(model_point), "a model point is finite and within 1e12 mm of the origin")?;
+    let line = set_line(basis, origin, targets, *last, direction, set)?;
+    let distance = |target: &Vec3| {
+        let d = *target - origin;
+        let value = sketch::along(basis.dir_to_local(d), line);
+        // In line within noise is an ordinate set's own origin: 0, and never -0.
+        let value = if set == SetKind::Ordinate && value.abs() <= EPS { 0.0 } else { value };
+        Measured { value, foreshortened: out_of_plane(basis, d) }
+    };
+    Ok(targets.iter().map(distance).collect())
+}
+
+/// The unit direction [`from_origin`] measures a set along, its numbers growing that way; `last` is the
+/// last of `targets`.
+fn set_line(basis: &Plane, origin: Vec3, targets: &[Vec3], last: Vec3, direction: LinearDirection, set: SetKind) -> Result<Vec2> {
+    let axis = axis(direction, basis.dir_to_local(last - origin))?;
+    Ok(match (set, direction) {
+        (SetKind::Ordinate, LinearDirection::Horizontal | LinearDirection::Vertical) => LineCoords::turned(axis).unit,
+        (_, LinearDirection::Aligned) => axis,
+        (set, _) => {
+            let shown: Vec<Vec2> = targets.iter().map(|t| basis.dir_to_local(*t - origin)).collect();
+            // An ordinate set along a direction keeps its last target on the positive side.
+            let first = shown.last().copied().filter(|_| set == SetKind::Ordinate);
+            turned_toward(axis, first, &shown, EPS).ok_or(Invalid("a set's targets all lie in line with its origin along the line"))?
+        }
+    })
+}
+
+/// The direction an aligned `set` measures along now, `points` being its origin, then its targets: what
+/// an edit of its points keeps it to. Aligned runs to the last target, so a target added, taken out or
+/// made the origin would turn the line and change every other number. None for any other direction, which
+/// no point turns, and for points that give no line.
+pub fn kept_line(basis: &Plane, points: &[Vec3], direction: LinearDirection, set: SetKind) -> Option<LinearDirection> {
+    let LinearDirection::Aligned = direction else { return None };
+    let (origin, targets) = points.split_first()?;
+    set_line(basis, *origin, targets, *targets.last()?, direction, set).ok().map(LinearDirection::Along)
+}
+
+/// Which target of an ordinate set along a direction goes last, so that an edit of its points from
+/// `was` to `now` (each its origin, then its targets) keeps the way its numbers grow. Such a set grows
+/// toward its last target ([`from_origin`]), so a point added before its origin would turn the sign of
+/// every number. None when the way stays as it is, when no target lies that way any more, and for any
+/// other direction.
+pub fn last_to_keep_way(basis: &Plane, was: &[Vec3], now: &[Vec3], direction: LinearDirection) -> Option<usize> {
+    let LinearDirection::Along(_) = direction else { return None };
+    let line = |points: &[Vec3]| {
+        let (origin, targets) = points.split_first()?;
+        set_line(basis, *origin, targets, *targets.last()?, direction, SetKind::Ordinate).ok()
+    };
+    let way = line(was)?;
+    if same_way(line(now)?, way) {
+        return None;
+    }
+    let (origin, targets) = now.split_first()?;
+    let shown: Vec<Vec2> = targets.iter().map(|t| basis.dir_to_local(*t - *origin)).collect();
+    last_ahead(&shown, way, EPS)
 }
 
 /// The unit direction, on the view through `basis`, of the line a set of dimensions from `first` to

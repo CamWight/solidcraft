@@ -210,6 +210,8 @@ pub fn from_drawing(drawing: &Drawing) -> Result<Drawing> {
     views.sort_unstable();
     let in_views = template.with_contents(views);
     template.remove_objects(&in_views);
+    // Every place kept is of something in a view.
+    template.last_places = Arc::default();
     for table in template.tables.iter_mut() {
         let table = Arc::make_mut(table);
         // Overrides name rows from this specific bill of materials or revision record.

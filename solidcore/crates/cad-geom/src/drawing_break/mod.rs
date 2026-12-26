@@ -266,6 +266,28 @@ impl BreakMap {
             .transpose()
     }
 
+    /// Where `point` is on paper, and whether it is shown there ([`Self::to_paper`]). One in a removed
+    /// span isn't: it stands in the middle of the gap its break leaves, between what is kept on either
+    /// side, so what is laid out from it keeps its place and its order. Nothing is drawn at it.
+    pub fn to_paper_or_gap(&self, point: Vec2) -> Result<(Vec2, bool)> {
+        if let Some(shown) = self.to_paper(point)? {
+            return Ok((shown, true));
+        }
+        let coordinate = point.dot(self.normal);
+        let tolerance = self.paper_tolerance / self.factor;
+        let mut shift = 0.0;
+        for band in &self.bands {
+            if strictly_inside(coordinate, band.start, band.end, tolerance) {
+                let middle =
+                    band.start * self.factor - shift + band.gap_mm * self.projection.abs() * 0.5;
+                let at = self.translated(point, coordinate * self.factor - middle)?;
+                return Ok((at, false));
+            }
+            shift += self.removed_normal_mm(band);
+        }
+        Err(Invalid("a hidden point is in no removed span"))
+    }
+
     /// Inverse for picking: a paper gap is empty, not a guessed model coordinate.
     pub fn to_model(&self, paper: Vec2) -> Result<Option<Vec2>> {
         if !point_ok(paper, self.paper_limit) {

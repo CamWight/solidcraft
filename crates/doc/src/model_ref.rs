@@ -46,7 +46,7 @@ pub enum EdgeEnd {
     /// The one end of it that no other edge of its body reaches: a corner of one named edge, as
     /// where a revolved face closes on its axis, a dome's tip (#30320).
     Alone,
-    /// The middle of one named straight edge, halfway between its ends (#32542): a dimension's
+    /// The middle of one named straight edge or open arc, halfway along it (#32542): a dimension's
     /// end dropped on an edge's midpoint.
     Midpoint,
 }
@@ -170,7 +170,7 @@ impl From<ModelLine> for AngleArm {
 
 /// A point of one body: a corner, the end its named edges share, with `centre` the centre of the
 /// circle or arc its one named edge is, with `end_of_first` midpoint the middle of its one named
-/// straight edge, or with `extreme` that circle's or arc's outermost point along the direction its
+/// straight edge or open arc, or with `extreme` that circle's or arc's outermost point along the direction its
 /// dimension measures.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -233,15 +233,44 @@ pub struct CrossingPoint {
     pub crossing: EdgeCrossing,
 }
 
+/// A drawing's centre annotation as a point of a chain or a set, by its id: saved as a distance
+/// between centres saves the same ends (`{"mark": id}`, `{"line_end": {"line": id, "end": 0}}`,
+/// `{"circle": id}`), and found again through the annotation's own references each time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CentrePoint {
+    /// A centre mark's centre.
+    Mark(#[serde(with = "crate::ids")] u64),
+    /// One of a centre line's own ends, `end` 0 for `a` and 1 for `b`.
+    LineEnd {
+        #[serde(with = "crate::ids")]
+        line: u64,
+        end: u8,
+    },
+    /// A pitch circle's centre.
+    Circle(#[serde(with = "crate::ids")] u64),
+}
+
+impl CentrePoint {
+    /// The centre annotation it is, by id.
+    pub fn annotation(&self) -> u64 {
+        match self {
+            CentrePoint::Mark(id) | CentrePoint::LineEnd { line: id, .. } | CentrePoint::Circle(id) => *id,
+        }
+    }
+}
+
 /// A named point: a corner or circle/arc centre on one body ([`BodyPoint`]), the virtual sharp
-/// where two named lines intersect ([`IntersectionPoint`]), or where a named edge crosses a
-/// section's cutting plane ([`CrossingPoint`]).
+/// where two named lines intersect ([`IntersectionPoint`]), where a named edge crosses a section's
+/// cutting plane ([`CrossingPoint`]), or, in a drawing's chain or set only, a centre annotation's
+/// point ([`CentrePoint`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ModelPoint {
     Body(BodyPoint),
     Intersection(IntersectionPoint),
     Crossing(CrossingPoint),
+    Centre(CentrePoint),
 }
 
 impl ModelPoint {
@@ -262,12 +291,22 @@ impl ModelPoint {
     }
 
     /// The underlying model references this point depends on: one for a corner or centre, two
-    /// (one per line) for a line intersection, the edge for a crossing.
+    /// (one per line) for a line intersection, the edge for a crossing. A centre annotation's are
+    /// the annotation's.
     pub fn references(&self) -> Vec<Reference<'_>> {
         match self {
             ModelPoint::Body(point) => vec![Reference::Point(point)],
             ModelPoint::Intersection(point) => vec![point.intersection.a.reference(), point.intersection.b.reference()],
             ModelPoint::Crossing(point) => vec![Reference::Edge(&point.crossing.edge)],
+            ModelPoint::Centre(_) => Vec::new(),
+        }
+    }
+
+    /// The centre annotation it is, by id, if it is one.
+    pub fn annotation(&self) -> Option<u64> {
+        match self {
+            ModelPoint::Centre(point) => Some(point.annotation()),
+            ModelPoint::Body(_) | ModelPoint::Intersection(_) | ModelPoint::Crossing(_) => None,
         }
     }
 }
@@ -298,6 +337,13 @@ impl Status {
     /// Lost, and why, with no leads: its body or occurrence is gone, or its edges no longer meet.
     pub(crate) fn lost(why: impl Into<String>) -> Status {
         Status::Lost(why.into(), Vec::new())
+    }
+
+    /// Whether what it names is gone: the one rule for what a sheet marks as having lost its
+    /// reference. A suppressed or failed feature gives it back, and an ambiguous or an unmeasurable
+    /// one is still there, so none of those is lost.
+    pub fn is_lost(&self) -> bool {
+        matches!(self, Status::Lost(..))
     }
 }
 

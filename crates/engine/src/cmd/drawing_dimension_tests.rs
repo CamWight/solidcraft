@@ -9,10 +9,11 @@ use solidcraft_doc::drawing_view::{ViewDirection, ViewOverrides};
 use solidcraft_geom::Aabb2;
 use solidcraft_geom::drawing_view::NamedView;
 
+use super::members::{DETACH, JOIN};
 use super::*;
 use crate::drawing_dimension_paper::GAP_MM;
 use crate::drawing_dimension_paper::tests::measured;
-use crate::drawing_scene::tests::{in_the_model, milestone_plate_script, reopened};
+use crate::drawing_scene::tests::{LAST_PLACE_MM, in_the_model, milestone_plate_script, near_json, reopened};
 use crate::schema::tests::conforms;
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
@@ -221,6 +222,8 @@ fn placing_leaves_the_callers_dimensions_as_they_were() {
         second_end: None,
         tolerance: None,
         role: None,
+        inspection: None,
+        set_look: Default::default(),
         choose_diameter: false,
         fit_sheet: false,
         clear_face_ends: false,
@@ -601,12 +604,130 @@ fn a_radial_dimension_reads_a_hole_and_an_edit_makes_it_a_diameter() {
     reads(&run(&mut s, INSPECT, json!({"dimension": id})), 12.0, "Ø12.00");
     assert_eq!(edit(&mut s, &id, json!({"diameter": false}))["changed"], json!(["diameter"]));
     reads(&run(&mut s, INSPECT, json!({"dimension": id})), 6.0, "R6.00");
+    // The fillet's quarter arc the same: its radius, its diameter, and its radius again.
+    let id = arc["dimension"].clone();
+    for (diameter, value, text) in [(true, 10.0, "Ø10.00"), (false, 5.0, "R5.00")] {
+        assert_eq!(edit(&mut s, &id, json!({"diameter": diameter}))["changed"], json!(["diameter"]));
+        reads(&run(&mut s, INSPECT, json!({"dimension": id})), value, text);
+    }
     let before = s.drawing("test").unwrap().to_json().unwrap();
     for set in [json!({"direction": "horizontal"}), json!({"reading": "true"}), json!({"other_side": true})] {
         let p = json!({"dimension": id, "set": set});
         let e = s.execute(EDIT, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
         assert!(e.contains("a radial dimension has only `diameter`"), "{p}: {e}");
     }
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+}
+
+/// A hole's diameter shown as a linear dimension: added so, it is a diameter without asking; an
+/// edit turns a leader into a horizontal one and back, one undo step each, and it reads the same
+/// number. Only a diameter is shown so, never `aligned`, and no other kind takes `linear`.
+#[test]
+fn a_hole_diameter_is_shown_as_a_linear_dimension_and_back() {
+    let (mut s, view) = front_view();
+    let drawing = s.drawing("test").unwrap().id;
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "solid.cylinder", json!({"radius": 6, "height": 42, "base": [40, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    run(&mut s, "drawing.open", json!({"drawing": ids::encode(drawing)}));
+    let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 6.0)});
+    let upright = add(&mut s, view, json!({"radial": {"edge": hole, "linear": "vertical"}}));
+    reads(&upright, 12.0, "\u{d8}12.00");
+    let kind = &upright["record"]["kind"]["radial"];
+    assert_eq!((&kind["diameter"], &kind["linear"]), (&json!(true), &json!("vertical")), "{upright}");
+
+    let id = add(&mut s, view, json!({"radial": {"edge": hole}}))["dimension"].clone();
+    let steps = s.undo.len();
+    assert_eq!(edit(&mut s, &id, json!({"linear": "horizontal"}))["changed"], json!(["offset_mm", "linear"]));
+    let inspected = run(&mut s, INSPECT, json!({"dimension": id}));
+    reads(&inspected, 12.0, "\u{d8}12.00");
+    assert_eq!(inspected["record"]["kind"]["radial"]["linear"], json!("horizontal"), "{inspected}");
+    assert_eq!(edit(&mut s, &id, json!({"linear": null}))["changed"], json!(["offset_mm", "linear"]));
+    assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["record"]["kind"]["radial"].get("linear"), None);
+    assert_eq!(s.undo.len(), steps + 2, "one undo step each");
+
+    let radius = add(&mut s, view, json!({"radial": {"edge": hole, "diameter": false}}))["dimension"].clone();
+    let length = add(&mut s, view, json!({"length": {"edge": [40, 0, 30]}}))["dimension"].clone();
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    for (id, set, why) in [
+        (&id, json!({"linear": "aligned"}), "a circle has no segment to align with"),
+        (&radius, json!({"linear": "horizontal"}), "a radius is never shown as a linear dimension"),
+        (&length, json!({"linear": "horizontal"}), "`linear` is a radial diameter's"),
+    ] {
+        let p = json!({"dimension": id, "set": set});
+        let e = s.execute(EDIT, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
+        assert!(e.contains(why), "{p}: {e}");
+    }
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+}
+
+/// A linear diameter's line lies outside its circle, however large: one added so is 10 mm past the
+/// rim, a leader turned into one keeps how far past the rim it was, and turned back it is as it was.
+/// An offset given with the change is kept as given, and text placed on the sheet stays where it is.
+#[test]
+fn a_linear_diameters_line_lies_outside_a_large_hole() {
+    let (mut s, view) = front_view();
+    let drawing = s.drawing("test").unwrap().id;
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "solid.cylinder", json!({"radius": 13, "height": 42, "base": [40, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    run(&mut s, "drawing.open", json!({"drawing": ids::encode(drawing)}));
+    let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 13.0)});
+    let offset = |s: &mut Session, id: &Value| run(s, INSPECT, json!({"dimension": id}))["record"]["offset_mm"].as_f64().unwrap();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+    let added = add(&mut s, view, json!({"radial": {"edge": hole, "linear": "horizontal"}}))["dimension"].clone();
+    assert!(near(offset(&mut s, &added).abs(), 23.0), "added 10 mm past the rim: {}", offset(&mut s, &added));
+
+    let id = add(&mut s, view, json!({"radial": {"edge": hole}}))["dimension"].clone();
+    edit(&mut s, &id, json!({"offset_mm": 4}));
+    edit(&mut s, &id, json!({"linear": "vertical"}));
+    assert!(near(offset(&mut s, &id), 17.0), "as far past the rim as the leader was: {}", offset(&mut s, &id));
+    edit(&mut s, &id, json!({"linear": "horizontal"}));
+    assert!(near(offset(&mut s, &id), 17.0), "another way moves nothing: {}", offset(&mut s, &id));
+    edit(&mut s, &id, json!({"linear": null}));
+    assert!(near(offset(&mut s, &id), 4.0), "back as it was: {}", offset(&mut s, &id));
+    // Made a radius, it goes back to a leader in the same undo step, which brings both back.
+    edit(&mut s, &id, json!({"linear": "horizontal"}));
+    let (straight, steps) = (s.drawing("test").unwrap().to_json().unwrap(), s.undo.len());
+    assert_eq!(edit(&mut s, &id, json!({"diameter": false}))["changed"], json!(["offset_mm", "diameter", "linear"]));
+    let radius = run(&mut s, INSPECT, json!({"dimension": id}));
+    reads(&radius, 13.0, "R13.00");
+    assert_eq!(radius["record"]["kind"]["radial"].get("linear"), None, "{radius}");
+    assert!(near(offset(&mut s, &id), 4.0), "as far past the rim as it was: {}", offset(&mut s, &id));
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), straight, "the diameter and its linear look");
+    edit(&mut s, &id, json!({"linear": null}));
+    edit(&mut s, &id, json!({"linear": "horizontal", "offset_mm": 5}));
+    assert!(near(offset(&mut s, &id), 5.0), "a given offset is kept: {}", offset(&mut s, &id));
+
+    let placed = add(&mut s, view, json!({"radial": {"edge": hole}}))["dimension"].clone();
+    edit(&mut s, &placed, json!({"text": {"at": [6, 40]}}));
+    edit(&mut s, &placed, json!({"linear": "horizontal"}));
+    let text = run(&mut s, INSPECT, json!({"dimension": placed}))["record"]["text"]["at"].clone();
+    assert!(near(text[0].as_f64().unwrap(), 6.0) && near(text[1].as_f64().unwrap(), 40.0), "placed text stays: {text}");
+    assert!(offset(&mut s, &placed) > 30.0, "its line runs under the text: {}", offset(&mut s, &placed));
+}
+
+/// A dimension's text direction: a new one follows its drawing (none of its own); an edit sets it
+/// level or aligned and clears it with `null`, one undo step each; a direction it doesn't know is
+/// refused and changes nothing.
+#[test]
+fn an_edit_sets_a_dimensions_own_text_direction_and_clears_it() {
+    let (mut s, view) = front_view();
+    let added = add(&mut s, view, json!({"length": {"edge": [40, 0, 30]}}));
+    assert_eq!(added["record"].get("text_direction"), None, "{added}");
+    let id = added["dimension"].clone();
+    let steps = s.undo.len();
+    let own = |s: &mut Session| run(s, INSPECT, json!({"dimension": id}))["record"].get("text_direction").cloned();
+    assert_eq!(edit(&mut s, &id, json!({"text_direction": "unidirectional"}))["changed"], json!(["text_direction"]));
+    assert_eq!(own(&mut s), Some(json!("unidirectional")));
+    assert_eq!(edit(&mut s, &id, json!({"text_direction": "aligned"}))["changed"], json!(["text_direction"]));
+    assert_eq!(own(&mut s), Some(json!("aligned")));
+    assert_eq!(edit(&mut s, &id, json!({"text_direction": null}))["changed"], json!(["text_direction"]));
+    assert_eq!(own(&mut s), None);
+    assert_eq!(s.undo.len(), steps + 3, "one undo step each");
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    assert!(s.execute(EDIT, &json!({"dimension": id, "set": {"text_direction": "sideways"}})).is_err());
     assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
 }
 
@@ -908,8 +1029,8 @@ fn a_baseline_set_reads_each_hole_from_its_origin() {
     let before = s.drawing("test").unwrap().to_json().unwrap();
     let nowhere = json!([1e6, 1e6, 1e6]);
     for (set, why) in [
-        (json!({"reading": "true"}), "a set has only `direction` and `targets`"),
-        (json!({"other_side": true}), "a set has only `direction` and `targets`"),
+        (json!({"reading": "true"}), "a set has only `direction`, `origin` and `targets`"),
+        (json!({"other_side": true}), "a set has only `direction`, `origin` and `targets`"),
         (json!({"diameter": true}), "`diameter` is a radial dimension's"),
         (json!({"override_text": "60"}), "a set shows each target's number, never a text instead"),
         (json!({"targets": {"remove": [1, 1]}}), "`targets.remove` names each target once"),
@@ -1145,7 +1266,7 @@ fn an_ordinate_set_reads_each_hole_and_follows_a_model_edit() {
     let before = s.drawing("test").unwrap().to_json().unwrap();
     for (set, why) in [
         (json!({"targets": {"remove": [0, 1]}}), "an ordinate set has 1 to 64 targets"),
-        (json!({"reading": "true"}), "a set has only `direction` and `targets`"),
+        (json!({"reading": "true"}), "a set has only `direction`, `origin` and `targets`"),
         (json!({"override_text": "60"}), "a set shows each target's number, never a text instead"),
     ] {
         let p = json!({"dimension": id, "set": set});
@@ -1179,6 +1300,553 @@ fn an_ordinate_set_reads_each_hole_and_follows_a_model_edit() {
     assert_eq!((crossed["status"].as_str(), read(&crossed)), (Some("ok"), vec!["15.00".to_string()]), "{crossed}");
 }
 
+/// A set's origin is edited as one undo step (#33833): `{target: n}` makes target n the origin and
+/// puts the old origin in its place (the Make Origin of other CAD programs' help), and a corner moves
+/// the origin onto it (a drag of the origin). Only a set has an origin; a number past its last
+/// target, a corner the view can't find, or `origin` with `targets` in one edit is refused, and
+/// nothing changes.
+#[test]
+fn a_sets_origin_is_made_from_a_target_or_moved_onto_a_corner() {
+    let (mut s, view) = front_view();
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    run(&mut s, "drawing.close", json!({}));
+    for x in [10, 30, 60] {
+        let cut =
+            json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": format!("H{x}")});
+        run(&mut s, "solid.cylinder", cut);
+    }
+    run(&mut s, "drawing.open", drawing);
+    let hole = |x: f64| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, 15.0], 3.0)}});
+    let (h10, h30, h60) = (hole(10.0), hole(30.0), hole(60.0));
+    let set = add(&mut s, view, json!({"ordinate": {"origin": [0, 0, 0], "targets": [h10, h30, h60], "direction": "horizontal"}}));
+    let id = set["dimension"].clone();
+    let read = |s: &mut Session| {
+        let reply = run(s, INSPECT, json!({"dimension": id}));
+        let listed = reply["members"].as_array().cloned().unwrap_or_default();
+        listed.iter().map(|m| m["text"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(read(&mut s), ["10.00", "30.00", "60.00"]);
+
+    // Make Origin: the hole at 30 is the origin, and the corner takes its place among the targets.
+    let steps = s.undo.len();
+    let changed = edit(&mut s, &id, json!({"origin": {"target": 1}}));
+    assert_eq!(changed["changed"], json!(["origin", "targets"]), "{changed}");
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    assert_eq!(read(&mut s), ["-20.00", "-30.00", "30.00"]);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(read(&mut s), ["10.00", "30.00", "60.00"]);
+
+    // The origin dragged onto the hole at 10: the targets stay.
+    assert_eq!(edit(&mut s, &id, json!({"origin": h10}))["changed"], json!(["origin"]));
+    assert_eq!(read(&mut s), ["0.00", "20.00", "50.00"]);
+
+    let length = add(&mut s, view, json!({"length": {"edge": [40, 0, 30]}}))["dimension"].clone();
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    for (target, set, why) in [
+        (&id, json!({"origin": {"target": 3}}), "`origin.target` numbers this set's targets, 0 to 2"),
+        (&id, json!({"origin": [1e6, 1e6, 1e6]}), "no corner at"),
+        (&id, json!({"origin": {"target": 0}, "targets": {"remove": [1]}}), "`origin` and `targets` are separate edits"),
+        (&length, json!({"origin": {"target": 0}}), "`origin` is a set's"),
+    ] {
+        let p = json!({"dimension": target, "set": set});
+        let e = s.execute(EDIT, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
+        assert!(e.contains(why), "{p}: {e}");
+    }
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+}
+
+/// A set's targets whose holes are gone are taken out one at a time (#33833), also after the design is
+/// saved and opened again: the one still lost doesn't hold up the other. [`set_points`] says which are
+/// gone and where the rest are. The last target stays, with the reason.
+#[test]
+fn a_sets_lost_targets_are_removed_one_at_a_time() {
+    let (mut s, view) = front_view();
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    run(&mut s, "drawing.close", json!({}));
+    for x in [10, 30, 60] {
+        let cut =
+            json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": format!("H{x}")});
+        run(&mut s, "solid.cylinder", cut);
+    }
+    run(&mut s, "drawing.open", drawing.clone());
+    let hole = |x: f64| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, 15.0], 3.0)}});
+    let kind = json!({"ordinate": {"origin": [0, 0, 0], "targets": [hole(10.0), hole(30.0), hole(60.0)], "direction": "horizontal"}});
+    let id = add(&mut s, view, kind)["dimension"].clone();
+    let number = ids::decode(id.as_str().unwrap()).unwrap();
+    // The box's middle (40, 15) is at (200, 150) on the sheet.
+    let near = |at: Option<Vec2>, x: f64, y: f64| at.is_some_and(|at| at.dist(Vec2::new(x, y)) < 1e-6);
+    let points = set_points(&s, number).unwrap();
+    assert!(points.len() == 4 && points.iter().all(|p| p.found), "{points:?}");
+    assert!(near(points[0].at, 160.0, 135.0) && near(points[3].at, 220.0, 150.0), "{points:?}");
+
+    run(&mut s, "drawing.close", json!({}));
+    for lost in ["H30", "H60"] {
+        run(&mut s, "timeline.delete", json!({"feature": lost}));
+    }
+    let mut s = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
+    run(&mut s, "drawing.open", drawing);
+    assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["status"], "lost");
+    let points = set_points(&s, number).unwrap();
+    assert_eq!(points.iter().map(|p| (p.found, p.at.is_some())).collect::<Vec<_>>(), [(true, true), (true, true), (false, false), (false, false)]);
+    for left in ["lost", "ok"] {
+        let steps = s.undo.len();
+        assert_eq!(edit(&mut s, &id, json!({"targets": {"remove": [1]}}))["changed"], json!(["targets"]));
+        assert_eq!(s.undo.len(), steps + 1, "one undo step");
+        assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["status"], left);
+    }
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    let e = s.execute(EDIT, &json!({"dimension": id, "set": {"targets": {"remove": [0]}}})).err().map(|e| e.to_string()).unwrap();
+    assert!(e.contains("1 to 64 targets"), "{e}");
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+    let length = add(&mut s, view, json!({"length": {"edge": [40, 0, 30]}}))["dimension"].clone();
+    assert_eq!(set_points(&s, ids::decode(length.as_str().unwrap()).unwrap()), None, "not a set");
+}
+
+/// A baseline set two of whose targets a model edit moved before its origin can't be measured: they are
+/// taken out one at a time (#33833), the first while the second still stands in the way. An edit that
+/// adds a target to it is still refused.
+#[test]
+fn a_set_that_cant_be_measured_is_mended_a_target_at_a_time() {
+    let (mut s, view) = front_view();
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    run(&mut s, "drawing.close", json!({}));
+    for (name, x, z) in [("Origin", 25, 15), ("A", 35, 5), ("B", 45, 5), ("C", 55, 15), ("D", 70, 15)] {
+        let cut = json!({"radius": 3, "height": 42, "base": [x, -1, z], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": name});
+        run(&mut s, "solid.cylinder", cut);
+    }
+    run(&mut s, "drawing.open", drawing.clone());
+    let hole = |x: f64, z: f64| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, z], 3.0)}});
+    let targets = [hole(35.0, 5.0), hole(45.0, 5.0), hole(55.0, 15.0), hole(70.0, 15.0)];
+    let kind = json!({"baseline": {"origin": hole(25.0, 15.0), "targets": targets, "direction": "horizontal"}});
+    let id = add(&mut s, view, kind)["dimension"].clone();
+    run(&mut s, "drawing.close", json!({}));
+    for (name, x) in [("A", 5), ("B", 15)] {
+        run(&mut s, "timeline.edit", json!({"feature": name, "set": {"base": [x, -1, 5]}}));
+    }
+    run(&mut s, "drawing.open", drawing);
+    assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["status"], "unmeasurable");
+    let e = s.execute(EDIT, &json!({"dimension": id, "set": {"targets": {"add": [[80, 0, 0]]}}})).err().map(|e| e.to_string()).unwrap();
+    assert!(e.contains("a target lies before its origin along the line"), "{e}");
+    for left in ["unmeasurable", "ok"] {
+        edit(&mut s, &id, json!({"targets": {"remove": [0]}}));
+        assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["status"], left);
+    }
+}
+
+/// A set that is lost and, without the lost point, can't be measured either is still mended a target at
+/// a time (#33833): a lost target with another moved before the origin, and a lost origin another
+/// target has taken the place of. Its fewest targets stay, with the reason.
+#[test]
+fn a_lost_target_is_removed_from_a_set_that_cant_be_measured_without_it() {
+    let (mut s, view) = front_view();
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    run(&mut s, "drawing.close", json!({}));
+    for x in [20, 30, 45, 60, 70] {
+        let cut =
+            json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": format!("H{x}")});
+        run(&mut s, "solid.cylinder", cut);
+    }
+    run(&mut s, "drawing.open", drawing.clone());
+    let hole = |x: f64| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, 15.0], 3.0)}});
+    let baseline = |origin: f64, targets: &[f64]| {
+        let targets: Vec<Value> = targets.iter().map(|x| hole(*x)).collect();
+        json!({"baseline": {"origin": hole(origin), "targets": targets, "direction": "horizontal"}})
+    };
+    let (moved, lost_origin) = (baseline(20.0, &[30.0, 45.0, 60.0, 70.0]), baseline(30.0, &[45.0, 60.0, 70.0]));
+    let moved = add(&mut s, view, moved)["dimension"].clone();
+    let lost_origin = add(&mut s, view, lost_origin)["dimension"].clone();
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "timeline.delete", json!({"feature": "H30"}));
+    run(&mut s, "timeline.edit", json!({"feature": "H45", "set": {"base": [10, -1, 15]}}));
+    run(&mut s, "drawing.open", drawing);
+    let status = |s: &mut Session, id: &Value| run(s, INSPECT, json!({"dimension": id}))["status"].clone();
+    assert_eq!((status(&mut s, &moved), status(&mut s, &lost_origin)), (json!("lost"), json!("lost")));
+
+    // The hole that is gone can't be made the origin, by its number either.
+    let e = s.execute(EDIT, &json!({"dimension": moved, "set": {"origin": {"target": 0}}})).err().map(|e| e.to_string());
+    assert!(e.is_some(), "a lost point is no origin");
+    assert_eq!(status(&mut s, &moved), "lost");
+
+    // The hole that is gone, then the one now before the origin.
+    for left in ["unmeasurable", "ok"] {
+        edit(&mut s, &moved, json!({"targets": {"remove": [0]}}));
+        assert_eq!(status(&mut s, &moved), left);
+    }
+    let e = s.execute(EDIT, &json!({"dimension": moved, "set": {"targets": {"remove": [0]}}})).err().map(|e| e.to_string()).unwrap();
+    assert!(e.contains("2 to 64 targets"), "{e}");
+
+    // The hole at 60 made the origin: the lost one takes its place among the targets, and goes.
+    edit(&mut s, &lost_origin, json!({"origin": {"target": 1}}));
+    assert_eq!(status(&mut s, &lost_origin), "lost");
+    edit(&mut s, &lost_origin, json!({"targets": {"remove": [1]}}));
+    assert_eq!(status(&mut s, &lost_origin), "unmeasurable", "the holes at 10 and 70 are either side of it");
+}
+
+/// An ordinate set along a tilted direction keeps which way its numbers grow through every edit of its
+/// points (#33833), as a horizontal one does: a point before the origin reads negative and the others
+/// keep their signs. With every point on one side they all read positive.
+#[test]
+fn a_tilted_ordinate_sets_numbers_keep_their_signs_when_it_is_edited() {
+    let (mut s, view) = front_view();
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    run(&mut s, "drawing.close", json!({}));
+    for x in [10, 30, 60] {
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    }
+    run(&mut s, "drawing.open", drawing);
+    let hole = |x: f64| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, 15.0], 3.0)}});
+    let (h10, h30, h60) = (hole(10.0), hole(30.0), hole(60.0));
+    // Along (3, 4): a hole d further along the box reads 0.6 d.
+    let kind = json!({"ordinate": {"origin": h30, "targets": [h60], "direction": {"along": [3, 4]}}});
+    let id = add(&mut s, view, kind)["dimension"].clone();
+    let number = ids::decode(id.as_str().unwrap()).unwrap();
+    let read = |s: &mut Session| {
+        let reply = run(s, INSPECT, json!({"dimension": id}));
+        let mut listed: Vec<f64> = reply["members"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().parse().unwrap()).collect();
+        listed.sort_by(f64::total_cmp);
+        listed
+    };
+    // The number of the first target drawn `x` along the box, whose left end is at 160 on the sheet.
+    let target_at = |s: &Session, x: f64| {
+        set_points(s, number).unwrap().iter().skip(1).position(|p| p.at.is_some_and(|at| (at.x - 160.0 - x).abs() < 1e-6)).unwrap()
+    };
+    assert_eq!(read(&mut s), [18.0]);
+    let steps = s.undo.len();
+    edit(&mut s, &id, json!({"targets": {"add": [h10]}}));
+    assert_eq!(read(&mut s), [-12.0, 18.0], "the hole at 10 is before the origin");
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    // The origin moved onto the hole at 10, then the one at 30 made the origin again.
+    edit(&mut s, &id, json!({"targets": {"add": [h30]}}));
+    edit(&mut s, &id, json!({"origin": h10}));
+    assert_eq!(read(&mut s), [0.0, 12.0, 30.0]);
+    let at_30 = target_at(&s, 30.0);
+    edit(&mut s, &id, json!({"origin": {"target": at_30}}));
+    assert_eq!(read(&mut s), [-12.0, -12.0, 18.0]);
+    let at_60 = target_at(&s, 60.0);
+    edit(&mut s, &id, json!({"targets": {"remove": [at_60]}}));
+    assert_eq!(read(&mut s), [12.0, 12.0], "every point on one side: a positive set");
+}
+
+/// An edit of an aligned set's points leaves its other numbers as they are (#33833): aligned runs to the
+/// last target, so the line it has is saved as its direction with the edit, in one undo step. Another
+/// edit leaves it aligned, and so does giving it that direction with the points. From the corner (0, 0)
+/// through the hole at (20, 10) to the one at (50, 10): 21.57 and 50.99, and (70, 25) reads 73.54 there.
+#[test]
+fn an_aligned_sets_numbers_stay_when_its_points_are_edited() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    for (x, z) in [(20, 10), (50, 10), (70, 25)] {
+        run(&mut s, "solid.cylinder", json!({"radius": 2, "height": 42, "base": [x, -1, z], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    }
+    let (mut s, view) = drawn_from_the_front(s);
+    let hole = |x: f64, z: f64| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, z], 2.0)}});
+    let (h20, h50, h70) = (hole(20.0, 10.0), hole(50.0, 10.0), hole(70.0, 25.0));
+    for kind in ["ordinate", "baseline"] {
+        let set = add(&mut s, view, json!({(kind): {"origin": [0, 0, 0], "targets": [h20, h50]}}));
+        let id = set["dimension"].clone();
+        let read = |s: &mut Session| {
+            let reply = run(s, INSPECT, json!({"dimension": id}));
+            let texts: Vec<String> = reply["members"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_owned()).collect();
+            (texts.join(" "), reply["record"]["kind"][kind]["direction"].clone())
+        };
+        assert_eq!(read(&mut s), ("21.57 50.99".to_owned(), json!("aligned")), "{kind}");
+        for same in [json!({"offset_mm": 25}), json!({"targets": {"remove": [], "add": []}})] {
+            let _ = s.execute(EDIT, &json!({"dimension": id, "set": same}));
+            assert_eq!(read(&mut s).1, "aligned", "{kind}: {same} changes no point");
+        }
+        let steps = s.undo.len();
+        edit(&mut s, &id, json!({"targets": {"add": [h70]}}));
+        assert_eq!(read(&mut s).0, "21.57 50.99 73.54", "{kind}: one added");
+        assert_eq!(s.undo.len(), steps + 1, "one undo step");
+        edit(&mut s, &id, json!({"targets": {"remove": [1]}}));
+        assert_eq!(read(&mut s).0, "21.57 73.54", "{kind}: the one it ran to gone");
+        edit(&mut s, &id, json!({"origin": {"target": 1}}));
+        assert_eq!(read(&mut s).0, "51.97 73.54", "{kind}: from the last one, the corner in its place");
+        // Asked for with the points, it is aligned to the new last target.
+        let again = add(&mut s, view, json!({(kind): {"origin": [0, 0, 0], "targets": [h20, h50]}}))["dimension"].clone();
+        edit(&mut s, &again, json!({"targets": {"add": [h70]}, "direction": "aligned"}));
+        let reply = run(&mut s, INSPECT, json!({"dimension": again}));
+        assert_eq!((&reply["record"]["kind"][kind]["direction"], &reply["members"][2]["text"]), (&json!("aligned"), &json!("74.33")), "{kind}");
+    }
+}
+
+/// Points added to an aligned set and taken out of it at random, in any order and both at once, change
+/// no other member's number (#33833): each reads its distance along the line the set was placed with,
+/// whichever target is last now. Undo gives the numbers before back.
+#[test]
+fn points_added_and_removed_in_any_order_leave_an_aligned_sets_other_numbers() {
+    let places = [(20.0, 10.0), (50.0, 10.0), (10.0, 6.0), (30.0, 22.0), (40.0, 12.0), (60.0, 24.0), (70.0, 25.0), (72.0, 5.0)];
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    for (x, z) in places {
+        run(&mut s, "solid.cylinder", json!({"radius": 2, "height": 42, "base": [x, -1, z], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    }
+    let (mut s, view) = drawn_from_the_front(s);
+    let holes = places.map(|(x, z)| json!({"centre": {"body": "Box", "index": round_index(&s, [x, 0.0, z], 2.0)}}));
+    // Aligned from the corner (0, 0) to the last of its first two targets, the hole at (50, 10).
+    let length = cad_geom::det::hypot(50.0, 10.0);
+    let expected = |targets: &[usize]| {
+        let mut all: Vec<String> = targets.iter().map(|at| places[*at]).map(|(x, z)| format!("{:.2}", (x * 50.0 + z * 10.0) / length)).collect();
+        all.sort();
+        all
+    };
+    let mut seed = 33833u64;
+    let mut next = |below: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % below
+    };
+    for kind in ["ordinate", "baseline"] {
+        let mut targets = vec![0, 1];
+        let id = add(&mut s, view, json!({(kind): {"origin": [0, 0, 0], "targets": [holes[0], holes[1]]}}))["dimension"].clone();
+        let read = |s: &mut Session| {
+            let reply = run(s, INSPECT, json!({"dimension": id}));
+            let mut texts: Vec<String> = reply["members"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_owned()).collect();
+            texts.sort();
+            texts
+        };
+        assert_eq!(read(&mut s), expected(&targets), "{kind}: as placed");
+        for turn in 0..40 {
+            let before = targets.clone();
+            let mut set = json!({});
+            if targets.len() > 2 && next(2) == 0 {
+                let at = next(targets.len());
+                targets.remove(at);
+                set["remove"] = json!([at]);
+            }
+            let spare: Vec<usize> = (0..places.len()).filter(|at| !before.contains(at)).collect();
+            if !spare.is_empty() && (set.get("remove").is_none() || next(2) == 0) {
+                let one = spare[next(spare.len())];
+                targets.push(one);
+                set["add"] = json!([holes[one]]);
+            }
+            if targets == before {
+                continue;
+            }
+            edit(&mut s, &id, json!({"targets": set}));
+            assert_eq!(read(&mut s), expected(&targets), "{kind}, turn {turn}: {before:?} became {targets:?}");
+            if next(4) == 0 {
+                run(&mut s, "edit.undo", json!({}));
+                assert_eq!(read(&mut s), expected(&before), "{kind}, turn {turn}: undone to {before:?}");
+                targets = before;
+            }
+        }
+    }
+}
+
+/// A set on a detail view takes no point outside the detail (#33833), as a linear dimension takes none: not
+/// when it is placed, nor by an edit that adds a target or moves the origin. On the parent view the same
+/// points are fine. A set placed already stays when the detail is made smaller, and takes other edits.
+#[test]
+fn a_set_on_a_detail_takes_only_points_inside_it() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 60, "height": 30}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 12, "corner": [70, 30, 0], "operation": "cut"}));
+    run(&mut s, "drawing.create", json!({"first_sheet_paper": {"size": {"standard": "a4"}, "orientation": "landscape"}}));
+    let top = run(
+        &mut s,
+        "drawing.view.base",
+        json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1", "visual_style": "visible_hidden", "position_mm": [90, 130]}),
+    )["view"]
+        .clone();
+    let boundary = json!({"rectangle": {"min": [90, 0], "max": [100, 30]}});
+    let detail =
+        run(&mut s, "drawing.view.detail", json!({"parent": top, "boundary": boundary, "scale": "2:1", "place": {"at": [225, 110]}}))["view"].clone();
+    let (inside, corner, outside) = (json!([100, 0, 30]), json!([90, 30, 0]), json!([0, 60, 30]));
+    let set = |view: &Value, kind: &str, origin: &Value, targets: &[&Value]| json!({"view": view, "kind": {(kind): {"origin": origin, "targets": targets, "direction": "vertical"}}});
+    for request in [
+        set(&detail, "ordinate", &inside, &[&outside]),
+        set(&detail, "ordinate", &outside, &[&inside]),
+        set(&detail, "baseline", &inside, &[&corner, &outside]),
+    ] {
+        let why = refused(&mut s, request);
+        assert!(why.ends_with(OUTSIDE_DETAIL), "{why}");
+    }
+    for (view, fits) in [(&top, true), (&detail, false)] {
+        let id = run(&mut s, ADD, set(view, "ordinate", &inside, &[&corner]))["dimension"].clone();
+        for change in [json!({"targets": {"add": [outside]}}), json!({"origin": outside})] {
+            let done = s.execute(EDIT, &json!({"dimension": id, "set": change})).map_err(|e| e.to_string());
+            assert_eq!(done.is_ok(), fits, "{change}: {done:?}");
+            assert!(done.err().is_none_or(|why| why.ends_with(OUTSIDE_DETAIL)), "{change}");
+        }
+        if !fits {
+            run(&mut s, "drawing.view.edit", json!({"view": detail, "set": {"boundary": {"circle": {"centre": [98, 5], "radius": 8}}}}));
+            edit(&mut s, &id, json!({"decimals": 1}));
+            let read = run(&mut s, INSPECT, json!({"dimension": id}));
+            assert_eq!((&read["status"], &read["members"][0]["text"]), (&json!("ok"), &json!("30.0")), "{read}");
+        }
+    }
+}
+
+/// A click on a straight edge picks its end nearer the click (#33833), by the edges that meet at that
+/// end and no others, whichever end the body lists first: a set's origin and target picked near the
+/// two ends of one edge measure its whole length. Each pick is marked on its corner. A hole's rim gives
+/// its centre, from a view that shows it as a circle and from one that sees it edge-on.
+#[test]
+fn a_click_on_an_edge_picks_the_corner_at_its_nearer_end() {
+    let (mut s, view) = front_view();
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 42, "base": [30, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    run(&mut s, "drawing.open", drawing);
+    // The box's middle (40, 15) is at (200, 150) on the sheet.
+    let on_sheet = |x: f64, z: f64| Vec2::new(160.0 + x, 135.0 + z);
+    let bottom = edge_index(&s, [0.0, 0.0, 0.0], [80.0, 0.0, 0.0]);
+    let side = edge_index(&s, [0.0, 0.0, 0.0], [0.0, 0.0, 30.0]);
+    let marked = |s: &Session, edge: usize, x: f64, z: f64| picked_corner(s, view, "Box", edge, &[], on_sheet(x, z)).unwrap();
+    let picked = |s: &Session, edge: usize, x: f64, z: f64| marked(s, edge, x, z).0;
+    let edges = |corner: &Value| corner["edges"].as_array().unwrap().iter().map(|e| e["index"].as_u64().unwrap()).collect::<BTreeSet<_>>();
+    // The three edges of the box that meet at the corner `at`.
+    let meeting = |s: &Session, at: [f64; 3]| {
+        let far = [[80.0 - at[0], at[1], at[2]], [at[0], 40.0 - at[1], at[2]], [at[0], at[1], 30.0 - at[2]]];
+        far.map(|end| edge_index(s, at, end) as u64).into_iter().collect::<BTreeSet<_>>()
+    };
+    // Each end, from beside it and from just its side of the edge's middle.
+    for (edge, x, z, corner) in [
+        (bottom, 2.0, 0.0, [0.0, 0.0, 0.0]),
+        (bottom, 39.0, 0.5, [0.0, 0.0, 0.0]),
+        (bottom, 41.0, 0.5, [80.0, 0.0, 0.0]),
+        (bottom, 78.0, 0.0, [80.0, 0.0, 0.0]),
+        (side, 0.0, 14.0, [0.0, 0.0, 0.0]),
+        (side, 0.0, 16.0, [0.0, 0.0, 30.0]),
+    ] {
+        let (named, at) = marked(&s, edge, x, z);
+        assert_eq!(edges(&named), meeting(&s, corner), "clicked at ({x}, {z})");
+        assert!(at.dist(on_sheet(corner[0], corner[2])) < 1e-9, "clicked at ({x}, {z}), marked at {at:?}");
+    }
+    let (left, right) = (picked(&s, bottom, 2.0, 0.0), picked(&s, bottom, 78.0, 0.0));
+    let set = add(&mut s, view, json!({"ordinate": {"origin": left, "targets": [right], "direction": "horizontal"}}));
+    assert_eq!(set["members"][0]["text"], "80.00", "{set}");
+
+    let rim = round_index(&s, [30.0, 0.0, 15.0], 3.0);
+    let (centre, at) = marked(&s, rim, 33.0, 15.0);
+    assert_eq!(centre, json!({"centre": {"body": "Box", "index": rim}, "path": []}));
+    assert!(at.dist(on_sheet(30.0, 15.0)) < 1e-6, "marked at {at:?}");
+
+    // From above, the rim is a straight line along the box's front: its centre is on that line.
+    let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    let top = run(&mut s, "drawing.view.base", json!({"sheet": sheet, "view": "top", "scale": "1:1", "position_mm": [200, 60]}));
+    let top = ids::decode(top["view"].as_str().unwrap()).unwrap();
+    let (centre, at) = picked_corner(&s, top, "Box", rim, &[], Vec2::new(192.0, 40.0)).unwrap();
+    assert_eq!(centre["centre"]["index"], json!(rim), "{centre}");
+    assert!(at.dist(Vec2::new(190.0, 40.0)) < 1e-6, "marked at {at:?}");
+    let corner = picked_corner(&s, top, "Box", bottom, &[], Vec2::new(162.0, 40.0)).unwrap().0;
+    let set = add(&mut s, top, json!({"ordinate": {"origin": corner, "targets": [centre], "direction": "horizontal"}}));
+    assert_eq!(set["members"][0]["text"], "30.00", "{set}");
+}
+
+/// Two straight edges give the point their lines cross at (#36966): the corner a rounded edge took away,
+/// marked where the sheet draws it, and measured as the full width with the rounded edge in place. The
+/// dimension follows the part. Refused, with the reason: parallel edges, one edge twice, an edge that isn't
+/// straight, and two edges at different depths, which cross on paper alone.
+#[test]
+fn two_edges_give_the_crossing_of_their_lines() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box", "name": "Plate"}));
+    run(&mut s, "solid.fillet", json!({"edges": [[80, 20, 30]], "radius": 6, "body": "Box"}));
+    let (mut s, view) = drawn_from_the_front(s);
+    let top = edge_index(&s, [0.0, 0.0, 30.0], [74.0, 0.0, 30.0]);
+    let right = edge_index(&s, [80.0, 0.0, 0.0], [80.0, 0.0, 24.0]);
+    let bottom = edge_index(&s, [0.0, 0.0, 0.0], [80.0, 0.0, 0.0]);
+    let behind = edge_index(&s, [0.0, 40.0, 0.0], [0.0, 40.0, 30.0]);
+    let round = round_index(&s, [74.0, 0.0, 24.0], 6.0);
+    let edge = |index: usize| EdgeAt { body: "Box", index, path: &[] };
+    let (corner, at) = picked_crossing(&s, view, edge(top), edge(right)).unwrap();
+    assert!(at.dist(Vec2::new(240.0, 165.0)) < 1e-6, "marked at {at:?}");
+
+    let width = add(&mut s, view, json!({"linear": {"a": [0, 0, 30], "b": corner, "direction": "horizontal"}}));
+    reads(&width, 80.0, "80.00");
+    for (a, b, why) in [
+        (top, bottom, "the two lines are parallel"),
+        (top, top, "an intersection needs two different lines"),
+        (top, behind, CROSS_ON_PAPER),
+        (top, round, "isn't straight"),
+    ] {
+        let refused = picked_crossing(&s, view, edge(a), edge(b)).unwrap_err();
+        assert!(refused.contains(why), "{a} and {b}: {refused}");
+    }
+    assert!(picked_crossing(&s, view, edge(top), EdgeAt { body: "Gone", index: 0, path: &[] }).is_err());
+
+    run(&mut s, "timeline.edit", json!({"feature": "Plate", "set": {"length": 100}}));
+    let longer = run(&mut s, "drawing.dimension.inspect", json!({"dimension": width["dimension"]}));
+    reads(&longer, 100.0, "100.00");
+}
+
+/// The places a box picks from are the visible corners and the middles of whole circles, once each, and
+/// naming them leaves out where one body hides the rest of another's edge (#36966). A plate 80 x 30 with a
+/// hole stands before a block that shows above it and to its right: the plate's four corners, the hole, and
+/// the three corners of the block that show.
+#[test]
+fn a_views_visible_points_are_its_corners_and_holes_once_each() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 42, "base": [10, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    run(&mut s, "solid.box", json!({"length": 80, "width": 20, "height": 40, "corner": [20, 40, 10], "body_name": "Block", "operation": "new"}));
+    let (mut s, view) = drawn_from_the_front(s);
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    assert!(crate::drawing_scene::points_shown(&s, sheet).unwrap().is_empty(), "not drawn yet");
+    // The two span x 0 to 100 and z 0 to 50, centred on (200, 150). A click draws the view.
+    let on_sheet = |x: f64, z: f64| Vec2::new(150.0 + x, 125.0 + z);
+    assert!(crate::drawing_scene::line_at(&mut s, sheet, on_sheet(40.0, 0.0), 0.5).unwrap().is_some());
+    let shown = crate::drawing_scene::points_shown(&s, sheet).unwrap();
+    for (i, p) in shown.iter().enumerate() {
+        assert!(shown.iter().skip(i + 1).all(|q| p.at_mm.dist(q.at_mm) > 0.01), "{p:?} is there twice");
+    }
+    let named = named_points(&s, view, &shown);
+    let corners = [(0.0, 0.0), (80.0, 0.0), (0.0, 30.0), (80.0, 30.0), (10.0, 15.0), (20.0, 50.0), (100.0, 50.0), (100.0, 10.0)];
+    for (x, z) in corners {
+        assert!(named.iter().any(|(_, at)| at.dist(on_sheet(x, z)) < 1e-6), "({x}, {z}) is missing: {named:?}");
+    }
+    assert_eq!(named.len(), corners.len(), "{named:?}");
+    // The block's edges end where the plate starts to hide them: drawn ends, no corners.
+    assert!(shown.iter().any(|p| p.at_mm.dist(on_sheet(80.0, 10.0)) < 0.01), "{shown:?}");
+    // What they are named as makes a set.
+    let mut across: Vec<&(Value, Vec2)> = named.iter().filter(|(_, at)| (at.y - 125.0).abs() < 1e-6).collect();
+    across.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    let set = add(&mut s, view, json!({"ordinate": {"origin": across[0].0, "targets": [across[1].0], "direction": "horizontal"}}));
+    assert_eq!(set["members"][0]["text"], "80.00", "{set}");
+    assert!(named_points(&s, view + 1, &shown).is_empty(), "another view's points");
+}
+
+/// On a view with a break, a click picks the end drawn nearer it (#33833): the 80 mm edge is drawn
+/// from 160 to 205 on the sheet, 35 mm of it taken out, so 198 is by its right end, though the edge's
+/// middle on the design is at 200. Each pick is marked where its end is drawn.
+#[test]
+fn a_click_on_a_broken_view_picks_the_end_drawn_nearer() {
+    let (mut s, view) = front_view();
+    let edge = edge_index(&s, [0.0, 0.0, 0.0], [80.0, 0.0, 0.0]);
+    let break_at = json!({"view": ids::encode(view), "angle_rad": -std::f64::consts::FRAC_PI_2, "breaks": [{"start": 20, "end": 60, "gap_mm": 5}]});
+    run(&mut s, "drawing.view.break", break_at);
+    let picked = |s: &Session, x: f64| picked_corner(s, view, "Box", edge, &[], Vec2::new(x, 135.0)).unwrap();
+    let (left, right) = (picked(&s, 0.0), picked(&s, 400.0));
+    assert!((right.1.x - left.1.x - 45.0).abs() < 1e-9, "the ends are marked at {:?} and {:?}", left.1, right.1);
+    assert_eq!(picked(&s, right.1.x - 7.0), right, "by its right end");
+    assert_eq!(picked(&s, left.1.x + 7.0), left, "by its left end");
+}
+
+/// On an exploded view, a click picks the end of an edge nearer it where the view draws the part
+/// (#33833): the bolt's 10 mm edge, moved 50 mm up, is picked at its lower end by a click just above
+/// that end, and marked there.
+#[test]
+fn a_click_on_an_exploded_view_picks_the_end_where_the_part_is_drawn() {
+    let (s, [assembled, exploded], bolt) = bolt_apart();
+    let state = s.model.state();
+    let upright = |line: &Vec<Vec3>| {
+        let (a, b) = (line[0], line[line.len() - 1]);
+        a.x.abs() < 1e-9 && b.x.abs() < 1e-9 && a.y.abs() < 1e-9 && b.y.abs() < 1e-9
+    };
+    let edge = state.body("Cube").unwrap().mesh().edges.iter().position(upright).unwrap();
+    let picked = |view: u64, y: f64| picked_corner(&s, view, "Cube", edge, &[bolt], Vec2::new(300.0, y)).unwrap();
+    let (low, high) = (picked(exploded, -500.0), picked(exploded, 500.0));
+    assert!((high.1.y - low.1.y - 10.0).abs() < 1e-9 && low.0 != high.0, "marked at {:?} and {:?}", low.1, high.1);
+    // The view spans x 0 to 100 and z 0 to 80, centred on (300, 150): the edge, at x 0, runs from z 70 to z 80.
+    for (at, y) in [(low.1, 180.0), (high.1, 190.0)] {
+        assert!(at.dist(Vec2::new(250.0, y)) < 1e-6, "marked at {at:?}, not on the moved bolt");
+    }
+    assert_eq!(picked(exploded, low.1.y + 1.0), low, "just above its lower end");
+    assert_eq!(picked(exploded, high.1.y - 1.0), high, "just below its upper end");
+    assert_eq!(picked(assembled, -500.0).0, low.0, "the same end, named the same, on the assembled view");
+}
+
 /// A corner 30 mm above the origin has a zero horizontal ordinate. On paper the origin's
 /// leader and 0 cover that distance, and the corner 80 mm along still gets its own leader.
 #[test]
@@ -1204,6 +1872,32 @@ fn an_ordinate_set_prints_one_zero_at_its_origin() {
     assert_eq!(labels, ["0", "80.00"]);
     let (leaders, _, _) = drawn_parts(&sheet, &added);
     assert_eq!(leaders.len(), 2, "{leaders:?}");
+}
+
+/// A set's numbers are printed with the drafting profile's decimal comma, as one dimension's is.
+#[test]
+fn a_sets_printed_numbers_use_the_drafting_profiles_decimal_marker() {
+    use solidcraft_doc::display_units::DecimalMarker;
+    use solidcraft_doc::drafting_profile::DraftingProfile;
+    use solidcraft_geom::paper::Item;
+
+    let (mut s, view) = front_view();
+    let mut drawing = (**s.drawing("test").unwrap()).clone();
+    let mut profile = DraftingProfile::default();
+    profile.number.marker = DecimalMarker::Comma;
+    drawing.drafting_profile = Some(profile);
+    s.doc_mut().put_drawing(Arc::new(drawing));
+    for (kind, printed) in [
+        (json!({"ordinate": {"origin": [0, 0, 0], "targets": [[80, 0, 0]], "direction": "horizontal"}}), ["0", "80,00"]),
+        (json!({"baseline": {"origin": [0, 0, 0], "targets": [[80, 0, 0], [80, 0, 30]], "direction": "horizontal"}}), ["80,00", "80,00"]),
+    ] {
+        let added = add(&mut s, view, kind);
+        let sheet = sheet_now(&s);
+        let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
+        let group = sheet.scene.groups.iter().find(|g| g.object == id).unwrap();
+        let runs = group.items.iter().filter_map(|item| if let Item::Text(run) = item { Some(run.text.as_str()) } else { None });
+        assert_eq!(runs.collect::<Vec<_>>(), printed, "{added}");
+    }
 }
 
 /// Each leader of ordinate set `added` on `sheet`, from its point out: its start, how far that is from
@@ -2674,6 +3368,33 @@ fn a_dimension_to_a_rims_outermost_point_keeps_its_direction() {
     assert_eq!(read["record"]["kind"]["baseline"]["targets"][2]["extreme"], json!("low"), "{read}");
 }
 
+/// A set's origin moves onto a rim's outermost point along the set's direction, as its targets are
+/// named (#28247, #33833): from the inner rim's left, its right reads 80 and the outer rim's 90. Made
+/// from the outer rim's right, the others read 10 and 90 back from it. The direction still stays.
+/// [`set_points`] places each on its rim, as far from the origin on the sheet (1:1) as it reads.
+#[test]
+fn a_sets_origin_moves_onto_a_rims_outermost_point() {
+    let (mut s, top) = ring_from_the_top();
+    let set = add(&mut s, top, json!({"baseline": {"origin": [-50, 0, 10], "targets": [[40, 0, 10], [50, 0, 10]], "direction": "horizontal"}}));
+    let read = |s: &mut Session| -> (Vec<String>, Value) {
+        let read = run(s, INSPECT, json!({"dimension": set["dimension"]}));
+        let texts = read["members"].as_array().cloned().unwrap_or_default().iter().map(|m| m["text"].as_str().unwrap_or("").to_string()).collect();
+        (texts, read["record"]["kind"]["baseline"]["origin"]["extreme"].clone())
+    };
+    let turned = json!({"dimension": set["dimension"], "set": {"origin": [-40, 0, 10], "direction": "vertical"}});
+    let e = s.execute(EDIT, &turned).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(e.contains("measures along the direction it was added with"), "{e}");
+    s.execute(EDIT, &json!({"dimension": set["dimension"], "set": {"origin": [-40, 0, 10]}})).unwrap();
+    assert_eq!(read(&mut s), (vec!["80.00".to_string(), "90.00".to_string()], json!("low")));
+    let points = set_points(&s, ids::decode(set["dimension"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(points.iter().all(|p| p.found && p.at.is_some()), "{points:?}");
+    let from_origin: Vec<Vec2> = points.iter().skip(1).map(|p| p.at.unwrap() - points[0].at.unwrap()).collect();
+    assert_eq!(from_origin.len(), 2, "{points:?}");
+    assert!(from_origin.iter().zip([80.0, 90.0]).all(|(way, x)| way.dist(Vec2::new(x, 0.0)) < 1e-6), "{points:?}");
+    s.execute(EDIT, &json!({"dimension": set["dimension"], "set": {"origin": {"target": 1}}})).unwrap();
+    assert_eq!(read(&mut s), (vec!["10.00".to_string(), "90.00".to_string()], json!("high")));
+}
+
 /// When the rim no longer reaches its outermost point the dimension says so (#28247): a ring's
 /// outer rim saved at its left, x = -50, then a 15 x 10 notch cut through the ring's left side
 /// from x = -60 to -45, so the rim stops short of x = -50. The dimension reads as unmeasurable.
@@ -3108,7 +3829,8 @@ fn a_dimension_can_measure_a_reference_parts_edge() {
 /// A dimension attaches only to parts its view draws. One with a corner on a part the view's hide
 /// leaves out is refused, and so is a chain whose last point is there, a set whose origin is there
 /// and a set's edit that adds a target there, with the drawing left as it was. With the part drawn
-/// again it is added; a later hide keeps it, and inspect warns until the edit is undone.
+/// again it is added; a later hide keeps it, and inspect warns until the edit is undone. A set's targets
+/// there are still taken out one at a time (#33833).
 #[test]
 fn a_dimension_is_refused_on_a_part_its_view_leaves_out() {
     let mut s = Session::default();
@@ -3143,6 +3865,14 @@ fn a_dimension_is_refused_on_a_part_its_view_leaves_out() {
     assert_eq!(warned["warnings"], json!([format!("view {v} doesn't draw this part now: {words}")]), "{warned}");
     run(&mut s, "edit.undo", json!({}));
     assert!(run(&mut s, INSPECT, json!({"dimension": added["dimension"]}))["warnings"].is_null());
+
+    let targets = [on_block([0.0, 0.0, 0.0]), on_block([20.0, 0.0, 0.0]), json!([110, 0, 0])];
+    let id = add(&mut s, view, json!({"ordinate": {"origin": [100, 0, 0], "targets": targets, "direction": "horizontal"}}))["dimension"].clone();
+    run(&mut s, "drawing.view.edit", json!({"view": v, "set": {"hide": [[block]]}}));
+    for left in [2, 1] {
+        edit(&mut s, &id, json!({"targets": {"remove": [0]}}));
+        assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["members"].as_array().map(Vec::len), Some(left));
+    }
 }
 
 /// A box with an 80 mm dimension on its top front edge, read once, and the drawing closed: the
@@ -3411,7 +4141,7 @@ fn each_slot_reaches_its_own_reference() {
         (DimensionKind::Linear { a: point("a"), b: point("b"), direction, reading }, vec![(a, "corner a"), (b, "corner b")]),
         (DimensionKind::Length { edge: edge("e"), direction, reading }, vec![(SlotParam::Edge, "edge e")]),
         (DimensionKind::Angle { a: edge("a").into(), b: AngleArm::axis(face("b")), reading, other_side: false }, vec![(a, "edge a"), (b, "face b")]),
-        (DimensionKind::Radial { edge: edge("e"), diameter: false }, vec![(SlotParam::Edge, "edge e")]),
+        (DimensionKind::Radial { edge: edge("e"), diameter: false, linear: None }, vec![(SlotParam::Edge, "edge e")]),
         (
             DimensionKind::Chain { points: vec![point("0"), point("1")], direction },
             vec![(SlotParam::Point(0), "corner 0"), (SlotParam::Point(1), "corner 1")],
@@ -3430,7 +4160,9 @@ fn each_slot_reaches_its_own_reference() {
                 Ok(Slot::Point(ModelPoint::Body(p))) => Some(p.edges.concat()),
                 Ok(Slot::Point(ModelPoint::Intersection(_))) => Some("intersection".into()),
                 Ok(Slot::Point(ModelPoint::Crossing(c))) => Some(c.crossing.edge.name.clone()),
+                Ok(Slot::Point(ModelPoint::Centre(_))) => Some("centre point".into()),
                 Ok(Slot::Face(f)) => Some(f.name.clone()),
+                Ok(Slot::Centre(_)) => Some("centre annotation".into()),
                 Ok(Slot::Arm(AngleArm::Edge(e))) => Some(e.name.clone()),
                 Ok(Slot::Arm(AngleArm::Axis(line))) => Some(line.axis.name.clone()),
                 Err(e) => {
@@ -3442,6 +4174,46 @@ fn each_slot_reaches_its_own_reference() {
             assert_eq!(reached, expected, "{wanted:?} of {kind:?}");
         }
     }
+}
+/// A centre kind's slots (#32487): a pitch circle's dimension's `circle`, and `a` and `b` of a
+/// dimension between centres or of an angle between centre lines. A centre annotation there is a
+/// centre slot; a model point or edge among them is the model slot a linear or angle dimension has.
+#[test]
+fn each_centre_slot_reaches_its_own_reference() {
+    use solidcraft_doc::drawing::dimension::{AngleLine, CentreEnd};
+
+    let edge = ModelEdge { body: "Box".into(), origin_feature: 1, name: "edge e".into(), path: Vec::new() };
+    let point = ModelPoint::Body(solidcraft_doc::drawing::dimension::BodyPoint {
+        body: "Box".into(),
+        origin_feature: 1,
+        edges: vec!["corner p".into()],
+        centre: false,
+        end_of_first: None,
+        extreme: None,
+        path: Vec::new(),
+    });
+    let (direction, reading) = (LinearDirection::Aligned, Reading::Projected);
+    let reached = |kind: &mut DimensionKind, wanted: SlotParam| match slot(kind, wanted) {
+        Ok(Slot::Centre(_)) => Some("centre annotation".to_string()),
+        Ok(Slot::Point(ModelPoint::Body(p))) => Some(p.edges.concat()),
+        Ok(Slot::Edge(e)) => Some(e.name.clone()),
+        Ok(_) => Some("another slot".into()),
+        Err(e) => {
+            assert!(e.to_string().contains("this dimension's slots are"), "{e}");
+            None
+        }
+    };
+    let mut pitch = DimensionKind::Pitch { circle: 7, diameter: true };
+    assert_eq!(reached(&mut pitch, SlotParam::Circle).as_deref(), Some("centre annotation"));
+    assert_eq!(reached(&mut pitch, SlotParam::A), None);
+    let mut centres = DimensionKind::Centres { a: CentreEnd::Mark(7), b: CentreEnd::Point(point), direction, reading };
+    assert_eq!(reached(&mut centres, SlotParam::A).as_deref(), Some("centre annotation"));
+    assert_eq!(reached(&mut centres, SlotParam::B).as_deref(), Some("corner p"));
+    assert_eq!(reached(&mut centres, SlotParam::Circle), None);
+    let mut angle =
+        DimensionKind::CentreAngle { a: AngleLine::Edge(edge.clone()), b: AngleLine::Radius { circle: 7, hole: edge }, reading, other_side: false };
+    assert_eq!(reached(&mut angle, SlotParam::A).as_deref(), Some("edge e"));
+    assert_eq!(reached(&mut angle, SlotParam::B).as_deref(), Some("centre annotation"), "a radius is named by its circle");
 }
 
 /// A read changes nothing in the document: no undo step, nothing to save, the same document. Only
@@ -3908,20 +4680,6 @@ fn lines_of(sheet: &crate::drawing_scene::SheetScene, added: &Value) -> Option<V
     sheet.scene.groups.iter().find(|g| g.object == id).map(|g| serde_json::to_value(g).unwrap())
 }
 
-/// Whether `a` and `b` are the same JSON, every whole number exactly and every other within 1e-9:
-/// a model evaluated again can move a point by a rounding.
-fn near_json(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => match (x.as_u64(), y.as_u64()) {
-            (Some(x), Some(y)) => x == y,
-            _ => x.as_f64().zip(y.as_f64()).is_some_and(|(x, y)| (x - y).abs() < 1e-9),
-        },
-        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| near_json(x, y)),
-        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| near_json(v, w))),
-        _ => a == b,
-    }
-}
-
 /// Whether two of [`lines_of`]'s answers are the same lines, as [`near_json`] has it.
 fn same_lines(a: &Option<Value>, b: &Option<Value>) -> bool {
     match (a, b) {
@@ -3969,11 +4727,159 @@ fn same_box(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
     a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-6)
 }
 
+/// The bore's two dimensions of [`plate_with_five`] once Bore1 is deleted, drawn, saved and drawn in the
+/// file opened again: at the place and with the number they had, crossed at the bore alone. The file keeps
+/// every dimension's last place, and theirs is there although no sheet was drawn between the delete and the
+/// save (#36966). Suppressed instead, they aren't lost and draw nothing.
+#[test]
+fn every_dimensions_last_place_is_saved_and_a_lost_one_is_drawn_there() {
+    let (mut s, _, five) = plate_with_five();
+    let id = s.drawing("test").unwrap().id;
+    in_the_model(&mut s, "timeline.suppress", json!({"feature": "Bore1", "suppressed": true}));
+    assert!([&five[0], &five[4]].iter().all(|added| lines_of(&sheet_now(&s), added).is_none()), "suppressed isn't lost");
+    in_the_model(&mut s, "timeline.suppress", json!({"feature": "Bore1", "suppressed": false}));
+
+    in_the_model(&mut s, "timeline.delete", json!({"feature": "Bore1"}));
+    let mut opened = reopened(&mut s, id, "lost.solidcraft");
+    let kept = |d: &solidcraft_doc::drawing::Drawing| -> Vec<bool> {
+        let has = |id: &Value| d.last_places.objects().any(|object| ids::encode(object) == id.as_str().unwrap());
+        five.iter().map(|added| has(&added["dimension"])).collect()
+    };
+    assert_eq!(kept(opened.drawing("test").unwrap()), [true; 5], "lost or not");
+    assert_eq!(kept(s.drawing("test").unwrap()), [false; 5], "and only in the file");
+
+    let (here, there) = (sheet_now(&s), sheet_now(&opened));
+    let texts = |group: &Value| -> String {
+        group["items"].as_array().unwrap().iter().filter(|item| item["kind"] == "text").map(|item| item["text"].as_str().unwrap()).collect()
+    };
+    for (added, text) in [(&five[0], "Ø10.00LOST"), (&five[4], "50.00LOST")] {
+        let (here, there) = (lines_of(&here, added), lines_of(&there, added));
+        assert!(same_lines(&here, &there), "opened again, drawn the same: {here:?} {there:?}");
+        assert_eq!(texts(there.as_ref().unwrap()), text);
+    }
+    // Two solid strokes a cross, and one through the number.
+    let solid = |group: Value| {
+        group["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "stroke" && i.get("pattern").is_none_or(Value::is_null)).count()
+    };
+    assert_eq!(solid(lines_of(&there, &five[4]).unwrap()), 3, "Bore2, still found, has no cross");
+    // Saved again unread, it keeps what its file has.
+    let again = reopened(&mut opened, id, "lost-again.solidcraft");
+    assert_eq!(again.drawing("test").unwrap().last_places, opened.drawing("test").unwrap().last_places);
+}
+
+/// The numbers `sheet` draws of `added`, or the word, as `kind` ("dimension" or "lost"): each its text and
+/// where it starts.
+fn numbers_of(sheet: &crate::drawing_scene::SheetScene, added: &Value, kind: &str) -> Vec<(String, Vec2)> {
+    use solidcraft_geom::paper::Item;
+    let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
+    let groups = sheet.scene.groups.iter().filter(|g| g.object == id && serde_json::to_value(g.kind).unwrap() == kind);
+    groups.flat_map(|g| &g.items).filter_map(|item| if let Item::Text(run) = item { Some((run.text.clone(), run.origin)) } else { None }).collect()
+}
+
+/// A chain, a baseline and an ordinate set to five holes, with the first, the middle or the last hole
+/// deleted: each still draws its other numbers where they were, and only what measured to that hole as
+/// lost. Status, inspect and Check Drawing still say it is lost, and a delete undone draws it as it was. The
+/// file keeps the places, also through an edit made before the opened file's sheet is drawn; and a target
+/// that is lost is refused as an origin (#36966).
+#[test]
+fn a_set_keeps_its_other_numbers_when_a_hole_is_deleted() {
+    let (mut s, view) = front_view();
+    let drawing = s.drawing("test").unwrap().id;
+    let holes = [10, 22, 36, 52, 70];
+    for x in holes {
+        let cut =
+            json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": format!("H{x}")});
+        in_the_model(&mut s, "solid.cylinder", cut);
+    }
+    let targets: Vec<Value> =
+        holes.iter().map(|x| json!({"centre": {"body": "Box", "index": round_index(&s, [f64::from(*x), 0.0, 15.0], 3.0)}})).collect();
+    let mut points = vec![json!([0, 0, 0])];
+    points.extend(targets.iter().cloned());
+    let kinds = [
+        json!({"chain": {"points": points, "direction": "horizontal"}}),
+        json!({"baseline": {"origin": [0, 0, 0], "targets": targets, "direction": "horizontal"}}),
+        json!({"ordinate": {"origin": [0, 0, 0], "targets": targets, "direction": "horizontal"}}),
+    ];
+    let sets = kinds.map(|kind| add(&mut s, view, kind));
+    let base = sheet_now(&s);
+    let near = |a: &(String, Vec2), b: &(String, Vec2)| a.0 == b.0 && a.1.dist(b.1) < 1e-6;
+    for gone in [0, 2, 4] {
+        in_the_model(&mut s, "timeline.delete", json!({"feature": format!("H{}", holes[gone])}));
+        let sheet = sheet_now(&s);
+        let status = run(&mut s, "drawing.status", json!({}));
+        let check = run(&mut s, "drawing.check", json!({}));
+        for (which, added) in sets.iter().enumerate() {
+            let says = format!("hole {gone} of set {which}");
+            // What measured to it: a chain's span each side of it, a set's one number.
+            let mut lost = vec![holes[gone] - if which == 0 && gone > 0 { holes[gone - 1] } else { 0 }];
+            if which == 0 && gone < 4 {
+                lost.push(holes[gone + 1] - holes[gone]);
+            }
+            let lost: Vec<String> = lost.iter().map(|v| format!("{v}.00")).collect();
+            let (was, kept) = (numbers_of(&base, added, "dimension"), numbers_of(&sheet, added, "dimension"));
+            let rest: Vec<_> = was.iter().filter(|(text, _)| !lost.contains(text)).collect();
+            assert!(kept.len() == rest.len() && kept.iter().zip(&rest).all(|(a, b)| near(a, b)), "{says}: {kept:?} for {rest:?}");
+            let mut said: Vec<String> = numbers_of(&sheet, added, "lost").into_iter().map(|(text, _)| text).collect();
+            let mut want = [lost, vec!["LOST".to_string()]].concat();
+            said.sort();
+            want.sort();
+            assert_eq!(said, want, "{says}");
+            let id = &added["dimension"];
+            let word = status["dimensions"].as_array().unwrap().iter().find(|d| d["dimension"] == *id).map(|d| d["status"].clone());
+            assert_eq!(word, Some(json!("lost")), "{says}");
+            assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["status"], "lost", "{says}");
+            let findings = check["findings"].as_array().unwrap();
+            assert!(findings.iter().any(|f| f["kind"] == "lost" && f.to_string().contains(id.as_str().unwrap())), "{says}: {check}");
+        }
+        if gone == 2 {
+            let mut opened = reopened(&mut s, drawing, "part-lost.solidcraft");
+            let again = sheet_now(&opened);
+            assert!(sets.iter().all(|added| same_lines(&lines_of(&again, added), &lines_of(&sheet, added))), "opened again");
+            let mut edited = reopened(&mut s, drawing, "part-lost-edited.solidcraft");
+            for added in &sets[1..] {
+                let refused = opened.execute(EDIT, &json!({"dimension": added["dimension"], "set": {"origin": {"target": 2}}}));
+                assert!(refused.is_err(), "a lost target as the origin: {refused:?}");
+                edit(&mut edited, &added["dimension"], json!({"targets": {"remove": [0]}}));
+                let after = sheet_now(&edited);
+                let texts = |kind: &str| numbers_of(&after, added, kind).into_iter().map(|(text, _)| text).collect::<BTreeSet<_>>();
+                assert_eq!(texts("lost"), BTreeSet::from(["36.00", "LOST"].map(String::from)), "the lost one keeps its own place");
+                assert!(["52.00", "70.00"].iter().all(|text| texts("dimension").contains(*text)) && !texts("dimension").contains("10.00"));
+            }
+        }
+        in_the_model(&mut s, "edit.undo", json!({}));
+        let again = sheet_now(&s);
+        assert!(sets.iter().all(|added| same_lines(&lines_of(&again, added), &lines_of(&base, added))), "hole {gone} back");
+        assert!(sets.iter().all(|added| numbers_of(&again, added, "lost").is_empty()), "hole {gone} back");
+    }
+}
+
+/// A drawing with no change is saved as the same bytes, however often its sheet is drawn and also from the file
+/// opened again, and drawing its sheet changes neither the design nor its undo steps (#36966).
+#[test]
+fn a_drawing_with_no_change_saves_the_same_bytes() {
+    let (mut s, _, _) = plate_with_five();
+    let drawing = s.drawing("test").unwrap().id;
+    let file = |s: &Session| solidcraft_io::write_design(&s.design()).unwrap();
+    run(&mut s, "drawing.export", json!({"sheet": "Sheet 1"}));
+    let bytes = file(&s);
+    let (doc, steps) = (s.doc.clone(), s.undo.len());
+    run(&mut s, "drawing.export", json!({"sheet": "Sheet 1"}));
+    assert!(Arc::ptr_eq(&s.doc, &doc) && s.undo.len() == steps, "drawing a sheet changes nothing");
+    assert!(file(&s) == bytes, "drawn again");
+
+    let places = |s: &Session| s.design().drawing(drawing).unwrap().to_json().unwrap();
+    let mut opened = reopened(&mut s, drawing, "same-bytes.solidcraft");
+    let saved = places(&opened);
+    assert!(saved.contains("last_places"));
+    run(&mut opened, "drawing.export", json!({"sheet": "Sheet 1"}));
+    assert_eq!(places(&opened), saved, "opened again and drawn");
+}
+
 /// The plate's sheet as the model has it (#8288 E2E-01 to E2E-04 on paper; no text yet): its top
 /// view at 1:2 round (150, 180), 50 x 40, with all five dimensions drawn, the width's arrowheads 40
 /// apart, the length's 50 and the centres' 25. Bore1 at Ø12 redraws the view and Bore1's dimension,
-/// and the others stay where they were. Bore1 deleted leaves out its two dimensions, which
-/// `drawing.scene` and `drawing.status` say are lost, keeps the other three where they were and
+/// and the others stay where they were. Bore1 deleted draws its two dimensions as lost, which
+/// `drawing.scene` and `drawing.status` say they are, keeps the other three where they were and
 /// still exports. Each undo draws the sheet again as it was, every point within 1e-9 mm, and exports
 /// the same SVG. The length at 120 widens the view to 60 round the same place and the length's
 /// arrowheads to 60, and a save and reopen draws the same sheet.
@@ -4014,8 +4920,8 @@ fn the_plates_sheet_draws_what_the_model_has_and_the_same_after_undo() {
     let lost = sheet_now(&s);
     for added in [&five[0], &five[4]] {
         let state = state_of(&lost, added);
-        assert!(!state.drawn && matches!(state.status, Status::Lost(..)), "{state:?}");
-        assert_eq!(lines_of(&lost, added), None, "a lost dimension draws nothing");
+        assert!(state.drawn && matches!(state.status, Status::Lost(..)), "{state:?}");
+        assert_eq!(lines_of(&lost, added).unwrap()["kind"], "lost", "a lost dimension is drawn as one");
     }
     for added in &five[1..4] {
         assert!(state_of(&lost, added).drawn, "{:?}", state_of(&lost, added));
@@ -4027,7 +4933,7 @@ fn the_plates_sheet_draws_what_the_model_has_and_the_same_after_undo() {
         |added: &Value| status["dimensions"].as_array().unwrap().iter().find(|d| d["dimension"] == added["dimension"]).map(|d| d["status"].clone());
     let words: Vec<Option<Value>> = five.iter().map(word).collect();
     assert_eq!(words, ["lost", "ok", "ok", "ok", "lost"].map(|w| Some(json!(w))).to_vec(), "{status}");
-    assert_ne!(svg(&mut s), base_svg, "the sheet with Bore1 lost still exports, without it");
+    assert_ne!(svg(&mut s), base_svg, "the sheet with Bore1 lost still exports, and says so");
     in_the_model(&mut s, "edit.undo", json!({}));
     as_it_was(&mut s, "Bore1's delete undone");
 
@@ -4377,6 +5283,147 @@ fn the_layout_is_where_the_sheet_draws_it() {
     }
 }
 
+/// `reply`'s layout ends: each one's slot, as attach takes it, and where it is on the sheet.
+fn grip_places(reply: &Value) -> Vec<(Value, Vec2)> {
+    let ends = reply["layout"]["ends"].as_array().unwrap_or_else(|| panic!("no layout.ends: {reply}"));
+    ends.iter().map(|end| (end["slot"].clone(), xy(&end["at"]))).collect()
+}
+
+/// Whether `reply`'s ends are `want`, slot for slot in order, each within 1e-6 mm.
+fn assert_ends(reply: &Value, want: &[(Value, [f64; 2])]) {
+    assert_ends_within(reply, want, 1e-6);
+}
+
+/// [`assert_ends`], each within `within` mm.
+fn assert_ends_within(reply: &Value, want: &[(Value, [f64; 2])], within: f64) {
+    let ends = grip_places(reply);
+    let same = ends.len() == want.len() && ends.iter().zip(want).all(|((slot, at), (name, p))| slot == name && at.dist(Vec2::from(*p)) < within);
+    assert!(same, "wanted {want:?}: {ends:?} in {reply}");
+}
+
+/// Inspect lists what a dimension measures where it is taken hold of, each by the slot attach names it
+/// by (#32542). On the step ([`step`]) a front point (x, z) is at (160 + x, 120 + z): a linear
+/// dimension's corners, a length's edge's two ends, an angle's edges at their middles, a chain's points,
+/// and a set's origin and targets.
+#[test]
+fn inspect_lists_each_end_with_its_slot() {
+    let (mut s, view) = drawn_from_the_front(step());
+    let points = [[0, 0, 0], [80, 0, 30], [40, 0, 60]];
+    let (low, base, top) = ([160.0, 120.0], [240.0, 150.0], [200.0, 180.0]);
+    let set = |kind: &str| json!({kind: {"origin": points[0], "targets": [points[1], points[2]], "direction": "vertical"}});
+    let numbered = [(json!(0), low), (json!(1), base), (json!(2), top)];
+    let of_set = [(json!("origin"), low), (json!(0), base), (json!(1), top)];
+    assert_ends(&add(&mut s, view, json!({"linear": {"a": points[0], "b": points[1]}})), &[(json!("a"), low), (json!("b"), base)]);
+    // The block's top edge from (160, 180) to (200, 180), and the riser from (200, 150) to (200, 180).
+    let angle = add(&mut s, view, json!({"angle": {"a": [20, 0, 60], "b": [40, 0, 45]}}));
+    assert_ends(&angle, &[(json!("a"), [180.0, 180.0]), (json!("b"), [200.0, 165.0])]);
+    assert_ends(&add(&mut s, view, json!({"chain": {"points": points, "direction": "vertical"}})), &numbered);
+    assert_ends(&add(&mut s, view, set("baseline")), &of_set);
+    assert_ends(&add(&mut s, view, set("ordinate")), &of_set);
+
+    // A length's end `a` is the one attach moves as `a`: put onto the corner under it, it is there, and
+    // the other end stays.
+    let length = add(&mut s, view, json!({"length": {"edge": [20, 0, 60]}}));
+    let ends = grip_places(&length);
+    assert_eq!(ends.iter().map(|(slot, _)| slot.clone()).collect::<Vec<_>>(), [json!("a"), json!("b")], "{length}");
+    let mut places: Vec<Vec2> = ends.iter().map(|(_, at)| *at).collect();
+    let (a, b) = (places[0], places[1]);
+    places.sort_by(|p, q| p.x.total_cmp(&q.x));
+    assert!(same_points(&places, &[Vec2::new(160.0, 180.0), Vec2::from(top)], 1e-9), "{length}");
+    let under = if a.x < b.x { [0, 0, 0] } else { [40, 0, 30] };
+    let moved = run(&mut s, ATTACH, json!({"dimension": length["dimension"], "slot": "a", "pick": {"corner": under}}));
+    let below = if a.x < b.x { low } else { [200.0, 150.0] };
+    assert_ends(&moved, &[(json!("a"), below), (json!("b"), [b.x, b.y])]);
+}
+
+/// A dimension on round or flat faces lists its ends where its lines leave them, one that both ends come
+/// from at each: a cylinder's two silhouettes and a cone's, a hole's diameter shown as a linear one at
+/// the hole's two sides, and two faces on the side the line is on. A radius, or a diameter on a leader, and
+/// a sphere's size have one, on the circle where the arrow points.
+#[test]
+fn inspect_lists_a_faces_ends_where_its_lines_leave_it() {
+    let sorted = |reply: &Value| {
+        let mut ends = grip_places(reply);
+        ends.sort_by(|(_, p), (_, q)| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
+        ends
+    };
+    let both = |reply: &Value, slot: &str, want: [[f64; 2]; 2]| {
+        let ends = sorted(reply);
+        assert!(ends.iter().all(|(name, _)| name == slot), "{reply}");
+        let places: Vec<Vec2> = ends.iter().map(|(_, at)| *at).collect();
+        assert!(same_points(&places, &want.map(Vec2::from), 1e-6), "wanted {want:?}: {reply}");
+    };
+    // The box's middle (40, 15) is on (200, 150), so a front point (x, z) is at (160 + x, 135 + z).
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 42, "base": [20, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    let (mut s, view) = drawn_from_the_front(s);
+    let v = ids::encode(view);
+    let faces = json!({"faces": {"a": [0, 20, 15], "b": [80, 20, 15]}});
+    for (line, side) in [(190.0, 165.0), (110.0, 135.0)] {
+        let added = run(&mut s, ADD, json!({"view": v, "kind": faces, "line_through_mm": [200.0, line]}));
+        assert_ends(&added, &[(json!("a"), [160.0, side]), (json!("b"), [240.0, side])]);
+    }
+    let hole = json!([25, 0, 15]);
+    both(&add(&mut s, view, json!({"radial": {"edge": hole, "linear": "vertical"}})), "edge", [[180.0, 145.0], [180.0, 155.0]]);
+    let one = |reply: &Value, slot: &str, centre: [f64; 2], radius: f64| {
+        let ends = grip_places(reply);
+        let [(name, at)] = ends.as_slice() else { panic!("one end: {reply}") };
+        assert!(name == slot && (at.dist(Vec2::from(centre)) - radius).abs() < 1e-6, "{reply}");
+        assert_eq!(*at, layout_arrows(reply)[0].0, "where the arrow points: {reply}");
+    };
+    for diameter in [false, true] {
+        one(&add(&mut s, view, json!({"radial": {"edge": hole, "diameter": diameter}})), "edge", [180.0, 150.0], 5.0);
+    }
+
+    // A pin of radius 10 from z 0 to 20, its top edge chamfered by 2: (x, z) is at (200 + x, 140 + z).
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 20, "base": [0, 0, 0], "axis": "Z", "body_name": "Pin"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[10, 0, 20]], "distance": 2, "distance2": 2, "body": "Pin"}));
+    let (mut s, view) = drawn_from_the_front(s);
+    let round = std::f64::consts::FRAC_1_SQRT_2;
+    let side = json!({"cylinder": {"face": [10.0 * round, -10.0 * round, 9]}});
+    let pin = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": side, "line_through_mm": [200.0, 175.0]}));
+    both(&pin, "face", [[190.0, 158.0], [210.0, 158.0]]);
+    // Its silhouettes run from (10, 18) to (8, 20) each side.
+    both(&add(&mut s, view, json!({"cone": {"face": [9.0 * round, -9.0 * round, 19]}})), "face", [[191.0, 159.0], [209.0, 159.0]]);
+
+    let mut s = Session::default();
+    run(&mut s, "solid.sphere", json!({"radius": 10, "center": [0, 0, 0], "body_name": "Ball"}));
+    let (mut s, view) = drawn_from_the_front(s);
+    let along = 10.0 / 3f64.sqrt();
+    one(&add(&mut s, view, json!({"sphere": {"face": [along, -along, along]}})), "face", [200.0, 150.0], 10.0);
+
+    // A flat pattern's places aren't put onto something else.
+    let (mut s, view, _) = flat_plate("1:1", 0);
+    let o = flat_oracle(&mut s);
+    assert_ends(&add_flat(&mut s, view, json!({"flat_radial": {"hole": {"hole": o.hole}}})), &[]);
+}
+
+/// The ends go where the view's picture goes: turned 90° anticlockwise about its centre (200, 150), the
+/// box's corners at (-40, -15) and (40, 15) from it are at (15, -40) and (-15, 40); its top edge broken by
+/// 40 mm to a 5 mm gap has its ends 45 apart, at the dimension line's own.
+#[test]
+fn the_ends_turn_and_break_with_their_view() {
+    let (mut s, view) = front_view();
+    let added = add(&mut s, view, json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 30]}}));
+    assert_ends(&added, &[(json!("a"), [160.0, 135.0]), (json!("b"), [240.0, 165.0])]);
+    s.execute("drawing.view.edit", &json!({"view": ids::encode(view), "set": {"rotation": 90.0}})).unwrap();
+    let turned = run(&mut s, INSPECT, json!({"dimension": added["dimension"]}));
+    assert_ends(&turned, &[(json!("a"), [215.0, 110.0]), (json!("b"), [185.0, 190.0])]);
+
+    let (mut s, view) = front_view();
+    let view = ids::encode(view);
+    let cut = json!({"view": view, "angle_rad": -std::f64::consts::FRAC_PI_2, "breaks": [{"start": 20, "end": 60, "gap_mm": 5}]});
+    run(&mut s, "drawing.view.break", cut);
+    let added = run(&mut s, ADD, linear(&json!(view), [0.0, 0.0, 30.0], [80.0, 0.0, 30.0], "horizontal"));
+    reads(&added, 80.0, "80.00");
+    let ends = grip_places(&added);
+    assert!((ends[0].1.dist(ends[1].1) - 45.0).abs() < 1e-6, "{added}");
+    let line = dimension_line(&added);
+    assert!((ends[0].1.x - line[0].x).abs() < 1e-9 && (ends[1].1.x - line[1].x).abs() < 1e-9, "{added}");
+}
+
 /// A detail at 3:1 would put the hidden corner (0, 60) at (-69, 275) on the sheet.
 /// Check both the distant corner and one outside the circle but still on the sheet.
 #[test]
@@ -4439,7 +5486,8 @@ fn detail_linear_dimension_needs_both_corners_in_the_region() {
 }
 
 /// A dimension that isn't drawn has no layout, and says why where its status doesn't, in the words the
-/// sheet uses. Lost (its edge filleted away): no layout, and nothing more than its status. Its view
+/// sheet uses. Lost (its edge filleted away) with no place it was ever seen at, as in a file saved before
+/// places were kept: no layout, and nothing more than its status. Its view
 /// drawing nothing (its only part, Block, hidden, as a file can hold it: a placeholder) or in a shaded
 /// style with lines (which the sheet can't draw yet): "its view isn't drawn", as `drawing.scene` says.
 /// Its view drawing an exploded view (set after the add, as a file can hold it) is no longer one of
@@ -4449,6 +5497,7 @@ fn detail_linear_dimension_needs_both_corners_in_the_region() {
 fn a_dimension_not_drawn_has_no_layout_and_says_why() {
     let (mut s, drawing, dimension) = read_once();
     lose_the_edge(&mut s);
+    s.dimension_values = Default::default();
     run(&mut s, "drawing.open", json!({"drawing": ids::encode(drawing)}));
     let lost = inspect_of(&mut s, dimension);
     assert_eq!(lost["status"], json!("lost"), "{lost}");
@@ -4504,8 +5553,8 @@ fn a_dimension_not_drawn_has_no_layout_and_says_why() {
 }
 
 /// Add and repair answer with the layout inspect gives. The top front edge's length, added, answers
-/// what inspect then answers, layout and all. Lost to a fillet of 5, it has none. Repaired to the
-/// fillet's front edge, it has its layout again: that edge is at z 25, so at y 150 + 25 - 15 = 160 on
+/// what inspect then answers, layout and all. Lost to a fillet of 5, its line is where it was, with no
+/// arrows. Repaired to the fillet's front edge, that edge is at z 25, so at y 150 + 25 - 15 = 160 on
 /// the sheet (the box's outline is still 0 to 30 high, its middle at z 15), and its line 10 above it
 /// at 170, from x 160 to 240, the arrows pointing out; inspect then gives the same layout.
 #[test]
@@ -4519,7 +5568,8 @@ fn add_and_repair_answer_with_the_layout_inspect_gives() {
     lose_the_edge(&mut s);
     run(&mut s, "drawing.open", drawing);
     let lost = run(&mut s, INSPECT, json!({"dimension": added["dimension"]}));
-    assert!(lost["status"] == "lost" && lost.get("layout").is_none(), "{lost}");
+    assert_eq!((&lost["status"], &lost["layout"]["dimension_lines"]), (&json!("lost"), &added["layout"]["dimension_lines"]), "{lost}");
+    assert!(layout_arrows(&lost).is_empty() && lost.get("value").is_none() && lost.get("text").is_none(), "{lost}");
     let front = json!({"edge": {"body": "Box", "index": edge_index(&s, [0.0, 0.0, 25.0], [80.0, 0.0, 25.0])}});
     let repaired = run(&mut s, REPAIR, json!({"dimension": added["dimension"], "slot": "edge", "pick": front}));
     reads(&repaired, 80.0, "80.00");
@@ -4990,7 +6040,7 @@ fn a_drag_lands_where_an_exploded_view_draws_it() {
 /// undo steps are as they were: a chain's text (each sits on its member); a line between the side faces'
 /// ends (no offset draws it there); a drag with the fields it sets, or two drags; a point that puts the
 /// text or the line off the paper; a dimension whose view the sheet can't draw (shaded with lines); and
-/// one that lost its edge.
+/// one that lost its edge and was never seen anywhere.
 #[test]
 fn a_drag_that_cant_place_is_refused_and_changes_nothing() {
     let (mut s, view) = front_view();
@@ -5030,6 +6080,7 @@ fn a_drag_that_cant_place_is_refused_and_changes_nothing() {
 
     let (mut s, drawing, dimension) = read_once();
     lose_the_edge(&mut s);
+    s.dimension_values = Default::default();
     run(&mut s, "drawing.open", json!({"drawing": ids::encode(drawing)}));
     let lost = json!(ids::encode(dimension));
     refuses(&mut s, &[(&lost, json!({"line_through_mm": [200, 190]}), "what it measures has no place to draw on its view")]);
@@ -5038,20 +6089,29 @@ fn a_drag_that_cant_place_is_refused_and_changes_nothing() {
 /// A dimension made ready to drag and laid out a way off is, byte for byte, what is drawn for it alone
 /// on its sheet once `drawing.object.move` moves it that way: a length, a hole's diameter, an angle,
 /// the distance between the box's side faces, a length on the view turned 30° and a horizontal length
-/// on a broken view. Making it ready and laying it out change nothing: the drawing, its undo steps and
-/// the session's revision stay as they were.
+/// on a broken view. So is one that has lost an end or its edge, in the lines of what is lost (#36966).
+/// Making it ready and laying it out change nothing: the drawing, its undo steps and the session's revision
+/// stay as they were.
 #[test]
 fn a_dragged_dimensions_scene_is_its_scene_after_the_move() {
     fn alone(s: &Session, id: u64) -> Value {
         let d = s.drawing("test").unwrap().clone();
         let dimension = d.dimension(id).unwrap();
         let mut sessions = crate::drawing_view::ViewSessions::new(s);
-        let read = sessions.read_on(&d, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions).unwrap();
+        let read = sessions
+            .read_on(&d, &[(id, dimension.view)], |doc, model, d, ids| {
+                Ok(doc.resolve_dimensions(model, d, ids)?.into_iter().map(|now| as_last_seen(s, doc, d, id, now).0).collect())
+            })
+            .unwrap();
         let (.., scene) = alone_on_sheet(s, &d, dimension, &read[0]).unwrap_or_else(|why| panic!("{why:?}"));
         serde_json::to_value(scene).unwrap()
     }
     fn dragged_and_moved(s: &mut Session, view: u64, kind: Value, by: Vec2, what: &str) {
-        let id = ids::decode(add(s, view, kind)["dimension"].as_str().unwrap()).unwrap();
+        let added = add(s, view, kind);
+        shown_and_moved(s, &added, by, what);
+    }
+    fn shown_and_moved(s: &mut Session, added: &Value, by: Vec2, what: &str) -> Value {
+        let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
         let before = (s.drawing("test").unwrap().to_json().unwrap(), s.undo.len(), s.revision);
         let drag = DimensionDrag::new(s, id).unwrap_or_else(|e| panic!("{what}: {e}"));
         let shown = serde_json::to_value(drag.scene(by).unwrap_or_else(|e| panic!("{what}: {e}"))).unwrap();
@@ -5060,6 +6120,7 @@ fn a_dragged_dimensions_scene_is_its_scene_after_the_move() {
         let reply = run(s, "drawing.object.move", json!({"objects": [ids::encode(id)], "by_mm": [by.x, by.y]}));
         assert!(reply.get("not_moved").is_none(), "{what}: {reply}");
         assert_eq!(shown, alone(s, id), "{what}: the drag shows what the move draws");
+        shown
     }
     let (mut s, view) = holed_front_view();
     let hole = json!({"body": "Box", "index": round_index(&s, [40.0, 0.0, 15.0], 6.0)});
@@ -5077,6 +6138,193 @@ fn a_dragged_dimensions_scene_is_its_scene_after_the_move() {
     run(&mut s, "drawing.view.break", breaks);
     let across = json!({"linear": {"a": [0, 0, 30], "b": [80, 0, 30], "direction": "horizontal"}});
     dragged_and_moved(&mut s, view, across, Vec2::new(6.0, 9.0), "on a broken view");
+
+    let (mut s, view) = front_view();
+    let middle = json!({"midpoint": {"body": "Box", "index": edge_index(&s, [0.0, 0.0, 0.0], [80.0, 0.0, 0.0])}});
+    let kinds = [
+        json!({"length": {"edge": [40, 0, 30]}}),
+        json!({"linear": {"a": [0, 0, 30], "b": [80, 0, 0], "direction": "horizontal"}}),
+        json!({"angle": {"a": [40, 0, 30], "b": [0, 0, 15]}}),
+        json!({"chain": {"points": [[0, 0, 30], middle, [80, 0, 0]], "direction": "horizontal"}}),
+    ];
+    let added = kinds.map(|kind| add(&mut s, view, kind));
+    chamfer_the_top(&mut s);
+    for added in &added {
+        let what = format!("lost {}", added["record"]["kind"]);
+        let shown = shown_and_moved(&mut s, added, Vec2::new(7.0, 9.0), &what);
+        assert!(shown["groups"].as_array().unwrap().iter().any(|group| group["kind"] == "lost"), "{what}: {shown}");
+    }
+}
+
+/// Chamfers [`front_view`]'s top front edge away, and both its corners: the front face then ends 25 high,
+/// at y 160 on the sheet.
+fn chamfer_the_top(s: &mut Session) {
+    in_the_model(s, "solid.chamfer", json!({"body": "Box", "edges": [[40, 0, 30]], "distance": 5}));
+}
+
+/// #36966: a lost dimension's ends are where the sheet draws them, the lost one where it was last seen, and
+/// dropping it on a line of the view puts the dimension back in one undo step: it reads again, with its
+/// number format, text and place as they were. So for each kind whose end a chamfer takes. An undo loses it
+/// again at the same place.
+#[test]
+fn a_lost_dimension_is_put_back_by_dropping_its_end_on_its_view() {
+    // The middle of the bottom front edge, which the chamfer leaves.
+    let bottom = edge_index(&front_view().0, [0.0, 0.0, 0.0], [80.0, 0.0, 0.0]);
+    let middle = json!({"midpoint": {"body": "Box", "index": bottom}});
+    let set = |kind: &str| json!({kind: {"origin": [0, 0, 30], "targets": [middle, [80, 0, 0]], "direction": "horizontal"}});
+    // Each number it reads: a chain's and a set's are its members'.
+    let numbers = |reply: &Value| -> Vec<(Value, f64)> {
+        let all = reply["members"].as_array().cloned().unwrap_or_else(|| vec![reply.clone()]);
+        all.iter().map(|one| (one["text"].clone(), one["value"].as_f64().unwrap_or_else(|| panic!("no number: {reply}")))).collect()
+    };
+    // Near the top of the front face's left edge, and on its top edge.
+    let (side, top) = (Vec2::new(160.0, 157.0), Vec2::new(200.0, 160.0));
+    let cases = [
+        (json!({"linear": {"a": [0, 0, 30], "b": [80, 0, 0], "direction": "horizontal"}}), json!("a"), side),
+        (json!({"length": {"edge": [40, 0, 30]}}), json!("edge"), top),
+        (json!({"angle": {"a": [40, 0, 30], "b": [0, 0, 15]}}), json!("a"), top),
+        (json!({"chain": {"points": [[0, 0, 30], middle, [80, 0, 0]], "direction": "horizontal"}}), json!(0), side),
+        (set("baseline"), json!("origin"), side),
+        (set("ordinate"), json!("origin"), side),
+    ];
+    for (kind, slot, onto) in cases {
+        let (mut s, view) = front_view();
+        let id = add(&mut s, view, kind.clone())["dimension"].clone();
+        edit(&mut s, &id, json!({"decimals": 3}));
+        let was = run(&mut s, INSPECT, json!({"dimension": id}));
+        chamfer_the_top(&mut s);
+        let lost = run(&mut s, INSPECT, json!({"dimension": id}));
+        assert_eq!(lost["status"], "lost", "{kind}: {lost}");
+        assert!(lost.get("value").is_none() && lost.get("text").is_none(), "{kind}: {lost}");
+        // A chain still finds its second span, with an arrow at each end of it.
+        let arrows = if kind.get("chain").is_some() { 2 } else { 0 };
+        assert_eq!(layout_arrows(&lost).len(), arrows, "{kind}: {lost}");
+        // Each where it was, but for the left edge an angle still finds, whose middle is lower now.
+        let want: Vec<(Value, [f64; 2])> = grip_places(&was)
+            .into_iter()
+            .map(|(at_slot, at)| match kind.as_object().unwrap().keys().next().unwrap().as_str() {
+                "length" => (json!("edge"), [at.x, at.y]),
+                "angle" if at_slot == "b" => (at_slot, [160.0, 147.5]),
+                _ => (at_slot, [at.x, at.y]),
+            })
+            .collect();
+        assert_ends(&lost, &want);
+        assert!(want.iter().any(|(of, _)| *of == slot), "{kind}: its lost end is one of them");
+
+        let (before, steps) = (s.drawing("test").unwrap().to_json().unwrap(), s.undo.len());
+        let pick = dropped(&mut s, &id, slot.clone(), onto).unwrap_or_else(|why| panic!("{kind}: {why:?}")).pick;
+        assert_eq!((s.drawing("test").unwrap().to_json().unwrap(), s.undo.len()), (before.clone(), steps), "{kind}: held over it");
+        let back = run(&mut s, ATTACH, json!({"dimension": id, "slot": slot, "pick": pick}));
+        assert_eq!((&back["status"], s.undo.len()), (&json!("ok"), steps + 1), "{kind}: {back}");
+        let (now, then) = (numbers(&back), numbers(&was));
+        assert!(now.len() == then.len() && now.iter().zip(&then).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-9), "{kind}: {back}");
+        let mut settings = lost["record"].clone();
+        assert_ne!(settings["kind"], back["record"]["kind"], "{kind}");
+        settings["kind"] = back["record"]["kind"].clone();
+        assert_eq!(settings, back["record"], "{kind}: only what it measures changed");
+        assert!(numbers_of(&sheet_now(&s), &back, "lost").is_empty(), "{kind}: nothing drawn as lost");
+
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "{kind}: undone");
+        assert_ends(&run(&mut s, INSPECT, json!({"dimension": id})), &want);
+    }
+}
+
+/// #36966: a dimension with both ends lost is put back one end at a time: still lost after the first, with
+/// that end where it was dropped and the other where it was last seen, also in the file opened again. A line
+/// of another view is refused.
+#[test]
+fn both_lost_ends_are_put_back_one_at_a_time() {
+    let (mut s, view) = front_view();
+    let drawing = s.drawing("test").unwrap().id;
+    let id = add(&mut s, view, json!({"linear": {"a": [0, 0, 30], "b": [80, 0, 30], "direction": "horizontal"}}))["dimension"].clone();
+    chamfer_the_top(&mut s);
+    let inspect = |s: &mut Session| run(s, INSPECT, json!({"dimension": id}));
+    assert_ends(&inspect(&mut s), &[(json!("a"), [160.0, 165.0]), (json!("b"), [240.0, 165.0])]);
+
+    let first = dropped(&mut s, &id, json!("a"), Vec2::new(160.0, 157.0)).unwrap().pick;
+    let half = run(&mut s, ATTACH, json!({"dimension": id, "slot": "a", "pick": first}));
+    let half_way = [(json!("a"), [160.0, 160.0]), (json!("b"), [240.0, 165.0])];
+    assert_eq!(half["status"], "lost", "{half}");
+    assert_ends(&half, &half_way);
+    let mut opened = reopened(&mut s, drawing, "half-put-back.solidcraft");
+    assert_ends(&inspect(&mut opened), &half_way);
+
+    for s in [&mut s, &mut opened] {
+        let second = dropped(s, &id, json!("b"), Vec2::new(240.0, 157.0)).unwrap().pick;
+        reads(&run(s, ATTACH, json!({"dimension": id, "slot": "b", "pick": second})), 80.0, "80.00");
+    }
+    run(&mut s, "edit.undo", json!({}));
+    assert_ends(&inspect(&mut s), &half_way);
+
+    let side = run(&mut s, "drawing.view.projected", json!({"parent": ids::encode(view), "side": "right"}))["view"].clone();
+    let centre = s.drawing("test").unwrap().view_centre(ids::decode(side.as_str().unwrap()).unwrap()).unwrap();
+    // The bottom of the view beside it: the box is 30 high.
+    let refused = dropped(&mut s, &id, json!("b"), centre - Vec2::new(5.0, 15.0));
+    assert!(refused.is_err(), "another view's line: {refused:?}");
+}
+
+/// #36966: the end a lost dimension still finds goes with the model, and only the lost one stays where it
+/// was seen: the box made 100 long carries the right corner to x 250, about the view's middle, while the
+/// number struck out stays what it last read. The file opened again says the same.
+#[test]
+fn a_lost_dimensions_found_end_goes_with_the_model() {
+    let mut s = Session::default();
+    let block = run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}))["feature"].clone();
+    let (mut s, view) = drawn_from_the_front(s);
+    let drawing = s.drawing("test").unwrap().id;
+    let added = add(&mut s, view, json!({"linear": {"a": [0, 0, 30], "b": [80, 0, 0], "direction": "horizontal"}}));
+    chamfer_the_top(&mut s);
+    in_the_model(&mut s, "timeline.edit", json!({"feature": block, "set": {"length": 100}}));
+    let mut opened = reopened(&mut s, drawing, "found-end.solidcraft");
+    for s in [&mut s, &mut opened] {
+        let lost = run(s, INSPECT, json!({"dimension": added["dimension"]}));
+        assert_eq!(lost["status"], "lost", "{lost}");
+        assert_ends(&lost, &[(json!("a"), [150.0, 165.0]), (json!("b"), [250.0, 135.0])]);
+        let struck: BTreeSet<String> = numbers_of(&sheet_now(s), &added, "lost").into_iter().map(|(text, _)| text).collect();
+        assert_eq!(struck, BTreeSet::from(["80.00", "LOST"].map(String::from)));
+    }
+}
+
+/// #36966: a chain that lost its third point, a hole's centre, still lists every end and the arrows of the
+/// span it finds, none at what is lost; the lost end dropped on another hole's rim measures to that hole. A
+/// deleted hole's diameter, its one end where its arrow met the rim, goes onto the other hole the same way.
+#[test]
+fn a_lost_hole_is_put_back_onto_another_hole() {
+    let (mut s, view) = front_view();
+    for x in [10, 40, 60] {
+        let cut =
+            json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": format!("H{x}")});
+        in_the_model(&mut s, "solid.cylinder", cut);
+    }
+    let rim = |s: &Session, x: f64| json!({"body": "Box", "index": round_index(s, [x, 0.0, 15.0], 3.0)});
+    let points = json!([[0, 0, 0], {"centre": rim(&s, 10.0)}, {"centre": rim(&s, 40.0)}, [80, 0, 0]]);
+    let chain = add(&mut s, view, json!({"chain": {"points": points, "direction": "horizontal"}}));
+    let edge = rim(&s, 40.0);
+    let round = add(&mut s, view, json!({"radial": {"edge": edge}}));
+    in_the_model(&mut s, "timeline.delete", json!({"feature": "H40"}));
+
+    let inspect = |s: &mut Session, added: &Value| run(s, INSPECT, json!({"dimension": added["dimension"]}));
+    let lost = inspect(&mut s, &chain);
+    let ends: Vec<_> = grip_places(&chain).into_iter().map(|(slot, at)| (slot, [at.x, at.y])).collect();
+    assert_ends(&lost, &ends);
+    let tips = |reply: &Value| layout_arrows(reply).into_iter().map(|(tip, _)| tip).collect::<Vec<_>>();
+    assert!(same_points(&tips(&lost), &tips(&chain)[..2], 1e-9), "only the first span's: {lost}");
+    let gone = inspect(&mut s, &round);
+    let ends: Vec<_> = grip_places(&round).into_iter().map(|(slot, at)| (slot, [at.x, at.y])).collect();
+    assert_eq!((gone["status"].as_str(), ends.len()), (Some("lost"), 1), "{gone}");
+    // Where the arrow met the rim is no round number.
+    assert_ends_within(&gone, &ends, LAST_PLACE_MM);
+
+    let onto = Vec2::new(223.0, 150.0);
+    for (added, slot, text) in [(&chain, json!(2), vec!["10.00", "50.00", "20.00"]), (&round, json!("edge"), vec![round["text"].as_str().unwrap()])] {
+        let pick = dropped(&mut s, &added["dimension"], slot.clone(), onto).unwrap_or_else(|why| panic!("{slot}: {why:?}")).pick;
+        let back = run(&mut s, ATTACH, json!({"dimension": added["dimension"], "slot": slot, "pick": pick}));
+        // A chain's numbers are its members'.
+        let numbers = back["members"].as_array().cloned().unwrap_or_else(|| vec![back.clone()]);
+        let says: Vec<_> = numbers.iter().filter_map(|one| one["text"].as_str()).collect();
+        assert_eq!((back["status"].as_str(), says), (Some("ok"), text), "{slot}: {back}");
+    }
 }
 
 /// A drag reads its dimension once and sets its text once, when it is made ready; laid out again and
@@ -6520,12 +7768,12 @@ fn repair_refuses_missing_occurrence_without_changing_the_sheet() {
                 assert_eq!(info["status"], if removed { "lost" } else { "ok" });
                 assert_eq!(info["row_status"], if removed { "not_found" } else { "ok" });
                 assert_eq!((&word["status"], &word["row_status"], &word["drawn"]), (&info["status"], &info["row_status"], &json!(true)));
-                assert_eq!(group["kind"], "balloon");
+                assert_eq!(group["kind"], if removed { "lost" } else { "balloon" });
                 let items = group["items"].as_array().unwrap();
                 let text = items.iter().filter(|item| item["kind"] == "text").collect::<Vec<_>>();
                 let fills = items.iter().filter(|item| item["kind"] == "fill").count();
                 if removed {
-                    assert!(text.is_empty() && fills == 0, "{group}");
+                    assert!(text.iter().all(|run| run["text"] == "LOST") && text.len() == 1 && fills == 0, "{group}");
                     assert!(items.iter().any(|item| item["kind"] == "stroke" && item["closed"] == true), "{group}");
                 } else {
                     assert_eq!((&info["item"], &word["item"]), (&json!("2"), &json!("2")));
@@ -6730,7 +7978,9 @@ fn repaired_dimension_survives_save_reopen_and_svg_export() {
     exec(&mut opened, "drawing.open", json!({"drawing": ids::encode(drawing_id)}));
     assert_eq!(s.doc.name, "W23 Repair Roundtrip");
     assert_eq!(opened.doc.name, s.doc.name);
-    let actual: Value = serde_json::from_str(&opened.drawing("test").unwrap().to_json().unwrap()).unwrap();
+    let mut actual: Value = serde_json::from_str(&opened.drawing("test").unwrap().to_json().unwrap()).unwrap();
+    let places = actual.as_object_mut().and_then(|drawing| drawing.remove("last_places")).unwrap();
+    assert_eq!(places.as_object().unwrap().len(), 1, "where the dimension was last seen: {places}");
     assert_eq!(actual, record, "saved drawing must preserve every field and persist last_good");
     let read = exec(&mut opened, "drawing.dimension.inspect", json!({"dimension": id}));
     assert_eq!(read["status"], "ok");
@@ -7435,6 +8685,62 @@ fn a_section_views_lines_name_the_parts_own_faces_and_edges() {
     reads(&add(&mut s, section, json!({"length": {"edge": named(edge)}})), 60.0, "60.00");
 }
 
+/// A cut straight across a round part names the part's own round edges (#33758): on a section of the
+/// bush across its shaft at z = 20, seen from either side, and on a half section, whose other half is
+/// not cut, the shaft's circle is Ø30 and the bore's Ø12 all the way round. Before, the cut circles
+/// were named as the surfaces' outlines and refused, as a cylinder seen end-on has none.
+#[test]
+fn a_cut_straight_across_a_round_part_names_its_round_edges() {
+    for (kind, points, arrows) in [
+        ("full", json!([[-40.0, 20.0], [40.0, 20.0]]), "right"),
+        ("full", json!([[-40.0, 20.0], [40.0, 20.0]]), "left"),
+        ("half", json!([[-40.0, 20.0], [0.0, 20.0], [0.0, 60.0]]), "right"),
+    ] {
+        let (mut s, _, sheet) = sectioned_bush();
+        let front =
+            run(&mut s, "drawing.view.base", json!({"sheet": ids::encode(sheet), "view": "front", "scale": "1:1", "position_mm": [100.0, 80.0]}));
+        let line = json!({"kind": kind, "points": points, "arrows": arrows});
+        let made = run(&mut s, "drawing.view.section", json!({"parent": front["view"], "line": line, "place": {"at": [280.0, 60.0]}}));
+        let section = ids::decode(made["view"].as_str().unwrap()).unwrap();
+        for (radius, text) in [(15.0, "Ø30.00"), (6.0, "Ø12.00")] {
+            for degrees in [20.0_f64, 110.0, 200.0, 290.0] {
+                let turn = degrees.to_radians();
+                let at = Vec2::new(280.0 + radius * turn.det_cos(), 60.0 + radius * turn.det_sin());
+                let hit =
+                    crate::drawing_scene::line_at(&mut s, sheet, at, 0.5).unwrap().unwrap_or_else(|| panic!("{kind} {arrows}: nothing at {at:?}"));
+                assert_eq!(hit.view, section, "{kind} {arrows}: {at:?}");
+                let solidcraft_kernel::hlr::Source::Edge { edge, .. } = hit.source else {
+                    panic!("{kind} {arrows}: {at:?} isn't a round edge: {:?}", hit.source)
+                };
+                let named = json!({"body": "Bush", "index": edge, "path": []});
+                reads(&add(&mut s, section, json!({"radial": {"edge": named, "diameter": true}})), 2.0 * radius, text);
+            }
+        }
+    }
+}
+
+/// The round edge is found on the whole part (#33758): a Ø6 port from a block's front face into its
+/// Ø20 bore has its one round edge on that face, which the cut takes away. The port's circle on the
+/// cut face is that edge still, not the port's end in the bore, which is no circle.
+#[test]
+fn a_cut_across_a_port_names_the_round_edge_the_cut_took_away() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 40, "corner": [-20, -20, 0], "body_name": "Block"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 42, "base": [-21, 0, 20], "axis": "X", "operation": "cut", "targets": ["Block"]}));
+    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 21, "base": [0, -21, 20], "axis": "Y", "operation": "cut", "targets": ["Block"]}));
+    run(&mut s, "drawing.create", json!({}));
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let top = run(&mut s, "drawing.view.base", json!({"sheet": ids::encode(sheet), "view": "top", "scale": "1:1", "position_mm": [100.0, 230.0]}));
+    let line = json!({"kind": "full", "points": [[-40.0, -15.0], [40.0, -15.0]], "arrows": "left"});
+    let made = run(&mut s, "drawing.view.section", json!({"parent": top["view"], "line": line, "place": {"at": [280.0, 145.0]}}));
+    let section = ids::decode(made["view"].as_str().unwrap()).unwrap();
+    let hit = crate::drawing_scene::line_at(&mut s, sheet, Vec2::new(283.0, 145.0), 0.5).unwrap().expect("the port's circle");
+    let solidcraft_kernel::hlr::Source::Edge { edge, .. } = hit.source else { panic!("not a round edge: {:?}", hit.source) };
+    let circle = solidcraft_kernel::edge_circle(&s.model.state().body("Block").unwrap().body, edge).expect("a circle");
+    assert!((circle.center.y + 20.0).abs() < 1e-9 && (circle.radius - 3.0).abs() < 1e-9, "the edge on the front face: {circle:?}");
+    reads(&add(&mut s, section, json!({"radial": {"edge": {"body": "Block", "index": edge, "path": []}, "diameter": true}})), 6.0, "Ø6.00");
+}
+
 /// An edge the cut leaves whole, behind it, names the part's edge whole (#33758; adapted from
 /// @anonymouze's test in 45f5d81650): a 10 mm boss on the back of a plate, off the cut, its top edge
 /// seen 10 above the section's centre, is the plate's edge at z = 20 from end to end.
@@ -7807,6 +9113,98 @@ fn attach_turns_a_length_into_a_linear_along_its_old_direction() {
     assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["record"], length["record"], "undone, the length again");
 }
 
+/// #32542: an end of a length put back on the corner it is on leaves it a length, with nothing to undo. A
+/// linear dimension along the edge's way today would read the same now and wrong once the edge turned.
+#[test]
+fn a_length_whose_end_goes_back_on_its_own_corner_stays_a_length() {
+    let (mut s, view) = drawn_from_the_front(step());
+    let length = add(&mut s, view, json!({"length": {"edge": [60, 0, 30]}}));
+    let (id, steps) = (length["dimension"].clone(), s.undo.len());
+    for (slot, x) in [("a", 202.0), ("b", 202.0), ("a", 238.0), ("b", 238.0)] {
+        // Its ends are at x 200 and 240 on the sheet: each slot is on one of them, and refused on the other.
+        let pick = dropped(&mut s, &id, json!(slot), Vec2::new(x, 150.0)).unwrap().pick;
+        let _ = s.execute(ATTACH, &json!({"dimension": id, "slot": slot, "pick": pick}));
+        assert_eq!(run(&mut s, INSPECT, json!({"dimension": id}))["record"], length["record"], "{slot} at {x}");
+        assert_eq!(s.undo.len(), steps, "{slot} at {x}: no undo step");
+    }
+}
+
+/// #32542: an end can go onto a circle's outermost point along the dimension (#28247), as add puts it there,
+/// so one on it already can be named again: 14 up to the top of the Ø8 hole round (50, 10), not 10 to its centre.
+#[test]
+fn an_end_attaches_onto_a_circles_outermost_point() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    let hole = json!({"radius": 4, "height": 42, "base": [50, -1, 10], "axis": "Y", "operation": "cut", "targets": ["Box"]});
+    run(&mut s, "solid.cylinder", hole);
+    let (mut s, view) = drawn_from_the_front(s);
+    let to = |b: Value| json!({"linear": {"a": [0, 0, 0], "b": b, "direction": "vertical"}});
+    let top = add(&mut s, view, to(json!([50, 0, 14])));
+    reads(&top, 14.0, "14.00");
+    let other = add(&mut s, view, to(json!([80, 0, 30])));
+    let moved = run(&mut s, ATTACH, json!({"dimension": other["dimension"], "slot": "b", "pick": {"corner": [50, 0, 14]}}));
+    reads(&moved, 14.0, "14.00");
+    assert_eq!(moved["record"]["kind"], top["record"]["kind"]);
+}
+
+/// #32542: an end of a distance between two shafts' outlines goes onto the outline it is dropped on, the near
+/// or the far one of that shaft, and the end that stays keeps its own outline, also when the other one passes
+/// it. Three shafts along X, one above the other: Ø6 round z 25, Ø10 round z 15 and Ø4 round z 5.
+#[test]
+fn an_end_dropped_on_a_shafts_outline_measures_to_that_outline() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    for (radius, z) in [(3, 25), (5, 15), (2, 5)] {
+        let boss = json!({"radius": radius, "height": 20, "base": [80, 20, z], "axis": "X", "operation": "join", "targets": ["Box"]});
+        run(&mut s, "solid.cylinder", boss);
+    }
+    let (mut s, view) = drawn_from_the_front(s);
+    // Each 30° round from its shaft's top, away from where its two half faces meet.
+    let on = |r: f64, z: f64| json!([90.0, 20.0 + r * 30f64.to_radians().det_sin(), z + r * 30f64.to_radians().det_cos()]);
+    let (top, middle) = (on(3.0, 25.0), on(5.0, 15.0));
+    let near = |a: &Value, b: &Value| json!({"silhouettes": {"a": {"face": a, "side": "near"}, "b": {"face": b, "side": "near"}}});
+    let sheet_at = |s: &Session, z: f64| {
+        let on = crate::drawing_view::view_on_sheet(s, s.drawing("test").unwrap(), view, true, ATTACH).unwrap();
+        on.centre + on.frame.to_paper(Vec3::new(90.0, 20.0, z))
+    };
+    // `a` stays on the top shaft's lower outline (z 22), or on the middle one's upper (z 20), which the end passes.
+    for (a, b, stays, slot) in [(&top, &middle, 22.0, "b"), (&middle, &top, 20.0, "b"), (&top, &middle, 20.0, "a")] {
+        for z in [7.0, 3.0] {
+            let added = add(&mut s, view, near(a, b));
+            reads(&added, 2.0, "2.00");
+            let id = added["dimension"].clone();
+            let at = sheet_at(&s, z);
+            let params = json!({"dimension": id, "slot": slot, "pick": dropped(&mut s, &id, json!(slot), at).unwrap().pick});
+            let shown = preview_attach(&s, &params).unwrap();
+            let moved = run(&mut s, ATTACH, params);
+            reads(&moved, stays - z, &format!("{:.2}", stays - z));
+            assert_eq!(shown["text"], moved["text"], "{slot} onto z {z}");
+        }
+    }
+    let linear = add(&mut s, view, json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 0]}}))["dimension"].clone();
+    let e = s.execute(ATTACH, &json!({"dimension": linear, "slot": "a", "pick": {"outline": {"face": top, "at_mm": [0, 0]}}}));
+    assert!(e.is_err_and(|e| e.to_string().contains("between silhouettes")), "a corner takes no outline");
+}
+
+/// #32542: what an end dragged would read is its own number: a chain's point the lengths each side of it, a
+/// set's target its own, and a dimension with a text typed over its number that number.
+#[test]
+fn a_dragged_end_reads_the_numbers_it_changes() {
+    let (mut s, view) = drawn_from_the_front(step());
+    // The middle of the base's top edge, 60 along.
+    let middle = Vec2::new(222.0, 150.0);
+    let points = json!([[0, 0, 0], [40, 0, 30], [80, 0, 0]]);
+    let chain = add(&mut s, view, json!({"chain": {"points": points, "direction": "horizontal"}}))["dimension"].clone();
+    let targets = json!([[40, 0, 30], [80, 0, 0]]);
+    let set = add(&mut s, view, json!({"baseline": {"origin": [0, 0, 0], "targets": targets, "direction": "horizontal"}}))["dimension"].clone();
+    let typed = add(&mut s, view, json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 0], "direction": "horizontal"}}))["dimension"].clone();
+    edit(&mut s, &typed, json!({"override_text": "SEE NOTE"}));
+    for (id, slot, want) in [(&chain, json!(1), "60.00\n20.00"), (&set, json!(0), "60.00"), (&typed, json!("b"), "60.00")] {
+        let pick = dropped(&mut s, id, slot.clone(), middle).unwrap().pick;
+        assert_eq!(preview_attach(&s, &json!({"dimension": id, "slot": slot, "pick": pick})).unwrap()["text"], want);
+    }
+}
+
 /// A dry run of attach answers what the attach made next answers, and changes nothing: not the
 /// drawing, its undo steps or whether it needs saving. The box's bottom corners, the right one moved to
 /// the top right corner: 85.44 aligned.
@@ -7825,6 +9223,270 @@ fn attach_dry_run_changes_nothing() {
     assert!(attached.get("dry_run").is_none(), "{attached}");
     assert_eq!(answered, attached);
     reads(&attached, 7300f64.sqrt(), "85.44");
+}
+
+/// What end `slot` of `dimension` goes onto dropped at `at` on the sheet, on the line drawn there.
+fn dropped(s: &mut Session, dimension: &Value, slot: Value, at: Vec2) -> std::result::Result<AttachTarget, NoAttach> {
+    use solidcraft_kernel::hlr::Source;
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let hit = crate::drawing_scene::line_at(s, sheet, at, 1.0).unwrap().unwrap_or_else(|| panic!("nothing at {at:?}"));
+    let (index, outline) = match hit.source {
+        Source::Edge { edge, .. } => (edge, false),
+        Source::Silhouette { face } => (face, true),
+    };
+    let line = PointedLine { view: hit.view, body: &hit.body.body, index, path: &hit.body.path, outline, at_mm: at, near_mm: 1.0 };
+    attach_target(s, ids::decode(dimension.as_str().unwrap()).unwrap(), &slot, &line)
+}
+
+/// #32542: an end dropped on the base's top edge of the step goes onto the end of it nearer the pointer,
+/// or its middle, and the attach it names reads to there. The left end is where three lines meet.
+#[test]
+fn a_dropped_end_goes_onto_the_point_nearer_the_pointer() {
+    let (mut s, view) = drawn_from_the_front(step());
+    let id = add(&mut s, view, json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 0], "direction": "horizontal"}}))["dimension"].clone();
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    for (at, x, reading) in [(203.0, 200.0, 40.0), (237.0, 240.0, 80.0), (222.0, 220.0, 60.0)] {
+        let target = dropped(&mut s, &id, json!("b"), Vec2::new(at, 150.0)).unwrap();
+        assert!(target.at_mm.unwrap().dist(Vec2::new(x, 150.0)) < 1e-9, "{at}: {target:?}");
+        let params = json!({"dimension": id, "slot": "b", "pick": target.pick});
+        let shown = preview_attach(&s, &params).unwrap();
+        assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "{at}: a preview changes nothing");
+        let attached = run(&mut s, ATTACH, params);
+        assert!((attached["value"].as_f64().unwrap() - reading).abs() < 1e-9, "{at}: {attached}");
+        assert_eq!(shown["text"], attached["text"], "{at}");
+        run(&mut s, "edit.undo", json!({}));
+    }
+}
+
+/// #32542: an end dragged over the lines of a section view places that view once at most, as placing it cuts
+/// it, and each line gives what it gives asked alone. What the end would read there cuts nothing, nor does
+/// the dimension's own drag once it is ready.
+#[test]
+fn an_end_dragged_over_a_section_views_lines_does_not_cut_it_again() {
+    use crate::drawing_view::SECTION_RUNS;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    run(&mut s, "drawing.create", json!({}));
+    let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    let top = run(&mut s, "drawing.view.base", json!({"sheet": sheet, "view": "top", "scale": "1:1", "position_mm": [100.0, 230.0]}));
+    let line = json!({"kind": "full", "points": [[-10, 20], [90, 20]], "arrows": "left"});
+    let section = run(&mut s, "drawing.view.section", json!({"parent": top["view"], "line": line, "place": {"at": [280.0, 145.0]}}));
+    let view = ids::decode(section["view"].as_str().unwrap()).unwrap();
+    let added = add(&mut s, view, json!({"linear": {"a": [0, 40, 0], "b": [80, 40, 0], "direction": "horizontal"}}));
+    let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
+
+    // Each of the box's twelve edges, with the pointer near the view's middle.
+    let edge = |index| PointedLine { view, body: "Box", index, path: &[], outline: false, at_mm: Vec2::new(281.0, 146.0), near_mm: 1.0 };
+    let kept = AttachView::default();
+    SECTION_RUNS.set(0);
+    let dragged: Vec<_> = (0..12).map(|index| attach_target_on(&s, &kept, id, &json!("b"), &edge(index)).unwrap()).collect();
+    assert!(SECTION_RUNS.get() <= 1, "placed once for the whole drag: {}", SECTION_RUNS.get());
+    let alone: Vec<_> = (0..12).map(|index| attach_target(&s, id, &json!("b"), &edge(index)).unwrap()).collect();
+    assert_eq!(dragged, alone);
+
+    // The middle of an edge along the box's length is at the view's centre across.
+    let middle = dragged.iter().find(|target| (target.at_mm.unwrap().x - 280.0).abs() < 1e-6).unwrap();
+    let params = json!({"dimension": added["dimension"], "slot": "b", "pick": middle.pick});
+    SECTION_RUNS.set(0);
+    let shown = preview_attach(&s, &params).unwrap();
+    assert_eq!(SECTION_RUNS.get(), 0, "what it would read");
+    assert_eq!(shown["text"], "40.00");
+    let drag = DimensionDrag::new(&s, id).unwrap();
+    SECTION_RUNS.set(0);
+    for k in 0..20 {
+        drag.scene(Vec2::new(f64::from(k), 0.0)).unwrap();
+    }
+    assert_eq!(SECTION_RUNS.get(), 0, "the dimension's own drag");
+    assert_eq!(run(&mut s, ATTACH, params)["text"], shown["text"], "the attach reads what the drag showed");
+}
+
+/// #32542: an end takes what it measures: a corner a hole's centre, a radius its edge, a flat face the face an
+/// edge stands for; and it says what it takes when dropped on something else or on another view.
+#[test]
+fn a_dropped_end_takes_what_it_measures() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 30, "body_name": "Box"}));
+    let hole = json!({"radius": 4, "height": 42, "base": [50, -1, 10], "axis": "Y", "operation": "cut", "targets": ["Box"]});
+    run(&mut s, "solid.cylinder", hole);
+    let (mut s, view) = drawn_from_the_front(s);
+    // A point (x, z) of the box is at (160 + x, 135 + z), so the hole's centre is at (210, 145).
+    let (on_hole, on_bottom, on_side) = (Vec2::new(214.0, 145.0), Vec2::new(180.0, 135.0), Vec2::new(160.0, 150.0));
+    let linear = add(&mut s, view, json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 0], "direction": "horizontal"}}))["dimension"].clone();
+    let target = dropped(&mut s, &linear, json!("b"), on_hole).unwrap();
+    assert!(target.at_mm.unwrap().dist(Vec2::new(210.0, 145.0)) < 1e-9, "{target:?}");
+    let attached = run(&mut s, ATTACH, json!({"dimension": linear, "slot": "b", "pick": target.pick}));
+    assert!((attached["value"].as_f64().unwrap() - 50.0).abs() < 1e-9, "{attached}");
+
+    let radial = add(&mut s, view, json!({"radial": {"edge": [54, 0, 10]}}))["dimension"].clone();
+    assert!(dropped(&mut s, &radial, json!("edge"), on_hole).unwrap().pick["edge"].is_object());
+
+    let faces = add(&mut s, view, json!({"faces": {"a": [0, 20, 25], "b": [80, 20, 25]}}))["dimension"].clone();
+    let pick = dropped(&mut s, &faces, json!("a"), on_side).unwrap().pick;
+    let face = EdgePick::Index { body: "Box".into(), index: pick["face"]["index"].as_u64().unwrap() as usize };
+    let (at, normal) = s.doc.face_plane(&s.model, &face, &[]).unwrap();
+    assert!(at.x.abs() < 1e-9 && normal.x < -0.999, "the box's left face: {at:?} {normal:?}");
+    assert_eq!(dropped(&mut s, &faces, json!("a"), on_hole), Err(NoAttach::FlatFace));
+    assert_eq!(dropped(&mut s, &faces, json!("edge"), on_side), Err(NoAttach::Gone), "no such slot");
+
+    let id = ids::decode(linear.as_str().unwrap()).unwrap();
+    let line = |view, index, at_mm| PointedLine { view, body: "Box", index, path: &[], outline: false, at_mm, near_mm: 1.0 };
+    assert_eq!(attach_target(&s, id, &json!("b"), &line(view + 1, 0, on_bottom)), Err(NoAttach::OtherView));
+    assert_eq!(attach_target(&s, id, &json!("b"), &PointedLine { outline: true, ..line(view, 0, on_bottom) }), Err(NoAttach::Point));
+    assert_eq!(attach_target(&s, id, &json!("b"), &line(view, usize::MAX, on_bottom)), Err(NoAttach::Gone));
+    // A pointer that is nowhere never panics, whatever the line.
+    for at in [Vec2::new(f64::NAN, 0.0), Vec2::new(f64::INFINITY, f64::NEG_INFINITY), Vec2::new(1e300, -1e300)] {
+        for index in 0..20 {
+            let _ = attach_target(&s, id, &json!("a"), &line(view, index, at));
+        }
+    }
+}
+
+/// A section straight across the shaft of `s`'s drawing at z = 20, its centre at (280, 60): its id.
+fn cut_across(s: &mut Session) -> u64 {
+    let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    let front = run(s, "drawing.view.base", json!({"sheet": sheet, "view": "front", "scale": "1:1", "position_mm": [100.0, 80.0]}));
+    let line = json!({"kind": "full", "points": [[-40.0, 20.0], [40.0, 20.0]], "arrows": "right"});
+    let made = run(s, "drawing.view.section", json!({"parent": front["view"], "line": line, "place": {"at": [280.0, 60.0]}}));
+    ids::decode(made["view"].as_str().unwrap()).unwrap()
+}
+
+/// #32542: an end dropped on a circle a cut made takes it, on the Ø30 of a shaft and on its Ø12 bore, all the
+/// way round: a corner its centre, a radius its edge.
+#[test]
+fn an_end_dropped_on_a_cut_circle_takes_it() {
+    let (mut s, ..) = sectioned_bush();
+    let view = cut_across(&mut s);
+    // From one bolt hole's centre to the other's; dropped on a circle, to the shaft's axis.
+    let hole = 22.5 * std::f64::consts::FRAC_1_SQRT_2;
+    let centre = |x: f64| json!({"centre": [x + 4.5, hole, 8.0]});
+    let linear = add(&mut s, view, json!({"linear": {"a": centre(hole), "b": centre(-hole), "direction": "horizontal"}}))["dimension"].clone();
+    let radial = add(&mut s, view, json!({"radial": {"edge": [30.0, 0.0, 8.0], "diameter": false}}))["dimension"].clone();
+    for radius in [15.0, 6.0] {
+        for degrees in [20.0_f64, 110.0, 200.0, 290.0] {
+            let turn = degrees.to_radians();
+            let at = Vec2::new(280.0 + radius * turn.det_cos(), 60.0 + radius * turn.det_sin());
+            let target = dropped(&mut s, &linear, json!("b"), at).unwrap();
+            assert!(target.at_mm.unwrap().dist(Vec2::new(280.0, 60.0)) < 1e-6, "{radius} at {degrees}: {target:?}");
+            let attached = run(&mut s, ATTACH, json!({"dimension": linear, "slot": "b", "pick": target.pick}));
+            assert!((attached["value"].as_f64().unwrap() - hole).abs() < 1e-6, "{radius} at {degrees}: {attached}");
+
+            let target = dropped(&mut s, &radial, json!("edge"), at).unwrap();
+            let attached = run(&mut s, ATTACH, json!({"dimension": radial, "slot": "edge", "pick": target.pick}));
+            assert!((attached["value"].as_f64().unwrap() - radius).abs() < 1e-6, "{radius} at {degrees}: {attached}");
+        }
+    }
+}
+
+/// #32542: a cut circle is named by a rim of the shaft, off the cut. A shaft slotted across both of its ends has
+/// only arcs for rims, and their ends aren't points of the whole circle the cut draws: an end dropped there
+/// takes the centre. With the slots cut right through, the arcs drawn end there, and it takes that end. The
+/// view is placed by the box of what it draws, whose rims are short lines, so the shaft's axis is a few
+/// thousandths of a millimetre off the view's centre on paper; the number reads the model and is exact.
+#[test]
+fn an_end_dropped_on_a_cut_circle_takes_only_a_point_the_view_draws() {
+    let corner = 200f64.sqrt();
+    let across = [[-5.0, -20.0, -1.0, 40.0, 6.0], [-5.0, -20.0, 35.0, 40.0, 6.0]];
+    let through = [[-5.0, 10.0, -1.0, 10.0, 42.0], [-5.0, -20.0, -1.0, 10.0, 42.0]];
+    for (slots, drawn) in [(across, false), (through, true)] {
+        let mut s = Session::default();
+        run(&mut s, "solid.cylinder", json!({"radius": 15, "height": 40, "base": [0, 0, 0], "axis": "Z", "body_name": "Shaft"}));
+        for [x, y, z, width, height] in slots {
+            let slot = json!({"length": 10, "width": width, "height": height, "corner": [x, y, z], "operation": "cut", "targets": ["Shaft"]});
+            run(&mut s, "solid.box", slot);
+        }
+        run(&mut s, "drawing.create", json!({}));
+        let view = cut_across(&mut s);
+        let kind = json!({"linear": {"a": [-5.0, corner, 40.0], "b": [5.0, corner, 40.0], "direction": "horizontal"}});
+        let linear = add(&mut s, view, kind)["dimension"].clone();
+        let placed = crate::drawing_view::view_on_sheet(&s, s.drawing("test").unwrap(), view, true, "test").unwrap();
+        // The shaft's axis, and a point of its top so far across and up from it, on the sheet.
+        let axis = placed.centre + placed.frame.to_paper(Vec3::new(0.0, 0.0, 20.0));
+        assert!(axis.dist(Vec2::new(280.0, 60.0)) < 0.01, "{axis:?}");
+        let axis_and = |across: f64, up: f64| axis + Vec2::new(across, up);
+        // On the circle, half a millimetre from where a slot's side meets it.
+        let turn = 68.5_f64.to_radians();
+        for (x, y) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+            let on = |across: f64, up: f64| axis_and(x * across, y * up);
+            let target = dropped(&mut s, &linear, json!("b"), on(15.0 * turn.det_cos(), 15.0 * turn.det_sin())).unwrap();
+            let want = if drawn { on(5.0, corner) } else { on(0.0, 0.0) };
+            assert!(target.at_mm.unwrap().dist(want) < 1e-6, "drawn {drawn}, {x} {y}: {target:?}");
+            if (x, y) == (1.0, 1.0) {
+                // From the slot's other side, 5 mm from the axis: to the axis, or across the whole slot.
+                let attached = run(&mut s, ATTACH, json!({"dimension": linear, "slot": "b", "pick": target.pick}));
+                let reading = if drawn { 10.0 } else { 5.0 };
+                assert!((attached["value"].as_f64().unwrap() - reading).abs() < 1e-9, "drawn {drawn}: {attached}");
+            }
+        }
+        // Nor is a rim arc's middle, at 0° or 180°, a point of the whole circle.
+        for middle in [15.0, -15.0] {
+            let target = dropped(&mut s, &linear, json!("b"), axis_and(middle * 2f64.to_radians().det_cos(), 0.5)).unwrap();
+            let want = axis_and(if drawn { middle } else { 0.0 }, 0.0);
+            assert!(target.at_mm.unwrap().dist(want) < 1e-6, "drawn {drawn}, the middle at {middle}: {target:?}");
+        }
+    }
+}
+
+/// A disc of radius 20 with a quarter of its top half cut out from 5 mm past its axis both ways, drawn from
+/// the top, its axis at (200, 150), and a horizontal dimension between the ends of the top's arc: the session
+/// and the dimension. The arc runs 299° round from the cut's upper end, so its middle is at 225°, and the round
+/// side's seam, at some quarter of a turn, cuts it in two away from there: a cut right through the disc would
+/// leave that side no seam.
+fn notched_disc() -> (Session, Value) {
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 20, "height": 10, "base": [0, 0, 0], "axis": "Z", "body_name": "Disc"}));
+    let quarter = json!({"length": 20, "width": 20, "height": 6, "corner": [5, 5, 5], "operation": "cut", "targets": ["Disc"]});
+    run(&mut s, "solid.box", quarter);
+    let model = s.model.state();
+    let disc = model.bodies.first().unwrap();
+    assert!((0..disc.mesh().edges.len()).any(|edge| disc.whole_edge(edge).len() == 2), "the seam cuts the arc");
+    let (mut s, view) = drawn_from(s, NamedView::Top);
+    let end = 375f64.sqrt();
+    let kind = json!({"linear": {"a": [5.0, end, 10.0], "b": [end, 5.0, 10.0], "direction": "horizontal"}});
+    let dimension = add(&mut s, view, kind)["dimension"].clone();
+    (s, dimension)
+}
+
+/// The point of [`notched_disc`]'s arc at `degrees`, on the sheet.
+fn on_the_disc(degrees: f64) -> Vec2 {
+    let turn = degrees.to_radians();
+    Vec2::new(200.0 + 20.0 * turn.det_cos(), 150.0 + 20.0 * turn.det_sin())
+}
+
+/// #32542: an end dropped on the middle of an arc a seam cuts takes the middle of the whole arc, and the
+/// dimension reads to there. Dropped on the arc away from its middle and its ends, it takes the centre.
+#[test]
+fn an_end_dropped_on_the_middle_of_an_arc_a_seam_cuts_takes_it() {
+    let (mut s, dimension) = notched_disc();
+    for degrees in [224.0, 226.0] {
+        let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
+        assert!(target.at_mm.unwrap().dist(on_the_disc(225.0)) < 1e-6, "{degrees}: {target:?}");
+        let attached = run(&mut s, ATTACH, json!({"dimension": dimension, "slot": "b", "pick": target.pick}));
+        assert!((attached["value"].as_f64().unwrap() - (5.0 + 200f64.sqrt())).abs() < 1e-6, "{degrees}: {attached}");
+        assert_eq!(attached["record"]["kind"]["linear"]["b"]["end_of_first"], "midpoint", "{degrees}: {attached}");
+    }
+    for degrees in [210.0, 240.0] {
+        let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
+        assert!(target.at_mm.unwrap().dist(Vec2::new(200.0, 150.0)) < 1e-6, "{degrees}: {target:?}");
+    }
+}
+
+/// #32542: where a seam cuts an arc is no end of it. An end dropped there, or a degree from it, takes the arc's
+/// centre, at whichever quarter of the disc the seam is; dropped by an end of the arc, it takes that end.
+#[test]
+fn an_end_dropped_where_a_seam_cuts_an_arc_takes_its_centre() {
+    let (mut s, dimension) = notched_disc();
+    let centre = Vec2::new(200.0, 150.0);
+    for quarter in [0.0, 90.0, 180.0, 270.0] {
+        for degrees in [quarter - 1.0, quarter, quarter + 1.0] {
+            let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
+            assert!(target.at_mm.unwrap().dist(centre) < 1e-6, "{degrees}: {target:?}");
+        }
+    }
+    let end = 375f64.sqrt();
+    for (degrees, x, y) in [(76.5, 5.0, end), (13.5, end, 5.0)] {
+        let target = dropped(&mut s, &dimension, json!("b"), on_the_disc(degrees)).unwrap();
+        assert!(target.at_mm.unwrap().dist(centre + Vec2::new(x, y)) < 1e-6, "{degrees}: {target:?}");
+    }
 }
 
 /// A hostile value in each place of attach's parameters, at every depth (the slot, the pick's kind,
@@ -7939,6 +9601,76 @@ fn the_drawings_dimension_spacing_places_new_dimensions_and_keeps_placed_ones() 
     }
     let back = s.execute(SPACING, &json!({"offset_mm": 10})).unwrap();
     assert_eq!((back["own"].clone(), s.drawing("test").unwrap().dimension_spacing), (json!(false), None), "{back}");
+}
+
+/// #36966: the drawing's line spacing stands a baseline set's lines that far apart, one already placed
+/// too, and a dimension dragged beside a parallel one snaps that far from it. Without one, they follow the
+/// text height, 7 mm at 3.5 mm text. A spacing too small for the text is refused with the smallest that
+/// fits, and a text made taller afterwards still clears the next line. `null` follows the text again.
+#[test]
+fn the_drawings_line_spacing_stands_a_baseline_sets_lines_apart() {
+    let (mut s, view) = front_view();
+    let middle = json!({"midpoint": {"body": "Box", "index": edge_index(&s, [0.0, 0.0, 30.0], [80.0, 0.0, 30.0])}});
+    let set = json!({"baseline": {"origin": [0, 0, 0], "targets": [middle, [80, 0, 0]], "direction": "horizontal"}});
+    let set = add(&mut s, view, set)["dimension"].clone();
+    let apart = |s: &mut Session| {
+        let read = run(s, INSPECT, json!({"dimension": set}));
+        let lines = read["layout"]["dimension_lines"].as_array().unwrap();
+        let mut heights: Vec<f64> = lines.iter().map(|line| line[0][1].as_f64().unwrap()).collect();
+        heights.sort_by(f64::total_cmp);
+        heights[heights.len() - 1] - heights[0]
+    };
+    let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-9, "{got}, not {want}");
+    near(apart(&mut s), 7.0);
+    let before = (s.drawing("test").unwrap().to_json().unwrap(), s.undo.len());
+
+    let set_to = s.execute(SPACING, &json!({"line_mm": 12})).unwrap();
+    assert_eq!((&set_to["changed"], &set_to["spacing"]), (&json!(["line_mm"]), &json!({"offset_mm": 10.0, "line_mm": 12.0})));
+    assert_eq!(s.undo.len(), before.1 + 1, "one undo step");
+    near(apart(&mut s), 12.0);
+    let id = top_edge(&mut s, view, 23.0);
+    top_edge(&mut s, view, 30.0);
+    // The set's lines below the part have snaps beside them too: the one past the part's own offset is asked for.
+    let mut snaps = snaps_of(&mut s, &id);
+    let across = snaps["across"].as_array_mut().unwrap();
+    let part = across.iter().find(|snap| snap["kind"] == "part_offset").unwrap()["at_mm"].as_f64().unwrap();
+    across.retain(|snap| snap["at_mm"].as_f64().unwrap() > part);
+    near(offset_dragged_to(&mut s, &id, snap_point(&snaps, "spacing", Some(json!(1)))), 18.0);
+
+    for (line_mm, says) in [(json!(4.4), "at least 4.5 mm"), (json!(0), "at least 4.5 mm"), (json!(-12), "at least 4.5 mm"), (json!(5001), "at most")]
+    {
+        let refused = s.execute(SPACING, &json!({"line_mm": line_mm})).unwrap_err().to_string();
+        assert!(refused.contains(says), "{line_mm}: {refused}");
+    }
+    s.execute(SPACING, &json!({"line_mm": 4.5})).unwrap();
+    near(apart(&mut s), 4.5);
+    run(&mut s, "drawing.set", json!({"text_height": 10}));
+    near(apart(&mut s), 11.0);
+
+    run(&mut s, "drawing.set", json!({"text_height": 3.5}));
+    let back = s.execute(SPACING, &json!({"line_mm": null})).unwrap();
+    assert_eq!((&back["own"], &back["changed"]), (&json!(false), &json!(["line_mm"])));
+    near(apart(&mut s), 7.0);
+}
+
+/// #36966: the drawing's decimals are what a new dimension's number starts with. One already placed keeps
+/// its own, and one the command gives its own takes that. More than a dimension can show are refused.
+#[test]
+fn the_drawings_decimals_start_new_dimensions_and_keep_placed_ones() {
+    let (mut s, view) = front_view();
+    let width = json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 0], "direction": "horizontal"}});
+    let first = add(&mut s, view, width.clone());
+    reads(&first, 80.0, "80.00");
+    let steps = s.undo.len();
+    assert_eq!(run(&mut s, "drawing.set", json!({"decimals": 3}))["decimals"], json!(3));
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    reads(&add(&mut s, view, width.clone()), 80.0, "80.000");
+    reads(&run(&mut s, INSPECT, json!({"dimension": first["dimension"]})), 80.0, "80.00");
+    reads(&run(&mut s, ADD, json!({"view": ids::encode(view), "kind": width, "decimals": 0})), 80.0, "80");
+    for decimals in [json!(7), json!(-1), json!(1.5), json!(null), json!("3")] {
+        assert!(s.execute("drawing.set", &json!({"decimals": decimals})).is_err(), "accepted: {decimals}");
+    }
+    assert_eq!(run(&mut s, "drawing.inspect", json!({}))["decimals"], json!(3));
 }
 
 /// A linear dimension between two face-on holes with centre marks starts each extension line
@@ -8457,4 +10189,466 @@ fn a_crossing_the_section_draws_wins_over_a_corner_hidden_bodies_share() {
     let wall = wall_past_hidden_boxes(&[[15.0, 0.0, 0.0], [10.0, -5.0, -5.0]]);
     assert_eq!(wall["record"]["kind"]["linear"]["b"]["crossing"]["edge"]["body"], json!("Tube"), "{wall}");
     assert!((wall["value"].as_f64().unwrap() - 15.0).abs() < 1e-9, "{wall}");
+}
+
+/// The box of [`front_view`] with holes at `xs` (z = 15), and its front view at 1:1: the session, the view's id,
+/// and each hole's centre as a set names it.
+fn holes_at(xs: &[f64]) -> (Session, u64, Vec<Value>) {
+    let (mut s, view) = front_view();
+    let drawing = json!({"drawing": ids::encode(s.drawing("test").unwrap().id)});
+    run(&mut s, "drawing.close", json!({}));
+    for x in xs {
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 42, "base": [x, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"]}));
+    }
+    run(&mut s, "drawing.open", drawing);
+    let holes = xs.iter().map(|x| json!({"centre": {"body": "Box", "index": round_index(&s, [*x, 0.0, 15.0], 3.0)}})).collect();
+    (s, view, holes)
+}
+
+/// Each number `id` draws, with the middle of its box on the sheet, in the order of the numbers: a dimension's
+/// one, or a set's members'.
+fn numbers_on_sheet(s: &mut Session, id: &Value) -> Vec<(String, Vec2)> {
+    let read = run(s, INSPECT, json!({"dimension": id}));
+    let middle = |corners: &Value| {
+        let corners = corners.as_array().unwrap();
+        corners.iter().fold(Vec2::ZERO, |sum, p| sum + Vec2::new(p[0].as_f64().unwrap(), p[1].as_f64().unwrap())) * 0.25
+    };
+    let boxes = read["layout"]["text_boxes"].as_array().unwrap_or_else(|| panic!("{read}"));
+    let mut listed: Vec<(String, Vec2)> = match read["layout"]["text_members"].as_array() {
+        None => boxes.iter().map(|corners| (read["text"].as_str().unwrap().to_owned(), middle(corners))).collect(),
+        Some(members) => {
+            assert_eq!(members.len(), boxes.len(), "one for each box: {read}");
+            let of = |n: &Value| n.as_u64().map(|n| read["members"][n as usize]["text"].as_str().unwrap().to_owned());
+            members.iter().zip(boxes).filter_map(|(n, corners)| Some((of(n)?, middle(corners)))).collect()
+        }
+    };
+    in_order(&mut listed);
+    listed
+}
+
+/// Dimension `id` as the drawing saves it.
+fn record(s: &mut Session, id: &Value) -> Value {
+    run(s, INSPECT, json!({"dimension": id}))["record"].clone()
+}
+
+/// Numbers by what they say, and those that say the same from left to right.
+fn in_order(numbers: &mut [(String, Vec2)]) {
+    numbers.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.x.total_cmp(&b.1.x)));
+}
+
+/// Whether two of [`numbers_on_sheet`]'s answers are the same numbers at the same places.
+fn same_numbers(a: &[(String, Vec2)], b: &[(String, Vec2)]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && a.1.dist(b.1) < 1e-6)
+}
+
+/// Target `number` of set `id` taken out: the new dimension's id.
+fn detached(s: &mut Session, id: &Value, number: usize) -> Value {
+    let reply = s.execute(DETACH, &json!({"dimension": id, "target": number})).unwrap_or_else(|e| panic!("{DETACH}: {e}"));
+    let schema = output_schema_for::<crate::schema::drawing_dimension::DetachResult>();
+    assert!(conforms(schema.as_value(), schema.as_value(), &reply), "{reply}");
+    assert_eq!(reply["dimension"], *id);
+    reply["detached"].clone()
+}
+
+/// Detach from Set (#36966) makes one of an ordinate set's numbers a dimension of its own, and Join to Set puts
+/// it back, one undo step each. Every number keeps its value, its sign and its place both times, whichever is
+/// taken: also when those left are all before the origin, or the set's numbers grow the other way. The new one
+/// draws no second 0. Undo gives the drawing's file back as it was.
+#[test]
+fn an_ordinate_number_is_taken_out_and_joined_again_in_place() {
+    let (mut s, view, holes) = holes_at(&[10.0, 30.0, 60.0]);
+    for look in [json!({}), json!({"reversed": true}), json!({"unsigned": true, "bends": "always"})] {
+        for number in 0..3 {
+            let kind = json!({"ordinate": {"origin": holes[1], "targets": [holes[0], holes[2], [0, 0, 0]], "direction": "horizontal"}});
+            let id = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": kind, "set_look": look}))["dimension"].clone();
+            let says = format!("{look}, number {number}");
+            let (first, file, steps) = (numbers_on_sheet(&mut s, &id), s.drawing("test").unwrap().to_json().unwrap(), s.undo.len());
+            assert_eq!(first.len(), 3, "{says}");
+
+            let loose = detached(&mut s, &id, number);
+            assert_eq!(s.undo.len(), steps + 1, "{says}: one undo step");
+            let (left, alone) = (numbers_on_sheet(&mut s, &id), numbers_on_sheet(&mut s, &loose));
+            assert_eq!((left.len(), alone.len()), (2, 1), "{says}");
+            let mut both = [left, alone].concat();
+            in_order(&mut both);
+            assert!(same_numbers(&both, &first), "{says}: {both:?} for {first:?}");
+            let on = run(&mut s, INSPECT, json!({"dimension": loose}));
+            assert_eq!(on["layout"]["text_boxes"].as_array().map(Vec::len), Some(1), "{says}: its origin's 0 isn't drawn again");
+
+            let joined = run(&mut s, JOIN, json!({"set": id, "dimension": loose}));
+            assert_eq!((joined["dimension"].clone(), s.undo.len()), (id.clone(), steps + 2), "{says}: one undo step");
+            let again = numbers_on_sheet(&mut s, &id);
+            assert!(same_numbers(&again, &first), "{says}: {again:?} for {first:?}");
+            assert!(s.execute(INSPECT, &json!({"dimension": loose})).is_err(), "{says}: it is one of the set's now");
+
+            run(&mut s, "edit.undo", json!({}));
+            run(&mut s, "edit.undo", json!({}));
+            assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), file, "{says}: undone");
+        }
+    }
+}
+
+/// A baseline set's number taken out is a linear dimension from the set's origin (#36966). The nearest one and
+/// the farthest stay on their lines, and so does every other number. With one taken out from between two, the
+/// farther lines close up and it goes to the outermost line, so no two numbers are on one line. Joined again,
+/// all of them are where they were.
+#[test]
+fn a_baseline_number_is_taken_out_onto_a_line_of_its_own_and_joined_again() {
+    // Each number has room between its arrows, so it stands in the middle of its line in the set and alone.
+    let (mut s, view, holes) = holes_at(&[35.0, 50.0, 70.0]);
+    let kind = json!({"baseline": {"origin": [0, 0, 0], "targets": [holes[1], holes[0], holes[2]], "direction": "horizontal"}});
+    let id = add(&mut s, view, kind)["dimension"].clone();
+    for offset in [-10.0, 12.0] {
+        edit(&mut s, &id, json!({"offset_mm": offset}));
+        for (number, reads, middle) in [(0, "50.00", true), (1, "35.00", false), (2, "70.00", false)] {
+            let says = format!("{reads} at {offset}");
+            let (first, steps) = (numbers_on_sheet(&mut s, &id), s.undo.len());
+            let loose = detached(&mut s, &id, number);
+            assert_eq!(s.undo.len(), steps + 1, "{says}: one undo step");
+            let on = run(&mut s, INSPECT, json!({"dimension": loose}));
+            assert!(on["record"]["kind"]["linear"].is_object() && on["text"] == reads, "{says}: {on}");
+            let (left, alone) = (numbers_on_sheet(&mut s, &id), numbers_on_sheet(&mut s, &loose));
+            let mut both = [left, alone].concat();
+            in_order(&mut both);
+            if middle {
+                // "35.00", "50.00", "70.00": 50 and 70 change lines.
+                let up = |numbers: &[(String, Vec2)]| numbers.iter().map(|(_, at)| at.y).collect::<Vec<_>>();
+                let (now, was) = (up(&both), up(&first));
+                let wanted = [was[0], was[2], was[1]];
+                assert!(now.iter().zip(wanted).all(|(y, at)| (y - at).abs() < 1e-6), "{says}: {now:?} for {was:?}");
+            } else {
+                assert!(same_numbers(&both, &first), "{says}: {both:?} for {first:?}");
+            }
+            run(&mut s, JOIN, json!({"set": id, "dimension": loose}));
+            let again = numbers_on_sheet(&mut s, &id);
+            assert!(same_numbers(&again, &first), "{says}: {again:?} for {first:?}");
+            run(&mut s, "edit.undo", json!({}));
+            run(&mut s, "edit.undo", json!({}));
+        }
+    }
+}
+
+/// What can't be taken out or joined is refused with the reason, and nothing changes (#36966): the numbers a
+/// set can't do without, one it doesn't have, and a dimension of another direction, origin, view or kind, with
+/// a text of its own, with a datum on it, or measuring what the set does already.
+#[test]
+fn what_a_set_cant_give_or_take_is_refused() {
+    let (mut s, view, holes) = holes_at(&[10.0, 30.0, 60.0]);
+    let v = ids::encode(view);
+    let baseline = |targets: Value| json!({"baseline": {"origin": [0, 0, 0], "targets": targets, "direction": "horizontal"}});
+    let linear = |a: Value, b: &Value, way: &str| json!({"linear": {"a": a, "b": b, "direction": way}});
+    let pair = add(&mut s, view, baseline(json!([holes[0], holes[1]])))["dimension"].clone();
+    let one = add(&mut s, view, json!({"ordinate": {"origin": [0, 0, 0], "targets": [holes[0]], "direction": "horizontal"}}))["dimension"].clone();
+    let length = add(&mut s, view, linear(json!([0, 0, 0]), &holes[2], "horizontal"))["dimension"].clone();
+    let upright = add(&mut s, view, linear(json!([0, 0, 0]), &holes[2], "vertical"))["dimension"].clone();
+    let elsewhere = add(&mut s, view, linear(json!([80, 0, 0]), &holes[2], "horizontal"))["dimension"].clone();
+    let twice = add(&mut s, view, linear(json!([0, 0, 0]), &holes[1], "horizontal"))["dimension"].clone();
+    let typed = add(&mut s, view, linear(json!([0, 0, 0]), &holes[2], "horizontal"))["dimension"].clone();
+    edit(&mut s, &typed, json!({"override_text": "60 REF"}));
+    let held = add(&mut s, view, linear(json!([0, 0, 0]), &holes[2], "horizontal"))["dimension"].clone();
+    run(&mut s, "drawing.gdt.datum.add", json!({"view": v, "controls": {"dimension": held}, "at": [20, 20]}));
+    let sheet = s.drawing("test").unwrap().sheets[0].name.clone();
+    let below = run(&mut s, "drawing.view.base", json!({"sheet": sheet, "view": "front", "scale": "1:1", "position_mm": [200, 60]}))["view"].clone();
+    let other = run(&mut s, ADD, json!({"view": below, "kind": linear(json!([0, 0, 0]), &holes[2], "horizontal")}))["dimension"].clone();
+
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    let join = |dimension: &Value| json!({"set": pair, "dimension": dimension});
+    for (command, p, why) in [
+        (DETACH, json!({"dimension": pair, "target": 0}), "a baseline set needs at least two numbers"),
+        (DETACH, json!({"dimension": one, "target": 0}), "it is the set's only number"),
+        (DETACH, json!({"dimension": pair, "target": 2}), "`target` numbers this set's targets, 0 to 1"),
+        (DETACH, json!({"dimension": length, "target": 0}), "only one of a baseline or an ordinate set's numbers is taken out"),
+        (JOIN, json!({"set": length, "dimension": pair}), "`set` is a baseline or an ordinate set"),
+        (JOIN, json!({"set": one, "dimension": length}), "an ordinate set takes a number of another ordinate dimension"),
+        (JOIN, join(&pair), "a set doesn't join itself"),
+        (JOIN, join(&upright), "it measures in a different direction from the set"),
+        (JOIN, join(&elsewhere), "it isn't measured from the set's origin"),
+        (JOIN, join(&twice), "the set already has that number"),
+        (JOIN, join(&typed), "it has an override text"),
+        (JOIN, join(&held), "a feature control frame or a datum is attached to that dimension"),
+        (JOIN, join(&other), "the two are on different views"),
+    ] {
+        let e = s.execute(command, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {command} {p}"));
+        assert!(e.contains(why), "{command} {p}: {e}");
+    }
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+    // The rows of a menu offer the set only what it can take, as far as the drawing itself says.
+    let d = s.drawing("test").unwrap().clone();
+    let number = |id: &Value| ids::decode(id.as_str().unwrap()).unwrap();
+    assert_eq!(sets_to_join(&d, number(&length)), [number(&pair)]);
+    assert_eq!([&elsewhere, &other, &one].map(|id| sets_to_join(&d, number(id)).len()), [0; 3]);
+    let joined = run(&mut s, JOIN, join(&length));
+    assert_eq!(joined["members"].as_array().map(Vec::len), Some(3), "{joined}");
+}
+
+/// Fuzz (#36966): however often any of a baseline or an ordinate set's numbers is taken out and joined again, in
+/// any order, each still reads what it did, and at the end every one is where it began.
+#[test]
+fn numbers_taken_out_and_joined_in_any_order_read_the_same() {
+    let xs = [5.0, 15.0, 27.0, 41.0, 58.0];
+    let (mut s, view, holes) = holes_at(&xs);
+    let mut seed = 0x3696_6d01_u64;
+    let mut random = move |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    for (kind, origin) in [("ordinate", holes[2].clone()), ("baseline", json!([0, 0, 0]))] {
+        let targets: Vec<&Value> = holes.iter().filter(|hole| **hole != origin).collect();
+        let id = add(&mut s, view, json!({(kind): {"origin": origin, "targets": targets, "direction": "horizontal"}}))["dimension"].clone();
+        let first = numbers_on_sheet(&mut s, &id);
+        for round in 0..4 {
+            let mut out = Vec::new();
+            for _ in 0..first.len() - if kind == "baseline" { 2 } else { 1 } {
+                let left = numbers_on_sheet(&mut s, &id).len();
+                out.push(detached(&mut s, &id, random(left)));
+            }
+            while !out.is_empty() {
+                let loose = out.swap_remove(random(out.len()));
+                run(&mut s, JOIN, json!({"set": id, "dimension": loose}));
+            }
+            let texts = |numbers: &[(String, Vec2)]| numbers.iter().map(|(text, _)| text.clone()).collect::<Vec<_>>();
+            let now = numbers_on_sheet(&mut s, &id);
+            assert_eq!(texts(&now), texts(&first), "{kind}, round {round}");
+            if kind == "ordinate" {
+                assert!(same_numbers(&now, &first), "round {round}: {now:?} for {first:?}");
+            }
+        }
+    }
+}
+
+/// An ordinate set's look (#36966) is set a choice at a time, one undo step each, and changes what its numbers
+/// show and never what they measure but for `reversed`, which turns their signs. A look back at today's choices
+/// saves nothing, and only an ordinate set has one.
+#[test]
+fn an_ordinate_sets_look_is_set_a_choice_at_a_time() {
+    let (mut s, view, holes) = holes_at(&[10.0, 30.0, 60.0]);
+    let set = add(&mut s, view, json!({"ordinate": {"origin": holes[1], "targets": [holes[0], holes[2]], "direction": "horizontal"}}));
+    let id = set["dimension"].clone();
+    let read = |s: &mut Session| {
+        let reply = run(s, INSPECT, json!({"dimension": id}));
+        let members = reply["members"].as_array().unwrap();
+        members.iter().map(|m| (m["value"].as_f64().unwrap().round(), m["text"].as_str().unwrap().to_owned())).collect::<Vec<_>>()
+    };
+    let shows = |a: (f64, &str), b: (f64, &str)| vec![(a.0, a.1.to_owned()), (b.0, b.1.to_owned())];
+    let first = s.drawing("test").unwrap().to_json().unwrap();
+    assert!(!first.contains("\"set_look\"") && !first.contains("\"inspection\""), "today's look saves nothing");
+    let plain = shows((-20.0, "-20.00"), (30.0, "30.00"));
+    for (choice, off, wanted) in [
+        (json!({"unsigned": true}), json!({"unsigned": false}), shows((-20.0, "20.00"), (30.0, "30.00"))),
+        (json!({"reversed": true}), json!({"reversed": false}), shows((20.0, "20.00"), (-30.0, "-30.00"))),
+        (json!({"arrow": true}), json!({"arrow": false}), plain.clone()),
+        (json!({"running_line": true}), json!({"running_line": false}), plain.clone()),
+        (json!({"bends": "always"}), json!({"bends": "automatic"}), plain.clone()),
+        (json!({"origin_hidden": true}), json!({"origin_hidden": false}), plain.clone()),
+    ] {
+        let (drawn, steps) = (lines_of(&sheet_now(&s), &set), s.undo.len());
+        let changed = edit(&mut s, &id, json!({"set_look": choice}));
+        assert_eq!((changed["changed"].clone(), s.undo.len()), (json!(["set_look"]), steps + 1), "{choice}: {changed}");
+        assert_eq!(record(&mut s, &id)["set_look"], choice);
+        assert_eq!(read(&mut s), wanted, "{choice}");
+        assert!(!same_lines(&lines_of(&sheet_now(&s), &set), &drawn), "{choice}: drawn otherwise");
+        edit(&mut s, &id, json!({"set_look": off}));
+        assert_eq!(read(&mut s), plain, "{choice} off");
+        assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), first, "{choice} off saves nothing");
+    }
+    // One choice leaves the others.
+    edit(&mut s, &id, json!({"set_look": {"arrow": true}}));
+    edit(&mut s, &id, json!({"set_look": {"bends": "never"}}));
+    assert_eq!(record(&mut s, &id)["set_look"], json!({"arrow": true, "bends": "never"}));
+
+    let line = add(&mut s, view, json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 0], "direction": "horizontal"}}))["dimension"].clone();
+    let p = json!({"dimension": line, "set": {"set_look": {"arrow": true}}});
+    let e = s.execute(EDIT, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
+    assert!(e.contains("only an ordinate set has `set_look`"), "{e}");
+}
+
+/// An inspection dimension (#36966): set and cleared from its options, one undo step each, on one dimension and
+/// on a set's every number, whatever it reads. Its frame, label and rate are drawn in the SVG, the DXF and the
+/// PDF, and cleared all three are what they were. A label or a rate that is empty, long or on two lines is
+/// refused.
+#[test]
+fn an_inspection_dimension_is_set_drawn_exported_and_cleared() {
+    let (mut s, view, holes) = holes_at(&[10.0, 30.0]);
+    let line = add(&mut s, view, json!({"linear": {"a": [0, 0, 0], "b": [80, 0, 0], "direction": "horizontal"}}));
+    let set = add(&mut s, view, json!({"ordinate": {"origin": [0, 0, 0], "targets": holes, "direction": "horizontal"}}));
+    let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    let folder = crate::tests::Folder::new("inspection-dimension");
+    let exports = |s: &mut Session| {
+        ["svg", "dxf", "pdf"].map(|format| {
+            let path = folder.path(&format!("sheet.{format}"));
+            let mut p = json!({"sheet": sheet, "format": format, "path": path});
+            if format == "pdf" {
+                // Its stamp names the design as it is saved, which every edit changes.
+                p["stamp"] = json!(false);
+            }
+            run(s, "drawing.export", p);
+            std::fs::read(&path).unwrap()
+        })
+    };
+    let first = (s.drawing("test").unwrap().to_json().unwrap(), exports(&mut s));
+    let closed = |s: &Session, added: &Value| {
+        let id = ids::decode(added["dimension"].as_str().unwrap()).unwrap();
+        let sheet = sheet_now(s);
+        let group = sheet.scene.groups.iter().find(|g| g.object == id).unwrap();
+        group.items.iter().filter(|item| matches!(item, solidcraft_geom::paper::Item::Stroke { closed: true, .. })).count()
+    };
+    for (added, frames) in [(&line, 1), (&set, 2)] {
+        let (id, read) = (added["dimension"].clone(), run(&mut s, INSPECT, json!({"dimension": added["dimension"]})));
+        let steps = s.undo.len();
+        for frame in [json!({}), json!({"label": "A1", "rate": "100%"})] {
+            let changed = edit(&mut s, &id, json!({"inspection": frame}));
+            assert_eq!((changed["changed"].clone(), record(&mut s, &id)["inspection"].clone()), (json!(["inspection"]), frame.clone()));
+            assert_eq!(closed(&s, added), frames, "{frame}: a frame round each number");
+            for (now, was) in exports(&mut s).iter().zip(&first.1) {
+                assert!(now != was, "{frame}: in every file");
+            }
+        }
+        assert_eq!(s.undo.len(), steps + 2, "one undo step each");
+        let on = run(&mut s, INSPECT, json!({"dimension": id}));
+        assert_eq!((&on["value"], &on["text"], &on["members"]), (&read["value"], &read["text"], &read["members"]), "it reads what it did");
+        let cleared = edit(&mut s, &id, json!({"inspection": null}));
+        assert_eq!((cleared["changed"].clone(), s.undo.len()), (json!(["inspection"]), steps + 3), "{cleared}");
+        assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), first.0);
+        assert!(exports(&mut s) == first.1, "drawn as before");
+    }
+    let long = "9".repeat(33);
+    for (hostile, why) in [
+        (json!({"label": ""}), "each 1 to 32 characters on one line"),
+        (json!({"rate": " "}), "each 1 to 32 characters on one line"),
+        (json!({"label": "A\n1"}), "each 1 to 32 characters on one line"),
+        (json!({"rate": long}), "each 1 to 32 characters on one line"),
+        (json!({"colour": "red"}), "colour"),
+        (json!("A1"), ""),
+    ] {
+        let p = json!({"dimension": line["dimension"], "set": {"inspection": hostile}});
+        let e = s.execute(EDIT, &p).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted: {p}"));
+        assert!(e.contains(why), "{p}: {e}");
+    }
+    let new = json!({"view": ids::encode(view), "kind": {"linear": {"a": [0, 0, 0], "b": [0, 0, 30], "direction": "vertical"}}, "inspection": {"rate": "50%"}});
+    assert_eq!(run(&mut s, ADD, new)["record"]["inspection"], json!({"rate": "50%"}), "a new one is given it too");
+}
+
+/// `view` broken at `bands`, each from, to, with 2 mm of paper left of each: along the view, or `across` it, up its
+/// height. None mends it.
+fn broken_at(s: &mut Session, view: u64, across: bool, bands: &[[f64; 2]]) -> Result<Value> {
+    let breaks: Vec<Value> = bands.iter().map(|[start, end]| json!({"start": start, "end": end, "gap_mm": 2})).collect();
+    let (angle, axis) = if across { (0.0, [0, 1]) } else { (-std::f64::consts::FRAC_PI_2, [1, 0]) };
+    s.execute("drawing.view.break", &json!({"view": ids::encode(view), "angle_rad": angle, "shortening_axis": axis, "breaks": breaks}))
+}
+
+/// The texts of the numbers `id` draws, in order.
+fn texts_on_sheet(s: &mut Session, id: &Value) -> Vec<String> {
+    numbers_on_sheet(s, id).into_iter().map(|(text, _)| text).collect()
+}
+
+/// A set or a chain on a view keeps its numbers when the view is broken, once or twice, along or across: they are
+/// true lengths of the model, and only the places they point at close up (#36966). A break over a target leaves
+/// that number out and says so, in the reply, on the sheet and in Check Drawing; moved off it, the number is back.
+#[test]
+fn a_set_keeps_its_numbers_across_breaks_and_says_which_one_a_break_takes_out() {
+    for named in ["ordinate", "baseline", "chain"] {
+        let (mut s, view, holes) = holes_at(&[10.0, 30.0, 60.0]);
+        // The hole at 30 is point 2 of each, and an end of two of the chain's numbers.
+        let (kind, left): (Value, &[&str]) = if named == "chain" {
+            (json!({"chain": {"points": [[0, 0, 0], holes[0], holes[1], holes[2]], "direction": "horizontal"}}), &["10.00"])
+        } else {
+            (json!({named: {"origin": [0, 0, 0], "targets": [holes[2], holes[1], holes[0]], "direction": "horizontal"}}), &["10.00", "60.00"])
+        };
+        let added = add(&mut s, view, kind);
+        let id = added["dimension"].clone();
+        let whole = run(&mut s, INSPECT, json!({"dimension": id}));
+        let first = numbers_on_sheet(&mut s, &id);
+        assert_eq!(first.len(), 3, "{whole}");
+        // Between two holes, between both twos, and across the view below them.
+        let clear: [(bool, &[[f64; 2]], f64); 3] =
+            [(false, &[[40.0, 50.0]], 8.0), (false, &[[15.0, 25.0], [40.0, 50.0]], 16.0), (true, &[[3.0, 9.0]], 0.0)];
+        for (across, bands, closed) in clear {
+            broken_at(&mut s, view, across, bands).unwrap();
+            let read = run(&mut s, INSPECT, json!({"dimension": id}));
+            assert_eq!(read["members"], whole["members"], "{bands:?}: read on the model");
+            assert!(read.get("layout_why").is_none() && read["layout"].get("in_break").is_none(), "{read}");
+            let now = numbers_on_sheet(&mut s, &id);
+            assert_eq!(now.len(), 3, "{read}");
+            if named == "ordinate" {
+                let apart = |on: &[(String, Vec2)]| on[2].1.x - on[0].1.x;
+                assert!((apart(&first) - apart(&now) - closed).abs() < 1e-6, "{bands:?}: {first:?} then {now:?}");
+            }
+        }
+
+        broken_at(&mut s, view, false, &[[25.0, 35.0]]).unwrap();
+        let read = run(&mut s, INSPECT, json!({"dimension": id}));
+        assert_eq!((read["status"].as_str(), &read["members"]), (Some("ok"), &whole["members"]), "{read}");
+        assert_eq!(read["layout"]["in_break"], json!([2]), "{read}");
+        let why = json!(crate::drawing_dimension_paper::IN_BREAK);
+        assert_eq!((&read["layout_why"], &scene_why(&mut s, &added)), (&why, &why), "{read}");
+        assert_eq!(texts_on_sheet(&mut s, &id), left, "{read}");
+        let checked = run(&mut s, "drawing.check", json!({}));
+        let listed: Vec<&Value> =
+            checked["findings"].as_array().unwrap().iter().filter(|f| f["object"]["id"] == id && f["kind"] == "failed").collect();
+        assert!(matches!(listed[..], [f] if f["why"] == why), "{checked}");
+
+        broken_at(&mut s, view, false, &[[40.0, 50.0]]).unwrap();
+        assert_eq!(texts_on_sheet(&mut s, &id).len(), 3, "moved off it");
+        broken_at(&mut s, view, false, &[]).unwrap();
+        assert!(same_numbers(&numbers_on_sheet(&mut s, &id), &first), "the view is whole again");
+    }
+}
+
+/// A break over a set's origin leaves an ordinate set's numbers, with no 0 and no leader for it, as they still read
+/// from there. Nothing of a baseline set can be drawn then, so that is refused in either order, as a break over an
+/// ordinate set's only target is, and changes nothing (#36966).
+#[test]
+fn a_break_over_a_sets_origin_or_its_last_number() {
+    let (mut s, view, holes) = holes_at(&[10.0, 30.0, 60.0]);
+    let over_30 = [[25.0, 35.0]];
+    let ordinate = json!({"ordinate": {"origin": holes[1], "targets": [holes[0], holes[2]], "direction": "horizontal"}});
+    let ordinate = add(&mut s, view, ordinate)["dimension"].clone();
+    broken_at(&mut s, view, false, &over_30).unwrap();
+    let read = run(&mut s, INSPECT, json!({"dimension": ordinate}));
+    assert_eq!((&read["layout"]["in_break"], &read["layout"]["text_members"]), (&json!([0]), &json!([0, 1])), "{read}");
+    assert_eq!(texts_on_sheet(&mut s, &ordinate), ["-20.00", "30.00"], "{read}");
+
+    let baseline = json!({"baseline": {"origin": holes[1], "targets": [holes[2], [80, 0, 0]], "direction": "horizontal"}});
+    let why = refused(&mut s, json!({"view": ids::encode(view), "kind": baseline}));
+    assert!(why.contains("anchor inside a removed break span"), "{why}");
+    broken_at(&mut s, view, false, &[]).unwrap();
+    add(&mut s, view, baseline);
+    let (before, steps) = (s.drawing("test").unwrap().clone(), s.undo.len());
+    let why = broken_at(&mut s, view, false, &over_30).unwrap_err().to_string();
+    assert!(why.contains("anchor inside a removed break span"), "{why}");
+    assert_eq!((s.drawing("test").unwrap(), s.undo.len()), (&before, steps), "nothing changed");
+
+    let (mut s, view, holes) = holes_at(&[10.0]);
+    add(&mut s, view, json!({"ordinate": {"origin": [0, 0, 0], "targets": [holes[0]], "direction": "horizontal"}}));
+    assert!(broken_at(&mut s, view, false, &[[5.0, 15.0]]).is_err(), "the set's only number");
+}
+
+/// A break across a view, with a set that measures up it: the hole's number goes and the top's stays (#36966).
+#[test]
+fn a_break_across_a_view_takes_out_a_number_of_a_set_that_runs_up_it() {
+    let (mut s, view, holes) = holes_at(&[10.0]);
+    let up = json!({"ordinate": {"origin": [0, 0, 0], "targets": [holes[0], [0, 0, 30]], "direction": "vertical"}});
+    let up = add(&mut s, view, up)["dimension"].clone();
+    assert_eq!(texts_on_sheet(&mut s, &up), ["15.00", "30.00"]);
+    broken_at(&mut s, view, true, &[[11.0, 19.0]]).unwrap();
+    assert_eq!(texts_on_sheet(&mut s, &up), ["30.00"]);
+}
+
+/// Detach from Set refuses a number a break takes out, which would be a dimension with no place on its view, and
+/// takes out any other, which stays where it was drawn (#36966).
+#[test]
+fn a_number_in_a_break_isnt_taken_out_of_its_set() {
+    let (mut s, view, holes) = holes_at(&[10.0, 30.0, 60.0]);
+    let id = add(&mut s, view, json!({"ordinate": {"origin": [0, 0, 0], "targets": holes, "direction": "horizontal"}}))["dimension"].clone();
+    broken_at(&mut s, view, false, &[[25.0, 35.0]]).unwrap();
+    let (first, before) = (numbers_on_sheet(&mut s, &id), s.drawing("test").unwrap().clone());
+    let why = s.execute(DETACH, &json!({"dimension": id, "target": 1})).unwrap_err().to_string();
+    assert!(why.contains("what it measures is inside a break in its view"), "{why}");
+    assert_eq!(s.drawing("test").unwrap(), &before);
+    let loose = detached(&mut s, &id, 2);
+    let mut both = [numbers_on_sheet(&mut s, &id), numbers_on_sheet(&mut s, &loose)].concat();
+    in_order(&mut both);
+    assert!(same_numbers(&both, &first), "{both:?} for {first:?}");
 }

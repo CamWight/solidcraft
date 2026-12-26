@@ -1,5 +1,5 @@
 //! Picking a line in a drawing view, shared by the Drawing tools that pick one (Dimension, Balloon,
-//! Center Mark, Center Line): what is under the pointer ([`pick`]), shaded before the click and looked up once
+//! Center Mark, Center Line) and by the drag of a dimension's end onto one: what is under the pointer ([`pick`]), shaded before the click and looked up once
 //! for each place the pointer rests ([`hovered`]), and how the drawing commands name it
 //! ([`Picked::edge`]). One tool is in hand at a time, so they share the one hover.
 use cad_values::{Seg2, Vec2};
@@ -37,17 +37,24 @@ pub(super) struct Hover {
     hit: Option<(u64, Picked)>,
 }
 
+impl Hover {
+    /// Whether a line is under the pointer, for the Dimension tool's Tab ([super::dimension::cycle_pick]).
+    pub(super) fn has_line(&self) -> bool {
+        self.hit.is_some()
+    }
+}
+
 /// A line picked on a view: what drew it, how the drawing commands name that, and its shape on
 /// paper.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Picked {
-    pub(super) body: String,
+    pub(crate) body: String,
     pub(super) of: Of,
-    pub(super) path: Vec<u64>,
-    pub(super) shape: Shape,
+    pub(crate) path: Vec<u64>,
+    pub(crate) shape: Shape,
     /// Its stroke on paper, as the view drew it when it was picked: the draft ends with the
     /// revision, so it never outlives a moved view.
-    pub(super) stroke: Vec<Seg2>,
+    pub(crate) stroke: Vec<Seg2>,
     /// How far its view is turned on the sheet, which `shape` and `stroke` are drawn with.
     pub(super) turn: Turn,
     /// For an outline, the cylinder its face lies on as the view shows it and which of its
@@ -70,12 +77,14 @@ pub(crate) struct Picked {
 /// What drew a picked line: an edge of the body, or the outline (silhouette) of its curved face, by
 /// their index among the body's edges or faces. A cylinder seen side on shows two outline lines. On
 /// a flat pattern view, for the Dimension tool only, a place of the body's flat: a straight edge, a
-/// bend line or a round cut-out (#19754).
+/// bend line or a round cut-out (#19754). Or a point: the crossing of two lines ([`super::crossing`]), as
+/// `drawing.dimension.add` takes one.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Of {
     Edge(usize),
     Outline(usize),
     Flat(FlatRef),
+    Crossing(Value),
 }
 
 /// What a picked edge is on paper, read from the stroke the view draws for it.
@@ -88,6 +97,8 @@ pub(crate) enum Shape {
     Round(Vec2),
     /// Neither: a spline, or an ellipse a tilted circle makes.
     Other,
+    /// The crossing of two lines, not a line at all; the stroke is the thin lines to it.
+    Point(Vec2),
 }
 
 /// What a stroke drawn on paper is: one line (its pieces on one line, as hidden-line removal
@@ -129,11 +140,12 @@ pub(crate) fn shape_of(path: &[Seg2]) -> Shape {
 }
 
 impl Picked {
-    fn index(&self) -> usize {
+    pub(crate) fn index(&self) -> usize {
         match self.of {
             Of::Edge(index) | Of::Outline(index) => index,
             // A flat's place is named by where it lies ([`Picked::flat_place`]), never by an index.
-            Of::Flat(_) => usize::MAX,
+            // A crossing by its two lines ([`Picked::point`]).
+            Of::Flat(_) | Of::Crossing(_) => usize::MAX,
         }
     }
 
@@ -149,6 +161,16 @@ impl Picked {
     /// The centre of edge `edge` of this pick's body, placed as this pick is.
     pub(super) fn centre_of(&self, edge: usize) -> Value {
         json!({"centre": {"body": self.body, "index": edge}, "path": self.path})
+    }
+
+    /// The point it is, as `drawing.dimension.add` takes a point: a crossing itself, or a round edge's
+    /// centre. None for a line, and for a curve round only as the view sees it.
+    pub(super) fn point(&self, app: &SolveApp) -> Option<Value> {
+        match (&self.of, self.shape) {
+            (Of::Crossing(point), _) => Some(point.clone()),
+            (_, Shape::Round(_)) => self.has_centre(app).then(|| self.centre()),
+            _ => None,
+        }
     }
 
     /// Whether the engine finds this edge's centre: it is a circle or an arc in the model. A curve
@@ -173,6 +195,7 @@ impl Picked {
         match self.shape {
             Shape::Straight(ends) => Shape::Straight(ends.map(|p| self.turn.back(p))),
             Shape::Round(centre) => Shape::Round(self.turn.back(centre)),
+            Shape::Point(at) => Shape::Point(self.turn.back(at)),
             Shape::Other => Shape::Other,
         }
     }
@@ -195,7 +218,7 @@ impl Picked {
 
     /// Whether `other` is this pick again: the same edge, or the same outline line (a cylinder's two
     /// outline lines share their face, so their strokes tell them apart).
-    pub(super) fn same(&self, other: &Picked) -> bool {
+    pub(crate) fn same(&self, other: &Picked) -> bool {
         self.body == other.body && self.of == other.of && self.path == other.path && (!self.is_outline() || self.stroke == other.stroke)
     }
 
@@ -278,8 +301,12 @@ pub(super) fn with_outline(app: &SolveApp, view: u64, picked: Picked) -> Picked 
 }
 
 /// Paints a picked edge's stroke, so the picks show.
-pub(super) fn paint_pick(painter: &egui::Painter, at: OnScreen, shape: Shape, path: &[Seg2]) {
-    let stroke = egui::Stroke::new(2.5, Tokens::get().accent);
+pub(crate) fn paint_pick(painter: &egui::Painter, at: OnScreen, shape: Shape, path: &[Seg2]) {
+    let accent = Tokens::get().accent;
+    let stroke = egui::Stroke::new(if matches!(shape, Shape::Point(_)) { 1.0 } else { 2.5 }, accent);
+    if let Shape::Point(point) = shape {
+        painter.circle_filled(at.screen(point), 4.0, accent);
+    }
     if let Shape::Straight([a, b]) = shape {
         painter.line_segment([at.screen(a), at.screen(b)], stroke);
         return;
@@ -292,7 +319,7 @@ pub(super) fn paint_pick(painter: &egui::Painter, at: OnScreen, shape: Shape, pa
 
 /// The edge a click at `point` would pick, kept while the pointer rests there. None when the tool
 /// picks nothing more (`more` false), where a click places what it picked instead.
-pub(super) fn hovered(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f64, more: bool) -> Option<(u64, Picked)> {
+pub(crate) fn hovered(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f64, more: bool) -> Option<(u64, Picked)> {
     hovered_in(app, at, sheet, point, band, more, false)
 }
 

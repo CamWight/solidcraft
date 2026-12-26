@@ -104,6 +104,13 @@ pub fn rounded_rectangle_relative(width: f64, height: f64, ratio: f64) -> Result
     rounded_rectangle(width, height, ratio * width.min(height))
 }
 
+/// How far a stadium's round end of `radius` has come in from its tip where it is `height` off the
+/// stadium's middle line: 0 on the middle line, and the whole radius from there out where the end is over.
+pub fn stadium_inset(radius: f64, height: f64) -> f64 {
+    let half_chord = (radius * radius - height * height).max(0.0).sqrt();
+    radius - half_chord
+}
+
 /// Facet a line-and-arc loop for display or mesh export. Each full turn uses
 /// `segments_per_turn` equal angular chords; a partial turn rounds its count up. Lines remain
 /// exact. This sampling is for drawable surfaces, never for exact modelling decisions.
@@ -276,4 +283,32 @@ pub fn segment(segment: &Seg2, radius: f64) -> Result<Vec<Region2>, Refused> {
         _ => return Err(Refused),
     };
     Ok(regions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stadium's end has come in by nothing on its middle line and by its whole radius at its top, and
+    /// between them the point there is on the outline [`rounded_rectangle`] draws.
+    #[test]
+    fn a_stadiums_inset_is_on_its_round_end() {
+        assert_eq!(stadium_inset(5.0, 0.0), 0.0);
+        assert_eq!(
+            [5.0, -5.0, 7.0].map(|height| stadium_inset(5.0, height)),
+            [5.0; 3]
+        );
+        assert!((stadium_inset(5.0, 3.0) - 1.0).abs() < 1e-12);
+        let outline = rounded_rectangle(30.0, 10.0, 5.0).unwrap();
+        for height in [-4.9, -2.0, 0.5, 3.0, 4.99] {
+            let on = Vec2::new(15.0 - stadium_inset(5.0, height), height);
+            let near = outline.segs.iter().any(|seg| match *seg {
+                Seg2::Arc { center, radius, .. } => {
+                    ((on.x - center.x).hypot(on.y - center.y) - radius).abs() < 1e-12
+                }
+                _ => false,
+            });
+            assert!(near, "{on:?} isn't on {outline:?}");
+        }
+    }
 }

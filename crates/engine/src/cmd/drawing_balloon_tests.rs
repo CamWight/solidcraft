@@ -1,8 +1,10 @@
 use solidcraft_derive::json;
 use solidcraft_doc::drawing::view::{View, ViewKind, ViewPlace};
 use solidcraft_doc::drawing_view::{ViewDirection, ViewOverrides};
+use solidcraft_geom::Vec2Geom;
 use solidcraft_geom::drawing_view::NamedView;
 use solidcraft_geom::table::BALLOONED;
+use solidcraft_kernel::api::Vec2;
 use solidcraft_sketch::PaperFonts;
 
 use super::*;
@@ -311,6 +313,53 @@ fn a_lost_balloon_is_repaired_on_its_part() {
         assert!(e.contains(why), "{e}");
     }
     assert_eq!((saved(&s), s.undo.len()), (before, steps));
+}
+
+/// A balloon whose arrow was put somewhere, or part of the way along its edge, and whose edge is then lost: the
+/// sheet lists its end there, and a repair puts its arrow on the new edge's middle (#36966). Dropped on another
+/// part's edge it goes nowhere: it numbers its own.
+#[test]
+fn a_repaired_balloon_points_at_its_new_edge() {
+    use crate::cmd::{DrawingAttachView, DrawingNoAttach, DrawingPointedLine, drawing_leader_target_on};
+    for set in [json!({"tip": [10, 20]}), json!({"along": 0.25})] {
+        let (mut s, view, [component, bracket]) = placed();
+        let sheet = s.drawing("test").unwrap().sheets[0].id;
+        let id = add(&mut s, view, bracket)["balloon"].clone();
+        let object = ids::decode(id.as_str().unwrap()).unwrap();
+        run(&mut s, EDIT, json!({"balloon": id, "set": set}));
+        let state = |s: &mut Session| {
+            let now = settled(s, sheet);
+            (now.balloons.iter().find(|b| b.balloon == object).cloned().unwrap(), now.lost_ends)
+        };
+        let (was, ends) = state(&mut s);
+        assert!(ends.is_empty(), "{ends:?}");
+        in_the_model(&mut s, "component.activate", json!({"component": component}));
+        in_the_model(&mut s, "solid.chamfer", json!({"edges": [[40, 0, 0]], "distance": 5, "body": "Box"}));
+        in_the_model(&mut s, "component.activate", json!({"component": "root"}));
+        let (lost, ends) = state(&mut s);
+        let [end] = ends.as_slice() else { panic!("{set}: {ends:?}") };
+        assert_eq!((end.object, end.view, end.end), (object, view, 0), "{set}");
+        assert!(end.at_mm.dist(was.tip_mm.unwrap()) < 1e-9, "{set}: {end:?} was {was:?}");
+        assert_eq!(lost.tip_mm, None, "{set}: no tip to drag");
+
+        // The view's middle, (105, 15), is at (200, 150): Base's top edge is 145 up, the chamfer's front one 140.
+        let mut dropped = |x: f64, y: f64| {
+            let at = Vec2::new(x, y);
+            let hit = crate::drawing_scene::line_at(&mut s, sheet, at, 1.0).unwrap().unwrap_or_else(|| panic!("nothing at {at:?}"));
+            let solidcraft_kernel::hlr::Source::Edge { edge, .. } = hit.source else { panic!("an outline at {at:?}") };
+            let line = DrawingPointedLine { view, body: &hit.body.body, index: edge, path: &hit.body.path, outline: false, at_mm: at, near_mm: 1.0 };
+            drawing_leader_target_on(&s, &DrawingAttachView::default(), object, &line)
+        };
+        assert_eq!(dropped(300.0, 145.0).unwrap_err(), DrawingNoAttach::OwnPart);
+        let target = dropped(120.0, 140.0).unwrap();
+        let steps = s.undo.len();
+        let back = run(&mut s, REPAIR, json!({"balloon": id, "pick": target.pick}));
+        ends_at(&back, [40.0, 0.0, 5.0]);
+        assert!(back["record"].get("tip").is_none() && back["record"].get("along").is_none(), "{back}");
+        assert_eq!(s.undo.len(), steps + 1, "one undo step");
+        let (now, ends) = state(&mut s);
+        assert!(ends.is_empty() && now.tip_mm.unwrap().dist(Vec2::new(135.0, 140.0)) < 1e-9, "{now:?} {ends:?}");
+    }
 }
 
 /// Every place a value can go in `v`, as JSON pointers: `v` itself, then each member and item.
@@ -807,8 +856,9 @@ fn a_balloon_draws_on_its_sheet_with_its_number_and_its_leader() {
     assert_eq!(on_sheet(&mut s, &balloon), (Value::Null, Value::Null), "gone from the sheet and its list");
 }
 
-/// A balloon whose edge is gone stays where it is, with its circle and its number and no leader, and
-/// says it is lost; put back, its leader returns.
+/// A balloon whose edge is gone stays where it is, with its circle and its number, and says it is lost on
+/// the sheet and in the reply. Nothing found where this edge was, so its cross stands beside it, with no
+/// leader; put back, its leader returns.
 #[test]
 fn a_lost_balloon_keeps_its_circle_and_number() {
     let (mut s, view, [_, occurrence]) = placed();
@@ -822,11 +872,31 @@ fn a_lost_balloon_keeps_its_circle_and_number() {
     let (group, word) = on_sheet(&mut s, &balloon);
     assert_eq!((&word["status"], &word["drawn"]), (&json!("lost"), &json!(true)), "{word}");
     assert!(items_of(&group, "fill").is_empty(), "no arrowhead: {group}");
-    assert_eq!(items_of(&group, "stroke").len(), 1, "only its circle: {group}");
-    assert_eq!(items_of(&group, "text")[0]["text"], json!("1"), "{group}");
+    assert_eq!(items_of(&group, "stroke").len(), 3, "only its circle and its cross: {group}");
+    let texts: Vec<_> = items_of(&group, "text").iter().map(|run| run["text"].clone()).collect();
+    assert_eq!((&group["kind"], texts), (&json!("lost"), vec![json!("1"), json!("LOST")]), "{group}");
     assert_eq!(circle_of(&group).0, json!([260.0, 190.0]), "where it was: {group}");
     s.doc_mut().put_drawing(Arc::new(was));
     assert_eq!(items_of(&on_sheet(&mut s, &balloon).0, "fill").len(), 1, "back");
+}
+
+/// A balloon on the rim of a hole that is deleted keeps its leader, dashed to where the rim was, and so does
+/// its file opened again (#36966).
+#[test]
+fn a_lost_balloon_is_drawn_the_same_in_the_file_opened_again() {
+    let (mut s, view, [bracket, occurrence]) = placed();
+    in_the_model(&mut s, "component.activate", json!({"component": bracket}));
+    let cut = json!({"radius": 6, "height": 42, "base": [40, -1, 15], "axis": "Y", "operation": "cut", "targets": ["Box"], "name": "Hole"});
+    in_the_model(&mut s, "solid.cylinder", cut);
+    in_the_model(&mut s, "component.activate", json!({"component": "root"}));
+    let on = json!({"view": ids::encode(view), "edge": {"point": [46, 0, 15], "path": [occurrence]}, "at": [60, 40]});
+    let balloon = run(&mut s, ADD, on)["balloon"].as_str().unwrap().to_string();
+    assert_eq!(items_of(&on_sheet(&mut s, &balloon).0, "fill").len(), 1, "its arrowhead");
+    in_the_model(&mut s, "timeline.delete", json!({"feature": "Hole"}));
+    let group = on_sheet(&mut s, &balloon).0;
+    assert_eq!((&group["kind"], items_of(&group, "stroke").len()), (&json!("lost"), 4), "its circle, its leader and its cross: {group}");
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    crate::drawing_scene::tests::check_lost_reopened(&mut s, sheet, &[ids::decode(&balloon).unwrap()]);
 }
 
 /// The sheet reads a balloon's row by the rule `drawing.balloon.inspect` reads it by: the same word
@@ -1123,15 +1193,19 @@ fn balloons_on_the_assembly_sheet_read_their_holders_row() {
     let balloons = [put(&mut s, [50.0, 10.0, 40.0], first, [0.0, 60.0]), put(&mut s, [50.0, 50.0, 40.0], second, [40.0, 60.0])];
     let paper = |s: &mut Session, balloon: &str, item: Option<&str>, lost: bool| {
         let (group, word) = on_sheet(s, balloon);
-        assert_eq!(group["kind"], "balloon");
+        assert_eq!(group["kind"], if lost { "lost" } else { "balloon" });
         assert_eq!(word["drawn"], json!(true), "{word}");
         assert_eq!(word["status"], if lost { "lost" } else { "ok" }, "{word}");
         assert_eq!(word["row_status"], if lost { "not_found" } else { "ok" }, "{word}");
         let texts = items_of(&group, "text");
-        assert_eq!(texts.iter().map(|i| i["text"].as_str().unwrap()).collect::<Vec<_>>(), item.into_iter().collect::<Vec<_>>());
+        assert_eq!(
+            texts.iter().map(|i| i["text"].as_str().unwrap()).collect::<Vec<_>>(),
+            item.into_iter().chain(lost.then_some("LOST")).collect::<Vec<_>>()
+        );
         assert_eq!(items_of(&group, "fill").len(), if lost { 0 } else { 1 }, "{group}");
         if lost {
-            assert_eq!(items_of(&group, "stroke").len(), 1, "the lost balloon keeps its circle");
+            let circles = items_of(&group, "stroke").into_iter().filter(|item| item["closed"] == json!(true)).count();
+            assert_eq!(circles, 1, "the lost balloon keeps its circle");
         }
         circle_of(&group).0
     };
