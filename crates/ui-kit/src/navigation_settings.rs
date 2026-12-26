@@ -239,8 +239,9 @@ fn tile(ui: &mut Ui, id: &str, label: &str, note: &str, dragging: bool, room: Ti
     let t = Tokens::get();
     let text = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(NAV_TEXT), t.form_ink);
     let note = (!note.is_empty()).then(|| ui.painter().layout_no_wrap(note.to_owned(), FontId::proportional(t.font_small), t.form_dim));
-    let words = text.size().x + note.as_ref().map_or(0.0, |note| room.gap + note.size().x);
-    let width = (2.0 * NAV_BORDER + room.inset + room.icon + room.gap + words + room.gap + room.add + room.end).min(ui.max_rect().width().max(0.0));
+    let note_room = note.as_ref().map_or(0.0, |note| room.gap + note.size().x);
+    let width = (2.0 * NAV_BORDER + room.inset + room.icon + room.gap + text.size().x + note_room + room.gap + room.add + room.end)
+        .min(ui.max_rect().width().max(0.0));
     let (rect, _) = ui.allocate_exact_size(vec2(width, NAV_TILE_HEIGHT), Sense::hover());
     let response = ui.interact(rect, ui.scope_id().with((id, "tile")), Sense::click_and_drag());
     let add_rect = Rect::from_center_size(pos2(rect.right() - NAV_BORDER - room.end - room.add / 2.0, rect.center().y), vec2(room.add, room.add));
@@ -263,7 +264,7 @@ fn tile(ui: &mut Ui, id: &str, label: &str, note: &str, dragging: bool, room: Ti
         .with_clip_rect(rect.intersect(ui.clip_rect()).intersect(Rect::from_min_max(rect.min, pos2(add_rect.left() - room.gap, rect.bottom()))));
     let left = icon_rect.right() + room.gap;
     let after = left + text.size().x + room.gap;
-    let top = |words: &egui::Galley| rect.center().y - words.size().y / 2.0 - egui::galley_cap_ink_rise(&painter, words);
+    let top = |words: &egui::Galley| super::text_tools::in_the_middle(ui, words, rect.center().y);
     shown.galley(pos2(left, top(&text)), text, t.form_ink);
     if let Some(note) = note {
         shown.galley(pos2(after, top(&note)), note, t.form_dim);

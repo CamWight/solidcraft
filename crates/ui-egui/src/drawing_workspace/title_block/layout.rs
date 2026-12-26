@@ -578,7 +578,8 @@ impl Layout {
         let point_mm = 1.0 / drag.scale;
         let asked = match &drag.what {
             What::Line(line) => {
-                let moved = if line.upright { pointer.x - drag.from.x } else { drag.from.y - pointer.y };
+                let by = pointer - drag.from;
+                let moved = if line.upright { by.x } else { -by.y };
                 // Tenths: finer than a step, so that a line to catch on is never passed over.
                 Asked::Line(((line.at + f64::from(moved) * point_mm) * 10.0).round() as i64)
             }

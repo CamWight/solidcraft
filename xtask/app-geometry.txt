@@ -2614,7 +2614,6 @@ crates/ui-kit/src/menu_popup.rs:Menu::render_controls components=1
 crates/ui-kit/src/menu_popup.rs:width components=1
 crates/ui-kit/src/navigation.rs:navigation_button_editable components=2
 crates/ui-kit/src/navigation_settings.rs:navigation_separator_source components=1
-crates/ui-kit/src/navigation_settings.rs:navigation_tile components=1
 crates/ui-kit/src/panel.rs:Panel::fixed_window components=1
 crates/ui-kit/src/panel_host.rs:panel_host_drag_title components=4
 crates/ui-kit/src/panel_runtime/drag_paint.rs:paint_unmounted components=1

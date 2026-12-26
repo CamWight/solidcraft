@@ -98,7 +98,7 @@ pub fn named_label(ui: &mut Ui, text: &str, key: &str, strong: bool) -> Response
 
 /// The top of `words` where their capitals stand in the middle at `y`, as a button's do: a script's own font can
 /// have its letters high in their row.
-fn in_the_middle(ui: &Ui, words: &egui::Galley, y: f32) -> f32 {
+pub(crate) fn in_the_middle(ui: &Ui, words: &egui::Galley, y: f32) -> f32 {
     y - words.size().y / 2.0 - egui::galley_cap_ink_rise(ui.painter(), words)
 }
 
