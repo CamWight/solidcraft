@@ -1034,7 +1034,7 @@ pub(super) mod tests {
         let buttons = || ["drawing:export:cancel", "drawing:export:print", "drawing:export:go"].map(rect);
         for (language, width, stacked) in [("en", 320.0, false), ("de", 240.0, true)] {
             h.app.preferences.language = language.into();
-            h.app.preferences.drawing_panel_width = width;
+            crate::test_support::drawing_panel_width(&mut h, width);
             for place in ["bottom", "top"] {
                 h.call("ui.prefs", json!({"dialog_buttons": place}));
                 h.frames(8);
@@ -1062,15 +1062,14 @@ pub(super) mod tests {
     fn a_row_too_narrow_for_its_two_choices_keeps_its_value_and_its_keys() {
         let mut h = Harness::new();
         synthetic_drawing(&mut h, 2);
-        h.app.preferences.drawing_panel_width = 560.0;
         open_selected_svg(&mut h);
+        crate::test_support::drawing_panel_width(&mut h, 560.0);
         let selected = |h: &Harness| h.app.drawing_workspace.export.as_ref().unwrap().selected.is_some();
         assert!(selected(&h) && crate::scenario::handle_at("drawing:export:sheets:selected").is_some(), "side by side in a wide panel");
 
         let _language = solidcraft_ui_text::scope("de");
         h.app.preferences.language = "de".into();
-        h.app.preferences.drawing_panel_width = 240.0;
-        h.frames(8);
+        crate::test_support::drawing_panel_width(&mut h, 240.0);
         assert!(crate::scenario::handle_at("drawing:export:sheets:selected").is_none(), "a dropdown in a narrow one");
         assert!(selected(&h), "the same choice");
 
@@ -1096,8 +1095,7 @@ pub(super) mod tests {
         h.frames(4);
         assert!(!selected(&h), "chosen by keyboard");
 
-        h.app.preferences.drawing_panel_width = 560.0;
-        h.frames(8);
+        crate::test_support::drawing_panel_width(&mut h, 560.0);
         assert!(crate::scenario::handle_at("drawing:export:sheets:this").is_some(), "side by side again");
         assert!(!selected(&h), "still the same choice");
     }
