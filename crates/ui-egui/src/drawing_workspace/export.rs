@@ -1010,12 +1010,12 @@ pub(super) mod tests {
         synthetic_drawing(&mut h, 1);
         let seen = watch_prints(&mut h);
         open_export(&mut h);
-        for format in 1..FORMATS.len() {
+        for (format, (_, name, _)) in FORMATS.into_iter().enumerate().skip(1) {
             h.app.drawing_workspace.export = Some(ExportForm { format, ..Default::default() });
             h.frames(4);
             h.step(&json!({"click": {"handle": "drawing:export:print"}})).unwrap();
             wait_for_export(&mut h);
-            assert_eq!(h.app.drawing_workspace.options, Some(super::super::Tool::Export), "{}: the window stays", FORMATS[format].1);
+            assert_eq!(h.app.drawing_workspace.options, Some(super::super::Tool::Export), "{name}: the window stays");
         }
         assert!(seen.lock().unwrap().0.is_empty(), "nothing is printed");
     }
