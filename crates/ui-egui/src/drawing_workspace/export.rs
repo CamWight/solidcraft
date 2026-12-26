@@ -924,8 +924,12 @@ pub(super) mod tests {
         ids
     }
 
+    /// The Export window on SVG files of selected sheets, which it offers only where a folder can be chosen.
     #[cfg(not(target_arch = "wasm32"))]
     fn open_selected_svg(h: &mut Harness) {
+        if h.app.services.pick_folder.is_none() {
+            h.app.services.pick_folder = Some(Box::new(|_| Box::pin(std::future::ready(None))));
+        }
         open_export(h);
         h.step(&json!({"click": {"handle": "drawing:export:format"}})).unwrap();
         h.step(&json!({"widget": "SVG (vector)"})).unwrap();
@@ -961,7 +965,10 @@ pub(super) mod tests {
     fn print_in_the_export_window_prints_its_choices() {
         let mut h = Harness::new();
         let ids = synthetic_drawing(&mut h, 3);
-        h.app.run("drawing.sheet.set", json!({"sheet": ids::encode(ids[0]), "excluded": {"print": true}})).unwrap();
+        // The sheet shown is the last one added.
+        let shown = ids[2];
+        assert_eq!(active_sheet(&h.app), Some(shown));
+        h.app.run("drawing.sheet.set", json!({"sheet": ids::encode(shown), "excluded": {"print": true}})).unwrap();
         h.call("ui.prefs", json!({"drawing_dimension_text_colour": [0x12, 0x34, 0x56]}));
         let seen = watch_prints(&mut h);
         let print = |h: &mut Harness| {
@@ -977,7 +984,7 @@ pub(super) mod tests {
 
         open_export(&mut h);
         let (params, pdf) = print(&mut h);
-        assert_eq!(params, json!({"sheet": ids::encode(ids[0])}), "as it opens: the sheet shown, and the command's own defaults");
+        assert_eq!(params, json!({"sheet": ids::encode(shown)}), "as it opens: the sheet shown, and the command's own defaults");
         assert!(pdf.contains("/Count 1") && pdf.contains("PROVENANCE"), "one page, stamped");
 
         open_export(&mut h);
