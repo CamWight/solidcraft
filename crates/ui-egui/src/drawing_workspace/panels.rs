@@ -338,6 +338,17 @@ pub(super) struct ViewEdit {
     read_from: Option<ReadFrom>,
 }
 
+impl ViewEdit {
+    /// Keeps the bodies ticked and the Shows chosen but not applied yet, after the panel itself ran a
+    /// command that changes something else of the view (its cutting line, its orientation): the design's
+    /// new revision alone doesn't read the list again.
+    fn keep_bodies(&mut self, app: &SolveApp) {
+        if let Some(from) = self.read_from.as_mut() {
+            from.revision = app.session.revision;
+        }
+    }
+}
+
 /// Edit View's Shows (#22107). As shown in the design is `shows: "design"`; All bodies and Chosen
 /// are both `shows: "all"`, Chosen with the view's own list of what it leaves out. The list also
 /// applies as shown in the design, on top of what the Browser hides.
@@ -851,6 +862,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         if current_direction != Some(next) && super::placement::apply_orientation(app, view, named, degrees) {
             current_direction = Some(next);
             edit.read.4 = Some(next);
+            edit.keep_bodies(app);
         }
     }
     if let Some((feature, copy)) = callout {
@@ -858,6 +870,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         if let Err(error) = app.run("drawing.hardware_callout.add", params) {
             app.set_status(error, true);
         }
+        edit.keep_bodies(app);
         app.drawing_workspace.view_edit = Some(edit);
         return false;
     }
@@ -866,11 +879,13 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         if let Err(error) = app.run("drawing.view.edit", json!({"view": ids::encode(view), "set": set})) {
             app.set_status(error, true);
         }
+        edit.keep_bodies(app);
         app.drawing_workspace.view_edit = Some(edit);
         return false;
     }
     if let Some(line) = recut {
         super::section::recut(app, view, line);
+        edit.keep_bodies(app);
         app.drawing_workspace.view_edit = Some(edit);
         return false;
     }
@@ -957,6 +972,15 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
 
 pub(super) struct DimensionEdit {
     dimension: u64,
+    /// The offset and the fields as the dimension gave them. When an undo or another command changes
+    /// the dimension, the fields are read again, so OK never writes back a value it no longer has.
+    read: (f64, DimensionFields),
+    fields: DimensionFields,
+}
+
+/// A dimension's fields as its editor shows and takes them.
+#[derive(Clone, PartialEq)]
+struct DimensionFields {
     offset: String,
     decimals: usize,
     /// Which of the reading choices is picked: 0 projected, 1 the true model's.
@@ -978,7 +1002,7 @@ pub(super) struct DimensionEdit {
     second: usize,
 }
 
-/// A dimension's own second unit as the editor lists it ([`DimensionEdit::second`]).
+/// A dimension's own second unit as the editor lists it ([`DimensionFields::second`]).
 fn second_choice(own: Option<&SecondUnit>) -> usize {
     match own {
         None => 0,
@@ -1168,8 +1192,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         return super::inset(ui, |ui| ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked());
     };
     let (kind, offset, decimals, (reading, shown_as), text_way, text) = shown;
-    let mut edit = app.drawing_workspace.dimension_edit.take().filter(|edit| edit.dimension == selected).unwrap_or_else(|| DimensionEdit {
-        dimension: selected,
+    let fields = DimensionFields {
         offset: shown_offset(offset),
         decimals,
         reading: reading.unwrap_or(0),
@@ -1180,7 +1203,10 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         tolerance: tolerance.clone(),
         ends,
         second,
-    });
+    };
+    let read = (offset, fields);
+    let kept = app.drawing_workspace.dimension_edit.take().filter(|kept| kept.dimension == selected && kept.read == read);
+    let mut edit = kept.map_or_else(|| read.1.clone(), |kept| kept.fields);
     let (cancel, apply, ok) = super::inset(ui, |ui| {
         ui.add_enabled_ui(false, |ui| {
             segments(
@@ -1326,14 +1352,14 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         }
     }
     if (!apply && !ok) || set.is_empty() {
-        app.drawing_workspace.dimension_edit = Some(edit);
+        app.drawing_workspace.dimension_edit = Some(DimensionEdit { dimension: selected, read, fields: edit });
         return ok;
     }
     match app.run("drawing.dimension.edit", json!({"dimension": ids::encode(selected), "set": set})) {
         // The fields are read again from the dimension as it is now.
         Ok(_) => ok,
         Err(error) => {
-            app.drawing_workspace.dimension_edit = Some(edit);
+            app.drawing_workspace.dimension_edit = Some(DimensionEdit { dimension: selected, read, fields: edit });
             app.set_status(error, true);
             false
         }

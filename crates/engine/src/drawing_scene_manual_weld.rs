@@ -23,7 +23,6 @@ use solidcraft_sketch::{Outcome, PaperFonts, TextStyle};
 
 use super::marks::Mark;
 use crate::Session;
-use crate::drawing_dimension_paper::text_box;
 
 /// A weld leader's line width: thin (ISO 128 line group 0.5), as a frame's.
 const LEADER_MM: f64 = 0.25;
@@ -51,11 +50,8 @@ pub(super) fn groups(s: &Session, drawing: &Drawing, frames: &BTreeMap<u64, (Vie
 /// [`super::gdt::text_boxes`] has the frames'. Their strokes and leaders are left out, and so is a symbol
 /// not drawn: one refused, or one whose font is still looked for.
 pub(super) fn text_boxes(marks: &[Mark]) -> impl Iterator<Item = (ObjectKind, [Vec2; 4])> + '_ {
-    marks.iter().filter(|mark| mark.kind == ObjectKind::WeldAnnotation).flat_map(|mark| {
-        let texts = mark.group.iter().flat_map(|group| &group.items).filter(|item| matches!(item, Item::Text(_)));
-        let inked = texts.map(|item| super::item_bounds(item, &mark.fonts)).filter(|bounds| !bounds.is_empty());
-        inked.map(|bounds| (mark.kind, text_box((bounds.min + bounds.max) * 0.5, Vec2::X, (bounds.max - bounds.min) * 0.5)))
-    })
+    let welds = marks.iter().filter(|mark| mark.kind == ObjectKind::WeldAnnotation);
+    welds.flat_map(|mark| mark.group.iter().flat_map(move |group| super::inked_boxes(group, &mark.fonts)).map(move |corners| (mark.kind, corners)))
 }
 
 pub(crate) type MeasuredText = BTreeMap<(String, u64), (Vec<TextRun>, Vec<Font>, f64)>;
@@ -134,6 +130,7 @@ fn draw(s: &Session, drawing: &Drawing, annotation: &WeldAnnotation, &(frame, at
         fonts: Vec::new(),
         pending,
         rim: None,
+        strokes_missing: false,
     };
     if crate::drawing_view::centre_on_another_design(drawing, annotation.view) {
         return failed("weld annotations on a view of another design are not supported yet".to_owned(), false);
@@ -175,5 +172,15 @@ fn draw(s: &Session, drawing: &Drawing, annotation: &WeldAnnotation, &(frame, at
             items.extend(leader);
         }
     }
-    Mark { object, view: annotation.view, kind, group: Some(Group { object, kind, items }), why: None, fonts: used, pending: false, rim: None }
+    Mark {
+        object,
+        view: annotation.view,
+        kind,
+        group: Some(Group { object, kind, items }),
+        why: None,
+        fonts: used,
+        pending: false,
+        rim: None,
+        strokes_missing: false,
+    }
 }

@@ -77,14 +77,9 @@ impl Cut {
 
     /// Whether the grips have made a part of the line shorter on the sheet than the Section View tool
     /// draws one ([`section::LEAST_MM`]): an end dropped a hair off the other leaves a line nobody can
-    /// see or take hold of. A part drawn shorter than that already may still be moved or made longer;
-    /// the last 1e-9 mm is a move's rounding.
+    /// see or take hold of. A part drawn shorter than that already may still be moved or made longer.
     fn too_short(&self) -> bool {
-        let drawn = self.drawn.points_mm();
-        self.points.windows(2).zip(drawn.windows(2)).any(|(now, was)| {
-            let length = now[0].dist(now[1]);
-            length < section::LEAST_MM && length < was[0].dist(was[1]) - 1e-9
-        })
+        cad_geom::section_line::leg_shrunk_below(&self.points, &self.drawn.points_mm(), section::LEAST_MM)
     }
 
     /// The same section with line `line` on the parent's plane.
@@ -118,14 +113,7 @@ impl Cut {
 
     /// Whether `p` on the sheet is on the other side of the line's first segment from its arrows.
     fn across_from_arrows(&self, p: Vec2) -> bool {
-        let (Some(a), Some(b)) = (self.points.first(), self.points.get(1)) else { return false };
-        let (d, q) = (*b - *a, p - *a);
-        // The exact sign of the cross product: left of the walk from a to b is positive.
-        let side = cad_geom::exact::diff_products_sign(d.x, q.y, d.y, q.x);
-        match self.arrows {
-            ArrowSide::Left => side == Some(-1),
-            ArrowSide::Right => side == Some(1),
-        }
+        cad_geom::section_line::is_behind_arrows(&self.points, self.arrows == ArrowSide::Left, p)
     }
 }
 
@@ -265,21 +253,20 @@ pub(super) fn waits_at(sheet: Sheet, point: Vec2, band: f64) -> bool {
 }
 
 /// A double-click on an arrow of a section's line at `screen`: the section flips to look the other way,
-/// in one `drawing.view.edit` (one undo step), and keeps its letter and its place. False when no
-/// arrow of a line with grips is there, or a text lies over it: the double-click is that text's.
+/// in one `drawing.view.edit` (one undo step), and keeps its letter and its place. The section is the
+/// one a click there picks, so of two arrows side by side the nearer one's. False when what is there
+/// isn't an arrow of a line with grips, or a text lies over it: the double-click is that text's.
 pub(super) fn flip_at(app: &mut SolveApp, at: OnScreen, sheet: Sheet, screen: Pos2) -> bool {
     let p = at.paper(screen);
     let reach = f64::from(GRAB_PX) / at.scale;
     let on_arrow = |cut: &Cut| {
         let arrows: Vec<Vec<Vec2>> = cut.drawn.arrows_mm().into_iter().map(|(base, tip)| vec![base, tip]).collect();
-        !cut.drawn.covered_at(p) && cad_geom::vec_geom::nearest_on_polylines(&arrows, p).is_some_and(|near| near.dist(p) <= reach)
+        cad_geom::vec_geom::nearest_on_polylines(&arrows, p).is_some_and(|near| near.dist(p) <= reach)
     };
-    let Some(cut) = sheet
-        .cuts
-        .iter()
-        .rev()
-        .filter(|cut| kinds::grips(sheet.drawing, cut.view).is_some())
-        .find_map(|cut| Cut::of(sheet, cut.view).filter(on_arrow))
+    let Some(cut) = solidcraft_engine::drawing_scene::cut_at(sheet.cuts, p, reach)
+        .filter(|view| kinds::grips(sheet.drawing, *view).is_some())
+        .and_then(|view| Cut::of(sheet, view))
+        .filter(on_arrow)
     else {
         return false;
     };

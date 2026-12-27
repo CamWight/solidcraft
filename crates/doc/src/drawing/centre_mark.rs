@@ -110,8 +110,9 @@ impl CentreMark {
         self.end_overshoot_mm.unwrap_or([self.overshoot_mm; 4])
     }
 
-    /// Its arms once the view is seen as `to` takes directions on the sheet: each arm's own length goes
-    /// to the arm that now points where it did, or for a turn that isn't a quarter, nearest there.
+    /// Its arms once the view is seen as `to` takes the directions of the mark's own frame, the sheet's axes or
+    /// the edge it lies along: each arm's own length goes to the arm that now points where it did, or for a
+    /// turn that isn't a quarter, nearest there.
     pub(super) fn carry_arms(&mut self, to: impl Fn(Vec2) -> Vec2) {
         let Some(own) = self.end_overshoot_mm else { return };
         let (x, y) = (to(Vec2::X), to(Vec2::Y));

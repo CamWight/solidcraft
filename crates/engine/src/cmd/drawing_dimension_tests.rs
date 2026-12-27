@@ -687,6 +687,15 @@ fn a_linear_diameters_line_lies_outside_a_large_hole() {
     let text = run(&mut s, INSPECT, json!({"dimension": placed}))["record"]["text"]["at"].clone();
     assert!(near(text[0].as_f64().unwrap(), 6.0) && near(text[1].as_f64().unwrap(), 40.0), "placed text stays: {text}");
     assert!(offset(&mut s, &placed) > 30.0, "its line runs under the text: {}", offset(&mut s, &placed));
+
+    // On a view turned on its sheet too: the text's place is on the view's own axes, which turn with it.
+    run(&mut s, "drawing.view.edit", json!({"view": ids::encode(view), "set": {"rotation": 90}}));
+    for linear in [json!(null), json!("horizontal"), json!("vertical")] {
+        edit(&mut s, &placed, json!({"linear": linear}));
+        let text = run(&mut s, INSPECT, json!({"dimension": placed}))["record"]["text"]["at"].clone();
+        let stays = near(text[0].as_f64().unwrap(), 6.0) && near(text[1].as_f64().unwrap(), 40.0);
+        assert!(stays, "placed text stays on a turned view, {linear}: {text}");
+    }
 }
 
 /// A dimension's text direction: a new one follows its drawing (none of its own); an edit sets it
@@ -2961,6 +2970,36 @@ fn a_dimension_to_an_outermost_point_keeps_its_number_when_its_view_is_reversed(
         turn(&mut s, view, json!(way));
         reads(&run(&mut s, INSPECT, json!({"dimension": near["dimension"]})), 70.0, "70.00");
         reads(&run(&mut s, INSPECT, json!({"dimension": far["dimension"]})), 110.0, "110.00");
+    }
+}
+
+/// Turning a base view by an angle of its own keeps what its dimensions measure (#32741). An 80 x 40
+/// plate from above: 80 across and 40 up. The view turned 30 degrees on its paper, by where up points,
+/// still reads 80 and 40, now measured along the plate's own edges; read level on the paper they would
+/// be 80 cos 30 = 69.28 and 40 cos 30 = 34.64. Turned back, each is level or upright again, on the side
+/// it was placed.
+#[test]
+fn a_view_turned_by_an_angle_keeps_its_dimensions_and_so_does_the_turn_back() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 10, "body_name": "Plate"}));
+    let (mut s, view) = drawn_from(s, NamedView::Top);
+    let across = add(&mut s, view, json!({"linear": {"a": [0, 0, 10], "b": [80, 0, 10], "direction": "horizontal"}}));
+    let up = add(&mut s, view, json!({"linear": {"a": [0, 0, 10], "b": [0, 40, 10], "direction": "vertical"}}));
+    let placed = |record: &Value| (record["kind"]["linear"]["direction"].clone(), record["offset_mm"].clone());
+    let turn = |s: &mut Session, to: Value| run(s, "drawing.view.edit", json!({"view": ids::encode(view), "set": {"view": to}}));
+    let (sin, cos) = 30.0_f64.to_radians().sin_cos();
+    turn(&mut s, json!({"direction": [0, 0, -1], "up": [sin, cos, 0.0]}));
+    for (one, value, text) in [(&across, 80.0, "80.00"), (&up, 40.0, "40.00")] {
+        let read = run(&mut s, INSPECT, json!({"dimension": one["dimension"]}));
+        reads(&read, value, text);
+        let (direction, _) = placed(&read["record"]);
+        assert!(direction != "horizontal" && direction != "vertical", "measured along the plate: {direction}");
+    }
+    turn(&mut s, json!("top"));
+    for (one, value, text) in [(&across, 80.0, "80.00"), (&up, 40.0, "40.00")] {
+        let read = run(&mut s, INSPECT, json!({"dimension": one["dimension"]}));
+        reads(&read, value, text);
+        assert_eq!(placed(&read["record"]), placed(&one["record"]));
     }
 }
 

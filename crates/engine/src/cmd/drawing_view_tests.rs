@@ -7030,10 +7030,46 @@ fn a_cutting_line_slid_past_a_boss_keeps_what_is_placed_by_its_model_point() {
         slide(&mut s, 15.0, "left");
         assert!(same(on_paper(&s), start), "turned {turn}: back where the line began, each is where it was put: {:?}", on_paper(&s));
 
+        // Off the parts, where nothing of them is left to draw, and back.
+        slide(&mut s, 80.0, "left");
+        assert_eq!(inspect_view(&mut s, cut)["extents"]["provenance"], json!("cut_away"), "nothing is left of the parts");
+        slide(&mut s, 45.0, "left");
+        assert!(same(by_model(&s), placed), "turned {turn}: off the parts and back past the boss: {placed:?} became {:?}", by_model(&s));
+        slide(&mut s, 15.0, "left");
+        assert!(same(on_paper(&s), start), "turned {turn}: off the parts and back where the line began: {:?}", on_paper(&s));
+
         let before = on_paper(&s);
         edit_view(&mut s, cut, json!({"line": cutting("full", json!([[50.0, -10.0], [50.0, 70.0]]), "left")}));
         assert!(same(on_paper(&s), before), "turned {turn}: a line turned to look another way moves nothing");
     }
+}
+
+/// A flipped section shows the other side of the cut, mirrored: the line of a dimension aligned with an
+/// upright edge stays on its side of the edge in the model, so its offset turns round (#32741), and a second
+/// flip puts it back. One along a level edge keeps its offset, above the edge in both.
+#[test]
+fn a_flipped_section_keeps_an_aligned_dimensions_line_on_its_side_of_its_edge() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 60, "height": 10, "body_name": "Plate"}));
+    run(&mut s, "drawing.create", json!({}));
+    let (_, top) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1"}));
+    let line = |arrows: &str| cutting("full", json!([[-10.0, 15.0], [110.0, 15.0]]), arrows);
+    let (_, cut) = create(&mut s, SECTION, json!({"parent": ids::encode(top), "line": line("left"), "place": {"at": [300.0, 80.0]}}));
+    for edge in [json!([100, 60, 5]), json!([50, 60, 10])] {
+        let kind = json!({"length": {"edge": edge, "direction": "aligned"}});
+        run(&mut s, "drawing.dimension.add", json!({"view": ids::encode(cut), "kind": kind, "offset_mm": 7}));
+    }
+    let offsets = |s: &Session| s.drawing("test").unwrap().dimensions.iter().map(|one| one.offset_mm).collect::<Vec<f64>>();
+    let sorted = |mut all: Vec<f64>| {
+        all.sort_by(f64::total_cmp);
+        all
+    };
+    let before = offsets(&s);
+    assert_eq!(before, [7.0, 7.0]);
+    edit_view(&mut s, cut, json!({"line": line("right")}));
+    assert_eq!(sorted(offsets(&s)), [-7.0, 7.0], "the one along the upright edge turned round");
+    edit_view(&mut s, cut, json!({"line": line("left")}));
+    assert_eq!(offsets(&s), before, "flipped back");
 }
 
 /// `line_align` lines a full section's cutting line up on the sheet, resolved once into `line`, one

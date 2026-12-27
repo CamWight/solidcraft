@@ -2369,6 +2369,11 @@ fn dimension_tool_dimensions_the_angle_between_two_edges() {
 /// flat's free edge is at y = 111.43, its bend line at y = 130.00 (the flat's own y + 128.57) and the
 /// cut-out a circle of radius 5 about (180, 163.57).
 fn flat_plate_dimensioning() -> Harness {
+    flat_plate_with_holes(&[[30.0, 35.0]])
+}
+
+/// [`flat_plate_dimensioning`] with a Ø10 cut-out at each of `holes`.
+fn flat_plate_with_holes(holes: &[[f64; 2]]) -> Harness {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.call("ui.resize", json!({"width": 1400, "height": 900}));
@@ -2376,7 +2381,9 @@ fn flat_plate_dimensioning() -> Harness {
     h.app.run("sheet.manage_rules", rule).unwrap();
     h.app.run("sketch.create", json!({"plane": "XY", "name": "Base"})).unwrap();
     h.app.run("sketch.rectangle.two_point", json!({"p0": [0, 0], "p1": [100, 60]})).unwrap();
-    h.app.run("sketch.circle.center", json!({"center": [30, 35], "radius": 5})).unwrap();
+    for hole in holes {
+        h.app.run("sketch.circle.center", json!({"center": hole, "radius": 5})).unwrap();
+    }
     h.app.run("sketch.finish", json!({})).unwrap();
     h.app.run("sheet.flange", json!({"sketch": "Base", "body_name": "Plate"})).unwrap();
     h.app.run("sheet.flange", json!({"edges": [[50, 0, 2]], "height": 20})).unwrap();
@@ -2411,6 +2418,49 @@ fn dimension_tool_dimensions_a_flat_pattern() {
     click_paper(&mut h, 200.0, 180.0);
     let read = added_dimension(&mut h, &before);
     assert_eq!(read["text"], "⌀10.00", "{read}");
+}
+
+/// On a flat pattern view a length and the distance between two holes run the way the tool's card says
+/// (#32741), as on any view: the flange's 100 mm free edge, and two holes 40 mm across and 10 mm up from
+/// each other, each measured level, upright and along 30 degrees.
+#[test]
+fn a_flat_patterns_dimensions_run_the_way_the_tool_is_locked_to() {
+    use crate::dim_view::DimensionOrientation;
+
+    use crate::drawing_workspace::dimension::{set_orientation, set_rotated};
+    let mut h = flat_plate_with_holes(&[[30.0, 35.0], [70.0, 45.0]]);
+    let ids = |h: &Harness| -> Vec<u64> { h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect() };
+    let turn = 30.0_f64.to_radians();
+    let (cos, sin) = (turn.cos(), turn.sin());
+    let holes: &[[f64; 2]] = &[[185.0, 163.57], [225.0, 173.57]];
+    let edge: &[[f64; 2]] = &[[200.0, 111.43]];
+    // Each lock with the text where Auto would measure the other way.
+    let cases = [
+        ("horizontal", holes, [260.0, 168.0], "flat_distance", 40.0),
+        ("vertical", holes, [200.0, 200.0], "flat_distance", 10.0),
+        ("rotated", holes, [200.0, 200.0], "flat_distance", 40.0 * cos + 10.0 * sin),
+        ("rotated", edge, [200.0, 100.0], "flat_length", 100.0 * cos),
+    ];
+    for (way, picks, text, kind, length) in cases {
+        match way {
+            "horizontal" => set_orientation(&mut h.app, DimensionOrientation::Horizontal),
+            "vertical" => set_orientation(&mut h.app, DimensionOrientation::Vertical),
+            _ => set_rotated(&mut h.app, "30"),
+        }
+        let before = ids(&h);
+        for [x, y] in picks {
+            click_paper(&mut h, *x, *y);
+        }
+        click_paper(&mut h, text[0], text[1]);
+        let read = added_dimension(&mut h, &before);
+        let direction = &read["record"]["kind"][kind]["direction"];
+        if way == "rotated" {
+            assert!((number(&direction["along"][0]) - cos).abs() < 1e-9, "{kind} {way}: {read}");
+        } else {
+            assert_eq!(*direction, json!(way), "{kind}: {read}");
+        }
+        assert!((number(&read["value"]) - length).abs() < 1e-6, "{kind} {way}: {read}");
+    }
 }
 
 /// One round edge dimensions its size: the hole's rim, a whole circle, reads Ø12, its text where
@@ -5557,6 +5607,55 @@ fn a_placed_symbols_scale_or_angle_that_is_no_number_is_refused_in_its_card() {
     assert!(status(&h).is_some_and(|why| why.contains("0.01 to 100")), "the engine's words: {:?}", status(&h));
     assert_eq!((placement(&h, id).angle, h.app.session.undo.len()), (0.0, steps), "nothing changed");
     assert_eq!(crate::drawing_workspace::inspector_title(&h.app), tr!("ui.drawing_panel.placed_symbol"), "the card stays open");
+}
+
+/// OK pressed in the frame that types a number the card refuses waits as well (#32741): the card stays open
+/// with what was typed and says why, and nothing is sent.
+#[test]
+fn a_placed_symbols_ok_waits_for_a_number_refused_in_the_same_frame() {
+    let (mut h, _) = plate_sheet();
+    let id = placed_symbol(&mut h, false, json!({}));
+    open_placed_symbol(&mut h, id);
+    let steps = h.app.session.undo.len();
+    let ok = crate::scenario::rect_of("dialog:ok").expect("the card's OK").center();
+    let button = |pressed| egui::Event::PointerButton { pos: ok, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.step(&json!({"click": {"handle": "drawing:placed_symbol:scale"}})).unwrap();
+    h.step(&json!({"key": "A", "cmd": true})).unwrap();
+    h.frame_with(vec![egui::Event::PointerMoved(ok)]);
+    h.frame_with(vec![button(true)]);
+    h.frame_with(vec![egui::Event::Text("abc".into()), button(false)]);
+    h.frames(2);
+    assert_eq!((placement(&h, id).scale, h.app.session.undo.len()), (1.0, steps), "nothing is sent");
+    assert_eq!(crate::drawing_workspace::inspector_title(&h.app), tr!("ui.drawing_panel.placed_symbol"), "the card stays open");
+}
+
+/// A placed symbol's open card follows its symbol (#32741): a prompt added to the symbol gets its field, and OK
+/// sends its answer.
+#[test]
+fn an_open_placed_symbols_card_follows_its_symbols_prompts() {
+    let (mut h, _) = plate_sheet();
+    let id = placed_symbol(&mut h, true, json!({"LOT": "A1"}));
+    open_placed_symbol(&mut h, id);
+    assert!(crate::scenario::handle_at("drawing:placed_symbol:answer:QTY").is_none());
+    // The symbol as another command leaves it: one more text, which asks for QTY.
+    let mut d = h.app.session.drawing("drawing.inspect").unwrap().as_ref().clone();
+    for symbol in d.symbols.iter_mut() {
+        let mut record = serde_json::to_value(symbol.as_ref()).unwrap();
+        let pieces = record["pieces"].as_array_mut().unwrap();
+        let mut text = pieces.last().unwrap().clone();
+        let asked = serde_json::to_string(&text).unwrap().replace("LOT", "QTY");
+        text = serde_json::from_str(&asked).unwrap();
+        pieces.push(text);
+        *symbol = std::sync::Arc::new(serde_json::from_value(record).unwrap());
+    }
+    h.app.session.doc_mut().put_drawing(std::sync::Arc::new(d));
+    h.frames(3);
+    retype(&mut h, "drawing:placed_symbol:answer:QTY", "7");
+    h.step(&json!({"widget": tr!("ui.heading_ok")})).unwrap();
+    h.frames(2);
+    let answers = placement(&h, id).answers;
+    assert_eq!(answers.get("QTY").map(String::as_str), Some("7"), "{answers:?}");
+    assert_eq!(answers.get("LOT").map(String::as_str), Some("A1"), "{answers:?}");
 }
 
 /// A placed symbol's card takes a decimal comma as a decimal point (#32741), as the drawing's other
@@ -11030,11 +11129,13 @@ fn placing_a_parts_list_snaps_onto_the_title_blocks_top() {
     h.frames(4);
     let size = sheet_size(&mut h);
     let block = title_block_of(&h).expect("the sheet has a title block");
-    let middle = (block.min.x + block.max.x) * 0.5;
-    let (_, per_point) = paper_point(&mut h, Vec2::new(middle, block.max.y));
-    // In the sheet's lower right the list hangs from the pointer by its lower right; its bottom 4 points
-    // above the block's top is a third of the snap band.
-    let point = on_sheet(size, middle, block.max.y + 4.0 * per_point);
+    let (_, per_point) = paper_point(&mut h, Vec2::new(block.min.x, block.max.y));
+    // The list's top left follows the pointer. Its bottom 4 points above the block's top is a third of the
+    // snap band, and its right 20 mm in from the block's is off every line.
+    let sheet = active_sheet(&h.app).unwrap();
+    let list = solidcraft_engine::cmd::drawing_table_new_size(&h.app.session, sheet).unwrap().expect("its words are set");
+    let left = block.max.x - 20.0 - list.x;
+    let point = on_sheet(size, left, block.max.y + list.y + 4.0 * per_point);
     assert!(!crate::shell::covered(&h.app, pos2(point[0], point[1])), "the point is on the open sheet");
     h.step(&json!({"move": point})).unwrap();
     h.step(&json!({"click": point})).unwrap();
@@ -11042,7 +11143,7 @@ fn placing_a_parts_list_snaps_onto_the_title_blocks_top() {
     let id = h.app.session.drawing("drawing.inspect").unwrap().tables[0].id;
     let placed = outline_of(&mut h, &solidcraft_engine::doc::ids::encode(id));
     assert!((placed[1] - block.max.y).abs() < 1e-9, "on the block's top: {placed:?} against {block:?}");
-    assert!((placed[2] - middle).abs() < per_point, "its right at the pointer: {placed:?}");
+    assert!((placed[0] - left).abs() < per_point, "its left at the pointer: {placed:?}");
 }
 
 /// On a sheet whose zones move the drawing border in (an explicit ASME standard, #26830), a table
@@ -11069,9 +11170,9 @@ fn tables_snap_to_an_asme_sheets_border_and_title_block_as_drawn() {
     assert!(crate::drawing_workspace::start(&mut h.app, "drawing.parts_list"));
     h.frames(4);
     let size = sheet_size(&mut h);
-    let middle = (block.min.x + block.max.x) * 0.5;
-    let (_, per_point) = paper_point(&mut h, Vec2::new(middle, block.max.y));
-    let point = on_sheet(size, middle, block.max.y + 4.0 * per_point);
+    let (_, per_point) = paper_point(&mut h, Vec2::new(block.min.x, block.max.y));
+    let list = solidcraft_engine::cmd::drawing_table_new_size(&h.app.session, sheet.id).unwrap().expect("its words are set");
+    let point = on_sheet(size, block.max.x - 20.0 - list.x, block.max.y + list.y + 4.0 * per_point);
     assert!(!crate::shell::covered(&h.app, pos2(point[0], point[1])), "the point is on the open sheet");
     h.step(&json!({"move": point})).unwrap();
     h.step(&json!({"click": point})).unwrap();
@@ -11111,6 +11212,89 @@ fn placing_a_table_works_out_its_snap_lines_once() {
         crate::drawing_workspace::table_place::prepare(&mut h.app, &drawing, &[], u64::MAX);
     }
     assert_eq!(MADE.with(std::cell::Cell::get), 4, "a refusal is kept");
+
+    // Another table that the sheet draws only now, its words' font found with no new revision of the
+    // design (#32741): the list snaps to it too, worked out once more and then kept.
+    let sheet = active_sheet(&h.app).unwrap();
+    let bounds_mm = solidcraft_engine::geom::Aabb2 { min: Vec2::new(50.0, 100.0), max: Vec2::new(90.0, 120.0) };
+    let come = [drawing_scene::SheetObject { object: 77, kind: ObjectKind::RevisionTable, bounds_mm, boundary_mm: None }];
+    for (objects, made) in [(&come[..0], 5), (&come[..], 6), (&come[..], 6)] {
+        crate::drawing_workspace::table_place::prepare(&mut h.app, &drawing, objects, sheet);
+        assert_eq!(MADE.with(std::cell::Cell::get), made, "with {} other tables", objects.len());
+    }
+}
+
+/// Away from the border's corners a parts list to come follows the pointer by its top left, in the lower
+/// right of the sheet too, as it did before it snapped (#32741).
+#[test]
+fn a_parts_list_follows_the_pointer_by_its_top_left_all_over_the_sheet() {
+    use solidcraft_engine::doc::drawing::table::Place;
+
+    for (x, y) in [(0.3, 0.6), (0.7, 0.6), (0.6, 0.4), (0.3, 0.4)] {
+        let mut h = assembly_sheet();
+        assert!(crate::drawing_workspace::start(&mut h.app, "drawing.parts_list"));
+        h.frames(4);
+        let size = sheet_size(&mut h);
+        let (point, _) = paper_point(&mut h, Vec2::new(size.x * x, size.y * y));
+        assert!(!crate::shell::covered(&h.app, pos2(point[0], point[1])), "({x}, {y}) is on the free sheet");
+        // With the keys that suppress snapping held, nothing but the pointer places it.
+        h.step(&json!({"move": point})).unwrap();
+        h.step(&json!({"click": point, "alt": true})).unwrap();
+        h.frames(4);
+        let Place::At([left, top]) = h.app.session.drawing("drawing.inspect").unwrap().tables[0].place else { panic!("a free place") };
+        let (_, per_point) = paper_point(&mut h, Vec2::new(left, top));
+        assert!((left - size.x * x).abs() <= per_point && (top - size.y * y).abs() <= per_point, "({x}, {y}): at {left}, {top}");
+    }
+}
+
+/// A list whose right side comes to lie on the border's left, beside the sheet, is saved where its outline
+/// shows, not anchored in the corner a whole width further in (#32741).
+#[test]
+fn a_parts_list_beside_the_border_is_not_anchored_in_its_corner() {
+    use solidcraft_engine::doc::drawing::table::Place;
+
+    let mut h = assembly_sheet();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.parts_list"));
+    h.frames(4);
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().clone();
+    let sheet = drawing.sheets.iter().find(|sheet| Some(sheet.id) == active_sheet(&h.app)).unwrap().clone();
+    let border = drawing.sheet_drawing_space(&sheet).unwrap();
+    let list = solidcraft_engine::cmd::drawing_table_new_size(&h.app.session, sheet.id).unwrap().expect("its words are set");
+    let at = crate::drawing_sheet_page::OnScreen::for_test();
+    let painter = h.ctx.layer_painter(egui::LayerId::background());
+    let point = Vec2::new(border.min.x - list.x, border.max.y);
+    crate::drawing_workspace::table_place::on_sheet(&mut h.app, &painter, at, &drawing, &[], sheet.id, point, 1.0, true);
+    let Place::At([left, top]) = h.app.session.drawing("drawing.inspect").unwrap().tables[0].place else { panic!("a free place") };
+    assert!((left - point.x).abs() < 1e-9 && (top - point.y).abs() < 1e-9, "at {left}, {top} for {point:?}");
+}
+
+/// While the font of a word in the list to come is still looked for, there is no outline and a click places
+/// nothing; the tool stays, and places the list once the font is there (#32741).
+#[test]
+fn a_click_waits_while_a_parts_lists_words_wait_for_a_font() {
+    let mut h = assembly_sheet();
+    let hold = solidcraft_engine::sketch::fallback::gate::hold('\u{30f8}');
+    h.app.run("component.metadata.set", json!({"component": "Bolt", "part_number": "B-\u{30f8}"})).unwrap();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.parts_list"));
+    h.frames(4);
+    let size = sheet_size(&mut h);
+    let point = on_sheet(size, size.x * 0.3, size.y * 0.6);
+    let steps = h.app.session.undo.len();
+    let click = |h: &mut Harness| {
+        h.step(&json!({"move": point})).unwrap();
+        h.step(&json!({"click": point})).unwrap();
+        h.frames(3);
+        h.app.session.drawing("drawing.inspect").unwrap().tables.len()
+    };
+    assert_eq!((click(&mut h), h.app.session.undo.len()), (0, steps), "no outline, so nothing is placed");
+    assert!(crate::drawing_workspace::placing_parts_list(&h.app), "the tool stays");
+    drop(hold);
+    // The search for the font answers on its own thread.
+    let placed = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        click(&mut h) == 1
+    });
+    assert!(placed, "with the font there, a click places it");
 }
 
 /// A table near a line can still be placed off it: dragged a little and back it stays where it was,
@@ -13471,6 +13655,32 @@ fn double_clicking_an_arrow_flips_the_section_in_one_undo_step() {
     assert!(line.points().iter().zip(flipped.points()).all(|(a, b)| (*a - *b).len() < 1e-9), "{line:?}");
     assert_eq!((letter_now, place_now), (letter, place), "letter and place kept");
     assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+}
+
+/// Where two sections' arrows run side by side, a double-click flips the one it is on (#32741), the one a
+/// click there picks, not the later one a millimetre away.
+#[test]
+fn double_clicking_one_of_two_arrows_side_by_side_flips_its_own_section() {
+    let longer = json!({"kind": "full", "points": [[50.0, -12.0], [50.0, 32.0]], "arrows": "right"});
+    let (mut h, front, first) = plate_section(longer);
+    let beside = json!({"kind": "full", "points": [[52.0, -10.0], [52.0, 30.0]], "arrows": "right"});
+    let parent = solidcraft_engine::doc::ids::encode(front);
+    let made = h.app.run("drawing.view.section", json!({"parent": parent, "line": beside, "place": {"at": [330, 200]}})).unwrap();
+    let second = solidcraft_engine::doc::ids::decode(made["view"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    h.app.session.selection.clear();
+    h.frames(2);
+    let (base, tip) = cut_now(&mut h, first).arrows_mm()[0];
+    let (on, near) = (base.lerp(tip, 0.6), cut_now(&mut h, second).arrows_mm());
+    let away = near.iter().map(|(a, b)| cad_geom::vec_geom::nearest_on_polylines(&[vec![*a, *b]], on).unwrap().dist(on)).fold(f64::MAX, f64::min);
+    assert!((away - 1.0).abs() < 1e-6, "the second's arrow is a millimetre away: {away}");
+    let sides = |h: &Harness| [first, second].map(|section| section_kept(h, section).0.arrows());
+    let before = sides(&h);
+    h.step(&json!({"click": on_screen(on.x, on.y), "double": true})).unwrap();
+    settle(&mut h);
+    let after = sides(&h);
+    assert_ne!(after[0], before[0], "the one under the pointer flips");
+    assert_eq!(after[1], before[1], "the one beside it stays");
 }
 
 /// An arrow dragged across its line flips the section too (#32740, Q1); dragged and let go on its own

@@ -12,7 +12,8 @@ use super::close_panel;
 use crate::{SolveApp, ui_kit::Action};
 
 /// The card's fields as typed, and as they were filled from placement `from`: a change to the
-/// placement (an undo, a drag) fills them again, and OK sends only the fields typed over.
+/// placement (an undo, a drag) or to its symbol's prompts fills them again, and OK sends only the fields
+/// typed over.
 pub(super) struct Draft {
     from: PlacedSymbol,
     filled: Fields,
@@ -28,7 +29,19 @@ pub(crate) struct Fields {
     pub(crate) answers: Vec<(String, String)>,
 }
 
+impl Draft {
+    /// Whether the fields are still `placed`'s, with one answer for each of `prompts`.
+    fn is_of(&self, placed: &PlacedSymbol, prompts: &[String]) -> bool {
+        self.from == *placed && self.filled.answers.iter().map(|(key, _)| key).eq(prompts)
+    }
+}
+
 impl Fields {
+    /// Why its scale or its angle can't be sent, in the card's words.
+    fn refused(&self) -> Option<String> {
+        number(&self.scale).and(number(&self.angle)).err()
+    }
+
     fn of(placed: &PlacedSymbol, prompts: &[String]) -> Fields {
         let answer = |key: &String| placed.answers.get(key).cloned().unwrap_or_default();
         Fields {
@@ -73,18 +86,20 @@ pub(super) fn card(app: &mut SolveApp, ctx: &egui::Context, selected: u64) {
         return;
     };
     let mut draft = match app.drawing_workspace.placed_symbol.take() {
-        Some(draft) if draft.from == placed => draft,
+        Some(draft) if draft.is_of(&placed, &prompts) => draft,
         _ => {
             let filled = Fields::of(&placed, &prompts);
             Draft { from: placed, typed: filled.clone(), filled }
         }
     };
-    let refused = number(&draft.typed.scale).and(number(&draft.typed.angle)).err();
+    let refused = draft.typed.refused();
     match crate::drawing_placed_symbol_tool_panel::card(app, ctx, &name, &mut draft.typed, refused.as_deref()) {
         Some(Action::Cancel) => {
             close_panel(app);
         }
-        Some(Action::Ok) => save(app, draft),
+        // The card was drawn from what was typed before this frame's keys, so what they typed is read here:
+        // OK waits for a number typed in the same frame too.
+        Some(Action::Ok) if draft.typed.refused().is_none() => save(app, draft),
         _ => app.drawing_workspace.placed_symbol = Some(draft),
     }
 }

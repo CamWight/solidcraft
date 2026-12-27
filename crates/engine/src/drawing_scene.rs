@@ -742,8 +742,9 @@ impl CutState {
         self.arrows_mm().into_iter().map(|(_, tip)| Aabb2::past_tip(tip, way, CUT_GAP_MM, half)).collect()
     }
 
-    /// Whether a note, a dimension's text, a label or a symbol lies over `p` on the sheet: there it is on
-    /// top of the line and its arrows, and a click, a drag or a double-click is its own (#32741).
+    /// Whether a note, a dimension's text, a label, a symbol or a table's words lie over `p` on the
+    /// sheet: there it is on top of the line and its arrows, and a click, a drag or a double-click is its
+    /// own (#32741).
     pub fn covered_at(&self, p: Vec2) -> bool {
         let inside = |corners: &[Vec2; 4]| corners.iter().copied().collect::<Aabb2>().contains(p) && Ring::new(corners.to_vec()).contains(p);
         self.over.iter().any(inside)
@@ -4047,6 +4048,10 @@ impl Assembly {
                 Ok(on_paper) => match self.add(&on_paper.group, &on_paper.fonts, Vec2::ZERO, DrawnFor::Sheet) {
                     Ok(bounds_mm) => {
                         self.objects.extend(SheetObject::on_paper(*table, on_paper.group.kind, bounds_mm, None).map(banded(DrawnFor::Sheet)));
+                        // Its words lie over a cutting line under it, so they are measured only where a view has one.
+                        if !self.cuts.is_empty() {
+                            self.over.extend(inked_boxes(&on_paper.group, &on_paper.fonts));
+                        }
                         state(true, false, on_paper.why.clone())
                     }
                     Err(LeftOut::TooManyRecords) => {
@@ -4449,6 +4454,13 @@ pub(crate) fn item_bounds(item: &Item, fonts: &[Font]) -> Aabb2 {
         Item::Picture(picture) => bounds = bounds.union(&picture.rect),
     }
     bounds
+}
+
+/// The box round what each text of `group` draws in `fonts`, upright: one with nothing drawn is left out.
+fn inked_boxes<'a>(group: &'a Group, fonts: &'a [Font]) -> impl Iterator<Item = [Vec2; 4]> + 'a {
+    let texts = group.items.iter().filter(|item| matches!(item, Item::Text(_)));
+    let inked = texts.map(|item| item_bounds(item, fonts)).filter(|bounds| !bounds.is_empty());
+    inked.map(|bounds| text_box(bounds.center(), Vec2::X, bounds.size() * 0.5))
 }
 
 /// `group` moved `by` on paper: each point plus `by`, exactly, so the same lines moved to the same

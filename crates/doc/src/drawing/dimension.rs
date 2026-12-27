@@ -793,20 +793,58 @@ impl LinearDirection {
 impl Dimension {
     /// Keeps it on the same part of its view's picture, once the view is seen as `to` takes its
     /// directions: the way it measures, so its number stays, the side its line is on and its text's place.
-    /// An `aligned` line runs as its points do, which the drawing alone doesn't know: its side is a level
-    /// line's.
-    pub(super) fn carry(&mut self, to: impl Fn(Vec2) -> Vec2) {
+    /// `run` is the way its points run on the view before, from the first to the last, which gives an
+    /// `aligned` line its side ([`Dimension::runs_as_its_points`]); any other line's own way does.
+    pub(super) fn carry(&mut self, run: Vec2, to: impl Fn(Vec2) -> Vec2) {
         if let TextPlace::At(at) = &mut self.text {
             *at = to((*at).into()).into();
         }
-        let Some(direction) = self.kind.direction_mut() else { return };
-        let was = *direction;
-        *direction = was.carried(&to);
+        // A cylinder's size is read straight across it, whichever way it runs.
+        let across = matches!(self.kind, DimensionKind::Cylinder { .. });
+        let (was, now) = match self.kind.direction_mut() {
+            Some(direction) => {
+                let was = *direction;
+                *direction = was.carried(&to);
+                (was, *direction)
+            }
+            None if across => (LinearDirection::Aligned, LinearDirection::Aligned),
+            None => return,
+        };
         let line = |way: LinearDirection, seen: Vec2| LineCoords::forward(way, seen).map(|line| line.normal);
-        let sides = line(was, Vec2::X).zip(line(*direction, to(Vec2::X)));
+        let sides = line(was, run).zip(line(now, to(run)));
         if self.offset_mm != 0.0 && sides.is_some_and(|(was, now)| !same_way(to(was), now)) {
             self.offset_mm = -self.offset_mm;
         }
+    }
+
+    /// Whether the side its line is on depends on where its points are in the model: the line runs as they do
+    /// and is off them. What [`ModelRuns::dimensions`] is read for.
+    ///
+    /// [`ModelRuns::dimensions`]: super::view::ModelRuns::dimensions
+    pub fn runs_as_its_points(&self) -> bool {
+        let aligned = match &self.kind {
+            DimensionKind::Linear { direction, .. }
+            | DimensionKind::Length { direction, .. }
+            | DimensionKind::Chain { direction, .. }
+            | DimensionKind::Baseline { direction, .. }
+            | DimensionKind::Ordinate { direction, .. }
+            | DimensionKind::Silhouettes { direction, .. }
+            | DimensionKind::Faces { direction, .. }
+            | DimensionKind::Centres { direction, .. }
+            | DimensionKind::FlatDistance { direction, .. }
+            | DimensionKind::FlatLength { direction, .. } => *direction == LinearDirection::Aligned,
+            DimensionKind::Cylinder { .. } => true,
+            // A diameter's `aligned` line is level, and the others have no line that runs a way.
+            DimensionKind::Radial { .. }
+            | DimensionKind::Angle { .. }
+            | DimensionKind::CentreAngle { .. }
+            | DimensionKind::Pitch { .. }
+            | DimensionKind::Sphere { .. }
+            | DimensionKind::Cone { .. }
+            | DimensionKind::Torus { .. }
+            | DimensionKind::FlatRadial { .. } => false,
+        };
+        aligned && self.offset_mm != 0.0
     }
 }
 

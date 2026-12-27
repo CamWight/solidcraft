@@ -1415,6 +1415,25 @@ pub(crate) fn view_on_sheet(s: &Session, d: &Drawing, id: u64, points_at_model: 
     Ok(ViewOnSheet { frame: through, centre, size, line_group: view.line_group.value, rotation: view.rotation, breaks })
 }
 
+/// The frame view `id` of `d` is laid out through ([`ViewOnSheet::frame`]). A section whose cutting line keeps
+/// none of the parts draws nothing to measure: its frame is then the whole parts' on its plane, so a line slid
+/// off the parts and back on is one slide after another. None where the view has no such frame either.
+pub(crate) fn frame_or_uncut(s: &Session, d: &Drawing, id: u64, cmd: &str) -> Option<ViewFrame> {
+    if let Ok(on) = view_on_sheet(s, d, id, false, cmd) {
+        return Some(on.frame);
+    }
+    let copy = (!s.pending_moves.is_empty()).then(|| crate::drawing_scene::designed(s));
+    let s = copy.as_ref().unwrap_or(s);
+    let mut view = drawn_view(s, d, id).ok()?;
+    let shown = shown_by(&mut ViewSessions::new(s), &view);
+    if measured(&shown, &view).err() != Some(Unmeasured::CutAway) {
+        return None;
+    }
+    view.view.cut = None;
+    let (_, whole) = measured(&shown, &view).ok()?;
+    view_frame(&view, &whole.model, Vec2::ZERO, cmd).ok()
+}
+
 /// [`on_sheet`], drawn from `sessions`: one read of several views makes each copy once.
 pub fn on_sheet_from(sessions: &mut ViewSessions, drawing: &Drawing, id: u64, cmd: &str) -> Result<OnSheet> {
     let view = drawn_view(sessions.placed, drawing, id).map_err(|e| bad(cmd, e.to_string()))?;

@@ -393,12 +393,7 @@ pub fn label_lines(painter: &egui::Painter, label: &str, width: f32) -> Vec<Stri
     let normalized = label.split_whitespace().collect::<Vec<_>>().join(" ");
     let label = normalized.as_str();
     if solidcraft_ui_text::bidi::has_rtl(label) {
-        let (first, rest) = solidcraft_ui_text::bidi::first_line(label, |line| measure(line) <= width);
-        let mut lines = vec![first.to_owned()];
-        if !rest.is_empty() {
-            lines.push(rest.to_owned());
-        }
-        return lines;
+        return solidcraft_ui_text::bidi::wrapped_lines(label, 2, |line| measure(line) <= width);
     }
     let has_delimiters = label.chars().any(|c| c.is_whitespace() || c == '/');
     let mut end = 0;
