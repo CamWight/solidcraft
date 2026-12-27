@@ -73,18 +73,6 @@ struct Job {
     gpu: MeshPictures,
 }
 
-/// Asks the window it was made in for a frame when the thread ends, whether or not the job came to its end.
-struct Wake {
-    ctx: egui::Context,
-    window: egui::ViewportId,
-}
-
-impl Drop for Wake {
-    fn drop(&mut self) {
-        self.ctx.request_repaint_of(self.window);
-    }
-}
-
 impl Beside {
     /// Whether a worker makes `key`'s ink of `marks`, at the fineness they are wanted at, for the sheet at
     /// `at` in `painter`'s clip: one is asked for unless one is at it. While the last job ends, none starts;
@@ -116,7 +104,7 @@ impl Beside {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let (send, done) = channel();
-        let (theirs, wake) = (Arc::clone(&stop), Wake { ctx: ctx.clone(), window: ctx.viewport_id() });
+        let (theirs, wake) = (Arc::clone(&stop), crate::worker::Wake::new(ctx, ctx.viewport_id()));
         let started = crate::worker::spawn("sheet ink", move || {
             // Let go of last, a panic included: when the window wakes, the answer is there or the channel closed.
             let _wake = wake;

@@ -40,6 +40,25 @@ pub fn spawn_with_main_stack(name: &str, work: impl FnOnce() + Send + 'static) -
     start(name, Some(8 * 1024 * 1024), work).map(drop)
 }
 
+/// Asks a window for a frame when it is let go of. A thread that holds one until its answer is sent and
+/// its end of the channel is closed wakes the window however it ends, a panic included.
+pub struct Wake {
+    ctx: egui::Context,
+    window: egui::ViewportId,
+}
+
+impl Wake {
+    pub fn new(ctx: &egui::Context, window: egui::ViewportId) -> Self {
+        Self { ctx: ctx.clone(), window }
+    }
+}
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        self.ctx.request_repaint_of(self.window);
+    }
+}
+
 /// [`spawn`], with the thread's handle and, if given, its stack size.
 fn start(name: &str, stack: Option<usize>, work: impl FnOnce() + Send + 'static) -> std::io::Result<std::thread::JoinHandle<()>> {
     #[cfg(test)]

@@ -57,6 +57,7 @@ use solidcraft_engine::schema::drawing_export::LineColours;
 use solidcraft_viewport::Camera;
 
 use crate::SolveApp;
+use crate::drawing_jobs::Waiting;
 use crate::ui_kit;
 use solidcraft_theme::Tokens;
 
@@ -754,11 +755,11 @@ fn distance_for(scale: f64, height: f32) -> f64 {
 
 /// Selects this sheet for the worker, then reads the scene after its tick. The final synchronous
 /// step can finish with no work left, so painting the earlier scene would miss its new marks.
-fn scene_for_frame(app: &mut SolveApp, sheet: u64) -> solidcraft_engine::Result<(drawing_scene::SheetView, bool)> {
+fn scene_for_frame(app: &mut SolveApp, ctx: &egui::Context, sheet: u64) -> solidcraft_engine::Result<(drawing_scene::SheetView, Waiting)> {
     drawing_scene::extract(&mut app.session, sheet)?;
-    let working = crate::drawing_jobs::tick(app);
+    let waiting = crate::drawing_jobs::tick(app, ctx);
     let view = drawing_scene::extract(&mut app.session, sheet)?;
-    Ok((view, working))
+    Ok((view, waiting))
 }
 
 /// Draws the sheet of the drawing open, and says whether there was one to draw: without a drawing
@@ -783,7 +784,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     app.viewport.rect = Some(canvas);
     crate::viewport::refresh_layout(app, ui.ctx());
     let response = ui.allocate_rect(canvas, Sense::click_and_drag());
-    let (view, working) = match scene_for_frame(app, sheet) {
+    let (view, waiting_for) = match scene_for_frame(app, ui.ctx(), sheet) {
         Ok(view) => view,
         Err(e) => {
             message(ui, canvas, &e.to_string(), t.error);
@@ -791,10 +792,12 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         }
     };
     auto_marks::keep(app, view.auto_marks.clone());
-    // A view worked out beside the window, or text waiting for its font: look again soon.
-    if working || view.waiting_for_fonts {
+    // Work left for the window, or text waiting for its font: look again soon. A worker asks for a frame
+    // itself when it is done (#36447).
+    if waiting_for == Waiting::Window || view.waiting_for_fonts {
         ui.ctx().request_repaint_after(Duration::from_millis(16));
     }
+    let working = waiting_for != Waiting::Nothing;
     let size = view.scene.size_mm;
     let base = true_size_now(app, ui.ctx());
     let owns_tools = app.drawing_workspace.page_view == 0 || app.session.view_context.focused() == app.drawing_workspace.page_view;
