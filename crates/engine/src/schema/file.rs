@@ -1941,7 +1941,8 @@ pub struct OpenedDesign {
     /// part this version didn't read. Also what reading a linked design said, and, when a lock
     /// file left by an app that is gone (its process ended, its process id now belongs to another
     /// program, or it was not refreshed for three minutes) stood beside the design, a line saying
-    /// so and whether it was removed (it is left in place when the design opens read-only).
+    /// so and whether it was removed (it is left in place when the design opens read-only). With a
+    /// drawing file, also what reading the drawing repaired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Vec<String>>,
     /// The component dependency check's warning, also included in `warnings`.

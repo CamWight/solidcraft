@@ -39,7 +39,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&OPEN_FILE_CONTRACT)
         .output(output_schema_for::<OpenFileResult>)
         .params(
-            "path: a .scdwg drawing file of this design → {path, drawing: its id, now the drawing open, name, design: the design file it draws}. The drawing joins this design and opens; saving the design writes it back to its own file and leaves it out of the design's. The design must be saved: a drawing file names the design file it draws, and that must be this one (doc.open with the drawing file opens the design it draws first).",
+            "path: a .scdwg drawing file of this design → {path, drawing: its id, now the drawing open, name, design: the design file it draws, warnings?: what reading the drawing repaired}. The drawing joins this design and opens; saving the design writes it back to its own file and leaves it out of the design's. The design must be saved: a drawing file names the design file it draws, and that must be this one (doc.open with the drawing file opens the design it draws first).",
         ),
     CommandSpec::new("drawing.save_file", "Save Drawing to File", crate::checked!("drawing.save_file", save_file))
         .any_part()
@@ -121,7 +121,7 @@ pub(crate) fn attach(cmd: &str, s: &mut Session, file: &str, mut drawing: Drawin
         s.drawing_files.iter().find(|(id, path)| s.doc.drawing(**id).is_some() && same_file(Path::new(path), Path::new(&whole_file)))
     {
         s.open_drawing = Some(id);
-        return Ok(opened(&whole_file, id, s, &design));
+        return Ok(opened(&whole_file, id, s, &design, Vec::new()));
     }
     solidcraft_doc::drawing::check_count(s.doc.drawings.len() + 1).map_err(|e| bad(cmd, e.to_string()))?;
     // A drawing of this design with its id already (one saved to a file and still in the design's
@@ -132,19 +132,21 @@ pub(crate) fn attach(cmd: &str, s: &mut Session, file: &str, mut drawing: Drawin
     }
     drawing.validate().map_err(|e| bad(cmd, format!("{file}: {e}")))?;
     let id = drawing.id;
+    let repaired = drawing.load_warnings.clone();
     // Not a change to the design: what it would ask to save is only what it asked before.
     s.join_saved_drawing(Arc::new(drawing));
     s.drawing_files.insert(id, whole_file.clone());
     s.open_drawing = Some(id);
-    Ok(opened(&whole_file, id, s, &design))
+    Ok(opened(&whole_file, id, s, &design, repaired))
 }
 
-fn opened(file: &str, id: u64, s: &Session, design: &str) -> OpenFileResult {
+fn opened(file: &str, id: u64, s: &Session, design: &str, warnings: Vec<String>) -> OpenFileResult {
     OpenFileResult {
         path: file.to_string(),
         drawing: ids::encode(id),
         name: s.doc.drawing(id).map(|d| d.name.clone()).unwrap_or_default(),
         design: design.to_string(),
+        warnings,
         param_warnings: Vec::new(),
     }
 }

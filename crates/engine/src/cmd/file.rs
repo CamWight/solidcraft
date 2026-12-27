@@ -3073,6 +3073,12 @@ fn open_drawing_file(s: &mut Session, p: &Value, path: &str) -> Result<Value> {
     let mut result = open(s, &again)?;
     let joined = super::drawing_file::attach(cmd, s, path, drawing)?;
     if let Some(reply) = result.as_object_mut() {
+        // One list says what the open found, as it does for a drawing in the design's own file.
+        if !joined.warnings.is_empty()
+            && let Some(said) = reply.entry("warnings").or_insert_with(|| json!([])).as_array_mut()
+        {
+            said.extend(joined.warnings.iter().map(|warning| json!(warning)));
+        }
         reply.insert("drawing_file".into(), serde_json::to_value(joined).map_err(|e| bad(cmd, e.to_string()))?);
     }
     Ok(result)
@@ -3332,6 +3338,8 @@ fn opened_design(
             s.doc
                 .load_warnings
                 .iter()
+                // A container keeps each drawing in a part of its own; a design saved as JSON says its drawings' already.
+                .chain(s.doc.drawings.iter().flat_map(|d| &d.load_warnings).filter(|said| !s.doc.load_warnings.contains(said)))
                 .cloned()
                 .chain(s.doc.plugin_data.warnings())
                 .chain(linked)

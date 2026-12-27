@@ -1324,6 +1324,11 @@ fn reuse_open(app: &mut SolveApp, request: &Request) -> Option<Result<(), String
                         if on_active && let Some(id) = joined["drawing"].as_str().and_then(solidcraft_engine::doc::ids::decode) {
                             crate::drawing_workspace::show_drawing_file(app, id);
                         }
+                        // What reading the drawing repaired, as an open of its design says it.
+                        crate::timeline::keep_warnings(app, &joined);
+                        if let Some(summary) = crate::timeline::import_warning_status(app, &joined) {
+                            app.set_status(summary, false);
+                        }
                         app.home.add_recent(&request.path);
                         Some(joined)
                     }

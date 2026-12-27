@@ -25,6 +25,10 @@ pub struct OpenFileResult {
     pub name: String,
     /// The design file it draws.
     pub design: String,
+    /// What reading the drawing repaired, each prefixed with its sheet. Left out when there was
+    /// nothing, and when this drawing was open here already.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// In the warn parameter-check mode: what the call's parameters got wrong.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,
