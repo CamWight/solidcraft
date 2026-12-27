@@ -468,6 +468,13 @@ impl Harness {
         }
     }
 
+    /// Whether the window has a frame coming with no input: its last frame asked for one within a second, or
+    /// something beside it, such as a worker, has asked since.
+    #[cfg(test)]
+    pub fn frame_is_coming(&self) -> bool {
+        self.repaint_delay <= std::time::Duration::from_secs(1) || self.ctx.has_requested_repaint()
+    }
+
     /// Leaves the window alone for `seconds` after a frame: draws the frames it asks for when they
     /// are due, as the event loop does, each taking `draw` seconds. Returns how many it drew.
     #[cfg(test)]
