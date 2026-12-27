@@ -2045,6 +2045,69 @@ fn every_import_warning_is_kept_in_messages() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A part and its drawing file in `dir`, whose sheet has a sketch with a spline that lost a tangent
+/// line, and what reading that file says.
+fn drawing_file_with_a_lost_tangent_line(dir: &std::path::Path) -> (String, String, String) {
+    use solidcraft_engine::doc::drawing::{Owner, SheetSketch};
+    use solidcraft_engine::sketch::{CurveKind, Sketch};
+    let [part, file] = ["plate.scprt", "plate.scdwg"].map(|name| dir.join(name).to_string_lossy().into_owned());
+    let mut s = solidcraft_engine_app::session();
+    s.execute("solid.box", &json!({"length": 20, "width": 10, "height": 5})).unwrap();
+    s.execute("file.save_as", &json!({"path": part})).unwrap();
+    s.execute("drawing.create", &json!({})).unwrap();
+    s.execute("drawing.save_file", &json!({"path": file})).unwrap();
+    s.execute("file.save", &json!({})).unwrap();
+    let mut sketch = Sketch::new();
+    for (x, y) in [(10.0, 10.0), (30.0, 20.0), (15.0, 15.0), (25.0, 20.0)] {
+        sketch.add_point(cad_values::Vec2::new(x, y), None).unwrap();
+    }
+    let spline = CurveKind::Spline { pts: vec![1, 2], handles: vec![3, 4], degree: 3, control: false, periodic: false, nurbs: None };
+    sketch.add_curve(spline, Some("s1")).unwrap();
+    let line = sketch.add_line_pts(1, 3, Some("h1")).unwrap();
+    sketch.curves[line].construction = true;
+    sketch.curves[line].spline_handle_of = Some("s1".into());
+    let mut drawing = solidcraft_engine::io::read_drawing_file(&file).unwrap();
+    let owner = Owner::Sheet(drawing.sheets[0].id);
+    let said = format!("{} sketch: spline s1 was missing 1 tangent line; it was restored", drawing.sheets[0].name);
+    drawing.sketches.push(std::sync::Arc::new(SheetSketch { id: 0x4242, owner, name: "Notes".into(), sketch, format: false }));
+    std::fs::write(&file, solidcraft_engine::io::write_drawing_container(&drawing).unwrap()).unwrap();
+    (part, file, said)
+}
+
+/// Open `path` as the Open window does, how often Messages holds `said` then, and whether the status
+/// line says it as a notice.
+fn opened_and_told(w: &mut Win, path: &str, said: &str) -> (usize, bool) {
+    w.app.open_path_async(path);
+    frames_until(w, "the open finishes", |app| !app.file_load.busy());
+    for _ in 0..3 {
+        w.frame(vec![]);
+    }
+    let status = w.app.status.as_ref().is_some_and(|(text, _, error)| text.contains(said) && !error);
+    (w.app.messages.iter().filter(|m| m.text == said).count(), status)
+}
+
+/// What reading a drawing file repaired stands in Messages and on the status line when its design
+/// opens with it.
+#[test]
+fn a_drawing_file_opened_with_its_design_says_what_it_had_repaired() {
+    let dir = scratch("drawing-file-repaired");
+    let (_, file, said) = drawing_file_with_a_lost_tangent_line(&dir);
+    assert_eq!(opened_and_told(&mut Win::new(), &file, &said), (1, true));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// It stands there too when the design is open already, in the tab shown.
+#[test]
+fn a_drawing_file_opened_on_its_open_design_says_what_it_had_repaired() {
+    let dir = scratch("drawing-file-repaired-open");
+    let (part, file, said) = drawing_file_with_a_lost_tangent_line(&dir);
+    let mut w = Win::new();
+    assert_eq!(opened_and_told(&mut w, &part, &said), (0, false), "the design itself has nothing to say");
+    assert_eq!(opened_and_told(&mut w, &file, &said), (1, true));
+    assert!(crate::drawing_workspace::active(&w.app) && w.app.docs.count() == 1, "it opened on the tab shown");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Use the engine's original component, including its existing unsupported, invalid-input and
 /// trap cases: the refusal requires no new WIT variant or importer rebuild.
 #[cfg(all(not(target_arch = "wasm32"), any(target_arch = "x86_64", target_arch = "aarch64")))]
