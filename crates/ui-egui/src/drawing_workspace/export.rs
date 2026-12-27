@@ -1074,12 +1074,13 @@ pub(super) mod tests {
         assert!(selected(&h), "the same choice");
 
         let row = format!("dialog:{}", tr!("ui.drawing_export.sheets"));
-        // Tab until the widget drawn at `handle` has the keyboard.
+        // Tab until the widget drawn at `handle` has the keyboard. The sheet under the panel takes the keyboard too and
+        // reaches behind every row, so only a widget of a row's height counts.
         let tab_to = |h: &mut Harness, handle: &str| {
             for _ in 0..200 {
-                let at = crate::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle}"));
-                let focused = h.ctx.memory(|memory| memory.focused()).and_then(|id| h.ctx.read_response(id));
-                if focused.is_some_and(|response| response.rect.contains(at)) {
+                let focused = h.ctx.memory(|memory| memory.focused()).and_then(|id| h.ctx.read_response(id)).map(|response| response.rect);
+                let at = crate::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle} isn't shown; the keyboard is at {focused:?}"));
+                if focused.is_some_and(|rect| rect.contains(at) && rect.height() < 2.0 * Tokens::get().control_height) {
                     return;
                 }
                 h.step(&json!({"key": "Tab"})).unwrap();
