@@ -13464,6 +13464,61 @@ fn a_mark_hidden_at_a_point_or_by_its_rim_is_saved_and_brought_back_the_same_way
     assert_eq!(crosses(&mut opened), 2, "back with all of them");
 }
 
+/// A pin in a hole of its own size (#32487): each has a rim on the same circle of the front view. The
+/// view draws that circle once, as one body's line, so whose line is drawn doesn't tell which of the
+/// two features it shows. Both get a mark there today, one on the other, so hiding one leaves the
+/// other in its place. Ø10 at 1:2: the circle is 2.5 mm round on paper and each arm runs 2 mm past it.
+#[test]
+fn a_pin_in_a_hole_of_its_own_size_shares_the_one_circle_the_view_draws() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 20, "height": 100, "body_name": "Plate"}));
+    let hole = json!({"radius": 5, "height": 22, "base": [50, -1, 50], "axis": "Y", "operation": "cut", "targets": ["Plate"]});
+    run(&mut s, "solid.cylinder", hole);
+    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 20, "base": [50, 0, 50], "axis": "Y", "body_name": "Pin", "operation": "new"}));
+    let (mut s, sheet, [front, _]) = front_and_top_of(s);
+    let view = ids::encode(front);
+    run(&mut s, "drawing.view.edit", json!({"view": view, "set": {"visual_style": "visible"}}));
+    run(&mut s, "drawing.auto_center_mark.set", json!({"view": view, "enabled": true}));
+    let scene = settled(&mut s, sheet).scene;
+
+    let (marks, _) = automatic_mark_candidates(&s, front).unwrap();
+    let marked: BTreeSet<String> = marks.iter().flat_map(|mark| &mark.sources).map(|rim| rim.body.clone()).collect();
+    assert_eq!(marked, BTreeSet::from(["Pin".to_string(), "Plate".to_string()]), "each has a mark of its own");
+    let centre = paper_of(&s, sheet, front, Vec3::new(50.0, 0.0, 50.0));
+    let on_circle = centre + Vec2::new(1.5, 2.0);
+    let lines = lines_at(&mut s, sheet, on_circle, 0.05, true).unwrap();
+    let drawn: BTreeSet<String> = lines.into_iter().map(|line| line.body.body).collect();
+    assert_eq!(drawn.len(), 1, "one body's circle is drawn for both: {drawn:?}");
+
+    let crosses = |scene: &Scene| crosses_and_circles(scene, front).0;
+    let both = crosses(&scene);
+    assert!(both.len() == 2 && both.iter().all(|at| at.dist(centre) < 1e-6), "{both:?}");
+    run(&mut s, "drawing.auto_center_mark.hide", json!({"view": view, "at": [centre.x + 3.5, centre.y]}));
+    assert_eq!(crosses(&settled(&mut s, sheet).scene).len(), 1, "the other one is still there");
+}
+
+/// What the automatic marks' commands need of a view that nothing has drawn yet (#32487): its marks
+/// are listed, and one is excluded by its rim, from the model alone. Hiding one at a point is refused
+/// until the sheet has drawn the view. None of them draws it.
+#[test]
+fn automatic_marks_are_listed_and_excluded_before_their_view_is_drawn_but_not_hidden_at_a_point() {
+    let (mut s, sheet, front) = bolted(&[[50.0, 50.0]]);
+    let view = ids::encode(front);
+    let drawn = |s: &Session| s.drawing_scenes.views.get(&front).is_some_and(|entry| entry.drawn.group.is_some());
+    // The hole at the view's middle is 1.5 mm round on paper; its arm runs 2 mm past that.
+    let at_its_arm = json!({"view": view, "at": [152.5, 150.0]});
+    assert!(!drawn(&s));
+    assert_eq!(automatic_mark_candidates(&s, front).unwrap().0.len(), 1, "listed");
+    assert!(s.execute("drawing.auto_center_mark.hide", &at_its_arm).is_err(), "nothing is drawn there yet");
+    run(&mut s, "drawing.auto_center_mark.exclude", json!({"view": view, "edge": [53.0, 0.0, 50.0]}));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(!drawn(&s), "none of them draws the view");
+    settled(&mut s, sheet);
+    assert!(drawn(&s));
+    run(&mut s, "drawing.auto_center_mark.hide", at_its_arm);
+    assert!(crosses_and_circles(&settled(&mut s, sheet).scene, front).0.is_empty(), "hidden once it is drawn");
+}
+
 /// A hole edited past the view's largest radius loses its mark, and one edited back gets it again
 /// (#32487): the limit is read from the model each time the sheet is drawn.
 #[test]
