@@ -6242,7 +6242,9 @@ fn finish_left_alone(h: &mut Harness) {
 fn every_kind_of_waiting_work_finishes_with_the_window_left_alone() {
     let (mut h, front) = plate_sheet();
     let d = h.app.session.drawing("drawing.inspect").unwrap();
-    let (sheet, side) = (solidcraft_engine::doc::ids::encode(d.sheets[0].id), solidcraft_engine::doc::ids::encode(d.views[1].id));
+    // The side view by what it is: a drawing lists its views by id, and an id is random.
+    let side = d.views.iter().find(|v| v.kind.parent().is_some()).unwrap().id;
+    let (sheet, side) = (solidcraft_engine::doc::ids::encode(d.sheets[0].id), solidcraft_engine::doc::ids::encode(side));
     h.app.run("drawing.dimension.add", json!({"view": side, "kind": {"length": {"edge": [100, 40, 20]}}})).unwrap();
     settle(&mut h);
 
