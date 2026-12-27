@@ -1021,7 +1021,7 @@
     "ui.drawing_export.saved_outside_one": "Sparade {path}. 1 objekt ligger utanför bladet.",
     "ui.drawing_export.saved_outside_other": "Sparade {path}. {count} objekt ligger utanför bladet.",
     "ui.drawing_export.selected_note": "Varje valt blad skrivs som en separat fil i målmappen.",
-    "ui.drawing_export.selected_sheets": "Valda blad",
+    "ui.drawing_export.selected_sheets": "Valda",
     "ui.drawing_export.sheets": "Blad",
     "ui.drawing_export.stamp": "Versionsstämpel",
     "ui.drawing_export.stamp_note": "Skriver en liten rad på bladet som säger vilken version av konstruktionen det kommer från.",

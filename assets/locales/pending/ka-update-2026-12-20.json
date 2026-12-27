@@ -1277,7 +1277,7 @@
     "ui.drawing_export.lines_black": "შავი",
     "ui.drawing_export.lines_kinds": "ფერადი",
     "ui.drawing_export.selected_note": "თითოეული არჩეული ფურცელი დანიშნულების საქაღალდეში ცალკე ფაილად ჩაიწერება.",
-    "ui.drawing_export.selected_sheets": "არჩეული ფურცლები",
+    "ui.drawing_export.selected_sheets": "არჩეული",
     "ui.drawing_export.stamp": "ვერსიის შტამპი",
     "ui.drawing_export.stamp_note": "ფურცელზე ბეჭდავს მცირე სტრიქონს, რომელიც ამბობს, პროექტის რომელი ვერსიიდან არის იგი.",
     "ui.drawing_export.stamp_off": "გამორთული",

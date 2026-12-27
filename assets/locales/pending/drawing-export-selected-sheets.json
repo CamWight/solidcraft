@@ -9,7 +9,7 @@
     "drawing_export.batch_progress": "جارٍ تصدير الورقة {sheet} من أصل {total}",
     "drawing_export.batch_requires_folder": "يتطلّب تصدير الأوراق المحدّدة اختيار مجلد وجهة.",
     "ui.drawing_export.selected_note": "تُحفظ كل ورقة محدّدة في ملف مستقل في مجلد الوجهة.",
-    "ui.drawing_export.selected_sheets": "الأوراق المحدّدة"
+    "ui.drawing_export.selected_sheets": "المحدّدة"
   },
   "de": {
     "drawing_export.batch_cancelled": "Export abgebrochen. {done} von {total} Dateien wurden geschrieben.",
@@ -21,7 +21,7 @@
     "drawing_export.batch_progress": "Blatt {sheet} von {total} wird exportiert",
     "drawing_export.batch_requires_folder": "Für den Export ausgewählter Blätter ist ein Zielordner erforderlich.",
     "ui.drawing_export.selected_note": "Für jedes ausgewählte Blatt wird eine Datei im Zielordner gespeichert.",
-    "ui.drawing_export.selected_sheets": "Ausgewählte Blätter"
+    "ui.drawing_export.selected_sheets": "Ausgewählte"
   },
   "en": {
     "drawing_export.batch_cancelled": "Export canceled. {done} of {total} files were written.",
@@ -33,7 +33,7 @@
     "drawing_export.batch_progress": "Exporting sheet {sheet} of {total}",
     "drawing_export.batch_requires_folder": "Exporting selected sheets requires a destination folder.",
     "ui.drawing_export.selected_note": "Each selected sheet is written as a separate file in the destination folder.",
-    "ui.drawing_export.selected_sheets": "Selected sheets"
+    "ui.drawing_export.selected_sheets": "Selected"
   },
   "en-GB": {
     "drawing_export.batch_cancelled": "Export cancelled. {done} of {total} files were written."
@@ -48,7 +48,7 @@
     "drawing_export.batch_progress": "מייצא גיליון {sheet} מתוך {total}",
     "drawing_export.batch_requires_folder": "לייצוא הגיליונות שנבחרו יש לבחור תיקיית יעד.",
     "ui.drawing_export.selected_note": "כל גיליון שנבחר נשמר כקובץ נפרד בתיקיית היעד.",
-    "ui.drawing_export.selected_sheets": "הגיליונות שנבחרו"
+    "ui.drawing_export.selected_sheets": "הנבחרים"
   },
   "ja": {
     "drawing_export.batch_cancelled": "エクスポートをキャンセルしました。{total} 個のファイルのうち {done} 個を書き込みました。",
@@ -60,7 +60,7 @@
     "drawing_export.batch_progress": "シートをエクスポート中 ({sheet}/{total})",
     "drawing_export.batch_requires_folder": "選択したシートをエクスポートするには、出力先フォルダーが必要です。",
     "ui.drawing_export.selected_note": "選択した各シートを、出力先フォルダーに個別のファイルとして保存します。",
-    "ui.drawing_export.selected_sheets": "選択したシート"
+    "ui.drawing_export.selected_sheets": "選択シート"
   },
   "ko": {
     "drawing_export.batch_cancelled": "내보내기가 취소되었습니다. 파일 {total}개 중 {done}개를 저장했습니다.",
@@ -84,7 +84,7 @@
     "drawing_export.batch_progress": "Đang xuất tờ {sheet} trong số {total} tờ",
     "drawing_export.batch_requires_folder": "Cần có thư mục đích để xuất các tờ đã chọn.",
     "ui.drawing_export.selected_note": "Mỗi tờ đã chọn được lưu thành một tệp riêng trong thư mục đích.",
-    "ui.drawing_export.selected_sheets": "Các tờ đã chọn"
+    "ui.drawing_export.selected_sheets": "Đã chọn"
   },
   "zh": {
     "drawing_export.batch_cancelled": "导出已取消。已写入 {done} 个文件，共 {total} 个。",
@@ -108,6 +108,6 @@
     "drawing_export.batch_progress": "Експорт аркуша {sheet} з {total}",
     "drawing_export.batch_requires_folder": "Для експорту вибраних аркушів потрібна папка призначення.",
     "ui.drawing_export.selected_note": "Кожен вибраний аркуш записується як окремий файл у папку призначення.",
-    "ui.drawing_export.selected_sheets": "Вибрані аркуші"
+    "ui.drawing_export.selected_sheets": "Вибрані"
   }
 }

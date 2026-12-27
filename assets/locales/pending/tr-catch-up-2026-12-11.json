@@ -62,7 +62,7 @@
     "ui.drawing_export.lines_black": "Siyah",
     "ui.drawing_export.lines_kinds": "Renkli",
     "ui.drawing_export.selected_note": "Seçili her pafta hedef klasörde ayrı dosya olarak yazılır.",
-    "ui.drawing_export.selected_sheets": "Seçili paftalar",
+    "ui.drawing_export.selected_sheets": "Seçili",
     "ui.drawing_panel.angle_invalid": "Derece cinsinden açı girin.",
     "ui.drawing_panel.custom_orientation": "Özel yön — değiştirmek için yukarıdan birini seçin.",
     "ui.drawing_panel.iso_back_left": "İzo arka-sol",

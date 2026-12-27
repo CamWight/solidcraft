@@ -2482,7 +2482,7 @@
     "ui.drawing_export.saved_outside_one": "Tallennettu {path}. 1 objekti on arkin ulkopuolella.",
     "ui.drawing_export.saved_outside_other": "Tallennettu {path}. {count} objektia on arkin ulkopuolella.",
     "ui.drawing_export.selected_note": "Kukin valittu arkki kirjoitetaan erillisenä tiedostona kohdekansioon.",
-    "ui.drawing_export.selected_sheets": "Valitut arkit",
+    "ui.drawing_export.selected_sheets": "Valitut",
     "ui.drawing_export.stamp": "Versioleima",
     "ui.drawing_export.stamp_note": "Tulostaa arkille pienen rivin, joka kertoo, mistä mallin versiosta se on tehty.",
     "ui.drawing_export.stamp_off": "Pois",

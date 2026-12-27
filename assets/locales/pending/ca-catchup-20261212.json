@@ -271,7 +271,7 @@
     "ui.drawing_export.lines_black": "Negre",
     "ui.drawing_export.lines_kinds": "En color",
     "ui.drawing_export.selected_note": "Cada full seleccionat s'escriu com un fitxer a part a la carpeta de destinació.",
-    "ui.drawing_export.selected_sheets": "Fulls seleccionats",
+    "ui.drawing_export.selected_sheets": "Seleccionats",
     "ui.drawing_export.stamp": "Segell de versió",
     "ui.drawing_export.stamp_note": "Imprimeix una línia petita al full que diu de quina versió del disseny prové.",
     "ui.drawing_export.stamp_off": "Desactivat",

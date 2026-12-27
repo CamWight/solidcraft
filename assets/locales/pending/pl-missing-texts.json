@@ -860,7 +860,7 @@
     "ui.drawing_export.lines_black": "Czarne",
     "ui.drawing_export.lines_kinds": "Kolorowe",
     "ui.drawing_export.selected_note": "Każdy wybrany arkusz jest zapisywany jako osobny plik w folderze docelowym.",
-    "ui.drawing_export.selected_sheets": "Wybrane arkusze",
+    "ui.drawing_export.selected_sheets": "Wybrane",
     "ui.drawing_export.stamp": "Pieczęć wersji",
     "ui.drawing_export.stamp_note": "Drukuje na arkuszu mały wiersz z informacją, z której wersji projektu pochodzi.",
     "ui.drawing_export.stamp_off": "Wył.",

@@ -886,7 +886,7 @@ pub(super) mod tests {
 
         h.step(&json!({"click": {"handle": "button:drawing.export"}})).unwrap();
         h.frames(4);
-        choose_half(&mut h, "Sheets", "Selected sheets");
+        choose_half(&mut h, "Sheets", "Selected");
         choose(&mut h, "paper", "Blueprint");
         assert!(!shown("colour") && !shown("lines"), "blue paper is in full color, with one ink");
         h.step(&json!({"click": {"handle": "drawing:export:go"}})).unwrap();
@@ -934,7 +934,7 @@ pub(super) mod tests {
         h.step(&json!({"click": {"handle": "drawing:export:format"}})).unwrap();
         h.step(&json!({"widget": "SVG (vector)"})).unwrap();
         h.frames(4);
-        choose_half(h, "Sheets", "Selected sheets");
+        choose_half(h, "Sheets", "Selected");
     }
 
     /// The parameters of each `drawing.print` run from here on, and the PDFs handed to the viewer.
@@ -1063,9 +1063,12 @@ pub(super) mod tests {
         let mut h = Harness::new();
         synthetic_drawing(&mut h, 2);
         open_selected_svg(&mut h);
-        crate::test_support::drawing_panel_width(&mut h, 560.0);
+        crate::test_support::drawing_panel_width(&mut h, 320.0);
         let selected = |h: &Harness| h.app.drawing_workspace.export.as_ref().unwrap().selected.is_some();
-        assert!(selected(&h) && crate::scenario::handle_at("drawing:export:sheets:selected").is_some(), "side by side in a wide panel");
+        assert!(
+            selected(&h) && crate::scenario::handle_at("drawing:export:sheets:selected").is_some(),
+            "side by side at the usual width, in English"
+        );
 
         let _language = solidcraft_ui_text::scope("de");
         h.app.preferences.language = "de".into();

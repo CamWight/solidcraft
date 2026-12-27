@@ -15,7 +15,7 @@
     "help.solid.wedge": "Crea una cuña a partir del tamaño de una caja y la extensión en X y Z de su cara a lo largo de Y, desde un punto de esquina. Úsala para rampas, bloques ahusados y prismas triangulares sin dibujar antes un boceto.",
     "thread.series.camera_filter": "Filtro de cámara (ISO 1948)",
     "ui.drawing_export.selected_note": "Cada hoja seleccionada se escribe como un archivo independiente en la carpeta de destino.",
-    "ui.drawing_export.selected_sheets": "Hojas seleccionadas",
+    "ui.drawing_export.selected_sheets": "Seleccionadas",
     "ui.wedge_title": "CUÑA",
     "ui.wedge_top_face": "Cara superior",
     "ui.wedge_top_x_max": "X máx. superior",
