@@ -12,11 +12,12 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use solidcraft_doc::MAX_PLACEMENT_DEPTH;
-use solidcraft_doc::drawing::dimension::{CornerPick, EdgePick, Extreme, LinePick, MAX_CHAIN_POINTS, MAX_SET_TARGETS, TextPlace};
+use solidcraft_doc::drawing::dimension::{CornerPick, EdgePick, Extreme, LinePick, MAX_CHAIN_POINTS, MAX_SET_TARGETS, TextDirection, TextPlace};
 use solidcraft_doc::drawing::measure::{LinearDirection, Reading, SilhouetteSide};
 use solidcraft_geom::paper::annotate::EndStyle;
 
 use super::Point2;
+use super::drawing::SecondUnitChoice;
 use super::drawing_view::{EndStyleParam, ViewIdParam};
 use super::sketch_dimension::RoleParam;
 use crate::drawing_dimension_paper::LineEnd;
@@ -583,6 +584,11 @@ pub enum KindParam {
         #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
         #[schemars(with = "bool")]
         diameter: Option<bool>,
+        /// A diameter shown as a linear dimension running this way (`horizontal`, `vertical` or
+        /// `{"along": [x, y]}`), its extension lines from the circle's two sides. Left out: a leader.
+        #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Value")]
+        linear: Option<LinearDirection>,
     },
     /// A pitch circle's diameter (a PCD), by the circle's id: a centre circle on the same view. It
     /// follows the holes the circle goes through, and is lost while the circle is deleted. Its text
@@ -844,6 +850,9 @@ pub struct AddParams {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u8")]
     pub fraction_denominator: Option<u8>,
+    /// Its second unit (#22084): `drawing` (the default), `none`, or `{unit, decimals, place}`.
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    pub alternate_unit: Option<SecondUnitChoice>,
     /// Shown instead of the number, which is still worked out.
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
@@ -979,6 +988,11 @@ pub struct DimensionSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "f64")]
     pub text_height: Option<Option<f64>>,
+    /// How its text sits: `aligned` with and above its line, or `unidirectional` (horizontal), or
+    /// `null` to sit as the drawing's standard sets it again.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub text_direction: Option<Option<TextDirection>>,
     /// How it writes its length, `decimal` or `fractional_inch`, or `null` to write it as the
     /// drawing does again.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
@@ -988,6 +1002,10 @@ pub struct DimensionSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u8")]
     pub fraction_denominator: Option<u8>,
+    /// Its second unit (#22084): `drawing` to show the drawing's again, `none`, or
+    /// `{unit, decimals, place}`.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    pub alternate_unit: Option<SecondUnitChoice>,
     /// Tolerance or ISO 286 fit code (`{plus, minus}`, `{upper, lower}`, or `{fit: "H7"}`), or
     /// `null` to remove it.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
@@ -1019,6 +1037,11 @@ pub struct DimensionSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub diameter: Option<bool>,
+    /// A diameter's: shown as a linear dimension running this way (`horizontal`, `vertical` or
+    /// `{"along": [x, y]}`), or `null` for a leader again.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Value")]
+    pub linear: Option<Option<LinearDirection>>,
     /// A drag: where the text's centre goes, in paper mm from the sheet's lower-left corner. It sets
     /// `offset_mm` and `text`. For `cylinder`, `faces` and `silhouettes` dimensions, a drag can
     /// refuse a line between the measured ends.

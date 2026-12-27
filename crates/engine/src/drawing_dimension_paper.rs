@@ -26,7 +26,6 @@ use solidcraft_doc::drawing::line_maths::{LineCoords, covers, side_of, spread_al
 use solidcraft_doc::drawing::measure::LinearDirection;
 use solidcraft_geom::drawing_break::BreakMap;
 use solidcraft_geom::drawing_view::ViewFrame;
-use solidcraft_geom::gdt::Standard;
 use solidcraft_geom::paper::annotate::{ArrowShape, DOT_PER_LINE_WIDTH, EndStyle, Terminator};
 use solidcraft_geom::paper::line::{LineGroup, LineKind};
 use solidcraft_geom::paper::text::{Font, TextRun};
@@ -42,30 +41,13 @@ const PART_OFFSET_MM: f64 = 10.0;
 /// A dimension's sizes on paper, defaulting to text above an unbroken line (ISO 129-1).
 const SIZES: DimSizes = DimSizes { arrow: 3.0, gap: 1.0, overshoot: 2.0, offset: PART_OFFSET_MM, above: true };
 
-/// How a linear dimension's text sits on paper: aligned with and above an unbroken dimension line
-/// (ISO 129-1), or horizontal inside a broken dimension line (unidirectional, ASME Y14.5-2018 §1.7.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextDirection {
-    /// Aligned with, and above, an unbroken dimension line (ISO 129-1).
-    Aligned,
-    /// Horizontal, reading from the bottom of the sheet, inside a broken dimension line
-    /// (ASME Y14.5-2018 §1.7.1).
-    Unidirectional,
-}
+/// How a dimension's text sits on paper, its own or the drawing's (`Dimension::text_direction`).
+pub use solidcraft_doc::drawing::dimension::TextDirection;
 
-impl TextDirection {
-    /// The dimension text direction for `drawing`: unidirectional under ASME Y14.5-2018 §1.7.1,
-    /// aligned above an unbroken line under ISO 129-1.
-    pub fn of(drawing: &Drawing) -> TextDirection {
-        match drawing.gdt_standard_in_use() {
-            Standard::AsmeY14_5_2018 => TextDirection::Unidirectional,
-            Standard::Iso1101_2017Iso5459_2024 => TextDirection::Aligned,
-        }
-    }
-
-    fn sizes(self) -> DimSizes {
-        DimSizes { above: matches!(self, TextDirection::Aligned), ..SIZES }
-    }
+/// A dimension's sizes for `direction`: text above its line when aligned, inside a broken line
+/// when unidirectional.
+fn sizes(direction: TextDirection) -> DimSizes {
+    DimSizes { above: matches!(direction, TextDirection::Aligned), ..SIZES }
 }
 /// The text height `dimension`'s text is set at on paper: its own override when it sets one, else
 /// the drawing's ([`solidcraft_doc::drawing::Dimension::text_height`]).
@@ -460,7 +442,8 @@ pub(crate) fn laid_out(
         DimensionKind::FlatDistance { a, b, direction, .. } => flat_reach(&on, [a, b], *direction, shape, turn),
         _ => reach_segments(resolved, frame, turn, breaks),
     };
-    let sizes = text_direction.sizes();
+    // Its own direction, where it sets one, else the drawing's.
+    let sizes = sizes(dimension.text_direction.unwrap_or(text_direction));
     // Unidirectional text stays horizontal on the sheet even on a rotated view, so non-ordinate
     // pieces are rotated onto paper axes before laying out the line break around the horizontal box.
     let in_paper = !sizes.above && !matches!(dimension.kind, DimensionKind::Ordinate { .. });
@@ -636,11 +619,48 @@ fn set_toleranced_text(resolved: &Resolved, lettering: &PaperFonts, cap_mm: f64)
     if resolved.text.is_none() {
         return Text::set(None, cap_mm, lettering, &TextStyle::default());
     }
+    let second_line = resolved.second_line.as_deref();
     match &resolved.tolerance {
         None | Some(ResolvedTolerance::Inline(_)) => Text::set(resolved.text.as_deref(), cap_mm, lettering, &TextStyle::default()),
-        Some(ResolvedTolerance::Stacked { before, upper, lower, after }) => set_stacked(before, upper, lower, after, false, lettering, cap_mm),
-        Some(ResolvedTolerance::Limits { before, upper, lower, after }) => set_stacked(before, upper, lower, after, true, lettering, cap_mm),
+        Some(ResolvedTolerance::Stacked { before, upper, lower, after }) => {
+            under(set_stacked(before, upper, lower, after, false, lettering, cap_mm), second_line, lettering, cap_mm)
+        }
+        Some(ResolvedTolerance::Limits { before, upper, lower, after }) => {
+            under(set_stacked(before, upper, lower, after, true, lettering, cap_mm), second_line, lettering, cap_mm)
+        }
     }
+}
+
+/// The gap from a line's baseline to the capitals of a line under it, over the capital height:
+/// ISO 3098-0 sets baselines 10/7 of the capital height apart.
+const LINE_GAP: f64 = 3.0 / 7.0;
+
+/// `top` with `line` (a dimension's second unit under a stacked tolerance, #22084) set under it, at
+/// `cap_mm`, both centred on the wider.
+fn under(top: Text, line: Option<&str>, lettering: &PaperFonts, cap_mm: f64) -> Text {
+    let Some(line) = line else { return top };
+    if top.pending || top.why.is_some() {
+        return top;
+    }
+    let bottom = Text::set(Some(line), cap_mm, lettering, &TextStyle::default());
+    if bottom.pending || bottom.why.is_some() {
+        return Text { runs: Vec::new(), fonts: Vec::new(), half: top.half, why: bottom.why, pending: bottom.pending };
+    }
+    let (top_h, bottom_h, gap) = (top.half.y * 2.0, bottom.half.y * 2.0, LINE_GAP * cap_mm);
+    let width = top.half.x.max(bottom.half.x) * 2.0;
+    let (top_x, bottom_x) = ((width - top.half.x * 2.0) * 0.5, (width - bottom.half.x * 2.0) * 0.5);
+    let mut runs = Vec::with_capacity(top.runs.len() + bottom.runs.len());
+    for mut run in top.runs {
+        run.origin.x += top_x;
+        runs.push(run);
+    }
+    for mut run in bottom.runs {
+        run.origin.x += bottom_x;
+        run.origin.y -= top_h + gap;
+        runs.push(run);
+    }
+    let fonts = merge_fonts([top.fonts, bottom.fonts]);
+    Text { runs, fonts, half: Vec2::new(width * 0.5, (top_h + gap + bottom_h) * 0.5), why: None, pending: false }
 }
 
 fn set_stacked(before: &str, upper: &str, lower: &str, after: &str, right_align_stack: bool, lettering: &PaperFonts, cap_mm: f64) -> Text {
@@ -840,6 +860,11 @@ fn pieces(
         (DimensionKind::Cone { .. }, &[a0, a1, b0, b1]) => {
             Some(vec![angular([a0, a1], [b0, b1], (a1 - a0).dot(b1 - b0) < 0.0, offset, place, text())?])
         }
+        // A diameter shown as a linear dimension: between its circle's two sides along its way.
+        (DimensionKind::Radial { linear: Some(way), .. }, &[centre, start, _, _]) => {
+            let ([a, b], coords) = linear_diameter(centre, start, *way)?;
+            Some(vec![linear(a, b, coords, offset, place, text())])
+        }
         (
             DimensionKind::Radial { diameter, .. } | DimensionKind::Pitch { diameter, .. } | DimensionKind::FlatRadial { diameter, .. },
             &[centre, start, mid, end],
@@ -859,6 +884,15 @@ fn pieces(
         }
         _ => None,
     }
+}
+
+/// A diameter shown as a linear dimension running `way`: the two sides along it of the circle round
+/// `centre` through `start` (as its radial form reads it), and the line it runs on. None for a way
+/// with no direction or a circle of no size.
+fn linear_diameter(centre: Vec2, start: Vec2, way: LinearDirection) -> Option<([Vec2; 2], LineCoords)> {
+    // A horizontal, vertical or along way runs as it says, whatever the points it is given.
+    let coords = LineCoords::forward(way, Vec2::new(1.0, 0.0))?;
+    Some((cad_geom::circle_points::sides_along(centre, start, coords.unit)?, coords))
 }
 
 /// A point a dimension is dragged to on paper, from its view's centre as its group is laid out.
@@ -952,7 +986,8 @@ pub(crate) fn dragged_with(
     drag: Drag,
     half: &dyn Fn() -> Result<Vec2, NotDragged>,
 ) -> Result<(f64, TextPlace), NotDragged> {
-    let sizes = text_direction.sizes();
+    // Its own direction, where it sets one, else the drawing's.
+    let sizes = sizes(dimension.text_direction.unwrap_or(text_direction));
     let turn = Turn::of(rotation);
     let on = anchor_points(resolved, frame, turn, breaks).ok_or(NotDragged::NoPlace)?;
     let drag = match drag {
@@ -995,6 +1030,10 @@ pub(crate) fn dragged_with(
                 Drag::Text(p) => (p.dist(vertex).copysign(offset), TextPlace::At([p.x, p.y])),
                 Drag::Line(p) => (p.dist(vertex).copysign(offset), place),
             })
+        }
+        (DimensionKind::Radial { linear: Some(way), .. }, &[centre, start, _, _], _) => {
+            let ([a, b], coords) = linear_diameter(centre, start, *way).ok_or(NotDragged::NoPlace)?;
+            linear_dragged(a, b, coords, place, &sizes, drag, half)
         }
         // Its text is the offset past the rim, towards its place.
         (

@@ -304,22 +304,17 @@ fn show_objects(app: &mut SolveApp, rows: &mut Rows<'_>, drawing: &Drawing, shee
 
     show_views(app, rows, drawing, sheet.id, key, eyes);
     let objects = drawing.on_sheet(sheet.id);
-    for (kind, icon, ids) in [
-        ("table", "drawing_edit_table", objects.tables),
-        ("dimension", "dimension", objects.dimensions),
-        ("balloon", "", objects.balloons),
-        ("note", "", objects.notes),
-        ("image", "", objects.images),
-        ("revision_tag", "", objects.tags),
-    ] {
-        for (index, object) in ids.into_iter().enumerate() {
-            let table_kind = (kind == "table").then(|| drawing.tables.by_id(object)).flatten().map(|table| &table.kind);
+    let mut listed: Vec<_> = objects.by_kind().into_iter().filter_map(|(kind, ids)| Some((super::kinds::browser_row(kind)?, ids))).collect();
+    listed.sort_by_key(|(browser, _)| browser.order);
+    for (super::kinds::BrowserRow { name: kind, icon, .. }, ids) in listed {
+        for (index, object) in ids.iter().copied().enumerate() {
+            let table_kind = drawing.tables.by_id(object).map(|table| &table.kind);
             let label = match table_kind {
                 Some(table::Kind::PartsList(_)) => tr!(app, "ui.drawing_browser_parts_list").to_string(),
                 Some(table::Kind::Revision) => tr!(app, "ui.drawing_browser_revision_table").to_string(),
                 None => solidcraft_ui_text::format(&format!("ui.drawing_browser_{kind}"), &[("number", &(index + 1).to_string())]),
             };
-            let editor = matches!(kind, "table" | "dimension" | "note" | "balloon" | "revision_tag").then(|| page_for(drawing, object)).flatten();
+            let editor = page_for(drawing, object);
             let hit = row(
                 rows,
                 Node {
@@ -598,12 +593,13 @@ pub(crate) fn view_name(app: &SolveApp, drawing: &Drawing, view: &View, number: 
 /// greyed out.
 pub(crate) fn given_view_name(app: &SolveApp, drawing: &Drawing, view: &View, number: usize) -> String {
     // A view with a label is called what its label says: its name, else what the sheet label
-    // calls it (`DETAIL A`, a section `A-A`), never nothing.
+    // calls it (`DETAIL A`, a section `A-A`) in the drawing's language, never nothing.
     if let Some(label) = &view.label {
         if !label.name.is_empty() {
             return label.name.clone();
         }
-        if let Some(called) = view.called().map(|called| called.trim().to_string()).filter(|called| !called.is_empty() && called != "-") {
+        let called = view.called(&|text| solidcraft_engine::paper_words::resolve(&drawing.language, text));
+        if let Some(called) = called.map(|called| called.trim().to_string()).filter(|called| !called.is_empty() && called != "-") {
             return called;
         }
     }

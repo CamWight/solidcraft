@@ -90,6 +90,7 @@
 use cad_geom::circle_points;
 use cad_geom::det::DetMath;
 use cad_geom::line_pair::{NoFoot, foot, parallel_foot};
+use cad_geom::loop_lines::same_way;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -99,6 +100,7 @@ use super::measure::{self, AngleFrom, Cone, Cylinder, LinearDirection, Measured,
 use cad_values::{Plane, Seg2, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use solidcraft_geom::drawing_view::{Invalid, is_paper_coordinate};
+use solidcraft_geom::gdt::Standard;
 use solidcraft_geom::paper::MAX_SIDE_MM;
 use solidcraft_geom::prelude::*;
 use solidcraft_kernel::api::record::brep::{Curve, Frame};
@@ -111,7 +113,9 @@ use super::view::{MAX_BODY_BYTES, ResolvedView, ViewKind};
 use super::{Drawing, Units, add_by_id, in_id_order, require};
 use crate::config::MAX_REFERENCE_NAME_BYTES;
 use crate::construct::{MAX_VERTEX_EDGES, point_tolerance, shared_ends};
-use crate::display_units::{NumberFormat, decimal_text, format_value, unit_scale};
+use crate::display_units::{
+    AlternateLengthText, AlternatePlacement, AlternateUnit, NumberFormat, Shown, alternate_length, decimal_text, format_value, unit_scale,
+};
 use crate::expr;
 use crate::format::MAX_REAL;
 use crate::tolerance::{
@@ -173,6 +177,50 @@ fn fraction_shown_mm(mm: f64, units: &str, format: LengthFormat) -> Option<f64> 
     let (scale, _) = unit_scale(units);
     let inch = unit_scale("in").0;
     (scale == inch).then(|| rounded_to_fraction(mm * scale, denominator)).flatten().map(|inches| inches / inch)
+}
+
+/// What a length of `mm` reads on paper ([`length_in_format`]), read back in model millimetres: the
+/// fraction or the rounded decimal it is written as; `mm` itself for one no number can show.
+fn length_shown_mm(mm: f64, units: &str, decimals: u8, format: LengthFormat, number: &NumberFormat) -> f64 {
+    fraction_shown_mm(mm, units, format).unwrap_or_else(|| {
+        let (scale, unit) = unit_scale(units);
+        format_value(mm, expr::Kind::Length, unit, decimals, number).map_or(mm, |shown| shown.value / scale)
+    })
+}
+
+/// The lower and the upper limit the text of `d`, measuring `value`, allows as it is printed, in model
+/// millimetres: 25.44 mm printed 25.4 ±0.1 allows 25.3 to 25.5, and each deviation or limit counts as rounded
+/// too. None without a tolerance, or with a fit code, whose limits are ISO 286's.
+fn limits_shown_mm(d: &Dimension, value: f64, units: &str, format: LengthFormat, number: &NumberFormat) -> Option<(f64, f64)> {
+    // The tolerance's own numbers are always decimals, in the default style.
+    let shown = |mm: f64, places: u8| length_shown_mm(mm, units, places, LengthFormat::Decimal, &NumberFormat::default());
+    let scale = unit_scale(units).0;
+    let places = |numbers| tolerance_places(d.decimals, numbers, scale);
+    // Every number shown has few decimals, so a sum of two has too: what the arithmetic adds past them goes,
+    // or a limit near zero would keep the rounding of the larger numbers it is worked out from.
+    let sum = |mm: f64| {
+        const PARTS: f64 = 1e9;
+        (mm * scale * PARTS).round() / PARTS / scale
+    };
+    match d.tolerance.as_ref()? {
+        DimensionTolerance::PlusMinus { plus, minus } => {
+            let (nominal, places) = (length_shown_mm(value, units, d.decimals, format, number), places([*plus, *minus]));
+            // One printed after a ± is the upper one.
+            let minus = if is_symmetric(*plus, *minus) { plus } else { minus };
+            Some((sum(nominal - shown(*minus, places)), sum(nominal + shown(*plus, places))))
+        }
+        DimensionTolerance::Limits { upper, lower } => {
+            let places = places([*upper, *lower]);
+            Some((shown(*lower, places), shown(*upper, places)))
+        }
+        DimensionTolerance::Fit { .. } => None,
+    }
+}
+
+/// How many decimals a tolerance's two `numbers` print with, beside a number with `decimals`: as many as they
+/// need, `scale` turning them into the unit shown.
+fn tolerance_places(decimals: u8, numbers: [f64; 2], scale: f64) -> u8 {
+    numbers.into_iter().fold(decimals, |places, number| places.max(needed_decimals(number * scale))).min(MAX_DECIMALS)
 }
 
 /// Whether showing `shown` for `value` leaves `value` outside the shown nominal's tolerance
@@ -354,11 +402,19 @@ pub struct Dimension {
     /// drawing's height ([`super::Drawing::text_height`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_height: Option<f64>,
+    /// How its text sits, when it sets its own; otherwise as the drawing's standard sets it
+    /// ([`TextDirection::of`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_direction: Option<TextDirection>,
     /// How it writes a length, when it sets its own (#27833): a decimal with its own `decimals`, or
     /// fractional inches; otherwise the drawing's ([`super::Drawing::length_format`]). An angle is
     /// always a decimal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length_format: Option<LengthFormat>,
+    /// Its own second unit (#22084): none, or a unit of its own; otherwise the drawing's
+    /// ([`super::Drawing::alternate_unit`]). An angle never shows one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternate_unit: Option<SecondUnit>,
     /// Tolerance or ISO 286 fit code on this dimension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tolerance: Option<DimensionTolerance>,
@@ -385,6 +441,84 @@ pub struct Dimension {
     /// dimension saved before then, so an older drawing draws as it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extension_from_point: bool,
+}
+
+impl Dimension {
+    /// The second unit its lengths show (#22084): its own choice, else the drawing's.
+    pub fn second_unit<'a>(&'a self, drawing: &'a Drawing) -> Option<&'a AlternateUnit> {
+        match &self.alternate_unit {
+            None => drawing.alternate_unit.as_ref(),
+            Some(SecondUnit::None) => None,
+            Some(SecondUnit::Unit(unit)) => Some(unit),
+        }
+    }
+}
+
+/// A dimension's own choice of second unit, over the drawing's (#22084).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecondUnit {
+    /// No second value, whatever the drawing shows.
+    None,
+    /// This unit, its decimals and its place.
+    Unit(AlternateUnit),
+}
+
+/// A length's second value in `alternate`'s unit (#22084), converted from the unrounded `mm` with
+/// the drawing's number rules: none in the first unit itself, or for a value no unit can write. A
+/// length before its origin that reads as zero is at it, as the first value is.
+fn second_value(mm: f64, units: &str, alternate: &AlternateUnit, number: &NumberFormat) -> Option<AlternateLengthText> {
+    let scale = |unit: &str| expr::unit_info(unit).map(|(_, scale)| scale);
+    if scale(units).is_some_and(|first| Some(first) == scale(&alternate.unit)) {
+        return None;
+    }
+    let at = |mm: f64| alternate_length(mm, units, alternate, number).ok();
+    let shown = at(mm)?;
+    if mm < 0.0 && at(-mm).zip(at(0.0)).is_some_and(|(away, zero)| away.number.text == zero.number.text) {
+        return at(0.0);
+    }
+    Some(shown)
+}
+
+/// The second unit's limits for a tolerance from `lower` to `upper` (model millimetres, #22084),
+/// each rounded inward at its decimals so its range never reaches past the first unit's: the upper
+/// limit down and the lower up. Written `upper/lower`, as limits are, with the unit's mark. None
+/// where [`second_value`] shows none, or when the decimals are too few to show any of the range.
+fn second_limits(lower: f64, upper: f64, units: &str, alternate: &AlternateUnit, number: &NumberFormat) -> Option<AlternateLengthText> {
+    let mark = second_value(upper, units, alternate, number)?.unit;
+    let scale = expr::unit_info(&alternate.unit).map(|(_, scale)| scale)?;
+    let step = 10_f64.det_powi(i32::from(alternate.decimals));
+    // A limit already on a step stays there, however its millimetres round: only by what the arithmetic
+    // can lose, a thousandth of a step at most, never by a share of a long length.
+    let inward = |mm: f64, up: bool| {
+        let steps = mm / scale * step;
+        let slack = (8.0 * f64::EPSILON * steps.abs()).clamp(1e-9, 1e-3);
+        (if up { (steps - slack).ceil() } else { (steps + slack).floor() }) / step * scale
+    };
+    let (high, low) = (inward(upper, false), inward(lower, true));
+    if high < low {
+        return None;
+    }
+    let (high, low) = (second_value(high, units, alternate, number)?, second_value(low, units, alternate, number)?);
+    let number = Shown { text: format!("{}/{}", high.number.text, low.number.text), value: high.number.value };
+    Some(AlternateLengthText { number, unit: mark, place: alternate.place })
+}
+
+/// `text`, a dimension's text showing `number`, with that number's `second` value: in brackets
+/// after the number (a `{value}` in the dimension's own `template` carries both), or on a line
+/// under the whole text.
+fn with_second_value(text: Option<String>, number: &str, template: Option<&str>, second: &AlternateLengthText) -> Option<String> {
+    match second.place {
+        AlternatePlacement::Brackets => {
+            let mut both = number.to_owned();
+            second.push_to(&mut both);
+            Some(template.map_or_else(|| both.clone(), |template| text_shown(template, Some(&both))))
+        }
+        AlternatePlacement::Below => text.map(|mut text| {
+            second.push_to(&mut text);
+            text
+        }),
+    }
 }
 
 /// One of the model's own dimensions, by what defines it: ids, so it is still the same one after
@@ -431,6 +565,11 @@ pub enum DimensionKind {
         edge: ModelEdge,
         #[serde(default, skip_serializing_if = "is_false")]
         diameter: bool,
+        /// A diameter shown as a linear dimension along this way: its extension lines from the
+        /// circle's two sides, its line between them. `None`: a leader from the rim, as a radius is.
+        /// Never `Aligned`, as a circle has no segment to align with.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        linear: Option<LinearDirection>,
     },
     /// A pitch circle's radius, or with `diameter` its diameter: the drawing's centre circle
     /// `circle` on the same view, by its id, so it follows the holes the circle goes through. Lost
@@ -630,7 +769,73 @@ pub fn check_centre_angle(a: &AngleLine, b: &AngleLine) -> Result<()> {
     Ok(())
 }
 
+impl LinearDirection {
+    /// The way that measures the same way across the model, once the view it is on is seen as `to` takes
+    /// its directions: a level or upright one stays one where the view's axes only swap or turn round, and
+    /// is along a direction of its own on a section whose cutting line is slanted.
+    fn carried(self, to: impl Fn(Vec2) -> Vec2) -> LinearDirection {
+        let way = match self {
+            LinearDirection::Aligned => return self,
+            LinearDirection::Horizontal => Vec2::X,
+            LinearDirection::Vertical => Vec2::Y,
+            LinearDirection::Along(along) => return LinearDirection::Along(to(along)),
+        };
+        let way = to(way);
+        let level = |c: f64| c.abs() <= solidcraft_geom::EPS;
+        match (level(way.x), level(way.y)) {
+            (_, true) => LinearDirection::Horizontal,
+            (true, _) => LinearDirection::Vertical,
+            _ => LinearDirection::Along(way),
+        }
+    }
+}
+
+impl Dimension {
+    /// Keeps it on the same part of its view's picture, once the view is seen as `to` takes its
+    /// directions: the way it measures, so its number stays, the side its line is on and its text's place.
+    /// An `aligned` line runs as its points do, which the drawing alone doesn't know: its side is a level
+    /// line's.
+    pub(super) fn carry(&mut self, to: impl Fn(Vec2) -> Vec2) {
+        if let TextPlace::At(at) = &mut self.text {
+            *at = to((*at).into()).into();
+        }
+        let Some(direction) = self.kind.direction_mut() else { return };
+        let was = *direction;
+        *direction = was.carried(&to);
+        let line = |way: LinearDirection, seen: Vec2| LineCoords::forward(way, seen).map(|line| line.normal);
+        let sides = line(was, Vec2::X).zip(line(*direction, to(Vec2::X)));
+        if self.offset_mm != 0.0 && sides.is_some_and(|(was, now)| !same_way(to(was), now)) {
+            self.offset_mm = -self.offset_mm;
+        }
+    }
+}
+
 impl DimensionKind {
+    /// The way its line runs, wherever a kind saves one.
+    fn direction_mut(&mut self) -> Option<&mut LinearDirection> {
+        match self {
+            DimensionKind::Linear { direction, .. }
+            | DimensionKind::Length { direction, .. }
+            | DimensionKind::Chain { direction, .. }
+            | DimensionKind::Baseline { direction, .. }
+            | DimensionKind::Ordinate { direction, .. }
+            | DimensionKind::Silhouettes { direction, .. }
+            | DimensionKind::Faces { direction, .. }
+            | DimensionKind::Centres { direction, .. }
+            | DimensionKind::FlatDistance { direction, .. }
+            | DimensionKind::FlatLength { direction, .. } => Some(direction),
+            DimensionKind::Radial { linear, .. } => linear.as_mut(),
+            DimensionKind::Angle { .. }
+            | DimensionKind::CentreAngle { .. }
+            | DimensionKind::Pitch { .. }
+            | DimensionKind::Cylinder { .. }
+            | DimensionKind::Sphere { .. }
+            | DimensionKind::Cone { .. }
+            | DimensionKind::Torus { .. }
+            | DimensionKind::FlatRadial { .. } => None,
+        }
+    }
+
     /// The direction it measures along, for a kind that has one.
     #[must_use]
     pub fn direction(&self) -> Option<LinearDirection> {
@@ -742,6 +947,29 @@ pub enum TextPlace {
     Centred,
 }
 
+/// How a dimension's text sits on paper: aligned with and above an unbroken dimension line
+/// (ISO 129-1), or horizontal inside a broken dimension line (unidirectional, ASME Y14.5-2018 §1.7.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextDirection {
+    /// Aligned with, and above, an unbroken dimension line (ISO 129-1).
+    Aligned,
+    /// Horizontal, reading from the bottom of the sheet, inside a broken dimension line
+    /// (ASME Y14.5-2018 §1.7.1).
+    Unidirectional,
+}
+
+impl TextDirection {
+    /// The dimension text direction for `drawing`: unidirectional under ASME Y14.5-2018 §1.7.1,
+    /// aligned above an unbroken line under ISO 129-1.
+    pub fn of(drawing: &Drawing) -> TextDirection {
+        match drawing.gdt_standard_in_use() {
+            Standard::AsmeY14_5_2018 => TextDirection::Unidirectional,
+            Standard::Iso1101_2017Iso5459_2024 => TextDirection::Aligned,
+        }
+    }
+}
+
 fn is_false(v: &bool) -> bool {
     !*v
 }
@@ -837,7 +1065,15 @@ impl Drawing {
                 check_arm(a)?;
                 check_arm(b)?;
             }
-            DimensionKind::Radial { edge, .. } => check_edge(edge)?,
+            DimensionKind::Radial { edge, diameter, linear } => {
+                check_edge(edge)?;
+                if let Some(way) = linear {
+                    require(*diameter, || "a radius is never shown as a linear dimension: only a diameter is".into())?;
+                    let aligned = || "a linear diameter runs horizontal, vertical or along a way: a circle has no segment to align with".into();
+                    require(*way != LinearDirection::Aligned, aligned)?;
+                    check_direction(*way, Reading::Projected)?;
+                }
+            }
             // A circle deleted since is no fault: the dimension is lost until an undo brings it back.
             DimensionKind::Pitch { circle, .. } => {
                 let elsewhere = self.centre_circle(*circle).is_some_and(|c| c.view != d.view);
@@ -920,6 +1156,9 @@ impl Drawing {
         })?;
         require(d.length_format.is_none_or(|format| format.validate().is_ok()), || {
             "its length format rounds to 1/2, 1/4, 1/8, 1/16, 1/32 or 1/64".into()
+        })?;
+        require(!matches!(&d.alternate_unit, Some(SecondUnit::Unit(unit)) if unit.validate().is_err()), || {
+            "its second unit is a length unit with at most 8 decimals".into()
         })?;
         require(d.last_good.is_none_or(is_last_good), || format!("its last good value is from 0 to {MAX_REAL}"))?;
         let name_fits = |model: &ModelDimension| {
@@ -1195,6 +1434,9 @@ pub struct Resolved {
     pub label: Option<LabelKind>,
     /// Structured tolerance layout when the dimension displays a tolerance or fit code.
     pub tolerance: Option<ResolvedTolerance>,
+    /// The second unit's line under a stacked `tolerance` (#22084), which is laid out from its
+    /// parts; `text` has it after a line break. None otherwise.
+    pub second_line: Option<String>,
     /// Warnings about how the dimension reads (such as rounding moving the nominal outside tolerance).
     pub warnings: Vec<String>,
     /// A chain's members, from its first point to its last, or a set's, one for each target in its
@@ -2051,7 +2293,7 @@ impl Document {
             }
             let Ok(edge) = self.edge_reference(model, &pick(*e), path) else { continue };
             if lookup.whole_arc(&edge, basis).is_ok() {
-                return Some(DimensionKind::Radial { edge, diameter: true });
+                return Some(DimensionKind::Radial { edge, diameter: true, linear: None });
             }
         }
         None
@@ -3125,35 +3367,74 @@ impl<'a> Lookup<'a> {
         Lookup { doc, model, state: model.state(), named: BTreeMap::new(), curved: BTreeMap::new(), leads: BTreeMap::new(), flats: BTreeMap::new() }
     }
 
-    fn resolve(
-        &mut self,
-        drawing: &Drawing,
-        d: &Dimension,
-        view: &ResolvedView,
-        units: &str,
-        format: LengthFormat,
-        number: NumberFormat,
-    ) -> Resolved {
+    fn resolve(&mut self, drawing: &Drawing, d: &Dimension, view: &ResolvedView, units: &str, format: LengthFormat, rules: NumberFormat) -> Resolved {
+        let alternate = d.second_unit(drawing);
+        // A text that shows the measured number follows the model, as a plain dimension does: only
+        // one that hides the number is typed over it.
+        let hides_number = d.override_text.as_deref().is_some_and(|text| !text_shows_value(text));
         let (status, found) = match self.measure(drawing, d, view) {
-            // A text that shows the measured number follows the model, as a plain dimension does:
-            // only one that hides the number is typed over it.
-            Ok(found) => {
-                (if d.override_text.as_deref().is_some_and(|text| !text_shows_value(text)) { Status::Overridden } else { Status::Ok }, Some(found))
-            }
+            Ok(found) => (if hides_number { Status::Overridden } else { Status::Ok }, Some(found)),
             Err(status) => (status, None),
         };
         let measured = found.as_ref().map(|f| f.measured);
         let label = found.as_ref().and_then(|f| f.label.or_else(|| label_of(&d.kind)));
-        let length = |m: Measured| profiled_label(LabelKind::Length, m.value, units, d.decimals, format, number);
-        let number = measured.zip(label).map(|(m, kind)| profiled_label(kind, m.value, units, d.decimals, format, number));
+        let second = |mm: f64| alternate.and_then(|alternate| second_value(mm, units, alternate, &rules));
+        let length = |m: Measured| {
+            let mut text = profiled_label(LabelKind::Length, m.value, units, d.decimals, format, rules);
+            if let Some(second) = second(m.value) {
+                second.push_to(&mut text);
+            }
+            text
+        };
+        let number = measured.zip(label).map(|(m, kind)| profiled_label(kind, m.value, units, d.decimals, format, rules));
         let (members, points, reach, exact) = found.map_or_else(Default::default, |f| (f.members, f.points, f.reach, f.exact));
-        let (text, tolerance, warnings) = resolve_display(d, measured, label, number.as_deref(), units, format);
+        let (mut text, tolerance, mut warnings) = resolve_display(d, measured, label, number.as_deref(), units, format);
+        // The second unit goes on a length the text shows: never an angle or a text that hides
+        // the number. With a tolerance it shows the limits it allows, after or under the whole text.
+        let mut tolerance = tolerance;
+        let mut second_line = None;
+        if let (Some(m), Some(kind), Some(shown), Some(alternate)) = (measured, label, number.as_deref(), alternate)
+            && kind != LabelKind::Angle
+            && !hides_number
+            && let Some(nominal) = second(m.value)
+        {
+            let second = match limits_shown_mm(d, m.value, units, format, &rules) {
+                None => Some(nominal),
+                Some((lower, upper)) => second_limits(lower, upper, units, alternate, &rules),
+            };
+            match (second, &mut tolerance) {
+                (None, _) => warnings.push("the second unit's decimals can't show this tolerance inside the first unit's".into()),
+                (Some(second), _) if d.tolerance.is_none() => text = with_second_value(text, shown, d.override_text.as_deref(), &second),
+                (Some(second), Some(ResolvedTolerance::Stacked { after, .. } | ResolvedTolerance::Limits { after, .. })) => {
+                    // A stacked tolerance is laid out from its parts: the second value goes after
+                    // them, or on a line of its own under them.
+                    if second.place == AlternatePlacement::Brackets {
+                        second.push_to(after);
+                    } else {
+                        let mut line = String::new();
+                        second.push_to(&mut line);
+                        second_line = Some(line.trim_start().to_owned());
+                    }
+                    text = text.map(|mut text| {
+                        second.push_to(&mut text);
+                        text
+                    });
+                }
+                (Some(second), _) => {
+                    text = text.map(|mut text| {
+                        second.push_to(&mut text);
+                        text
+                    })
+                }
+            }
+        }
         Resolved {
             status,
             text: text.map(|text| in_role(d.role, text)),
             number,
             label,
             tolerance,
+            second_line,
             warnings,
             members: members.into_iter().map(|m| Member { measured: m, text: length(m) }).collect(),
             exact,
@@ -3222,7 +3503,7 @@ impl<'a> Lookup<'a> {
                 let points = vec![a[0], a[1], b[0], b[1]];
                 Ok(Found::new(Measured { value, ..between }, points, exact_a && exact_b))
             }
-            DimensionKind::Radial { edge, diameter } => {
+            DimensionKind::Radial { edge, diameter, .. } => {
                 let (radius, points, exact) = self.whole_arc(edge, basis)?;
                 let value = if *diameter { 2.0 * radius } else { radius };
                 let measured = Measured { value, foreshortened: false };
@@ -3381,8 +3662,8 @@ impl<'a> Lookup<'a> {
         Ok(match end {
             CentreEnd::Mark(id) => {
                 let mark = drawing.centre_mark(*id).ok_or_else(|| no_longer("centre mark", *id))?;
-                let (_, [centre, ..], exact) = self.whole_arc(&mark.edge, basis)?;
-                Ended::At { at: centre, in_3d: true, exact }
+                let circle = self.mark_circle(&mark.edge, basis)?;
+                Ended::At { at: circle.centre, in_3d: true, exact: circle.exact }
             }
             CentreEnd::LineEnd { line: id, end } => {
                 let line = drawing.centre_line(*id).ok_or_else(|| no_longer("centre line", *id))?;
@@ -3414,10 +3695,11 @@ impl<'a> Lookup<'a> {
 
     /// How far end `end` of a dimension between centres on view `view`, measured at `at`, is drawn along
     /// its extension line, square to the measuring direction (`across`, on the view's axes): a mark's
-    /// arm there (its circle's radius and the arm's overshoots), a centre line's overshoot past its own
-    /// end, or a centre line's whole drawn length. None for a model point or edge, a pitch circle,
-    /// and a mark whose arms are off the view's axes (along an edge, or on a turned view). Overshoots
-    /// are paper millimetres, read in model millimetres through the view's scale.
+    /// arm there (to its circle's rim as the view draws it, and the arm's overshoots), a centre line's
+    /// overshoot past its own end, or a centre line's whole drawn length. None for a model point or
+    /// edge, a pitch circle, and a mark whose arms are off the view's axes (along an edge, or on a
+    /// turned view). Overshoots are paper millimetres, read in model millimetres through the view's
+    /// scale.
     fn centre_reach(&mut self, drawing: &Drawing, view: u64, end: &CentreEnd, at: Vec3, across: Option<Vec2>, basis: &Plane) -> Option<[Vec3; 2]> {
         let factor = drawing.resolve_view(view).ok()?.scale.value.factor();
         let model = |paper: f64| (factor > 0.0).then(|| paper / factor);
@@ -3430,12 +3712,12 @@ impl<'a> Lookup<'a> {
                     return None;
                 }
                 let [plus_x, plus_y, minus_x, minus_y] = mark.ends();
-                let (axis, plus, minus) = match (across.x.abs() <= 1e-5, across.y.abs() <= 1e-5) {
-                    (true, false) => (basis.y, plus_y, minus_y),
-                    (false, true) => (basis.x, plus_x, minus_x),
+                let [rim_x, rim_y] = self.mark_circle(&mark.edge, basis).ok()?.projected_radii;
+                let (axis, radius, plus, minus) = match (across.x.abs() <= 1e-5, across.y.abs() <= 1e-5) {
+                    (true, false) => (basis.y, rim_y, plus_y, minus_y),
+                    (false, true) => (basis.x, rim_x, plus_x, minus_x),
                     _ => return None,
                 };
-                let (radius, _, _) = self.whole_arc(&mark.edge, basis).ok()?;
                 Some([at - axis * (radius + model(minus)?), at + axis * (radius + model(plus)?)])
             }
             CentreEnd::LineEnd { line: id, end } => {
@@ -4907,7 +5189,7 @@ fn resolve_display(
             (Some(wrap_override(&core)), Some(ResolvedTolerance::Inline(fit.clone())), warnings)
         }
         DimensionTolerance::PlusMinus { plus, minus } => {
-            let tol_decimals = d.decimals.max(needed_decimals(*plus * display_scale)).max(needed_decimals(*minus * display_scale)).min(MAX_DECIMALS);
+            let tol_decimals = tolerance_places(d.decimals, [*plus, *minus], display_scale);
             let style = DimensionStyle {
                 unit: unit.into(),
                 number: NumberFormat::default(),
@@ -4973,7 +5255,7 @@ fn resolve_display(
             }
         }
         DimensionTolerance::Limits { upper, lower } => {
-            let tol_decimals = d.decimals.max(needed_decimals(*upper * display_scale)).max(needed_decimals(*lower * display_scale)).min(MAX_DECIMALS);
+            let tol_decimals = tolerance_places(d.decimals, [*upper, *lower], display_scale);
             let style = DimensionStyle {
                 unit: unit.into(),
                 number: NumberFormat::default(),
