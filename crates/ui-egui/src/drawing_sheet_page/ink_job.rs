@@ -161,6 +161,7 @@ impl Beside {
         }
         ink.picture = picture.and_then(|(origin, size, drawn)| Some(InkPicture { origin, size, texture: PictureTexture::Gpu(gpu.take(drawn)?) }));
         ink.first_shown(at, now, painter.clip_rect().size());
+        crate::sheet_time::taken();
         Some((ink, marks))
     }
 

@@ -21,6 +21,7 @@ pub struct Drawing {
 /// then waited for the window to take them, and the two together. A view that takes long says
 /// where the time went.
 fn log_view(view: u64, worked: std::time::Duration, total: std::time::Duration) {
+    crate::sheet_time::view(worked, total);
     let waited = total.saturating_sub(worked);
     log::info!(
         "drawing view {}: worked out in {:.3} s, waited {:.3} s for the window, {:.3} s in all",
@@ -98,7 +99,7 @@ fn beside(ctx: &egui::Context, view: Option<u64>, work: impl FnOnce() -> Done + 
     let (asked, ctx) = (web_time::Instant::now(), ctx.clone());
     let started = crate::worker::spawn("drawing view", move || {
         // Let go of last: when the window wakes, the answer is there or the channel closed.
-        let _wake = crate::worker::Wake::new(&ctx, egui::ViewportId::ROOT);
+        let _wake = (!crate::sheet_time::no_e2()).then(|| crate::worker::Wake::new(&ctx, egui::ViewportId::ROOT));
         let answer = send;
         let began = web_time::Instant::now();
         let done = work();
