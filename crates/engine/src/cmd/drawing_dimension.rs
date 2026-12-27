@@ -29,6 +29,7 @@ use solidcraft_doc::drawing::measure::{self, LinearDirection, Reading, Silhouett
 use solidcraft_doc::drawing::{ByNumber, Drawing, kept_by_number};
 use solidcraft_doc::ids;
 use solidcraft_geom::Aabb2;
+use solidcraft_geom::drawing_view::is_paper_coordinate;
 use solidcraft_geom::prelude::*;
 
 use solidcraft_geom::paper::Scene;
@@ -73,6 +74,8 @@ const SNAPS_CONTRACT: TypedContract<SnapsParams> = TypedContract::new();
 const LOOK_PAST_MM: f64 = 0.5;
 /// How near the middle of a view's model box, in model mm, a line's middle is on it.
 const ON_CENTRE_MM: f64 = 1e-6;
+/// How little a line's offset can change (mm) for its place to be the same: less is rounding, and no edit.
+const SAME_PLACE_MM: f64 = 1e-9;
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new(ADD, "Add Drawing Dimension", crate::checked!("drawing.dimension.add", add)).begins_edit()
@@ -164,8 +167,10 @@ pub static COMMANDS: &[CommandSpec] = &[
              A reference that reads moves as well as a lost or ambiguous one, and it is named as add names a pick. A corner for a \
              length's end makes it a linear dimension from its other end, measured the way the length was (an aligned, projected \
              length along the line its view showed); two silhouettes of one cylinder make its cylinder dimension, as add has it. Its \
-             id, view, place and settings stay; one its view can't measure, or on a part it doesn't draw, is refused in add's words. \
-             Saved by name. One undo step, none when nothing changes; no model is evaluated.",
+             id, view, text place and settings stay. When an end, a point or an origin moves, a dimension line that runs horizontal, \
+             vertical or along a fixed direction stays where it was on the sheet, and offset_mm changes to suit; an aligned one, \
+             which turns with its ends, and one that can't lie there keep their offset_mm. One its view can't measure, or on a part \
+             it doesn't draw, is refused in add's words. Saved by name. One undo step, none when nothing changes; no model is evaluated.",
         ),
     CommandSpec::new(SPACING, "Set Dimension Offset", crate::checked!("drawing.dimension_spacing.set", spacing))
         .icon("edit")
@@ -1186,18 +1191,44 @@ fn attach(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The dimension `request` names, with the reference its slot names put onto its pick
-/// ([`attached_kind`]), kept as one undo step, and what inspect answers for it. Its id, view, place
-/// and settings stay. Checked as add checks a new one: on parts its view draws, read before it is
-/// kept (one its view can't measure would show nothing), and its anchors clear of its view's breaks.
+/// ([`attached_kind`]), kept as one undo step, and what inspect answers for it. Its id, view, text
+/// place and settings stay, and its line where it can ([`line_held`]). Checked as add checks a new
+/// one: on parts its view draws, read before it is kept (one its view can't measure would show
+/// nothing), and its anchors clear of its view's breaks.
 fn attached(s: &mut Session, request: &AttachParams) -> Result<Value> {
-    put_onto(s, request)?;
+    let line = line_held(s, request);
+    put_onto(s, request, line)?;
     answer(s, ATTACH, request.dimension.0)
+}
+
+/// A point of the sheet on the line that `request`'s dimension draws now, for the line to stay on when
+/// one of its ends moves: its offset counts from between its ends, so kept as a number it would move the
+/// line with them. None where the request changes the whole of what is measured (an edge or a face), or
+/// the line isn't drawn, as when the end is lost.
+fn line_held(s: &Session, request: &AttachParams) -> Option<Vec2> {
+    if !matches!(request.slot, SlotParam::A | SlotParam::B | SlotParam::Origin | SlotParam::Point(_)) {
+        return None;
+    }
+    let drag = DimensionDrag::of(s, s.drawing(ATTACH).ok()?, request.dimension.0, ATTACH).ok()?;
+    let paper = drag.laid(&drag.ready.dimension)?;
+    Some(drag.on_line(&paper)? + drag.ready.on.centre)
+}
+
+/// The offset that puts dimension `id` of `d` on `line`, a point of the sheet, as `line_through_mm` does.
+/// None where its line turns with its ends, can't lie there or is there already: its offset stays.
+fn offset_onto(s: &Session, d: &Drawing, id: u64, line: Vec2) -> Option<f64> {
+    let dimension = d.dimension(id)?;
+    if kind_settings(&dimension.kind).0.is_none_or(|direction| direction == LinearDirection::Aligned) {
+        return None;
+    }
+    let (offset, _) = Ready::of(s, d, id, ATTACH).and_then(|ready| ready.at(Drag::Line(line), None)).ok()?;
+    (is_paper_coordinate(offset) && (offset - dimension.offset_mm).abs() > SAME_PLACE_MM).then_some(offset)
 }
 
 /// [`attached`] without its answer: what the end moved then reads, its own number where a typed text hides it.
 /// A chain's point reads the lengths each side of it, a line each, and a set's target its own; a set's origin,
-/// which every one of them measures from, none.
-fn put_onto(s: &mut Session, request: &AttachParams) -> Result<Option<String>> {
+/// which every one of them measures from, none. Its line stays on `line`, where that is given ([`line_held`]).
+fn put_onto(s: &mut Session, request: &AttachParams, line: Option<Vec2>) -> Result<Option<String>> {
     let id = request.dimension.0;
     let unknown = || no_dimension(ATTACH, id);
     let mut copy = Drawing::clone(s.drawing(ATTACH)?);
@@ -1229,6 +1260,11 @@ fn put_onto(s: &mut Session, request: &AttachParams) -> Result<Option<String>> {
         }
         let now = copy.dimension(id).ok_or_else(unknown)?;
         super::drawing_break::check_dimension_anchors(&copy, now, resolved, ATTACH)?;
+    }
+    if let Some(offset) = line.and_then(|line| offset_onto(s, &copy, id, line))
+        && let Some(record) = copy.dimension_index(id).and_then(|at| copy.dimensions.get_mut(at)).map(Arc::make_mut)
+    {
+        record.offset_mm = offset;
     }
     s.edit_drawing(ATTACH, |d| {
         *d = copy;
@@ -1974,16 +2010,21 @@ impl DimensionDrag {
         let centre = self.ready.on.centre;
         let paper = self.laid(&self.ready.dimension).ok_or_else(|| NO_PLACE.to_owned())?;
         alone_scene(&paper, centre, self.ready.on.size)?;
+        if !matches!(self.ready.dimension.kind, DimensionKind::Chain { .. } | DimensionKind::Baseline { .. } | DimensionKind::Ordinate { .. }) {
+            let corners = paper.layout.text_boxes.first().ok_or_else(|| "its text has no box on the sheet to move".to_owned())?;
+            return Ok(Drag::Text(corners.iter().fold(Vec2::ZERO, |sum, p| sum + *p) * 0.25 + centre));
+        }
+        self.on_line(&paper).map(|p| Drag::Line(p + centre)).ok_or_else(|| "its line has no place on the sheet to move".to_owned())
+    }
+
+    /// A point of its line as `paper` lays it out, from its view's centre: a baseline set's nearest line, or
+    /// the end of an ordinate set's leaders. What a [`Drag::Line`] there keeps in its place.
+    fn on_line(&self, paper: &OnPaper) -> Option<Vec2> {
         let first = |role: LineRole| paper.layout.lines.iter().find(|(of, _)| *of == role).map(|(_, line)| line.as_slice());
-        let line = match self.ready.dimension.kind {
-            DimensionKind::Chain { .. } | DimensionKind::Baseline { .. } => first(LineRole::Dimension).and_then(|line| line.first()),
-            DimensionKind::Ordinate { .. } => first(LineRole::Extension).and_then(|line| line.last()),
-            _ => {
-                let corners = paper.layout.text_boxes.first().ok_or_else(|| "its text has no box on the sheet to move".to_owned())?;
-                return Ok(Drag::Text(corners.iter().fold(Vec2::ZERO, |sum, p| sum + *p) * 0.25 + centre));
-            }
-        };
-        line.map(|p| Drag::Line(*p + centre)).ok_or_else(|| "its line has no place on the sheet to move".to_owned())
+        match self.ready.dimension.kind {
+            DimensionKind::Ordinate { .. } => first(LineRole::Extension)?.last().copied(),
+            _ => first(LineRole::Dimension)?.first().copied(),
+        }
     }
 
     /// The offset and text place that move it by `by` on paper from where it is now: its text, by the
@@ -2579,10 +2620,11 @@ fn point_near(s: &Session, d: &Drawing, view: &AttachView, line: &PointedLine) -
 
 /// The `text` `drawing.dimension.attach` with `params` would answer, made on a scratch copy as
 /// [`preview_scene`] does, so nothing here changes: what a dragged end would read where it is. The rest of
-/// the answer is left out, as laying the dimension out places its view again.
+/// the answer is left out, as laying the dimension out places its view again, and so is where its line goes,
+/// which the text doesn't depend on.
 pub fn preview_attach(s: &Session, params: &Value) -> Result<Value> {
     let request: AttachParams = crate::schema::read(ATTACH, params)?;
-    Ok(json!({"text": put_onto(&mut s.scratch_for_preview(), &request)?}))
+    Ok(json!({"text": put_onto(&mut s.scratch_for_preview(), &request, None)?}))
 }
 
 /// A line a view draws as the outline (silhouette) of a curved face, read for a Dimension tool: the

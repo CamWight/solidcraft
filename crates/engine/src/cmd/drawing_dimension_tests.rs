@@ -8107,6 +8107,104 @@ fn attach_refuses_both_ends_on_one_point() {
     assert_eq!((s.drawing("test").unwrap().to_json().unwrap(), s.undo.len()), (before, steps));
 }
 
+/// The dimension lines of `reply`, each as a point on it and the way it runs.
+fn lines_drawn(reply: &Value) -> Vec<(Vec2, Vec2)> {
+    layout_lines(reply, "dimension_lines").iter().map(|line| (line[0], (line[line.len() - 1] - line[0]).normalized().unwrap())).collect()
+}
+
+/// How far the dimension lines of `now` are from those of `was`, across them: 0 when they are on the same lines.
+fn lines_moved(was: &Value, now: &Value) -> f64 {
+    let (was, now) = (lines_drawn(was), lines_drawn(now));
+    assert!(!was.is_empty() && was.len() == now.len(), "{was:?} {now:?}");
+    was.iter().zip(&now).map(|((p, way), (q, _))| (*q - *p).dot(way.perp()).abs()).fold(0.0, f64::max)
+}
+
+/// #32542: an end attached at another height changes what the dimension reads and leaves its line where it is
+/// on the sheet, upright and in a turned view, with a text beside the line where it was. From the box's top
+/// corners at 1:1, 14 above the part; its right end goes down to the bottom corner, 30 lower, so the middle
+/// its offset counts from goes down 15 and the offset is 29. One undo step puts back the end and the line.
+#[test]
+fn an_end_attached_at_another_height_leaves_the_dimension_line_where_it_was() {
+    for turn in [0.0, 90.0, 30.0] {
+        let (mut s, view) = front_view();
+        run(&mut s, "drawing.view.edit", json!({"view": ids::encode(view), "set": {"rotation": turn}}));
+        let kind = json!({"linear": {"a": [0, 0, 30], "b": [80, 0, 30], "direction": "horizontal"}});
+        let added = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": kind, "offset_mm": 14}));
+        let id = added["dimension"].clone();
+        edit(&mut s, &id, json!({"text": {"at": [55, 40]}}));
+        let was = run(&mut s, INSPECT, json!({"dimension": id}));
+        let steps = s.undo.len();
+        let p = json!({"dimension": id, "slot": "b", "pick": {"corner": [80, 0, 0]}});
+        let mut dry = p.clone();
+        dry["dry_run"] = json!(true);
+        let mut shown = run(&mut s, ATTACH, dry);
+        shown.as_object_mut().unwrap().remove("dry_run");
+        let now = run(&mut s, ATTACH, p);
+        assert_eq!(shown, now, "{turn}: the dry run answers the same");
+        reads(&now, 80.0, "80.00");
+        assert!(lines_moved(&was, &now) < 1e-9, "{turn}: {was}\n{now}");
+        assert!((now["record"]["offset_mm"].as_f64().unwrap() - 29.0).abs() < 1e-9, "{turn}: {now}");
+        assert_eq!(now["record"]["text"], was["record"]["text"], "{turn}: its text stays beside it");
+        assert_eq!(s.undo.len(), steps + 1, "one undo step");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(run(&mut s, INSPECT, json!({"dimension": id})), was, "{turn}: undone, the end and the line");
+    }
+}
+
+/// #32542: the same for a chain's points and a set's origin and targets, which all count their offset from
+/// what they measure. On the step ([`step`]) the chain's middle point goes up the riser and its last point up
+/// to the base's top; the sets' origin goes from the block's top corner, their outermost point, to its foot.
+/// A set's line that the new point would be past can't stay, so it keeps its offset and nothing is refused.
+#[test]
+fn a_chains_points_and_a_sets_origin_leave_their_lines_where_they_were() {
+    let (mut s, view) = drawn_from_the_front(step());
+    let chain = json!({"chain": {"points": [[0, 0, 0], [40, 0, 30], [80, 0, 0]], "direction": "horizontal"}});
+    let targets = json!([[40, 0, 30], [80, 0, 30]]);
+    let set = json!({"baseline": {"origin": [0, 0, 60], "targets": targets, "direction": "horizontal"}});
+    let moves = [(&chain, json!(1), [40, 0, 60]), (&chain, json!(2), [80, 0, 30]), (&set, json!("origin"), [0, 0, 0])];
+    for (kind, slot, corner) in moves {
+        let was = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": kind, "offset_mm": 50}));
+        let now = run(&mut s, ATTACH, json!({"dimension": was["dimension"], "slot": slot, "pick": {"corner": corner}}));
+        assert_ne!(now["record"]["kind"], was["record"]["kind"], "{slot}: the point moved");
+        assert!(lines_moved(&was, &now) < 1e-9, "{slot}: {was}\n{now}");
+    }
+    // An ordinate set's leaders end in line, past all that its view draws.
+    let kind = json!({"ordinate": {"origin": [0, 0, 60], "targets": targets, "direction": "horizontal"}});
+    let was = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": kind, "offset_mm": 20}));
+    let now = run(&mut s, ATTACH, json!({"dimension": was["dimension"], "slot": "origin", "pick": {"corner": [0, 0, 0]}}));
+    let ends = |reply: &Value| -> Vec<f64> { layout_lines(reply, "extension_lines").iter().map(|line| line[line.len() - 1].y).collect() };
+    let height = ends(&was)[0];
+    assert!(ends(&was).iter().chain(&ends(&now)).all(|y| (y - height).abs() < 1e-9), "{was}\n{now}");
+
+    let low = json!({"baseline": {"origin": [0, 0, 0], "targets": targets, "direction": "horizontal"}});
+    let was = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": low, "offset_mm": 10}));
+    let now = run(&mut s, ATTACH, json!({"dimension": was["dimension"], "slot": "origin", "pick": {"corner": [0, 0, 60]}}));
+    assert_eq!(now["record"]["offset_mm"], was["record"]["offset_mm"], "no line of a set lies under its outermost point");
+}
+
+/// #32542: an aligned line turns with its ends and a length's edge is all that it measures, so those keep their
+/// offset. So does a dimension saved with its ends at two heights, as an attach left it before its line stayed:
+/// reopened, its line is where it was.
+#[test]
+fn an_aligned_line_a_new_edge_and_a_saved_drawing_keep_their_offset() {
+    let (mut s, view) = front_view();
+    let aligned = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": {"linear": {"a": [0, 0, 0], "b": [80, 0, 0]}}, "offset_mm": 14}));
+    let turned = run(&mut s, ATTACH, json!({"dimension": aligned["dimension"], "slot": "b", "pick": {"corner": [80, 0, 30]}}));
+    assert_eq!(turned["record"]["offset_mm"], json!(14.0), "{turned}");
+    let kind = json!({"length": {"edge": [40, 0, 30], "direction": "horizontal"}});
+    let length = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": kind, "offset_mm": 14}));
+    let below = run(&mut s, ATTACH, json!({"dimension": length["dimension"], "slot": "edge", "pick": {"edge": [40, 0, 0]}}));
+    assert_eq!(below["record"]["offset_mm"], json!(14.0), "{below}");
+
+    let kind = json!({"linear": {"a": [0, 0, 30], "b": [80, 0, 0], "direction": "horizontal"}});
+    let saved = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": kind, "offset_mm": 14}));
+    let drawing = s.drawing("test").unwrap().id;
+    let mut opened = reopened(&mut s, drawing, "line-between-heights.sc");
+    let read = run(&mut opened, INSPECT, json!({"dimension": saved["dimension"]}));
+    assert_eq!(read["record"]["offset_mm"], json!(14.0), "{read}");
+    assert!(lines_moved(&saved, &read) < 1e-9, "{saved}\n{read}");
+}
+
 /// #32542 Q3: a corner given for one end of a length makes it a linear dimension from the length's
 /// other end, measuring the way the length did, in one undo step with its id and place kept. The box's
 /// top front edge's length is aligned, so it measures along the view's x. Given the bottom right corner
@@ -8129,9 +8227,10 @@ fn attach_turns_a_length_into_a_linear_along_its_old_direction() {
     reads(&linear, 80.0, "80.00");
     assert_eq!(s.undo.len(), steps + 1, "one undo step");
     assert_eq!(linear["dimension"], id);
-    for field in ["offset_mm", "text", "decimals"] {
+    for field in ["text", "decimals"] {
         assert_eq!(linear["record"][field], length["record"][field], "{field} stays");
     }
+    assert!(lines_moved(&length, &linear) < 1e-9, "its line stays on the sheet: {length}\n{linear}");
     let record: Dimension = serde_json::from_value(linear["record"].clone()).unwrap();
     let DimensionKind::Linear { direction: LinearDirection::Along(along), reading: Reading::Projected, .. } = record.kind else {
         panic!("a linear dimension along the length's line: {linear}")
