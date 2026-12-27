@@ -422,7 +422,7 @@ fn added(s: &mut Session, request: AddParams) -> Result<Value> {
         d.add_dimensions([Arc::new(dimension)]);
         Ok(())
     })?;
-    answer(s, ADD, id)
+    answer(s, ADD, id, None)
 }
 
 /// Refuses, for `cmd`, a centre annotation `named` `id` that the drawing doesn't have (`on`, its
@@ -887,7 +887,7 @@ fn repair(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
-    answer(s, REPAIR, id)
+    answer(s, REPAIR, id, None)
 }
 
 /// One reference of a record on a copy of the open drawing, for a repair to put a new name into.
@@ -1192,43 +1192,40 @@ fn attach(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The dimension `request` names, with the reference its slot names put onto its pick
 /// ([`attached_kind`]), kept as one undo step, and what inspect answers for it. Its id, view, text
-/// place and settings stay, and its line where it can ([`line_held`]). Checked as add checks a new
+/// place and settings stay, and its line where it can ([`line_kept`]). Checked as add checks a new
 /// one: on parts its view draws, read before it is kept (one its view can't measure would show
 /// nothing), and its anchors clear of its view's breaks.
 fn attached(s: &mut Session, request: &AttachParams) -> Result<Value> {
-    let line = line_held(s, request);
-    put_onto(s, request, line)?;
-    answer(s, ATTACH, request.dimension.0)
+    let (_, place) = put_onto(s, request, true)?;
+    answer(s, ATTACH, request.dimension.0, place)
 }
 
-/// A point of the sheet on the line that `request`'s dimension draws now, for the line to stay on when
-/// one of its ends moves: its offset counts from between its ends, so kept as a number it would move the
-/// line with them. None where the request changes the whole of what is measured (an edge or a face), or
-/// the line isn't drawn, as when the end is lost.
-fn line_held(s: &Session, request: &AttachParams) -> Option<Vec2> {
-    if !matches!(request.slot, SlotParam::A | SlotParam::B | SlotParam::Origin | SlotParam::Point(_)) {
-        return None;
-    }
-    let drag = DimensionDrag::of(s, s.drawing(ATTACH).ok()?, request.dimension.0, ATTACH).ok()?;
-    let paper = drag.laid(&drag.ready.dimension)?;
-    Some(drag.on_line(&paper)? + drag.ready.on.centre)
+/// The offset that leaves the line of dimension `to`, now read as `read`, where the open drawing has it on
+/// the sheet, as `line_through_mm` puts it there; and its view's place, for the answer. An offset counts from
+/// between a dimension's ends, so kept as a number it would move the line with an end. No offset where the
+/// line wasn't drawn, as when the end is lost, can't lie there now, or is there already: it stays.
+fn line_kept(s: &Session, to: &Dimension, read: &Resolved) -> Option<(Option<f64>, ViewPlace)> {
+    let was = DimensionDrag::of(s, s.drawing(ATTACH).ok()?, to.id, ATTACH).ok()?;
+    let line = was.laid(&was.ready.dimension).and_then(|paper| was.on_line(&paper)).map(|p| p + was.ready.place.on.centre);
+    // The same dimension with its new end, on the same view: read here already, and its view placed.
+    let now = Ready { dimension: to.clone(), read: read.clone(), ..was.ready };
+    let offset = line.and_then(|line| now.at(Drag::Line(line), None).ok()).map(|(offset, _)| offset);
+    let moved = offset.filter(|offset| is_paper_coordinate(*offset) && (offset - to.offset_mm).abs() > SAME_PLACE_MM);
+    Some((moved, now.place))
 }
 
-/// The offset that puts dimension `id` of `d` on `line`, a point of the sheet, as `line_through_mm` does.
-/// None where its line turns with its ends, can't lie there or is there already: its offset stays.
-fn offset_onto(s: &Session, d: &Drawing, id: u64, line: Vec2) -> Option<f64> {
-    let dimension = d.dimension(id)?;
-    if kind_settings(&dimension.kind).0.is_none_or(|direction| direction == LinearDirection::Aligned) {
-        return None;
-    }
-    let (offset, _) = Ready::of(s, d, id, ATTACH).and_then(|ready| ready.at(Drag::Line(line), None)).ok()?;
-    (is_paper_coordinate(offset) && (offset - dimension.offset_mm).abs() > SAME_PLACE_MM).then_some(offset)
+/// Whether the line of a dimension of `kind` can stay on the sheet as its `slot` moves ([`line_kept`]): not
+/// where the slot is the whole of what is measured (an edge or a face), nor where the line turns with its ends.
+fn can_keep_line(kind: &DimensionKind, slot: SlotParam) -> bool {
+    matches!(slot, SlotParam::A | SlotParam::B | SlotParam::Origin | SlotParam::Point(_))
+        && kind_settings(kind).0.is_some_and(|direction| direction != LinearDirection::Aligned)
 }
 
 /// [`attached`] without its answer: what the end moved then reads, its own number where a typed text hides it.
 /// A chain's point reads the lengths each side of it, a line each, and a set's target its own; a set's origin,
-/// which every one of them measures from, none. Its line stays on `line`, where that is given ([`line_held`]).
-fn put_onto(s: &mut Session, request: &AttachParams, line: Option<Vec2>) -> Result<Option<String>> {
+/// which every one of them measures from, none. With `keep_line` its line stays where it can ([`line_kept`]), and
+/// its view's place comes back too where that worked it out.
+fn put_onto(s: &mut Session, request: &AttachParams, keep_line: bool) -> Result<(Option<String>, Option<ViewPlace>)> {
     let id = request.dimension.0;
     let unknown = || no_dimension(ATTACH, id);
     let mut copy = Drawing::clone(s.drawing(ATTACH)?);
@@ -1261,7 +1258,12 @@ fn put_onto(s: &mut Session, request: &AttachParams, line: Option<Vec2>) -> Resu
         let now = copy.dimension(id).ok_or_else(unknown)?;
         super::drawing_break::check_dimension_anchors(&copy, now, resolved, ATTACH)?;
     }
-    if let Some(offset) = line.and_then(|line| offset_onto(s, &copy, id, line))
+    let kept = match (copy.dimension(id), read.first()) {
+        (Some(now), Some(resolved)) if keep_line && can_keep_line(&now.kind, request.slot) => line_kept(s, now, resolved),
+        _ => None,
+    };
+    let (offset, place) = kept.map_or((None, None), |(offset, place)| (offset, Some(place)));
+    if let Some(offset) = offset
         && let Some(record) = copy.dimension_index(id).and_then(|at| copy.dimensions.get_mut(at)).map(Arc::make_mut)
     {
         record.offset_mm = offset;
@@ -1270,9 +1272,9 @@ fn put_onto(s: &mut Session, request: &AttachParams, line: Option<Vec2>) -> Resu
         *d = copy;
         Ok(())
     })?;
-    let Some(resolved) = read.into_iter().next() else { return Ok(None) };
+    let Some(resolved) = read.into_iter().next() else { return Ok((None, place)) };
     let of = |k: usize| resolved.members.get(k).map(|member| member.text.clone());
-    Ok(match (&dimension.kind, request.slot) {
+    let text = match (&dimension.kind, request.slot) {
         (DimensionKind::Chain { .. }, SlotParam::Point(k)) => {
             let sides: Vec<String> = [k.checked_sub(1), Some(k)].into_iter().flatten().filter_map(of).collect();
             Some(sides.join("\n"))
@@ -1280,7 +1282,8 @@ fn put_onto(s: &mut Session, request: &AttachParams, line: Option<Vec2>) -> Resu
         (DimensionKind::Baseline { .. } | DimensionKind::Ordinate { .. }, SlotParam::Point(k)) => of(k),
         _ if dimension.override_text.is_some() => resolved.number,
         _ => resolved.text,
-    })
+    };
+    Ok((text, place))
 }
 
 /// `dimension`'s kind with the reference `slot_param` names put onto `pick`, named as add names a
@@ -1571,6 +1574,28 @@ fn drag_asked(set: &DimensionSet) -> Result<Option<Drag>> {
     Ok(Some(drag))
 }
 
+/// Where a dimension's view puts it on the sheet, and what its layout reads of the view. A view that its page
+/// hasn't drawn is drawn for it, lines and all, so a command works it out once.
+struct ViewPlace {
+    on: crate::drawing_view::ViewOnSheet,
+    /// The view's lines and centre strokes, only for a dimension laid out from them
+    /// ([`crate::drawing_dimension_paper::reads_view_lines`]): what an ordinate set's leaders stand off and
+    /// the visible edges extension lines start past.
+    shape: Option<ShapeNow>,
+}
+
+impl ViewPlace {
+    /// Where `d` puts `dimension`'s view, or why it isn't drawn, in the sheet's words.
+    fn of(s: &Session, d: &Drawing, dimension: &Dimension, cmd: &str) -> std::result::Result<ViewPlace, &'static str> {
+        #[cfg(test)]
+        drag_reads::count_place();
+        let on = crate::drawing_view::view_on_sheet(s, d, dimension.view, dimension.kind.flat_body().is_none(), cmd)?;
+        let reads = crate::drawing_dimension_paper::reads_view_lines(&dimension.kind);
+        let shape = if reads { crate::drawing_scene::view_shape_now(s, d, dimension.view) } else { None };
+        Ok(ViewPlace { on, shape })
+    }
+}
+
 /// Dimension `id` of a drawing made ready for a drag ([`Ready::at`]): read on the session its view
 /// draws from and placed through its view's frame, as inspect's layout and the sheet read and place
 /// it. What `drawing.dimension.add` and `.edit` drag by, and a [`DimensionDrag`] lays out from.
@@ -1579,10 +1604,7 @@ struct Ready {
     cmd: &'static str,
     dimension: Dimension,
     read: Resolved,
-    on: crate::drawing_view::ViewOnSheet,
-    /// Its view's lines, as its layout reads them ([`crate::drawing_dimension_paper::reads_view_lines`]):
-    /// what an ordinate set's leaders stand off and the visible edges extension lines start past.
-    shape: Option<ShapeNow>,
+    place: ViewPlace,
     /// Asks for a font to fall back to and doesn't wait: add and its dry run run on the window thread.
     lettering: PaperFonts,
     text_height_mm: f64,
@@ -1602,18 +1624,12 @@ impl Ready {
             .read_on(d, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions)
             .map_err(|e| bad(cmd, e.to_string()))?;
         let read = read.into_iter().next().ok_or_else(|| bad(cmd, format!("dimension {} wasn't read", ids::encode(id))))?;
-        let on = crate::drawing_view::view_on_sheet(s, d, dimension.view, dimension.kind.flat_body().is_none(), cmd).map_err(|why| bad(cmd, why))?;
+        let place = ViewPlace::of(s, d, dimension, cmd).map_err(|why| bad(cmd, why))?;
         Ok(Ready {
             cmd,
             dimension: dimension.clone(),
             read,
-            on,
-            // Its view's lines, read for the kinds the sheet lays out from them, as `alone_on_sheet` reads them.
-            shape: if crate::drawing_dimension_paper::reads_view_lines(&dimension.kind) {
-                crate::drawing_scene::view_shape_now(s, d, dimension.view)
-            } else {
-                None
-            },
+            place,
             lettering: PaperFonts::new(&d.font, &d.language, false),
             text_height_mm: crate::drawing_dimension_paper::text_height_mm(d, dimension),
             direction: TextDirection::of(d),
@@ -1629,8 +1645,8 @@ impl Ready {
             Some(text) => half_of(text),
             None => half_of(&set_dimension_text(&self.read, self.dimension.role, &self.lettering, self.text_height_mm)),
         };
-        let on = &self.on;
-        let shape = ShapeNow::shape(self.shape.as_ref());
+        let on = &self.place.on;
+        let shape = ShapeNow::shape(self.place.shape.as_ref());
         dragged_with(&self.dimension, &self.read, &on.frame, on.rotation, on.breaks.as_ref(), self.direction, shape, drag.seen_from(on.centre), &half)
             .map_err(|why| {
                 let words = match why {
@@ -1652,6 +1668,7 @@ pub(crate) mod drag_reads {
 
     thread_local! {
         static READ: Cell<usize> = const { Cell::new(0) };
+        static PLACED: Cell<usize> = const { Cell::new(0) };
     }
 
     pub(super) fn count() {
@@ -1661,6 +1678,15 @@ pub(crate) mod drag_reads {
     /// The reads since the last ask.
     pub(crate) fn take() -> usize {
         READ.with(|read| read.replace(0))
+    }
+
+    pub(super) fn count_place() {
+        PLACED.with(|placed| placed.set(placed.get() + 1));
+    }
+
+    /// The views [`super::ViewPlace::of`] worked out since the last ask.
+    pub(crate) fn take_places() -> usize {
+        PLACED.with(|placed| placed.replace(0))
     }
 }
 
@@ -1984,7 +2010,7 @@ impl DimensionDrag {
             None => Text::set(said, r.text_height_mm, &r.lettering, &TextStyle::default()),
         };
         let text = || self.text.clone();
-        let (on, shape) = (&r.on, ShapeNow::shape(r.shape.as_ref()));
+        let (on, shape) = (&r.place.on, ShapeNow::shape(r.place.shape.as_ref()));
         laid_out(
             dimension,
             &r.read,
@@ -2007,9 +2033,9 @@ impl DimensionDrag {
     /// first dimension line it lays out), or the end of an ordinate set's leaders. Anything else is
     /// held by its text's centre.
     fn grip(&self) -> std::result::Result<Drag, String> {
-        let centre = self.ready.on.centre;
+        let centre = self.ready.place.on.centre;
         let paper = self.laid(&self.ready.dimension).ok_or_else(|| NO_PLACE.to_owned())?;
-        alone_scene(&paper, centre, self.ready.on.size)?;
+        alone_scene(&paper, centre, self.ready.place.on.size)?;
         if !matches!(self.ready.dimension.kind, DimensionKind::Chain { .. } | DimensionKind::Baseline { .. } | DimensionKind::Ordinate { .. }) {
             let corners = paper.layout.text_boxes.first().ok_or_else(|| "its text has no box on the sheet to move".to_owned())?;
             return Ok(Drag::Text(corners.iter().fold(Vec2::ZERO, |sum, p| sum + *p) * 0.25 + centre));
@@ -2045,7 +2071,7 @@ impl DimensionDrag {
         let (offset_mm, text) = self.place(by)?;
         let there = Dimension { offset_mm, text, ..self.ready.dimension.clone() };
         let paper = self.laid(&there).ok_or_else(|| bad(self.ready.cmd, NO_PLACE))?;
-        alone_scene(&paper, self.ready.on.centre, self.ready.on.size).map_err(|why| bad(self.ready.cmd, why))
+        alone_scene(&paper, self.ready.place.on.centre, self.ready.place.on.size).map_err(|why| bad(self.ready.cmd, why))
     }
 }
 
@@ -2105,7 +2131,7 @@ fn changed_fields(a: &Dimension, b: &Dimension) -> Vec<String> {
 
 fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let request: InspectParams = crate::schema::read(INSPECT, p)?;
-    answer(s, INSPECT, request.dimension.0)
+    answer(s, INSPECT, request.dimension.0, None)
 }
 
 fn snaps(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2261,8 +2287,9 @@ fn snap_result(snap: Snap) -> SnapResult {
 }
 
 /// Dimension `id` of the open drawing as the model has it now. A value read is kept as its last
-/// good one ([`Session::dimension_values`]); with none this session, the file's is its last good one.
-fn answer(s: &mut Session, cmd: &str, id: u64) -> Result<Value> {
+/// good one ([`Session::dimension_values`]); with none this session, the file's is its last good one. Laid out
+/// on `place` where the command has worked its view's place out already.
+fn answer(s: &mut Session, cmd: &str, id: u64, place: Option<ViewPlace>) -> Result<Value> {
     let d = s.drawing(cmd)?.clone();
     let dimension = d.dimension(id).ok_or_else(|| no_dimension(cmd, id))?;
     let resolved = crate::drawing_view::ViewSessions::new(s)
@@ -2277,7 +2304,7 @@ fn answer(s: &mut Session, cmd: &str, id: u64) -> Result<Value> {
         None => s.dimension_values.get(&(d.id, id)).copied().or(dimension.last_good),
     };
     // Before `status_words` takes the status: the layout reads the whole reading.
-    let (layout, layout_why) = layout_on_sheet(s, &d, dimension, &r);
+    let (layout, layout_why) = layout_on_sheet(s, &d, dimension, &r, place);
     let mut warnings = drawn_warning(s, &d, dimension.view, dimension.kind.references());
     warnings.extend(short_edge_warning(s, &d, dimension, &r));
     warnings.extend(r.warnings.iter().cloned());
@@ -2354,8 +2381,14 @@ const TEXT_WAITS: &str = "its text waits for a font to fall back to; drawing.sce
 /// no box, and says why. It reads the model as it is evaluated, and its view's lines only for a
 /// dimension laid out from them ([`crate::drawing_dimension_paper::reads_view_lines`]), which it lays
 /// out without them when they fail, so a view whose lines fail still answers.
-fn layout_on_sheet(s: &Session, d: &Drawing, dimension: &Dimension, r: &Resolved) -> (Option<DimensionLayoutResult>, Option<String>) {
-    let (paper, on) = match alone_on_sheet(s, d, dimension, r) {
+fn layout_on_sheet(
+    s: &Session,
+    d: &Drawing,
+    dimension: &Dimension,
+    r: &Resolved,
+    place: Option<ViewPlace>,
+) -> (Option<DimensionLayoutResult>, Option<String>) {
+    let (paper, on) = match alone_on_sheet(s, d, dimension, r, place) {
         Ok((paper, on, _)) => (paper, on),
         Err(why) => return (None, why),
     };
@@ -2383,23 +2416,21 @@ fn layout_on_sheet(s: &Session, d: &Drawing, dimension: &Dimension, r: &Resolved
 /// `dimension` of `d`, read as `r`, laid out as the sheet draws it ([`paper_group`]): its group, where
 /// its view is on the sheet, and the dimension alone on its sheet, moved there, as a scene that
 /// passes the paper scene's checks. Or why not ([`layout_on_sheet`] says it), none when its status says.
+/// Its view's `place` is worked out here when the caller hasn't.
 fn alone_on_sheet(
     s: &Session,
     d: &Drawing,
     dimension: &Dimension,
     r: &Resolved,
+    place: Option<ViewPlace>,
 ) -> std::result::Result<(OnPaper, crate::drawing_view::ViewOnSheet, Scene), Option<String>> {
     // The view draws from where the design places its parts, as the sheet does; a dimension reads the
     // same either way, as it reads the model, not the session's moves.
-    let on = crate::drawing_view::view_on_sheet(s, d, dimension.view, dimension.kind.flat_body().is_none(), INSPECT)
-        .map_err(|why| Some(why.to_string()))?;
-    // Its view's lines and centre strokes, as on the sheet: read only for a dimension laid out from them.
-    let drawn = if crate::drawing_dimension_paper::reads_view_lines(&dimension.kind) {
-        crate::drawing_scene::view_shape_now(s, d, dimension.view)
-    } else {
-        None
+    let ViewPlace { on, shape } = match place {
+        Some(place) => place,
+        None => ViewPlace::of(s, d, dimension, INSPECT).map_err(|why| Some(why.to_string()))?,
     };
-    let shape = crate::drawing_scene::ShapeNow::shape(drawn.as_ref());
+    let shape = ShapeNow::shape(shape.as_ref());
     // Asks for a font to fall back to and doesn't wait: add and its dry run run on the window thread.
     let fonts = PaperFonts::new(&d.font, &d.language, false);
     let text_height_mm = crate::drawing_dimension_paper::text_height_mm(d, dimension);
@@ -2451,7 +2482,7 @@ pub fn preview_scene(s: &Session, params: &Value) -> Result<Scene> {
         .read_on(&d, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions)
         .map_err(|e| bad(ADD, e.to_string()))?;
     let r = resolved.into_iter().next().ok_or_else(|| bad(ADD, "the dimension wasn't read"))?;
-    alone_on_sheet(&copy, &d, dimension, &r).map(|(.., scene)| scene).map_err(|why| bad(ADD, why.unwrap_or_else(|| NO_PLACE.to_string())))
+    alone_on_sheet(&copy, &d, dimension, &r, None).map(|(.., scene)| scene).map_err(|why| bad(ADD, why.unwrap_or_else(|| NO_PLACE.to_string())))
 }
 
 /// Where the text of the dimension `params` would add snaps, as `drawing.dimension.snaps` answers
@@ -2624,7 +2655,7 @@ fn point_near(s: &Session, d: &Drawing, view: &AttachView, line: &PointedLine) -
 /// which the text doesn't depend on.
 pub fn preview_attach(s: &Session, params: &Value) -> Result<Value> {
     let request: AttachParams = crate::schema::read(ATTACH, params)?;
-    Ok(json!({"text": put_onto(&mut s.scratch_for_preview(), &request, None)?}))
+    Ok(json!({"text": put_onto(&mut s.scratch_for_preview(), &request, false)?.0}))
 }
 
 /// A line a view draws as the outline (silhouette) of a curved face, read for a Dimension tool: the

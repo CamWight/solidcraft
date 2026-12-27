@@ -5325,7 +5325,7 @@ fn a_dragged_dimensions_scene_is_its_scene_after_the_move() {
         let dimension = d.dimension(id).unwrap();
         let mut sessions = crate::drawing_view::ViewSessions::new(s);
         let read = sessions.read_on(&d, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions).unwrap();
-        let (.., scene) = alone_on_sheet(s, &d, dimension, &read[0]).unwrap_or_else(|why| panic!("{why:?}"));
+        let (.., scene) = alone_on_sheet(s, &d, dimension, &read[0], None).unwrap_or_else(|why| panic!("{why:?}"));
         serde_json::to_value(scene).unwrap()
     }
     fn dragged_and_moved(s: &mut Session, view: u64, kind: Value, by: Vec2, what: &str) {
@@ -5443,7 +5443,7 @@ fn a_chains_line_drags_to_where_its_move_puts_it() {
     fn alone(s: &Session, id: u64, view: u64) -> Value {
         let d = s.drawing("test").unwrap().clone();
         let read = crate::drawing_view::ViewSessions::new(s).read_on(&d, &[(id, view)], solidcraft_doc::Document::resolve_dimensions).unwrap();
-        let (.., scene) = alone_on_sheet(s, &d, d.dimension(id).unwrap(), &read[0]).unwrap_or_else(|why| panic!("{why:?}"));
+        let (.., scene) = alone_on_sheet(s, &d, d.dimension(id).unwrap(), &read[0], None).unwrap_or_else(|why| panic!("{why:?}"));
         serde_json::to_value(scene).unwrap()
     }
     for turned in [0.0, 30.0] {
@@ -8203,6 +8203,25 @@ fn an_aligned_line_a_new_edge_and_a_saved_drawing_keep_their_offset() {
     let read = run(&mut opened, INSPECT, json!({"dimension": saved["dimension"]}));
     assert_eq!(read["record"]["offset_mm"], json!(14.0), "{read}");
     assert!(lines_moved(&saved, &read) < 1e-9, "{saved}\n{read}");
+}
+
+/// #32542: an attach places its view once, for the line it keeps and for its answer: a view that no page
+/// has drawn is drawn each time it is placed. Only a dimension whose line can stay is made ready for it, once;
+/// an aligned one's turns with its ends, and a length's edge is all that it measures.
+#[test]
+fn an_attach_places_its_view_once() {
+    let (mut s, view) = front_view();
+    let (a, b) = (json!([0, 0, 30]), json!([80, 0, 30]));
+    let level = json!({"linear": {"a": a, "b": b, "direction": "horizontal"}});
+    let (aligned, edge) = (json!({"linear": {"a": a, "b": b}}), json!({"length": {"edge": [40, 0, 30], "direction": "horizontal"}}));
+    let (end, bottom) = (json!({"corner": [80, 0, 0]}), json!({"edge": [40, 0, 0]}));
+    for (kind, slot, pick, ready) in [(level, "b", &end, 1), (aligned, "b", &end, 0), (edge, "edge", &bottom, 0)] {
+        let added = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": kind, "offset_mm": 14}));
+        drag_reads::take();
+        drag_reads::take_places();
+        run(&mut s, ATTACH, json!({"dimension": added["dimension"], "slot": slot, "pick": pick}));
+        assert_eq!((drag_reads::take(), drag_reads::take_places()), (ready, 1), "{kind}: made ready, and its view placed");
+    }
 }
 
 /// #32542 Q3: a corner given for one end of a length makes it a linear dimension from the length's
