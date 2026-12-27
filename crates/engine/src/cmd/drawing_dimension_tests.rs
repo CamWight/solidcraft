@@ -8205,6 +8205,25 @@ fn an_aligned_line_a_new_edge_and_a_saved_drawing_keep_their_offset() {
     assert!(lines_moved(&saved, &read) < 1e-9, "{saved}\n{read}");
 }
 
+/// #32542: an attach places its view once, for the line it keeps and for its answer: a view that no page
+/// has drawn is drawn each time it is placed. Only a dimension whose line can stay is made ready for it, once;
+/// an aligned one's turns with its ends, and a length's edge is all that it measures.
+#[test]
+fn an_attach_places_its_view_once() {
+    let (mut s, view) = front_view();
+    let (a, b) = (json!([0, 0, 30]), json!([80, 0, 30]));
+    let level = json!({"linear": {"a": a, "b": b, "direction": "horizontal"}});
+    let (aligned, edge) = (json!({"linear": {"a": a, "b": b}}), json!({"length": {"edge": [40, 0, 30], "direction": "horizontal"}}));
+    let (end, bottom) = (json!({"corner": [80, 0, 0]}), json!({"edge": [40, 0, 0]}));
+    for (kind, slot, pick, ready) in [(level, "b", &end, 1), (aligned, "b", &end, 0), (edge, "edge", &bottom, 0)] {
+        let added = run(&mut s, ADD, json!({"view": ids::encode(view), "kind": kind, "offset_mm": 14}));
+        drag_reads::take();
+        drag_reads::take_places();
+        run(&mut s, ATTACH, json!({"dimension": added["dimension"], "slot": slot, "pick": pick}));
+        assert_eq!((drag_reads::take(), drag_reads::take_places()), (ready, 1), "{kind}: made ready, and its view placed");
+    }
+}
+
 /// #32542 Q3: a corner given for one end of a length makes it a linear dimension from the length's
 /// other end, measuring the way the length did, in one undo step with its id and place kept. The box's
 /// top front edge's length is aligned, so it measures along the view's x. Given the bottom right corner

@@ -1602,6 +1602,8 @@ impl Ready {
             .read_on(d, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions)
             .map_err(|e| bad(cmd, e.to_string()))?;
         let read = read.into_iter().next().ok_or_else(|| bad(cmd, format!("dimension {} wasn't read", ids::encode(id))))?;
+        #[cfg(test)]
+        drag_reads::count_place();
         let on = crate::drawing_view::view_on_sheet(s, d, dimension.view, dimension.kind.flat_body().is_none(), cmd).map_err(|why| bad(cmd, why))?;
         Ok(Ready {
             cmd,
@@ -1652,6 +1654,7 @@ pub(crate) mod drag_reads {
 
     thread_local! {
         static READ: Cell<usize> = const { Cell::new(0) };
+        static PLACED: Cell<usize> = const { Cell::new(0) };
     }
 
     pub(super) fn count() {
@@ -1661,6 +1664,14 @@ pub(crate) mod drag_reads {
     /// The reads since the last ask.
     pub(crate) fn take() -> usize {
         READ.with(|read| read.replace(0))
+    }
+
+    pub(super) fn count_place() {
+        PLACED.with(|placed| placed.set(placed.get() + 1));
+    }
+
+    pub(crate) fn take_places() -> usize {
+        PLACED.with(|placed| placed.replace(0))
     }
 }
 
@@ -2391,6 +2402,8 @@ fn alone_on_sheet(
 ) -> std::result::Result<(OnPaper, crate::drawing_view::ViewOnSheet, Scene), Option<String>> {
     // The view draws from where the design places its parts, as the sheet does; a dimension reads the
     // same either way, as it reads the model, not the session's moves.
+    #[cfg(test)]
+    drag_reads::count_place();
     let on = crate::drawing_view::view_on_sheet(s, d, dimension.view, dimension.kind.flat_body().is_none(), INSPECT)
         .map_err(|why| Some(why.to_string()))?;
     // Its view's lines and centre strokes, as on the sheet: read only for a dimension laid out from them.
