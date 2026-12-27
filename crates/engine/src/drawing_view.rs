@@ -1365,7 +1365,10 @@ pub(crate) fn view_on_sheet(s: &Session, d: &Drawing, id: u64, points_at_model: 
     }
     // The page measured the view to draw it: measured again only if it would draw it otherwise now.
     let through = match crate::drawing_scene::page_frame(s, d, id, &view) {
-        Some(frame) => frame,
+        Some(frame) => {
+            eprintln!("STAGE   (the page's own frame, not measured again)");
+            frame
+        }
         None => {
             #[cfg(test)]
             VIEWS_MEASURED.set(VIEWS_MEASURED.get() + 1);

@@ -1306,6 +1306,7 @@ pub(crate) fn page_frame(s: &Session, d: &Drawing, id: u64, view: &ResolvedView)
 fn drawn_now(s: &Session, d: &Drawing, id: u64) -> Option<(Option<Aabb2>, Option<Arc<Group>>, Vec<(Vec2, Vec2)>)> {
     let view = DrawnView::of(s, d, d.resolve_view(id).ok()?);
     if let Some(entry) = current_entry(s, d, id, &view) {
+        eprintln!("STAGE   (the page's own lines, not drawn again)");
         return Some((entry.drawn.boundary, entry.drawn.group.clone(), centre_strokes_for_view(s, d, id, entry)));
     }
     #[cfg(test)]

@@ -3800,6 +3800,7 @@ impl Session {
         {
             return cached.world.clone().map_err(EngineError::Other);
         }
+        eprintln!("STAGE   (the whole assembly placed again)");
         #[cfg(test)]
         tests::WORLDS_PLACED.set(tests::WORLDS_PLACED.get() + 1);
         // The bodies the last world state placed: unchanged ones are not transformed and meshed
