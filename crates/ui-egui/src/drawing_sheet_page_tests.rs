@@ -6201,28 +6201,31 @@ proptest::proptest! {
     }
 }
 
-/// Draws the frame a change brings, then only frames the window asks for itself, until nothing on the sheet
-/// is waiting: as a user who lets go of the mouse sees it. Returns the kinds of work seen waiting after a frame.
-fn finish_left_alone(h: &mut Harness) -> std::collections::BTreeSet<&'static str> {
+/// The kinds of work the sheet waits for now.
+fn waiting_work(h: &mut Harness) -> Vec<&'static str> {
     let sheet = h.app.session.drawing("drawing.inspect").unwrap().sheets[0].id;
-    let mut seen = std::collections::BTreeSet::new();
+    let view = drawing_scene::extract(&mut h.app.session, sheet).unwrap();
+    let waiting = [
+        ("views", !view.stale.is_empty()),
+        ("dimensions", !view.stale_dimensions.is_empty()),
+        ("sketches", !view.stale_sketches.is_empty()),
+        ("fills", !view.stale_fills.is_empty()),
+        ("pictures", view.pictures.iter().any(|picture| picture.why.is_none() && (picture.stale || picture.rows.is_none()))),
+        ("fonts", view.waiting_for_fonts),
+    ];
+    waiting.into_iter().filter_map(|(kind, waits)| waits.then_some(kind)).collect()
+}
+
+/// Draws the frame a change brings, then only frames the window asks for itself, until nothing on the sheet
+/// waits: as a user who lets go of the mouse sees it.
+fn finish_left_alone(h: &mut Harness) {
     let began = std::time::Instant::now();
     h.frame();
     loop {
-        let view = drawing_scene::extract(&mut h.app.session, sheet).unwrap();
-        let waiting = [
-            ("views", !view.stale.is_empty()),
-            ("dimensions", !view.stale_dimensions.is_empty()),
-            ("sketches", !view.stale_sketches.is_empty()),
-            ("fills", !view.stale_fills.is_empty()),
-            ("pictures", view.pictures.iter().any(|picture| picture.why.is_none() && (picture.stale || picture.rows.is_none()))),
-            ("fonts", view.waiting_for_fonts),
-        ];
-        let waiting: Vec<_> = waiting.into_iter().filter_map(|(kind, waits)| waits.then_some(kind)).collect();
+        let waiting = waiting_work(h);
         if waiting.is_empty() && crate::drawing_jobs::idle(&h.app) {
-            return seen;
+            return;
         }
-        seen.extend(&waiting);
         assert!(began.elapsed().as_secs() < 60, "the window sleeps or goes on with work waiting: {waiting:?}");
         if h.frame_is_coming() {
             h.frame();
@@ -6241,34 +6244,51 @@ fn every_kind_of_waiting_work_finishes_with_the_window_left_alone() {
     let d = h.app.session.drawing("drawing.inspect").unwrap();
     let (sheet, side) = (solidcraft_engine::doc::ids::encode(d.sheets[0].id), solidcraft_engine::doc::ids::encode(d.views[1].id));
     h.app.run("drawing.dimension.add", json!({"view": side, "kind": {"length": {"edge": [100, 40, 20]}}})).unwrap();
-    // Another body: both views are drawn again, then the dimensions of each are read.
-    h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 5, "body_name": "Block"})).unwrap();
-    let seen = finish_left_alone(&mut h);
-    assert!(seen.contains("views") && seen.contains("dimensions"), "{seen:?}");
+    settle(&mut h);
 
+    h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 5, "body_name": "Block"})).unwrap();
+    assert!(waiting_work(&mut h).contains(&"views"));
+    finish_left_alone(&mut h);
+
+    // The views stay as they are, so the window reads the dimensions itself.
+    h.app.run("drawing.set", json!({"text_height": 7.0})).unwrap();
+    assert_eq!(waiting_work(&mut h), ["dimensions"]);
+    finish_left_alone(&mut h);
+
+    let mut sketches = Vec::new();
     for x in [20, 60] {
-        let sketch = h.app.run("drawing.sketch.create", json!({"owner": sheet})).unwrap()["sketch"].clone();
+        sketches.push(h.app.run("drawing.sketch.create", json!({"owner": sheet})).unwrap()["sketch"].clone());
         h.app.run("sketch.rectangle.two_point", json!({"p0": [x, 20], "p1": [x + 30, 40]})).unwrap();
         h.app.run("sketch.finish", json!({})).unwrap();
+    }
+    assert!(waiting_work(&mut h).contains(&"sketches"));
+    finish_left_alone(&mut h);
+
+    for sketch in sketches {
         let profiles = h.app.run("drawing.fill.profiles", json!({"sketch": sketch})).unwrap();
         let fill = json!({"sketch": sketch, "boundary": profiles["fill_profiles"]["boundaries"][0], "paint": {"kind": "solid"}});
         h.app.run("drawing.sketch.fill", fill).unwrap();
     }
-    let seen = finish_left_alone(&mut h);
-    assert!(seen.contains("sketches") && seen.contains("fills"), "{seen:?}");
+    assert!(waiting_work(&mut h).contains(&"fills"));
+    finish_left_alone(&mut h);
 
     for view in [&front, &side] {
         h.app.run("drawing.view.edit", json!({"view": view, "set": {"visual_style": "shaded"}})).unwrap();
     }
-    let seen = finish_left_alone(&mut h);
-    assert!(seen.contains("pictures"), "{seen:?}");
+    assert!(waiting_work(&mut h).contains(&"pictures"));
+    finish_left_alone(&mut h);
 
-    // A character of this test's alone, so no other test has searched for its font.
-    for y in [230, 250] {
-        h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": [300, y], "content": "Plate \u{30f7}"})).unwrap();
+    // The search's answer is held back, so the text waits however fast the search is, and whether or not the
+    // machine has a font for it.
+    let hold = solidcraft_engine::sketch::fallback::gate::hold('\u{30f7}');
+    h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": [300, 230], "content": "Plate \u{30f7}"})).unwrap();
+    for _ in 0..3 {
+        h.frame();
+        assert_eq!(waiting_work(&mut h), ["fonts"]);
+        assert!(h.frame_is_coming(), "the window looks again for the font");
     }
-    let seen = finish_left_alone(&mut h);
-    assert!(seen.contains("fonts"), "{seen:?}");
+    drop(hold);
+    finish_left_alone(&mut h);
 }
 
 /// A zoom with a scene change makes the sheet's ink all again: kept ink is for one size, and the
