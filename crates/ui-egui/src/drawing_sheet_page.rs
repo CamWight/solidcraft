@@ -763,6 +763,7 @@ fn scene_for_frame(app: &mut SolveApp, sheet: u64) -> solidcraft_engine::Result<
 /// Draws the sheet of the drawing open, and says whether there was one to draw: without a drawing
 /// open the workspace shows its own message.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
+    let timed = crate::sheet_time::start();
     app.drawing_workspace.page.shown = None;
     let Ok(drawing) = app.session.drawing(drawing_scene::CMD).cloned() else {
         if crate::drawing_workspace::placing_view(app) || crate::drawing_workspace::placing_break(app) {
@@ -1156,6 +1157,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     // The shared toasts, as the model and render pages show them: what a command or an export or
     // print just said, which the sheet would otherwise leave unseen.
     crate::viewport::transient_messages(app, ui, canvas, None);
+    crate::sheet_time::frame(ui.ctx(), timed, waiting, first_lines.len(), working);
     true
 }
 
@@ -1867,6 +1869,7 @@ impl Marks {
     }
 
     fn for_sheet(scene: &Arc<Scene>, generation: u64, tolerance: f64, detail: bool, previous: Option<Self>) -> Self {
+        let _timed = crate::sheet_time::Span::of(crate::sheet_time::Part::Marks);
         let mut marks = Self::build(scene, generation, tolerance, detail, previous);
         marks.source = Some(Arc::clone(scene));
         marks
@@ -2229,6 +2232,7 @@ impl Marks {
             let made = match &run.made {
                 Some(made) if made.clip == clip || made.clip.contains_rect(run.area) => made.clone(),
                 _ => {
+                    let _timed = tessellate.then(|| crate::sheet_time::Span::of(crate::sheet_time::Part::Strokes));
                     let (shapes, mesh) = self.shapes_of(&run.marks, &ink.made_at, ALL_PAPER, colours, hair, &mut dash_budget);
                     let first = ink.meshes.len();
                     if tessellate {
@@ -2284,6 +2288,7 @@ impl Marks {
             if gpu.is_some_and(|maker| !maker.fits(pixels)) {
                 return false;
             }
+            let _timed = crate::sheet_time::Span::of(crate::sheet_time::Part::Picture);
             let area = picture_area(origin, size, ppp);
             let shown = self.made_runs(ink, area, area, colours, ppp, options);
             let meshes = in_order(&ink.meshes, &shown).filter_map(|shape| if let egui::Shape::Mesh(mesh) = shape { Some(&**mesh) } else { None });
@@ -3117,7 +3122,9 @@ fn mark_groups(scene: &Scene, tol: f64, detail: bool, previous: Option<(Vec<Grou
         if let Some(cached) = cached {
             budget = budget.checked_sub(cached.points).ok_or(Fault::TooMany)?;
             groups.push(cached);
+            crate::sheet_time::group(true);
         } else {
+            crate::sheet_time::group(false);
             groups.push(mark_group(group, &prepared, clips.get(&group.object).copied(), sheet, tol, detail, &mut budget)?);
         }
     }

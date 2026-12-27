@@ -474,6 +474,12 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Logic-only control updates cannot present a frame or complete startup.
         let ctx = ui.ctx();
+        let (whole, state) = (frame.info().cpu_usage, frame.wgpu_render_state());
+        solidcraft_ui_egui::sheet_time::begin(ctx, whole, || {
+            if let Some(state) = state {
+                let _ = state.device.poll(eframe::wgpu::PollType::wait_indefinitely());
+            }
+        });
         if self.window_frames < 2 && ctx.current_pass_index() == 0 {
             self.window_frames += 1;
             // Before the window is shown: its title bar must be within reach (window_fit.rs).

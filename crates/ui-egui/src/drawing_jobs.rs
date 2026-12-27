@@ -21,6 +21,7 @@ pub struct Drawing {
 /// then waited for the window to take them, and the two together. A view that takes long says
 /// where the time went.
 fn log_view(view: u64, worked: std::time::Duration, total: std::time::Duration) {
+    crate::sheet_time::view(worked, total);
     let waited = total.saturating_sub(worked);
     log::info!(
         "drawing view {}: worked out in {:.3} s, waited {:.3} s for the window, {:.3} s in all",

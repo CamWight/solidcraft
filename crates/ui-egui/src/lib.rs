@@ -458,6 +458,7 @@ pub mod settings_profiles;
 #[cfg(test)]
 mod settings_profiles_tests;
 pub mod sheet_rule_library;
+pub mod sheet_time;
 pub(crate) mod sheet_views;
 pub mod shell;
 #[cfg(test)]
