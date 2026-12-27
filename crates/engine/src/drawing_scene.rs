@@ -1288,6 +1288,7 @@ fn drawn_now(s: &Session, d: &Drawing, id: u64) -> Option<(Option<Aabb2>, Option
         let state = s.world_state().ok()?;
         let kept = cache.views.get(&id).filter(|entry| !entry.retold && cache.fresh(id, &state, &view));
         if let Some(entry) = kept.filter(|_| ViewSessions::new(s).choice(&view).is_placed()) {
+            eprintln!("STAGE   (the page's own lines, not drawn again)");
             return Some((entry.drawn.boundary, entry.drawn.group.clone(), centre_strokes_for_view(s, d, id, entry)));
         }
     }

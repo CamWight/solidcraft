@@ -1226,6 +1226,7 @@ fn can_keep_line(kind: &DimensionKind, slot: SlotParam) -> bool {
 /// which every one of them measures from, none. With `keep_line` its line stays where it can ([`line_kept`]), and
 /// its view's place comes back too where that worked it out.
 fn put_onto(s: &mut Session, request: &AttachParams, keep_line: bool) -> Result<(Option<String>, Option<ViewPlace>)> {
+    let mut lap = Lap::new();
     let id = request.dimension.0;
     let unknown = || no_dimension(ATTACH, id);
     let mut copy = Drawing::clone(s.drawing(ATTACH)?);
@@ -1245,7 +1246,9 @@ fn put_onto(s: &mut Session, request: &AttachParams, keep_line: bool) -> Result<
         let names = Names { s, drawn: drawn.as_ref(), cmd: ATTACH, along };
         attached_kind(s, &copy, &dimension, request.slot, &request.pick, &names)?
     };
+    lap.mark("1 name the pick");
     check_drawn(s, &copy, dimension.view, kind.references(), ATTACH)?;
+    lap.mark("2 check its parts are drawn");
     let record = copy.dimension_index(id).and_then(|at| copy.dimensions.get_mut(at)).map(Arc::make_mut).ok_or_else(unknown)?;
     record.kind = kind;
     let read = crate::drawing_view::ViewSessions::new(s)
@@ -1258,10 +1261,12 @@ fn put_onto(s: &mut Session, request: &AttachParams, keep_line: bool) -> Result<
         let now = copy.dimension(id).ok_or_else(unknown)?;
         super::drawing_break::check_dimension_anchors(&copy, now, resolved, ATTACH)?;
     }
+    lap.mark("3 read the new end");
     let kept = match (copy.dimension(id), read.first()) {
         (Some(now), Some(resolved)) if keep_line && can_keep_line(&now.kind, request.slot) => line_kept(s, now, resolved),
         _ => None,
     };
+    lap.mark("4 keep the line, all of it");
     let (offset, place) = kept.map_or((None, None), |(offset, place)| (offset, Some(place)));
     if let Some(offset) = offset
         && let Some(record) = copy.dimension_index(id).and_then(|at| copy.dimensions.get_mut(at)).map(Arc::make_mut)
@@ -1272,6 +1277,7 @@ fn put_onto(s: &mut Session, request: &AttachParams, keep_line: bool) -> Result<
         *d = copy;
         Ok(())
     })?;
+    lap.mark("5 edit the drawing");
     let Some(resolved) = read.into_iter().next() else { return Ok((None, place)) };
     let of = |k: usize| resolved.members.get(k).map(|member| member.text.clone());
     let text = match (&dimension.kind, request.slot) {
@@ -1589,9 +1595,12 @@ impl ViewPlace {
     fn of(s: &Session, d: &Drawing, dimension: &Dimension, cmd: &str) -> std::result::Result<ViewPlace, &'static str> {
         #[cfg(test)]
         drag_reads::count_place();
+        let mut lap = Lap::new();
         let on = crate::drawing_view::view_on_sheet(s, d, dimension.view, dimension.kind.flat_body().is_none(), cmd)?;
+        lap.mark("  place the view");
         let reads = crate::drawing_dimension_paper::reads_view_lines(&dimension.kind);
         let shape = if reads { crate::drawing_scene::view_shape_now(s, d, dimension.view) } else { None };
+        lap.mark("  the view's lines");
         Ok(ViewPlace { on, shape })
     }
 }
@@ -1617,6 +1626,7 @@ impl Ready {
     /// Dimension `id` of `d` read and placed, refused as `cmd` in the sheet's words when it isn't read
     /// or its view isn't drawn.
     fn of(s: &Session, d: &Drawing, id: u64, cmd: &'static str) -> Result<Ready> {
+        let mut lap = Lap::new();
         #[cfg(test)]
         drag_reads::count();
         let dimension = d.dimension(id).ok_or_else(|| no_dimension(cmd, id))?;
@@ -1624,6 +1634,7 @@ impl Ready {
             .read_on(d, &[(id, dimension.view)], solidcraft_doc::Document::resolve_dimensions)
             .map_err(|e| bad(cmd, e.to_string()))?;
         let read = read.into_iter().next().ok_or_else(|| bad(cmd, format!("dimension {} wasn't read", ids::encode(id))))?;
+        lap.mark("  read the dimension as it was");
         let place = ViewPlace::of(s, d, dimension, cmd).map_err(|why| bad(cmd, why))?;
         Ok(Ready {
             cmd,
@@ -2290,6 +2301,7 @@ fn snap_result(snap: Snap) -> SnapResult {
 /// good one ([`Session::dimension_values`]); with none this session, the file's is its last good one. Laid out
 /// on `place` where the command has worked its view's place out already.
 fn answer(s: &mut Session, cmd: &str, id: u64, place: Option<ViewPlace>) -> Result<Value> {
+    let mut lap = Lap::new();
     let d = s.drawing(cmd)?.clone();
     let dimension = d.dimension(id).ok_or_else(|| no_dimension(cmd, id))?;
     let resolved = crate::drawing_view::ViewSessions::new(s)
@@ -2303,11 +2315,14 @@ fn answer(s: &mut Session, cmd: &str, id: u64, place: Option<ViewPlace>) -> Resu
         }
         None => s.dimension_values.get(&(d.id, id)).copied().or(dimension.last_good),
     };
+    lap.mark("6 answer: read it");
     // Before `status_words` takes the status: the layout reads the whole reading.
     let (layout, layout_why) = layout_on_sheet(s, &d, dimension, &r, place);
+    lap.mark("7 answer: lay it out");
     let mut warnings = drawn_warning(s, &d, dimension.view, dimension.kind.references());
     warnings.extend(short_edge_warning(s, &d, dimension, &r));
     warnings.extend(r.warnings.iter().cloned());
+    lap.mark("8 answer: warnings");
     let (status, why, candidates) = status_words(r.status);
     let angle = dimension.kind.is_angle();
     let shown = |value: f64| if angle { value.to_degrees() } else { value };
@@ -2782,3 +2797,17 @@ fn candidate(c: Candidate) -> CandidateResult {
 #[cfg(test)]
 #[path = "drawing_dimension_tests.rs"]
 mod tests;
+
+/// MEASURING ONLY, never for a PR: says how long each stage of a command took.
+pub(crate) struct Lap(std::time::Instant);
+
+impl Lap {
+    pub(crate) fn new() -> Lap {
+        Lap(std::time::Instant::now())
+    }
+
+    pub(crate) fn mark(&mut self, stage: &str) {
+        eprintln!("STAGE {stage}: {:.1} ms", self.0.elapsed().as_secs_f64() * 1000.0);
+        self.0 = std::time::Instant::now();
+    }
+}
