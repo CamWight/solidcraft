@@ -6090,12 +6090,12 @@ fn run_marks(h: &Harness) -> Vec<Vec<(usize, usize)>> {
     kept.as_ref().expect("the sheet's ink is kept").runs.iter().map(|run| run.marks.clone()).collect()
 }
 
-/// A note added on the sheet keeps the kept ink of the groups before its place in the sheet's
-/// order: the very meshes of every run of only those. The groups after it move up a place, so their
-/// runs are made again, and the ink is what a fresh build of the new marks gives. Before, every edit
-/// on the sheet made all of its ink again.
+/// A note added on the sheet keeps the kept ink of the other groups: the very meshes of every run that
+/// lies wholly before or wholly after its place in the sheet's order. The groups after it move up a place and
+/// draw what they drew (#36447). The ink is what a fresh build of the new marks gives. Before, every edit on
+/// the sheet made all of its ink again.
 #[test]
-fn an_edit_that_adds_a_group_keeps_the_runs_before_it() {
+fn an_edit_that_adds_a_group_keeps_the_other_groups_runs() {
     let (mut h, _) = plate_sheet();
     settle(&mut h);
     let (before, runs) = (still_ink(&h).0, run_marks(&h));
@@ -6104,16 +6104,101 @@ fn an_edit_that_adds_a_group_keeps_the_runs_before_it() {
     settle(&mut h);
     let marks = h.app.drawing_workspace.page.marks.as_ref().unwrap();
     let place = marks.groups.iter().position(|group| group.owner == note).expect("the note is drawn");
-    let earlier = before.iter().zip(&runs).filter(|(_, held)| held.iter().all(|&(g, _)| g < place));
-    let earlier: Vec<_> = earlier.flat_map(|(meshes, _)| meshes.clone()).collect();
-    assert!(!earlier.is_empty(), "the sheet has ink before the note's place {place}");
+    let apart = |held: &&Vec<(usize, usize)>| held.iter().all(|&(g, _)| g < place) || held.iter().all(|&(g, _)| g >= place);
+    let others: Vec<_> = before.iter().zip(&runs).filter(|(_, held)| apart(held)).flat_map(|(meshes, _)| meshes.clone()).collect();
+    assert!(!others.is_empty(), "the sheet has ink beside the note's place {place}");
     let (after, except) = still_ink(&h);
     assert!(except.is_empty(), "nothing is left out: {except:?}");
     let now: Vec<_> = after.into_iter().flatten().collect();
-    let kept = earlier.iter().all(|mesh| now.iter().any(|one| std::sync::Arc::ptr_eq(mesh, one)));
-    assert!(kept, "the runs before the note's place keep their very meshes");
+    let kept = others.iter().all(|mesh| now.iter().any(|one| std::sync::Arc::ptr_eq(mesh, one)));
+    assert!(kept, "the runs before and after the note's place keep their very meshes");
     assert!(run_marks(&h).iter().flatten().any(|&(g, _)| g == place), "the note's marks are in the ink");
     assert!(kept_ink_is_fresh(&h), "the ink is what a fresh build of the new marks gives, mesh for mesh");
+}
+
+/// A view's group with one closed line `width_mm` wide, for scenes made by hand.
+fn plain_view(object: u64, width_mm: f64) -> Group {
+    let ring = Loop2::polygon(&[Vec2::new(20.0, 20.0), Vec2::new(60.0, 20.0), Vec2::new(60.0, 50.0), Vec2::new(20.0, 50.0)]);
+    Group { object, kind: ObjectKind::View, items: vec![Item::Stroke { path: ring.segs, closed: true, width_mm, pattern: None }] }
+}
+
+/// The plate sheet's scene as its page draws it.
+fn plate_scene() -> std::sync::Arc<Scene> {
+    let (h, _) = plate_sheet();
+    h.app.drawing_workspace.page.marks.as_ref().unwrap().source.clone().expect("the page's scene")
+}
+
+/// Whether both hold the same made marks, not only equal ones.
+fn very_marks(a: &[std::sync::Arc<GroupMarks>], b: &[std::sync::Arc<GroupMarks>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+}
+
+/// A view that arrives moves the groups after it along: they keep the marks they had, wherever in the
+/// sheet's order it comes in (#36447). Before, the marks of every group after it were made again for each view.
+#[test]
+fn an_arriving_view_leaves_every_other_group_its_marks() {
+    let scene = plate_scene();
+    for at in 0..=scene.groups.len() {
+        let first = Marks::for_sheet(&scene, 1, 0.01, true, None);
+        let before = first.groups.clone();
+        let mut next = (*scene).clone();
+        next.groups.insert(at, plain_view(u64::MAX, 0.5));
+        let marks = Marks::for_sheet(&std::sync::Arc::new(next), 2, 0.01, true, Some(first));
+        assert!(marks.error.is_none(), "{:?}", marks.error);
+        let mut others = marks.groups.clone();
+        assert_eq!(others.remove(at).owner, u64::MAX);
+        assert!(very_marks(&others, &before), "arrived at {at} of {}", before.len());
+    }
+}
+
+/// A dimension whose number changes in the same step as a view arrives above it is drawn anew, and only
+/// it: a group that moved along keeps its marks only when it draws what it drew (#36447).
+#[test]
+fn a_dimension_that_changes_as_a_view_arrives_above_it_is_drawn_anew() {
+    let scene = plate_scene();
+    let at = scene.groups.iter().position(|group| group.kind == ObjectKind::Dimension).expect("the plate's dimension");
+    let first = Marks::for_sheet(&scene, 1, 0.01, true, None);
+    let mut before = first.groups.clone();
+    let mut next = (*scene).clone();
+    assert!(next.groups[at].items.len() > 1);
+    next.groups[at].items.pop();
+    next.groups.insert(0, plain_view(u64::MAX, 0.5));
+    let next = std::sync::Arc::new(next);
+    let mut marks = Marks::for_sheet(&next, 2, 0.01, true, Some(first));
+    let fresh = Marks::for_sheet(&next, 2, 0.01, true, None);
+    assert!(marks.iter().eq(fresh.iter()), "the sheet is the one made at once");
+    let (was, now) = (before.remove(at), marks.groups.remove(at + 1));
+    assert!(!std::sync::Arc::ptr_eq(&was, &now) && now.marks != was.marks, "the dimension is drawn anew");
+    marks.groups.remove(0);
+    assert!(very_marks(&marks.groups, &before), "every other group keeps its marks");
+}
+
+proptest::proptest! {
+    /// However groups come, go, change and swap places, the sheet's marks made from the last ones are those
+    /// of the scene made at once.
+    #[test]
+    fn marks_made_step_by_step_are_those_made_at_once(steps in proptest::collection::vec((0_u8..4, 0_usize..12, 1_u64..6), 1..24)) {
+        let mut groups: Vec<Group> = Vec::new();
+        let mut marks = None;
+        for (n, (what, at, object)) in steps.into_iter().enumerate() {
+            let len = groups.len();
+            match what {
+                0 => groups.insert(at % (len + 1), plain_view(object, 0.25)),
+                _ if len == 0 => {}
+                1 => drop(groups.remove(at % len)),
+                2 => groups[at % len] = plain_view(object, 0.25 + 0.01 * n as f64),
+                _ => groups.swap(at % len, (at + 1) % len),
+            }
+            let scene = Scene { size_mm: Vec2::new(420.0, 297.0), groups: groups.clone(), fonts: Vec::new(), clips: Vec::new() };
+            let scene = std::sync::Arc::new(scene);
+            let made = Marks::for_sheet(&scene, n as u64, 0.01, true, marks.take());
+            let fresh = Marks::for_sheet(&scene, n as u64, 0.01, true, None);
+            proptest::prop_assert!(made.error == fresh.error && made.iter().eq(fresh.iter()));
+            let owners = |marks: &Marks| marks.groups.iter().map(|group| group.owner).collect::<Vec<_>>();
+            proptest::prop_assert_eq!(owners(&made), owners(&fresh));
+            marks = Some(made);
+        }
+    }
 }
 
 /// A zoom with a scene change makes the sheet's ink all again: kept ink is for one size, and the
