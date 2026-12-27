@@ -6280,17 +6280,20 @@ fn every_kind_of_waiting_work_finishes_with_the_window_left_alone() {
     assert!(waiting_work(&mut h).contains(&"pictures"));
     finish_left_alone(&mut h);
 
-    // The search's answer is held back, so the text waits however fast the search is, and whether or not the
-    // machine has a font for it.
-    let hold = solidcraft_engine::sketch::fallback::gate::hold('\u{30f7}');
+    // Whether this text waits depends on the machine's fonts and on how fast the search is: it is finished either way.
     h.app.run("drawing.note.add", json!({"anchor": {"sheet": "Sheet 1"}, "at": [300, 230], "content": "Plate \u{30f7}"})).unwrap();
-    for _ in 0..3 {
-        h.frame();
-        assert_eq!(waiting_work(&mut h), ["fonts"]);
-        assert!(h.frame_is_coming(), "the window looks again for the font");
-    }
-    drop(hold);
     finish_left_alone(&mut h);
+}
+
+/// Text waiting for its font has the window look again, whatever else the sheet waits for (#36447): the font
+/// search asks for no frame. A worker does, so waiting for one alone doesn't.
+#[test]
+fn text_waiting_for_its_font_is_looked_at_again() {
+    for waiting_for in [Waiting::Nothing, Waiting::Worker, Waiting::Window] {
+        assert!(looks_again(waiting_for, true), "{waiting_for:?}");
+    }
+    let without_text = [Waiting::Nothing, Waiting::Worker, Waiting::Window].map(|waiting_for| looks_again(waiting_for, false));
+    assert_eq!(without_text, [false, false, true]);
 }
 
 /// A zoom with a scene change makes the sheet's ink all again: kept ink is for one size, and the

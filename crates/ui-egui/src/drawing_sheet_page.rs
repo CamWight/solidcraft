@@ -762,6 +762,12 @@ fn scene_for_frame(app: &mut SolveApp, ctx: &egui::Context, sheet: u64) -> solid
     Ok((view, waiting))
 }
 
+/// Whether the sheet asks for another frame soon: for work left for the window, or for text waiting for its
+/// font. A worker asks for a frame itself when it is done (#36447).
+fn looks_again(waiting_for: Waiting, for_fonts: bool) -> bool {
+    waiting_for == Waiting::Window || for_fonts
+}
+
 /// Draws the sheet of the drawing open, and says whether there was one to draw: without a drawing
 /// open the workspace shows its own message.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
@@ -792,9 +798,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         }
     };
     auto_marks::keep(app, view.auto_marks.clone());
-    // Work left for the window, or text waiting for its font: look again soon. A worker asks for a frame
-    // itself when it is done (#36447).
-    if waiting_for == Waiting::Window || view.waiting_for_fonts {
+    if looks_again(waiting_for, view.waiting_for_fonts) {
         ui.ctx().request_repaint_after(Duration::from_millis(16));
     }
     let working = waiting_for != Waiting::Nothing;
