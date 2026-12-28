@@ -5009,6 +5009,14 @@ impl Assembled {
 /// this one bounds their sum.
 const SHEET_KEPT_BYTES: usize = 512 << 20;
 
+/// `prepared` after a sheet that keeps nothing else let go of what is over `most` bytes.
+#[cfg(test)]
+pub(crate) fn kept_within(prepared: PreparedBodies, most: usize) -> PreparedBodies {
+    let mut cache = Cache { prepared: Some(Box::new(prepared)), ..Cache::default() };
+    cache.keep_within(most);
+    cache.prepared.take().map(|prepared| *prepared).unwrap_or_default()
+}
+
 impl Cache {
     /// Lets go of what the sheet keeps until its stores together hold at most `most` bytes: each
     /// kind in turn, quickest to make again first ([`KeptKind::ALL`]), from the section drawn longest

@@ -30,6 +30,7 @@ Written for each run to <out>/runs.csv, and at the end the median (lowest to hig
   edit1, edit2           once all that is done, the right view gets another line style, and then its old one: the view
               jobs' own time for it, ms. edit_views says how many views were drawn for the two together
   peak_edits  the app's highest memory after the two edits, MB
+  least_free  the PC's least free memory in the whole run, MB. Under 6 GB the run is stopped, and its row isn't run again
   peak        the app's highest memory, MB
   app_cpu     s of processor time the app used while the sheet opened, all its threads
   speed       the processors' speed in that time, % of their rated speed (Windows' "% Processor Performance"), mean
@@ -46,15 +47,33 @@ ROWS = [("1 main", True, {}),
         ("6 main, keeps more", True, {"SHEETTIME_KEEP_MB": "8192"})]
 NUMBERS = ["first", "complete", "frames", "ink", "longest", "over", "marks", "strokes", "picture", "made", "kept", "taken",
            "worked", "waited", "still", "still_cpu", "moving", "moving_cpu", "peak", "app_cpu", "speed", "busy",
-           "edit1", "edit2", "edit_views", "peak_edits"]
+           "edit1", "edit2", "edit_views", "peak_edits", "least_free"]
 COUNTERS = (r"\Processor Information(_Total)\% Processor Performance", r"\Processor(_Total)\% Processor Time")
 SWITCHES = ("SHEETTIME_LOG", "SHEETTIME_SPIN", "SHEETTIME_NO_F", "SHEETTIME_NO_E2", "SHEETTIME_KEEP_MB", "SOLIDCRAFT_RENDERER", "WGPU_BACKEND")
 LONGEST_WAIT = 600
+LEAST_FREE_MB = 6 * 1024
+
+
+def free_mb():
+    """The PC's free memory now."""
+    class Status(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [
+            (f, ctypes.c_uint64) for f in ("total", "free", "total_page", "free_page", "total_virtual", "free_virtual", "extended")]
+    status = Status()
+    status.length = ctypes.sizeof(status)
+    if not ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise RuntimeError("the free memory can't be read")
+    return status.free / 2**20
+
+
+class TooFull(RuntimeError):
+    """Stopped, because the PC had less free memory than LEAST_FREE_MB."""
 
 
 class App:
     def __init__(self, exe, folder, port, extra):
         self.folder = folder
+        self.least_free = math.inf
         env = {k: v for k, v in os.environ.items() if k not in SWITCHES}
         env.update(extra, SOLIDCRAFT_GPU_PROBE="off", SOLIDCRAFT_NO_TELEMETRY="1")
         for name in ("SETTINGS", "RECOVERY", "CRASH", "CONTROL"):
@@ -117,6 +136,13 @@ class App:
         read = ctypes.WinDLL("psapi").GetProcessMemoryInfo
         read.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
         return counters.peak / 2**20 if read(int(self.process._handle), ctypes.byref(counters), counters.cb) else float("nan")
+
+    def watch_memory(self):
+        """Notes the least free memory so far, and stops the run when it is too little."""
+        free = free_mb()
+        self.least_free = min(self.least_free, free)
+        if free < LEAST_FREE_MB:
+            raise TooFull(f"stopped at {free:.0f} MB free, the app's peak was {self.peak_mb():.0f} MB")
 
     def cpu_s(self):
         times = [ctypes.c_uint64() for _ in range(4)]
@@ -275,6 +301,7 @@ def edit(app, log, view, style):
     app.run("drawing.view.edit", view=view, set={"visual_style": style})
     while time.perf_counter() - began < 300:
         time.sleep(0.5)
+        app.watch_memory()
         events = read(log)[before:]
         views = [i for i, e in enumerate(events) if e[1] == "view"]
         if views and any(e[1] == "frame" and e[2]["spin"] for e in events[views[-1]:]):
@@ -306,6 +333,7 @@ def one(exe, folder, port, design, switches, software):
             while not spinning(log):
                 if time.perf_counter() - began > LONGEST_WAIT:
                     raise RuntimeError("the sheet never came to rest")
+                app.watch_memory()
                 time.sleep(0.25)
             used = app.cpu_s() - used
         finally:
@@ -322,7 +350,8 @@ def one(exe, folder, port, design, switches, software):
         opened = read(log)
         projected = design.with_suffix(".view").read_text("utf-8")
         edits = [edit(app, log, projected, style) for style in ("visible_hidden", "visible")]
-        after = dict(edit1=edits[0][0], edit2=edits[1][0], edit_views=edits[0][1] + edits[1][1], peak_edits=app.peak_mb())
+        after = dict(edit1=edits[0][0], edit2=edits[1][0], edit_views=edits[0][1] + edits[1][1], peak_edits=app.peak_mb(),
+                     least_free=app.least_free)
     finally:
         app.close()
     return dict(numbers(opened, moving_from), peak=peak, app_cpu=used, speed=speed, busy=busy, **after), json.dumps(adapter)
@@ -341,7 +370,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     sheets = make_sheets(exes[True], out, port, rover, large)
     rows = [row for row in ROWS if row[0][0] in options["--rows"]]
-    results = {}
+    results, too_full = {}, set()
     with open(out / "runs.csv", "a", newline="", encoding="utf-8") as file:
         table = csv.writer(file)
         table.writerow(["graphics", "sheet", "row", "run", *NUMBERS, "adapter"])
@@ -351,9 +380,16 @@ def main():
                     continue
                 for run in range(1, int(options["--runs"]) + 1):
                     for row, is_main, switches in rows if run % 2 else rows[::-1]:
+                        if (graphics, sheet, row) in too_full:
+                            print(f"SKIPPED {graphics} {sheet} row {row} run {run}: it was stopped before for want of memory", flush=True)
+                            continue
                         folder = out / f"{graphics}-{sheet}-{row[0]}-{run}-{int(time.time())}"
                         try:
                             got, adapter = one(exes[is_main], folder, port, sheets[sheet], switches, graphics == "software")
+                        except TooFull as error:
+                            too_full.add((graphics, sheet, row))
+                            print(f"TOO FULL {graphics} {sheet} row {row} run {run}: {error}", flush=True)
+                            continue
                         except (RuntimeError, OSError, StopIteration, KeyError, ValueError) as error:
                             print(f"FAILED {graphics} {sheet} row {row} run {run}: {error!r}", flush=True)
                             continue
@@ -361,7 +397,8 @@ def main():
                         table.writerow([graphics, sheet, row, run, *(round(got[k], 2) for k in NUMBERS), adapter])
                         file.flush()
                         results.setdefault((graphics, sheet, row), []).append(got)
-                        print(f"{graphics} {sheet} row {row} run {run}: complete {got['complete']:.0f} ms, still {got['still']:.1f} ms, {adapter}", flush=True)
+                        print(f"{graphics} {sheet} row {row} run {run}: complete {got['complete']:.0f} ms, still {got['still']:.1f} ms, peak {got['peak']:.0f} MB, "
+                              f"after the edits {got['peak_edits']:.0f} MB, least free {got['least_free']:.0f} MB, {adapter}", flush=True)
     for (graphics, sheet, row), runs in sorted(results.items()):
         print(f"\n{graphics}, {sheet} sheet, row {row}, {len(runs)} runs: median (lowest to highest)")
         for key in NUMBERS:

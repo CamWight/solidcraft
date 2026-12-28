@@ -561,6 +561,13 @@ fn same_mesh(a: &Mesh, b: &Mesh) -> bool {
     p0.len() == p1.len() && t0.len() == t1.len() && t0 == t1 && p0 == p1 && n0 == n1 && f0 == f1 && e0 == e1 && a0 == a1
 }
 
+#[cfg(test)]
+impl Index {
+    /// The heap it holds, counted as [`KeptIndex::bytes`] counts what is kept.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.shared.iter().map(|shared| shared.heap_bytes()).fold(0, usize::saturating_add)
+    }
+}
 impl KeptIndex {
     /// The heap what is kept holds: each mesh's buffers and what was built on them.
     pub(crate) fn bytes(&self) -> usize {

@@ -441,6 +441,17 @@ impl PreparedBodies {
     pub fn holds_meshes(&self) -> bool {
         self.meshes.is_some()
     }
+
+    /// Asked later: the bytes of the last view's index, and the number of its meshes, that anything still holds.
+    #[cfg(test)]
+    pub fn watch_meshes(&self) -> impl Fn() -> (usize, usize) + use<> {
+        let index = self.meshes.as_ref().map(|(_, _, index)| (Arc::downgrade(index), index.heap_bytes()));
+        let meshes: Vec<_> = self.meshes.iter().flat_map(|(_, scene, _)| scene.meshes.iter().map(Arc::downgrade)).collect();
+        move || {
+            let bytes = index.iter().filter(|(index, _)| index.strong_count() > 0).map(|(_, bytes)| *bytes).sum();
+            (bytes, meshes.iter().filter(|mesh| mesh.strong_count() > 0).count())
+        }
+    }
 }
 
 /// What a view asks of `hlr`: every edge it can draw (the view's rule picks which are kept), no
