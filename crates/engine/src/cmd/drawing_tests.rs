@@ -6102,6 +6102,88 @@ fn a_recovered_design_keeps_its_drawing_in_the_drawing_file() {
     );
 }
 
+/// Give `drawing`'s sheet a sketch with a spline that lost a tangent line: what reading it repairs, and
+/// the words it says that with.
+fn lose_a_tangent_line(drawing: &mut Drawing) -> String {
+    use solidcraft_doc::drawing::{Owner, SheetSketch};
+    use solidcraft_sketch::{CurveKind, Sketch};
+    let mut sketch = Sketch::new();
+    for (x, y) in [(10.0, 10.0), (30.0, 20.0), (15.0, 15.0), (25.0, 20.0)] {
+        sketch.add_point(cad_values::Vec2::new(x, y), None).unwrap();
+    }
+    let spline = CurveKind::Spline { pts: vec![1, 2], handles: vec![3, 4], degree: 3, control: false, periodic: false, nurbs: None };
+    sketch.add_curve(spline, Some("s1")).unwrap();
+    let line = sketch.add_line_pts(1, 3, Some("h1")).unwrap();
+    sketch.curves[line].construction = true;
+    sketch.curves[line].spline_handle_of = Some("s1".into());
+    let owner = Owner::Sheet(drawing.sheets[0].id);
+    drawing.sketches.push(Arc::new(SheetSketch { id: 0x4242, owner, name: "Notes".into(), sketch, format: false }));
+    format!("{} sketch: spline s1 was missing 1 tangent line; it was restored", drawing.sheets[0].name)
+}
+
+/// A part and its drawing file in `folder`, the drawing as [`lose_a_tangent_line`] leaves it, and what
+/// reading that file says.
+fn drawing_file_with_a_lost_tangent_line(folder: &Folder) -> (String, String, String) {
+    let (part, file) = (folder.path("bracket.scprt"), folder.path("bracket.scdwg"));
+    let mut s = design();
+    run(&mut s, "file.save_as", json!({"path": part}));
+    run(&mut s, "drawing.create", json!({}));
+    run(&mut s, "drawing.save_file", json!({"path": file}));
+    run(&mut s, "file.save", json!({}));
+    let mut drawing = solidcraft_io::read_drawing_file(&file).unwrap();
+    let said = lose_a_tangent_line(&mut drawing);
+    std::fs::write(&file, solidcraft_io::write_drawing_container(&drawing).unwrap()).unwrap();
+    (part, file, said)
+}
+
+/// `doc.open` of a design says what reading a drawing it keeps repaired, once, whether its file is a
+/// container, with the drawing in a part of its own, or plain JSON.
+#[test]
+fn doc_open_says_what_a_drawing_in_the_design_had_repaired() {
+    let folder = Folder::new("drawing-in-design-repaired");
+    let path = folder.path("bracket.sc");
+    let mut s = design();
+    run(&mut s, "drawing.create", json!({}));
+    run(&mut s, "file.save_as", json!({"path": path}));
+    let mut saved = solidcraft_io::read_design(&std::fs::read(&path).unwrap()).unwrap();
+    let said = lose_a_tangent_line(Arc::make_mut(&mut saved.drawings[0]));
+    let files = [solidcraft_io::write_design_container(&saved).unwrap(), saved.to_json().into_bytes()];
+    for (kind, bytes) in ["container", "JSON"].into_iter().zip(files) {
+        std::fs::write(&path, bytes).unwrap();
+        let reply = run(&mut Session::default(), "doc.open", json!({"path": path}));
+        assert_eq!(reply["warnings"], json!([said]), "{kind}: {reply}");
+    }
+}
+
+/// `doc.open` of a drawing file says what reading the drawing repaired among its warnings.
+/// Opening is no change to save.
+#[test]
+fn doc_open_says_what_a_drawing_file_had_repaired() {
+    let folder = Folder::new("drawing-file-repaired");
+    let (part, file, said) = drawing_file_with_a_lost_tangent_line(&folder);
+    let mut s = Session::default();
+    let reply = run(&mut s, "doc.open", json!({"path": file}));
+    assert_eq!(reply["warnings"], json!([said]), "{reply}");
+    assert_eq!(reply["drawing_file"]["warnings"], json!([said]), "{reply}");
+    assert_eq!((s.path.as_deref(), s.is_dirty()), (Some(part.as_str()), false));
+    open_one(&s).sketches[0].sketch.validate_spline_handles().unwrap();
+}
+
+/// `drawing.open_file` on the design a drawing file draws says the same. Asked for again, the drawing
+/// already here is the answer: nothing was repaired for it.
+#[test]
+fn drawing_open_file_says_what_the_drawing_had_repaired() {
+    let folder = Folder::new("drawing-file-repaired-joined");
+    let (part, file, said) = drawing_file_with_a_lost_tangent_line(&folder);
+    let mut s = Session::default();
+    let design = run(&mut s, "doc.open", json!({"path": part}));
+    assert!(design.get("warnings").is_none(), "the design itself has nothing to say: {design}");
+    let reply = run(&mut s, "drawing.open_file", json!({"path": file}));
+    assert_eq!(reply["warnings"], json!([said]), "{reply}");
+    let again = run(&mut s, "drawing.open_file", json!({"path": file}));
+    assert!(again.get("warnings").is_none() && s.doc.drawings.len() == 1, "{again}");
+}
+
 /// A drawing file opens only on the design it draws, and only a saved design keeps one.
 #[test]
 fn a_drawing_file_opens_only_on_the_design_it_draws() {
