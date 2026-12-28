@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+use solidcraft_derive::json;
 
 use super::{AnimationExported, ExportAnimationParams};
 use crate::Session;
@@ -52,6 +53,8 @@ fn schemas_and_the_key_check_agree() {
         "fps",
         "from",
         "grid",
+        "grid_base_mm",
+        "grid_factor",
         "height",
         "index",
         "joint",
@@ -242,6 +245,9 @@ fn the_check_takes_what_the_schema_allows() {
         (json!({"path": "a.gif", "study": "Push", "width": null}), false),
         (json!({"path": "a.gif", "study": "Push", "fps": 0.5}), false),
         (json!({"path": "a.gif", "study": "Push", "grid": 1}), false),
+        (json!({"path": "a.gif", "study": "Push", "grid_base_mm": 25.4, "grid_factor": 2}), true),
+        (json!({"path": "a.gif", "study": "Push", "grid_factor": 1}), false),
+        (json!({"path": "a.gif", "study": "Push", "grid_base_mm": 0}), false),
         (json!({"path": "a.gif", "study": [1]}), false),
         (json!({"path": "a.gif", "view": null}), false),
         (json!({"path": "a.gif", "view": "Apart", "back": "yes"}), false),

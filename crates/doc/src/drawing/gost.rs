@@ -62,6 +62,7 @@ pub fn border() -> DrawingBorderProfile {
         centring_mark_mm: None,
         centring_mark_start: CentringMarkStart::SheetEdge,
         trimming_mark_mm: None,
+        ..DrawingBorderProfile::iso()
     }
 }
 
@@ -72,7 +73,20 @@ fn field(source: Source, key: &str) -> Part {
 /// A text cell `name` at `rect_mm` showing `parts`, `cap_mm` high, without a label: a GOST caption
 /// is a cell of its own.
 fn cell(name: String, rect_mm: [f64; 4], cap_mm: f64, align: HAlign, fit: Fit, parts: Vec<Part>) -> Cell {
-    Cell { name, rect_mm, label: None, kind: CellKind::Text(TextCell { content: Content(parts), cap_mm, align, fit, image: None, mass_unit: None }) }
+    Cell {
+        name,
+        rect_mm,
+        label: None,
+        kind: CellKind::Text(TextCell {
+            content: Content(parts),
+            cap_mm,
+            align: align.into(),
+            fit,
+            image: None,
+            mass_unit: None,
+            date_format: false,
+        }),
+    }
 }
 
 /// `words` as typed parts: none for no words.
