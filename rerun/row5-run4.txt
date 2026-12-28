@@ -1,0 +1,26 @@
+t_us=89662667 frame n=225 ui_us=417 waiting=4 first=4 working=1 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=0
+t_us=98905173 begin n=226 before=225 whole_us=11626
+t_us=98906774 view worked_us=10377138 waited_us=4136
+t_us=99888472 frame n=226 ui_us=981853 waiting=3 first=3 working=1 marks_us=2191 strokes_us=80509 picture_us=101539 runs=6 pictures=1 taken=0 made=1 kept=4 spin=0
+t_us=99963743 begin n=227 before=226 whole_us=1046021
+t_us=99966034 frame n=227 ui_us=1327 waiting=3 first=3 working=1 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=0
+t_us=99996261 begin n=228 before=227 whole_us=32488
+t_us=99999949 frame n=228 ui_us=2751 waiting=3 first=3 working=1 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=0
+t_us=119428817 begin n=229 before=228 whole_us=32385
+t_us=119431479 view worked_us=11202721 waited_us=8449710
+t_us=120702072 frame n=229 ui_us=1270898 waiting=2 first=2 working=1 marks_us=9602 strokes_us=346794 picture_us=395912 runs=13 pictures=1 taken=0 made=1 kept=5 spin=0
+t_us=131547200 begin n=230 before=229 whole_us=9775867
+t_us=131549674 view worked_us=9562722 waited_us=1704728
+t_us=132850827 frame n=230 ui_us=1301859 waiting=1 first=1 working=1 marks_us=41307 strokes_us=269267 picture_us=345849 runs=8 pictures=1 taken=0 made=1 kept=6 spin=0
+t_us=132924330 begin n=231 before=230 whole_us=12138829
+t_us=132926597 frame n=231 ui_us=1272 waiting=1 first=1 working=1 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=0
+t_us=132954784 begin n=232 before=231 whole_us=28109
+t_us=132956261 frame n=232 ui_us=492 waiting=1 first=1 working=1 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=0
+t_us=143032341 begin n=233 before=232 whole_us=25775
+t_us=143033786 view worked_us=10614286 waited_us=4026
+t_us=143947570 frame n=233 ui_us=913935 waiting=0 first=0 working=0 marks_us=8524 strokes_us=14092 picture_us=29586 runs=6 pictures=1 taken=0 made=1 kept=7 spin=0
+t_us=143975023 begin n=234 before=233 whole_us=941954
+t_us=147073010 gpu_done n=233
+t_us=147077804 frame n=234 ui_us=3788 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=147084014 begin n=235 before=234 whole_us=9549
+t_us=147089095 frame n=235 ui_us=3929 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1

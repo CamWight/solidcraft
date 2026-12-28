@@ -1,0 +1,1 @@
+t_us=77522823 frame n=4120 ui_us=13732 waiting=4 first=4 working=1 marks_us=551 strokes_us=930 picture_us=1287 runs=83 pictures=1 taken=0 made=3 kept=0 spin=0

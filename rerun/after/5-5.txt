@@ -1,0 +1,96 @@
+t_us=168021177 frame n=238 ui_us=4210 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=168027937 begin n=239 before=238 whole_us=10540
+t_us=168033661 frame n=239 ui_us=4477 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=168048100 begin n=240 before=239 whole_us=16706
+t_us=168058857 frame n=240 ui_us=7813 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=168070440 begin n=241 before=240 whole_us=19757
+t_us=168078882 frame n=241 ui_us=6751 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=168089285 begin n=242 before=241 whole_us=17861
+t_us=168100959 frame n=242 ui_us=8822 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=168111962 begin n=243 before=242 whole_us=19876
+t_us=168121348 frame n=243 ui_us=7405 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=168133664 begin n=244 before=243 whole_us=20025
+t_us=168144534 frame n=244 ui_us=8976 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=168191443 begin n=245 before=244 whole_us=19680
+t_us=168196313 frame n=245 ui_us=3950 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=168374787 begin n=246 before=245 whole_us=9740
+t_us=168381124 frame n=246 ui_us=5413 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=168542251 begin n=247 before=246 whole_us=11887
+t_us=168549582 frame n=247 ui_us=5938 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=168691196 begin n=248 before=247 whole_us=13704
+t_us=168696116 frame n=248 ui_us=3952 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=168860026 begin n=249 before=248 whole_us=11572
+t_us=168868715 frame n=249 ui_us=7293 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=169026222 begin n=250 before=249 whole_us=16636
+t_us=169037296 frame n=250 ui_us=9807 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=169174869 begin n=251 before=250 whole_us=20183
+t_us=169181301 frame n=251 ui_us=5433 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=169343476 begin n=252 before=251 whole_us=11911
+t_us=169356136 frame n=252 ui_us=11051 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=169491144 begin n=253 before=252 whole_us=24664
+t_us=169497335 frame n=253 ui_us=5133 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=169658725 begin n=254 before=253 whole_us=11521
+t_us=169669073 frame n=254 ui_us=8956 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=169808200 begin n=255 before=254 whole_us=17523
+t_us=169813413 frame n=255 ui_us=4283 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=169976227 begin n=256 before=255 whole_us=11689
+t_us=169985069 frame n=256 ui_us=7371 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=170124862 begin n=257 before=256 whole_us=14968
+t_us=170130990 frame n=257 ui_us=5195 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=170294889 begin n=258 before=257 whole_us=14619
+t_us=170302080 frame n=258 ui_us=5700 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=170441339 begin n=259 before=258 whole_us=13313
+t_us=170446225 frame n=259 ui_us=3942 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=170610900 begin n=260 before=259 whole_us=10680
+t_us=170617920 frame n=260 ui_us=5696 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=170775317 begin n=261 before=260 whole_us=13339
+t_us=170785991 frame n=261 ui_us=7559 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=170925899 begin n=262 before=261 whole_us=18215
+t_us=170941510 frame n=262 ui_us=14537 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=171093792 begin n=263 before=262 whole_us=28382
+t_us=171102969 frame n=263 ui_us=7727 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=171241215 begin n=264 before=263 whole_us=17028
+t_us=171247161 frame n=264 ui_us=4966 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=171391374 begin n=265 before=264 whole_us=11304
+t_us=171396300 frame n=265 ui_us=4005 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=171560023 begin n=266 before=265 whole_us=11318
+t_us=171566928 frame n=266 ui_us=5647 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=171727294 begin n=267 before=266 whole_us=14483
+t_us=171739005 frame n=267 ui_us=10300 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=171874674 begin n=268 before=267 whole_us=17716
+t_us=171883435 frame n=268 ui_us=7803 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=172042487 begin n=269 before=268 whole_us=15245
+t_us=172054092 frame n=269 ui_us=10187 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=172194146 begin n=270 before=269 whole_us=21970
+t_us=172203450 frame n=270 ui_us=8365 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=176184945 begin n=271 before=270 whole_us=16621
+t_us=176189968 frame n=271 ui_us=4068 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=176196179 begin n=272 before=271 whole_us=9267
+t_us=176200651 frame n=272 ui_us=3691 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=176207496 begin n=273 before=272 whole_us=9867
+t_us=176215593 frame n=273 ui_us=6969 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=176223626 begin n=274 before=273 whole_us=14425
+t_us=176232614 frame n=274 ui_us=6832 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=176242970 begin n=275 before=274 whole_us=16878
+t_us=176251650 frame n=275 ui_us=7017 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=176259915 begin n=276 before=275 whole_us=15363
+t_us=176269006 frame n=276 ui_us=7996 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=176277803 begin n=277 before=276 whole_us=15834
+t_us=176287685 frame n=277 ui_us=8528 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=176357843 begin n=278 before=277 whole_us=16572
+t_us=176362516 frame n=278 ui_us=3791 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=176524841 begin n=279 before=278 whole_us=9433
+t_us=176532146 frame n=279 ui_us=6357 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=176702058 begin n=280 before=279 whole_us=23442
+t_us=176712391 frame n=280 ui_us=8972 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=176841206 begin n=281 before=280 whole_us=17452
+t_us=176846977 frame n=281 ui_us=4828 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=177009924 begin n=282 before=281 whole_us=11094
+t_us=177020539 frame n=282 ui_us=9347 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=177157947 begin n=283 before=282 whole_us=22211
+t_us=177163543 frame n=283 ui_us=4662 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=177327101 begin n=284 before=283 whole_us=12304
+t_us=177339937 frame n=284 ui_us=10165 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=177474624 begin n=285 before=284 whole_us=22999
+t_us=177479573 frame n=285 ui_us=4007 waiting=0 first=0 working=0 marks_us=0 strokes_us=0 picture_us=0 runs=0 pictures=0 taken=0 made=0 kept=0 spin=1
+t_us=177656620 begin n=286 before=285 whole_us=11123
