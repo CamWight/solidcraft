@@ -1655,7 +1655,7 @@ fn record_built(s: &mut Session, d: &Drawing, recorded: Vec<RecordedView>) {
         cache.serial = cache.serial.wrapping_add(1);
         cache.keep_dimensions(records, lines, &state, view_serial, &lettering, revision, d);
     }
-    cache.keep_within(SHEET_KEPT_BYTES);
+    cache.keep_within(crate::private_parts::most(SHEET_KEPT_BYTES));
 }
 
 /// Sheet `sheet` of `d`, the drawing open, as a command reads it: drawn at once ([`build`]), or for a
@@ -1683,7 +1683,7 @@ pub fn as_shown(s: &mut Session, d: &Drawing, sheet: u64) -> Result<SheetScene> 
             }
             lent_sections.prune(d);
             s.drawing_scenes.section_prepared = lent_sections;
-            s.drawing_scenes.keep_within(SHEET_KEPT_BYTES);
+            s.drawing_scenes.keep_within(crate::private_parts::most(SHEET_KEPT_BYTES));
         }
         let built = result?;
         record_built(s, d, built.recorded);
@@ -5023,6 +5023,9 @@ impl Cache {
         let sources = self.views.values().map(|entry| entry.drawn.break_source_bytes()).fold(0usize, usize::saturating_add);
         let held = stores.iter().flat_map(|store| KeptKind::ALL.map(|kind| store.kept_bytes(kind))).fold(sources, usize::saturating_add);
         crate::private_parts::note("mb_kept_before", held);
+        for (name, kind) in ["mb_index", "mb_meshes", "mb_prepared", "mb_found"].into_iter().zip(KeptKind::ALL) {
+            crate::private_parts::note(name, stores.iter().map(|store| store.kept_bytes(kind)).fold(0, usize::saturating_add));
+        }
         drop(part);
         let mut over = held.saturating_sub(most);
         if over > 0 && sources > 0 {
@@ -5072,7 +5075,7 @@ impl Cache {
         {
             self.section_prepared.keep(view, *section);
         }
-        self.keep_within(SHEET_KEPT_BYTES);
+        self.keep_within(crate::private_parts::most(SHEET_KEPT_BYTES));
     }
 
     /// What [`as_shown`] reads of the drawing open, for a copy of the session that exports it
@@ -5119,7 +5122,7 @@ impl Cache {
                 self.dimensions.insert(*record, DimensionEntry { view_serial, serial: view_serial, ..held.clone() });
             }
         }
-        self.keep_within(SHEET_KEPT_BYTES);
+        self.keep_within(crate::private_parts::most(SHEET_KEPT_BYTES));
     }
 
     /// Drawing `drawing`'s entries kept when it closed, back as its views' and dimensions', numbered
@@ -5917,7 +5920,7 @@ fn next<'a>(s: &mut Session, d: &Arc<Drawing>, on: &'a [(u64, DrawnView, Vec2)],
         prepared.rest();
     }
     s.drawing_scenes.section_prepared.prune(d);
-    s.drawing_scenes.keep_within(SHEET_KEPT_BYTES);
+    s.drawing_scenes.keep_within(crate::private_parts::most(SHEET_KEPT_BYTES));
     let stale = s.drawing_scenes.stale_dimensions(d, on, state, &Lettering::of(s, d), s.revision);
     if !stale.is_empty() {
         return Some(Next::Dimensions(stale));
@@ -6318,7 +6321,7 @@ fn finish_view(s: &mut Session, done: ViewDone) -> bool {
     drop(part);
     // Include the new view's optional original strokes, also when it was the last view to draw
     // (a sheet with none waiting asks [`next`] nothing more).
-    cache.keep_within(SHEET_KEPT_BYTES);
+    cache.keep_within(crate::private_parts::most(SHEET_KEPT_BYTES));
     #[cfg(test)]
     {
         cache.projections += 1;
@@ -6432,7 +6435,7 @@ pub(crate) fn finish_new_section(s: &mut Session, staged: StagedSection) {
     let mut section = cache.section_prepared.take(id, &cut);
     section.measured = Some(measured);
     cache.section_prepared.keep(id, section);
-    cache.keep_within(SHEET_KEPT_BYTES);
+    cache.keep_within(crate::private_parts::most(SHEET_KEPT_BYTES));
 }
 
 /// Sets the text of each dimension and note on `on` that waited for its font, once the search has

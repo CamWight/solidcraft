@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 /// What each [`Part`] times. `extract1` to `extract2` follow one another in a frame; the rest lie inside them.
 /// Those that begin with `f_` lie inside `finish`, one after another; those with `mb_` are sizes in kB, not times.
-pub const NAMES: [&str; 33] = [
+pub const NAMES: [&str; 37] = [
     "extract1",
     "finish",
     "begin",
@@ -38,6 +38,10 @@ pub const NAMES: [&str; 33] = [
     "mb_prepared_old",
     "mb_kept_before",
     "mb_kept_after",
+    "mb_index",
+    "mb_meshes",
+    "mb_prepared",
+    "mb_found",
 ];
 
 thread_local! {
@@ -65,12 +69,18 @@ impl Drop for Part {
     }
 }
 
-/// Notes a size under `name`, in kB. A later one of the same frame is added.
+/// The most a store may keep: `SHEETTIME_KEEP_MB` in place of every limit when it is set, else `limit`.
+pub fn most(limit: usize) -> usize {
+    static MB: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    MB.get_or_init(|| std::env::var("SHEETTIME_KEEP_MB").ok()?.parse().ok()).map_or(limit, |mb| mb.saturating_mul(1 << 20))
+}
+
+/// Notes a size under `name`, in kB. The first one of a frame counts.
 pub fn note(name: &str, bytes: usize) {
     let mut all = US.get();
     for (known, kb) in NAMES.iter().zip(&mut all) {
-        if *known == name {
-            *kb += u64::try_from(bytes / 1024).unwrap_or(u64::MAX);
+        if *known == name && *kb == 0 {
+            *kb = u64::try_from(bytes / 1024).unwrap_or(u64::MAX);
         }
     }
     US.set(all);

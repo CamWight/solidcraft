@@ -301,7 +301,7 @@ impl PreparedBodies {
     /// state without preparing a body again or asking `hlr` for a scene it drew: a view whose scale
     /// or style changes, or a view added to the sheet.
     pub fn rest(&mut self) {
-        self.rest_within(Self::KEPT_BYTES);
+        self.rest_within(crate::private_parts::most(Self::KEPT_BYTES));
     }
 
     /// [`PreparedBodies::rest`], keeping the prepared bodies while they hold at most `most` bytes.
@@ -373,7 +373,7 @@ impl PreparedBodies {
         found.retain(|(kept, _)| *kept != of);
         found.push((of, drawing));
         let mut lines = found.iter().map(|(_, d)| d.lines.len()).fold(0usize, usize::saturating_add);
-        while lines > Self::KEPT_LINES && found.len() > 1 {
+        while lines > crate::private_parts::most(Self::KEPT_LINES) && found.len() > 1 {
             lines -= found.remove(0).1.lines.len();
         }
     }

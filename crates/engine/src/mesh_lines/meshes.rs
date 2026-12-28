@@ -198,7 +198,7 @@ impl KeptMeshes {
     /// [`KEPT_MESH_BYTES`]: the oldest go first, and a mesh larger than that is not kept.
     fn keep(&mut self, made: Vec<KeptMesh>) {
         for mesh in made {
-            if mesh.bytes > KEPT_MESH_BYTES {
+            if mesh.bytes > crate::private_parts::most(KEPT_MESH_BYTES) {
                 continue;
             }
             self.kept.retain(|k| !k.of(mesh.cell, &mesh.body, mesh.shown_at, &mesh.tolerance));
@@ -206,7 +206,7 @@ impl KeptMeshes {
         }
         self.bytes = self.kept.iter().map(|k| k.bytes).fold(0, usize::saturating_add);
         let mut first = 0;
-        while self.bytes > KEPT_MESH_BYTES
+        while self.bytes > crate::private_parts::most(KEPT_MESH_BYTES)
             && let Some(old) = self.kept.get(first)
         {
             self.bytes -= old.bytes;
@@ -415,7 +415,7 @@ fn prepare_limited(
         let mesh = Arc::new(make(item, tolerance)?);
         if found.is_some() {
             let bytes = kept_buffer_bytes(&mesh);
-            if claim(&staged, bytes, KEPT_MESH_BYTES)
+            if claim(&staged, bytes, crate::private_parts::most(KEPT_MESH_BYTES))
                 && let Ok(mut made) = made.lock()
             {
                 made.push(KeptMesh {

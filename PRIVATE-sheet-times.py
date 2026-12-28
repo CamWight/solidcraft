@@ -8,7 +8,8 @@ give it twice. After each run the script prints the frames that drew something n
 neither marks nor picture, in ms, and the parts of it (p_...) when the build writes them.
 
 Both builds come from the two private branches, so both write the same lines (SHEETTIME_LOG). Rows:
-  1 main   2 slice 1   3 slice 1 + F   4 slice 1 + E2   5 slice 1 + F + E2
+  1 main   2 slice 1   3 slice 1 + F   4 slice 1 + E2   5 slice 1 + F + E2   6 main, keeps more
+Row 6 is main's exe with SHEETTIME_KEEP_MB=8192: the sheet and each of its stores may keep 8 GB in place of 512 and 256 MB.
 Rows 2 to 5 are one exe; F and E2 are switched off with SHEETTIME_NO_F=1 and SHEETTIME_NO_E2=1.
 Each run starts the app with empty settings, opens the design, rests, then shows the drawing. Nothing is asked of the
 app while the sheet opens, as each question would make it draw a frame. The rows take turns, and every other round goes
@@ -26,6 +27,9 @@ Written for each run to <out>/runs.csv, and at the end the median (lowest to hig
   worked, waited             ms in all: the views' own time on their workers, and how long finished views waited
   still, moving              ms from one frame to the next once complete, drawn without a rest, the pointer still or moving
   still_cpu, moving_cpu      the window thread's part of that
+  edit1, edit2           once all that is done, the right view gets another line style, and then its old one: the view
+              jobs' own time for it, ms. edit_views says how many views were drawn for the two together
+  peak_edits  the app's highest memory after the two edits, MB
   peak        the app's highest memory, MB
   app_cpu     s of processor time the app used while the sheet opened, all its threads
   speed       the processors' speed in that time, % of their rated speed (Windows' "% Processor Performance"), mean
@@ -38,11 +42,13 @@ ROWS = [("1 main", True, {}),
         ("2 slice 1", False, {"SHEETTIME_NO_F": "1", "SHEETTIME_NO_E2": "1"}),
         ("3 slice 1 + F", False, {"SHEETTIME_NO_E2": "1"}),
         ("4 slice 1 + E2", False, {"SHEETTIME_NO_F": "1"}),
-        ("5 slice 1 + F + E2", False, {})]
+        ("5 slice 1 + F + E2", False, {}),
+        ("6 main, keeps more", True, {"SHEETTIME_KEEP_MB": "8192"})]
 NUMBERS = ["first", "complete", "frames", "ink", "longest", "over", "marks", "strokes", "picture", "made", "kept", "taken",
-           "worked", "waited", "still", "still_cpu", "moving", "moving_cpu", "peak", "app_cpu", "speed", "busy"]
+           "worked", "waited", "still", "still_cpu", "moving", "moving_cpu", "peak", "app_cpu", "speed", "busy",
+           "edit1", "edit2", "edit_views", "peak_edits"]
 COUNTERS = (r"\Processor Information(_Total)\% Processor Performance", r"\Processor(_Total)\% Processor Time")
-SWITCHES = ("SHEETTIME_LOG", "SHEETTIME_SPIN", "SHEETTIME_NO_F", "SHEETTIME_NO_E2", "SOLIDCRAFT_RENDERER", "WGPU_BACKEND")
+SWITCHES = ("SHEETTIME_LOG", "SHEETTIME_SPIN", "SHEETTIME_NO_F", "SHEETTIME_NO_E2", "SHEETTIME_KEEP_MB", "SOLIDCRAFT_RENDERER", "WGPU_BACKEND")
 LONGEST_WAIT = 600
 
 
@@ -142,7 +148,7 @@ def make_sheets(exe, out, port, rover, large):
     for name in ("small", large):
         target = out / f"{name}.sc"
         made[name] = target
-        if target.exists():
+        if target.exists() and target.with_suffix(".view").exists():
             continue
         folder = out / f"make-{name}-{int(time.time())}"
         app = App(exe, folder, port, {})
@@ -158,11 +164,12 @@ def make_sheets(exe, out, port, rover, large):
                 shutil.copyfile(rover, copy)
                 app.run("doc.open", path=str(copy.resolve()))
             app.run("drawing.create")
-            app.run("drawing.view.standard", sheet="Sheet 1")
+            standard = app.run("drawing.view.standard", sheet="Sheet 1")
             if name == "bare":
                 app.run("drawing.sheet.set", sheet="Sheet 1", title_block=None)
             app.run("file.save_as", path=str(target.resolve()))
             objects = app.run("drawing.scene", sheet="Sheet 1").get("objects", [])
+            target.with_suffix(".view").write_text(standard["right"], "utf-8")
             print(f"made {name}: {sum(o.get('kind') == 'view' for o in objects)} views, {target.stat().st_size} bytes", flush=True)
         finally:
             app.close()
@@ -262,6 +269,19 @@ def numbers(events, moving_from):
             "still": still[0], "still_cpu": still[1], "moving": moving[0], "moving_cpu": moving[1]}
 
 
+def edit(app, log, view, style):
+    """Changes one view's line style and waits until the sheet rests again: the view jobs' own time, ms, and how many."""
+    before, began = len(read(log)), time.perf_counter()
+    app.run("drawing.view.edit", view=view, set={"visual_style": style})
+    while time.perf_counter() - began < 300:
+        time.sleep(0.5)
+        events = read(log)[before:]
+        views = [i for i, e in enumerate(events) if e[1] == "view"]
+        if views and any(e[1] == "frame" and e[2]["spin"] for e in events[views[-1]:]):
+            return sum(events[i][2]["worked_us"] for i in views) / 1000, len(views)
+    return math.nan, 0
+
+
 def one(exe, folder, port, design, switches, software):
     folder.mkdir(parents=True)
     log, copy = folder / "sheet.log", folder / design.name
@@ -299,9 +319,13 @@ def one(exe, folder, port, design, switches, software):
             app.call("ui.move", x=x + step % 3, y=y + (step // 3) % 3)
         peak = app.peak_mb()
         app.call("ui.screenshot", path=str((folder / "sheet.png").resolve()))
+        opened = read(log)
+        projected = design.with_suffix(".view").read_text("utf-8")
+        edits = [edit(app, log, projected, style) for style in ("visible_hidden", "visible")]
+        after = dict(edit1=edits[0][0], edit2=edits[1][0], edit_views=edits[0][1] + edits[1][1], peak_edits=app.peak_mb())
     finally:
         app.close()
-    return dict(numbers(read(log), moving_from), peak=peak, app_cpu=used, speed=speed, busy=busy), json.dumps(adapter)
+    return dict(numbers(opened, moving_from), peak=peak, app_cpu=used, speed=speed, busy=busy, **after), json.dumps(adapter)
 
 
 def main():
