@@ -210,6 +210,7 @@ fn parts_read_and_write_as_externally_tagged_json() {
         ("sheet", Source::Sheet),
         ("revision", Source::Revision),
         ("prompt", Source::Prompt),
+        ("callout", Source::Callout),
     ] {
         assert_eq!(serde_json::to_value(source).unwrap(), json!(name));
     }

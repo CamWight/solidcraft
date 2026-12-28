@@ -41,5 +41,7 @@ unicode-bidi = { workspace = true }
 winreg = { workspace = true }
 
 [dev-dependencies]
+# Random inputs for the property tests (kernel-solidcore takes it the same way).
+proptest = { workspace = true, default-features = false, features = ["std"] }
 serde_json = { workspace = true }
 solidcraft-testkit = { workspace = true }

@@ -136,6 +136,7 @@ flate2 = { workspace = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true, default-features = false, features = ["std"] }
 solidcraft-weld-curved = { workspace = true }
 # CpuClock: a test that bounds how long work takes counts the thread's CPU time, which a busy
 # machine doesn't stretch.

@@ -15,8 +15,8 @@ use std::sync::{Arc, Weak};
 
 use crate::Session;
 
-/// How a callout's numbers and words are written: in the drawing's fixed unit (else the design's), as a
-/// hole callout's are, and its language.
+/// How a callout's numbers and words are written: in the drawing's fixed unit (else the design's), with 2
+/// decimals, and in its language.
 pub(crate) fn style(s: &Session, d: &Drawing) -> TextStyle {
     let units = match &d.units {
         Units::Fixed { unit } => unit.clone(),
@@ -30,7 +30,7 @@ pub(crate) fn style(s: &Session, d: &Drawing) -> TextStyle {
 /// drawing's callouts had.
 pub(crate) fn text_style(units: String, decimals: u8, language: String, count: CountPlace, marker: DecimalMarker, as_saved: bool) -> TextStyle {
     let through = if as_saved { saved_through(&language) } else { through(&language) }.to_string();
-    TextStyle { units, decimals, language, count, marker, through }
+    TextStyle { units, decimals, format: Default::default(), language, count, marker, through }
 }
 
 /// What drawing `d` calls hardware of `kind` in a callout, in capitals: the message of its kind in the

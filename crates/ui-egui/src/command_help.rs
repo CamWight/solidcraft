@@ -584,6 +584,136 @@ mod tests {
         assert!(help("drawing.view.detail").is_some());
     }
 
+    /// Where each option of each drawing command is in the window (#38701): see the file's head.
+    const DRAWING_PLACES: &str = include_str!("drawing_workspace/command_places.txt");
+
+    /// The options that only shape a command's answer, so a line may say `reads` for them.
+    const ANSWER_ONLY: &[&str] = &["dry_run", "reply"];
+
+    #[derive(Debug, PartialEq)]
+    enum Place {
+        /// What a user clicks, drags or types in.
+        Window,
+        /// It only answers.
+        Reads,
+        /// All or part of it is command-only until the pull request named brings its place.
+        Missing,
+    }
+
+    /// One line of [`DRAWING_PLACES`]: the command, its option (none for the whole command) and the place.
+    fn place(line: &str) -> Result<(&str, Option<&str>, Place), String> {
+        let (left, right) = line.split_once(" = ").ok_or_else(|| format!("no ` = ` in: {line}"))?;
+        let (command, option) = left.split_once(' ').map_or((left, None), |(command, option)| (command, Some(option)));
+        if command.is_empty() || option.is_some_and(|o| o.is_empty() || o.contains(' ')) || right.trim().is_empty() {
+            return Err(format!("not `<command> <option> = <place>`: {line}"));
+        }
+        if right == "reads" {
+            return Ok((command, option, Place::Reads));
+        }
+        if !right.contains("missing") {
+            return Ok((command, option, Place::Window));
+        }
+        // `missing #N`, or `<place>; missing #N: <what>`.
+        let (part, whole) = right.rsplit_once("; ").map_or((right, true), |(_, last)| (last, false));
+        let number = part.strip_prefix("missing #").map(|rest| rest.split_once(": ").map_or((rest, ""), |(number, what)| (number, what)));
+        match number {
+            Some((number, what)) if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && what.is_empty() == whole => {
+                Ok((command, option, Place::Missing))
+            }
+            _ => Err(format!("say `missing #<PR>`, or `<place>; missing #<PR>: <what>`: {line}")),
+        }
+    }
+
+    /// The options a command lists, with those inside `set` and `kinds` each on its own.
+    fn options(spec: &solidcraft_engine::cmd::CommandSpec) -> Vec<String> {
+        let Some(contract) = spec.contract else { return Vec::new() };
+        let schema = contract.input_schema();
+        let root = schema.as_value();
+        let mut options = Vec::new();
+        for key in contract.allowed_keys().iter() {
+            let mut inner = root["properties"][key].clone();
+            let names = match inner.as_object_mut().filter(|_| matches!(key.as_str(), "set" | "kinds")) {
+                Some(node) => {
+                    node.insert("$defs".into(), root["$defs"].clone());
+                    solidcraft_engine::schema::schema_keys(&inner)
+                }
+                None => BTreeSet::new(),
+            };
+            if names.is_empty() {
+                options.push(key.clone());
+            }
+            options.extend(names.iter().map(|name| format!("{key}.{name}")));
+        }
+        options
+    }
+
+    /// Nothing about a drawing works only by command unnoticed (#38701): each option of each drawing
+    /// command has a line that says where it is in the window, that it only answers, or which pull
+    /// request brings its place. A new option without a line fails, and so does a line for an option
+    /// that is gone.
+    #[test]
+    fn every_drawing_command_option_has_its_place_in_the_window() {
+        let lines: Vec<&str> = DRAWING_PLACES.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+        let mut places = std::collections::BTreeMap::new();
+        for line in &lines {
+            let (command, option, place) = place(line).unwrap();
+            assert!(places.insert((command, option.unwrap_or_default().to_owned()), place).is_none(), "two lines for: {line}");
+        }
+        let names: Vec<&str> = lines.iter().filter_map(|l| l.split_once(" = ")).map(|(name, _)| name).collect();
+        for pair in names.windows(2) {
+            assert!(pair[0] < pair[1], "command_places.txt must be sorted: `{}` comes before `{}`", pair[1], pair[0]);
+        }
+
+        let mut wanted = BTreeSet::new();
+        for spec in solidcraft_engine_app::command_specs() {
+            if !spec.id.starts_with("drawing.") || spec.planned.is_some() {
+                continue;
+            }
+            // One line does for a command that only answers, whatever it is asked with.
+            let reads = !spec.undoable && places.get(&(spec.id, String::new())) == Some(&Place::Reads);
+            let options = if reads { Vec::new() } else { options(spec) };
+            if options.is_empty() {
+                wanted.insert((spec.id, String::new()));
+            }
+            wanted.extend(options.into_iter().map(|option| (spec.id, option)));
+        }
+        let name = |(command, option): &(&str, String)| format!("{command} {option}").trim_end().to_owned();
+        let without: Vec<String> = wanted.iter().filter(|key| !places.contains_key(*key)).map(name).collect();
+        let gone: Vec<String> = places.keys().filter(|key| !wanted.contains(*key)).map(name).collect();
+        assert!(
+            without.is_empty() && gone.is_empty(),
+            "crates/ui-egui/src/drawing_workspace/command_places.txt\nadd a line that says where a user reaches: {without:#?}\n\
+             take out the lines of options that are gone: {gone:#?}"
+        );
+        for ((command, option), place) in &places {
+            let answers = match option.as_str() {
+                "" => solidcraft_engine_app::find_command(command).is_some_and(|spec| !spec.undoable),
+                option => ANSWER_ONLY.contains(&option),
+            };
+            assert!(*place != Place::Reads || answers, "`{command} {option}` does more than answer: name its place in the window");
+        }
+    }
+
+    #[test]
+    fn a_place_line_reads_one_way_only() {
+        assert_eq!(place("drawing.set units = Drawing Settings"), Ok(("drawing.set", Some("units"), Place::Window)));
+        assert_eq!(place("drawing.list = reads"), Ok(("drawing.list", None, Place::Reads)));
+        assert_eq!(place("drawing.view.edit set.pose = missing #38702"), Ok(("drawing.view.edit", Some("set.pose"), Place::Missing)));
+        assert_eq!(place("drawing.note.add anchor = Note tool; missing #1: a view"), Ok(("drawing.note.add", Some("anchor"), Place::Missing)));
+        for wrong in [
+            "drawing.set units",
+            "drawing.set units = ",
+            "drawing.set two words = Drawing Settings",
+            "drawing.set units = missing",
+            "drawing.set units = missing #",
+            "drawing.set units = missing #12a",
+            "drawing.set units = missing #12: some of it",
+            "drawing.set units = Drawing Settings; missing #12",
+        ] {
+            assert!(place(wrong).is_err(), "{wrong}");
+        }
+    }
+
     #[test]
     fn every_documented_id_is_a_real_command() {
         for id in DOCUMENTED {

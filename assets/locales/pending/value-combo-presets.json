@@ -1,0 +1,38 @@
+{
+  "en": {
+    "ui.value_combo.presets": "{name} presets",
+    "ui.value_combo.presets_plain": "Presets"
+  },
+  "ar": {
+    "ui.value_combo.presets": "القيم المعدّة مسبقًا لـ {name}",
+    "ui.value_combo.presets_plain": "القيم المعدّة مسبقًا"
+  },
+  "de": {
+    "ui.value_combo.presets": "Vorgaben für {name}",
+    "ui.value_combo.presets_plain": "Vorgaben"
+  },
+  "he": {
+    "ui.value_combo.presets": "ערכים מוגדרים מראש עבור {name}",
+    "ui.value_combo.presets_plain": "ערכים מוגדרים מראש"
+  },
+  "ja": {
+    "ui.value_combo.presets": "{name}のプリセット",
+    "ui.value_combo.presets_plain": "プリセット"
+  },
+  "ko": {
+    "ui.value_combo.presets": "{name} 사전 설정",
+    "ui.value_combo.presets_plain": "사전 설정"
+  },
+  "vi": {
+    "ui.value_combo.presets": "Giá trị đặt sẵn cho {name}",
+    "ui.value_combo.presets_plain": "Giá trị đặt sẵn"
+  },
+  "zh": {
+    "ui.value_combo.presets": "{name}预设",
+    "ui.value_combo.presets_plain": "预设"
+  },
+  "hi": {
+    "ui.value_combo.presets": "{name} के प्रीसेट",
+    "ui.value_combo.presets_plain": "प्रीसेट"
+  }
+}
