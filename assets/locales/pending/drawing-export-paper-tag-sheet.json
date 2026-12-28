@@ -1,0 +1,92 @@
+{
+  "ar": {
+    "ui.drawing_export.colour": "اللون",
+    "ui.drawing_export.colour_black_white": "أبيض وأسود",
+    "ui.drawing_export.colour_grey": "تدرّج رمادي",
+    "ui.drawing_export.colour_rgb": "ألوان كاملة",
+    "ui.drawing_export.colour_transparent": "ورق شفاف",
+    "ui.drawing_tag_to_sheet.here": "هذه العلامة على هذه الورقة.",
+    "ui.drawing_tag_to_sheet.move": "نقل العلامة إلى ورقة",
+    "ui.drawing_tag_to_sheet.outside": "نُقلت إلى {sheet}. يقع جزء من العلامة خارج الورق."
+  },
+  "de": {
+    "ui.drawing_export.colour": "Farbe",
+    "ui.drawing_export.colour_black_white": "Schwarzweiß",
+    "ui.drawing_export.colour_grey": "Graustufen",
+    "ui.drawing_export.colour_rgb": "Vollfarbe",
+    "ui.drawing_export.colour_transparent": "Transparentes Papier",
+    "ui.drawing_tag_to_sheet.here": "Das Zeichen ist auf diesem Blatt.",
+    "ui.drawing_tag_to_sheet.move": "Zeichen auf Blatt verschieben",
+    "ui.drawing_tag_to_sheet.outside": "Nach {sheet} verschoben. Das Zeichen liegt teilweise außerhalb des Papiers."
+  },
+  "en": {
+    "ui.drawing_export.colour": "Color",
+    "ui.drawing_export.colour_black_white": "Black and white",
+    "ui.drawing_export.colour_grey": "Grayscale",
+    "ui.drawing_export.colour_rgb": "Full color",
+    "ui.drawing_export.colour_transparent": "Transparent paper",
+    "ui.drawing_tag_to_sheet.here": "The tag is on this sheet.",
+    "ui.drawing_tag_to_sheet.move": "Move Tag to Sheet",
+    "ui.drawing_tag_to_sheet.outside": "Moved to {sheet}. The tag lies partly outside the paper."
+  },
+  "he": {
+    "ui.drawing_export.colour": "צבע",
+    "ui.drawing_export.colour_black_white": "שחור-לבן",
+    "ui.drawing_export.colour_grey": "גווני אפור",
+    "ui.drawing_export.colour_rgb": "צבע מלא",
+    "ui.drawing_export.colour_transparent": "נייר שקוף",
+    "ui.drawing_tag_to_sheet.here": "התג נמצא בגיליון הזה.",
+    "ui.drawing_tag_to_sheet.move": "העברת תג לגיליון",
+    "ui.drawing_tag_to_sheet.outside": "הועבר אל {sheet}. חלק מהתג נמצא מחוץ לנייר."
+  },
+  "hi": {
+    "ui.drawing_export.colour": "रंग",
+    "ui.drawing_export.colour_black_white": "श्वेत-श्याम",
+    "ui.drawing_export.colour_grey": "ग्रेस्केल",
+    "ui.drawing_export.colour_rgb": "पूर्ण रंग",
+    "ui.drawing_export.colour_transparent": "पारदर्शी कागज़",
+    "ui.drawing_tag_to_sheet.here": "टैग इसी शीट पर है।",
+    "ui.drawing_tag_to_sheet.move": "टैग को शीट पर ले जाएँ",
+    "ui.drawing_tag_to_sheet.outside": "{sheet} पर ले जाया गया। टैग का कुछ भाग कागज़ के बाहर है।"
+  },
+  "ja": {
+    "ui.drawing_export.colour": "色",
+    "ui.drawing_export.colour_black_white": "白黒",
+    "ui.drawing_export.colour_grey": "グレースケール",
+    "ui.drawing_export.colour_rgb": "フルカラー",
+    "ui.drawing_export.colour_transparent": "透明な用紙",
+    "ui.drawing_tag_to_sheet.here": "この記号はこのシートにあります。",
+    "ui.drawing_tag_to_sheet.move": "記号をシートに移動",
+    "ui.drawing_tag_to_sheet.outside": "{sheet} に移動しました。記号の一部が用紙の外にあります。"
+  },
+  "ko": {
+    "ui.drawing_export.colour": "색상",
+    "ui.drawing_export.colour_black_white": "흑백",
+    "ui.drawing_export.colour_grey": "회색조",
+    "ui.drawing_export.colour_rgb": "전체 색상",
+    "ui.drawing_export.colour_transparent": "투명 용지",
+    "ui.drawing_tag_to_sheet.here": "이 기호는 이 시트에 있습니다.",
+    "ui.drawing_tag_to_sheet.move": "시트로 기호 이동",
+    "ui.drawing_tag_to_sheet.outside": "{sheet}(으)로 이동했습니다. 기호의 일부가 용지 밖에 있습니다."
+  },
+  "vi": {
+    "ui.drawing_export.colour": "Màu",
+    "ui.drawing_export.colour_black_white": "Đen trắng",
+    "ui.drawing_export.colour_grey": "Thang xám",
+    "ui.drawing_export.colour_rgb": "Đủ màu",
+    "ui.drawing_export.colour_transparent": "Giấy trong suốt",
+    "ui.drawing_tag_to_sheet.here": "Nhãn đang ở trên tờ này.",
+    "ui.drawing_tag_to_sheet.move": "Chuyển nhãn sang tờ",
+    "ui.drawing_tag_to_sheet.outside": "Đã chuyển sang {sheet}. Một phần nhãn nằm ngoài khổ giấy."
+  },
+  "zh": {
+    "ui.drawing_export.colour": "颜色",
+    "ui.drawing_export.colour_black_white": "黑白",
+    "ui.drawing_export.colour_grey": "灰度",
+    "ui.drawing_export.colour_rgb": "全彩色",
+    "ui.drawing_export.colour_transparent": "透明纸张",
+    "ui.drawing_tag_to_sheet.here": "该标记已在此图纸上。",
+    "ui.drawing_tag_to_sheet.move": "将标记移到图纸",
+    "ui.drawing_tag_to_sheet.outside": "已移至 {sheet}。标记有一部分超出纸张。"
+  }
+}

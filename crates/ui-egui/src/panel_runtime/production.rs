@@ -296,6 +296,9 @@ impl Product {
         }
         if self == Self::DrawingInspector {
             presentation.title = crate::drawing_workspace::inspector_title(app).into();
+            if let Some(icon) = crate::drawing_workspace::inspector_icon(app) {
+                presentation.icon = icon.into();
+            }
         }
         if self == Self::Browser && crate::drawing_workspace::active(app) && app.session.drawing("drawing.inspect").is_ok() {
             presentation.status = Some(tr!(app, "ui.drawing_browser_one_drawing").into());

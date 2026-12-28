@@ -684,6 +684,19 @@ impl<'a> ViewSessions<'a> {
         }
         Ok(out.into_iter().flatten().collect())
     }
+
+    /// The dimensions `records` of `d` as [`ViewSessions::read_on`] reads them, each text showing the
+    /// fields of its sheet it names as the notes there read them, on the design as it places its parts
+    /// ([`crate::title_block_text::dimension_texts`]): what a dimension shows wherever it is read.
+    pub fn read_dimensions(
+        &mut self,
+        d: &Drawing,
+        records: &[(u64, u64)],
+    ) -> solidcraft_doc::Result<Vec<solidcraft_doc::drawing::dimension::Resolved>> {
+        let ids: Vec<u64> = records.iter().map(|(id, _)| *id).collect();
+        let texts = crate::title_block_text::dimension_texts(self.placed, d, &ids);
+        self.read_on(d, records, |doc, model, d, ids| doc.resolve_dimensions_with(model, d, ids, &texts))
+    }
 }
 
 /// A copy of `placed` as a view drawing `choice` draws it: its configuration row put on it as
@@ -1016,6 +1029,14 @@ pub fn not_drawable_flat(view: &ResolvedView) -> Option<&'static str> {
     }
 }
 
+/// The numbers of the bends of sheet metal body `body`'s flat, each once, smallest first: what a flat pattern
+/// view can be lined up by. None while the body has no flat.
+pub fn flat_bends(s: &Session, body: &str) -> Vec<usize> {
+    let flat = crate::cmd::flat_sheet(s, Some(body), "drawing.view.edit");
+    let bends: BTreeSet<usize> = flat.map(|flat| flat.bend_infos().iter().map(|bend| bend.index).collect()).unwrap_or_default();
+    bends.into_iter().collect()
+}
+
 /// Why nothing on saved view `view` can point at the model, if nothing can (#13030): a flat pattern
 /// view draws its body's flat, whose edges aren't the model's, so no dimension, balloon or note
 /// leader has a place on it. A note on it that points at nothing is drawn.
@@ -1207,7 +1228,7 @@ fn sectioned_reusing(set: &ShownSet, cut: &Cut, earlier: &[EarlierCut]) -> std::
                 if telling.is_some() {
                     edges.wall_edges = hatch::shared_wall_edges(&section.body, planes);
                 }
-                let names = Arc::new(hatch::part_names(&section.body));
+                let names = Arc::new(hatch::part_names(&body.body, &section.body));
                 SectionCut::Kept(Box::new(section), telling, edges, names)
             }
             Ok(None) => SectionCut::Away,

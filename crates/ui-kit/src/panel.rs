@@ -488,14 +488,19 @@ impl<'a> Panel<'a> {
     /// a second window or painted card: the parent owns the chrome. Tokens:
     /// control_height, space_24/8; bounded row count preserves finite geometry.
     pub fn pinned_footer<R>(ui: &mut Ui, key: &'static str, rows: usize, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
-        let t = Tokens::get();
         // This band is content inside the enclosing card, not a second adaptive card.
         let host = super::Container::new(ui.ctx(), super::Surface::Viewport);
         host.edge(key, super::Edge::Bottom)
-            .exact_size(t.control_height * rows.clamp(1, 8) as f32 + t.space_24 + t.space_8)
+            .exact_size(Self::footer_height(rows))
             .resizable(false)
             .frame(host.edge_frame(egui::Color32::TRANSPARENT))
             .show(ui, add)
+    }
+
+    /// The height of a [`Self::pinned_footer`] of `rows` rows.
+    pub(crate) fn footer_height(rows: usize) -> f32 {
+        let t = Tokens::get();
+        t.control_height * rows.clamp(1, 8) as f32 + t.space_24 + t.space_8
     }
 
     /// A contextual environment's card (Sketch, Assemble, Form): its body rows above, and

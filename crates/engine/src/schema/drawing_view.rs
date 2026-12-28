@@ -690,6 +690,11 @@ pub struct ViewSet {
     #[serde(deserialize_with = "super::present")]
     #[schemars(with = "CuttingLineParam")]
     pub line: Option<CuttingLineParam>,
+    /// Resolve once: a full section view's cutting line turned about its middle to lie horizontal or
+    /// vertical on the sheet, or moved across itself through its parent's centre, saving only `line`.
+    #[serde(deserialize_with = "super::present")]
+    #[schemars(with = "LineAlignment")]
+    pub line_align: Option<LineAlignment>,
     /// Hatch thin faces in this section view instead of painting them solid. Not available for offset sections.
     #[serde(deserialize_with = "super::present")]
     #[schemars(with = "bool")]
@@ -754,6 +759,10 @@ pub struct LabelSet {
     #[serde(deserialize_with = "super::present")]
     #[schemars(with = "bool")]
     pub show_letter: Option<bool>,
+    /// A section view's only: its cutting line on its parent, arrows and letters with it.
+    #[serde(deserialize_with = "super::present")]
+    #[schemars(with = "bool")]
+    pub show_cutting_line: Option<bool>,
     /// Its scale, shown when it isn't its sheet's.
     #[serde(deserialize_with = "super::present")]
     #[schemars(with = "bool")]
@@ -777,6 +786,9 @@ pub struct LabelResult {
     pub scale_words: String,
     pub name: String,
     pub show_letter: bool,
+    /// Whether its cutting line is drawn on its parent; left out for a view that isn't a section.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_cutting_line: Option<bool>,
     pub show_scale: bool,
     pub shown: bool,
     /// From the view's centre; none: above the view.
@@ -1062,6 +1074,15 @@ pub struct StandardParams {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub iso: Option<bool>,
+    /// The main view's visual style, which the others follow (visible when not given).
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "StyleParam")]
+    pub visual_style: Option<StyleParam>,
+    /// The occurrence subtrees the main view draws, and the others with it (every body the design
+    /// places when not given).
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "SourceParam")]
+    pub source: Option<SourceParam>,
 }
 
 /// What `drawing.view.standard` returns.
@@ -1328,6 +1349,18 @@ pub struct FlatParams {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "FlatAlignment")]
     pub align: Option<FlatAlignment>,
+}
+
+/// Where `drawing.view.edit`'s `line_align` puts a full section view's cutting line (#33230).
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LineAlignment {
+    /// Horizontal on the sheet, turned about its middle.
+    Horizontal,
+    /// Vertical on the sheet, turned about its middle.
+    Vertical,
+    /// Through its parent view's centre, in the direction it has.
+    ParentCentre,
 }
 
 /// A flat view's resolve-once alignment. No flat reference is saved.
@@ -1951,7 +1984,8 @@ pub(super) fn paper_scene_schema<S: JsonSchema>(generator: &mut SchemaGenerator,
         "required": ["kind", "source", "rect", "opacity"],
         "additionalProperties": false
     });
-    let items = if whole_sheet { json!({"anyOf": [stroke, fill, picture, text_item_schema(point.clone())]}) } else { stroke };
+    let items =
+        if whole_sheet { json!({"anyOf": [stroke, fill, picture, text_item_schema(point.clone()), rule_item_schema(&point)]}) } else { stroke };
     let kinds: Vec<Value> = kinds.iter().filter_map(|kind| serde_json::to_value(kind).ok()).collect();
     let group = json!({
         "type": "object",
@@ -2001,11 +2035,26 @@ fn text_item_schema(point: Value) -> Value {
         "properties": {
             "kind": {"const": "text"}, "font": font_id_schema(), "scale": {"type": "number"}, "origin": point, "angle": {"type": "number"},
             "slant": {"type": "number"}, "glyphs": {"type": "array", "items": glyph}, "text": {"type": "string"},
-            "clusters": {"type": "array", "items": cluster}, "rtl": {"type": "boolean"}
+            "clusters": {"type": "array", "items": cluster}, "rtl": {"type": "boolean"}, "ink": ink_schema()
         },
         "required": ["kind", "font", "scale", "origin", "angle", "slant", "glyphs", "text", "clusters", "rtl"],
         "additionalProperties": false
     })
+}
+
+/// A straight line under or through words in a paper scene.
+fn rule_item_schema(point: &Value) -> Value {
+    json!({
+        "type": "object",
+        "properties": {"kind": {"const": "rule"}, "a": point, "b": point, "width_mm": {"type": "number"}, "ink": ink_schema()},
+        "required": ["kind", "a", "b", "width_mm"],
+        "additionalProperties": false
+    })
+}
+
+/// The colour a person gave words; absent for the text's own.
+fn ink_schema() -> Value {
+    json!({"type": "string", "pattern": "^#[0-9a-f]{6}$"})
 }
 
 /// One font a paper scene's text uses: never its bytes.

@@ -2,8 +2,8 @@
 
 use crate::SolveApp;
 use crate::context_menu::{
-    ALIGN_MARKS, COPY_TO_SHEET, HIDE_AUTO_MARK, MOVE_TO_SHEET, SHOW_HIDDEN_AUTO_MARKS, TITLE_LOGO, TITLE_LOGO_REMOVE, id_of, restore_picked, strs,
-    title_logo, to_sheet,
+    ALIGN_MARKS, COPY_TO_SHEET, HIDE_AUTO_MARK, MOVE_TO_SHEET, SHOW_HIDDEN_AUTO_MARKS, TABLE_EDIT, TAG_EDIT, TITLE_LOGO, TITLE_LOGO_REMOVE, id_of,
+    restore_picked, strs, title_logo, to_sheet,
 };
 use crate::ui_kit::Item;
 use egui::Pos2;
@@ -119,6 +119,11 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
                 crate::drawing_workspace::edit(app, object, at);
             }
         }
+        "ui.drawingEditDimension" => {
+            if let Some(dimension) = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
+                crate::drawing_workspace::edit_dimension(app, dimension);
+            }
+        }
         "ui.drawingRenameView" => {
             if let Some(view) = p.get("object").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
                 crate::drawing_workspace::rename_view(app, view);
@@ -148,7 +153,7 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
             }
         }
         TITLE_LOGO | TITLE_LOGO_REMOVE => title_logo(app, item.id == TITLE_LOGO_REMOVE, p.clone()),
-        MOVE_TO_SHEET | COPY_TO_SHEET if item.params.is_some() => to_sheet(app, &item.id, p.clone()),
+        MOVE_TO_SHEET | COPY_TO_SHEET | TABLE_EDIT | TAG_EDIT if item.params.is_some() => to_sheet(app, &item.id, p.clone()),
         "drawing.view.projected.planned" if item.params.is_some() => {
             if let Some(parent) = p.get("parent").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
                 crate::drawing_workspace::start_projected(app, parent);
