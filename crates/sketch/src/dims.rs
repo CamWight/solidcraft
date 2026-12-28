@@ -358,12 +358,18 @@ impl LinearAxis {
 /// through the end, so each has a wide zone however shallow or steep the line is. When the two
 /// already line up with an axis, it stays the distance between them.
 pub fn linear_axis(a: Vec2, b: Vec2, text_at: Vec2) -> LinearAxis {
+    linear_axis_past(a, b, text_at, cad_geom::sketch::end_margin(a, b))
+}
+
+/// [`linear_axis`] with the pull past an end that changes it given: more than `margin`, instead of a
+/// tenth of the distance.
+pub fn linear_axis_past(a: Vec2, b: Vec2, text_at: Vec2, margin: f64) -> LinearAxis {
     let d = b - a;
     let len = d.len();
     if d.x.abs() <= 1e-9 * len || d.y.abs() <= 1e-9 * len {
         return LinearAxis::Aligned;
     }
-    let Some(end) = cad_geom::sketch::end_passed(a, b, text_at) else { return LinearAxis::Aligned };
+    let Some(end) = cad_geom::sketch::end_passed_by(a, b, text_at, margin) else { return LinearAxis::Aligned };
     let pull = text_at - end;
     if pull.y.abs() >= pull.x.abs() { LinearAxis::Horizontal } else { LinearAxis::Vertical }
 }

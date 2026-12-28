@@ -45,6 +45,7 @@ fn schemas_and_the_key_check_agree() {
             "fraction_denominator",
             "length_format",
             "line_through_mm",
+            "linear",
             "offset_mm",
             "other_side",
             "override_text",
@@ -53,6 +54,7 @@ fn schemas_and_the_key_check_agree() {
             "second_end",
             "targets",
             "text",
+            "text_direction",
             "text_height",
             "text_to_mm",
             "tolerance",
@@ -100,6 +102,21 @@ fn tolerance_contract_accepts_three_shapes_and_refuses_bad_ones() {
         json!({"view": "0000000000001", "kind": {"length": {"edge": [0, 0, 0]}}, "tolerance": "H7"}),
     ] {
         assert!(!add.check(&bad_add).is_empty(), "expected contract failure: {bad_add}");
+    }
+}
+
+/// An edit takes `null` for the text settings that then follow the drawing again, as its schema says.
+#[test]
+fn an_edit_takes_null_for_the_text_that_follows_the_drawing_again() {
+    let edit = crate::schema::TypedContract::<EditParams>::new();
+    let check = |set: Value| edit.check(&json!({"dimension": "0000000000002", "set": set}));
+    for set in
+        [json!({"text_height": 5.0}), json!({"text_height": null}), json!({"text_direction": "unidirectional"}), json!({"text_direction": null})]
+    {
+        assert!(check(set.clone()).is_empty(), "{set}: {:?}", check(set.clone()));
+    }
+    for set in [json!({"text_height": "5"}), json!({"text_direction": 1})] {
+        assert!(!check(set.clone()).is_empty(), "expected contract failure: {set}");
     }
 }
 

@@ -46,6 +46,14 @@ pub(super) fn groups(s: &Session, drawing: &Drawing, frames: &BTreeMap<u64, (Vie
         .collect()
 }
 
+/// The box of each text the weld symbols among `marks` draw, where it is drawn, with its kind, as
+/// [`super::gdt::text_boxes`] has the frames'. Their strokes and leaders are left out, and so is a symbol
+/// not drawn: one refused, or one whose font is still looked for.
+pub(super) fn text_boxes(marks: &[Mark]) -> impl Iterator<Item = (ObjectKind, [Vec2; 4])> + '_ {
+    let welds = marks.iter().filter(|mark| mark.kind == ObjectKind::WeldAnnotation);
+    welds.flat_map(|mark| mark.group.iter().flat_map(move |group| super::inked_boxes(group, &mark.fonts)).map(move |corners| (mark.kind, corners)))
+}
+
 pub(crate) type MeasuredText = BTreeMap<(String, u64), (Vec<TextRun>, Vec<Font>, f64)>;
 
 /// Draw a weld symbol with the drawing's lettering height, units and font settings.
@@ -122,6 +130,7 @@ fn draw(s: &Session, drawing: &Drawing, annotation: &WeldAnnotation, &(frame, at
         fonts: Vec::new(),
         pending,
         rim: None,
+        strokes_missing: false,
     };
     if crate::drawing_view::centre_on_another_design(drawing, annotation.view) {
         return failed("weld annotations on a view of another design are not supported yet".to_owned(), false);
@@ -163,5 +172,15 @@ fn draw(s: &Session, drawing: &Drawing, annotation: &WeldAnnotation, &(frame, at
             items.extend(leader);
         }
     }
-    Mark { object, view: annotation.view, kind, group: Some(Group { object, kind, items }), why: None, fonts: used, pending: false, rim: None }
+    Mark {
+        object,
+        view: annotation.view,
+        kind,
+        group: Some(Group { object, kind, items }),
+        why: None,
+        fonts: used,
+        pending: false,
+        rim: None,
+        strokes_missing: false,
+    }
 }
