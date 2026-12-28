@@ -474,12 +474,21 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Logic-only control updates cannot present a frame or complete startup.
         let ctx = ui.ctx();
-        let (whole, state) = (frame.info().cpu_usage, frame.wgpu_render_state());
-        solidcraft_ui_egui::sheet_time::begin(ctx, whole, || {
+        // The app's own runner writes a frame's time (`runner.rs`); -1 microsecond stands for none. The wait for
+        // the graphics below is the measuring's own, so it comes off the frame it was in.
+        let waited: f32 = ctx.data(|data| data.get_temp(egui::Id::new("private-waited-s"))).unwrap_or(0.0);
+        let whole = ctx.data(|data| data.get_temp::<f32>(egui::Id::new("private-whole-s"))).map_or(-1e-6, |whole| whole - waited);
+        let (state, mut wait) = (frame.wgpu_render_state(), 0.0_f32);
+        solidcraft_ui_egui::sheet_time::begin(ctx, Some(whole), || {
+            let began = std::time::Instant::now();
             if let Some(state) = state {
                 let _ = state.device.poll(eframe::wgpu::PollType::wait_indefinitely());
             }
+            wait = began.elapsed().as_secs_f32();
         });
+        if ctx.current_pass_index() == 0 {
+            ctx.data_mut(|data| data.insert_temp(egui::Id::new("private-waited-s"), wait));
+        }
         if self.window_frames < 2 && ctx.current_pass_index() == 0 {
             self.window_frames += 1;
             // Before the window is shown: its title bar must be within reach (window_fit.rs).

@@ -181,6 +181,8 @@ def numbers(events, moving_from):
     frames = [e[2] for e in opening if e[1] == "frame" and e[2]["n"] <= last]
     ns = {f["n"] for f in frames}
     whole = [e[2]["whole_us"] / 1000 for e in opening if e[1] == "begin" and e[2]["before"] in ns]
+    if not whole or min(whole) <= 0:
+        raise RuntimeError("a frame without its time")
     fresh = lambda f: f["runs"] + f["pictures"] + f["taken"] > 0
     views = [e for e in opening if e[1] == "view"]
     first = next((e[0] for e in opening if views and e[0] >= views[0][0] and e[1] == "frame" and fresh(e[2])), end)
