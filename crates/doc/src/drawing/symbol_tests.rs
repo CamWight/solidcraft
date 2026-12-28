@@ -160,6 +160,7 @@ fn the_symbols_rules_are_kept_on_reading() {
     assert_eq!(text("content", json!([])), rule("a text has some text"));
     let reads = rule("a text's fields read the drawing, its sheet, its component, its newest revision or a prompt");
     assert_eq!(text("content", json!([{"field": {"source": "row", "key": "qty"}}])), reads);
+    assert_eq!(text("content", json!([{"field": {"source": "callout", "key": "size"}}])), reads);
     assert_eq!(text("content", json!([{"field": {"source": "drawing", "key": "title"}}])), "read");
     assert!(text("content", json!([{"text": "x".repeat(4097)}])).starts_with(&rule("")));
     let cap = |mm: f64| text("cap_mm", json!(mm));
@@ -496,4 +497,14 @@ fn mutated_placement_files_read_or_are_refused() {
             assert_eq!(Drawing::from_json(&read.to_json().unwrap()).unwrap(), read, "seed {seed}");
         }
     }
+}
+
+/// A placement's scale and angle are checked on their own, as a grip checks a change before it
+/// sends it (#32740), by the placements' rule and in its words.
+#[test]
+fn a_scale_and_angle_are_checked_as_a_placements_are() {
+    assert!(check_scale_and_angle(0.01, -MAX_REAL).is_ok() && check_scale_and_angle(100.0, MAX_REAL).is_ok());
+    let words = |scale: f64, angle: f64| check_scale_and_angle(scale, angle).unwrap_err().to_string();
+    assert_eq!([words(0.0099, 0.0), words(100.01, 0.0), words(f64::NAN, 0.0)], ["its scale is 0.01 to 100"; 3]);
+    assert_eq!(words(1.0, f64::INFINITY), format!("its angle is at most {MAX_REAL} radians each way"));
 }

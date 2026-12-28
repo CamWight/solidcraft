@@ -188,9 +188,7 @@ impl Drawing {
         self.check_anchor(&p.anchor)?;
         let [x, y] = p.at;
         require(is_paper_coordinate(x) && is_paper_coordinate(y), || format!("its place is at most {MAX_SIDE_MM} mm on paper"))?;
-        require(SCALE.contains(&p.scale), || format!("its scale is {} to {}", SCALE.start(), SCALE.end()))?;
-        // Past `MAX_REAL` the file's own number check refuses the drawing on reading, so it is refused here.
-        require(p.angle.is_finite() && p.angle.abs() <= MAX_REAL, || format!("its angle is at most {MAX_REAL} radians each way"))?;
+        check_scale_and_angle(p.scale, p.angle)?;
         let prompts = symbol.prompts();
         for (key, answer) in &p.answers {
             require(prompts.contains(key.as_str()), || format!("it answers `{key}`, which symbol `{}` doesn't prompt for", symbol.name))?;
@@ -198,6 +196,14 @@ impl Drawing {
         }
         Ok(())
     }
+}
+
+/// A placement's `scale`, and its `angle` in radians, as the placements' rules take them: what a
+/// change to either is checked by before it is sent.
+pub fn check_scale_and_angle(scale: f64, angle: f64) -> Result<()> {
+    require(SCALE.contains(&scale), || format!("its scale is {} to {}", SCALE.start(), SCALE.end()))?;
+    // Past `MAX_REAL` the file's own number check refuses the drawing on reading, so it is refused here.
+    require(angle.is_finite() && angle.abs() <= MAX_REAL, || format!("its angle is at most {MAX_REAL} radians each way"))
 }
 
 fn check_symbol(s: &Symbol) -> Result<()> {
@@ -217,7 +223,7 @@ fn check_piece(piece: &Piece) -> Result<()> {
             require(!content.0.is_empty(), || "a text has some text".into())?;
             content.validate().map_err(|e| DocError::Invalid(e.0.into()))?;
             // A symbol sits on a sheet or in a view, never in a table's row.
-            let can_read = |part: &Part| !matches!(part, Part::Field { source: Source::Row, .. });
+            let can_read = |part: &Part| !matches!(part, Part::Field { source: Source::Row | Source::Callout, .. });
             require(content.0.iter().all(can_read), || {
                 "a text's fields read the drawing, its sheet, its component, its newest revision or a prompt".into()
             })?;

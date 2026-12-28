@@ -12,7 +12,9 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use solidcraft_doc::MAX_PLACEMENT_DEPTH;
-use solidcraft_doc::drawing::dimension::{CornerPick, EdgePick, Extreme, LinePick, MAX_CHAIN_POINTS, MAX_SET_TARGETS, TextPlace};
+use solidcraft_doc::drawing::dimension::{
+    CornerPick, EdgePick, Extreme, LinePick, MAX_CHAIN_POINTS, MAX_SET_TARGETS, TextAlong, TextDirection, TextLine, TextPlace,
+};
 use solidcraft_doc::drawing::measure::{LinearDirection, Reading, SilhouetteSide};
 use solidcraft_geom::paper::annotate::EndStyle;
 
@@ -584,6 +586,11 @@ pub enum KindParam {
         #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
         #[schemars(with = "bool")]
         diameter: Option<bool>,
+        /// A diameter shown as a linear dimension running this way (`horizontal`, `vertical` or
+        /// `{"along": [x, y]}`), its extension lines from the circle's two sides. Left out: a leader.
+        #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Value")]
+        linear: Option<LinearDirection>,
     },
     /// A pitch circle's diameter (a PCD), by the circle's id: a centre circle on the same view. It
     /// follows the holes the circle goes through, and is lost while the circle is deleted. Its text
@@ -983,6 +990,27 @@ pub struct DimensionSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "f64")]
     pub text_height: Option<Option<f64>>,
+    /// The gap between its text and its line, in paper millimetres, 0.1 to 10 (not an ordinate
+    /// set's), or `null` to keep the usual 1 mm gap again.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "f64")]
+    pub text_gap_mm: Option<Option<f64>>,
+    /// Where its text sits along its line or arc, `near_left`, `near_right`, `beyond_left` or
+    /// `beyond_right` (a linear dimension's or an angle's), which puts a dragged text back on its
+    /// line, or `null` for the middle again (#27222).
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub text_along: Option<Option<TextAlong>>,
+    /// Whether its text stands `above` its line or `in_line` in a break of it (a linear
+    /// dimension's), or `null` to follow its drawing's standard again (#27222).
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub text_line: Option<Option<TextLine>>,
+    /// How its text sits: `aligned` with and above its line, or `unidirectional` (horizontal), or
+    /// `null` to sit as the drawing's standard sets it again.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub text_direction: Option<Option<TextDirection>>,
     /// How it writes its length, `decimal` or `fractional_inch`, or `null` to write it as the
     /// drawing does again.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
@@ -1027,6 +1055,11 @@ pub struct DimensionSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub diameter: Option<bool>,
+    /// A diameter's: shown as a linear dimension running this way (`horizontal`, `vertical` or
+    /// `{"along": [x, y]}`), or `null` for a leader again.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Value")]
+    pub linear: Option<Option<LinearDirection>>,
     /// A drag: where the text's centre goes, in paper mm from the sheet's lower-left corner. It sets
     /// `offset_mm` and `text`. For `cylinder`, `faces` and `silhouettes` dimensions, a drag can
     /// refuse a line between the measured ends.
@@ -1193,8 +1226,9 @@ pub struct DimensionResult {
     /// Whether a measured line leaves the view's plane, so the view shows it shorter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub foreshortened: Option<bool>,
-    /// What it shows: its text with `{value}` filled in, else the number in the drawing's units;
-    /// none for a chain or a set, which show their members'.
+    /// What it shows: its text with `{value}` filled in and each GD&T symbol as its character
+    /// (`{position}` as ⌖), else the number in the drawing's units; none for a chain or a set, which
+    /// show their members'.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// Its measured number as it reads with no text of its own, whenever it is measured: what a

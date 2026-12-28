@@ -55,6 +55,8 @@ pub enum FindingKind {
     InvalidFrame,
     /// A datum feature whose letters another datum feature has too.
     DuplicateDatum,
+    /// A callout of a hole or a chamfer whose typed text leaves out something its hole or chamfer has.
+    LeftOut,
 }
 
 impl FindingKind {
@@ -76,6 +78,7 @@ impl FindingKind {
         FindingKind::MissingDatum,
         FindingKind::InvalidFrame,
         FindingKind::DuplicateDatum,
+        FindingKind::LeftOut,
     ];
 }
 

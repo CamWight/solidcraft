@@ -42,7 +42,7 @@ use super::Drawing;
 use crate::display_units::{DecimalMarker, format_length};
 use crate::{ComponentNameSplit, DocError, Metadata, Result};
 
-const COMPONENT: [&str; 7] = ["name", "part_number", "description", "revision", "finish", "material", "mass"];
+pub const COMPONENT: [&str; 7] = ["name", "part_number", "description", "revision", "finish", "material", "mass"];
 /// The component's field that titles a drawing of it: its description, or its name while it has none. Design Info and
 /// a note's fields offer the two by themselves. Releases up to 0.70 don't have it, so a title block is saved with the
 /// name in its place ([`super::words`]).
@@ -51,11 +51,11 @@ pub const TITLE: &str = "title";
 pub const SHEET_METAL: [&str; 6] = ["bend_radius", "flat_length", "flat_width", "k_factor", "sheet_rule", "thickness"];
 /// The decimals a sheet metal length is shown with: a new dimension's.
 const SHEET_DECIMALS: u8 = 2;
-const DRAWING: [&str; 8] = ["name", "number", FILE_NAME, "organization", "author", "project", "language", "units"];
+pub const DRAWING: [&str; 8] = ["name", "number", FILE_NAME, "organization", "author", "project", "language", "units"];
 /// The drawing's field that names the file it is in ([`Values::file_name`]). Releases up to 0.70 don't have
 /// it, so a title block is saved without it ([`super::words`]).
 pub(super) const FILE_NAME: &str = "file_name";
-const SHEET: [&str; 4] = ["name", "number", "count", "scale"];
+pub const SHEET: [&str; 4] = ["name", "number", "count", "scale"];
 /// Before a property's name: the field reads that property.
 const PROPERTIES: &str = "properties.";
 
@@ -211,7 +211,7 @@ pub fn has_key(source: Source, key: &str) -> bool {
         Source::Sheet => SHEET.contains(&key),
         Source::Revision => Field::ALL.iter().any(|f| f.key() == key),
         Source::Prompt => !key.is_empty(),
-        Source::Row => false,
+        Source::Row | Source::Callout => false,
     }
 }
 
@@ -227,6 +227,22 @@ pub fn unknown_field(content: &Content) -> Option<String> {
         Part::Text(_) => None,
     };
     content.0.iter().find_map(unknown)
+}
+
+/// The field a text written on a sheet names as `source.key` (`sheet.number`,
+/// `component.properties.Finish`): any source of [`Source`] but a placed symbol's prompt and a table's
+/// row, which a text on a sheet has none of, and a key that source has ([`has_key`]). Otherwise why
+/// not, naming what it can't read.
+pub fn sheet_field(name: &str) -> std::result::Result<(Source, &str), String> {
+    let (source, key) = name.split_once('.').ok_or_else(|| format!("`{name}` names no field: a field is written `source.key`"))?;
+    let readable = serde_json::from_value::<Source>(serde_json::Value::String(source.to_owned()))
+        .ok()
+        .filter(|source| !matches!(source, Source::Prompt | Source::Row));
+    let source = readable.ok_or_else(|| format!("a text on a sheet reads the fields of its drawing, not `{source}`"))?;
+    match no_field(source, key) {
+        Some(why) => Err(why),
+        None => Ok((source, key)),
+    }
 }
 
 /// Whether `block` has a text cell `name`: what a sheet's override may name.
@@ -388,7 +404,7 @@ impl Values<'_> {
                 }
             }
             Source::Prompt => self.answers?.get(key).cloned(),
-            Source::Row => None,
+            Source::Row | Source::Callout => None,
         }
     }
 }

@@ -67,6 +67,13 @@ pub(crate) mod cell_grid {
     mod tests;
 }
 #[path = "."]
+pub(crate) mod chamfer_note {
+    #[allow(unused_imports)]
+    pub use solidcraft_engine::schema::chamfer_note::*;
+    #[path = "chamfer_note_tests.rs"]
+    mod tests;
+}
+#[path = "."]
 pub(crate) mod living_hinge {
     #[allow(unused_imports)]
     pub use solidcraft_engine::schema::living_hinge::*;
