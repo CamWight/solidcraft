@@ -1,0 +1,20 @@
+t_us=3556118 begin n=40 before=39 whole_us=75820
+t_us=72996349 begin n=4048 before=4047 whole_us=161674
+t_us=73855859 begin n=4051 before=4050 whole_us=735264
+t_us=74685016 begin n=4052 before=4051 whole_us=845503
+t_us=75026967 begin n=4053 before=4052 whole_us=341863
+t_us=80727992 frame n=4097 ui_us=3212370 waiting=4 first=4 working=1 marks_us=7418 strokes_us=24035 picture_us=26662 runs=84 pictures=1 taken=0 made=4 kept=0 spin=0
+t_us=80768739 begin n=4098 before=4097 whole_us=3252569
+t_us=91994874 view worked_us=11288187 waited_us=14253
+t_us=93034025 frame n=4645 ui_us=1039298 waiting=3 first=3 working=1 marks_us=9473 strokes_us=147301 picture_us=161614 runs=6 pictures=1 taken=0 made=2 kept=3 spin=0
+t_us=93079510 begin n=4646 before=4645 whole_us=1083047
+t_us=104352663 view worked_us=11490193 waited_us=5263
+t_us=105721019 frame n=5180 ui_us=1368508 waiting=2 first=2 working=1 marks_us=23431 strokes_us=491574 picture_us=529399 runs=17 pictures=1 taken=0 made=3 kept=3 spin=0
+t_us=105759417 begin n=5181 before=5180 whole_us=1404048
+t_us=114400565 view worked_us=9237568 waited_us=9765
+t_us=115724666 frame n=5609 ui_us=1324243 waiting=1 first=1 working=1 marks_us=41491 strokes_us=425133 picture_us=492085 runs=14 pictures=1 taken=0 made=3 kept=4 spin=0
+t_us=115769222 begin n=5610 before=5609 whole_us=1367289
+t_us=125256157 view worked_us=10087956 waited_us=2151
+t_us=126161633 frame n=6076 ui_us=905621 waiting=0 first=0 working=0 marks_us=14541 strokes_us=33908 picture_us=47704 runs=10 pictures=1 taken=0 made=3 kept=5 spin=0
+t_us=126175728 begin n=6077 before=6076 whole_us=920015
+t_us=126183077 gpu_done n=6076
