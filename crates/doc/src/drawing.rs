@@ -106,11 +106,11 @@ pub mod thread_lines;
 pub mod view;
 
 pub use fill::{
-    FillPaint, FillRegionStatus, MAX_FILL_REGION_PIECES, MAX_FILLED_SKETCHES, MAX_PATTERN_SNAPSHOTS, MAX_SKETCH_FILLS, PatternSnapshot,
+    FillPaint, FillPick, FillRegionStatus, MAX_FILL_REGION_PIECES, MAX_FILLED_SKETCHES, MAX_PATTERN_SNAPSHOTS, MAX_SKETCH_FILLS, PatternSnapshot,
     ResolvedSketchFill, SheetFillProfile, SheetFillProfiles, SketchFill,
 };
 pub use newer::NewerDrawing;
-pub use sketch::{MAX_SHEET_SKETCHES, Owner, SheetSketch, SolvedSheetSketch};
+pub use sketch::{MAX_SHEET_SKETCHES, Owner, SheetSketch, SolvedSheetSketch, ViewLinkState, ViewLinks};
 
 use balloon::Balloon;
 use by_id::ById;
@@ -944,8 +944,10 @@ impl Drawing {
         [dimension.first_end, dimension.second_end].map(|own| own.unwrap_or(sheets))
     }
 
-    /// Whether `id` names an object a sheet shows.
+    /// Whether `id` names an object a sheet shows that can be selected. A sketch that is part of its
+    /// sheet's format isn't one, nor are its fills: they change with the template.
     pub fn has_object(&self, id: u64) -> bool {
+        let own_sketch = |id: u64| self.sheet_sketch(id).is_some_and(|sketch| !sketch.format);
         self.view(id).is_some()
             || self.dimension(id).is_some()
             || self.balloons.by_id(id).is_some()
@@ -959,6 +961,8 @@ impl Drawing {
             || self.feature_frames.by_id(id).is_some()
             || self.datum_features.by_id(id).is_some()
             || self.tables.by_id(id).is_some()
+            || own_sketch(id)
+            || self.sheet_fill(id).is_some_and(|fill| own_sketch(fill.sketch))
     }
 
     /// Revision tag `id`. The drawing's record keeps its tags in the order they were added.
@@ -1778,6 +1782,13 @@ impl Drawing {
         }
         for s in self.placed_symbols.iter_mut() {
             anchor(&mut Arc::make_mut(s).anchor, renames);
+        }
+        for s in self.sketches.iter_mut().filter(|s| !s.sketch.links.is_empty()) {
+            for link in &mut Arc::make_mut(s).sketch.links {
+                if let solidcraft_sketch::LinkSource::ViewEdge { body, .. } = &mut link.source {
+                    name(body, renames);
+                }
+            }
         }
         for f in self.feature_frames.iter_mut() {
             controls(&mut Arc::make_mut(f).controls, renames);
