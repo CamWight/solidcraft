@@ -1312,6 +1312,7 @@ fn reuse_open(app: &mut SolveApp, request: &Request) -> Option<Result<(), String
                 crate::verify_job::start_after_reuse(app);
             }
             let drawing_file = if solidcraft_engine::io::is_drawing_path(&request.path) {
+                let held = app.session.doc.drawings.len();
                 let opened = if on_active {
                     app.run("drawing.open_file", json!({"path": request.path}))
                 } else if let Some(s) = crate::documents::session_at_mut(app, &design) {
@@ -1321,8 +1322,19 @@ fn reuse_open(app: &mut SolveApp, request: &Request) -> Option<Result<(), String
                 };
                 match opened {
                     Ok(joined) => {
-                        if on_active && let Some(id) = joined["drawing"].as_str().and_then(solidcraft_engine::doc::ids::decode) {
+                        let opened = joined["drawing"].as_str().and_then(solidcraft_engine::doc::ids::decode);
+                        if on_active && let Some(id) = opened {
                             crate::drawing_workspace::show_drawing_file(app, id);
+                        }
+                        // What reading the drawing repaired, as an open of its design says it.
+                        crate::timeline::keep_warnings(app, &joined);
+                        if let Some(summary) = crate::timeline::import_warning_status(app, &joined) {
+                            app.set_status(summary, false);
+                        }
+                        // Only for a newer drawing that wasn't here: what is here already has said its own.
+                        let newer = opened.and_then(|id| app.session.doc.drawing(id)).is_some_and(|d| d.newer_file.is_some());
+                        if on_active && newer && app.session.doc.drawings.len() > held {
+                            app.say_newer_file();
                         }
                         app.home.add_recent(&request.path);
                         Some(joined)
