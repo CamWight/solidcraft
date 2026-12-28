@@ -569,7 +569,11 @@ impl Shared {
                     }
                     _ => true,
                 });
-                self.painter.paint_and_update_textures(id, pixels_per_point, clear, &clipped, &mut viewport.pending_delta, screenshots, &window);
+                let screen: f32 =
+                    self.painter.paint_and_update_textures(id, pixels_per_point, clear, &clipped, &mut viewport.pending_delta, screenshots, &window);
+                if id == ViewportId::ROOT {
+                    self.ctx.data_mut(|data| data.insert_temp(egui::Id::new("private-screen-s"), screen));
+                }
                 if std::mem::take(&mut viewport.show_after_paint) {
                     let settings = if id == ViewportId::ROOT { self.shown_settings.take() } else { None };
                     if let Some(settings) = &settings {
@@ -895,6 +899,7 @@ impl Runner<'_> {
     fn paint(&mut self, event_loop: &ActiveEventLoop, id: ViewportId) {
         // Not a pass on a device that is gone, when a new one is asked for.
         self.recover_device();
+        let began = Instant::now();
         let Some(app) = self.app.as_mut() else { return };
         let (mut input, ui_cb, render_state, ctx) = {
             let mut shared = self.shared.borrow_mut();
@@ -929,6 +934,12 @@ impl Runner<'_> {
         let closes = close_goes_ahead(close_requested, output.viewport_output.get(&ViewportId::ROOT).map(|root| root.commands.as_slice()));
         let clear = if root { app.clear_color(&ctx.global_style().visuals) } else { [0.0; 4] };
         self.shared.borrow_mut().finish(id, output, clear, Some(event_loop));
+        if root {
+            // PRIVATE MEASURING BUILD: what this frame took, the wait for the screen left out, for the next one to write.
+            let screen: f32 = ctx.data_mut(|data| data.remove_temp(egui::Id::new("private-screen-s"))).unwrap_or(0.0);
+            let whole = began.elapsed().as_secs_f32() - screen;
+            ctx.data_mut(|data| data.insert_temp(egui::Id::new("private-whole-s"), whole));
+        }
         if closes {
             event_loop.exit();
         } else if root {
