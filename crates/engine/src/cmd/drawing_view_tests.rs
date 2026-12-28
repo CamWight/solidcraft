@@ -7561,6 +7561,52 @@ fn a_flipped_section_keeps_an_aligned_dimensions_line_on_its_side_of_its_edge() 
     assert_eq!(offsets(&s), before, "flipped back");
 }
 
+/// `drawing.set`'s first or third angle shows the view beside a front view from its other side, mirrored: a
+/// cutting line on it, a note and a dimension's placed text keep to the same part of the block, so the section
+/// made from it shows the same cut, seen the same way. Changed back, the record is the same as before.
+#[test]
+fn a_drawing_changed_to_first_angle_keeps_what_is_on_its_side_views_on_the_same_part() {
+    use solidcraft_doc::drawing::dimension::TextPlace;
+    let (mut s, [_, right, _]) = three_views();
+    let view = ids::encode(right);
+    // The block is 0 to 50 mm deep. The cut runs 10 mm from its front face, and both texts stand near that face.
+    let line = cutting("full", json!([[10.0, -10.0], [10.0, 30.0]]), "left");
+    let (_, cut) = create(&mut s, SECTION, json!({"parent": view, "line": line, "place": {"at": [300.0, 60.0]}}));
+    run(&mut s, "drawing.note.add", json!({"anchor": {"view": view}, "at": [-8, 20], "content": "FRONT"}));
+    run(&mut s, "drawing.dimension.add", json!({"view": view, "kind": {"length": {"edge": {"point": [100, 25, 20]}}}}));
+    let mut d = (**s.drawing("test").unwrap()).clone();
+    d.dimensions.iter_mut().for_each(|one| Arc::make_mut(one).text = TextPlace::At([-6.0, 12.0]));
+    s.doc_mut().put_drawing(Arc::new(d));
+
+    // How far from the block's front face the cut, the note and the text are, and which way the section looks.
+    let depths = |s: &Session| -> [f64; 3] {
+        let d = s.drawing("test").unwrap().clone();
+        let ViewKind::Section { line, .. } = saved(s, cut).kind else { panic!("a section view") };
+        let TextPlace::At(text) = d.dimensions[0].text else { panic!("a placed text") };
+        let on = crate::drawing_view::view_on_sheet(s, &d, right, false, "test").unwrap().frame;
+        let placed = |at: [f64; 2]| on.basis().to_world(on.paper_map().unapply(at.into())).y;
+        [d.resolve_view(right).unwrap().basis.to_world(line.points()[0]).y, placed(d.notes[0].at), placed(text)]
+    };
+    let looks = |s: &Session| s.drawing("test").unwrap().resolve_view(cut).unwrap().basis.normal();
+    let beside = |s: &Session| s.drawing("test").unwrap().resolve_view(right).unwrap().basis.normal().x;
+
+    let (record, start, looked) = (s.drawing("test").unwrap().clone(), depths(&s), looks(&s));
+    assert!((start[0] - 10.0).abs() < 1e-9 && start[1] < 25.0 && start[2] < 25.0, "{start:?}");
+    let steps = s.undo.len();
+    run(&mut s, "drawing.set", json!({"projection": "first"}));
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    assert!((beside(&s) + 1.0).abs() < 1e-9, "the view beside the front view now shows the left side");
+    let now = depths(&s);
+    assert!(
+        start.iter().zip(now).all(|(a, b)| (a - b).abs() < 1e-6),
+        "mm from the front face, the cut, the note and the text: {start:?} became {now:?}"
+    );
+    assert!((looks(&s) - looked).len() < 1e-9, "the section looks {looked:?} still, not {:?}", looks(&s));
+
+    run(&mut s, "drawing.set", json!({"projection": "third"}));
+    assert_eq!(*s.drawing("test").unwrap(), record, "changed back");
+}
+
 /// `line_align` lines a full section's cutting line up on the sheet, resolved once into `line`, one
 /// undo step each (#33230). On the block's front view at 1:2 (model 0..100 x 0..20, its centre the
 /// plane's (50, 10)), a slanted line turns about its middle to lie level, then upright, its length
