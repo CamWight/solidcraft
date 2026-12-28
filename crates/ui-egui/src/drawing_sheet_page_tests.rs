@@ -6090,12 +6090,12 @@ fn run_marks(h: &Harness) -> Vec<Vec<(usize, usize)>> {
     kept.as_ref().expect("the sheet's ink is kept").runs.iter().map(|run| run.marks.clone()).collect()
 }
 
-/// A note added on the sheet keeps the kept ink of the groups before its place in the sheet's
-/// order: the very meshes of every run of only those. The groups after it move up a place, so their
-/// runs are made again, and the ink is what a fresh build of the new marks gives. Before, every edit
-/// on the sheet made all of its ink again.
+/// A note added on the sheet keeps the kept ink of the other groups: the very meshes of every run that
+/// lies wholly before or wholly after its place in the sheet's order. The groups after it move up a place and
+/// draw what they drew (#36447). The ink is what a fresh build of the new marks gives. Before, every edit on
+/// the sheet made all of its ink again.
 #[test]
-fn an_edit_that_adds_a_group_keeps_the_runs_before_it() {
+fn an_edit_that_adds_a_group_keeps_the_other_groups_runs() {
     let (mut h, _) = plate_sheet();
     settle(&mut h);
     let (before, runs) = (still_ink(&h).0, run_marks(&h));
@@ -6104,16 +6104,103 @@ fn an_edit_that_adds_a_group_keeps_the_runs_before_it() {
     settle(&mut h);
     let marks = h.app.drawing_workspace.page.marks.as_ref().unwrap();
     let place = marks.groups.iter().position(|group| group.owner == note).expect("the note is drawn");
-    let earlier = before.iter().zip(&runs).filter(|(_, held)| held.iter().all(|&(g, _)| g < place));
-    let earlier: Vec<_> = earlier.flat_map(|(meshes, _)| meshes.clone()).collect();
-    assert!(!earlier.is_empty(), "the sheet has ink before the note's place {place}");
+    let apart = |held: &&Vec<(usize, usize)>| held.iter().all(|&(g, _)| g < place) || held.iter().all(|&(g, _)| g >= place);
+    let others: Vec<_> = before.iter().zip(&runs).filter(|(_, held)| apart(held)).flat_map(|(meshes, _)| meshes.clone()).collect();
+    assert!(!others.is_empty(), "the sheet has ink beside the note's place {place}");
     let (after, except) = still_ink(&h);
     assert!(except.is_empty(), "nothing is left out: {except:?}");
     let now: Vec<_> = after.into_iter().flatten().collect();
-    let kept = earlier.iter().all(|mesh| now.iter().any(|one| std::sync::Arc::ptr_eq(mesh, one)));
-    assert!(kept, "the runs before the note's place keep their very meshes");
+    let kept = others.iter().all(|mesh| now.iter().any(|one| std::sync::Arc::ptr_eq(mesh, one)));
+    assert!(kept, "the runs before and after the note's place keep their very meshes");
     assert!(run_marks(&h).iter().flatten().any(|&(g, _)| g == place), "the note's marks are in the ink");
     assert!(kept_ink_is_fresh(&h), "the ink is what a fresh build of the new marks gives, mesh for mesh");
+}
+
+/// A view's group with one closed line `width_mm` wide, for scenes made by hand.
+fn plain_view(object: u64, width_mm: f64) -> Group {
+    let ring = Loop2::polygon(&[Vec2::new(20.0, 20.0), Vec2::new(60.0, 20.0), Vec2::new(60.0, 50.0), Vec2::new(20.0, 50.0)]);
+    Group { object, kind: ObjectKind::View, items: vec![Item::Stroke { path: ring.segs, closed: true, width_mm, pattern: None }] }
+}
+
+/// The plate sheet's scene as its page draws it.
+fn plate_scene() -> std::sync::Arc<Scene> {
+    let (h, _) = plate_sheet();
+    h.app.drawing_workspace.page.marks.as_ref().unwrap().source.clone().expect("the page's scene")
+}
+
+/// Whether both hold the same made marks, not only equal ones.
+fn very_marks(a: &[std::sync::Arc<GroupMarks>], b: &[std::sync::Arc<GroupMarks>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+}
+
+/// A view that arrives moves the groups after it along: they keep the marks they had, wherever in the
+/// sheet's order it comes in (#36447). Before, the marks of every group after it were made again for each view.
+#[test]
+fn an_arriving_view_leaves_every_other_group_its_marks() {
+    let scene = plate_scene();
+    for at in 0..=scene.groups.len() {
+        let first = Marks::for_sheet(&scene, 1, 0.01, true, None);
+        let before = first.groups.clone();
+        let mut next = (*scene).clone();
+        next.groups.insert(at, plain_view(u64::MAX, 0.5));
+        let marks = Marks::for_sheet(&std::sync::Arc::new(next), 2, 0.01, true, Some(first));
+        assert!(marks.error.is_none(), "{:?}", marks.error);
+        let mut others = marks.groups.clone();
+        assert_eq!(others.remove(at).owner, u64::MAX);
+        assert!(very_marks(&others, &before), "arrived at {at} of {}", before.len());
+    }
+}
+
+/// A dimension whose number changes in the same step as a view arrives above it is drawn anew, and only
+/// it: a group that moved along keeps its marks only when it draws what it drew (#36447).
+#[test]
+fn a_dimension_that_changes_as_a_view_arrives_above_it_is_drawn_anew() {
+    let scene = plate_scene();
+    let at = scene.groups.iter().position(|group| group.kind == ObjectKind::Dimension).expect("the plate's dimension");
+    let first = Marks::for_sheet(&scene, 1, 0.01, true, None);
+    let mut before = first.groups.clone();
+    let mut next = (*scene).clone();
+    assert!(next.groups[at].items.len() > 1);
+    next.groups[at].items.pop();
+    next.groups.insert(0, plain_view(u64::MAX, 0.5));
+    let next = std::sync::Arc::new(next);
+    let mut marks = Marks::for_sheet(&next, 2, 0.01, true, Some(first));
+    let fresh = Marks::for_sheet(&next, 2, 0.01, true, None);
+    assert!(marks.iter().eq(fresh.iter()), "the sheet is the one made at once");
+    let (was, now) = (before.remove(at), marks.groups.remove(at + 1));
+    assert!(!std::sync::Arc::ptr_eq(&was, &now) && now.marks != was.marks, "the dimension is drawn anew");
+    marks.groups.remove(0);
+    assert!(very_marks(&marks.groups, &before), "every other group keeps its marks");
+}
+
+/// However groups come, go, change and swap places, the sheet's marks made from the last ones are those
+/// of the scene made at once.
+#[test]
+fn marks_made_step_by_step_are_those_made_at_once() {
+    for case in 0..256 {
+        let mut rng = cad_geom::random_shapes::Rng::new(36_447 + case);
+        let mut groups: Vec<Group> = Vec::new();
+        let mut marks = None;
+        for n in 0..=rng.below(23) {
+            let (what, at, object) = (rng.below(4), rng.below(12), 1 + rng.below(5) as u64);
+            let len = groups.len();
+            match what {
+                0 => groups.insert(at % (len + 1), plain_view(object, 0.25)),
+                _ if len == 0 => {}
+                1 => drop(groups.remove(at % len)),
+                2 => groups[at % len] = plain_view(object, 0.25 + 0.01 * n as f64),
+                _ => groups.swap(at % len, (at + 1) % len),
+            }
+            let scene = Scene { size_mm: Vec2::new(420.0, 297.0), groups: groups.clone(), fonts: Vec::new(), clips: Vec::new() };
+            let scene = std::sync::Arc::new(scene);
+            let made = Marks::for_sheet(&scene, n as u64, 0.01, true, marks.take());
+            let fresh = Marks::for_sheet(&scene, n as u64, 0.01, true, None);
+            assert!(made.error == fresh.error && made.iter().eq(fresh.iter()), "case {case}, step {n}");
+            let owners = |marks: &Marks| marks.groups.iter().map(|group| group.owner).collect::<Vec<_>>();
+            assert_eq!(owners(&made), owners(&fresh), "case {case}, step {n}");
+            marks = Some(made);
+        }
+    }
 }
 
 /// A zoom with a scene change makes the sheet's ink all again: kept ink is for one size, and the
@@ -7935,6 +8022,7 @@ mod still_sheet_on_the_gpu {
         // Each frame is a sixtieth of a second on the context's clock: 30 frames rest half a second.
         for _ in 0..30 {
             paint(&at);
+            finish(&marks);
         }
         assert_eq!(maker.asks(), 2, "the rest draws it once");
         let phase = marks.ink.lock().unwrap().as_ref().map(|ink| ink.key.phase);
@@ -8109,7 +8197,7 @@ mod still_sheet_on_the_gpu {
     }
 
     /// A zoom, another colour, a larger canvas or another pixel density draws the picture again, once each: a
-    /// zoom when it rests ([`ZOOM_REST`]), the others on their first frame.
+    /// zoom when it rests, the others on their first frame.
     #[test]
     fn a_zoom_a_colour_a_scale_or_a_resize_draws_the_picture_again() {
         let Some(window) = Window::new() else { return };
@@ -8125,9 +8213,10 @@ mod still_sheet_on_the_gpu {
             ("pixels a point", zoomed, red, 2.0, egui::vec2(800.0, 300.0)),
         ];
         for (n, (step, at, colours, ppp, screen)) in steps.into_iter().enumerate() {
-            // A zoom's sharp picture comes once it has rested: a frame is a sixtieth of a second.
+            // A zoom's sharp picture comes from the worker its first still frame asks.
             for _ in 0..if step == "zoom" { 8 } else { 2 } {
                 frame(&ctx, &window, screen, |painter| marks.paint_with(painter, &at, visible(), colours, ppp, &pictures, &[], Some(&maker)));
+                finish(&marks);
             }
             assert_eq!(maker.asks(), n as u64 + 1, "{step}: drawn once more only");
         }
@@ -8153,7 +8242,12 @@ mod still_sheet_on_the_gpu {
             assert!(one_gpu_picture(&shapes), "step {step}: one stretched picture: {:?}", mesh_textures(&shapes));
         }
         assert_eq!((maker.asks(), maker.textures_made()), (1, 1), "nothing drawn again in 200 steps");
-        let still = (0..10).fold(None, |_, _| Some(paint(&at))).unwrap();
+        let still = (0..10)
+            .fold(None, |_, _| {
+                finish(&marks);
+                Some(paint(&at))
+            })
+            .unwrap();
         assert_eq!(maker.asks(), 2, "drawn once at rest");
         assert!(one_gpu_picture(&still.0));
         let difference = largest_difference(&as_meshes(&ctx, &window, &at, &[]), &still.1);
@@ -8172,7 +8266,12 @@ mod still_sheet_on_the_gpu {
         let paint = |at: &OnScreen| {
             frame(&ctx, &window, SCREEN, |painter| marks.paint_with(painter, at, visible(), [Color32::WHITE; 5], 1.0, &pictures, &[], Some(&maker)))
         };
-        let rest = |at: &OnScreen| (0..10).fold(None, |_, _| Some(paint(at))).unwrap();
+        let rest = |at: &OnScreen| {
+            for _ in 0..10 {
+                paint(at);
+                finish(&marks);
+            }
+        };
         // At rest whole on screen, then at rest zoomed in, so both pictures are there.
         rest(&OnScreen { scale: 1.2, ..at() });
         rest(&OnScreen { scale: 6.0, ..at() });
@@ -8254,6 +8353,7 @@ mod still_sheet_on_the_gpu {
         let paint = |marks: &Marks, scale: f64, screen: egui::Vec2| {
             let at = OnScreen { scale, ..at() };
             frame(&ctx, &window, screen, |painter| marks.paint_with(painter, &at, visible(), [Color32::WHITE; 5], 1.0, &pictures, &[], Some(&maker)));
+            finish(marks);
             maker.asks()
         };
         let rest = |marks: &Marks, scale: f64| (0..10).fold(0, |_, _| paint(marks, scale, SCREEN));
@@ -8287,6 +8387,359 @@ mod still_sheet_on_the_gpu {
         let wider = SCREEN + egui::vec2(20.0, 0.0);
         assert_eq!(paint(&marks, 1.3, wider), first + 1, "a wider canvas draws the sheet that fits it");
         assert_eq!(paint(&marks, 1.4, wider), first + 1, "a zoom there stretches that picture");
+    }
+
+    /// Waits for the worker that makes `marks`' ink, when one is at it: its answer is there for the next frame.
+    fn finish(marks: &Marks) {
+        marks.beside.lock().unwrap().wait();
+    }
+
+    /// Whether the window's own frame draws a picture: it then holds the callback that does.
+    fn drawn_in_the_frame(shapes: &[egui::epaint::ClippedShape]) -> bool {
+        shapes.iter().any(|clipped| matches!(clipped.shape, egui::Shape::Callback(_)))
+    }
+
+    /// The scale the ink kept for the sheet was made at.
+    fn made_at_scale(marks: &Marks) -> f64 {
+        f64::from_bits(marks.ink.lock().unwrap().as_ref().expect("the sheet's ink is kept").key.scale)
+    }
+
+    /// A zoom's sharp picture is made on a worker (#38658): no frame of the window's draws it, the stretched
+    /// one stays up until it is there, and then it is, pixel for pixel, the one the window drew in its own
+    /// frame before: with dashes a pixel wide where the paper's are thinner, and with ideal line widths, which
+    /// each thread sets for itself.
+    #[test]
+    fn a_zooms_sharp_picture_is_made_beside_the_window_and_is_the_same_picture() {
+        let Some(window) = Window::new() else { return };
+        for (scale, pen) in [(4.0, None), (1.7, None), (4.0, Some(2.0))] {
+            set_ideal_pen(pen);
+            let maker = window.pictures().unwrap();
+            let (marks, ctx, pictures) = (wide_sheet(), egui::Context::default(), PictureTextures::default());
+            let paint = |marks: &Marks, scale: f64| {
+                let at = OnScreen { scale, ..at() };
+                frame(&ctx, &window, SCREEN, |painter| {
+                    marks.paint_with(painter, &at, visible(), [Color32::WHITE; 5], 1.0, &pictures, &[], Some(&maker))
+                })
+            };
+            let first = mesh_textures(&paint(&marks, 1.2).0);
+            for (held, waits) in [("the zoom's step", false), ("its first still frame", true)] {
+                let (shapes, _) = paint(&marks, scale);
+                assert!(!drawn_in_the_frame(&shapes), "at {scale}, {held}: the window draws nothing");
+                assert_eq!(mesh_textures(&shapes), first, "at {scale}, {held}: the picture there was, stretched");
+                assert_eq!(marks.beside.lock().unwrap().running().map(|(scale, _)| scale), waits.then_some(scale), "at {scale}, {held}");
+            }
+            finish(&marks);
+            assert_eq!(made_at_scale(&marks), 1.2, "at {scale}: made beside the window, and not shown yet");
+            let (shapes, shown) = paint(&marks, scale);
+            assert!(!drawn_in_the_frame(&shapes) && one_gpu_picture(&shapes) && mesh_textures(&shapes) != first, "at {scale}: the sharp one");
+            assert_eq!(made_at_scale(&marks), scale);
+            assert_eq!(maker.asks(), 2, "at {scale}: one picture for the zoom");
+            let (at_once, today) = paint(&wide_sheet(), scale);
+            assert!(drawn_in_the_frame(&at_once));
+            assert!(today == shown, "at {scale}, pen {pen:?}: {} apart from the window's own", largest_difference(&today, &shown));
+            for _ in 0..10 {
+                assert!(!drawn_in_the_frame(&paint(&marks, scale).0));
+            }
+            assert_eq!(maker.asks(), 3, "at {scale}: and nothing after it");
+        }
+        set_ideal_pen(None);
+    }
+
+    /// A zoom that goes on while a worker is at the last rest's ink stops it, and its answer, there or late,
+    /// is never shown. Until its thread has ended no second one starts, however many steps and rests come
+    /// (#38658); while a worker makes the ink wanted, none is started beside it.
+    #[test]
+    fn a_zoom_that_goes_on_stops_the_worker_and_never_starts_a_second() {
+        let Some(window) = Window::new() else { return };
+        let maker = window.pictures().unwrap();
+        let (marks, ctx, pictures) = (wide_sheet(), egui::Context::default(), PictureTextures::default());
+        let paint = |scale: f64| {
+            let at = OnScreen { scale, ..at() };
+            frame(&ctx, &window, SCREEN, |painter| marks.paint_with(painter, &at, visible(), [Color32::WHITE; 5], 1.0, &pictures, &[], Some(&maker)))
+                .0
+        };
+        let running = || marks.beside.lock().unwrap().running();
+        let first = mesh_textures(&paint(1.2));
+        paint(1.7);
+        paint(1.7);
+        let (_, stop) = running().expect("a worker is at it");
+        finish(&marks);
+        // Its answer is there, and the next step comes before a frame has taken it.
+        assert_eq!(mesh_textures(&paint(2.0)), first, "the late answer isn't shown");
+        assert!(stop.load(std::sync::atomic::Ordering::Relaxed) && running().is_none(), "and is let go of");
+        assert_eq!(made_at_scale(&marks), 1.2);
+
+        // A worker for a scale the sheet has left, which doesn't end yet.
+        let key = marks.ink.lock().unwrap().as_ref().unwrap().key.clone();
+        let (beside, end) = ink_job::Beside::endless(&InkKey { scale: 1.9f64.to_bits(), ..key.clone() }, marks.tolerance);
+        *marks.beside.lock().unwrap() = beside;
+        for step in 0..20 {
+            assert_eq!(mesh_textures(&paint([2.0, 2.1, 2.2, 2.3, 2.4][step / 4])), first, "step {step}");
+            let (scale, stop) = running().expect("still the old one");
+            assert!(scale == 1.9 && stop.load(std::sync::atomic::Ordering::Relaxed), "step {step}: told to stop, and none beside it");
+        }
+        end();
+        paint(2.4);
+        assert_eq!(running().map(|(scale, _)| scale), Some(2.4), "the ink wanted now, once its thread has ended");
+        finish(&marks);
+        paint(2.4);
+        assert_eq!(made_at_scale(&marks), 2.4);
+
+        // A worker at the ink wanted is waited for, not joined by another.
+        let (beside, _end) = ink_job::Beside::endless(&InkKey { scale: 3.0f64.to_bits(), ..key }, marks.tolerance);
+        *marks.beside.lock().unwrap() = beside;
+        for _ in 0..20 {
+            paint(3.0);
+            let (scale, stop) = running().expect("at it");
+            assert!(scale == 3.0 && !stop.load(std::sync::atomic::Ordering::Relaxed));
+        }
+    }
+
+    /// Closing the drawing, going to another sheet and an edit all stop the worker, and an edit's marks never
+    /// show what it made of the marks before it.
+    #[test]
+    fn a_closed_or_edited_sheet_stops_its_worker() {
+        let Some(window) = Window::new() else { return };
+        let maker = window.pictures().unwrap();
+        let (ctx, pictures) = (egui::Context::default(), PictureTextures::default());
+        let paint = |marks: &Marks, scale: f64| {
+            let at = OnScreen { scale, ..at() };
+            frame(&ctx, &window, SCREEN, |painter| marks.paint_with(painter, &at, visible(), [Color32::WHITE; 5], 1.0, &pictures, &[], Some(&maker)))
+                .0
+        };
+        let zoomed = || {
+            let marks = wide_sheet();
+            for scale in [1.2, 1.7, 1.7] {
+                paint(&marks, scale);
+            }
+            let (_, stop) = marks.beside.lock().unwrap().running().expect("a worker is at it");
+            (marks, stop)
+        };
+        let stopped = |stop: &std::sync::atomic::AtomicBool| stop.load(std::sync::atomic::Ordering::Relaxed);
+        // The page lets go of its marks when the drawing closes and when another sheet is chosen.
+        let (marks, stop) = zoomed();
+        assert!(!stopped(&stop));
+        drop(marks);
+        assert!(stopped(&stop), "closed");
+        let (marks, stop) = zoomed();
+        finish(&marks);
+        let ring = Loop2::polygon(&[Vec2::ZERO, Vec2::new(50.0, 0.0), Vec2::new(50.0, 20.0), Vec2::new(0.0, 20.0)]);
+        let items = vec![Item::Stroke { path: ring.segs, closed: true, width_mm: 0.5, pattern: None }];
+        let groups = vec![Group { object: 1, kind: ObjectKind::View, items }];
+        let scene = std::sync::Arc::new(Scene { size_mm: Vec2::new(300.0, 40.0), groups, fonts: Vec::new(), clips: Vec::new() });
+        let edited = Marks::for_sheet(&scene, 8, 0.01, true, Some(marks));
+        assert!(stopped(&stop), "edited");
+        assert!(drawn_in_the_frame(&paint(&edited, 1.7)), "the edit's sheet is drawn in its frame, as before");
+        let drawn = edited.ink.lock().unwrap().as_ref().unwrap().runs.iter().map(|run| run.marks.len()).sum::<usize>();
+        assert_eq!(drawn, edited.iter().count(), "and is the edit's");
+    }
+
+    /// What was drawn in its own frame before still is, with a worker at the zoom's ink: another colour, an
+    /// object picked up, another canvas and a new device don't wait for it, and it is stopped.
+    #[test]
+    fn a_change_while_the_worker_is_at_it_is_drawn_in_its_own_frame() {
+        let (Some(window), Some(other)) = (Window::new(), Window::new()) else { return };
+        let (white, red) = ([Color32::WHITE; 5], [Color32::RED; 5]);
+        let steps: [(&str, [Color32; 5], &[u64], egui::Vec2, bool); 4] = [
+            ("colour", red, &[], SCREEN, false),
+            ("pickup", white, &[2], SCREEN, false),
+            ("canvas", white, &[], SCREEN + egui::vec2(20.0, 0.0), false),
+            ("device", white, &[], SCREEN, true),
+        ];
+        for (step, colours, except, screen, lost) in steps {
+            let (maker, new) = (window.pictures().unwrap(), other.pictures().unwrap());
+            let (marks, ctx, pictures) = (wide_sheet(), egui::Context::default(), PictureTextures::default());
+            for scale in [1.2, 1.7] {
+                let at = OnScreen { scale, ..at() };
+                frame(&ctx, &window, SCREEN, |painter| marks.paint_with(painter, &at, visible(), white, 1.0, &pictures, &[], Some(&maker)));
+            }
+            // One that doesn't end meanwhile.
+            let key = InkKey { scale: 1.7f64.to_bits(), ..marks.ink.lock().unwrap().as_ref().unwrap().key.clone() };
+            let (beside, _end) = ink_job::Beside::endless(&key, marks.tolerance);
+            *marks.beside.lock().unwrap() = beside;
+            let (_, stop) = marks.beside.lock().unwrap().running().unwrap();
+            let (on, gpu) = if lost { (&other, &new) } else { (&window, &maker) };
+            let at = OnScreen { scale: 1.7, ..at() };
+            let paint = || frame(&ctx, on, screen, |painter| marks.paint_with(painter, &at, visible(), colours, 1.0, &pictures, except, Some(gpu))).0;
+            let shapes = paint();
+            assert!(drawn_in_the_frame(&shapes) && one_gpu_picture(&shapes), "{step}: {:?}", mesh_textures(&shapes));
+            assert!(!drawn_in_the_frame(&paint()), "{step}: drawn once");
+            assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "{step}: the worker is told to stop");
+        }
+    }
+
+    /// A pan past the picture a worker makes meanwhile: that one isn't shown, as it would leave part of the
+    /// canvas empty or have the window draw it again, and another is asked for where the sheet now is.
+    #[test]
+    fn a_pan_past_the_workers_picture_asks_for_another() {
+        let Some(window) = Window::new() else { return };
+        let maker = window.pictures().unwrap();
+        let (marks, ctx, pictures) = (wide_sheet(), egui::Context::default(), PictureTextures::default());
+        let paint = |at: &OnScreen| {
+            frame(&ctx, &window, SCREEN, |painter| marks.paint_with(painter, at, visible(), [Color32::WHITE; 5], 1.0, &pictures, &[], Some(&maker)))
+        };
+        paint(&OnScreen { scale: 1.2, ..at() });
+        paint(&at());
+        paint(&at());
+        finish(&marks);
+        let past = panned(&at(), 150.0);
+        assert!(!drawn_in_the_frame(&paint(&past).0) && made_at_scale(&marks) == 1.2, "the stretched picture stays up");
+        assert!(marks.beside.lock().unwrap().running().is_some(), "another is asked for");
+        finish(&marks);
+        let (shapes, shown) = paint(&past);
+        assert!(!drawn_in_the_frame(&shapes) && one_gpu_picture(&shapes));
+        assert!(largest_difference(&as_meshes(&ctx, &window, &past, &[]), &shown) <= 1, "sharp where the sheet is now");
+        assert_eq!(maker.asks(), 3);
+    }
+
+    /// A pan by part of a pixel, once it rests, has the worker draw the picture at the sheet's place within a
+    /// pixel (#38658): the one shown stays until it is there, and it is then the one the window drew in its own
+    /// frame before. A pan that goes on meanwhile doesn't start another. Without a thread the window draws it.
+    #[test]
+    fn a_rested_pans_picture_is_made_beside_the_window() {
+        let Some(window) = Window::new() else { return };
+        let phase = |marks: &Marks| marks.ink.lock().unwrap().as_ref().unwrap().key.phase;
+        for no_thread in [false, true] {
+            let maker = window.pictures().unwrap();
+            let (marks, ctx, pictures) = (wide_sheet(), egui::Context::default(), PictureTextures::default());
+            let paint = |marks: &Marks, at: &OnScreen| {
+                let one = || {
+                    frame(&ctx, &window, SCREEN, |painter| {
+                        marks.paint_with(painter, at, visible(), [Color32::WHITE; 5], 1.0, &pictures, &[], Some(&maker))
+                    })
+                };
+                if no_thread { crate::worker::refused(one) } else { one() }
+            };
+            let running = || marks.beside.lock().unwrap().running().is_some();
+            let first = mesh_textures(&paint(&marks, &at()).0);
+            let (before, moved) = (phase(&marks), panned(&at(), 0.37));
+            let mut drawn = 0;
+            // A sixtieth of a second a frame: a rest is a quarter of one second.
+            for _ in 0..30 {
+                let (shapes, _) = paint(&marks, &moved);
+                drawn += usize::from(drawn_in_the_frame(&shapes));
+                assert!(no_thread || (mesh_textures(&shapes) == first && phase(&marks) == before), "the picture there was stays up");
+                if running() {
+                    break;
+                }
+            }
+            assert_eq!((drawn, running()), if no_thread { (1, false) } else { (0, true) }, "no thread: {no_thread}");
+            finish(&marks);
+            let (shapes, shown) = paint(&marks, &moved);
+            assert!(!drawn_in_the_frame(&shapes) && one_gpu_picture(&shapes));
+            assert_eq!(phase(&marks), phase_of(moved.screen(Vec2::ZERO), 1.0), "at the sheet's place within a pixel");
+            assert_eq!(maker.asks(), 2, "no thread: {no_thread}: drawn once for the rest");
+            let (_, today) = paint(&wide_sheet(), &moved);
+            assert!(today == shown, "no thread {no_thread}: {} apart from the window's own", largest_difference(&today, &shown));
+        }
+
+        // The pan goes on while the worker is at the last rest's: that one is waited for.
+        let maker = window.pictures().unwrap();
+        let (marks, ctx, pictures) = (wide_sheet(), egui::Context::default(), PictureTextures::default());
+        let paint = |at: &OnScreen| {
+            frame(&ctx, &window, SCREEN, |painter| marks.paint_with(painter, at, visible(), [Color32::WHITE; 5], 1.0, &pictures, &[], Some(&maker))).0
+        };
+        paint(&at());
+        let mut key = marks.ink.lock().unwrap().as_ref().unwrap().key.clone();
+        key.phase = phase_of(panned(&at(), 0.37).screen(Vec2::ZERO), 1.0);
+        let (beside, _end) = ink_job::Beside::endless(&key, marks.tolerance);
+        *marks.beside.lock().unwrap() = beside;
+        for step in 0..60 {
+            let shapes = paint(&panned(&at(), 0.37 + 0.23 * f64::from(step.min(20))));
+            assert!(!drawn_in_the_frame(&shapes) && one_gpu_picture(&shapes), "step {step}");
+            let (_, stop) = marks.beside.lock().unwrap().running().expect("at it still");
+            assert!(!stop.load(std::sync::atomic::Ordering::Relaxed), "step {step}");
+        }
+        assert_eq!(maker.asks(), 1);
+    }
+
+    /// Where no thread can be started the window draws the sharp picture itself once the zoom has rested, as
+    /// before; and one the GPU refuses the worker isn't asked for again: the sheet's meshes show.
+    #[test]
+    fn without_a_worker_or_its_picture_the_window_draws_as_before() {
+        let Some(window) = Window::new() else { return };
+        let (ctx, pictures) = (egui::Context::default(), PictureTextures::default());
+        for no_thread in [true, false] {
+            let maker = window.pictures().unwrap();
+            let marks = wide_sheet();
+            let paint = |scale: f64| {
+                let at = OnScreen { scale, ..at() };
+                let one = || {
+                    frame(&ctx, &window, SCREEN, |painter| {
+                        marks.paint_with(painter, &at, visible(), [Color32::WHITE; 5], 1.0, &pictures, &[], Some(&maker))
+                    })
+                };
+                if no_thread { crate::worker::refused(one) } else { one() }
+            };
+            paint(1.2);
+            if !no_thread {
+                maker.refuse_draws();
+            }
+            let mut drawn = 0;
+            let mut last = None;
+            for _ in 0..10 {
+                let (shapes, pixels) = paint(1.7);
+                drawn += usize::from(drawn_in_the_frame(&shapes));
+                last = Some((mesh_textures(&shapes), pixels));
+                finish(&marks);
+            }
+            let (textures, pixels) = last.unwrap();
+            assert_eq!(drawn, usize::from(no_thread), "drawn by the window once without a thread, and not at all when refused");
+            assert_eq!(maker.asks(), 2);
+            assert_eq!(textures.iter().all(|id| *id == egui::TextureId::default()), !no_thread, "{textures:?}");
+            let sharp = as_meshes(&ctx, &window, &OnScreen { scale: 1.7, ..at() }, &[]);
+            assert!(largest_difference(&sharp, &pixels) <= 1, "no thread {no_thread}: the sheet is there, and sharp");
+        }
+    }
+
+    /// A zoom into another octave, which asks for finer curves, has the worker cut them: until then the marks
+    /// before it show their picture, never their own coarse curves drawn sharp, and then the sheet is what
+    /// cutting it in the frame gave (#38658). Without a worker it is cut in the frame, as before.
+    #[test]
+    fn finer_curves_are_cut_beside_the_window() {
+        let Some(window) = Window::new() else { return };
+        let path = vec![Seg2::Arc { center: Vec2::new(60.0, 20.0), radius: 18.0, start: 0.0, sweep: std::f64::consts::TAU }];
+        let items = vec![Item::Stroke { path, closed: true, width_mm: 0.5, pattern: None }];
+        let groups = vec![Group { object: 1, kind: ObjectKind::View, items }];
+        let scene = std::sync::Arc::new(Scene { size_mm: Vec2::new(300.0, 40.0), groups, fonts: Vec::new(), clips: Vec::new() });
+        for no_thread in [false, true] {
+            let maker = window.pictures().unwrap();
+            let (ctx, pictures) = (egui::Context::default(), PictureTextures::default());
+            let mut slot: Option<Marks> = None;
+            // The page's own order: the marks brought to the zoom, then painted.
+            let show = |slot: &mut Option<Marks>, scale: f64, tolerance: f64| {
+                let at = OnScreen { scale, ..at() };
+                let white = [Color32::WHITE; 5];
+                let mut one = || {
+                    frame(&ctx, &window, SCREEN, |painter| {
+                        let key = InkKey::new(painter, &at, white, 1.0, None, &[], KeptAs::Meshes);
+                        Marks::bring_to(slot, &scene, 1, tolerance, true, painter, &at, &key, Some(&maker));
+                        slot.as_ref().unwrap().paint_with(painter, &at, visible(), white, 1.0, &pictures, &[], Some(&maker));
+                    })
+                };
+                if no_thread { crate::worker::refused(one) } else { one() }
+            };
+            let cut_to = |slot: &Option<Marks>| slot.as_ref().unwrap().tolerance;
+            show(&mut slot, 1.2, 0.5);
+            for _ in 0..2 {
+                assert!(one_gpu_picture(&show(&mut slot, 2.5, 0.01).0));
+                assert!(made_at_scale(slot.as_ref().unwrap()) == 1.2 && cut_to(&slot) == 0.5, "the marks there were, and their picture");
+            }
+            let mut last = Vec::new();
+            for _ in 0..10 {
+                finish(slot.as_ref().unwrap());
+                let (shapes, pixels) = show(&mut slot, 2.5, 0.01);
+                assert!(no_thread || !drawn_in_the_frame(&shapes), "nothing of it in a frame");
+                last = pixels;
+            }
+            let marks = slot.as_ref().unwrap();
+            assert_eq!((cut_to(&slot), made_at_scale(marks)), (0.01, 2.5), "no thread: {no_thread}");
+            assert!(marks.whole.lock().unwrap().is_some(), "the whole sheet's picture goes over to them");
+            let mut fresh = Some(Marks::for_sheet(&scene, 1, 0.01, true, None));
+            let (_, want) = show(&mut fresh, 2.5, 0.01);
+            assert!(want == last, "no thread {no_thread}: {} apart from the sheet cut in the frame", largest_difference(&want, &last));
+            assert_eq!(maker.asks(), 3, "no thread: {no_thread}: two for the zoomed sheet, one for the fresh one");
+        }
     }
 
     /// A sheet with a shaded view's picture is painted mark by mark, as before: no GPU picture.
@@ -11780,12 +12233,12 @@ fn pixel_floor_preserves_native_dash_gaps_within_an_octave_and_at_hidpi() {
             assert!((f64::from(width) - (0.25 * scale * f64::from(ppp)).max(1.0)).abs() < 1e-5);
             assert_eq!(stroke.points.as_ptr(), original, "zoom reuses the octave-flattened source");
             if 0.25 * scale * f64::from(ppp) < 1.0 {
-                let cached = stroke.scaled.borrow().as_ref().unwrap().runs.as_ptr();
+                let cached = stroke.kept().as_ref().unwrap().runs.as_ptr();
                 // Selected/hovered paint must reuse the same runs, too.
                 let _ = frame_on(&ctx, egui::RawInput::default(), |ui| {
                     marks.paint_lit(ui.painter(), &at, visible, ppp, &PictureTextures::default(), &[], &[1], Color32::RED);
                 });
-                assert_eq!(stroke.scaled.borrow().as_ref().unwrap().runs.as_ptr(), cached);
+                assert_eq!(stroke.kept().as_ref().unwrap().runs.as_ptr(), cached);
             }
         }
     }
@@ -11798,7 +12251,7 @@ fn pixel_floor_dash_cache_keeps_short_dots_phase_and_point_limits() {
     let mut budget = MAX_POINTS;
     let ordinary = dashed(&points, false, &pattern.under_round_caps(0.5), &mut budget).unwrap();
     let stroke =
-        DashedStroke { points, closed: false, pattern, ordinary: ordinary.into_iter().map(DashRun::new).collect(), scaled: RefCell::new(None) };
+        DashedStroke { points, closed: false, pattern, ordinary: ordinary.into_iter().map(DashRun::new).collect(), scaled: Default::default() };
     for width in [1.0, 2.0, 0.5] {
         let mut budget = MAX_POINTS;
         let mut dots = Vec::new();
@@ -11808,7 +12261,43 @@ fn pixel_floor_dash_cache_keeps_short_dots_phase_and_point_limits() {
     let mut emitted = false;
     assert!(matches!(stroke.with_runs(0.5, 1.0, &mut 0, |_| emitted = true), Err(Fault::TooMany)));
     assert!(!emitted, "the point limit is checked before painting any cached runs");
-    assert_eq!(stroke.scaled.borrow().as_ref().unwrap().width_mm, 2.0, "an over-budget replacement is never cached");
+    assert_eq!(stroke.kept().as_ref().unwrap().width_mm, 2.0, "an over-budget replacement is never cached");
+}
+
+/// The dashes one thread is drawing don't keep another from its own, at the same width or another: the kept
+/// runs are locked only to read or replace them (#38658). Before, a stroke whose runs were in use was drawn
+/// with its thin caps' dashes instead.
+#[test]
+fn a_dashed_stroke_in_use_draws_its_own_runs_at_another_width_too() {
+    let pattern = Dashes { lengths_mm: vec![3.0, 0.75], phase_mm: 0.0 };
+    let points = vec![Vec2::ZERO, Vec2::new(40.0, 0.0)];
+    let ordinary = dashed(&points, false, &pattern.under_round_caps(0.25), &mut { MAX_POINTS }).unwrap();
+    let stroke = || DashedStroke {
+        points: points.clone(),
+        closed: false,
+        pattern: pattern.clone(),
+        ordinary: ordinary.iter().cloned().map(DashRun::new).collect(),
+        scaled: Default::default(),
+    };
+    let runs = |stroke: &DashedStroke, width: f64| {
+        let mut runs = Vec::new();
+        stroke.with_runs(0.25, width, &mut { MAX_POINTS }, |run| runs.push(run.points.clone())).unwrap();
+        runs
+    };
+    let (narrow, wide) = (runs(&stroke(), 0.4), runs(&stroke(), 0.6));
+    assert_ne!(narrow, wide);
+    let shared = stroke();
+    let mut inside = Vec::new();
+    shared.with_runs(0.25, 0.4, &mut { MAX_POINTS }, |_| inside.push((runs(&shared, 0.6), runs(&shared, 0.4)))).unwrap();
+    assert_eq!(inside.len(), narrow.len());
+    assert!(inside.iter().all(|(at_wide, at_narrow)| *at_wide == wide && *at_narrow == narrow));
+    let (shared, runs) = (&shared, &runs);
+    std::thread::scope(|scope| {
+        let threads = [0.4, 0.6].map(|width| scope.spawn(move || (0..200).map(|_| runs(shared, width)).collect::<Vec<_>>()));
+        for (thread, want) in threads.into_iter().zip([&narrow, &wide]) {
+            assert!(thread.join().unwrap().iter().all(|drawn| drawn == want));
+        }
+    });
 }
 
 #[test]
@@ -11839,9 +12328,10 @@ fn pixel_floor_dash_cache_culls_each_run_and_keeps_ordinary_paint_on_failure() {
     let visible = Aabb2 { min: Vec2::new(0.0, 9.0), max: Vec2::new(3.0, 11.0) };
     let paint = || marks.ink_shapes(&at, visible, [Color32::BLACK; 5], 1.0, None, false).into_iter().map(|shape| circle_count(&shape)).sum::<usize>();
     assert_eq!(paint(), 2, "only the first dash's two caps are submitted, not every offscreen dash");
-    let busy = stroke.scaled.borrow_mut();
-    assert_eq!(paint(), 2, "a cache failure falls back to the checked ordinary run instead of omitting it");
-    drop(busy);
+    assert!(stroke.kept().is_some(), "at the pixel's width");
+    let (shapes, _) = marks.shapes_of(&[(0, 0)], &at, visible, [Color32::BLACK; 5], 1.0, &mut 0);
+    let caps = shapes.iter().map(circle_count).sum::<usize>();
+    assert_eq!(caps, 2, "over budget, the checked ordinary run is drawn instead of nothing");
 }
 
 #[test]
