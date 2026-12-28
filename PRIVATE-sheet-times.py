@@ -212,7 +212,13 @@ def apart(events):
             parts = {k[2:]: v for k, v in f.items() if k.startswith("p_")}
             if parts:
                 steps = sum(parts[k] for k in ("extract1", "finish", "begin", "step", "extract2"))
-                text += f" (outside these steps {(rest - steps) / 1000:.0f}) " + " ".join(f"{k} {v / 1000:.0f}" for k, v in parts.items())
+                text += f" (outside these steps {(rest - steps) / 1000:.0f}) " + " ".join(
+                    f"{k} {v / 1000:.0f}" for k, v in parts.items() if not k.startswith(("f_", "mb_")))
+                inside = {k: v for k, v in parts.items() if k.startswith("f_")}
+                if inside and parts["finish"] >= 1000:
+                    text += f"\n        finish {parts['finish'] / 1000:.1f} ms, its parts together {sum(inside.values()) / 1000:.1f}: "
+                    text += " ".join(f"{k[2:]} {v / 1000:.1f}" for k, v in inside.items())
+                    text += "; MB: " + " ".join(f"{k[3:]} {v / 1024:.0f}" for k, v in parts.items() if k.startswith("mb_"))
             lines.append(text)
     return "\n".join(lines)
 

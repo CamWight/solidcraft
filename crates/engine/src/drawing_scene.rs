@@ -5015,12 +5015,15 @@ impl Cache {
     /// ago to the design's own store last. Optional break-edit sources go first, oldest view first;
     /// discarding them changes no drawing, and preflight can project them again when needed.
     fn keep_within(&mut self, most: usize) {
+        let part = crate::private_parts::Part::of("f_count");
         let mut stores: Vec<&mut PreparedBodies> = self.section_prepared.stores_oldest_first();
         if let Some(prepared) = self.prepared.as_deref_mut() {
             stores.push(prepared);
         }
         let sources = self.views.values().map(|entry| entry.drawn.break_source_bytes()).fold(0usize, usize::saturating_add);
         let held = stores.iter().flat_map(|store| KeptKind::ALL.map(|kind| store.kept_bytes(kind))).fold(sources, usize::saturating_add);
+        crate::private_parts::note("mb_kept_before", held);
+        drop(part);
         let mut over = held.saturating_sub(most);
         if over > 0 && sources > 0 {
             let mut views: Vec<_> = self.views.values_mut().collect();
@@ -5033,16 +5036,26 @@ impl Cache {
                 entry.drawn.unbroken = None;
             }
         }
+        let mut freed = 0usize;
         for kind in KeptKind::ALL {
             for store in &mut stores {
                 if over == 0 {
                     break;
                 }
+                let part = crate::private_parts::Part::of("f_count");
                 let before = store.kept_bytes(kind);
+                drop(part);
+                let part = crate::private_parts::Part::of("f_free");
                 store.shrink(kind, before.saturating_sub(over));
-                over = over.saturating_sub(before.saturating_sub(store.kept_bytes(kind)));
+                drop(part);
+                let _part = crate::private_parts::Part::of("f_count");
+                let after = store.kept_bytes(kind);
+                freed = freed.saturating_add(before.saturating_sub(after));
+                over = over.saturating_sub(before.saturating_sub(after));
             }
         }
+        crate::private_parts::note("mb_kept_after", held.saturating_sub(freed));
+        let _part = crate::private_parts::Part::of("f_count");
         self.section_prepared.recount();
     }
 
@@ -6207,6 +6220,7 @@ fn job_for(s: &mut Session, d: &Arc<Drawing>, id: u64, view: DrawnView, state: A
 /// Otherwise it is dropped and nothing changes, but for the bodies a view's job prepared, kept for
 /// the next view (`Cache::take_back`). Says whether it was taken.
 pub fn finish(s: &mut Session, done: Done) -> bool {
+    let part = crate::private_parts::Part::of("f_close_before");
     forget_closed(s);
     let drawing = match &done.0 {
         Worked::View(done) => done.ticket.drawing,
@@ -6221,11 +6235,13 @@ pub fn finish(s: &mut Session, done: Done) -> bool {
         s.open_drawing = Some(drawing);
         forget_closed(s);
     }
+    drop(part);
     let accepted = match done.0 {
         Worked::View(done) => finish_view(s, *done),
         Worked::Picture(done) => finish_picture(s, *done),
         Worked::Image(done) => images::finish(s, *done),
     };
+    let _part = crate::private_parts::Part::of("f_close_after");
     if previous != Some(drawing) {
         s.open_drawing = previous;
         forget_closed(s);
@@ -6248,33 +6264,58 @@ fn finish_view(s: &mut Session, done: ViewDone) -> bool {
     // only shown differently (selection, hidden items, a section) moves the revision alone: the view
     // as it resolves says whether the design's eyes matter to it. The dimensions are kept at the
     // full `ticket.revision`, so a record that reads the document is read again after such a change.
-    let holds = s.model_revision() == ticket.model_revision
-        && s.world_state().is_ok_and(|state| Arc::ptr_eq(&state, &ticket.state))
-        && s.drawing(CMD).ok().and_then(|d| drawn_view(s, d, ticket.view).ok()).is_some_and(|view| view == ticket.resolved);
+    let part = crate::private_parts::Part::of("f_revision");
+    let same_model = s.model_revision() == ticket.model_revision;
+    drop(part);
+    let part = crate::private_parts::Part::of("f_world");
+    let same_world = same_model && s.world_state().is_ok_and(|state| Arc::ptr_eq(&state, &ticket.state));
+    drop(part);
+    let part = crate::private_parts::Part::of("f_resolve");
+    let view = if same_world { s.drawing(CMD).ok().and_then(|d| drawn_view(s, d, ticket.view).ok()) } else { None };
+    drop(part);
+    let part = crate::private_parts::Part::of("f_same");
+    let holds = view.is_some_and(|view| view == ticket.resolved);
+    drop(part);
     // The drawing it was asked from, held: its dimensions keep the centre annotations they measure.
+    let part = crate::private_parts::Part::of("f_drawing");
     let drawing = s.drawing(CMD).ok().filter(|_| holds).cloned();
+    drop(part);
     let Some(drawing) = drawing else {
         s.drawing_scenes.take_back(ticket.view, prepared, section_prepared);
         return false;
     };
+    let part = crate::private_parts::Part::of("f_centre_key");
     let centre_key = ViewCentreKey::of(&drawing, ticket.view);
+    drop(part);
     let cache = &mut s.drawing_scenes;
+    let part = crate::private_parts::Part::of("f_sizes");
+    let old = cache.prepared.as_deref().map_or(0, |old| KeptKind::ALL.map(|kind| old.kept_bytes(kind)).into_iter().sum());
+    crate::private_parts::note("mb_prepared_old", old);
+    drop(part);
+    let part = crate::private_parts::Part::of("f_shown");
     if shown.is_some() {
         cache.shown = shown;
     }
+    drop(part);
+    let part = crate::private_parts::Part::of("f_prepared");
     if prepared.is_some() {
         cache.prepared = prepared;
     }
     if let Some(sp) = section_prepared {
         cache.section_prepared.keep(ticket.view, *sp);
     }
+    drop(part);
+    let part = crate::private_parts::Part::of("f_entry");
     cache.serial = cache.serial.wrapping_add(1);
     let serial = cache.serial;
     // Its last pictures show, stale, until they are drawn again.
     let pixels = cache.views.remove(&ticket.view).map(|e| e.pixels).unwrap_or_default();
     let entry = Entry { state: ticket.state.clone(), shows, view: ticket.resolved, drawn, marks, centre_key, serial, pixels, retold: false };
     cache.views.insert(ticket.view, entry);
+    drop(part);
+    let part = crate::private_parts::Part::of("f_dimensions");
     cache.keep_dimensions(dimensions, lines, &ticket.state, serial, &ticket.lettering, ticket.revision, &drawing);
+    drop(part);
     // Include the new view's optional original strokes, also when it was the last view to draw
     // (a sheet with none waiting asks [`next`] nothing more).
     cache.keep_within(SHEET_KEPT_BYTES);
