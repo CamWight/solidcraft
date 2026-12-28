@@ -47,6 +47,7 @@ pub fn tick(app: &mut SolveApp) -> bool {
                 if let Some(view) = drawing.view {
                     log_view(view, worked, drawing.asked.elapsed());
                 }
+                let _part = solidcraft_engine::private_parts::Part::of("finish");
                 drawing_scene::finish(&mut app.session, done);
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => return true,
@@ -59,7 +60,13 @@ pub fn tick(app: &mut SolveApp) -> bool {
     {
         // Nothing long waiting: the dimensions out of date are read here (they are quick), and a
         // picture set up draws its bands for a few milliseconds, as `step` does.
-        let Some(job) = drawing_scene::begin(&mut app.session) else { return drawing_scene::step(&mut app.session) };
+        let part = solidcraft_engine::private_parts::Part::of("begin");
+        let job = drawing_scene::begin(&mut app.session);
+        drop(part);
+        let Some(job) = job else {
+            let _part = solidcraft_engine::private_parts::Part::of("step");
+            return drawing_scene::step(&mut app.session);
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         let (view, asked) = (job.view(), web_time::Instant::now());
         let worker = std::thread::Builder::new().name("drawing view".into()).spawn(move || {

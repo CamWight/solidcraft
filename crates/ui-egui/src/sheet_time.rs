@@ -157,6 +157,7 @@ pub fn begin(ctx: &egui::Context, whole_s: Option<f32>, wait_for_gpu: impl FnOnc
 /// The sheet's own part of a frame begins.
 pub fn start() -> Instant {
     COUNTS.set(Counts::default());
+    solidcraft_engine::private_parts::take();
     Instant::now()
 }
 
@@ -167,6 +168,9 @@ pub fn frame(ctx: &egui::Context, began: Instant, waiting: usize, first: usize, 
         return;
     }
     let c = COUNTS.take();
+    let ui_us = began.elapsed().as_micros();
+    let parts = solidcraft_engine::private_parts::NAMES.iter().zip(solidcraft_engine::private_parts::take());
+    let parts: String = parts.map(|(name, us)| format!(" p_{name}={us}")).collect();
     let new_ink = c.runs + c.pictures + c.taken > 0;
     let unfinished = working || waiting > 0;
     let now = Instant::now();
@@ -176,9 +180,9 @@ pub fn frame(ctx: &egui::Context, began: Instant, waiting: usize, first: usize, 
     let rested = BUSY.get().map_or(Duration::ZERO, |busy| now.duration_since(busy));
     let spin = spins() && !unfinished && rested >= QUIET;
     line(&format!(
-        "frame n={} ui_us={} waiting={waiting} first={first} working={} marks_us={} strokes_us={} picture_us={} runs={} pictures={} taken={} made={} kept={} spin={}",
+        "frame n={} ui_us={} waiting={waiting} first={first} working={} marks_us={} strokes_us={} picture_us={} runs={} pictures={} taken={} made={} kept={} spin={}{parts}",
         ctx.cumulative_frame_nr(),
-        began.elapsed().as_micros(),
+        ui_us,
         u8::from(working),
         c.marks_us,
         c.strokes_us,

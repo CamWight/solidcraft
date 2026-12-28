@@ -5418,6 +5418,7 @@ pub fn extract(s: &mut Session, sheet: u64) -> Result<SheetView> {
 /// [`extract`]; `wait`: the fonts its texts fall back to are searched for here, as [`build`] does,
 /// for a reader that keeps what it gets ([`as_shown`]).
 fn extract_waiting(s: &mut Session, sheet: u64, wait: bool) -> Result<SheetView> {
+    let before = crate::private_parts::Part::of("before");
     forget_closed(s);
     let d = s.drawing(CMD)?.clone();
     let state = s.world_state()?;
@@ -5444,6 +5445,7 @@ fn extract_waiting(s: &mut Session, sheet: u64, wait: bool) -> Result<SheetView>
     {
         return Ok(last.answer.clone());
     }
+    drop(before);
     let resolved = resolve_paper(&d, sheet)?;
     let record = resolved.as_ref();
     // The title block's cells, the sheet's notes, its views' labels and its tables are read and set again only for another
@@ -5451,7 +5453,10 @@ fn extract_waiting(s: &mut Session, sheet: u64, wait: bool) -> Result<SheetView>
     let (cells, text, notes, labels, tables, pending) = match last {
         Some(last) => (last.cells.clone(), last.text.clone(), last.notes.clone(), last.labels.clone(), last.tables.clone(), false),
         None => {
+            let part = crate::private_parts::Part::of("cells");
             let cells = cell_texts(s, &d, sheet);
+            drop(part);
+            let _part = crate::private_parts::Part::of("texts");
             let (text, block_pending) = block_text(record, &lettering, (d.dates, d.prints_as_saved), &cells, wait)?;
             let (notes, notes_pending) = sheet_texts(s, &d, sheet, &lettering, wait);
             let (labels, labels_pending) = view_labels(&d, d.views.iter().map(|v| &**v).filter(|v| labels_on(&d, v, sheet)), &lettering, wait);
@@ -5543,7 +5548,10 @@ fn extract_waiting(s: &mut Session, sheet: u64, wait: bool) -> Result<SheetView>
             cache.views.retain(|id, _| kept.contains(id));
             cache.dimensions.retain(|id, _| d.dimension(*id).is_some() || d.notes.by_id(*id).is_some() || d.balloons.by_id(*id).is_some());
             let drawn = on.iter().filter_map(|(id, _, centre)| cache.views.get(id).map(|e| (*id, *centre, &e.drawn)));
+            let part = crate::private_parts::Part::of("assemble");
             let mut assembly = assemble(record, inputs.projection, inputs.symbol_line_group, &text, &inputs.images, &inputs.logos, drawn)?;
+            drop(part);
+            let part = crate::private_parts::Part::of("marks");
             assembly.centre_style = d.centre_style();
             assembly.add_dimensions(inputs.dimensions.iter().filter_map(|(id, _)| cache.dimensions.get(id).map(|e| &e.drawn)));
             // Resolve centre marks against the accepted view frames before sheet content joins.
@@ -5573,7 +5581,10 @@ fn extract_waiting(s: &mut Session, sheet: u64, wait: bool) -> Result<SheetView>
             let annotation_failures = std::mem::take(&mut assembly.annotation_failures);
             let auto_marks = std::mem::take(&mut assembly.auto_marks);
             let centres = std::mem::take(&mut assembly.centres);
+            drop(part);
+            let part = crate::private_parts::Part::of("scene");
             let (scene, views, objects, dimensions, notes, balloons) = assembly.finish()?;
+            drop(part);
             let generation = GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
             (
                 Arc::new(scene),
@@ -5594,7 +5605,9 @@ fn extract_waiting(s: &mut Session, sheet: u64, wait: bool) -> Result<SheetView>
         }
     };
     waiting_for_fonts |= marks_pending;
+    let part = crate::private_parts::Part::of("sheet_pictures");
     let (pictures, drawing_pictures) = sheet_pictures(s, &d, &on, &state);
+    drop(part);
     let answer = SheetView {
         scene,
         generation,
@@ -6131,8 +6144,13 @@ pub(crate) mod copy_panics {
 /// drawing holds. One request per drawing: asking for that drawing again replaces its earlier
 /// request, without cancelling another visible drawing's work.
 pub fn begin(s: &mut Session) -> Option<Job> {
+    let part = crate::private_parts::Part::of("drawable");
     let (d, on, state) = drawable(s)?;
-    match next(s, &d, &on, &state)? {
+    drop(part);
+    let part = crate::private_parts::Part::of("next");
+    let work = next(s, &d, &on, &state)?;
+    drop(part);
+    match work {
         Next::View(id, view) => {
             let near = neighbours(&d, id, &s.drawing_scenes.boxes(&on));
             Some(Job(Work::View(Box::new(job_for(s, &d, id, view.clone(), state, near)))))
@@ -6276,6 +6294,7 @@ pub fn cancel(s: &mut Session) {
 
 /// A copy of `s` as the design places its parts: an occurrence move not captured yet is left out.
 pub(crate) fn designed(s: &Session) -> Session {
+    let _part = crate::private_parts::Part::of("copy");
     let mut copy = s.scratch();
     copy.clear_pending_moves();
     copy

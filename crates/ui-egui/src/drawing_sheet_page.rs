@@ -754,8 +754,11 @@ fn distance_for(scale: f64, height: f32) -> f64 {
 /// Selects this sheet for the worker, then reads the scene after its tick. The final synchronous
 /// step can finish with no work left, so painting the earlier scene would miss its new marks.
 fn scene_for_frame(app: &mut SolveApp, sheet: u64) -> solidcraft_engine::Result<(drawing_scene::SheetView, bool)> {
+    let part = solidcraft_engine::private_parts::Part::of("extract1");
     drawing_scene::extract(&mut app.session, sheet)?;
+    drop(part);
     let working = crate::drawing_jobs::tick(app);
+    let _part = solidcraft_engine::private_parts::Part::of("extract2");
     let view = drawing_scene::extract(&mut app.session, sheet)?;
     Ok((view, working))
 }
