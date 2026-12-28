@@ -96,6 +96,7 @@ fn measured() -> (Drawing, [u64; 3]) {
             last_good: None,
             from_model: None,
             text_height: None,
+            text_direction: None,
             length_format: None,
             first_end: None,
             second_end: None,
@@ -193,7 +194,7 @@ fn broken_views_keep_linear_and_angle_dimensions_and_refuse_unmapped_dimension_k
     assert_eq!(Drawing::from_json(&drawing.to_json().unwrap()).unwrap(), drawing);
     let mut radial = drawing.clone();
     let angle = radial.dimensions.iter().position(|dimension| matches!(dimension.kind, DimensionKind::Angle { .. })).unwrap();
-    Arc::make_mut(&mut radial.dimensions[angle]).kind = DimensionKind::Radial { edge: edge("F3:hole"), diameter: false };
+    Arc::make_mut(&mut radial.dimensions[angle]).kind = DimensionKind::Radial { edge: edge("F3:hole"), diameter: false, linear: None };
     let why = radial.validate().unwrap_err().to_string();
     assert!(why.contains("a radial, sphere, cone, chain, baseline or ordinate dimension on a broken view"), "{why}");
 }
@@ -479,7 +480,7 @@ fn an_angle_between_lines_reads_the_same_whichever_way_they_run() {
 fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
     let (mut d, _) = measured();
     let (view, id) = (d.views[0].id, d.allocate_id(&mut IdSource::seeded(SEED + 1)).unwrap());
-    let radial = |diameter| DimensionKind::Radial { edge: edge("F3:hole|F1:front"), diameter };
+    let radial = |diameter| DimensionKind::Radial { edge: edge("F3:hole|F1:front"), diameter, linear: None };
     let kind = radial(true);
     d.add_dimensions([Arc::new(Dimension {
         id,
@@ -494,6 +495,7 @@ fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         length_format: None,
         first_end: None,
         second_end: None,
@@ -513,6 +515,86 @@ fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
         format!("damaged drawing: dimension {radial_id}: an edge's name in a reference is 1 to {MAX_NAME_LEN} bytes, without control characters");
     assert_eq!(refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["edge"]["name"] = json!("")), names);
     assert!(refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["reading"] = json!("true")).starts_with("damaged drawing: "));
+}
+
+/// A diameter shown as a linear dimension saves the way it runs, and reads back the same. Only a
+/// diameter is shown so, never `aligned` (a circle has no segment to align with), and a way to
+/// run along keeps a direction's rules.
+#[test]
+fn a_linear_diameter_saves_its_way_and_keeps_its_rules() {
+    let (mut d, _) = measured();
+    let (view, id) = (d.views[0].id, d.allocate_id(&mut IdSource::seeded(SEED + 1)).unwrap());
+    let edge = edge("F3:hole|F1:front");
+    let kind = DimensionKind::Radial { edge, diameter: true, linear: Some(LinearDirection::Vertical) };
+    d.add_dimensions([Arc::new(Dimension {
+        id,
+        view,
+        kind,
+        offset_mm: 5.0,
+        text: TextPlace::Centred,
+        decimals: 1,
+        override_text: None,
+        tolerance: None,
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        text_direction: None,
+        length_format: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        role: Default::default(),
+    })]);
+    d.validate().unwrap();
+    let radial_id = ids::encode(id);
+    let mut v = file(&d);
+    assert_eq!(dim(&mut v, &radial_id)["kind"]["radial"]["linear"], json!("vertical"));
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+    let at = |what: &str| format!("damaged drawing: dimension {radial_id}: {what}");
+    let radius = refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["diameter"] = json!(false));
+    assert_eq!(radius, at("a radius is never shown as a linear dimension: only a diameter is"));
+    let aligned = refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["linear"] = json!("aligned"));
+    let no_segment = "a linear diameter runs horizontal, vertical or along a way: a circle has no segment to align with";
+    assert_eq!(aligned, at(no_segment));
+    let zero = refused(&d, |v| dim(v, &radial_id)["kind"]["radial"]["linear"] = json!({"along": [0.0, 0.0]}));
+    assert_eq!(zero, at("the direction to measure along is zero or not finite"));
+}
+
+/// A dimension's own text direction is saved and read back; one saved without it follows its
+/// drawing (none of its own), and a direction it doesn't know is refused.
+#[test]
+fn a_dimensions_own_text_direction_is_saved_and_an_old_one_follows_its_drawing() {
+    let (mut d, _) = measured();
+    let (view, id) = (d.views[0].id, d.allocate_id(&mut IdSource::seeded(SEED + 1)).unwrap());
+    d.add_dimensions([Arc::new(Dimension {
+        id,
+        view,
+        kind: DimensionKind::Radial { edge: edge("F3:hole|F1:front"), diameter: true, linear: None },
+        offset_mm: 5.0,
+        text: TextPlace::Centred,
+        decimals: 1,
+        override_text: None,
+        tolerance: None,
+        last_good: None,
+        from_model: None,
+        text_height: None,
+        text_direction: Some(TextDirection::Unidirectional),
+        length_format: None,
+        first_end: None,
+        second_end: None,
+        extension_from_point: false,
+        role: Default::default(),
+    })]);
+    d.validate().unwrap();
+    let key = ids::encode(id);
+    let mut v = file(&d);
+    assert_eq!(dim(&mut v, &key)["text_direction"], json!("unidirectional"));
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d);
+    dim(&mut v, &key).as_object_mut().unwrap().remove("text_direction");
+    let old = Drawing::from_json(&v.to_string()).unwrap();
+    assert_eq!(old.dimension(id).and_then(|r| r.text_direction), None, "follows its drawing");
+    assert_eq!(dim(&mut file(&old), &key).get("text_direction"), None, "none of its own, not written");
+    assert!(refused(&d, |v| dim(v, &key)["text_direction"] = json!("sideways")).starts_with("damaged drawing"));
 }
 
 /// A chain saves its points in order and its direction, and keeps its rules on reading: 3 to
@@ -541,6 +623,7 @@ fn a_chain_saves_its_points_in_order_and_keeps_its_rules() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         length_format: None,
         first_end: None,
         second_end: None,
@@ -604,6 +687,7 @@ fn a_baseline_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         length_format: None,
         first_end: None,
         second_end: None,
@@ -670,6 +754,7 @@ fn an_ordinate_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         length_format: None,
         first_end: None,
         second_end: None,
@@ -727,6 +812,7 @@ fn a_cylinder_sphere_or_cone_dimension_saves_its_face() {
             last_good: None,
             from_model: None,
             text_height: None,
+            text_direction: None,
             length_format: None,
             first_end: None,
             second_end: None,
@@ -887,6 +973,7 @@ fn a_silhouettes_dimension_saves_each_face_and_side() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         length_format: None,
         first_end: None,
         second_end: None,
@@ -1616,6 +1703,49 @@ fn a_midpoint_saves_and_a_newer_point_is_set_aside_and_kept() {
     assert_eq!(file(&opened)["dimensions"], future["dimensions"], "the dimension goes back as it was");
 }
 
+/// #32542: the saved middle of an arc is found again when the arc gains a seam. A cylinder's top half is cut
+/// away 1 mm past its axis on one side, in each of four ways: its top's rim is one arc, and only where the cut
+/// took the seam of the round side is it in one piece. Its middle, saved there by that edge's name, is the
+/// middle of the whole arc where the seam cuts it in two, and either piece names the same middle.
+#[test]
+fn an_arcs_saved_middle_is_found_again_when_its_rim_gains_a_seam() {
+    let (doc, _, plain) = dimension_cylinder(false, crate::IDENTITY);
+    let notched = |way: Vec3| {
+        let (at, half) = (way * 11.0 + Vec3::new(0.0, 0.0, 14.0), Vec3::new(10.0, 10.0, 10.0));
+        let mut b = ModelBody::new(BODY.into(), less(plain.body.clone(), solidcraft_kernel::box_solid(at - half, at + half).unwrap()), plain.feature);
+        // The faces' names as the feature makes them, the same whichever side is cut.
+        let part = |i| match b.body.planar_face(i) {
+            None => "side".to_string(),
+            Some(plane) if plane.normal().z.abs() > 0.9 => format!("level:{}", plane.origin.z.round()),
+            Some(_) => "wall".to_string(),
+        };
+        let names: Vec<String> = (0..b.body.face_count()).map(|i| format!("F{}:{}", plain.feature, part(i))).collect();
+        b.names = crate::naming::NameCell::known(Arc::new(names));
+        let is_rim = |name: &str| ["side", "level:8"].iter().all(|part| name.contains(part));
+        let rim: Vec<usize> = crate::naming::edge_names(&b).iter().enumerate().filter(|(_, name)| is_rim(name)).map(|(i, _)| i).collect();
+        (way, Model::showing(&doc, Arc::new(crate::ModelState::default().with_bodies(vec![b]))), rim)
+    };
+    let (whole, cut): (Vec<_>, Vec<_>) = [Vec3::X, Vec3::Y, -Vec3::X, -Vec3::Y].map(notched).into_iter().partition(|(.., rim)| rim.len() == 1);
+    // Where the round side's seam lies, and so which cuts take it, is the kernel's to choose.
+    let pieces: Vec<usize> = whole.iter().chain(&cut).map(|(.., rim)| rim.len()).collect();
+    assert!(!whole.is_empty() && !cut.is_empty() && pieces.iter().all(|n| (1..=2).contains(n)), "a rim whole and one in two: {pieces:?}");
+
+    let named = |model: &Model, index: usize| {
+        let pick = CornerPick::Midpoint(EdgePick::Index { body: BODY.into(), index });
+        let ModelPoint::Body(point) = doc.corner_reference(model, &pick, &[]).unwrap() else { panic!("not a point of a body") };
+        point
+    };
+    let saved = named(&whole[0].1, whole[0].2[0]);
+    for (way, model, rim) in whole.iter().chain(&cut) {
+        // Across the axis from the cut.
+        let middle = *way * -5.0 + Vec3::new(0.0, 0.0, 8.0);
+        for point in rim.iter().map(|&edge| named(model, edge)).chain([saved.clone()]) {
+            let (at, _) = Lookup::new(&doc, model).corner(&point).unwrap();
+            assert!(at.dist(middle) < 1e-6, "{:?} cut {way:?}: {at:?}", point.edges);
+        }
+    }
+}
+
 /// #32542 Q1: a drawing's dimension spacing defaults to the 10 mm every new dimension has always
 /// taken, and is saved only when set: back at the default, the drawing saves as before. A spacing
 /// that is 0, negative, longer than a sheet or not a number is refused, in the record and in a file,
@@ -1799,6 +1929,7 @@ fn a_line_intersection_point_saves_validates_and_exposes_both_references() {
         last_good: None,
         from_model: None,
         text_height: None,
+        text_direction: None,
         first_end: None,
         second_end: None,
         extension_from_point: false,
@@ -1885,6 +2016,7 @@ fn a_pitch_dimension_saves_its_circle_by_id_and_whether_it_is_a_diameter() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        text_direction: None,
     })]);
     d.validate().unwrap();
     let (circle_id, pitch_id) = (ids::encode(circle), ids::encode(id));
@@ -1981,6 +2113,7 @@ fn a_centres_dimension_saves_its_ends_by_id_and_refuses_a_slanted_line() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        text_direction: None,
     })]);
     d.validate().unwrap();
     let (mark_id, line_id, centres_id) = (ids::encode(mark), ids::encode(line), ids::encode(id));
@@ -2052,6 +2185,7 @@ fn a_chain_saves_a_centre_point_by_id_and_a_linear_corner_refuses_one() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        text_direction: None,
     };
     d.add_dimensions([Arc::new(record)]);
     d.validate().unwrap();
@@ -2107,6 +2241,7 @@ fn a_centre_angle_saves_its_radii_by_circle_and_hole() {
         first_end: None,
         second_end: None,
         extension_from_point: false,
+        text_direction: None,
     })]);
     d.validate().unwrap();
     let (circle_id, angle_id) = (ids::encode(circle), ids::encode(id));

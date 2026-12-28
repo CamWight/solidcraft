@@ -243,6 +243,18 @@ fn a_drawing_saved_as_a_template_keeps_only_its_format() {
     assert!(refusal.starts_with("a template draws no design"), "{refusal}");
 }
 
+/// A drawing's dimension offset is part of its format: a template saved from it keeps it, and so does a
+/// drawing made from that.
+#[test]
+fn a_template_keeps_the_dimension_offset() {
+    let mut d = plate();
+    let wide = crate::drawing::dimension::DimensionSpacing { offset_mm: 14.0 };
+    d.set_dimension_spacing(wide);
+    let template = read(&from_drawing(&d).unwrap().to_json().unwrap()).unwrap();
+    let made = instantiate(&template, "Bracket drawing", &BTreeSet::new(), &mut IdSource::seeded(1)).unwrap();
+    assert_eq!((template.dimension_spacing(), made.dimension_spacing()), (wide, wide));
+}
+
 /// A damaged template file, cut short or with a byte changed anywhere, is read or refused, never
 /// a panic.
 #[test]
