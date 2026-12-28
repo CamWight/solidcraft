@@ -1,6 +1,6 @@
 """PRIVATE, for #38659's measuring only, never for a pull request: how long a drawing sheet takes to open.
 
-usage: python -I sheet-times.py <main's exe> <our exe> <out folder> <port> <rover design> [--runs 5] [--only small|large] [--only-with card|software]
+usage: python -I sheet-times.py <main's exe> <our exe> <out folder> <port> <rover design> [--runs 5] [--only small|large] [--only-with card|software] [--rows 135]
 <rover design>: assets/render/selene/models/SELENE-functional.solidcraft. The small sheet's plate is made here.
 
 Both builds come from the two private branches, so both write the same lines (SHEETTIME_LOG). Rows:
@@ -23,8 +23,11 @@ Written for each run to <out>/runs.csv, and at the end the median (lowest to hig
   still, moving              ms from one frame to the next once complete, drawn without a rest, the pointer still or moving
   still_cpu, moving_cpu      the window thread's part of that
   peak        the app's highest memory, MB
+  app_cpu     s of processor time the app used while the sheet opened, all its threads
+  speed       the processors' speed in that time, % of their rated speed (Windows' "% Processor Performance"), mean
+  busy        how busy all processors were in that time, %, everything on the PC, mean
 """
-import csv, ctypes, json, os, re, secrets, shutil, socket, statistics, subprocess, sys, time
+import csv, ctypes, json, math, os, re, secrets, shutil, socket, statistics, subprocess, sys, time
 from pathlib import Path
 
 ROWS = [("1 main", True, {}),
@@ -33,7 +36,8 @@ ROWS = [("1 main", True, {}),
         ("4 slice 1 + E2", False, {"SHEETTIME_NO_F": "1"}),
         ("5 slice 1 + F + E2", False, {})]
 NUMBERS = ["first", "complete", "frames", "ink", "longest", "over", "marks", "strokes", "picture", "made", "kept", "taken",
-           "worked", "waited", "still", "still_cpu", "moving", "moving_cpu", "peak"]
+           "worked", "waited", "still", "still_cpu", "moving", "moving_cpu", "peak", "app_cpu", "speed", "busy"]
+COUNTERS = (r"\Processor Information(_Total)\% Processor Performance", r"\Processor(_Total)\% Processor Time")
 SWITCHES = ("SHEETTIME_LOG", "SHEETTIME_SPIN", "SHEETTIME_NO_F", "SHEETTIME_NO_E2", "SOLIDCRAFT_RENDERER", "WGPU_BACKEND")
 LONGEST_WAIT = 600
 
@@ -104,6 +108,13 @@ class App:
         read.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
         return counters.peak / 2**20 if read(int(self.process._handle), ctypes.byref(counters), counters.cb) else float("nan")
 
+    def cpu_s(self):
+        times = [ctypes.c_uint64() for _ in range(4)]
+        read = ctypes.WinDLL("kernel32").GetProcessTimes
+        read.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_uint64)] * 4
+        ok = read(int(self.process._handle), *map(ctypes.byref, times))
+        return (times[2].value + times[3].value) / 1e7 if ok else float("nan")
+
     def close(self):
         self.sock.close()
         self.process.terminate()
@@ -164,6 +175,27 @@ def read(path):
     return events
 
 
+class Speed:
+    """The processors' speed and how busy they are, once a second, by Windows' own typeperf."""
+
+    def __init__(self, path):
+        self.path = path
+        self.process = subprocess.Popen(["typeperf", *COUNTERS, "-si", "1", "-f", "CSV", "-o", str(path), "-y"],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def stop(self):
+        self.process.terminate()
+        self.process.wait(30)
+        found = []
+        for line in csv.reader(self.path.read_text("mbcs", "replace").splitlines()[1:]):
+            try:
+                found.append([float(v) for v in line[1:3]])
+            except ValueError:
+                continue
+        whole = [v for v in found if len(v) == 2]
+        return [statistics.mean(c) for c in zip(*whole)] if whole else [math.nan, math.nan]
+
+
 def spinning(path):
     return " spin=1" in path.read_text("utf-8", "replace") if path.exists() else False
 
@@ -220,12 +252,17 @@ def one(exe, folder, port, design, switches, software):
         x, y = left + width / 2, top + height / 2
         app.call("ui.move", x=x, y=y)
         time.sleep(1)
-        app.call("ui.workspace", workspace="drawing")
-        began = time.perf_counter()
-        while not spinning(log):
-            if time.perf_counter() - began > LONGEST_WAIT:
-                raise RuntimeError("the sheet never came to rest")
-            time.sleep(0.25)
+        used, meter = app.cpu_s(), Speed(folder / "speed.csv")
+        try:
+            app.call("ui.workspace", workspace="drawing")
+            began = time.perf_counter()
+            while not spinning(log):
+                if time.perf_counter() - began > LONGEST_WAIT:
+                    raise RuntimeError("the sheet never came to rest")
+                time.sleep(0.25)
+            used = app.cpu_s() - used
+        finally:
+            speed, busy = meter.stop()
         time.sleep(4)
         moving_from = len(read(log))
         began = time.perf_counter()
@@ -237,11 +274,11 @@ def one(exe, folder, port, design, switches, software):
         app.call("ui.screenshot", path=str((folder / "sheet.png").resolve()))
     finally:
         app.close()
-    return dict(numbers(read(log), moving_from), peak=peak), json.dumps(adapter)
+    return dict(numbers(read(log), moving_from), peak=peak, app_cpu=used, speed=speed, busy=busy), json.dumps(adapter)
 
 
 def main():
-    given, options = [], {"--runs": "5", "--only": "", "--only-with": ""}
+    given, options = [], {"--runs": "5", "--only": "", "--only-with": "", "--rows": "12345"}
     rest = iter(sys.argv[1:])
     for word in rest:
         if word in options:
@@ -251,6 +288,7 @@ def main():
     exes, out, port, rover = {True: given[0], False: given[1]}, Path(given[2]), int(given[3]), Path(given[4])
     out.mkdir(parents=True, exist_ok=True)
     sheets = make_sheets(exes[True], out, port, rover)
+    rows = [row for row in ROWS if row[0][0] in options["--rows"]]
     results = {}
     with open(out / "runs.csv", "a", newline="", encoding="utf-8") as file:
         table = csv.writer(file)
@@ -260,7 +298,7 @@ def main():
                 if options["--only"] not in ("", sheet) or options["--only-with"] not in ("", graphics):
                     continue
                 for run in range(1, int(options["--runs"]) + 1):
-                    for row, is_main, switches in ROWS if run % 2 else ROWS[::-1]:
+                    for row, is_main, switches in rows if run % 2 else rows[::-1]:
                         folder = out / f"{graphics}-{sheet}-{row[0]}-{run}-{int(time.time())}"
                         try:
                             got, adapter = one(exes[is_main], folder, port, sheets[sheet], switches, graphics == "software")
