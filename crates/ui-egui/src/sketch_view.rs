@@ -1,11 +1,120 @@
 //! Runtime projection of the design's sketch editor onto its owning view.
 use crate::SolveApp;
-use solidcraft_engine::{ViewContext, ViewDescriptor};
+use solidcraft_engine::doc::{ModelState, SolvedSketch};
+use solidcraft_engine::sketch::Sketch;
+use solidcraft_engine::{Session, ViewContext, ViewDescriptor};
 use solidcraft_views::{SketchSession, ViewKind};
+use std::sync::Arc;
 
+/// The sketch open for editing, with its owner. A drawing numbers its sketches apart from the model's
+/// features, so the two can have the same number: never compare or keep the bare number alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum InHand {
+    /// A sketch of the model, by its feature.
+    Model(u64),
+    /// A sketch of a drawing, on a sheet or on one of its views.
+    Sheet { drawing: u64, sketch: u64 },
+}
+
+impl InHand {
+    /// The sketch the session's `sketch.*` commands edit now.
+    pub(crate) fn of(session: &Session) -> Option<InHand> {
+        match session.active_sheet_sketch.as_ref().filter(|_| session.sheet_sketching()) {
+            Some(entry) => Some(InHand::Sheet { drawing: entry.drawing, sketch: entry.sketch }),
+            None => session.active_sketch.map(InHand::Model),
+        }
+    }
+
+    /// Its number in [`InHand::world`], and in the hits and picks made on it.
+    pub(crate) fn id(self) -> u64 {
+        match self {
+            InHand::Model(sketch) | InHand::Sheet { sketch, .. } => sketch,
+        }
+    }
+
+    /// The world its solved geometry is in: the model's, or one that holds only the sheet sketch.
+    pub(crate) fn world(self, session: &Session) -> Arc<ModelState> {
+        match self {
+            InHand::Model(_) => crate::open_meshing::session_world(session),
+            InHand::Sheet { drawing, sketch } => solidcraft_engine::drawing_scene::sketch_world(session, drawing, sketch),
+        }
+    }
+
+    /// [`InHand::world`] as the viewport draws it ([`crate::open_meshing::shown_world`]).
+    pub(crate) fn shown_world(self, app: &SolveApp) -> Arc<ModelState> {
+        match self {
+            InHand::Model(_) => crate::open_meshing::shown_world(app),
+            InHand::Sheet { .. } => self.world(&app.session),
+        }
+    }
+
+    /// The sketch as its owner stores it, before the solve.
+    pub(crate) fn record(self, session: &Session) -> Option<&Sketch> {
+        match self {
+            InHand::Model(sketch) => session.doc.sketch(sketch).ok(),
+            InHand::Sheet { drawing, sketch } => session.doc.drawing(drawing)?.sheet_sketch(sketch).map(|record| &record.sketch),
+        }
+    }
+
+    pub(crate) fn solved(self, session: &Session) -> Option<Arc<SolvedSketch>> {
+        self.world(session).sketches.iter().find(|solved| solved.feature == self.id()).cloned()
+    }
+}
+
+/// The view being painted; the active one outside painting.
+fn painted(app: &SolveApp) -> u64 {
+    app.viewport.compass_view.unwrap_or_else(|| app.docs.views.active().id)
+}
+
+/// The sketch open for editing in the view being painted.
+pub(crate) fn in_hand(app: &SolveApp) -> Option<InHand> {
+    tool_sketch(app).filter(|hand| matches!(hand, InHand::Sheet { .. }) || app.session.sketching_view == Some(painted(app)))
+}
+
+/// The sketch the sketch tools work on: the model's whichever view is painted, a sheet's only in the
+/// view it is edited in, so a model view beside it never draws it.
+pub(crate) fn tool_sketch(app: &SolveApp) -> Option<InHand> {
+    let here = || app.session.active_sheet_sketch.as_ref().is_some_and(|entry| entry.view == Some(painted(app)));
+    InHand::of(&app.session).filter(|hand| matches!(hand, InHand::Model(_)) || here())
+}
+
+/// The number of the sketch open in the view being painted, whoever owns it: the one its canvas draws,
+/// picks and lights up as its own, in [`canvas_world`].
+pub(crate) fn canvas_sketch(app: &SolveApp) -> Option<u64> {
+    in_hand(app).map(InHand::id)
+}
+
+/// The world the view being painted picks and lights up sketch geometry in: the model as it is shown,
+/// or on a sheet with its sketch open, that sketch alone.
+pub(crate) fn canvas_world(app: &SolveApp) -> Arc<ModelState> {
+    in_hand(app).map_or_else(|| crate::open_meshing::shown_world(app), |hand| hand.shown_world(app))
+}
+
+/// The world the open window's picks are placed in: the sheet sketch's, where the view being painted
+/// edits one, else the model's.
+pub(crate) fn tool_world(app: &SolveApp) -> Arc<ModelState> {
+    tool_sketch(app).map_or_else(|| crate::open_meshing::session_world(&app.session), |hand| hand.world(&app.session))
+}
+
+/// Whether the view being painted is a drawing's sheet with its sketch open.
+pub(crate) fn on_sheet(app: &SolveApp) -> bool {
+    matches!(in_hand(app), Some(InHand::Sheet { .. }))
+}
+
+/// Whether a sheet's sketch is open in another view than the one being painted. Its value box, its
+/// glyphs and its tracking are kept once for the whole window: this view neither draws nor clears them.
+pub(crate) fn elsewhere(app: &SolveApp) -> bool {
+    matches!(InHand::of(&app.session), Some(InHand::Sheet { .. })) && !on_sheet(app)
+}
+
+/// [`tool_sketch`], solved.
+pub(crate) fn tool_solved(app: &SolveApp) -> Option<Arc<SolvedSketch>> {
+    tool_sketch(app)?.solved(&app.session)
+}
+
+/// The model's sketch open for editing in the view being painted.
 pub(crate) fn active_sketch(app: &SolveApp) -> Option<u64> {
-    let painted = app.viewport.compass_view.unwrap_or_else(|| app.docs.views.active().id);
-    (app.session.sketching_view == Some(painted)).then_some(app.session.active_sketch).flatten()
+    (app.session.sketching_view == Some(painted(app))).then_some(app.session.active_sketch).flatten()
 }
 
 pub(crate) fn name(app: &SolveApp, view: u64) -> Option<String> {
@@ -80,8 +189,7 @@ pub(crate) fn prepare_start(app: &mut SolveApp, explicit: Option<u64>) -> Result
 /// Lifecycle transitions do not participate in linked navigation. Once the user moves the
 /// owner camera away from this target, normal camera linking resumes.
 pub(crate) fn camera_transition(app: &mut SolveApp, source: u64, camera: solidcraft_viewport::Camera) -> bool {
-    let painted = app.viewport.compass_view.unwrap_or_else(|| app.docs.views.active().id);
-    if painted != source {
+    if painted(app) != source {
         return false;
     }
     let transition = app.sketch_camera_target.is_some_and(|target| target == camera || app.cam_anim.is_some_and(|animation| animation.to == target));
@@ -262,7 +370,11 @@ pub(crate) fn reopen_finished(app: &mut SolveApp, event: solidcraft_engine::Sket
                 Ok(())
             }
             .and_then(|()| {
-                app.run("drawing.sketch.edit", serde_json::json!({"sketch":solidcraft_engine::doc::ids::encode(event.sketch),"view":owner}))
+                enter_sheet_sketch(
+                    app,
+                    "drawing.sketch.edit",
+                    serde_json::json!({"sketch":solidcraft_engine::doc::ids::encode(event.sketch),"view":owner}),
+                )
             });
 
             if let Err(error) = result {
@@ -503,7 +615,8 @@ pub(crate) fn prepare_sheet_start(app: &mut SolveApp, command: &str, params: &mu
     Ok(target)
 }
 
-/// Generic entry for the existing Sheet Sketch ribbon slot; pointer sketch authoring stays in its frontend.
+/// The Sheet Sketch button: a sketch on the selected view, on a sheet without views, or else on what
+/// the next click picks ([`crate::drawing_workspace::sheet_sketch`]).
 pub(crate) fn start_sheet(app: &mut SolveApp) -> Result<(), String> {
     sync(app)?;
     let focused = crate::view_windows::focused_view(app);
@@ -517,16 +630,28 @@ pub(crate) fn start_sheet(app: &mut SolveApp) -> Result<(), String> {
     crate::sheet_views::bind(app, &view)?;
     let record = app.session.doc.drawing(drawing).ok_or_else(|| tr!(app, "sketch_sheet.no_sheet").to_string())?;
     let selected = crate::drawing_sheet_page::selected_drawing_view(app).filter(|view| record.view(*view).is_some_and(|view| view.sheet == sheet));
-    let owner = selected
-        .or_else(|| {
-            app.session.selection.iter().find_map(|item| match item {
-                solidcraft_engine::Sel::Drawing { drawing: selected, object } if *selected == drawing => {
-                    record.view(*object).filter(|view| view.sheet == sheet).map(|view| view.id)
-                }
-                _ => None,
-            })
+    let owner = selected.or_else(|| {
+        app.session.selection.iter().find_map(|item| match item {
+            solidcraft_engine::Sel::Drawing { drawing: selected, object } if *selected == drawing => {
+                record.view(*object).filter(|view| view.sheet == sheet).map(|view| view.id)
+            }
+            _ => None,
         })
-        .unwrap_or(sheet);
-    app.run("drawing.sketch.create", serde_json::json!({"owner":solidcraft_engine::doc::ids::encode(owner),"view":focused}))?;
+    });
+    // With a view on the sheet the next click says which it is for. A sheet with none is all there is.
+    let choice = record.views.iter().any(|view| view.sheet == sheet);
+    if owner.is_none() && choice && app.session.active_sheet_sketch.is_none() && crate::drawing_workspace::active(app) {
+        crate::drawing_workspace::sheet_sketch::start(app);
+        return Ok(());
+    }
+    let owner = owner.unwrap_or(sheet);
+    enter_sheet_sketch(app, "drawing.sketch.create", serde_json::json!({"owner":solidcraft_engine::doc::ids::encode(owner),"view":focused}))
+}
+
+/// Runs `command`, which opens a drawing's sketch, for the person at the window: a sketch they finish
+/// with nothing drawn in it goes, as a model's does.
+pub(crate) fn enter_sheet_sketch(app: &mut SolveApp, command: &str, params: serde_json::Value) -> Result<(), String> {
+    app.run(command, params)?;
+    app.session.mark_sketch_entered_by_person();
     Ok(())
 }

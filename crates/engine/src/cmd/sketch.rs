@@ -11,7 +11,7 @@ use solidcraft_sketch::{
 };
 
 use super::drawing_dimension::tolerance_in;
-use super::{CommandSpec, in_sketch};
+use super::{CommandSpec, in_sheet_sketch, in_sketch};
 use crate::params::{bad, bool_, direction2, direction3, expr, move2, num, number_problem, req_expr, req_vec2, str_, string_list, vec2, vec3};
 use crate::schema::drawing_dimension::ToleranceParam;
 use crate::schema::frame::SketchSolve;
@@ -27,9 +27,9 @@ use crate::schema::sketch_dimensioned::{DrawDimensionedParams, DrawDimensionedRe
 use crate::schema::sketch_session::{
     Activated, Attachment, BrokenLink, CONSTRUCTION_IDS_FORM, ChainParams, ChainResult, ConstructionParams, ConstructionResult, CreateParams,
     CreateResult, CurveGroupKind, DeleteParams, DeleteResult, DetachPointParams, DetachPointResult, DimensionTextParams, DimensionTextResult,
-    DragEndParams, DragEndResult, DragParams, DragResult, Frame, MovePointParams, MovePointResult, MovePointsParams, MovePointsResult, MovedPoint,
-    OptionsParams, OptionsReply, OptionsResult, SetColorParams, SetColorResult, SketchOptions, SolveParams, SolveResult, UnlinkCurveGroupParams,
-    UnlinkCurveGroupResult,
+    DimensionValueParams, DimensionValueResult, DragEndParams, DragEndResult, DragParams, DragResult, Frame, MovePointParams, MovePointResult,
+    MovePointsParams, MovePointsResult, MovedPoint, OptionsParams, OptionsReply, OptionsResult, SetColorParams, SetColorResult, SketchOptions,
+    SolveParams, SolveResult, UnlinkCurveGroupParams, UnlinkCurveGroupResult,
 };
 use crate::schema::sketch_shapes::{
     ArcCenterPointParams, ArcThreePointParams, CircleCenterParams, CircleThreePointParams, CircleTwoPointParams, Created, DrawResult,
@@ -83,6 +83,7 @@ const MOVE_POINTS_CONTRACT: TypedContract<MovePointsParams> = TypedContract::new
 const DRAG_CONTRACT: TypedContract<DragParams> = TypedContract::new();
 const DRAG_END_CONTRACT: TypedContract<DragEndParams> = TypedContract::new();
 const DIMENSION_TEXT_CONTRACT: TypedContract<DimensionTextParams> = TypedContract::new();
+const DIMENSION_VALUE_CONTRACT: TypedContract<DimensionValueParams> = TypedContract::new();
 const DIMENSION_TOLERANCE_CONTRACT: TypedContract<DimensionToleranceParams> = TypedContract::new();
 const OPTIONS_CONTRACT: TypedContract<OptionsParams> = TypedContract::new();
 const SET_COLOR_CONTRACT: TypedContract<SetColorParams> = TypedContract::new();
@@ -461,17 +462,18 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&DRAG_CONTRACT)
         .output(output_schema_for::<DragResult>)
         .params(concat!(
-        "entity: point or curve, from: [x,y] where it was grabbed, to: [x,y], live?: bool: points and the material point grabbed on a line move toward `to` within the design constraints. When exact placement is impossible, bounded feasible steps minimize cursor distance. Splines slide by to - from; a circle or arc grabbed on its edge takes the radius to `to`. `with?`: [point or curve ids] moves the rest of a selection with the entity as one translation (circles keep their radii). Long moves retain the solution branch; arcs cannot sweep through their starts. Returns `reached`: progress projected onto the requested move (0..1), `at`: the grabbed position for the next frame, and `retry`: budget-limited progress can continue in another frame. `live: true` shares a work budget across held-solve decomposition and cursor correction; ordinary recovery and the final model evaluation retain their existing limits, not a wall-clock deadline. Later features stay stale until `sketch.drag_end`; `dof` stays from before the drag",
+        "entity: point or curve, from: [x,y] where it was grabbed, to: [x,y], live?: bool: points and the material point grabbed on a line move toward `to` within the design constraints. When exact placement is impossible, bounded feasible steps minimize cursor distance. Splines slide by to - from; a circle or arc grabbed on its edge takes the radius to `to`. `with?`: [point or curve ids] moves the rest of a selection with the entity as one translation (circles keep their radii). Long moves retain the solution branch; arcs cannot sweep through their starts. Returns `reached`: progress projected onto the requested move (0..1), `at`: the grabbed position for the next frame, and `retry`: budget-limited progress can continue in another frame. `live: true` shares a work budget across held-solve decomposition and cursor correction; ordinary recovery and the final model evaluation retain their existing limits, not a wall-clock deadline. Later features stay stale until `sketch.drag_end`; `dof` stays from before the drag. In a drawing's sheet or view sketch the live frames move a working copy, which `sketch.drag_end` saves as one undo step; a change to the design before then, or leaving the sketch, drops it",
         sketch_target_doc!(),
     )),
     CommandSpec::new("sketch.drag_end", "End Sketch Drag", crate::checked!("sketch.drag_end", drag_end))
+        .in_sketch_part()
         .icon("sketch_move")
         .enabled(in_sketch)
         .doc_only()
         .contract(&DRAG_END_CONTRACT)
         .output(output_schema_for::<DragEndResult>)
         .params(concat!(
-        "constraint?: {command: a sketch.constraint.* id, params}: ends a drag made of `sketch.drag` `live: true` frames: adds the constraint it let go on (not kept if it over-constrains the sketch), then evaluates the whole model once; returns the constraint's result and the sketch's solved state and degrees of freedom",
+        "constraint?: {command: a sketch.constraint.* id, params}: ends a drag made of `sketch.drag` `live: true` frames: adds the constraint it let go on (not kept if it over-constrains the sketch), then evaluates the whole model once; returns the constraint's result and the sketch's solved state and degrees of freedom. In a drawing's sheet or view sketch it saves the drag as one undo step, and evaluates nothing; cancel?: bool: there, drops the drag instead (undo a model sketch's drag with edit.undo)",
         sketch_target_doc!(),
     )),
     CommandSpec::new("sketch.dimension_text", "Move Dimension Text", crate::checked!("sketch.dimension_text", dimension_text)).in_sketch_part().icon("edit")
@@ -479,6 +481,13 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&DIMENSION_TEXT_CONTRACT)
         .output(output_schema_for::<DimensionTextResult>)
         .params(concat!("dimension: constraint id or parameter name; at: [x,y] text centre (sketch coordinates) | reset: true (default place)", sketch_target_doc!())),
+    CommandSpec::new("sketch.dimension_value", "Change Dimension Value", crate::checked!("sketch.dimension_value", dimension_value))
+        .in_sketch_part()
+        .icon("edit")
+        .enabled(in_sheet_sketch)
+        .contract(&DIMENSION_VALUE_CONTRACT)
+        .output(output_schema_for::<DimensionValueResult>)
+        .params("dimension: constraint id; value: the new value, an expression (a bare number is mm, or degrees for an angle, whatever units the design shows; the design's parameters may be used by name); sketch?: the exact id of the sheet sketch being edited. Changes a driving dimension of a drawing's sheet or view sketch, in one undo step; a model sketch's dimension has a parameter, which parameters.change changes"),
     CommandSpec::new("sketch.dimension_tolerance", "Dimension Tolerance", crate::checked!("sketch.dimension_tolerance", dimension_tolerance))
         .icon("edit")
         .doc_only()
@@ -2316,7 +2325,6 @@ fn named_id(cmd: &str, id: Option<&str>) -> Result<Option<String>> {
 fn draw_line(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "sketch.line";
     let paper = s.sheet_sketching();
-    // The shared preprocessor refuses model snaps before a sheet tool reads them.
     let p = &super::sketch_project::snap_points(s, p, cmd)?;
     let list = p.get("points").and_then(Value::as_array).cloned().ok_or_else(|| bad(cmd, "`points` must be a list"))?;
     if let Some(why) = crate::schema::sketch_shapes::line_points_refusal(list.len()) {
@@ -2648,7 +2656,7 @@ fn corner_or_snap(s: &Session, sk: &Sketch, given: &Value, p: &Value, k: &str, c
 
 /// A snap is made in the sketch being edited (`sketch_project::snap_points`), so a snapped corner
 /// among `keys` in a call whose `sketch` names another sketch is refused, before anything is made.
-/// A drawing sheet's sketch takes no snap yet: `snap_points` refuses it there, in its own words.
+/// A drawing sheet's sketch takes snaps to its own geometry, and `snap_points` checks its `sketch`.
 fn snaps_in_edited_sketch(s: &Session, p: &Value, keys: &[&str], cmd: &str) -> Result<()> {
     let Some(k) = keys.iter().find(|k| p.get(**k).is_some_and(is_snap)) else { return Ok(()) };
     if s.sheet_sketching() {
@@ -3204,9 +3212,7 @@ fn size_dimension(
     if e.len() > 4096 || e.trim().is_empty() || e.chars().any(char::is_control) {
         return Err(bad(cmd, "sheet dimension expression must be nonempty, at most 4096 bytes and contain no controls"));
     }
-    if solidcraft_doc::expr::definition(e).is_some() {
-        return Err(bad(cmd, "a sheet dimension cannot define source parameters; use a paper expression or a read-only source parameter"));
-    }
+    no_paper_definition(cmd, e)?;
     let wanted = doc.eval(e, Kind::Length).map_err(|err| bad(cmd, format!("value: {err}")))?;
     Ok(sk.add_constraint(mk(wanted), Some(e.to_string()))?)
 }
@@ -3723,12 +3729,7 @@ fn draw_point(s: &mut Session, p: &Value) -> Result<Value> {
         // end refuses it, rather than answered as if a point had been made.
         let made = str_(p, "point")
             .filter(|_| p.get("point") != Some(&given))
-            .filter(|id| {
-                sketch_store::target(s, p, cmd)
-                    .ok()
-                    .and_then(|sid| sketch_store::read(&s.doc, sid).ok())
-                    .is_some_and(|sk| sk.resolve_point(id).is_some())
-            })
+            .filter(|id| sketch_store::read_for_command(s, p, cmd).is_ok_and(|sk| sk.resolve_point(id).is_some()))
             .map(str::to_string);
         let Some(pid) = made else {
             return Err(bad(
@@ -5676,8 +5677,8 @@ fn dimension_result(s: &mut Session, p: &Value) -> Result<DimensionResult> {
     if on_sheet && bool_(p, "scale_sketch").unwrap_or(false) {
         return Err(bad(cmd, "scaling a sheet sketch through a dimension is not supported"));
     }
-    if on_sheet && value.as_ref().is_some_and(|v| solidcraft_doc::expr::definition(v.as_str()).is_some()) {
-        return Err(bad(cmd, "a sheet dimension cannot define source parameters; use a paper expression or a read-only source parameter"));
+    if on_sheet && let Some(value) = &value {
+        no_paper_definition(cmd, value.as_str())?;
     }
     if on_sheet && !driven && str_(p, "if_redundant").is_some() {
         return Err(bad(cmd, "sheet sketch driving dimensions do not support automatic reference fallback"));
@@ -6123,18 +6124,13 @@ fn dimension_result(s: &mut Session, p: &Value) -> Result<DimensionResult> {
         let kind = if is_angle { Kind::Angle } else { Kind::Length };
         if on_sheet {
             let authored = value.as_ref().map(|v| v.as_str().to_string()).unwrap_or(default_expr);
-            if authored.len() > 4096 || authored.trim().is_empty() || authored.chars().any(char::is_control) {
-                return Err(bad(cmd, "sheet dimension expression must be nonempty, at most 4096 bytes and contain no controls"));
-            }
-            // eval uses paper-mm / degree defaults, not the model's display units.
-            // Source names are read-only; the same authored expression is persisted
-            // on the sheet dimension and re-resolved whenever the drawing is read.
-            let wanted = doc.eval(&authored, kind).map_err(|e| bad(cmd, format!("value: {e}")))?;
+            let wanted = paper_value(doc, cmd, &authored, kind)?;
             if let Some((alternate, alternate_value)) = alt
                 && (wanted - alternate_value).abs() < (wanted - cur).abs()
             {
                 k = alternate;
             }
+            let (wanted, authored) = on_its_side(sk, &k, wanted, authored);
             k.set_value(wanted);
             let name = k.name();
             let id = sk.add_constraint(k, Some(authored.clone()))?;
@@ -6534,6 +6530,66 @@ fn place_text(sk: &mut Sketch, id: &str, at: Option<Vec2>, offset: Option<Vec2>)
     if let Some(c) = sk.constraints.get_mut(i) {
         c.text = text.filter(|t| t.is_finite() && t.x.abs() < 1e9 && t.y.abs() < 1e9);
     }
+}
+
+/// A sheet's dimension defines no parameter of the design.
+pub(super) fn no_paper_definition(cmd: &str, authored: &str) -> Result<()> {
+    if solidcraft_doc::expr::definition(authored).is_some() {
+        let why = "A dimension on a sheet can't define a parameter. Type a value, or an expression that uses the design's parameters.";
+        return Err(bad(cmd, why));
+    }
+    Ok(())
+}
+
+/// What the expression of a sheet's dimension comes to, in mm or radians. A bare number is mm
+/// or degrees, whatever units the design shows. The design's parameters are only read; the expression
+/// is kept as typed, and read again whenever the drawing is.
+fn paper_value(doc: &solidcraft_doc::Document, cmd: &str, authored: &str, kind: Kind) -> Result<f64> {
+    if authored.len() > 4096 || authored.trim().is_empty() || authored.chars().any(char::is_control) {
+        return Err(bad(cmd, "sheet dimension expression must be nonempty, at most 4096 bytes and contain no controls"));
+    }
+    doc.eval(authored, kind).map_err(|e| bad(cmd, format!("value: {e}")))
+}
+
+/// The size a sheet's dimension `k` holds for the `value` typed as `authored`, with its expression. A
+/// negative length puts what it measures on the other side of its reference, at the length typed, as
+/// `sketch.dimension` and `parameters.change` do in a model's sketch. Any other value is kept as typed.
+fn on_its_side(sk: &mut Sketch, k: &ConstraintKind, value: f64, authored: String) -> (f64, String) {
+    if k.is_angle() || value >= 0.0 || !sk.flip_for_negative_dimension(k, -value) {
+        return (value, authored);
+    }
+    let positive = if solidcraft_doc::expr::references(&authored).is_empty() {
+        format!("{} mm", round6(-value))
+    } else {
+        format!("-({})", solidcraft_doc::expr::without_formula_marker(&authored))
+    };
+    (-value, positive)
+}
+
+fn dimension_value(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "sketch.dimension_value";
+    in_sheet_sketch(s).map_err(|why| bad(cmd, format!("{why}; a model sketch's dimension changes with parameters.change")))?;
+    let id = str_(p, "dimension").ok_or_else(|| bad(cmd, "`dimension` must be a dimension id"))?.to_string();
+    let value = crate::params::req_expr(cmd, p, "value")?;
+    let authored = value.as_str();
+    no_paper_definition(cmd, authored)?;
+    let (expression, info) = edit_solve(s, p, cmd, false, |sk, doc| {
+        super::sketch_group::refuse_held(sk, &id, cmd)?;
+        let none = || bad(cmd, format!("no dimension `{id}` in this sketch"));
+        let at = sk.constraints.iter().position(|c| c.kind.is_dimension() && c.id == id).ok_or_else(none)?;
+        let dimension = sk.constraints.get(at).ok_or_else(none)?;
+        if dimension.driven {
+            return Err(bad(cmd, format!("`{id}` is a reference dimension: it measures, and takes no value")));
+        }
+        let sized = dimension.kind.clone();
+        let kind = if sized.is_angle() { Kind::Angle } else { Kind::Length };
+        let (value, expression) = on_its_side(sk, &sized, paper_value(doc, cmd, authored, kind)?, authored.to_string());
+        let dimension = sk.constraints.get_mut(at).ok_or_else(none)?;
+        dimension.kind.set_value(value);
+        dimension.param = Some(expression.clone());
+        Ok(expression)
+    })?;
+    reply(cmd, DimensionValueResult { dimension: id, expression, sketch: info, param_warnings: Vec::new() })
 }
 
 fn dimension_text(s: &mut Session, p: &Value) -> Result<Value> {
@@ -7309,7 +7365,7 @@ fn move_point(s: &mut Session, p: &Value) -> Result<Value> {
     let last = state.as_ref().and_then(|state| state.sketch(id));
     let (_, rep) = edit_solved(s, id, false, Analysis::Freedom, |sk, _| {
         let q = point_ref(sk, p.get("point"), cmd, "point")?;
-        Ok(((), drag_entity(sk, Ent::Point(q), &[], to, to, false, last).1.solve_again()))
+        Ok(((), drag_entity(sk, Ent::Point(q), &[], to, to, false, last.map(|ss| (&ss.sketch, &ss.report))).1.solve_again()))
     })?;
     reply(cmd, MovePointResult { sketch: rep.as_ref().map(solve_info), param_warnings: Vec::new() })
 }
@@ -7377,7 +7433,7 @@ fn move_points(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let mut left = Left::Unsolved;
         for (q, to) in &picked {
-            left = drag_entity(sk, Ent::Point(*q), &[], *to, *to, false, last).1.solve_again();
+            left = drag_entity(sk, Ent::Point(*q), &[], *to, *to, false, last.map(|ss| (&ss.sketch, &ss.report))).1.solve_again();
         }
         Ok((picked, left))
     })?;
@@ -7410,26 +7466,15 @@ fn drag_frame(s: &mut Session, p: &Value, live: bool) -> Result<(Value, Option<c
         Some(v) => vec2(v).ok_or_else(|| bad(cmd, "`from` must be a point [x, y] of numbers (each below 1e9 in size)"))?,
     };
     if s.sheet_sketching() {
-        // The drawing editor publishes a complete gesture once. Live frames remain
-        // model-only until the common UI gesture host owns a sheet transaction.
-        if live || p.get("live").is_some_and(|v| !v.is_null() && v != &Value::Bool(false)) {
-            return Err(bad(cmd, "live sheet drag needs the Drawing pointer gesture host; use a completed non-live sketch.drag edit"));
+        if live {
+            return Ok((sheet_drag_frame(s, p, cmd, from, to)?, None));
+        }
+        if p.get("live").is_some_and(|v| !v.is_null() && !v.is_boolean()) {
+            return Err(bad(cmd, "`live` must be true or false"));
         }
         let entry = sketch_store::sheet_target(s, p, cmd)?;
         let (moved, report) = edit(s, p, cmd, false, |sk, _| {
-            let id = p.get("entity").and_then(Value::as_str).ok_or_else(|| bad(cmd, "entity must be a sketch point or curve"))?;
-            let entity = ent(sk, id).ok_or_else(|| bad(cmd, format!("unknown sketch entity `{id}`")))?;
-            let companions = match p.get("with") {
-                None | Some(Value::Null) => Vec::new(),
-                Some(Value::Array(ids)) if ids.len() <= sk.points.len() + sk.curves.len() => ids
-                    .iter()
-                    .map(|v| {
-                        let name = v.as_str().ok_or_else(|| bad(cmd, "with must list sketch point or curve ids"))?;
-                        ent(sk, name).ok_or_else(|| bad(cmd, format!("unknown sketch entity `{name}`")))
-                    })
-                    .collect::<Result<Vec<_>>>()?,
-                _ => return Err(bad(cmd, "with must be a bounded list of sketch point or curve ids")),
-            };
+            let (entity, companions) = sheet_drag_entities(sk, p, cmd)?;
             let (out, _) = drag_entity(sk, entity, &companions, from, to, false, None);
             Ok(out)
         })?;
@@ -7469,7 +7514,7 @@ fn drag_frame(s: &mut Session, p: &Value, live: bool) -> Result<(Value, Option<c
         }
         // The held solves work on the dimensions' current values (a solved step applies them).
         doc.apply_dimension_values(&doc.param_values().0, sk)?;
-        let (d, left) = drag_entity(sk, e, &with, from, to, live, last);
+        let (d, left) = drag_entity(sk, e, &with, from, to, live, last.map(|ss| (&ss.sketch, &ss.report)));
         // A live frame's held solve is its only one; otherwise the sketch's own solve reports
         // its degrees of freedom.
         Ok((d, if live && last.is_some() { left } else { left.solve_again() }))
@@ -7486,28 +7531,108 @@ fn drag_frame(s: &mut Session, p: &Value, live: bool) -> Result<(Value, Option<c
     Ok((out, rep.filter(|_| live).map(|report| crate::LiveEdit { sketch: id, report })))
 }
 
+/// What a drag in a sheet or view sketch grabbed, and the rest of the selection moving with it.
+fn sheet_drag_entities(sk: &Sketch, p: &Value, cmd: &str) -> Result<(Ent, Vec<Ent>)> {
+    let id = p.get("entity").and_then(Value::as_str).ok_or_else(|| bad(cmd, "entity must be a sketch point or curve"))?;
+    let entity = ent(sk, id).ok_or_else(|| bad(cmd, format!("unknown sketch entity `{id}`")))?;
+    let companions = match p.get("with") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(ids)) if ids.len() <= sk.points.len() + sk.curves.len() => ids
+            .iter()
+            .map(|v| {
+                let name = v.as_str().ok_or_else(|| bad(cmd, "with must list sketch point or curve ids"))?;
+                ent(sk, name).ok_or_else(|| bad(cmd, format!("unknown sketch entity `{name}`")))
+            })
+            .collect::<Result<Vec<_>>>()?,
+        _ => return Err(bad(cmd, "with must be a bounded list of sketch point or curve ids")),
+    };
+    Ok((entity, companions))
+}
+
+/// One live frame of a drag in a sheet or view sketch, on the drag's working copy
+/// ([`crate::SheetDrag`]); the first frame takes the copy. The drawing and the undo history stay
+/// as they are, and a frame that is refused leaves the copy as the last one left it.
+fn sheet_drag_frame(s: &mut Session, p: &Value, cmd: &str, from: Vec2, to: Vec2) -> Result<Value> {
+    let entry = sketch_store::sheet_target(s, p, cmd)?;
+    let last = match s.sheet_sketch_drag() {
+        Some(last) => last.clone(),
+        None => std::sync::Arc::new(s.drawing(cmd)?.solve_sheet_sketch(&s.doc, entry.sketch)?),
+    };
+    let mut sk = last.sketch.clone();
+    let guard = super::sketch_group::GroupGuard::new(&sk);
+    let (entity, companions) = sheet_drag_entities(&sk, p, cmd)?;
+    let (moved, left) = drag_entity(&mut sk, entity, &companions, from, to, true, Some((&last.sketch, &last.report)));
+    if let Some(guard) = &guard {
+        guard.check(&sk, cmd)?;
+    }
+    // A held solve is the frame's only one, as in a model sketch: its report stays the one from
+    // before the drag.
+    let report = matches!(left, Left::Solved).then(|| last.report.clone());
+    let solved = s.drawing(cmd)?.solve_sheet_sketch_working(&s.doc, entry.sketch, sk, report)?;
+    sketch_store::checked(&solved.sketch)?;
+    let at = moved.at(&solved.sketch, from, to);
+    let out = json!({"sketch": solve_info(&solved.report), "reached": moved.reached, "at": [at.x, at.y], "retry": moved.retry});
+    s.sheet_drag = Some(crate::SheetDrag { doc: s.doc.clone(), entry, solved: std::sync::Arc::new(solved) });
+    Ok(out)
+}
+
+/// Ends a live drag in a sheet or view sketch: saves its working copy as one edit, then adds the
+/// constraint it let go on; or drops the copy (`cancel`). With no drag open it only adds the
+/// constraint.
+fn sheet_drag_end(s: &mut Session, p: &Value, cmd: &str, cancel: bool) -> Result<Value> {
+    let entry = sketch_store::sheet_target(s, p, cmd)?;
+    let drag = s.sheet_drag.take().filter(|drag| std::sync::Arc::ptr_eq(&drag.entry, &entry));
+    let mut constraint = Value::Null;
+    if !cancel {
+        if let Some(drag) = drag {
+            sketch_store::edit_sheet(s, p, cmd, |sk, _| {
+                *sk = drag.solved.sketch.clone();
+                Ok(())
+            })?;
+        }
+        constraint = drag_constraint(s, p, cmd)?;
+    }
+    let sketch = Some(solve_info(&s.drawing(cmd)?.solve_sheet_sketch(&s.doc, entry.sketch)?.report));
+    reply(cmd, DragEndResult { constraint, sketch, param_warnings: Vec::new() })
+}
+
+/// Adds the constraint a drag let go on; one that cannot be added (it would over-constrain the
+/// sketch) is not kept, and answered as `{"error": message}`.
+fn drag_constraint(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    let Some(c) = p.get("constraint").filter(|c| !c.is_null()) else { return Ok(Value::Null) };
+    let name = c.get("command").and_then(Value::as_str).unwrap_or_default();
+    let spec = super::find_command(name)
+        .filter(|spec| spec.id.starts_with("sketch.constraint."))
+        .ok_or_else(|| bad(cmd, "`constraint.command` must be a sketch.constraint.* command"))?;
+    let params = crate::step_params(c)?;
+    let start = s.doc.clone();
+    Ok(spec.run_nested(s, &params).unwrap_or_else(|e| {
+        s.doc = start;
+        json!({"error": e.to_string()})
+    }))
+}
+
 /// Ends a live drag: the snap constraint it let go on, if any, then one evaluation of the model.
 /// It reads the model only before the sketch it edits (never stale), so `execute` does not
 /// evaluate first.
 fn drag_end(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "sketch.drag_end";
+    let cancel = match p.get("cancel") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(cancel)) => *cancel,
+        Some(_) => return Err(bad(cmd, "`cancel` must be true or false")),
+    };
+    if s.sheet_sketching() {
+        return sheet_drag_end(s, p, cmd, cancel);
+    }
+    if cancel {
+        return Err(bad(cmd, "`cancel` is for a drag in a drawing's sketch: undo a model sketch's drag with edit.undo"));
+    }
     // The drag ends here, also when the design does not change (#25965).
     s.live_drag = false;
     let id = sketch_store::target(s, p, cmd)?;
     let start = s.doc.clone();
-    let mut constraint = Value::Null;
-    if let Some(c) = p.get("constraint").filter(|c| !c.is_null()) {
-        let name = c.get("command").and_then(Value::as_str).unwrap_or_default();
-        let spec = super::find_command(name)
-            .filter(|spec| spec.id.starts_with("sketch.constraint."))
-            .ok_or_else(|| bad(cmd, "`constraint.command` must be a sketch.constraint.* command"))?;
-        let params = crate::step_params(c)?;
-        // A constraint that cannot be added (it would over-constrain the sketch) is not kept.
-        constraint = spec.run_nested(s, &params).unwrap_or_else(|e| {
-            s.doc = start.clone();
-            json!({"error": e.to_string()})
-        });
-    }
+    let constraint = drag_constraint(s, p, cmd)?;
     // A new constraint changed the document: `execute` evaluates the model after this.
     if !std::sync::Arc::ptr_eq(&start, &s.doc) {
         let sketch = constraint.get("sketch").and_then(|solve| serde_json::from_value(solve.clone()).ok());

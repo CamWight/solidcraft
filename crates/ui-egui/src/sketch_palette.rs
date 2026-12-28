@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 
 use crate::SolveApp;
+use crate::sketch_view::{InHand, tool_sketch, tool_solved};
 use solidcraft_theme::Tokens;
 
 pub(crate) const INSTANCE_ID: &str = "sketch-options";
@@ -56,7 +57,7 @@ impl SketchOpenView {
 
 thread_local! {
     /// The drawing line type (0 normal, 1 construction, 2 centerline) and the sketch it is for.
-    static MODE: Cell<(u8, Option<u64>)> = const { Cell::new((0, None)) };
+    static MODE: Cell<(u8, Option<InHand>)> = const { Cell::new((0, None)) };
 }
 
 /// Option keys and existing localized labels. The primary design rows are selected below;
@@ -74,6 +75,9 @@ pub const TOGGLES: &[(&str, &str)] = &[
     ("show_control_polygons", "sketch.show_control_polygons"),
     ("sketch_3d", "3D Sketch"),
 ];
+
+/// The [`TOGGLES`] a drawing's sketch doesn't have: it is flat, on paper that shows no grid.
+const MODEL_TOGGLES: [&str; 3] = ["grid", "slice", "sketch_3d"];
 
 /// Does the sketch hold any geometry of its own: a drawn curve or a 3D curve? Projected curves
 /// and the origin are held in place and do not count.
@@ -113,12 +117,12 @@ pub fn dof_text(dof: usize, ok: bool, has_geometry: bool) -> String {
 /// 2 centerline, 3 infinite); a new sketch starts normal.
 pub fn mode(app: &SolveApp) -> u8 {
     let (m, sk) = MODE.with(Cell::get);
-    if sk.is_some() && sk == app.session.active_sketch { m } else { 0 }
+    if sk.is_some() && sk == tool_sketch(app) { m } else { 0 }
 }
 
 /// Switch the drawing line type (with a status hint).
 pub fn set_mode(app: &mut SolveApp, m: u8) {
-    MODE.with(|c| c.set((m, app.session.active_sketch)));
+    MODE.with(|c| c.set((m, tool_sketch(app))));
     if let Some(d) = app.dialog.as_mut()
         && let crate::dialogs::Kind::SketchProject { construction, .. } | crate::dialogs::Kind::SketchIntersect { construction, .. } = &mut d.kind
     {
@@ -146,7 +150,7 @@ pub fn toggle_construction(app: &mut SolveApp) {
         .filter(|id| *id != "origin")
         .map(str::to_string)
         .collect();
-    if curves.is_empty() && points.is_empty() && app.session.active_sketch.is_none() {
+    if curves.is_empty() && points.is_empty() && tool_sketch(app).is_none() {
         app.set_status("Construction mode is for drawing in a sketch: edit a sketch first", false);
     } else if curves.is_empty() && points.is_empty() {
         let m = if mode(app) == 1 { 0 } else { 1 };
@@ -214,8 +218,7 @@ pub fn apply_mode(app: &mut SolveApp, id: &str, result: &Value) {
         return;
     }
     let lines: Vec<String> = if m == 2 || m == 3 {
-        let st = app.session.model.state();
-        let Some(ss) = app.session.active_sketch.and_then(|s| st.sketch(s)) else { return };
+        let Some(ss) = tool_solved(app) else { return };
         curves
             .iter()
             .filter(|c| {
@@ -268,8 +271,7 @@ fn selected_linetypes(app: &SolveApp) -> [bool; 4] {
     if curves.is_empty() {
         return types;
     }
-    let st = crate::open_meshing::session_world(&app.session);
-    let Some(ss) = app.session.active_sketch.and_then(|s| st.sketch(s)) else { return types };
+    let Some(ss) = tool_solved(app) else { return types };
     for c in curves.iter().filter_map(|id| ss.sketch.curve_index(id).and_then(|i| ss.sketch.curves.get(i))) {
         let k = if c.infinite {
             3
@@ -296,8 +298,7 @@ pub fn set_linetype(app: &mut SolveApp, kind: u8) {
         return;
     }
     let lines: Vec<String> = {
-        let st = crate::open_meshing::session_world(&app.session);
-        let Some(ss) = app.session.active_sketch.and_then(|s| st.sketch(s)) else { return };
+        let Some(ss) = tool_solved(app) else { return };
         curves
             .iter()
             .filter(|id| {
@@ -343,8 +344,7 @@ const LINE_TYPES: [(&str, &str, &str); 4] = [
 
 /// Is a sketch being edited? That is the palette's own condition.
 pub fn editing(app: &SolveApp) -> bool {
-    crate::workspace::tool_receives_input(app)
-        && app.session.active_sketch.and_then(|s| crate::open_meshing::session_world(&app.session).sketch(s).map(|_| ())).is_some()
+    crate::workspace::tool_receives_input(app) && tool_solved(app).is_some()
 }
 
 /// Is the Canvas or Decal tool running? The palette then shows the tool's frame mode (#18405),
@@ -526,9 +526,7 @@ pub(crate) fn shared_presentation(app: &SolveApp) -> Option<crate::panel_runtime
             menu_heading: None,
         });
     }
-    let active = app.session.active_sketch?;
-    let world = crate::open_meshing::session_world(&app.session);
-    let sketch = world.sketch(active)?;
+    let sketch = tool_solved(app)?;
     let solved = sketch.report.shown_ok();
     // A default name such as `Sketch1` reads as the browser shows it (`Esquisse1` in French); a
     // name the user gave stays as typed.
@@ -606,10 +604,23 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
         return;
     }
+    // The model's sketch, by its feature: what only such a sketch has is left out for a drawing's.
+    let hand = tool_sketch(app);
+    let model_sketch = match hand {
+        Some(InHand::Model(sketch)) => Some(sketch),
+        _ => None,
+    };
+    let units_note = match hand {
+        Some(InHand::Sheet { drawing, sketch }) => app
+            .session
+            .doc
+            .drawing(drawing)
+            .and_then(|drawing| drawing.sheet_sketch(sketch))
+            .map(|record| if record.owner.view().is_some() { tr!("sketch_sheet.sizes_in_view") } else { tr!("sketch_sheet.sizes_on_paper") }),
+        _ => None,
+    };
     let (opts, remaining, solved, total, geometry, open_ends, untied_ends, redundant) = {
-        let Some(active) = app.session.active_sketch else { return };
-        let st = crate::open_meshing::session_world(&app.session);
-        let Some(ss) = st.sketch(active) else { return };
+        let Some(ss) = tool_solved(app) else { return };
         (
             ss.sketch.view.clone(),
             ss.report.shown_dof(),
@@ -618,7 +629,7 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             has_geometry(&ss.sketch),
             ss.ends.open.len(),
             ss.ends.untied.len(),
-            if app.tool.is_none() && app.dialog.is_none() && !ss.sketch.view.hide_constraints { redundant_constraints(ss) } else { Vec::new() },
+            if app.tool.is_none() && app.dialog.is_none() && !ss.sketch.view.hide_constraints { redundant_constraints(&ss) } else { Vec::new() },
         )
     };
     let is_fully_constrained = remaining == 0 && solved && geometry;
@@ -652,7 +663,7 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
     // Snap to point-cloud samples (#14352): a drawing mode, so it sits under Snap here and not in
     // Preferences; kept for the next sketch. Only a design with a point cloud shows it, so the
     // palette is as tall as before for every other design.
-    let has_clouds = !app.session.doc.point_clouds.is_empty();
+    let has_clouds = model_sketch.is_some() && !app.session.doc.point_clouds.is_empty();
     let cloud_snap = app.preferences.sketch_snap_to_point_clouds;
     let mut cloud_snap_clicked = false;
     let selected_only = app.ui.constraint_glyphs_selected_only;
@@ -746,6 +757,9 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
         crate::scenario::publish_target("sketch_palette:status_header", status_label.rect.union(meter.rect).intersect(ui.clip_rect()));
         crate::scenario::publish_rect("sketch_palette:meter", meter.rect);
         crate::scenario::publish_count("sketch_palette:constrained_fraction", f64::from(fraction));
+        if let Some(note) = &units_note {
+            crate::ui_kit::text(ui, note, crate::ui_kit::Text::Hint("sketch_units"));
+        }
         if !redundant.is_empty() {
             let label = tr!("sketch.select_redundant", count = &redundant.len().to_string());
             let button = crate::ui_kit::button(ui, label, crate::ui_kit::Button::Normal).backing_on_hover_text(tr!("sketch.select_redundant_tip"));
@@ -753,7 +767,7 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             crate::scenario::publish_handle("sketch_palette:select_redundant", button.rect.center());
             select_redundant = button.clicked();
         }
-        if let Some(feature) = app.session.active_sketch.and_then(|id| app.session.doc.feature(id))
+        if let Some(feature) = model_sketch.and_then(|id| app.session.doc.feature(id))
             && let solidcraft_engine::doc::FeatureKind::Sketch { plane, .. } = &feature.kind
         {
             let value = crate::sketch_attachment_ui::plane_description(&app.session.doc, plane);
@@ -774,6 +788,9 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 let text = tr!("sketch.untied_ends", count = &untied_ends.to_string());
                 ui.label(egui::RichText::new(text).size(t.font_small).color(t.warning)).backing_on_hover_text(tr!(app, "ui.untied_ends_tip"));
+                if model_sketch.is_none() {
+                    return;
+                }
                 let button = crate::ui_kit::button(ui, tr!(app, "ui.tie_ends"), crate::ui_kit::Button::Normal)
                     .backing_on_hover_text(tr!(app, "ui.tie_ends_tip"));
                 crate::panel_runtime::register_content_focus(ui.ctx(), &button);
@@ -923,19 +940,25 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             auto_row = Some(egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.min_rect().bottom()).intersect(ui.clip_rect()));
             toggle_selected_only =
                 crate::ui_kit::checkbox_row(ui, "constraint_glyphs_selected_only", tr!("ui.palette_constraint_glyphs_selected_only"), selected_only);
-            picks_inside_clicked = crate::ui_kit::checkbox_row_with_help(
-                ui,
-                "picks_inside_sketch",
-                tr!("ui.palette_picks_inside_sketch"),
-                picks_inside,
-                tr!("ui.palette_picks_inside_sketch_tip"),
-            );
+            // On a sheet the picks are always the sketch's own.
+            picks_inside_clicked = model_sketch.is_some()
+                && crate::ui_kit::checkbox_row_with_help(
+                    ui,
+                    "picks_inside_sketch",
+                    tr!("ui.palette_picks_inside_sketch"),
+                    picks_inside,
+                    tr!("ui.palette_picks_inside_sketch_tip"),
+                );
             for &(key, label) in TOGGLES {
                 if !["show_constraints", "show_dimensions", "show_points", "snap"].contains(&key)
+                    && (model_sketch.is_some() || !MODEL_TOGGLES.contains(&key))
                     && crate::ui_kit::checkbox_row(ui, key, option_label(label), shown(key))
                 {
                     set = Some((key.to_string(), !shown(key)));
                 }
+            }
+            if model_sketch.is_none() {
+                return;
             }
             // A tool option, not a Preferences row. Face preserves the existing
             // reopen behaviour; remembered cameras are only kept while the design is open.
@@ -996,6 +1019,9 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             }
         }
         cancel = cancel_button.clicked();
+        if model_sketch.is_none() {
+            return;
+        }
         let (at, slice) = crate::ui_kit::button_pair(
             ui,
             "sketch_palette",
@@ -1014,7 +1040,10 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             draw_footer(ui);
             0.0
         } else {
-            crate::ui_kit::Panel::pinned_footer(ui, "shared_sketch_palette_footer", 2, draw_footer).response.rect.height()
+            crate::ui_kit::Panel::pinned_footer(ui, "shared_sketch_palette_footer", if model_sketch.is_some() { 2 } else { 1 }, draw_footer)
+                .response
+                .rect
+                .height()
         };
         let top = ui.cursor().top();
         let body_inset = body_inset();
@@ -1041,7 +1070,7 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
     if toggle_selected_only {
         app.ui.constraint_glyphs_selected_only = !selected_only;
     }
-    if let Some(sketch) = app.session.active_sketch {
+    if let Some(sketch) = model_sketch {
         let owner = (app.session.uid, sketch);
         let hover = plane_hovered.then_some(owner);
         if app.hovered_sketch_plane != hover {
