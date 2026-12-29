@@ -1052,6 +1052,39 @@ mod tests {
 
     use super::*;
 
+    /// PRIVATE, for one measurement: how long naming the cut edges of a plate with many holes takes.
+    #[test]
+    fn private_time_of_part_names() {
+        for (nx, ny) in [(20, 25), (40, 25), (40, 50)] {
+            let (wide, deep) = (nx as f64 * 6.0 + 10.0, ny as f64 * 6.0 + 10.0);
+            let outer = Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(wide, 0.0), Vec2::new(wide, deep), Vec2::new(0.0, deep)]);
+            let hole = |ix: i32, iy: i32| Loop2::circle(Vec2::new(8.0 + f64::from(ix) * 6.0, 8.0 + f64::from(iy) * 6.0), 1.75).reversed();
+            let holes: Vec<Loop2> = (0..nx).flat_map(|ix| (0..ny).map(move |iy| (ix, iy))).map(|(ix, iy)| hole(ix, iy)).collect();
+            let ground = Plane::from_normal(Vec3::new(0.0, 0.0, 0.0), Vec3::Z).unwrap();
+            let plate = solidcraft_kernel::extrude(&ground, &[Region2 { outer, holes }], 0.0, 10.0).unwrap().remove(0);
+            let cut = Plane::from_normal(Vec3::new(0.0, 0.0, 5.0), Vec3::Z).unwrap();
+            let section = half_space(&plate, &cut, true).unwrap().0.unwrap();
+            let mut ms = Vec::new();
+            let mut named = 0;
+            for _ in 0..6 {
+                let began = std::time::Instant::now();
+                let names = part_names(&plate, &section).unwrap();
+                ms.push(began.elapsed().as_secs_f64() * 1e3);
+                named = names.edges.iter().flatten().count();
+            }
+            let first = ms.remove(0);
+            ms.sort_by(f64::total_cmp);
+            println!(
+                "PART_NAMES holes {} faces {} first {first:.1} ms, then median {:.1} ms (least {:.1}, most {:.1}), named {named}",
+                nx * ny,
+                plate.face_count(),
+                ms[2],
+                ms[0],
+                ms[4]
+            );
+        }
+    }
+
     /// A rational spline with a knot span a millionth of its length, a loop 30 mm high there: the run
     /// goes round it, and says how far it leaves the curve at most.
     #[test]
