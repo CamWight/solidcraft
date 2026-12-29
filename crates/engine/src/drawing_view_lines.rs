@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use cad_values::{Plane, Seg2, Vec2, Vec3};
 use solidcraft_doc::Mat;
 use solidcraft_doc::drawing::thread_lines::ThreadStroke;
+use solidcraft_doc::drawing_view::ReferenceLook;
 use solidcraft_geom::drawing_view::ViewFrame;
 use solidcraft_geom::paper::line::{LineGroup, LineKind};
 use solidcraft_geom::paper::{Dashes, Grid, Group, Item, MAX_COORDINATE_MM, MAX_RECORDS, MAX_SIDE_MM, ObjectKind};
@@ -158,8 +159,8 @@ pub struct Stats {
 /// What a view asks of its lines.
 #[derive(Clone, Copy, Debug)]
 pub struct LineRequest {
-    /// What the view's boundary holds, on its plane (model mm). Reference lines stop at it when the
-    /// view shows model parts too: only then can they reach past it.
+    /// What the view's boundary holds, on its plane (model mm). The lines of its reference parts, however
+    /// they draw, stop at it when the view shows model parts too: only then can they reach past it.
     pub shows: Aabb2,
     /// The model's hidden lines too.
     pub hidden: bool,
@@ -322,8 +323,9 @@ fn meshed(
         }
     }
     scene.reference_hides_model = reference_hides_model;
-    let has_model = shown.bodies.iter().any(|b| !b.reference);
+    let has_model = shown.bodies.iter().any(|b| !b.around);
     let is_reference = |owner: Owner| shown.bodies.get(owner.placement as usize).is_some_and(|b| b.reference);
+    let is_clipped = |owner: Owner| has_model && shown.bodies.get(owner.placement as usize).is_some_and(|b| b.around);
     // Hidden pieces only when some are drawn: an assembly's are most of its pieces.
     let drawing = mesh_lines::drawing_from(&scene, &index, &[], &View::orthographic(&frame.basis()), hidden || reference_hidden)
         .map_err(|e| bad(cmd, refused(e)))?;
@@ -331,11 +333,10 @@ fn meshed(
     let mut covered = 0;
     for line in &drawing.lines {
         let Some(owner) = line.owner.filter(|o| keep(*o)) else { continue };
-        let reference = is_reference(owner);
-        if line.hidden && !(if reference { reference_hidden } else { hidden }) {
+        if line.hidden && !(if is_reference(owner) { reference_hidden } else { hidden }) {
             continue;
         }
-        let kept = if reference && has_model { within(line.a, line.b, &shows) } else { Some((line.a, line.b)) };
+        let kept = if is_clipped(owner) { within(line.a, line.b, &shows) } else { Some((line.a, line.b)) };
         let Some((a, b)) = kept else { continue };
         covered += usize::from(line.covered);
         by_owner.entry(owner).or_default().push((a, b, line.hidden));
@@ -404,19 +405,24 @@ pub(super) fn within(a: Vec2, b: Vec2, area: &Aabb2) -> Option<(Vec2, Vec2)> {
 }
 
 /// `lines` as the paper scene group of the view `object`, in line `group` ([`paper_lines`]).
-pub fn paper_group(lines: &Lines, object: u64, group: LineGroup) -> Group {
-    paper_lines(lines, object, group).0
+pub fn paper_group(lines: &Lines, object: u64, group: LineGroup, references: ReferenceLook) -> Group {
+    paper_lines(lines, object, group, references).0
 }
 
 /// `lines` as the paper scene group of the view `object`, in line `group`, and the index in `lines`
 /// of the line each stroke draws (none for a thread's): each piece one stroke, closed when it ends
 /// where it starts. Painted from the bottom: hidden pieces, dashed hidden lines, then reference
-/// parts' visible ones as thin lines, then the model's as visible lines; each with its threads after
-/// it: root lines thin, limit lines as the part's edges.
-pub fn paper_lines(lines: &Lines, object: u64, group: LineGroup) -> (Group, Vec<Option<usize>>) {
-    let drawn = |piece: &Piece, width_mm: f64| {
-        let hidden = piece.visibility == Visibility::Hidden;
-        stroke(piece, width_mm, hidden.then(|| LineKind::Hidden.dashes_mm(group)).flatten().map(|d| d.to_vec()))
+/// parts' visible ones as thin lines, of a long dash and two dots ([`chain_dashes_mm`]) when
+/// `references` are dashed, then the model's as visible lines; each with its threads after it: root
+/// lines thin, limit lines as the part's edges.
+pub fn paper_lines(lines: &Lines, object: u64, group: LineGroup, references: ReferenceLook) -> (Group, Vec<Option<usize>>) {
+    let drawn = |piece: &Piece, reference: bool, width_mm: f64| {
+        let dashes = if piece.visibility == Visibility::Hidden {
+            LineKind::Hidden.dashes_mm(group).map(|d| d.to_vec())
+        } else {
+            (reference && references == ReferenceLook::Dashed).then(|| chain_dashes_mm(2, group))
+        };
+        stroke(piece, width_mm, dashes)
     };
     let strokes = |reference: bool, visibility: Visibility, width_mm: f64| {
         let pieces = lines.lines.iter().enumerate().filter(move |(_, line)| line.reference == reference);
@@ -427,7 +433,7 @@ pub fn paper_lines(lines: &Lines, object: u64, group: LineGroup) -> (Group, Vec<
                     phase.reset();
                     return None;
                 }
-                let mut item = drawn(piece, width_mm)?;
+                let mut item = drawn(piece, reference, width_mm)?;
                 // A source can retain adjacent hidden pieces after tiny visibility islands are
                 // absorbed. Keep their dashes continuous while retaining each stroke's owner.
                 if let Item::Stroke { path, closed, pattern: Some(pattern), .. } = &mut item {
@@ -458,7 +464,7 @@ pub fn paper_lines(lines: &Lines, object: u64, group: LineGroup) -> (Group, Vec<
         let pieces = lines.threads.iter().filter(move |t| t.reference == reference).flat_map(|t| &t.pieces);
         pieces.filter(move |p| p.visibility == visibility).filter_map(move |p| {
             let width_mm = if p.stroke == ThreadStroke::Limit { width_mm } else { thin_mm.min(width_mm) };
-            Some((drawn(&Piece { visibility, path: vec![p.seg], accuracy: CurveAccuracy::Analytic }, width_mm)?, None))
+            Some((drawn(&Piece { visibility, path: vec![p.seg], accuracy: CurveAccuracy::Analytic }, reference, width_mm)?, None))
         })
     };
     let painted = |reference: bool, visibility: Visibility, width_mm: f64| {
@@ -821,7 +827,7 @@ mod tests {
             piece(Visibility::Visible, vec![Seg2::Line { a: c, b: c }]),
             piece(Visibility::Visible, vec![Seg2::Arc { center: a, radius: 5.0, start: 0.0, sweep: 1e-13 }]),
         ]);
-        let group = paper_group(&lines, 7, LineGroup::DEFAULT);
+        let group = paper_group(&lines, 7, LineGroup::DEFAULT, ReferenceLook::Thin);
         assert_eq!((group.object, group.kind), (7, ObjectKind::View));
         let strokes: Vec<(usize, bool, f64)> = group
             .items
@@ -888,7 +894,7 @@ mod tests {
             stats: Stats::default(),
             made: Made::default(),
         };
-        let widths: Vec<f64> = paper_group(&lines, 7, LineGroup::DEFAULT)
+        let widths: Vec<f64> = paper_group(&lines, 7, LineGroup::DEFAULT, ReferenceLook::Thin)
             .items
             .iter()
             .filter_map(|i| match i {
@@ -904,7 +910,11 @@ mod tests {
                 LineKind::Visible.width_mm(LineGroup::DEFAULT)
             ]
         );
-        assert_eq!(paper_lines(&lines, 7, LineGroup::DEFAULT).1, [Some(1), Some(0), Some(2)], "each stroke says which line it draws");
+        assert_eq!(
+            paper_lines(&lines, 7, LineGroup::DEFAULT, ReferenceLook::Thin).1,
+            [Some(1), Some(0), Some(2)],
+            "each stroke says which line it draws"
+        );
     }
 
     /// Hidden pieces come first, the reference parts' and then the model's, whatever order they were
@@ -933,7 +943,7 @@ mod tests {
             stats: Stats::default(),
             made: Made::default(),
         };
-        let group = paper_group(&lines, 7, LineGroup::DEFAULT);
+        let group = paper_group(&lines, 7, LineGroup::DEFAULT, ReferenceLook::Thin);
         let dashes = Dashes { lengths_mm: vec![3.0, 0.75], phase_mm: 0.0 };
         let strokes: Vec<(usize, bool, f64, Option<&Dashes>)> = group
             .items
@@ -952,7 +962,11 @@ mod tests {
             (1, false, LineKind::Visible.width_mm(LineGroup::DEFAULT), None),
         ];
         assert_eq!(strokes, want);
-        assert_eq!(paper_lines(&lines, 7, LineGroup::DEFAULT).1, [Some(1), Some(0), Some(0), Some(1), Some(0)], "each stroke's line, in paint order");
+        assert_eq!(
+            paper_lines(&lines, 7, LineGroup::DEFAULT, ReferenceLook::Thin).1,
+            [Some(1), Some(0), Some(0), Some(1), Some(0)],
+            "each stroke's line, in paint order"
+        );
         // What the page and the files colour each stroke as (#18989): the hidden pieces as hidden lines.
         use solidcraft_io::paper::{LineRole, line_role};
         let roles: Vec<LineRole> = group.items.iter().map(|item| line_role(group.kind, item.into())).collect();
@@ -980,7 +994,7 @@ mod tests {
             stats: Stats::default(),
             made: Made::default(),
         };
-        let drawn: Vec<(f64, Option<Vec<f64>>)> = paper_group(&lines, 7, LineGroup::Mm0_7)
+        let drawn: Vec<(f64, Option<Vec<f64>>)> = paper_group(&lines, 7, LineGroup::Mm0_7, ReferenceLook::Thin)
             .items
             .iter()
             .filter_map(|i| match i {
@@ -991,6 +1005,41 @@ mod tests {
         let narrow = LineKind::Hidden.width_mm(LineGroup::Mm0_7);
         assert_eq!(narrow, 0.35);
         assert_eq!(drawn, [(0.35, Some(vec![12.0 * narrow, 3.0 * narrow])), (0.35, None), (0.7, None)]);
+    }
+
+    /// Dashed reference parts (#38701) draw their visible lines, a thread's too, as thin lines of a long
+    /// dash and two dots, which run on over the pieces of one line. Hidden lines keep their own dashes, and the
+    /// model's lines stay as they are.
+    #[test]
+    fn dashed_reference_parts_draw_a_long_dash_and_two_dots() {
+        use solidcraft_doc::drawing::thread_lines::ThreadPiece;
+        let run = |visibility: Visibility, from: f64, to: f64| piece(visibility, vec![Seg2::Line { a: Vec2::new(from, 0.0), b: Vec2::new(to, 0.0) }]);
+        let mut lines = lines_of(Vec::new());
+        let line = |reference: bool, pieces: Vec<Piece>| ViewLine { shown: 0, reference, source: Source::Edge { edge: 0, tangent: false }, pieces };
+        lines.lines = vec![
+            line(true, vec![run(Visibility::Visible, 0.0, 10.0), run(Visibility::Visible, 10.0, 30.0), run(Visibility::Hidden, 30.0, 40.0)]),
+            line(false, vec![run(Visibility::Visible, 0.0, 10.0)]),
+        ];
+        let seg = Seg2::Line { a: Vec2::new(0.0, 5.0), b: Vec2::new(9.0, 5.0) };
+        lines.threads = vec![ThreadLine {
+            shown: 0,
+            reference: true,
+            pieces: vec![ThreadPiece { stroke: ThreadStroke::Root, visibility: Visibility::Visible, seg }],
+        }];
+        let drawn = |look: ReferenceLook| -> Vec<(f64, Option<Dashes>)> {
+            let items = paper_group(&lines, 7, LineGroup::DEFAULT, look).items;
+            items.into_iter().filter_map(|i| if let Item::Stroke { width_mm, pattern, .. } = i { Some((width_mm, pattern)) } else { None }).collect()
+        };
+        let (thin, dashed) = (drawn(ReferenceLook::Thin), drawn(ReferenceLook::Dashed));
+        let narrow = LineKind::Thin.width_mm(LineGroup::DEFAULT);
+        let phantom = |phase_mm: f64| Some(Dashes { lengths_mm: chain_dashes_mm(2, LineGroup::DEFAULT), phase_mm });
+        let [hidden, first, second, thread, model] = dashed.as_slice() else { panic!("{dashed:?}") };
+        assert_eq!((hidden, model), (&thin[0], &thin[4]));
+        assert_eq!((first, thread), (&(narrow, phantom(0.0)), &(narrow, phantom(0.0))));
+        let period: f64 = chain_dashes_mm(2, LineGroup::DEFAULT).iter().sum();
+        let Some(second) = &second.1 else { panic!("{dashed:?}") };
+        assert!((second.phase_mm - 10.0_f64.rem_euclid(period)).abs() < 1e-9, "{second:?}");
+        assert!(thin[1..4].iter().all(|line| *line == (narrow, None)), "{thin:?}");
     }
 
     /// A thread's root lines are thin and its limit lines drawn as the part's edges, a reference
@@ -1012,7 +1061,7 @@ mod tests {
         };
         let mut lines = lines_of(vec![piece(Visibility::Visible, vec![seg])]);
         lines.threads = vec![thread(false), thread(true)];
-        let (group, drew) = paper_lines(&lines, 7, LineGroup::Mm0_7);
+        let (group, drew) = paper_lines(&lines, 7, LineGroup::Mm0_7, ReferenceLook::Thin);
         let drawn: Vec<(f64, bool)> = group
             .items
             .iter()
@@ -1032,7 +1081,8 @@ mod tests {
     fn a_group_past_the_scenes_records_is_refused_by_its_check() {
         let one = |i: usize| piece(Visibility::Visible, vec![Seg2::Line { a: Vec2::new(i as f64 * 1e-3, 0.0), b: Vec2::new(i as f64 * 1e-3, 1.0) }]);
         let lines = lines_of((0..MAX_RECORDS).map(one).collect());
-        let scene = solidcraft_geom::paper::Scene::new(Vec2::new(420.0, 297.0), vec![paper_group(&lines, 0, LineGroup::DEFAULT)]);
+        let scene =
+            solidcraft_geom::paper::Scene::new(Vec2::new(420.0, 297.0), vec![paper_group(&lines, 0, LineGroup::DEFAULT, ReferenceLook::Thin)]);
         assert!(scene.validate().is_err());
     }
 
@@ -1116,7 +1166,7 @@ mod tests {
         let basis = view.basis();
         let set = crate::drawing_view::shown(s).unwrap();
         let extents = crate::drawing_view::measure(&set, &basis).unwrap();
-        let shows = crate::drawing_view::shows(&set, &basis, &extents, 0.0);
+        let shows = crate::drawing_view::shows(&set, &basis, &extents, solidcraft_doc::drawing_view::ReferenceRoom::of(0.0, None));
         let scale: solidcraft_geom::drawing_view::Scale = "1:1".parse().unwrap();
         let frame = crate::drawing_view::frame(basis, scale, &extents.model, Vec2::new(210.0, 148.5), "test").unwrap();
         let request = LineRequest { shows, hidden: true, reference_hidden: false, reference_hides_model: false, tangent_edges, chord_mm: CHORD_MM };
@@ -1332,7 +1382,7 @@ mod tests {
 
     #[test]
     fn hidden_dash_run_continues_across_adjacent_pieces_of_one_edge() {
-        let (group, owners) = paper_lines(&fragmented_hidden_edge(200), 7, LineGroup::DEFAULT);
+        let (group, owners) = paper_lines(&fragmented_hidden_edge(200), 7, LineGroup::DEFAULT, ReferenceLook::Thin);
         assert_eq!(owners, vec![Some(0); 200], "each piece keeps its source owner");
         let at_four_mm = group.items.get(40).unwrap();
         let Item::Stroke { pattern: Some(pattern), .. } = at_four_mm else { panic!("a hidden stroke") };
@@ -1364,7 +1414,7 @@ mod tests {
         ] {
             let segments = [Seg2::Line { a: from, b: end }, Seg2::Line { a: next, b: next + Vec2::Y }];
             let lines = lines_of(segments.iter().map(|seg| piece(Visibility::Hidden, vec![*seg])).collect());
-            let (group, owners) = paper_lines(&lines, 7, LineGroup::DEFAULT);
+            let (group, owners) = paper_lines(&lines, 7, LineGroup::DEFAULT, ReferenceLook::Thin);
             assert_eq!(owners, [Some(0), Some(0)], "{case}");
             assert_eq!(group.items.len(), 2, "{case}");
             for (index, item) in group.items.iter().enumerate() {
@@ -1399,7 +1449,7 @@ mod tests {
             source: Source::Edge { edge: 1, tangent: false },
             pieces: vec![piece(Visibility::Hidden, vec![line(7.0, 8.0)])],
         });
-        let (group, owners) = paper_lines(&lines, 7, LineGroup::DEFAULT);
+        let (group, owners) = paper_lines(&lines, 7, LineGroup::DEFAULT, ReferenceLook::Thin);
         assert_eq!(owners, [Some(2), Some(0), Some(0), Some(0), Some(0), Some(1), Some(0)]);
         let phases: Vec<Option<f64>> = group
             .items
@@ -1436,7 +1486,7 @@ mod tests {
             }
         };
         for (count, name) in [(200, "segmented-hidden-edge-0p10mm-corrected"), (80, "segmented-hidden-edge-0p25mm-corrected")] {
-            let group = paper_group(&fragmented_hidden_edge(count), 7, LineGroup::DEFAULT);
+            let group = paper_group(&fragmented_hidden_edge(count), 7, LineGroup::DEFAULT, ReferenceLook::Thin);
             let (svg, png) = export(group.clone());
             write(name, &svg, &png);
             let svg = String::from_utf8(svg).unwrap();

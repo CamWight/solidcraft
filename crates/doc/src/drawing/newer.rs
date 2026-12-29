@@ -8,6 +8,7 @@ use serde_json::{Value, value::RawValue};
 use solidcraft_geom::revision::{self, RevisionRow, Tag};
 
 use super::image::{self, ImageFile, SheetImage};
+use super::reference_parts::{self, ReferenceParts};
 use super::table::{Kind, SheetTable};
 use super::view::{View, ViewKind};
 use super::{
@@ -135,7 +136,11 @@ impl NewerDrawing {
     }
 
     pub(super) fn has_unread_profile(&self) -> bool {
-        self.fields.iter().any(|(field, _)| field == "drafting_profile")
+        self.has_unread("drafting_profile")
+    }
+
+    fn has_unread(&self, key: &str) -> bool {
+        self.fields.iter().any(|(field, _)| field == key)
     }
 
     /// What to tell the user.
@@ -158,14 +163,16 @@ impl NewerDrawing {
             }
         }
 
-        // Keep a future profile whole, including fields this version cannot interpret.
-        if let Some(profile) = top.get("drafting_profile")
-            && !profile.is_null()
-            && crate::drafting_profile::DraftingProfile::from_record(profile.clone()).is_err()
-            && let Some(profile) = top.remove("drafting_profile")
-        {
-            self.not_understood.push("drafting profile".into());
-            self.fields.push(("drafting_profile".into(), Retained::new(profile, raw.get("drafting_profile").copied())));
+        // Keep a future drawing-wide setting whole, including fields this version cannot interpret.
+        for &(key, what) in WHOLE_SETTINGS {
+            if let Some(setting) = top.get(key)
+                && !setting.is_null()
+                && !readable_setting(key, setting)
+                && let Some(setting) = top.remove(key)
+            {
+                self.not_understood.push(what.into());
+                self.fields.push((key.into(), Retained::new(setting, raw.get(key).copied())));
+            }
         }
 
         // Accept the older inline image representation too. Keep all image records in the form
@@ -231,6 +238,9 @@ impl NewerDrawing {
         plan.read(value, image::LOGOS, "title block logo", super::MAX_SHEETS * solidcraft_geom::title_block::MAX_CELLS, |logo: image::LogoCell| {
             [Some(logo.sheet), Some(logo.image)]
         })?;
+        plan.read(value, reference_parts::FIELD, "reference parts of view", super::view::MAX_VIEWS, |record: ReferenceParts| {
+            [Some(record.view), None]
+        })?;
         plan.read(value, "/revisions/rows", "revision row", revision::MAX_ROWS, |row: RevisionRow| [row.sheet, None])?;
         plan.read(value, "/revisions/issued", "issued revision", revision::MAX_ISSUED, |row: RevisionRow| [row.sheet, None])?;
         plan.read(value, "/revisions/tags", "revision tag", revision::MAX_ISSUED, |tag: Tag| {
@@ -294,8 +304,11 @@ impl NewerDrawing {
         if self.fields.iter().any(|(field, _)| field == "revisions") && !super::no_revisions(&drawing.revisions) {
             return Err(DocError::Invalid("the revision record was saved by a newer SolidCraft. Update SolidCraft to edit it".into()));
         }
-        if self.has_unread_profile() && drawing.drafting_profile.is_some() {
-            return Err(DocError::Invalid("the drafting profile was saved by a newer SolidCraft; update SolidCraft to edit it".into()));
+        let set = [drawing.drafting_profile.is_some(), drawing.centre_style.is_some(), drawing.auto_centres.is_some()];
+        for (&(key, what), set) in WHOLE_SETTINGS.iter().zip(set) {
+            if set && self.has_unread(key) {
+                return Err(DocError::Invalid(format!("the {what} was saved by a newer SolidCraft; update SolidCraft to edit it")));
+            }
         }
         for (&path, list) in &self.elements {
             let count = editable_count(drawing, path) + list.held.len();
@@ -367,6 +380,20 @@ impl NewerDrawing {
     }
 }
 
+/// The drawing-wide settings a newer build may extend, in `check_edits`' order: one this version
+/// can't read is kept whole, and an edit here must not replace it.
+const WHOLE_SETTINGS: &[(&str, &str)] =
+    &[("drafting_profile", "drafting profile"), ("centre_style", "centre style"), ("auto_centres", "automatic centre marks rule")];
+
+fn readable_setting(key: &str, setting: &Value) -> bool {
+    match key {
+        "drafting_profile" => crate::drafting_profile::DraftingProfile::from_record(setting.clone()).is_ok(),
+        "centre_style" => super::centre_mark::CentreStyle::deserialize(setting).is_ok(),
+        "auto_centres" => super::auto_marks::AutoCentres::deserialize(setting).is_ok(),
+        _ => true,
+    }
+}
+
 fn merge_fields<'a>(value: Value, fields: &mut BTreeMap<String, SavedValue<'a>>) {
     if let Value::Object(object) = value {
         for (key, value) in object {
@@ -401,6 +428,7 @@ fn editable_count(d: &Drawing, path: &str) -> usize {
         image::FILES => d.images.len(),
         image::PLACED => d.sheet_images.len(),
         image::LOGOS => d.logos().count(),
+        reference_parts::FIELD => d.views.iter().filter(|view| reference_parts::is_listed(view)).count(),
         "/revisions/rows" => d.revisions.rows().len(),
         "/revisions/issued" => d.revisions.issued().len(),
         "/revisions/tags" => d.revisions.tags().len(),
@@ -526,7 +554,8 @@ impl Salvage {
             for (index, raw) in std::mem::take(list).into_iter().enumerate() {
                 if let Some(why) = held.remove(&index) {
                     retained.original.push(None);
-                    let name = ["name", "path", "id", "cell"].into_iter().find_map(|key| raw.get(key).and_then(Value::as_str)).unwrap_or("unnamed");
+                    let name =
+                        ["name", "path", "id", "cell", "view"].into_iter().find_map(|key| raw.get(key).and_then(Value::as_str)).unwrap_or("unnamed");
                     let name: String = name.chars().take(80).collect();
                     file.not_understood.push(format!("{one} `{name}` ({why})"));
                     retained.held.push((index, Retained::new(raw, originals.get(index).copied())));
@@ -553,7 +582,11 @@ fn record_key(record: &Value) -> Option<RecordKey> {
     if let Some(id) = record_id(record) {
         return Some((id, None));
     }
-    let sheet = record.get("sheet").and_then(Value::as_str).and_then(ids::decode)?;
+    let named = |key: &str| record.get(key).and_then(Value::as_str).and_then(ids::decode);
+    if let Some(view) = named("view") {
+        return Some((view, None));
+    }
+    let sheet = named("sheet")?;
     Some((sheet, Some(record.get("cell")?.as_str()?.into())))
 }
 

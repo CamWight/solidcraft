@@ -109,7 +109,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("settings")
         .doc_only()
         .contract(&SET_CONTRACT)
-        .params("name?, profile?: a built-in drafting profile id or complete profile record, copied to this drawing and used to format its dimensions. language?: a BCP 47 tag, units?: \"follow_model\" or one length unit such as \"mm\", projection?: first or third (angle), which every projected view follows, updates?: automatic, or deferred: its views follow a changed model only on drawing.update, font?: the font family its text is set in, by name, never a file (\"\": the built-in font). text_height?: the height its dimension texts are set at, in millimetres, 1 to 50 (default: 3.5); a dimension may still set a height of its own. line_group?: the ISO 128 line group its lines are drawn in, by its wide line: 0.25, 0.35, 0.5, 0.7, 1, 1.4 or 2; a sheet or a view may choose another. tangent_edges?: hide or show, whether its views draw edges where faces meet smoothly (a view's own choice wins). revision_numbering?: {start: 0 or 1}, the number new revisions count from: rows already there stay as typed. view_letters_reuse?: whether a deleted view's letter is given again (true, the default) or never (false). length_format?: how a dimension writes a length: decimal (the default), or fractional_inch, as 1 3/8 where the drawing's unit is the inch; fraction_denominator?: 2, 4, 8, 16 (the default), 32 or 64, what fractional_inch rounds to. One undo step."),
+        .params("name?, profile?: a built-in drafting profile id or complete profile record, copied to this drawing and used to format its dimensions. language?: a BCP 47 tag, units?: \"follow_model\" or one length unit such as \"mm\", projection?: first or third (angle), which every projected view follows, updates?: automatic, or deferred: its views follow a changed model only on drawing.update, font?: the font family its text is set in, by name, never a file (\"\": the built-in font). text_height?: the height its dimension texts are set at, in millimetres, 1 to 50 (default: 3.5); a dimension may still set a height of its own. line_group?: the ISO 128 line group its lines are drawn in, by its wide line: 0.25, 0.35, 0.5, 0.7, 1, 1.4 or 2; a sheet or a view may choose another. tangent_edges?: hide or show, whether its views draw edges where faces meet smoothly (a view's own choice wins). revision_numbering?: {start: 0 or 1}, the number new revisions count from: rows already there stay as typed. revisions_newest_first?: whether its revision tables list the newest revision next to their heading (true) or the oldest (false, the default). view_letters_reuse?: whether a deleted view's letter is given again (true, the default) or never (false). length_format?: how a dimension writes a length: decimal (the default), or fractional_inch, as 1 3/8 where the drawing's unit is the inch; fraction_denominator?: 2, 4, 8, 16 (the default), 32 or 64, what fractional_inch rounds to. One undo step."),
     CommandSpec::new("drawing.properties", "Drawing Properties", properties).in_drawing().icon("settings").noundo().doc_only().params(
         "→ metadata: the drawing's properties as saved (other tools' keys too); properties: project, part_number, revision, author, organization, description, material, finish and license, each its text or null. The design properties' rules (document.metadata).",
     ),
@@ -684,6 +684,7 @@ fn inspect(s: &mut Session, _p: &Value) -> Result<Value> {
         "placed_symbols": d.placed_symbols.iter().map(|placed| &**placed).collect::<Vec<_>>(),
         "revisions": {
             "numbering": d.revisions.numbering,
+            "newest_first": d.revisions_newest_first,
             "rows": super::drawing_revision::rows(&d.revisions),
             "next": d.revisions.next_revision(None),
             "issued": super::drawing_revision::issued(&d.revisions),
@@ -801,6 +802,9 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(numbering) = request.revision_numbering {
             Arc::make_mut(&mut d.revisions).numbering = numbering;
+        }
+        if let Some(newest_first) = request.revisions_newest_first {
+            d.revisions_newest_first = newest_first;
         }
         if let Some(reuse) = request.view_letters_reuse {
             d.view_letters.reuse = reuse;

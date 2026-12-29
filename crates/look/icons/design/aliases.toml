@@ -40,6 +40,7 @@ constraint_perpendicular = "c_perpendicular"
 
 # Visual style: Shaded with edges is the generic style icon.
 style_shaded_edges = "style"
+view_style_shaded_edges = "box"
 
 # Same finished drawing, different semantic operation. Colours live only in palette.toml.
 sketch_break = { master = "break", accent = "sketch" }

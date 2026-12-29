@@ -129,6 +129,12 @@ pub fn settings_state_badge(ui: &mut Ui, label: &str, tone: SettingsBadgeTone) -
     if clipped { response.backing_on_hover_text(label) } else { response }
 }
 
+/// How wide [`settings_state_badge`] is with `label`, to the next whole point, as every text in a grid is measured.
+pub fn settings_state_badge_width(ui: &Ui, label: &str) -> f32 {
+    let t = Tokens::get();
+    ui.painter().layout_no_wrap(label.to_owned(), crate::type_face::semibold(t.font_small), t.form_ink).size().x.ceil() + t.space_16
+}
+
 #[derive(Default)]
 pub struct SettingsChip<'a> {
     pub key: Option<&'a str>,

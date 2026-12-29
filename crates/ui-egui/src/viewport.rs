@@ -15624,6 +15624,8 @@ pub(crate) fn transient_messages(app: &mut SolveApp, ui: &egui::Ui, viewport: Re
     }
     obstacles.extend(readout);
     obstacles.extend(app.operations.rect);
+    // A drawing tool's card is drawn after its sheet and these messages: they keep clear of where it last was.
+    obstacles.extend(app.drawing_workspace.card.filter(|_| crate::drawing_workspace::active(app)));
     let view = window_message_rect(app, viewport);
     let mut free = crate::viewport_layout::free_rect(view, &obstacles).shrink(t.space_8);
     let mut fallback = None;

@@ -857,8 +857,21 @@ impl<'a> Table<'a> {
     /// The last, slim button line. Clicking asks the owner to insert a regular draft row. It is
     /// drawn as a normal button (solid border, body ink, hover highlight), not a placeholder.
     pub fn add_prompt(&mut self, ui: &mut Ui, label: &str, tooltip: &str) -> Response {
+        self.prompt(ui, label, tooltip, None)
+    }
+
+    /// [`Self::add_prompt`] as a line under the rows, without a border: a quiet grid's ([`crate::Grid::quiet`]). Its
+    /// plus is in the middle of the first column with `centred`, else at the column's left.
+    /// Tokens: space_4/6/12/14, font_label, selected_ink, hover.
+    pub fn add_line(&mut self, ui: &mut Ui, label: &str, centred: bool) -> Response {
+        let spare = self.widths.first().map_or(0.0, |first| (first - Tokens::get().space_14).max(0.0) / 2.0);
+        self.prompt(ui, label, label, Some(if centred { spare } else { 0.0 }))
+    }
+
+    /// `line`: drawn as a line, its plus this far into the first column; none: as a button.
+    fn prompt(&mut self, ui: &mut Ui, label: &str, tooltip: &str, line: Option<f32>) -> Response {
         self.finish_selection();
-        self.previous_row = None;
+        let under_row = self.previous_row.take().is_some();
         let t = Tokens::get();
         if self.is_empty() && !self.empty_shown {
             self.show_empty(ui);
@@ -874,7 +887,21 @@ impl<'a> Table<'a> {
                 egui::Rect::from_min_size(full.min + vec2(self.scroll_x, 0.0), vec2(full.width().min(self.view_width).max(0.0), full.height()));
             (shown, ui.interact(shown, ui.make_persistent_id((&self.id, "add_prompt")), egui::Sense::click()))
         };
-        paint_icon_button(ui, rect, &response, solidcraft_ui_text::tr_label(label), false);
+        if let Some(indent) = line {
+            let row = rect.shrink2(vec2(t.space_4, 0.0));
+            if under_row {
+                self.rule(ui, row);
+            }
+            if response.hovered() {
+                ui.painter().rect_filled(row, t.control_radius, t.hover);
+            }
+            if response.has_focus() {
+                ui.painter().add(super::CardSurface(t).focus(row, t.radius_md));
+            }
+            paint_plus_label(ui, rect, rect.left() + t.space_12 + indent, solidcraft_ui_text::tr_label(label), t.selected_ink);
+        } else {
+            paint_icon_button(ui, rect, &response, solidcraft_ui_text::tr_label(label), false);
+        }
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), solidcraft_ui_text::tr_label(label)));
         solidcraft_ui_registry::publish_handle(&format!("dialog:table:{}:add", self.id), rect.center());
         solidcraft_ui_registry::publish_rect(&format!("dialog:table:{}:add", self.id), rect);
@@ -1016,6 +1043,14 @@ pub struct TableRow<'a> {
 }
 
 impl TableRow<'_> {
+    /// Stand the row out from the others, under its cells: the look a row under the pointer already has.
+    pub(super) fn light(&self) {
+        if !self.ui.rect_contains_pointer(self.rect) {
+            let t = Tokens::get();
+            self.ui.painter().rect_filled(self.rect, t.radius_md, t.hover);
+        }
+    }
+
     /// Place an inline field, text, choice or row actions in the next clipped cell.
     pub fn cell<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R {
         self.cell_with_info(egui::UiStackInfo::default(), add)
@@ -1207,12 +1242,14 @@ pub fn removable_header(ui: &mut Ui, label: &str) -> bool {
     response.clicked()
 }
 
-/// Icon-only row delete. The old Actions handles remain aliases for the bin target.
+/// Icon-only row delete. The old Actions handles remain aliases for the bin target. In a quiet grid
+/// ([`crate::Grid::quiet`]) it is dim until the pointer is on it.
 pub fn bin_button(ui: &mut Ui, tooltip: &str) -> Response {
     let t = Tokens::get();
     let size = cell_control_height(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
-    let response = super::actions::icon_button_colored(ui, rect, "delete", tooltip, Some(t.form_error));
+    let ink = if super::grid::is_quiet(ui) && !ui.rect_contains_pointer(rect) { t.form_dim } else { t.form_error };
+    let response = super::actions::icon_button_colored(ui, rect, "delete", tooltip, Some(ink));
     for (row, label) in
         [("Actions", "Delete"), ("Actions", "×"), (super::layout::label(ui), solidcraft_ui_text::tr_label("Delete")), (super::layout::label(ui), "×")]
     {
@@ -1234,9 +1271,16 @@ fn paint_icon_button(ui: &Ui, rect: egui::Rect, response: &Response, label: &str
     let text_width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), ink).size().x.ceil();
     let content = t.space_14 + t.space_6 + text_width;
     let left = if centred { rect.center().x - content / 2.0 } else { rect.left() + t.space_16 };
+    paint_plus_label(ui, rect, left, label, ink);
+}
+
+/// A plus and `label` after it in `rect`, from `left`, both in `ink`.
+fn paint_plus_label(ui: &Ui, rect: egui::Rect, left: f32, label: &str, ink: egui::Color32) {
+    let t = Tokens::get();
     let icon = egui::Rect::from_center_size(egui::pos2(left + t.space_14 / 2.0, rect.center().y), vec2(t.space_14, t.space_14));
     crate::icons::paint_ink(ui.painter(), icon, "plus", ink);
-    super::text::paint_text(ui, egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_6, rect.top()), rect.max), label, font, ink, false);
+    let words = egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_6, rect.top()), rect.max);
+    super::text::paint_text(ui, words, label, egui::FontId::proportional(t.font_label), ink, false);
 }
 
 /// Icon-only "+" button for a table header cell (for example adding a configuration column in the

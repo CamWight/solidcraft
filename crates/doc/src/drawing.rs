@@ -29,7 +29,9 @@
 //! - **Images** on its sheets, each file kept once however many places it sits ([`image`]).
 //! - **Tables** on its sheets: parts lists and revision tables ([`table`]).
 //! - **Centre marks and lines** on views, attached to named model references ([`centre_mark`],
-//!   [`centre_line`]), and pitch circles through several holes ([`centre_circle`]).
+//!   [`centre_line`]), and pitch circles through several holes ([`centre_circle`]), drawn in the
+//!   drawing's centre style ([`centre_mark::CentreStyle`]); automatic ones in the kinds and sizes the
+//!   drawing's rule takes ([`auto_marks::AutoCentres`]).
 //! - **Revisions**: one revision record for the whole drawing ([`RevisionRecord`]), its rows in the
 //!   order they were added, the newest last.
 //!
@@ -76,12 +78,15 @@ use crate::{DocError, Metadata, Result, expr};
 pub mod auto_marks;
 pub mod balloon;
 pub mod by_id;
+pub mod callout;
 pub mod centre_circle;
 pub mod centre_line;
 pub mod centre_mark;
+pub mod chamfer_note;
 pub mod coverage;
 pub mod cutting_line;
 pub mod dimension;
+pub mod feature_note;
 pub mod fields;
 mod fill;
 pub mod flat_ref;
@@ -97,6 +102,7 @@ pub mod measure;
 mod newer;
 pub mod note;
 pub mod projection_symbol;
+mod reference_parts;
 pub mod sheet_set;
 mod sketch;
 pub mod symbol;
@@ -116,7 +122,7 @@ use balloon::Balloon;
 use by_id::ById;
 use centre_circle::CentreCircle;
 use centre_line::CentreLine;
-use centre_mark::CentreMark;
+use centre_mark::{CentreMark, CentreStyle};
 use dimension::{Dimension, DimensionSpacing};
 use image::{ImageFile, SheetImage};
 use length_format::LengthFormat;
@@ -216,6 +222,26 @@ pub struct Drawing {
     /// every drawing made from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tangent_edges: Option<crate::drawing_view::TangentEdges>,
+    /// Its revision tables list the newest revision next to their heading, not the oldest
+    /// ([`Drawing::newest_revision_on_top`]). Beside the revision record, not in it: a release that doesn't know a field
+    /// of the record sets the whole record aside. Saved only when set, so other drawings save as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revisions_newest_first: bool,
+    /// How its centre marks and lines are drawn ([`Drawing::centre_style`]). None: the default,
+    /// today's look. Saved only when set, so a drawing with none saves as before, and a template can
+    /// carry a style into every drawing made from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centre_style: Option<CentreStyle>,
+    /// The text a new pitch circle dimension starts with ([`Drawing::pitch_text`]), copied into it so
+    /// each one's text stays its own. None: the default, `{value} PCD`. Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_text: Option<String>,
+    /// Which automatic centre marks and lines its views draw, and whether new views start with them
+    /// ([`Drawing::auto_centres`]). None: the default, what every drawing drew before. Saved only when
+    /// set, so a drawing with none saves as before, and a template can carry a rule into every drawing
+    /// made from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_centres: Option<auto_marks::AutoCentres>,
     /// How far a new dimension sits from what it measures ([`Drawing::dimension_spacing`]). None: the
     /// default, the 10 mm every new dimension has always taken. Saved only when set, so a drawing with
     /// none saves as before, and a template can carry a spacing into every drawing made from it.
@@ -309,6 +335,10 @@ const RECORD_FIELDS: &[&str] = &[
     "line_group",
     "text_height",
     "tangent_edges",
+    "revisions_newest_first",
+    "centre_style",
+    "pitch_text",
+    "auto_centres",
     "dimension_spacing",
     "view_letters",
     "sheets",
@@ -335,6 +365,8 @@ const RECORD_FIELDS: &[&str] = &[
     "image_files",
     "placed_images",
     "logo_cells",
+    // Where views' reference parts are set aside (`reference_parts::set_aside`).
+    "reference_parts",
 ];
 
 /// A design the drawing draws: the design the drawing is in (no `path`), or another design file.
@@ -520,9 +552,10 @@ pub struct OnSheet {
 }
 
 impl OnSheet {
-    /// Every kind's ids. The struct is taken apart field by field, so a new kind does not compile until
-    /// it is listed here, and [`OnSheet::is_empty`] and [`OnSheet::contains`] count it.
-    fn kinds(&self) -> [&[u64]; 15] {
+    /// Every kind's ids, each with the kind of record they are. The struct is taken apart field by field,
+    /// so a new kind does not compile until it is listed here, and [`OnSheet::is_empty`],
+    /// [`OnSheet::contains`] and every reader of the kinds (the Browser's rows) count it.
+    pub fn by_kind(&self) -> [(RecordKind, &[u64]); 15] {
         let OnSheet {
             views,
             dimensions,
@@ -541,32 +574,78 @@ impl OnSheet {
             datum_features,
         } = self;
         [
-            views,
-            dimensions,
-            balloons,
-            images,
-            tags,
-            tables,
-            notes,
-            centre_marks,
-            centre_lines,
-            centre_circles,
-            sketches,
-            fills,
-            placed_symbols,
-            feature_frames,
-            datum_features,
+            (RecordKind::View, views.as_slice()),
+            (RecordKind::Dimension, dimensions.as_slice()),
+            (RecordKind::Balloon, balloons.as_slice()),
+            (RecordKind::SheetImage, images.as_slice()),
+            (RecordKind::RevisionTag, tags.as_slice()),
+            (RecordKind::Table, tables.as_slice()),
+            (RecordKind::Note, notes.as_slice()),
+            (RecordKind::CentreMark, centre_marks.as_slice()),
+            (RecordKind::CentreLine, centre_lines.as_slice()),
+            (RecordKind::CentreCircle, centre_circles.as_slice()),
+            (RecordKind::Sketch, sketches.as_slice()),
+            (RecordKind::Fill, fills.as_slice()),
+            (RecordKind::PlacedSymbol, placed_symbols.as_slice()),
+            (RecordKind::FeatureFrame, feature_frames.as_slice()),
+            (RecordKind::DatumFeature, datum_features.as_slice()),
         ]
     }
 
     /// Nothing is on the sheet.
     pub fn is_empty(&self) -> bool {
-        self.kinds().iter().all(|ids| ids.is_empty())
+        self.by_kind().iter().all(|(_, ids)| ids.is_empty())
     }
 
     /// Whether `object` is on the sheet, of any kind.
     pub fn contains(&self, object: u64) -> bool {
-        self.kinds().iter().any(|ids| ids.contains(&object))
+        self.by_kind().iter().any(|(_, ids)| ids.contains(&object))
+    }
+}
+
+/// What a drawing id names among the records a sheet shows ([`Drawing::record_kind`]): one kind for
+/// each list of them. Each layer says what a user can do with each kind in an exhaustive `match`, so a
+/// new kind does not compile until every layer has said it: here whether a click selects it, the
+/// engine how it moves and is deleted, the UI how it is edited and dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordKind {
+    View,
+    Dimension,
+    Balloon,
+    Note,
+    CentreMark,
+    CentreLine,
+    CentreCircle,
+    PlacedSymbol,
+    SheetImage,
+    RevisionTag,
+    FeatureFrame,
+    DatumFeature,
+    Table,
+    Sketch,
+    Fill,
+}
+
+impl RecordKind {
+    /// Whether a click on a sheet selects it, so a selection holds it ([`Drawing::has_object`]): every
+    /// kind but a sheet sketch and its fills, which are changed by editing the sketch.
+    pub fn selectable(self) -> bool {
+        match self {
+            RecordKind::View
+            | RecordKind::Dimension
+            | RecordKind::Balloon
+            | RecordKind::Note
+            | RecordKind::CentreMark
+            | RecordKind::CentreLine
+            | RecordKind::CentreCircle
+            | RecordKind::PlacedSymbol
+            | RecordKind::SheetImage
+            | RecordKind::RevisionTag
+            | RecordKind::FeatureFrame
+            | RecordKind::DatumFeature
+            | RecordKind::Table => true,
+            RecordKind::Sketch | RecordKind::Fill => false,
+        }
     }
 }
 
@@ -625,6 +704,10 @@ impl Drawing {
             line_group: LineGroup::DEFAULT,
             text_height: DEFAULT_TEXT_MM,
             tangent_edges: None,
+            revisions_newest_first: false,
+            centre_style: None,
+            pitch_text: None,
+            auto_centres: None,
             dimension_spacing: None,
             view_letters: ViewLetters::default(),
             sheets: vec![Arc::new(first)],
@@ -822,9 +905,11 @@ impl Drawing {
 
     fn decode_record(mut v: Value) -> Result<Drawing> {
         image::take_back(&mut v);
+        let references = reference_parts::take(&mut v)?;
         sketch::check_raw(&v).map_err(damaged)?;
         fill::check_raw(&v).map_err(damaged)?;
-        let d: Drawing = serde_json::from_value(v).map_err(damaged)?;
+        let mut d: Drawing = serde_json::from_value(v).map_err(damaged)?;
+        reference_parts::put_back(&mut d.views, references)?;
         Self::finish_decode(d)
     }
 
@@ -903,6 +988,7 @@ impl Drawing {
     fn saved_record(&self) -> Result<newer::SavedValue<'_>> {
         let mut value = serde_json::to_value(self).map_err(|e| DocError::Invalid(format!("drawing not saved: {e}")))?;
         image::set_aside(&mut value);
+        reference_parts::set_aside(&mut value);
         match &self.newer_file {
             Some(file) => file.saved_record(value),
             None => Ok(newer::SavedValue::Value(value)),
@@ -944,21 +1030,30 @@ impl Drawing {
         [dimension.first_end, dimension.second_end].map(|own| own.unwrap_or(sheets))
     }
 
-    /// Whether `id` names an object a sheet shows.
+    /// Whether `id` names an object a sheet shows that a click selects ([`RecordKind::selectable`]).
     pub fn has_object(&self, id: u64) -> bool {
-        self.view(id).is_some()
-            || self.dimension(id).is_some()
-            || self.balloons.by_id(id).is_some()
-            || self.centre_mark(id).is_some()
-            || self.centre_line(id).is_some()
-            || self.centre_circle(id).is_some()
-            || self.notes.by_id(id).is_some()
-            || self.placed_symbols.by_id(id).is_some()
-            || self.sheet_images.by_id(id).is_some()
-            || self.revision_tag(id).is_some()
-            || self.feature_frames.by_id(id).is_some()
-            || self.datum_features.by_id(id).is_some()
-            || self.tables.by_id(id).is_some()
+        self.record_kind(id).is_some_and(RecordKind::selectable)
+    }
+
+    /// The kind of record a sheet shows that `id` names, by the list it is in; none for any other id
+    /// (the drawing's, a sheet's, a source's, an image file's, a symbol's, a pattern's, a revision's).
+    pub fn record_kind(&self, id: u64) -> Option<RecordKind> {
+        self.view(id)
+            .map(|_| RecordKind::View)
+            .or_else(|| self.dimension(id).map(|_| RecordKind::Dimension))
+            .or_else(|| self.balloons.by_id(id).map(|_| RecordKind::Balloon))
+            .or_else(|| self.centre_mark(id).map(|_| RecordKind::CentreMark))
+            .or_else(|| self.centre_line(id).map(|_| RecordKind::CentreLine))
+            .or_else(|| self.centre_circle(id).map(|_| RecordKind::CentreCircle))
+            .or_else(|| self.notes.by_id(id).map(|_| RecordKind::Note))
+            .or_else(|| self.placed_symbols.by_id(id).map(|_| RecordKind::PlacedSymbol))
+            .or_else(|| self.sheet_images.by_id(id).map(|_| RecordKind::SheetImage))
+            .or_else(|| self.revision_tag(id).map(|_| RecordKind::RevisionTag))
+            .or_else(|| self.feature_frames.by_id(id).map(|_| RecordKind::FeatureFrame))
+            .or_else(|| self.datum_features.by_id(id).map(|_| RecordKind::DatumFeature))
+            .or_else(|| self.tables.by_id(id).map(|_| RecordKind::Table))
+            .or_else(|| self.sheet_sketch(id).map(|_| RecordKind::Sketch))
+            .or_else(|| self.fills.iter().any(|fill| fill.id == id).then_some(RecordKind::Fill))
     }
 
     /// Revision tag `id`. The drawing's record keeps its tags in the order they were added.
@@ -1159,6 +1254,9 @@ impl Drawing {
         self.check_dimensions()?;
         self.check_tables()?;
         self.check_balloons()?;
+        self.check_centre_style()?;
+        self.check_pitch_text()?;
+        self.check_auto_centres()?;
         self.check_centre_marks()?;
         self.check_centre_lines()?;
         self.check_centre_circles()?;
@@ -1314,13 +1412,14 @@ pub fn in_design(drawings: Vec<Drawing>) -> Result<Vec<Arc<Drawing>>> {
     Ok(drawings)
 }
 
-/// Plain JSON designs share the drawing writer's preservation rules for newer records.
+/// Plain JSON designs share the drawing writer's rules for what is saved apart: a newer build's records
+/// and views' reference parts.
 pub(crate) fn serialize_inline<S: serde::Serializer>(drawings: &[Arc<Drawing>], serializer: S) -> std::result::Result<S::Ok, S::Error> {
     use serde::ser::{Error as _, SerializeSeq as _};
 
     let mut seq = serializer.serialize_seq(Some(drawings.len()))?;
     for drawing in drawings {
-        if drawing.newer_file.is_some() {
+        if drawing.newer_file.is_some() || drawing.views.iter().any(|view| reference_parts::is_listed(view)) {
             drawing.validate().map_err(S::Error::custom)?;
             seq.serialize_element(&drawing.saved_record().map_err(S::Error::custom)?)?;
         } else {
@@ -1506,7 +1605,7 @@ fn deserialize_present_raw<'de, D: serde::Deserializer<'de>>(d: D) -> std::resul
 }
 
 /// Direct wire representation of a current-version [`Drawing`], accepting the set-aside image
-/// fields (`image_files`, `placed_images`, `logo_cells`) without constructing a full `Value` tree.
+/// fields (`image_files`, `placed_images`, `logo_cells`) and `reference_parts` without constructing a full `Value` tree.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DrawingWire<'a> {
@@ -1538,6 +1637,13 @@ struct DrawingWire<'a> {
     text_height: f64,
     #[serde(default)]
     tangent_edges: Option<crate::drawing_view::TangentEdges>,
+    #[serde(default)]
+    revisions_newest_first: bool,
+    #[serde(default)]
+    centre_style: Option<CentreStyle>,
+    #[serde(default)]
+    pitch_text: Option<String>,
+    auto_centres: Option<auto_marks::AutoCentres>,
     #[serde(default)]
     dimension_spacing: Option<DimensionSpacing>,
     #[serde(default)]
@@ -1587,6 +1693,8 @@ struct DrawingWire<'a> {
     placed_images: Option<&'a serde_json::value::RawValue>,
     #[serde(borrow, default, deserialize_with = "deserialize_present_raw")]
     logo_cells: Option<&'a serde_json::value::RawValue>,
+    #[serde(default)]
+    reference_parts: Vec<reference_parts::ReferenceParts>,
 }
 
 impl DrawingWire<'_> {
@@ -1608,6 +1716,10 @@ impl DrawingWire<'_> {
             line_group: self.line_group,
             text_height: self.text_height,
             tangent_edges: self.tangent_edges,
+            revisions_newest_first: self.revisions_newest_first,
+            centre_style: self.centre_style,
+            pitch_text: self.pitch_text,
+            auto_centres: self.auto_centres,
             dimension_spacing: self.dimension_spacing,
             view_letters: self.view_letters,
             sheets: self.sheets,
@@ -1634,6 +1746,7 @@ impl DrawingWire<'_> {
             load_warnings: Vec::new(),
         };
         image::take_back_typed(&mut d, self.images, self.sheet_images, self.image_files, self.placed_images, self.logo_cells).map_err(damaged)?;
+        reference_parts::put_back(&mut d.views, self.reference_parts)?;
         Ok(d)
     }
 }
@@ -1669,11 +1782,17 @@ impl crate::Document {
 }
 
 impl Drawing {
+    /// Whether a revision table with its heading at `heading` reads with the newest revision at its top. Rows run away
+    /// from the heading, so under one at the bottom the first row listed is the lowest.
+    pub fn newest_revision_on_top(&self, heading: solidcraft_geom::table::Heading) -> bool {
+        self.revisions_newest_first == (heading == solidcraft_geom::table::Heading::Top)
+    }
+
     /// Follow simultaneous body renames in every saved model reference, including closed drawings.
     /// A view's hidden bodies (#22107) and a flat view's body stay as saved: neither follows a
     /// rename.
     pub(crate) fn rename_bodies(&mut self, renames: &std::collections::HashMap<&str, &str>) {
-        use dimension::{DimensionKind as K, ModelLine, ModelPoint};
+        use dimension::{AngleLine, CentreEnd, DimensionKind as K, ModelLine, ModelPoint};
         use note::{Anchor, Branch};
         fn name(body: &mut String, renames: &std::collections::HashMap<&str, &str>) {
             if let Some(&new) = renames.get(body.as_str()) {
@@ -1691,6 +1810,8 @@ impl Drawing {
                         }
                     }
                 }
+                // A centre annotation names no body: its own references are renamed with it.
+                ModelPoint::Centre(_) => {}
                 ModelPoint::Crossing(p) => name(&mut p.crossing.edge.body, renames),
             }
         }
@@ -1698,7 +1819,8 @@ impl Drawing {
             match a {
                 Anchor::Edge { edge, .. } => name(&mut edge.body, renames),
                 Anchor::Corner { point: p, .. } => point(p, renames),
-                Anchor::Sheet(_) | Anchor::View(_) => {}
+                // A centre annotation follows the rename with the annotation.
+                Anchor::Sheet(_) | Anchor::View(_) | Anchor::Centre { .. } => {}
             }
         }
         fn controls(c: &mut gdt::Controls, renames: &std::collections::HashMap<&str, &str>) {
@@ -1747,6 +1869,25 @@ impl Drawing {
                     name(&mut a.face.body, renames);
                     name(&mut b.face.body, renames);
                 }
+                // Its circle's holes follow the rename with the circle.
+                K::Pitch { .. } => {}
+                // A centre annotation end follows the rename with the annotation.
+                K::Centres { a, b, .. } => {
+                    for end in [a, b] {
+                        match end {
+                            CentreEnd::Point(p) => point(p, renames),
+                            CentreEnd::Edge(edge) => name(&mut edge.body, renames),
+                            _ => {}
+                        }
+                    }
+                }
+                K::CentreAngle { a, b, .. } => {
+                    for line in [a, b] {
+                        if let AngleLine::Edge(edge) | AngleLine::Radius { hole: edge, .. } = line {
+                            name(&mut edge.body, renames);
+                        }
+                    }
+                }
                 K::FlatDistance { body, .. } | K::FlatLength { body, .. } | K::FlatRadial { body, .. } => name(body, renames),
             }
         }
@@ -1754,7 +1895,11 @@ impl Drawing {
             name(&mut Arc::make_mut(b).edge.body, renames);
         }
         for m in self.centre_marks.iter_mut() {
-            name(&mut Arc::make_mut(m).edge.body, renames);
+            let m = Arc::make_mut(m);
+            name(&mut m.edge.body, renames);
+            if let Some(along) = &mut m.along {
+                name(&mut along.body, renames);
+            }
         }
         for c in self.centre_circles.iter_mut() {
             for hole in &mut Arc::make_mut(c).holes {
@@ -1762,9 +1907,16 @@ impl Drawing {
             }
         }
         for l in self.centre_lines.iter_mut() {
-            let l = Arc::make_mut(l);
-            point(&mut l.a, renames);
-            point(&mut l.b, renames);
+            match &mut Arc::make_mut(l).runs {
+                centre_line::LineEnds::Points { a, b } => {
+                    point(a, renames);
+                    point(b, renames);
+                }
+                centre_line::LineEnds::Between { a, b } => {
+                    name(&mut a.body, renames);
+                    name(&mut b.body, renames);
+                }
+            }
         }
         for n in self.notes.iter_mut() {
             let n = Arc::make_mut(n);
@@ -1773,6 +1925,7 @@ impl Drawing {
                 match b {
                     Branch::Edge(e) => name(&mut e.body, renames),
                     Branch::Corner(p) => point(p, renames),
+                    Branch::Centre(_) => {}
                 }
             }
         }

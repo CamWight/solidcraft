@@ -578,3 +578,34 @@ fn a_checkbox_grid_gives_up_columns_for_labels_that_do_not_fit() {
     assert_eq!(fits(&[50.0, 120.0, 60.0], 300.0, 1), 1, "a single column stays one");
     assert_eq!(fits(&[], 300.0, 2), 2, "no labels, no change");
 }
+
+/// Six picture buttons stay on one line inside the panel, at its usual width and at a narrow one.
+/// A click takes the button under the pointer, and a click on the chosen one changes nothing.
+#[test]
+fn icon_choices_fit_one_line_and_a_click_takes_the_one_under_the_pointer() {
+    let keys = ["a", "b", "c", "d", "e", "f"];
+    let choices = keys.map(|key| ToolChoice { key, icon: "box", label: key, enabled: true });
+    for width in [240.0, 150.0] {
+        let ctx = context();
+        let selected = std::cell::Cell::new(0);
+        let changed = std::cell::Cell::new(false);
+        let mut draw = |ui: &mut Ui| {
+            ui.set_max_width(width);
+            let mut at = selected.get();
+            changed.set(icon_choices(ui, "test:choices", "Style", &mut at, &choices));
+            selected.set(at);
+        };
+        frame(&ctx, vec![], &mut draw);
+        let rects = keys.map(|key| registry::rect_of(&format!("test:choices:{key}")).unwrap());
+        let whole = registry::rect_of("test:choices").unwrap();
+        for pair in rects.windows(2) {
+            assert!(pair[1].left() >= pair[0].right() && (pair[1].top() - pair[0].top()).abs() < 0.1, "{width}: {rects:?}");
+        }
+        assert!(rects[5].right() <= whole.left() + width + 0.5, "{width}: the last button is inside: {rects:?}");
+        for (at, expected) in [(rects[3].center(), true), (rects[3].center(), false)] {
+            frame(&ctx, pointer(at, true), &mut draw);
+            frame(&ctx, pointer(at, false), &mut draw);
+            assert_eq!((selected.get(), changed.get()), (3, expected), "{width}");
+        }
+    }
+}

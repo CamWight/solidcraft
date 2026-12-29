@@ -478,7 +478,7 @@ fn add_drawn(drawn: &mut coverage::Drawn, seen: &mut Vec<(Arc<ModelState>, HashS
         if first_read(seen, state, shown.index)
             && let Some(body) = state.bodies.get(shown.index)
         {
-            drawn.body(body, shown.reference);
+            drawn.body(body, shown.around);
         }
     }
 }

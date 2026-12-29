@@ -5,16 +5,24 @@
 use std::sync::Arc;
 
 use cad_values::Plane;
-use serde::{Deserialize, Deserializer, Serialize};
-use solidcraft_feature_drawing::view_orientation::{match_named_view, rotated_looking};
-use solidcraft_geom::drawing_view::{Invalid, NamedView, Scale, basis_looking};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use solidcraft_feature_drawing::view_orientation::{looking_along, match_named_view, rotated_looking};
+use solidcraft_geom::Vec3Geom;
+use solidcraft_geom::cell::Projection;
+use solidcraft_geom::drawing_view::{Invalid, NamedView, ProjectedSide, Scale, basis_looking, projected_basis};
 use solidcraft_geom::paper::line::LineGroup;
 use solidcraft_render::VisualStyle;
 
+use crate::drawing::fold::{Axonometry, pictorial_basis};
 use crate::drawing::view::{kept_turn, turn_sin_cos};
+use crate::{DocError, Result as DocResult};
 
 /// The most of its reference parts a view shows, as a percent.
 pub const MAX_REFERENCE_SHOWN_PERCENT: f64 = 100.0;
+/// The widest margin a view shows its reference parts in, in model millimetres.
+pub const MAX_REFERENCE_MARGIN_MM: f64 = 1e6;
+/// Why a view takes only one of the two.
+pub const ONE_REFERENCE_ROOM: &str = "give reference_shown_percent or reference_margin_mm, not both";
 
 /// Occurrence paths from the design's root, each the subtree it places. Shared, so resolving a view
 /// on every redraw copies none of them.
@@ -115,6 +123,32 @@ impl ViewDirection {
             }
         }
     }
+
+    /// The view from `side` of what this one shows, with the edge they share kept in line: Right sees
+    /// what is on this view's right. That is a view projected to that side in third angle, whatever
+    /// angle the drawing projects in.
+    pub fn toward(&self, side: ProjectedSide) -> DocResult<Self> {
+        let invalid = |why: Invalid| DocError::Invalid(why.to_string());
+        Ok(Self::of_basis(&projected_basis(&self.basis().map_err(invalid)?, side, Projection::Third).map_err(invalid)?))
+    }
+
+    /// The isometric view from the corner of what this one shows that lies `right` and `up` (each 1 or
+    /// -1) on its paper.
+    pub fn corner(&self, right: f64, up: f64) -> DocResult<Self> {
+        let basis = self.basis().map_err(|why| DocError::Invalid(why.to_string()))?;
+        Ok(Self::of_basis(&pictorial_basis(&basis, (right, up), Projection::Third, Axonometry::Isometric)?))
+    }
+
+    /// The direction whose basis is `basis`: the named view it is, turned or not, else the direction itself.
+    fn of_basis(basis: &Plane) -> Self {
+        let (direction, up) = looking_along(basis);
+        let looking = ViewDirection::Looking(Looking { direction, up, origin: basis.origin.into() });
+        let named = looking.named_and_angle().map(|(view, degrees)| Self::rotated(view, degrees));
+        // One that is only near a named view, or turned between two steps of 0.01°, stays the direction it is: a name
+        // would move it a little each time.
+        let same = |&Plane { x, y, .. }: &Plane| (x - basis.x).len().max((y - basis.y).len()) < 1e-9;
+        named.filter(|named| named.basis().is_ok_and(|named| same(&named))).unwrap_or(looking)
+    }
 }
 
 /// Tangent edges, where faces meet smoothly: left out (the default) or drawn.
@@ -210,6 +244,156 @@ pub enum Pose {
     Study(StudyStep),
 }
 
+/// How a view draws its reference parts (bill of materials type `reference`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReferenceStyle {
+    /// As the view draws its other parts, whatever style that is.
+    SameAsView,
+    Of(VisualStyle),
+}
+
+impl ReferenceStyle {
+    /// What [`ReferenceStyle::SameAsView`] is written as; a style is written by its own name.
+    pub const SAME_AS_VIEW: &str = "same_as_view";
+
+    /// The style they draw in, in a view of style `view`.
+    pub fn in_view(self, view: VisualStyle) -> VisualStyle {
+        match self {
+            ReferenceStyle::SameAsView => view,
+            ReferenceStyle::Of(style) => style,
+        }
+    }
+}
+
+impl Default for ReferenceStyle {
+    fn default() -> Self {
+        ReferenceStyle::Of(VisualStyle::default())
+    }
+}
+
+impl Serialize for ReferenceStyle {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            ReferenceStyle::SameAsView => serializer.serialize_str(ReferenceStyle::SAME_AS_VIEW),
+            ReferenceStyle::Of(style) => style.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ReferenceStyle {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::IntoDeserializer as _;
+        match String::deserialize(deserializer)?.as_str() {
+            ReferenceStyle::SAME_AS_VIEW => Ok(ReferenceStyle::SameAsView),
+            name => VisualStyle::deserialize(name.into_deserializer()).map(ReferenceStyle::Of),
+        }
+    }
+}
+
+/// What a view makes of its reference parts (#38701).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceLook {
+    /// Thin lines of a long dash and two dots, whole around a section's cut.
+    Dashed,
+    /// Thin solid lines, whole around a section's cut.
+    #[default]
+    Thin,
+    /// As the view draws its other parts: in its style, at its visible width, and cut by a section.
+    LikeOtherParts,
+    /// Not drawn.
+    Hidden,
+}
+
+impl ReferenceLook {
+    /// Whether they draw apart from the view's other parts, in a [`ReferenceStyle`] of their own.
+    pub fn draws_apart(self) -> bool {
+        matches!(self, ReferenceLook::Dashed | ReferenceLook::Thin)
+    }
+}
+
+/// How far past its model a view reaches on each side to show its reference parts (#38701).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReferenceMargin {
+    /// This many model millimetres, or as far as they go when that is less: 0 to [`MAX_REFERENCE_MARGIN_MM`].
+    Mm(f64),
+    /// As far as they go.
+    All,
+}
+
+impl ReferenceMargin {
+    /// What [`ReferenceMargin::All`] is written as; a distance is written as its number.
+    pub const ALL: &str = "all";
+
+    pub fn in_range(self) -> bool {
+        match self {
+            ReferenceMargin::Mm(mm) => mm.is_finite() && (0.0..=MAX_REFERENCE_MARGIN_MM).contains(&mm),
+            ReferenceMargin::All => true,
+        }
+    }
+}
+
+impl Default for ReferenceMargin {
+    fn default() -> Self {
+        ReferenceMargin::Mm(0.0)
+    }
+}
+
+impl Serialize for ReferenceMargin {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            ReferenceMargin::Mm(mm) => serializer.serialize_f64(*mm),
+            ReferenceMargin::All => serializer.serialize_str(ReferenceMargin::ALL),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ReferenceMargin {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Mm(f64),
+            Named(String),
+        }
+        match Written::deserialize(deserializer) {
+            Ok(Written::Mm(mm)) => Ok(ReferenceMargin::Mm(mm)),
+            Ok(Written::Named(name)) if name == ReferenceMargin::ALL => Ok(ReferenceMargin::All),
+            _ => Err(D::Error::custom("a margin is a number of millimetres or \"all\"")),
+        }
+    }
+}
+
+/// How much of its reference parts a view shows round its model: every view has one of the two.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReferenceRoom {
+    /// This part of the way to the box that also holds them, each side on its own: its own
+    /// `reference_shown_percent`, which no other view follows.
+    Percent(f64),
+    Margin(ReferenceMargin),
+}
+
+impl ReferenceRoom {
+    /// A view's own percentage, when it has one, else `margin`.
+    pub fn of(percent: f64, margin: Option<ReferenceMargin>) -> Self {
+        if percent > 0.0 { ReferenceRoom::Percent(percent) } else { ReferenceRoom::Margin(margin.unwrap_or_default()) }
+    }
+
+    /// The margin, for a view that has no percentage.
+    pub fn margin(self) -> Option<ReferenceMargin> {
+        match self {
+            ReferenceRoom::Percent(_) => None,
+            ReferenceRoom::Margin(margin) => Some(margin),
+        }
+    }
+
+    /// Whether the view stops at its model.
+    pub fn is_none(self) -> bool {
+        self == ReferenceRoom::Margin(ReferenceMargin::default())
+    }
+}
+
 /// What a view shows and how. Every field has a default: the front view at the scale that fits
 /// its page, visible lines only, tangent edges hidden.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -223,11 +407,15 @@ pub struct ViewSettings {
     pub visual_style: VisualStyle,
     /// How reference parts draw (bill of materials type `reference`).
     pub reference_style: VisualStyle,
+    pub reference_look: ReferenceLook,
     /// Whether reference parts hide the model's lines behind them.
     pub reference_hides_model: bool,
     /// How far the view's boundary grows from the model's box towards the box that also holds its
     /// reference parts, each side on its own: 0 to [`MAX_REFERENCE_SHOWN_PERCENT`].
     pub reference_shown_percent: f64,
+    /// Or how far past the model's box it reaches to show them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_margin_mm: Option<ReferenceMargin>,
     pub tangent_edges: TangentEdges,
 }
 
@@ -241,7 +429,14 @@ pub struct ViewOverrides {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visual_style: Option<VisualStyle>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reference_style: Option<VisualStyle>,
+    pub reference_style: Option<ReferenceStyle>,
+    /// What it makes of its reference parts: [`ReferenceLook::Thin`] when no view of its chain sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_look: Option<ReferenceLook>,
+    /// How far past the model it reaches to show them: not at all when no view of its chain sets it. A view with a
+    /// percentage of its own has none, and no view follows one past it ([`ReferenceRoom`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_margin_mm: Option<ReferenceMargin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_hides_model: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -288,11 +483,22 @@ impl ViewOverrides {
 }
 
 impl ViewSettings {
-    /// What reading alone can't check: the percent's range and the view's basis.
+    /// How much of its reference parts it shows round its model.
+    pub fn reference_room(&self) -> ReferenceRoom {
+        ReferenceRoom::of(self.reference_shown_percent, self.reference_margin_mm)
+    }
+
+    /// What reading alone can't check: the percent's and the margin's range, and the view's basis.
     pub fn validate(&self) -> Result<Plane, Invalid> {
         let percent = self.reference_shown_percent;
         if !(percent.is_finite() && (0.0..=MAX_REFERENCE_SHOWN_PERCENT).contains(&percent)) {
             return Err(Invalid("reference_shown_percent is a number from 0 to 100"));
+        }
+        if !self.reference_margin_mm.is_none_or(ReferenceMargin::in_range) {
+            return Err(Invalid("reference_margin_mm is a number from 0 to 1000000, or \"all\""));
+        }
+        if percent > 0.0 && self.reference_margin_mm.is_some() {
+            return Err(Invalid(ONE_REFERENCE_ROOM));
         }
         self.view.basis()
     }

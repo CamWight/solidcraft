@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 use solidcraft_doc::drawing::cutting_line::{ArrowSide, CuttingLine, SectionKind};
 use solidcraft_doc::drawing::fold::Axonometry;
 use solidcraft_doc::drawing::view::{Beside, DetailBoundary, Diagonal, QuarterTurn, ViewPlace};
-use solidcraft_doc::drawing_view::{HiddenBody, MAX_JOINT_VALUES, MAX_POSE_JOINTS, Shows, TangentEdges, ViewDirection, ViewSettings};
+use solidcraft_doc::drawing_view::{
+    HiddenBody, MAX_JOINT_VALUES, MAX_POSE_JOINTS, MAX_REFERENCE_MARGIN_MM, ReferenceLook, ReferenceMargin, ReferenceStyle, Shows, TangentEdges,
+    ViewDirection, ViewSettings,
+};
 use solidcraft_geom::drawing_sheet::{Orientation, PaperSize, SheetSize};
 use solidcraft_geom::drawing_view::{NamedView, ProjectedSide, Scale};
 use solidcraft_geom::paper::annotate::EndStyle;
@@ -44,12 +47,16 @@ pub struct SnapshotParams {
     #[schemars(with = "ScaleParam")]
     pub scale: Option<ScaleParam>,
     pub visual_style: StyleParam,
-    pub reference_style: StyleParam,
+    pub reference_style: ReferenceStyleParam,
+    pub reference_look: ReferenceLookParam,
     /// Whether reference parts hide the model's lines behind them (false when not given).
     pub reference_hides_model: bool,
     /// How far the view's boundary grows from the model's box towards the box that also holds its
     /// reference parts, each side on its own: 0 to 100 (0 when not given).
     pub reference_shown_percent: f64,
+    #[serde(deserialize_with = "super::present")]
+    #[schemars(with = "ReferenceMarginParam")]
+    pub reference_margin_mm: Option<ReferenceMarginParam>,
     pub tangent_edges: TangentEdgesParam,
     pub sheet: SheetParam,
     /// Where the view's centre goes on the sheet, in paper millimetres from its lower-left
@@ -165,9 +172,11 @@ impl SnapshotParams {
             view: self.view.0,
             scale: self.scale.map(|s| s.0),
             visual_style: self.visual_style.0,
-            reference_style: self.reference_style.0,
+            reference_style: self.reference_style.0.in_view(self.visual_style.0),
+            reference_look: self.reference_look.0,
             reference_hides_model: self.reference_hides_model,
             reference_shown_percent: self.reference_shown_percent,
+            reference_margin_mm: self.reference_margin_mm.map(|margin| margin.0),
             tangent_edges: self.tangent_edges.0,
         }
     }
@@ -217,6 +226,11 @@ impl JsonSchema for ScaleParam {
     }
 }
 
+/// The visual styles by their names.
+fn style_names() -> impl Iterator<Item = Value> {
+    VisualStyle::ALL.iter().filter_map(|s| serde_json::to_value(s).ok())
+}
+
 /// How the model draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(transparent)]
@@ -227,11 +241,68 @@ impl JsonSchema for StyleParam {
         "VisualStyle".into()
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        let names: Vec<Value> = VisualStyle::ALL.iter().filter_map(|s| serde_json::to_value(s).ok()).collect();
+        let names: Vec<Value> = style_names().collect();
         json_schema!({
             "description": "How the model draws: visible (the default), visible_hidden, shaded, shaded_visible, shaded_visible_hidden or unlit_visible (assigned colours without lighting, with visible edges).",
             "type": "string",
             "enum": names
+        })
+    }
+}
+
+/// How a view's reference parts draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct ReferenceStyleParam(pub ReferenceStyle);
+
+impl JsonSchema for ReferenceStyleParam {
+    fn schema_name() -> Cow<'static, str> {
+        "ReferenceStyle".into()
+    }
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let names: Vec<Value> = std::iter::once(json!(ReferenceStyle::SAME_AS_VIEW)).chain(style_names()).collect();
+        json_schema!({
+            "description": "How reference parts draw: a visual style (visible when not given), or same_as_view for whatever style the view that draws them has.",
+            "type": "string",
+            "enum": names
+        })
+    }
+}
+
+/// What a view makes of its reference parts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct ReferenceLookParam(pub ReferenceLook);
+
+impl JsonSchema for ReferenceLookParam {
+    fn schema_name() -> Cow<'static, str> {
+        "ReferenceLook".into()
+    }
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "What a view makes of its reference parts: thin (thin lines, the default), dashed (thin lines of a long dash and two dots), like_other_parts (as the view draws its other parts, cut and hatched by a section too; their own style isn't used) or hidden (not drawn).",
+            "type": "string",
+            "enum": ["dashed", "thin", "like_other_parts", "hidden"]
+        })
+    }
+}
+
+/// How far past its model a view reaches to show its reference parts.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ReferenceMarginParam(pub ReferenceMargin);
+
+impl JsonSchema for ReferenceMarginParam {
+    fn schema_name() -> Cow<'static, str> {
+        "ReferenceMargin".into()
+    }
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "How far past its model's box a view reaches on each side to show its reference parts: model millimetres, no farther than they go, or all for as far as they go.",
+            "anyOf": [
+                {"type": "number", "minimum": 0, "maximum": MAX_REFERENCE_MARGIN_MM},
+                {"type": "string", "enum": [ReferenceMargin::ALL]}
+            ]
         })
     }
 }
@@ -634,7 +705,11 @@ pub struct ViewSet {
     #[serde(deserialize_with = "super::present")]
     pub visual_style: Option<Option<StyleParam>>,
     #[serde(deserialize_with = "super::present")]
-    pub reference_style: Option<Option<StyleParam>>,
+    pub reference_style: Option<Option<ReferenceStyleParam>>,
+    #[serde(deserialize_with = "super::present")]
+    pub reference_look: Option<Option<ReferenceLookParam>>,
+    #[serde(deserialize_with = "super::present")]
+    pub reference_margin_mm: Option<Option<ReferenceMarginParam>>,
     #[serde(deserialize_with = "super::present")]
     pub reference_hides_model: Option<Option<bool>>,
     #[serde(deserialize_with = "super::present")]
@@ -690,6 +765,11 @@ pub struct ViewSet {
     #[serde(deserialize_with = "super::present")]
     #[schemars(with = "CuttingLineParam")]
     pub line: Option<CuttingLineParam>,
+    /// Resolve once: a full section view's cutting line turned about its middle to lie horizontal or
+    /// vertical on the sheet, or moved across itself through its parent's centre, saving only `line`.
+    #[serde(deserialize_with = "super::present")]
+    #[schemars(with = "LineAlignment")]
+    pub line_align: Option<LineAlignment>,
     #[serde(deserialize_with = "super::present")]
     #[schemars(with = "PlaceParam")]
     pub place: Option<PlaceParam>,
@@ -750,6 +830,10 @@ pub struct LabelSet {
     #[serde(deserialize_with = "super::present")]
     #[schemars(with = "bool")]
     pub show_letter: Option<bool>,
+    /// A section view's only: its cutting line on its parent, arrows and letters with it.
+    #[serde(deserialize_with = "super::present")]
+    #[schemars(with = "bool")]
+    pub show_cutting_line: Option<bool>,
     /// Its scale, shown when it isn't its sheet's.
     #[serde(deserialize_with = "super::present")]
     #[schemars(with = "bool")]
@@ -771,6 +855,9 @@ pub struct LabelResult {
     pub scale_words: String,
     pub name: String,
     pub show_letter: bool,
+    /// Whether its cutting line is drawn on its parent; left out for a view that isn't a section.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_cutting_line: Option<bool>,
     pub show_scale: bool,
     pub shown: bool,
     /// From the view's centre; none: above the view.
@@ -814,7 +901,13 @@ pub struct SettingResult<T> {
 pub struct SettingsResult {
     pub scale: SettingResult<String>,
     pub visual_style: SettingResult<String>,
+    /// Its `value` is the style they draw in; `set` is `same_as_view` when the view chose its own for them.
     pub reference_style: SettingResult<String>,
+    /// What it makes of its reference parts: `dashed`, `thin`, `like_other_parts` or `hidden`.
+    pub reference_look: SettingResult<String>,
+    /// How far past its model it reaches to show them, in model millimetres or `all`: null while the view shows a
+    /// percentage of them, its own `reference_shown_percent`.
+    pub reference_margin_mm: SettingResult<Option<ReferenceMarginParam>>,
     pub reference_hides_model: SettingResult<bool>,
     pub tangent_edges: SettingResult<String>,
     /// The ISO 128 line group it is drawn in, by its wide line.
@@ -975,7 +1068,7 @@ pub struct InspectResult {
     pub reference_shown_percent: f64,
     /// How far it is turned on its sheet about its centre, in degrees anticlockwise: 0 unturned.
     pub rotation: f64,
-    /// Where it sits on its sheet: its extents grown by `reference_shown_percent`, at its scale,
+    /// Where it sits on its sheet: its extents grown by `reference_shown_percent` or the margin, at its scale,
     /// with the model's middle on its centre; a placeholder 20 mm each way when there's nothing to measure.
     pub boundary_mm: BoxResult,
     /// The extents on its plane of what it shows.
@@ -1053,6 +1146,15 @@ pub struct StandardParams {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub iso: Option<bool>,
+    /// The main view's visual style, which the others follow (visible when not given).
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "StyleParam")]
+    pub visual_style: Option<StyleParam>,
+    /// The occurrence subtrees the main view draws, and the others with it (every body the design
+    /// places when not given).
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "SourceParam")]
+    pub source: Option<SourceParam>,
 }
 
 /// What `drawing.view.standard` returns.
@@ -1177,8 +1279,11 @@ pub struct BaseParams {
     #[schemars(with = "StyleParam")]
     pub visual_style: Option<StyleParam>,
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "StyleParam")]
-    pub reference_style: Option<StyleParam>,
+    #[schemars(with = "ReferenceStyleParam")]
+    pub reference_style: Option<ReferenceStyleParam>,
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ReferenceLookParam")]
+    pub reference_look: Option<ReferenceLookParam>,
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub reference_hides_model: Option<bool>,
@@ -1187,6 +1292,9 @@ pub struct BaseParams {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "f64")]
     pub reference_shown_percent: Option<f64>,
+    #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ReferenceMarginParam")]
+    pub reference_margin_mm: Option<ReferenceMarginParam>,
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "TangentEdgesParam")]
     pub tangent_edges: Option<TangentEdgesParam>,
@@ -1319,6 +1427,18 @@ pub struct FlatParams {
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "FlatAlignment")]
     pub align: Option<FlatAlignment>,
+}
+
+/// Where `drawing.view.edit`'s `line_align` puts a full section view's cutting line (#33230).
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LineAlignment {
+    /// Horizontal on the sheet, turned about its middle.
+    Horizontal,
+    /// Vertical on the sheet, turned about its middle.
+    Vertical,
+    /// Through its parent view's centre, in the direction it has.
+    ParentCentre,
 }
 
 /// A flat view's resolve-once alignment. No flat reference is saved.
@@ -1656,7 +1776,7 @@ pub struct ExtentsResult {
     /// nothing to measure, so the box is the placeholder's.
     pub status: &'static str,
     /// `display_mesh` or `flat_pattern`; with a placeholder, why: `past_walk_limit`, `no_bodies`,
-    /// `not_placed`, `nothing_chosen` or `no_flat`.
+    /// `not_placed`, `nothing_chosen`, `references_hidden` or `no_flat`.
     pub provenance: &'static str,
 }
 
@@ -2044,6 +2164,7 @@ pub struct SnapshotResult {
     pub sheet: SheetParam,
     pub visual_style: String,
     pub reference_style: String,
+    pub reference_look: String,
     pub extents: ExtentsResult,
     /// The view's box on the sheet: `position_mm` at its centre, the extents at the scale.
     pub boundary_mm: BoxResult,

@@ -196,6 +196,9 @@ rows when the source offers an add row); Ctrl+D fills down; Delete clears. Clipb
 through egui, so it works in wasm. Rows have one height (`table_row_height`, or `compact_table_row_height`
 with `Grid::compact`) and only the visible ones are built.
 Each cell is named "{column}, {row key}" for accessibility and publishes `grid:{id}:{row}:{column}`.
+`Grid::quiet` is for a table that is read first and edited second, such as a drawing's revisions: texts stand on the
+row in the interface font, an empty one is a dash, only the edited cell is a box, and the add row is a plain line.
+`cell_status` shows what a row has come to in one of its cells.
 
 ## Stage bars
 
@@ -470,6 +473,7 @@ table. Panel/Window/Confirm compositions also have dedicated geometry and intera
 | `checkbox`, `checkbox_indeterminate`, `checkbox_icon`, `checkbox_row`, `checkbox_row_with_help`, `checkbox_grid`, `options` | One box/tick painter for inline, mixed, full-row, grid and menu choices; `checkbox_icon` adds a command icon between box and label (Customize Toolbar); `checkbox_row_with_help` shows a help text as its tooltip instead of the label | `space_14/3/2`, `space_16`, `radius_sm`, `control_fill/border`, `form_primary/ink`, `hover`, `on_accent` |
 | `text_emphasis` | Bold/italic with translated accessible names | form control/font tokens |
 | `tool_choices`, `ToolChoice`, `toggle_icon` | Wrapped command modes or independent icon toggles | sketch mode/icon tokens, `accent` |
+| `icon_choices` | One choice of a few that a picture shows best (a drawing view's style): the label with the chosen name at the right, and a picture button for each on one line under it | sketch mode/icon tokens, `accent`, `dialog_label`, `form_ink` |
 | `list_picker` | Selectable row with caller identity and native checked state | `control_height`, form selection tokens |
 | `thumbnail_choice`, `ThumbnailChoice`, `add_choice` | Shared selection-chip variant with 52 × 30 preview, selected tab accent, modified dot, progress ring and dashed add action for bottom strips; `Panel::strip_contents` reserves right actions and scrolls choices | `control_height`, spacing, radii, `TabAccent`, control/semantic tokens |
 | `popup_list`, `PopupOption` | Focus-neutral suggestions; owner retains keyboard routing | `space_2`, `form_label_width`, `control_height`, form tokens |

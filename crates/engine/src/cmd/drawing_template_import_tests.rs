@@ -58,6 +58,11 @@ fn an_svg_sheet_format_becomes_a_template() {
     );
     assert_eq!(reply["skipped"], json!([{"kind": "turned text", "count": 1}]));
     assert!(reply.get("renamed_from").is_none() && std::fs::read(&path).unwrap().starts_with(b"PK"), "one .scdwg container: {reply}");
+    // A .scdwgt name, as drawing.template.save writes, holds the same template under its own name (#38701).
+    let named = folder.path("acme-a4.scdwgt");
+    let same = run(&mut s, IMPORT, json!({"file": file, "path": named}));
+    assert_eq!((same["path"].as_str(), same.get("renamed_from")), (Some(named.as_str()), None), "{same}");
+    assert_eq!(std::fs::read(&named).unwrap(), std::fs::read(&path).unwrap());
     // A .json name, as templates had, gets the .scdwg file beside it (#19918), as drawing.template.save does.
     let old = folder.path("acme-old.json");
     let beside = run(&mut s, IMPORT, json!({"file": file, "path": old}));

@@ -25,6 +25,7 @@ pub mod crash_share;
 #[cfg(not(target_arch = "wasm32"))]
 mod crash_symbols;
 pub mod drawing_balloon_paper;
+pub mod drawing_callout;
 pub mod drawing_dimension_paper;
 pub mod drawing_hardware_callout;
 pub mod drawing_note_paper;
@@ -44,6 +45,7 @@ pub mod generator;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gpg;
 pub mod kernel_case;
+mod last_read;
 pub mod licences;
 mod mesh_lines;
 pub mod occurrences;
@@ -1763,6 +1765,9 @@ pub struct Session {
     /// never saved or exported as this build's. Not copied by [`Session::scratch`] into a
     /// session that is not provisional itself.
     pub provisional: bool,
+    /// An open window holds changes that are not in the document yet, so closing the design loses them:
+    /// [`Session::is_dirty`] counts them. The window sets it and clears it. False in a copy.
+    pub unsaved_edits: bool,
     /// The rebuild of a design that opened as another build's saved model, running beside the
     /// window ([`Session::settle_recheck`]). Shared with its copies ([`Session::scratch`]), so a
     /// save on a copy waits for it.
@@ -2111,7 +2116,7 @@ pub struct Session {
     #[cfg(feature = "usage-stats")]
     pub count_usage: bool,
     /// The last value each drawing dimension read this session, by drawing and dimension: what a
-    /// dimension that can't be measured now last measured. Only the file's copy of the document
+    /// dimension that can't be measured now last measured; and each callout's last text. Only the file's copy of the document
     /// keeps it ([`as_saved`]): a read is no change to undo or to ask about saving.
     pub(crate) dimension_values: DimensionValues,
     /// Live-model evaluations after this session's initialization; never serialized.
@@ -2960,6 +2965,7 @@ impl Session {
             recheck: None,
             kept_watch: Default::default(),
             provisional: false,
+            unsaved_edits: false,
             log: Vec::new(),
             revision: 1,
             visibility_revision: 0,
@@ -3243,10 +3249,14 @@ impl Session {
         }
     }
 
-    /// The design has changes not in its file: in the document, in what is hidden, or a
-    /// component moved and not captured yet (#9736).
+    /// The design has changes not in its file: in the document, in what is hidden, a
+    /// component moved and not captured yet (#9736), or in an open window ([`Session::unsaved_edits`]).
     pub fn is_dirty(&self) -> bool {
-        self.forms_prototype.is_some() || self.document_differs() || self.visibility != self.saved_visibility || self.moved_uncaptured()
+        self.forms_prototype.is_some()
+            || self.unsaved_edits
+            || self.document_differs()
+            || self.visibility != self.saved_visibility
+            || self.moved_uncaptured()
     }
 
     /// A replay also needs pending Form tool commands. Autosave describes
@@ -3365,6 +3375,7 @@ impl Session {
     pub fn discard_unsaved(&mut self) {
         self.clear_pending_moves();
         self.forms_prototype = None;
+        self.unsaved_edits = false;
         self.mark_saved();
     }
 
@@ -7004,6 +7015,7 @@ impl Session {
             recheck: self.recheck.clone(),
             kept_watch: self.kept_watch.clone(),
             provisional: self.provisional,
+            unsaved_edits: false,
             saved: self.saved.clone(),
             log: Vec::new(),
             revision: self.revision,
@@ -7191,8 +7203,17 @@ impl Session {
         Session { drawing_scenes: self.drawing_scenes.shown_copy(self.open_drawing), ..self.scratch() }
     }
 
-    /// Keeps the views a [`Session::scratch_as_shown`] copy drew while it read the drawing open beside
-    /// the window, so what didn't change isn't drawn again. Nothing once this session has moved on.
+    /// [`Session::scratch_as_shown`] for a window that shows its changes on the sheet before they are made: the
+    /// copy also has what this session prepared to draw the drawing from, until [`Session::take_drawing_read`]
+    /// gives it back.
+    pub fn draft_as_shown(&mut self) -> Session {
+        let mut copy = self.scratch_as_shown();
+        drawing_scene::lend_prepared(self, &mut copy);
+        copy
+    }
+
+    /// Keeps the views a copy made to be shown ([`Session::scratch_as_shown`], [`Session::draft_as_shown`])
+    /// drew of the drawing open, so this session doesn't draw them again. Only those that read the same here.
     pub fn take_drawing_read(&mut self, read: Session) {
         drawing_scene::take_read(self, read);
     }
@@ -7294,6 +7315,7 @@ impl Session {
             recheck: None,
             kept_watch: Default::default(),
             provisional: self.provisional,
+            unsaved_edits: false,
             saved: Arc::clone(&self.doc),
             log: Vec::new(),
             revision: self.revision,
@@ -8744,8 +8766,7 @@ pub(crate) enum Unsolvable {
     Keep,
 }
 
-/// What each drawing dimension last read, by drawing and dimension.
-pub(crate) type DimensionValues = std::collections::BTreeMap<(u64, u64), f64>;
+pub(crate) use last_read::DimensionValues;
 
 /// A design as its file holds it: `doc` with what is hidden in it and what its dimensions last read.
 /// `live` with what a computation that began at `start` and ended at `ran` hid (in `ran`, not
@@ -8811,7 +8832,7 @@ pub(crate) fn as_saved<'a>(doc: &'a Document, visibility: &Visibility, dimension
     if !visibility.is_empty() {
         copy.visibility = visibility.clone();
     }
-    copy.keep_last_good(dimension_values);
+    dimension_values.write(&mut copy);
     std::borrow::Cow::Owned(copy)
 }
 

@@ -3,7 +3,7 @@ use super::{
     fields::dropdown,
     layout::{label, section},
     metrics::*,
-    text::paint_text,
+    text::{paint_text, paint_text_elided},
 };
 use crate::BackingTooltipExt as _;
 use crate::{Container, Surface};
@@ -513,27 +513,70 @@ pub fn tool_choices<'a>(ui: &mut Ui, label: &str, current: &str, choices: &[Tool
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(t.space_4, t.space_4);
         for choice in choices {
-            let on = choice.key == current;
-            let enabled = choice.enabled;
-            let fill = if on { t.control_fill.lerp_to_gamma(t.sketch_accent, t.sketch_mode_tint) } else { t.control_fill };
-            let response = ui.add_enabled(
-                enabled,
-                egui::Button::new("")
-                    .fill(fill)
-                    .stroke(if on { egui::Stroke::new(t.sketch_mode_border, t.sketch_accent) } else { t.control_border_stroke(t.control_border) })
-                    .corner_radius(t.sketch_mode_radius)
-                    .min_size(vec2(t.sketch_mode_size, t.sketch_mode_size)),
-            );
-            crate::icons::paint_icon(ui.painter(), response.rect.shrink(t.space_6), choice.icon, f32::from(t.icon.a()) / 255.0);
-            t.button_bevel(ui, &response, on);
+            let response = icon_tile(ui, choice, t.sketch_mode_size, choice.key == current, t.sketch_accent);
             solidcraft_ui_registry::publish_target(&format!("sketch_palette:feature:{}", choice.key), response.rect);
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, choice.label));
-            if response.backing_on_hover_text(choice.label).clicked() && enabled {
+            if response.clicked() && choice.enabled {
                 start = Some(choice.key);
             }
         }
     });
     start
+}
+
+/// One choice as a square picture button, outlined in `accent` while it is `on`. Its name is its
+/// hover text and what a screen reader says.
+fn icon_tile(ui: &mut Ui, choice: &ToolChoice<'_>, side: f32, on: bool, accent: egui::Color32) -> egui::Response {
+    let t = Tokens::get();
+    let response = ui.add_enabled(
+        choice.enabled,
+        egui::Button::new("")
+            .fill(if on { t.control_fill.lerp_to_gamma(accent, t.sketch_mode_tint) } else { t.control_fill })
+            .stroke(if on { egui::Stroke::new(t.sketch_mode_border, accent) } else { t.control_border_stroke(t.control_border) })
+            .corner_radius(t.sketch_mode_radius)
+            .min_size(vec2(side, side)),
+    );
+    crate::icons::paint_icon(ui.painter(), response.rect.shrink(side / 6.0), choice.icon, f32::from(t.icon.a()) / 255.0);
+    t.button_bevel(ui, &response, on);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled() && choice.enabled, on, choice.label));
+    response.backing_on_hover_text(choice.label)
+}
+
+/// One choice of a few that a picture shows best: `label` with the chosen one's name at the right,
+/// and under it a picture button for each, all on one line. True when a click chose another one.
+/// Published as `id`, with each button as `id:key`. Tokens: `sketch_mode_size/radius/border/tint,
+/// accent, control_fill/border, icon/fill, font_label, dialog_label, form_ink, space_4/8/16`.
+pub fn icon_choices(ui: &mut Ui, id: &str, label: &str, selected: &mut usize, choices: &[ToolChoice<'_>]) -> bool {
+    let t = Tokens::get();
+    let width = dimension(ui.available_width());
+    let (head, response) = ui.allocate_exact_size(vec2(width, row_height()), egui::Sense::hover());
+    let font = egui::FontId::proportional(t.font_label);
+    let text_width = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), t.form_ink).size().x.ceil();
+    let chosen = choices.get(*selected).map_or("", |choice| choice.label);
+    let label_width = text_width(label).min(width);
+    // The name gives way, not the label. All of it is then on hover.
+    let name_width = text_width(chosen).min((width - label_width - t.space_8).max(0.0));
+    paint_text(ui, egui::Rect::from_min_size(head.min, vec2(label_width, head.height())), label, font.clone(), t.dialog_label, false);
+    let name = egui::Rect::from_min_max(egui::pos2(head.right() - name_width, head.top()), head.max);
+    if paint_text_elided(ui, name, chosen, font, t.form_ink, false) {
+        response.backing_on_hover_text(chosen);
+    }
+    let count = choices.len().max(1) as f32;
+    let side = ((width - t.space_4 * (count - 1.0)) / count).floor().clamp(t.space_16, t.sketch_mode_size);
+    let before = *selected;
+    let tiles = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = t.space_4;
+        // An empty button is as wide as its padding at least, wider than a narrow panel's tile.
+        ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+        for (index, choice) in choices.iter().enumerate() {
+            let response = icon_tile(ui, choice, side, index == before, t.accent);
+            solidcraft_ui_registry::publish_target(&format!("{id}:{}", choice.key), response.rect);
+            if response.clicked() && choice.enabled {
+                *selected = index;
+            }
+        }
+    });
+    solidcraft_ui_registry::publish_rect(id, head.union(tiles.response.rect));
+    *selected != before
 }
 
 /// Independent selected icon action, used for pattern direction/centering.

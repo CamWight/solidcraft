@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use solidcraft_geom::cell::{Content, HAlign, Part, Source};
 
-use super::drawing_dimension::{ArrowResult, CandidateResult, CornerParam, EdgeParam};
+use super::drawing_dimension::{ArrowResult, CandidateResult, CentrePickParam, CornerParam, EdgeParam};
 use super::drawing_sheet::sheet_ref;
 use super::drawing_view::ViewIdParam;
 
@@ -70,7 +70,7 @@ impl JsonSchema for ContentParam {
 
 /// A note's alignment as a command takes it: `left`, `centre` (or `center`) or `right`, the title
 /// block's [`HAlign`]. Present when the key is.
-fn align<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HAlign>, D::Error> {
+pub(super) fn align<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HAlign>, D::Error> {
     match String::deserialize(d)?.as_str() {
         "left" => Ok(Some(HAlign::Left)),
         "centre" | "center" => Ok(Some(HAlign::Centre)),
@@ -80,7 +80,7 @@ fn align<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HAlign>, D::Error> {
 }
 
 /// The schema of an alignment: a word.
-fn align_schema(_: &mut SchemaGenerator) -> Schema {
+pub(super) fn align_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({"type": "string", "enum": ["left", "centre", "center", "right"]})
 }
 
@@ -104,9 +104,13 @@ pub enum AnchorParam {
         view: ViewIdParam,
         corner: CornerParam,
     },
+    /// A centre annotation of the view, by its id: {mark}, {line}, {line_end: {line, end: a or b}}
+    /// or {circle}. Its leader ends on the mark's or the circle's centre, the line's own end, or the
+    /// line's middle.
+    Centre { view: ViewIdParam, centre: CentrePickParam },
 }
 
-/// Another leader of a note on a view, picked as its anchor's edge or corner is.
+/// Another leader of a note on a view, picked as its anchor's edge, corner or centre annotation is.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum BranchParam {
@@ -114,6 +118,8 @@ pub enum BranchParam {
     Edge(EdgeParam),
     /// Its leader ends on the corner or the centre.
     Corner(CornerParam),
+    /// Its leader ends on a centre annotation of the note's view, as an anchor's does.
+    Centre(CentrePickParam),
 }
 
 /// What `drawing.note.add` takes.
@@ -192,6 +198,10 @@ pub struct NoteSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "BranchesSet")]
     pub branches: Option<BranchesSet>,
+    /// What a callout of a hole or a chamfer reads and how it is written; refused for any other note.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "super::drawing_callout::CalloutSet")]
+    pub callout: Option<super::drawing_callout::CalloutSet>,
 }
 
 /// The branches an edit takes out and adds, as a dimension set's targets edit does.
@@ -257,6 +267,9 @@ pub struct NoteResult {
     pub branches: Vec<BranchResult>,
     /// What it says now, each field read for its sheet: a field with no value says nothing.
     pub text: String,
+    /// What a callout of a hole or a chamfer reads; none for any other note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callout: Option<super::drawing_callout::CalloutResult>,
     /// Each field it reads, in order, as its sheet reads it now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<FieldResult>,

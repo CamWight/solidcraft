@@ -406,16 +406,21 @@ impl RevisionRecord {
         self.rows.iter().rev().find(|r| r.sheet == sheet)
     }
 
-    /// `sheet`'s shown rows as a revision table reads them, in order, each keyed by its id as a file
-    /// writes it.
-    pub fn table_rows(&self, sheet: Option<u64>) -> Vec<table::Row> {
+    /// `sheet`'s shown rows as a revision table lists them from its heading, the oldest first, or the newest with
+    /// `newest_first`, each keyed by its id as a file writes it.
+    pub fn table_rows(&self, sheet: Option<u64>, newest_first: bool) -> Vec<table::Row> {
         let fields =
             |row: &RevisionRow| Field::ALL.into_iter().filter_map(|f| Some((f.key().to_string(), row.field(f.key())?.to_string()))).collect();
-        self.rows
+        let mut rows: Vec<table::Row> = self
+            .rows
             .iter()
             .filter(|r| r.sheet == sheet && !r.hidden)
             .map(|r| table::Row { key: crate::ids::encode(r.id), kind: RowKind::Part, purchased: false, fields: fields(r) })
-            .collect()
+            .collect();
+        if newest_first {
+            rows.reverse();
+        }
+        rows
     }
 }
 

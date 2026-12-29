@@ -316,7 +316,7 @@ struct SheetBatch {
     drawing: u64,
     format: &'static str,
     stamp: Option<bool>,
-    /// The line choices each sheet's export takes, as one file's would: `lines` and `line_colours`.
+    /// The look each sheet's export takes, as one file's would: `lines`, `line_colours`, `paper` and `colour`.
     lines: serde_json::Map<String, Value>,
     files: Vec<(u64, String)>,
 }

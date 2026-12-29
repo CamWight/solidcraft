@@ -144,6 +144,31 @@ fn a_table_draws_where_its_record_says() {
     assert_eq!(exported["svg"], s.execute("drawing.export", &json!({"sheet": sheet, "format": "svg"})).unwrap()["svg"], "the same bytes");
 }
 
+/// Every kind of table a sheet saves is a table on the sheet (`ObjectKind::is_table`), so each
+/// snaps to the drawing border, the title block and the other tables when placed or dragged. The
+/// match names every kind with no catch-all: a table kind added later can't build until it is added
+/// here, and to `kinds`.
+#[test]
+fn every_kind_of_table_is_a_table_on_the_sheet() {
+    use solidcraft_doc::drawing::table::Kind;
+
+    let mut s = assembly();
+    let sheet = sheet_of(&s);
+    let kinds = ["parts_list", "revision"];
+    for kind in kinds {
+        run(&mut s, ADD, json!({"sheet": sheet, "kind": kind}));
+    }
+    let d = s.drawing("test").unwrap().clone();
+    assert_eq!(d.tables.len(), kinds.len());
+    for record in d.tables.iter() {
+        match record.kind {
+            Kind::PartsList(_) | Kind::Revision => {}
+        }
+        let kind = crate::drawing_table_paper::kind_of(record);
+        assert!(kind.is_table(), "{kind:?}");
+    }
+}
+
 /// A design of one part, with no component placed, lists that part (#19883): a row for it, item 1,
 /// one of it, its heading and that row drawn.
 #[test]
@@ -1717,4 +1742,23 @@ fn a_revision_table_with_its_first_row_stacks_clear_of_the_others() {
     let shared = a.intersection(&b).size();
     assert!(shared.x <= 1e-6 || shared.y <= 1e-6, "tables must not overlap: {a:?} vs {b:?}");
     assert!((b.min.y - a.max.y - TABLE_GAP_MM).abs() < 1e-6, "the second stacks a gap above the first: {a:?} vs {b:?}");
+}
+
+/// Changes an open window holds count as unsaved ones of the design: Save All leaves it out and says why, a copy
+/// has none, and Don't Save lets them go.
+#[test]
+fn an_open_windows_changes_count_as_unsaved() {
+    let mut s = Session::default();
+    let file = std::env::temp_dir().join(format!("solidcraft-open-window-{}.solidcraft", std::process::id()));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10}));
+    run(&mut s, "file.save_as", json!({"path": file}));
+    assert!(!s.is_dirty());
+    s.unsaved_edits = true;
+    assert!(s.is_dirty() && !s.scratch().is_dirty());
+    assert_eq!(crate::save_all_skip_reason(&s), Some("open_window"));
+    run(&mut s, "file.save", json!({}));
+    assert!(s.is_dirty(), "a save of the file doesn't hold them");
+    s.discard_unsaved();
+    assert!(!s.is_dirty());
+    std::fs::remove_file(&file).unwrap();
 }

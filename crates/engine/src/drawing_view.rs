@@ -21,7 +21,7 @@ use solidcraft_doc::config::RowKey;
 use solidcraft_doc::drawing::cutting_line::SectionKind;
 use solidcraft_doc::drawing::view::{Cut, ResolvedView, SetBy, View, ViewKind};
 use solidcraft_doc::drawing::{Drawing, Sheet};
-use solidcraft_doc::drawing_view::{Exploded, HiddenBody, Pose, Shows, StudyStep, ViewConfiguration};
+use solidcraft_doc::drawing_view::{Exploded, HiddenBody, Pose, ReferenceLook, ReferenceMargin, ReferenceRoom, Shows, StudyStep, ViewConfiguration};
 use solidcraft_doc::{MAX_PLACEMENT_DEPTH, MAX_PLACEMENTS, ModelBody, ModelState, ids};
 use solidcraft_geom::drawing_detail::{Boundary, Shape};
 use solidcraft_geom::drawing_view::{Scale, ViewFrame};
@@ -85,6 +85,8 @@ pub enum Unmeasured {
     NotPlaced,
     /// The view's `source` and `hide` leave nothing, as when the occurrences it drew were deleted.
     NothingChosen,
+    /// It hides its reference parts ([`ReferenceLook::Hidden`]), and has no other part.
+    ReferencesHidden,
     /// The exploded view it draws is no longer in the design.
     NoExplodedView,
     /// Its joints can't be driven to the position it draws.
@@ -103,6 +105,9 @@ pub enum Unmeasured {
 /// Why a choice of occurrences that draws nothing is refused.
 pub const NOTHING_CHOSEN: &str = "the source and hide leave no bodies to draw";
 
+/// Why a view that hides its reference parts draws nothing.
+pub const REFERENCES_HIDDEN: &str = "it shows only reference parts, and hides them";
+
 impl Unmeasured {
     /// Its name in replies.
     pub fn name(self) -> &'static str {
@@ -111,6 +116,7 @@ impl Unmeasured {
             Unmeasured::NoBodies => "no_bodies",
             Unmeasured::NotPlaced => "not_placed",
             Unmeasured::NothingChosen => "nothing_chosen",
+            Unmeasured::ReferencesHidden => "references_hidden",
             Unmeasured::NoExplodedView => "no_exploded_view",
             Unmeasured::NotPosed => "not_posed",
             Unmeasured::NoConfiguration => "no_configuration",
@@ -131,6 +137,7 @@ impl fmt::Display for Unmeasured {
             Unmeasured::NoBodies => f.write_str("the view's source has no bodies"),
             Unmeasured::NotPlaced => f.write_str("the assembly's bodies can't be placed"),
             Unmeasured::NothingChosen => write!(f, "{NOTHING_CHOSEN}: the occurrences it chose may have been deleted"),
+            Unmeasured::ReferencesHidden => f.write_str(REFERENCES_HIDDEN),
             Unmeasured::NoExplodedView => f.write_str("the exploded view it draws is no longer in the design"),
             Unmeasured::NotPosed => f.write_str("its position can't be placed"),
             Unmeasured::NoConfiguration => f.write_str("the configuration it draws is no longer in the design"),
@@ -150,7 +157,11 @@ pub struct Shown {
     pub path: Vec<u64>,
     /// Its definition's body name.
     pub body: String,
-    /// It is placed through a reference occurrence ([`solidcraft_doc::Document::reference_occurrences`]).
+    /// It is placed through a reference occurrence ([`solidcraft_doc::Document::reference_occurrences`]):
+    /// it shows only around the view's other parts, whose box sets the view's.
+    pub around: bool,
+    /// The view draws it apart from its other parts, and whole in a section: a part that is
+    /// [`Self::around`] them, unless the view draws those as the others ([`ReferenceLook`]).
     pub reference: bool,
 }
 
@@ -253,9 +264,20 @@ impl ShownSet {
     /// What saved view `view` shows of the set: [`ShownSet::keep`] by its [`Filter`], which a view
     /// that leaves nothing out skips. Paths no occurrence makes any more, and bodies no part has any
     /// more, match no body. A view that shows only what the design shows leaves out what the
-    /// browser hides too ([`DrawnView`]).
+    /// browser hides too ([`DrawnView`]). Its reference parts are as its look makes them.
     pub fn of_view(&self, view: &DrawnView) -> Cow<'_, ShownSet> {
-        self.kept_by(&Filter::of_view(view))
+        let (kept, look) = (self.kept_by(&Filter::of_view(view)), view.reference_look.value);
+        if look.draws_apart() || !kept.bodies.iter().any(|b| b.around) { kept } else { Cow::Owned(kept.into_owned().with_references(look)) }
+    }
+
+    /// The set with its reference parts as `look` makes them: left out, drawn as the other parts, or
+    /// apart from them.
+    pub fn with_references(mut self, look: ReferenceLook) -> ShownSet {
+        self.bodies.retain(|b| !(b.around && look == ReferenceLook::Hidden));
+        for body in &mut self.bodies {
+            body.reference = body.around && look.draws_apart();
+        }
+        self
     }
 
     /// What saved view `view`'s own choices keep of the set (its source, hide and hide_bodies),
@@ -835,8 +857,8 @@ pub fn shown(s: &Session) -> std::result::Result<ShownSet, Unmeasured> {
         .enumerate()
         .map(|(index, b)| {
             let (path, body) = placed.remove(&b.name).unwrap_or_else(|| (Vec::new(), b.definition_name().to_string()));
-            let reference = path.iter().any(|occurrence| references.contains(occurrence));
-            Shown { index, path, body, reference }
+            let around = path.iter().any(|occurrence| references.contains(occurrence));
+            Shown { index, path, body, around, reference: around }
         })
         .collect();
     if bodies.is_empty() {
@@ -993,6 +1015,14 @@ pub fn not_drawable_flat(view: &ResolvedView) -> Option<&'static str> {
     }
 }
 
+/// The numbers of the bends of sheet metal body `body`'s flat, each once, smallest first: what a flat pattern
+/// view can be lined up by. None while the body has no flat.
+pub fn flat_bends(s: &Session, body: &str) -> Vec<usize> {
+    let flat = crate::cmd::flat_sheet(s, Some(body), "drawing.view.edit");
+    let bends: BTreeSet<usize> = flat.map(|flat| flat.bend_infos().iter().map(|bend| bend.index).collect()).unwrap_or_default();
+    bends.into_iter().collect()
+}
+
 /// Why nothing on saved view `view` can point at the model, if nothing can (#13030): a flat pattern
 /// view draws its body's flat, whose edges aren't the model's, so no dimension, balloon or note
 /// leader has a place on it. A note on it that points at nothing is drawn.
@@ -1044,9 +1074,11 @@ pub(crate) fn measured_with_section<'a>(
     view: &DrawnView,
     section: Option<&'a mut Option<MeasuredSection>>,
 ) -> std::result::Result<(Cow<'a, ShownSet>, Extents), Unmeasured> {
-    let set = shown.as_ref().map_err(|why| *why)?.of_view(view);
+    let all = shown.as_ref().map_err(|why| *why)?;
+    let set = all.of_view(view);
     if set.bodies.is_empty() {
-        return Err(Unmeasured::NothingChosen);
+        let hides = view.reference_look.value == ReferenceLook::Hidden && !all.kept_by(&Filter::of_view(view)).bodies.is_empty();
+        return Err(if hides { Unmeasured::ReferencesHidden } else { Unmeasured::NothingChosen });
     }
     let set = match &view.cut {
         Some(cut) if not_cut_yet_kind(cut.line.kind()).is_none() => match section {
@@ -1184,7 +1216,7 @@ fn sectioned_reusing(set: &ShownSet, cut: &Cut, earlier: &[EarlierCut]) -> std::
                 if telling.is_some() {
                     edges.wall_edges = hatch::shared_wall_edges(&section.body, planes);
                 }
-                let names = Arc::new(hatch::part_names(&section.body));
+                let names = Arc::new(hatch::part_names(&body.body, &section.body));
                 SectionCut::Kept(Box::new(section), telling, edges, names)
             }
             Ok(None) => SectionCut::Away,
@@ -1259,7 +1291,7 @@ fn sectioned_reusing(set: &ShownSet, cut: &Cut, earlier: &[EarlierCut]) -> std::
             }
         }
     }
-    if set.bodies.iter().any(|b| !b.reference) && !bodies.iter().any(|b| !b.reference) {
+    if set.bodies.iter().any(|b| !b.around) && !bodies.iter().any(|b| !b.around) {
         return Err(Unmeasured::CutAway);
     }
     let count = |n: usize, what: &str| if n == 1 { format!("1 {what}body is") } else { format!("{n} {what}bodies are") };
@@ -1276,8 +1308,8 @@ fn sectioned_reusing(set: &ShownSet, cut: &Cut, earlier: &[EarlierCut]) -> std::
 /// of its model parts when it has any, as a reference part only shows around them, else of its
 /// reference parts.
 pub fn measure(shown: &ShownSet, basis: &Plane) -> std::result::Result<Extents, Unmeasured> {
-    let has_model = shown.bodies.iter().any(|b| !b.reference);
-    let bodies: Vec<&ModelBody> = shown.bodies.iter().filter(|b| !(has_model && b.reference)).filter_map(|b| shown.body(b)).collect();
+    let has_model = shown.bodies.iter().any(|b| !b.around);
+    let bodies: Vec<&ModelBody> = shown.bodies.iter().filter(|b| !(has_model && b.around)).filter_map(|b| shown.body(b)).collect();
     warm_mesh_in_place(&bodies);
     let extents = bodies.into_iter().fold(Extents { model: Aabb2::EMPTY, error_mm: 0.0, bodies: 0 }, |e, body| Extents {
         model: e.model.union(&body.mesh_bounds_in(basis)),
@@ -1288,17 +1320,24 @@ pub fn measure(shown: &ShownSet, basis: &Plane) -> std::result::Result<Extents, 
 }
 
 /// What a view of `shown` shows on `basis`: its `extents`, each side grown on its own towards the box
-/// that also holds its reference parts, `percent` of the way. A side no reference part passes stays
-/// exactly where it is, and at 0 no reference part is measured.
-pub fn shows(shown: &ShownSet, basis: &Plane, extents: &Extents, percent: f64) -> Aabb2 {
-    if percent <= 0.0 {
+/// that also holds its reference parts, as far as `room` says. A side no reference part passes stays
+/// exactly where it is, and with no room no reference part is measured.
+pub fn shows(shown: &ShownSet, basis: &Plane, extents: &Extents, room: ReferenceRoom) -> Aabb2 {
+    if room.is_none() {
         return extents.model;
     }
-    let references: Vec<&ModelBody> = shown.bodies.iter().filter(|b| b.reference).filter_map(|b| shown.body(b)).collect();
+    let references: Vec<&ModelBody> = shown.bodies.iter().filter(|b| b.around).filter_map(|b| shown.body(b)).collect();
     warm_mesh_in_place(&references);
     let all = references.into_iter().fold(extents.model, |all, body| all.union(&body.mesh_bounds_in(basis)));
-    let part = percent / 100.0;
-    let side = |from: f64, to: f64| if from == to { from } else { from * (1.0 - part) + to * part };
+    let side = |from: f64, to: f64| match room {
+        _ if from == to => from,
+        ReferenceRoom::Percent(percent) => {
+            let part = percent / 100.0;
+            from * (1.0 - part) + to * part
+        }
+        ReferenceRoom::Margin(ReferenceMargin::Mm(mm)) if (to - from).abs() > mm => from + mm.copysign(to - from),
+        ReferenceRoom::Margin(_) => to,
+    };
     let model = extents.model;
     Aabb2 {
         min: Vec2::new(side(model.min.x, all.min.x), side(model.min.y, all.min.y)),
@@ -1409,7 +1448,7 @@ pub fn on_sheet_from(sessions: &mut ViewSessions, drawing: &Drawing, id: u64, cm
 /// view is placed by, and fitted to when it is made without a scale.
 pub fn drawn_box(sessions: &mut ViewSessions, view: &DrawnView, set: &ShownSet, extents: &Extents) -> Aabb2 {
     let turned = view.drawn();
-    let around = shows(set, &turned, extents, view.reference_shown_percent);
+    let around = shows(set, &turned, extents, view.reference_room.value);
     let overlays = overlays(sessions, view, set);
     reach(around, overlays.iter().filter_map(|(_, set)| set.as_ref().ok()), &turned)
 }
@@ -1663,7 +1702,7 @@ mod tests {
         let serial_model = par_a.bodies.iter().filter_map(|b| par_a.body(b)).fold(Aabb2::EMPTY, |acc, b| acc.union(&b.mesh_bounds_in(&plane)));
         assert_eq!(extents.model, serial_model);
         assert_eq!(extents.bodies, par_a.bodies.len());
-        assert_eq!(shows(&par_a, &plane, &extents, 50.0), extents.model);
+        assert_eq!(shows(&par_a, &plane, &extents, ReferenceRoom::Percent(50.0)), extents.model);
     }
 
     /// A cancelled kernel watch stops parallel section cuts without cutting remaining bodies.

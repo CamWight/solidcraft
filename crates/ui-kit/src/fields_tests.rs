@@ -1053,6 +1053,22 @@ fn search_picker_finds_aliases_greys_rows_and_draws_symbols() {
     assert!(picked.borrow().is_empty() && has("sym:search"));
 }
 
+/// Outside a form too, a dropdown's long choice is cut at the end of the room it has: it never widens the panel it
+/// stands in, and the rows under it.
+#[test]
+fn a_dropdowns_long_choice_never_widens_its_row() {
+    let ctx = context();
+    for _ in 0..2 {
+        let mut shown = egui::Rect::NOTHING;
+        raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(160.0, 40.0), |ui| {
+                shown = dropdown_menu(ui, "long_choice", "A choice whose name is much longer than its row is wide", |_| {}).rect;
+            });
+        });
+        assert!(shown.width() > 150.0 && shown.width() <= 160.5, "{shown:?}");
+    }
+}
+
 /// A long list costs only the rows in view, and a long label neither widens the popup past the
 /// window nor reaches past its edge.
 /// A popup can't grow once it is open, so what appears in it later must fit in the room it opened

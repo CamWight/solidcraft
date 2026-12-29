@@ -384,6 +384,7 @@ pub(super) fn lines(
      -> std::result::Result<Exact, DrawError> {
         let prepare_ms = started.elapsed().as_secs_f64() * 1000.;
         let reference: Vec<bool> = (0..placed.len()).map(|i| shown.bodies.get(i).is_some_and(|b| b.reference)).collect();
+        let around: Vec<bool> = (0..placed.len()).map(|i| shown.bodies.get(i).is_some_and(|b| b.around)).collect();
         let mut drawn: Vec<std::result::Result<Vec<ViewLine>, Fallback>> = placed
             .iter()
             .map(|item| groups.get(item.group).ok_or(Fallback::Unread).and_then(|g| g.as_ref().map(|_| Vec::new()).map_err(|f| *f)))
@@ -433,12 +434,13 @@ pub(super) fn lines(
             firsts: &firsts,
             found,
             reference: &reference,
+            around: &around,
             frame,
             request,
             opts,
             view: hlr::View { x: basis.x, y: basis.y, d: basis.y.cross(basis.x) },
             shift,
-            clip: reference.contains(&false).then_some(request.shows),
+            clip: around.contains(&false).then_some(request.shows),
             model_chord: request.chord_mm / frame.scale().factor(),
         };
         // The model's lines, tested against the model, and against the reference parts when they hide it.
@@ -513,15 +515,17 @@ struct Calls<'a> {
     firsts: &'a [usize],
     /// What `hlr` drew before of scenes of these bodies, and what this view has it draw.
     found: &'a mut Vec<(FoundOf, Arc<hlr::Drawing>)>,
-    /// Per shown body, whether it is a reference part.
+    /// Per shown body, whether it draws as a reference part.
     reference: &'a [bool],
+    /// Per shown body, whether it is one, however it draws.
+    around: &'a [bool],
     frame: &'a ViewFrame,
     request: &'a LineRequest,
     opts: &'a hlr::Options,
     view: hlr::View,
     /// From `hlr`'s screen millimetres to the view's plane.
     shift: Similarity2,
-    /// What reference lines are cut to: what the view's boundary holds, when it shows model parts too
+    /// What reference parts' lines are cut to: what the view's boundary holds, when it shows model parts too
     /// (only then can they reach past it).
     clip: Option<Aabb2>,
     /// The view's chord in model millimetres.
@@ -617,9 +621,9 @@ impl Calls<'_> {
             exact.split.extend(unseen.map(|(edge, _)| (*i, edge)));
         }
         let hidden = if of_reference { self.request.reference_hidden } else { self.request.hidden };
-        let clip = self.clip.filter(|_| of_reference);
         for line in &found.lines {
             let Some(&i) = shown_at.get(line.placement).filter(|i| keep.get(**i) == Some(&true)) else { continue };
+            let clip = self.clip.filter(|_| self.around.get(i) == Some(&true));
             let Some(g) = self.group(i) else { continue };
             let source = match line.source {
                 Source::Edge { edge, .. } if g.drawn.get(edge) == Some(&true) => Source::Edge { edge, tangent: g.tangent.get(edge) == Some(&true) },
@@ -635,6 +639,7 @@ impl Calls<'_> {
                     const MAX_COVERED_EDGES: usize = 8192;
                     if hidden
                         && !of_reference
+                        && clip.is_none()
                         && piece.covered
                         // A coincident trim can be uncertain even when the cover pass has paired it.
                         && matches!(piece.visibility, Visibility::Hidden | Visibility::Uncertain)

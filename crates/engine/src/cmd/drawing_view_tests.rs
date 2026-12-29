@@ -7,6 +7,7 @@ use solidcraft_doc::MAX_PLACEMENT_DEPTH;
 use solidcraft_doc::drawing::DEFAULT_DPI;
 use solidcraft_doc::drawing::fold::Axonometry;
 use solidcraft_doc::drawing::view::{Diagonal, QuarterTurn};
+use solidcraft_doc::drawing_view::{ReferenceLook, ReferenceMargin, ReferenceStyle};
 use solidcraft_geom::cell::Projection;
 use solidcraft_geom::drawing_view::ProjectedSide;
 use solidcraft_geom::paper::line::{LineGroup, LineKind};
@@ -308,6 +309,36 @@ fn standard_views_are_laid_out_together_in_the_drawings_projection() {
         let e = first.execute(STANDARD, &json!({"sheet": "Sheet 1", "gap_mm": gap})).unwrap_err().to_string();
         assert!(e.contains("gap_mm"), "{gap}: {e}");
     }
+}
+
+/// The standard views draw what the main view is given: one occurrence, in its style, laid out for that
+/// part alone (#38701). A path the design doesn't place, and nothing chosen, are refused.
+#[test]
+fn standard_views_draw_the_part_and_the_style_they_are_given() {
+    let mut s = Session::default();
+    for (name, size, x) in [("Small", 10, 0), ("Large", 200, 100)] {
+        run(&mut s, "component.create", json!({"name": name}));
+        run(&mut s, "solid.box", json!({"length": size, "width": size, "height": size, "corner": [x, 0, 0], "body_name": name}));
+        run(&mut s, "component.activate", json!({"component": "root"}));
+    }
+    let small = s.doc.occurrences.iter().find(|one| one.name.starts_with("Small")).unwrap().id;
+    let path = s.doc.occurrence_path(small).unwrap();
+    run(&mut s, "drawing.create", json!({}));
+    let all = run(&mut s, STANDARD, json!({"sheet": "Sheet 1"}));
+    run(&mut s, "edit.undo", json!({}));
+    let one = run(&mut s, STANDARD, json!({"sheet": "Sheet 1", "visual_style": "visible_hidden", "source": {"occurrences": [path]}}));
+    let factor = |reply: &Value| reply["scale"]["factor"].as_f64().unwrap();
+    assert!(factor(&one) > factor(&all), "fitted to the small part alone: {one} {all}");
+    for key in ["view", "top", "right", "iso"] {
+        let view = inspect_view(&mut s, ids::decode(one[key].as_str().unwrap()).unwrap());
+        assert_eq!(view["settings"]["visual_style"]["value"], "visible_hidden", "{key}: {view}");
+        assert_eq!(view["settings"]["occurrences"]["value"], json!([path]), "{key}: {view}");
+    }
+    let steps = s.undo.len();
+    for source in [json!({"occurrences": [[999_999]]}), json!({"occurrences": []})] {
+        assert!(s.execute(STANDARD, &json!({"sheet": "Sheet 1", "source": source})).is_err(), "{source}");
+    }
+    assert_eq!(s.undo.len(), steps, "a refusal changes nothing");
 }
 
 /// The standard views' boundaries on their sheet (main, top, right, then the isometric view when there is
@@ -759,7 +790,7 @@ fn a_side_view_copied_alone_is_a_base_view_looking_the_way_it_did() {
     let own = ViewOverrides {
         scale: Some("1:2".parse().unwrap()),
         visual_style: Some(VisualStyle::VisibleHidden),
-        reference_style: Some(VisualStyle::Visible),
+        reference_style: Some(ReferenceStyle::Of(VisualStyle::Visible)),
         reference_hides_model: Some(false),
         ..ViewOverrides::default()
     };
@@ -2403,6 +2434,114 @@ fn each_part_of_a_view_draws_hidden_lines_by_its_own_style() {
     assert_lengths(&v, true, 40.0, 40.0);
 }
 
+/// Reference parts drawn as the view (#38701) take its style, hidden lines too, in a snapshot and in a saved view,
+/// and change with it. A view projected from it draws them in its own style, unlinks and copies with the same choice,
+/// and a view that would shade them where that isn't drawn yet is refused.
+#[test]
+fn reference_parts_as_the_view_draw_in_its_style() {
+    let (mut below, _) = plate_and_block(-10.0);
+    let as_the_view = |style: &str| json!({"view": "top", "scale": "1:1", "visual_style": style, "reference_style": "same_as_view", "reference_shown_percent": 100});
+    let v = snap(&mut below, as_the_view("visible_hidden"));
+    assert_lengths(&v, true, 40.0, 40.0);
+    assert_eq!(v["reference_style"], "visible_hidden");
+    assert_lengths(&snap(&mut below, as_the_view("visible")), true, 40.0, 0.0);
+    let shaded = snap(&mut below, as_the_view("shaded"));
+    assert_eq!(shaded["lines"], json!([]), "a picture draws both parts");
+
+    let (mut s, [front, right, _]) = three_views();
+    let styles = |s: &mut Session, view: u64| {
+        let read = inspect_view(s, view)["settings"]["reference_style"].clone();
+        (read["value"].clone(), read["from"].clone(), read["set"].clone())
+    };
+    let changed = edit_view(&mut s, front, json!({"reference_style": "same_as_view"}));
+    assert_eq!(changed["changed"], json!(["reference_style"]));
+    assert_eq!(styles(&mut s, front), (json!("visible_hidden"), json!("this"), json!("same_as_view")));
+    edit_view(&mut s, right, json!({"visual_style": "visible"}));
+    assert_eq!(styles(&mut s, right), (json!("visible"), json!("parent"), json!(null)), "in its own style, not its parent's");
+    edit_view(&mut s, front, json!({"visual_style": "shaded"}));
+    assert_eq!(styles(&mut s, front).0, "shaded");
+    assert_eq!(styles(&mut s, right).0, "visible");
+    // Its own now: the choice, not the style it gives today. A copy is the same.
+    edit_view(&mut s, right, json!({"linked": false}));
+    assert_eq!(styles(&mut s, right), (json!("visible"), json!("this"), json!("same_as_view")));
+    let copy = listed(&to_sheet(&mut s, COPY, json!({"view": ids::encode(right), "sheet": "Sheet 1"})))[0];
+    assert_eq!(saved(&s, copy).settings.reference_style, Some(ReferenceStyle::SameAsView));
+    edit_view(&mut s, front, json!({"reference_style": null}));
+    assert_eq!(styles(&mut s, front), (json!("visible"), json!("default"), json!(null)));
+    // A new view can have it from the start.
+    let (_, made) =
+        create(&mut s, BASE, json!({"sheet": "Sheet 1", "scale": "1:2", "visual_style": "visible_hidden", "reference_style": "same_as_view"}));
+    assert_eq!(styles(&mut s, made), (json!("visible_hidden"), json!("this"), json!("same_as_view")));
+    assert!(edit_refused(&mut s, front, json!({"reference_style": "same_as_model"})).contains("same_as_model"));
+}
+
+/// What a view makes of its reference parts (#38701), worked by hand on the plate with the block below it, both
+/// shown whole: as the view draws its other parts, the block has the hidden lines its own style lacks; hidden,
+/// it draws nothing and makes no room; and a view of nothing else then has nothing to draw, and says so.
+#[test]
+fn a_view_draws_its_reference_parts_as_the_others_or_not_at_all() {
+    let (mut s, [_, block]) = plate_and_block(-10.0);
+    let look = |look: &str| {
+        json!({"view": "top", "scale": "1:1", "visual_style": "visible_hidden", "reference_style": "visible", "reference_look": look,
+               "reference_shown_percent": 100})
+    };
+    for apart in ["thin", "dashed"] {
+        let v = snap(&mut s, look(apart));
+        assert_lengths(&v, true, 40.0, 0.0);
+        assert_eq!((&v["reference_look"], &v["reference_style"]), (&json!(apart), &json!("visible")));
+    }
+    let v = snap(&mut s, look("like_other_parts"));
+    assert_lengths(&v, true, 40.0, 40.0);
+    assert_lengths(&v, false, 160.0, 0.0);
+    assert_box(&v, [190.0, 128.5], [240.0, 168.5]);
+    let v = snap(&mut s, look("hidden"));
+    assert_lengths(&v, true, 0.0, 0.0);
+    assert_box(&v, [190.0, 128.5], [230.0, 168.5]);
+    assert_eq!(v["source"]["bodies"], 1);
+    let mut only = look("hidden");
+    only["source"] = json!({"occurrences": [[block]]});
+    assert!(refused(&mut s, only).contains("reference parts, and hides them"));
+
+    // With only some room for it, the block stops at the view's box however it draws.
+    let (mut s, _) = plate_and_block(5.0);
+    let half = |look: &str| json!({"view": "top", "scale": "1:1", "reference_look": look, "reference_shown_percent": 50});
+    for each in ["thin", "like_other_parts"] {
+        assert_lengths(&snap(&mut s, half(each)), true, 50.0, 0.0);
+    }
+}
+
+/// A view's look of its reference parts is its own, or its parent's (#38701). A view that stops following its
+/// parent keeps it, and so does a copy. A view unlinked before there was such a look still counts as unlinked.
+#[test]
+fn a_views_look_of_its_reference_parts_is_followed_kept_and_copied() {
+    let (mut s, [front, right, _]) = three_views();
+    let read = |s: &mut Session, view: u64| {
+        let v = inspect_view(s, view);
+        let look = v["settings"]["reference_look"].clone();
+        (look["value"].clone(), look["from"].clone(), v["linked"].clone())
+    };
+    assert_eq!(read(&mut s, front), (json!("thin"), json!("default"), json!(null)), "as before there was a choice");
+    let changed = edit_view(&mut s, front, json!({"reference_look": "dashed"}));
+    assert_eq!(changed["changed"], json!(["reference_look"]));
+    assert_eq!(read(&mut s, right), (json!("dashed"), json!("parent"), json!(true)));
+    edit_view(&mut s, right, json!({"reference_look": "hidden"}));
+    assert_eq!(read(&mut s, right), (json!("hidden"), json!("this"), json!("partly")));
+    edit_view(&mut s, right, json!({"linked": true}));
+    edit_view(&mut s, right, json!({"linked": false}));
+    assert_eq!(read(&mut s, right), (json!("dashed"), json!("this"), json!(false)));
+    let copy = listed(&to_sheet(&mut s, COPY, json!({"view": ids::encode(right), "sheet": "Sheet 1"})))[0];
+    assert_eq!(saved(&s, copy).settings.reference_look, Some(ReferenceLook::Dashed));
+    edit_view(&mut s, right, json!({"reference_look": null}));
+    assert_eq!(read(&mut s, right), (json!("dashed"), json!("parent"), json!(false)));
+    // As the other parts: the style chosen for reference parts isn't used, and is kept.
+    edit_view(&mut s, front, json!({"reference_look": "like_other_parts"}));
+    let style = inspect_view(&mut s, front)["settings"]["reference_style"]["value"].clone();
+    assert_eq!(style, "visible_hidden");
+    let (_, made) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "scale": "1:2", "reference_look": "hidden"}));
+    assert_eq!(read(&mut s, made), (json!("hidden"), json!("this"), json!(null)));
+    assert!(edit_refused(&mut s, front, json!({"reference_look": "phantom"})).contains("phantom"));
+}
+
 /// With model parts there, the boundary starts at theirs and reference lines stop at it. The block
 /// passes only the plate's right side, so that side alone grows, to x 50 at 100%: the block keeps
 /// x 30..40 at 0% (20 + 10 + 10), x 30..45 at 50% (20 + 15 + 15) and all of itself at 100%. The model
@@ -2434,6 +2573,200 @@ fn reference_parts_grow_the_boundary_on_their_own_side_as_far_as_asked() {
         assert!(right >= reach && right <= 240.0, "{percent}: {v}");
         reach = right;
     }
+}
+
+/// A 40 x 40 x 5 mm plate from the origin and, set as reference, a 4 x 2 mm pin through it along X that passes
+/// its left side by 5 mm and its right by 30. The session and the pin's occurrence.
+fn plate_and_pin() -> (Session, u64) {
+    let mut s = Session::default();
+    let part = |s: &mut Session, name: &str, size: [f64; 3], corner: [f64; 3]| {
+        let occurrence = run(s, "component.create", json!({"name": name}))["occurrence"].as_u64().unwrap();
+        let body = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "body_name": name, "operation": "new"});
+        run(s, "solid.box", body);
+        run(s, "component.activate", json!({"component": 0}));
+        occurrence
+    };
+    part(&mut s, "Plate", [40.0, 40.0, 5.0], [0.0, 0.0, 0.0]);
+    let pin = part(&mut s, "Pin", [75.0, 4.0, 2.0], [-5.0, 18.0, 1.0]);
+    run(&mut s, "occurrence.bom_type", json!({"occurrence": pin, "bom_type": "reference"}));
+    (s, pin)
+}
+
+/// A margin (#38701) reaches that many model millimetres past the model on each side, and no farther than the
+/// reference parts go: the plate at x 190..230 on the sheet, its pin from 185 to 260. 0 is the picture of not asking.
+#[test]
+fn a_margin_shows_reference_parts_no_farther_than_they_go() {
+    let (mut s, _) = plate_and_pin();
+    let at = |s: &mut Session, margin: Value| snap(s, json!({"view": "top", "scale": "1:1", "reference_margin_mm": margin}));
+    let plain = snap(&mut s, json!({"view": "top", "scale": "1:1"}));
+    assert_box(&plain, [190.0, 128.5], [230.0, 168.5]);
+    let none = at(&mut s, json!(0));
+    assert_eq!((&none["boundary_mm"], &none["lines"]), (&plain["boundary_mm"], &plain["lines"]));
+    for (margin, left, right) in [(json!(2.5), 187.5, 232.5), (json!(10), 185.0, 240.0), (json!(1000), 185.0, 260.0), (json!("all"), 185.0, 260.0)] {
+        assert_box(&at(&mut s, margin), [left, 128.5], [right, 168.5]);
+    }
+    // At 1:2 it is still 10 mm of the model.
+    let half = snap(&mut s, json!({"view": "top", "scale": "1:2", "reference_margin_mm": 10}));
+    assert!((boundary(&half).0 - Vec2::new(27.5, 20.0)).len() < EPS, "{half}");
+    for (not_margin, says) in
+        [(json!(-1), "reference_margin_mm"), (json!(1_000_001), "reference_margin_mm"), (json!("some"), "a margin is"), (json!(null), "null")]
+    {
+        let why = refused(&mut s, json!({"view": "top", "reference_margin_mm": not_margin}));
+        assert!(why.contains(says), "{not_margin}: {why}");
+    }
+    assert!(refused(&mut s, json!({"view": "top", "reference_margin_mm": 1, "reference_shown_percent": 1})).contains("not both"));
+}
+
+/// Every kind of view takes the margin on its own plane from what it draws of the model: each side grows by 10 mm,
+/// or by as much as the pin passes it there, and the model stays where it is.
+#[test]
+fn a_margin_works_in_every_kind_of_view() {
+    let (mut s, pin) = plate_and_pin();
+    run(&mut s, "explode.create", json!({"name": "Apart", "moves": [{"occurrence": pin, "translate": [50, 0, 0]}]}));
+    run(&mut s, "drawing.create", json!({}));
+    let base = |s: &mut Session, more: Value| {
+        let mut p = json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1", "position_mm": [150, 150]});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        create(s, BASE, p).1
+    };
+    // How far view `id` reaches past the model on its left, bottom, right and top with `margin`.
+    let grown = |s: &mut Session, id: u64, margin: Value| {
+        let mut sides = |margin: Value| {
+            edit_view(s, id, json!({"reference_margin_mm": margin}));
+            let v = inspect_view(s, id);
+            let (min, max) = (point(&v["boundary_mm"]["min"]), point(&v["boundary_mm"]["max"]));
+            [-min.x, -min.y, max.x, max.y]
+        };
+        let (none, some) = (sides(json!(0)), sides(margin));
+        std::array::from_fn::<f64, 4, _>(|i| some[i] - none[i])
+    };
+    let near = |got: [f64; 4], want: [f64; 4]| got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6);
+
+    let top = base(&mut s, json!({}));
+    let of_top = |more: Value| {
+        let mut p = json!({"parent": ids::encode(top)});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p
+    };
+    let (_, below) = create(&mut s, PROJECTED, of_top(json!({"side": "below"})));
+    let (_, side) = create(&mut s, PROJECTED, of_top(json!({"side": "right"})));
+    let (_, iso) = create(&mut s, PROJECTED, of_top(json!({"side": "above_right"})));
+    let line = cutting("full", json!([[-10.0, 20.0], [50.0, 20.0]]), "right");
+    let (_, section) = create(&mut s, SECTION, of_top(json!({"line": line, "place": {"at": [150.0, 60.0]}})));
+    let apart = base(&mut s, json!({"exploded": "Apart"}));
+    let broken = base(&mut s, json!({}));
+    let mut d = (**s.drawing("test").unwrap()).clone();
+    let gap = solidcraft_geom::drawing_break::Band { start: 10.0, end: 30.0, gap_mm: 4.0 };
+    let breaks =
+        solidcraft_doc::drawing::view::ViewBreaks { line_angle: -std::f64::consts::FRAC_PI_2, shortening_axis: [1.0, 0.0], bands: vec![gap] };
+    let at = d.view_index(broken).unwrap();
+    Arc::make_mut(&mut d.views[at]).breaks = Some(breaks);
+    d.validate().unwrap();
+    s.doc_mut().put_drawing(Arc::new(d));
+
+    for (name, id, all) in [
+        ("top", top, Some([5.0, 0.0, 30.0, 0.0])),
+        ("below", below, Some([5.0, 0.0, 30.0, 0.0])),
+        ("side, the pin seen end on", side, Some([0.0; 4])),
+        ("isometric", iso, None),
+        ("section", section, None),
+        ("exploded, the pin 50 mm out", apart, Some([0.0, 0.0, 80.0, 0.0])),
+        ("broken", broken, Some([5.0, 0.0, 30.0, 0.0])),
+    ] {
+        let (far, ten) = (grown(&mut s, id, json!("all")), grown(&mut s, id, json!(10)));
+        assert!(all.is_none_or(|all| near(far, all)), "{name}: {far:?}");
+        assert!(near(ten, far.map(|side| side.min(10.0))), "{name}: {ten:?} of {far:?}");
+    }
+    let along = grown(&mut s, section, json!("all"));
+    assert!(near(along, [5.0, 0.0, 30.0, 0.0]) || near(along, [30.0, 0.0, 5.0, 0.0]), "a cut along the pin: {along:?}");
+
+    // A view of reference parts alone is measured by them, whatever the margin.
+    edit_view(&mut s, broken, json!({"source": {"occurrences": [[pin]]}}));
+    assert!(near(grown(&mut s, broken, json!("all")), [0.0; 4]));
+}
+
+/// A detail view shows what its parent does (#38701): with 10 mm of margin there the pin ends 10 mm past the plate
+/// in the detail too, though the circle goes on for 25. It has no margin of its own, and a flat pattern view, which
+/// draws no reference parts, has neither a margin nor a look.
+#[test]
+fn a_detail_shows_its_parents_margin_and_a_flat_pattern_takes_none() {
+    let (mut s, _) = plate_and_pin();
+    run(&mut s, "drawing.create", json!({}));
+    let (_, top) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1", "position_mm": [150, 150]}));
+    let circle = json!({"circle": {"centre": [40.0, 20.0], "radius": 25.0}});
+    let p = json!({"parent": ids::encode(top), "boundary": circle, "scale": "1:1", "place": {"at": [60.0, 60.0]}});
+    let (_, detail) = create(&mut s, DETAIL, p);
+    edit_view(&mut s, detail, json!({"border": false}));
+    // How far the pin's thin lines go past the plate's right side in the detail.
+    let past = |s: &mut Session, margin: Value| {
+        edit_view(s, top, json!({"reference_margin_mm": margin}));
+        let d = s.drawing("test").unwrap();
+        let scene = crate::drawing_scene::build(s, d, d.view(detail).unwrap().sheet).unwrap().scene;
+        let thin = LineKind::Thin.width_mm(LineGroup::DEFAULT);
+        let mut right = [f64::MIN; 2];
+        for item in scene.groups.iter().filter(|g| g.object == detail).flat_map(|g| &g.items) {
+            let solidcraft_geom::paper::Item::Stroke { path, width_mm, .. } = item else { continue };
+            let right = &mut right[usize::from(*width_mm == thin)];
+            *right = path.iter().flat_map(|seg| [seg.start().x, seg.end().x]).fold(*right, f64::max);
+        }
+        right[1] - right[0]
+    };
+    let on_circle = (25.0_f64 * 25.0 - 2.0 * 2.0).sqrt();
+    for (margin, reach) in [(0.0, 0.0), (10.0, 10.0), (28.0, on_circle)] {
+        let got = past(&mut s, json!(margin));
+        assert!(if margin == 0.0 { got < 1e-6 } else { (got - reach).abs() < 1e-3 }, "{margin}: {got}, not {reach}");
+    }
+    assert!(edit_refused(&mut s, detail, json!({"reference_margin_mm": 5})).contains("as its parent"));
+
+    let mut s = sheet_plate();
+    let (flat, _) = flat_view(&mut s, json!({"sheet": "Sheet 1"}));
+    for set in [json!({"reference_margin_mm": 5}), json!({"reference_look": "dashed"})] {
+        assert!(edit_refused(&mut s, flat, set.clone()).contains("draws no reference parts"), "{set}");
+    }
+}
+
+/// A view's margin is its own or its parent's, and a view that stops following keeps it, as does a copy. A
+/// percentage stands in its place: setting either clears the other, no view follows one, and a percentage of 0
+/// shows none of them even under a parent that has a margin.
+#[test]
+fn a_views_margin_is_followed_kept_and_copied_and_a_percentage_replaces_it() {
+    let (mut s, [front, right, _]) = three_views();
+    let read = |s: &mut Session, view: u64| {
+        let v = inspect_view(s, view);
+        let margin = v["settings"]["reference_margin_mm"].clone();
+        (margin["value"].clone(), margin["from"].clone(), v["reference_shown_percent"].clone())
+    };
+    assert_eq!(read(&mut s, front), (json!(0.0), json!("default"), json!(0.0)));
+    let changed = edit_view(&mut s, front, json!({"reference_margin_mm": 12}));
+    assert_eq!(changed["changed"], json!(["reference_margin_mm"]));
+    assert!(changed["followers"].as_array().unwrap().contains(&json!(ids::encode(right))), "{changed}");
+    assert_eq!(read(&mut s, right), (json!(12.0), json!("parent"), json!(0.0)));
+
+    edit_view(&mut s, right, json!({"reference_shown_percent": 40}));
+    assert_eq!(read(&mut s, right), (json!(null), json!("this"), json!(40.0)));
+    let changed = edit_view(&mut s, right, json!({"reference_shown_percent": 0}));
+    assert_eq!(changed["changed"], json!(["reference_margin_mm", "reference_shown_percent"]));
+    assert_eq!(read(&mut s, right), (json!(0.0), json!("this"), json!(0.0)));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(read(&mut s, right), (json!(null), json!("this"), json!(40.0)));
+    edit_view(&mut s, right, json!({"reference_margin_mm": "all"}));
+    assert_eq!(read(&mut s, right), (json!("all"), json!("this"), json!(0.0)));
+
+    edit_view(&mut s, right, json!({"linked": true}));
+    assert_eq!((read(&mut s, right), inspect_view(&mut s, right)["linked"].clone()), ((json!(12.0), json!("parent"), json!(0.0)), json!(true)));
+    edit_view(&mut s, right, json!({"linked": false}));
+    assert_eq!((read(&mut s, right), inspect_view(&mut s, right)["linked"].clone()), ((json!(12.0), json!("this"), json!(0.0)), json!(false)));
+    let copy = listed(&to_sheet(&mut s, COPY, json!({"view": ids::encode(right), "sheet": "Sheet 1"})))[0];
+    assert_eq!(saved(&s, copy).settings.reference_margin_mm, Some(ReferenceMargin::Mm(12.0)));
+
+    let (_, made) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "scale": "1:2", "reference_margin_mm": "all"}));
+    assert_eq!(saved(&s, made).settings.reference_margin_mm, Some(ReferenceMargin::All));
+    let both = json!({"reference_margin_mm": 5, "reference_shown_percent": 5});
+    assert!(edit_refused(&mut s, front, both.clone()).contains("not both"));
+    let mut p = both;
+    p["sheet"] = json!("Sheet 1");
+    assert!(create_refused(&mut s, BASE, p).contains("not both"));
+    assert!(edit_refused(&mut s, front, json!({"reference_margin_mm": -1})).contains("reference_margin_mm"));
 }
 
 /// Left out and 0 are one picture, reply for reply, apart from what working it out took.
@@ -6628,6 +6961,135 @@ fn moving_a_section_views_line_moves_its_cut() {
     assert!(sides.is_subset(&visible) && hatched == BTreeSet::from([-1, 1]), "{visible:?} {hatched:?}");
 }
 
+/// A cutting line slid past a boss leaves a lower picture, whose middle stays on the view's place, so
+/// the picture itself moves on the sheet: a note, a balloon and a dimension's text placed on the section
+/// go with it (#32741) and stay by the same point of the model, on a view turned on its sheet too, and
+/// when the section is flipped between a half with the boss and one without. The view keeps its place;
+/// it is one undo step. A line turned to look another way leaves them where they are on the paper.
+#[test]
+fn a_cutting_line_slid_past_a_boss_keeps_what_is_placed_by_its_model_point() {
+    use solidcraft_doc::drawing::dimension::TextPlace;
+    // How far up the picture goes: the middle of its box, as it stands on the sheet, stays on the view's
+    // place. Level, the box loses the boss's 40 mm at the top. Turned 30 degrees, its top goes from the
+    // boss's corner, 45 cos 30 + 10 sin 30 above the plate's middle, to the plate's, 5 cos 30 + 50 sin 30.
+    for (turn, slid) in [(0.0, 20.0), (30.0, 10.0 * 3f64.sqrt() - 10.0)] {
+        let mut s = Session::default();
+        // A balloon points at a part placed as a component.
+        let part = run(&mut s, "component.create", json!({"name": "Part"}))["occurrence"].as_u64().unwrap();
+        run(&mut s, "solid.box", json!({"length": 100, "width": 60, "height": 10, "body_name": "Plate"}));
+        let boss = json!({"radius": 10, "height": 40, "base": [50, 15, 10], "axis": "Z", "operation": "join", "targets": ["Plate"]});
+        run(&mut s, "solid.cylinder", boss);
+        run(&mut s, "component.activate", json!({"component": 0}));
+        run(&mut s, "drawing.create", json!({}));
+        let (_, top) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1"}));
+        let line_at = |y: f64, arrows: &str| cutting("full", json!([[-10.0, y], [110.0, y]]), arrows);
+        let (_, cut) = create(&mut s, SECTION, json!({"parent": ids::encode(top), "line": line_at(15.0, "left"), "place": {"at": [300.0, 80.0]}}));
+        let view = ids::encode(cut);
+        let edge = json!({"point": [0, 60, 5], "path": [part]});
+        run(&mut s, "drawing.note.add", json!({"anchor": {"view": view}, "at": [20, 30], "content": "BOSS"}));
+        run(&mut s, "drawing.balloon.add", json!({"view": view, "edge": edge, "at": [-60, 40]}));
+        run(&mut s, "drawing.dimension.add", json!({"view": view, "kind": {"length": {"edge": edge}}}));
+        let mut d = (**s.drawing("test").unwrap()).clone();
+        d.dimensions.iter_mut().for_each(|one| Arc::make_mut(one).text = TextPlace::At([-55.0, 3.0]));
+        d.views.iter_mut().filter(|one| one.id == cut).for_each(|one| Arc::make_mut(one).rotation = turn);
+        s.doc_mut().put_drawing(Arc::new(d));
+
+        // Where each lies on the section's plane, across the model and up it; and each place on the paper.
+        let on_paper = |s: &Session| -> [Vec2; 3] {
+            let d = s.drawing("test").unwrap();
+            let view = d.resolve_view(cut).unwrap();
+            let TextPlace::At(text) = d.dimensions[0].text else { panic!("a placed text") };
+            let text = view.drawn().dir_to_local(view.basis.dir_to_world(text.into()));
+            [d.notes[0].at.into(), d.balloons[0].at.into(), text]
+        };
+        let frame = |s: &Session| {
+            let d = s.drawing("test").unwrap().clone();
+            crate::drawing_view::view_on_sheet(s, &d, cut, false, "test").unwrap().frame
+        };
+        let by_model = |s: &Session| {
+            let frame = frame(s);
+            on_paper(s).map(|at| frame.basis().to_world(frame.paper_map().unapply(at))).map(|p| Vec2::new(p.x, p.z))
+        };
+        let same = |a: [Vec2; 3], b: [Vec2; 3]| a.iter().zip(&b).all(|(a, b)| (*a - *b).len() < 1e-6);
+        let corner = |s: &Session| frame(s).to_paper(Vec3::new(0.0, 60.0, 0.0));
+        let slide = |s: &mut Session, y: f64, arrows: &str| {
+            let steps = s.undo.len();
+            edit_view(s, cut, json!({"line": line_at(y, arrows)}));
+            assert_eq!(s.undo.len(), steps + 1, "one undo step");
+            assert_eq!(saved(s, cut).place, ViewPlace::At([300.0, 80.0]), "the view keeps its place");
+        };
+
+        let (placed, start, stood, record) = (by_model(&s), on_paper(&s), corner(&s), s.drawing("test").unwrap().clone());
+        slide(&mut s, 45.0, "left");
+        assert!(
+            (corner(&s) - stood - Vec2::new(0.0, slid)).len() < 1e-6,
+            "turned {turn}: the picture slid {slid} mm up: {:?} from {stood:?}",
+            corner(&s)
+        );
+        assert!(same(by_model(&s), placed), "turned {turn}: past the boss: {placed:?} became {:?}", by_model(&s));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(*s.drawing("test").unwrap(), record, "undo puts it all back");
+
+        slide(&mut s, 40.0, "left");
+        slide(&mut s, 40.0, "right");
+        assert!(same(by_model(&s), placed), "turned {turn}: flipped to the half with the boss: {placed:?} became {:?}", by_model(&s));
+        slide(&mut s, 15.0, "left");
+        assert!(same(on_paper(&s), start), "turned {turn}: back where the line began, each is where it was put: {:?}", on_paper(&s));
+
+        let before = on_paper(&s);
+        edit_view(&mut s, cut, json!({"line": cutting("full", json!([[50.0, -10.0], [50.0, 70.0]]), "left")}));
+        assert!(same(on_paper(&s), before), "turned {turn}: a line turned to look another way moves nothing");
+    }
+}
+
+/// `line_align` lines a full section's cutting line up on the sheet, resolved once into `line`, one
+/// undo step each (#33230). On the block's front view at 1:2 (model 0..100 x 0..20, its centre the
+/// plane's (50, 10)), a slanted line turns about its middle to lie level, then upright, its length
+/// kept; a level line moves across itself through the view's centre. With `line` too, on a base view
+/// or on an offset line, or naming no alignment there is, it is refused by name and nothing changes.
+#[test]
+fn a_section_line_lines_up_level_upright_or_through_its_parents_centre() {
+    let mut s = block_drawing();
+    let (_, front) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "scale": "1:2"}));
+    let slanted = cutting("full", json!([[-10.0, 0.0], [110.0, 20.0]]), "right");
+    let (_, cut) = create(&mut s, SECTION, json!({"parent": ids::encode(front), "line": slanted, "place": {"at": [150.0, 60.0]}}));
+    let points = |s: &Session| match saved(s, cut).kind {
+        ViewKind::Section { line, .. } => line.points().to_vec(),
+        _ => Vec::new(),
+    };
+    let near = |got: Vec<Vec2>, want: [[f64; 2]; 2]| got.len() == 2 && got.iter().zip(want).all(|(p, [x, y])| (*p - Vec2::new(x, y)).len() < 1e-9);
+    let half = cad_geom::det::hypot(120.0, 20.0) / 2.0;
+    let steps = s.undo.len();
+    let level = edit_view(&mut s, cut, json!({"line_align": "horizontal"}));
+    assert_eq!(level["changed"], json!(["line"]), "{level}");
+    assert!(near(points(&s), [[50.0 - half, 10.0], [50.0 + half, 10.0]]), "{:?}", points(&s));
+    assert_eq!(s.undo.len(), steps + 1, "one undo step");
+    edit_view(&mut s, cut, json!({"line_align": "vertical"}));
+    assert!(near(points(&s), [[50.0, 10.0 - half], [50.0, 10.0 + half]]), "{:?}", points(&s));
+    edit_view(&mut s, cut, json!({"line": cutting("full", json!([[-10.0, 3.0], [110.0, 3.0]]), "right")}));
+    edit_view(&mut s, cut, json!({"line_align": "parent_centre"}));
+    assert!(near(points(&s), [[-10.0, 10.0], [110.0, 10.0]]), "{:?}", points(&s));
+
+    let (_, offset) = create(
+        &mut s,
+        SECTION,
+        json!({"parent": ids::encode(front), "line": cutting("offset", json!([[-10.0, 5.0], [50.0, 5.0], [50.0, 15.0], [110.0, 15.0]]), "right")}),
+    );
+    let steps = s.undo.len();
+    for (view, set, says) in [
+        (cut, json!({"line_align": "horizontal", "line": cutting("full", json!([[-10.0, 3.0], [110.0, 3.0]]), "right")}), "not both"),
+        (front, json!({"line_align": "horizontal"}), "only a section view"),
+        (offset, json!({"line_align": "vertical"}), "only a full section"),
+        (cut, json!({"line_align": "diagonal"}), EDIT),
+        (cut, json!({"line_align": null}), EDIT),
+    ] {
+        let why = edit_refused(&mut s, view, set.clone());
+        assert!(why.contains(EDIT) && why.contains(says), "{set}: {why}");
+    }
+    assert!(near(points(&s), [[-10.0, 10.0], [110.0, 10.0]]), "the line stays: {:?}", points(&s));
+    assert_eq!(s.undo.len(), steps, "a refusal is no step");
+}
+
 /// A section view's new line is checked as a new section's is, by the same rule, and only a section
 /// view takes one. A full line moved along its own way keeps the cut's direction, so the view
 /// projected from the section stays as it is; a kind not cut yet (#22799 refuses it when a section
@@ -7442,6 +7904,19 @@ fn a_turned_views_notes_and_balloons_turn_with_it() {
     }
 }
 
+/// A view that has a section view isn't turned, as the section's cutting line is drawn on its paper
+/// and the grips move it there (#32740): the edit is refused and the drawing is as it was.
+#[test]
+fn a_view_with_a_section_view_isnt_turned() {
+    let mut s = block_drawing();
+    let (_, front) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "scale": "1:2"}));
+    let line = json!({"kind": "full", "points": [[-10.0, 10.0], [110.0, 10.0]], "arrows": "right"});
+    create(&mut s, SECTION, json!({"parent": ids::encode(front), "line": line}));
+    let before = s.drawing("test").unwrap().to_json().unwrap();
+    let why = edit_refused(&mut s, front, json!({"rotation": 30}));
+    assert!(why.contains("not supported yet: a section, auxiliary, looking or detail view of a turned view"), "{why}");
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before);
+}
 /// A view that has an auxiliary view isn't turned, as its side is drawn on its paper: the edit is
 /// refused and the drawing is as it was.
 #[test]

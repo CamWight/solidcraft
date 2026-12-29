@@ -4959,6 +4959,9 @@ pub fn save_all_skip_reason(s: &Session) -> Option<&'static str> {
     if s.forms_prototype.is_some() {
         return Some("active_form");
     }
+    if s.unsaved_edits {
+        return Some("open_window");
+    }
     if s.moved_uncaptured() {
         return Some("uncaptured_position");
     }

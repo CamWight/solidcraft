@@ -161,7 +161,7 @@ fn the_title_block_and_the_table_read_the_same_fields() {
     assert_eq!(newest.field("checker"), Some(""), "nothing filled in for a person");
     assert_eq!(newest.field("mass"), None);
     // The table shows the rows not hidden, each field by the same function.
-    let rows = record.table_rows(None);
+    let rows = record.table_rows(None, false);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].key, crate::ids::encode(one));
     for f in Field::ALL {
@@ -185,7 +185,7 @@ fn a_record_per_sheet_numbers_each_sheet_apart() {
     assert_eq!(labels(&record), ["1", "2", "1", "3"]);
     assert_eq!(record.newest(Some(2)).unwrap().revision, "1");
     assert_eq!(record.newest(Some(9)), None);
-    assert_eq!(record.table_rows(Some(1)).len(), 3);
+    assert_eq!(record.table_rows(Some(1), false).len(), 3);
     assert_eq!(add(&mut record, None), Err(Invalid("a row has a sheet when the record is kept per sheet, and only then")));
     assert_eq!(add(&mut RevisionRecord::default(), Some(1)), Err(Invalid("a row has a sheet when the record is kept per sheet, and only then")));
 }
@@ -306,4 +306,19 @@ fn a_tags_edit_keeps_its_rules() {
     assert_eq!(record.add_tag(row, fresh(), 77, [f64::INFINITY, 0.0]), Err(Invalid("a tag is on paper")));
     record.delete_tag(tag).unwrap();
     assert!(record.tags().is_empty());
+}
+
+/// A table lists the oldest first, or the newest first, and leaves the hidden rows out of either.
+#[test]
+fn a_table_lists_its_rows_from_either_end() {
+    let mut record = RevisionRecord::default();
+    for id in [11, 12, 13] {
+        record.add(None, id).unwrap();
+    }
+    record.hide(12, true).unwrap();
+    let keys = |newest_first| record.table_rows(None, newest_first).into_iter().map(|row| row.key).collect::<Vec<_>>();
+    let [first, last] = [11, 13].map(crate::ids::encode);
+    assert_eq!(keys(false), [first.clone(), last.clone()]);
+    assert_eq!(keys(true), [last, first]);
+    assert_eq!(record.newest(None).unwrap().id, 13, "the drawing's revision is the same");
 }

@@ -15,7 +15,7 @@
 use cad_values::Vec2;
 use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::dimension::Status;
-use solidcraft_doc::drawing::note::{Note, Resolved};
+use solidcraft_doc::drawing::note::{End, Note, Resolved};
 use solidcraft_feature_drawing::leader;
 use solidcraft_geom::Aabb2;
 use solidcraft_geom::cell::HAlign;
@@ -27,11 +27,48 @@ use solidcraft_sketch::{PaperFonts, TextAlign, TextStyle};
 
 use crate::drawing_dimension_paper::{GAP_MM, Layout, LineRole, OnPaper, TEXT_MM, Text, placed, terminator};
 
+/// Where a leader ends on paper: at a point, or, for a callout's (#36468), on the rim of the circle it aims
+/// at the centre of, seen through its view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tip {
+    At(Vec2),
+    /// The circle's centre and two half-diameters of it that are square to each other in space.
+    Rim {
+        centre: Vec2,
+        half: [Vec2; 2],
+    },
+}
+
+impl Tip {
+    /// What the leader aims at, by which it takes a side of its text.
+    fn aim(self) -> Vec2 {
+        match self {
+            Tip::At(at) => at,
+            Tip::Rim { centre, .. } => centre,
+        }
+    }
+
+    /// Where the leader from `from` ends: a circle seen edge on has no rim to stop on, so there it ends
+    /// at the centre.
+    fn end(self, from: Vec2) -> Vec2 {
+        match self {
+            Tip::At(at) => at,
+            Tip::Rim { centre, half } => cad_geom::rim::leader_to_rim(centre, half, from).unwrap_or(centre),
+        }
+    }
+}
+
+/// [`note_group_at`] for leaders that end at points.
+pub fn note_group(note: &Note, text: &str, tips: &[Vec2], line_mm: f64, ends: EndStyle, lettering: &PaperFonts) -> OnPaper {
+    let tips: Vec<Tip> = tips.iter().copied().map(Tip::At).collect();
+    note_group_at(note, text, &tips, line_mm, ends, lettering)
+}
+
 /// `note`, reading `text` (its content with its fields read), at its place (from its sheet's corner,
 /// or from its view's centre as its view's lines are), in lines `line_mm` wide, a leader ending at
 /// each of `tips`, the ends it points at that are found: its group, and where its leaders, their
 /// arrowheads and its text's box sit.
-pub fn note_group(note: &Note, text: &str, tips: &[Vec2], line_mm: f64, ends: EndStyle, lettering: &PaperFonts) -> OnPaper {
+pub fn note_group_at(note: &Note, text: &str, tips: &[Tip], line_mm: f64, ends: EndStyle, lettering: &PaperFonts) -> OnPaper {
     let cap_mm = note.cap_mm.unwrap_or(TEXT_MM);
     let text = Text::set_within(Some(text), cap_mm, note.wrap_mm, lettering, &style(note));
     // A note is its text: one whose text can't be set draws nothing, leaders included, and says why,
@@ -48,13 +85,13 @@ pub fn note_group(note: &Note, text: &str, tips: &[Vec2], line_mm: f64, ends: En
     // Whether a leader has drawn the landing on the text's left and on its right.
     let mut landed = [false; 2];
     for tip in tips {
-        let Some(drawn) = leader(*tip, centre, text.half, line_mm, ends, &mut landed) else {
+        let Some((tip, drawn)) = leader(*tip, centre, text.half, line_mm, ends, &mut landed) else {
             why = why.or_else(|| Some("its leader ends too near its text to draw".to_string()));
             continue;
         };
-        let points = leader_points(*tip, &drawn);
+        let points = leader_points(tip, &drawn);
         // Its arrowhead points at its tip from the next point, as the arrowhead is placed.
-        layout.arrows.extend(points.get(1).and_then(|next| leader::arrow_direction(*tip, *next)).map(|dir| (*tip, dir)));
+        layout.arrows.extend(points.get(1).and_then(|next| leader::arrow_direction(tip, *next)).map(|dir| (tip, dir)));
         layout.lines.push((LineRole::Leader, points));
         items.extend(drawn);
     }
@@ -67,14 +104,24 @@ pub fn note_group(note: &Note, text: &str, tips: &[Vec2], line_mm: f64, ends: En
 
 /// Where the ends `note` of `d`, read as `r`, points at that are found are on paper through `frame`
 /// (centred on its view): its anchor's, then its branches', in order. A hardware callout on a flat
-/// pattern view ends first on its hole's centre in the flat. A note's leaders end there, on the sheet
-/// and in its layout; `cmd` names the command that asks.
-pub fn note_tips(s: &crate::Session, d: &Drawing, note: &Note, r: &Resolved, frame: &ViewFrame, cmd: &str) -> Vec<Vec2> {
-    let mut tips: Vec<Vec2> = std::iter::once(&r.anchor).chain(&r.branches).filter_map(|end| end.point).map(|p| frame.to_paper(p)).collect();
+/// pattern view ends first on its hole's centre in the flat, and a callout's leader on its hole's rim. A
+/// note's leaders end there, on the sheet and in its layout; `cmd` names the command that asks.
+pub fn note_tips(s: &crate::Session, d: &Drawing, note: &Note, r: &Resolved, frame: &ViewFrame, cmd: &str) -> Vec<Tip> {
+    let on_paper = |end: &End| {
+        let at = frame.to_paper(end.point?);
+        Some(match end.rim {
+            Some([centre, u, v]) => {
+                let paper = frame.to_paper(centre);
+                Tip::Rim { centre: paper, half: [u, v].map(|half| frame.to_paper(centre + half) - paper) }
+            }
+            None => Tip::At(at),
+        })
+    };
+    let mut tips: Vec<Tip> = std::iter::once(&r.anchor).chain(&r.branches).filter_map(on_paper).collect();
     if r.anchor.status == Status::Ok
         && let Some(at) = crate::drawing_hardware_callout::flat_tip(s, d, note, cmd)
     {
-        tips.insert(0, frame.paper_map().apply(at));
+        tips.insert(0, Tip::At(frame.paper_map().apply(at)));
     }
     tips
 }
@@ -146,24 +193,26 @@ pub fn text_box(note: &Note, text: &str, lettering: &PaperFonts) -> Option<Aabb2
 /// A leader from `tip` to the text `half` in size round `centre`. From beside the text it ends with a
 /// landing on the side it comes from, unless one is drawn there (`landed`, left then right): then it
 /// ends where that landing starts. From over or under it, where a landing would run back through it,
-/// straight to the nearer side. None when it is too short for its arrowhead.
-fn leader(tip: Vec2, centre: Vec2, half: Vec2, line_mm: f64, ends: EndStyle, landed: &mut [bool; 2]) -> Option<Vec<Item>> {
+/// straight to the nearer side. With where its tip is; none when it is too short for its arrowhead.
+fn leader(tip: Tip, centre: Vec2, half: Vec2, line_mm: f64, ends: EndStyle, landed: &mut [bool; 2]) -> Option<(Vec2, Vec<Item>)> {
+    let aim = tip.aim();
     let landing = LANDING_PER_LINE_WIDTH * line_mm;
     let beside = half.x + GAP_MM;
     let (left, right) = (centre.x - beside, centre.x + beside);
-    let (end, landing_mm) = if tip.x < left - landing {
+    let (end, landing_mm) = if aim.x < left - landing {
         (left - landing, Some(landing))
-    } else if tip.x > right + landing {
+    } else if aim.x > right + landing {
         (right + landing, Some(landing))
     } else {
-        (if tip.x < centre.x { left } else { right }, None)
+        (if aim.x < centre.x { left } else { right }, None)
     };
-    let side = landed.get_mut(usize::from(tip.x > centre.x))?;
+    let side = landed.get_mut(usize::from(aim.x > centre.x))?;
     let landing_mm = landing_mm.filter(|_| !*side);
-    let items =
-        Leader { points: vec![tip, Vec2::new(end, centre.y)], landing_mm, terminator: terminator(ends, line_mm), width_mm: line_mm }.items().ok()?;
+    let elbow = Vec2::new(end, centre.y);
+    let tip = tip.end(elbow);
+    let items = Leader { points: vec![tip, elbow], landing_mm, terminator: terminator(ends, line_mm), width_mm: line_mm }.items().ok()?;
     *side |= landing_mm.is_some();
-    Some(items)
+    Some((tip, items))
 }
 
 #[cfg(test)]

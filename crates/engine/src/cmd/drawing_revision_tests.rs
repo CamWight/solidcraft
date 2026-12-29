@@ -76,7 +76,7 @@ fn rows_take_the_next_revision_and_keep_what_is_typed() {
     assert_eq!(revisions(&listed(&mut s)), ["1", "2", "5"], "undo puts both back where they were");
     let record = &s.drawing("test").unwrap().revisions;
     assert_eq!(record.newest(None).map(|r| r.revision.as_str()), Some("5"), "a hidden row is still the newest");
-    assert_eq!(record.table_rows(None).len(), 2, "but the table leaves it out");
+    assert_eq!(record.table_rows(None, false).len(), 2, "but the table leaves it out");
 }
 
 /// The rows are saved with the drawing, their ids as every drawing id is written, and read back as
@@ -443,4 +443,31 @@ fn the_ribbons_add_drawing_revision_adds_a_row() {
     let shown = listed(&mut s);
     assert_eq!((revisions(&shown), shown["next"].as_str()), (vec!["1"], Some("2")), "{shown}");
     assert_eq!(shown["rows"][0]["description"], json!("First issue"), "{shown}");
+}
+
+/// `drawing.set` turns a revision table's rows round in one undo step. Only a drawing that does so saves the choice, and a
+/// template keeps it. The revision commands list the oldest first either way.
+#[test]
+fn a_drawing_lists_its_newest_revision_first_when_told_to() {
+    let mut s = drawing_session();
+    for text in ["First", "Second"] {
+        add(&mut s, json!({"description": text}));
+    }
+    let drawing = |s: &Session| s.drawing("test").unwrap().clone();
+    let tabled = |s: &Session| {
+        let rows = drawing(s).revisions.table_rows(None, drawing(s).revisions_newest_first);
+        rows.iter().map(|row| row.fields["description"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(tabled(&s), ["First", "Second"]);
+    assert!(!drawing(&s).to_json().unwrap().contains("revisions_newest_first"), "saves as before");
+    let steps = s.undo.len();
+    let set = s.execute("drawing.set", &json!({"revisions_newest_first": true})).unwrap();
+    assert_eq!((tabled(&s), s.undo.len()), (vec!["Second".to_string(), "First".to_string()], steps + 1));
+    assert_eq!((&set["revisions"]["newest_first"], &set["revisions"]["rows"][0]["description"]), (&json!(true), &json!("First")));
+    let saved = Drawing::from_json(&drawing(&s).to_json().unwrap()).unwrap();
+    assert!(saved.revisions_newest_first);
+    let template = solidcraft_doc::drawing::template::from_drawing(&saved).unwrap();
+    assert!(template.revisions_newest_first && template.revisions.rows().is_empty());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(tabled(&s), ["First", "Second"]);
 }

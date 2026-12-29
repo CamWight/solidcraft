@@ -726,6 +726,18 @@ pub fn tr_engine_error(error: &str) -> String {
             "This geometry comes after the sketch in the timeline. Choose earlier geometry or use a later sketch.",
             "sketch.error.geometry_later_in_timeline",
         ),
+        ("a half section's cutting line turns away from its arrows", "diagnostic.cutting_line_half_turn"),
+        ("an offset section's legs all run the same way as its first", "diagnostic.cutting_line_legs"),
+        ("`show_cutting_line` is a section view's: no other view has a cutting line", "diagnostic.cutting_line_no_other_view"),
+        ("only a section view has a cutting line to line up", "diagnostic.cutting_line_none_to_line_up"),
+        ("only a full section's straight cutting line can be lined up so far", "diagnostic.cutting_line_only_full_lines_up"),
+        ("`linear` is a radial diameter's", "diagnostic.drawing_dimension_linear_is_radial"),
+        ("not supported yet: a section view with overlays", "diagnostic.drawing_view_section_overlays"),
+        ("not supported yet: an exploded view with overlays", "diagnostic.drawing_view_exploded_overlays"),
+        ("not supported yet: a shaded view with overlays", "diagnostic.drawing_view_shaded_overlays"),
+        ("not supported yet: a shaded view of an exploded view", "diagnostic.drawing_view_shaded_exploded"),
+        ("not supported yet: a shaded view in a position of its own", "diagnostic.drawing_view_shaded_position"),
+        ("not supported yet: a shaded view of a configuration of its own", "diagnostic.drawing_view_shaded_configuration"),
     ] {
         if text == english {
             return tr_by_id(id).to_string();
@@ -981,6 +993,32 @@ mod tests {
             }
             let _scope = scope("es");
             assert_eq!(super::tr_diagnostic(engine), Locale::for_language("es").text(id));
+        }
+    }
+
+    /// The refusals of a cutting line's options and of a linear diameter are in the interface language
+    /// (#32741), alone and after the command's prefix: each is the English text of its catalog message.
+    #[test]
+    fn cutting_line_and_linear_diameter_refusals_are_translated() {
+        install();
+        for (engine, id, command) in [
+            (
+                "`show_cutting_line` is a section view's: no other view has a cutting line",
+                "diagnostic.cutting_line_no_other_view",
+                "drawing.view.edit",
+            ),
+            ("only a section view has a cutting line to line up", "diagnostic.cutting_line_none_to_line_up", "drawing.view.edit"),
+            ("only a full section's straight cutting line can be lined up so far", "diagnostic.cutting_line_only_full_lines_up", "drawing.view.edit"),
+            ("`linear` is a radial diameter's", "diagnostic.drawing_dimension_linear_is_radial", "drawing.dimension.edit"),
+        ] {
+            assert_eq!(Locale::for_language("en").text(id), engine, "{id}");
+            for language in ["de", "ja", "zh", "ko", "vi", "ar", "he"] {
+                let _scope = scope(language);
+                let translated = Locale::for_language(language).text(id);
+                assert_ne!(translated, engine, "{language} {id}");
+                assert_eq!(super::tr_engine_error(engine), translated, "{language} {id}");
+                assert_eq!(super::tr_engine_error(&format!("invalid parameters for `{command}`: {engine}")), translated, "{language} {id}");
+            }
         }
     }
 
@@ -2296,12 +2334,22 @@ mod tests {
         // (`#[cfg(test)] mod gallery;`). An inline `#[cfg(test)] mod tests { … }` includes no file
         // and is skipped in place by the scanner.
         let test_only: BTreeSet<std::path::PathBuf> = sources.iter().flat_map(|(path, source)| test_module_files(path, source)).collect();
+        // An id handed on as plain text (to `help`, or to `tr_by_id` in a variable) is no literal of the
+        // scanner's. A drawing's message id is told from a menu row's name (`ui.drawingEdit`) by its small letters.
+        let quoted = format!("{}ui.drawing", '"');
+        let in_an_id = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.';
         let mut missing: Vec<String> = Vec::new();
         for (path, source) in &sources {
             if test_only.contains(path) {
                 continue;
             }
             let shown = path.strip_prefix(&root).unwrap_or(path).display().to_string();
+            for rest in source.split(quoted.as_str()).skip(1) {
+                let id = format!("ui.drawing{}", rest.split('"').next().unwrap_or_default());
+                if id.bytes().all(in_an_id) && !ids.contains(id.as_str()) {
+                    missing.push(format!("{shown}: `{id}`"));
+                }
+            }
             for (literal, id_only) in literals_in(&context, path, source) {
                 // A literal with no letters (`×`, `↑`) has no language: there is nothing to
                 // translate, and no entry to want. An empty literal is a blank spacer cell.

@@ -77,7 +77,7 @@ struct SaveAllOutcome {
 }
 
 impl Saving {
-    fn single(
+    pub(crate) fn single(
         command: &'static str,
         done: Receiver<(Session, solidcraft_engine::Result<Value>)>,
         progress: std::sync::Arc<solidcraft_engine::doc::progress::Progress>,
@@ -636,6 +636,7 @@ fn save_all_reason_label(app: &SolveApp, reason: &str) -> &'static str {
         "read_only" => tr!(app, "ui.save_all_reason_read_only"),
         "changed_on_disk" => tr!(app, "ui.save_all_reason_changed_on_disk"),
         "active_form" => tr!(app, "ui.save_all_reason_active_form"),
+        "open_window" => tr!(app, "ui.save_all_reason_open_window"),
         "uncaptured_position" => tr!(app, "ui.save_all_reason_uncaptured"),
         "refreshing" => tr!(app, "ui.save_all_reason_refreshing"),
         "outside_allowed_paths" => tr!(app, "ui.save_all_reason_outside_scope"),

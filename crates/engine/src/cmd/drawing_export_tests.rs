@@ -6,7 +6,7 @@ use solidcraft_geom::paper::NoPictures;
 use solidcraft_io::paper::{PngColour, paper_png};
 
 use super::*;
-use crate::drawing_scene::tests::{front_and_top, in_the_model, milestone_plate_script, nest, reopened};
+use crate::drawing_scene::tests::{front_and_top, front_and_top_of, in_the_model, milestone_plate_script, nest, reopened, under_and_over};
 use crate::schema::output_schema_for;
 use crate::schema::tests::conforms;
 use crate::tests::{Folder, png_size};
@@ -2390,6 +2390,99 @@ fn dxf_entities(text: &str) -> (Vec<(String, String, Option<i32>)>, Vec<(String,
         i += 1;
     }
     (entities, layers)
+}
+
+/// A drawing saved while a hidden letter hid its section's cutting line too (#32740) exports as it
+/// did, SVG, DXF and PDF page alike: neither line nor label, as with the whole label hidden. Showing
+/// the line adds it, as in a drawing made now; an undo takes it back; saved and opened again it is
+/// still hidden. Only a section view has a cutting line to show.
+#[test]
+fn an_older_section_with_its_letter_hidden_exports_as_it_did_until_its_line_is_shown() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let open = s.open_drawing.unwrap();
+    let line = json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"});
+    let section =
+        run(&mut s, "drawing.view.section", json!({"parent": ids::encode(front), "line": line, "place": {"at": [300.0, 60.0]}}))["view"].clone();
+    let label = |s: &mut Session, set: Value| run(s, "drawing.view.edit", json!({"view": section, "set": {"label": set}}));
+    let drawn = |s: &mut Session| {
+        let mut text = |format: &str| run(s, CMD, json!({"sheet": ids::encode(sheet), "format": format}))[format].as_str().unwrap().to_owned();
+        let texts = (text("svg"), text("dxf"));
+        (texts, pdf_pages(&exported(s, json!({"sheet": ids::encode(sheet), "format": "pdf", "stamp": false}))))
+    };
+    label(&mut s, json!({"shown": false}));
+    let before = drawn(&mut s);
+    label(&mut s, json!({"shown": true, "show_letter": false}));
+    let with_line = drawn(&mut s);
+    assert_ne!(with_line, before, "in a drawing made now the line stays without its letter");
+
+    let mut saved: Value = serde_json::from_str(&s.doc.to_json()).unwrap();
+    saved["drawings"][0]["format_pending"] = json!([]);
+    let mut older = Session::new(solidcraft_doc::Document::from_json(&saved.to_string()).unwrap());
+    run(&mut older, "drawing.open", json!({"drawing": ids::encode(open)}));
+    assert_eq!(drawn(&mut older), before, "it opens and exports as it did");
+    assert_eq!(drawn(&mut reopened(&mut older, open, "older.sc")), before, "and again once saved");
+    assert_eq!(label(&mut older, json!({"show_cutting_line": true}))["changed"], json!(["label"]));
+    assert_eq!(drawn(&mut older), with_line, "shown, it is the line a drawing made now has");
+    run(&mut older, "edit.undo", json!({}));
+    assert_eq!(drawn(&mut older), before, "one undo takes it back");
+
+    let on_front = json!({"view": ids::encode(front), "set": {"label": {"show_cutting_line": false}}});
+    let why = s.execute("drawing.view.edit", &on_front).err().map(|e| e.to_string()).expect("refused on a view that isn't a section");
+    assert!(why.contains("a section view's"), "{why}");
+}
+
+/// A sheet whose views draw their reference part dashed (#38701): the session, the sheet, and how many
+/// dashed lines its scene has, all of them the reference part's.
+fn sheet_with_a_dashed_reference_part() -> (Session, u64, usize) {
+    let (mut design, over) = under_and_over();
+    run(&mut design, "occurrence.bom_type", json!({"occurrence": over, "bom_type": "reference"}));
+    let (mut s, sheet, [front, _]) = front_and_top_of(design);
+    run(&mut s, "drawing.view.edit", json!({"view": ids::encode(front), "set": {"reference_look": "dashed", "reference_shown_percent": 100}}));
+    let scene = sheet_scene(&s, sheet);
+    let items = scene.groups.iter().flat_map(|group| &group.items);
+    let dashed = items.filter(|item| matches!(item, solidcraft_geom::paper::Item::Stroke { pattern: Some(_), .. })).count();
+    assert!(dashed >= 4, "the part's outline on the front view: {dashed}");
+    (s, sheet, dashed)
+}
+
+/// A dashed reference part in an SVG: a 6 mm dash and two 0.125 mm dots with gaps of 0.75, in a line 0.25
+/// wide. Under round caps the dash is 5.75 and each dot 0, written as the nanometre that every reader draws.
+#[test]
+fn a_dashed_reference_part_is_a_long_dash_and_two_dots_in_an_svg() {
+    let (mut s, sheet, dashed) = sheet_with_a_dashed_reference_part();
+    let svg = run(&mut s, CMD, json!({"sheet": ids::encode(sheet)}))["svg"].as_str().unwrap().to_owned();
+    let pattern = "stroke-width=\"0.25\" stroke-dasharray=\"5.75 0.9375 0.000001 0.875 0.000001 0.9375\"";
+    assert_eq!((svg.matches(pattern).count(), svg.matches("stroke-dasharray").count()), (dashed, dashed), "{svg}");
+}
+
+/// The same lines in a PDF, where a dot may be 0 long. A pattern holds until the next one is set, so what
+/// counts is the lines stroked while it does.
+#[test]
+fn a_dashed_reference_part_is_a_long_dash_and_two_dots_in_a_pdf() {
+    let (mut s, sheet, dashed) = sheet_with_a_dashed_reference_part();
+    let pages = pdf_pages(&exported(&mut s, json!({"sheet": ids::encode(sheet), "format": "pdf", "stamp": false})));
+    let (mut pattern, mut drawn) = ("[]", 0);
+    for line in pages[0].1.lines() {
+        if line.ends_with(" d") {
+            pattern = &line[..=line.find(']').unwrap()];
+            assert!(["[]", "[5.75 0.9375 0 0.875 0 0.9375]"].contains(&pattern), "{line}");
+        } else if line.split_whitespace().last().is_some_and(|op| matches!(op, "S" | "s")) && pattern != "[]" {
+            drawn += 1;
+        }
+    }
+    assert_eq!(drawn, dashed, "{}", pages[0].1);
+}
+
+/// The same lines in a DXF: on DASHED, the layer and linetype that chain lines have there, at the thin
+/// line's weight (0.25 mm, 25).
+#[test]
+fn a_dashed_reference_part_is_on_the_dashed_layer_of_a_dxf() {
+    let (mut s, sheet, dashed) = sheet_with_a_dashed_reference_part();
+    let reply = run(&mut s, CMD, json!({"sheet": ids::encode(sheet), "format": "dxf"}));
+    let (entities, layers) = dxf_entities(reply["dxf"].as_str().unwrap());
+    assert!(layers.contains(&("DASHED".into(), "DASHED".into(), 25)), "{layers:?}");
+    let weights: Vec<Option<i32>> = entities.iter().filter(|(_, layer, _)| layer == "DASHED").map(|(.., weight)| *weight).collect();
+    assert_eq!(weights, vec![Some(25); dashed], "{entities:?}");
 }
 
 /// A sheet's DXF: its views' visible edges on VISIBLE at the wide line's weight (0.5 mm, 50), its

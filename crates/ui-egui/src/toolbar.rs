@@ -1127,7 +1127,7 @@ pub fn save(app: &mut SolveApp) {
         app.tree.capture_prompt = Some(crate::browser::SAVE.into());
         return;
     }
-    if app.disk_prompt {
+    if app.disk_prompt || !crate::drawing_workspace::keep_open_edits(app) {
         return;
     }
     if app.session.path.is_none() {
@@ -1142,6 +1142,8 @@ pub fn save(app: &mut SolveApp) {
 
 /// Save every open tab that is dirty and already has a writable file path.
 pub fn save_all(app: &mut SolveApp) {
+    // One whose window can't put its changes in is left out, and the report says so.
+    crate::drawing_workspace::keep_open_edits(app);
     crate::save_job::start_all(app);
 }
 
@@ -1173,6 +1175,9 @@ fn own_design_extension(app: &SolveApp) -> &'static str {
 /// Save As for a drawing kept in the drawing file `file`: a new `.scdwg` the drawing is kept in
 /// from then on (`drawing.save_file`); the design and the old file stay as they are.
 fn save_drawing_file_as(app: &mut SolveApp, id: u64, file: &str) {
+    if !crate::drawing_workspace::keep_open_edits(app) {
+        return;
+    }
     let stem = std::path::Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| app.session.save_as_name());
     let name = format!("{stem}.{}", solidcraft_engine::io::DRAWING_EXT);
     app.pick_save(&name, &[solidcraft_engine::io::DRAWING_EXT], move |app, path| {
@@ -1219,6 +1224,9 @@ pub(crate) fn save_as_named(app: &mut SolveApp, name: &str, extension: &str) {
     // captured yet (#9736).
     if crate::browser::needs_capture(app, crate::browser::SAVE) {
         app.tree.capture_prompt = Some(crate::browser::save_as_question(name, extension));
+        return;
+    }
+    if !crate::drawing_workspace::keep_open_edits(app) {
         return;
     }
     let name = format!("{name}.{extension}");
@@ -3713,6 +3721,9 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         app.last_escape = None;
         return;
     }
+    if !popup_owner && !chat_owner && crate::drawing_workspace::save_keys(app, ctx) {
+        return;
+    }
     // Undo and Redo take back an open dialog's last handle drag first, also with the keyboard
     // in that dialog's value box (#22838).
     if !popup_owner && !inline_editor && !chat_owner && crate::dialog_drag_undo::keys(app, ctx) {
@@ -3851,7 +3862,16 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         {
             continue;
         }
-        // Delete and Backspace delete the selection through the model's own path.
+        // Tab takes the model line under a centre annotation the Dimension tool shades, and back (#32487).
+        if drawing && k == Key::Tab && mods.is_none() && crate::drawing_workspace::dimension::cycle_pick(app) {
+            continue;
+        }
+        // Delete and Backspace hide the automatic centre mark a click picked (#32487), else delete the
+        // selection through the model's own path.
+        if drawing && matches!(k, Key::Delete | Key::Backspace) && !mods.command && !mods.alt && crate::drawing_workspace::hide_picked_auto_mark(app)
+        {
+            continue;
+        }
         if drawing_history && matches!(k, Key::Delete | Key::Backspace) && !mods.command && !mods.alt {
             crate::viewport::delete_selection(app);
             continue;

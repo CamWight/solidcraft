@@ -207,6 +207,11 @@ pub(crate) fn apply_focused_view(app: &mut crate::SolveApp, view: &solidcraft_vi
 pub(crate) fn command_receiver(app: &mut crate::SolveApp, id: &str, params: &serde_json::Value) -> Result<(), String> {
     use solidcraft_engine::cmd::Part;
     use solidcraft_views::ViewKind;
+    if let Some(drawing) = app.drawing_workspace.receives {
+        app.session.open_drawing = Some(drawing);
+        app.session.model_focus = false;
+        return Ok(());
+    }
     let authoring = solidcraft_engine::find_command(id).is_some_and(|command| {
         command.undoable || app.session.command_starts_edit(command, params) || matches!(command.part, Part::Drawing | Part::Sketch)
     });

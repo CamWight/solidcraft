@@ -18,6 +18,8 @@ fn schemas_and_the_key_check_agree() {
         "measure",
         "position_mm",
         "reference_hides_model",
+        "reference_look",
+        "reference_margin_mm",
         "reference_shown_percent",
         "reference_style",
         "scale",
@@ -40,6 +42,8 @@ fn schemas_and_the_key_check_agree() {
         "pose",
         "position_mm",
         "reference_hides_model",
+        "reference_look",
+        "reference_margin_mm",
         "reference_shown_percent",
         "reference_style",
         "scale",
@@ -67,6 +71,8 @@ fn the_edit_contract_lists_a_saved_views_settings() {
         scale: "1:2".parse().ok(),
         visual_style: Some(Default::default()),
         reference_style: Some(Default::default()),
+        reference_look: Some(Default::default()),
+        reference_margin_mm: Some(Default::default()),
         reference_hides_model: Some(false),
         tangent_edges: Some(Default::default()),
         occurrences: Some(Vec::new().into()),
@@ -113,8 +119,9 @@ fn the_edit_contract_lists_a_saved_views_settings() {
 /// the snapshot and a saved view (W12) keep one parameter set.
 #[test]
 fn the_contract_lists_the_view_settings() {
-    // With a scale: none is left out when written.
-    let settings = serde_json::to_value(ViewSettings { scale: "1:2".parse().ok(), ..ViewSettings::default() }).unwrap_or_default();
+    // With a scale and a margin: none is left out when written.
+    let settings = ViewSettings { scale: "1:2".parse().ok(), reference_margin_mm: Some(Default::default()), ..ViewSettings::default() };
+    let settings = serde_json::to_value(settings).unwrap_or_default();
     let mut theirs: Vec<String> = settings.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
     // Beside a view's settings, the request's own: where it goes, its page, its lines' chord and
     // accuracy check, whether it wants the paper scene, what it draws (and whether it follows the design's eyes), and what it reads.

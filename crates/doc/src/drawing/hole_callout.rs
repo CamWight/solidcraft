@@ -44,6 +44,11 @@
 //!   thread line that depth, both from the face the hole starts on: the feature counts its thread
 //!   from below any counterbore or countersink, so the callout adds that recess. A thread that
 //!   reaches the floor of a blind hole is one line.
+//! - A hole with no thread of its own shows the thread a later Thread feature marked on its bore's
+//!   wall or cut into it (#36468), found in the model's own lists of threads by the wall's axis and
+//!   radius, with that feature's class and hand, and its depth when it has a length. A cut thread sets
+//!   the wall to the thread's own size, as a modelled tapped hole's does, so the wall may be there.
+//!   The feature's other holes, and the copies of it, count only with the same thread on their walls.
 //! - A hole in sheet metal reads as failed, not supported yet: the sheet is rebuilt from its own
 //!   record with the hole in it, so no face is named after the hole.
 //! - `count` is the feature's holes, and with them the copies that later Patterns and Mirrors of
@@ -64,7 +69,7 @@
 //!   diameter sign dimensions use, as a dimension's are; a length that would round to 0 takes the
 //!   decimals that show its first significant digit. An angle in degrees with decimals of its own.
 //!   The words in the drawing's content language. Nothing is read from a view, and nothing is
-//!   saved.
+//!   saved here: a note on a sheet that shows it saves which hole it names ([`super::callout`]).
 //!
 //! Holes made by other features, and the copies a pattern or a mirror makes of a hole's body, are
 //! not supported yet: a hole whose body is copied reads as failed, not supported yet.
@@ -80,10 +85,12 @@ use solidcraft_kernel::PointClass;
 use solidcraft_kernel::affine;
 
 use super::dimension::DIAMETER_SIGN;
+use super::feature_note;
 use crate::display_units::NumberFormat;
 use crate::expr::{Kind, Value};
+use crate::persistent_name::EdgeName;
 use crate::thread_forms::ThreadHand;
-use crate::{DocError, Document, Feature, FeatureKind, HoleKind, Mat, Model, ModelState, Operation, Result, display_units};
+use crate::{DocError, Document, Feature, FeatureKind, HoleKind, Mat, Model, ModelState, Operation, Result, ThreadInfo, display_units};
 
 /// The decimals a callout's numbers get unless asked for others: the one default dimensions take
 /// too, so a callout and a dimension on one sheet read alike.
@@ -136,7 +143,8 @@ pub struct HoleCallout {
     /// to the same depth). A copy that lands on a counted hole, or on no material, is no hole.
     pub count: usize,
     /// How many copies of the hole later Patterns and Mirrors made that read otherwise (another
-    /// diameter, through where this is blind, blind to another depth): they are not in `count`.
+    /// diameter, through where this is blind, blind to another depth), and how many holes of the
+    /// feature have another thread on their wall, or none: they are not in `count`.
     #[serde(skip_serializing_if = "is_zero")]
     pub unlike: usize,
     /// The drilled diameter (for a tapped hole, the tap drill).
@@ -223,6 +231,9 @@ pub enum CountPlace {
     Before,
     /// After the first line, `Ø6 THRU (x2)`.
     After,
+    /// Not written.
+    #[serde(rename = "none")]
+    Omitted,
 }
 
 impl CountPlace {
@@ -261,18 +272,55 @@ impl HoleRef {
     }
 }
 
+/// The hole of a Hole feature of `doc` that the edge named `edge` is on: an edge of its bore, its
+/// counterbore or its countersink, read from the edge's own name, so an edge of a pattern's or a
+/// mirror's copy names the hole it copies. Refused, saying why, for any other edge, and for one two
+/// holes share.
+pub fn of_edge(doc: &Document, edge: &str) -> Result<HoleRef> {
+    let name = EdgeName::parse(edge).map_err(|_| DocError::Invalid("the edge's name can't be read".into()))?;
+    let mut found: Vec<HoleRef> = Vec::new();
+    for face in &name.faces {
+        let Some(f) = face.feature().and_then(|id| doc.feature(id.0)) else { continue };
+        let FeatureKind::Hole { points, .. } = &f.kind else { continue };
+        let stem = face.stem().to_string();
+        let Some(role) = stem.strip_prefix(&format!("F{}:", f.id)) else { continue };
+        let (point, part) = split_point(role);
+        if !["bore:", "cbore:", "csink:"].iter().any(|own| part.starts_with(own)) {
+            continue;
+        }
+        let point = match points {
+            None => None,
+            Some(sp) if point.is_empty() && (sp.single || sp.ids.len() == 1) => sp.ids.first().cloned(),
+            Some(sp) => {
+                let named = sp.ids.iter().find(|id| point.strip_suffix(':') == Some(crate::eval::hole_point_role(id).as_str()));
+                let Some(id) = named else {
+                    return Err(DocError::Invalid(format!(
+                        "not supported yet: a hole of feature {} whose faces don't say which sketch point it is at (edit the hole once to name them)",
+                        f.id
+                    )));
+                };
+                Some(id.clone())
+            }
+        };
+        let hole = HoleRef { feature: f.id, point };
+        if !found.contains(&hole) {
+            found.push(hole);
+        }
+    }
+    let mut found = found.into_iter();
+    match (found.next(), found.next()) {
+        (Some(hole), None) => Ok(hole),
+        (Some(_), Some(_)) => Err(DocError::Invalid("two holes meet at that edge: pick another edge of the hole".into())),
+        (None, _) => Err(DocError::Invalid("not supported yet: a callout of an edge that no Hole feature made".into())),
+    }
+}
+
 /// The callout of the hole `hole` names, in the design `doc` evaluated as `model`.
 pub fn resolve(doc: &Document, model: &Model, hole: &HoleRef) -> Result<Resolution> {
     hole.validate()?;
-    let Some(f) = doc.feature(hole.feature) else {
-        if let Some(kind) = other_item(doc, hole.feature) {
-            return Err(DocError::Invalid(format!("{} is {kind}, not a Hole feature", hole.feature)));
-        }
-        // An id the design gave once belonged to something that has since been removed.
-        if hole.feature >= 1 && hole.feature < doc.next_id {
-            return Ok(Resolution::Lost { reason: format!("feature {} is gone", hole.feature) });
-        }
-        return Err(DocError::Unknown(format!("feature {}", hole.feature)));
+    let f = match feature_note::feature(doc, hole.feature, "Hole")? {
+        Ok(f) => f,
+        Err(reason) => return Ok(Resolution::Lost { reason }),
     };
     let FeatureKind::Hole { points, .. } = &f.kind else {
         return Err(DocError::Invalid(format!("not supported yet: hole callouts of {} features (only Hole features have them)", f.kind.base_name())));
@@ -398,6 +446,11 @@ fn later_may_add(doc: &Document, model: &Model, id: u64, near: &dyn Fn(&ModelSta
                 copies_only_remove(doc, features)
             }
             FeatureKind::Mirror { features, bodies, .. } if bodies.is_empty() => copies_only_remove(doc, features),
+            // A thread cut in a hole narrows only that hole's own wall, to the thread's size. One
+            // on a shaft can widen it, and one kept as drawn can fill its hole in.
+            FeatureKind::Thread { face_as_drawn: false, .. } => {
+                r.state.modelled_threads.get(&r.id).is_none_or(|made| made.iter().all(|t| t.internal))
+            }
             _ => matches!(crate::eval::feature_op(g).0, Operation::Cut | Operation::Intersect),
         };
         let marks = matches!(g.kind, FeatureKind::Sketch { .. }) || g.kind.is_construction();
@@ -444,31 +497,6 @@ fn later_motion(doc: &Document, model: &Model, vals: &BTreeMap<String, Value>, i
         m = crate::mat_mul(&crate::rigid(t, origin, axis, angle), &m);
     }
     Ok(m)
-}
-
-/// What the id `id`, which names no feature, names instead, if anything: a component or an
-/// occurrence, or any item [`Document::next_item_id`] gives ids to.
-fn other_item(doc: &Document, id: u64) -> Option<&'static str> {
-    let a = &doc.assembly;
-    // The kinds that hold an `ObjectId` are asked for the same number (#1017, stage 2).
-    let object = crate::ids::ObjectId::numbered(id);
-    [
-        ("a component", doc.components.iter().any(|c| c.id == id)),
-        ("an occurrence", doc.occurrences.iter().any(|o| o.id == id)),
-        ("a browser folder", doc.browser_groups.iter().any(|g| g.id == object)),
-        ("a timeline folder", doc.timeline_groups.iter().any(|g| g.id == object)),
-        ("a canvas", doc.canvases.iter().any(|c| c.id == object)),
-        ("a point cloud", doc.point_clouds.iter().any(|c| c.id == object)),
-        ("a note", doc.notes.iter().any(|n| n.id == object)),
-        ("a joint", a.joints.iter().any(|j| j.id == id)),
-        ("a contact set", a.contact_sets.iter().any(|c| c.id == id)),
-        ("a motion study", a.studies.iter().any(|s| s.id == id)),
-        ("an exploded view", a.exploded.iter().any(|v| v.id == id)),
-        ("a rigid group", a.rigid_groups.iter().any(|g| g.id == id)),
-        ("a configuration row", doc.configs.rows.iter().any(|r| r.id == id)),
-    ]
-    .into_iter()
-    .find_map(|(kind, is)| is.then_some(kind))
 }
 
 /// The index of the point `id` names in the sketch feature `sketch` now, as the Hole's evaluation
@@ -636,6 +664,14 @@ fn measure(
         };
         return Ok(Resolution::Failed { reason: reason.into() });
     };
+    let thread_at = |at: Vec3, body: Option<&str>| later_thread(doc, vals, after, body, (at, direction, r), depth);
+    let later = if thread.is_none() { thread_at(start, Some(&now.body)) } else { None };
+    // A Thread feature that cut the wall set it to its thread's own size first.
+    let cut = later.as_ref().and_then(|t| t.cut);
+    let now = match cut {
+        Some(cut) if now.changed => bore_floor(after, &bore, start, direction, (r, Some(cut.wall)), depth).unwrap_or(now),
+        _ => now,
+    };
     if now.changed {
         return Ok(Resolution::Failed { reason: "a later feature changed the hole: its diameter or depth no longer is the feature's".into() });
     }
@@ -644,7 +680,7 @@ fn measure(
     }
     // A modelled thread's groove is cut into the wall, so the faces of a copy are not the bore's
     // alone, and the check below cannot tell the copy's start face: say so.
-    if copying && *modeled {
+    if copying && (*modeled || cut.is_some()) {
         return Ok(Resolution::Failed {
             reason: "not supported yet: a hole with a modeled thread that a pattern or mirror copies (the thread's cut is not read)".into(),
         });
@@ -660,14 +696,17 @@ fn measure(
         Form::Simple | Form::Drilled { .. } => 0.0,
     }
     .max(r);
-    let rim = rim + 1e-3 * (1.0 + rim);
+    // A cut thread's groove opens in that face too, so the ray goes down outside it where the face
+    // reaches that far.
+    let rims = [cut.map(|c| rim.max(c.past)), Some(rim)].map(|rim| rim.map(|rim| rim + 1e-3 * (1.0 + rim)));
     let start_hit = |st: &ModelState, from: Vec3, along: Vec3| {
         first_face(st, &bore, &[], from, along).filter(|(_, name)| !start_face.is_empty() && *name == start_face).map(|(hit, _)| hit)
     };
-    let beside = made
-        .outward
+    let beside = rims
         .into_iter()
-        .flat_map(|u| [1.0, -1.0].map(|side| at + u * (side * rim) - dir * (2.0 * rim)))
+        .flatten()
+        .filter_map(|rim| Some((made.outward?, rim)))
+        .flat_map(|(u, rim)| [1.0, -1.0].map(|side| at + u * (side * rim) - dir * (2.0 * rim)))
         .find_map(|from| start_hit(&own, from, dir).map(|hit| (from, hit)));
     let Some((from, hit)) = beside else {
         return Ok(Resolution::Failed { reason: "could not check the face the hole starts on: it is not just outside the hole's rim".into() });
@@ -681,7 +720,10 @@ fn measure(
     // checks of material in the hole's way below, which bores that run into each other leave
     // meaningless.
     let copies = if copying {
-        match count_copies(after, f.id, start, direction, r) {
+        // A tapped hole's copies have its thread; else each copy's wall is looked at for one.
+        let mark = later.as_ref().map(|t| t.on);
+        let threaded_alike = |s: &Seen| thread.is_some() || same_thread(doc, thread_on_copy(after, s, r), mark);
+        match count_copies(after, f.id, start, direction, r, &threaded_alike) {
             Ok(copies) => copies,
             Err(why) => {
                 return Ok(Resolution::Failed { reason: format!("the copies a pattern or mirror makes of the hole could not be read: {why}") });
@@ -735,12 +777,27 @@ fn measure(
     // comes after the check above: a through hole closed at its exit by a join is the blind hole
     // that check names, and the join's material in the hole's way is that same closure.
     let through = matches!(extent, Extent::Through);
-    if may_add && let Some(filled) = filled_since(&own, after, &bore, lumps, (at, dir), (start, direction), r, &form, depth, through) {
+    // The turns a cut thread left stand inside the drilled radius: the space is looked at within them.
+    let open = cut.map_or(r, |c| r.min(c.wall));
+    if may_add && let Some(filled) = filled_since(&own, after, &bore, lumps, (at, dir), (start, direction), open, &form, depth, through) {
         return Ok(Resolution::Failed { reason: filled.reason().into() });
     }
+    // The feature's holes that have this one's thread on their walls: all of them where no Thread
+    // feature threaded any.
+    let alike = if thread.is_some() || !internal_threads(after).any(|_| true) {
+        spots.len()
+    } else {
+        let mark = later.as_ref().map(|t| t.on);
+        let same = |p: Vec3| same_thread(doc, thread_at(crate::apply_point(&m, p), None).map(|t| t.on), mark);
+        spots.iter().enumerate().filter(|(i, p)| *i == index || same(**p)).count()
+    };
+    let (thread, thread_class, hand, thread_depth) = match later {
+        Some(LaterThread { size, class, hand, depth, .. }) => (Some(size), class, hand, depth),
+        None => (thread, thread_class, hand, thread_depth),
+    };
     let callout = HoleCallout {
-        count: spots.len() + copies.alike,
-        unlike: copies.unlike,
+        count: alike + copies.alike,
+        unlike: spots.len() - alike + copies.unlike,
         diameter,
         thread,
         thread_class,
@@ -753,6 +810,131 @@ fn measure(
         direction: direction.into(),
     };
     Ok(Resolution::Resolved { callout })
+}
+
+/// The thread a Thread feature marked on a hole's wall or cut into it.
+struct LaterThread<'a> {
+    /// The model's record of it.
+    on: &'a ThreadInfo,
+    /// What it left of the wall, when it is cut.
+    cut: Option<CutThread>,
+    /// Its size, without the class and hand that are given on their own.
+    size: String,
+    class: Option<String>,
+    hand: Option<ThreadHand>,
+    /// How deep it runs from where the hole starts, when the feature gives it a length.
+    depth: Option<f64>,
+}
+
+/// What a thread cut into a hole's wall left of it.
+#[derive(Clone, Copy)]
+struct CutThread {
+    /// The radius of the wall between the turns: the thread's own size, which the wall was set to.
+    wall: f64,
+    /// A radius past the groove, and past an end chamfered as usual.
+    past: f64,
+}
+
+/// The internal threads of `st`, marked on a wall or cut into it. A cut one keeps the radius the wall
+/// had before it.
+fn internal_threads(st: &ModelState) -> impl Iterator<Item = &ThreadInfo> {
+    st.threads.iter().chain(st.modelled_threads.values().flatten()).filter(|t| t.internal)
+}
+
+/// The internal threads of `st` on a wall of radius `r` round the line through `on` along `dir`.
+fn threads_round(st: &ModelState, on: Vec3, dir: Vec3, r: f64) -> impl Iterator<Item = &ThreadInfo> {
+    let near = COAXIAL * (1.0 + r);
+    internal_threads(st).filter(move |t| (t.radius - r).abs() <= near && coaxial(on, dir, t.axis_point, Vec3::from(t.axis), r))
+}
+
+/// How far along `dir` from `on` the thread `t` starts and ends, the nearer first.
+fn thread_span(t: &ThreadInfo, on: Vec3, dir: Vec3) -> (f64, f64) {
+    let [a, b] = [t.start, t.end].map(|along| affine::distance_along(on.into(), dir.into(), (t.axis_point + Vec3::from(t.axis) * along).into()));
+    (a.min(b), a.max(b))
+}
+
+/// Whether the thread `t` runs the whole wall, as its Thread feature asks for no length. None for a
+/// copy a pattern or mirror made of one, whose record names no Thread feature.
+fn runs_whole_wall(doc: &Document, t: &ThreadInfo) -> Option<bool> {
+    let FeatureKind::Thread { length, up_to, offset, .. } = &doc.feature(t.feature)?.kind else { return None };
+    Some(length.is_none() && up_to.is_none() && offset.is_none())
+}
+
+/// The size of the thread `t` without its class and hand, which the callout writes itself. Its designation
+/// carries them only when they were typed in it (`M8-6H-LH`), not when they were set on their own.
+fn size_alone(t: &ThreadInfo) -> &str {
+    let whole = t.designation.as_str();
+    let size = if t.hand == ThreadHand::Left { whole.strip_suffix("-LH").unwrap_or(whole) } else { whole };
+    t.class.as_deref().and_then(|class| size.strip_suffix(class)?.strip_suffix('-')).unwrap_or(size)
+}
+
+/// Whether two holes have the same thread on their walls, or neither has one: one designation,
+/// class and hand, and one length where either has a length of its own.
+fn same_thread(doc: &Document, a: Option<&ThreadInfo>, b: Option<&ThreadInfo>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return a.is_none() && b.is_none() };
+    let length = match (runs_whole_wall(doc, a), runs_whole_wall(doc, b)) {
+        (Some(false), Some(true)) | (Some(true), Some(false)) => false,
+        (Some(true), _) | (_, Some(true)) => true,
+        _ => same_length(a.end - a.start, b.end - b.start),
+    };
+    length && size_alone(a) == size_alone(b) && a.class == b.class && a.hand == b.hand
+}
+
+/// The internal thread on the wall of the copy `s` of a hole of radius `r`.
+fn thread_on_copy<'a>(st: &'a ModelState, s: &Seen, r: f64) -> Option<&'a ThreadInfo> {
+    threads_round(st, s.on, s.dir, r).find(|t| match &s.reach {
+        Reach::Blind(b) => {
+            let (from, to) = thread_span(t, s.on, s.dir);
+            let (floor, start) = (level(s.on, s.dir, b.floor), level(s.on, s.dir, b.start));
+            to > floor.min(start) && from < floor.max(start)
+        }
+        Reach::Through | Reach::Unread(_) => true,
+    })
+}
+
+/// What the Thread feature `kind` left of a hole's wall of radius `r` when it cut `thread`, of the
+/// size `size`, into it (`eval_thread.rs`): the wall at the thread's crest for its class, moved out by
+/// the feature's clearance; a taper thread's no wider than its tap drill; as drawn in a design saved
+/// before threads set their walls. None for a thread that is only marked.
+fn cut_thread(vals: &BTreeMap<String, Value>, kind: &FeatureKind, thread: &ThreadInfo, size: &str, r: f64) -> Option<CutThread> {
+    let FeatureKind::Thread { modeled: true, clearance, face_as_drawn, .. } = kind else { return None };
+    let clearance = clearance.as_deref().and_then(|e| crate::eval::val(vals, e, Kind::Length).ok()).unwrap_or(0.0);
+    let service = if *face_as_drawn { None } else { crate::tapped_thread(size).ok() };
+    let wall = service.and_then(|t| {
+        if t.taper.is_some() {
+            t.tap_drill().ok().map(|d| r.min(d / 2.0))
+        } else {
+            t.modelled_crest_diameter(true, thread.class.as_deref()).ok().map(|d| d / 2.0 + clearance)
+        }
+    });
+    // Half a pitch past the major diameter clears the groove's root and a standard chamfer's rim.
+    Some(CutThread { wall: wall.unwrap_or(r), past: thread.major_diameter / 2.0 + clearance + thread.pitch / 2.0 })
+}
+
+/// The internal thread a Thread feature of `doc` marked on the wall of a hole in `after`, or cut into
+/// it: on the hole's own axis, of its radius, somewhere in its length, in body `body` when that is
+/// given. `wall` is where the hole starts, its direction and its radius; `depth` how deep it is
+/// (none: through all).
+fn later_thread<'a>(
+    doc: &Document,
+    vals: &BTreeMap<String, Value>,
+    after: &'a ModelState,
+    body: Option<&str>,
+    wall: (Vec3, Vec3, f64),
+    depth: Option<f64>,
+) -> Option<LaterThread<'a>> {
+    let (start, direction, r) = wall;
+    let near = COAXIAL * (1.0 + r);
+    let (thread, reach, whole) = threads_round(after, start, direction, r).filter(|t| body.is_none_or(|body| t.body == body)).find_map(|t| {
+        let whole = runs_whole_wall(doc, t)?;
+        let (from, to) = thread_span(t, start, direction);
+        let in_the_hole = to > near && depth.is_none_or(|depth| from < depth - near);
+        in_the_hole.then_some((t, to, whole))
+    })?;
+    let size = size_alone(thread);
+    let depth = (!whole && reach.is_finite()).then_some(reach);
+    let cut = cut_thread(vals, &doc.feature(thread.feature)?.kind, thread, size, r);
+    Some(LaterThread { on: thread, cut, size: size.to_string(), class: thread.class.clone(), hand: Some(thread.hand), depth })
 }
 
 /// The bore of a hole as a model has it.
@@ -1164,7 +1346,7 @@ fn cosine(a: Vec3, b: Vec3) -> f64 {
 /// The bore whose faces' names start with `prefix` ([`bore_prefix`]) at `at` (drilled along
 /// `dir`, of radius `r`, `depth` deep when blind) in `st`, and whether it keeps a floor: a face of
 /// the bore across its axis below the start, the flat bottom or the drill point. Its wall is at `r`,
-/// or at `sized`, the radius a modelled tapped hole's thread set it to. `None` when no face of that
+/// or at `sized`, the radius a thread cut into it set it to. `None` when no face of that
 /// bore is there at all.
 fn bore_floor(st: &ModelState, prefix: &str, at: Vec3, dir: Vec3, (r, sized): (f64, Option<f64>), depth: Option<f64>) -> Option<Bore> {
     use solidcraft_kernel::FaceSurface;
@@ -1979,7 +2161,7 @@ fn sweep_projected_2d(
 /// [`bore_copies::Bore`] descriptors once in `O(H)`, groups finite well-conditioned holes by
 /// unoriented axis, and runs a conservative 2D projected sweep-and-prune so only genuinely near
 /// parallel pairs invoke [`bore_copies::relate`].
-fn count_copies_in_seen(seen: &[Seen], at: Vec3, dir: Vec3, r: f64) -> std::result::Result<Copies, String> {
+fn count_copies_in_seen(seen: &[Seen], at: Vec3, dir: Vec3, r: f64, threaded_alike: &dyn Fn(&Seen) -> bool) -> std::result::Result<Copies, String> {
     let own = seen.iter().find(|s| !s.copy && coaxial(at, dir, s.on, s.dir, r)).ok_or("the hole itself is not among its bores")?;
     if let Reach::Unread(why) = &own.reach {
         return Err(format!("the hole's own depth could not be read: {why}"));
@@ -2173,7 +2355,7 @@ fn count_copies_in_seen(seen: &[Seen], at: Vec3, dir: Vec3, r: f64) -> std::resu
         if let Some(slot) = is_counted.get_mut(i) {
             *slot = true;
         }
-        if is_alike(s, own) {
+        if is_alike(s, own) && threaded_alike(s) {
             copies.alike += 1;
         } else {
             copies.unlike += 1;
@@ -2185,12 +2367,20 @@ fn count_copies_in_seen(seen: &[Seen], at: Vec3, dir: Vec3, r: f64) -> std::resu
 /// The copies of the hole at `at` along `dir` (radius `r`) that later Patterns and Mirrors made of
 /// feature `id`, in `st`. A copy on the hole or on another copy is no new hole (two through holes
 /// on one axis are one, two blind ones are where they share a stretch of it); a copy over no
-/// material left no faces; a copy that is not the hole again ([`is_alike`]) is counted apart
-/// (`unlike`). Holes whose bores, counterbores or countersinks run into each other are refused:
-/// one cut is left, not the holes they were.
-fn count_copies(st: &ModelState, id: u64, at: Vec3, dir: Vec3, r: f64) -> std::result::Result<Copies, String> {
+/// material left no faces; a copy that is not the hole again ([`is_alike`]), or whose wall has
+/// another thread (`threaded_alike`), is counted apart (`unlike`). Holes whose bores,
+/// counterbores or countersinks run into each other are refused: one cut is left, not the holes
+/// they were.
+fn count_copies(
+    st: &ModelState,
+    id: u64,
+    at: Vec3,
+    dir: Vec3,
+    r: f64,
+    threaded_alike: &dyn Fn(&Seen) -> bool,
+) -> std::result::Result<Copies, String> {
     let seen = seen_holes(st, id)?;
-    count_copies_in_seen(&seen, at, dir, r)
+    count_copies_in_seen(&seen, at, dir, r, threaded_alike)
 }
 
 /// The callout's text, one line each, the count on the first: for a thread of its own depth,
@@ -2202,7 +2392,7 @@ pub fn text(c: &HoleCallout, style: &TextStyle) -> Result<Vec<String>> {
     let len = |mm: f64| length(mm, style);
     let diameter = len(c.diameter)?;
     let (count, after) = match (c.count > 1, style.count) {
-        (false, _) => (String::new(), String::new()),
+        (false, _) | (true, CountPlace::Omitted) => (String::new(), String::new()),
         (true, CountPlace::Before) => (format!("{}× ", c.count), String::new()),
         (true, CountPlace::After) => (String::new(), format!(" (x{})", c.count)),
     };
@@ -2255,7 +2445,7 @@ fn designation(thread: &str, class: Option<&str>, hand: Option<ThreadHand>) -> S
 /// that would read 0 at the style's decimals takes the decimals that show its first significant
 /// digit instead (`Ø0.05`, never `Ø0`), as inch lengths already keep a meaningful fourth digit; one
 /// too small to show even with [`MAX_DECIMALS`] is refused.
-fn length(mm: f64, style: &TextStyle) -> Result<String> {
+pub(super) fn length(mm: f64, style: &TextStyle) -> Result<String> {
     let nonzero = |s: &str| s.bytes().any(|b| (b'1'..=b'9').contains(&b));
     let shown = display_units::length_number(mm, &style.units, style.decimals);
     if mm.is_nan() || mm <= 0.0 || nonzero(&shown) {
@@ -2275,7 +2465,7 @@ fn length(mm: f64, style: &TextStyle) -> Result<String> {
         }
     }
     let unit: String = style.units.chars().take(32).collect();
-    Err(DocError::Invalid(format!("a length of the hole is too small to show in {} with up to {MAX_DECIMALS} decimals", unit.escape_debug())))
+    Err(DocError::Invalid(format!("a length is too small to show in {} with up to {MAX_DECIMALS} decimals", unit.escape_debug())))
 }
 
 /// The decimals an angle in a callout is shown with: the default drafting profile's angle
@@ -2284,7 +2474,7 @@ fn length(mm: f64, style: &TextStyle) -> Result<String> {
 const ANGLE_DECIMALS: u8 = 2;
 
 /// An angle in radians, in degrees as the callout shows it.
-fn degrees(radians: f64) -> Result<String> {
+pub(super) fn degrees(radians: f64) -> Result<String> {
     let f = NumberFormat { trailing_zeros: false, ..NumberFormat::default() };
     let text = display_units::format_number(radians.to_degrees(), ANGLE_DECIMALS, &f)?.text;
     // Trailing zeros dropped leave a whole number's point behind (`90.`).
@@ -2339,6 +2529,8 @@ mod tests {
         assert_eq!(text(&cb, &after).unwrap(), ["Ø6.6 THRU (x2)", "⌴ Ø11.0 ↧ 6.8"]);
         let one = callout(1, Extent::Through, Form::Simple);
         assert_eq!(text(&one, &after).unwrap(), ["Ø6.6 THRU"]);
+        let none = TextStyle { count: CountPlace::Omitted, ..after };
+        assert_eq!(text(&cb, &none).unwrap(), ["Ø6.6 THRU", "⌴ Ø11.0 ↧ 6.8"]);
     }
 
     #[test]
@@ -2556,7 +2748,7 @@ mod tests {
 
     fn assert_copies_parity(seen: &[Seen], at: Vec3, dir: Vec3, r: f64) -> std::result::Result<Copies, String> {
         let expected = naive_count_copies(seen, at, dir, r);
-        let actual = count_copies_in_seen(seen, at, dir, r);
+        let actual = count_copies_in_seen(seen, at, dir, r, &|_| true);
         assert_eq!(actual, expected);
         actual
     }
@@ -2850,7 +3042,7 @@ mod tests {
         for &h in &[500usize, 1500usize] {
             let seen = build_bench_seen(h);
             let before_res = naive_count_copies(&seen, at, dir, r);
-            let after_res = count_copies_in_seen(&seen, at, dir, r);
+            let after_res = count_copies_in_seen(&seen, at, dir, r, &|_| true);
             assert_eq!(after_res, before_res, "parity mismatch at H={h}");
             assert!(after_res.is_ok(), "benchmark scene must not fail with RunTogether at H={h}: {after_res:?}");
 
@@ -2866,7 +3058,7 @@ mod tests {
 
             let t1 = std::time::Instant::now();
             for _ in 0usize..after_iters {
-                let res = count_copies_in_seen(std::hint::black_box(&seen), at, dir, r);
+                let res = count_copies_in_seen(std::hint::black_box(&seen), at, dir, r, &|_| true);
                 std::hint::black_box(res).ok();
             }
             let after_ms = t1.elapsed().as_secs_f64() * 1000.0 / (after_iters as f64);

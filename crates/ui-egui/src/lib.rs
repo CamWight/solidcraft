@@ -325,11 +325,13 @@ mod blend_dialog_tests;
 mod boundary_dialog_tests;
 pub(crate) mod display_lod;
 mod drawing_balloon_tool_panel;
+mod drawing_callout_tool_panel;
 mod drawing_center_line_tool_panel;
 mod drawing_check_job;
 mod drawing_detail_tool_panel;
 pub mod drawing_jobs;
 mod drawing_parts_list_tool_panel;
+mod drawing_placed_symbol_tool_panel;
 mod drawing_revision_tag_tool_panel;
 pub mod drawing_sheet_page;
 mod drawing_tool_panel;
@@ -2413,6 +2415,34 @@ impl SolveApp {
         self.run_as_one_with_replies(steps).map(drop)
     }
 
+    /// The refusal of a command while a file is chosen, read or written.
+    fn refuse_during_file_work(&self) -> Result<(), String> {
+        if self.file_load_holds() || self.file_picker.is_some() || self.saving.is_some() || edit_in_place::saving_finish_host(self) {
+            return Err("a file operation is in progress".into());
+        }
+        Ok(())
+    }
+
+    /// [`Self::run_as_one`] on `drawing`, whatever the tab in front shows. What was open, and whose steps Undo takes,
+    /// stay as they were. Refused while a file operation is in progress, and while the design is rebuilt: a step that
+    /// waited for the rebuild would run on the drawing shown by then.
+    pub(crate) fn run_as_one_on(&mut self, drawing: u64, steps: &[(&str, Value)]) -> Result<(), String> {
+        if steps.is_empty() {
+            return Ok(());
+        }
+        self.refuse_during_file_work()?;
+        if self.session.provisional {
+            return Err(solidcraft_engine::PROVISIONAL_REFUSAL.into());
+        }
+        let (open, model_focus) = (self.session.open_drawing, self.session.model_focus);
+        self.drawing_workspace.receives = Some(drawing);
+        let done = self.run_as_one(steps);
+        self.drawing_workspace.receives = None;
+        self.session.open_drawing = open;
+        self.session.model_focus = model_focus;
+        done
+    }
+
     /// [`Self::run_as_one`], answering each step's reply in order: what a tool that keeps the ids
     /// it made needs.
     pub(crate) fn run_as_one_with_replies(&mut self, steps: &[(&str, Value)]) -> Result<Vec<Value>, String> {
@@ -2426,7 +2456,10 @@ impl SolveApp {
         let mut prepared = self.session.scratch().compute_commands(&commands, None).map_err(|e| e.to_string())?;
         prepared.coalesce_undo(solidcraft_engine::find_command(first).map_or(*first, |spec| spec.label));
         let mut replies = Vec::with_capacity(steps.len());
-        for (id, reply) in self.session.accept_commands(prepared).map_err(|e| e.to_string())? {
+        let revision = self.session.revision;
+        let ran = self.session.accept_commands(prepared).map_err(|e| e.to_string())?;
+        self.drop_stale_undo(revision);
+        for (id, reply) in ran {
             self.command_completed(&id, Ok(reply.clone()))?;
             replies.push(reply);
         }
@@ -2509,9 +2542,7 @@ impl SolveApp {
         if id == "document.list" {
             return documents::command(self, id, &params);
         }
-        if self.file_load_holds() || self.file_picker.is_some() || self.saving.is_some() || edit_in_place::saving_finish_host(self) {
-            return Err("a file operation is in progress".into());
-        }
+        self.refuse_during_file_work()?;
         if self.session.forms_prototype.is_some() {
             if id == "edit.undo" && forms_prototype::undo_insert_point(self) {
                 return self.session.execute("form.prototype.inspect", &params).map_err(|e| e.to_string());

@@ -7,6 +7,7 @@
 use solidcraft_engine::drawing_scene::{self, Done};
 
 use crate::SolveApp;
+use crate::drawing_workspace::view_draft;
 
 /// A view being drawn on a worker thread.
 pub struct Drawing {
@@ -15,6 +16,8 @@ pub struct Drawing {
     /// The view being drawn (none: a picture's setup), and when it was asked for.
     view: Option<u64>,
     asked: web_time::Instant,
+    /// Whether it was asked of the copy that shows Edit View's changes ([`view_draft`]), not of the design.
+    copy: bool,
 }
 
 /// One line in the log for each view drawn: how long its lines took to work out, how long they
@@ -41,12 +44,13 @@ pub fn idle(app: &SolveApp) -> bool {
 /// that work here.
 pub fn tick(app: &mut SolveApp) -> bool {
     if let Some(drawing) = &app.drawing_job {
+        let copy = drawing.copy;
         match drawing.done.try_recv() {
             Ok((done, worked)) => {
                 if let Some(view) = drawing.view {
                     log_view(view, worked, drawing.asked.elapsed());
                 }
-                drawing_scene::finish(&mut app.session, done);
+                drawing_scene::finish(view_draft::session_of(app, copy), done);
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => return true,
             // The worker stopped without lines: the view is asked for again below.
@@ -58,7 +62,8 @@ pub fn tick(app: &mut SolveApp) -> bool {
     {
         // Nothing long waiting: the dimensions out of date are read here (they are quick), and a
         // picture set up draws its bands for a few milliseconds, as `step` does.
-        let Some(job) = drawing_scene::begin(&mut app.session) else { return drawing_scene::step(&mut app.session) };
+        let sheet = view_draft::sheet_session(app);
+        let Some(job) = drawing_scene::begin(sheet) else { return drawing_scene::step(sheet) };
         let (tx, rx) = std::sync::mpsc::channel();
         let (view, asked) = (job.view(), web_time::Instant::now());
         let worker = std::thread::Builder::new().name("drawing view".into()).spawn(move || {
@@ -67,13 +72,13 @@ pub fn tick(app: &mut SolveApp) -> bool {
             let _ = tx.send((done, began.elapsed()));
         });
         if worker.is_ok() {
-            app.drawing_job = Some(Drawing { done: rx, view, asked });
+            app.drawing_job = Some(Drawing { done: rx, view, asked, copy: view_draft::is_shown(app) });
             return true;
         }
         // No thread to draw on: draw here, as before.
-        drawing_scene::cancel(&mut app.session);
+        drawing_scene::cancel(view_draft::sheet_session(app));
     }
-    drawing_scene::step(&mut app.session)
+    drawing_scene::step(view_draft::sheet_session(app))
 }
 
 #[cfg(test)]

@@ -3490,6 +3490,8 @@ fn hostile_params_never_panic() {
         "radius",
         "read_only",
         "reference_hides_model",
+        "reference_look",
+        "reference_margin_mm",
         "reference_shown_percent",
         "reference_style",
         "references",

@@ -2234,6 +2234,9 @@ pub const ELEMENTS: &[Element] = &[
     element!("tool_choices", "sketch_palette:feature:line", Some("sketch_palette:feature:line"), |ui, _| {
         tool_choices(ui, "Line", "line", &[ToolChoice { key: "line", icon: "normal", label: "Line", enabled: true }]);
     }),
+    element!("icon_choices", "gallery:style", Some("gallery:style:line"), |ui, s| {
+        icon_choices(ui, "gallery:style", "Style", &mut s.selected, &[ToolChoice { key: "line", icon: "normal", label: "Line", enabled: true }]);
+    }),
     element!("status_header", "sketch_palette:meter", None, |ui, _| {
         ui.spacing_mut().item_spacing.y = 0.0;
         status_header(

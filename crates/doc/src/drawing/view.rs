@@ -42,6 +42,7 @@ use std::sync::Arc;
 
 use cad_values::{Plane, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
+use solidcraft_geom::PlaneGeom;
 use solidcraft_geom::cell::{Projection, check_label};
 use solidcraft_geom::drawing_break::{Band, BreakMap, MAX_BREAKS};
 use solidcraft_geom::drawing_detail::Boundary;
@@ -51,13 +52,15 @@ use solidcraft_geom::paper::MAX_SIDE_MM;
 use solidcraft_geom::paper::line::LineGroup;
 use solidcraft_render::VisualStyle;
 
-use super::cutting_line::CuttingLine;
-use super::dimension::{DimensionKind, ModelEdge, check_edge};
+use super::cutting_line::{CuttingLine, PARALLEL};
+use super::dimension::{DimensionKind, ModelEdge, TextPlace, check_edge};
 use super::fold::{Axonometry, auxiliary_basis, looking_basis, pictorial_basis};
+use super::gdt::{AxisPick, Controls};
 use super::{Drawing, add_by_id, in_id_order, require};
 use crate::drawing_view::{
-    Exploded, HiddenBodies, HiddenBody, MAX_JOINT_VALUES, MAX_OVERLAYS, MAX_POSE_JOINTS, MAX_POSE_VALUE, MAX_REFERENCE_SHOWN_PERCENT,
-    OccurrencePaths, Pose, Shows, TangentEdges, ViewConfiguration, ViewDirection, ViewOverrides, ViewSettings,
+    Exploded, HiddenBodies, HiddenBody, MAX_JOINT_VALUES, MAX_OVERLAYS, MAX_POSE_JOINTS, MAX_POSE_VALUE, MAX_REFERENCE_MARGIN_MM,
+    MAX_REFERENCE_SHOWN_PERCENT, OccurrencePaths, Pose, ReferenceLook, ReferenceMargin, ReferenceRoom, ReferenceStyle, Shows, TangentEdges,
+    ViewConfiguration, ViewDirection, ViewOverrides, ViewSettings,
 };
 use crate::{DocError, MAX_PLACEMENT_DEPTH, Result, ids};
 
@@ -173,6 +176,10 @@ pub struct AutoMarks {
     /// Persistent source edges excluded from this view. Lost references remain here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<ModelEdge>,
+    /// The kinds and sizes of marks it draws, its own; none: its parent's, then the drawing's
+    /// ([`Drawing::auto_kinds`]). Saved only when set, so a view without saves as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<super::auto_marks::AutoKinds>,
 }
 
 /// The most bytes a view's name has, as a sheet's name has.
@@ -205,6 +212,10 @@ pub struct ViewLabel {
     pub name: String,
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub show_letter: bool,
+    /// Whether a section view's cutting line is drawn on its parent, its arrows and letters with it.
+    /// Only a section view's label sets it; a label that isn't `shown` hides the line too.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub show_cutting_line: bool,
     /// Its view's scale, shown when it isn't its sheet's ([`Drawing::sheet_scale`]).
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub show_scale: bool,
@@ -226,6 +237,7 @@ impl ViewLabel {
             scale_words: SCALE_WORDS.into(),
             name: String::new(),
             show_letter: true,
+            show_cutting_line: true,
             show_scale: true,
             shown: true,
             offset: None,
@@ -354,6 +366,26 @@ pub enum ViewKind {
 }
 
 impl ViewKind {
+    /// Keeps what it saves on its parent's plane on the same part of the model, once the parent, seen on
+    /// `was`, is seen on `now`: a detail's region, a section's cutting line, the side an auxiliary view is
+    /// on. Nothing for a kind that saves none.
+    fn carry(&mut self, was: &Plane, now: &Plane) {
+        match self {
+            ViewKind::Detail { boundary, .. } => *boundary = boundary.carried(was, now),
+            ViewKind::Section { line, .. } => {
+                if let Ok(carried) = line.carried(was, now) {
+                    *line = carried;
+                }
+            }
+            ViewKind::Auxiliary { toward, .. } | ViewKind::Looking { toward, .. } => {
+                let side = now.dir_to_local(was.dir_to_world(Vec2::from(*toward)));
+                // Rounding can take a unit's part just past 1, which the view's rule refuses.
+                *toward = [side.x.clamp(-1.0, 1.0), side.y.clamp(-1.0, 1.0)];
+            }
+            ViewKind::Base { .. } | ViewKind::Projected { .. } | ViewKind::Pictorial { .. } | ViewKind::Flat { .. } => {}
+        }
+    }
+
     /// Its name in replies: `base`, `projected`, `section`, `pictorial`, `auxiliary` or `flat`.
     pub fn name(&self) -> &'static str {
         match self {
@@ -598,7 +630,13 @@ pub struct ResolvedView {
     pub cut: Option<Cut>,
     pub scale: Setting<Scale>,
     pub visual_style: Setting<VisualStyle>,
+    /// The style its reference parts draw in: its own [`Self::visual_style`] when they don't draw apart
+    /// from its other parts ([`ReferenceLook::draws_apart`]).
     pub reference_style: Setting<VisualStyle>,
+    /// What was chosen for that style, also while [`Self::reference_look`] leaves it unused.
+    pub reference_choice: ReferenceStyle,
+    /// What it makes of its reference parts.
+    pub reference_look: Setting<ReferenceLook>,
     pub reference_hides_model: Setting<bool>,
     /// Whether it draws tangent edges: the chain's, else the drawing's, else the default (hide).
     pub tangent_edges: Setting<TangentEdges>,
@@ -612,7 +650,8 @@ pub struct ResolvedView {
     pub shows: Setting<Shows>,
     /// The line group its lines are drawn in: the chain's, else its sheet's, else the drawing's.
     pub line_group: Setting<LineGroup>,
-    pub reference_shown_percent: f64,
+    /// How far it reaches past its model to show its reference parts: its own percentage, else the chain's margin.
+    pub reference_room: Setting<ReferenceRoom>,
     /// The state of its assembly it draws: assembled, or an exploded view of the design.
     pub exploded: Setting<Exploded>,
     /// The position of its assembly it draws: the design's, or its joints at values of its own.
@@ -691,6 +730,20 @@ impl DetailBoundary {
                 centre: [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5],
                 radius: (max[0] - min[0]).abs().max((max[1] - min[1]).abs()) * 0.5,
             },
+        }
+    }
+
+    /// The region round the same model point once the view it is drawn on, seen on `was`, is seen on
+    /// `now`: its centre goes with the model and its size stays.
+    fn carried(self, was: &Plane, now: &Plane) -> DetailBoundary {
+        let to = |x: f64, y: f64| now.to_local(was.to_world(Vec2::new(x, y)));
+        match self {
+            DetailBoundary::Circle { centre: [x, y], radius } => DetailBoundary::Circle { centre: to(x, y).into(), radius },
+            DetailBoundary::Rectangle { min, max } => {
+                let centre = to((min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5);
+                let half = Vec2::new(max[0] - min[0], max[1] - min[1]) * 0.5;
+                DetailBoundary::Rectangle { min: (centre - half).into(), max: (centre + half).into() }
+            }
         }
     }
 
@@ -851,6 +904,16 @@ fn or_default<T>(chain: &[&View], field: impl Fn(&ViewOverrides) -> Option<T>, v
     inherited(chain, field).unwrap_or(Setting { value, set_by: SetBy::Default })
 }
 
+/// How far the first view of `chain` reaches past its model to show its reference parts: its own percentage, else the
+/// nearest margin. A percentage is its view's alone, so a view made from one starts again from no margin.
+fn reference_room(chain: &[&View]) -> Setting<ReferenceRoom> {
+    let own = chain.first().map_or(0.0, |view| view.reference_shown_percent);
+    let followed = chain.iter().position(|view| view.reference_shown_percent > 0.0).and_then(|upto| chain.get(..upto)).unwrap_or(chain);
+    let margin = or_default(followed, |s| s.reference_margin_mm, ReferenceMargin::default());
+    let set_by = if own > 0.0 { SetBy::This } else { margin.set_by };
+    Setting { value: ReferenceRoom::of(own, Some(margin.value)), set_by }
+}
+
 impl Drawing {
     /// Adds `views`, each where its id puts it: a drawing lists its views by id, never in the order
     /// they were added in, so the same views always save as the same bytes. Every edit keeps the
@@ -896,6 +959,126 @@ impl Drawing {
         all
     }
 
+    /// Makes `change`, an edit of view `id`, and keeps each view made from it, directly or through other
+    /// views, on the same part of the model when the edit turns the view it is made from round
+    /// ([`PlaneGeom::shown_turned_round`]): a section flipped to look the other way (#32740), a front view
+    /// made the back view. A detail's region, a section's cutting line and an auxiliary view's side are
+    /// saved on that view's plane, so left as they were they would show another part ([`ViewKind::carry`]).
+    /// What is placed on a view whose own picture turns round goes with the picture ([`Drawing::carry_placed`]).
+    ///
+    /// # Errors
+    ///
+    /// Only `change`'s own.
+    pub fn keeping_children<T, E>(&mut self, id: u64, change: impl FnOnce(&mut Drawing) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
+        let plane = |d: &Drawing, child: u64| match d.view(child)?.kind {
+            ViewKind::Detail { parent, .. }
+            | ViewKind::Section { parent, .. }
+            | ViewKind::Auxiliary { parent, .. }
+            | ViewKind::Looking { parent, .. } => Some(d.resolve_view(parent).ok()?.basis),
+            _ => None,
+        };
+        let mut below: Vec<u64> = self.with_projected(&BTreeSet::from([id])).into_iter().collect();
+        // Each before those made from it, whose plane follows from where it was carried.
+        below.sort_by_key(|view| self.chain_of(*view).map_or(0, |chain| chain.len()));
+        let pictures: Vec<(u64, ResolvedView)> = below.iter().filter_map(|view| Some((*view, self.resolve_view(*view).ok()?))).collect();
+        let before: Vec<(u64, Plane)> = below.into_iter().filter_map(|view| Some((view, plane(self, view)?))).collect();
+        let made = change(self)?;
+        for (child, was) in before {
+            let Some(now) = plane(self, child).filter(|now| was.shown_turned_round(now, PARALLEL)) else { continue };
+            if let Some(view) = self.view_index(child).and_then(|at| self.views.get_mut(at)).map(Arc::make_mut) {
+                view.kind.carry(&was, &now);
+            }
+        }
+        for (view, was) in pictures {
+            let now = self.resolve_view(view).ok().filter(|now| was.basis.shown_turned_round(&now.basis, PARALLEL));
+            if let Some(now) = now {
+                self.carry_placed(view, was, &now);
+            }
+        }
+        Ok(made)
+    }
+
+    /// Keeps what is placed on view `id` on the same part of its picture, once the view, resolved as `was`
+    /// before, is `now`, parallel to it: a dimension reads the same way across the model, from the same
+    /// side of it ([`Dimension::carry`]), what has a place on paper from the view's centre goes with the
+    /// picture ([`Drawing::move_placed_on`]), a leader's end and a balloon's tip with it, and a centre mark's
+    /// arms keep their lengths where they point ([`CentreMark::carry_arms`]).
+    fn carry_placed(&mut self, id: u64, was: ResolvedView, now: &ResolvedView) {
+        let to = |p: Vec2| now.basis.dir_to_local(was.basis.dir_to_world(p));
+        for dimension in self.dimensions.iter_mut().filter(|dimension| dimension.view == id) {
+            Arc::make_mut(dimension).carry(to);
+        }
+        // A turn on the sheet in the same edit has moved these already (`drawing.view.edit`), so both
+        // pictures are turned as the view is now.
+        let (was, now) = (ResolvedView { rotation: now.rotation, ..was }.drawn(), now.drawn());
+        let on_sheet = |p: Vec2| now.dir_to_local(was.dir_to_world(p));
+        self.move_placed_on(id, |at| on_sheet(at.into()).into());
+        // A mark's arms are the sheet's axes', on a turned view too.
+        for mark in self.centre_marks.iter_mut().filter(|mark| mark.view == id && mark.end_overshoot_mm.is_some()) {
+            Arc::make_mut(mark).carry_arms(on_sheet);
+        }
+    }
+
+    /// Slides what has a place on paper from view `id`'s centre `by` millimetres on the sheet, a dimension's
+    /// placed text with it, and says whether anything has one: for a picture that moves on its centre, as a
+    /// section's does when its cutting line slides past a part of the model (#32741).
+    pub fn slide_placed_on(&mut self, id: u64, by: Vec2) -> bool {
+        let mut any = self.move_placed_on(id, |at| (Vec2::from(at) + by).into());
+        // A dimension's text is placed on the view's own axes, before the view's turn on its sheet.
+        let own = self.resolve_view(id).map_or(by, |view| view.basis.dir_to_local(view.drawn().dir_to_world(by)));
+        for dimension in self.dimensions.iter_mut().filter(|dimension| dimension.view == id && matches!(dimension.text, TextPlace::At(_))) {
+            any = true;
+            if let TextPlace::At(at) = &mut Arc::make_mut(dimension).text {
+                *at = (Vec2::from(*at) + own).into();
+            }
+        }
+        any
+    }
+
+    /// Moves the notes, balloons, feature control frames, datum features and placed symbols on view `id`
+    /// by `to`, and says whether there are any: their places, a balloon's tip and a face's leader end are
+    /// paper offsets from the view's centre. The one list of what has such a place, for a view turned on its
+    /// sheet, one shown from behind and one whose picture slides on its centre
+    /// ([`Drawing::slide_placed_on`]). A note or a symbol on the sheet stays; a symbol keeps its own angle.
+    pub fn move_placed_on(&mut self, id: u64, to: impl Fn([f64; 2]) -> [f64; 2]) -> bool {
+        let mut any = false;
+        for note in self.notes.iter_mut().filter(|note| note.anchor.view() == Some(id)) {
+            any = true;
+            let note = Arc::make_mut(note);
+            note.at = to(note.at);
+        }
+        for balloon in self.balloons.iter_mut().filter(|balloon| balloon.view == id) {
+            any = true;
+            let balloon = Arc::make_mut(balloon);
+            balloon.at = to(balloon.at);
+            balloon.tip = balloon.tip.map(&to);
+        }
+        // A face's leader, and an axis's picked by its wall, ends at a place on paper from the view's centre too.
+        let move_end = |controls: &mut Controls| {
+            if let Controls::Face { end, .. } | Controls::Axis(AxisPick::Face { end, .. }) = controls {
+                *end = to(*end);
+            }
+        };
+        for frame in self.feature_frames.iter_mut().filter(|frame| frame.view == id) {
+            any = true;
+            let frame = Arc::make_mut(frame);
+            frame.at = to(frame.at);
+            move_end(&mut frame.controls);
+        }
+        for datum in self.datum_features.iter_mut().filter(|datum| datum.view == id) {
+            any = true;
+            let datum = Arc::make_mut(datum);
+            datum.at = to(datum.at);
+            move_end(&mut datum.controls);
+        }
+        for placed in self.placed_symbols.iter_mut().filter(|placed| placed.anchor.view() == Some(id)) {
+            any = true;
+            let placed = Arc::make_mut(placed);
+            placed.at = to(placed.at);
+        }
+        any
+    }
+
     /// Where view `id` is in [`Drawing::views`].
     pub fn view_index(&self, id: u64) -> Option<usize> {
         self.views.binary_search_by_key(&id, |v| v.id).ok()
@@ -923,6 +1106,9 @@ impl Drawing {
         require(percent.is_finite() && (0.0..=MAX_REFERENCE_SHOWN_PERCENT).contains(&percent), || {
             format!("its reference_shown_percent is 0 to {MAX_REFERENCE_SHOWN_PERCENT}")
         })?;
+        require(view.settings.reference_margin_mm.is_none_or(ReferenceMargin::in_range), || {
+            format!("its reference_margin_mm is 0 to {MAX_REFERENCE_MARGIN_MM}, or \"all\"")
+        })?;
         if let Some(rule) = &view.centre_marks {
             require(rule.exclude.len() <= MAX_MARK_EXCLUSIONS, || format!("a view has at most {MAX_MARK_EXCLUSIONS} centre mark exclusions"))?;
             let mut seen = BTreeSet::new();
@@ -930,6 +1116,7 @@ impl Drawing {
                 check_edge(edge)?;
                 require(seen.insert((&edge.body, edge.origin_feature, &edge.path, &edge.name)), || "a centre mark exclusion is listed twice".into())?;
             }
+            rule.kinds.as_ref().map_or(Ok(()), super::auto_marks::AutoKinds::check)?;
         }
         let place = match view.place {
             ViewPlace::At([x, y]) => is_paper_coordinate(x) && is_paper_coordinate(y),
@@ -1171,13 +1358,19 @@ impl Drawing {
             Some(value) => Setting { value, set_by: SetBy::Sheet },
             None => Setting { value: self.line_group, set_by: SetBy::Drawing },
         });
+        let visual_style = or_default(&chain, |s| s.visual_style, defaults.visual_style);
+        let references = or_default(&chain, |s| s.reference_style, ReferenceStyle::Of(defaults.reference_style));
+        let reference_look = or_default(&chain, |s| s.reference_look, ReferenceLook::default());
+        let reference_style = if reference_look.value.draws_apart() { references.value } else { ReferenceStyle::SameAsView };
         Ok(ResolvedView {
             source,
             basis,
             cut,
             scale,
-            visual_style: or_default(&chain, |s| s.visual_style, defaults.visual_style),
-            reference_style: or_default(&chain, |s| s.reference_style, defaults.reference_style),
+            visual_style,
+            reference_style: Setting { value: reference_style.in_view(visual_style.value), set_by: references.set_by },
+            reference_choice: references.value,
+            reference_look,
             reference_hides_model: or_default(&chain, |s| s.reference_hides_model, defaults.reference_hides_model),
             tangent_edges: inherited(&chain, |s| s.tangent_edges).unwrap_or(match self.tangent_edges {
                 Some(value) => Setting { value, set_by: SetBy::Drawing },
@@ -1188,7 +1381,7 @@ impl Drawing {
             hide_bodies: or_default(&chain, |s| s.hide_bodies.clone().map(Some), None),
             shows: or_default(&chain, |s| s.shows, Shows::All),
             line_group,
-            reference_shown_percent: chain.first().map_or(0.0, |view| view.reference_shown_percent),
+            reference_room: reference_room(&chain),
             exploded: or_default(&chain, |s| s.exploded, Exploded::Assembled),
             pose: or_default(&chain, |s| s.pose.clone(), Pose::Designed),
             overlays: or_default(&chain, |s| s.overlays.clone(), Arc::from([])),

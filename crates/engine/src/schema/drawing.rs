@@ -167,6 +167,10 @@ pub struct DrawingSetParams {
     #[serde(default, deserialize_with = "revision_numbering", skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "revision_numbering_schema")]
     pub revision_numbering: Option<Numbering>,
+    /// Whether its revision tables list the newest revision next to their heading (true) or the oldest (false).
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub revisions_newest_first: Option<bool>,
     /// Whether a deleted view's letter is given again (true) or never (false).
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]

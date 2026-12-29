@@ -277,6 +277,40 @@ impl Scale {
         Scale::new(paper / divisor, model / divisor).or_else(|_| by_factor())
     }
 
+    /// A size on paper that has a scale.
+    fn has_scale(factor: f64) -> Result<()> {
+        require(factor.is_finite() && factor > 0.0, "a scale is above 0")
+    }
+
+    /// The preset nearest `factor` paper millimetres per model millimetre, by how many times larger or smaller it is.
+    ///
+    /// # Errors
+    /// A `factor` that isn't above 0, or isn't a number.
+    pub fn nearest_preset(factor: f64) -> Result<Scale> {
+        Self::has_scale(factor)?;
+        let apart = |preset: &Scale| (preset.factor() / factor).max(factor / preset.factor());
+        PRESETS.iter().copied().min_by(|a, b| apart(a).total_cmp(&apart(b))).ok_or(Invalid("there is no preset scale"))
+    }
+
+    /// The scale of `factor` paper millimetres per model millimetre to two figures, as `X:1` or `1:X`.
+    ///
+    /// # Errors
+    /// A `factor` outside [`MIN_SCALE`] to [`MAX_SCALE`], as [`Scale::new`].
+    pub fn to_two_figures(factor: f64) -> Result<Scale> {
+        Self::has_scale(factor)?;
+        let (paper, model) = (factor.max(1.0), (1.0 / factor).max(1.0));
+        Scale::new(paper, model)?;
+        let two = |side: f64| {
+            let mut step = 1.0;
+            while side / step >= 100.0 {
+                step *= 10.0;
+            }
+            // Below 10 the second figure is a tenth, divided so that it reads as typed (2.3, not 2.3000000000000003).
+            if side < 10.0 { (side * 10.0).round() / 10.0 } else { (side / step).round() * step }
+        };
+        Scale::new(two(paper), two(model))
+    }
+
     /// The largest preset at which a view `size_mm` wide and high (in model millimetres) fits
     /// within `room_mm` on paper, if any does. Compared as `size * paper <= room * model`, so an
     /// exact fit at 1:5 isn't lost to 0.2's rounding. A size of 0 sets no limit that way (a view of

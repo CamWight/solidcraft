@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Visible and hidden edges</title>
+  <path d="M32 5L55.38 18.5L55.38 45.5L32 59L8.62 45.5L8.62 18.5Z" fill="none" stroke="currentColor" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M8.62 18.5L32 32L55.38 18.5M32 32L32 59" fill="none" stroke="currentColor" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 28.4L32 24.2M32 20.6L32 16.4M32 12.8L32 8.6M28.88 33.8L25.25 35.9M22.13 37.7L18.49 39.8M15.37 41.6L11.74 43.7M35.12 33.8L38.75 35.9M41.87 37.7L45.51 39.8M48.63 41.6L52.26 43.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

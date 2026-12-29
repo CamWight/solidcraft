@@ -15,6 +15,8 @@ struct Sheet {
     drawn: usize,
     /// The Name column's room for its controls: wider than the screen makes the grid overflow.
     min_width: f32,
+    /// Value stands in the middle of its column, in semibold, and an empty one asks for a value.
+    styled: bool,
 }
 
 impl Sheet {
@@ -26,6 +28,7 @@ impl Sheet {
             value_required: false,
             drawn: 0,
             min_width: 0.0,
+            styled: false,
         }
     }
 
@@ -55,9 +58,10 @@ impl Sheet {
 
 impl GridSource for Sheet {
     fn columns(&self) -> Vec<GridColumn> {
+        let value = GridColumn::new("value", "Value", 1.0, CellKind::Text).flex();
         vec![
             GridColumn::new("name", "Name", 1.0, CellKind::Text).flex().min_content_width(self.min_width),
-            GridColumn::new("value", "Value", 1.0, CellKind::Text).flex(),
+            if self.styled { value.centred().strong().placeholder("Add value") } else { value },
             GridColumn::new("note", "Note", 1.0, CellKind::ReadOnly).flex(),
         ]
     }
@@ -733,4 +737,115 @@ fn embedded_grid_inherits_compact_density_from_its_outer_table() {
     assert_eq!(r0.height(), crate::compact_table_row_height());
     assert_eq!(r1.height(), crate::compact_table_row_height());
     assert_eq!(r0.bottom(), r1.top());
+}
+
+/// One frame of a grid over `sheet`, `quiet` or regular, with `events`.
+fn look(ctx: &egui::Context, sheet: &mut Sheet, quiet: bool, events: Vec<Event>) -> (GridOutput, egui::FullOutput) {
+    registry::clear_handles();
+    let mut out = GridOutput::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(480.0, 400.0))),
+        events,
+        focused: true,
+        ..Default::default()
+    };
+    let full = crate::test_support::raw_frame(ctx, input, |ui| {
+        crate::scope(ui, |ui| {
+            let grid = Grid::new(if quiet { "quiet" } else { "regular" });
+            out = if quiet { grid.quiet() } else { grid }.show(ui, sheet);
+        });
+    });
+    (out, full)
+}
+
+/// A quiet grid's heading starts where its column's texts do, or stands over their middle. An empty text says what its
+/// column asks for, and the row being edited is the one lit, wherever the pointer is.
+#[test]
+fn a_quiet_grids_headings_stand_over_their_texts_and_the_edited_row_is_lit() {
+    let ctx = crate::test_support::context();
+    let t = Tokens::get();
+    let mut sheet = Sheet::new(2);
+    (sheet.styled, sheet.cells[1][1]) = (true, String::new());
+    let mut full = look(&ctx, &mut sheet, true, Vec::new()).1;
+    for _ in 0..2 {
+        full = look(&ctx, &mut sheet, true, Vec::new()).1;
+    }
+    let place = |full: &egui::FullOutput, text: &str| {
+        let shape = crate::test_support::text_shapes(full).find(|shape| shape.galley.text() == text);
+        let shape = shape.unwrap_or_else(|| panic!("{text} is drawn"));
+        egui::Rect::from_min_size(shape.pos, shape.galley.size())
+    };
+    let (heading, name) = (place(&full, "Name"), place(&full, "name0"));
+    assert!((heading.left() - name.left()).abs() < 1.0, "{heading:?} starts where {name:?} does");
+    let middle = registry::rect_of("grid:quiet:r0:value").unwrap().center().x;
+    for text in ["Value", "0 mm", "Add value"] {
+        let at = place(&full, text).center().x;
+        assert!((at - middle).abs() < 1.0, "{text} is in the middle of its column: {at}, not {middle}");
+    }
+
+    let lit = |full: &egui::FullOutput| {
+        let mut rows = Vec::new();
+        for shape in &full.shapes {
+            crate::test_support::each_shape(&shape.shape, &mut |shape| {
+                if let egui::Shape::Rect(rect) = shape
+                    && rect.fill == t.hover
+                {
+                    rows.push(rect.rect);
+                }
+            });
+        }
+        rows
+    };
+    assert!(lit(&full).is_empty());
+    let cell = registry::rect_of("grid:quiet:r0:name").unwrap().center();
+    for pressed in [true, false, true, false] {
+        look(&ctx, &mut sheet, true, crate::test_support::pointer(cell, pressed));
+    }
+    for _ in 0..2 {
+        full = look(&ctx, &mut sheet, true, vec![Event::PointerMoved(egui::pos2(470.0, 390.0))]).1;
+    }
+    let rows = lit(&full);
+    assert!(rows.len() == 1 && rows[0].contains(cell), "the edited row alone is lit: {rows:?}, not one at {cell:?}");
+}
+
+/// A quiet grid ([`Grid::quiet`]) draws no box under a text it doesn't edit, says an empty one with a dash and has its
+/// add-row control without a border; the cell being edited is a box, and it edits as every grid does. The regular one
+/// draws its boxes as before.
+#[test]
+fn a_quiet_grid_boxes_only_the_cell_it_edits() {
+    let ctx = crate::test_support::context();
+    let t = Tokens::get();
+    let mut sheet = Sheet::new(2);
+    (sheet.grows, sheet.cells[1][1]) = (true, String::new());
+    let boxes = |full: &egui::FullOutput| {
+        let mut count = 0;
+        for shape in &full.shapes {
+            crate::test_support::each_shape(&shape.shape, &mut |shape| {
+                count += usize::from(matches!(shape, egui::Shape::Rect(rect) if rect.fill == t.input_fill()));
+            });
+        }
+        count
+    };
+    let says = |full: &egui::FullOutput, text: &str| crate::test_support::text_shapes(full).any(|shape| shape.galley.text() == text);
+    let mut full = look(&ctx, &mut sheet, false, Vec::new()).1;
+    assert!(boxes(&full) >= 4 && !says(&full, "–"), "a regular grid boxes its four texts that can be typed");
+    for _ in 0..2 {
+        full = look(&ctx, &mut sheet, true, Vec::new()).1;
+    }
+    assert_eq!(boxes(&full), 0);
+    assert!(says(&full, "–") && says(&full, "name0"), "an empty text is a dash");
+
+    let cell = registry::rect_of("grid:quiet:r0:name").unwrap().center();
+    for pressed in [true, false, true, false] {
+        look(&ctx, &mut sheet, true, crate::test_support::pointer(cell, pressed));
+    }
+    look(&ctx, &mut sheet, true, Vec::new());
+    full = look(&ctx, &mut sheet, true, vec![Event::Text("Bracket".into())]).1;
+    assert_eq!(boxes(&full), 1, "the cell being edited");
+    let out = look(&ctx, &mut sheet, true, crate::test_support::key(Key::Enter)).0;
+    assert_eq!(out.edits.first().map(Edit::text), Some("Bracket"));
+
+    let add = registry::rect_of("dialog:table:quiet:add").unwrap().center();
+    look(&ctx, &mut sheet, true, crate::test_support::pointer(add, true));
+    assert!(look(&ctx, &mut sheet, true, crate::test_support::pointer(add, false)).0.add_row, "a click on the line adds a row");
 }

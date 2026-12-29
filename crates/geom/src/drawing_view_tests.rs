@@ -499,3 +499,28 @@ fn a_sides_free_axis_is_x_beside_its_parent_and_y_above_or_below() {
         assert_eq!((side.along(p), side.on_free_axis(p, 9.0)), (4.0, Vec2::new(3.0, 9.0)), "{side:?}");
     }
 }
+
+/// The scales a size on paper asks for: the nearest listed one by ratio, and any to two figures within the limits.
+#[test]
+fn a_size_reads_as_the_nearest_preset_or_to_two_figures() {
+    let text = |scale: Result<Scale>| scale.unwrap().to_string();
+    // Between 1:2 and 1:3 the ratios meet at 1 / sqrt(6) = 0.408.
+    for (factor, preset, two) in [
+        (0.5, "1:2", "1:2"),
+        (0.41, "1:2", "1:2.4"),
+        (0.4, "1:3", "1:2.5"),
+        (1.0, "1:1", "1:1"),
+        (2.34, "2:1", "2.3:1"),
+        (9.96, "10:1", "10:1"),
+        (17.4, "20:1", "17:1"),
+        (0.00789, "1:100", "1:130"),
+        (900.0, "50:1", "900:1"),
+        (1e-5, "1:10000", "1:100000"),
+    ] {
+        assert_eq!((text(Scale::nearest_preset(factor)), text(Scale::to_two_figures(factor))), (preset.into(), two.into()), "{factor}");
+    }
+    for factor in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(Scale::nearest_preset(factor).is_err() && Scale::to_two_figures(factor).is_err(), "{factor}");
+    }
+    assert!(Scale::to_two_figures(1001.0).is_err() && Scale::to_two_figures(9.9e-6).is_err());
+}
