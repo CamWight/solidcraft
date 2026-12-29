@@ -51,6 +51,7 @@ mod drawing_break;
 mod drawing_centre_line;
 mod drawing_centre_mark;
 mod drawing_check;
+pub mod drawing_clipboard;
 mod drawing_dimension;
 pub(crate) mod drawing_export;
 mod drawing_fill;
@@ -866,6 +867,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(drawing_centre_line::COMMANDS.iter());
     v.extend(drawing_centre_mark::COMMANDS.iter());
     v.extend(drawing_check::COMMANDS.iter());
+    v.extend(drawing_clipboard::COMMANDS.iter());
     v.extend(drawing_gdt::COMMANDS.iter());
     v.extend(drawing_image::COMMANDS.iter());
     v.extend(drawing_hardware_callout::COMMANDS.iter());
