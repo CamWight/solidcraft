@@ -43,17 +43,10 @@ pub(crate) fn placing(
     show(app, ctx, Card { key, command, title, actions }, body)
 }
 
-/// A placing tool's card that says only what the next click does (`step`, a message id), then
-/// Finish: Center Mark's and Insert Image's.
-pub(crate) fn hint(
-    app: &mut SolveApp,
-    ctx: &egui::Context,
-    key: &'static str,
-    command: &str,
-    title: &str,
-    step: &'static str,
-) -> Option<ui_kit::Action> {
-    placing(app, ctx, key, command, title, None, |_, body| body.fields(vec![Field::hint(step, solidcraft_ui_text::tr_by_id(step))]))
+/// A placing tool's card that says only what the next click does (`step`), then Finish: Center
+/// Mark's, Insert Image's and Sheet Sketch's.
+pub(crate) fn hint(app: &mut SolveApp, ctx: &egui::Context, key: &'static str, command: &str, title: &str, step: &str) -> Option<ui_kit::Action> {
+    placing(app, ctx, key, command, title, None, |_, body| body.fields(vec![Field::hint(key, step)]))
 }
 
 /// Draws `card` this frame, with `body` filling its fields. The answer: the button pressed (OK,
@@ -68,6 +61,8 @@ pub(crate) fn show(
     body: impl FnOnce(&mut SolveApp, &mut DesktopToolBody<'_>),
 ) -> Option<ui_kit::Action> {
     let viewport = crate::agent_chat::tool_space(app, crate::shell::content_rect(app, app.viewport.rect.unwrap_or_else(|| ctx.content_rect())));
+    // Left of the Sketch panel, when a hatch's card is open with its sketch.
+    let viewport = crate::shell::editor_space(app, viewport);
     if !viewport.is_finite() || !viewport.is_positive() {
         return None;
     }

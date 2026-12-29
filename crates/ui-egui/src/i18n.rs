@@ -726,9 +726,23 @@ pub fn tr_engine_error(error: &str) -> String {
             "This geometry comes after the sketch in the timeline. Choose earlier geometry or use a later sketch.",
             "sketch.error.geometry_later_in_timeline",
         ),
+        (
+            "A dimension on a sheet can't define a parameter. Type a value, or an expression that uses the design's parameters.",
+            "sketch.error.paper_definition",
+        ),
+        (solidcraft_engine::drawing_scene::TURNED_AWAY, "sketch_sheet.turned_away"),
     ] {
         if text == english {
             return tr_by_id(id).to_string();
+        }
+    }
+    // View sketches an export can't show: the first text is for one, the second for more.
+    let left_out = text.strip_prefix("not written: ").unwrap_or(text);
+    for ((before, after), id) in
+        solidcraft_engine::drawing_scene::NOT_SHOWN.iter().zip(["sketch_sheet.not_exported_one", "sketch_sheet.not_exported_other"])
+    {
+        if let Some(names) = left_out.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)) {
+            return format(id, &[("sketch", names), ("sketches", format!("\"{names}\"").as_str())]);
         }
     }
     if let Some((name, ids)) = text
@@ -935,6 +949,24 @@ mod tests {
             assert_eq!(super::tr_engine_error(&message), translated);
             assert_eq!(Locale::for_language("de").diagnostic(&format!("Fillet1: {message}")), format!("Fillet1: {translated}"));
         }
+    }
+
+    #[test]
+    fn an_export_that_leaves_out_view_sketches_names_them_in_the_interface_language() {
+        install();
+        let _scope = scope("de");
+        let refused = |at: usize, names: &str| {
+            let (before, after) = solidcraft_engine::drawing_scene::NOT_SHOWN[at];
+            super::tr_engine_error(&format!("invalid parameters for `drawing.export`: not written: {before}{names}{after}"))
+        };
+        let de = Locale::for_language("de");
+        assert_eq!(refused(0, "Umriss"), de.format("sketch_sheet.not_exported_one", &[("sketch", "Umriss")]));
+        let both = de.format("sketch_sheet.not_exported_other", &[("sketches", "\"Umriss\", \"Naht\"")]);
+        assert_eq!(refused(1, "Umriss\", \"Naht"), both);
+        assert!(
+            both.contains("Naht")
+                && both != Locale::for_language("en").format("sketch_sheet.not_exported_other", &[("sketches", "\"Umriss\", \"Naht\"")])
+        );
     }
 
     #[test]

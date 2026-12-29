@@ -20,7 +20,7 @@ use solidcraft_io::paper::{DPI, Lines, MAX_PICTURE_DPI, PaperColour, PdfMetadata
 
 use super::CommandSpec;
 use crate::drawing_pictures::SheetPictures;
-use crate::drawing_scene::{FillStatus, SheetScene, SketchStatus, Status, sheet_id};
+use crate::drawing_scene::{FillStatus, SheetScene, SketchStatus, Status, TURNED_AWAY, not_shown, sheet_id};
 use crate::params::bad;
 use crate::schema::drawing_check::Finding;
 use crate::schema::drawing_export::{ExportColour, ExportFormat, ExportParams, ExportReport, ExportResult, PrintParams};
@@ -86,17 +86,21 @@ fn drawn_sheet(s: &mut Session, d: &Drawing, sheet: u64) -> Result<SheetScene> {
             _ => None,
         })
         .collect();
-    let failed_sketches: Vec<String> = built
-        .sketches
+    let turned_away = |status: &SketchStatus| matches!(status, SketchStatus::Failed(why) if why.ends_with(TURNED_AWAY));
+    let (away, others): (Vec<_>, Vec<_>) = built.sketches.iter().partition(|sketch| turned_away(&sketch.status));
+    let away: Vec<_> = away.iter().filter_map(|sketch| d.sheet_sketch(sketch.sketch)).collect();
+    let failed_sketches: Vec<String> = others
         .iter()
         .filter_map(|sketch| match &sketch.status {
             SketchStatus::Failed(why) => Some(format!("{} ({why})", ids::encode(sketch.sketch))),
             SketchStatus::Drawn => None,
         })
         .collect();
+    // A fill of a sketch that isn't shown goes with it: the sketch's own sentence says what to do.
     let failed_fills: Vec<String> = built
         .fills
         .iter()
+        .filter(|fill| away.iter().all(|sketch| sketch.id != fill.sketch))
         .filter_map(|fill| match &fill.status {
             FillStatus::Drawn => None,
             FillStatus::LostBoundary(reason) => Some(format!("{} (lost boundary: {reason})", ids::encode(fill.fill))),
@@ -109,6 +113,10 @@ fn drawn_sheet(s: &mut Session, d: &Drawing, sheet: u64) -> Result<SheetScene> {
     }
     if !failed_sketches.is_empty() {
         failures.push(format!("sketches on the sheet failed: {}", failed_sketches.join(", ")));
+    }
+    if !away.is_empty() {
+        let names: Vec<&str> = away.iter().map(|sketch| sketch.name.as_str()).collect();
+        failures.push(not_shown(&names));
     }
     if !failed_fills.is_empty() {
         failures.push(format!("fills on the sheet failed or lost their boundary: {}", failed_fills.join(", ")));

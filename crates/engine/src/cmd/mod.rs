@@ -12,7 +12,7 @@ macro_rules! created_doc {
 /// The params-doc note of a sketch tool that takes `sketch` (see `CommandSpec::allowed_for`).
 macro_rules! sketch_target_doc {
     () => {
-        "; sketch?: id or name (the sketch to work in; with it the command works with no sketch open; default: the sketch being edited). A snap (\"mid:<line>\", \"on:<curve>:x,y\", \"x:<a>+<b>:x,y\", a model vertex or edge) is taken only in the sketch being edited, so give [x,y] in another sketch. While a drawing's sheet sketch is edited, `sketch` may only be that sketch's exact id. `enabled` in engine.commands describes the window's state: it is false while no sketch is open, and a call that names `sketch` still works"
+        "; sketch?: id or name (the sketch to work in; with it the command works with no sketch open; default: the sketch being edited). A snap (\"mid:<line>\", \"on:<curve>:x,y\", \"x:<a>+<b>:x,y\", a model vertex or edge) is taken only in the sketch being edited, so give [x,y] in another sketch. While a drawing's sheet sketch is edited, `sketch` may only be that sketch's exact id, and a snap may only be to its own curves. `enabled` in engine.commands describes the window's state: it is false while no sketch is open, and a call that names `sketch` still works"
     };
 }
 
@@ -178,6 +178,7 @@ pub use drawing_dimension::preview_scene as drawing_dimension_preview;
 pub use drawing_dimension::preview_snaps as drawing_dimension_preview_snaps;
 pub(crate) use drawing_note::alone_on_view as note_alone_on_view;
 pub(crate) use drawing_sketch::refuse_outside_drawing;
+pub(crate) use drawing_sketch::{OpenedSketch, ViewSketchNote, follow_view_links, looks_another_way, turned_away};
 pub use drawing_ui::{icon as drawing_icon, pending_icon as drawing_pending_icon};
 pub(crate) use edit::pick_mode;
 pub(crate) use face::FaceRefForm;
@@ -463,6 +464,7 @@ pub(crate) use sketch::created as sketch_created;
 pub(crate) use sketch::custom_plane_form;
 pub(crate) use sketch::is_snap;
 pub(crate) use sketch::point_arg_form;
+pub use sketch_project::{VIEW_EDGE, snap_points_of, view_edge_name};
 mod canvas_sketch;
 mod canvas_svg;
 mod sketch_3d;
@@ -793,7 +795,7 @@ impl CommandSpec {
             // being edited (and the model's isn't): it isn't offered on a sheet. That holds no
             // model command: entering a model sketch ends the sheet's (`Session::execute`).
             (Part::Model, true) if s.sheet_sketching() && s.active_sketch.is_none() && std::ptr::fn_addr_eq(self.enabled, in_sketch as Enabled) => {
-                Err("not available on a sheet sketch".into())
+                Err(NOT_ON_A_SHEET.into())
             }
             (Part::Drawing, false) => Err("open a drawing first (drawing.open, or drawing.create)".into()),
             // A mode open (Assemble) refuses the commands its row blocks (`mode.rs`).
@@ -805,10 +807,10 @@ impl CommandSpec {
     /// (#25959). Listing the command, with no call, still asks for an open sketch.
     pub fn allowed_for(&self, s: &Session, p: &Value) -> std::result::Result<(), String> {
         let names_sketch = p.get("sketch").is_some_and(|v| !v.is_null());
+        let is = |open: Enabled| std::ptr::fn_addr_eq(self.enabled, open);
         if names_sketch
             && self.part != Part::Drawing
-            && !s.sheet_sketching()
-            && std::ptr::fn_addr_eq(self.enabled, in_sketch as Enabled)
+            && (is(inspect::reports_here) || !s.sheet_sketching() && (is(in_sketch) || is(sketch_project::projects_here)))
             && self.contract.is_some_and(|c| c.allowed_keys().contains("sketch"))
         {
             return Ok(());
@@ -879,6 +881,9 @@ pub struct CommandInfo {
     pub planned: Option<&'static str>,
 }
 
+/// Why a command of the model's sketch is grey while a sheet's sketch is edited.
+pub const NOT_ON_A_SHEET: &str = "not available on a sheet sketch";
+
 pub fn always(_: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
@@ -889,6 +894,11 @@ pub fn in_sketch(s: &Session) -> std::result::Result<(), String> {
     } else {
         Err("no sketch is being edited (Create Sketch or Edit Sketch first)".into())
     }
+}
+
+/// A command only a drawing's sketch has: in the model another one does its work.
+pub fn in_sheet_sketch(s: &Session) -> std::result::Result<(), String> {
+    if s.sheet_sketching() { Ok(()) } else { Err("no sheet or view sketch is being edited".into()) }
 }
 
 /// Lifecycle actions address the one active edit even when its owning tile is not focused.
