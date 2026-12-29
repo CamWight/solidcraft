@@ -2527,6 +2527,39 @@ mod tests {
         assert!(h.app.session.drawing("drawing.inspect").unwrap().notes.by_id(note).is_none(), "the menu's Delete deletes it");
     }
 
+    /// A sheet's revision clouds have rows in the browser, numbered as its revision tags are: a click
+    /// selects the cloud, and the sheet's menu on it deletes it.
+    #[test]
+    fn browser_lists_revision_clouds_and_a_click_selects_one() {
+        use serde_json::json;
+        use solidcraft_engine::{Sel, doc::ids::encode};
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.ui.show_browser = true;
+        h.app.run("solid.box", json!({"length":40,"width":20,"height":3})).unwrap();
+        enter(&mut h.app, true).unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        let row = h.app.run("drawing.revision.add", json!({"set": {}})).unwrap()["row"].clone();
+        let outline = json!([[100.0, 50.0], [140.0, 50.0], [140.0, 70.0], [100.0, 70.0]]);
+        h.app.run("drawing.revision.cloud.add", json!({"row": row, "sheet": "Sheet 1", "points": outline})).unwrap();
+        h.frames(8);
+        let drawing = h.app.session.drawing("drawing.inspect").unwrap().clone();
+        let sheet = encode(drawing.sheets[0].id);
+        let cloud = drawing.revisions.clouds()[0].id;
+        let handle = format!("drawing:browser:sheet:{sheet}:revision_cloud:{}", encode(cloud));
+        let label = solidcraft_ui_text::format("ui.drawing_browser_revision_cloud", &[("number", "1")]);
+        assert!(h.widget(&label).is_some(), "the cloud's row reads {label}");
+
+        h.step(&json!({"click": {"handle": handle}})).unwrap();
+        h.frames(3);
+        assert_eq!(h.app.session.selection, [Sel::Drawing { drawing: drawing.id, object: cloud }], "a click on the row selects the cloud");
+        h.step(&json!({"click": {"handle": handle}, "button": "right"})).unwrap();
+        h.frames(3);
+        crate::context_menu::pick(&mut h.app, "Delete").unwrap();
+        h.frames(4);
+        assert!(h.app.session.drawing("drawing.inspect").unwrap().revision_cloud(cloud).is_none(), "the menu's Delete deletes it");
+    }
+
     #[test]
     fn sheet_chooser_switches_canvas_and_falls_back_after_delete() {
         let mut h = Harness::new();

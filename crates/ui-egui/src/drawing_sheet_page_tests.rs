@@ -259,6 +259,25 @@ fn committed_sheet_focus_restores_exact_sheet_picks_and_keeps_model_selection_se
     assert_eq!(h.app.session.selection, model_picks);
 }
 
+/// A revision cloud picked on a sheet is one of the sheet's picks: it comes back when the sheet's view
+/// is focused again after another sheet's.
+#[test]
+fn a_picked_revision_cloud_comes_back_with_its_sheet() {
+    let (mut h, _, records) = annotated_sheet_views();
+    let (drawing, sheet, _, view) = records[0];
+    assert!(crate::documents::view_activate(&mut h.app, view));
+    let row = h.app.run("drawing.revision.add", json!({"set": {}})).unwrap()["row"].clone();
+    let outline = json!([[100.0, 50.0], [140.0, 50.0], [140.0, 70.0], [100.0, 70.0]]);
+    let made =
+        h.app.run("drawing.revision.cloud.add", json!({"row": row, "sheet": solidcraft_engine::doc::ids::encode(sheet), "points": outline})).unwrap();
+    let cloud = solidcraft_engine::doc::ids::decode(made["cloud"].as_str().unwrap()).unwrap();
+    h.app.run("select.set", json!({"items": [solidcraft_engine::Sel::Drawing { drawing, object: cloud }]})).unwrap();
+    assert_eq!(h.app.session.selection, [solidcraft_engine::Sel::Drawing { drawing, object: cloud }]);
+    assert!(crate::documents::view_activate(&mut h.app, records[1].3));
+    assert!(crate::documents::view_activate(&mut h.app, view));
+    assert_eq!(h.app.session.selection, [solidcraft_engine::Sel::Drawing { drawing, object: cloud }], "the cloud stays picked on its sheet");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn inactive_child_sheet_scope_restores_picks_focus_and_history_but_targeted_commands_adopt_its_sheet() {
@@ -1733,6 +1752,60 @@ fn every_placed_annotation_drags_like_a_note() {
     assert!((h.app.session.drawing("drawing.inspect").unwrap().view_centre(right).unwrap() - centre).len() < 1e-9, "the view stays");
     h.app.run("edit.undo", json!({})).unwrap();
     assert!(h.app.session.drawing("drawing.inspect").unwrap().view(right).unwrap().label.as_ref().unwrap().offset.is_none(), "undo puts it back");
+}
+
+/// A revision cloud drawn round the middle of a view drags by its edge, as a note drags, in one undo
+/// step. Inside it the view is still what is under the pointer: a drag from there moves the view, and
+/// the cloud, which stands from the view's centre, goes with it.
+#[test]
+fn a_revision_cloud_drags_by_its_edge_and_the_view_inside_it_still_drags() {
+    let (mut h, front) = plate_sheet();
+    let decode = |v: &Value, key: &str| solidcraft_engine::doc::ids::decode(v[key].as_str().unwrap()).unwrap();
+    let front_id = solidcraft_engine::doc::ids::decode(&front).unwrap();
+    let row = h.app.run("drawing.revision.add", json!({"set": {}})).unwrap()["row"].clone();
+    // Smaller than the view's box, so only the edge rule lets the view win inside it.
+    let outline = json!([[-10.0, -3.0], [10.0, -3.0], [10.0, 3.0], [-10.0, 3.0]]);
+    let cloud = decode(&h.app.run("drawing.revision.cloud.add", json!({"row": row, "view": front, "points": outline})).unwrap(), "cloud");
+    let points = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().revision_cloud(cloud).unwrap().points.clone();
+    let centre = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().view_centre(front_id).unwrap();
+    settle(&mut h);
+    let sheet = crate::drawing_sheet_page::active_sheet(&h.app).unwrap();
+    let objects = drawing_scene::extract(&mut h.app.session, sheet).unwrap().objects;
+    let drawn = objects.iter().find(|one| one.object == cloud && one.kind == ObjectKind::RevisionCloud).expect("the cloud is drawn").bounds_mm;
+    let view_box = objects.iter().find(|one| one.object == front_id).and_then(|one| one.boundary_mm).expect("the view's box");
+    let middle = (drawn.min + drawn.max) * 0.5;
+    assert!(view_box.contains(middle), "the cloud is round the view's middle");
+    let by = Vec2::new(12.0, 8.0);
+
+    // By its edge: the cloud is under the pointer and lights up, and its outline follows the pointer.
+    let edge = Vec2::new(drawn.min.x, middle.y);
+    h.step(&json!({"move": on_screen(edge.x, edge.y)})).unwrap();
+    h.frames(2);
+    let hover = page(&mut h)["hover"].clone();
+    assert_eq!(hover["object"], solidcraft_engine::doc::ids::encode(cloud), "the cloud's edge is under the pointer: {hover}");
+    assert_eq!(hover["lit"], true, "it lights up: {hover}");
+    let (from, undo) = (points(&h), h.app.session.undo.len());
+    h.step(&json!({"drag": [on_screen(edge.x, edge.y), on_screen(edge.x + by.x, edge.y + by.y)], "steps": 6})).unwrap();
+    h.frames(2);
+    assert!(crate::dim_view::dragged().is_none(), "the drag ended");
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step for the whole drag");
+    for (to, was) in points(&h).iter().zip(&from) {
+        assert!((Vec2::from(*to) - (Vec2::from(*was) + by)).len() < 1.0, "the outline followed the pointer: {was:?} -> {to:?}");
+    }
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(points(&h), from, "undo puts it back");
+
+    // Inside it: the view is under the pointer, and a drag moves the view, the cloud with it.
+    settle(&mut h);
+    h.step(&json!({"move": on_screen(middle.x, middle.y)})).unwrap();
+    h.frames(2);
+    let hover = page(&mut h)["hover"].clone();
+    assert_eq!(hover["object"], front, "inside the cloud the view is under the pointer: {hover}");
+    let was = centre(&h);
+    h.step(&json!({"drag": [on_screen(middle.x, middle.y), on_screen(middle.x + by.x, middle.y + by.y)], "steps": 6})).unwrap();
+    h.frames(2);
+    assert!((centre(&h) - was).len() > 5.0, "the view moved: {was:?} -> {:?}", centre(&h));
+    assert_eq!(points(&h), from, "the cloud stands from the view's centre, so it went with it unchanged");
 }
 
 /// A balloon drags as a note does, its leader still on the part it numbers: one undo step, and the

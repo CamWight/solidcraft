@@ -9,6 +9,7 @@ pub mod leader;
 pub mod ops;
 pub mod paper_gaps;
 pub mod polyline_thin;
+pub mod revision_cloud;
 pub mod section_reach;
 pub mod stroke_runs;
 

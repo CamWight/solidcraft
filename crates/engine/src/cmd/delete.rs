@@ -25,7 +25,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("selection.delete", "De
     .contract(&DELETE_CONTRACT)
     .output(output_schema_for::<SelectionDeleteResult>)
     .params(
-        "items?: [selection items]; components?, occurrences?, canvases?, point_clouds?, joints?: [ids or names]; preserve_projection_link?: bool (default false, passed to sketch.delete including dry_run); dry_run?: bool → deleted, emptied_ink_sketches (if any), deleted_joints, would_fail, skipped (one undo step). With a drawing open, items are its views, annotations (feature control frames and datum features too), placed symbols and placed images ({type: drawing, drawing, object}); each view takes its annotations and placed symbols with it; a view with views projected or cut from it is refused, naming them, unless they are in items or contents: delete takes them too → views, dimensions, balloons, notes, centre_marks, centre_lines, placed_symbols, sketches, fills, images?, feature_frames?, datum_features?: [the ids that went], deleted: the names of the views that went with those asked for",
+        "items?: [selection items]; components?, occurrences?, canvases?, point_clouds?, joints?: [ids or names]; preserve_projection_link?: bool (default false, passed to sketch.delete including dry_run); dry_run?: bool → deleted, emptied_ink_sketches (if any), deleted_joints, would_fail, skipped (one undo step). With a drawing open, items are its views, annotations (feature control frames and datum features too), placed symbols, placed images and revision clouds ({type: drawing, drawing, object}); each view takes its annotations, placed symbols and revision clouds with it; a view with views projected or cut from it is refused, naming them, unless they are in items or contents: delete takes them too → views, dimensions, balloons, notes, centre_marks, centre_lines, placed_symbols, sketches, fills, images?, feature_frames?, datum_features?, clouds?: [the ids that went], deleted: the names of the views that went with those asked for",
     )];
 
 /// Run another command's body inside this one (so the whole delete is one undo step).
@@ -103,6 +103,7 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
             sketches: None,
             fills: None,
             images: None,
+            clouds: None,
             warnings: Vec::new(),
             param_warnings: Vec::new(),
         })
@@ -112,7 +113,7 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
     let open = s.drawing(cmd)?.clone();
     let (mut views, mut dimensions, mut balloons, mut notes, mut centre_marks, mut centre_lines, mut placed) =
         (BTreeSet::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let (mut images, mut frames, mut datums) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut images, mut frames, mut datums, mut clouds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for item in items {
         let Sel::Drawing { drawing, object } = item else { return Err(model()) };
         if *drawing != open.id {
@@ -138,6 +139,8 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
             frames.push(*object);
         } else if open.datum_feature(*object).is_some() {
             datums.push(*object);
+        } else if open.revision_cloud(*object).is_some() {
+            clouds.push(*object);
         } else {
             return Err(bad(cmd, format!("the drawing open has no selectable object {}", ids::encode(*object))));
         }
@@ -152,6 +155,7 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
         && images.is_empty()
         && frames.is_empty()
         && datums.is_empty()
+        && clouds.is_empty()
     {
         return Err(bad(cmd, "nothing to delete"));
     }
@@ -197,6 +201,10 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
     gone.images.extend(images);
     gone.images.sort_unstable();
     gone.images.dedup();
+    // A view's clouds are in `gone` already ([`Drawing::with_contents`]); these are the ones asked for.
+    gone.clouds.extend(clouds);
+    gone.clouds.sort_unstable();
+    gone.clouds.dedup();
     // A frame or datum on a deleted dimension goes with it.
     let on_gone = |c: &solidcraft_doc::drawing::gdt::Controls| c.dimension().is_some_and(|d| gone.dimensions.binary_search(&d).is_ok());
     frames.extend(open.feature_frames.iter().filter(|f| on_gone(&f.controls)).map(|f| f.id));
@@ -234,6 +242,7 @@ fn delete_in_drawing(s: &mut Session, p: &Value, items: &[Sel]) -> Result<Value>
         sketches: Some(listed(&gone.sketches)),
         fills: Some(listed(&gone.fills)),
         images: (!gone.images.is_empty()).then(|| listed(&gone.images)),
+        clouds: (!gone.clouds.is_empty()).then(|| listed(&gone.clouds)),
         warnings: Vec::new(),
         param_warnings: Vec::new(),
     };
@@ -542,6 +551,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         sketches: None,
         fills: None,
         images: None,
+        clouds: None,
         warnings,
         param_warnings: Vec::new(),
     };
@@ -914,6 +924,59 @@ mod tests {
             assert_eq!((&gone["dimensions"], &gone["balloons"]), (&json!([ids::encode(dimension)]), &json!([ids::encode(balloon)])), "{gone}");
             assert_eq!((&gone["sketches"], &gone["fills"]), (&json!([]), &json!([])), "{gone}");
         }
+    }
+
+    /// A revision cloud is selected, taken by `select.all` and deleted by the shared Delete in one undo
+    /// step, its row kept; a dry run says the same and changes nothing. A view's delete takes the clouds
+    /// in it and lists them, and an unknown id beside a cloud refuses the whole delete.
+    #[test]
+    fn a_selected_revision_cloud_is_deleted_in_one_undo_step() {
+        use crate::schema::delete::SelectionDeleteResult;
+        use crate::schema::output_schema_for;
+        use crate::schema::tests::conforms;
+        let (mut s, [front, ..], _, _, drawing) = sheet_objects();
+        let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+        let row = run(&mut s, "drawing.revision.add", json!({"set": {}}))["row"].clone();
+        let cloud = |reply: Value| ids::decode(reply["cloud"].as_str().unwrap()).unwrap();
+        let outline = json!([[300.0, 50.0], [340.0, 50.0], [340.0, 70.0], [300.0, 70.0]]);
+        let on_sheet = cloud(run(&mut s, "drawing.revision.cloud.add", json!({"row": row, "sheet": sheet, "points": outline})));
+        let outline = json!([[-20.0, -10.0], [20.0, -10.0], [20.0, 10.0], [-20.0, 10.0]]);
+        let in_view = cloud(run(&mut s, "drawing.revision.cloud.add", json!({"row": row, "view": ids::encode(front), "points": outline})));
+
+        run(&mut s, "select.set", json!({"items": [item(drawing, on_sheet)]}));
+        assert_eq!(s.selection, [Sel::Drawing { drawing, object: on_sheet }]);
+        run(&mut s, "select.all", json!({ "sheet": sheet }));
+        for object in [on_sheet, in_view] {
+            assert!(s.selection.contains(&Sel::Drawing { drawing, object }), "select.all takes cloud {object}");
+        }
+
+        let p = json!({"items": [item(drawing, on_sheet)]});
+        let mut dry = p.clone();
+        dry["dry_run"] = json!(true);
+        let steps = s.undo.len();
+        let would = run(&mut s, "selection.delete", dry);
+        assert_eq!(s.undo.len(), steps, "a dry run makes no step");
+        assert!(s.drawing("test").unwrap().revision_cloud(on_sheet).is_some(), "a dry run changes nothing");
+        let gone = run(&mut s, "selection.delete", p);
+        assert_eq!(gone, would, "the dry run said the same");
+        assert_eq!(gone["clouds"], listed(&[on_sheet]), "{gone}");
+        assert_eq!(s.undo.len(), steps + 1, "one undo step");
+        let d = s.drawing("test").unwrap();
+        assert!(d.revision_cloud(on_sheet).is_none() && d.revision_cloud(in_view).is_some());
+        assert_eq!(d.revisions.rows().len(), 1, "its row stays");
+        run(&mut s, "edit.undo", json!({}));
+        assert!(s.drawing("test").unwrap().revision_cloud(on_sheet).is_some(), "undo brings it back");
+
+        let gone = run(&mut s, "selection.delete", json!({"items": [item(drawing, front)], "contents": "delete"}));
+        assert_eq!(gone["clouds"], listed(&[in_view]), "a view's delete takes its clouds and lists them: {gone}");
+        let output = output_schema_for::<SelectionDeleteResult>();
+        assert!(conforms(output.as_value(), output.as_value(), &gone), "{gone} doesn't match its schema");
+        assert!(s.drawing("test").unwrap().revision_cloud(on_sheet).is_some(), "the sheet's cloud stays");
+
+        let steps = s.undo.len();
+        assert!(s.execute("selection.delete", &json!({"items": [item(drawing, on_sheet), item(drawing, 99)]})).is_err());
+        assert_eq!(s.undo.len(), steps, "an unknown id beside a cloud refuses the whole delete");
+        assert!(s.drawing("test").unwrap().revision_cloud(on_sheet).is_some());
     }
 
     /// A view, a dimension and a balloon are selected by their ids, as a view's own id reads in every

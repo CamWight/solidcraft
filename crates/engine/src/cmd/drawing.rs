@@ -22,6 +22,7 @@ use solidcraft_doc::ids;
 use solidcraft_geom::cell::Warning;
 use solidcraft_geom::drawing_view::ProjectedSide;
 use solidcraft_geom::paper::line::LineGroup;
+use solidcraft_geom::revision::CloudOn;
 use solidcraft_sketch::PaperFonts;
 
 use super::CommandSpec;
@@ -99,7 +100,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "drawing: id or name (one only one drawing has) → deleted: its id; closed when it was open (one undo step of the model)",
     ),
     CommandSpec::new("drawing.inspect", "Inspect Drawing", inspect).in_drawing().icon("inspect").noundo().doc_only().params(
-        "→ {id, name, units, projection, updates: automatic or deferred, language, font, line_group, length_format: \"decimal\" or {fractional_inch: {denominator}}, view_letters: {reuse, given} (whether a deleted view's letter is given again, and how many letters have been given), font_note: why its text is set in the built-in font instead (the font isn't on this computer, or can't be set on paper), or null, font_fallbacks: which font set each script of its title blocks' text that the drawing's font lacks, as lines such as \"Kana set in BIZ UDPGothic\", properties, sources: [{id, path?: another design's file, as this design's file keeps it; none for the design itself}], sheets: [{id, name, size_mm, orientation, title_block (its definition, or null), title_block_cells: [{name, text, value?, notes?}] (each text cell as the sheet shows it, a cell that shows a logo, its `image` in `title_block`, left out: its fields' values, nothing for one with none, or the text typed over it with the value it hides as `value`; `notes` are what doesn't fit on paper, each {fit: chars (with count and max), height or width}, shown whole, or {refused: why} for a label or value the drawing's font can't set, left off the sheet), title_block_overrides, dpi, line_group (its own, or null for the drawing's), documents, excluded, views: [{id, kind: base|projected|section, parent?, side?, label, dimensions: [ids], balloons: [ids], notes: [ids]}], base views by id, each followed by those projected or cut from it, notes: [ids] (on the sheet itself), tables, images, revision_tags: [ids], each list by id: what the sheet shows, as the Browser lists it}], symbols: [{id, name, prompts: [keys]}], placed_symbols: [each as saved: {id, symbol, anchor, at, scale, angle in radians, answers?}], revisions: {rows: [{row, revision, description, designer, checker, date, hidden}], the oldest first (the newest is the drawing's revision), next: the revision a new row gets}}. Read-only.",
+        "→ {id, name, units, projection, updates: automatic or deferred, language, font, line_group, length_format: \"decimal\" or {fractional_inch: {denominator}}, view_letters: {reuse, given} (whether a deleted view's letter is given again, and how many letters have been given), font_note: why its text is set in the built-in font instead (the font isn't on this computer, or can't be set on paper), or null, font_fallbacks: which font set each script of its title blocks' text that the drawing's font lacks, as lines such as \"Kana set in BIZ UDPGothic\", properties, sources: [{id, path?: another design's file, as this design's file keeps it; none for the design itself}], sheets: [{id, name, size_mm, orientation, title_block (its definition, or null), title_block_cells: [{name, text, value?, notes?}] (each text cell as the sheet shows it, a cell that shows a logo, its `image` in `title_block`, left out: its fields' values, nothing for one with none, or the text typed over it with the value it hides as `value`; `notes` are what doesn't fit on paper, each {fit: chars (with count and max), height or width}, shown whole, or {refused: why} for a label or value the drawing's font can't set, left off the sheet), title_block_overrides, dpi, line_group (its own, or null for the drawing's), documents, excluded, views: [{id, kind: base|projected|section, parent?, side?, label, dimensions: [ids], balloons: [ids], notes: [ids], revision_clouds: [ids]}], base views by id, each followed by those projected or cut from it, notes: [ids] (on the sheet itself), tables, images, revision_tags: [ids], revision_clouds: [ids] (on the sheet itself), each list by id: what the sheet shows, as the Browser lists it}], symbols: [{id, name, prompts: [keys]}], placed_symbols: [each as saved: {id, symbol, anchor, at, scale, angle in radians, answers?}], revisions: {rows: [{row, revision, description, designer, checker, date, hidden}], the oldest first (the newest is the drawing's revision), next: the revision a new row gets, tags, clouds: as the drawing.revision commands answer them}}. Read-only.",
     ),
     CommandSpec::new("drawing.set", "Drawing Settings", crate::checked!("drawing.set", set))
         .in_drawing()
@@ -473,30 +474,41 @@ fn by_view(objects: &[u64], view_of: impl Fn(u64) -> Option<u64>) -> BTreeMap<u6
 }
 
 /// What sheet `id` shows as `drawing.inspect` lists it, from the one rule the Browser and a sheet's delete
-/// read ([`Drawing::on_sheet`]): its views ([`sheet_views`]), each with the dimensions, balloons and notes in
-/// it, and the notes on the sheet itself, its tables, images and revision tags, each list by id.
-fn sheet_contents(d: &Drawing, id: u64) -> [(&'static str, Value); 5] {
+/// read ([`Drawing::on_sheet`]): its views ([`sheet_views`]), each with the dimensions, balloons, notes and
+/// revision clouds in it, and the notes on the sheet itself, its tables, images, revision tags and the
+/// revision clouds on the sheet itself, each list by id.
+fn sheet_contents(d: &Drawing, id: u64) -> [(&'static str, Value); 6] {
     let on = d.on_sheet(id);
+    let cloud_view = |object: u64| {
+        d.revision_cloud(object).and_then(|cloud| match cloud.on {
+            CloudOn::View(view) => Some(view),
+            CloudOn::Sheet(_) => None,
+        })
+    };
     let in_views = [
         by_view(&on.dimensions, |object| d.dimension(object).map(|dimension| dimension.view)),
         by_view(&on.balloons, |object| d.balloons.by_id(object).map(|balloon| balloon.view)),
         by_view(&on.notes, |object| d.notes.by_id(object).and_then(|note| note.anchor.view())),
+        by_view(&on.clouds, cloud_view),
     ];
     let encoded = |objects: &[u64]| objects.iter().map(|object| ids::encode(*object)).collect::<Vec<_>>();
     let on_sheet: Vec<u64> = on.notes.iter().copied().filter(|note| d.notes.by_id(*note).is_some_and(|note| note.anchor.view().is_none())).collect();
+    let clouds_on_sheet: Vec<u64> =
+        on.clouds.iter().copied().filter(|cloud| d.revision_cloud(*cloud).is_some() && cloud_view(*cloud).is_none()).collect();
     [
         ("views", json!(sheet_views(d, &on.views, &in_views))),
         ("notes", json!(encoded(&on_sheet))),
         ("tables", json!(encoded(&on.tables))),
         ("images", json!(encoded(&on.images))),
         ("revision_tags", json!(encoded(&on.tags))),
+        ("revision_clouds", json!(encoded(&clouds_on_sheet))),
     ]
 }
 
 /// A sheet's views `on` (by id, as [`Drawing::on_sheet`] lists them) as `drawing.inspect` lists them:
 /// those with no parent on it by id, each followed by the views projected from it. `[dimensions,
-/// balloons, notes]` hold each view's, by its id.
-fn sheet_views(d: &Drawing, on: &[u64], [dimensions, balloons, notes]: &[BTreeMap<u64, Vec<String>>; 3]) -> Vec<Value> {
+/// balloons, notes, clouds]` hold each view's, by its id.
+fn sheet_views(d: &Drawing, on: &[u64], [dimensions, balloons, notes, clouds]: &[BTreeMap<u64, Vec<String>>; 4]) -> Vec<Value> {
     let mut first = Vec::new();
     let mut projected: BTreeMap<u64, Vec<&View>> = BTreeMap::new();
     for view in on.iter().filter_map(|id| d.view(*id)) {
@@ -515,6 +527,7 @@ fn sheet_views(d: &Drawing, on: &[u64], [dimensions, balloons, notes]: &[BTreeMa
             "dimensions": dimensions.get(&view.id).map_or(&[][..], Vec::as_slice),
             "balloons": balloons.get(&view.id).map_or(&[][..], Vec::as_slice),
             "notes": notes.get(&view.id).map_or(&[][..], Vec::as_slice),
+            "revision_clouds": clouds.get(&view.id).map_or(&[][..], Vec::as_slice),
         });
         if let Some(parent) = view.kind.parent() {
             entry["parent"] = json!(ids::encode(parent));
@@ -590,6 +603,7 @@ fn inspect(s: &mut Session, _p: &Value) -> Result<Value> {
             "next": d.revisions.next_revision(None),
             "issued": super::drawing_revision::issued(&d.revisions),
             "tags": super::drawing_revision::tags(&d.revisions),
+            "clouds": super::drawing_revision::clouds(&d.revisions),
         },
     }))
 }

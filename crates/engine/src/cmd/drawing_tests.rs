@@ -1351,6 +1351,50 @@ fn inspect_lists_everything_on_each_sheet() {
     assert_eq!(lists(&reply["sheets"][1]), one(&there), "the other sheet's are kept");
 }
 
+/// Inspect lists a sheet's revision clouds as the rule does ([`Drawing::on_sheet`]): one in a view
+/// under its view only, one on the sheet itself with the sheet, each on its own sheet only. A deleted
+/// cloud is gone from its list.
+#[test]
+fn inspect_lists_revision_clouds_on_their_sheet_and_under_their_view() {
+    let (mut s, [front, ..]) = crate::cmd::drawing_view::tests::three_views();
+    let row = run(&mut s, "drawing.revision.add", json!({"set": {}}))["row"].clone();
+    let first = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    let other = run(&mut s, "drawing.sheet.add", json!({"name": "Other"}))["sheet"].as_str().unwrap().to_string();
+    let outline = json!([[20.0, 20.0], [60.0, 20.0], [60.0, 40.0], [20.0, 40.0]]);
+    let cloud = |s: &mut Session, on: Value| {
+        let mut p = json!({"row": row, "points": outline});
+        p.as_object_mut().unwrap().extend(on.as_object().unwrap().clone());
+        run(s, "drawing.revision.cloud.add", p)["cloud"].clone()
+    };
+    let on_sheet = cloud(&mut s, json!({"sheet": first}));
+    let in_view = cloud(&mut s, json!({"view": ids::encode(front)}));
+    let there = cloud(&mut s, json!({"sheet": other}));
+
+    let reply = run(&mut s, "drawing.inspect", json!({}));
+    assert_eq!(reply["sheets"][0]["revision_clouds"], json!([on_sheet]), "{reply}");
+    assert_eq!(reply["sheets"][1]["revision_clouds"], json!([there]), "{reply}");
+    for view in reply["sheets"][0]["views"].as_array().unwrap() {
+        let want = if view["id"] == json!(ids::encode(front)) { json!([in_view]) } else { json!([]) };
+        assert_eq!(view["revision_clouds"], want, "the cloud in the front view, under it only: {view}");
+    }
+
+    // The same lists as the rule itself gives.
+    let d = s.drawing("test").unwrap().clone();
+    for (at, sheet) in d.sheets.iter().enumerate() {
+        let listed = &reply["sheets"][at];
+        let mut clouds: Vec<Value> = listed["revision_clouds"].as_array().unwrap().clone();
+        clouds.extend(listed["views"].as_array().unwrap().iter().flat_map(|view| view["revision_clouds"].as_array().unwrap().clone()));
+        clouds.sort_by_key(|id| ids::decode(id.as_str().unwrap()));
+        let rule: Vec<String> = d.on_sheet(sheet.id).clouds.iter().map(|id| ids::encode(*id)).collect();
+        assert_eq!(json!(clouds), json!(rule), "sheet {at}");
+    }
+
+    run(&mut s, "drawing.revision.cloud.delete", json!({"cloud": on_sheet}));
+    let reply = run(&mut s, "drawing.inspect", json!({}));
+    assert_eq!(reply["sheets"][0]["revision_clouds"], json!([]), "{reply}");
+    assert_eq!(reply["sheets"][1]["revision_clouds"], json!([there]), "the other sheet's is kept");
+}
+
 /// Base views come in id order whatever order they were added in, and a view looking any other way
 /// than a named one is `Custom`. A chain as deep as a chain goes is listed whole, top to bottom, and
 /// the many-view drawing a record allows answers.

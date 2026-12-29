@@ -136,10 +136,10 @@ fn deleting_a_row_reports_its_tags_which_keep_what_they_showed() {
     // A tag follows its row's revision as it is retyped.
     record.set(one, Field::Revision, "1A").unwrap();
     assert_eq!(record.tag_text(&record.tags()[0]), TagText::Revision("1A".into()));
-    assert_eq!(record.delete(two).unwrap(), [b, c]);
+    assert_eq!(record.delete(two).unwrap().tags, [b, c]);
     assert_eq!(shown(&record), [TagText::Revision("1A".into()), TagText::Lost("2".into()), TagText::Lost("2*".into())]);
     assert_eq!(record.tags().len(), 3, "never removed");
-    assert_eq!(record.delete(one).unwrap(), [a]);
+    assert_eq!(record.delete(one).unwrap().tags, [a]);
     assert_eq!(add_tag(&mut record, one), Err(Invalid("no row has that id")));
     assert_eq!(record.tags()[0].size_mm, 8.3);
     record.validate().unwrap();

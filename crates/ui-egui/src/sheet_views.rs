@@ -57,7 +57,7 @@ pub(crate) fn filter_selection(session: &solidcraft_engine::Session, owner: (u64
         solidcraft_engine::Sel::Drawing { drawing, object } => {
             *drawing == owner.0
                 && on.as_ref().is_some_and(|on| {
-                    [&on.views, &on.dimensions, &on.balloons, &on.images, &on.tags, &on.tables, &on.notes, &on.sketches, &on.fills]
+                    [&on.views, &on.dimensions, &on.balloons, &on.images, &on.tags, &on.clouds, &on.tables, &on.notes, &on.sketches, &on.fills]
                         .iter()
                         .any(|objects| objects.contains(object))
                 })

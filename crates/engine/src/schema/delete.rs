@@ -26,7 +26,7 @@ const MAX_LIST: usize = 10_000;
 /// clouds and joints. `dry_run` reports what would go and what would fail without changing
 /// anything. Give something to delete in `items` or one of the lists; otherwise the call is
 /// refused. With a drawing open, `items` may instead name its views, dimensions, balloons, notes
-/// and placed symbols (`{"type": "drawing", "drawing": id, "object": id}`), deleted apart from the model.
+/// placed symbols and revision clouds (`{"type": "drawing", "drawing": id, "object": id}`), deleted apart from the model.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SelectionDeleteParams {
@@ -266,6 +266,9 @@ pub struct SelectionDeleteResult {
     /// A drawing's delete: ids of placed images that went, when any were selected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<Vec<String>>,
+    /// A drawing's delete: the ids of the revision clouds that went, with their views or on their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clouds: Option<Vec<String>>,
     /// For each Delete Face it made that deleted faces beyond its pick, which (`GrownFaces::notice`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,

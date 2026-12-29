@@ -136,6 +136,138 @@ fn refused(d: &Drawing, edit: impl FnOnce(&mut Value)) -> String {
     refusal(&v)
 }
 
+/// A fresh id for a revision record, as the design's random ids are: never one handed out before in
+/// this run.
+fn fresh_revision_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 40);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A revision cloud's rules as the record keeps them, each at its bound: its corners, paper, its arc
+/// size, what it is on, its row and its id. The drawing measures its outline, below.
+#[test]
+fn a_revision_clouds_record_rules_hold_at_their_bounds() {
+    use solidcraft_geom::revision::Invalid;
+    const BOX: [[f64; 2]; 4] = [[0.0, 0.0], [40.0, 0.0], [40.0, 20.0], [0.0, 20.0]];
+    let mut record = RevisionRecord::default();
+    let row = fresh_revision_id();
+    record.add(None, row).unwrap();
+    let mut try_add = |points: &[[f64; 2]], arc_mm: f64| record.add_cloud(row, fresh_revision_id(), CloudOn::Sheet(7), points.to_vec(), arc_mm);
+    assert_eq!(try_add(&BOX[..2], 10.0), Err(Invalid("a cloud's outline has 3 to 200 corners")));
+    assert_eq!(try_add(&BOX[..3], 10.0), Ok(()));
+    let ring = |n: usize| (0..n).map(|k| k as f64 * std::f64::consts::TAU / n as f64).map(|t| [100.0 * t.cos(), 100.0 * t.sin()]).collect::<Vec<_>>();
+    assert_eq!(try_add(&ring(200), 1.0), Ok(()));
+    assert_eq!(try_add(&ring(201), 1.0), Err(Invalid("a cloud's outline has 3 to 200 corners")));
+    assert_eq!(try_add(&[[0.0, 0.0], [f64::NAN, 0.0], [0.0, 5.0]], 10.0), Err(Invalid("a cloud is on paper")));
+    assert_eq!(try_add(&[[0.0, 0.0], [5000.1, 0.0], [0.0, 5.0]], 10.0), Err(Invalid("a cloud is on paper")));
+    for (arc_mm, ok) in [(0.99, false), (1.0, true), (50.0, true), (50.01, false), (f64::NAN, false), (f64::INFINITY, false)] {
+        let added = try_add(&BOX, arc_mm);
+        assert_eq!(added.is_ok(), ok, "{arc_mm}: {added:?}");
+    }
+    assert_eq!(record.add_cloud(row, fresh_revision_id(), CloudOn::View(0), BOX.to_vec(), 10.0), Err(Invalid("a cloud is on a sheet or a view")));
+    assert_eq!(record.add_cloud(fresh_revision_id(), fresh_revision_id(), CloudOn::Sheet(7), BOX.to_vec(), 10.0), Err(Invalid("no row has that id")));
+    assert_eq!(record.add_cloud(row, row, CloudOn::Sheet(7), BOX.to_vec(), 10.0), Err(Invalid("that id is taken")));
+    record.validate().unwrap();
+}
+
+/// A row's delete leaves its clouds showing the revision they had. An edit keeps a cloud's rules.
+/// A cloud's id is its own. A record with clouds round-trips, and one with none writes none.
+#[test]
+fn a_rows_delete_leaves_its_revision_clouds_and_edits_keep_their_rules() {
+    use solidcraft_geom::revision::{Invalid, TagText};
+    let points = vec![[0.0, 0.0], [40.0, 0.0], [40.0, 20.0], [0.0, 20.0]];
+    let mut record = RevisionRecord::default();
+    let (one, two) = (fresh_revision_id(), fresh_revision_id());
+    record.add(None, one).unwrap();
+    record.add(None, two).unwrap();
+    assert!(serde_json::to_value(&record).unwrap().get("clouds").is_none(), "none written while there are none");
+    let (a, b) = (fresh_revision_id(), fresh_revision_id());
+    record.add_cloud(one, a, CloudOn::Sheet(7), points.clone(), 10.0).unwrap();
+    record.add_cloud(two, b, CloudOn::View(8), points, 5.0).unwrap();
+    assert_eq!(record.add_tag(one, a, 77, [0.0, 0.0]), Err(Invalid("that id is taken")));
+    assert_eq!(record.add(None, b), Err(Invalid("that id is taken")));
+    assert_eq!(record.cloud_text(&record.clouds()[1]), TagText::Revision("2".into()));
+    let lost = record.delete(two).unwrap();
+    assert_eq!((lost.tags, lost.clouds), (vec![], vec![b]));
+    assert_eq!(record.cloud_text(&record.clouds()[1]), TagText::Lost("2".into()));
+    record.validate().unwrap();
+    // An edit that breaks a rule leaves the cloud as it was.
+    assert_eq!(record.edit_cloud(a, |c| c.points.truncate(2)), Err(Invalid("a cloud's outline has 3 to 200 corners")));
+    assert_eq!(record.clouds()[0].points.len(), 4);
+    record.edit_cloud(a, |c| c.arc_mm = 20.0).unwrap();
+    assert_eq!(record.edit_cloud(9, |_| {}), Err(Invalid("no cloud has that id")));
+    let json = serde_json::to_value(&record).unwrap();
+    assert_eq!(json["clouds"][1]["on"], json!({"view": ids::encode(8)}));
+    let back: RevisionRecord = serde_json::from_value(json).unwrap();
+    assert_eq!(back, record);
+    record.delete_clouds(&[a]);
+    assert_eq!(record.delete_cloud(a), Err(Invalid("no cloud has that id")));
+    record.delete_cloud(b).unwrap();
+    assert!(record.clouds().is_empty());
+}
+
+/// A revision cloud's outline is measured by the drawing, a rule at each bound (the feature crate's
+/// `revision_cloud` tests check them all): a sliver under 1 mm², a crossing outline, a side under
+/// 0.1 mm, and more than 10,000 arcs (4 sides of 2500 mm in 1 mm arcs are 10,000; sides of
+/// 2500.6 mm round to 10,004).
+#[test]
+fn a_revision_clouds_sides_are_measured_at_their_bounds() {
+    let mut d = bare();
+    let mut id_source = IdSource::seeded(7083);
+    let row = d.allocate_id(&mut id_source).unwrap();
+    Arc::make_mut(&mut d.revisions).add(None, row).unwrap();
+    let sheet = CloudOn::Sheet(d.sheets[0].id);
+    let mut cloud = |points: Vec<[f64; 2]>, arc_mm: f64| {
+        let mut with = d.clone();
+        let id = with.allocate_id(&mut id_source).unwrap();
+        Arc::make_mut(&mut with.revisions).add_cloud(row, id, sheet, points, arc_mm).unwrap();
+        with.validate().map_err(|e| e.to_string())
+    };
+    let sliver = cloud(vec![[0.0, 0.0], [100.0, 0.0], [50.0, 0.019]], 10.0).unwrap_err();
+    assert!(sliver.contains("a cloud closes at least 1 mm²"), "{sliver}");
+    let bow_tie = cloud(vec![[0.0, 0.0], [20.0, 20.0], [20.0, 0.0], [0.0, 30.0]], 10.0).unwrap_err();
+    assert!(bow_tie.contains("a cloud's outline never crosses itself"), "{bow_tie}");
+    let short = cloud(vec![[0.0, 0.0], [0.09, 0.0], [0.0, 30.0]], 10.0).unwrap_err();
+    assert!(short.contains("a cloud's corners are at least 0.1 mm apart"), "{short}");
+    assert_eq!(cloud(vec![[0.0, 0.0], [0.1, 0.0], [0.0, 30.0]], 10.0), Ok(()));
+    let square = |side: f64| vec![[0.0, 0.0], [side, 0.0], [side, side], [0.0, side]];
+    assert_eq!(cloud(square(2500.0), 1.0), Ok(()));
+    let many = cloud(square(2500.6), 1.0).unwrap_err();
+    assert!(many.contains("a cloud draws at most 10,000 arcs: make its arcs longer"), "{many}");
+}
+
+/// A revision cloud is an object its sheet shows: one on the sheet and one in a view are both there,
+/// listed by id whatever order the record keeps them in; the view's contents hold only its own, and
+/// another sheet none. A deleted cloud is no object.
+#[test]
+fn a_revision_cloud_is_an_object_its_sheet_shows() {
+    let mut d = plate();
+    let mut id_source = IdSource::seeded(7084);
+    let row = d.allocate_id(&mut id_source).unwrap();
+    Arc::make_mut(&mut d.revisions).add(None, row).unwrap();
+    let (sheet, view) = (d.views[0].sheet, d.views[0].id);
+    let (a, b) = (d.allocate_id(&mut id_source).unwrap(), d.allocate_id(&mut id_source).unwrap());
+    let (low, high) = (a.min(b), a.max(b));
+    let points = vec![[-10.0, -5.0], [10.0, -5.0], [10.0, 5.0], [-10.0, 5.0]];
+    let on_paper = points.iter().map(|p| [p[0] + 100.0, p[1] + 100.0]).collect();
+    // The higher id first, so the record's order isn't the ids'.
+    Arc::make_mut(&mut d.revisions).add_cloud(row, high, CloudOn::View(view), points, 10.0).unwrap();
+    Arc::make_mut(&mut d.revisions).add_cloud(row, low, CloudOn::Sheet(sheet), on_paper, 10.0).unwrap();
+    d.validate().unwrap();
+
+    assert!(d.has_object(low) && d.has_object(high));
+    assert_eq!(d.revision_cloud(low).map(|cloud| cloud.on), Some(CloudOn::Sheet(sheet)));
+    assert_eq!(d.revision_cloud(high).map(|cloud| cloud.on), Some(CloudOn::View(view)));
+    assert_eq!(d.on_sheet(sheet).clouds, [low, high], "by id");
+    assert_eq!(d.with_contents(vec![view]).clouds, [high], "a view's own only");
+    let other = d.sheets.iter().find(|s| s.id != sheet).map(|s| s.id).unwrap();
+    assert!(d.on_sheet(other).clouds.is_empty());
+
+    Arc::make_mut(&mut d.revisions).delete_clouds(&[low]);
+    assert!(!d.has_object(low) && d.revision_cloud(low).is_none());
+    assert_eq!(d.on_sheet(sheet).clouds, [high]);
+}
+
 /// A drawing reads back as it was saved, and save, open and save again writes the same bytes, as
 /// does another run from the same seed. The file holds each field under the record's name for it,
 /// ids as their 13 characters, and no counter.
@@ -1234,6 +1366,26 @@ fn a_newer_revision_row_and_its_tag_round_trip_with_the_readable_rows() {
     let written = file(&opened);
     assert_eq!(written["revisions"]["rows"][0], row);
     assert_eq!(written["revisions"]["tags"][0], tag);
+    assert!(read(&written).is_ok());
+}
+
+/// A revision cloud bound to a row this build can't read stays out with its row, and both go back
+/// when saved, as a tag does.
+#[test]
+fn a_newer_revision_row_and_its_cloud_round_trip_with_the_readable_rows() {
+    let mut saved = file(&bare());
+    saved["format"] = json!(DRAWING.format_string(DRAWING.current() + 1));
+    let row = json!({"id": ids::encode(41), "revision": "A", "future_approval": ["CAD"]});
+    let points = json!([[0.0, 0.0], [40.0, 0.0], [40.0, 20.0], [0.0, 20.0]]);
+    let cloud = json!({"id": ids::encode(42), "row": row["id"], "on": {"sheet": saved["sheets"][0]["id"]}, "points": points, "arc_mm": 10.0});
+    saved["revisions"] = json!({"rows": [row, {"id": ids::encode(43), "revision": "B"}], "clouds": [cloud]});
+
+    let opened = read(&saved).unwrap();
+    assert_eq!(opened.revisions.rows()[0].revision, "B");
+    assert!(opened.revisions.clouds().is_empty());
+    let written = file(&opened);
+    assert_eq!(written["revisions"]["rows"][0], row);
+    assert_eq!(written["revisions"]["clouds"][0], cloud);
     assert!(read(&written).is_ok());
 }
 

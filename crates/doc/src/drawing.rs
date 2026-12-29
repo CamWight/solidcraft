@@ -62,7 +62,7 @@ use solidcraft_geom::Aabb2;
 use solidcraft_geom::cell::Projection;
 use solidcraft_geom::drawing_sheet::{self, DrawingBorderProfile};
 use solidcraft_geom::paper::line::LineGroup;
-use solidcraft_geom::revision::RevisionRecord;
+use solidcraft_geom::revision::{Cloud, CloudOn, RevisionRecord};
 use solidcraft_geom::title_block::{TitleBlock, TitleBlockLayout};
 
 use crate::format::{CheckNumbers as _, DRAWING};
@@ -437,6 +437,8 @@ pub struct OnSheet {
     pub images: Vec<u64>,
     /// The revision tags on it.
     pub tags: Vec<u64>,
+    /// The revision clouds on it and in its views.
+    pub clouds: Vec<u64>,
     /// The tables on it.
     pub tables: Vec<u64>,
     /// The notes on it and in its views.
@@ -465,6 +467,7 @@ impl OnSheet {
             && self.balloons.is_empty()
             && self.images.is_empty()
             && self.tags.is_empty()
+            && self.clouds.is_empty()
             && self.tables.is_empty()
             && self.notes.is_empty()
             && self.centre_marks.is_empty()
@@ -801,6 +804,12 @@ impl Drawing {
             || self.sheet_images.by_id(id).is_some()
             || self.feature_frames.by_id(id).is_some()
             || self.datum_features.by_id(id).is_some()
+            || self.revision_cloud(id).is_some()
+    }
+
+    /// Revision cloud `id`, on a sheet or in a view.
+    pub fn revision_cloud(&self, id: u64) -> Option<&Cloud> {
+        self.revisions.clouds().iter().find(|cloud| cloud.id == id)
     }
 
     /// What is on sheet `id`: its views and their annotations, and its images, sketches and fills.
@@ -811,6 +820,11 @@ impl Drawing {
         let mut on = self.with_contents(self.views.iter().filter(|v| v.sheet == id).map(|v| v.id).collect());
         on.images = self.sheet_images.iter().filter(|i| i.sheet == id).map(|i| i.id).collect();
         on.tags = self.revisions.tags().iter().filter(|t| t.sheet == id).map(|t| t.id).collect();
+        // The clouds in its views, and those on the sheet itself, listed by id as the rest are.
+        let in_views = std::mem::take(&mut on.clouds);
+        let on_it = |c: &&Cloud| c.on == CloudOn::Sheet(id) || in_views.binary_search(&c.id).is_ok();
+        on.clouds = self.revisions.clouds().iter().filter(on_it).map(|c| c.id).collect();
+        on.clouds.sort_unstable();
         on.tables = self.tables.iter().filter(|t| t.sheet == id).map(|t| t.id).collect();
         on.notes = self.notes.iter().filter(|n| n.anchor.within(Some(id), &on.views)).map(|n| n.id).collect();
         on.placed_symbols = self.placed_symbols.iter().filter(|p| p.anchor.within(Some(id), &on.views)).map(|p| p.id).collect();
@@ -821,9 +835,9 @@ impl Drawing {
         on
     }
 
-    /// `views`, listed by id, with the dimensions, balloons, notes, manual centre marks, centre lines
-    /// and sketches in them, and those sketches' fills. An image sits on a sheet, never in a view, so
-    /// there are none.
+    /// `views`, listed by id, with the dimensions, balloons, notes, manual centre marks, centre lines,
+    /// revision clouds and sketches in them, and those sketches' fills. An image sits on a sheet,
+    /// never in a view, so there are none.
     pub fn with_contents(&self, views: Vec<u64>) -> OnSheet {
         let dimensions = self.dimensions.iter().filter(|d| views.binary_search(&d.view).is_ok()).map(|d| d.id).collect();
         let balloons = self.balloons.iter().filter(|b| views.binary_search(&b.view).is_ok()).map(|b| b.id).collect();
@@ -836,6 +850,9 @@ impl Drawing {
         sketches.sort_unstable();
         let mut fills: Vec<u64> = self.fills.iter().filter(|fill| sketches.binary_search(&fill.sketch).is_ok()).map(|fill| fill.id).collect();
         fills.sort_unstable();
+        let cloud_in_views = |c: &&Cloud| matches!(c.on, CloudOn::View(v) if views.binary_search(&v).is_ok());
+        let mut clouds: Vec<u64> = self.revisions.clouds().iter().filter(cloud_in_views).map(|c| c.id).collect();
+        clouds.sort_unstable();
         let feature_frames = self.feature_frames.iter().filter(|f| views.binary_search(&f.view).is_ok()).map(|f| f.id).collect();
         let datum_features = self.datum_features.iter().filter(|d| views.binary_search(&d.view).is_ok()).map(|d| d.id).collect();
         OnSheet {
@@ -846,6 +863,7 @@ impl Drawing {
             balloons,
             images: Vec::new(),
             tags: Vec::new(),
+            clouds,
             tables: Vec::new(),
             notes,
             sketches,
@@ -892,6 +910,9 @@ impl Drawing {
         }
         if !objects.tags.is_empty() {
             Arc::make_mut(&mut self.revisions).delete_tags(&objects.tags);
+        }
+        if !objects.clouds.is_empty() {
+            Arc::make_mut(&mut self.revisions).delete_clouds(&objects.clouds);
         }
         self.sketches.retain(|s| objects.sketches.binary_search(&s.id).is_err());
         self.fills.retain(|fill| objects.fills.binary_search(&fill.id).is_err());
@@ -981,6 +1002,12 @@ impl Drawing {
         require(self.revisions.tags().iter().all(|t| self.sheets.iter().any(|s| s.id == t.sheet)), || {
             "a revision tag is on one of the drawing's sheets".into()
         })?;
+        let placed = |c: &Cloud| match c.on {
+            CloudOn::Sheet(id) => self.sheets.iter().any(|s| s.id == id),
+            CloudOn::View(id) => self.view(id).is_some(),
+        };
+        require(self.revisions.clouds().iter().all(placed), || "a revision cloud is on one of the drawing's sheets or views".into())?;
+        self.revisions.clouds().iter().try_for_each(check_cloud_outline)?;
         self.check_views()?;
         self.check_dimensions()?;
         self.check_tables()?;
@@ -1169,6 +1196,13 @@ pub fn openable(doc: &crate::Document) -> (Cow<'_, crate::Document>, Vec<String>
     let mut doc = doc.clone();
     doc.drawings = kept;
     (Cow::Owned(doc), left_out)
+}
+
+/// A revision cloud's rules that measure its outline (the record keeps the rest): the area it
+/// closes, that it never crosses itself, its sides' lengths and the arcs it draws
+/// ([`solidcraft_feature_drawing::revision_cloud::check_outline`]).
+fn check_cloud_outline(cloud: &Cloud) -> Result<()> {
+    solidcraft_feature_drawing::revision_cloud::check_outline(&cloud.points, cloud.arc_mm).map_err(|e| DocError::Invalid(e.reason.into()))
 }
 
 /// `Ok` when `ok`, else the rule `broken` names.

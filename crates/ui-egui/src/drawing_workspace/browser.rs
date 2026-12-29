@@ -208,6 +208,7 @@ fn show_objects(app: &mut SolveApp, rows: &mut Rows<'_>, drawing: &Drawing, shee
         ("note", "", objects.notes),
         ("image", "", objects.images),
         ("revision_tag", "", objects.tags),
+        ("revision_cloud", "", objects.clouds),
     ] {
         for (index, object) in ids.into_iter().enumerate() {
             let table_kind = (kind == "table").then(|| drawing.tables.by_id(object)).flatten().map(|table| &table.kind);

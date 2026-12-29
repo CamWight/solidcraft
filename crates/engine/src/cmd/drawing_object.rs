@@ -3,8 +3,8 @@
 //! a script or an agent calls to do the same. Each kind of thing says how its place moves: a view's
 //! centre (the views lined up with it follow, and what sits on it goes with it), a dimension's text
 //! (as `drawing.dimension.edit`'s `text_to_mm` drags it), a note's, a balloon's, a frame's, a datum
-//! feature's, a revision tag's and a placed symbol's point, a table's corner (an anchored table keeps
-//! its anchor, its offset moved), an image's rectangle and a view label's middle.
+//! feature's, a revision tag's and a placed symbol's point, a revision cloud's outline, a table's corner
+//! (an anchored table keeps its anchor, its offset moved), an image's rectangle and a view label's middle.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use solidcraft_doc::drawing::table::Place;
 use solidcraft_doc::ids;
+use solidcraft_geom::revision::{Cloud, CloudOn};
 use solidcraft_kernel::api::Vec2;
 
 use super::CommandSpec;
@@ -36,7 +37,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(MOVE, "Move on Sheet", 
     .output(output_schema_for::<MoveResult>)
     .params(
         "objects: ids of things on the open drawing's sheets: views, dimensions, notes (hole and hardware callouts are notes), balloons, \
-         feature control frames, datum features, tables, revision tags, placed symbols, images; labels?: ids of views whose label moves \
+         feature control frames, datum features, tables, revision tags, revision clouds, placed symbols, images; labels?: ids of views whose label moves \
          (the view stays); by_mm: [x, y] on paper → {moved: [ids], not_moved?: [{object, why}]}. Each moves its own place by by_mm: a \
          view its centre (a view lined up with its parent moves along the line only, and the views lined up with it follow); what sits on \
          a view asked for goes with it, once, and a thing asked for on a view that only followed still ends by_mm from where it was; a dimension its text, as drawing.dimension.edit's text_to_mm drags it; an anchored table \
@@ -153,6 +154,19 @@ fn move_objects(s: &mut Session, p: &Value) -> Result<Value> {
         } else if original.revisions.tags().iter().any(|tag| tag.id == id) {
             Arc::make_mut(&mut d.revisions).edit_tag(id, |tag| tag.at = shifted(tag.at, by)).map_err(|e| bad(MOVE, e.to_string()))?;
             true
+        } else if let Some(cloud) = original.revision_cloud(id) {
+            let view = match cloud.on {
+                CloudOn::View(view) => Some(view),
+                CloudOn::Sheet(_) => None,
+            };
+            match way(view) {
+                None => true,
+                Some(way) => {
+                    let outline = |c: &mut Cloud| c.points.iter_mut().for_each(|point| *point = shifted(*point, way));
+                    Arc::make_mut(&mut d.revisions).edit_cloud(id, outline).map_err(|e| bad(MOVE, e.to_string()))?;
+                    true
+                }
+            }
         } else if original.centre_mark(id).is_some() || original.centre_line(id).is_some() {
             stays(id, "it sits on what it marks: it moves with its view");
             continue;

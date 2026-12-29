@@ -108,3 +108,44 @@ fn a_view_takes_what_sits_on_it_once() {
     assert!(s.execute("drawing.object.move", &json!({"objects": [], "by_mm": [f64::MAX, 1]})).is_err());
     assert_eq!(s.undo.len(), undo, "a refused move makes no step");
 }
+
+/// A revision cloud's outline moves by the same way, on its sheet or in a view, in the one undo step;
+/// one in a view asked for goes with it, once. A move that would take a cloud off the paper's bound
+/// is refused whole, with no step.
+#[test]
+fn a_revision_cloud_moves_on_its_sheet_and_with_its_view() {
+    let (mut s, front, _, _) = plate();
+    let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    let row = run(&mut s, "drawing.revision.add", json!({"set": {}}))["row"].clone();
+    let box_at = |x: f64, y: f64| json!([[x, y], [x + 40.0, y], [x + 40.0, y + 20.0], [x, y + 20.0]]);
+    let on_sheet = run(&mut s, "drawing.revision.cloud.add", json!({"row": row, "sheet": sheet, "points": box_at(300.0, 50.0)}));
+    let on_sheet = id(&on_sheet, "cloud");
+    let in_view = run(&mut s, "drawing.revision.cloud.add", json!({"row": row, "view": ids::encode(front), "points": box_at(-20.0, -10.0)}));
+    let in_view = id(&in_view, "cloud");
+    let points = |s: &Session, cloud: u64| s.drawing("test").unwrap().revision_cloud(cloud).unwrap().points.clone();
+    let shifted = |from: &[[f64; 2]], x: f64, y: f64| from.iter().map(|p| [p[0] + x, p[1] + y]).collect::<Vec<_>>();
+    let before = s.drawing("test").unwrap().clone();
+    let (sheet_from, view_from) = (points(&s, on_sheet), points(&s, in_view));
+
+    let undo = s.undo.len();
+    let reply = run(&mut s, "drawing.object.move", json!({"objects": [ids::encode(on_sheet), ids::encode(in_view)], "by_mm": [5, -3]}));
+    assert_eq!(reply["moved"].as_array().map(Vec::len), Some(2), "{reply}");
+    assert_eq!(s.undo.len(), undo + 1, "one undo step for both");
+    for (now, want) in [(points(&s, on_sheet), shifted(&sheet_from, 5.0, -3.0)), (points(&s, in_view), shifted(&view_from, 5.0, -3.0))] {
+        assert!(now.iter().zip(&want).all(|(a, b)| close(*a, *b)), "{now:?} != {want:?}");
+    }
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before.to_json().unwrap(), "one undo puts both back");
+
+    let centre = |s: &Session| s.drawing("test").unwrap().view_centre(front).unwrap();
+    let from = centre(&s);
+    let reply = run(&mut s, "drawing.object.move", json!({"objects": [ids::encode(front), ids::encode(in_view)], "by_mm": [10, 0]}));
+    assert!(reply["moved"].as_array().unwrap().contains(&json!(ids::encode(in_view))), "{reply}");
+    assert!((centre(&s) - (from + Vec2::new(10.0, 0.0))).len() < 1e-9);
+    assert_eq!(points(&s, in_view), view_from, "it stands from its view's centre, so it went with the view once");
+
+    let undo = s.undo.len();
+    assert!(s.execute("drawing.object.move", &json!({"objects": [ids::encode(on_sheet)], "by_mm": [100_000, 0]})).is_err());
+    assert_eq!(s.undo.len(), undo, "a cloud off the paper's bound is refused with no step");
+    assert_eq!(points(&s, on_sheet), sheet_from);
+}

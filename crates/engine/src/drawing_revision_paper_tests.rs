@@ -149,3 +149,35 @@ fn every_side_and_hostile_places_draw_without_a_panic() {
         }
     }
 }
+
+/// Each arc of `arcs`: where it starts, its middle and where it ends.
+fn arc_points(arcs: &[Seg2]) -> Vec<(Vec2, Vec2, Vec2)> {
+    let at = |center: Vec2, radius: f64, t: f64| center + Vec2::from_angle(t) * radius;
+    let ends = |seg: &Seg2| match *seg {
+        Seg2::Arc { center, radius, start, sweep } => {
+            (at(center, radius, start), at(center, radius, start + sweep / 2.0), at(center, radius, start + sweep))
+        }
+        _ => panic!("a cloud draws arcs only: {seg:?}"),
+    };
+    arcs.iter().map(ends).collect()
+}
+
+fn cloud(points: &[[f64; 2]], arc_mm: f64) -> Cloud {
+    Cloud { id: 9, row: 3, on: solidcraft_geom::revision::CloudOn::View(4), points: points.to_vec(), arc_mm, lost: None }
+}
+
+/// A cloud on paper is one closed stroke in its line: its points stand from the origin given, its
+/// first arc starts on its first corner and its last ends there.
+#[test]
+fn a_cloud_on_paper_is_one_closed_stroke_from_its_origin() {
+    let outline = cloud(&[[-20.0, -10.0], [20.0, -10.0], [20.0, 10.0], [-20.0, 10.0]], 10.0);
+    let on_paper = cloud_group(&outline, Vec2::new(200.0, 150.0), LINE_MM);
+    assert_eq!((on_paper.group.object, on_paper.group.kind), (9, ObjectKind::RevisionCloud));
+    assert!(on_paper.fonts.is_empty() && on_paper.why.is_none() && !on_paper.pending);
+    let [Item::Stroke { path, closed: true, width_mm, pattern: None }] = on_paper.group.items.as_slice() else { panic!("{:?}", on_paper.group) };
+    assert_eq!(*width_mm, LINE_MM);
+    let points = arc_points(path);
+    assert_eq!(points.len(), 12);
+    assert!(points[0].0.dist(Vec2::new(180.0, 140.0)) < 1e-9, "{:?}", points[0].0);
+    assert!(points[11].2.dist(Vec2::new(180.0, 140.0)) < 1e-9, "{:?}", points[11].2);
+}

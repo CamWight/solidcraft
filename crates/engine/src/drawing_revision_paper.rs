@@ -5,10 +5,15 @@
 //! place. A tag too small for its text keeps its triangle and says the side that holds it.
 //!
 //! A tag reads no model: the sheet sets it with its own notes, in paper coordinates.
+//!
+//! A revision cloud on paper (#13061) is its outline's arcs in the thin line, with no text: its tag
+//! says which revision it marks. It reads no model either, and its arcs are the drawing's paper
+//! maths ([`revision_cloud::cloud_arcs`]): each chord's 120° arc bulging out of the outline.
 
 use solidcore_record::{Seg2, Vec2};
+use solidcraft_feature_drawing::revision_cloud;
 use solidcraft_geom::paper::{Group, Item, ObjectKind};
-use solidcraft_geom::revision::{RevisionRecord, Tag, TagText};
+use solidcraft_geom::revision::{Cloud, RevisionRecord, Tag, TagText};
 use solidcraft_sketch::{PaperFonts, TextStyle};
 
 use crate::drawing_dimension_paper::{GAP_MM, Layout, OnPaper, TEXT_MM, Text, placed, text_box};
@@ -55,6 +60,16 @@ pub fn tag_group(tag: &Tag, shows: &str, line_mm: f64, lettering: &PaperFonts) -
     on.group.items.extend(placed(text.runs, text.half, cap, centre, Vec2::X));
     (on.fonts, on.why, on.pending) = (text.fonts, text.why, text.pending);
     on
+}
+
+/// `cloud` on paper, its points measured from `origin` (the sheet's corner, or its view's centre), in
+/// lines `line_mm` wide: one closed stroke of its arcs ([`revision_cloud::cloud_arcs`]).
+pub fn cloud_group(cloud: &Cloud, origin: Vec2, line_mm: f64) -> OnPaper {
+    let points: Vec<[f64; 2]> = cloud.points.iter().map(|[x, y]| [origin.x + x, origin.y + y]).collect();
+    let path = revision_cloud::cloud_arcs(&points, cloud.arc_mm, revision_cloud::anticlockwise(&cloud.points));
+    let outline = Item::Stroke { path, closed: true, width_mm: line_mm, pattern: None };
+    let group = Group { object: cloud.id, kind: ObjectKind::RevisionCloud, items: vec![outline] };
+    OnPaper { group, fonts: Vec::new(), why: None, pending: false, layout: Layout::default() }
 }
 
 #[cfg(test)]

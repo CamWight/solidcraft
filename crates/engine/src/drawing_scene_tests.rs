@@ -2668,6 +2668,7 @@ fn a_replys_text_and_fonts_keep_to_its_schema() {
         balloons: Vec::new(),
         tables: Vec::new(),
         tags: Vec::new(),
+        clouds: Vec::new(),
         out_of_date: Vec::new(),
         param_warnings: Vec::new(),
     };
@@ -3681,6 +3682,22 @@ fn a_point_hits_the_smallest_box_then_the_topmost() {
         assert_eq!(on(p, band), None, "{p:?} {band}");
     }
     assert_eq!(hit(&[], at(0.0, 0.0), 0.0), None);
+}
+
+/// A revision cloud is hit only within the band of its box's edge: inside it, the view it surrounds
+/// is hit, so that view still picks and drags there.
+#[test]
+fn a_revision_cloud_is_hit_only_near_its_edge() {
+    let view = object_at(1, ObjectKind::View, [0.0, 0.0], [100.0, 100.0]);
+    let cloud = object_at(2, ObjectKind::RevisionCloud, [40.0, 40.0], [60.0, 60.0]);
+    let at = |x: f64, y: f64| Vec2::new(x, y);
+    let found = |p: Vec2, band: f64| hit(&[view, cloud], p, band).map(|h| (h.object, h.on_edge));
+    assert_eq!(found(at(50.0, 50.0), 0.0), Some((1, false)), "inside the cloud, the view");
+    assert_eq!(found(at(40.0, 50.0), 0.0), Some((2, true)), "exactly on its edge, the cloud");
+    assert_eq!(found(at(38.5, 50.0), 2.0), Some((2, true)), "outside, within the band");
+    assert_eq!(found(at(42.0, 50.0), 2.0), Some((2, true)), "inside, within the band");
+    assert_eq!(found(at(43.0, 50.0), 2.0), Some((1, false)), "past the band inside, the view again");
+    assert_eq!(hit(&[cloud], at(50.0, 50.0), 0.0), None, "alone, its inside hits nothing");
 }
 
 /// The command answers from the sheet as drawn, evaluating nothing: a view, a dimension on it, and

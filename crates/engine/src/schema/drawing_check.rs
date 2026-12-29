@@ -94,6 +94,7 @@ pub enum CheckedKind {
     /// A view's label: its id is the view's.
     ViewLabel,
     RevisionTag,
+    RevisionCloud,
     FeatureFrame,
     DatumFeature,
 }
