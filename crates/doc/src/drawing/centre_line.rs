@@ -7,8 +7,9 @@ use solidcraft_geom::paper::MAX_SIDE_MM;
 use solidcraft_kernel::api::record::Vec3;
 
 use super::by_id::Record;
-use super::dimension::{Lookup, ModelPoint, Status, check_point};
+use super::dimension::{Lookup, ModelPoint, Reference, Status, check_point};
 use super::{Drawing, require};
+use crate::feature_pairs::FeaturePairs;
 use crate::{DocError, Document, Model, Result, ids};
 
 /// Maximum number of manual centre lines in one drawing.
@@ -30,6 +31,21 @@ pub struct CentreLine {
 impl Record for CentreLine {
     fn id(&self) -> u64 {
         self.id
+    }
+}
+
+impl CentreLine {
+    /// The model references it joins, in order.
+    pub fn references(&self) -> [Reference<'_>; 2] {
+        [Reference::Point(&self.a), Reference::Point(&self.b)]
+    }
+
+    /// This line between the points the feature pairs make of its own, on the component placed
+    /// through occurrence path `to` instead of `from` ([`FeaturePairs::point`]); `None` when one has
+    /// no pair. Every field named, beside [`CentreLine::references`]: a new one must say how it moves.
+    pub fn moved(&self, pairs: &FeaturePairs, from: &[u64], to: &[u64]) -> Option<CentreLine> {
+        let CentreLine { id, view, a, b, overshoot_mm } = self;
+        Some(CentreLine { id: *id, view: *view, a: pairs.point(a, from, to)?, b: pairs.point(b, from, to)?, overshoot_mm: *overshoot_mm })
     }
 }
 

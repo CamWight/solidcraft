@@ -83,7 +83,7 @@ use solidcore_record::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_doc::bom::{Tree, Unlisted};
 use solidcraft_doc::drawing::balloon::{Balloon, RowRead, balloon_rows};
 use solidcraft_doc::drawing::cutting_line::CuttingLine;
-use solidcraft_doc::drawing::dimension::{self, Dimension};
+use solidcraft_doc::drawing::dimension::{self, Dimension, Reference};
 use solidcraft_doc::drawing::note::{Anchor, Note};
 use solidcraft_doc::drawing::view::{FlatOf, ResolvedView, View, ViewKind, ViewPlace};
 use solidcraft_doc::drawing::{Drawing, FillRegionStatus, ResolvedSketchFill, Sheet, SheetSketch, SketchFill, Updates};
@@ -1065,6 +1065,16 @@ impl Annotation {
         }
     }
 
+    /// The model references it points at, whose bodies its view must draw for it to be drawn
+    /// ([`crate::drawing_view::left_out_each`]).
+    fn references(&self) -> Vec<Reference<'_>> {
+        match self {
+            Annotation::Dimension(record) => record.kind.references(),
+            Annotation::Note(note, _) => note.references().collect(),
+            Annotation::Balloon(balloon) => balloon.references().to_vec(),
+        }
+    }
+
     /// Whether what it shows reads the document as well as the model, so it is read again after any
     /// change to it: a note's text with a field reads the drawing's and the design's fields, a hardware callout's its
     /// drawing's unit and language, and a
@@ -1537,17 +1547,24 @@ fn draw_dimensions(
             }
         }
     };
+    // One whose view was set to leave out a part it points at, after it was added, keeps its status
+    // but draws nothing and says why: one rule for every kind, each view resolved once.
+    let left_out = crate::drawing_view::left_out_each(s, d, wanted.iter().map(|record| (record.view(), record.references())));
     // Each dimension by its place among the dimensions read, each note and balloon in turn.
     let (mut lines, mut at) = (Vec::with_capacity(wanted.len()), 0);
-    for record in wanted {
-        match record {
+    for (record, left) in wanted.iter().zip(left_out) {
+        let drawn = match record {
             Annotation::Dimension(record) => {
-                lines.push(one(at, record));
                 at += 1;
+                Some(one(at - 1, record))
             }
-            Annotation::Note(..) => lines.extend(noted.next()),
-            Annotation::Balloon(_) => lines.extend(ballooned.next()),
-        }
+            Annotation::Note(..) => noted.next(),
+            Annotation::Balloon(_) => ballooned.next(),
+        };
+        lines.extend(drawn.map(|drawn| match left {
+            Some(left) => DrawnDimension { group: None, fonts: Vec::new(), why: Some(left.warning(drawn.view)), pending: false, ..drawn },
+            None => drawn,
+        }));
     }
     lines
 }

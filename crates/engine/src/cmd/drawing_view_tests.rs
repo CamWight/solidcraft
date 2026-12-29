@@ -3914,15 +3914,27 @@ fn a_change_of_paper_lists_the_views_it_leaves_outside_and_moves_none() {
     assert_box(&listed[0], [290.0, 140.0], [310.0, 160.0]);
 }
 
-/// A refusal for a part the view leaves out says where the setting was set, for each kind of setter
-/// a resolved setting can name (#4896): a parent names its view, a sheet and a drawing say so, and a
-/// view's own setting and the default add nothing.
+/// A part the view leaves out says where the setting was set, for each kind of setter a resolved
+/// setting can name (#4896): a parent names its view, a sheet and a drawing say so, and a view's own
+/// setting and the default add nothing. A hidden body names its path unless it is the design's own,
+/// and the warning an annotation gives (in inspect and on the sheet) names its view.
 #[test]
 fn a_left_out_part_says_where_each_kind_of_setter_set_it() {
-    assert_eq!(set_on(SetBy::Parent(7)), format!(" (set on view {})", ids::encode(7)));
-    assert_eq!(set_on(SetBy::Sheet), " (set on its sheet)");
-    assert_eq!(set_on(SetBy::Drawing), " (set on the drawing)");
-    assert_eq!((set_on(SetBy::This), set_on(SetBy::Default)), (String::new(), String::new()));
+    let said = |set_by| LeftOut::NotChosen { set_by }.to_string();
+    let plain = "its source draws only the occurrences it chose";
+    assert_eq!(said(SetBy::Parent(7)), format!("{plain} (set on view {})", ids::encode(7)));
+    assert_eq!(said(SetBy::Sheet), format!("{plain} (set on its sheet)"));
+    assert_eq!(said(SetBy::Drawing), format!("{plain} (set on the drawing)"));
+    assert_eq!((said(SetBy::This), said(SetBy::Default)), (plain.to_string(), plain.to_string()));
+    let body = |path: Vec<u64>| LeftOut::BodyHidden { body: "Door".into(), path, set_by: SetBy::This }.to_string();
+    assert_eq!(
+        (body(vec![]), body(vec![3])),
+        ("its hide leaves out body `Door`".into(), "its hide leaves out body `Door` at occurrence path [3]".into())
+    );
+    let design = LeftOut::InDesign { set_by: SetBy::Parent(7) }.to_string();
+    assert_eq!(design, format!("it's hidden in the design and the view shows only what the design shows (set on view {})", ids::encode(7)));
+    let hidden = LeftOut::Hidden { by: vec![3], set_by: SetBy::This };
+    assert_eq!(hidden.warning(9), format!("view {} doesn't draw this part now: its hide leaves out occurrence path [3]", ids::encode(9)));
 }
 
 /// A posed view reads a different placement, so centre references cannot be added there or kept

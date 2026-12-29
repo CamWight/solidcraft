@@ -41,6 +41,7 @@ use super::by_id::Record;
 use super::dimension::Lookup;
 use super::note::{Anchor, CAP_MM, End};
 use super::{Drawing, check_name, require};
+use crate::feature_pairs::FeaturePairs;
 use crate::format::MAX_REAL;
 use crate::{DocError, Document, Model, Result, ids};
 
@@ -121,6 +122,17 @@ pub struct PlacedSymbol {
 impl Record for PlacedSymbol {
     fn id(&self) -> u64 {
         self.id
+    }
+}
+
+impl PlacedSymbol {
+    /// This placement with its anchor moved through the feature pairs, from the component placed
+    /// through occurrence path `from` to the one placed through `to` ([`Anchor::moved`]); `None` when
+    /// its anchor's reference has no pair. Every field named: a new one must say how it moves.
+    pub fn moved(&self, pairs: &FeaturePairs, from: &[u64], to: &[u64]) -> Option<PlacedSymbol> {
+        let PlacedSymbol { id, symbol, anchor, at, scale, angle, answers } = self;
+        let anchor = anchor.moved(pairs, from, to)?;
+        Some(PlacedSymbol { id: *id, symbol: *symbol, anchor, at: *at, scale: *scale, angle: *angle, answers: answers.clone() })
     }
 }
 

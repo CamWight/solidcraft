@@ -7,8 +7,9 @@ use solidcraft_geom::paper::MAX_SIDE_MM;
 use solidcraft_kernel::api::record::Vec3;
 
 use super::by_id::Record;
-use super::dimension::{Lookup, ModelEdge, Status, check_edge};
+use super::dimension::{Lookup, ModelEdge, Reference, Status, check_edge};
 use super::{Drawing, require};
+use crate::feature_pairs::FeaturePairs;
 use crate::{DocError, Document, Model, Result, ids};
 
 /// Maximum number of manual centre marks in a drawing.
@@ -30,6 +31,21 @@ pub struct CentreMark {
 impl Record for CentreMark {
     fn id(&self) -> u64 {
         self.id
+    }
+}
+
+impl CentreMark {
+    /// The model reference it marks.
+    pub fn references(&self) -> [Reference<'_>; 1] {
+        [Reference::Edge(&self.edge)]
+    }
+
+    /// This mark on the edge the feature pairs make of its own, on the component placed through
+    /// occurrence path `to` instead of `from` ([`FeaturePairs::edge`]); `None` when it has no pair.
+    /// Every field named, beside [`CentreMark::references`]: a new one must say how it moves.
+    pub fn moved(&self, pairs: &FeaturePairs, from: &[u64], to: &[u64]) -> Option<CentreMark> {
+        let CentreMark { id, view, edge, overshoot_mm } = self;
+        Some(CentreMark { id: *id, view: *view, edge: pairs.edge(edge, from, to)?, overshoot_mm: *overshoot_mm })
     }
 }
 

@@ -585,48 +585,25 @@ pub(super) fn check_drawn<'a>(
         return Err(bad(cmd, why));
     }
     match not_drawn(s, record, view, references) {
-        Some(why) => Err(bad(cmd, format!("view {} doesn't draw that part: {why}", ids::encode(view)))),
+        Some(left) => Err(bad(cmd, format!("view {} doesn't draw that part: {left}", ids::encode(view)))),
         None => Ok(()),
     }
 }
 
-/// Why view `view` of `record` doesn't draw the first body of `references` it leaves out, in words
-/// ([`left_out`]); nothing when it draws them all, or for a view that can't be resolved, which its own
-/// reply reports. The view is resolved once, however many references there are.
-fn not_drawn<'a>(s: &Session, record: &Drawing, view: u64, references: impl IntoIterator<Item = Reference<'a>>) -> Option<String> {
+/// Why view `view` of `record` doesn't draw the first body of `references` it leaves out
+/// ([`crate::drawing_view::first_left_out`], its words its [`LeftOut`]'s); nothing when it draws them
+/// all, or for a view that can't be resolved, which its own reply reports. The view is resolved once,
+/// however many references there are.
+fn not_drawn<'a>(s: &Session, record: &Drawing, view: u64, references: impl IntoIterator<Item = Reference<'a>>) -> Option<LeftOut> {
     let resolved = crate::drawing_view::drawn_view(s, record, view).ok()?;
-    let left = references.into_iter().find_map(|r| crate::drawing_view::left_out(&resolved, r.path(), r.body()))?;
-    Some(match left {
-        LeftOut::Hidden { by, set_by } => format!("its hide leaves out occurrence path {by:?}{}", set_on(set_by)),
-        LeftOut::NotChosen { set_by } => format!("its source draws only the occurrences it chose{}", set_on(set_by)),
-        LeftOut::BodyHidden { body, path, set_by } => format!("its hide leaves out body `{body}`{}{}", at_path(&path), set_on(set_by)),
-        LeftOut::InDesign { set_by } => {
-            format!("it's hidden in the design and the view shows only what the design shows{}", set_on(set_by))
-        }
-    })
-}
-
-/// Where a body is placed, in words: nothing for the design's own bodies.
-fn at_path(path: &[u64]) -> String {
-    if path.is_empty() { String::new() } else { format!(" at occurrence path {path:?}") }
-}
-
-/// Where a setting that leaves a part out was set, in words for [`not_drawn`]: nothing when the view
-/// itself or the default set it. Hide and the chosen occurrences come from a view's chain today, but
-/// a sheet and a drawing can set other settings (its line group), so each says where.
-fn set_on(set_by: SetBy) -> String {
-    match set_by {
-        SetBy::Parent(parent) => format!(" (set on view {})", ids::encode(parent)),
-        SetBy::Sheet => " (set on its sheet)".to_string(),
-        SetBy::Drawing => " (set on the drawing)".to_string(),
-        SetBy::This | SetBy::Default => String::new(),
-    }
+    crate::drawing_view::first_left_out(&resolved, references)
 }
 
 /// The warning for an annotation on view `view` that points through `references`, when the view's
-/// settings were changed to leave one of them out after it was added: it stays, and says so.
+/// settings were changed to leave one of them out after it was added: it stays, and says so
+/// ([`LeftOut::warning`], the words the sheet gives too).
 pub(super) fn drawn_warning<'a>(s: &Session, record: &Drawing, view: u64, references: impl IntoIterator<Item = Reference<'a>>) -> Vec<String> {
-    not_drawn(s, record, view, references).map(|why| format!("view {} doesn't draw this part now: {why}", ids::encode(view))).into_iter().collect()
+    not_drawn(s, record, view, references).map(|left| left.warning(view)).into_iter().collect()
 }
 
 /// Warnings for centre references read from the active design.

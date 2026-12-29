@@ -19,6 +19,7 @@ use std::sync::Arc;
 use solidcore_record::{Plane, Vec2};
 use solidcraft_doc::config::RowKey;
 use solidcraft_doc::drawing::cutting_line::SectionKind;
+use solidcraft_doc::drawing::dimension::Reference;
 use solidcraft_doc::drawing::view::{Cut, ResolvedView, SetBy, View, ViewKind};
 use solidcraft_doc::drawing::{Drawing, Sheet};
 use solidcraft_doc::drawing_view::{Exploded, HiddenBody, Pose, Shows, StudyStep, ViewConfiguration};
@@ -398,12 +399,84 @@ pub enum LeftOut {
 /// Why saved view `view` doesn't draw body `body` (its definition's body name) placed by occurrence
 /// path `path`, if it doesn't: its [`Filter`] asked about one body. No model is read.
 pub fn left_out(view: &DrawnView, path: &[u64], body: &str) -> Option<LeftOut> {
-    Some(match Filter::of_view(view).why(path, body)? {
+    left_out_by(&Filter::of_view(view), view, path, body)
+}
+
+/// [`left_out`] by `view`'s filter, made once for any number of bodies.
+fn left_out_by(filter: &Filter<'_>, view: &DrawnView, path: &[u64], body: &str) -> Option<LeftOut> {
+    Some(match filter.why(path, body)? {
         Why::Hidden(by) => LeftOut::Hidden { by: by.to_vec(), set_by: view.hide.set_by },
         Why::NotChosen => LeftOut::NotChosen { set_by: view.occurrences.set_by },
         Why::BodyHidden => LeftOut::BodyHidden { body: body.to_string(), path: path.to_vec(), set_by: view.hide_bodies.set_by },
         Why::InDesign => LeftOut::InDesign { set_by: view.shows.set_by },
     })
+}
+
+/// Why, in words: what leaves it out, and where that was set when not on the view itself. A refusal,
+/// an inspect warning and the sheet say it alike.
+impl fmt::Display for LeftOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let set_by = match self {
+            LeftOut::Hidden { by, set_by } => {
+                write!(f, "its hide leaves out occurrence path {by:?}")?;
+                set_by
+            }
+            LeftOut::NotChosen { set_by } => {
+                write!(f, "its source draws only the occurrences it chose")?;
+                set_by
+            }
+            LeftOut::BodyHidden { body, path, set_by } => {
+                write!(f, "its hide leaves out body `{body}`")?;
+                // The design's own bodies have no path to name.
+                if !path.is_empty() {
+                    write!(f, " at occurrence path {path:?}")?;
+                }
+                set_by
+            }
+            LeftOut::InDesign { set_by } => {
+                write!(f, "it's hidden in the design and the view shows only what the design shows")?;
+                set_by
+            }
+        };
+        // Hide and the chosen occurrences come from a view's chain today, but a sheet and a drawing
+        // can set other settings (its line group), so each says where.
+        match set_by {
+            SetBy::Parent(parent) => write!(f, " (set on view {})", ids::encode(*parent)),
+            SetBy::Sheet => write!(f, " (set on its sheet)"),
+            SetBy::Drawing => write!(f, " (set on the drawing)"),
+            SetBy::This | SetBy::Default => Ok(()),
+        }
+    }
+}
+
+impl LeftOut {
+    /// What an annotation on view `view` says when the view was set to leave its part out after it
+    /// was added: it stays, and isn't drawn. The inspect warning and the sheet say it alike.
+    pub fn warning(&self, view: u64) -> String {
+        format!("view {} doesn't draw this part now: {self}", ids::encode(view))
+    }
+}
+
+/// Why saved view `view` doesn't draw the first body of `references` it leaves out ([`left_out`]),
+/// its filter made once: the one rule an annotation pointing at them is added, warned and drawn by.
+pub fn first_left_out<'a>(view: &DrawnView, references: impl IntoIterator<Item = Reference<'a>>) -> Option<LeftOut> {
+    let filter = Filter::of_view(view);
+    references.into_iter().find_map(|r| left_out_by(&filter, view, r.path(), r.body()))
+}
+
+/// [`first_left_out`] for each of `annotations` (its view of `d`, and the references it points at),
+/// in their order: each view is resolved once ([`drawn_view`]), however many annotations it has.
+/// Nothing for a view that can't be resolved, which its own reply reports. No model is read.
+pub fn left_out_each<'a, R: IntoIterator<Item = Reference<'a>>>(
+    s: &Session,
+    d: &Drawing,
+    annotations: impl IntoIterator<Item = (u64, R)>,
+) -> Vec<Option<LeftOut>> {
+    let mut views: BTreeMap<u64, Option<DrawnView>> = BTreeMap::new();
+    annotations
+        .into_iter()
+        .map(|(view, references)| first_left_out(views.entry(view).or_insert_with(|| drawn_view(s, d, view).ok()).as_ref()?, references))
+        .collect()
 }
 
 /// The state of the design a view draws (#13048): its configuration, its exploded choice and its

@@ -37,6 +37,7 @@ use super::by_id::Record;
 use super::dimension::{Lookup, ModelEdge, ModelPoint, Reference, Status, check_edge, check_point};
 use super::hardware_callout::{self, HardwareRef};
 use super::{Drawing, require};
+use crate::feature_pairs::FeaturePairs;
 use crate::{DocError, Document, Model, Result, ids};
 
 /// The most notes a drawing may have.
@@ -107,6 +108,18 @@ impl Anchor {
             Anchor::Edge { edge, along, .. } => End::edge(lookup, edge, *along),
             Anchor::Corner { point, .. } => End::corner(lookup, point),
         }
+    }
+
+    /// The same anchor with its reference moved through the feature pairs, from the component placed
+    /// through occurrence path `from` to the one placed through `to` ([`FeaturePairs::edge`],
+    /// `point`); `None` when it has no pair. A sheet or a view alone stays. A note and a placed
+    /// symbol move their anchors by it.
+    pub fn moved(&self, pairs: &FeaturePairs, from: &[u64], to: &[u64]) -> Option<Anchor> {
+        Some(match self {
+            Anchor::Sheet(_) | Anchor::View(_) => self.clone(),
+            Anchor::Edge { view, edge, along } => Anchor::Edge { view: *view, edge: pairs.edge(edge, from, to)?, along: *along },
+            Anchor::Corner { view, point } => Anchor::Corner { view: *view, point: pairs.point(point, from, to)? },
+        })
     }
 
     /// The same anchor on view `view`, when it is on one.
@@ -210,6 +223,26 @@ impl Note {
     /// Whether one of its leaders points at the model ([`Note::references`]).
     pub fn on_model(&self) -> bool {
         self.references().next().is_some()
+    }
+
+    /// This note with its anchor's reference and every branch's moved through the feature pairs,
+    /// from the component placed through occurrence path `from` to the one placed through `to`
+    /// ([`FeaturePairs::edge`], `point`); `None` when one has no pair. A hardware callout's hole
+    /// moves to its Hole feature's pair, with the same copy, or the note doesn't move. Every field
+    /// and every anchor in full, beside [`Note::references`]: a new one must say how it moves.
+    pub fn moved(&self, pairs: &FeaturePairs, from: &[u64], to: &[u64]) -> Option<Note> {
+        let Note { id, anchor, at, content, cap_mm, align, branches, hardware } = self;
+        let anchor = anchor.moved(pairs, from, to)?;
+        let branch = |branch: &Branch| match branch {
+            Branch::Edge(edge) => pairs.edge(edge, from, to).map(Branch::Edge),
+            Branch::Corner(point) => pairs.point(point, from, to).map(Branch::Corner),
+        };
+        let branches = branches.iter().map(branch).collect::<Option<Vec<Branch>>>()?;
+        let hardware = match hardware {
+            Some(HardwareRef { feature, copy }) => Some(HardwareRef { feature: *pairs.features.get(feature)?, copy: *copy }),
+            None => None,
+        };
+        Some(Note { id: *id, anchor, at: *at, content: content.clone(), cap_mm: *cap_mm, align: *align, branches, hardware })
     }
 }
 

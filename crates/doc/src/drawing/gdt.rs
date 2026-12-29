@@ -34,6 +34,7 @@ use solidcraft_kernel::api::record::Vec3;
 
 use super::dimension::{DimensionKind, Lookup, ModelEdge, ModelFace, Reference, Status, check_edge, check_face};
 use super::{Drawing, require};
+use crate::feature_pairs::FeaturePairs;
 use crate::{Document, Model, Result, ids};
 
 /// The most feature control frames a drawing may have.
@@ -88,6 +89,17 @@ impl Controls {
             Controls::Edge { .. } | Controls::Face { .. } => Feature::Surface,
         }
     }
+
+    /// The same control with its reference moved through the feature pairs, from the component placed
+    /// through occurrence path `from` to the one placed through `to` ([`FeaturePairs::edge`], `face`);
+    /// `None` when it has no pair. A dimension it controls stays: the dimension moves on its own.
+    pub fn moved(&self, pairs: &FeaturePairs, from: &[u64], to: &[u64]) -> Option<Controls> {
+        Some(match self {
+            Controls::Edge { edge, along } => Controls::Edge { edge: pairs.edge(edge, from, to)?, along: *along },
+            Controls::Face { face, end } => Controls::Face { face: pairs.face(face, from, to)?, end: *end },
+            Controls::Dimension(id) => Controls::Dimension(*id),
+        })
+    }
 }
 
 /// Whether a dimension of `kind` measures a size: a feature of size a frame can control. Angles and
@@ -132,6 +144,22 @@ impl FeatureFrame {
             datums: self.datums.clone(),
         }
     }
+
+    /// This frame controlling what the feature pairs make of what it controls, on the component placed
+    /// through occurrence path `to` instead of `from` ([`Controls::moved`]); `None` when that has no
+    /// pair. Every field named: a new one must say how it moves.
+    pub fn moved(&self, pairs: &FeaturePairs, from: &[u64], to: &[u64]) -> Option<FeatureFrame> {
+        let FeatureFrame { id, view, controls, at, characteristic, zone, datums } = self;
+        Some(FeatureFrame {
+            id: *id,
+            view: *view,
+            controls: controls.moved(pairs, from, to)?,
+            at: *at,
+            characteristic: *characteristic,
+            zone: zone.clone(),
+            datums: datums.clone(),
+        })
+    }
 }
 
 /// One datum feature on a view: its boxed letters, with a leader to the filled triangle on what it is.
@@ -151,6 +179,15 @@ pub struct DatumFeature {
 impl Record for DatumFeature {
     fn id(&self) -> u64 {
         self.id
+    }
+}
+
+impl DatumFeature {
+    /// This datum feature on what the feature pairs make of what it is, as [`FeatureFrame::moved`]
+    /// moves a frame. Every field named: a new one must say how it moves.
+    pub fn moved(&self, pairs: &FeaturePairs, from: &[u64], to: &[u64]) -> Option<DatumFeature> {
+        let DatumFeature { id, view, controls, at, letters } = self;
+        Some(DatumFeature { id: *id, view: *view, controls: controls.moved(pairs, from, to)?, at: *at, letters: letters.clone() })
     }
 }
 
