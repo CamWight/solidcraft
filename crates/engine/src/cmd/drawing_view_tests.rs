@@ -5235,6 +5235,70 @@ fn an_auxiliary_view_lines_up_a_gap_past_its_parent() {
     assert!((lo - (their_lo + on)).len() < EPS && (hi - (their_hi + on)).len() < EPS, "{folded} {theirs}");
 }
 
+/// An auxiliary view's viewing arrow stands on its parent (#13044). Made from the right view by the
+/// 30° slope's edge, the view sits up and left, toward (-1/2, √3/2), and looks the other way: the
+/// arrow points along (1/2, -√3/2) on the right view's paper, square to the fold line (√3/2, 1/2),
+/// into the parent. A line back from the parent's middle leaves its boundary through the top (half
+/// its height over √3/2 is less than half its width over 1/2); the tip stands 3 mm past that, the
+/// tail 10 mm further back, and the letter's box 3 mm past the tail, its nearest side square to the
+/// line. `drawing.view.edit` moves it, takes it off and puts it back, one undo step each, and it hides
+/// with its label; hostile edits are refused, changing nothing.
+#[test]
+fn an_auxiliary_views_arrow_stands_on_its_parent() {
+    let (mut s, [front, right]) = sloped("1:2");
+    let (_, aux) = create(&mut s, AUXILIARY, json!({"parent": ids::encode(right), "edge": slope_edge()}));
+    let label = inspect_view(&mut s, aux)["label"].clone();
+    assert_eq!((label["arrow"].clone(), label.get("arrow_offset")), (json!(true), None), "{label}");
+    let arrow = label["arrow_mm"].clone();
+    let (h, v) = (0.5, 3f64.sqrt() / 2.0);
+    let along = point(&arrow["direction"]);
+    assert!((along - Vec2::new(h, -v)).len() < EPS, "{arrow}");
+    assert!((along.x * v + along.y * h).abs() < EPS, "square to the fold line: {arrow}");
+    let (size, centre) = boundary(&inspect_view(&mut s, right));
+    let out = (size.x / 2.0 / h).min(size.y / 2.0 / v);
+    assert!(size.y / 2.0 / v < size.x / 2.0 / h, "through the top: {size:?}");
+    let tip = centre - along * (out + 3.0);
+    assert!((point(&arrow["tip"]) - tip).len() < EPS, "{arrow}: {tip:?}");
+    let (lo, hi) = (point(&arrow["letter_box_mm"]["min"]), point(&arrow["letter_box_mm"]["max"]));
+    let half = (hi - lo) * 0.5;
+    assert!(half.x > 0.0 && half.y > 0.0, "{arrow}");
+    let middle = tip - along * (10.0 + 3.0 + h * half.x + v * half.y);
+    assert!(((lo + hi) * 0.5 - middle).len() < EPS, "{arrow}: {middle:?}");
+
+    let steps = s.undo.len();
+    let edited = edit_view(&mut s, aux, json!({"label": {"arrow_offset": [4.0, -6.0]}}));
+    assert_eq!((edited["changed"].clone(), s.undo.len()), (json!(["label"]), steps + 1));
+    let moved = inspect_view(&mut s, aux)["label"].clone();
+    assert_eq!(moved["arrow_offset"], json!([4.0, -6.0]));
+    assert!((point(&moved["arrow_mm"]["tip"]) - (tip + Vec2::new(4.0, -6.0))).len() < EPS, "{moved}");
+    edit_view(&mut s, aux, json!({"label": {"arrow": false}}));
+    let off = inspect_view(&mut s, aux)["label"].clone();
+    assert_eq!((off["arrow"].clone(), off.get("arrow_mm")), (json!(false), None), "{off}");
+    assert_eq!(s.undo.len(), steps + 2);
+    edit_view(&mut s, aux, json!({"label": {"arrow": true, "arrow_offset": null}}));
+    let back = inspect_view(&mut s, aux)["label"].clone();
+    assert!(back.get("arrow_offset").is_none() && (point(&back["arrow_mm"]["tip"]) - tip).len() < EPS, "{back}");
+    edit_view(&mut s, aux, json!({"label": {"shown": false}}));
+    assert!(inspect_view(&mut s, aux)["label"].get("arrow_mm").is_none(), "hidden with its label");
+    edit_view(&mut s, aux, json!({"label": {"shown": true}}));
+
+    let before = s.drawing("test").unwrap().clone();
+    let only = "only an auxiliary view has a viewing arrow on its parent";
+    for (view, bad, why) in [
+        (aux, json!({"arrow_offset": [1e300, 0.0]}), "its arrow's offset is at most 5000 mm"),
+        (aux, json!({"arrow_offset": [0.0, -6000.0]}), "its arrow's offset is at most 5000 mm"),
+        (aux, json!({"arrow": null}), ""),
+        (aux, json!({"arrow": "yes"}), ""),
+        (aux, json!({"arrow_offset": [1.0]}), ""),
+        (right, json!({"arrow": true}), only),
+        (front, json!({"arrow_offset": [1.0, 2.0]}), only),
+    ] {
+        let message = edit_refused(&mut s, view, json!({"label": bad}));
+        assert!(message.contains(why), "{bad}: {message}");
+    }
+    assert_eq!(*s.drawing("test").unwrap(), before);
+}
+
 /// What `drawing.view.auxiliary` refuses, each with the drawing and the undo steps unchanged: no edge
 /// or face, or both; an edge the parent sees end-on; a face it doesn't see edge-on, with its angle; a
 /// side along the fold line or of no length; a place lined up; no edge at the point; badly given

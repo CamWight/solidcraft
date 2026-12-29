@@ -1,4 +1,4 @@
-//! SolidCraft drawing paper maths: section reach, paper gaps, stroke runs, the centre mark, how far a round reaches and whether arcs span a circle.
+//! SolidCraft drawing paper maths: section reach, paper gaps, stroke runs, the centre mark, how far a round reaches, whether arcs span a circle and an auxiliary view's viewing arrow.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
@@ -14,6 +14,7 @@ pub mod round_axes;
 pub mod round_reach;
 pub mod section_reach;
 pub mod stroke_runs;
+pub mod view_arrow;
 
 /// Why a drawing helper refuses its input: the helper and the reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

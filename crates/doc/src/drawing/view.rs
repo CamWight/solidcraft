@@ -15,7 +15,8 @@
 //! An **auxiliary view** is folded from its parent toward a side of its own, `toward`, a direction
 //! on the parent's paper, so it looks square to an edge or a face the parent shows as a line, or
 //! from the side away in first angle ([`auxiliary_basis`]); it is placed at a point, never lined up.
-//! Only the side is saved, never the edge or face it was made for: it is a direction on paper.
+//! Only the side is saved, never the edge or face it was made for: it is a direction on paper. Its
+//! label draws its viewing arrow on its parent, pointing the way it looks ([`Drawing::viewing_arrow`]).
 //!
 //! What a view sets itself is in [`ViewOverrides`]: each setting it leaves out follows its parent,
 //! then the default, and [`Drawing::resolve_view`] is that one rule for every reader. A projected
@@ -40,6 +41,7 @@ use std::sync::Arc;
 
 use cad_values::{Plane, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
+use solidcraft_feature_drawing::view_arrow::looking_on;
 use solidcraft_geom::cell::{Projection, check_label};
 use solidcraft_geom::drawing_detail::Boundary;
 use solidcraft_geom::drawing_sheet::view_letter;
@@ -151,10 +153,19 @@ pub struct ViewLabel {
     /// none: above the view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<[f64; 2]>,
+    /// Whether its viewing arrow is drawn on its parent, with its letter (an auxiliary view's,
+    /// [`Drawing::viewing_arrow`]): a new auxiliary view's label has it, and an older drawing's reads
+    /// without it, so it looks as it did. Drawn only while the label is shown with its letter.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub arrow: bool,
+    /// Where its viewing arrow sits from its place beside its parent, in paper millimetres, so it
+    /// moves with the parent; none: at that place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow_offset: Option<[f64; 2]>,
 }
 
 impl ViewLabel {
-    /// A new label of `letter`, printing [`VIEW_WORDS`] and [`SCALE_WORDS`].
+    /// A new label of `letter`, printing [`VIEW_WORDS`] and [`SCALE_WORDS`], with no viewing arrow.
     pub fn new(letter: String) -> ViewLabel {
         ViewLabel {
             letter,
@@ -165,6 +176,8 @@ impl ViewLabel {
             show_scale: true,
             shown: true,
             offset: None,
+            arrow: false,
+            arrow_offset: None,
         }
     }
 }
@@ -175,6 +188,10 @@ fn yes() -> bool {
 
 fn is_yes(v: &bool) -> bool {
     *v
+}
+
+fn is_no(v: &bool) -> bool {
+    !*v
 }
 
 /// How a drawing gives its views their letters ([`Drawing::give_letter`]).
@@ -838,6 +855,9 @@ impl Drawing {
             }
             let offset = label.offset.is_none_or(|[x, y]| is_paper_coordinate(x) && is_paper_coordinate(y));
             require(offset, || format!("its label's offset is at most {MAX_SIDE_MM} mm from the view's centre"))?;
+            // Kept whatever the view's kind: a copy made a base view keeps its label as it was.
+            let arrow = label.arrow_offset.is_none_or(|[x, y]| is_paper_coordinate(x) && is_paper_coordinate(y));
+            require(arrow, || format!("its arrow's offset is at most {MAX_SIDE_MM} mm from the arrow's place"))?;
         }
         match &view.kind {
             ViewKind::Base { source, view: direction } => {
@@ -1091,7 +1111,8 @@ impl Drawing {
 
     /// Gives view `id` its letter when it needs one ([`View::needs_letter`]) and has none, or holds one
     /// another view holds (a copy): the next of [`ViewLetters::next`], the one rule every command that
-    /// places a view apart calls. Its label's words, name and place are kept. Nothing for a view the
+    /// places a view apart calls. Its label's words, name and place are kept. A new label of an
+    /// auxiliary view draws its viewing arrow ([`Self::viewing_arrow`]). Nothing for a view the
     /// drawing hasn't.
     pub fn give_letter(&mut self, id: u64) -> Result<()> {
         let Some(view) = self.view(id) else { return Ok(()) };
@@ -1102,9 +1123,10 @@ impl Drawing {
         let mut given = self.view_letters;
         let letter = given.next(self.views.iter().filter_map(|v| v.label.as_ref()).map(|label| label.letter.as_str()))?;
         let Some(view) = self.view_index(id).and_then(|at| self.views.get_mut(at)).map(Arc::make_mut) else { return Ok(()) };
+        let arrow = matches!(view.kind, ViewKind::Auxiliary { .. } | ViewKind::Looking { .. });
         match &mut view.label {
             Some(label) => label.letter = letter,
-            None => view.label = Some(ViewLabel::new(letter)),
+            None => view.label = Some(ViewLabel { arrow, ..ViewLabel::new(letter) }),
         }
         self.view_letters = given;
         Ok(())
@@ -1151,6 +1173,29 @@ impl Drawing {
         .flatten()
         .collect();
         (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// View `id`'s viewing arrow on its parent (#13044), when it draws one: the parent, and the unit
+    /// the arrow points along on the parent's paper, the way the view looks ([`looking_on`]): square
+    /// to the fold line, from the side the view is seen from into the parent, which is the side it
+    /// sits on in third angle and the side away in first. None for a view that isn't auxiliary, whose
+    /// label is hidden, shows no letter or has no arrow ([`ViewLabel::arrow`]), that doesn't resolve,
+    /// or that looks along its parent's own line of sight.
+    pub fn viewing_arrow(&self, id: u64) -> Option<(u64, Vec2)> {
+        let view = self.view(id)?;
+        let parent = match view.kind {
+            ViewKind::Auxiliary { parent, .. } | ViewKind::Looking { parent, .. } => parent,
+            ViewKind::Base { .. }
+            | ViewKind::Projected { .. }
+            | ViewKind::Section { .. }
+            | ViewKind::Pictorial { .. }
+            | ViewKind::Detail { .. }
+            | ViewKind::Flat { .. } => return None,
+        };
+        view.label.as_ref().filter(|label| label.shown && label.show_letter && label.arrow)?;
+        let (from, to) = (self.resolve_view(parent).ok()?, self.resolve_view(id).ok()?);
+        // The parent's paper as it is drawn; the view's own turn is about its line of sight.
+        Some((parent, looking_on(&from.drawn(), &to.basis)?))
     }
 
     /// The scale sheet `sheet`'s views draw at, as its scale field reads it: ISO 5455's main scale,

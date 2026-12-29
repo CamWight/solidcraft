@@ -1502,6 +1502,90 @@ fn an_auxiliary_views_rules_are_kept() {
     let past = add(&mut deep, &mut id_source, auxiliary(last, [0.0, 1.0]), ViewPlace::At([10.0, 10.0]), ViewOverrides::default());
     assert_eq!(deep.validate().unwrap_err().to_string(), format!("view {}: a chain of views is at most {MAX_VIEW_DEPTH} views", ids::encode(past)));
 }
+
+/// A new auxiliary view's label draws its viewing arrow on its parent (#13044); a projected view
+/// placed apart gets none. Each field is written only when set. An older drawing, with neither,
+/// reads with no arrow and saves as it was; an arrow moved saves its offset and reads back as saved.
+/// An offset past the paper is refused on reading.
+#[test]
+fn a_new_auxiliary_views_label_draws_its_viewing_arrow() {
+    let (mut d, _, [_, _, top, aux]) = with_auxiliary();
+    for id in [top, aux] {
+        d.give_letter(id).unwrap();
+    }
+    let arrow = |d: &Drawing, id: u64| d.view(id).and_then(|v| v.label.as_ref()).map(|label| (label.arrow, label.arrow_offset));
+    assert_eq!((arrow(&d, top), arrow(&d, aux)), (Some((false, None)), Some((true, None))));
+    let aux_id = ids::encode(aux);
+    let label_of = |v: &mut Value| v["views"].as_array_mut().unwrap().iter_mut().find(|view| view["id"] == json!(aux_id)).unwrap()["label"].take();
+    let saved = label_of(&mut file(&d));
+    assert_eq!((saved["arrow"].clone(), saved.get("arrow_offset")), (json!(true), None), "written only when set");
+    let top_saved = file(&d)["views"].as_array().unwrap().iter().find(|v| v["id"] == json!(ids::encode(top))).unwrap()["label"].clone();
+    assert_eq!(top_saved.get("arrow"), None, "no arrow, nothing written");
+
+    // An older drawing: no arrow, and it saves as it was.
+    let mut old = file(&d);
+    old["views"].as_array_mut().unwrap().iter_mut().find(|v| v["id"] == json!(aux_id)).unwrap()["label"].as_object_mut().unwrap().remove("arrow");
+    let read = Drawing::from_json(&old.to_string()).unwrap();
+    assert_eq!(arrow(&read, aux), Some((false, None)));
+    assert_eq!(read.viewing_arrow(aux), None);
+    assert_eq!(file(&read), old, "it saves as it was");
+
+    view_mut(&mut d, aux).label.as_mut().unwrap().arrow_offset = Some([4.0, -6.0]);
+    d.validate().unwrap();
+    let reopened = Drawing::from_json(&d.to_json().unwrap()).unwrap();
+    assert_eq!(reopened, d);
+    assert_eq!(label_of(&mut file(&reopened))["arrow_offset"], json!([4.0, -6.0]));
+    for offset in [json!([1e9, 0.0]), json!([0.0, -6000.0])] {
+        let read = refused(&d, |v| {
+            let views = v["views"].as_array_mut().unwrap();
+            views.iter_mut().find(|view| view["id"] == json!(aux_id)).unwrap()["label"]["arrow_offset"] = offset.clone();
+        });
+        assert!(read.contains("its arrow's offset is at most 5000 mm"), "{offset}: {read}");
+    }
+}
+
+/// An auxiliary view's viewing arrow points the way the view looks, on its parent's paper: square to
+/// the fold line, from the side the view sits on into the parent in third angle, and from the side
+/// away in first. A view looking along a reference points along its look's image (a 30° slope here).
+/// None for a view that isn't auxiliary, set or not, or one whose label is hidden, shows no letter
+/// or has no arrow.
+#[test]
+fn an_auxiliary_views_arrow_points_the_way_it_looks() {
+    let (mut d, mut id_source, [front, _, top, aux]) = with_auxiliary();
+    for id in [top, aux] {
+        d.give_letter(id).unwrap();
+    }
+    let near = |a: Vec2, b: Vec2| (a - b).len() < 1e-9;
+    let (parent, third) = d.viewing_arrow(aux).unwrap();
+    assert_eq!(parent, front);
+    assert!(near(third, Vec2::new(-0.6, -0.8)), "{third:?}");
+    assert!(third.dot(Vec2::new(-0.8, 0.6)).abs() < 1e-9, "square to the fold line");
+    d.projection = Projection::First;
+    let (_, first) = d.viewing_arrow(aux).unwrap();
+    assert!(near(first, Vec2::new(0.6, 0.8)), "{first:?}");
+    d.projection = Projection::Third;
+
+    assert_eq!(d.viewing_arrow(top), None, "a projected view has none");
+    view_mut(&mut d, top).label.as_mut().unwrap().arrow = true;
+    d.validate().unwrap();
+    assert_eq!(d.viewing_arrow(top), None, "kept, never drawn: it isn't auxiliary");
+    let hides: [fn(&mut ViewLabel); 3] = [|label| label.shown = false, |label| label.show_letter = false, |label| label.arrow = false];
+    for hide in hides {
+        let mut off = d.clone();
+        hide(view_mut(&mut off, aux).label.as_mut().unwrap());
+        assert_eq!(off.viewing_arrow(aux), None);
+    }
+
+    // Looking down a 30° slope, in the front view's paper: its look is (-1/2, 0, -√3/2) in the model.
+    let (h, v) = (0.5, 3f64.sqrt() / 2.0);
+    let kind = ViewKind::Looking { parent: front, toward: [-h, -v], look: [-h, 0.0, -v] };
+    let looking = add(&mut d, &mut id_source, kind, ViewPlace::At([60.0, 60.0]), ViewOverrides::default());
+    d.give_letter(looking).unwrap();
+    d.validate().unwrap();
+    let (parent, slope) = d.viewing_arrow(looking).unwrap();
+    assert_eq!(parent, front);
+    assert!(near(slope, Vec2::new(-h, -v)), "{slope:?}");
+}
 /// A drawing with a flat pattern view of body `Plate` at 1:1, placed at (300, 150) and turned
 /// `turn`, beside the front view, and the flat view's id.
 fn flat(turn: QuarterTurn) -> (Drawing, IdSource, u64) {

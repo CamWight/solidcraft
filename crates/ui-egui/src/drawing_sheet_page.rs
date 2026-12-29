@@ -918,6 +918,7 @@ fn kind_name(kind: ObjectKind) -> &'static str {
         ObjectKind::CentreMark => "centre_mark",
         ObjectKind::CentreLine => "centre_line",
         ObjectKind::ViewLabel => "view_label",
+        ObjectKind::ViewArrow => "view_arrow",
         ObjectKind::Balloon => "balloon",
         ObjectKind::RevisionTag => "revision_tag",
         ObjectKind::TitleBlock => "title_block",
@@ -1679,8 +1680,10 @@ fn mark_group(
 ) -> Result<GroupMarks, Fault> {
     let before = *budget;
     let mut marks = Vec::new();
-    // A detail view's callout on its parent is the one label group that strokes an outline.
-    let callout = group.kind == ObjectKind::ViewLabel && group.items.iter().any(|item| matches!(item, Item::Stroke { .. }));
+    // A detail view's callout on its parent is the one label group that strokes an outline; an
+    // auxiliary view's viewing arrow stands on its parent too (#13044).
+    let callout = group.kind == ObjectKind::ViewArrow
+        || (group.kind == ObjectKind::ViewLabel && group.items.iter().any(|item| matches!(item, Item::Stroke { .. })));
     if !detail && group.kind == ObjectKind::Fill {
         return Ok(GroupMarks { owner: group.object, callout, marks, points: 0 });
     }

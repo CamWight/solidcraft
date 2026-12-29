@@ -90,6 +90,7 @@ use solidcraft_doc::drawing::{Drawing, FillRegionStatus, ResolvedSketchFill, She
 use solidcraft_doc::drawing_view::TangentEdges;
 use solidcraft_doc::{DocError, Document, ModelState, ThreadInfo, expr::ParamDef, ids};
 use solidcraft_feature_drawing::polyline_thin;
+use solidcraft_feature_drawing::view_arrow::{self, ViewArrow};
 use solidcraft_geom::cell::{Part, Projection};
 use solidcraft_geom::drawing_detail::{Boundary, Shape};
 use solidcraft_geom::drawing_sheet::{PaperSize, SheetSize};
@@ -2112,6 +2113,8 @@ struct SetLabel {
     why: Option<String>,
     /// A detail view's mark on its parent: its boundary and its letter.
     mark: Option<DetailMark>,
+    /// An auxiliary view's viewing arrow on its parent, with its letter.
+    arrow: Option<ArrowMark>,
     /// A section view's cutting line on its parent: its points, its arrows and its letter.
     cut: Option<SectionCut>,
 }
@@ -2124,6 +2127,22 @@ struct DetailMark {
     parent: u64,
     boundary: Boundary,
     scale: Scale,
+    line_group: LineGroup,
+    letter: Group,
+    fonts: Vec<Font>,
+    half: Vec2,
+}
+
+/// What an auxiliary view draws on its parent (#13044): its viewing arrow, thin, pointing the way the
+/// view looks, and its letter past the arrow's tail, as [`view_arrow::place`] stands them beside the
+/// parent's boundary.
+#[derive(Clone, Debug, PartialEq)]
+struct ArrowMark {
+    parent: u64,
+    /// The unit it points along on the parent's paper ([`Drawing::viewing_arrow`]).
+    direction: Vec2,
+    /// How far it moves from its place beside the parent, in paper millimetres.
+    offset: Vec2,
     line_group: LineGroup,
     letter: Group,
     fonts: Vec<Font>,
@@ -2152,14 +2171,16 @@ const MARK_GAP_MM: f64 = 2.0;
 const CUT_GAP_MM: f64 = 2.0;
 
 /// Whether `view` contributes to sheet `sheet`'s labels: it stands on the sheet, or it is a detail
-/// or a section whose mark or cutting line draws on its parent there. A child moved to a sheet of
-/// its own keeps its label text there, but ISO 128 puts its mark and cut on the parent wherever
-/// that stands (#26730).
+/// or a section whose mark or cutting line draws on its parent there, or an auxiliary view whose
+/// viewing arrow stands on its parent there (#13044, [`Drawing::viewing_arrow`]). A child moved to a
+/// sheet of its own keeps its label text there, but ISO 128 puts its mark, cut and arrow on the
+/// parent wherever that stands (#26730).
 fn labels_on(d: &Drawing, view: &View, sheet: u64) -> bool {
+    let parent_here = |parent: u64| d.view(parent).is_some_and(|p| p.sheet == sheet);
     view.sheet == sheet
         || match &view.kind {
-            ViewKind::Detail { parent, .. } | ViewKind::Section { parent, .. } => d.view(*parent).is_some_and(|p| p.sheet == sheet),
-            _ => false,
+            ViewKind::Detail { parent, .. } | ViewKind::Section { parent, .. } => parent_here(*parent),
+            _ => d.viewing_arrow(view.id).is_some_and(|(parent, _)| parent_here(parent)),
         }
 }
 
@@ -2217,6 +2238,8 @@ fn view_labels<'a>(d: &Drawing, views: impl Iterator<Item = &'a View>, lettering
         pending |= paper.pending;
         let mark = detail_mark(d, view, cap_mm, &fonts);
         pending |= mark.as_ref().is_some_and(|(_, waits)| *waits);
+        let arrow = arrow_mark(d, view, cap_mm, &fonts);
+        pending |= arrow.as_ref().is_some_and(|(_, waits)| *waits);
         let cut = section_cut(d, view, cap_mm, &fonts);
         pending |= cut.as_ref().is_some_and(|(_, waits)| *waits);
         SetLabel {
@@ -2227,6 +2250,7 @@ fn view_labels<'a>(d: &Drawing, views: impl Iterator<Item = &'a View>, lettering
             offset,
             why: paper.why,
             mark: mark.map(|(mark, _)| mark),
+            arrow: arrow.map(|(arrow, _)| arrow),
             cut: cut.map(|(cut, _)| cut),
         }
     };
@@ -2252,6 +2276,43 @@ fn detail_mark(d: &Drawing, view: u64, cap_mm: f64, fonts: &PaperFonts) -> Optio
         half,
     };
     Some((mark, paper.pending))
+}
+
+/// Auxiliary view `view`'s viewing arrow on its parent, its letter set in `fonts` at `cap_mm`, and whether that
+/// text waits for a font: none for any other view, or one that draws no arrow
+/// ([`Drawing::viewing_arrow`]). It is thin in its parent's line group, as the parent's annotations are.
+fn arrow_mark(d: &Drawing, view: u64, cap_mm: f64, fonts: &PaperFonts) -> Option<(ArrowMark, bool)> {
+    let (parent, direction) = d.viewing_arrow(view)?;
+    let label = d.view(view)?.label.as_ref()?;
+    let line_group = d.resolve_view(parent).ok()?.line_group.value;
+    let (paper, half) = crate::drawing_note_paper::label_group(view, &label.letter, cap_mm, fonts);
+    let offset = label.arrow_offset.map_or(Vec2::ZERO, Vec2::from);
+    let arrow = ArrowMark { parent, direction, offset, line_group, letter: paper.group, fonts: paper.fonts, half };
+    Some((arrow, paper.pending))
+}
+
+/// Where `arrow` stands beside its parent's `boundary` (centred on the parent), and what it draws
+/// there, centred on the parent too: its line and head, then its letter. None when it can't stand or
+/// be drawn there.
+fn arrow_drawn(arrow: &ArrowMark, boundary: Aabb2) -> Option<(ViewArrow, Vec<Item>)> {
+    let placed = view_arrow::place(boundary, arrow.direction, arrow.half, arrow.offset).ok()?;
+    let mut items = view_arrow::items(&placed, LineKind::Thin.width_mm(arrow.line_group)).ok()?;
+    items.extend(moved(&arrow.letter, placed.letter.center()).items);
+    Some((placed, items))
+}
+
+/// Auxiliary view `id`'s viewing arrow on its parent's sheet, as the sheet stands it
+/// ([`Assembly::add_arrow`]) beside the parent's boundary, each view on its session in `sessions`:
+/// none when it draws none or it can't stand there. Its letter is set in the drawing's fonts, as the
+/// window's sheet sets it once they are read.
+pub(crate) fn view_arrow_on_sheet(sessions: &mut ViewSessions, d: &Drawing, id: u64) -> Option<ViewArrow> {
+    let fonts = PaperFonts::new(&d.font, &d.language, false);
+    let (arrow, _) = arrow_mark(d, id, crate::drawing_note_paper::label_cap_mm(d.gdt_standard_in_use()), &fonts)?;
+    let parent = crate::drawing_view::on_sheet_from(sessions, d, arrow.parent, CMD).ok()?;
+    let centre = d.view_centre(arrow.parent).ok()?;
+    let (placed, _) = arrow_drawn(&arrow, Aabb2 { min: parent.boundary.min - centre, max: parent.boundary.max - centre })?;
+    let letter = Aabb2 { min: placed.letter.min + centre, max: placed.letter.max + centre };
+    Some(ViewArrow { tip: placed.tip + centre, tail: placed.tail + centre, letter, ..placed })
 }
 
 /// Section view `view`'s cutting line on its parent, its letter set in `fonts` at `cap_mm`, and
@@ -2519,8 +2580,13 @@ impl Assembly {
     /// Adds `labels`, each by its view, after the views' annotations, so each keeps clear of its own
     /// view's ([`label_place`]), and gives each view its label's state.
     fn add_labels(&mut self, labels: &[SetLabel]) {
+        // Each view's centre and boundary, for the viewing arrows that stand beside it.
+        let mut outlines: BTreeMap<u64, (Vec2, Aabb2)> = BTreeMap::new();
         for (at, (centre, boundary)) in std::mem::take(&mut self.around).into_iter().enumerate() {
             let Some(view) = self.states.get(at).map(|state| state.view) else { continue };
+            if let Some(boundary) = boundary {
+                outlines.insert(view, (centre, boundary));
+            }
             let Some(label) = labels.iter().find(|label| label.view == view) else { continue };
             let beside = self.beside.remove(&view).unwrap_or_default();
             let drawn = self.add_label(label, centre, boundary, &beside);
@@ -2535,6 +2601,12 @@ impl Assembly {
             }
             if let Some(cut) = &label.cut {
                 self.add_cut_mark(label.view, cut);
+            }
+        }
+        // And each auxiliary view's arrow on its parent, whichever sheet the view itself is on.
+        for label in labels {
+            if let Some(arrow) = &label.arrow {
+                self.add_arrow(label.view, arrow, &outlines);
             }
         }
     }
@@ -2572,6 +2644,19 @@ impl Assembly {
         items.extend(moved(&mark.letter, anchor + Vec2::new(out.x * mark.half.x, out.y * mark.half.y)).items);
         let group = Group { object: view, kind: ObjectKind::ViewLabel, items };
         let _ = self.add(&group, &mark.fonts, centre, DrawnFor::View);
+    }
+
+    /// Adds auxiliary view `view`'s viewing `arrow` beside its parent, by the parent's centre and
+    /// boundary in `outlines`, so it moves with the parent: its line, its head and its letter, one
+    /// object named by the view. Nothing is drawn while the parent isn't on the sheet with a boundary,
+    /// or the arrow can't stand there.
+    fn add_arrow(&mut self, view: u64, arrow: &ArrowMark, outlines: &BTreeMap<u64, (Vec2, Aabb2)>) {
+        let Some((centre, boundary)) = outlines.get(&arrow.parent).copied() else { return };
+        let Some((_, items)) = arrow_drawn(arrow, boundary) else { return };
+        let group = Group { object: view, kind: ObjectKind::ViewArrow, items };
+        if let Ok(bounds_mm) = self.add(&group, &arrow.fonts, centre, DrawnFor::View) {
+            self.objects.extend(SheetObject::on_paper(view, ObjectKind::ViewArrow, bounds_mm, None).map(banded(DrawnFor::View)));
+        }
     }
 
     /// Adds section view `view`'s `cut` on its parent, where the parent is drawn: the cutting line

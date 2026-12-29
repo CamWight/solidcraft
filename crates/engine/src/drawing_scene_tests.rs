@@ -7131,6 +7131,61 @@ fn a_views_label_sits_above_it_and_moves_with_it() {
     assert_eq!((label_box(&hidden), state(&hidden, top)), (None, None));
 }
 
+/// An auxiliary view's viewing arrow stands on its parent (#13044): a group of its own kind named by
+/// the auxiliary view, painted after the views with their annotations. Folded right of the front
+/// view, the view looks left, so the arrow stands right of the front view's boundary, its tip (the
+/// head's point, its leftmost) 3 mm past it on the boundary's middle line, its tail and its letter
+/// further right. It goes where its parent goes and moves by its offset; it hides with its label and
+/// without its arrow. `build` and the provider give the same bytes, and `drawing.check` names it when
+/// its offset takes it off the paper.
+#[test]
+fn an_auxiliary_views_arrow_stands_on_its_parent_and_moves_with_it() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let p = json!({"parent": ids::encode(front), "edge": [100.0, 50.0, 10.0], "toward": [1.0, 0.0], "place": {"at": [320.0, 60.0]}});
+    let aux = id_in(run(&mut s, "drawing.view.auxiliary", p), "view");
+    let edit = |s: &mut Session, view: u64, set: Value| run(s, "drawing.view.edit", json!({"view": ids::encode(view), "set": set}));
+    let arrow_of = |shown: &SheetScene| shown.objects.iter().find(|o| o.kind == ObjectKind::ViewArrow).map(|o| (o.object, o.bounds_mm));
+    let shown = built(&s, sheet);
+    let (object, bounds) = arrow_of(&shown).unwrap();
+    assert_eq!(object, aux);
+    let boundary = shown.objects.iter().find(|o| o.kind == ObjectKind::View && o.object == front).and_then(|o| o.boundary_mm).unwrap();
+    assert!((bounds.min.x - (boundary.max.x + 3.0)).abs() < 1e-6, "the tip: {bounds:?} beside {boundary:?}");
+    let middle = boundary.center().y;
+    assert!(bounds.min.y < middle && bounds.max.y > middle && bounds.max.x > boundary.max.x + 3.0 + 10.0 + 3.0, "{bounds:?}");
+    let kinds: Vec<ObjectKind> = shown.scene.groups.iter().map(|g| g.kind).collect();
+    let (arrow_at, last_view) = (kinds.iter().position(|k| *k == ObjectKind::ViewArrow), kinds.iter().rposition(|k| *k == ObjectKind::View));
+    assert!(arrow_at > last_view, "after the views: {kinds:?}");
+    let group = shown.scene.groups.iter().find(|g| g.kind == ObjectKind::ViewArrow).unwrap();
+    assert!(matches!(group.items.first(), Some(Item::Stroke { closed: false, .. })), "its line first");
+    assert!(matches!(group.items.get(1), Some(Item::Fill { .. })), "then its head");
+    assert!(group.items.iter().any(|i| matches!(i, Item::Text(_))), "and its letter");
+    assert_eq!(bytes(&settled(&mut s, sheet).scene), bytes(&shown.scene));
+
+    edit(&mut s, front, json!({"place": {"at": [140.0, 150.0]}}));
+    let (_, moved) = arrow_of(&built(&s, sheet)).unwrap();
+    assert!((moved.min - bounds.min - Vec2::new(-10.0, 0.0)).len() < 1e-6, "with its parent: {moved:?} {bounds:?}");
+    edit(&mut s, aux, json!({"label": {"arrow_offset": [0.0, 20.0]}}));
+    let (_, offset) = arrow_of(&built(&s, sheet)).unwrap();
+    assert!((offset.min - moved.min - Vec2::new(0.0, 20.0)).len() < 1e-6, "by its offset: {offset:?} {moved:?}");
+    assert_eq!(bytes(&settled(&mut s, sheet).scene), bytes(&built(&s, sheet).scene));
+
+    edit(&mut s, aux, json!({"label": {"shown": false}}));
+    assert_eq!(arrow_of(&built(&s, sheet)), None, "hidden with its label");
+    edit(&mut s, aux, json!({"label": {"shown": true, "arrow": false}}));
+    let off = built(&s, sheet);
+    assert!(arrow_of(&off).is_none() && !off.scene.groups.iter().any(|g| g.kind == ObjectKind::ViewArrow), "no arrow");
+
+    edit(&mut s, aux, json!({"label": {"arrow": true, "arrow_offset": [0.0, 200.0]}}));
+    let check = run(&mut s, "drawing.check", json!({}));
+    let named = check["findings"].as_array().unwrap().iter().any(|f| {
+        f["kind"] == "outside_sheet"
+            && f["object"]["kind"] == "view_arrow"
+            && f["object"]["id"] == json!(ids::encode(aux))
+            && f["why"] == "it lies off the paper"
+    });
+    assert!(named, "{check}");
+}
+
 /// View and detail labels follow the drawing's drafting standard: 5.0 mm on ISO A-size sheets
 /// (ISO 3098-2, >= 3.5 mm) and 6.0 mm on ASME sheets (ASME Y14.2-2014 Table 1, >= 6 mm / 0.24 in),
 /// and the cached sheet provider updates when the sheet switches between ISO and ASME.

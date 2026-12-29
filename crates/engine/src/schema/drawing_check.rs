@@ -93,6 +93,8 @@ pub enum CheckedKind {
     TitleBlock,
     /// A view's label: its id is the view's.
     ViewLabel,
+    /// An auxiliary view's viewing arrow on its parent: its id is the auxiliary view's.
+    ViewArrow,
     RevisionTag,
     FeatureFrame,
     DatumFeature,

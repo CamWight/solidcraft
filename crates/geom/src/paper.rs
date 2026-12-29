@@ -155,6 +155,8 @@ pub enum ObjectKind {
     CentreLine,
     /// A view's label: its letter, name and scale, above the view unless moved (#13044).
     ViewLabel,
+    /// An auxiliary view's viewing arrow on its parent, with its letter (#13044).
+    ViewArrow,
     /// A balloon's circle and number, with its leader to the part it numbers.
     Balloon,
     /// A revision tag's triangle and the revision in it, on the sheet.
@@ -189,6 +191,7 @@ impl ObjectKind {
             ObjectKind::CentreMark => "CENTRE_MARK",
             ObjectKind::CentreLine => "CENTRE_LINE",
             ObjectKind::ViewLabel => "VIEW_LABEL",
+            ObjectKind::ViewArrow => "VIEW_ARROW",
             ObjectKind::Balloon => "BALLOON",
             ObjectKind::RevisionTag => "REVISION_TAG",
             ObjectKind::Sketch => "SKETCH",
@@ -213,6 +216,7 @@ impl ObjectKind {
             | ObjectKind::CentreMark
             | ObjectKind::CentreLine
             | ObjectKind::ViewLabel
+            | ObjectKind::ViewArrow
             | ObjectKind::Balloon
             | ObjectKind::FeatureFrame
             | ObjectKind::DatumFeature => 3,

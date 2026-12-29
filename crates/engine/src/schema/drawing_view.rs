@@ -705,6 +705,14 @@ pub struct LabelSet {
     /// Where its middle sits from the view's centre, in paper millimetres; null puts it back above the view.
     #[serde(deserialize_with = "super::present")]
     pub offset: Option<Option<[f64; 2]>>,
+    /// Whether an auxiliary view's viewing arrow, with its letter, is drawn on its parent.
+    #[serde(deserialize_with = "super::present")]
+    #[schemars(with = "bool")]
+    pub arrow: Option<bool>,
+    /// How far its viewing arrow moves from its place beside the parent, in paper millimetres; null
+    /// puts it back.
+    #[serde(deserialize_with = "super::present")]
+    pub arrow_offset: Option<Option<[f64; 2]>>,
 }
 
 /// A view's label as inspect answers it (#13044).
@@ -727,6 +735,24 @@ pub struct LabelResult {
     /// The box round it on the sheet, when it is drawn and its text is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub box_mm: Option<BoxResult>,
+    /// Whether an auxiliary view's viewing arrow is drawn on its parent.
+    pub arrow: bool,
+    /// How far the arrow moves from its place beside the parent; none: it stands in its place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arrow_offset: Option<[f64; 2]>,
+    /// The viewing arrow on its parent's sheet, when it is drawn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arrow_mm: Option<ViewArrowResult>,
+}
+
+/// An auxiliary view's viewing arrow on its parent, as inspect answers it: its tip, the way it
+/// points (a unit vector, square to the fold line and into the parent) and the box its letter
+/// stands in, in paper millimetres (#13044).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ViewArrowResult {
+    pub tip: [f64; 2],
+    pub direction: [f64; 2],
+    pub letter_box_mm: BoxResult,
 }
 
 /// Where a setting's value comes from.
