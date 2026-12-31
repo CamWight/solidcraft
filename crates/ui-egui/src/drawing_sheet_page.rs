@@ -35,10 +35,12 @@ pub(crate) mod auto_marks;
 mod centre_ends;
 mod cut_line;
 mod detail_region;
+mod dimension_grips;
 mod grips;
 mod symbol_grips;
 pub(crate) mod text_snap;
 mod view_tools;
+pub(crate) use dimension_grips::arrows_read;
 pub(crate) use view_tools::table_snap_lines;
 
 use std::cell::RefCell;
@@ -324,6 +326,9 @@ pub struct Page {
     /// The sheet's pictures' pixels on the GPU: they change apart from the marks, as each is drawn.
     pictures: PictureTextures,
     view_tools: view_tools::State,
+    /// Where the parts of the dimension last asked for are: the one selected alone, for its grips, or
+    /// the one under the pointer with the Dimension tool in hand ([`dimension_grips::read`]).
+    dimension: Option<dimension_grips::Dimension>,
     /// The automatic centre marks and lines the last frame drew, and the one picked (#34859).
     auto_marks: auto_marks::State,
     /// The object under the pointer on the last frame, as the selection names it: what a
@@ -332,6 +337,9 @@ pub struct Page {
     /// The parts list under the pointer on the last frame. A table is not one of the selection's
     /// objects, so a right-click's menu finds it here ([`parts_list_under`]).
     parts_list: Option<u64>,
+    /// The end of the selected dimension whose grip the last frame's right-click was on, and that
+    /// dimension: its menu offers Re-attach End ([`dimension_end_under`]).
+    dimension_end: Option<(u64, usize)>,
     /// What the last frame drew, in paint order: Select Other lists what is under the
     /// pointer from it ([`everything_under`]).
     objects: Arc<[SheetObject]>,
@@ -363,9 +371,11 @@ impl Default for Page {
             marks: None,
             pictures: PictureTextures::default(),
             view_tools: Default::default(),
+            dimension: None,
             auto_marks: Default::default(),
             hover: None,
             parts_list: None,
+            dimension_end: None,
             objects: Arc::from([]),
             chosen: None,
             drawn_at: None,
@@ -514,6 +524,7 @@ pub(crate) fn select_sheet(app: &mut SolveApp, sheet: u64) {
         page.view_tools = Default::default();
         page.hover = None;
         page.parts_list = None;
+        page.dimension_end = None;
         page.drawn_at = None;
         page.shown = None;
     }
@@ -527,6 +538,23 @@ pub(crate) fn hovered(app: &SolveApp) -> Option<solidcraft_engine::Sel> {
 /// The parts list under the pointer on the last frame: a right-click's menu offers Renumber for it.
 pub(crate) fn parts_list_under(app: &SolveApp) -> Option<u64> {
     app.drawing_workspace.page.parts_list
+}
+
+/// The end of the selected dimension that the right-click just made is on, and that dimension.
+pub(crate) fn dimension_end_under(app: &SolveApp) -> Option<(u64, usize)> {
+    app.drawing_workspace.page.dimension_end
+}
+
+/// Re-attach End, from the right-click menu: end `end` of dimension `object` follows the pointer until a
+/// click puts it onto what is there, by one `drawing.dimension.attach`. Whether it could be taken.
+pub(crate) fn reattach_end(app: &mut SolveApp, object: u64, end: usize) -> bool {
+    view_tools::carry_end(app, object, end)
+}
+
+/// Esc with a grip dragged or an end carried: it goes back where it was, before any panel closes. Whether
+/// there was one.
+pub(crate) fn drop_grip(app: &mut SolveApp) -> bool {
+    view_tools::drop_grip(app)
 }
 
 /// Something under the pointer on the sheet, as Select Other lists it.
@@ -920,12 +948,19 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let before_navigation = OnScreen::of(&page.cam, canvas);
     // As in the model, a primary drag the navigation does not take is a box selection.
     let mut box_free = true;
+    // Not while its text waits for its font: it would be kept without one.
+    if owns_tools && !view.waiting_for_fonts {
+        dimension_grips::keep(app, &drawing, &view.stale);
+    }
+    // An end carried waits for its click with no button down, so the wheel and the middle button still move the sheet.
+    let carried = view_tools::carrying(app);
     if !owns_tools
+        || carried
         || !view_tools::owns_drag(app, &response, before_navigation, &drawing, &view.objects, &view.cuts, &view.stale, &view.balloons, &view.centres)
     {
         with_sheet_camera(app, |app| {
             let input = crate::navigation::handle(app, ui, canvas, &response, crate::navigation::NavCanvas::DrawingSheet);
-            box_free = input.primary_nav.is_none() && input.mode.is_none();
+            box_free = !carried && input.primary_nav.is_none() && input.mode.is_none();
         });
     } else {
         box_free = false;
@@ -1132,6 +1167,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     app.drawing_workspace.page.parts_list =
         hit.filter(|hit| hit.kind == ObjectKind::PartsList && hovered_object == Some(hit.object)).map(|hit| hit.object);
     app.drawing_workspace.page.drawn_at = Some((sheet, at));
+    let sheet_grips = grips::Sheet { drawing: &drawing, objects: &view.objects, cuts: &view.cuts, centres: &view.centres, stale: &view.stale };
+    let right_clicked = response.interact_pointer_pos().filter(|_| owns_tools && !placing && response.secondary_clicked());
+    app.drawing_workspace.page.dimension_end = right_clicked.and_then(|screen| grips::dimension_end_at(app, at, sheet_grips, screen));
     app.drawing_workspace.page.objects = view.objects.clone();
     // A choice from Select Other ends with its selection: selecting the same object again later,
     // on its own, says nothing about what covers it elsewhere.
@@ -1147,22 +1185,24 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     {
         if placing {
             crate::drawing_workspace::finish_tool(app);
-        } else {
+        } else if !view_tools::drop_carried(app) {
             let held = crate::tool_modifiers::Held::from_modifiers(ui.input(|input| input.modifiers));
             crate::context_menu::open(app, point, held);
         }
     }
     // A double-click on an arrow of a section's cutting line flips the section (#32740); elsewhere on
     // the line it opens the section's options, as a double-click on the section does.
-    let sheet_grips = grips::Sheet { drawing: &drawing, objects: &view.objects, cuts: &view.cuts, centres: &view.centres, stale: &view.stale };
-    let flipped = owns_tools
+    let on_arrow = owns_tools
         && response.double_clicked()
         && !placing
-        && response.interact_pointer_pos().is_some_and(|screen| cut_line::flip_at(app, at, sheet_grips, screen));
+        && response.interact_pointer_pos().is_some_and(|screen| {
+            // On an arrowhead of the dimension selected, it opens the styles of that end (#32542).
+            cut_line::flip_at(app, at, sheet_grips, screen) || dimension_grips::open_end_styles_at(app, at, sheet_grips, screen)
+        });
     if owns_tools
         && response.double_clicked()
         && !placing
-        && !flipped
+        && !on_arrow
         && let Some(hit) = hit
     {
         let opens = crate::drawing_workspace::kinds::double_click_opens(hit.kind);
@@ -1233,7 +1273,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let waiting = view.stale.len() + view.stale_dimensions.len();
     if working {
         let text = tr!("ui.sheet_page.working", count = &waiting.max(1).to_string());
-        hint(&painter, free_area(app, canvas), &text);
+        hint(&painter, free_area(app, canvas), &text, "sheet:working");
+    } else if view_tools::carrying(app) {
+        hint(&painter, free_area(app, canvas), tr!("ui.drawing_dimension.reattach_hint"), "sheet:reattach");
     }
     let area = free_area(app, canvas);
     if paint_offscreen_arrow(ui, &painter, area, sheet_rect, &t) {
@@ -1474,15 +1516,15 @@ fn words(status: &Status, left_out: Option<&drawing_scene::ViewOmission>, out_of
     words
 }
 
-/// The "views still being drawn" hint, at the top of the free canvas.
-fn hint(painter: &egui::Painter, area: Rect, text: &str) {
+/// A hint at the top of the free canvas, such as "views still being drawn", as `name` for scenarios.
+fn hint(painter: &egui::Painter, area: Rect, text: &str, name: &str) {
     let t = Tokens::get();
     let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.font_label), t.text);
     let at = pos2(area.center().x - galley.size().x / 2.0, area.top() + t.space_8 * 7.0);
     let chip = Rect::from_min_size(at, galley.size()).expand(t.space_4);
     painter.rect_filled(chip, t.space_4, t.panel);
     painter.galley(at, galley, t.text);
-    crate::scenario::publish_rect("sheet:working", chip);
+    crate::scenario::publish_rect(name, chip);
 }
 
 /// The zoom as the navigation bar shows it, in percent: whole above 10 %, to a tenth below.

@@ -1562,6 +1562,7 @@ pub fn on_sheet(s: &Session, drawing: &Drawing, id: u64, cmd: &str) -> Result<On
 }
 
 /// Where a saved view puts what it draws on its sheet ([`view_on_sheet`]).
+#[derive(Debug)]
 pub(crate) struct ViewOnSheet {
     pub breaks: Option<solidcraft_geom::drawing_break::BreakMap>,
     /// The frame its records are laid out through, centred on the view.

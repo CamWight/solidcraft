@@ -1,6 +1,7 @@
 //! Selection and move interaction on a drawing sheet. What is selected is the session's
 //! selection (`Sel::Drawing`), picked with the same click, Shift/Ctrl and box rules as the model,
 //! so Delete, Escape and Select All work on it through the shared paths.
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cad_values::Vec2;
@@ -11,12 +12,12 @@ use solidcraft_engine::{
     cmd::DimensionDrag,
     doc::{drawing::Drawing, ids::encode},
     drawing_scene::{self, BalloonState, CentreState, CutState, SheetObject},
-    geom::{Aabb2, paper::ObjectKind, prelude::*},
+    geom::{paper::ObjectKind, prelude::*},
 };
 use solidcraft_theme::Tokens;
 
 use super::grips::{self, Sheet};
-use super::{HOVER_BAND, Marks, OnScreen, text_snap::TextSnap};
+use super::{HOVER_BAND, Marks, OnScreen, dimension_grips, text_snap::TextSnap};
 use crate::drawing_workspace::edge_pick::RELAYOUT_PX;
 use crate::{SolveApp, drawing_workspace};
 
@@ -24,11 +25,8 @@ use crate::{SolveApp, drawing_workspace};
 pub(super) struct State {
     drag: Option<Drag>,
     /// A grip of the record selected alone being dragged ([`grips`]): a section's cutting line, a
-    /// detail's region, a placed symbol, a centre mark's or line's end.
+    /// detail's region, a placed symbol, a centre mark's or line's end, a dimension's end.
     grip: Option<grips::Live>,
-    /// The box round a dimension's text on paper, as of a revision: looked up once while the
-    /// pointer stays over that dimension with the Dimension tool in hand ([`over_text`]).
-    text_box: Option<(u64, u64, Vec<Aabb2>)>,
     /// The dimensions a sheet drag lays out where they go ([`live_dimensions`]), kept between frames.
     live: Vec<Live>,
     /// Where the text of the one dimension being dragged snaps.
@@ -39,11 +37,14 @@ pub(super) struct State {
 /// once ([`DimensionDrag`]), then laid out again only as the pointer moves on.
 struct Live {
     id: u64,
-    /// The session's revision it was made ready at: a change under the drag, such as an undo, makes it
+    /// The session's revision it is made ready at: a change under the drag, such as an undo, makes it
     /// ready again.
     revision: u64,
-    /// None when it can't be dragged, in the move's words: it shows where it is, as the release leaves it.
-    drag: Option<DimensionDrag>,
+    /// Made ready when it is first laid out, the frame after it is picked up: the pick-up asks its snaps
+    /// ([`TextSnap::ask`]), and each reads the dimension and places its view, too much for one frame
+    /// (#32542). None when it can't be dragged, in the move's words: it shows where it is, as the
+    /// release leaves it.
+    drag: OnceCell<Option<DimensionDrag>>,
     /// Its first frame, whose sheet still draws it where it is: shown there, not laid out.
     picked_up: bool,
     /// Where it was last laid out ([`Shown`]); none until it is laid out.
@@ -85,7 +86,26 @@ pub(super) mod live_layouts {
     }
 }
 
-/// Counts the `drawing.dimension.inspect` runs [`over_text`] makes on this thread.
+/// Counts the dimensions a sheet drag makes ready ([`DimensionDrag::new`]) on this thread.
+#[cfg(test)]
+pub(super) mod readied {
+    use std::cell::Cell;
+
+    thread_local! {
+        static READY: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count() {
+        READY.with(|ready| ready.set(ready.get() + 1));
+    }
+
+    /// Those since the last ask.
+    pub(crate) fn take() -> usize {
+        READY.with(|ready| ready.replace(0))
+    }
+}
+
+/// Counts the `drawing.dimension.inspect` runs [`dimension_grips::read`] makes on this thread.
 #[cfg(test)]
 pub(super) mod inspects {
     use std::cell::Cell;
@@ -94,7 +114,7 @@ pub(super) mod inspects {
         static RUN: Cell<usize> = const { Cell::new(0) };
     }
 
-    pub(super) fn count() {
+    pub(crate) fn count() {
         RUN.with(|run| run.set(run.get() + 1));
     }
 
@@ -227,12 +247,34 @@ pub(super) fn owns_drag(
                         .is_some_and(|(hit, pointer)| !tool || in_tool(app, &hit, pointer, HOVER_BAND / at.scale)))))
 }
 
+/// Takes hold of end `end` of dimension `object` with no button down ([`grips::carry_end`]). Whether it did.
+pub(super) fn carry_end(app: &mut SolveApp, object: u64, end: usize) -> bool {
+    let carried = grips::carry_end(app, object, end);
+    let took = carried.is_some();
+    app.drawing_workspace.page.view_tools.grip = carried;
+    took
+}
+
+/// Whether an end is carried.
+pub(super) fn carrying(app: &SolveApp) -> bool {
+    app.drawing_workspace.page.view_tools.grip.as_ref().is_some_and(grips::Live::carried)
+}
+
+/// Puts a grip dragged, or an end carried, back where it was, with nothing sent. Whether there was one.
+pub(super) fn drop_grip(app: &mut SolveApp) -> bool {
+    app.drawing_workspace.page.view_tools.grip.take().is_some()
+}
+
+/// Puts an end carried back where it was, with nothing sent. Whether there was one.
+pub(super) fn drop_carried(app: &mut SolveApp) -> bool {
+    app.drawing_workspace.page.view_tools.grip.take_if(|grip| grip.carried()).is_some()
+}
+
 /// With the Dimension tool in hand, whether a press at `point` on `hit` is on what drags there:
 /// anything placed but a dimension, or the dimension's text as the pointer's hover last found it
 /// ([`over_text`] keeps it). Elsewhere on a dimension the press is the tool's, or navigation's.
 fn in_tool(app: &SolveApp, hit: &drawing_scene::Hit, point: Vec2, band: f64) -> bool {
-    let texts = app.drawing_workspace.page.view_tools.text_box.as_ref().filter(|(of, at, _)| *of == hit.object && *at == app.session.revision);
-    hit.kind != ObjectKind::Dimension || texts.is_some_and(|(.., texts)| texts.iter().any(|text| text.inflated(band).contains(point)))
+    hit.kind != ObjectKind::Dimension || dimension_grips::over_kept_text(app, hit.object, point, band)
 }
 
 /// Whether `kind` is placed on a sheet by a place of its own, so a drag moves it by itself
@@ -254,17 +296,16 @@ pub(super) fn live_dimensions(drawing: &Drawing, items: &[(crate::dim_view::Drag
 }
 
 /// Keeps `live` to the dimensions of `items` that `drawing`'s sheet drag by `way` lays out alone, each
-/// made ready once, and again once the session changes under the drag.
+/// to be made ready once, and again once the session changes under the drag.
 fn sync_live(app: &SolveApp, drawing: &Drawing, live: &mut Vec<Live>, items: &[(crate::dim_view::Dragged, Vec2)], way: Vec2) {
     let revision = app.session.revision;
     let ids = live_dimensions(drawing, items, way);
     live.retain(|one| ids.contains(&one.id));
     for id in ids {
-        let ready = || DimensionDrag::new(&app.session, id).ok();
         match live.iter_mut().find(|one| one.id == id) {
             Some(one) if one.revision == revision => {}
-            Some(one) => *one = Live { id, revision, drag: ready(), picked_up: false, shown: None },
-            None => live.push(Live { id, revision, drag: ready(), picked_up: true, shown: None }),
+            Some(one) => *one = Live { id, revision, drag: OnceCell::new(), picked_up: false, shown: None },
+            None => live.push(Live { id, revision, drag: OnceCell::new(), picked_up: true, shown: None }),
         }
     }
 }
@@ -394,26 +435,7 @@ fn placed_origin(app: &SolveApp, response: &egui::Response, at: OnScreen, object
 /// hand the text is the dimension's, as in a sketch, and the rest of its box (its lines, and the
 /// edge it measures between them) stays the tool's to pick.
 pub(super) fn over_text(app: &mut SolveApp, id: u64, point: Vec2, band: f64) -> bool {
-    let revision = app.session.revision;
-    let kept = app.drawing_workspace.page.view_tools.text_box.take().filter(|(of, at, _)| *of == id && *at == revision);
-    let (.., texts) = kept.unwrap_or_else(|| {
-        // Each of its texts' boxes: a chain has one for each member.
-        #[cfg(test)]
-        inspects::count();
-        let read = app.run("drawing.dimension.inspect", json!({"dimension": encode(id)})).ok();
-        let boxes = read.as_ref().and_then(|read| read["layout"]["text_boxes"].as_array()).into_iter().flatten();
-        let texts = boxes
-            .filter_map(|corners| {
-                let corners: Vec<Vec2> =
-                    corners.as_array()?.iter().filter_map(|p| serde_json::from_value::<[f64; 2]>(p.clone()).ok().map(Vec2::from)).collect();
-                (corners.len() == 4).then(|| corners.iter().fold(Aabb2::EMPTY, |all, p| all.union(&Aabb2 { min: *p, max: *p })))
-            })
-            .collect();
-        (id, revision, texts)
-    });
-    let over = texts.iter().any(|text| text.inflated(band).contains(point));
-    app.drawing_workspace.page.view_tools.text_box = Some((id, revision, texts));
-    over
+    dimension_grips::read(app, id).over_text(point, band)
 }
 
 /// Cancel a view's drag; the selection stays (Escape clears it next).
@@ -591,9 +613,18 @@ impl Canvas<'_> {
         }
         // Inside a selected detail's region, on no handle, a note or dimension placed there is still the drag's.
         let placed_under = self.response.drag_started_by(PointerButton::Primary) && self.placed_annotation(app);
-        if placing && !tool {
+        // A lit grip of the dimension selected drags that dimension, whatever else is placed there.
+        let own = (!tool && self.response.drag_started_by(PointerButton::Primary))
+            .then(|| ui.input(|input| input.pointer.press_origin()))
+            .flatten()
+            .and_then(|screen| grips::own_drag_at(app, self.at, self.sheet(), screen));
+        // An end carried from the right-click menu: the next click is its drop, and a tool puts it down.
+        let carried = state.grip.as_ref().is_some_and(grips::Live::carried);
+        if placing && (!tool || carried) {
             state.drag = None;
             state.grip = None;
+        } else if carried {
+            state.drag = None;
         } else if !navigating
             && !tool
             && self.response.drag_started_by(PointerButton::Primary)
@@ -605,6 +636,7 @@ impl Canvas<'_> {
             state.grip = Some(live);
         } else if !navigating
             && !tool
+            && own.is_none()
             && self.response.drag_started_by(PointerButton::Primary)
             && let Some((hit, pointer)) = placed_origin(app, self.response, self.at, self.objects)
             && super::detail_region::is_outline(self.objects, &hit, pointer, HOVER_BAND / self.at.scale)
@@ -635,7 +667,8 @@ impl Canvas<'_> {
             self.begin_preview(app, items, pointer);
         } else if !navigating
             && self.response.drag_started_by(PointerButton::Primary)
-            && let Some((hit, pointer)) = placed_origin(app, self.response, self.at, self.objects)
+            && let Some((under, pointer)) = placed_origin(app, self.response, self.at, self.objects)
+            && let hit = own.map_or(under, |object| drawing_scene::Hit { object, kind: ObjectKind::Dimension, ..under })
             // With the tool in hand only a dimension's text is the dimension's: the rest is the tool's to pick.
             && (!tool || hit.kind != ObjectKind::Dimension || over_text(app, hit.object, pointer, HOVER_BAND / self.at.scale))
         {
@@ -689,6 +722,11 @@ impl Canvas<'_> {
                 })
                 .filter(|object| self.drawing.has_object(*object));
             crate::viewport::select(app, hit.map(|object| pick(self.drawing.id, object)), add, toggle);
+            // Selecting runs a command, which moves the session on: the grips read this frame are read again, so
+            // they don't blink, and the second click of a double-click still finds its arrowhead.
+            if app.drawing_workspace.page.dimension.is_some() {
+                dimension_grips::keep(app, self.drawing, self.stale);
+            }
         }
 
         if let Some(live) = state.grip.take() {
@@ -697,8 +735,16 @@ impl Canvas<'_> {
         let mut refused = None;
         if !tool {
             let hover = self.response.hover_pos().filter(|point| !crate::shell::covered(app, *point));
-            let words = grips::paint(app, ui, self.painter, self.at, self.sheet(), state.grip.as_ref(), hover);
-            refused = hover.zip(words);
+            match grips::paint(app, ui, self.painter, self.at, self.sheet(), state.grip.as_ref(), hover) {
+                Some(grips::Said::Refused(words)) => refused = hover.map(|pointer| (pointer, words)),
+                Some(grips::Said::Tip(tip)) => {
+                    crate::ui_kit::BackingTooltipExt::backing_on_hover_ui_at_pointer(self.response.clone(), |ui| {
+                        ui.set_max_width(ui.spacing().tooltip_width);
+                        ui.label(tip);
+                    });
+                }
+                None => {}
+            }
         }
         if dragging_dimension() {
             if crate::dim_view::preview().is_some() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -882,7 +928,12 @@ impl Canvas<'_> {
             if std::mem::take(&mut one.picked_up) {
                 one.shown = Some(Shown { way: Vec2::ZERO, tolerance: sheet.tolerance, marks: None });
             } else if one.shown.as_ref().is_none_or(moved_on) {
-                let laid = one.drag.as_ref().and_then(|drag| {
+                let ready = one.drag.get_or_init(|| {
+                    #[cfg(test)]
+                    readied::count();
+                    DimensionDrag::new(&app.session, one.id).ok()
+                });
+                let laid = ready.as_ref().and_then(|drag| {
                     #[cfg(test)]
                     live_layouts::count();
                     drag.scene(way).ok()

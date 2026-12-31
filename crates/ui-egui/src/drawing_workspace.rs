@@ -1401,11 +1401,13 @@ fn sheet_card(
     }
 }
 
-/// The row a Browser or sheet-card menu belongs to: one sheet, or the drawing itself (#19048).
+/// What a menu of a drawing belongs to: a Browser or sheet-card row of one sheet or of the drawing itself
+/// (#19048), or one end of a dimension's lines, whose style it picks (#32542).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum MenuRow {
     Sheet(u64),
     Drawing,
+    DimensionEnd { dimension: u64, end: usize },
 }
 
 /// The open row menu: the (document, drawing) it belongs to, and which row.
@@ -1419,6 +1421,24 @@ struct SheetMenu {
 
 fn open_sheet_menu(app: &mut SolveApp, drawing: u64, row: MenuRow, anchor: ui_kit::MenuAnchor) {
     app.drawing_workspace.sheet_menu = Some(SheetMenu { owner: (app.session.uid, drawing), row, anchor, first: true });
+}
+
+/// Opens the styles of end `end` (0 the first, 1 the second) of `dimension`'s lines as a menu at `at`.
+/// False when the dimension has no such end.
+pub(crate) fn open_end_styles(app: &mut SolveApp, dimension: u64, end: usize, at: egui::Pos2) -> bool {
+    let Ok(drawing) = app.session.drawing("drawing.inspect") else { return false };
+    if panels::end_style_items(app, drawing, dimension, end).is_empty() {
+        return false;
+    }
+    let drawing = drawing.id;
+    open_sheet_menu(app, drawing, MenuRow::DimensionEnd { dimension, end }, ui_kit::MenuAnchor::Point(at));
+    true
+}
+
+/// The styles of every end `dimension`'s lines have, each end under its own heading, as the sheet's
+/// right-click menu lists them. Empty for a dimension whose lines end in nothing.
+pub(crate) fn line_end_items(app: &SolveApp, drawing: &solidcraft_engine::doc::drawing::Drawing, dimension: u64) -> Vec<ui_kit::Item> {
+    (0..2).flat_map(|end| panels::end_style_items(app, drawing, dimension, end)).collect()
 }
 
 /// The sheet menu's Move up and Move down: entry id, label, why it is off at that end, and the
@@ -1494,13 +1514,24 @@ fn show_sheet_menu(app: &mut SolveApp, ctx: &egui::Context) {
                     .off_because((drawing.sheets.len() <= 1).then(|| tr!(app, "ui.drawing_sheets.last_sheet").into())),
             ]
         }
+        MenuRow::DimensionEnd { dimension, end } => panels::end_style_items(app, &drawing, dimension, end),
     };
+    // The dimension was deleted under its menu.
+    if items.is_empty() {
+        return;
+    }
     let id = egui::Id::unique(("drawing_sheet_actions", menu.owner, menu.row));
     let output = ui_kit::Menu::popup(ctx, id, menu.anchor, &items, menu.first);
     menu.first = false;
     if let Some(action) = output.picked {
         if action.id == "delete" {
             app.drawing_workspace.delete = Some((document, drawing_id, menu.row));
+            return;
+        }
+        if let (MenuRow::DimensionEnd { .. }, Some(params)) = (menu.row, &action.params) {
+            if let Err(error) = app.run(&action.id, params.clone()) {
+                say_refused(app, &action.id, &error);
+            }
             return;
         }
         let MenuRow::Sheet(sheet_id) = menu.row else {
@@ -1835,6 +1866,8 @@ fn show_delete_sheet(app: &mut SolveApp, ctx: &egui::Context) {
                 serde_json::json!({"sheet": encode(sheet_id), "contents": "delete"}),
             )
         }
+        // Its menu deletes nothing.
+        MenuRow::DimensionEnd { .. } => return,
     };
     let (closed, answer) = ui_kit::Confirm::new(egui::Id::unique(("drawing_delete", pending)), "delete", label)
         .tone(ui_kit::Tone::Danger)
@@ -2428,6 +2461,53 @@ mod tests {
         h.frames(3);
         assert!(!on(&h), "unticked: off again");
         assert_eq!(h.app.session.undo.len(), steps + 2);
+    }
+
+    /// A pitch circle's radius ends at the circle alone, as a hole's does, so its menu offers one end's
+    /// styles; its diameter's offers both (#32542).
+    #[test]
+    fn a_pitch_circles_radius_offers_one_line_end() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::dimension::DimensionKind;
+        let mut h = Harness::new();
+        drawing_with_a_view(&mut h).unwrap();
+        let view = solidcraft_engine::doc::ids::encode(h.app.session.drawing("test").unwrap().views[0].id);
+        h.app.run("drawing.dimension.add", json!({"view": view, "kind": {"length": {"edge": [20, 0, 0]}}})).unwrap();
+        let mut drawing = solidcraft_engine::doc::drawing::Drawing::clone(h.app.session.drawing("test").unwrap());
+        let id = drawing.dimensions[0].id;
+        let both = line_end_items(&h.app, &drawing, id).len();
+        for (diameter, rows) in [(true, both), (false, both / 2)] {
+            std::sync::Arc::make_mut(&mut drawing.dimensions[0]).kind = DimensionKind::Pitch { circle: 7, diameter };
+            assert_eq!(line_end_items(&h.app, &drawing, id).len(), rows, "diameter {diameter}");
+        }
+    }
+
+    /// Whatever styles a dimension's two ends have, each end's rows tick its own and no other; an end or a
+    /// dimension that isn't there has no rows (#32542). Every pair of styles, as there are few.
+    #[test]
+    fn the_line_end_menu_ticks_each_ends_own_style_for_every_pair() {
+        use serde_json::json;
+        use solidcraft_engine::geom::paper::annotate::EndStyle;
+        let mut h = Harness::new();
+        drawing_with_a_view(&mut h).unwrap();
+        let view = solidcraft_engine::doc::ids::encode(h.app.session.drawing("test").unwrap().views[0].id);
+        h.app.run("drawing.dimension.add", json!({"view": view, "kind": {"length": {"edge": [20, 0, 0]}}})).unwrap();
+        let mut drawing = solidcraft_engine::doc::drawing::Drawing::clone(h.app.session.drawing("test").unwrap());
+        let id = drawing.dimensions[0].id;
+        // Under its heading an end lists the sheet's own, then each style.
+        let styles: Vec<Option<EndStyle>> = std::iter::once(None).chain(EndStyle::ALL.map(Some)).collect();
+        let rows = 1 + styles.len();
+        for (i, first) in styles.iter().enumerate() {
+            for (j, second) in styles.iter().enumerate() {
+                let dimension = std::sync::Arc::make_mut(&mut drawing.dimensions[0]);
+                (dimension.first_end, dimension.second_end) = (*first, *second);
+                let items = line_end_items(&h.app, &drawing, id);
+                let ticked: Vec<usize> = (0..items.len()).filter(|k| items[*k].checked == Some(true)).collect();
+                assert_eq!((items.len(), ticked), (2 * rows, vec![1 + i, rows + 1 + j]), "{first:?} and {second:?}");
+            }
+        }
+        assert!(line_end_items(&h.app, &drawing, id.wrapping_add(1)).is_empty(), "no such dimension");
+        assert!([2, usize::MAX].iter().all(|end| panels::end_style_items(&h.app, &drawing, id, *end).is_empty()), "no such end");
     }
 
     fn drawing_with_a_view(h: &mut Harness) -> Option<u64> {
@@ -5502,6 +5582,132 @@ mod tests {
         assert!(open_drawing_settings(&h).is_some(), "the window stays open through an undo");
     }
 
+    /// The drawing's dimension offset, whether it keeps one of its own, and how many undo steps there are.
+    fn offset_now(h: &Harness) -> (f64, bool, usize) {
+        let drawing = the_drawing(h);
+        (drawing.dimension_spacing().offset_mm, drawing.dimension_spacing.is_some(), h.app.session.undo.len())
+    }
+
+    const OFFSET_ROW: &str = "drawing:drawing_settings:dimension_offset";
+
+    /// The dimension offset is saved on Enter or on leaving its field, once, in one undo step. 10, the
+    /// default, is kept as none. The row follows an undo, a redo and the command run by a program.
+    #[test]
+    fn the_dimension_offset_row_saves_once_and_follows_the_drawing() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::Updates;
+        use solidcraft_engine::geom::cell::Projection;
+
+        let mut h = drawing_open(json!({}));
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        let steps = h.app.session.undo.len();
+        assert!(h.widget("10 mm").is_some() && offset_now(&h) == (10.0, false, steps), "a new drawing's is the default");
+
+        retype(&mut h, OFFSET_ROW, "14");
+        assert_eq!(offset_now(&h), (10.0, false, steps), "nothing is saved while it is typed");
+        h.step(&json!({"key":"Enter"})).unwrap();
+        h.frames(3);
+        assert_eq!(offset_now(&h), (14.0, true, steps + 1), "Enter saves");
+        // A click on another row leaves the field and is that row's own change too.
+        retype(&mut h, OFFSET_ROW, "12");
+        h.step(&json!({"click":{"handle":"drawing:drawing_settings:projection:first"}})).unwrap();
+        h.frames(3);
+        assert_eq!((offset_now(&h), the_drawing(&h).projection), ((12.0, true, steps + 3), Projection::First), "leaving saves");
+        retype(&mut h, OFFSET_ROW, "13");
+        h.step(&json!({"click":{"handle":"drawing:drawing_settings:updates:deferred"}})).unwrap();
+        h.frames(3);
+        assert_eq!((offset_now(&h), the_drawing(&h).updates), ((13.0, true, steps + 5), Updates::Deferred), "whichever row it is");
+        retype(&mut h, OFFSET_ROW, "10 mm");
+        h.step(&json!({"key":"Enter"})).unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"drawing:drawing_settings:updates:deferred"}})).unwrap();
+        h.frames(3);
+        assert_eq!(offset_now(&h), (10.0, false, steps + 6), "the default is kept as none, and leaving after Enter saves nothing more");
+
+        for (command, shown) in [("edit.undo", "13 mm"), ("edit.redo", "10 mm")] {
+            h.app.run(command, json!({})).unwrap();
+            h.frames(2);
+            assert!(h.widget(shown).is_some(), "{command}: the row shows {shown}");
+        }
+        h.app.run("drawing.dimension_spacing.set", json!({"offset_mm": 9})).unwrap();
+        h.frames(2);
+        assert!(h.widget("9 mm").is_some(), "and what a program set");
+    }
+
+    /// A decimal comma reads as a point. What isn't a number, or isn't an offset, changes nothing: the
+    /// status line says why and the row shows the old value again.
+    #[test]
+    fn the_dimension_offset_row_refuses_what_is_no_offset() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        for (typed, saved) in [("7.5", 7.5), ("8", 8.0), ("7,5", 7.5)] {
+            retype(&mut h, OFFSET_ROW, typed);
+            h.step(&json!({"key":"Enter"})).unwrap();
+            h.frames(3);
+            assert_eq!(offset_now(&h).0, saved, "{typed}");
+        }
+        let before = offset_now(&h);
+        for typed in ["0", "-1", "5001", "abc", ""] {
+            h.app.status = None;
+            retype(&mut h, OFFSET_ROW, typed);
+            h.step(&json!({"key":"Enter"})).unwrap();
+            h.frames(3);
+            assert_eq!(offset_now(&h), before, "{typed:?} changes nothing");
+            let (reason, _, error) = h.app.status.clone().unwrap_or_else(|| panic!("{typed:?} says why"));
+            assert!(error, "{typed:?}: {reason}");
+            assert_eq!(reason == "Type a number in mm, such as 10", ["abc", ""].contains(&typed), "{typed:?}: {reason}");
+            assert!(h.widget("7.5 mm").is_some(), "{typed:?}: the old value is back");
+        }
+    }
+
+    /// Esc while typing an offset saves nothing and leaves the window open; the next Esc closes it.
+    /// Closing the window with the pointer leaves the field, so what is typed is saved, once.
+    #[test]
+    fn esc_in_the_dimension_offset_row_saves_nothing_and_closing_the_window_saves() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        let steps = h.app.session.undo.len();
+        retype(&mut h, OFFSET_ROW, "14");
+        h.step(&json!({"key":"Escape"})).unwrap();
+        h.frames(3);
+        assert_eq!(offset_now(&h), (10.0, false, steps), "Esc saves nothing");
+        assert!(h.widget("10 mm").is_some() && open_drawing_settings(&h).is_some(), "the old value is back, in an open window");
+        h.step(&json!({"key":"Escape"})).unwrap();
+        h.frames(2);
+        assert_eq!((open_drawing_settings(&h), offset_now(&h).2), (None, steps), "the next Esc closes the window");
+
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        retype(&mut h, OFFSET_ROW, "14");
+        h.step(&json!({"click":{"handle":"dialog:close"}})).unwrap();
+        h.frames(3);
+        assert_eq!((open_drawing_settings(&h), offset_now(&h)), (None, (14.0, true, steps + 1)));
+    }
+
+    /// An offset with more digits than the row shows keeps them all when the field is only visited.
+    #[test]
+    fn visiting_the_dimension_offset_row_keeps_every_digit() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.app.run("drawing.dimension_spacing.set", json!({"offset_mm": 12.345678})).unwrap();
+        h.step(&json!({"start":"drawing.set"})).unwrap();
+        h.frames(3);
+        let before = offset_now(&h);
+        h.step(&json!({"click":{"handle":OFFSET_ROW}})).unwrap();
+        h.frames(2);
+        h.step(&json!({"key":"Enter"})).unwrap();
+        h.frames(3);
+        assert_eq!((offset_now(&h), before.0), (before, 12.345678));
+    }
+
     /// The Browser's drawing row has a menu whose Drawing Settings opens the window on that drawing.
     #[test]
     fn browser_drawing_row_menu_opens_drawing_settings() {
@@ -6531,6 +6737,79 @@ mod tests {
         h.step(&json!({"widget":"OK"})).unwrap();
         h.frames(2);
         assert_eq!(own(&h), None, "an empty field follows the sheet");
+    }
+
+    /// Type `text` over what the field at `target` holds.
+    fn retype(h: &mut Harness, target: &str, text: &str) {
+        use serde_json::json;
+        for step in [json!({"click":{"handle":target}}), json!({"key":"A","cmd":true}), json!({"key":"Backspace"}), json!({"text":text})] {
+            h.step(&step).unwrap();
+        }
+        h.frames(2);
+    }
+
+    /// Sheet Settings' name, picture and scale fields save on Enter or on leaving them, in one undo
+    /// step, and Esc puts the old value back and saves nothing.
+    #[test]
+    fn a_sheet_field_saves_on_enter_or_on_leaving_it_and_not_on_esc() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.call("ui.resize", json!({"width": 1280, "height": 1600}));
+        h.app.drawing_workspace.settings_open = true;
+        h.frames(6);
+        let now = |h: &Harness| (the_drawing(h).sheets[0].clone(), h.app.session.undo.len());
+        for (field, typed) in [("name", "Cover"), ("dpi", "450"), ("scale", "1:7")] {
+            let target = format!("drawing:settings:{field}");
+            let before = now(&h);
+            retype(&mut h, &target, typed);
+            assert!(h.widget(typed).is_some(), "{field}: the text typed shows");
+            h.step(&json!({"key":"Escape"})).unwrap();
+            h.frames(3);
+            assert_eq!(now(&h), before, "{field}: Esc saves nothing");
+            assert!(h.widget(typed).is_none(), "{field}: Esc puts the old value back");
+            assert!(h.app.drawing_workspace.settings_open, "{field}: that Esc is the field's, not the panel's");
+
+            retype(&mut h, &target, typed);
+            h.step(&json!({"key":"Enter"})).unwrap();
+            h.frames(3);
+            assert_ne!(now(&h).0, before.0, "{field}: Enter saves");
+            assert_eq!(now(&h).1, before.1 + 1, "{field}: in one undo step");
+        }
+        let steps = now(&h).1;
+        retype(&mut h, "drawing:settings:name", "Back");
+        h.step(&json!({"click":{"handle":"drawing:settings:dpi"}})).unwrap();
+        h.frames(3);
+        assert_eq!((now(&h).0.name.as_str(), now(&h).1), ("Back", steps + 1), "leaving the field saves, once");
+
+        // What is typed stays while another program is in front, and Enter saves it once the window is back.
+        retype(&mut h, "drawing:settings:name", "Le");
+        h.window_unfocused = true;
+        h.frames(3);
+        h.step(&json!({"text":"ft"})).unwrap();
+        h.frames(3);
+        h.window_unfocused = false;
+        h.frames(3);
+        h.step(&json!({"key":"Enter"})).unwrap();
+        h.frames(3);
+        assert_eq!((now(&h).0.name.as_str(), now(&h).1), ("Left", steps + 2));
+    }
+
+    /// The picture's dpi takes a decimal comma, as the other number fields do.
+    #[test]
+    fn a_sheets_dpi_takes_a_decimal_comma() {
+        use serde_json::json;
+
+        let mut h = drawing_open(json!({}));
+        h.call("ui.resize", json!({"width": 1280, "height": 1600}));
+        h.app.drawing_workspace.settings_open = true;
+        h.frames(6);
+        for (typed, saved) in [("150.5", 150.5), ("300,5", 300.5), ("many", 300.5)] {
+            retype(&mut h, "drawing:settings:dpi", typed);
+            h.step(&json!({"key":"Enter"})).unwrap();
+            h.frames(3);
+            assert_eq!(the_drawing(&h).sheets[0].dpi, saved, "{typed}");
+        }
     }
 
     /// #31852: the Projected View panel's Orientation buttons turn the view it projects from. A

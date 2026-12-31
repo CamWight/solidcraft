@@ -431,6 +431,9 @@ pub struct MenuState {
     /// The parts list under the cursor when the sheet's menu opened. A table is not one of the
     /// selection's objects, so the menu is the list's, and Renumber numbers that list (#22861).
     pub(crate) parts_list: Option<u64>,
+    /// The end of the selected dimension whose grip the sheet's menu opened on, and that dimension:
+    /// Re-attach End moves that one (#32542).
+    pub(crate) dimension_end: Option<(u64, usize)>,
     /// The title block text cell under the cursor when the sheet's menu opened: its sheet, its name
     /// and whether it shows a logo, for Logo... and Remove Logo (#19031).
     pub(crate) title_cell: Option<(u64, String, bool)>,
@@ -1542,6 +1545,16 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
             }
         } else if drawing.dimension(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit Text", "edit").with(object));
+            if let Some((_, end)) = app.menu.dimension_end.filter(|(id, _)| id == one) {
+                let label = tr!(app, "ui.drawing_dimension.reattach_end");
+                v.push(act("ui.drawingReattachEnd", label, "dimension").with(json!({"object": encode(*one), "end": end})));
+            }
+            let styles = crate::drawing_workspace::line_end_items(app, drawing, *one);
+            if !styles.is_empty() {
+                let mut flyout = cmd(app, "drawing.dimension.edit", tr!(app, "ui.drawing_panel.line_ends"));
+                flyout.children = styles;
+                v.push(flyout);
+            }
         } else if drawing.notes.by_id(*one).is_some() {
             v.push(act("ui.drawingEdit", "Edit Note", "edit").with(object));
         } else if let Some(balloon) = drawing.balloons.by_id(*one) {
@@ -4313,6 +4326,8 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
     }
     if crate::drawing_workspace::active(app) {
         use crate::drawing_sheet_page::{Under, auto_marks};
+        // A grip of the dimension selected is on top of the line it measures: the menu is the dimension's.
+        let end = crate::drawing_sheet_page::dimension_end_under(app);
         // A parts list lies over the marks: the menu is the list's there.
         let list = crate::drawing_sheet_page::parts_list_under(app);
         let all = crate::drawing_sheet_page::everything_under(app, at);
@@ -4320,8 +4335,11 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
         // automatic centre mark or line under the pointer is picked on its own: the menu is its. Its
         // ends reach past the view, so it is looked for off the view too, as a click does.
         let (mark, chosen) = match crate::drawing_sheet_page::chosen_from(app, &all) {
+            _ if end.is_some() => (None, app.session.selection.first().cloned()),
             Some(Under::AutoMark(which)) => (auto_marks::find(app, &which), None),
-            Some(Under::Object(object)) => (None, Some(object)),
+            Some(Under::Object(object)) => {
+                (None, app.session.selection.iter().find(|sel| matches!(sel, Sel::Drawing { object: of, .. } if *of == object)).cloned())
+            }
             None => match all.first() {
                 Some(Under::AutoMark(which)) if list.is_none() && !crate::drawing_sheet_page::over_placed(app) => {
                     (auto_marks::find(app, which), None)
@@ -4329,9 +4347,7 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
                 _ => (None, None),
             },
         };
-        let list = list.filter(|list| chosen.is_none_or(|object| object == *list));
-        let chosen =
-            chosen.and_then(|id| app.session.selection.iter().find(|sel| matches!(sel, Sel::Drawing { object, .. } if *object == id)).cloned());
+        let list = list.filter(|list| chosen.as_ref().is_none_or(|sel| matches!(sel, Sel::Drawing { object, .. } if object == list)));
         let under = chosen.or_else(|| crate::drawing_sheet_page::hovered(app));
         // Over a view on the sheet, the model line under the cursor (Hide in This View, #22107).
         let over_view = match &under {
@@ -4353,6 +4369,7 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: crate::tool_modifiers::Held) {
         app.menu.drawing_line = line;
         app.menu.auto_mark = mark;
         app.menu.parts_list = list;
+        app.menu.dimension_end = end;
         app.menu.over_geometry = !all.is_empty();
         app.menu.title_cell = cell;
         return;
@@ -4490,6 +4507,7 @@ pub(crate) fn open_on_sheet(app: &mut SolveApp, at: Pos2, held: crate::tool_modi
     app.menu.drawing_line = None;
     app.menu.auto_mark = None;
     app.menu.parts_list = None;
+    app.menu.dimension_end = None;
     app.menu.title_cell = None;
     crate::select_other::close(app);
     if let Some(sel) = under {

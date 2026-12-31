@@ -1126,12 +1126,35 @@ fn ends_choice(style: Option<EndStyle>) -> usize {
     style.and_then(|style| EndStyle::ALL.iter().position(|each| *each == style)).map_or(0, |at| at + 1)
 }
 
-/// How many ends of its own a dimension's lines have: a radius ends only at its arc, and an ordinate
-/// set's leaders end in nothing.
-fn ends_shown(kind: &DimensionKind) -> usize {
+/// The styles end `end` (0 the first, 1 the second) of a dimension's lines can take, as a menu: its
+/// sheet's first, then each, the one it has ticked. Each runs `drawing.dimension.edit`. Empty for an end
+/// the dimension doesn't have.
+pub(super) fn end_style_items(app: &SolveApp, drawing: &Drawing, dimension: u64, end: usize) -> Vec<ui_kit::Item> {
+    let arrows = crate::drawing_sheet_page::arrows_read(app, dimension);
+    let Some(item) = drawing.dimension(dimension).filter(|item| end < ends_shown(&item.kind, arrows)) else { return Vec::new() };
+    let (key, heading, now) = match end {
+        0 => ("first_end", tr!("ui.drawing_panel.first_end"), item.first_end),
+        _ => ("second_end", tr!("ui.drawing_panel.second_end"), item.second_end),
+    };
+    let row = |label: &str, style: Option<EndStyle>| {
+        let set = json!({key: style.map(EndStyle::name)});
+        ui_kit::Item::action("drawing.dimension.edit", label, "").with(json!({"dimension": ids::encode(dimension), "set": set})).checked(style == now)
+    };
+    let styles = EndStyle::ALL.into_iter().zip(end_style_labels()).map(|(style, label)| row(label, Some(style)));
+    [ui_kit::Item::heading(heading), row(tr!("ui.drawing_panel.as_sheet"), None)].into_iter().chain(styles).collect()
+}
+
+/// How many ends of its own a dimension's lines have: a radius, whatever it is of, ends only at its arc,
+/// and an ordinate set's leaders end in nothing. A sphere's is a radius or a diameter by how much of the
+/// sphere its view shows, so the `arrows` it was drawn with say which.
+fn ends_shown(kind: &DimensionKind, arrows: Option<usize>) -> usize {
     match kind {
+        DimensionKind::Sphere { .. } if arrows == Some(1) => 1,
         DimensionKind::Ordinate { .. } => 0,
-        DimensionKind::Radial { diameter: false, .. } => 1,
+        DimensionKind::Radial { diameter: false, .. }
+        | DimensionKind::Pitch { diameter: false, .. }
+        | DimensionKind::FlatRadial { diameter: false, .. }
+        | DimensionKind::Torus { .. } => 1,
         _ => 2,
     }
 }
@@ -1191,7 +1214,7 @@ pub(super) fn offset_mm(typed: &str) -> Option<f64> {
 
 /// An offset as the Offset field shows it: a dragged line's, or one measured from a circle's middle,
 /// has more digits than anyone reads.
-fn shown_offset(offset: f64) -> String {
+pub(super) fn shown_offset(offset: f64) -> String {
     crate::dialogs_assembly::num(offset, "mm")
 }
 
@@ -1239,6 +1262,7 @@ fn role_and_tolerance(ui: &mut egui::Ui, edit: &mut DimensionEdit, suffix: &str)
 /// the sketch dimension it was brought in from (#39134). Apply and OK change it through
 /// `drawing.dimension.edit`, in one undo step. Returns whether to close.
 pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: u64) -> bool {
+    let arrows = crate::drawing_sheet_page::arrows_read(app, selected);
     let kept = app.drawing_workspace.dimension_edit.take().filter(|edit| edit.dimension == selected);
     let revision = app.session.revision;
     let followed = match &kept {
@@ -1271,7 +1295,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         let second = (second_choice(item.alternate_unit.as_ref()), own_unit, drawing.alternate_unit.as_ref().map(|unit| unit.place));
         let shown = (kind, item.offset_mm, usize::from(item.decimals), choices, text_way, item.override_text.clone().unwrap_or_default());
         let limits = (role, tolerance_fields(shows.tolerance.as_ref(), kind == 2, units), of_sketch);
-        Some((shown, single, suffix, limits, ends, ends_shown(&item.kind), second))
+        Some((shown, single, suffix, limits, ends, ends_shown(&item.kind, arrows), second))
     });
     let Some((shown, single, suffix, (role, tolerance, of_sketch), ends, ends_shown, (second, own_unit, drawings_place))) = placed else {
         return super::inset(ui, |ui| ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked());
@@ -2082,20 +2106,36 @@ fn change_drawing(app: &mut SolveApp, key: &str, value: Value) {
     }
 }
 
+/// A text field that saves on Enter or on leaving it, and not on Esc, which puts `saved` back. What
+/// is typed is kept by `id`, and only while the field has the keyboard, also when another program is in
+/// front of the window. Returns the text to save, none while it is `saved`, and the field's response.
+pub(super) fn saved_field(ui: &mut egui::Ui, id: egui::Id, saved: String, hint: &str, reserve: f32) -> (Option<String>, egui::Response) {
+    let context = ui.ctx().clone();
+    let mut text = context.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| saved.clone());
+    let (enter, response) = ui_kit::text_field_reserving(ui, &mut text, hint, reserve);
+    if !context.memory(|memory| memory.has_focus(response.id)) {
+        context.data_mut(|data| data.remove::<String>(id));
+    } else if response.changed() {
+        context.data_mut(|data| data.insert_temp(id, text.clone()));
+    }
+    // Esc takes the keyboard from the field before it draws, so it reads as leaving too.
+    let escaped = ui_kit::text_edit_escape_owner(&context) == Some(response.id);
+    let left = enter || response.lost_focus();
+    ((left && !escaped && text != saved).then_some(text), response)
+}
+
 /// The scale the sheet's views follow: empty for none. An entry that can't be read is dropped.
 fn sheet_scale_field(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet) {
-    let context = ui.ctx().clone();
     let id = ui.make_persistent_id(("sheet_settings_scale", app.session.uid, sheet.id));
-    let saved = || sheet.scale.map(|scale| scale.to_string()).unwrap_or_default();
-    let mut text = context.data(|data| data.get_temp::<String>(id)).unwrap_or_else(saved);
+    let saved = sheet.scale.map(|scale| scale.to_string()).unwrap_or_default();
     let label = tr!("ui.scale");
-    let (enter, response) = ui_kit::row(ui, label, |ui| ui_kit::text_field_reserving(ui, &mut text, tr!("ui.drawing_panel.none"), 0.0));
+    let (typed, response) = ui_kit::row(ui, label, |ui| saved_field(ui, id, saved, tr!("ui.drawing_panel.none"), 0.0));
     crate::scenario::publish_target("drawing:settings:scale", response.rect);
     ui_kit::below_row_control(ui, label, ui.available_width(), |ui| {
         settings_note(ui, "ui.drawing_settings.sheet_scale_help");
     });
-    if enter || response.lost_focus() {
-        let typed = text.trim();
+    if let Some(typed) = typed {
+        let typed = typed.trim();
         if typed.is_empty() && sheet.scale.is_some() {
             change_sheet(app, sheet.id, "scale", Value::Null);
         } else if let Some(scale) = typed_scale(typed)
@@ -2103,28 +2143,19 @@ fn sheet_scale_field(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet) {
         {
             change_sheet(app, sheet.id, "scale", json!(scale));
         }
-        context.data_mut(|data| data.remove::<String>(id));
-    } else if response.changed() {
-        context.data_mut(|data| data.insert_temp(id, text));
     }
 }
 
 fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u64, u64, u64)) {
-    let context = ui.ctx().clone();
     let name_id = ui.make_persistent_id(("sheet_settings_name", app.session.uid, sheet.id));
-    let mut name = context.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| sheet.name.clone());
     ui_kit::section_heading(ui, tr!("ui.drawing_panel.sheet"));
-    let (enter, response) = ui_kit::row(ui, tr!("ui.drawing_panel.name"), |ui| ui_kit::text_field_reserving(ui, &mut name, "", 0.0));
+    let (name, response) = ui_kit::row(ui, tr!("ui.drawing_panel.name"), |ui| saved_field(ui, name_id, sheet.name.clone(), "", 0.0));
+    crate::scenario::publish_target("drawing:settings:name", response.rect);
     if app.drawing_workspace.rename_sheet.take() == Some(sheet.id) {
         response.request_focus();
     }
-    if enter || response.lost_focus() {
-        if !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES && name != sheet.name {
-            change_sheet(app, sheet.id, "name", json!(name));
-        }
-        context.data_mut(|data| data.remove::<String>(name_id));
-    } else if response.changed() {
-        context.data_mut(|data| data.insert_temp(name_id, name));
+    if let Some(name) = name.filter(|name| !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES) {
+        change_sheet(app, sheet.id, "name", json!(name));
     }
 
     next_sheet_section(ui, "ui.drawing_panel.paper");
@@ -2163,11 +2194,11 @@ fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u6
         change_sheet(app, sheet.id, "orientation", json!(value));
     }
     let dpi_id = ui.make_persistent_id(("sheet_settings_dpi", app.session.uid, sheet.id));
-    let mut dpi = context.data(|data| data.get_temp::<String>(dpi_id)).unwrap_or_else(|| sheet.dpi.to_string());
     let picture = tr!("ui.drawing_settings.picture");
-    let (enter, response) = ui_kit::row(ui, picture, |ui| {
+    let dpi = ui_kit::row(ui, picture, |ui| {
         let t = Tokens::get();
-        let (enter, response) = ui_kit::text_field_reserving(ui, &mut dpi, "", t.space_24);
+        let (typed, response) = saved_field(ui, dpi_id, sheet.dpi.to_string(), "", t.space_24);
+        crate::scenario::publish_target("drawing:settings:dpi", response.rect);
         ui.painter().text(
             response.rect.right_center() - egui::vec2(t.space_8, 0.0),
             egui::Align2::RIGHT_CENTER,
@@ -2175,20 +2206,15 @@ fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u6
             egui::FontId::monospace(t.font_small),
             t.form_dim,
         );
-        (enter, response)
+        typed
     });
     ui_kit::below_row_control(ui, picture, ui.available_width(), |ui| {
         settings_note(ui, "ui.drawing_settings.picture_help");
     });
-    if enter || response.lost_focus() {
-        if let Some(value) = picture_dpi(&dpi)
-            && value != sheet.dpi
-        {
-            change_sheet(app, sheet.id, "dpi", json!(value));
-        }
-        context.data_mut(|data| data.remove::<String>(dpi_id));
-    } else if response.changed() {
-        context.data_mut(|data| data.insert_temp(dpi_id, dpi));
+    if let Some(value) = dpi.and_then(|typed| picture_dpi(&typed))
+        && value != sheet.dpi
+    {
+        change_sheet(app, sheet.id, "dpi", json!(value));
     }
     sheet_scale_field(app, ui, sheet);
     next_sheet_section(ui, "ui.drawing_panel.border_title");

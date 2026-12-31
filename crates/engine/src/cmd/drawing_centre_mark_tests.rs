@@ -1315,6 +1315,46 @@ fn a_chain_and_a_set_run_through_centre_annotations() {
     assert!(why.contains("is on another view"), "{why}");
 }
 
+/// Attach moves only what is on the model (#32542), so inspect lists no end on a centre annotation: a
+/// chain and a set list their model points alone, under their own numbers, and a pitch circle's dimension,
+/// one between centres and an angle at a centre list none. An end asked for there goes nowhere.
+#[test]
+fn a_centre_annotation_is_no_end_to_take_hold_of() {
+    use crate::cmd::drawing_dimension::{NoAttach, PointedLine, attach_target};
+
+    let (mut s, view, rims) = plate(&bolt_circle(3, 90.0));
+    let on_view = ids::encode(view);
+    let circle = run(&mut s, CIRCLE_ADD, circle_params(view, &rims))["circle"].clone();
+    let mark = run(&mut s, ADD, json!({"view": on_view, "edge": {"body": "Plate", "index": rims[1]}, "overshoot_mm": 2.0}))["mark"].clone();
+    let slots = |reply: &Value| {
+        let ends = reply["layout"]["ends"].as_array().unwrap_or_else(|| panic!("no layout: {reply}"));
+        ends.iter().map(|end| end["slot"].clone()).collect::<Vec<_>>()
+    };
+    let of_kind = |s: &mut Session, kind: Value| run(s, DIMENSION_ADD, json!({"view": on_view, "kind": kind}));
+
+    let (corner, far) = (json!([0, 0, 0]), json!([100, 0, 0]));
+    let chain = of_kind(&mut s, json!({"chain": {"points": [corner, {"mark": mark}, far], "direction": "horizontal"}}));
+    assert_eq!(slots(&chain), [json!(0), json!(2)], "{chain}");
+    let set = |origin: &Value, targets: Value| json!({"baseline": {"origin": origin, "targets": targets, "direction": "horizontal"}});
+    let from_corner = of_kind(&mut s, set(&corner, json!([{"mark": mark}, far])));
+    assert_eq!(slots(&from_corner), [json!("origin"), json!(1)], "{from_corner}");
+    let from_mark = of_kind(&mut s, set(&json!({"mark": mark}), json!([corner, far])));
+    assert_eq!(slots(&from_mark), [json!(0), json!(1)], "{from_mark}");
+
+    let radius = |hole: usize| json!({"radius": {"circle": circle, "hole": hole}});
+    let pcd = run(&mut s, DIMENSION_ADD, pitch(view, &circle, None));
+    let between = run(&mut s, DIMENSION_ADD, centres(view, json!({"mark": mark}), json!({"circle": circle})));
+    let angle = run(&mut s, DIMENSION_ADD, centre_angle(view, radius(0), radius(1)));
+    let rim = PointedLine { view, body: "Plate", index: rims[0], path: &[], outline: false, at_mm: cad_values::Vec2::new(0.0, 0.0), near_mm: 1.0 };
+    for (dimension, slot) in [(&pcd, json!("circle")), (&between, json!("a")), (&angle, json!("b")), (&chain, json!(1))] {
+        let id = ids::decode(dimension["dimension"].as_str().unwrap()).unwrap();
+        assert_eq!(attach_target(&s, id, &slot, &rim), Err(NoAttach::Gone), "{slot} of {dimension}");
+    }
+    for dimension in [&pcd, &between, &angle] {
+        assert!(slots(dimension).is_empty(), "{dimension}");
+    }
+}
+
 /// A note's leader can end on a centre annotation of its view (#32487): its anchor on a centre mark
 /// ends on the hole's centre, a branch on a centre line on the line's middle and one on a line's own
 /// end there, each saved by id. An overshoot edit leaves them where they are; a model edit that moves

@@ -34,6 +34,8 @@ use solidcraft_geom::prelude::*;
 use solidcraft_geom::{Aabb2, EPS};
 use solidcraft_sketch::{DimFrame, DimLayout, DimSizes, DimText, Outcome, PaperFonts, TextStyle, dim_layout_sized, encode_text, turned_back};
 
+use crate::schema::drawing_dimension::SlotParam;
+
 /// How far a dimension's line stands past what it measures, on paper, where nothing gives its own
 /// offset. A new one's place and where a dragged one snaps are the drawing's
 /// ([`Drawing::dimension_spacing`]).
@@ -560,18 +562,79 @@ pub(crate) fn laid_out(
 
 /// Maps one 3D point in the design's frame onto the view's own 2D axes, applying any view breaks.
 fn point_on_view(point: Vec3, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Option<Vec2> {
+    point_on_paper(point, frame, breaks).map(|shown| turn.back(shown))
+}
+
+/// Where a view draws one 3D point in the design's frame, on paper from the view's centre. None in the
+/// stretch a break takes out.
+pub(crate) fn point_on_paper(point: Vec3, frame: &ViewFrame, breaks: Option<&BreakMap>) -> Option<Vec2> {
     let paper = frame.to_paper(point);
-    let shown = match breaks {
-        Some(map) => solidcraft_feature_drawing::view_break::paper_point(frame, map, paper).ok()??,
-        None => paper,
-    };
-    Some(turn.back(shown))
+    match breaks {
+        Some(map) => solidcraft_feature_drawing::view_break::paper_point(frame, map, paper).ok()?,
+        None => Some(paper),
+    }
 }
 
 /// Measurements and text come from the original model. Only their anchors move on paper.
 /// A point removed by a cut has no position where an extension line could attach.
 fn anchor_points(resolved: &Resolved, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Option<Vec<Vec2>> {
     resolved.points.iter().map(|p| point_on_view(*p, frame, turn, breaks)).collect()
+}
+
+/// Where each of `dimension`'s references is taken hold of to put it onto something else, by the slot
+/// `drawing.dimension.attach` names it by, centred on its view as `layout`, its layout there, is: the
+/// point an extension line starts from, the middle of an angle's line, and on a circle where its
+/// arrow points. A reference both ends come from (a cylinder's face) is listed at each. Only what attach
+/// can move: none on a centre annotation, for a dimension on a pitch circle or between centres, for a flat
+/// pattern dimension, or while an end has no place on the view.
+pub(crate) fn grip_ends(
+    dimension: &Dimension,
+    resolved: &Resolved,
+    frame: &ViewFrame,
+    rotation: f64,
+    breaks: Option<&BreakMap>,
+    layout: &Layout,
+) -> Vec<(SlotParam, Vec2)> {
+    let turn = Turn::of(rotation);
+    let on = anchor_points(resolved, frame, turn, breaks).unwrap_or_default();
+    let middle = |a: Vec2, b: Vec2| (a + b) * 0.5;
+    let side = side_of(dimension.offset_mm);
+    let ends: Vec<(SlotParam, Vec2)> = match (&dimension.kind, on.as_slice()) {
+        (DimensionKind::Linear { .. } | DimensionKind::Length { .. }, &[a, b]) => vec![(SlotParam::A, a), (SlotParam::B, b)],
+        (DimensionKind::Angle { .. }, &[a0, a1, b0, b1]) => vec![(SlotParam::A, middle(a0, a1)), (SlotParam::B, middle(b0, b1))],
+        (DimensionKind::Cone { .. }, &[a0, a1, b0, b1]) => vec![(SlotParam::Face, middle(a0, a1)), (SlotParam::Face, middle(b0, b1))],
+        (DimensionKind::Radial { linear: Some(way), .. }, &[centre, start, _, _]) => {
+            linear_diameter(centre, start, *way).map_or_else(Vec::new, |(sides, _)| sides.map(|p| (SlotParam::Edge, p)).to_vec())
+        }
+        (DimensionKind::Cylinder { .. }, &[a0, a1, b0, b1]) => across_ends([a0, a1], [b0, b1], LinearDirection::Aligned, side)
+            .map_or_else(Vec::new, |(p, q, _)| vec![(SlotParam::Face, p), (SlotParam::Face, q)]),
+        (DimensionKind::Silhouettes { direction, .. } | DimensionKind::Faces { direction, .. }, &[a0, a1, b0, b1]) => {
+            across_ends([a0, a1], [b0, b1], *direction, side).map_or_else(Vec::new, |(p, q, _)| vec![(SlotParam::A, p), (SlotParam::B, q)])
+        }
+        (DimensionKind::Chain { points, .. }, on) => numbered(points, on).collect(),
+        (DimensionKind::Baseline { origin, targets, .. } | DimensionKind::Ordinate { origin, targets, .. }, [first, rest @ ..]) => {
+            let origin = on_model(origin).then_some((SlotParam::Origin, *first));
+            origin.into_iter().chain(numbered(targets, rest)).collect()
+        }
+        // The arrow is laid out on paper already, turned with its view.
+        (DimensionKind::Radial { .. }, _) => return layout.arrows.first().map(|(tip, _)| (SlotParam::Edge, *tip)).into_iter().collect(),
+        (DimensionKind::Sphere { .. } | DimensionKind::Torus { .. }, _) => {
+            return layout.arrows.first().map(|(tip, _)| (SlotParam::Face, *tip)).into_iter().collect();
+        }
+        _ => Vec::new(),
+    };
+    ends.into_iter().map(|(slot, p)| (slot, turn.on(p))).collect()
+}
+
+/// Whether attach can put `point` somewhere else: it is on the model, not a centre annotation.
+fn on_model(point: &ModelPoint) -> bool {
+    !matches!(point, ModelPoint::Centre(_))
+}
+
+/// The slots of a chain's points or a set's targets that attach can move, each where `on` has it.
+fn numbered<'a>(points: &'a [ModelPoint], on: &'a [Vec2]) -> impl Iterator<Item = (SlotParam, Vec2)> + 'a {
+    let places = points.iter().zip(on).enumerate();
+    places.filter(|(_, (point, _))| on_model(point)).map(|(k, (_, p))| (SlotParam::Point(k), *p))
 }
 
 /// Where a flat pattern dimension's extension lines start from: for an end on a bend line, the

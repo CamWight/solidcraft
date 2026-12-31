@@ -951,7 +951,7 @@ fn right_click_opens_the_shared_menu_on_what_is_under_the_pointer() {
     h.frames(3);
     assert_eq!(picked(&h), [dimension], "the right-click selects the dimension under it");
     let rows = labels(&h);
-    assert_eq!(&rows[..2], ["Edit Text", "Delete"], "{rows:?}");
+    assert_eq!(&rows[..3], ["Edit Text", "Line ends", "Delete"], "{rows:?}");
     for row in ["Base View", "Dimension", "Center Mark", "Center Line", "Note", "Undo", "Redo"] {
         assert!(rows.iter().any(|label| label == row), "{row} is offered: {rows:?}");
     }
@@ -3337,6 +3337,40 @@ fn dimension_tool_dimensions_a_sphere_from_its_outline() {
             let (x0, x1) = (xs.iter().cloned().fold(f64::MAX, f64::min), xs.iter().cloned().fold(f64::MIN, f64::max));
             let (y0, y1) = (ys.iter().cloned().fold(f64::MAX, f64::min), ys.iter().cloned().fold(f64::MIN, f64::max));
             assert!(near(place.0 as f64, x0, x1) && near(place.1 as f64, y0, y1), "{whole_or_part}, placed at {place:?}: text box {corners:?}");
+        }
+    }
+}
+
+/// A whole ball's diameter has two arrowheads and a dome's radius has one, so the right-click menu and the
+/// options panel offer the styles of both ends, or of the one there is (#32542).
+#[test]
+fn a_domes_radius_offers_one_line_end_and_a_balls_diameter_two() {
+    let ball = [("solid.sphere", json!({"radius": 10, "center": [0, 0, 0], "operation": "new", "body_name": "Ball"}))];
+    let dome = [
+        ("solid.cylinder", json!({"radius": 8, "height": 30, "base": [0, 0, 0], "axis": "X", "operation": "new", "body_name": "Rod"})),
+        ("solid.sphere", json!({"radius": 10, "center": [0, 0, 0], "operation": "join", "targets": ["Rod"]})),
+    ];
+    for (make, outline, text, ends) in [(&ball[..], (135.0, 180.0), "SØ20.00", 2), (&dome[..], (130.0, 180.0), "SR10.00", 1)] {
+        let mut h = side_on_dimensioning(make, &[outline]);
+        let before: Vec<u64> = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect();
+        click_paper(&mut h, outline.0 as f32, outline.1 as f32);
+        click_paper(&mut h, 100.0, 200.0);
+        let read = added_dimension(&mut h, &before);
+        assert_eq!(read["text"], text, "{read}");
+        let id = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).find(|id| !before.contains(id)).unwrap();
+        crate::drawing_workspace::finish_tool(&mut h.app);
+        select_only(&mut h, id);
+        // A style of none draws no arrowhead there, and the end can still be given another.
+        for style in [Value::Null, json!("none")] {
+            let set = json!({"first_end": style, "second_end": style});
+            h.app.run("drawing.dimension.edit", json!({"dimension": solidcraft_engine::doc::ids::encode(id), "set": set})).unwrap();
+            settle(&mut h);
+            let rows = crate::context_menu::entries(&h.app, &crate::context_menu::Target::Viewport);
+            assert_eq!(rows.iter().filter(|row| row.label == "Dot").count(), ends, "{text}, {style}: the menu");
+            crate::drawing_workspace::edit(&mut h.app, id, egui::Pos2::ZERO);
+            h.frames(3);
+            let shown = texts(&h.shapes).into_iter().filter(|text| text == "First end" || text == "Second end").count();
+            assert_eq!(shown, ends, "{text}, {style}: the options panel");
         }
     }
 }
@@ -6560,6 +6594,60 @@ fn a_dimension_drag_lays_out_only_when_the_pointer_moves() {
     release(&mut h, nudged);
 }
 
+/// Picking a dimension up costs one read of it a frame (#32542): its snaps are asked as the drag starts, it
+/// is made ready to lay out on the next frame, and neither happens again while it moves on one side. A
+/// dimension that wasn't selected has its grips read once it is let go, not while it hides them.
+#[test]
+fn picking_a_dimension_up_spreads_its_reads_over_two_frames() {
+    use super::text_snap::asks;
+    use super::view_tools::{inspects, readied};
+    let (mut h, _) = plate_sheet();
+    let id = h.app.session.drawing("drawing.inspect").unwrap().dimensions[0].id;
+    let (text, _) = text_of(&mut h, id);
+    settle(&mut h);
+    let from = egui::Pos2::from(on_screen(text.x, text.y));
+    let by = egui::vec2(60.0, -40.0);
+    let press = egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![egui::Event::PointerMoved(from), press]);
+    let reads = || (asks::take(), readied::take(), inspects::take());
+    reads();
+    let step = |h: &mut Harness, k: u32| h.frame_with(vec![egui::Event::PointerMoved(from + by * (k as f32 / 20.0))]);
+    let mut k = 0;
+    while crate::dim_view::preview().is_none() && k < 10 {
+        k += 1;
+        step(&mut h, k);
+    }
+    assert!(crate::dim_view::preview().is_some(), "the dimension drags");
+    assert_eq!(reads(), (1, 0, 0), "picked up: its snaps");
+    step(&mut h, k + 1);
+    assert_eq!(reads(), (0, 1, 0), "the next frame: made ready, and laid out where the pointer is");
+    assert!(h.app.drawing_workspace.page.view_tools.live_shown(id).is_some_and(|(_, marks)| marks.is_some()));
+    for k in k + 2..=20 {
+        step(&mut h, k);
+    }
+    assert_eq!(reads(), (0, 0, 0), "nothing more as it moves");
+    release(&mut h, from + by);
+    settle(&mut h);
+    assert_eq!(reads(), (0, 0, 1), "let go: its grips, once");
+}
+
+/// A dimension picked up and let go on the very next frame lands where the pointer let go, on the snap it
+/// is near, as a slow drag there does (#32542).
+#[test]
+fn a_dimension_flicked_lands_where_a_slow_drag_puts_it() {
+    let lands = |steps: usize| {
+        let (mut h, id, from) = plate_dimension_selected();
+        let by = egui::vec2(60.0, -40.0);
+        drag_in_frames(&mut h, from, by, steps);
+        release(&mut h, from + by);
+        assert!(crate::dim_view::dragged().is_none(), "{steps}: let go");
+        let d = h.app.session.drawing("drawing.inspect").unwrap().dimension(id).unwrap().clone();
+        (d.offset_mm, d.text)
+    };
+    let (slow, flicked) = (lands(20), lands(1));
+    assert_eq!(flicked, slow);
+}
+
 /// With the Dimension tool in hand a placed dimension drags by its text, and the drag asks nothing:
 /// its text's box is kept while nothing changes, so no `drawing.dimension.inspect` runs as the
 /// pointer moves. A move every frame changed the drawing every frame, and each change looked the
@@ -6859,6 +6947,616 @@ fn esc_during_a_dimension_drag_puts_its_ink_back_without_tessellating() {
     assert!(except.is_empty(), "the sheet's ink holds the dimension again: {except:?}");
     assert_eq!(after.len(), before.len(), "the runs kept before the drag");
     assert!(before.iter().zip(&after).all(|(a, b)| same_meshes(a, b)), "the very meshes kept before the drag, none made again");
+}
+
+/// A dimension selected alone has its grips (#32542): on its text, on each end, on each arrowhead and
+/// on its line, where inspect says they are. They are read once, not each frame. The Dimension tool
+/// hides them, and so does a second thing selected.
+#[test]
+fn a_selected_dimension_shows_its_grips_and_a_tool_hides_them() {
+    use super::view_tools::inspects;
+    let (mut h, front) = plate_sheet();
+    let d = h.app.session.drawing("drawing.inspect").unwrap();
+    let (drawing, id) = (d.id, d.dimensions[0].id);
+    let grips = || crate::scenario::handles("dimension_").into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    assert!(grips().is_empty(), "nothing selected: {:?}", grips());
+    select_only(&mut h, id);
+    let mut all = grips();
+    all.sort();
+    assert_eq!(all, ["dimension_arrow_0", "dimension_arrow_1", "dimension_end_0", "dimension_end_1", "dimension_line", "dimension_text_0"]);
+    let (text, read) = text_of(&mut h, id);
+    let near = |name: &str, at: Vec2| {
+        let shown = crate::scenario::handle_at(name).unwrap();
+        let [x, y] = on_screen(at.x, at.y);
+        assert!(shown.distance(pos2(x, y)) < 1.0, "{name} at {shown:?}, not {:?}", pos2(x, y));
+    };
+    near("dimension_text_0", text);
+    // The plate's front view is at 1:2 round (140, 180): its top edge runs from (115, 185) to (165, 185).
+    let ends: Vec<[f64; 2]> =
+        read["layout"]["ends"].as_array().unwrap().iter().map(|end| serde_json::from_value(end["at"].clone()).unwrap()).collect();
+    let mut across: Vec<f64> = ends.iter().map(|end| end[0]).collect();
+    across.sort_by(f64::total_cmp);
+    assert!((across[0] - 115.0).abs() < 1e-6 && (across[1] - 165.0).abs() < 1e-6 && ends.iter().all(|end| (end[1] - 185.0).abs() < 1e-6), "{ends:?}");
+    near("dimension_end_0", Vec2::from(ends[0]));
+    near("dimension_end_1", Vec2::from(ends[1]));
+
+    inspects::take();
+    let [x, y] = on_screen(text.x, text.y);
+    for k in 0..10 {
+        h.frame_with(vec![egui::Event::PointerMoved(pos2(x + k as f32, y))]);
+    }
+    assert_eq!(inspects::take(), 0, "read once, not as the pointer moves");
+
+    let front = solidcraft_engine::doc::ids::decode(&front).unwrap();
+    h.app.session.selection = [front, id].map(|object| Sel::Drawing { drawing, object }).to_vec();
+    h.frames(2);
+    assert!(grips().is_empty(), "two selected: {:?}", grips());
+    select_only(&mut h, id);
+    assert!(!grips().is_empty(), "selected alone again");
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    assert!(grips().is_empty(), "the Dimension tool in hand: {:?}", grips());
+}
+
+/// No grip is drawn on the number of a selected dimension (#32542), at rest or under the pointer, though
+/// its text grip is there to take: on a small sheet, with the number pulled off its line, on a turned view,
+/// and on each number of a chain and of a baseline set. The ends' grips are drawn all the while.
+#[test]
+fn a_selected_dimensions_number_has_no_grip_drawn_on_it() {
+    /// How many filled shapes of a grip's size `shape` draws over `at`.
+    fn marks_over(shape: &egui::Shape, at: Pos2) -> usize {
+        let fill = match shape {
+            egui::Shape::Vec(shapes) => return shapes.iter().map(|shape| marks_over(shape, at)).sum(),
+            egui::Shape::Circle(circle) => circle.fill,
+            egui::Shape::Rect(rect) => rect.fill,
+            egui::Shape::Path(path) => path.fill,
+            _ => return 0,
+        };
+        let area = shape.visual_bounding_rect();
+        usize::from(fill != egui::Color32::TRANSPARENT && area.contains(at) && (6.0..24.0).contains(&area.width()))
+    }
+    type Case = (&'static str, usize, fn() -> (Harness, u64));
+    let cases: [Case; 5] = [
+        ("a small sheet", 1, || {
+            let (mut h, id, _) = plate_dimension_selected();
+            set_navigation_zoom(&mut h.app, 0.4);
+            (h, id)
+        }),
+        ("off its line", 1, || {
+            let (mut h, id, _) = plate_dimension_selected();
+            h.frames(2);
+            let (from, by) = (crate::scenario::handle_at("dimension_text_0").unwrap(), egui::vec2(160.0, -40.0));
+            drag_in_frames(&mut h, from, by, 20);
+            release(&mut h, from + by);
+            // The plate's front view, at 1:2, ends at x = 165 on paper.
+            let (text, _) = text_of(&mut h, id);
+            assert!(text.x > 165.0, "the number is past the end of its line: {text:?}");
+            (h, id)
+        }),
+        ("a turned view", 1, || {
+            let (mut h, front) = plate_sheet();
+            h.app.run("drawing.view.edit", json!({"view": front, "set": {"rotation": 30}})).unwrap();
+            let id = h.app.session.drawing("drawing.inspect").unwrap().dimensions[0].id;
+            (h, id)
+        }),
+        ("a chain", 2, || {
+            let (mut h, id) = plate_chain_sheet();
+            set_navigation_zoom(&mut h.app, 1.0);
+            (h, id)
+        }),
+        ("a baseline set", 2, || {
+            let (mut h, chain) = plate_chain_sheet();
+            let view = h.app.session.drawing("drawing.inspect").unwrap().dimension(chain).unwrap().view;
+            let kind = json!({"baseline": {"origin": [0, 0, 0], "targets": [{"centre": [54, 0, 10]}, [100, 0, 0]], "direction": "horizontal"}});
+            let view = solidcraft_engine::doc::ids::encode(view);
+            let added = h.app.run("drawing.dimension.add", json!({"view": view, "kind": kind})).unwrap();
+            set_navigation_zoom(&mut h.app, 1.0);
+            (h, solidcraft_engine::doc::ids::decode(added["dimension"].as_str().unwrap()).unwrap())
+        }),
+    ];
+    for (what, numbers, made) in cases {
+        let (mut h, id) = made();
+        settle(&mut h);
+        select_only(&mut h, id);
+        let drawn = |h: &Harness, at: Pos2| -> usize { h.shapes.iter().map(|clipped| marks_over(&clipped.shape, at)).sum() };
+        let grips = crate::scenario::handles("dimension_text_");
+        assert_eq!(grips.len(), numbers, "{what}: a grip to take on each number");
+        for (name, at) in &grips {
+            assert_eq!(drawn(&h, *at), 0, "{what}: {name} at rest");
+        }
+        for (name, at) in &grips {
+            h.frame_with(vec![egui::Event::PointerMoved(*at)]);
+            h.frames(2);
+            assert_eq!(drawn(&h, *at), 0, "{what}: {name} under the pointer");
+            assert_eq!(crate::scenario::handle_at(name), Some(*at), "{what}: {name} is still there to take");
+        }
+        let end = crate::scenario::handle_at("dimension_end_0").unwrap();
+        assert!(drawn(&h, end) > 0, "{what}: an end's grip is drawn");
+    }
+}
+
+/// On a short dimension the arrowheads' grips make way for the number as it is printed (#32542): here only
+/// its tolerance reaches them. The ends' grips stay, and an arrowhead without its grip still says what it
+/// does at its tip, opens its styles and starts the dimension's own drag. Zoomed in, the grips are back.
+#[test]
+fn a_short_dimensions_arrowhead_grips_make_way_for_its_number() {
+    let (mut h, front) = plate_sheet();
+    h.ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+    // Its 100 mm are 40 on paper.
+    h.app.run("drawing.view.edit", json!({"view": front, "set": {"scale": "1:2.5"}})).unwrap();
+    let id = h.app.session.drawing("drawing.inspect").unwrap().dimensions[0].id;
+    let show = |h: &mut Harness, tolerance: &Value, zoom: f64| {
+        let edit = json!({"dimension": solidcraft_engine::doc::ids::encode(id), "set": {"tolerance": tolerance}});
+        h.app.run("drawing.dimension.edit", edit).unwrap();
+        set_navigation_zoom(&mut h.app, zoom);
+        settle(h);
+        select_only(h, id);
+        h.frames(2);
+    };
+    let there = |name: &str| crate::scenario::handle_at(name).is_some();
+    let toleranced = json!({"plus": 0.25, "minus": 0.1});
+    for (tolerance, zoom, shown) in [(&Value::Null, 0.5, true), (&toleranced, 0.64, false), (&toleranced, 1.5, true), (&toleranced, 0.5, false)] {
+        show(&mut h, tolerance, zoom);
+        let arrows = ["dimension_arrow_0", "dimension_arrow_1"].map(there);
+        assert_eq!(arrows, [shown; 2], "{tolerance} at {zoom}: the arrowheads' grips");
+        let others = ["dimension_end_0", "dimension_end_1", "dimension_text_0"].map(there);
+        assert_eq!(others, [true; 3], "{tolerance} at {zoom}: the ends' and the number's");
+    }
+    let (_, read) = text_of(&mut h, id);
+    let tip: [f64; 2] = serde_json::from_value(read["layout"]["arrows"][0]["tip"].clone()).unwrap();
+    let tip = OnScreen::of(&h.app.drawing_workspace.page.cam, h.app.viewport.rect.unwrap()).screen(Vec2::from(tip));
+    h.step(&json!({"move": [tip.x, tip.y]})).unwrap();
+    h.frames(6);
+    assert!(texts(&h.shapes).iter().any(|text| text == "Double-click to change this arrowhead"), "its tip says so");
+    h.step(&json!({"click": [tip.x, tip.y], "double": true})).unwrap();
+    h.frames(3);
+    assert!(there("menu:Dot"), "its styles open");
+    h.step(&json!({"key": "Escape"})).unwrap();
+    settle(&mut h);
+    select_only(&mut h, id);
+    let undo = h.app.session.undo.len();
+    let by = egui::vec2(0.0, -40.0);
+    drag_in_frames(&mut h, tip, by, 20);
+    assert!(crate::dim_view::dragged().is_some(), "the dimension's own drag");
+    release(&mut h, tip + by);
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+}
+
+/// A press on a dimension's text, line or arrowhead grip starts the dimension's own drag (#32542): the
+/// dimension shows where it goes with no grip left behind, nothing runs until the pointer lets go, and
+/// the drag is one undo step.
+#[test]
+fn a_dimensions_text_line_and_arrow_grips_start_its_own_drag() {
+    for grip in ["dimension_text_0", "dimension_line", "dimension_arrow_0"] {
+        let (mut h, id, _) = plate_dimension_selected();
+        h.frames(2);
+        let from = crate::scenario::handle_at(grip).unwrap_or_else(|| panic!("{grip} is shown"));
+        let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+        let by = egui::vec2(10.0, -40.0);
+        drag_in_frames(&mut h, from, by, 20);
+        assert_eq!(crate::dim_view::dragged(), Some(crate::dim_view::Dragged::Drawing(id)), "{grip}");
+        assert!(crate::scenario::handles("dimension_").is_empty(), "{grip}: no grip stays behind");
+        assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (original.clone(), undo), "{grip}: nothing sent yet");
+        release(&mut h, from + by);
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{grip}: one undo step");
+        assert_ne!(h.app.session.doc.to_json(), original, "{grip}: it moved");
+        assert!(!crate::scenario::handles("dimension_").is_empty(), "{grip}: its grips are back where it is now");
+    }
+}
+
+/// A dimension's end dragged onto a line of its view goes to the point of it nearer the pointer (#32542):
+/// the grip jumps there and nothing runs while it is dragged, not even once the pointer rests, when the new
+/// value is worked out once. The release is one undo step, and an undo puts it back.
+#[test]
+fn dragging_an_end_grip_onto_a_corner_reattaches_in_one_undo_step() {
+    use super::dimension_grips::previews;
+    // The plate's front view is at 1:2 round (140, 180), so its bottom edge runs from (115, 175) to (165, 175).
+    for (at, x) in [(162.0, 165.0), (141.0, 140.0)] {
+        let (mut h, id, _) = plate_dimension_selected();
+        h.frames(2);
+        let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+        let (original, undo, revision) = (h.app.session.doc.to_json(), h.app.session.undo.len(), h.app.session.revision);
+        let to = egui::Pos2::from(on_screen(at, 175.0));
+        previews::take();
+        drag_in_frames(&mut h, from, to - from, 20);
+        assert_eq!(crate::dim_view::dragged(), None, "{at}: not the dimension's own drag");
+        h.frames(60);
+        assert_eq!(previews::take(), 1, "{at}: the new value is worked out once");
+        let (shown, corner) = (crate::scenario::handle_at("dimension_end_1").unwrap(), egui::Pos2::from(on_screen(x, 175.0)));
+        assert!(shown.distance(corner) < 1.0, "{at}: the grip is at {shown:?}, not {corner:?}");
+        assert_eq!((h.app.session.undo.len(), h.app.session.revision), (undo, revision), "{at}: nothing sent yet");
+        release(&mut h, to);
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{at}: one undo step");
+        let (_, read) = text_of(&mut h, id);
+        let ends: Vec<[f64; 2]> =
+            read["layout"]["ends"].as_array().unwrap().iter().map(|end| serde_json::from_value(end["at"].clone()).unwrap()).collect();
+        assert!(ends.iter().any(|end| (end[0] - x).abs() < 1e-6 && (end[1] - 175.0).abs() < 1e-6), "{at}: {ends:?}");
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.app.session.doc.to_json(), original, "{at}: one undo puts it back");
+    }
+}
+
+/// A double-click on an arrowhead of the selected dimension opens that end's styles there (#32542). A
+/// pick changes that end alone, in one undo step; the one it has already changes nothing, and Esc closes
+/// the menu with nothing changed. The text's own editor doesn't open.
+#[test]
+fn double_clicking_an_arrowhead_sets_that_ends_style_alone() {
+    use solidcraft_engine::geom::paper::annotate::EndStyle;
+    let ends = |h: &Harness, id: u64| {
+        let d = h.app.session.drawing("drawing.inspect").unwrap().dimension(id).unwrap().clone();
+        (d.first_end, d.second_end)
+    };
+    for (arrow, dot) in [(0, (Some(EndStyle::Dot), None)), (1, (None, Some(EndStyle::Dot)))] {
+        let (mut h, id, _) = plate_dimension_selected();
+        h.frames(2);
+        let undo = h.app.session.undo.len();
+        let name = format!("dimension_arrow_{arrow}");
+        for (pick, after, steps) in [("Dot", dot, 1), ("Dot", dot, 1), ("As the sheet", (None, None), 2)] {
+            h.step(&json!({"click": {"handle": name}, "double": true})).unwrap();
+            h.frames(3);
+            assert!(!crate::dim_view::editing(), "{arrow}: the text isn't edited");
+            // The menu's own row: the options panel's lists show the same words.
+            h.step(&json!({"click": {"handle": format!("menu:{pick}")}})).unwrap();
+            settle(&mut h);
+            assert_eq!(ends(&h, id), after, "{arrow}: {pick}, the arrowheads in the order of the ends");
+            assert_eq!(h.app.session.undo.len(), undo + steps, "{arrow}: {pick}");
+        }
+        h.step(&json!({"click": {"handle": name}, "double": true})).unwrap();
+        h.frames(3);
+        h.step(&json!({"key": "Escape"})).unwrap();
+        settle(&mut h);
+        assert_eq!((ends(&h, id), h.app.session.undo.len()), ((None, None), undo + 2), "{arrow}: Esc");
+    }
+}
+
+/// A dimension's right-click menu lists the styles of each end its lines have, between Edit Text and
+/// Delete (#32542). A pick changes that end alone, in one undo step.
+#[test]
+fn a_dimensions_menu_sets_the_style_of_either_end() {
+    use solidcraft_engine::geom::paper::annotate::EndStyle;
+    let (mut h, id, _) = plate_dimension_selected();
+    let rows = |h: &Harness| crate::context_menu::entries(&h.app, &crate::context_menu::Target::Viewport);
+    let labels: Vec<String> = rows(&h).into_iter().take(3).map(|row| row.label).collect();
+    assert_eq!(labels, ["Edit Text", "Line ends", "Delete"]);
+    for (end, after) in [(0, (Some(EndStyle::Dot), None)), (1, (Some(EndStyle::Dot), Some(EndStyle::Dot)))] {
+        let undo = h.app.session.undo.len();
+        let dots: Vec<_> = rows(&h).into_iter().filter(|row| row.label == "Dot").collect();
+        assert_eq!(dots.len(), 2, "one for each end");
+        assert_eq!(dots[end].checked, Some(false));
+        crate::context_menu::run_item(&mut h.app, &dots[end], egui::Pos2::ZERO);
+        settle(&mut h);
+        let d = h.app.session.drawing("drawing.inspect").unwrap().dimension(id).unwrap();
+        assert_eq!((d.first_end, d.second_end), after, "end {end}");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "end {end}: one undo step");
+        assert_eq!(rows(&h).into_iter().filter(|row| row.label == "Dot" && row.checked == Some(true)).count(), end + 1);
+    }
+}
+
+/// An end's drag that ends with Esc, over nothing drawn, on another view's line or in line with the other end,
+/// where the dimension would read 0, changes nothing (#32542).
+#[test]
+fn an_end_grip_let_go_elsewhere_changes_nothing() {
+    for way in ["escape", "empty paper", "another view", "in line"] {
+        let (mut h, _, _) = plate_dimension_selected();
+        h.frames(2);
+        let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+        let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+        let to = match way {
+            // The corner below the other end.
+            "escape" | "in line" => egui::Pos2::from(on_screen(118.0, 175.0)),
+            "empty paper" => egui::Pos2::from(on_screen(140.0, 120.0)),
+            _ => {
+                // The right view is lined up with the front one: its top edge is at y 185 too. The views are
+                // kept in the order of their random ids.
+                let d = h.app.session.drawing("drawing.inspect").unwrap();
+                let centre = d.views.iter().filter_map(|view| d.view_centre(view.id).ok()).find(|centre| centre.x > 165.0).unwrap();
+                egui::Pos2::from(on_screen(centre.x + 5.0, 185.0))
+            }
+        };
+        drag_in_frames(&mut h, from, to - from, 20);
+        h.frames(20);
+        assert!(crate::scenario::handle_at("dimension_end_1").is_some(), "{way}: the end is on its way");
+        if way == "escape" {
+            h.step(&json!({"key": "Escape"})).unwrap();
+        }
+        release(&mut h, to);
+        settle(&mut h);
+        assert_eq!(h.app.session.undo.len(), undo, "{way}: no undo step");
+        assert_eq!(h.app.session.doc.to_json(), original, "{way}: the document as it was");
+    }
+}
+
+/// An end picked up, moved about and let go near where it was goes back there (#32542), as does one let go over
+/// a panel lying on the sheet: a hesitant press changes nothing, not even to a line under the panel.
+#[test]
+fn an_end_let_go_where_it_was_or_over_a_panel_changes_nothing() {
+    for way in ["where it was", "over a panel"] {
+        let (mut h, _, _) = plate_dimension_selected();
+        h.frames(2);
+        let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+        let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+        let corner = egui::Pos2::from(on_screen(162.0, 175.0));
+        drag_in_frames(&mut h, from, corner - from, 20);
+        h.frames(20);
+        assert!(crate::scenario::handle_at("dimension_end_1").unwrap().distance(from) > 10.0, "{way}: on its way");
+        let to = if way == "where it was" {
+            from + vec2(3.0, 2.0)
+        } else {
+            // The dimension's own options lie over the sheet.
+            let view = h.app.viewport.rect.unwrap();
+            let grid = (1..40).flat_map(|i| (1..20).map(move |k| view.lerp_inside(vec2(i as f32 / 40.0, k as f32 / 20.0))));
+            grid.rev().find(|p| crate::shell::covered(&h.app, *p)).expect("a panel over the sheet")
+        };
+        h.frame_with(vec![egui::Event::PointerMoved(to)]);
+        h.frames(20);
+        if way == "where it was" {
+            let shown = crate::scenario::handle_at("dimension_end_1").unwrap();
+            assert!(shown.distance(from) < 1.0, "the end is back: {shown:?}, not {from:?}");
+        } else {
+            assert!(crate::shell::covered(&h.app, to), "a panel is there");
+        }
+        release(&mut h, to);
+        settle(&mut h);
+        assert_eq!((h.app.session.undo.len(), h.app.session.doc.to_json()), (undo, original), "{way}");
+    }
+}
+
+/// A lit grip of the selected dimension drags that dimension (#32542), though a smaller thing placed on the
+/// sheet lies under the press too.
+#[test]
+fn a_dimensions_line_grip_drags_it_from_under_a_note() {
+    let (mut h, id, _) = plate_dimension_selected();
+    h.frames(2);
+    let grip = crate::scenario::handle_at("dimension_line").unwrap();
+    let paper = OnScreen::of(&h.app.drawing_workspace.page.cam, h.app.viewport.rect.unwrap()).paper(grip);
+    let note = json!({"anchor": {"sheet": "Sheet 1"}, "at": [paper.x - 2.0, paper.y - 2.0], "content": "N"});
+    h.app.run("drawing.note.add", note).unwrap();
+    settle(&mut h);
+    let sheet = active_sheet(&h.app).unwrap();
+    let objects = drawing_scene::extract(&mut h.app.session, sheet).unwrap().objects;
+    let hit = drawing_scene::hit(&objects, paper, 1.0).unwrap();
+    assert_eq!(hit.kind, ObjectKind::Note, "the note is the smaller one under the grip");
+    select_only(&mut h, id);
+    drag_in_frames(&mut h, grip, vec2(0.0, -40.0), 20);
+    assert_eq!(crate::dim_view::dragged(), Some(crate::dim_view::Dragged::Drawing(id)));
+    release(&mut h, grip + vec2(0.0, -40.0));
+    assert!(matches!(h.app.session.selection.as_slice(), [Sel::Drawing { object, .. }] if *object == id), "still selected");
+}
+
+/// Esc while an end is dragged puts the end back first (#32542), with the sheet's settings open too: they stay
+/// open, and letting go then attaches nothing.
+#[test]
+fn esc_drops_a_dragged_end_before_it_closes_a_panel() {
+    let (mut h, id, _) = plate_dimension_selected();
+    h.app.drawing_workspace.settings_open = true;
+    h.frames(3);
+    select_only(&mut h, id);
+    let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+    let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    let to = egui::Pos2::from(on_screen(162.0, 175.0));
+    drag_in_frames(&mut h, from, to - from, 20);
+    h.step(&json!({"key": "Escape"})).unwrap();
+    assert!(h.app.drawing_workspace.settings_open, "the settings stay open");
+    h.frames(2);
+    assert!(crate::scenario::handle_at("dimension_end_1").unwrap().distance(from) < 1.0, "the end is put back");
+    release(&mut h, to);
+    settle(&mut h);
+    assert_eq!((h.app.session.undo.len(), h.app.session.doc.to_json()), (undo, original), "nothing attached");
+}
+
+/// The wheel still zooms the sheet with an end carried by Re-attach End (#32542), so a corner out of the window
+/// can be reached; the end stays in hand and nothing is sent.
+#[test]
+fn the_wheel_zooms_with_an_end_in_hand() {
+    let (mut h, _, _) = plate_dimension_selected();
+    h.frames(2);
+    h.step(&json!({"click": {"handle": "dimension_end_1"}, "button": "right"})).unwrap();
+    h.frames(3);
+    crate::context_menu::pick(&mut h.app, "Re-attach End").unwrap();
+    let at = egui::Pos2::from(on_screen(140.0, 120.0));
+    h.frame_with(vec![egui::Event::PointerMoved(at)]);
+    h.frames(2);
+    let (undo, before) = (h.app.session.undo.len(), h.app.drawing_workspace.page.scale);
+    h.frame_with(vec![egui::Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 120.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    }]);
+    h.frames(10);
+    assert!(h.app.drawing_workspace.page.scale > before, "{} to {}", before, h.app.drawing_workspace.page.scale);
+    assert!(view_tools::carrying(&h.app), "still in hand");
+    assert_eq!(h.app.session.undo.len(), undo, "nothing sent");
+}
+
+/// A dimension whose end a grip moved is still the same dimension (#32542): its text is edited where it is,
+/// Delete removes it, each is undone by itself, and it is there, measuring the same, after a save and a reopen.
+#[test]
+fn a_dimension_moved_by_its_end_grip_is_edited_deleted_undone_and_reopened() {
+    let encode = solidcraft_engine::doc::ids::encode;
+    let (mut h, id, _) = plate_dimension_selected();
+    h.frames(2);
+    let (undo, untouched) = (h.app.session.undo.len(), text_of(&mut h, id).1["layout"]["ends"].clone());
+    let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+    let to = egui::Pos2::from(on_screen(162.0, 175.0));
+    drag_in_frames(&mut h, from, to - from, 20);
+    release(&mut h, to);
+    settle(&mut h);
+    let moved = h.app.session.doc.to_json();
+    let (text, read) = text_of(&mut h, id);
+    let ends = read["layout"]["ends"].clone();
+    assert_ne!(ends, untouched, "the end moved");
+
+    h.step(&json!({"click": on_screen(text.x, text.y), "double": true})).unwrap();
+    h.frames(4);
+    assert!(crate::dim_view::editing(), "its text opens where it is");
+    h.step(&json!({"key": "A", "cmd": true})).unwrap();
+    h.step(&json!({"text": "100 TYP"})).unwrap();
+    h.step(&json!({"key": "Enter"})).unwrap();
+    settle(&mut h);
+    assert_eq!(text_of(&mut h, id).1["text"], "100 TYP");
+    select_only(&mut h, id);
+    h.step(&json!({"key": "Delete"})).unwrap();
+    settle(&mut h);
+    assert!(h.app.session.drawing("drawing.inspect").unwrap().dimension(id).is_none(), "Delete removes it");
+    assert_eq!(h.app.session.undo.len(), undo + 3, "the move, the text and the delete, one step each");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(text_of(&mut h, id).1["text"], "100 TYP", "the delete undone");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.app.session.doc.to_json(), moved, "the text undone, the end where the grip put it");
+
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().id;
+    let mut again = solidcraft_engine::Session::new(solidcraft_engine::doc::Document::from_json(&moved).unwrap());
+    again.execute("drawing.open", &json!({"drawing": encode(drawing)})).unwrap();
+    let read = again.execute("drawing.dimension.inspect", &json!({"dimension": encode(id)})).unwrap();
+    assert_eq!(read["layout"]["ends"], ends, "reopened, it measures between the same points");
+    again.execute("drawing.dimension.edit", &json!({"dimension": encode(id), "set": {"override_text": "REF"}})).unwrap();
+    let read = again.execute("drawing.dimension.inspect", &json!({"dimension": encode(id)})).unwrap();
+    assert_eq!(read["text"], "REF", "and is edited there too");
+}
+
+/// The pointer resting on a grip of the selected dimension says what the grip does (#32542), and says nothing
+/// off it or while an end is dragged.
+#[test]
+fn a_dimensions_grips_say_what_they_do() {
+    let (mut h, _, _) = plate_dimension_selected();
+    h.ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+    h.frames(2);
+    let words = [
+        ("dimension_text_0", "Drag to move the text. Double-click to edit it"),
+        ("dimension_line", "Drag to move the dimension line"),
+        ("dimension_arrow_0", "Double-click to change this arrowhead"),
+        ("dimension_end_1", "Drag onto another corner, edge or face. Right-click to do it by clicking"),
+    ];
+    let empty = on_screen(140.0, 120.0);
+    let said = |h: &Harness| texts(&h.shapes).into_iter().filter(|text| words.iter().any(|(_, tip)| text == tip)).collect::<Vec<_>>();
+    for (grip, tip) in words {
+        h.step(&json!({ "move": empty })).unwrap();
+        h.frames(3);
+        assert_eq!(said(&h), Vec::<String>::new(), "{grip}: nothing off it");
+        h.step(&json!({"move": {"handle": grip}})).unwrap();
+        h.frames(6);
+        assert_eq!(said(&h), [tip], "{grip}");
+    }
+    let from = crate::scenario::handle_at("dimension_end_1").unwrap();
+    let to = egui::Pos2::from(on_screen(118.0, 175.0));
+    drag_in_frames(&mut h, from, to - from, 20);
+    h.frames(6);
+    assert_eq!(said(&h), Vec::<String>::new(), "nothing while it is dragged");
+    release(&mut h, to);
+}
+
+/// Re-attach End, on the menu of a right-click on an end's grip (#32542), does what a drag of that end does with
+/// no button held: the end follows the pointer, a click on empty paper keeps it in hand, and a click on a line
+/// drops it on the nearer point, in one undo step. A right-click off the grips doesn't offer it.
+#[test]
+fn reattach_end_from_the_menu_puts_the_end_where_the_next_click_is() {
+    let rows = |h: &Harness| crate::context_menu::describe(&h.app)["items"].to_string();
+    let (mut h, id, _) = plate_dimension_selected();
+    h.frames(2);
+    let text = crate::scenario::handle_at("dimension_text_0").unwrap();
+    h.step(&json!({"click": [text.x, text.y], "button": "right"})).unwrap();
+    h.frames(3);
+    assert!(rows(&h).contains("Edit Text") && !rows(&h).contains("Re-attach End"), "{}", rows(&h));
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(3);
+    select_only(&mut h, id);
+    let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    h.step(&json!({"click": {"handle": "dimension_end_1"}, "button": "right"})).unwrap();
+    h.frames(3);
+    crate::context_menu::pick(&mut h.app, "Re-attach End").unwrap();
+    h.frames(3);
+    let end = |h: &mut Harness, x: f64, y: f64| {
+        let to = egui::Pos2::from(on_screen(x, y));
+        h.frame_with(vec![egui::Event::PointerMoved(to)]);
+        h.frames(2);
+        (crate::scenario::handle_at("dimension_end_1").unwrap(), to)
+    };
+    let (shown, to) = end(&mut h, 140.0, 120.0);
+    assert!(shown.distance(to) < 1.0, "it follows the pointer with no button down: {shown:?}, not {to:?}");
+    assert!(crate::scenario::rect_of("sheet:reattach").is_some(), "a hint says what the click does");
+    h.step(&json!({"click": on_screen(140.0, 120.0)})).unwrap();
+    h.frames(3);
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (original.clone(), undo), "empty paper: nothing sent");
+    let (shown, _) = end(&mut h, 162.0, 175.0);
+    let corner = egui::Pos2::from(on_screen(165.0, 175.0));
+    assert!(shown.distance(corner) < 1.0, "still in hand, on the nearer corner: {shown:?}, not {corner:?}");
+    h.step(&json!({"click": on_screen(162.0, 175.0)})).unwrap();
+    settle(&mut h);
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+    let (_, read) = text_of(&mut h, id);
+    let ends: Vec<[f64; 2]> =
+        read["layout"]["ends"].as_array().unwrap().iter().map(|end| serde_json::from_value(end["at"].clone()).unwrap()).collect();
+    assert!(ends.iter().any(|end| (end[0] - 165.0).abs() < 1e-6 && (end[1] - 175.0).abs() < 1e-6), "{ends:?}");
+    let picked = h.app.session.selection.iter().any(|sel| matches!(sel, Sel::Drawing { object, .. } if *object == id));
+    assert!(picked, "the click that drops it selects nothing else");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.app.session.doc.to_json(), original, "one undo puts it back");
+}
+
+/// An end carried by Re-attach End is put back by Esc, a right-click, a tool or an undo, with nothing sent
+/// (#32542). Esc and a right-click leave the dimension selected, and the right-click opens no menu.
+#[test]
+fn an_end_carried_is_put_back_with_nothing_sent() {
+    for way in ["escape", "right-click", "tool", "undo"] {
+        let (mut h, id, _) = plate_dimension_selected();
+        h.frames(2);
+        h.step(&json!({"click": {"handle": "dimension_end_1"}, "button": "right"})).unwrap();
+        h.frames(3);
+        crate::context_menu::pick(&mut h.app, "Re-attach End").unwrap();
+        h.frame_with(vec![egui::Event::PointerMoved(egui::Pos2::from(on_screen(118.0, 175.0)))]);
+        h.frames(2);
+        assert!(view_tools::carrying(&h.app), "{way}: in hand");
+        let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+        match way {
+            "escape" => h.step(&json!({"key": "Escape"})).unwrap(),
+            "right-click" => h.step(&json!({"click": on_screen(118.0, 175.0), "button": "right"})).unwrap(),
+            "tool" => assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension")),
+            _ => assert!(h.app.run("edit.undo", json!({})).is_ok()),
+        }
+        h.frames(4);
+        assert!(!view_tools::carrying(&h.app), "{way}: put back");
+        if way != "undo" {
+            assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (original, undo), "{way}: nothing sent");
+        }
+        if matches!(way, "escape" | "right-click") {
+            assert!(matches!(h.app.session.selection.as_slice(), [Sel::Drawing { object, .. }] if *object == id), "{way}: still selected");
+            assert_eq!(crate::context_menu::describe(&h.app)["open"], false, "{way}: no menu");
+        }
+    }
+}
+
+/// Esc during a dimension's drag changes nothing (#32542): by its text, after the pointer rested too, and by a
+/// chain's text, which moves its line. The document and the undo list are as before the press, once the button is up as well.
+#[test]
+fn esc_during_a_dimension_drag_changes_nothing() {
+    let esc = || egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    for (what, rests, chain) in [("text", false, false), ("text after a rest", true, false), ("a chain's line", false, true)] {
+        let (mut h, id) = if chain {
+            plate_chain_sheet()
+        } else {
+            let (h, id, _) = plate_dimension_selected();
+            (h, id)
+        };
+        select_only(&mut h, id);
+        // From the text itself: a chain's short members show no text grips at this zoom.
+        let (text, _) = text_of(&mut h, id);
+        let from = egui::Pos2::from(on_screen(text.x, text.y));
+        let (original, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+        let by = egui::vec2(20.0, -40.0);
+        drag_in_frames(&mut h, from, by, 20);
+        if rests {
+            h.frames(60);
+        }
+        assert!(crate::dim_view::preview().is_some(), "{what}: the drag shows where it goes");
+        h.frame_with(vec![esc()]);
+        assert!(crate::dim_view::dragged().is_none(), "{what}: Esc ended the drag");
+        release(&mut h, from + by);
+        settle(&mut h);
+        assert_eq!(h.app.session.undo.len(), undo, "{what}: no undo step");
+        assert_eq!(h.app.session.doc.to_json(), original, "{what}: the document as it was");
+    }
 }
 
 /// A selection with a view in it is shown where the move on release puts it, and nothing moves

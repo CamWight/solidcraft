@@ -1,5 +1,5 @@
 //! Picking a line in a drawing view, shared by the Drawing tools that pick one (Dimension, Balloon,
-//! Center Mark, Center Line): what is under the pointer ([`pick`]), shaded before the click and looked up once
+//! Center Mark, Center Line) and by the drag of a dimension's end onto one: what is under the pointer ([`pick`]), shaded before the click and looked up once
 //! for each place the pointer rests ([`hovered`]), and how the drawing commands name it
 //! ([`Picked::edge`]). One tool is in hand at a time, so they share the one hover.
 use cad_geom::sketch::{along, line_direction};
@@ -64,15 +64,15 @@ pub(super) enum Want {
 
 /// A line picked on a view: what drew it, how the drawing commands name that, and its shape on
 /// paper.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Picked {
-    pub(super) body: String,
+    pub(crate) body: String,
     pub(super) of: Of,
-    pub(super) path: Vec<u64>,
-    pub(super) shape: Shape,
+    pub(crate) path: Vec<u64>,
+    pub(crate) shape: Shape,
     /// Its stroke on paper, as the view drew it when it was picked: the draft ends with the
     /// revision, so it never outlives a moved view.
-    pub(super) stroke: Vec<Seg2>,
+    pub(crate) stroke: Vec<Seg2>,
     /// How far its view is turned on the sheet, which `shape` and `stroke` are drawn with.
     pub(super) turn: Turn,
     /// For an outline, the cylinder its face lies on as the view shows it and which of its
@@ -161,7 +161,7 @@ pub(crate) fn shape_of(path: &[Seg2]) -> Shape {
 }
 
 impl Picked {
-    fn index(&self) -> usize {
+    pub(crate) fn index(&self) -> usize {
         match self.of {
             Of::Edge(index) | Of::Outline(index) => index,
             // A flat's place is named by where it lies ([`Picked::flat_place`]), never by an index.
@@ -278,7 +278,7 @@ impl Picked {
     /// Whether `other` is this pick again: the same edge, or the same outline line (a cylinder's two
     /// outline lines share their face, so their strokes tell them apart), or the same line taken as
     /// the edge it traces.
-    pub(super) fn same(&self, other: &Picked) -> bool {
+    pub(crate) fn same(&self, other: &Picked) -> bool {
         self.body == other.body && self.path == other.path && (self.stroke == other.stroke || (self.of == other.of && !self.is_outline()))
     }
 
@@ -420,7 +420,7 @@ pub(super) fn with_traced(app: &SolveApp, view: u64, picked: Picked, point: Vec2
 }
 
 /// Paints a picked edge's stroke, so the picks show.
-pub(super) fn paint_pick(painter: &egui::Painter, at: OnScreen, shape: Shape, path: &[Seg2]) {
+pub(crate) fn paint_pick(painter: &egui::Painter, at: OnScreen, shape: Shape, path: &[Seg2]) {
     let stroke = egui::Stroke::new(2.5, Tokens::get().accent);
     if let Shape::Straight([a, b]) = shape {
         painter.line_segment([at.screen(a), at.screen(b)], stroke);
@@ -434,7 +434,7 @@ pub(super) fn paint_pick(painter: &egui::Painter, at: OnScreen, shape: Shape, pa
 
 /// The edge a click at `point` would pick, kept while the pointer rests there. None when the tool
 /// picks nothing more (`more` false), where a click places what it picked instead.
-pub(super) fn hovered(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f64, more: bool) -> Option<(u64, Picked)> {
+pub(crate) fn hovered(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f64, more: bool) -> Option<(u64, Picked)> {
     hovered_want(app, at, sheet, point, band, more, Want::Nearest)
 }
 

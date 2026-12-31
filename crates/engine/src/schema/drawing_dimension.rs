@@ -9,7 +9,7 @@ use std::borrow::Cow;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use solidcraft_doc::MAX_PLACEMENT_DEPTH;
 use solidcraft_doc::drawing::dimension::{CornerPick, EdgePick, Extreme, LinePick, MAX_CHAIN_POINTS, MAX_SET_TARGETS, TextDirection, TextPlace};
@@ -31,13 +31,14 @@ const FACE: &str = "a face is a point on it [x, y, z], or {point} or {body, inde
 const LINE: &str = "a line is {edge: an edge} or {axis: a cylinder or cone face}";
 const INTERSECTION: &str = "an intersection is {a: line, b: line}, each line {edge} or {axis}";
 const ARM: &str = "an angle's line is an edge (a point on it [x, y, z], or {point} or {body, index}, with path?; also as {edge: an edge}) or {axis: a cylinder or cone face}";
-const CORNER: &str = "a corner is a point [x, y, z], or {point}, {edges: [edges]}, {centre: a circle or an arc}, {midpoint: a straight edge}, \
+const CORNER: &str = "a corner is a point [x, y, z], or {point}, {edges: [edges]}, {centre: a circle or an arc}, {midpoint: a straight edge or an open arc}, \
                       {slot_centre: a round end of a slot}, {extreme: a circle, an arc or another curved edge, side: low or high} or {intersection: {a, b}}, with path?";
 const PICK: &str = "a pick is {edge: an edge}, {corner: a corner}, {face: a face} or {centre: a centre annotation}; a candidate of the slot's kind passes as it stands";
 const CENTRE_PICK: &str =
     "a centre annotation is {mark}, {line_end: {line, end: a or b}}, {line}, {circle} or {radius: {circle, hole}}, each by its id";
 const SET_POINT: &str = "a chain's point or a set's origin or target is a corner, or a centre annotation of the view: {mark}, {line_end: {line, end: a or b}} or {circle}, each by its id";
-const ATTACH_PICK: &str = "a pick is {edge: an edge}, {corner: a corner} or {face: a face}, each as add takes it, path? included";
+const ATTACH_PICK: &str =
+    "a pick is {edge: an edge}, {corner: a corner} or {face: a face}, each as add takes it, path? included, or {outline: {face, at_mm: [x, y]}}";
 const SLOT: &str = "a slot is `a`, `b`, `edge`, `face`, `origin`, `circle`, or a chain's point or a set's target by its number from 0";
 /// The most numbered slots a dimension has: a chain's points or a set's targets.
 const NUMBERED_SLOTS: usize = if MAX_CHAIN_POINTS > MAX_SET_TARGETS { MAX_CHAIN_POINTS } else { MAX_SET_TARGETS };
@@ -110,6 +111,11 @@ pub enum AttachPickParam {
     Edge(EdgeParam),
     Corner(CornerParam),
     Face(FaceParam),
+    /// The outline a view draws of a round face at `at_mm`, a point of the sheet: which of its two it is.
+    Outline {
+        face: FaceParam,
+        at_mm: [f64; 2],
+    },
 }
 
 /// Which reference of a dimension a repair or an attach is for.
@@ -294,12 +300,18 @@ fn pick_param(v: &Value) -> Result<PickParam, String> {
 
 /// An attach's pick: one kind, its own path kept, as add reads it.
 fn attach_pick(v: &Value) -> Result<AttachPickParam, String> {
-    let o = keys(v, &["edge", "corner", "face"], ATTACH_PICK)?;
+    let o = keys(v, &["edge", "corner", "face", "outline"], ATTACH_PICK)?;
     let (kind, inner) = o.iter().next().filter(|_| o.len() == 1).ok_or_else(|| ATTACH_PICK.to_string())?;
     match kind.as_str() {
         "edge" => edge_param(inner).map(AttachPickParam::Edge),
         "corner" => corner_param(inner).map(AttachPickParam::Corner),
         "face" => face_param(inner).map(AttachPickParam::Face),
+        "outline" => {
+            let o = keys(inner, &["face", "at_mm"], ATTACH_PICK)?;
+            let (Some(face), Some(at)) = (o.get("face"), o.get("at_mm")) else { return Err(ATTACH_PICK.to_string()) };
+            let at_mm = <[f64; 2]>::deserialize(at).map_err(|_| ATTACH_PICK.to_string())?;
+            Ok(AttachPickParam::Outline { face: face_param(face)?, at_mm })
+        }
         _ => Err(ATTACH_PICK.to_string()),
     }
 }
@@ -334,6 +346,21 @@ impl<'de> Deserialize<'de> for AttachPickParam {
 impl<'de> Deserialize<'de> for SlotParam {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         slot_param(&Value::deserialize(d)?).map_err(D::Error::custom)
+    }
+}
+
+/// The word or the number [`slot_param`] reads, so a slot a reply names is an attach's as it stands.
+impl Serialize for SlotParam {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            SlotParam::A => s.serialize_str("a"),
+            SlotParam::B => s.serialize_str("b"),
+            SlotParam::Edge => s.serialize_str("edge"),
+            SlotParam::Face => s.serialize_str("face"),
+            SlotParam::Origin => s.serialize_str("origin"),
+            SlotParam::Circle => s.serialize_str("circle"),
+            SlotParam::Point(k) => k.serialize(s),
+        }
     }
 }
 
@@ -416,7 +443,7 @@ impl JsonSchema for CornerParam {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A corner: a point [x, y, z] in the design's frame, or {point} (on a dimension measured horizontally, vertically or along a direction, a point where no corner is can be the outermost point of a circle, an arc or another curved edge that way, or the other way, saved as that edge), {edges: [2 to 16 edges that meet there, or one edge: its end that no other edge reaches, as a dome's tip on its axis]}, {centre: an edge that is a circle or an arc} for its centre (a hole's), {midpoint: a straight edge} for its middle, {extreme: an edge that is a circle, an arc or another curve, side: \"low\" or \"high\"} for its point least far or farthest along a dimension's direction (horizontally, vertically or along a direction; only drawing.dimension.add and a set's new targets, and not on a section view), or {intersection: {a, b}} for the virtual sharp where two lines meet (each line {edge: an edge} or {axis: a cylinder or cone face}, with its own path?), with path? as an edge's.",
+            "description": "A corner: a point [x, y, z] in the design's frame, or {point} (on a dimension measured horizontally, vertically or along a direction, a point where no corner is can be the outermost point of a circle, an arc or another curved edge that way, or the other way, saved as that edge), {edges: [2 to 16 edges that meet there, or one edge: its end that no other edge reaches, as a dome's tip on its axis]}, {centre: an edge that is a circle or an arc} for its centre (a hole's), {midpoint: a straight edge or an open arc} for its middle, {extreme: an edge that is a circle, an arc or another curve, side: \"low\" or \"high\"} for its point least far or farthest along a dimension's direction (horizontally, vertically or along a direction; only drawing.dimension.add and a set's new targets, and not on a section view), or {intersection: {a, b}} for the virtual sharp where two lines meet (each line {edge: an edge} or {axis: a cylinder or cone face}, with its own path?), with path? as an edge's.",
             "anyOf": [{"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, {"type": "object"}]
         })
     }
@@ -452,7 +479,7 @@ impl JsonSchema for AttachPickParam {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "What a reference goes onto: {edge: an edge}, {corner: a corner} or {face: a face}, each as drawing.dimension.add takes it, with path?: the occurrences its body is placed through, from the top.",
+            "description": "What a reference goes onto: {edge: an edge}, {corner: a corner} or {face: a face}, each as drawing.dimension.add takes it, with path?: the occurrences its body is placed through, from the top; or for an end of silhouettes {outline: {face, at_mm: [x, y]}}: the outline of that face the sheet draws at that point, in paper mm from its lower-left corner, whichever side of its cylinder that is, the other end staying on its own outline. {face} alone keeps each end's side, near or far.",
             "type": "object"
         })
     }
@@ -1240,6 +1267,15 @@ pub struct ArrowResult {
     pub end: Option<LineEnd>,
 }
 
+/// Where one of a dimension's references is taken hold of on its sheet, to put it onto something else.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GripEndResult {
+    /// The reference, as `drawing.dimension.attach`'s `slot` names it.
+    pub slot: SlotParam,
+    /// Paper millimetres from the sheet's lower-left corner.
+    pub at: [f64; 2],
+}
+
 /// Where a dimension's parts sit on its view's sheet, in paper millimetres from the sheet's lower-left
 /// corner (the frame of `drawing.scene`): its lines as laid out, before an arrowhead stops one at its
 /// base. The ink, a descender included, is in `drawing.scene`'s `objects[].bounds_mm`.
@@ -1254,6 +1290,11 @@ pub struct DimensionLayoutResult {
     /// the line's side, then end and start on the far side, so it reads from its first corner to its
     /// second. A chain has one for each member, from its first point.
     pub text_boxes: Vec<[[f64; 2]; 4]>,
+    /// What it measures, each reference where it is taken hold of: a corner, an angle's line at its
+    /// middle, a circle where the arrow points; one that both ends come from is listed at each. Only
+    /// what `drawing.dimension.attach` moves: no centre mark, centre line or pitch circle, and none for
+    /// a dimension between centres or on a flat pattern.
+    pub ends: Vec<GripEndResult>,
 }
 
 /// A dimension as the model has it now.
