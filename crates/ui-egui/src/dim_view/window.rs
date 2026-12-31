@@ -49,7 +49,7 @@ pub(super) fn on(app: &SolveApp) -> bool {
 /// possible. A new dimension's value names no parameter yet (`draft`), and a drawing's text is
 /// no expression (`sheet`); both keep the preference's choice.
 pub(super) fn shows_window(app: &SolveApp, e: &Edit) -> bool {
-    on(app) || (e.draft.is_none() && e.sheet.is_none() && !parameter_rows(&app.session.doc, &e.param, &e.expr).is_empty())
+    !e.on_paper() && (on(app) || (e.draft.is_none() && e.sheet.is_none() && !parameter_rows(&app.session.doc, &e.param, &e.expr).is_empty()))
 }
 
 /// What a step adds to a length (millimetres) and to an angle (degrees). A saved value outside
@@ -208,11 +208,7 @@ fn existing(
             let (sketch, error, row_error) = match rows {
                 Err(row_error) => (None, None, Some(row_error)),
                 Ok(()) => match scratch.execute("parameters.change", &json!({"name": param, "expression": expression})) {
-                    Ok(_) => (
-                        app.session.active_sketch.and_then(|id| scratch.world_state().ok()?.sketches.iter().find(|s| s.feature == id).cloned()),
-                        None,
-                        None,
-                    ),
+                    Ok(_) => (tool_sketch(app).and_then(|sketch| sketch.solved(&scratch)), None, None),
                     Err(e) => (None, Some(shown_error("parameters.change", &e.to_string())), None),
                 },
             };
@@ -245,14 +241,14 @@ pub(super) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     }) else {
         return;
     };
-    let Some(sketch) = app.session.active_sketch else { return };
+    let Some(sketch) = tool_sketch(app) else { return };
     let after = match draft {
         Some((id, preview, false)) => preview.sketches.iter().find(|s| s.feature == id).cloned(),
         Some((_, _, true)) => None,
         None => existing(app, &param, &expr, &changes).0,
     };
-    let state = app.session.world_state().ok();
-    let changes = after.and_then(|after| crate::preview::sketch_changes(state.as_ref().and_then(|state| state.sketch(sketch)), &after));
+    let before = sketch.solved(&app.session);
+    let changes = after.and_then(|after| crate::preview::sketch_changes(before.as_deref(), &after));
     let mut budget = solidcraft_engine::render::SamplingBudget::new(32_768, 65_536);
     let curves = changes.map_or(0, |changes| crate::preview::paint_sketch(&changes, painter, proj, &mut budget, None));
     crate::scenario::publish_count("dimwin:preview_curves", curves as f64);

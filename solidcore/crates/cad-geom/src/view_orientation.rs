@@ -2,9 +2,11 @@
 //! The basis is paper x and paper y; the view looks along `y × x`. Also the orbit angles of a
 //! camera given by the point it looks from ([`eye_angles`]).
 
-use cad_values::{Vec2, Vec3};
+use cad_values::{Plane, Vec2, Vec3};
 
 use crate::det;
+use crate::plane_geom::PlaneGeom;
+use crate::rigid::Rigid2;
 use crate::vec_geom::{Vec2Geom, Vec3Geom};
 
 /// Two unit sight directions closer than this (one minus their dot product) are the same view.
@@ -33,6 +35,19 @@ pub fn same_sight(a: Vec3, b: Vec3) -> bool {
 #[must_use]
 pub fn in_plane_degrees(y: Vec3, base_x: Vec3, base_y: Vec3) -> f64 {
     det::atan2(y.dot(base_x), y.dot(base_y)).to_degrees()
+}
+
+/// How what is drawn on the view plane `own` lies on the view plane `on`: the motion that takes a
+/// point's coordinates in `own` to its coordinates in `on`, as both look at it. How deep each plane
+/// lies along the sight doesn't show, so it is left out. `None` when the two look different ways
+/// ([`same_sight`]), from behind too.
+#[must_use]
+pub fn plane_on(own: &Plane, on: &Plane) -> Option<Rigid2> {
+    if !same_sight(paper_sight(own.x, own.y), paper_sight(on.x, on.y)) {
+        return None;
+    }
+    let along = Vec2::new(own.x.dot(on.x), own.x.dot(on.y)).normalized()?;
+    Some(Rigid2::along_unit(along, on.to_local(own.origin)))
 }
 
 /// A horizontal sight shorter than this (in a unit direction) looks straight up or down: the
@@ -198,6 +213,63 @@ mod tests {
         assert_eq!(direction, Vec3::Y);
         assert_eq!(up, Vec3::Z);
         assert_eq!(in_plane_degrees(up, Vec3::X, Vec3::Z), 0.0);
+    }
+
+    /// A plane turned in itself has what is drawn on another turned the other way, about where the other's
+    /// origin is seen; how deep either lies along the sight doesn't count. Seen from another side, or from
+    /// behind, there is no such motion.
+    #[test]
+    fn a_plane_lies_turned_and_moved_on_another_that_looks_the_same_way() {
+        use super::plane_on;
+        use crate::vec_geom::Vec2Geom as _;
+        use cad_values::Plane;
+        let own = Plane {
+            origin: Vec3::new(0.0, 7.0, 0.0),
+            x: Vec3::X,
+            y: Vec3::Z,
+        };
+        let same = plane_on(
+            &own,
+            &Plane {
+                origin: Vec3::ZERO,
+                ..own
+            },
+        )
+        .unwrap();
+        assert!(same.angle() == 0.0 && same.shift() == Vec2::ZERO);
+        // Its x runs down the first plane, so what is drawn on the first is turned anticlockwise.
+        let on = Plane {
+            origin: Vec3::new(10.0, -3.0, 0.0),
+            x: -Vec3::Z,
+            y: Vec3::X,
+        };
+        let lies = plane_on(&own, &on).unwrap();
+        assert!((lies.angle() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((lies.shift() - Vec2::new(0.0, -10.0)).len() < 1e-12);
+        let back = plane_on(&on, &own).unwrap();
+        assert!((back.angle() + std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!(
+            plane_on(
+                &own,
+                &Plane {
+                    origin: Vec3::ZERO,
+                    x: Vec3::X,
+                    y: Vec3::Y
+                }
+            )
+            .is_none()
+        );
+        assert!(
+            plane_on(
+                &own,
+                &Plane {
+                    origin: Vec3::ZERO,
+                    x: -Vec3::X,
+                    y: Vec3::Z
+                }
+            )
+            .is_none()
+        );
     }
 
     #[test]

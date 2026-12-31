@@ -158,6 +158,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .at("SKETCH", "INSPECT")
         .icon("inspect")
         .noundo().read_only()
+        .enabled(reports_here)
         .contract(&SKETCH_INSPECT_CONTRACT)
         .output(output_schema_for::<SketchInspected>)
         .params("sketch?: id|name (default active)"),
@@ -791,6 +792,12 @@ fn sketch_json(s: &Session, world: &solidcraft_doc::ModelState, id: u64) -> Opti
         visible: crate::view::sketch_shown(s, id),
         param_warnings: Vec::new(),
     })
+}
+
+/// Whether there is a model sketch for `sketch.inspect` to report on with none named: a sheet's sketch
+/// has its own command. A call that names a model sketch is taken ([`CommandSpec::allowed_for`]).
+pub(super) fn reports_here(s: &Session) -> std::result::Result<(), String> {
+    if s.sheet_sketching() && s.active_sketch.is_none() { Err(super::NOT_ON_A_SHEET.into()) } else { Ok(()) }
 }
 
 fn sketch_inspect(s: &mut Session, p: &Value) -> Result<Value> {

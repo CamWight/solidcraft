@@ -31,6 +31,14 @@ fn log_view(view: u64, worked: std::time::Duration, total: std::time::Duration) 
     );
 }
 
+/// View `view` asked of a worker that never answers: at work until the first of the two is dropped, then
+/// stopped without its lines.
+#[cfg(test)]
+pub(crate) fn unanswered(view: u64) -> (impl Sized, Drawing) {
+    let (worker, done) = std::sync::mpsc::channel();
+    (worker, Drawing { done, view: Some(view), asked: web_time::Instant::now() })
+}
+
 /// Whether no drawing view is being drawn on a worker thread.
 pub fn idle(app: &SolveApp) -> bool {
     app.drawing_job.is_none()
@@ -41,16 +49,18 @@ pub fn idle(app: &SolveApp) -> bool {
 /// that work here.
 pub fn tick(app: &mut SolveApp) -> bool {
     if let Some(drawing) = &app.drawing_job {
+        let gave_up = &mut app.drawing_workspace.page.gave_up;
         match drawing.done.try_recv() {
             Ok((done, worked)) => {
                 if let Some(view) = drawing.view {
                     log_view(view, worked, drawing.asked.elapsed());
                 }
+                gave_up.take_if(|view| Some(*view) == drawing.view);
                 drawing_scene::finish(&mut app.session, done);
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => return true,
-            // The worker stopped without lines: the view is asked for again below.
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            // The worker stopped without lines: the view is asked for again below, and may stop again.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => *gave_up = drawing.view.or(*gave_up),
         }
         app.drawing_job = None;
     }
