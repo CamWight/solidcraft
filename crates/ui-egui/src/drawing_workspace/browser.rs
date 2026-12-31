@@ -14,7 +14,7 @@ use std::sync::Arc;
 use crate::SolveApp;
 use crate::browser::Actions;
 use crate::ui_kit::{
-    Mark, MenuAnchor, Row, Text,
+    Mark, MenuAnchor, Row, Status, StatusTip, Text,
     browser::{Dragged, Drops, Event, Node, NodeMenu, Payload, RowOut, Rows, Source, Zone, order_before},
 };
 
@@ -311,20 +311,38 @@ fn show_objects(app: &mut SolveApp, rows: &mut Rows<'_>, drawing: &Drawing, shee
         ("note", "", objects.notes),
         ("image", "", objects.images),
         ("revision_tag", "", objects.tags),
+        // One that is part of the sheet's format isn't the user's to pick.
+        ("sketch", "sketch", objects.sketches.into_iter().filter(|sketch| drawing.has_object(*sketch)).collect()),
+        ("fill", "drawing_hatch", objects.fills.into_iter().filter(|fill| drawing.has_object(*fill)).collect()),
     ] {
         for (index, object) in ids.into_iter().enumerate() {
             let table_kind = (kind == "table").then(|| drawing.tables.by_id(object)).flatten().map(|table| &table.kind);
             let label = match table_kind {
                 Some(table::Kind::PartsList(_)) => tr!(app, "ui.drawing_browser_parts_list").to_string(),
                 Some(table::Kind::Revision) => tr!(app, "ui.drawing_browser_revision_table").to_string(),
+                None if kind == "sketch" => drawing.sheet_sketch(object).map(|sketch| sketch.name.clone()).unwrap_or_default(),
                 None => solidcraft_ui_text::format(&format!("ui.drawing_browser_{kind}"), &[("number", &(index + 1).to_string())]),
             };
-            let editor = matches!(kind, "table" | "dimension" | "note" | "balloon" | "revision_tag").then(|| page_for(drawing, object)).flatten();
+            // A sketch whose view was turned another way isn't drawn: its row says so.
+            let away = kind == "sketch" && drawing.sheet_sketch(object).is_some_and(|record| matches!(drawing.sketch_on_view(record), Ok(None)));
+            let away = away.then(|| StatusTip { warning: Some(tr!(app, "sketch_sheet.turned_away").to_string()), ..Default::default() });
+            let editor = matches!(kind, "table" | "dimension" | "note" | "balloon" | "revision_tag" | "sketch" | "fill")
+                .then(|| page_for(drawing, object))
+                .flatten();
             let hit = row(
                 rows,
                 Node {
                     key: &format!("{key}:{kind}:{}", encode(object)),
-                    row: Row { depth: 2, label: &label, icon, name: true, selected: picked(app, drawing, object), ..Row::default() },
+                    row: Row {
+                        depth: 2,
+                        label: &label,
+                        icon,
+                        name: true,
+                        selected: picked(app, drawing, object),
+                        status: away.as_ref().map(|_| Status::Warning),
+                        status_tip: away.as_ref(),
+                        ..Row::default()
+                    },
                     menu: NodeMenu::Host,
                     ..Node::default()
                 },

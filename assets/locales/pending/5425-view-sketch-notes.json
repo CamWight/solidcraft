@@ -1,0 +1,45 @@
+{
+  "en": {
+    "ui.view_sketch.constraints_removed": "Constraints in sketch “{sketch}” were removed, because the edge they used has a new shape. Undo brings them back.",
+    "ui.view_sketch.not_solved": "Sketch “{sketch}” stays as it was, because it can’t be solved with the part’s edges where they are now.",
+    "ui.view_sketch.turned_away": "Sketch “{sketch}” isn’t shown, because its view now looks another way. Turn the view back to show and edit it."
+  },
+  "ar": {
+    "ui.view_sketch.constraints_removed": "أُزيلت قيود من الرسم «{sketch}» لأن الحافة التي استخدمتها أصبح لها شكل جديد. يعيدها التراجع.",
+    "ui.view_sketch.not_solved": "يبقى الرسم «{sketch}» كما كان، لأنه لا يمكن حله مع حواف القطعة في مواضعها الحالية.",
+    "ui.view_sketch.turned_away": "الرسم «{sketch}» غير معروض، لأن مسقطه ينظر الآن في اتجاه آخر. أعد تدوير المسقط لإظهار الرسم وتحريره."
+  },
+  "de": {
+    "ui.view_sketch.constraints_removed": "Abhängigkeiten in der Skizze „{sketch}“ wurden entfernt, weil ihre Kante eine neue Form hat. Rückgängig stellt sie wieder her.",
+    "ui.view_sketch.not_solved": "Die Skizze „{sketch}“ bleibt, wie sie war, weil sie mit der jetzigen Lage der Bauteilkanten nicht gelöst werden kann.",
+    "ui.view_sketch.turned_away": "Die Skizze „{sketch}“ wird nicht gezeigt, weil ihre Ansicht jetzt in eine andere Richtung blickt. Drehen Sie die Ansicht zurück, um sie zu zeigen und zu bearbeiten."
+  },
+  "he": {
+    "ui.view_sketch.constraints_removed": "אילוצים בסקיצה \"{sketch}\" הוסרו, כי למקצוע שבו השתמשו יש צורה חדשה. ביטול הפעולה מחזיר אותם.",
+    "ui.view_sketch.not_solved": "הסקיצה \"{sketch}\" נשארת כפי שהייתה, כי אי אפשר לפתור אותה עם מקצועות החלק במיקומם הנוכחי.",
+    "ui.view_sketch.turned_away": "הסקיצה \"{sketch}\" אינה מוצגת, כי התצוגה שלה פונה עכשיו לכיוון אחר. סובבו את התצוגה בחזרה כדי להציג ולערוך אותה."
+  },
+  "ja": {
+    "ui.view_sketch.constraints_removed": "スケッチ「{sketch}」の拘束を削除しました。拘束していたエッジの形状が変わったためです。元に戻すと復元されます。",
+    "ui.view_sketch.not_solved": "スケッチ「{sketch}」は以前のままです。部品のエッジの現在の位置では解決できません。",
+    "ui.view_sketch.turned_away": "スケッチ「{sketch}」は、ビューの向きが変わったため表示されません。表示して編集するには、ビューの向きを元に戻してください。"
+  },
+  "ko": {
+    "ui.view_sketch.constraints_removed": "스케치 \"{sketch}\"의 구속조건이 사용하던 모서리의 형상이 바뀌어 제거되었습니다. 실행 취소하면 복원됩니다.",
+    "ui.view_sketch.not_solved": "스케치 \"{sketch}\"은(는) 부품 모서리의 현재 위치로는 풀 수 없어 이전 상태로 유지됩니다.",
+    "ui.view_sketch.turned_away": "스케치 \"{sketch}\"은(는) 뷰가 이제 다른 방향을 보고 있어 표시되지 않습니다. 표시하고 편집하려면 뷰를 원래 방향으로 돌리세요."
+  },
+  "vi": {
+    "ui.view_sketch.constraints_removed": "Các ràng buộc trong phác thảo “{sketch}” đã bị xóa vì cạnh mà chúng dùng có hình dạng mới. Hoàn tác sẽ khôi phục chúng.",
+    "ui.view_sketch.not_solved": "Phác thảo “{sketch}” giữ nguyên như cũ vì không thể giải với vị trí hiện tại của các cạnh chi tiết.",
+    "ui.view_sketch.turned_away": "Phác thảo “{sketch}” không được hiển thị vì hình chiếu của nó giờ nhìn theo hướng khác. Hãy xoay hình chiếu trở lại để hiển thị và chỉnh sửa."
+  },
+  "zh": {
+    "ui.view_sketch.constraints_removed": "草图“{sketch}”中的约束已被移除，因为它们所用的边形状已改变。撤销可恢复这些约束。",
+    "ui.view_sketch.not_solved": "草图“{sketch}”保持原样，因为按零件边的当前位置无法求解。",
+    "ui.view_sketch.turned_away": "草图“{sketch}”未显示，因为其视图现在朝向另一个方向。将视图转回即可显示并编辑草图。"
+  },
+  "hi": {
+    "ui.view_sketch.turned_away": "स्केच “{sketch}” नहीं दिखता, क्योंकि उसका दृश्य अब दूसरी दिशा में देखता है। उसे दिखाने और बदलने के लिए दृश्य को वापस घुमाएँ।"
+  }
+}

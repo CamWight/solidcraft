@@ -106,6 +106,15 @@ impl Session {
         }
     }
 
+    /// Edit Hatch goes on inside the sketch open on the sheet when the hatch is one of its own. A hatch of another
+    /// sketch finishes that sketch first, as every other edit does.
+    fn edits_hatch_of_open_sketch(&self, command: &str, params: &Value) -> bool {
+        let open = self.active_sheet_sketch.as_ref().filter(|entry| command == "drawing.fill.edit" && self.open_drawing == Some(entry.drawing));
+        let fill = params.get("fill").and_then(Value::as_str).and_then(solidcraft_doc::ids::decode);
+        let (Some(entry), Some(fill)) = (open, fill) else { return false };
+        self.doc.drawing(entry.drawing).and_then(|drawing| drawing.sheet_fill(fill)).is_some_and(|fill| fill.sketch == entry.sketch)
+    }
+
     fn edit_receiver_is_focused(&self) -> bool {
         if let Some(entry) = &self.active_sheet_sketch {
             !self.model_focus && self.open_drawing == Some(entry.drawing) && entry.view.is_none_or(|view| view == self.view_context.focused())
@@ -145,7 +154,7 @@ impl Session {
 
     /// Semantic metadata for a command, including the selected receiver of Delete.
     pub fn command_starts_edit(&self, spec: &CommandSpec, params: &Value) -> bool {
-        if self.canvas_continues_model_sketch(spec.id, params) {
+        if self.canvas_continues_model_sketch(spec.id, params) || self.edits_hatch_of_open_sketch(spec.id, params) {
             return false;
         }
         if matches!(spec.edit_start, EditStart::SelectionDelete) {
@@ -335,32 +344,55 @@ impl Session {
         }
         if let Some(entry) = self.active_sheet_sketch.clone() {
             let sheet = entry.sheet(&self.doc).ok_or_else(|| EngineError::Other("the edited sketch's sheet no longer exists".into()))?;
-            let (name, empty) = self
-                .doc
-                .drawing(entry.drawing)
-                .and_then(|drawing| drawing.sheet_sketch(entry.sketch))
-                .map(|record| (record.name.clone(), empty_geometry(&record.sketch)))
-                .unwrap_or_default();
-            let mut event = SketchFinishEvent {
-                sequence: 0,
-                sketch: entry.sketch,
-                name,
-                view: entry.view,
-                domain: SketchDomain::Sheet { drawing: entry.drawing, sheet },
-            };
-            if empty && let Some(drawing) = self.doc_mut().drawings.iter_mut().find(|drawing| drawing.id == entry.drawing) {
-                Arc::make_mut(drawing).sketches.retain(|record| record.id != entry.sketch);
-            }
-            self.active_sheet_sketch = None;
-            self.clear_selection();
-            self.revision = self.revision.saturating_add(1);
-            self.publish_sketch_finish(event.clone());
-            event.sequence = self.sketch_finish_sequence;
+            let event = self.finish_sheet_sketch(&entry, sheet);
             if first.is_none() {
                 first = Some(event);
             }
         }
         Ok(first)
+    }
+
+    /// Ends the edit `entry` of a sketch on sheet `sheet`, as Finish does, and says so to the window.
+    fn finish_sheet_sketch(&mut self, entry: &crate::SheetSketchEdit, sheet: u64) -> SketchFinishEvent {
+        let record = self.doc.drawing(entry.drawing).and_then(|drawing| drawing.sheet_sketch(entry.sketch));
+        let mut event = SketchFinishEvent {
+            sequence: 0,
+            sketch: entry.sketch,
+            name: record.map(|record| record.name.clone()).unwrap_or_default(),
+            view: entry.view,
+            domain: SketchDomain::Sheet { drawing: entry.drawing, sheet },
+        };
+        self.drop_blank_sheet_sketch(entry);
+        self.active_sheet_sketch = None;
+        self.clear_selection();
+        self.revision = self.revision.saturating_add(1);
+        self.publish_sketch_finish(event.clone());
+        event.sequence = self.sketch_finish_sequence;
+        event
+    }
+
+    /// Ends the edit of a view's sketch once the view looks another way ([`crate::drawing_scene::TURNED_AWAY`]):
+    /// what is drawn in it couldn't be seen. A view turned in its own plane keeps its sketch open.
+    pub(crate) fn finish_turned_away_sketch(&mut self) {
+        if let Some(entry) = self.active_sheet_sketch.clone()
+            && let Some(drawing) = self.doc.drawing(entry.drawing)
+            && drawing.sheet_sketch(entry.sketch).is_some_and(|record| crate::cmd::looks_another_way(drawing, record))
+            && let Some(sheet) = entry.sheet(&self.doc)
+        {
+            self.finish_sheet_sketch(&entry, sheet);
+        }
+    }
+
+    /// Takes the sketch of `entry` out of its drawing when nothing is drawn in it, unless a fill was made
+    /// for a shape it had: the fill still names it.
+    pub(crate) fn drop_blank_sheet_sketch(&mut self, entry: &crate::SheetSketchEdit) {
+        let blank = self.doc.drawing(entry.drawing).is_some_and(|drawing| {
+            drawing.sheet_sketch(entry.sketch).is_some_and(|record| empty_geometry(&record.sketch))
+                && drawing.fills.iter().all(|fill| fill.sketch != entry.sketch)
+        });
+        if blank && let Some(drawing) = self.doc_mut().drawings.iter_mut().find(|drawing| drawing.id == entry.drawing) {
+            Arc::make_mut(drawing).sketches.retain(|record| record.id != entry.sketch);
+        }
     }
 
     pub(crate) fn run_nested_edit(&mut self, spec: &CommandSpec, params: &Value, continuation: bool) -> Result<Value> {
@@ -449,6 +481,7 @@ impl Session {
         self.sketch_finish_pending = false;
         self.evaluations = self.evaluations.saturating_add(usize::from(prepared.evaluated));
         self.revision = self.revision.saturating_add(1);
+        self.view_links_catch_up();
         true
     }
 }
