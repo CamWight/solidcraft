@@ -67,6 +67,16 @@ pub fn idle(app: &SolveApp) -> bool {
 /// up, and says whether any work is still waiting. In the browser, or when no thread can start, it does
 /// that work here.
 pub fn tick(app: &mut SolveApp) -> bool {
+    let began = std::time::Instant::now();
+    let more = tick_untimed(app);
+    let ms = began.elapsed().as_secs_f64() * 1e3;
+    if ms >= 0.2 {
+        eprintln!("TIMER tick {ms:.3} ms");
+    }
+    more
+}
+
+fn tick_untimed(app: &mut SolveApp) -> bool {
     let mut running = Vec::new();
     for drawing in std::mem::take(&mut app.drawing_jobs) {
         match drawing.done.try_recv() {

@@ -5910,7 +5910,9 @@ impl Cache {
                 gone.hold([std::mem::take(prepared)]);
             }
             if let Some(prepared) = Arc::get_mut(prepared) {
+                let began = std::time::Instant::now();
                 prepared.carry(state, gone);
+                eprintln!("TIMER carry {:.3} ms", began.elapsed().as_secs_f64() * 1e3);
             }
         }
         prepared.clone()
