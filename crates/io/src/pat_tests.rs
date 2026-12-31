@@ -1,9 +1,9 @@
 //! Original PAT inputs: no pattern library or output from another CAD product.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use crate::{IoError, PatImportOptions, PatUnits, read_pat};
+use crate::{IoError, PatImportOptions, PatUnits, pat_units, read_pat};
 use cad_values::{Loop2, Region2, Vec2};
-use solidcraft_doc::drawing::hatch::Pattern;
+use solidcraft_doc::drawing::hatch::{MAX_DESCRIPTION_CHARS, Pattern};
 use solidcraft_geom::prelude::*;
 use solidcraft_kernel::api::record::profile::line_family::LineFamily;
 use solidcraft_kernel::hatch::Mark;
@@ -159,30 +159,47 @@ fn unicode_descriptions_comments_and_one_initial_bom_are_supported() {
     line_error("*A\n0,0,0,0,1\n\u{feff}*B\n0,0,0,0,2\n\n", 3);
 }
 
+/// A line of any length is read. The description keeps the 80 characters a drawing saves, counted as the drawing
+/// counts them and never cut inside one.
 #[test]
-fn physical_line_limit_counts_characters_before_removing_comments() {
+fn long_lines_are_read_and_a_long_description_is_cut() {
+    let short = read("*T\n0,0,0,0,1,2,-1\n\n");
     for character in ['x', 'é', '界'] {
-        let description = character.to_string().repeat(77);
-        let header = format!("*T,{description}");
-        assert_eq!(header.chars().count(), 80);
-        for ending in ["\n", "\r\n"] {
-            let text = format!("{header}{ending}0,0,0,0,1{ending}{ending}");
-            assert_eq!(read(&text)[0].description, description);
+        let long = character.to_string().repeat(500);
+        let commented = format!(";{long}\n*T ;{long}\n0,0,0,0,1,2,-1 ;{long}\n\n");
+        assert_eq!(read(&commented), short);
+        for count in [79, 80, 81, 500] {
+            let description = character.to_string().repeat(count);
+            for ending in ["\n", "\r\n"] {
+                let pattern = read(&format!("*T, {description} {ending}0,0,0,0,1{ending}{ending}")).remove(0);
+                assert_eq!(pattern.description, character.to_string().repeat(count.min(MAX_DESCRIPTION_CHARS)));
+                pattern.validate().unwrap();
+            }
         }
-        for count in [78, 79] {
-            let header = format!("*T,{}", character.to_string().repeat(count));
-            assert!(matches!(header.chars().count(), 81 | 82));
-            line_error(&format!("{header}\n0,0,0,0,1\n\n"), 1);
-        }
-        let comment = format!(";{}", character.to_string().repeat(79));
-        assert_eq!(comment.chars().count(), 80);
-        assert_eq!(read(&format!("{comment}\n{CONTINUOUS}")).len(), 1);
-        line_error(&format!("{comment}{character}\n{CONTINUOUS}"), 1);
     }
-    let line = format!("0,0,0,0,1;{}", "x".repeat(70));
-    assert_eq!(line.len(), 80);
-    assert_eq!(read(&format!("*T\n{line}\n\n")).len(), 1);
-    line_error(&format!("*T\n{line}x\n\n"), 2);
+    let spaced = format!("*T\n0,{}0,0,0,1\n\n", " ".repeat(200));
+    assert_eq!(read(&spaced)[0].families.len(), 1, "a family line too");
+}
+
+/// A long line doesn't make a large pattern: the numbers of one family stay few, and nothing comes of a file with more.
+#[test]
+fn a_line_with_a_hundred_thousand_dashes_is_refused() {
+    let line = format!("0,0,0,0,1{}", ",1,-1".repeat(50_000));
+    let message = line_error(&format!("*GOOD\n0,0,0,0,1\n*T\n{line}\n\n"), 4);
+    assert!(message.contains("more than 6 dash entries"), "{message}");
+}
+
+#[test]
+fn a_file_can_name_its_unit() {
+    let units = |line: &str| pat_units(&format!("{line}\n{CONTINUOUS}"));
+    for line in [";%UNITS=MM", ";%units = mm ", " ;%UNITS=mm\r", "; made by hand\n;%VERSION=1.0\n;%UNITS=MM\n;%UNITS=INCH", "\u{feff};%UNITS=MM"] {
+        assert_eq!(units(line), Some(PatUnits::Millimetres), "{line:?}");
+    }
+    assert_eq!(units(";%UNITS=INCH"), Some(PatUnits::Inches));
+    for line in ["", "; UNITS=MM", ";%UNITS", ";%UNITS=", ";%UNITS=PARSEC", ";%UNITSCALE=MM", "%UNITS=MM"] {
+        assert_eq!(units(line), None, "{line:?}");
+    }
+    assert_eq!(pat_units(""), None);
 }
 
 #[test]

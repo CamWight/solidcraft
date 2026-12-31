@@ -2341,7 +2341,8 @@ fn selecting_a_length_shown_rounded_keeps_its_exact_value_and_reports_no_change(
     let inches = 1.0 / 25.4;
     let length = |ui: &mut Ui, value: &mut f64| length_field(ui, value, "in", 4);
     let bounded = |ui: &mut Ui, value: &mut f64| bounded_length_field(ui, value, "in", 4, 0.0..=1000.0, 0.1);
-    for (name, add) in [("length", &length as &dyn Fn(&mut Ui, &mut f64) -> egui::Response), ("bounded", &bounded)] {
+    let captioned = |ui: &mut Ui, value: &mut f64| captioned_length_field(ui, "Value", value, "in", 4, 0.0..=1000.0, 0.1);
+    for (name, add) in [("length", &length as &dyn Fn(&mut Ui, &mut f64) -> egui::Response), ("bounded", &bounded), ("captioned", &captioned)] {
         let run = |edit: &[&str]| edit_number_in(units_context(inches, "in"), 10.0, add, "dialog:length:Value", edit);
         assert_eq!(run(&[]), (10.0, false), "{name}: select and leave");
         assert_eq!(run(&["0.3937"]), (10.0, false), "{name}: the shown text typed over itself");
@@ -2368,8 +2369,10 @@ fn selecting_a_metric_length_shown_rounded_keeps_its_exact_value() {
 #[test]
 fn selecting_any_number_field_keeps_a_value_its_display_rounds() {
     let exact = 0.123456789;
-    let cases: [(&str, &str, &dyn Fn(&mut Ui, &mut f64) -> egui::Response); 4] = [
+    let cases: [(&str, &str, &dyn Fn(&mut Ui, &mut f64) -> egui::Response); 6] = [
         ("scalar", "dialog:scalar:Value", &|ui, value| scalar_field(ui, value, 0.0..=1.0)),
+        ("scale", "dialog:scale:Value", &|ui, value| captioned_scale_field(ui, "Value", value, 0.001..=1000.0)),
+        ("captioned angle", "dialog:angle:Value", &|ui, value| captioned_angle_field(ui, "Value", value)),
         ("angle", "dialog:angle:Value", &|ui, value| angle_field(ui, value)),
         ("fraction", "dialog:fraction:Value", &|ui, value| fraction_field(ui, value)),
         ("number", "dialog:widget:Value", &|ui, value| number_field(ui, value, 0.0..=1.0, 0.01, "")),
@@ -2377,6 +2380,46 @@ fn selecting_any_number_field_keeps_a_value_its_display_rounds() {
     for (name, handle, add) in cases {
         assert_eq!(edit_number(exact, add, handle, &[]), (exact, false), "{name}");
     }
+}
+
+/// A scale is kept to the last digit typed. A drag goes by a share of it: right makes it larger and left smaller,
+/// never zero, with three significant digits, and it turns at once at the end of its range.
+#[test]
+fn a_scale_is_typed_whole_and_dragged_by_a_share_of_itself() {
+    let add = |ui: &mut Ui, value: &mut f64| captioned_scale_field(ui, "Value", value, 0.001..=1000.0);
+    assert_eq!(edit_number(1.0, add, "dialog:scale:Value", &["0.0123456789"]), (0.0123456789, true));
+
+    let ctx = crate::test_support::context();
+    let (mut value, changed) = (1.0, std::cell::Cell::new(false));
+    let draw = |events: Vec<egui::Event>, value: &mut f64| {
+        changed.set(false);
+        frame(&ctx, events, &mut |ui: &mut Ui| {
+            row(ui, "Value", |ui| changed.set(changed.get() | add(ui, value).changed()));
+        });
+        changed.get()
+    };
+    draw(vec![], &mut value);
+    let mut at = registry::rect_of("dialog:scale:Value").unwrap().center();
+    draw(pointer(at, true), &mut value);
+    let mut to = |x: f32, value: &mut f64| {
+        at.x += x;
+        draw(vec![egui::Event::PointerMoved(at)], value)
+    };
+    for _ in 0..5 {
+        assert!(to(20.0, &mut value));
+    }
+    assert!((2.0..3.0).contains(&value) && (value * 100.0 - (value * 100.0).round()).abs() < 1e-9, "{value}");
+    to(-400.0, &mut value);
+    assert!((0.03..0.07).contains(&value), "{value}");
+    to(-3000.0, &mut value);
+    assert_eq!(value, 0.001);
+    to(100.0, &mut value);
+    assert_eq!(value, 0.00272, "back at once from the end");
+    assert!(!to(0.0, &mut value), "holding still changes nothing");
+    // Esc ends the drag while the button is still down.
+    draw(crate::test_support::key(egui::Key::Escape), &mut value);
+    at.x += 50.0;
+    assert!(!draw(vec![egui::Event::PointerMoved(at)], &mut value) && value == 0.00272, "{value}");
 }
 
 /// An arrow-key step is kept when the field is left, even where its text is the text the field

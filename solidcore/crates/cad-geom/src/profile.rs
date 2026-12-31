@@ -8,6 +8,7 @@ use std::f64::consts::TAU;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use crate::sketch::{MIN_POSITIVE, bezier_controls as bez, casteljau};
+use cad_values::profile::line_family::LineFamily;
 use cad_values::{Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, Region2, Seg2, Vec2};
 
 use crate::Aabb2;
@@ -104,6 +105,20 @@ impl Similarity2 {
     /// The point [`Self::apply`] takes to `p`: moved back, turned back and scaled back.
     pub fn unapply(&self, p: Vec2) -> Vec2 {
         crate::affine::similarity_preimage(self.cos, self.sin, self.shift, p)
+    }
+
+    /// The image of `family`: the marks it makes in a region are, through this map, the marks its
+    /// image makes in the region's image. It isn't validated: a scale can take a length past the
+    /// family's limits, or its spacing to zero.
+    #[must_use]
+    pub fn line_family(&self, family: &LineFamily) -> LineFamily {
+        LineFamily {
+            angle: family.angle + self.angle,
+            origin: self.apply(family.origin),
+            delta_x: family.delta_x * self.scale,
+            delta_y: family.delta_y * self.scale,
+            dashes: family.dashes.iter().map(|dash| dash * self.scale).collect(),
+        }
     }
 }
 
@@ -2213,6 +2228,37 @@ mod tests {
                     (back - p).len() <= 1e-9 * p.len().max(1.0),
                     "{scale} {angle}: {p:?} -> {back:?}"
                 );
+            }
+        }
+    }
+
+    /// A family of lines goes with the map: each line of its image is the image of that line, with
+    /// its start, its gaps and its dots where the map puts them.
+    #[test]
+    fn a_similarity_takes_each_line_of_a_family_with_it() {
+        let family = LineFamily {
+            angle: 0.25,
+            origin: Vec2::new(12.5, -7.25),
+            delta_x: -2.0,
+            delta_y: 5.0,
+            dashes: vec![-3.0, 0.0, 1.5],
+        };
+        // A point of line `k`, `along` from its start.
+        let on = |family: &LineFamily, k: f64, along: f64| {
+            let (sin, cos) = det::sin_cos(family.angle);
+            let (x, y) = (along + k * family.delta_x, k * family.delta_y);
+            family.origin + Vec2::new(cos * x - sin * y, sin * x + cos * y)
+        };
+        for (scale, angle) in [(1.0, 0.0), (0.0625, -0.8), (40.0, 6.0)] {
+            let map = Similarity2::new(scale, angle, Vec2::new(185.0, -143.5)).unwrap();
+            let image = map.line_family(&family);
+            for (k, along) in [(0.0, 0.0), (0.0, 4.5), (3.0, -3.0), (-7.0, 90.0)] {
+                let (was, now) = (on(&family, k, along), on(&image, k, along * scale));
+                let away = (map.apply(was) - now).len();
+                assert!(away <= 1e-9 * scale.max(1.0), "{scale} {angle}: {away}");
+            }
+            for (was, now) in family.dashes.iter().zip(&image.dashes) {
+                assert_eq!(was * scale, *now, "a gap stays a gap and a dot a dot");
             }
         }
     }

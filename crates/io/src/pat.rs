@@ -1,22 +1,23 @@
 //! Bounded PAT import into kernel-independent hatch records.
 //!
 //! The public PAT syntax uses degrees and unitless lengths. Import options give those
-//! lengths a paper-millimetre meaning; no drawing view scale is applied here. Names,
+//! lengths a paper-millimetre meaning; no drawing view scale is applied here. A file may
+//! name its unit in a comment, which [`pat_units`] reads for the caller. Names,
 //! family order, signed angles and dash/gap/dot values are preserved, including repeated
 //! names. This reader neither installs a pattern library nor generates hatch geometry.
 
 use cad_values::Vec2;
-use solidcraft_doc::drawing::hatch::{Invalid, Pattern};
+use solidcraft_doc::drawing::hatch::{Invalid, MAX_DESCRIPTION_CHARS, Pattern};
 use solidcraft_kernel::api::record::profile::line_family::{LineFamily, MAX_DASHES};
 use solidcraft_kernel::hatch::max_families;
 
 use crate::{IoError, Result};
 
-const MAX_PAT_BYTES: usize = 1 << 20;
+/// The largest pattern file read, in bytes.
+pub const MAX_PAT_BYTES: usize = 1 << 20;
 const MAX_PAT_PATTERNS: usize = 1_000;
-const MAX_PAT_LINE_CHARS: usize = 80;
 
-/// Length unit of the PAT source, which has no embedded unit declaration.
+/// Length unit of a PAT source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PatUnits {
     #[default]
@@ -38,13 +39,27 @@ impl Default for PatImportOptions {
     }
 }
 
+/// The unit PAT text names for its lengths, in a comment line such as `;%UNITS=MM` or `;%UNITS=INCH`; none
+/// when it names none, or one this doesn't know.
+pub fn pat_units(source: &str) -> Option<PatUnits> {
+    let unit = source.lines().find_map(|line| {
+        let (key, unit) = trim_horizontal(line.trim_start_matches('\u{feff}')).strip_prefix(";%")?.split_once('=')?;
+        trim_horizontal(key).eq_ignore_ascii_case("units").then(|| trim_horizontal(unit).to_ascii_lowercase())
+    })?;
+    match unit.as_str() {
+        "mm" => Some(PatUnits::Millimetres),
+        "inch" => Some(PatUnits::Inches),
+        _ => None,
+    }
+}
+
 /// Read complete PAT definitions in their input order, or report an error without a
 /// partial result. Duplicate names, including case variants, remain separate definitions.
 ///
 /// Input must be UTF-8; one initial BOM is accepted. Descriptions and comments may be
-/// Unicode, while names and numbers use ASCII syntax. Each physical line is limited to
-/// 80 Unicode scalar values before removing comments, excluding CRLF/LF and the initial
-/// BOM. The 1 MiB byte limit includes both. Bare CR and embedded BOMs are rejected.
+/// Unicode, while names and numbers use ASCII syntax. A line may have any length within the
+/// 1 MiB of the whole input. A description keeps its first 80 Unicode scalar values, all that
+/// a drawing saves of one. Bare CR and embedded BOMs are rejected.
 /// At most 1,000 patterns, 64 families per pattern and six dashes per family are admitted.
 ///
 /// A real blank physical line (empty or containing only ASCII spaces/tabs) must follow
@@ -90,10 +105,8 @@ pub fn read_pat(bytes: &[u8], options: PatImportOptions) -> Result<Vec<Pattern>>
                 return Err(invalid(line_number, "more than 1000 patterns"));
             }
             let (name, description) = header.split_once(',').unwrap_or((header, ""));
-            current = Some((
-                Pattern { name: trim_horizontal(name).into(), description: trim_horizontal(description).into(), families: Vec::new() },
-                line_number,
-            ));
+            let description = trim_horizontal(description).chars().take(MAX_DESCRIPTION_CHARS).collect();
+            current = Some((Pattern { name: trim_horizontal(name).into(), description, families: Vec::new() }, line_number));
         } else {
             let (pattern, _) = current.as_mut().ok_or_else(|| invalid(line_number, "family appears before a pattern header"))?;
             if pattern.families.len() >= max_families() {
@@ -136,9 +149,6 @@ fn invalid(line: usize, reason: impl std::fmt::Display) -> IoError {
 }
 
 fn check_physical_line(line: &str, number: usize) -> Result<()> {
-    if line.chars().take(MAX_PAT_LINE_CHARS + 1).count() > MAX_PAT_LINE_CHARS {
-        return Err(invalid(number, "physical line exceeds 80 characters"));
-    }
     if line.contains('\u{feff}') {
         return Err(invalid(number, "a BOM is only allowed once at the start of the file"));
     }

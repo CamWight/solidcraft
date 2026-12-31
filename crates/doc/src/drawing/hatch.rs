@@ -8,10 +8,13 @@
 //! call the validators. Readers must also bound encoded bytes and allocations before constructing
 //! the records.
 
+use std::borrow::Cow;
 use std::f64::consts::FRAC_PI_4;
+use std::ops::RangeInclusive;
 
 use cad_values::{Region2, Vec2};
 use serde::{Deserialize, Serialize};
+use solidcraft_geom::Similarity2;
 use solidcraft_kernel::api::record::profile::line_family::LineFamily;
 use solidcraft_kernel::hatch::{Mark, clip_line_family, max_families};
 
@@ -19,6 +22,17 @@ use solidcraft_kernel::hatch::{Mark, clip_line_family, max_families};
 pub const MAX_NAME_BYTES: usize = 31;
 /// The longest description, in Unicode scalar values.
 pub const MAX_DESCRIPTION_CHARS: usize = 80;
+/// The scales a fill can give its pattern.
+pub const SCALES: RangeInclusive<f64> = 0.001..=1000.0;
+/// The most a fill can turn its pattern, either way, in degrees: a whole turn.
+pub const MAX_TURN_DEG: f64 = 360.0;
+
+/// `degrees` as a fill keeps it: as it was typed, sign and all, with whole turns taken off one beyond
+/// [`MAX_TURN_DEG`].
+pub fn within_a_turn(degrees: f64) -> f64 {
+    // The added zero takes the sign off a zero that is left.
+    if degrees.abs() > MAX_TURN_DEG { degrees % MAX_TURN_DEG + 0.0 } else { degrees }
+}
 
 /// A named pattern whose definition can travel with a drawing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +71,28 @@ impl Pattern {
         require(self.description.chars().count() <= MAX_DESCRIPTION_CHARS, "description exceeds 80 characters")?;
         require(!self.description.chars().any(char::is_control), "description contains a control character")?;
         self.families.iter().try_for_each(|family| family.validate().map_err(|error| Invalid(error.0)))
+    }
+
+    /// The pattern at `scale`, turned `angle_deg` degrees counter-clockwise, both about its paper's
+    /// origin. At scale 1 and no turn it is the saved pattern itself, so its marks are the same to the
+    /// last bit. A scale can take it past a pattern's limits, which [`Self::marks`] then refuses.
+    ///
+    /// # Errors
+    /// A scale that isn't above zero, or a scale or an angle that isn't finite.
+    pub fn laid(&self, scale: f64, angle_deg: f64) -> Result<Cow<'_, Self>> {
+        if scale == 1.0 && angle_deg == 0.0 {
+            return Ok(Cow::Borrowed(self));
+        }
+        let map =
+            Similarity2::new(scale, angle_deg.to_radians(), Vec2::ZERO).ok_or(Invalid("scale must be above zero, and scale and angle finite"))?;
+        let families = self.families.iter().map(|family| map.line_family(family)).collect();
+        Ok(Cow::Owned(Self { name: self.name.clone(), description: self.description.clone(), families }))
+    }
+
+    /// Whether the pattern's lines touch at `scale`, so that it looks solid: unbroken lines no farther
+    /// apart than their pen, `pen_width_mm`, is wide.
+    pub fn lines_touch(&self, scale: f64, pen_width_mm: f64) -> bool {
+        self.families.iter().any(|family| family.dashes.is_empty() && family.delta_y.abs() * scale <= pen_width_mm)
     }
 
     /// The pattern's complete marks over a region in paper millimetres, or a refusal without

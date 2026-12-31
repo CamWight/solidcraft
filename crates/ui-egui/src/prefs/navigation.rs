@@ -159,7 +159,7 @@ fn mouse(app: &mut SolveApp, ui: &mut egui::Ui, t: &Tokens) {
                 crate::scenario::publish_target("prefs:radial_customize", customize.rect);
                 if customize.clicked() {
                     app.menu.radial_editor = true;
-                    app.menu.radial_editor_sketch = app.session.active_sketch.is_some();
+                    app.menu.radial_editor_sketch = crate::sketch_view::tool_sketch(app).is_some();
                 }
             });
             ui_kit::settings_search::pop_passthrough(ui);

@@ -7,6 +7,7 @@
 //! PDF is a file and needs a path (the app's own print takes the PDF's bytes in-process,
 //! [`print_pdf`]). Both can be on a blue paper (#10679).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde_json::Value;
@@ -20,7 +21,7 @@ use solidcraft_io::paper::{DPI, Lines, MAX_PICTURE_DPI, PaperColour, PdfMetadata
 
 use super::CommandSpec;
 use crate::drawing_pictures::SheetPictures;
-use crate::drawing_scene::{FillStatus, SheetScene, SketchStatus, Status, sheet_id};
+use crate::drawing_scene::{FillStatus, HATCH_LOST, HATCH_NOT_DRAWN, SheetScene, SketchStatus, Status, TURNED_AWAY, naming, not_shown, sheet_id};
 use crate::params::bad;
 use crate::schema::drawing_check::Finding;
 use crate::schema::drawing_export::{ExportColour, ExportFormat, ExportParams, ExportReport, ExportResult, PrintParams};
@@ -75,6 +76,13 @@ impl std::io::Write for Held {
     }
 }
 
+/// Where sketch `sketch` of `d` is, for a person: the name of its sheet `sheet`, and of its view when it is on one.
+fn place_of(d: &Drawing, sheet: u64, sketch: u64) -> String {
+    let sheet = d.sheets.iter().find(|record| record.id == sheet).map_or("", |record| record.name.as_str());
+    let view = d.sheet_sketch(sketch).and_then(|record| record.owner.view()).and_then(|id| d.views.iter().find(|view| view.id == id));
+    view.map_or_else(|| sheet.to_string(), |view| format!("{sheet}, {}", super::drawing::view_name(d, view)))
+}
+
 /// A sheet drawn for a file. Refused, naming them, while any view, sketch or fill on it failed.
 fn drawn_sheet(s: &mut Session, d: &Drawing, sheet: u64) -> Result<SheetScene> {
     let built = crate::drawing_scene::as_shown(s, d, sheet)?;
@@ -86,23 +94,25 @@ fn drawn_sheet(s: &mut Session, d: &Drawing, sheet: u64) -> Result<SheetScene> {
             _ => None,
         })
         .collect();
-    let failed_sketches: Vec<String> = built
-        .sketches
+    let turned_away = |status: &SketchStatus| matches!(status, SketchStatus::Failed(why) if why.ends_with(TURNED_AWAY));
+    let (away, others): (Vec<_>, Vec<_>) = built.sketches.iter().partition(|sketch| turned_away(&sketch.status));
+    let away: Vec<_> = away.iter().filter_map(|sketch| d.sheet_sketch(sketch.sketch)).collect();
+    let failed_sketches: Vec<String> = others
         .iter()
         .filter_map(|sketch| match &sketch.status {
             SketchStatus::Failed(why) => Some(format!("{} ({why})", ids::encode(sketch.sketch))),
             SketchStatus::Drawn => None,
         })
         .collect();
-    let failed_fills: Vec<String> = built
-        .fills
-        .iter()
-        .filter_map(|fill| match &fill.status {
-            FillStatus::Drawn => None,
-            FillStatus::LostBoundary(reason) => Some(format!("{} (lost boundary: {reason})", ids::encode(fill.fill))),
-            FillStatus::Failed(reason) => Some(format!("{} ({reason})", ids::encode(fill.fill))),
-        })
-        .collect();
+    // A fill of a sketch that isn't shown goes with it: the sketch's own sentence says what to do.
+    let (mut lost, mut undrawn) = (BTreeSet::new(), BTreeSet::new());
+    for fill in built.fills.iter().filter(|fill| away.iter().all(|sketch| sketch.id != fill.sketch)) {
+        match &fill.status {
+            FillStatus::Drawn => {}
+            FillStatus::LostBoundary(_) => _ = lost.insert(place_of(d, sheet, fill.sketch)),
+            FillStatus::Failed(_) => _ = undrawn.insert(place_of(d, sheet, fill.sketch)),
+        }
+    }
     let mut failures = Vec::new();
     if !failed.is_empty() {
         failures.push(format!("views on the sheet failed: {}", failed.join(", ")));
@@ -110,8 +120,15 @@ fn drawn_sheet(s: &mut Session, d: &Drawing, sheet: u64) -> Result<SheetScene> {
     if !failed_sketches.is_empty() {
         failures.push(format!("sketches on the sheet failed: {}", failed_sketches.join(", ")));
     }
-    if !failed_fills.is_empty() {
-        failures.push(format!("fills on the sheet failed or lost their boundary: {}", failed_fills.join(", ")));
+    if !away.is_empty() {
+        let names: Vec<&str> = away.iter().map(|sketch| sketch.name.as_str()).collect();
+        failures.push(not_shown(&names));
+    }
+    for (said, places) in [(HATCH_NOT_DRAWN, undrawn), (HATCH_LOST, lost)] {
+        let places: Vec<&str> = places.iter().map(String::as_str).collect();
+        if !places.is_empty() {
+            failures.push(naming(said, &places));
+        }
     }
     if !failures.is_empty() {
         return Err(bad(CMD, format!("not written: {}", failures.join("; "))));

@@ -1060,7 +1060,7 @@ pub(crate) fn run_file_row(app: &mut SolveApp, id: &str) {
 /// the sketch tool bound to the key does in a sketch. None while a sheet sketch is being edited,
 /// where the key is the sketch's own.
 fn sheet_tool(app: &SolveApp, on_sheet: bool, key: &str) -> Option<&'static str> {
-    if !on_sheet || app.session.active_sketch.is_some() {
+    if !on_sheet || app.session.active_sketch.is_some() || crate::sketch_view::on_sheet(app) {
         return None;
     }
     crate::keymap::commands_for(app, key).into_iter().find_map(crate::drawing_workspace::counterpart)
@@ -1070,6 +1070,11 @@ fn sheet_tool(app: &SolveApp, on_sheet: bool, key: &str) -> Option<&'static str>
 /// behind it.
 fn drawing_keys(app: &SolveApp) -> bool {
     crate::drawing_workspace::active(app) && app.bom.is_none() && app.design_properties.is_none() && !crate::dialogs_sheet::flat_active(app)
+}
+
+/// Whether Undo and Redo step through an open drawing's own history.
+fn drawing_history(app: &SolveApp) -> bool {
+    drawing_keys(app) && design_shown(app) && app.session.open_drawing.is_some()
 }
 
 /// Whether Cut, Copy and Paste act on the design: it is on screen and no drawing takes the keys.
@@ -3649,7 +3654,10 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
     }
     // The Browser search is a view filter, not a design editor, and an unlocked sketch dimension
     // box shows a live preview value with no local text edits yet. Undo and Redo must reach the
-    // design even while one of those fields has the keyboard (#24744, #26206).
+    // design even while one of those fields has the keyboard (#24744, #26206). On an open drawing
+    // they reach it from every control that takes no text, such as a tile of the Hatch window: only
+    // a field being typed in keeps an undo of its own.
+    let on_drawing = drawing_history(app) && ctx.egui_wants_keyboard_input() && !ctx.text_edit_focused();
     if !popup_owner
         && !inline_editor
         && !chat_owner
@@ -3658,9 +3666,10 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         && !app.prefs_window.shell.open
         && ctx.memory(|m| m.top_modal_layer().is_none())
         && design_shown(app)
-        && !crate::drawing_workspace::active(app)
-        && !crate::render_workspace::active(app)
-        && (crate::browser_search::field_focused(ctx) || crate::sketch_dims::unlocked_box_focused(app, ctx))
+        && (on_drawing
+            || !crate::drawing_workspace::active(app)
+                && !crate::render_workspace::active(app)
+                && (crate::browser_search::field_focused(ctx) || crate::sketch_dims::unlocked_box_focused(app, ctx)))
     {
         let presses = ctx.input(|i| crate::keymap::chord_keys(i).into_iter().filter(|c| c.pressed).collect::<Vec<_>>());
         let mut handled = Vec::new();
@@ -3672,7 +3681,10 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
             let key = crate::keymap::key_name(press.key, press.raw);
             let commands = crate::keymap::commands_for(app, &key);
             if let Some(id) = ["edit.undo", "edit.redo"].into_iter().find(|id| commands.contains(id)) {
-                drop(app.run(id, json!({})));
+                // A spline being drawn on the sheet gives back its last point first, as below.
+                if !(on_drawing && id == "edit.undo" && crate::tools::undo_spline_point(app)) {
+                    drop(app.run(id, json!({})));
+                }
                 handled.push((press.key, press.raw));
             }
         }
@@ -3712,7 +3724,7 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
     // Explicit source editors retain their existing shortcuts while open.
     let drawing = drawing_keys(app);
     let shown = design_shown(app) && !drawing;
-    let drawing_history = drawing && design_shown(app) && app.session.open_drawing.is_some();
+    let drawing_history = drawing_history(app);
     let clipboard_resets = if shown {
         crate::edit_clipboard::handle(app, ctx)
     } else {
@@ -3751,8 +3763,14 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
             app.start("ui.palette");
             continue;
         }
+        // A sketch open on the sheet has a sketch's own keys: its tools', Escape as in the model's sketch
+        // (below), and Backspace for a spline's last point.
+        let sheet_sketch = drawing && design_shown(app) && crate::sketch_view::on_sheet(app);
+        if sheet_sketch && k == Key::Backspace && mods.is_none() && crate::tools::undo_spline_point(app) {
+            continue;
+        }
         // Escape as in the model: the tool or drag under way first, then the selection.
-        if drawing && k == Key::Escape {
+        if drawing && !sheet_sketch && k == Key::Escape {
             // As in a sketch: the first Esc drops the picks of the Dimension, Balloon or Center
             // Line tool, the next leaves it.
             if cancel_unfinished(app)
@@ -3925,7 +3943,15 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
                 continue;
             }
         }
-        if !shown {
+        // Of the model's commands none runs over a sheet, so they never change the design behind it.
+        if sheet_sketch && k != Key::Escape {
+            let key = crate::keymap::key_name(k, mods);
+            if crate::keymap::command_for(app, &key).is_some_and(|id| crate::keymap::scope(id) == crate::keymap::Scope::Sketch) {
+                ran.push(index);
+                crate::keymap::press(app, &key, repeat);
+            }
+        }
+        if !shown && !(sheet_sketch && k == Key::Escape) {
             continue;
         }
         match k {
@@ -3943,6 +3969,12 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
                     continue;
                 }
                 if crate::render_workspace::assign::cancel(app) {
+                    app.last_escape = None;
+                    continue;
+                }
+                // A hatch's card open beside its sketch goes before the sketch, once no tool, drag or window of
+                // the sketch is under way.
+                if sheet_sketch && !unfinished(app) && app.dialog.is_none() && crate::drawing_workspace::hatch_in_sketch::escape(app) {
                     app.last_escape = None;
                     continue;
                 }
@@ -3968,7 +4000,9 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
                     app.last_escape = None;
                     // A sketch left blank is taken away instead, in one undo step, so no empty
                     // sketch stays behind.
-                    let blank = app.session.doc.sketch(sketch).is_ok_and(crate::sketch_palette::is_blank);
+                    // A drawing's sketch is numbered apart: its number is no feature to delete.
+                    let blank =
+                        app.session.active_sketch == Some(sketch) && app.session.doc.sketch(sketch).is_ok_and(crate::sketch_palette::is_blank);
                     let start = crate::undo_merge::GestureStart::of(&app.session.undo);
                     app.finish_sketch();
                     if blank

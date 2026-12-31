@@ -508,7 +508,9 @@ pub(super) fn draw_footer(
             }
         });
     });
-    let left_rect = egui::Rect::from_min_max(inner.min, egui::pos2((actions_left - t.space_8).max(inner.left()), inner.bottom()));
+    // Without a button there is nothing to keep clear of.
+    let left_end = if actions_left < inner.right() { actions_left - t.space_8 } else { inner.right() };
+    let left_rect = egui::Rect::from_min_max(inner.min, egui::pos2(left_end.max(inner.left()), inner.bottom()));
     ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         if let Some(label) = apply_label.filter(|_| confirm || secondary_left) {
             let marked = selected == Some(Action::Apply);

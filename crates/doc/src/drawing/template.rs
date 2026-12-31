@@ -325,9 +325,10 @@ fn same_format(d: &Drawing, on: u64, template: &Drawing, from: u64) -> Result<bo
             .filter(|fill| fill.sketch == s.id)
             .map(|fill| {
                 let paint = match &fill.paint {
-                    FillPaint::Hatch { pattern, pen_width_mm } => {
+                    FillPaint::Hatch { pattern, pen_width_mm, scale, angle_deg } => {
                         let pattern = drawing.patterns.iter().find(|p| p.id == *pattern).map(|p| &p.pattern);
-                        serde_json::json!({"hatch": serde_json::to_value(pattern).ok(), "pen_width_mm": pen_width_mm})
+                        let pattern = serde_json::to_value(pattern).ok();
+                        serde_json::json!({"hatch": pattern, "pen_width_mm": pen_width_mm, "scale": scale, "angle_deg": angle_deg})
                     }
                     paint => serde_json::to_value(paint).unwrap_or_default(),
                 };

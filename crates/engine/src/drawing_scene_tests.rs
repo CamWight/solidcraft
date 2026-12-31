@@ -519,6 +519,7 @@ fn sheet_sketch_strokes_refuse_hostile_geometry_without_a_polyline_fallback() {
     add(|s| s.sketch.curves[0].infinite = true);
     add(|s| s.sketch.view.three_d = true);
     add(|s| s.sketch.curves[0].link = Some("unresolved".into()));
+    add(|s| s.sketch.points[1].link = Some("unresolved".into()));
     add(|s| {
         s.sketch.equations.push(solidcraft_sketch::EquationCurve {
             curve: s.sketch.curves[0].id.clone(),
@@ -2443,6 +2444,90 @@ fn a_copy_that_panics_in_its_job_fails_its_view_and_is_not_asked_for_again() {
         assert_eq!(status, Some(Status::Failed(COPY_PANICKED.into())), "{view}");
     }
     assert!(answer.stale.is_empty() && begin(&mut s).is_none() && !step(&mut s), "nothing is asked for again");
+}
+
+/// A view of a configuration of its own, handed back to its job because a note on it shows a field, is out
+/// of date but not changing: its lines are what they will be. It is changing once its scale is another.
+#[test]
+fn a_view_handed_back_for_a_note_is_not_changing() {
+    let (mut s, sheet, [front, _], _) = configured_front_and_top();
+    let view = ids::encode(front);
+    run(&mut s, "drawing.view.edit", json!({"view": view, "set": {"configuration": "Long"}}));
+    let field = json!([{"field": {"source": "sheet", "key": "number"}}]);
+    run(&mut s, "drawing.note.add", json!({"anchor": {"view": view}, "at": [0, -30], "content": field}));
+    run(&mut s, "drawing.sketch.create", json!({"owner": view}));
+    settled(&mut s, sheet);
+    run(&mut s, "sketch.line", json!({"points": [[0, 60], [20, 60]], "infer": false}));
+    extract(&mut s, sheet).unwrap();
+    assert!(step(&mut s), "the note is handed to the view's job");
+    let answer = extract(&mut s, sheet).unwrap();
+    assert!(answer.stale.contains(&front) && answer.changing.is_empty(), "{:?} {:?}", answer.stale, answer.changing);
+    let answer = settled(&mut s, sheet);
+    assert!(answer.stale.is_empty() && answer.changing.is_empty());
+    assert_eq!(bytes(&answer.scene), bytes(&built(&s, sheet).scene));
+
+    run(&mut s, "drawing.view.edit", json!({"view": view, "set": {"scale": "1:1"}}));
+    let answer = extract(&mut s, sheet).unwrap();
+    assert!(answer.stale.contains(&front) && answer.changing == answer.stale, "{:?} {:?}", answer.stale, answer.changing);
+    assert!(settled(&mut s, sheet).changing.is_empty());
+}
+
+/// Updating a held drawing says at once which views are changing, before any of them is drawn.
+#[test]
+fn an_updated_drawing_says_its_views_are_changing_before_one_is_drawn() {
+    let (mut s, sheet, _) = front_and_top();
+    run(&mut s, "drawing.set", json!({"updates": "deferred"}));
+    run(&mut s, "drawing.update", json!({}));
+    settled(&mut s, sheet);
+    run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [200, 0, 0], "operation": "new"}));
+    let held = extract(&mut s, sheet).unwrap();
+    assert!(held.stale.len() == 2 && held.changing.is_empty(), "held: {:?} {:?}", held.stale, held.changing);
+    run(&mut s, "drawing.update", json!({}));
+    let updated = extract(&mut s, sheet).unwrap();
+    assert_eq!(updated.changing, held.stale);
+    assert!(settled(&mut s, sheet).changing.is_empty());
+}
+
+/// The view the open sketch is on is drawn first, and without a sketch the first out of date is. The model
+/// changes in the Design workspace, which leaves the sheet's sketch open. The sheet ends the same either way:
+/// an ordinate set that keeps off the other view is read again once that is drawn.
+#[test]
+fn the_open_sketchs_view_is_drawn_first_and_the_sheet_ends_the_same() {
+    for sketched in [None, Some(0), Some(1)] {
+        let mut s = Session::default();
+        run(&mut s, "parameters.add", json!({"name": "W", "expression": "20 mm"}));
+        run(&mut s, "solid.box", json!({"length": 100, "width": "W", "height": 20, "body_name": "Block"}));
+        let (mut s, sheet, views) = front_and_top_of(s);
+        // Along the two top corners, 20 mm below the top view as it is and inside it once the block is wide.
+        let kind = json!({"ordinate": {"origin": [0, 0, 20], "targets": [[100, 0, 20]], "direction": "horizontal"}});
+        let set = json!({"view": ids::encode(views[0]), "kind": kind, "offset_mm": 40});
+        let set = run(&mut s, "drawing.dimension.add", set)["dimension"].clone();
+        if let Some(at) = sketched {
+            run(&mut s, "drawing.sketch.create", json!({"owner": ids::encode(views[at])}));
+        }
+        settled(&mut s, sheet);
+        s.model_focus = true;
+        run(&mut s, "parameters.change", json!({"name": "W", "expression": "140 mm"}));
+        s.model_focus = false;
+        let mut answer = extract(&mut s, sheet).unwrap();
+        assert_eq!(answer.stale.len(), 2, "{sketched:?}: both views show the block");
+        assert_eq!(s.active_sheet_sketch.is_some(), sketched.is_some(), "{sketched:?}: the change leaves the sketch as it was");
+        let (d, on, state) = drawable(&mut s).unwrap();
+        let Some(Next::View(first, _)) = next(&mut s, &d, &on, &state) else { panic!("{sketched:?}: no view is next") };
+        assert_eq!(first, sketched.map_or(on[0].0, |at| views[at]), "{sketched:?}");
+        while !answer.stale.is_empty() {
+            step(&mut s);
+            answer = extract(&mut s, sheet).unwrap();
+        }
+        assert_eq!(answer.stale_dimensions.is_empty(), first != views[0], "{sketched:?}: read beside the top view as it was");
+        let answer = settled(&mut s, sheet);
+        assert_eq!(bytes(&answer.scene), bytes(&built(&s, sheet).scene), "{sketched:?}");
+        // Off the top view it stands as far out on the other side: every number below the front view's centre.
+        let laid = run(&mut s, "drawing.dimension.inspect", json!({"dimension": set}));
+        let numbers = laid["layout"]["text_boxes"].as_array().unwrap();
+        let below = |corner: &Value| corner[1].as_f64().unwrap() < 150.0;
+        assert!(numbers.len() == 2 && numbers.iter().all(|text| text.as_array().unwrap().iter().all(below)), "{sketched:?}: {laid}");
+    }
 }
 
 /// A view's copy that panics after evaluating its row leaves only whole results in the evaluation cache
@@ -4524,6 +4609,66 @@ fn hit_says_what_is_under_a_point_of_a_sheet() {
     }
     assert!(s.execute("drawing.scene.hit", &json!({"sheet": "no such", "point_mm": [0.0, 0.0]})).is_err());
     assert!(s.execute("drawing.scene.hit", &json!({"sheet": sheet_id, "point_mm": [0.0]})).is_err());
+}
+
+/// A sketch is under a point only where one of its lines is, and there it comes before the view and
+/// the dimension it is drawn over: a line right across a view leaves the view to be picked beside it.
+/// The lines of a sheet's format are never hit.
+#[test]
+fn a_sketch_is_hit_on_its_lines_and_leaves_the_view_inside_its_box() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let sheet_id = ids::encode(sheet);
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner": sheet_id}));
+    run(&mut s, "sketch.line", json!({"points": [[130, 148], [170, 152]], "infer": false}));
+    run(&mut s, "sketch.finish", json!({}));
+    let under = |s: &mut Session, point: [f64; 2], band: f64| {
+        run(s, "drawing.scene.hit", json!({"sheet": sheet_id, "point_mm": point, "band_mm": band}))["hit"].clone()
+    };
+    assert_eq!(under(&mut s, [140.0, 149.0], 0.1), json!({"object": made["sketch"], "kind": "sketch", "on_edge": true}));
+    assert_eq!(under(&mut s, [140.0, 149.5], 1.0)["kind"], json!("sketch"), "beside the line, in the band");
+    assert_eq!(under(&mut s, [135.0, 151.5], 0.5)["object"], json!(ids::encode(front)), "in the sketch's box, 3 mm off its line");
+    assert_eq!(under(&mut s, [172.0, 152.2], 0.5)["object"], json!(ids::encode(front)), "past the line's end");
+    s.edit_drawing("test", |d| {
+        d.sketches.iter_mut().for_each(|sketch| Arc::make_mut(sketch).format = true);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(under(&mut s, [140.0, 149.0], 0.1)["object"], json!(ids::encode(front)), "the format's line isn't an object to pick");
+}
+
+/// Of two sketches as near, the one drawn later is hit; text over a line is hit before it, and a view
+/// or a dimension isn't.
+#[test]
+fn a_sketch_line_gives_way_to_text_and_the_later_sketch_wins() {
+    let line =
+        Item::Stroke { path: vec![Seg2::Line { a: Vec2::new(0.0, 50.0), b: Vec2::new(100.0, 50.0) }], closed: false, width_mm: 0.5, pattern: None };
+    let (mut s, _, _) = front_and_top();
+    let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    let sketches = [(); 2].map(|()| {
+        let made = run(&mut s, "drawing.sketch.create", json!({"owner": sheet}));
+        run(&mut s, "sketch.finish", json!({}));
+        ids::decode(made["sketch"].as_str().unwrap()).unwrap()
+    });
+    let d = s.drawing("test").unwrap();
+    let groups = sketches.map(|object| Group { object, kind: ObjectKind::Sketch, items: vec![line.clone()] });
+    let scene = Scene::new(Vec2::new(420.0, 297.0), groups.to_vec());
+    let drawn = sketches.map(|object| object_at(object, ObjectKind::Sketch, [0.0, 50.0], [100.0, 50.0]));
+    let over = |kind: ObjectKind| {
+        let objects = [object_at(1, kind, [40.0, 45.0], [60.0, 55.0]), drawn[0], drawn[1]];
+        pick(d, &scene, &objects, &[], Vec2::new(50.0, 50.0), 1.0).map(|hit| hit.object)
+    };
+    for kind in [ObjectKind::View, ObjectKind::Dimension, ObjectKind::CentreLine, ObjectKind::SheetImage, ObjectKind::TitleBlock] {
+        assert_eq!(over(kind), Some(sketches[1]), "{kind:?}");
+    }
+    for kind in [ObjectKind::Note, ObjectKind::Balloon, ObjectKind::PartsList, ObjectKind::FeatureFrame, ObjectKind::ViewLabel] {
+        assert_eq!(over(kind), Some(1), "{kind:?}");
+        let beside = [object_at(1, kind, [40.0, 50.5], [60.0, 55.0]), drawn[0], drawn[1]];
+        let at = |y: f64| pick(d, &scene, &beside, &[], Vec2::new(50.0, y), 1.0).map(|hit| hit.object);
+        assert_eq!((at(50.0), at(50.8)), (Some(sketches[1]), Some(1)), "{kind:?}: the text is hit where it is, not beside it");
+    }
+    for (point, band) in [(Vec2::new(f64::NAN, 50.0), 1.0), (Vec2::new(50.0, 50.0), f64::NAN), (Vec2::new(50.0, 50.0), -1.0)] {
+        assert_eq!(pick(d, &scene, &drawn, &[], point, band), None, "{point:?} {band}");
+    }
 }
 
 /// A model change with the drawing open marks the view, and its old lines keep their old dimensions
@@ -8047,6 +8192,62 @@ fn sheet_sketch_provider_source_key_reads_parameters_feature_inputs_and_units_wi
     }
 }
 
+/// What the sketch tools read of a sheet's sketch at every frame: solved once, then again only when
+/// the sketch or a parameter it can use has changed.
+#[test]
+fn a_sheet_sketchs_world_is_solved_once_and_again_only_after_a_change() {
+    let (mut s, drawing, id) = stroke_editor();
+    run(&mut s, "sketch.line", json!({"points":[["Inset + 5","10"],["Inset + 20","10"]],"infer":false}));
+    let built = |s: &Session| s.drawing_scenes.sketch_worlds.load(Ordering::Relaxed);
+    let starts = |world: &ModelState| {
+        let sketch = &world.sketch(id).unwrap().sketch;
+        sketch.curves.iter().map(|curve| sketch.points[curve.kind.point_ids()[0]].pos.x).collect::<Vec<_>>()
+    };
+    let first = sketch_world(&s, drawing, id);
+    assert_eq!((first.sketches.len(), first.bodies.len()), (1, 0), "only the sheet's sketch, nothing of the model");
+    assert_eq!(first.sketches[0].plane, Plane::XY);
+    assert!((starts(&first)[0] - 30.4).abs() < 1e-9);
+    for _ in 0..50 {
+        assert!(Arc::ptr_eq(&first, &sketch_world(&s, drawing, id)));
+    }
+    assert_eq!(built(&s), 1);
+
+    s.doc_mut().set_param("Inset", "2 in", Some("in"), None).unwrap();
+    let moved = sketch_world(&s, drawing, id);
+    assert!((starts(&moved)[0] - 55.8).abs() < 1e-9, "it follows the parameter");
+    assert_eq!(built(&s), 2);
+
+    run(&mut s, "sketch.line", json!({"points":[[70, 20],[80, 20]],"infer":false}));
+    let edited = sketch_world(&s, drawing, id);
+    assert_eq!(starts(&edited).len(), 2, "it follows an edit");
+    assert_eq!(built(&s), 3);
+
+    // A change of the design elsewhere is another document with the same drawing in it.
+    let was = s.doc.clone();
+    s.doc_mut().next_id += 1;
+    assert!(!Arc::ptr_eq(&was, &s.doc));
+    assert!(Arc::ptr_eq(&edited, &sketch_world(&s, drawing, id)));
+    assert_eq!(built(&s), 3);
+
+    // A live drag shows as its last frame solved it, made once a frame; dropped, the saved sketch is back.
+    let line = edited.sketch(id).unwrap().sketch.curves[1].id.clone();
+    for (frame, to) in [[70.0, 25.0], [70.0, 30.0]].into_iter().enumerate() {
+        run(&mut s, "sketch.drag", json!({"entity":format!("{line}.start"),"from":[70.0, to[1] - 5.0],"to":to,"live":true}));
+        let dragged = sketch_world(&s, drawing, id);
+        assert!(Arc::ptr_eq(&dragged, &sketch_world(&s, drawing, id)));
+        let sketch = &dragged.sketch(id).unwrap().sketch;
+        assert!((sketch.points[sketch.curves[1].kind.point_ids()[0]].pos.y - to[1]).abs() < 1e-9, "frame {frame}");
+        assert_eq!(built(&s), 4 + frame as u64);
+    }
+    run(&mut s, "sketch.drag_end", json!({"cancel":true}));
+    let back = sketch_world(&s, drawing, id);
+    assert_eq!(starts(&back), starts(&edited));
+
+    // No such sketch, or no such drawing: a world with nothing in it.
+    assert!(sketch_world(&s, drawing, u64::MAX).sketches.is_empty());
+    assert!(sketch_world(&s, u64::MAX, id).sketches.is_empty());
+}
+
 #[test]
 fn sheet_sketch_provider_keeps_mixed_paper_order_and_reuses_view_moves_and_editor_state() {
     let mut design = Session::default();
@@ -8152,6 +8353,93 @@ fn a_turned_views_sketch_turns_with_it() {
     }
     run(&mut s, "drawing.view.edit", json!({"view":ids::encode(front),"set":{"rotation":0}}));
     assert_eq!(sketch_of(&mut s), unturned, "turned back, as it was");
+}
+
+/// A view turned by a new direction with the same line of sight, as Edit View's Angle buttons write it,
+/// turns its sketch as `rotation` does, and a `rotation` on top of that adds to it. The view made from it
+/// is drawn as it is with no sketch there.
+#[test]
+fn a_view_turned_by_its_direction_turns_its_sketch_with_it() {
+    let (mut s, sheet, [front, top]) = front_and_top();
+    let plane = s.drawing("test").unwrap().resolve_view(front).unwrap().basis;
+    let turn = |s: &mut Session, direction: f64, rotation: f64| {
+        let view = serde_json::to_value(ViewDirection::rotated(NamedView::Front, direction)).unwrap();
+        run(s, "drawing.view.edit", json!({"view":ids::encode(front),"set":{"view":view,"rotation":rotation}}));
+    };
+    let from_it = |s: &mut Session| {
+        let shown = settled(s, sheet);
+        let of = shown.scene.groups.iter().filter(|group| group.object == top).collect::<Vec<_>>();
+        assert!(!of.is_empty());
+        serde_json::to_string(&of).unwrap()
+    };
+    turn(&mut s, 90.0, 0.0);
+    let bare = from_it(&mut s);
+    turn(&mut s, 0.0, 0.0);
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(front)}));
+    let id = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    run(&mut s, "sketch.line", json!({"points":[[0,0],[50,0]],"infer":false}));
+    run(&mut s, "sketch.finish", json!({}));
+    for (direction, rotation) in [(90.0_f64, 0.0_f64), (180.0, 0.0), (270.0, 0.0), (30.0, 0.0), (30.0, 15.0), (90.0, 90.0), (0.0, 0.0)] {
+        turn(&mut s, direction, rotation);
+        let shown = settled(&mut s, sheet);
+        assert_eq!(bytes(&shown.scene), bytes(&built(&s, sheet).scene));
+        let d = s.drawing("test").unwrap().clone();
+        assert_eq!(d.sheet_sketch(id).unwrap().plane.is_some(), direction != 0.0, "{direction}: its own plane");
+        let centre = views_on(&s, &d, sheet).unwrap().into_iter().find(|(view, ..)| *view == front).unwrap().2;
+        let frame = s.drawing_scenes.views[&front].drawn.frame.unwrap();
+        // The model point the sketch's (u, 0) was drawn over.
+        let at = |u: f64| frame.to_paper(plane.origin + plane.x * u) + centre;
+        let (path, _, _) = stroke_path(&cached_sketch_group(&shown.scene, id).items[0]);
+        let (start, end) = (path[0].start(), path[0].end());
+        assert!(start.dist(at(0.0)) < 1e-9 && end.dist(at(50.0)) < 1e-9, "{direction} and {rotation}: over the model: {start:?} {end:?}");
+        let (sin, cos) = (direction + rotation).to_radians().det_sin_cos();
+        assert!((end - start).dist(Vec2::new(cos, sin) * 25.0) < 1e-9, "{direction} and {rotation}: {:?}", end - start);
+        if (direction, rotation) == (90.0, 0.0) {
+            assert_eq!(from_it(&mut s), bare, "the view made from it");
+        }
+    }
+}
+
+/// While a turned view waits to be drawn again the sheet shows its lines as they were, and its sketch and
+/// fill stay with them, also when the sheet is put together again meanwhile. They turn with the lines.
+#[test]
+fn a_sketch_stays_with_the_lines_shown_until_its_turned_view_is_drawn() {
+    use crate::schema::drawing_fill::Boundary;
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(front)}));
+    let sketch = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0":[5,0],"p1":[45,20]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let boundary = serde_json::to_value(Boundary::from(fill_profile_at(&mut s, sketch, Vec2::new(8.0, 3.0)).unwrap().boundary)).unwrap();
+    w38d_create_fill(&mut s, sketch, &boundary, json!({"kind":"solid"}));
+    // Where the sketch's (0, 0) and (40, 0) are, and the fill's box.
+    let shown_at = |shown: &SheetView| {
+        let place = shown.sketches[0].place.unwrap();
+        let fill = shown.fills[0].region.as_ref().unwrap().bounds();
+        [place.apply(Vec2::ZERO), place.apply(Vec2::new(40.0, 0.0)), fill.min, fill.max]
+    };
+    let far = |a: [Vec2; 4], b: [Vec2; 4]| a.iter().zip(b).map(|(a, b)| a.dist(b)).fold(0.0, f64::max);
+    for (n, (direction, rotation)) in [(90.0, 0.0), (90.0, 30.0), (0.0, 30.0), (0.0, 0.0)].into_iter().enumerate() {
+        let was = shown_at(&settled(&mut s, sheet));
+        let view = serde_json::to_value(ViewDirection::rotated(NamedView::Front, direction)).unwrap();
+        run(&mut s, "drawing.view.edit", json!({"view":ids::encode(front),"set":{"view":view,"rotation":rotation}}));
+        // Another change to the sheet has it put together again.
+        run(&mut s, "drawing.sheet.set", json!({"sheet":ids::encode(sheet),"name":format!("Turned {n}")}));
+        let mut waited = 0;
+        loop {
+            let shown = extract(&mut s, sheet).unwrap();
+            if !shown.stale.contains(&front) {
+                break;
+            }
+            waited += 1;
+            assert!(far(shown_at(&shown), was) < 1e-9, "{direction} and {rotation}: {:?}, not {was:?}", shown_at(&shown));
+            step(&mut s);
+        }
+        assert!(waited > 0, "{direction} and {rotation}: the view waits to be drawn");
+        let turned = settled(&mut s, sheet);
+        assert!(far(shown_at(&turned), was) > 1.0, "{direction} and {rotation}: turned with its view");
+        assert_eq!(bytes(&turned.scene), bytes(&built(&s, sheet).scene));
+    }
 }
 
 /// A view's sketch whose view isn't drawn on the sheet says so; the sheet's own sketch still draws.
@@ -8696,6 +8984,262 @@ fn sheet_fill_paints_between_views_and_sketches_in_physical_paper_coordinates() 
     assert!(!step(&mut s));
 }
 
+/// Sheet sketches, a view's sketch and fills are sheet objects (#19046). Each box is round what it
+/// draws where the sheet draws it: a view's sketch through its view's frame, to the view's centre, and
+/// each is listed where its group paints. By their boxes alone `hit` passes them over; [`pick`] takes
+/// them by their lines and regions. The sketch an object names, a fill's
+/// own for a fill, opens for editing with its owner, as a double-click on it will.
+#[test]
+fn sheet_sketches_and_fills_are_listed_where_drawn_and_a_click_reaches_the_view_under_them() {
+    use solidcraft_doc::drawing::Owner;
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(sheet)}));
+    let on_sheet = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0":[15,10],"p1":[55,30]}));
+    run(&mut s, "sketch.circle.center", json!({"center":[35,20],"radius":5}));
+    run(&mut s, "sketch.finish", json!({}));
+    let profiles = run(&mut s, "drawing.fill.profiles", json!({"sketch":ids::encode(on_sheet)}));
+    let boundaries = profiles["fill_profiles"]["boundaries"].as_array().unwrap();
+    let disc = boundaries.iter().find(|boundary| boundary["holes"].as_array().unwrap().is_empty()).unwrap().clone();
+    let fill = w38d_create_fill(&mut s, on_sheet, &disc, json!({"kind":"solid"}));
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(front)}));
+    let on_view = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    run(&mut s, "sketch.line", json!({"points":[[0,0],[50,0]],"infer":false}));
+    run(&mut s, "sketch.finish", json!({}));
+    let shown = settled(&mut s, sheet);
+    assert_eq!(&*shown.objects, built(&s, sheet).objects.as_slice(), "the page's objects are the ones built at once");
+    let object = |id: u64, kind: ObjectKind| *shown.objects.iter().find(|o| o.object == id && o.kind == kind).unwrap();
+    let near = |a: Aabb2, min: Vec2, max: Vec2| a.min.dist(min) < 1e-6 && a.max.dist(max) < 1e-6;
+    let sketch_box = object(on_sheet, ObjectKind::Sketch).bounds_mm;
+    assert!(near(sketch_box, Vec2::new(15.0, 10.0), Vec2::new(55.0, 30.0)), "{sketch_box:?}");
+    let disc_box = object(fill, ObjectKind::Fill).bounds_mm;
+    assert!(near(disc_box, Vec2::new(30.0, 15.0), Vec2::new(40.0, 25.0)), "{disc_box:?}");
+    // The view's sketch starts at its plane's origin where the view puts it: 50 mm at 1:2 is 25 mm.
+    let d = s.drawing("test").unwrap().clone();
+    let centre = views_on(&s, &d, sheet).unwrap().into_iter().find(|(view, ..)| *view == front).unwrap().2;
+    let origin = s.drawing_scenes.views[&front].drawn.frame.unwrap().paper_map().apply(Vec2::ZERO) + centre;
+    let line = object(on_view, ObjectKind::Sketch).bounds_mm;
+    let (lo, hi, _) = reach(cached_sketch_group(&shown.scene, on_view));
+    assert!(near(line, lo, hi) && line.min.dist(origin).min(line.max.dist(origin)) < 1e-9, "{line:?} from {origin:?}");
+    assert!((line.size().x.det_hypot(line.size().y) - 25.0).abs() < 1e-9, "{line:?}");
+    let hit_at = |p: Vec2| hit(&shown.objects, p, 0.5).map(|h| (h.object, h.kind));
+    assert_eq!(hit_at(line.center()), Some((front, ObjectKind::View)), "a click on the view's sketch finds the view");
+    assert!(hit_at(Vec2::new(35.0, 20.0)).is_none_or(|h| h.1 != ObjectKind::Fill), "no fill by its box");
+    assert!(hit_at(Vec2::new(18.0, 12.0)).is_none_or(|h| h.1 != ObjectKind::Sketch), "nor the sheet's sketch");
+    let view_box = object(front, ObjectKind::View).boundary_mm.unwrap();
+    assert_eq!(hit_at(view_box.center()), Some((front, ObjectKind::View)), "the view elsewhere");
+    let ours = [(front, ObjectKind::View), (fill, ObjectKind::Fill), (on_sheet, ObjectKind::Sketch), (on_view, ObjectKind::Sketch)];
+    let listed: Vec<_> = shown.objects.iter().map(|o| (o.object, o.kind)).filter(|o| ours.contains(o)).collect();
+    let painted: Vec<_> = shown.scene.groups.iter().map(|g| (g.object, g.kind)).filter(|g| ours.contains(g)).collect();
+    assert_eq!((listed.len(), &listed), (4, &painted), "listed in their owners' bands, as their groups paint");
+    for ((object, kind), sketch, owner) in
+        [((fill, ObjectKind::Fill), on_sheet, Owner::Sheet(sheet)), ((on_view, ObjectKind::Sketch), on_view, Owner::View(front))]
+    {
+        let opens = if kind == ObjectKind::Fill { d.sheet_fill(object).unwrap().sketch } else { object };
+        run(&mut s, "drawing.sketch.edit", json!({"sketch":ids::encode(opens)}));
+        let entry = s.active_sheet_sketch.clone().unwrap();
+        assert_eq!((entry.sketch, entry.owner), (sketch, owner));
+        run(&mut s, "sketch.finish", json!({}));
+    }
+}
+
+/// A sheet sketch's rectangle round a circle, and an open corner of lines beside them.
+fn ring_disc_and_corner(s: &mut Session, sheet: u64) -> u64 {
+    let made = run(s, "drawing.sketch.create", json!({"owner":ids::encode(sheet)}));
+    run(s, "sketch.rectangle.two_point", json!({"p0":[15,10],"p1":[55,30]}));
+    run(s, "sketch.circle.center", json!({"center":[35,20],"radius":5}));
+    run(s, "sketch.line", json!({"points":[[60,10],[80,10],[80,30]],"infer":false}));
+    run(s, "sketch.finish", json!({}));
+    ids::decode(made["sketch"].as_str().unwrap()).unwrap()
+}
+
+/// A Fill tool's pick (#19046) takes the innermost closed profile under the point: the ring between
+/// the rectangle and the circle, or the disc inside it, never the whole rectangle round both. Its
+/// boundary is the one `drawing.sketch.fill` saves, in one undo step, with the region the pick
+/// shows. The sketch is searched once and kept for every pick until an edit changes it; a view's
+/// move is not one.
+#[test]
+fn a_fill_pick_takes_the_innermost_profile_under_the_point_and_searches_once() {
+    use crate::schema::drawing_fill::Boundary;
+    use solidcraft_doc::drawing::SheetFillProfile;
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let sketch = ring_disc_and_corner(&mut s, sheet);
+    let ring = fill_profile_at(&mut s, sketch, Vec2::new(20.0, 15.0)).unwrap();
+    let disc = fill_profile_at(&mut s, sketch, Vec2::new(35.0, 20.0)).unwrap();
+    let circle = std::f64::consts::PI * 25.0;
+    assert_eq!((ring.boundary.outer.len(), ring.boundary.holes.len(), disc.boundary.holes.len()), (4, 1, 0));
+    assert!((ring.region.area() - (800.0 - circle)).abs() < 1e-6, "the ring, not the rectangle: {}", ring.region.area());
+    assert!((disc.region.area() - circle).abs() < 1e-6, "{}", disc.region.area());
+    assert_eq!(ring.boundary.holes[0], disc.boundary.outer, "the ring's hole is the disc's edge");
+    let listed = run(&mut s, "drawing.fill.profiles", json!({"sketch":ids::encode(sketch)}));
+    let reading = |profile: &SheetFillProfile| serde_json::to_value(Boundary::from(profile.boundary.clone())).unwrap();
+    assert!(listed["fill_profiles"]["boundaries"].as_array().unwrap().contains(&reading(&ring)), "{listed}");
+    assert_eq!(fill_profile_at(&mut s, sketch, Vec2::new(54.0, 29.0)).unwrap().boundary, ring.boundary);
+    run(&mut s, "drawing.view.edit", json!({"view":ids::encode(front),"set":{"place":{"at":[200,150]}}}));
+    assert_eq!(fill_profile_at(&mut s, sketch, Vec2::new(36.0, 21.0)).unwrap().boundary, disc.boundary);
+    assert_eq!(s.drawing_scenes.fill_searches, 1, "picks and a view's move search the sketch once");
+    run(&mut s, "drawing.sketch.edit", json!({"sketch":ids::encode(sketch)}));
+    run(&mut s, "sketch.circle.center", json!({"center":[100,30],"radius":3}));
+    run(&mut s, "sketch.finish", json!({}));
+    let added = fill_profile_at(&mut s, sketch, Vec2::new(100.0, 30.0)).unwrap();
+    assert!((added.region.area() - std::f64::consts::PI * 9.0).abs() < 1e-6, "an edit is searched again");
+    assert_eq!(s.drawing_scenes.fill_searches, 2);
+    let ring = fill_profile_at(&mut s, sketch, Vec2::new(20.0, 15.0)).unwrap();
+    let undo = s.undo.len();
+    let fill = w38d_create_fill(&mut s, sketch, &reading(&ring), json!({"kind":"solid"}));
+    assert_eq!(s.undo.len(), undo + 1);
+    assert_eq!(s.drawing("test").unwrap().sheet_fill(fill).unwrap().last_region, ring.region, "the fill paints what the pick showed");
+}
+
+/// A fill pick refuses, in the engine's own words, where no fill can go: off every closed profile
+/// (beside an open corner, far away, at a point that isn't a number), in a region whose edges are
+/// pieces of curves, and in no sketch.
+#[test]
+fn a_fill_pick_refuses_open_profiles_crossing_curves_and_hostile_points() {
+    let (mut s, sheet, _) = front_and_top();
+    let sketch = ring_disc_and_corner(&mut s, sheet);
+    let why = |s: &mut Session, sketch: u64, p: Vec2| fill_profile_at(s, sketch, p).unwrap_err().to_string();
+    for p in [Vec2::new(75.0, 15.0), Vec2::new(300.0, 30.0), Vec2::new(f64::NAN, 20.0), Vec2::new(f64::INFINITY, 0.0)] {
+        assert_eq!(why(&mut s, sketch, p), NO_FILL_REGION, "{p:?}");
+    }
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(sheet)}));
+    let crossed = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0":[100,250],"p1":[140,270]}));
+    run(&mut s, "sketch.line", json!({"points":[[95,260],[145,260]],"infer":false}));
+    run(&mut s, "sketch.finish", json!({}));
+    let listed = run(&mut s, "drawing.fill.profiles", json!({"sketch":ids::encode(crossed)}));
+    let choices = &listed["fill_profiles"];
+    assert!(choices["boundaries"].as_array().unwrap().is_empty() && choices["uncertified"].as_u64() > Some(0), "{listed}");
+    assert_eq!(why(&mut s, crossed, Vec2::new(120.0, 265.0)), UNCERTIFIED_FILL_REGION, "never the rectangle round it");
+    assert!(fill_profile_at(&mut s, sheet, Vec2::new(20.0, 15.0)).is_err(), "a sheet is no sketch");
+}
+
+/// A fill picked on a sheet with several sketches takes the smallest region on paper under the point: a
+/// sketch of a 1:2 view wins over the sheet's own rectangle round it, though its own millimetres are
+/// larger. Moving the pointer over them searches each sketch once, and where nothing is closed the
+/// refusal is the engine's own.
+#[test]
+fn a_fill_picked_on_a_sheet_takes_the_smallest_region_of_all_its_sketches() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(front)}));
+    let on_view = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0":[0,0],"p1":[40,20]}));
+    run(&mut s, "sketch.finish", json!({}));
+    settled(&mut s, sheet);
+    let d = s.drawing("test").unwrap().clone();
+    let origin = s.drawing_scenes.views[&front].drawn.frame.unwrap().paper_map().apply(Vec2::ZERO) + d.view_centre(front).unwrap();
+    // On the sheet itself: 30 x 20 mm round the view sketch's 20 x 10 mm on paper.
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(sheet)}));
+    let on_sheet = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    let corner = |x: f64, y: f64| [origin.x + x, origin.y + y];
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0":corner(-5.0, -5.0),"p1":corner(25.0, 15.0)}));
+    run(&mut s, "sketch.finish", json!({}));
+    let shown = settled(&mut s, sheet);
+
+    let before = s.drawing_scenes.fill_searches;
+    for step in 0..100 {
+        let across = f64::from(step) * 0.19 + 0.5;
+        let inner = fill_under(&mut s, &shown.sketches, origin + Vec2::new(across, 5.0)).unwrap();
+        assert_eq!(inner.sketch, on_view, "at {across}");
+        assert!((inner.profile.region.area() - 800.0).abs() < 1e-6 && (inner.on_paper.area() - 200.0).abs() < 1e-6);
+    }
+    assert_eq!(s.drawing_scenes.fill_searches, before + 2, "one search for each sketch");
+    let outer = fill_under(&mut s, &shown.sketches, origin + Vec2::new(-3.0, -3.0)).unwrap();
+    assert_eq!((outer.sketch, outer.profile.region == outer.on_paper), (on_sheet, true));
+    for nowhere in [origin + Vec2::new(-50.0, 0.0), Vec2::new(f64::NAN, 5.0), Vec2::new(f64::INFINITY, 5.0)] {
+        assert_eq!(fill_under(&mut s, &shown.sketches, nowhere).unwrap_err().to_string(), NO_FILL_REGION, "{nowhere:?}");
+    }
+    assert_eq!(fill_under(&mut s, &[], origin).unwrap_err().to_string(), NO_FILL_REGION, "a sheet with no sketch");
+}
+
+/// A fill on a view's sketch: the ring between a 40 x 20 rectangle and a circle of radius 5, picked in
+/// the sketch's own millimetres. The view at 1:2 paints it at a quarter of its area, where the sketch
+/// is. The hatch's spacing and pen are paper sizes, the same once the view is 1:1; moving the view
+/// draws nothing again.
+#[test]
+fn a_fill_on_a_views_sketch_follows_the_view_with_its_hatch_in_paper_sizes() {
+    use crate::schema::drawing_fill::Boundary;
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(front)}));
+    let sketch = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0":[0,0],"p1":[40,20]}));
+    run(&mut s, "sketch.circle.center", json!({"center":[20,10],"radius":5}));
+    run(&mut s, "sketch.finish", json!({}));
+    let ring = fill_profile_at(&mut s, sketch, Vec2::new(3.0, 3.0)).unwrap();
+    let area = 800.0 - std::f64::consts::PI * 25.0;
+    assert!((ring.region.area() - area).abs() < 1e-6, "{}", ring.region.area());
+    let boundary = serde_json::to_value(Boundary::from(ring.boundary)).unwrap();
+    let fill = w38d_create_fill(&mut s, sketch, &boundary, json!({"kind":"builtin_hatch","pattern":"lines_45","pen_width_mm":0.25}));
+    assert!(s.drawing("test").unwrap().sheet_fill(fill).unwrap().on_view);
+    // How far apart the hatch's lines are, and the pens they are drawn with.
+    let hatch = |shown: &SheetView| {
+        let group = shown.scene.groups.iter().find(|group| group.object == fill && group.kind == ObjectKind::Fill).unwrap();
+        let mut across = Vec::new();
+        for item in &group.items {
+            let Item::Stroke { path, width_mm, .. } = item else { panic!("a line hatch draws only lines") };
+            assert_eq!(*width_mm, 0.25);
+            let at = path[0].start();
+            across.push((at.y - at.x) / std::f64::consts::SQRT_2);
+        }
+        across.sort_by(f64::total_cmp);
+        across.windows(2).map(|two| two[1] - two[0]).filter(|gap| *gap > 1e-6).fold(f64::INFINITY, f64::min)
+    };
+    let origin = |s: &Session| {
+        let d = s.drawing("test").unwrap();
+        s.drawing_scenes.views[&front].drawn.frame.unwrap().paper_map().apply(Vec2::ZERO) + d.view_centre(front).unwrap()
+    };
+    let half = settled(&mut s, sheet);
+    assert_eq!(half.fills[0].status, FillStatus::Drawn);
+    assert!((half.fills[0].region.as_ref().unwrap().area() - area / 4.0).abs() < 1e-6);
+    let painted = half.objects.iter().find(|o| o.object == fill && o.kind == ObjectKind::Fill).unwrap().bounds_mm;
+    let place = Aabb2 { min: origin(&s), max: origin(&s) + Vec2::new(20.0, 10.0) };
+    assert!(place.min.dist(painted.min) < 0.5 && place.max.dist(painted.max) < 0.5, "{painted:?} at {place:?}");
+    let spacing = hatch(&half);
+    let solves = s.drawing_scenes.fill_solves;
+    run(&mut s, "drawing.view.edit", json!({"view":ids::encode(front),"set":{"place":{"at":[200,150]}}}));
+    let moved = extract(&mut s, sheet).unwrap();
+    assert!(moved.stale_fills.is_empty(), "a moved view only moves its fill");
+    assert_eq!(s.drawing_scenes.fill_solves, solves);
+    let to = moved.objects.iter().find(|o| o.object == fill && o.kind == ObjectKind::Fill).unwrap().bounds_mm;
+    assert!((to.min - painted.min).dist(Vec2::new(50.0, 0.0)) < 1e-9, "{painted:?} to {to:?}");
+    run(&mut s, "drawing.view.edit", json!({"view":ids::encode(front),"set":{"scale":"1:1"}}));
+    let full = settled(&mut s, sheet);
+    assert!(full.stale_fills.is_empty());
+    assert!((full.fills[0].region.as_ref().unwrap().area() - area).abs() < 1e-6, "the fill follows its view's scale");
+    assert!((hatch(&full) - spacing).abs() < 1e-9, "the hatch keeps its spacing: {spacing} to {}", hatch(&full));
+    assert_eq!(bytes(&full.scene), bytes(&built(&s, sheet).scene), "the page's sheet is the one an export builds");
+}
+
+/// A click takes a fill where it is painted: not in its hole, where the view under it is, nor on its
+/// sketch's line, which is the sketch. A fill is taken before the view its sketch is on.
+#[test]
+fn a_click_takes_a_fill_only_where_it_is_painted() {
+    use crate::schema::drawing_fill::Boundary;
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let made = run(&mut s, "drawing.sketch.create", json!({"owner":ids::encode(front)}));
+    let sketch = ids::decode(made["sketch"].as_str().unwrap()).unwrap();
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0":[0,0],"p1":[40,20]}));
+    run(&mut s, "sketch.circle.center", json!({"center":[20,10],"radius":5}));
+    run(&mut s, "sketch.finish", json!({}));
+    let ring = fill_profile_at(&mut s, sketch, Vec2::new(3.0, 3.0)).unwrap();
+    let boundary = serde_json::to_value(Boundary::from(ring.boundary)).unwrap();
+    let fill = w38d_create_fill(&mut s, sketch, &boundary, json!({"kind":"solid"}));
+    let shown = settled(&mut s, sheet);
+    let d = s.drawing("test").unwrap().clone();
+    let origin = s.drawing_scenes.views[&front].drawn.frame.unwrap().paper_map().apply(Vec2::ZERO) + d.view_centre(front).unwrap();
+    // Sketch millimetres are half on paper.
+    let at = |x: f64, y: f64| {
+        let p = origin + Vec2::new(x, y) * 0.5;
+        pick(&d, &shown.scene, &shown.objects, &shown.fills, p, 0.2).map(|hit| (hit.object, hit.kind))
+    };
+    assert_eq!(at(3.0, 3.0), Some((fill, ObjectKind::Fill)));
+    assert_eq!(at(20.0, 10.0), Some((front, ObjectKind::View)), "the hole is not the fill");
+    assert_eq!(at(25.0, 10.0), Some((sketch, ObjectKind::Sketch)), "its line is the sketch");
+    assert_eq!(at(70.0, 10.0), Some((front, ObjectKind::View)), "beside it");
+    let told = run(&mut s, "drawing.scene.hit", json!({"sheet":ids::encode(sheet),"point_mm":[origin.x + 1.5, origin.y + 1.5],"band_mm":0.2}));
+    assert_eq!(told["hit"]["object"], ids::encode(fill), "{told}");
+}
+
 #[test]
 fn sheet_fill_provider_failed_source_is_cached_and_draws_no_retained_fill() {
     let (mut s, drawing, sheet, sketch, _) = w38d_scene_fixture();
@@ -8810,13 +9354,15 @@ fn sheet_fill_dots_are_physical_disks_and_unrepresentable_widths_refuse() {
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     for width in [f64::from_bits(1), 1e-11, 1e-6, 1e-4] {
         let mut candidate = (**owner).clone();
-        Arc::make_mut(candidate.fills.iter_mut().find(|fill| fill.id == fill_id).unwrap()).paint = FillPaint::Hatch { pattern, pen_width_mm: width };
+        Arc::make_mut(candidate.fills.iter_mut().find(|fill| fill.id == fill_id).unwrap()).paint =
+            FillPaint::Hatch { pattern, pen_width_mm: width, scale: 1.0, angle_deg: 0.0 };
         let selected = candidate.resolve_sheet_fill(&s.doc, fill_id).unwrap();
         let why = fill::paper_group(&candidate, &selected).unwrap_err().to_string();
         assert!(why.contains("dot") && why.contains(&ids::encode(fill_id)), "{width}: {why}");
     }
     let mut candidate = (**owner).clone();
-    Arc::make_mut(candidate.fills.iter_mut().find(|fill| fill.id == fill_id).unwrap()).paint = FillPaint::Hatch { pattern, pen_width_mm: 1e-11 };
+    Arc::make_mut(candidate.fills.iter_mut().find(|fill| fill.id == fill_id).unwrap()).paint =
+        FillPaint::Hatch { pattern, pen_width_mm: 1e-11, scale: 1.0, angle_deg: 0.0 };
     let mut selected = candidate.resolve_sheet_fill(&s.doc, fill_id).unwrap();
     for seg in &mut selected.region.outer.segs {
         *seg = seg.mapped(|p| p + Vec2::new(99900.0, 99900.0), solidcraft_geom::ArcMap::turn(0.0, false));
@@ -8840,7 +9386,8 @@ fn sheet_fill_dots_are_checked_on_every_paper_writers_grid() {
     for grid in grids {
         let mut candidate = (**owner).clone();
         let pen_width_mm = 10.0 / grid.per_mm();
-        Arc::make_mut(candidate.fills.iter_mut().find(|fill| fill.id == fill_id).unwrap()).paint = FillPaint::Hatch { pattern, pen_width_mm };
+        Arc::make_mut(candidate.fills.iter_mut().find(|fill| fill.id == fill_id).unwrap()).paint =
+            FillPaint::Hatch { pattern, pen_width_mm, scale: 1.0, angle_deg: 0.0 };
         let selected = candidate.resolve_sheet_fill(&s.doc, fill_id).unwrap();
         let why = fill::paper_group(&candidate, &selected).unwrap_err().to_string();
         assert!(why.contains(&format!("the {} steps/mm grid", grid.per_mm())), "{pen_width_mm}: {why}");
@@ -8972,7 +9519,7 @@ fn held_sheet_fills_survive_close_reopen_and_scratch_export() {
     run(&mut s, "drawing.close", json!({}));
     assert!(s.drawing_scenes.fills.is_empty() && s.drawing_scenes.fill_regions.is_empty());
     let kept = s.drawing_scenes.kept.of(drawing).unwrap();
-    assert_eq!(bytes_of(kept.fills[&fill].drawn.group.as_ref().unwrap()), paint);
+    assert_eq!(bytes_of(&kept.fills[&fill].drawn.painted.as_ref().unwrap().0), paint);
     run(&mut s, "drawing.open", json!({"drawing":ids::encode(drawing)}));
     let export = json!({"sheet":ids::encode(sheet),"format":"svg"});
     let there = s.scratch_as_shown().execute("drawing.export", &export).unwrap();

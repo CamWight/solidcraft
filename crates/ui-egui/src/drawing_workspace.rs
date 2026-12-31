@@ -21,8 +21,11 @@ pub(crate) mod dimension;
 pub(crate) mod drawing_settings;
 pub(crate) mod edge_pick;
 pub(crate) mod export;
+pub(crate) mod fill;
 mod first_sheet;
 pub(crate) mod gdt;
+pub(crate) mod hatch_in_sketch;
+pub(crate) mod hatch_window;
 pub(crate) mod insert_image;
 mod margins;
 pub(crate) mod note;
@@ -33,6 +36,7 @@ pub(crate) mod print;
 mod revision_table;
 pub(crate) mod revision_tag;
 pub(crate) mod section;
+pub(crate) mod sheet_sketch;
 pub(crate) mod table_window;
 mod templates;
 mod view_bodies;
@@ -50,6 +54,7 @@ pub struct State {
     placement: Option<placement::Placement>,
     note: Option<note::Draft>,
     revision_tag: Option<revision_tag::Draft>,
+    fill: Option<fill::Draft>,
     gdt: Option<gdt::Draft>,
     view_edit: Option<panels::ViewEdit>,
     /// The Drawing Browser's body rows (#30220): for each view whose Bodies row was open, the session, what the rows
@@ -66,6 +71,8 @@ pub struct State {
     export_last: Option<export::ExportForm>,
     dimension: Option<dimension::Draft>,
     edge_hover: Option<edge_pick::Hover>,
+    /// The view's edge a tool can use in the view's open sketch (#19046).
+    sketch_edge: Option<sheet_sketch::Edge>,
     dimension_edit: Option<panels::DimensionEdit>,
     /// Only applies while the Dimension tool is in hand.
     prefer_hidden_dimension: bool,
@@ -147,6 +154,7 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.placement = None;
         app.drawing_workspace.note = None;
         app.drawing_workspace.revision_tag = None;
+        app.drawing_workspace.fill = None;
         app.drawing_workspace.gdt = None;
         app.drawing_workspace.view_edit = None;
         app.drawing_workspace.detail = None;
@@ -155,6 +163,7 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.dimension = None;
         app.drawing_workspace.prefer_hidden_dimension = false;
         app.drawing_workspace.edge_hover = None;
+        app.drawing_workspace.sketch_edge = None;
         app.drawing_workspace.dimension_edit = None;
         app.drawing_workspace.centre_line = None;
         app.drawing_workspace.balloon = None;
@@ -430,6 +439,24 @@ pub(crate) fn placing_revision_tag(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::RevisionTag(None))
 }
 
+/// Whether a click on the sheet is the Hatch tool's: it fills, or picks another shape for the selected
+/// fill.
+pub(crate) fn placing_fill(app: &SolveApp) -> bool {
+    match app.drawing_workspace.options {
+        Some(Tool::Fill(None)) => true,
+        Some(Tool::Fill(Some(_))) => fill::picking(app),
+        _ => false,
+    }
+}
+
+/// The placed fill whose card is open.
+pub(crate) fn fill_shown(app: &SolveApp) -> Option<u64> {
+    match app.drawing_workspace.options {
+        Some(Tool::Fill(fill)) => fill,
+        _ => None,
+    }
+}
+
 pub(crate) fn placing_image(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::Image)
 }
@@ -442,14 +469,20 @@ pub(crate) fn placing_centre_line(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::CentreLine)
 }
 
+/// Whether the Sheet Sketch button waits for a click on what to sketch on.
+pub(crate) fn placing_sheet_sketch(app: &SolveApp) -> bool {
+    app.drawing_workspace.options == Some(Tool::SheetSketch)
+}
+
 pub(crate) fn placing_balloon(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::Balloon(None))
 }
 
-/// Drops the picks of the tool in hand, Dimension's, Balloon's or Center Line's, and keeps the tool:
-/// the first Esc, as in a sketch. Whether there were any.
+/// Drops the picks of the tool in hand, Dimension's, Balloon's or Center Line's, or the picking of
+/// another shape for a fill, and keeps the tool or card: the first Esc, as in a sketch. Whether there
+/// were any.
 pub(crate) fn clear_picks(app: &mut SolveApp) -> bool {
-    dimension::clear_picks(app) || balloon::clear_picks(app) || centre_line::clear_picks(app)
+    dimension::clear_picks(app) || balloon::clear_picks(app) || centre_line::clear_picks(app) || fill::stop_picking(app)
 }
 
 /// Whether a command works on a drawing's sheet: the drawing's own commands, and the design
@@ -470,7 +503,7 @@ pub(crate) fn counterpart(command: &'static str) -> Option<&'static str> {
 
 pub fn can_open_options(id: &str) -> bool {
     Tool::for_command(id).is_some()
-        || matches!(id, "drawing.sheet.add" | "drawing.sheet.set" | "drawing.set" | templates::APPLY | templates::SAVE)
+        || matches!(id, "drawing.sheet.add" | "drawing.sheet.set" | "drawing.set" | "drawing.sheet_sketch" | templates::APPLY | templates::SAVE)
         || runs_for_the_sheet(id)
         || to_sheet(id).is_some()
 }
@@ -569,6 +602,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.placement = None;
     app.drawing_workspace.note = None;
     app.drawing_workspace.revision_tag = None;
+    app.drawing_workspace.fill = None;
     app.drawing_workspace.view_edit = None;
     app.drawing_workspace.detail = None;
     app.drawing_workspace.section = None;
@@ -578,6 +612,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.dimension = None;
     app.drawing_workspace.prefer_hidden_dimension = false;
     app.drawing_workspace.edge_hover = None;
+    app.drawing_workspace.sketch_edge = None;
     app.drawing_workspace.dimension_edit = None;
     app.drawing_workspace.centre_line = None;
     app.drawing_workspace.balloon = None;
@@ -594,10 +629,11 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
 
 /// Finish, from a placing tool's card or a right-click on the sheet (D08): the tool in hand keeps
 /// what it made and is put away. Center Line with a line or circle started keeps it and stays in
-/// hand for the next one ([`centre_line::finish_set`]). Only Cancel (Escape, the card's close
-/// button) drops picks. Whether a panel closed.
+/// hand for the next one ([`centre_line::finish_set`]). A fill whose shape is being picked again keeps
+/// the one it has, and its card. Only Cancel (Escape, the card's close button) drops picks. Whether a
+/// panel closed.
 pub(crate) fn finish_tool(app: &mut SolveApp) -> bool {
-    if placing_centre_line(app) && centre_line::finish_set(app) {
+    if (placing_centre_line(app) && centre_line::finish_set(app)) || fill::stop_picking(app) {
         return false;
     }
     close_panel(app)
@@ -630,6 +666,19 @@ pub(crate) fn follow_selection(app: &mut SolveApp) {
     if one == app.drawing_workspace.selection_seen {
         return;
     }
+    // With a sketch open on the sheet a fill is picked to be deleted or edited from the menu, so its card waits
+    // for Edit Hatch or for that sketch's end. Beside the sketch the card is there already, and shows the hatch
+    // picked. `shown_for` stays empty then: the card is not the selection's, and doesn't go with it.
+    let is_fill = |object: &u64| app.session.drawing("drawing.inspect").is_ok_and(|drawing| drawing.sheet_fill(*object).is_some());
+    if app.session.active_sheet_sketch.is_some()
+        && let Some(hatch) = one.filter(is_fill)
+    {
+        if hatch_in_sketch::takes(app, hatch) {
+            app.drawing_workspace.selection_seen = one;
+            show_options(app, "fill", hatch);
+        }
+        return;
+    }
     app.drawing_workspace.selection_seen = one;
     let state = &app.drawing_workspace;
     let ours = state.shown_for.is_some() && state.options.and_then(Tool::object) == state.shown_for;
@@ -642,12 +691,12 @@ pub(crate) fn follow_selection(app: &mut SolveApp) {
     if ours {
         close_panel(app);
     }
-    // A table opens nothing when picked, as before: its editor waits for a double-click.
+    // A table or a sketch opens nothing when picked: its editor waits for a double-click.
     let kind = one
         .and_then(|object| page_for(app.session.drawing("drawing.inspect").ok()?, object))
-        .filter(|kind| !matches!(*kind, "parts_list" | "revision_table"));
+        .filter(|kind| !matches!(*kind, "parts_list" | "revision_table" | "sketch"));
     if let (Some(object), Some(kind)) = (one, kind) {
-        edit_object(app, kind, object);
+        show_options(app, kind, object);
         app.drawing_workspace.shown_for = Some(object);
     }
 }
@@ -749,6 +798,7 @@ pub fn start_from(app: &mut SolveApp, id: &str, opener: Option<Rect>) -> bool {
         "drawing.centre_line" => "drawing.center_line.add",
         "drawing.image" => "drawing.image.add",
         "drawing.revision.tag.add.planned" => "drawing.revision.tag.add",
+        "drawing.hatch" => "drawing.sketch.fill",
         command => command,
     };
     if !prepare_editor(app, command) {
@@ -975,12 +1025,34 @@ pub(crate) fn page_for(drawing: &solidcraft_engine::doc::drawing::Drawing, objec
         Some("feature_frame")
     } else if drawing.datum_feature(object).is_some() {
         Some("datum_feature")
+    } else if drawing.has_object(object) && drawing.sheet_sketch(object).is_some() {
+        Some("sketch")
+    } else if drawing.has_object(object) && drawing.sheet_fill(object).is_some() {
+        Some("fill")
     } else {
         None
     }
 }
 
+/// Edits object `object`, of `kind` ([`page_for`]): its options, and for a hatch its sketch too.
 pub(super) fn edit_object(app: &mut SolveApp, kind: &str, object: u64) {
+    if kind == "fill" {
+        hatch_in_sketch::open_sketch(app, object);
+    }
+    show_options(app, kind, object);
+}
+
+/// Opens the options of object `object`, of `kind` ([`page_for`]), as picking it does.
+fn show_options(app: &mut SolveApp, kind: &str, object: u64) {
+    // A sketch opens on its sheet, as from the notice after Finish, not in a panel.
+    if kind == "sketch" {
+        close_panel(app);
+        let sketch = serde_json::json!({"sketch": solidcraft_engine::doc::ids::encode(object)});
+        if let Err(error) = crate::sketch_view::enter_sheet_sketch(app, "drawing.sketch.edit", sketch) {
+            app.set_status(crate::i18n::tr_engine_error(&error), true);
+        }
+        return;
+    }
     let (command, receiver) = match kind {
         "view" => ("drawing.view.edit", "view"),
         "dimension" => ("drawing.dimension.edit", "dimension"),
@@ -988,6 +1060,7 @@ pub(super) fn edit_object(app: &mut SolveApp, kind: &str, object: u64) {
         "balloon" => ("drawing.balloon.edit", "balloon"),
         "parts_list" | "revision_table" => ("drawing.table.edit", "table"),
         "revision_tag" => ("drawing.revision.tag.edit", "tag"),
+        "fill" => ("drawing.fill.edit", "fill"),
         "feature_frame" => ("drawing.gdt.frame.edit", "frame"),
         "datum_feature" => ("drawing.gdt.datum.edit", "datum"),
         _ => return,
@@ -1011,6 +1084,7 @@ pub(super) fn edit_object(app: &mut SolveApp, kind: &str, object: u64) {
         "note" => Tool::Note(Some(object)),
         "balloon" => Tool::Balloon(Some(object)),
         "revision_tag" => Tool::RevisionTag(Some(object)),
+        "fill" => Tool::Fill(Some(object)),
         "parts_list" => Tool::PartsList(Some(object)),
         "feature_frame" => Tool::Gdt(Some(object)),
         "datum_feature" => Tool::Datum(Some(object)),
@@ -1628,9 +1702,11 @@ pub(crate) fn tool_card(app: &mut SolveApp, ctx: &egui::Context) {
         Some(Tool::CentreMark) => centre_mark::card(app, ctx),
         Some(Tool::CentreLine) => centre_line::card(app, ctx),
         Some(Tool::Image) => insert_image::card(app, ctx),
+        Some(Tool::SheetSketch) => sheet_sketch::card(app, ctx),
         Some(Tool::Balloon(None)) => balloon::card(app, ctx),
         Some(Tool::Balloon(Some(placed))) => balloon::editor(app, ctx, placed),
         Some(Tool::RevisionTag(selected)) => revision_tag::card(app, ctx, selected),
+        Some(Tool::Fill(selected)) => fill::window(app, ctx, selected),
         Some(Tool::PartsList(selected)) => parts_list::card(app, ctx, selected),
         _ => {}
     }
@@ -2980,6 +3056,7 @@ mod tests {
         for (tab, id, tool) in [
             ("DRAWING LAYOUT", "drawing.view.base.planned", Tool::Base),
             ("DRAWING LAYOUT", "drawing.view.section.planned", Tool::Section),
+            ("DRAWING LAYOUT", "drawing.hatch", Tool::Fill(None)),
             ("DRAWING ANNOTATE", "drawing.dimension", Tool::Dimension(None)),
             ("DRAWING ANNOTATE", "drawing.centre_mark", Tool::CentreMark),
             ("DRAWING ANNOTATE", "drawing.centre_line", Tool::CentreLine),

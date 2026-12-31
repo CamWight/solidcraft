@@ -459,6 +459,7 @@ table. Panel/Window/Confirm compositions also have dedicated geometry and intera
 | `number_field` | Integer/decimal field with caller range, drag speed and suffix | form control/font tokens |
 | `number_fields` | N numeric cells sharing a row's remaining width equally, including gaps; returns each field response in order | `control_height`, inherited item spacing, number-field tokens |
 | `length_field`, `angle_field` | Length in design units, angle in degrees | form control/font tokens |
+| `captioned_length_field`, `captioned_scale_field`, `captioned_angle_field` | Bounded length, scale or angle with its name inside the field, for a row of small fields; a scale is dragged by a share of itself | form control/font tokens, `form_dim` |
 | `slider` + `Slider` options | One token-painted track/thumb over native slider/value interaction; optional step, caller formatting, whole-step manipulation and hidden value editor | `control_height`, `space_24/8/4/2`, form control/font tokens |
 | `placement_field` | Stable focus ID; drawing tool owns Enter/Tab validation and completion | `control_fill`, `font_body`, `text`, `control_height`, spacing |
 | `color_field`, `color_field_with_opacity`, `mixed_color_field`, `color_popover` | Document RGB swatch and kit popover; global U8/F/Hex segments, active-format copy, gamma-byte or linear RGB fields or one Hex editor, painter-drawn HSV square/hue and current strip; outside click dismisses. The opacity-aware field edits the caller's separate `f64` opacity, never premultiplied RGB. Six Hex digits preserve exact opacity; eight set alpha to `aa / 255`. RGB-only callers reject non-FF alpha without applying RGB. Incomplete text remains editable without changing the last valid colour. The mixed-aware wrapper adds a non-editable label and reports accepting the first colour as an edit, so the caller can set all selected targets. | `control_*`, `form_*`, `border`, `on_accent`, `space_*` |
@@ -652,6 +653,17 @@ Clippy, wasm, i18n, assets, icons and layers still apply.
 
 See [remaining coverage boundaries](manage-ui-kit-audit.md) for specialised surfaces
 that remain outside the kit and why.
+
+## Tile library
+
+`TileLibrary { id, search_hint, nothing_found, delete, sections }.show(ui, &mut query)` draws a search
+field over sections of picture tiles and returns one `Option<LibraryAnswer>` a frame: picked, add or
+delete. The host owns the list and its commands, and the scrolling.
+A `LibrarySection` folds and stays as it was left. One without tiles hides itself, unless it can add
+one. A `LibraryTile` paints its own picture, and only tiles in view are painted. The arrow keys go from
+tile to tile, Enter picks, and Del or the right-click menu's one row asks to delete a `deletable` tile.
+Once that tile is gone from the list, the keyboard goes to the tile in its place, never out of the library.
+Handles: `{id}:search`, `{id}:{section}`, `{id}:{section}:add` and `{id}:{section}:tile:{key}`.
 
 ## Popup presentation and draft rows
 

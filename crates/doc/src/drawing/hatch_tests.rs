@@ -1,10 +1,10 @@
 use std::f64::consts::FRAC_PI_4;
 
-use cad_values::Vec2;
+use cad_values::{Loop2, Region2, Vec2};
 use serde_json::json;
 use solidcraft_kernel::api::record::profile::line_family::LineFamily;
 
-use super::Pattern;
+use super::{Pattern, SCALES, within_a_turn};
 
 fn continuous() -> LineFamily {
     LineFamily { angle: 0.0, origin: Vec2::ZERO, delta_x: 0.0, delta_y: 5.0, dashes: vec![] }
@@ -49,6 +49,58 @@ fn signed_family_has_an_explicit_json_shape_without_normalization() {
     assert!(restored.validate().is_ok());
     assert_eq!(restored, expected);
     assert_eq!(serde_json::to_value(&restored).unwrap(), value);
+}
+
+/// A pattern laid at its own size and not turned is the saved one, so its marks are the same to the last bit. At
+/// any other scale and angle, also the ends of the range, its marks are made or refused, within the limits.
+#[test]
+fn a_pattern_is_laid_at_any_scale_and_angle_or_refused() {
+    let corners = [Vec2::new(3.0, 2.0), Vec2::new(23.0, 2.0), Vec2::new(23.0, 12.0), Vec2::new(3.0, 12.0)];
+    let region = Region2 { outer: Loop2::polygon(&corners), holes: Vec::new() };
+    let dashed = pattern(LineFamily { angle: 0.4, origin: Vec2::new(1.5, -2.0), delta_x: 0.75, delta_y: 2.0, dashes: vec![1.5, -0.5, 0.0, -0.5] });
+    for own in [Pattern::lines_45(), Pattern::cross_hatch(), dashed] {
+        assert_eq!(own.laid(1.0, 0.0).unwrap().marks(&region).unwrap(), own.marks(&region).unwrap());
+        // 20 by 10 mm at half the scale is as many lines as 40 by 20 at the whole.
+        let twice = Region2 { outer: Loop2::polygon(&corners.map(|corner| corner * 2.0)), holes: Vec::new() };
+        assert_eq!(own.laid(2.0, 0.0).unwrap().marks(&twice).unwrap().len(), own.marks(&region).unwrap().len());
+        let (mut scale, mut angle, mut made, mut refused) = (*SCALES.start(), -360.0, 0, 0);
+        while scale <= *SCALES.end() {
+            match own.laid(scale, angle).unwrap().marks(&region) {
+                Ok(marks) => {
+                    assert!(marks.len() <= 40_000, "{} at {scale}, {angle}", marks.len());
+                    made += 1;
+                }
+                Err(_) => refused += 1,
+            }
+            scale *= 1.07;
+            angle = (angle + 367.3) % 720.0 - 360.0;
+        }
+        assert!(made > 100 && refused > 0, "{made} made, {refused} refused");
+        for (scale, angle) in [(0.0, 0.0), (-1.0, 0.0), (f64::NAN, 0.0), (1.0, f64::INFINITY)] {
+            assert!(own.laid(scale, angle).is_err(), "{scale}, {angle}");
+        }
+    }
+}
+
+/// An angle stays as it was typed, sign and all, up to a whole turn; beyond it whole turns go.
+#[test]
+fn an_angle_keeps_its_sign_and_loses_whole_turns() {
+    for (typed, kept) in [(-45.0, -45.0), (315.0, 315.0), (360.0, 360.0), (-360.0, -360.0), (400.0, 40.0), (-1000.5, -280.5)] {
+        assert_eq!(within_a_turn(typed), kept, "{typed}");
+    }
+    assert!(within_a_turn(-720.0).is_sign_positive());
+}
+
+/// Unbroken lines touch when their pen is at least as wide as they are apart, at the scale they are drawn at.
+#[test]
+fn lines_touch_from_the_scale_where_the_pen_fills_the_gap() {
+    for lines in [Pattern::lines_45(), Pattern::cross_hatch()] {
+        assert!(lines.lines_touch(0.25, 0.25) && lines.lines_touch(0.1, 0.25));
+        assert!(!lines.lines_touch(0.26, 0.25) && !lines.lines_touch(0.25, 0.2) && !lines.lines_touch(1.0, 0.25));
+    }
+    let backwards = pattern(LineFamily { delta_y: -1.0, ..continuous() });
+    assert!(backwards.lines_touch(0.25, 0.25) && !backwards.lines_touch(1.0, 0.25));
+    assert!(!pattern(LineFamily { dashes: vec![1.0, -1.0], ..continuous() }).lines_touch(0.001, 0.25), "dashes leave gaps");
 }
 
 #[test]

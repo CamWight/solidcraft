@@ -2942,9 +2942,36 @@ pub fn length_field(ui: &mut Ui, value: &mut f64, units: &str, decimals: u8) -> 
 
 /// A model-space length with tool-specific bounds and drag step, shown in design units.
 pub fn bounded_length_field(ui: &mut Ui, value: &mut f64, units: &str, decimals: u8, range: std::ops::RangeInclusive<f64>, speed: f64) -> Response {
-    let step_changed = super::step_f64(ui, value, Some(range.clone()), speed);
+    let drag = |value| egui::DragValue::new(value).range(range.clone()).speed(speed);
+    add_bounded_length(ui, value, (units, decimals), (range.clone(), speed), drag)
+}
+
+/// [`bounded_length_field`] with its name inside, before the number, for a row of small fields that has no room
+/// for labels. While a number is typed the name makes way for it.
+/// Tokens: form_dim, scope control/font tokens.
+pub fn captioned_length_field(
+    ui: &mut Ui,
+    caption: &str,
+    value: &mut f64,
+    units: &str,
+    decimals: u8,
+    range: std::ops::RangeInclusive<f64>,
+    speed: f64,
+) -> Response {
+    let drag = |value| egui::DragValue::new(value).range(range.clone()).speed(speed).prefix(caption_text(caption));
+    super::named_control(ui, caption, |ui| add_bounded_length(ui, value, (units, decimals), (range.clone(), speed), drag))
+}
+
+fn add_bounded_length<'a>(
+    ui: &mut Ui,
+    value: &'a mut f64,
+    (units, decimals): (&str, u8),
+    (range, speed): (std::ops::RangeInclusive<f64>, f64),
+    drag: impl FnOnce(&'a mut f64) -> egui::DragValue<'a>,
+) -> Response {
+    let step_changed = super::step_f64(ui, value, Some(range), speed);
     let typed = std::cell::Cell::new(None);
-    let mut response = add_length(ui, egui::DragValue::new(value).range(range).speed(speed), units, decimals, &typed);
+    let mut response = add_length(ui, drag(value), units, decimals, &typed);
     if step_changed {
         response.mark_changed();
     }
@@ -2954,8 +2981,78 @@ pub fn bounded_length_field(ui: &mut Ui, value: &mut f64, units: &str, decimals:
     response
 }
 
+/// A field's name inside it, before its number.
+fn caption_text(caption: &str) -> RichText {
+    RichText::new(format!("{caption} ")).color(Tokens::get().form_dim)
+}
+
+/// A scale above zero with its name inside, for a row of small fields. A drag goes by a share of the scale,
+/// one hundredth a point, so that it reaches 0.01 as easily as 100, and gives three significant digits; an
+/// arrow key steps the scale's leading digit's next place. A typed scale is kept to its last digit.
+/// Tokens: form_dim, scope control/font tokens.
+pub fn captioned_scale_field(ui: &mut Ui, caption: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>) -> Response {
+    super::named_control(ui, caption, |ui| {
+        let step = 10f64.powf(value.max(f64::MIN_POSITIVE).log10().floor()) / 10.0;
+        let stepped = super::step_f64(ui, value, Some(range.clone()), step);
+        if stepped {
+            // Without the tail that a sum of tenths has.
+            *value = significant(*value, 12);
+        }
+        let (before, dragged) = (*value, ui.next_auto_id().with("sc_scale_dragged"));
+        let formatter = ui.style().number_formatter.clone();
+        let typing = ui.memory(|memory| memory.has_focus(ui.next_auto_id()));
+        let format = move |value: f64, _| {
+            let text = if typing { value.to_string() } else { scale_text(value) };
+            let places = text.split_once('.').map_or(0, |(_, places)| places.len());
+            formatter.format(value, places..=places)
+        };
+        let drag = egui::DragValue::new(value).range(range.clone()).speed(step).prefix(caption_text(caption));
+        let mut response = super::add_number(ui, drag, format, parse_number);
+        if response.dragged() {
+            // The whole drag is measured from the scale it began at, as the shown one is rounded.
+            let from = ui.data(|data| data.get_temp::<f64>(dragged)).unwrap_or(before);
+            let (moved, slow) = (response.drag_delta(), ui.input(|input| input.modifiers.shift_only()));
+            let share = f64::from(moved.x - moved.y) * if slow { 0.001 } else { 0.01 };
+            let to = (from * share.exp()).clamp(*range.start(), *range.end());
+            ui.data_mut(|data| data.insert_temp(dragged, to));
+            *value = if share == 0.0 { before } else { significant(to, 3) };
+            response.flags.set(egui::response::Flags::CHANGED, *value != before);
+        } else {
+            ui.data_mut(|data| data.remove::<f64>(dragged));
+        }
+        if stepped {
+            response.mark_changed();
+        }
+        solidcraft_ui_registry::publish_target(&format!("dialog:scale:{}", label(ui)), response.rect);
+        response
+    })
+}
+
+/// `value` rounded to `digits` significant digits.
+fn significant(value: f64, digits: usize) -> f64 {
+    format!("{value:.*e}", digits.saturating_sub(1)).parse().unwrap_or(value)
+}
+
+/// A scale as [`captioned_scale_field`] shows it while nothing is typed there: whole, and one longer than six
+/// significant digits rounded to those.
+pub fn scale_text(value: f64) -> String {
+    significant(value, 6).to_string()
+}
+
+/// [`angle_field`] with its name inside, before the number, for a row of small fields.
+/// Tokens: form_dim, scope control/font tokens.
+pub fn captioned_angle_field(ui: &mut Ui, caption: &str, value: &mut f64) -> Response {
+    super::named_control(ui, caption, |ui| angle_in(ui, value, Some(caption)))
+}
+
 /// Angle in degrees, dragged or typed. Tokens: control_height, scope control/font tokens.
 pub fn angle_field(ui: &mut Ui, value: &mut f64) -> Response {
+    let response = angle_in(ui, value, None);
+    Tokens::get().input_bevel(ui, &response);
+    response
+}
+
+fn angle_in(ui: &mut Ui, value: &mut f64, caption: Option<&str>) -> Response {
     // An owner that keeps the angle in radians gives back the value the field set a hair off
     // (-3 deg as -2.9999999999999996). The field takes that for a change made elsewhere and
     // rewrites what is being typed from it, which drops a decimal point just typed: "-3." became
@@ -2966,7 +3063,11 @@ pub fn angle_field(ui: &mut Ui, value: &mut f64) -> Response {
         shown = last;
     }
     let step_changed = super::step_f64(ui, &mut shown, None, 1.0);
-    let mut response = super::add_plain_number(ui, egui::DragValue::new(&mut shown).speed(1.0).suffix("°"), parse_number);
+    let mut drag = egui::DragValue::new(&mut shown).speed(1.0).suffix("°");
+    if let Some(caption) = caption {
+        drag = drag.prefix(caption_text(caption));
+    }
+    let mut response = super::add_plain_number(ui, drag, parse_number);
     if step_changed {
         response.mark_changed();
     }
@@ -2974,7 +3075,6 @@ pub fn angle_field(ui: &mut Ui, value: &mut f64) -> Response {
         *value = shown;
         ui.data_mut(|d| d.insert_temp(set, shown));
     }
-    Tokens::get().input_bevel(ui, &response);
     solidcraft_ui_registry::publish_target(&format!("dialog:angle:{}", label(ui)), response.rect);
     response
 }

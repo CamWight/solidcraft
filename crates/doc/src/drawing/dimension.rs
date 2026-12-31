@@ -109,6 +109,7 @@ use crate::tolerance::{
 use solidcraft_feature_drawing::arc_span::{CircleArc, arcs_span_across};
 use solidcraft_feature_drawing::line_intersection::{self, Line3};
 use solidcraft_kernel::{EdgeCircle, FaceSurface, PointClass, edge_circle, face_surface};
+use solidcraft_sketch::LinkGeom;
 
 use crate::appearance::{face_index_at, pick_tolerance};
 pub use crate::model_ref::{
@@ -1929,11 +1930,17 @@ pub(super) struct Lookup<'a> {
 /// gives none ([`section_plane`]).
 pub(super) type SectionPlane = std::result::Result<Plane, String>;
 
+/// `plane` in the frame of a body placed by `frame`: what the kernel reads the body's edges against.
+/// `None` when the placement flattens it.
+fn plane_in_body(frame: &Mat, plane: &Plane) -> Option<Plane> {
+    mat_inverse(frame).and_then(|back| map_plane(&back, plane))
+}
+
 /// Where body `b`'s edge `index`, placed by `frame`, crosses `plane` (both in the design's frame),
 /// from the edge's exact curve, by the kernel: none for an edge the kernel holds no exact curve of.
 fn edge_plane_crossings(b: &ModelBody, frame: &Mat, index: usize, plane: &Plane) -> std::result::Result<Vec<Vec3>, String> {
     let Some(exact) = b.body.edge_exact(index) else { return Ok(Vec::new()) };
-    let local = mat_inverse(frame).and_then(|back| map_plane(&back, plane)).ok_or("its body isn't placed")?;
+    let local = plane_in_body(frame, plane).ok_or("its body isn't placed")?;
     // The interval is in the parameter of the form the kernel holds the edge as, when it has one.
     let curve = exact.form.as_ref().unwrap_or(&exact.curve);
     let hits = solidcraft_kernel::curves::piece_plane_crossings(&[(curve, exact.interval)], &local).map_err(|e| e.to_string())?;
@@ -2274,6 +2281,15 @@ pub(super) struct Edges {
     frame: Mat,
 }
 
+/// The edges a name finds, as [`Edges`] without their polylines: finding them makes no mesh.
+struct NamedEdges {
+    indices: Vec<usize>,
+    whole: bool,
+    exact: bool,
+    body: usize,
+    frame: Mat,
+}
+
 /// One body's face names, read once for the leads a lost reference lists: the edge each blend face
 /// rounds (without its `~k`), by face, and the feature that made each face.
 struct Leads {
@@ -2345,6 +2361,12 @@ fn gone(model: &Model, makers: &[FeatureId], lost: String) -> Status {
 impl<'a> Lookup<'a> {
     pub(super) fn new(doc: &'a Document, model: &'a Model) -> Lookup<'a> {
         Lookup { doc, model, state: model.state(), named: BTreeMap::new(), curved: BTreeMap::new(), leads: BTreeMap::new(), flats: BTreeMap::new() }
+    }
+
+    /// How many bodies' edge names it has worked out.
+    #[cfg(test)]
+    pub(super) fn named_bodies(&self) -> usize {
+        self.named.len()
     }
 
     fn resolve(&mut self, d: &Dimension, view: &ResolvedView, units: &str, format: LengthFormat, number: NumberFormat) -> Resolved {
@@ -2598,9 +2620,22 @@ impl<'a> Lookup<'a> {
         }
     }
 
+    /// Body `i`'s mesh, made on first use.
+    fn mesh(&self, i: usize) -> std::result::Result<Arc<solidcraft_geom::Mesh>, Status> {
+        self.state.bodies.get(i).map(ModelBody::mesh).ok_or_else(|| Status::lost("its body no longer exists"))
+    }
+
+    /// The edges `edge` names, with their polylines ([`Lookup::named_edges`]).
+    pub(super) fn edges(&mut self, edge: &ModelEdge) -> std::result::Result<Edges, Status> {
+        let NamedEdges { indices, whole, exact, body, frame } = self.named_edges(edge)?;
+        let mesh = self.mesh(body)?;
+        let placed = |e: &usize| mesh.edges.get(*e).map(|line| (*e, line.iter().map(|p| apply_point(&frame, *p)).collect()));
+        Ok(Edges { pieces: indices.iter().filter_map(placed).collect(), whole, exact, body, frame })
+    }
+
     /// The edges `edge` names: the one edge, or the pieces of it. One piece is that edge, though not
     /// found exactly: a name saved from a split face finds it on a body with the one face.
-    pub(super) fn edges(&mut self, edge: &ModelEdge) -> std::result::Result<Edges, Status> {
+    fn named_edges(&mut self, edge: &ModelEdge) -> std::result::Result<NamedEdges, Status> {
         let (i, frame) = self.body(&edge.body, edge.origin_feature, &edge.path)?;
         let names = self.names(i)?;
         let (indices, named) = match names.matching(&edge.name) {
@@ -2610,8 +2645,7 @@ impl<'a> Lookup<'a> {
         };
         let whole = named || indices.len() == 1;
         let exact = named && indices.iter().all(|e| names.verified(*e));
-        let placed = |e: &usize| names.mesh.edges.get(*e).map(|line| (*e, line.iter().map(|p| apply_point(&frame, *p)).collect()));
-        Ok(Edges { pieces: indices.iter().filter_map(placed).collect(), whole, exact, body: i, frame })
+        Ok(NamedEdges { indices, whole, exact, body: i, frame })
     }
 
     /// [`Document::finds_one`]: the one edge (or the one piece left of it), the corner, the one face.
@@ -2748,7 +2782,7 @@ impl<'a> Lookup<'a> {
         let face_on = || Status::Unmeasurable(format!("edge `{}` isn't a circle in this view (it isn't parallel to it)", edge.name));
         let (index, line) = piece;
         let through = Plane { origin: *line.first().ok_or_else(face_on)?, ..*basis };
-        let local = mat_inverse(&found.frame).and_then(|back| map_plane(&back, &through)).ok_or_else(face_on)?;
+        let local = plane_in_body(&found.frame, &through).ok_or_else(face_on)?;
         let body = self.state.bodies.get(found.body).ok_or_else(|| Status::lost("its body no longer exists"))?;
         let pieces = body.body.planar_edges_within(&local, &[*index], &mut 0).pop().flatten().ok_or_else(face_on)?;
         let not_round = || Status::Unmeasurable(format!("edge `{}` isn't a circle or an arc", edge.name));
@@ -2778,6 +2812,26 @@ impl<'a> Lookup<'a> {
         let (radius, points) =
             read(segs).or_else(|| read(body.body.end_tangent_circle_projection(&local, *index).and_then(segments))).ok_or_else(not_round)?;
         Ok((radius, points.map(|p| apply_point(&found.frame, local.to_world(p)))))
+    }
+
+    /// The curves a view sketch's link to `edge` has: the edge as the view through `basis` draws it,
+    /// in the view plane's own coordinates, read exactly from the body: its mesh is never made. An edge
+    /// seen end on has no curve, and a split one's pieces are listed and none is chosen.
+    pub(super) fn view_edge(&mut self, edge: &ModelEdge, basis: &Plane) -> std::result::Result<Vec<LinkGeom>, Status> {
+        let found = self.named_edges(edge)?;
+        if !found.whole {
+            return Err(Status::Ambiguous(candidates(&edge.body, found.indices.into_iter())));
+        }
+        let index = found.indices.first().ok_or_else(|| Status::lost(format!("edge `{}` no longer exists", edge.name)))?;
+        let body = self.state.bodies.get(found.body).ok_or_else(|| Status::lost("its body no longer exists"))?;
+        // A placement is rigid, so the plane's coordinates are the same in the body's frame.
+        let local = plane_in_body(&found.frame, basis)
+            .ok_or_else(|| Status::Unmeasurable(format!("edge `{}` can't be read where its body is placed", edge.name)))?;
+        let curves = crate::project::projected_edge(body, &local, *index).map_err(|e| Status::Unmeasurable(e.to_string()))?;
+        if curves.is_empty() || curves.iter().any(|curve| matches!(curve, LinkGeom::Point(_))) {
+            return Err(Status::Unmeasurable(format!("edge `{}` is seen end on in this view, so it has no line there", edge.name)));
+        }
+        Ok(curves)
     }
 
     /// The straight line `edge` names, from end to end, in the design's frame: a straight edge
@@ -3038,6 +3092,7 @@ impl<'a> Lookup<'a> {
             _ => {}
         }
         let (i, frame) = self.body(&point.body, point.origin_feature, &point.path)?;
+        let mesh = self.mesh(i)?;
         let names = self.names(i)?;
         let mut exact = true;
         let mut ends: Vec<Vec<Vec3>> = Vec::with_capacity(point.edges.len());
@@ -3054,7 +3109,7 @@ impl<'a> Lookup<'a> {
                 && let [e] = indices.as_slice()
             {
                 first_end = point.end_of_first.and_then(|end| {
-                    let line = names.mesh.edges.get(*e)?;
+                    let line = mesh.edges.get(*e)?;
                     match end {
                         EdgeEnd::Start => line.first(),
                         EdgeEnd::End => line.last(),
@@ -3063,7 +3118,7 @@ impl<'a> Lookup<'a> {
                     .copied()
                 });
             }
-            let lines = indices.iter().filter_map(|e| names.mesh.edges.get(*e));
+            let lines = indices.iter().filter_map(|e| mesh.edges.get(*e));
             ends.push(lines.flat_map(|line| [line.first(), line.last()]).flatten().copied().collect());
         }
         let shared = shared_ends(&ends);
@@ -4221,7 +4276,12 @@ fn at(pick: &EdgePick) -> String {
 
 /// The pieces a name found, as candidates.
 pub(super) fn edge_candidates(body: &str, found: &Edges) -> Vec<Candidate> {
-    found.pieces.iter().take(MAX_CANDIDATES).map(|(index, _)| Candidate::Edge { body: body.to_string(), index: *index }).collect()
+    candidates(body, found.pieces.iter().map(|(index, _)| *index))
+}
+
+/// Edges `indices` of `body`, as candidates.
+fn candidates(body: &str, indices: impl Iterator<Item = usize>) -> Vec<Candidate> {
+    indices.take(MAX_CANDIDATES).map(|index| Candidate::Edge { body: body.to_string(), index }).collect()
 }
 
 /// The angle between two lines, from `between` (from one's direction to the other's, 0 to π): the

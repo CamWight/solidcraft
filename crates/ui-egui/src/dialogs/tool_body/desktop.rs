@@ -20,6 +20,15 @@ impl<'a> DesktopToolBody<'a> {
     pub(crate) fn new(ui: &'a mut egui::Ui, names: OriginPlaneNames, allow_focus: bool) -> Self {
         Self { ui, names, allow_focus, enter: false, picks: None }
     }
+
+    /// The Hatch window's patterns, which the drawing workspace draws.
+    pub(crate) fn hatch_patterns(
+        &mut self,
+        patterns: &crate::drawing_workspace::hatch_window::Patterns<'_>,
+        query: &mut String,
+    ) -> Option<crate::drawing_workspace::hatch_window::Asked> {
+        patterns.show(self.ui, query)
+    }
 }
 
 impl ToolBody for DesktopToolBody<'_> {

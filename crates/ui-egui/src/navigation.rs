@@ -52,7 +52,10 @@ impl NavCaps {
 /// A flat dialog can be open over a drawing. Only the sheet itself remaps a middle orbit drag.
 pub(crate) enum NavCanvas {
     View(NavCaps),
-    DrawingSheet,
+    /// `pick`: a sketch is open on it, so what is under the pointer can be picked or dragged.
+    DrawingSheet {
+        pick: bool,
+    },
 }
 
 impl From<NavCaps> for NavCanvas {
@@ -1029,7 +1032,7 @@ pub(crate) fn hold_perspective_distance(app: &mut SolveApp) {
 fn handle_input(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::Response, canvas: NavCanvas) -> CameraInput {
     let (caps, sheet) = match canvas {
         NavCanvas::View(caps) => (caps, false),
-        NavCanvas::DrawingSheet => (NavCaps { orbit: false, pick: false }, true),
+        NavCanvas::DrawingSheet { pick } => (NavCaps { orbit: false, pick }, true),
     };
     // A framed Render image and its gray letterbox share input ownership, but
     // camera deltas and anchors use the exact image projection's pixel scale.
@@ -1316,7 +1319,7 @@ fn handle_input(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::
                     if !picking || !rect.contains(p) {
                         return true;
                     }
-                    let proj = projection(app, rect);
+                    let proj = crate::viewport::canvas_projection(app, rect);
                     !crate::canvas::owns_pointer(app, &proj, p)
                         && pick(app, &proj, p).is_empty()
                         && (crate::render_workspace::active(app)
@@ -1333,7 +1336,7 @@ fn handle_input(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::
         let gesture_orbit = gesture
             && !mods.shift
             && (!app.session.assembling() || empty_space(app))
-            && (mods.alt || (app.tool.is_none() && crate::sketch_view::active_sketch(app).is_none()))
+            && (mods.alt || (app.tool.is_none() && crate::sketch_view::in_hand(app).is_none()))
             && !hover.is_some_and(|p| crate::joint_handles::owns_pointer(app, &projection(app, rect), p));
         let custom_left = crate::prefs::nav_choice(&app.preferences, crate::prefs::NavButton::Left).is_some();
         let preset = if (custom_left || !gesture || gesture_orbit) && (app.preferences.nav != crate::prefs::OPENSCAD_NAV || openscad_orbit) {

@@ -474,15 +474,13 @@ pub(crate) fn resolve_view_label(s: &Session, cmd: &str, given: &str) -> Result<
     // An unknown view keeps the refusal it always had; the labels follow it.
     let reason = if matches.is_empty() { format!("the drawing has no view {given}") } else { format!("ambiguous view label `{given}`") };
     let candidates: Vec<_> = if matches.is_empty() { d.views.iter().collect() } else { matches };
-    let labels: Vec<_> = candidates
-        .iter()
-        .take(8)
-        .map(|view| {
-            let label = view.saved_name().map(str::to_string).or_else(|| view.called()).unwrap_or_else(|| view_label(d, view));
-            format!("{label} ({})", ids::encode(view.id))
-        })
-        .collect();
+    let labels: Vec<_> = candidates.iter().take(8).map(|view| format!("{} ({})", view_name(d, view), ids::encode(view.id))).collect();
     Err(bad(cmd, format!("{reason}; candidate labels (up to 8): {}", labels.join(", "))))
+}
+
+/// The name of view `view` of `d` for a person: its own, or else what it is ([`view_label`]).
+pub(super) fn view_name(d: &Drawing, view: &View) -> String {
+    view.saved_name().map(str::to_string).or_else(|| view.called()).unwrap_or_else(|| view_label(d, view))
 }
 
 /// What view `view` is called until views have saved names: which way it looks, where it sits of

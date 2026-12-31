@@ -43,17 +43,10 @@ pub(crate) fn placing(
     show(app, ctx, Card { key, command, title, actions }, body)
 }
 
-/// A placing tool's card that says only what the next click does (`step`, a message id), then
-/// Finish: Center Mark's and Insert Image's.
-pub(crate) fn hint(
-    app: &mut SolveApp,
-    ctx: &egui::Context,
-    key: &'static str,
-    command: &str,
-    title: &str,
-    step: &'static str,
-) -> Option<ui_kit::Action> {
-    placing(app, ctx, key, command, title, None, |_, body| body.fields(vec![Field::hint(step, solidcraft_ui_text::tr_by_id(step))]))
+/// A placing tool's card that says only what the next click does (`step`), then Finish: Center
+/// Mark's, Insert Image's and Sheet Sketch's.
+pub(crate) fn hint(app: &mut SolveApp, ctx: &egui::Context, key: &'static str, command: &str, title: &str, step: &str) -> Option<ui_kit::Action> {
+    placing(app, ctx, key, command, title, None, |_, body| body.fields(vec![Field::hint(key, step)]))
 }
 
 /// Draws `card` this frame, with `body` filling its fields. The answer: the button pressed (OK,
@@ -67,7 +60,57 @@ pub(crate) fn show(
     card: Card<'_>,
     body: impl FnOnce(&mut SolveApp, &mut DesktopToolBody<'_>),
 ) -> Option<ui_kit::Action> {
+    let placing = card.actions.accept.is_none();
+    framed(app, ctx, card, None, placing, |app, ui, host| host.show(ui, None, |ui| fields(ui, |fields| body(app, fields))))
+}
+
+/// A window of the drawing that has no OK and no Cancel, because what is set in it counts at once.
+pub(crate) struct Window<'a> {
+    /// As [`Card::key`].
+    pub(crate) key: &'static str,
+    /// As [`Card::command`].
+    pub(crate) command: &'a str,
+    pub(crate) title: &'a str,
+    pub(crate) width: f32,
+    /// Whether a click on the sheet is the window's tool's: one on the window itself then says why nothing came
+    /// of it, as on a placing card.
+    pub(crate) placing: bool,
+}
+
+/// Draws `window` this frame, `footer` drawing the controls along its bottom. Whether it was closed, by its
+/// close button or Escape.
+pub(crate) fn window(
+    app: &mut SolveApp,
+    ctx: &egui::Context,
+    window: Window<'_>,
+    body: impl FnOnce(&mut DesktopToolBody<'_>),
+    footer: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let Window { key, command, title, width, placing } = window;
+    let actions = ToolActions { accept: None, cancel: "", secondary: None, valid: true, applying: false };
+    let card = Card { key, command, title, actions };
+    framed(app, ctx, card, Some(width), placing, |_, ui, host| host.with_footer(ui, |ui| fields(ui, body), footer)).is_some()
+}
+
+/// A card's fields, which wait for nothing.
+fn fields(ui: &mut egui::Ui, body: impl FnOnce(&mut DesktopToolBody<'_>)) -> ui_kit::ComputeStatus {
+    desktop_fields(ui, body);
+    ui_kit::ComputeStatus { text: None, busy: false, applying: false }
+}
+
+/// `card` in its place beside the drawing, `width` wide or as wide as every card, with `draw` filling it.
+/// `placing`: whether a click on the sheet is its tool's.
+fn framed(
+    app: &mut SolveApp,
+    ctx: &egui::Context,
+    card: Card<'_>,
+    width: Option<f32>,
+    placing: bool,
+    draw: impl FnOnce(&mut SolveApp, &mut egui::Ui, &ToolHost<'_>) -> (bool, ui_kit::Action),
+) -> Option<ui_kit::Action> {
     let viewport = crate::agent_chat::tool_space(app, crate::shell::content_rect(app, app.viewport.rect.unwrap_or_else(|| ctx.content_rect())));
+    // Left of the Sketch panel, when a hatch's card is open with its sketch.
+    let viewport = crate::shell::editor_space(app, viewport);
     if !viewport.is_finite() || !viewport.is_positive() {
         return None;
     }
@@ -79,10 +122,11 @@ pub(crate) fn show(
     let anchor = crate::frame::offset_anchor(docked, moved, drag_bounds, side);
     let frame = ui_kit::Panel::feature_frame(ctx, app.ui.layout, side);
     let panel = ui_kit::Panel::new(card.title, egui::Id::unique(card.key), anchor, drag_bounds, side, frame);
+    let panel = if let Some(width) = width { panel.width(width) } else { panel };
     let spec = solidcraft_engine::find_command(card.command);
     let header = ToolHeader { icon: spec.as_ref().map_or("", |s| s.icon), title: card.title };
     // A placing tool's card has Finish in place of OK and Cancel (D08).
-    let placing = card.actions.accept.is_none();
+    let finishes = card.actions.accept.is_none();
     let host = ToolHost::new(panel, header, card.actions, card.key, moved, docked);
     // An Esc the sheet already used this frame (the first Esc, which drops a tool's picks) is not
     // Cancel as well, though the card's buttons read every Esc as Cancel.
@@ -93,12 +137,9 @@ pub(crate) fn show(
     let mut painted = false;
     let response = host.panel.window(ctx).show(ctx, |ui| {
         painted = ui.is_visible() && !ui.is_sizing_pass();
-        let (closed, action) = host.show(ui, None, |ui| {
-            desktop_fields(ui, |fields| body(app, fields));
-            ui_kit::ComputeStatus { text: None, busy: false, applying: false }
-        });
+        let (closed, action) = draw(app, ui, &host);
         // The footer's cancelling button is a placing card's Finish; the close button is not.
-        finished = placing && !closed && action == ui_kit::Action::Cancel;
+        finished = finishes && !closed && action == ui_kit::Action::Cancel;
         answer = if closed { Some(ui_kit::Action::Cancel) } else { Some(action).filter(|action| *action != ui_kit::Action::None) };
     });
     // A click on a placing card that none of its controls took (its own space, its title band, the

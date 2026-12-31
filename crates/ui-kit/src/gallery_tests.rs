@@ -639,6 +639,24 @@ pub const ELEMENTS: &[Element] = &[
         }];
         sphere_grid_drag(ui, &tiles);
     }),
+    element!("tile_library", |ui, _| {
+        let line = |painter: &egui::Painter, rect: egui::Rect| {
+            painter.line_segment([rect.left_bottom(), rect.right_top()], egui::Stroke::new(1.0, Tokens::get().form_ink));
+        };
+        let tile = |key, name, picked| LibraryTile { key, name, picked, deletable: true, picture: &line };
+        let sections = [
+            LibrarySection { key: "drawing", title: "In this drawing", add: None, tiles: vec![tile("a", "Steel", true), tile("b", "Rubber", false)] },
+            LibrarySection { key: "basic", title: "Basic", add: Some("From file…"), tiles: vec![tile("c", "Lines", false)] },
+        ];
+        let library = TileLibrary {
+            id: "gallery:tiles",
+            search_hint: "Search patterns",
+            nothing_found: "Nothing found",
+            delete: "Delete",
+            sections: &sections,
+        };
+        library.show(ui, &mut String::new());
+    }),
     element!("sphere_cursor", |ui, _| {
         let sphere = Sphere { color: Tokens::get().render_accent, kind: FinishKind::Satin, opacity: None };
         sphere_thumbnail(ui, "gallery:cursor-sample", sphere, Tokens::get().control_height);
@@ -1786,6 +1804,15 @@ pub const ELEMENTS: &[Element] = &[
     }),
     element!("bounded_length_field", |ui, _| {
         bounded_length_field(ui, &mut 12.7, "in", 2, 0.0..=25.4, 0.254);
+    }),
+    element!("captioned_length_field", |ui, _| {
+        captioned_length_field(ui, "Line", &mut 0.25, "mm", 2, 0.01..=10.0, 0.01);
+    }),
+    element!("captioned_scale_field", |ui, _| {
+        captioned_scale_field(ui, "Scale", &mut 0.0625, 0.001..=1000.0);
+    }),
+    element!("captioned_angle_field", |ui, _| {
+        captioned_angle_field(ui, "Angle", &mut -45.0);
     }),
     element!("angle_field", |ui, _| {
         angle_field(ui, &mut 45.0);

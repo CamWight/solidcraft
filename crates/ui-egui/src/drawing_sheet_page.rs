@@ -324,6 +324,14 @@ pub struct Page {
     /// The sheet the last frame drew and where its paper was on screen: a right-click's menu finds
     /// the model line under the pointer with it ([`line_under`]).
     drawn_at: Option<(u64, OnScreen)>,
+    /// The camera the sketch open in this view was last drawn through ([`camera_of_sketch`]).
+    sketch_cam: Option<Camera>,
+    /// The sketch open in a view leaves the pointer alone until the view is drawn ([`sketch_waits`]).
+    sketch_waits: bool,
+    /// A pointer button was down at the end of the last frame.
+    button_held: bool,
+    /// The view whose last worker stopped without its lines: a sketch on it doesn't wait for the next.
+    pub(crate) gave_up: Option<u64>,
     /// What the last frame showed, for `ui.inspect`.
     shown: Option<Value>,
     /// On-screen stroke width for this sheet view. Never saved. Paper is the start.
@@ -349,6 +357,10 @@ impl Default for Page {
             hover: None,
             parts_list: None,
             drawn_at: None,
+            sketch_cam: None,
+            sketch_waits: false,
+            button_held: false,
+            gave_up: None,
             shown: None,
             line_width: LineWidthDisplay::Paper,
             line_width_scale: 1.0,
@@ -495,8 +507,49 @@ pub(crate) fn select_sheet(app: &mut SolveApp, sheet: u64) {
         page.hover = None;
         page.parts_list = None;
         page.drawn_at = None;
+        page.sketch_cam = None;
+        page.gave_up = None;
         page.shown = None;
     }
+}
+
+/// The camera of the sketch open in the view being painted, in its own coordinates, as the page last
+/// drew it. `None` with no sketch open here, or while its view isn't drawn.
+pub(crate) fn sketch_camera(app: &SolveApp) -> Option<Camera> {
+    app.drawing_workspace.page.sketch_cam.filter(|_| crate::sketch_view::on_sheet(app))
+}
+
+/// The camera to draw the open sketch through: the paper's for a sketch of this sheet; for one of a
+/// view on it, the paper's through where the view lies, so the lines are drawn where they print.
+fn camera_of_sketch(app: &SolveApp, sheet: u64, drawn: &drawing_scene::SheetView) -> Option<Camera> {
+    use solidcraft_engine::doc::drawing::Owner;
+    let open = app.session.active_sheet_sketch.as_ref().filter(|_| crate::sketch_view::on_sheet(app))?;
+    let paper = app.drawing_workspace.page.cam;
+    match open.owner {
+        Owner::Sheet(owner) => (owner == sheet).then_some(paper),
+        Owner::View(_) => Some(paper.through(&drawn.sketches.iter().find(|state| state.sketch == open.sketch)?.place?)),
+    }
+}
+
+/// Whether the sketch open on `drawn`'s sheet is to leave the pointer alone: its view isn't drawn yet, or
+/// is about to be drawn with other lines or in another place, so a click would land beside what it is
+/// meant for. A view that failed to draw is done, and one whose worker stopped isn't waited for.
+fn view_is_changing(app: &SolveApp, drawn: &drawing_scene::SheetView, working: bool) -> bool {
+    let page = &app.drawing_workspace.page;
+    let Some(open) = app.session.active_sheet_sketch.as_ref().filter(|_| working) else { return false };
+    open.owner.view().is_some_and(|view| page.sketch_cam.is_none() || (drawn.changing.contains(&view) && page.gave_up != Some(view)))
+}
+
+/// [`view_is_changing`], but a press keeps the answer it began with until every button is up: a drag goes
+/// on and ends as it would, and a press made while waiting never becomes a click.
+fn sketch_waits(app: &mut SolveApp, ui: &egui::Ui, drawn: &drawing_scene::SheetView, working: bool) -> bool {
+    let changing = view_is_changing(app, drawn, working);
+    let page = &mut app.drawing_workspace.page;
+    if !page.button_held {
+        page.sketch_waits = changing;
+    }
+    page.button_held = ui.input(|i| i.pointer.any_down());
+    page.sketch_waits
 }
 
 /// The object of the open drawing under the pointer on the last frame, as the selection names it.
@@ -513,10 +566,27 @@ pub(crate) fn parts_list_under(app: &SolveApp) -> Option<u64> {
 /// page's hover uses: the view it is in and the body that drew it. Returns `None` over empty
 /// canvas or before the sheet has been drawn.
 pub(crate) fn line_under(app: &mut SolveApp, at: Pos2) -> Option<(u64, solidcraft_engine::drawing_view::Shown)> {
-    let (sheet, on_screen) = app.drawing_workspace.page.drawn_at?;
-    let point = on_screen.paper(at);
-    let band = HOVER_BAND / on_screen.scale;
+    let (sheet, on_screen) = page_shown(app)?;
+    let (point, band) = on_screen.pick_at(at);
     drawing_scene::line_at(&mut app.session, sheet, point, band).ok().flatten().map(|hit| (hit.view, hit.body))
+}
+
+/// The fill painted under screen point `at` on the sheet the last frame drew, as the selection names
+/// it. The page keeps no [`hovered`] object while a sketch is open, so that sketch's menu asks here.
+/// `None` where a line, a text or anything else is picked before the fill.
+pub(crate) fn fill_under(app: &mut SolveApp, at: Pos2) -> Option<solidcraft_engine::Sel> {
+    let (sheet, on_screen) = page_shown(app)?;
+    let (point, band) = on_screen.pick_at(at);
+    let drawing = app.session.drawing(drawing_scene::CMD).ok()?.clone();
+    let view = drawing_scene::extract(&mut app.session, sheet).ok()?;
+    drawing_scene::pick(&drawing, &view.scene, &view.objects, &view.fills, point, band)
+        .filter(|hit| hit.kind == ObjectKind::Fill)
+        .map(|hit| solidcraft_engine::Sel::Drawing { drawing: drawing.id, object: hit.object })
+}
+
+/// The sheet shown and where it lies on screen, as the page last drew it.
+pub(crate) fn page_shown(app: &SolveApp) -> Option<(u64, OnScreen)> {
+    app.drawing_workspace.page.drawn_at
 }
 
 /// The sheet shown and the point on its paper under screen point `at`, as the page last drew it.
@@ -620,6 +690,12 @@ impl OnScreen {
         let x = f64::from(self.centre.x) + (p.x - self.target.x) * self.scale;
         let y = f64::from(self.centre.y) - (p.y - self.target.y) * self.scale;
         pos2(x as f32, y as f32)
+    }
+
+    /// The point on paper under screen point `at`, and how far from it a pick reaches, in
+    /// millimetres.
+    pub(crate) fn pick_at(self, at: Pos2) -> (Vec2, f64) {
+        (self.paper(at), HOVER_BAND / self.scale)
     }
 
     fn paper(self, p: Pos2) -> Vec2 {
@@ -797,10 +873,19 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let before_navigation = OnScreen::of(&page.cam, canvas);
     // As in the model, a primary drag the navigation does not take is a box selection.
     let mut box_free = true;
-    if !owns_tools || !view_tools::owns_drag(app, &response, before_navigation, &drawing, &view.objects, &view.stale, &view.balloons, &view.centres) {
+    // With a sketch open here every press and drag is the sketch's, but for the ones that move the
+    // sheet: nothing else on the sheet answers the pointer until it is finished.
+    let sketching = crate::sketch_view::on_sheet(app);
+    let mut input = None;
+    if sketching
+        || !owns_tools
+        || !view_tools::owns_drag(app, &response, before_navigation, &drawing, &view.objects, &view.stale, &view.balloons, &view.centres)
+    {
         with_sheet_camera(app, |app| {
-            let input = crate::navigation::handle(app, ui, canvas, &response, crate::navigation::NavCanvas::DrawingSheet);
-            box_free = input.primary_nav.is_none() && input.mode.is_none();
+            let sheet = crate::navigation::NavCanvas::DrawingSheet { pick: sketching };
+            let moved = crate::navigation::handle(app, ui, canvas, &response, sheet);
+            box_free = moved.primary_nav.is_none() && moved.mode.is_none();
+            input = Some(moved);
         });
     } else {
         box_free = false;
@@ -823,6 +908,18 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         page.fitted_on = None;
     }
     let at = OnScreen::of(&page.cam, canvas);
+    let sketch_cam = camera_of_sketch(app, sheet, &view);
+    app.drawing_workspace.page.sketch_cam = sketch_cam;
+    let waits = owns_tools && sketching && sketch_waits(app, ui, &view, working);
+    // While the Hatch card beside the sketch picks a shape, the clicks are the hatch's and not the sketch's.
+    let picks_shape = owns_tools && sketching && crate::drawing_workspace::hatch_in_sketch::picks_shape(app);
+    if waits || picks_shape {
+        app.viewport.hover = None;
+    }
+    let sketch_input = input.filter(|_| owns_tools && !waits && !picks_shape);
+    let page = &mut app.drawing_workspace.page;
+    let has_pointer = owns_tools;
+    let owns_tools = owns_tools && !sketching;
     let ppp = f64::from(ui.ctx().pixels_per_point().max(0.1));
     // One flattening per zoom octave: finer than a fifth of a pixel at its most zoomed out.
     let wanted = (TOLERANCE_PX / (at.scale * ppp)).max(1e-5);
@@ -843,7 +940,13 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     painter.rect_stroke(sheet_rect, PAPER_CORNER, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
     let visible = at.visible(canvas);
     // A dimension a sheet drag lays out where it goes isn't drawn where it was, nor lit there.
-    let live = crate::dim_view::preview().map(|(items, way, _)| view_tools::live_dimensions(&drawing, &items, way)).unwrap_or_default();
+    let mut live = crate::dim_view::preview().map(|(items, way, _)| view_tools::live_dimensions(&drawing, &items, way)).unwrap_or_default();
+    // Nor is the open sketch: it is drawn as it is now, with its points and dimensions, further down.
+    let open_sketch = app.session.active_sheet_sketch.as_ref().filter(|_| sketch_cam.is_some()).map(|open| open.sketch);
+    live.extend(open_sketch);
+    // Nor a hatch while its scale, angle or line width is dragged.
+    let dragged_fill = crate::drawing_workspace::fill::follow_sheet(app, ui.ctx(), has_pointer, &view);
+    live.extend(dragged_fill);
     let page = &app.drawing_workspace.page;
     let ideal = page.line_width == LineWidthDisplay::Ideal;
     let pen_scale = line_width_scale(page.line_width_scale);
@@ -851,11 +954,14 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     if let Some(marks) = &page.marks {
         marks.paint_with(&painter, &at, visible, colours, ppp as f32, &page.pictures, &live, app.mesh_pictures.as_ref());
     }
+    if dragged_fill.is_some() {
+        crate::drawing_workspace::fill::paint_dragged(app, &painter, at);
+    }
     crate::scenario::publish_rect("sheet:paper", sheet_rect);
     if app.drawing_workspace.page_view != 0 {
         crate::scenario::publish_rect(&format!("sheet:paper:{}", app.drawing_workspace.page_view), sheet_rect);
     }
-    let hover_screen = response.hover_pos().filter(|p| !crate::shell::covered(app, *p));
+    let hover_screen = response.hover_pos().filter(|p| (!sketching || picks_shape) && !crate::shell::covered(app, *p));
     // Views and annotations use sheet coordinates throughout the unobstructed canvas.
     // Preview them with the same clip as their ink. Images and the title block stay on paper.
     let hover = hover_screen.map(|p| at.paper(p)).filter(|p| p.is_finite());
@@ -956,6 +1062,17 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         let clicked = response.clicked() && !response.double_clicked();
         crate::drawing_workspace::revision_tag::on_sheet(app, &painter, at, point, sheet, clicked);
     }
+    let placing_fill = (owns_tools || picks_shape) && crate::drawing_workspace::placing_fill(app);
+    if placing_fill && let Some(point) = hover {
+        // One fill for a double-click, not one for each of its clicks.
+        let clicked = response.clicked() && !response.double_clicked();
+        crate::drawing_workspace::fill::on_sheet(app, &painter, at, &view.sketches, size, point, clicked);
+    }
+    let placing_sketch = owns_tools && crate::drawing_workspace::placing_sheet_sketch(app);
+    let sketch_on = hover.filter(|_| placing_sketch).and_then(|point| {
+        let sheet_only = ui.input(|input| input.modifiers.command);
+        crate::drawing_workspace::sheet_sketch::on_sheet(app, &view.objects, sheet, point, sheet_only, response.clicked())
+    });
     // With the tool in hand a double-click on a placed dimension's text edits it where it is, as
     // the sketch's Dimension tool does, and the tool stays in hand; anywhere else it changes nothing.
     if response.double_clicked()
@@ -976,6 +1093,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         || placing_centre_mark
         || placing_centre_line
         || placing_tag
+        || placing_fill
+        || placing_sketch
         || gdt_clicks;
     view_tools::Canvas {
         interactive: owns_tools,
@@ -985,6 +1104,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         drawing: &drawing,
         sheet,
         objects: &view.objects,
+        scene: &view.scene,
+        fills: &view.fills,
         stale: &view.stale,
         balloons: &view.balloons,
         centres: &view.centres,
@@ -996,7 +1117,10 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     }
     let selected_balloon = view_tools::sole_selected_balloon(app, &drawing);
     let hovered_balloon_tip = hover_screen.filter(|_| !placing).and_then(|p| view_tools::balloon_tip_at(&view.balloons, selected_balloon, p, at));
-    let hit = hover.filter(|_| !placing).and_then(|p| drawing_scene::hit(&view.objects, p, HOVER_BAND / at.scale)).or(annotation);
+    let hit = hover
+        .filter(|_| !placing)
+        .and_then(|p| drawing_scene::pick(&drawing, &view.scene, &view.objects, &view.fills, p, HOVER_BAND / at.scale))
+        .or(annotation);
     let hovered_object = hovered_balloon_tip.map(|(id, _)| id).or_else(|| hit.map(|hit| hit.object));
     app.drawing_workspace.page.hover =
         hovered_object.filter(|object| drawing.has_object(*object)).map(|object| solidcraft_engine::Sel::Drawing { drawing: drawing.id, object });
@@ -1007,7 +1131,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     app.drawing_workspace.page.drawn_at = Some((sheet, at));
     // A right-click, as in the model and a sketch: it finishes the tool in hand, keeping its work as
     // the card's Finish does, or else opens the menu on what is under the pointer.
-    if owns_tools
+    if (owns_tools || picks_shape)
         && response.secondary_clicked()
         && !crate::mouse_gesture::took_press(app)
         && let Some(point) = response.interact_pointer_pos().filter(|point| !crate::shell::covered(app, *point))
@@ -1035,6 +1159,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
                 | ObjectKind::RevisionTag
                 | ObjectKind::FeatureFrame
                 | ObjectKind::DatumFeature
+                | ObjectKind::Sketch
+                | ObjectKind::Fill
         );
         let kind = opens.then(|| crate::drawing_workspace::page_for(&drawing, hit.object)).flatten();
         // A dimension's or a note's text is edited where it is, as a sketch dimension's value is.
@@ -1057,7 +1183,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     if owns_tools {
         crate::dim_view::show_sheet_editor(app, ui.ctx());
     }
-    let (states, state_words) = view_states(&painter, &at, &view.views, &view.stale, &view.objects);
+    let (states, mut state_words) = view_states(&painter, &at, &view.views, &view.stale, &view.objects);
+    state_words.extend(undrawn_fills(&painter, &at, &view.fills, &live));
     // What is hovered or selected is drawn again in the accent colour, as a sketch draws its
     // hovered and selected dimensions and curves: no box round it. Between the views' state boxes
     // and their words, so a view that can't be drawn shows its accent box over its red one, and
@@ -1068,17 +1195,40 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         lit.push(balloon_id);
     }
     lit.extend(hit.filter(|hit| drawing.has_object(hit.object) || view_tools::placed(hit.kind)).map(|hit| hit.object));
+    lit.extend(sketch_on);
     lit.retain(|object| !live.contains(object));
     if !lit.is_empty()
         && let Some(marks) = &app.drawing_workspace.page.marks
     {
         marks.paint_lit(&painter, &at, visible, ppp as f32, &app.drawing_workspace.page.pictures, &view.objects, &lit, t.accent);
     }
-    for (r, text, colour, view) in state_words {
-        say(&painter, r, text, colour, view);
+    for (r, text, colour, of) in state_words {
+        say(&painter, r, text, colour, &of);
     }
     if owns_tools {
         view_tools::set_balloon_tip_cursor(ui, hovered_balloon_tip.is_some());
+    }
+    if let Some(mut cam) = sketch_cam {
+        // In the colours that read on this paper, whatever the theme gives the model's view.
+        let _side = solidcraft_theme::scoped_viewport_dark(lightness(paper) < 0.5);
+        crate::navigation::with_camera(app, &mut cam, |app| {
+            let canvas = crate::viewport::sheet_sketch::Canvas { resp: &response, painter: &painter, input: sketch_input.as_ref() };
+            crate::viewport::sheet_sketch::show(app, ui, &canvas);
+        });
+        if waits && response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Progress);
+        }
+    } else {
+        // The sketch was closed, or its view went, under a drag: the button's release ends the drag.
+        if has_pointer {
+            crate::viewport::end_lost_sketch_drag(app, ui);
+        }
+        if sketching && !working {
+            hint(&painter, free_area(app, canvas), tr!(app, "sketch_sheet.view_not_drawn"));
+        } else if sketching && response.hovered() {
+            // Nothing can be drawn over a view that isn't on the sheet yet, so a click does nothing.
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Progress);
+        }
     }
     let first_lines = waiting_views(&painter, &at, &drawing, &view);
     // Views a deferred drawing holds stay out of date without being worked on: their words say so.
@@ -1113,6 +1263,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         "ink": hex(colours[0]),
         "lines": colours[1..].iter().copied().map(hex).collect::<Vec<_>>(),
         "generation": view.generation,
+        "sketch": open_sketch.map(encode),
         "views": states,
         "waiting_views": first_lines.iter().copied().map(encode).collect::<Vec<_>>(),
         "pictures": app.drawing_workspace.page.pictures.inspect(),
@@ -1211,7 +1362,7 @@ fn view_states(
     views: &[drawing_scene::ViewState],
     stale: &[u64],
     objects: &[SheetObject],
-) -> (Vec<Value>, Vec<(Rect, String, Color32, u64)>) {
+) -> (Vec<Value>, Vec<(Rect, String, Color32, String)>) {
     let t = Tokens::get();
     let mut out = Vec::new();
     let mut said = Vec::new();
@@ -1237,11 +1388,7 @@ fn view_states(
         let stroke = Stroke::new(t.space_2 * 0.75, colour);
         let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
         match &state.status {
-            Status::Failed(_) => {
-                painter.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Middle);
-                painter.line_segment([r.left_top(), r.right_bottom()], stroke);
-                painter.line_segment([r.right_top(), r.left_bottom()], stroke);
-            }
+            Status::Failed(_) => crossed_box(painter, r, stroke),
             Status::Placeholder(_) if !out_of_date => {
                 painter.extend(egui::Shape::dotted_line(&corners, colour, t.space_8, t.space_2 * 0.75));
             }
@@ -1251,20 +1398,47 @@ fn view_states(
         }
         // D26's shape for Needs update, ahead of the words.
         let mark = if out_of_date { "⟳ " } else { "" };
-        said.push((r, format!("{mark}{}", words.join(" · ")), colour, state.view));
+        said.push((r, format!("{mark}{}", words.join(" · ")), colour, state_of("view", state.view)));
     }
     (out, said)
 }
 
-/// A view's state in words on a chip above its box `r`, for every state alike.
-fn say(painter: &egui::Painter, r: Rect, text: String, colour: Color32, view: u64) {
+/// The box round what can't be drawn, with a cross through it.
+fn crossed_box(painter: &egui::Painter, r: Rect, stroke: Stroke) {
+    painter.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Middle);
+    painter.line_segment([r.left_top(), r.right_bottom()], stroke);
+    painter.line_segment([r.right_top(), r.left_bottom()], stroke);
+}
+
+/// The box of each hatch whose shape is known but whose pattern can't be drawn in it, and its words, as
+/// [`view_states`] gives a view's. On screen only: an export refuses the sheet instead. Not of those in `except`.
+fn undrawn_fills(painter: &egui::Painter, at: &OnScreen, fills: &[drawing_scene::FillState], except: &[u64]) -> Vec<(Rect, String, Color32, String)> {
+    let t = Tokens::get();
+    let undrawn = fills.iter().filter(|state| !except.contains(&state.fill)).filter_map(|state| {
+        let drawing_scene::FillStatus::Failed(why) = &state.status else { return None };
+        let r = at.rect(&state.region.as_ref()?.bounds());
+        crossed_box(painter, r, Stroke::new(t.space_2 * 0.75, t.error));
+        let text = crate::drawing_workspace::fill::refusal(state.says.map_or_else(|| why.clone(), str::to_owned));
+        Some((r, text, t.error, state_of("fill", state.fill)))
+    });
+    undrawn.collect()
+}
+
+/// The scenario handle of the words of a view or a fill.
+fn state_of(kind: &str, id: u64) -> String {
+    format!("sheet:{kind}:{}:state", solidcraft_engine::doc::ids::encode(id))
+}
+
+/// A view's or a hatch's state in words on a chip above its box `r`, for every state alike, with the scenario
+/// handle `of` ([`state_of`]).
+fn say(painter: &egui::Painter, r: Rect, text: String, colour: Color32, of: &str) {
     let t = Tokens::get();
     let galley = painter.layout_no_wrap(text, egui::FontId::proportional(t.font_label), colour);
     let at = r.left_top() + vec2(t.space_4, -(galley.size().y + t.space_8));
     let chip = Rect::from_min_size(at, galley.size()).expand2(vec2(t.space_4, t.space_2));
     painter.rect_filled(chip, chip.height() / 2.0, t.panel);
     painter.galley(at, galley, colour);
-    crate::scenario::publish_rect(&format!("sheet:view:{}:state", solidcraft_engine::doc::ids::encode(view)), chip);
+    crate::scenario::publish_rect(of, chip);
 }
 
 /// The views placed on the sheet whose first lines are still being worked out: each says
@@ -1285,7 +1459,7 @@ fn waiting_views(
         let Ok(centre) = drawing.view_centre(*id) else { continue };
         // The words alone, on the chip the other states use: no outline round an empty place.
         let place = Rect::from_center_size(at.screen(centre), egui::Vec2::ZERO);
-        say(painter, place, tr!("ui.sheet_page.projecting").to_owned(), t.text_dim, *id);
+        say(painter, place, tr!("ui.sheet_page.projecting").to_owned(), t.text_dim, &state_of("view", *id));
     }
     waiting
 }

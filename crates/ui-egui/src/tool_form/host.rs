@@ -59,6 +59,16 @@ impl<'a> ToolHost<'a> {
         self.panel.feature_impl(ui, self.heading(), self.actions.applying, self.actions.valid, folded, body)
     }
 
+    /// The card with controls of its own along the bottom, left of whatever buttons it has.
+    pub fn with_footer(
+        &self,
+        ui: &mut egui::Ui,
+        body: impl FnOnce(&mut egui::Ui) -> ui_kit::ComputeStatus,
+        footer: impl FnOnce(&mut egui::Ui),
+    ) -> (bool, ui_kit::Action) {
+        self.panel.feature_with_left(ui, self.heading(), self.actions.applying, self.actions.valid, body, footer)
+    }
+
     pub fn with_diagram(
         &self,
         ui: &mut egui::Ui,

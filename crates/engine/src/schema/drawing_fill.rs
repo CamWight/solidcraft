@@ -27,7 +27,36 @@ impl From<Boundary> for solidcraft_doc::WholeProfileBoundary {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Paint {
     Solid,
-    Hatch { pattern: String, pen_width_mm: f64 },
+    Hatch { pattern: String, pen_width_mm: f64, scale: f64, angle_deg: f64 },
+}
+
+/// The paint a fill is given: solid, a saved pattern by id, or a built-in pattern. A drawing
+/// without a snapshot of that built-in gets one in the fill's own undo step. The fill's reading
+/// names the snapshot as any hatch's.
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NewPaint {
+    Solid,
+    Hatch {
+        pattern: String,
+        pen_width_mm: f64,
+        /// How many times its own size the pattern is drawn, 0.001 to 1000.
+        #[serde(default = "one")]
+        scale: f64,
+        /// How far the pattern is turned counter-clockwise, in degrees. Whole turns beyond 360 are taken off.
+        #[serde(default)]
+        angle_deg: f64,
+    },
+    BuiltinHatch {
+        pattern: Builtin,
+        pen_width_mm: f64,
+        /// How many times its own size the pattern is drawn, 0.001 to 1000.
+        #[serde(default = "one")]
+        scale: f64,
+        /// How far the pattern is turned counter-clockwise, in degrees. Whole turns beyond 360 are taken off.
+        #[serde(default)]
+        angle_deg: f64,
+    },
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -35,7 +64,7 @@ pub enum Paint {
 pub struct Create {
     pub sketch: String,
     pub boundary: Boundary,
-    pub paint: Paint,
+    pub paint: NewPaint,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -43,7 +72,7 @@ pub struct Create {
 pub struct Edit {
     pub fill: String,
     pub boundary: Option<Boundary>,
-    pub paint: Option<Paint>,
+    pub paint: Option<NewPaint>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -84,10 +113,9 @@ pub enum Builtin {
     CrossHatch,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Units {
-    #[default]
     Mm,
     Inches,
 }
@@ -101,8 +129,8 @@ fn one() -> f64 {
 pub enum PatternImport {
     Pat {
         source: String,
-        #[serde(default)]
-        units: Units,
+        /// Unset, the unit the source names in a `;%UNITS=` line, else mm.
+        units: Option<Units>,
         #[serde(default = "one")]
         scale: f64,
     },
@@ -135,6 +163,9 @@ pub struct Reading {
 pub struct Readings {
     pub drawing: String,
     pub fills: Vec<Reading>,
+    /// Of a hatch just made or changed: that none of its lines is in its shape, so it can't be seen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]

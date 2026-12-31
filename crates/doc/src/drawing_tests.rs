@@ -1,4 +1,5 @@
 use crate::drawing::measure::{LinearDirection, Reading};
+use cad_values::Vec3;
 use serde_json::json;
 use solidcraft_geom::drawing_sheet::{Margins, Orientation, PaperSize, SheetSize};
 use solidcraft_geom::drawing_view::{NamedView, ProjectedSide};
@@ -1282,6 +1283,7 @@ fn a_newer_drawing_refuses_a_sketch_edit_over_the_combined_entity_budget() {
         name: "Editable sketch".into(),
         sketch: Sketch::new(),
         format: false,
+        plane: None,
     }));
     let mut saved = file(&d);
     saved["format"] = json!(DRAWING.format_string(DRAWING.current() + 1));
@@ -1609,6 +1611,10 @@ fn drawing_sketches_belong_to_a_sheet_or_a_view_and_owners_must_resolve() {
         v["sketches"][1]["owner"] = broken.clone();
         assert!(read(&v).is_err(), "{broken}");
     }
+    // Only a view's sketch keeps a plane of its own.
+    let mut plane = good.clone();
+    plane["sketches"][1]["plane"] = json!(d.resolve_view(view).unwrap().basis);
+    assert!(refusal(&plane).contains("only a view's sketch has a plane of its own"), "{}", refusal(&plane));
     let mut both = good.clone();
     both["sketches"][1]["sheet"] = sheet.clone();
     assert!(read(&both).is_err());
@@ -2153,6 +2159,7 @@ fn staged_sheet_sketch_edit_checks_the_cumulative_entity_cap_before_solving() {
             name: format!("Sketch {i}"),
             sketch: payload.clone(),
             format: false,
+            plane: None,
         }));
     }
     assert_eq!(d.sketches.len(), MAX_SHEET_SKETCHES);
@@ -2202,7 +2209,14 @@ fn sheet_sketch_validation_preserves_the_slot_work_allowance() {
     assert_eq!(sk.constraints.len(), 706);
     assert_eq!(4 * sk.constraints.len().pow(2) + sk.constraints.len() - 1, 1_994_449);
     let mut d = bare();
-    d.sketches.push(Arc::new(SheetSketch { id: 41, owner: Owner::Sheet(d.sheets[0].id), name: "Slot".into(), sketch: sk, format: false }));
+    d.sketches.push(Arc::new(SheetSketch {
+        id: 41,
+        owner: Owner::Sheet(d.sheets[0].id),
+        name: "Slot".into(),
+        sketch: sk,
+        format: false,
+        plane: None,
+    }));
     // 705 ordinary charges plus 4*706^2 for the one slot: 1,994,449.
     d.validate().unwrap();
     let before = d.clone();
@@ -2264,7 +2278,14 @@ fn w38d_record_fixture(hole: bool) -> (crate::Document, u64, crate::WholeProfile
         .boundary;
     let region = drawing.sheet_fill_region(&doc, 41, &boundary).unwrap();
     drawing.patterns.push(Arc::new(PatternSnapshot { id: 71, pattern: crate::drawing::hatch::Pattern::lines_45() }));
-    drawing.fills.push(Arc::new(SketchFill { id: 70, sketch: 41, boundary: boundary.clone(), paint: FillPaint::Solid, last_region: region }));
+    drawing.fills.push(Arc::new(SketchFill {
+        id: 70,
+        sketch: 41,
+        boundary: boundary.clone(),
+        paint: FillPaint::Solid,
+        last_region: region,
+        on_view: false,
+    }));
     drawing.validate().unwrap();
     doc.put_drawing(Arc::new(drawing));
     (doc, id, boundary)
@@ -2276,7 +2297,7 @@ fn sheet_fill_records_keep_sorted_snapshots_global_ids_and_sheet_ownership() {
     let mut drawing = (**doc.drawing(id).unwrap()).clone();
     let mut second = (*drawing.fills[0]).clone();
     second.id = 73;
-    second.paint = FillPaint::Hatch { pattern: 71, pen_width_mm: 0.25 };
+    second.paint = FillPaint::Hatch { pattern: 71, pen_width_mm: 0.25, scale: 1.0, angle_deg: 0.0 };
     drawing.fills.insert(0, Arc::new(second));
     drawing.patterns.insert(0, Arc::new(PatternSnapshot { id: 72, pattern: drawing.patterns[0].pattern.clone() }));
     let value = file(&drawing);
@@ -2300,6 +2321,28 @@ fn sheet_fill_records_keep_sorted_snapshots_global_ids_and_sheet_ownership() {
     assert_eq!(file(&reopened), value);
 }
 
+/// A hatch at its pattern's own size and angle is saved as it was before hatches had a scale and an angle. Any
+/// other is saved to the last digit, and one out of the range is refused.
+#[test]
+fn a_hatchs_scale_and_angle_are_saved_only_when_they_are_set() {
+    let (doc, id, _) = w38d_record_fixture(true);
+    let mut drawing = (**doc.drawing(id).unwrap()).clone();
+    let paint = |scale: f64, angle_deg: f64| FillPaint::Hatch { pattern: 71, pen_width_mm: 0.25, scale, angle_deg };
+    let mut painted = |scale: f64, angle_deg: f64| {
+        Arc::make_mut(&mut drawing.fills[0]).paint = paint(scale, angle_deg);
+        drawing.clone()
+    };
+    let own = file(&painted(1.0, 0.0));
+    assert_eq!(own["fills"][0]["paint"], serde_json::json!({"kind": "hatch", "pattern": ids::encode(71), "pen_width_mm": 0.25}));
+    assert_eq!(read(&own).unwrap().fills[0].paint, paint(1.0, 0.0));
+    for (scale, angle) in [(0.0625, -45.0), (0.001, 360.0), (1000.0, -360.0), (1.0, 0.1), (1.0 / 3.0, 0.0)] {
+        assert_eq!(read(&file(&painted(scale, angle))).unwrap().fills[0].paint, paint(scale, angle));
+    }
+    for (scale, angle) in [(0.0, 0.0), (-1.0, 0.0), (1000.5, 0.0), (f64::NAN, 0.0), (1.0, 360.5), (1.0, f64::NAN)] {
+        assert!(painted(scale, angle).validate().is_err(), "{scale}, {angle}");
+    }
+}
+
 /// A template's format sketches bring their fills, on the copies, and a hatch's pattern once: the
 /// drawing's own when it has one just like it. The same format, its sketches in another order or
 /// read back from a file, changes nothing; another fill is another format.
@@ -2316,7 +2359,7 @@ fn a_templates_format_brings_its_fills_and_compares_in_any_order() {
     chosen.sketches.extend([Arc::new(framed), Arc::new(other)]);
     chosen.patterns.push(source.patterns[0].clone());
     let solid = (*source.fills[0]).clone();
-    let hatched = SketchFill { id: 73, paint: FillPaint::Hatch { pattern: 71, pen_width_mm: 0.25 }, ..solid.clone() };
+    let hatched = SketchFill { id: 73, paint: FillPaint::Hatch { pattern: 71, pen_width_mm: 0.25, scale: 1.0, angle_deg: 0.0 }, ..solid.clone() };
     let second = SketchFill { id: 74, sketch: 42, ..hatched.clone() };
     chosen.fills.extend([solid, hatched, second].map(Arc::new));
     template::check(&chosen).unwrap();
@@ -2330,7 +2373,10 @@ fn a_templates_format_brings_its_fills_and_compares_in_any_order() {
     assert!(applied.fills.iter().all(|f| copies.contains(&f.sketch) && ![70, 73, 74].contains(&f.id)), "{:?}", applied.fills);
     let pattern = applied.patterns[0].id;
     let hatches = applied.fills.iter().filter(|f| matches!(f.paint, FillPaint::Hatch { .. }));
-    assert!(hatches.clone().count() == 2 && hatches.into_iter().all(|f| f.paint == FillPaint::Hatch { pattern, pen_width_mm: 0.25 }));
+    assert!(
+        hatches.clone().count() == 2
+            && hatches.into_iter().all(|f| f.paint == FillPaint::Hatch { pattern, pen_width_mm: 0.25, scale: 1.0, angle_deg: 0.0 })
+    );
     let mut turned = applied.clone();
     turned.sketches.reverse();
     let reopened = read(&file(&applied)).unwrap();
@@ -2340,24 +2386,35 @@ fn a_templates_format_brings_its_fills_and_compares_in_any_order() {
         assert_eq!(again.patterns.len(), 1);
     }
     let mut refilled = chosen.clone();
-    Arc::make_mut(&mut refilled.fills[0]).paint = FillPaint::Hatch { pattern: 71, pen_width_mm: 0.5 };
+    Arc::make_mut(&mut refilled.fills[0]).paint = FillPaint::Hatch { pattern: 71, pen_width_mm: 0.25, scale: 2.0, angle_deg: 0.0 };
+    let (_, changed) = template::apply(&applied, &refilled, &mut ids).unwrap();
+    assert!(changed[0].format, "another scale is another format: {changed:?}");
+    Arc::make_mut(&mut refilled.fills[0]).paint = FillPaint::Hatch { pattern: 71, pen_width_mm: 0.25, scale: 1.0, angle_deg: 30.0 };
+    let (_, changed) = template::apply(&applied, &refilled, &mut ids).unwrap();
+    assert!(changed[0].format, "and so is another angle: {changed:?}");
+    Arc::make_mut(&mut refilled.fills[0]).paint = FillPaint::Hatch { pattern: 71, pen_width_mm: 0.5, scale: 1.0, angle_deg: 0.0 };
     let (again, changed) = template::apply(&applied, &refilled, &mut ids).unwrap();
     assert!(changed[0].format, "{changed:?}");
     assert_eq!((again.fills.len(), again.patterns.len()), (3, 1), "the old fills go, and the pattern is the one it has");
 }
 
-/// A fill's region is in its sketch's units and goes on paper as it is. A view sketch's are model
-/// millimetres in its view, so a fill on one is refused until fills are placed through their view.
+/// A fill on a view's sketch says so in the file, so a version without them keeps it aside rather
+/// than refuse the drawing. One on a sheet's own sketch is saved as it always was, and a fill that
+/// says otherwise than its sketch is refused.
 #[test]
-fn a_fill_on_a_view_sketch_is_refused_until_fills_go_through_their_view() {
+fn a_fill_says_when_its_sketch_is_a_views() {
     let (doc, id, _) = w38d_record_fixture(false);
     let mut drawing = (**doc.drawing(id).unwrap()).clone();
+    assert!(file(&drawing)["fills"][0].get("on_view").is_none());
     let (view, _) = iso_view(&drawing);
     Arc::make_mut(&mut drawing.sketches[0]).owner = Owner::View(view);
     let why = drawing.validate().unwrap_err().to_string();
-    assert!(why.contains("not supported yet: a fill on a view sketch"), "{why}");
-    drawing.fills.clear();
+    assert!(why.contains("it says it is on a view when its sketch isn't, or the reverse"), "{why}");
+    Arc::make_mut(&mut drawing.fills[0]).on_view = true;
     drawing.validate().unwrap();
+    let value = file(&drawing);
+    assert_eq!(value["fills"][0]["on_view"], true);
+    assert_eq!(read(&value).unwrap().fills, drawing.fills);
 }
 
 #[test]
@@ -2766,4 +2823,328 @@ fn a_design_differs_only_in_its_drawings_when_nothing_else_changed() {
     assert!(id.same_apart_from(&before, &[DesignPart::Browser]), "a new browser group takes an id");
     assert!(!id.same_apart_from(&before, &[DesignPart::Drawings]));
     assert!(before.clone() == before, "a copy is the same design");
+}
+
+// W38c: a view sketch's links to the model edges its view draws (#5425).
+
+/// The sketch on the front view of [`view_edge_design`].
+const VIEW_SKETCH: u64 = 42;
+
+/// A design with a parameter `Len` (80 mm) and a box `Box`, Len by 40 by 30 from the origin, made by
+/// its first feature; a drawing of it with its front view at 1:2 (x along X, y along Z), and an empty
+/// sketch, [`VIEW_SKETCH`], on that view. The design, its model, the drawing's id and the view's.
+fn view_edge_design() -> (crate::Document, crate::Model, u64, u64) {
+    let mut doc = crate::Document::new("View edges");
+    doc.set_param("Len", "80", Some("mm"), None).unwrap();
+    let kind = serde_json::from_value(json!({"type": "box", "corner": [0, 0, 0], "length": "Len", "width": "40", "height": "30"})).unwrap();
+    let feature = doc.add_feature(kind, None).unwrap();
+    doc.feature_mut(feature).unwrap().body_names = vec!["Box".into()];
+    let mut ids = IdSource::seeded(SEED);
+    let a3 = drawing_sheet::Sheet::standard(PaperSize::A3, Orientation::Landscape);
+    let mut d = Drawing::new("Box", "en-GB", "Box", a3, Some(DrawingBorderProfile::iso()), &BTreeSet::new(), &mut ids).unwrap();
+    let source = d.allocate_id(&mut ids).unwrap();
+    d.sources.push(Source { id: source, path: None });
+    let view = d.allocate_id(&mut ids).unwrap();
+    let half = ViewOverrides { scale: Some("1:2".parse().unwrap()), ..ViewOverrides::default() };
+    let kind = ViewKind::Base { source, view: ViewDirection::Named(NamedView::Front) };
+    let sheet = d.sheets[0].id;
+    d.add_views([Arc::new(View {
+        id: view,
+        sheet,
+        kind,
+        place: ViewPlace::At([200.0, 150.0]),
+        settings: half,
+        reference_shown_percent: 0.0,
+        centre_marks: None,
+        label: None,
+        rotation: 0.0,
+        breaks: None,
+        name: String::new(),
+    })]);
+    let sketch = solidcraft_sketch::Sketch::new();
+    d.sketches.push(Arc::new(SheetSketch { id: VIEW_SKETCH, owner: Owner::View(view), name: "Edges".into(), sketch, format: false, plane: None }));
+    d.validate().unwrap();
+    let id = d.id;
+    doc.put_drawing(Arc::new(d));
+    let mut model = crate::Model::new();
+    model.evaluate(&doc);
+    (doc, model, id, view)
+}
+
+/// The view sketch of `drawing` in `doc`, with a link added to the edge through `at` (the design's
+/// frame) placed through `path`, at a placeholder line: the record and the link's id.
+fn with_view_edge(doc: &crate::Document, model: &crate::Model, drawing: u64, at: Vec3, path: &[u64]) -> (Drawing, String) {
+    let mut d = (**doc.drawing(drawing).unwrap()).clone();
+    let edge = doc.edge_reference(model, &dimension::EdgePick::Point(at), path).unwrap();
+    let record = Arc::make_mut(d.sketches.iter_mut().find(|r| r.id == VIEW_SKETCH).unwrap());
+    let placeholder = [solidcraft_sketch::LinkGeom::Line(Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0))];
+    let link = record.sketch.add_link(solidcraft_sketch::LinkKind::Project, edge.to_source(), &placeholder).unwrap();
+    (d, link)
+}
+
+/// The two ends of the one line `link` of `sketch` owns, lower first.
+fn linked_line(sketch: &solidcraft_sketch::Sketch, link: &str) -> [Vec2; 2] {
+    let curves = sketch.link_curves(link);
+    let [curve] = curves.as_slice() else { panic!("{link} owns {curves:?}") };
+    let solidcraft_sketch::CurveKind::Line { a, b } = sketch.curves[*curve].kind else { panic!("{:?}", sketch.curves[*curve].kind) };
+    let mut ends = [sketch.points[a].pos, sketch.points[b].pos];
+    ends.sort_by(|p, q| p.y.total_cmp(&q.y));
+    ends
+}
+
+fn view_sketch(d: &Drawing) -> solidcraft_sketch::Sketch {
+    d.sheet_sketch(VIEW_SKETCH).unwrap().sketch.clone()
+}
+
+/// Any number of sketches read with one [`ViewLinks`] are what each read by itself is, a lost link too, and their body's
+/// edge names are worked out once for all of them.
+#[test]
+fn many_sketches_are_read_with_one_table_of_edge_names() {
+    let (mut doc, mut model, id, _) = view_edge_design();
+    let (d, link) = with_view_edge(&doc, &model, id, Vec3::new(80.0, 0.0, 15.0), &[]);
+    let (other, _) = with_view_edge(&doc, &model, id, Vec3::new(0.0, 0.0, 15.0), &[]);
+    let mut gone = view_sketch(&d);
+    let solidcraft_sketch::LinkSource::ViewEdge { name, .. } = &mut gone.links[0].source else { panic!("{:?}", gone.links[0].source) };
+    *name = "no such edge".into();
+    doc.set_param("Len", "90", Some("mm"), None).unwrap();
+    model.evaluate(&doc);
+    let mut links = ViewLinks::new(&doc, &model);
+    assert_eq!(links.named_bodies(), 0, "nothing is worked out before it is asked for");
+    for sketch in [view_sketch(&d), view_sketch(&other), gone, view_sketch(&d)] {
+        let (mut alone, mut together) = (sketch.clone(), sketch);
+        let states = doc.refresh_view_links(&model, &d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut alone).unwrap();
+        assert_eq!(links.refresh(&d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut together).unwrap(), states);
+        assert_eq!(together, alone);
+        assert_eq!(links.named_bodies(), 1);
+    }
+    let mut moved = view_sketch(&d);
+    links.refresh(&d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut moved).unwrap();
+    assert_eq!(linked_line(&moved, &link)[0], Vec2::new(90.0, 0.0));
+}
+
+/// A view edge is the model edge where the view draws it, in the view's own plane coordinates: it
+/// follows a parameter. When its edge isn't found it keeps the line it last showed, marked lost
+/// with the reason, and the sketch still solves; found again, it is no longer lost.
+#[test]
+fn a_view_edge_follows_its_model_and_keeps_its_line_when_lost() {
+    let (mut doc, mut model, id, view) = view_edge_design();
+    let basis = doc.drawing(id).unwrap().resolve_view(view).unwrap().basis;
+    assert_eq!((basis.origin, basis.x, basis.y), (Vec3::ZERO, Vec3::X, Vec3::Z), "the front view: x along X, y along Z");
+    // The right edge of the front face, (80, 0, 0) to (80, 0, 30).
+    let (mut d, link) = with_view_edge(&doc, &model, id, Vec3::new(80.0, 0.0, 15.0), &[]);
+    let mut sketch = view_sketch(&d);
+    let states = doc.refresh_view_links(&model, &d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut sketch).unwrap();
+    assert_eq!(states, [ViewLinkState { link: link.clone(), status: dimension::Status::Ok, warning: None }]);
+    assert_eq!(linked_line(&sketch, &link), [Vec2::new(80.0, 0.0), Vec2::new(80.0, 30.0)]);
+    assert!(!sketch.link(&link).unwrap().lost);
+    Arc::make_mut(d.sketches.iter_mut().find(|r| r.id == VIEW_SKETCH).unwrap()).sketch = sketch;
+    d.validate().unwrap();
+    doc.put_drawing(Arc::new(d.clone()));
+
+    // Len 90: solved on the model, the line is at x = 90; read without one, where it was stored.
+    doc.set_param("Len", "90", Some("mm"), None).unwrap();
+    model.evaluate(&doc);
+    let mut sketch = view_sketch(&d);
+    doc.refresh_view_links(&model, &d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut sketch).unwrap();
+    let solved = d.solve_followed_sketch(&doc, VIEW_SKETCH, sketch.clone()).unwrap();
+    assert_eq!(linked_line(&solved.sketch, &link), [Vec2::new(90.0, 0.0), Vec2::new(90.0, 30.0)]);
+    assert_eq!(linked_line(&d.solve_sheet_sketch(&doc, VIEW_SKETCH).unwrap().sketch, &link)[0], Vec2::new(80.0, 0.0));
+    let followed = d.follow_sheet_sketch(&doc, VIEW_SKETCH, sketch).unwrap();
+    assert_eq!(linked_line(&followed.sketch, &link)[0], Vec2::new(90.0, 0.0));
+    assert_eq!(linked_line(&view_sketch(&d), &link)[0], Vec2::new(90.0, 0.0), "the record keeps what its links read");
+
+    // Its feature suppressed: suppressed, lost, the line where it was, and the sketch still solves.
+    let feature = doc.features[0].id;
+    doc.feature_mut(feature).unwrap().suppressed = true;
+    model.evaluate(&doc);
+    let mut sketch = view_sketch(&d);
+    let states = doc.refresh_view_links(&model, &d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut sketch).unwrap();
+    assert_eq!(states[0].status, dimension::Status::Suppressed);
+    assert!(sketch.link(&link).unwrap().lost);
+    assert_eq!(linked_line(&sketch, &link), [Vec2::new(90.0, 0.0), Vec2::new(90.0, 30.0)]);
+    let solved = d.solve_followed_sketch(&doc, VIEW_SKETCH, sketch).unwrap();
+    assert_eq!(linked_line(&solved.sketch, &link)[0], Vec2::new(90.0, 0.0));
+    assert!(solved.sketch.link(&link).unwrap().lost);
+
+    // Its body named otherwise: lost, with why.
+    doc.feature_mut(feature).unwrap().suppressed = false;
+    doc.feature_mut(feature).unwrap().body_names = vec!["Block".into()];
+    model.evaluate(&doc);
+    let mut sketch = view_sketch(&d);
+    let states = doc.refresh_view_links(&model, &d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut sketch).unwrap();
+    assert!(matches!(&states[0].status, dimension::Status::Lost(why, _) if why == "body `Box` no longer exists"), "{states:?}");
+    assert_eq!(linked_line(&sketch, &link)[0], Vec2::new(90.0, 0.0));
+
+    // Back as it was: found again, and no longer lost.
+    doc.feature_mut(feature).unwrap().body_names = vec!["Box".into()];
+    model.evaluate(&doc);
+    let mut sketch = solved.sketch;
+    let states = doc.refresh_view_links(&model, &d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut sketch).unwrap();
+    assert_eq!(states[0].status, dimension::Status::Ok);
+    assert!(!sketch.link(&link).unwrap().lost);
+}
+
+/// Following a view edge after a model change reads the exact edge and its name: it never makes the
+/// body's mesh, which on a large part costs far more, and which the command would then wait for.
+#[test]
+fn following_a_view_edge_makes_no_mesh() {
+    let (mut doc, mut model, id, _) = view_edge_design();
+    let (d, link) = with_view_edge(&doc, &model, id, Vec3::new(80.0, 0.0, 15.0), &[]);
+    doc.set_param("Len", "90", Some("mm"), None).unwrap();
+    model.evaluate(&doc);
+    let meshed = |model: &crate::Model| model.state().bodies.iter().filter(|b| b.cached_mesh().is_some()).count();
+    assert_eq!(meshed(&model), 0, "the changed body has no mesh yet");
+    let mut sketch = view_sketch(&d);
+    let states = doc.refresh_view_links(&model, &d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut sketch).unwrap();
+    assert_eq!(states[0].status, dimension::Status::Ok);
+    assert_eq!(linked_line(&sketch, &link)[0], Vec2::new(90.0, 0.0));
+    assert_eq!(meshed(&model), 0);
+}
+
+/// An edge the view sees end on has no line in the view's plane: it is kept where it was, marked
+/// lost, and says why; nothing is fitted to its mesh.
+#[test]
+fn a_view_edge_the_view_sees_end_on_is_kept_and_says_why() {
+    let (doc, model, id, _) = view_edge_design();
+    // The top front edge runs along X; the top right edge, (80, 0, 30) to (80, 40, 30), along Y.
+    let (d, link) = with_view_edge(&doc, &model, id, Vec3::new(80.0, 20.0, 30.0), &[]);
+    let mut sketch = view_sketch(&d);
+    let before = linked_line(&sketch, &link);
+    let states = doc.refresh_view_links(&model, &d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut sketch).unwrap();
+    assert!(
+        matches!(&states[0].status, dimension::Status::Unmeasurable(why) if why.ends_with("is seen end on in this view, so it has no line there")),
+        "{states:?}"
+    );
+    assert!(sketch.link(&link).unwrap().lost);
+    assert_eq!(linked_line(&sketch, &link), before);
+}
+
+/// A part placed twice: each view edge follows its own copy, through its occurrence path, and moves
+/// with that copy only.
+#[test]
+fn a_view_edge_on_a_part_placed_twice_follows_its_own_copy() {
+    let (mut doc, _, id, _) = view_edge_design();
+    let part = doc.add_component(Some("Part"), 0).unwrap();
+    doc.features[0].component = part;
+    let first = doc.occurrences.iter().find(|o| o.component == part).unwrap().id;
+    let shift = |x: f64| crate::rigid(Vec3::new(x, 0.0, 0.0), Vec3::ZERO, Vec3::Z, 0.0);
+    let second = doc.add_occurrence(part, 0, shift(200.0)).unwrap();
+    let mut model = crate::Model::new();
+    model.evaluate(&doc);
+    let (d, link) = with_view_edge(&doc, &model, id, Vec3::new(280.0, 0.0, 15.0), &[second]);
+    let mut sketch = view_sketch(&d);
+    doc.refresh_view_links(&model, &d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut sketch).unwrap();
+    assert_eq!(linked_line(&sketch, &link), [Vec2::new(280.0, 0.0), Vec2::new(280.0, 30.0)]);
+    doc.occurrences.iter_mut().find(|o| o.id == second).unwrap().transform = shift(210.0);
+    model.evaluate(&doc);
+    doc.refresh_view_links(&model, &d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut sketch).unwrap();
+    assert_eq!(linked_line(&sketch, &link)[0], Vec2::new(290.0, 0.0));
+    doc.occurrences.iter_mut().find(|o| o.id == first).unwrap().transform = shift(5.0);
+    model.evaluate(&doc);
+    doc.refresh_view_links(&model, &d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut sketch).unwrap();
+    assert_eq!(linked_line(&sketch, &link)[0], Vec2::new(290.0, 0.0), "the other copy moved, not this one");
+}
+
+/// A view sketch holds view-edge links: projected, each naming its edge by the drawing's edge
+/// reference rules, its linked points and curves naming one of them. A sheet sketch holds no link,
+/// as before. The file reads back and saves the same bytes.
+#[test]
+fn a_view_sketch_keeps_its_view_edges_to_the_edge_references_rules() {
+    let (doc, model, id, _) = view_edge_design();
+    let (d, link) = with_view_edge(&doc, &model, id, Vec3::new(80.0, 0.0, 15.0), &[]);
+    d.validate().unwrap();
+    let saved = d.to_json().unwrap();
+    assert_eq!(Drawing::from_json(&saved).unwrap().to_json().unwrap(), saved);
+    let why = |change: &dyn Fn(&mut solidcraft_sketch::Sketch)| {
+        let mut e = d.clone();
+        change(&mut Arc::make_mut(e.sketches.iter_mut().find(|r| r.id == VIEW_SKETCH).unwrap()).sketch);
+        e.validate().map_or_else(|e| e.to_string(), |()| "kept".into())
+    };
+    fn source(change: impl Fn(&mut String, &mut u64, &mut Vec<u64>)) -> impl Fn(&mut solidcraft_sketch::Sketch) {
+        move |sk| {
+            if let solidcraft_sketch::LinkSource::ViewEdge { name, origin_feature, path, .. } = &mut sk.links[0].source {
+                change(name, origin_feature, path);
+            }
+        }
+    }
+    let long = |n: usize| "e".repeat(n);
+    assert_eq!(why(&source(|name, _, _| *name = long(1))), "kept");
+    let rule = format!("1 to {} bytes", dimension::MAX_REFERENCE_EDGE_NAME_BYTES);
+    let longest = source(|name, _, _| *name = long(dimension::MAX_REFERENCE_EDGE_NAME_BYTES));
+    assert_eq!(why(&longest), "kept");
+    assert!(why(&source(|name, _, _| *name = long(dimension::MAX_REFERENCE_EDGE_NAME_BYTES + 1))).contains(&rule));
+    assert!(why(&source(|name, _, _| name.clear())).contains(&rule));
+    // What is saved opens again: an edge's name can be longer than a sketch's own texts.
+    let mut named = d.clone();
+    longest(&mut Arc::make_mut(named.sketches.iter_mut().find(|r| r.id == VIEW_SKETCH).unwrap()).sketch);
+    assert!(Drawing::from_json(&named.to_json().unwrap()).unwrap().sketches == named.sketches, "the longest name reads back");
+    assert!(why(&source(|_, feature, _| *feature = 0)).contains("names the feature that made its body"));
+    assert_eq!(why(&source(|_, _, path| *path = vec![7; crate::MAX_PLACEMENT_DEPTH])), "kept");
+    assert!(why(&source(|_, _, path| *path = vec![7; crate::MAX_PLACEMENT_DEPTH + 1])).contains("occurrence path"));
+    assert!(why(&source(|_, _, path| *path = vec![7, 0])).contains("occurrence path"));
+    assert!(why(&|sk| sk.links[0].kind = solidcraft_sketch::LinkKind::Include).contains("projects its view's edges"));
+    assert!(why(&|sk| sk.links[0].source = solidcraft_sketch::LinkSource::Origin).contains("projects its view's edges"));
+    assert!(why(&|sk| sk.links[0].edge_name = Some("F1:front|F1:right".into())).contains("projects its view's edges"));
+    assert!(why(&|sk| sk.links[0].frozen = true).contains("projects its view's edges"));
+    assert!(why(&|sk| sk.links.push(sk.links[0].clone())).contains("unique"));
+    assert!(why(&|sk| sk.curves[0].link = Some("nothing".into())).contains("names no link of its sketch"));
+    assert!(why(&|sk| sk.points[1].link = Some("nothing".into())).contains("names no link of its sketch"));
+    assert_eq!(why(&|sk| sk.curves[0].link = Some(link.clone())), "kept");
+    // The same link in a sheet sketch is refused with the words a sheet sketch always had.
+    let mut on_sheet = d.clone();
+    Arc::make_mut(on_sheet.sketches.iter_mut().find(|r| r.id == VIEW_SKETCH).unwrap()).owner = Owner::Sheet(d.sheets[0].id);
+    assert!(on_sheet.validate().unwrap_err().to_string().contains("not supported yet: sheet sketch links, patterns, offsets or 3D wires"));
+    assert!(refusal(&serde_json::to_value(&on_sheet).unwrap()).contains("not supported yet: sheet sketch links"));
+}
+
+/// A newer build's drawing whose sketch this build can't read opens without that sketch, names it,
+/// and writes it back on save, as it does a sheet or a source it can't read.
+#[test]
+fn a_newer_drawings_unreadable_sketch_is_set_aside_and_kept() {
+    let mut v = view_sketch_file();
+    v["format"] = json!(DRAWING.format_string(DRAWING.current() + 1));
+    v["sketches"][0]["sketch"]["links"] = json!([{"id": "j1", "source": {"type": "seen_from_afar"}}]);
+    let d = read(&v).unwrap();
+    assert_eq!(d.sketches.iter().map(|r| r.id).collect::<Vec<_>>(), [41]);
+    let newer = d.newer_file.as_ref().unwrap();
+    assert!(newer.not_understood.iter().any(|what| what.starts_with("sketch `Weld symbol outline`")), "{:?}", newer.not_understood);
+    let saved = file(&d);
+    assert!(saved["sketches"].as_array().unwrap().iter().any(|r| r["sketch"]["links"][0]["source"]["type"] == "seen_from_afar"));
+}
+
+/// A body renamed keeps its view edges: the link names the body by its new name, as a dimension does.
+#[test]
+fn a_view_edge_follows_its_bodys_rename() {
+    let (doc, model, id, _) = view_edge_design();
+    let (mut d, _) = with_view_edge(&doc, &model, id, Vec3::new(80.0, 0.0, 15.0), &[]);
+    let body = |d: &Drawing| match &view_sketch(d).links[0].source {
+        solidcraft_sketch::LinkSource::ViewEdge { body, .. } => body.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(body(&d), "Box");
+    d.rename_bodies(&std::collections::HashMap::from([("Box", "Block")]));
+    assert_eq!(body(&d), "Block");
+}
+
+/// An edge at an angle to the view is drawn as the view sees it, foreshortened: the box's 80 mm bottom
+/// edge, its part turned 45 degrees about Z, is 80 cos 45 long in the front view.
+#[test]
+fn a_view_edge_at_an_angle_to_the_view_is_foreshortened() {
+    let (mut doc, _, id, _) = view_edge_design();
+    let part = doc.add_component(Some("Part"), 0).unwrap();
+    doc.features[0].component = part;
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let placed = doc.occurrences.iter().find(|o| o.component == part).unwrap().id;
+    doc.occurrences.iter_mut().find(|o| o.id == placed).unwrap().transform = crate::rigid(Vec3::ZERO, Vec3::ZERO, Vec3::Z, quarter);
+    let mut model = crate::Model::new();
+    model.evaluate(&doc);
+    // The bottom front edge, 80 long, now runs from the origin at 45 degrees to the view.
+    let half = 40.0 * cad_geom::det::DetMath::det_cos(quarter);
+    let (d, link) = with_view_edge(&doc, &model, id, Vec3::new(half, half, 0.0), &[placed]);
+    let mut sketch = view_sketch(&d);
+    let states = doc.refresh_view_links(&model, &d, d.sheet_sketch(VIEW_SKETCH).unwrap(), &mut sketch).unwrap();
+    assert_eq!(states[0].status, dimension::Status::Ok);
+    let mut ends = linked_line(&sketch, &link);
+    ends.sort_by(|p, q| p.x.total_cmp(&q.x));
+    assert!(ends[0].dist(Vec2::new(0.0, 0.0)) < 1e-9 && ends[1].dist(Vec2::new(2.0 * half, 0.0)) < 1e-9, "{ends:?}");
 }

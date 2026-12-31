@@ -13,9 +13,9 @@ use solidcraft_geom::paper::{Group, Item, ObjectKind, Scene};
 use solidcraft_geom::prelude::*;
 use solidcraft_kernel::api::record::profile::line_family::MAX_DASHES;
 use solidcraft_kernel::hatch::max_families;
-use solidcraft_sketch::{CurveKind, Profile, find_profiles_checked};
+use solidcraft_sketch::{CurveKind, Profile, find_profiles_checked, profile_at_point};
 
-use super::hatch::{MAX_DESCRIPTION_CHARS, MAX_NAME_BYTES, Pattern};
+use super::hatch::{MAX_DESCRIPTION_CHARS, MAX_NAME_BYTES, MAX_TURN_DEG, Pattern, SCALES};
 use super::{Drawing, Owner, require};
 use crate::profile_refs::{WHOLE_MAX_BOUNDARY_CURVES, WHOLE_MAX_HOLES, WHOLE_MAX_ID_BYTES, WHOLE_MAX_TOTAL_CURVES};
 use crate::{DocError, Document, Result, WholeProfileBoundary, ids};
@@ -45,7 +45,26 @@ pub enum FillPaint {
         pattern: u64,
         /// The physical pen diameter of lines and dots, explicitly authored.
         pen_width_mm: f64,
+        /// How many times its own size the pattern is drawn. The pen keeps its width.
+        #[serde(default = "own_size", skip_serializing_if = "is_own_size")]
+        scale: f64,
+        /// How far the pattern is turned counter-clockwise on the paper, in degrees, as it was typed:
+        /// -45 stays -45 ([`super::hatch::within_a_turn`]).
+        #[serde(default, skip_serializing_if = "is_unturned")]
+        angle_deg: f64,
     },
+}
+
+fn own_size() -> f64 {
+    1.0
+}
+
+fn is_own_size(scale: &f64) -> bool {
+    *scale == own_size()
+}
+
+fn is_unturned(angle_deg: &f64) -> bool {
+    *angle_deg == 0.0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,9 +76,14 @@ pub struct SketchFill {
     pub sketch: u64,
     pub boundary: WholeProfileBoundary,
     pub paint: FillPaint,
-    /// Last complete admitted region, retained across loss and save/reopen.
-    /// Its validity is checked independently of the live source association.
+    /// Last complete admitted region, retained across loss and save/reopen, in its sketch's own
+    /// millimetres. Its validity is checked independently of the live source association.
     pub last_region: Region2,
+    /// Its sketch is a view's, so the region is in the model's millimetres and its view puts it on
+    /// paper. Saved so that a version without fills on views keeps the fill aside unread, rather
+    /// than refuse the whole drawing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_view: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +107,7 @@ pub struct ResolvedSketchFill {
     pub sheet: u64,
     pub id: u64,
     pub sketch: u64,
+    /// In its sketch's own millimetres: paper's, or the model's for a view's sketch.
     pub region: Region2,
     pub paint: FillPaint,
     pub status: FillRegionStatus,
@@ -99,6 +124,39 @@ pub struct SheetFillProfiles {
     pub profiles: Vec<SheetFillProfile>,
     /// Profiles without certified complete source-curve coverage are not picks.
     pub uncertified: usize,
+    /// Every profile the search found, certified or not, for [`SheetFillProfiles::at`]; each keeps
+    /// its sampled loops once a point is tested against it.
+    searched: Vec<Profile>,
+    /// For each of `searched`, its place in `profiles`; None when it is uncertified.
+    certified: Vec<Option<usize>>,
+}
+
+/// What a point of a sheet sketch picks to fill ([`SheetFillProfiles::at`]).
+#[derive(Clone, Copy, Debug)]
+pub enum FillPick<'a> {
+    /// The certified profile that holds the point.
+    Profile(&'a SheetFillProfile),
+    /// The profile that holds the point has no certified whole-curve boundary, so no fill can keep it.
+    Uncertified,
+    /// No closed profile holds the point, or the point isn't a finite number.
+    Nothing,
+}
+
+impl SheetFillProfiles {
+    /// The profile point `p` picks: the innermost of the search's profiles that holds it, by
+    /// [`profile_at_point`]'s rule, certified or not, so a point in a region that can't be filled never
+    /// picks the one round it. The profiles are the faces of the sketch's curves, so an interior point
+    /// lies in one; the smallest area decides only within the sampling tolerance of a shared boundary.
+    pub fn at(&self, p: Vec2) -> FillPick<'_> {
+        if !p.is_finite() {
+            return FillPick::Nothing;
+        }
+        let Some(found) = profile_at_point(&self.searched, p) else { return FillPick::Nothing };
+        match self.certified.get(found).copied().flatten().and_then(|at| self.profiles.get(at)) {
+            Some(profile) => FillPick::Profile(profile),
+            None => FillPick::Uncertified,
+        }
+    }
 }
 
 fn invalid(message: impl std::fmt::Display) -> DocError {
@@ -235,15 +293,17 @@ pub(super) fn check_drawing(drawing: &Drawing) -> Result<()> {
     for fill in &drawing.fills {
         let owner = drawing.sheet_sketch(fill.sketch).map(|sketch| sketch.owner);
         require(owner.is_some(), || named(drawing, fill, "owning sheet sketch does not exist"))?;
-        // Its region would go on paper unscaled and unplaced: model millimetres, not paper.
-        require(!matches!(owner, Some(Owner::View(_))), || named(drawing, fill, "not supported yet: a fill on a view sketch"))?;
+        let on_view = matches!(owner, Some(Owner::View(_)));
+        require(fill.on_view == on_view, || named(drawing, fill, "it says it is on a view when its sketch isn't, or the reverse"))?;
         crate::profile_refs::validate_whole(std::slice::from_ref(&fill.boundary))?;
         check_region(&fill.last_region).map_err(|e| invalid(named(drawing, fill, e)))?;
-        if let FillPaint::Hatch { pattern, pen_width_mm } = &fill.paint {
+        if let FillPaint::Hatch { pattern, pen_width_mm, scale, angle_deg } = &fill.paint {
             require(drawing.hatch_pattern(*pattern).is_some(), || named(drawing, fill, "pattern snapshot does not exist"))?;
             require(*pen_width_mm > 0.0 && *pen_width_mm <= solidcraft_geom::paper::MAX_LINE_MM, || {
                 named(drawing, fill, "pen width must be finite, above zero and at most 10 paper mm")
             })?;
+            require(SCALES.contains(scale), || named(drawing, fill, "the pattern's scale must be from 0.001 to 1000"))?;
+            require(angle_deg.abs() <= MAX_TURN_DEG, || named(drawing, fill, "the pattern's angle must be from -360 to 360 degrees"))?;
         }
     }
     Ok(())
@@ -324,17 +384,18 @@ impl Drawing {
     }
 
     pub fn sheet_fill_profiles(&self, design: &Document, sketch: u64) -> Result<SheetFillProfiles> {
-        let profiles = self.fill_profiles(design, sketch)?;
-        let mut certified = Vec::new();
-        let mut uncertified = 0usize;
-        for profile in profiles {
-            if let Some((outer, holes)) = profile.whole_curve_boundaries() {
-                certified.push(SheetFillProfile { boundary: WholeProfileBoundary { outer, holes }, region: profile.region });
-            } else {
-                uncertified += 1;
-            }
+        let searched = self.fill_profiles(design, sketch)?;
+        let mut profiles = Vec::new();
+        let mut certified = Vec::with_capacity(searched.len());
+        for profile in &searched {
+            certified.push(profile.whole_curve_boundaries().map(|(outer, holes)| {
+                let at = profiles.len();
+                profiles.push(SheetFillProfile { boundary: WholeProfileBoundary { outer, holes }, region: profile.region.clone() });
+                at
+            }));
         }
-        Ok(SheetFillProfiles { profiles: certified, uncertified })
+        let uncertified = certified.iter().filter(|at| at.is_none()).count();
+        Ok(SheetFillProfiles { profiles, uncertified, searched, certified })
     }
 
     pub fn sheet_fill_region(&self, design: &Document, sketch: u64, boundary: &WholeProfileBoundary) -> Result<Region2> {

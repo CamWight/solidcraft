@@ -129,7 +129,7 @@ impl FileView {
     pub fn grid(ui: &mut Ui, id: &str, min_width: f32, count: usize, mut cell: impl FnMut(&mut Ui, usize, f32)) {
         let t = Tokens::get();
         let gap = t.file_grid_gap;
-        let (columns, width) = grid_geometry(ui.available_width(), min_width, count);
+        let (columns, width) = grid_geometry(ui.available_width(), min_width, gap, count);
         ui.push_id(id, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for row in (0..count).step_by(columns) {
@@ -426,7 +426,7 @@ impl FileView {
     }
 
     pub fn sample_grid(ui: &mut Ui, id: &str, samples: &[SampleCard<'_>]) -> Vec<Response> {
-        let (columns, width) = grid_geometry(ui.available_width(), Self::sample_min_width(), samples.len());
+        let (columns, width) = grid_geometry(ui.available_width(), Self::sample_min_width(), Tokens::get().file_grid_gap, samples.len());
         let heights: Vec<f32> =
             samples.chunks(columns).map(|row| row.iter().map(|sample| sample_height(ui, width, sample)).fold(0.0, f32::max)).collect();
         let mut responses = Vec::with_capacity(samples.len());
@@ -616,8 +616,9 @@ fn recovery_panel(
     .inner
 }
 
-fn grid_geometry(available: f32, min_width: f32, count: usize) -> (usize, f32) {
-    let gap = Tokens::get().file_grid_gap;
+/// The columns of at least `min_width`, `gap` apart, that fit in `available`, never more than `count`, and how wide
+/// each is.
+pub(crate) fn grid_geometry(available: f32, min_width: f32, gap: f32, count: usize) -> (usize, f32) {
     let available = dimension(available);
     let columns = (((available + gap) / (dimension(min_width).max(1.0) + gap)).floor() as usize).max(1).min(count.max(1));
     let width = ((available - gap * columns.saturating_sub(1) as f32) / columns as f32).max(0.0);

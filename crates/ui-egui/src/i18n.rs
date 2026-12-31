@@ -700,6 +700,23 @@ fn point_error_id<'a>(text: &'a str, reason: &str) -> Option<&'a str> {
     (rest == reason).then_some(id)
 }
 
+/// What an export says of the view sketches or the hatches it can't show, in the interface's language: in each
+/// pair the first text is for one, the second for more.
+fn not_exported(said: &str) -> Option<String> {
+    use solidcraft_engine::drawing_scene::{HATCH_LOST, HATCH_NOT_DRAWN, NOT_SHOWN};
+    let texts = [
+        (NOT_SHOWN, ["sketch_sheet.not_exported_one", "sketch_sheet.not_exported_other"], ["sketch", "sketches"]),
+        (HATCH_NOT_DRAWN, ["ui.drawing_fill_tool.not_exported_one", "ui.drawing_fill_tool.not_exported_other"], ["place", "places"]),
+        (HATCH_LOST, ["ui.drawing_fill_tool.lost_exported_one", "ui.drawing_fill_tool.lost_exported_other"], ["place", "places"]),
+    ];
+    texts.into_iter().flat_map(|(english, ids, names)| english.iter().zip(ids).map(move |(parts, id)| (parts, id, names))).find_map(
+        |((before, after), id, [one, more])| {
+            let names = said.strip_prefix(before)?.strip_suffix(after)?;
+            Some(solidcraft_ui_text::format(id, &[(one, names), (more, format!("\"{names}\"").as_str())]))
+        },
+    )
+}
+
 /// Translate known engine error messages using i18n keys.
 /// If the error message is not recognized, returns it unchanged.
 pub fn tr_engine_error(error: &str) -> String {
@@ -726,10 +743,20 @@ pub fn tr_engine_error(error: &str) -> String {
             "This geometry comes after the sketch in the timeline. Choose earlier geometry or use a later sketch.",
             "sketch.error.geometry_later_in_timeline",
         ),
+        (
+            "A dimension on a sheet can't define a parameter. Type a value, or an expression that uses the design's parameters.",
+            "sketch.error.paper_definition",
+        ),
+        (solidcraft_engine::drawing_scene::TURNED_AWAY, "sketch_sheet.turned_away"),
+        ("the pattern is still referenced by a fill", "ui.drawing_fill_tool.pattern_in_use"),
     ] {
         if text == english {
             return tr_by_id(id).to_string();
         }
+    }
+    let left_out = text.strip_prefix("not written: ").unwrap_or(text);
+    if let Some(sentences) = left_out.split("; ").map(not_exported).collect::<Option<Vec<_>>>() {
+        return sentences.join(" ");
     }
     if let Some((name, ids)) = text
         .strip_prefix("ambiguous component `")
@@ -934,6 +961,40 @@ mod tests {
             let translated = format!("invalid input: {german}{after}");
             assert_eq!(super::tr_engine_error(&message), translated);
             assert_eq!(Locale::for_language("de").diagnostic(&format!("Fillet1: {message}")), format!("Fillet1: {translated}"));
+        }
+    }
+
+    #[test]
+    fn an_export_that_leaves_out_view_sketches_names_them_in_the_interface_language() {
+        install();
+        let _scope = scope("de");
+        let refused = |at: usize, names: &str| {
+            let (before, after) = solidcraft_engine::drawing_scene::NOT_SHOWN[at];
+            super::tr_engine_error(&format!("invalid parameters for `drawing.export`: not written: {before}{names}{after}"))
+        };
+        let de = Locale::for_language("de");
+        assert_eq!(refused(0, "Umriss"), de.format("sketch_sheet.not_exported_one", &[("sketch", "Umriss")]));
+        let both = de.format("sketch_sheet.not_exported_other", &[("sketches", "\"Umriss\", \"Naht\"")]);
+        assert_eq!(refused(1, "Umriss\", \"Naht"), both);
+        assert!(
+            both.contains("Naht")
+                && both != Locale::for_language("en").format("sketch_sheet.not_exported_other", &[("sketches", "\"Umriss\", \"Naht\"")])
+        );
+
+        // The hatches it leaves out, by their sheet and view, also beside a sketch.
+        use solidcraft_engine::drawing_scene::{HATCH_LOST, HATCH_NOT_DRAWN};
+        for (texts, one, more) in [
+            (HATCH_NOT_DRAWN, "ui.drawing_fill_tool.not_exported_one", "ui.drawing_fill_tool.not_exported_other"),
+            (HATCH_LOST, "ui.drawing_fill_tool.lost_exported_one", "ui.drawing_fill_tool.lost_exported_other"),
+        ] {
+            let said = |at: usize, places: &str| format!("{}{places}{}", texts[at].0, texts[at].1);
+            let (sheet, both) = (de.format(one, &[("place", "Blatt 1")]), de.format(more, &[("places", "\"Blatt 1\", \"Blatt 1, Vorn\"")]));
+            assert_eq!(super::tr_engine_error(&format!("not written: {}", said(0, "Blatt 1"))), sheet);
+            assert_eq!(super::tr_engine_error(&format!("not written: {}", said(1, "Blatt 1\", \"Blatt 1, Vorn"))), both);
+            let (before, after) = solidcraft_engine::drawing_scene::NOT_SHOWN[0];
+            let sketch = de.format("sketch_sheet.not_exported_one", &[("sketch", "Umriss")]);
+            let mixed = format!("not written: {before}Umriss{after}; {}", said(0, "Blatt 1"));
+            assert_eq!(super::tr_engine_error(&mixed), format!("{sketch} {sheet}"));
         }
     }
 
