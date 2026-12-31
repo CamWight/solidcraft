@@ -828,6 +828,7 @@ fn refused(e: Refused) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::let_go::LetGo;
     use cad_geom::det::DetMath;
 
     /// A view's lines refused say what happened and what to do on a drawing, never in a DXF's terms.
@@ -1216,13 +1217,13 @@ mod tests {
         let reference_only = LineRequest { hidden: false, reference_hidden: true, ..request };
         let visible = lines_with(&s, &set, &frame, &reference_only, &budget, &prepared, "test").unwrap();
         assert_eq!(visible.lines, draw(false, &mut PreparedBodies::default()).lines);
-        prepared.rest();
+        prepared.rest(&mut LetGo::default());
         let first = draw(true, &mut prepared);
         assert_eq!(first.made.provenance(), "mesh_projection");
         assert!(!edges(&first, Some(Visibility::Hidden)).is_empty());
         assert!(prepared.holds_meshes());
         for hidden in [false, true] {
-            prepared.rest();
+            prepared.rest(&mut LetGo::default());
             let cached = draw(hidden, &mut prepared);
             assert!(!prepared.holds_meshes());
             let cold = draw(hidden, &mut PreparedBodies::default());
@@ -1233,7 +1234,7 @@ mod tests {
             assert_eq!(cached.stats.shared_meshes, cold.stats.shared_meshes);
             assert_eq!(!edges(&cached, Some(Visibility::Hidden)).is_empty(), hidden);
         }
-        prepared.shrink(exact::KeptKind::Index, 0);
+        prepared.shrink(exact::KeptKind::Index, 0, &mut LetGo::default());
         assert_eq!(prepared.kept_bytes(exact::KeptKind::Index), 0);
         assert_eq!(draw(true, &mut prepared).lines, first.lines);
         assert!(prepared.holds_meshes());
@@ -1270,17 +1271,17 @@ mod tests {
             (&section, &frame, visible),
             (&reference, &frame, visible),
         ] {
-            prepared.rest();
+            prepared.rest(&mut LetGo::default());
             let changed = draw(shown, basis, ask, &mut prepared);
             assert!(prepared.holds_meshes());
             assert_eq!(changed.lines, draw(shown, basis, ask, &mut PreparedBodies::default()).lines);
         }
-        prepared.rest();
+        prepared.rest(&mut LetGo::default());
         draw(&set, &frame, visible, &mut prepared);
         assert!(!prepared.holds_meshes());
         let mut next = set.clone();
         next.state = Arc::new((*set.state).clone());
-        prepared.carry(&next.state);
+        prepared.carry(&next.state, &mut LetGo::default());
         draw(&next, &frame, visible, &mut prepared);
         assert!(prepared.holds_meshes());
     }
