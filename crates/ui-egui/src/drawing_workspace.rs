@@ -669,7 +669,8 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
 }
 
 /// [`close_panel`] for something that takes the panel's place. False when an open window stays, because the drawing
-/// refuses what it holds: the status line says why, and nothing else opens.
+/// refuses what it holds: the status line says why, and nothing else opens. Edit View and the Revision Table window open
+/// only after it, so at most one of them holds changes, and `Session::unsaved_edits` speaks for that one.
 fn make_room(app: &mut SolveApp) -> bool {
     close_panel(app);
     app.drawing_workspace.table_window.is_none() && app.drawing_workspace.view_draft.is_none()

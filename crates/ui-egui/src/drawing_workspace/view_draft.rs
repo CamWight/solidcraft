@@ -8,6 +8,8 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 use solidcraft_engine::Session;
 use solidcraft_engine::doc::{Document, ModelState, ids};
+use solidcraft_engine::drawing_scene::{self, SheetView};
+use solidcraft_engine::drawing_view::outside_as_drawn;
 
 use crate::SolveApp;
 
@@ -40,6 +42,8 @@ pub(crate) struct ViewDraft {
     changes: Changes,
     /// None while nothing is changed.
     shown: Option<Shown>,
+    /// How many views the status line last said lie outside the drawing area ([`say_outside`]).
+    outside: usize,
 }
 
 impl ViewDraft {
@@ -55,6 +59,8 @@ struct Shown {
     of: Made,
     /// The view and every view that follows it: what sits on them waits for OK ([`holds`]).
     views: BTreeSet<u64>,
+    /// The sheet has drawn the changed views, and [`tell_outside`] has said whether they fit.
+    told: bool,
 }
 
 /// The document and the model a copy was made from. A click on the sheet changes neither.
@@ -76,7 +82,8 @@ pub(crate) fn open(app: &mut SolveApp, view: u64) -> bool {
     if !super::make_room(app) {
         return false;
     }
-    app.drawing_workspace.view_draft = app.session.open_drawing.map(|drawing| ViewDraft { drawing, view, changes: Changes::default(), shown: None });
+    app.drawing_workspace.view_draft =
+        app.session.open_drawing.map(|drawing| ViewDraft { drawing, view, changes: Changes::default(), shown: None, outside: 0 });
     app.drawing_workspace.view_draft.is_some()
 }
 
@@ -115,6 +122,7 @@ fn draw(app: &mut SolveApp, draft: &mut ViewDraft) -> Result<(), String> {
     let steps = draft.changes.steps(draft.view);
     if steps.is_empty() {
         give_back(app, draft.shown.take());
+        say_outside(app, draft, 0);
         return Ok(());
     }
     let of = Made::from(&app.session)?;
@@ -129,7 +137,7 @@ fn draw(app: &mut SolveApp, draft: &mut ViewDraft) -> Result<(), String> {
         copy.take_drawing_read(before.copy);
     }
     let views = copy.drawing(steps[0].0).map(|drawing| drawing.with_projected(&BTreeSet::from([draft.view]))).unwrap_or_default();
-    draft.shown = Some(Shown { copy, of, views });
+    draft.shown = Some(Shown { copy, of, views, told: false });
     Ok(())
 }
 
@@ -137,6 +145,38 @@ fn draw(app: &mut SolveApp, draft: &mut ViewDraft) -> Result<(), String> {
 fn give_back(app: &mut SolveApp, shown: Option<Shown>) {
     if let Some(shown) = shown {
         app.session.take_drawing_read(shown.copy);
+    }
+}
+
+/// Once the sheet shows the changed views as they are now, says how many of them lie outside the drawing area, as placing
+/// views does. The copy didn't measure them, so a turn doesn't wait for that; a view turned again since isn't drawn yet
+/// and says nothing. `view` is what the sheet shows of `sheet`.
+pub(crate) fn tell_outside(app: &mut SolveApp, sheet: u64, view: &SheetView) {
+    let open = app.session.open_drawing;
+    let Some(mut draft) = app.drawing_workspace.view_draft.take_if(|draft| open == Some(draft.drawing)) else { return };
+    let outside = draft.shown.as_ref().filter(|shown| !shown.told).and_then(|shown| {
+        let drawing = shown.copy.drawing(drawing_scene::CMD).ok().filter(|drawing| drawing.view(draft.view).is_some_and(|one| one.sheet == sheet))?;
+        outside_as_drawn(drawing, sheet, view, shown.copy.views_drawn_first()?).ok()?
+    });
+    if let (Some(outside), Some(shown)) = (outside, &mut draft.shown) {
+        shown.told = true;
+        say_outside(app, &mut draft, outside);
+    }
+    app.drawing_workspace.view_draft = Some(draft);
+}
+
+/// Says in the status line that `outside` of the changed views lie outside the drawing area, when that isn't what it last
+/// said. With none left there, what it said goes.
+fn say_outside(app: &mut SolveApp, draft: &mut ViewDraft, outside: usize) {
+    let before = std::mem::replace(&mut draft.outside, outside);
+    let words = |count: usize| tr!("ui.drawing_settings.outside", count = &count.to_string()).to_string();
+    if outside == before {
+        return;
+    }
+    if outside > 0 {
+        app.set_status(words(outside), false);
+    } else if app.status.as_ref().is_some_and(|(text, ..)| *text == words(before)) {
+        app.status = None;
     }
 }
 
@@ -173,10 +213,16 @@ pub(super) fn keep(app: &mut SolveApp) -> bool {
     let Some(mut draft) = app.drawing_workspace.view_draft.take() else { return true };
     let steps = draft.changes.steps(draft.view);
     let kept = app.run_as_one_on(draft.drawing, &steps);
-    if kept.is_ok() && !steps.is_empty() {
+    if let Ok(replies) = &kept
+        && !steps.is_empty()
+    {
         draft.changes = Changes::default();
         give_back(app, draft.shown.take());
         app.session.unsaved_edits = false;
+        // The command measured them, also when the sheet hadn't drawn them yet.
+        let outside = replies.iter().filter_map(|reply| reply["outside"].as_array()).map(Vec::len).sum();
+        say_outside(app, &mut draft, outside);
+        draft.outside = 0;
     }
     app.drawing_workspace.view_draft = Some(draft);
     kept.map_err(|why| app.set_status(why, true)).is_ok()
@@ -191,8 +237,9 @@ pub(super) fn leave(app: &mut SolveApp) {
 
 /// Cancel: the changes go. Whether Edit View was open.
 pub(super) fn cancel(app: &mut SolveApp) -> bool {
-    let Some(draft) = app.drawing_workspace.view_draft.take() else { return false };
-    give_back(app, draft.shown);
+    let Some(mut draft) = app.drawing_workspace.view_draft.take() else { return false };
+    give_back(app, draft.shown.take());
+    say_outside(app, &mut draft, 0);
     app.session.unsaved_edits = false;
     true
 }

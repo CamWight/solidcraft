@@ -1518,6 +1518,38 @@ pub fn outside(s: &Session, drawing: &Drawing, views: &[u64], cmd: &str) -> Resu
     Ok(out)
 }
 
+/// What [`outside`] refuses without measuring a view: `views` that can't be worked out, a break that doesn't suit its
+/// view's scale, or a sheet without a drawing space.
+pub(crate) fn check_room(s: &Session, drawing: &Drawing, views: &[u64], cmd: &str) -> Result<()> {
+    for &id in views {
+        let view = drawn_view(s, drawing, id).map_err(|e| bad(cmd, e.to_string()))?;
+        drawing.view_centre(id).map_err(|e| bad(cmd, e.to_string()))?;
+        if let Some(breaks) = &view.breaks {
+            breaks.map(view.scale.value).map_err(|e| bad(cmd, e.to_string()))?;
+        }
+        if let Some(record) = drawing.view(id) {
+            Room::on(paper(drawing, record.sheet, cmd)?.as_ref(), cmd)?;
+        }
+    }
+    Ok(())
+}
+
+/// How many of `views` sheet `id` of `drawing` shows outside their [`Room`], by the boundary each was drawn with: what
+/// [`outside`] lists, with nothing measured again. None while one of them isn't drawn as it is now. A view that can't be
+/// drawn isn't counted: it says why in its place on the sheet.
+pub fn outside_as_drawn(drawing: &Drawing, id: u64, shown: &crate::drawing_scene::SheetView, views: &BTreeSet<u64>) -> Result<Option<usize>> {
+    use crate::drawing_scene::{CMD, Status};
+    use solidcraft_geom::paper::ObjectKind;
+    if shown.stale.iter().any(|view| views.contains(view)) {
+        return Ok(None);
+    }
+    let room = Room::on(paper(drawing, id, CMD)?.as_ref(), CMD)?;
+    let failed = |view: u64| shown.views.iter().any(|one| one.view == view && matches!(one.status, Status::Failed(_)));
+    let leaves = |boundary: Aabb2| !room.holds(&boundary);
+    let on = shown.objects.iter().filter(|one| one.kind == ObjectKind::View && views.contains(&one.object) && !failed(one.object));
+    Ok(Some(on.filter(|one| one.boundary_mm.is_some_and(leaves)).count()))
+}
+
 /// Sheet `id` of `drawing`.
 pub fn sheet<'a>(drawing: &'a Drawing, id: u64, cmd: &str) -> Result<&'a Sheet> {
     drawing.sheets.iter().find(|s| s.id == id).map(|s| &**s).ok_or_else(|| bad(cmd, format!("no sheet {}", ids::encode(id))))

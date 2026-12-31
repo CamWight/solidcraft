@@ -2423,12 +2423,12 @@ impl SolveApp {
         Ok(())
     }
 
-    /// [`Self::run_as_one`] on `drawing`, whatever the tab in front shows. What was open, and whose steps Undo takes,
+    /// [`Self::run_as_one_with_replies`] on `drawing`, whatever the tab in front shows. What was open, and whose steps Undo takes,
     /// stay as they were. Refused while a file operation is in progress, and while the design is rebuilt: a step that
     /// waited for the rebuild would run on the drawing shown by then.
-    pub(crate) fn run_as_one_on(&mut self, drawing: u64, steps: &[(&str, Value)]) -> Result<(), String> {
+    pub(crate) fn run_as_one_on(&mut self, drawing: u64, steps: &[(&str, Value)]) -> Result<Vec<Value>, String> {
         if steps.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         self.refuse_during_file_work()?;
         if self.session.provisional {
@@ -2436,7 +2436,7 @@ impl SolveApp {
         }
         let (open, model_focus) = (self.session.open_drawing, self.session.model_focus);
         self.drawing_workspace.receives = Some(drawing);
-        let done = self.run_as_one(steps);
+        let done = self.run_as_one_with_replies(steps);
         self.drawing_workspace.receives = None;
         self.session.open_drawing = open;
         self.session.model_focus = model_focus;

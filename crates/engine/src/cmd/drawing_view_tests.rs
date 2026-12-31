@@ -2609,7 +2609,7 @@ fn a_margin_shows_reference_parts_no_farther_than_they_go() {
     let half = snap(&mut s, json!({"view": "top", "scale": "1:2", "reference_margin_mm": 10}));
     assert!((boundary(&half).0 - Vec2::new(27.5, 20.0)).len() < EPS, "{half}");
     for (not_margin, says) in
-        [(json!(-1), "reference_margin_mm"), (json!(1_000_001), "reference_margin_mm"), (json!("some"), "a margin is"), (json!(null), "null")]
+        [(json!(-1), "reference_margin_mm"), (json!(1_000_001), "reference_margin_mm"), (json!("some"), "a margin is"), (json!(null), "a margin is")]
     {
         let why = refused(&mut s, json!({"view": "top", "reference_margin_mm": not_margin}));
         assert!(why.contains(says), "{not_margin}: {why}");
@@ -2704,7 +2704,9 @@ fn a_detail_shows_its_parents_margin_and_a_flat_pattern_takes_none() {
         let scene = crate::drawing_scene::build(s, d, d.view(detail).unwrap().sheet).unwrap().scene;
         let thin = LineKind::Thin.width_mm(LineGroup::DEFAULT);
         let mut right = [f64::MIN; 2];
-        for item in scene.groups.iter().filter(|g| g.object == detail).flat_map(|g| &g.items) {
+        // The view's own lines: its circle on the parent has its id too.
+        let lines = scene.groups.iter().filter(|g| g.object == detail && g.kind == ObjectKind::View);
+        for item in lines.flat_map(|g| &g.items) {
             let solidcraft_geom::paper::Item::Stroke { path, width_mm, .. } = item else { continue };
             let right = &mut right[usize::from(*width_mm == thin)];
             *right = path.iter().flat_map(|seg| [seg.start().x, seg.end().x]).fold(*right, f64::max);

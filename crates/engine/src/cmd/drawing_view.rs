@@ -997,10 +997,16 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let after = resolve(s.drawing(EDIT)?, &descendants);
     let followers = descendants.iter().zip(before.iter().zip(&after)).filter(|(_, (b, a))| b != a).map(|(id, _)| ids::encode(*id)).collect();
     // It and the views lined up with it, when it moved or changed size, as the other commands that
-    // place a view list them: none is moved back in.
+    // place a view list them: none is moved back in. A window's copy leaves that to the sheet it draws next.
     let outside = if resized {
         let views: Vec<u64> = std::iter::once(id).chain(s.drawing(EDIT)?.lined_up_with(id)).collect();
-        outside_results(crate::drawing_view::outside(s, s.drawing(EDIT)?, &views, EDIT)?)
+        if s.views_drawn_first.is_some() {
+            crate::drawing_view::check_room(s, s.drawing(EDIT)?, &views, EDIT)?;
+            s.views_drawn_first.get_or_insert_default().extend(views);
+            Vec::new()
+        } else {
+            outside_results(crate::drawing_view::outside(s, s.drawing(EDIT)?, &views, EDIT)?)
+        }
     } else {
         Vec::new()
     };

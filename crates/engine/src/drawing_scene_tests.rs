@@ -13681,11 +13681,11 @@ fn a_change_drawn_on_a_copy_is_not_drawn_again() {
     let (before, undo) = (s.doc.to_json(), s.undo.len());
 
     let mut copy = s.draft_as_shown();
-    run(&mut copy, "drawing.view.edit", edit("1:2"));
+    run(&mut copy, "drawing.view.edit", edit("1:4"));
     let (views, shown) = drawn(&mut copy);
-    assert_eq!(views, 1, "the copy draws the view changed");
+    assert_eq!(views, 2, "the copy draws the view changed and the one that follows its scale");
     assert_eq!((s.doc.to_json(), s.undo.len()), (before, undo), "the design has no change");
-    run(&mut s, "drawing.view.edit", edit("1:2"));
+    run(&mut s, "drawing.view.edit", edit("1:4"));
     s.take_drawing_read(copy);
     assert_eq!(drawn(&mut s), (0, shown), "the design draws nothing again");
     assert_eq!(bytes(&settled(&mut s, sheet).scene), bytes(&built(&s, sheet).scene));
@@ -13695,5 +13695,5 @@ fn a_change_drawn_on_a_copy_is_not_drawn_again() {
     drawn(&mut copy);
     run(&mut s, "drawing.view.edit", edit("1:1"));
     s.take_drawing_read(copy);
-    assert_eq!(drawn(&mut s).0, 1, "another change is drawn by itself");
+    assert_eq!(drawn(&mut s).0, 2, "another change is drawn by itself");
 }

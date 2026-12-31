@@ -14177,6 +14177,96 @@ fn ok_keeps_what_the_sheet_showed_in_one_undo_step_and_draws_nothing_again() {
     }
 }
 
+/// What the status line says while `views` views lie outside the drawing area.
+fn outside_words(views: usize) -> String {
+    tr!("ui.drawing_settings.outside", count = &views.to_string()).to_string()
+}
+
+/// How many views `drawing.view.edit` lists as outside the drawing area with `set` on `view`: the full check, on a copy.
+fn outside_after(h: &Harness, view: &str, set: &Value) -> usize {
+    let reply = h.app.session.scratch().execute("drawing.view.edit", &json!({"view": view, "set": set})).unwrap();
+    reply["outside"].as_array().unwrap().len()
+}
+
+/// Edit View doesn't measure a turned view before it shows it (#38702): the sheet says how many views lie outside the
+/// drawing area once it has drawn them, and counts as the command does. Turned back inside, the warning goes, whether the
+/// lines of the turn before had come or not. OK before the lines have come says it too.
+#[test]
+fn a_turn_that_takes_a_view_off_the_sheet_is_told_when_its_lines_arrive() {
+    let (mut h, front) = plate_sheet();
+    let view = solidcraft_engine::doc::ids::decode(&front).unwrap();
+    let turned = |degrees: i32| json!({"scale": "2:1", "rotation": degrees});
+    let far = [90, 270, 45, 135].map(turned).into_iter().find(|set| outside_after(&h, &front, set) > 0).expect("a turn that leaves the sheet");
+    let near = [5, 10, 355].map(turned).into_iter().find(|set| outside_after(&h, &front, set) == 0).expect("a turn that stays on the sheet");
+    let count = outside_after(&h, &front, &far);
+    let change = |h: &mut Harness, set: &Value| {
+        view_draft::change(&mut h.app, view_changes(&front, set.clone(), None)).unwrap();
+    };
+
+    // One turn: nothing before its lines, then the warning, once.
+    assert!(view_draft::open(&mut h.app, view));
+    h.app.status = None;
+    change(&mut h, &far);
+    assert_eq!(status(&h), None, "not measured yet");
+    settle(&mut h);
+    assert_eq!(status(&h), Some(outside_words(count).as_str()));
+    // Back inside, after the lines of the turn before.
+    change(&mut h, &near);
+    settle(&mut h);
+    assert_eq!(status(&h), None, "the views fit again");
+
+    // Two quick turns: the first is never told.
+    change(&mut h, &far);
+    h.frame();
+    change(&mut h, &near);
+    for _ in 0..5_000 {
+        h.frame();
+        assert_eq!(status(&h), None, "the first turn isn't on the sheet any more");
+        if inspect_now(&h)["working"] == false {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(inspect_now(&h)["working"], false);
+
+    // OK before the lines arrive: the command itself has measured the views.
+    change(&mut h, &far);
+    assert!(crate::drawing_workspace::close_panel(&mut h.app));
+    assert_eq!(status(&h), Some(outside_words(count).as_str()));
+    let kept = saved_drawing(&h).view(view).unwrap().rotation;
+    assert_eq!(Some(kept), far["rotation"].as_f64());
+}
+
+/// What only measuring a view can refuse, here a break that would leave nothing of it, isn't lost while Edit View is open
+/// (#38702): the view says why in its place on the sheet, and OK refuses the change and keeps it open.
+#[test]
+fn a_change_the_drawing_would_refuse_says_why_on_the_sheet_and_ok_refuses_it() {
+    let (mut h, front) = plate_sheet();
+    let view = solidcraft_engine::doc::ids::decode(&front).unwrap();
+    let pin = json!({"radius": 4, "height": 10, "base": [50, 40, 30], "axis": "Z", "body_name": "Pin", "operation": "new"});
+    h.app.run("solid.cylinder", pin).unwrap();
+    let bands = json!({"view": front, "angle_rad": -std::f64::consts::FRAC_PI_2, "breaks": [{"start": 20, "end": 80, "gap_mm": 5}]});
+    h.app.run("drawing.view.break", bands).unwrap();
+    settle(&mut h);
+    let set = json!({"hide_bodies": [{"path": [], "body": "Plate"}]});
+    let refused = h.app.session.scratch().execute("drawing.view.edit", &json!({"view": front, "set": set})).unwrap_err().to_string();
+    assert!(refused.contains("break"), "{refused}");
+    let before = saved_drawing(&h);
+
+    assert!(view_draft::open(&mut h.app, view));
+    view_draft::change(&mut h.app, view_changes(&front, set, None)).unwrap();
+    settle(&mut h);
+    let sheet = active_sheet(&h.app).unwrap();
+    let shown = drawing_scene::extract(view_draft::sheet_session(&mut h.app), sheet).unwrap();
+    let state = &shown.views.iter().find(|one| one.view == view).unwrap().status;
+    let drawing_scene::Status::Failed(why) = state else { panic!("the view says why it can't be drawn: {state:?}") };
+    assert!(why.contains("break"), "{why}");
+    h.app.status = None;
+    assert!(!crate::drawing_workspace::close_panel(&mut h.app), "OK is refused");
+    assert!(status(&h).is_some());
+    assert_eq!((view_draft::edited(&h.app), saved_drawing(&h)), (Some(view), before));
+}
+
 /// A tool that starts takes Edit View's place as OK does, so it picks on the view as the drawing has it. When the drawing
 /// refuses the changes, no tool starts and they stay; a save waits too.
 #[test]
@@ -14393,6 +14483,52 @@ fn ok_during_a_save_or_a_rebuild_keeps_the_changes_open() {
         assert!(!view_draft::is_shown(&h.app) && !h.app.session.unsaved_edits, "{marks:?}: {:?}", h.app.status);
         assert_eq!((h.app.session.undo.len(), saved_drawing(&h).view(view).unwrap().rotation), (steps + 1, 90.0), "{marks:?}");
     }
+}
+
+/// Edit View and the Revision Table window are never open together. The second one opens once the drawing has what the
+/// first one holds, and not at all while the drawing refuses it. Closing the design asks at every step.
+#[test]
+fn edit_view_and_the_revision_table_are_never_open_together() {
+    let (mut h, front) = plate_sheet();
+    let view = solidcraft_engine::doc::ids::decode(&front).unwrap();
+    h.app.run("drawing.revision.add", json!({"set": {"description": "First"}})).unwrap();
+    h.app.session.mark_saved();
+    assert!(!h.app.session.is_dirty());
+    let revisions = |h: &mut Harness| {
+        h.app.start("drawing.revise.planned");
+        h.frames(4);
+    };
+
+    assert!(view_draft::open(&mut h.app, view));
+    assert!(view_draft::change(&mut h.app, view_changes(&front, json!({"scale": "none"}), None)).is_err());
+    revisions(&mut h);
+    assert_eq!((view_draft::edited(&h.app), revision_page_open()), (Some(view), false), "Edit View still holds the refused change");
+    assert!(h.app.session.is_dirty());
+    let before = h.app.session.undo.len();
+    view_draft::change(&mut h.app, view_changes(&front, json!({"rotation": 90}), None)).unwrap();
+    revisions(&mut h);
+    assert_eq!((view_draft::edited(&h.app), revision_page_open()), (None, true));
+    assert_eq!((h.app.session.undo.len(), saved_drawing(&h).view(view).unwrap().rotation), (before + 1, 90.0));
+    assert!(h.app.session.is_dirty());
+
+    let row = revision_rows(&h).1[0].clone();
+    type_in_revision(&mut h, &row, "revision", &"A".repeat(5000));
+    assert!(!view_draft::open(&mut h.app, view));
+    h.frames(2);
+    assert_eq!((view_draft::edited(&h.app), revision_page_open()), (None, true), "the window still holds the refused text");
+    assert!(h.app.session.unsaved_edits);
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(3);
+    type_in_revision(&mut h, &row, "revision", "C");
+    assert!(view_draft::open(&mut h.app, view));
+    h.frames(4);
+    assert_eq!((view_draft::edited(&h.app), revision_page_open()), (Some(view), false));
+    assert_eq!(saved_drawing(&h).revisions.rows()[0].revision, "C");
+
+    view_draft::change(&mut h.app, view_changes(&front, json!({"scale": "1:1"}), None)).unwrap();
+    assert!(crate::drawing_workspace::escape_panel(&mut h.app));
+    assert!(view_draft::edited(&h.app).is_none() && !h.app.session.unsaved_edits);
+    assert!(h.app.session.is_dirty(), "Cancel drops Edit View's change, not what the design still has to save");
 }
 
 /// A section flipped by a double-click while its parent has open changes: the changes go in first, as OK does, in a step

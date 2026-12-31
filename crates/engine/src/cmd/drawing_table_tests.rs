@@ -1750,13 +1750,13 @@ fn a_revision_table_with_its_first_row_stacks_clear_of_the_others() {
 fn an_open_windows_changes_count_as_unsaved() {
     let mut s = Session::default();
     let file = std::env::temp_dir().join(format!("solidcraft-open-window-{}.solidcraft", std::process::id()));
-    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10}));
-    run(&mut s, "file.save_as", json!({"path": file}));
+    s.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    s.execute("file.save_as", &json!({"path": file})).unwrap();
     assert!(!s.is_dirty());
     s.unsaved_edits = true;
     assert!(s.is_dirty() && !s.scratch().is_dirty());
     assert_eq!(crate::save_all_skip_reason(&s), Some("open_window"));
-    run(&mut s, "file.save", json!({}));
+    s.execute("file.save", &json!({})).unwrap();
     assert!(s.is_dirty(), "a save of the file doesn't hold them");
     s.discard_unsaved();
     assert!(!s.is_dirty());

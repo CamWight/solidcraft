@@ -2084,6 +2084,10 @@ pub struct Session {
     /// The sheet scenes of the drawing open, for the sheet page ([`drawing_scene::extract`]): view
     /// state, never saved or an undo step, dropped when the drawing closes.
     pub(crate) drawing_scenes: drawing_scene::Cache,
+    /// On the copy a window shows its changes on ([`Session::draft_as_shown`]): the views its edits changed the size or
+    /// place of, not measured, because the sheet tells whether they fit once it has drawn them
+    /// ([`drawing_view::outside_as_drawn`]). None on every other session, whose commands measure them.
+    views_drawn_first: Option<std::collections::BTreeSet<u64>>,
     /// The visibility the design file holds (what `is_dirty` compares with).
     saved_visibility: Visibility,
     /// The visibility when this session was made as a [`Session::scratch`] copy: what
@@ -3076,6 +3080,7 @@ impl Session {
             render_jobs: Default::default(),
             dimension_values: Default::default(),
             drawing_scenes: Default::default(),
+            views_drawn_first: None,
             evaluations: 0,
             #[cfg(test)]
             body_name_passes: 0,
@@ -7132,6 +7137,7 @@ impl Session {
             // The open drawing's lines are the sheet page's: a copy for an export takes them
             // (`scratch_as_shown`), the many others never read them.
             drawing_scenes: Default::default(),
+            views_drawn_first: None,
             saved_visibility: self.saved_visibility.clone(),
             scratch_visibility: Some(Box::new(self.visibility.clone())),
             scratch_doc: Some(self.doc.clone()),
@@ -7205,11 +7211,18 @@ impl Session {
 
     /// [`Session::scratch_as_shown`] for a window that shows its changes on the sheet before they are made: the
     /// copy also has what this session prepared to draw the drawing from, until [`Session::take_drawing_read`]
-    /// gives it back.
+    /// gives it back. Its edits don't measure whether a view still fits its sheet ([`Session::views_drawn_first`]).
     pub fn draft_as_shown(&mut self) -> Session {
         let mut copy = self.scratch_as_shown();
         drawing_scene::lend_prepared(self, &mut copy);
+        copy.views_drawn_first = Some(Default::default());
         copy
+    }
+
+    /// On a [`Session::draft_as_shown`] copy, the views whose place its edits left for the sheet to tell
+    /// ([`drawing_view::outside_as_drawn`]).
+    pub fn views_drawn_first(&self) -> Option<&std::collections::BTreeSet<u64>> {
+        self.views_drawn_first.as_ref()
     }
 
     /// Keeps the views a copy made to be shown ([`Session::scratch_as_shown`], [`Session::draft_as_shown`])
@@ -7426,6 +7439,7 @@ impl Session {
             render_viewport: None,
             render_jobs: Default::default(),
             drawing_scenes: Default::default(),
+            views_drawn_first: None,
             saved_visibility: Default::default(),
             scratch_visibility: None,
             scratch_doc: None,
