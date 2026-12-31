@@ -2,9 +2,12 @@
 //! enough on a large design that the window must keep drawing meanwhile. Each view, and each
 //! shaded picture's setup, is worked out on a worker from a copy of the session, and taken up only
 //! when nothing it was asked from has changed (`drawing_scene::finish`). Several views are worked out
-//! at the same time (#43319). The drawing page calls [`tick`] each frame.
+//! at the same time (#43319). The drawing page calls [`tick`] each frame. What the sheet lets go of
+//! meanwhile is dropped on a worker too.
 
 use solidcraft_engine::drawing_scene::{self, Done};
+#[cfg(not(target_arch = "wasm32"))]
+use solidcraft_engine::let_go::LetGo;
 
 use crate::SolveApp;
 
@@ -15,6 +18,9 @@ pub struct Drawing {
     /// The view being drawn (none: a picture's setup), and when it was asked for.
     view: Option<u64>,
     asked: web_time::Instant,
+    /// A test holds its answer back ([`begin_held`]): waiting for it would never end.
+    #[cfg(test)]
+    held: bool,
 }
 
 /// One line in the log for each view drawn: how long its lines took to work out, how long they
@@ -39,8 +45,21 @@ fn most_views() -> usize {
     std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).clamp(1, 4))
 }
 
-/// Whether no drawing view is being drawn on a worker thread.
+/// Drops `gone` on a worker: a large design's old bodies take long to free. Here when no thread starts.
+#[cfg(not(target_arch = "wasm32"))]
+fn free(gone: LetGo) {
+    if !gone.is_empty() {
+        // A refused thread drops what it was given.
+        let _ = crate::worker::spawn("drawing cleanup", move || drop(gone));
+    }
+}
+
+/// Whether no drawing view is being drawn on a worker thread. One a test holds back is not waited for.
 pub fn idle(app: &SolveApp) -> bool {
+    #[cfg(test)]
+    if app.drawing_jobs.iter().all(|drawing| drawing.held) {
+        return true;
+    }
     app.drawing_jobs.is_empty()
 }
 
@@ -77,12 +96,24 @@ pub fn tick(app: &mut SolveApp) -> bool {
         };
         app.drawing_jobs.push(drawing);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    free(drawing_scene::take_let_go(&mut app.session));
     if !app.drawing_jobs.is_empty() {
         return true;
     }
     // Nothing long waiting: the dimensions out of date are read here (they are quick), and a
     // picture set up draws its bands for a few milliseconds, as `step` does.
     drawing_scene::step(&mut app.session)
+}
+
+/// Starts the next view's work as [`tick`] does, done only when what this returns is called: a test
+/// then sees the window while that view is being drawn.
+#[cfg(test)]
+pub(crate) fn begin_held(app: &mut SolveApp) -> impl FnOnce() + use<> {
+    let job = drawing_scene::begin(&mut app.session).unwrap();
+    let (tx, done) = std::sync::mpsc::channel();
+    app.drawing_jobs.push(Drawing { done, view: job.view(), asked: web_time::Instant::now(), held: true });
+    move || tx.send((job.run(), std::time::Duration::ZERO)).unwrap()
 }
 
 /// Does `job` on a worker thread; none when it can't start.
@@ -96,7 +127,13 @@ fn start(job: drawing_scene::Job) -> Option<Drawing> {
         let _ = tx.send((done, began.elapsed()));
     };
     solidcraft_kernel::kernel_thread("drawing view").spawn(work).ok()?;
-    Some(Drawing { done, view, asked })
+    Some(Drawing {
+        done,
+        view,
+        asked,
+        #[cfg(test)]
+        held: false,
+    })
 }
 
 #[cfg(test)]
@@ -108,6 +145,69 @@ mod tests {
     use solidcraft_engine::doc::drawing_view::{ViewDirection, ViewOverrides};
     use solidcraft_engine::drawing_scene;
     use solidcraft_engine::geom::drawing_view::NamedView;
+    use solidcraft_engine::let_go::LetGo;
+
+    /// Sends the thread it is dropped on.
+    struct Mark(std::sync::mpsc::Sender<std::thread::ThreadId>);
+
+    impl Drop for Mark {
+        fn drop(&mut self) {
+            let _ = self.0.send(std::thread::current().id());
+        }
+    }
+
+    /// What the sheet lets go of is dropped off the window's thread, and on it only when the operating
+    /// system gives no other (#35960).
+    #[test]
+    fn what_is_let_go_of_is_dropped_on_a_worker() {
+        let freed_on = |free: &dyn Fn(LetGo)| {
+            let (tx, freed) = std::sync::mpsc::channel();
+            let mut gone = LetGo::default();
+            gone.hold([Mark(tx)]);
+            free(gone);
+            freed.recv_timeout(std::time::Duration::from_secs(10)).unwrap()
+        };
+        let window = std::thread::current().id();
+        assert_ne!(freed_on(&super::free), window);
+        assert_eq!(freed_on(&|gone| crate::worker::refused(|| super::free(gone))), window);
+    }
+
+    /// A section's line moved three times, each new cut drawn on a worker, then the drawing closed
+    /// while a fourth is drawn: no tick leaves anything let go of behind (#35960).
+    #[test]
+    fn ticks_leave_nothing_let_go_of_behind() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.run("solid.box", json!({"length": 100, "width": 80, "height": 20, "body_name": "Plate"})).unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        let front = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 180]})).unwrap()["view"].clone();
+        let line = |x: f64| json!({"kind": "full", "points": [[x, -10.0], [x, 30.0]], "arrows": "left"});
+        let section = h.app.run("drawing.view.section", json!({"parent": front, "line": line(50.0)})).unwrap()["view"].clone();
+        let sheet = h.app.session.drawing("test").unwrap().sheets[0].id;
+        let tick = |h: &mut crate::scenario::Harness| {
+            let more = super::tick(&mut h.app);
+            assert!(drawing_scene::take_let_go(&mut h.app.session).is_empty(), "a tick has what was let go of dropped");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            more
+        };
+        let settle = |h: &mut crate::scenario::Harness| {
+            drawing_scene::extract(&mut h.app.session, sheet).unwrap();
+            assert!((0..10_000).any(|_| !tick(h)), "the sheet never settled");
+        };
+        settle(&mut h);
+        let move_to = |h: &mut crate::scenario::Harness, x: f64| {
+            h.app.run("drawing.view.edit", json!({"view": section, "set": {"line": line(x)}})).unwrap();
+        };
+        for x in [40.0, 45.0, 60.0] {
+            move_to(&mut h, x);
+            settle(&mut h);
+        }
+        move_to(&mut h, 65.0);
+        drawing_scene::extract(&mut h.app.session, sheet).unwrap();
+        assert!(tick(&mut h) && !h.app.drawing_jobs.is_empty());
+        h.app.run("drawing.close", json!({})).unwrap();
+        assert!((0..10_000).any(|_| !tick(&mut h)), "the closed drawing never settled");
+        assert!(h.app.drawing_jobs.is_empty());
+    }
 
     #[test]
     fn startup_recovery_wakes_after_the_last_drawing_job_finishes() {
@@ -132,7 +232,7 @@ mod tests {
         drawing_scene::extract(&mut h.app.session, sheet).unwrap();
         let job = drawing_scene::begin(&mut h.app.session).unwrap();
         let (tx, done) = std::sync::mpsc::channel();
-        h.app.drawing_jobs.push(super::Drawing { done, view: job.view(), asked: web_time::Instant::now() });
+        h.app.drawing_jobs.push(super::Drawing { done, view: job.view(), asked: web_time::Instant::now(), held: false });
         app_up(&mut h.app);
         h.frames_at_rest(2.0, 0.05);
         assert!(!super::idle(&h.app) && h.widget("Later").is_none());
