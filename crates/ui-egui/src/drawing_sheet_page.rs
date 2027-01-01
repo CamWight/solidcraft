@@ -1038,7 +1038,13 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         .and_then(|p| drawing_scene::hit(&view.objects, p, band).map(|hit| (p, hit)))
         .filter(|(_, hit)| view_tools::placed(hit.kind))
         .filter(|(p, hit)| hit.kind != ObjectKind::Dimension || view_tools::over_text(app, hit.object, *p, band))
+        .filter(|(p, hit)| hit.kind != ObjectKind::ViewLabel || view_tools::over_label(&view.objects, hit.object, *p))
         .map(|(_, hit)| hit);
+    if owns_tools {
+        // A dimension added by itself would end a drag, a sheet's sketch or another tool's picks.
+        let busy = ui.input(|input| input.pointer.any_down()) || app.session.active_sketch.is_some() || crate::drawing_workspace::half_made(app);
+        crate::drawing_workspace::dimension::land(app, &painter, at, sheet, view.stale.is_empty() && !busy);
+    }
     if placing_dimension
         && annotation.is_none()
         && !view_tools::dragging_dimension()

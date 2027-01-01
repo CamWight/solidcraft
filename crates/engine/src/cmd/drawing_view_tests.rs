@@ -7099,6 +7099,27 @@ fn a_revolved_section_sits_on_its_line() {
     assert_box(&nested, [135.0, 47.5], [145.0, 72.5]);
 }
 
+/// A revolved section is listed as outside the drawing space by where its face is, at its line, not by the
+/// middle of its parent, which is its place: 2 mm from the right end of the bar's front view (170..250),
+/// the face covers x 240..256. Paper whose drawing space ends at x 253 leaves the front view inside and the
+/// section outside; 4 mm more hold both.
+#[test]
+fn a_revolved_section_leaves_its_sheet_by_where_its_line_puts_it() {
+    let (mut s, front) = bar_drawing();
+    let sheet = saved(&s, front).sheet;
+    let (_, revolved) = create(&mut s, SECTION, cut_only_at(front, 248.0, "revolved"));
+    for (width, left) in [(263.0, vec![revolved]), (267.0, vec![])] {
+        // As in a drawing just opened: no picture says yet where the face is.
+        s.drawing_scenes = Default::default();
+        let set = sheet_set(&mut s, sheet, json!({"size": {"custom": {"sides_mm": [width, 250.0]}}, "orientation": "landscape"}));
+        let (listed, views) = outside(&set);
+        assert_eq!(views, left, "{width} mm wide: {set}");
+        if let [face] = listed.as_slice() {
+            assert_box(face, [240.0, 143.5], [256.0, 153.5]);
+        }
+    }
+}
+
 /// A bore through the bar along X cuts a round hole in the face: the outline keeps it as exact arcs, and
 /// the hatched area is the face less the hole. A second bar the line crosses shows its own face; one it
 /// doesn't cross, though it lies behind the cut and in view, isn't drawn.

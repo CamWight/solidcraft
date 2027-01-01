@@ -416,6 +416,12 @@ pub(super) fn over_text(app: &mut SolveApp, id: u64, point: Vec2, band: f64) -> 
     over
 }
 
+/// Whether `point` on paper is on the words of view `id`'s label. The label stands close to the view, so
+/// a point beside it is on the view's own line, and a detail's outline on its parent has the view's lines in it.
+pub(super) fn over_label(objects: &[SheetObject], id: u64, point: Vec2) -> bool {
+    objects.iter().any(|o| o.object == id && o.kind == ObjectKind::ViewLabel && o.boundary_mm.is_none() && o.bounds_mm.contains(point))
+}
+
 /// Cancel a view's drag; the selection stays (Escape clears it next).
 pub(super) fn clear(app: &mut SolveApp) -> bool {
     let tools = &mut app.drawing_workspace.page.view_tools;
