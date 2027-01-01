@@ -64,10 +64,11 @@ pub(crate) struct RotatedRows {
     pub(crate) wrong: bool,
 }
 
-/// The optional rows follow the geometry of the picks in the current draft.
+/// The optional rows follow the geometry of the picks in the current draft. `hints` are the lines
+/// above them, each with its message id.
 pub(crate) fn dimension_fields(
     body: &mut DesktopToolBody<'_>,
-    (key, hint): (&'static str, &str),
+    hints: &[(&'static str, &str)],
     lock: &mut LockRows,
     hidden: &mut bool,
     overall: Option<&mut bool>,
@@ -81,7 +82,8 @@ pub(crate) fn dimension_fields(
     ];
     let id = "drawing:dimension:prefer_hidden";
     let way = solidcraft_ui_text::tr_by_id("sketch.dimension_orientation");
-    let mut fields = vec![Field::hint(key, hint), Field::choice("drawing:dimension:orientation", way, &mut lock.selected, &lock.options)];
+    let mut fields: Vec<Field<'_>> = hints.iter().map(|(key, hint)| Field::hint(key, hint)).collect();
+    fields.push(Field::choice("drawing:dimension:orientation", way, &mut lock.selected, &lock.options));
     if let Some(RotatedRows { angle, pick_edge, picking, wrong }) = &mut lock.rotated {
         fields.push(Field::text("drawing:dimension:angle", tr!("ui.drawing_dimension_tool.angle"), angle, "").target("drawing:dimension:angle"));
         fields.push(Field::action("drawing:dimension:pick_edge", tr!("ui.drawing_dimension_tool.pick_edge"), true, pick_edge));

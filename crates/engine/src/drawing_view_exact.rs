@@ -31,6 +31,7 @@ use solidcraft_kernel::hlr::{self, HlrError, Source, Visibility};
 
 use super::lines::{LineRequest, Piece, ViewLine, continues, flatten_paper_arc, joined_sweep, on_arc, paper_arc_fits, within};
 use super::{SectionEdges, ShownSet};
+use crate::let_go::LetGo;
 use crate::mesh_lines::{self, Index, KeptMeshes, Placed, Scene, Stage};
 
 /// The edges the view draws of a body, in its record's order, and which of them are tangent edges.
@@ -113,6 +114,9 @@ pub struct PreparedBodies {
     /// while a view prepares.
     carried_to: Option<Arc<ModelState>>,
     bodies: Mutex<Bodies>,
+    /// Says which thread these were dropped on, for tests.
+    #[cfg(test)]
+    pub(crate) mark: Option<crate::let_go::DropMark>,
 }
 
 /// What [`PreparedBodies`] keeps.
@@ -121,9 +125,15 @@ struct Bodies {
     state: Option<Arc<ModelState>>,
     /// Shared with the views drawing from them, so a body is only added while none is.
     defs: Arc<Vec<hlr::Prepared>>,
+    /// What each of `defs` holds, counted once, where it was prepared: a large design has millions of
+    /// buffers to walk, and the window carries the bodies to a changed design ([`Self::carry`]).
+    def_bytes: Vec<usize>,
     /// Per body, by its index among the state's bodies and whether its views hide tangent edges: its
     /// edge flags and its optional index in `defs`, or why it can't be drawn exact.
     bodies: BTreeMap<(usize, bool), std::result::Result<Group, Fallback>>,
+    /// What `defs` and `bodies` hold, added up when they change ([`Self::recount`]): the window asks
+    /// each frame.
+    body_bytes: usize,
     /// The meshes the last view that drew bodies from the mesh drew them from, with what finds
     /// their lines whatever the view: a view that asks for the same ones draws from them.
     meshes: Option<(MeshesOf, Scene, Arc<Index>)>,
@@ -133,7 +143,75 @@ struct Bodies {
     projections: Vec<Projection>,
     /// What `hlr` drew of scenes of these bodies, the latest last ([`FoundOf`]): a view that asks
     /// for a scene again, at another scale or in another style, draws from it.
-    found: Vec<(FoundOf, Arc<hlr::Drawing>)>,
+    found: FoundScenes,
+}
+
+/// A scene as `hlr` drew it, and the bytes it holds ([`found_bytes`]).
+struct FoundScene {
+    of: FoundOf,
+    drawing: Arc<hlr::Drawing>,
+    bytes: usize,
+}
+
+/// The scenes [`PreparedBodies`] keeps, the latest last, with what they hold counted as they come
+/// and go.
+#[derive(Default)]
+struct FoundScenes {
+    kept: Vec<FoundScene>,
+    bytes: usize,
+    lines: usize,
+}
+
+impl FoundScenes {
+    fn find(&self, of: &FoundOf) -> Option<Arc<hlr::Drawing>> {
+        self.kept.iter().find(|scene| scene.of == *of).map(|scene| scene.drawing.clone())
+    }
+
+    /// Keeps `drawing` as what `hlr` drew for `of`, within [`PreparedBodies::KEPT_LINES`].
+    fn keep(&mut self, of: FoundOf, drawing: Arc<hlr::Drawing>) {
+        if let Some(at) = self.kept.iter().position(|scene| scene.of == of) {
+            self.remove(at);
+        }
+        self.push(FoundScene { of, bytes: found_bytes(&drawing), drawing });
+        while self.lines > PreparedBodies::KEPT_LINES && self.kept.len() > 1 {
+            self.remove(0);
+        }
+    }
+
+    fn push(&mut self, scene: FoundScene) {
+        self.bytes = self.bytes.saturating_add(scene.bytes);
+        self.lines = self.lines.saturating_add(scene.drawing.lines.len());
+        self.kept.push(scene);
+    }
+
+    /// Takes out scene `at`, which is there.
+    fn remove(&mut self, at: usize) -> FoundScene {
+        let scene = self.kept.remove(at);
+        self.bytes = self.bytes.saturating_sub(scene.bytes);
+        self.lines = self.lines.saturating_sub(scene.drawing.lines.len());
+        scene
+    }
+
+    /// Lets the oldest scenes go to `gone` until those kept hold at most `most` bytes.
+    fn trim(&mut self, most: usize, gone: &mut LetGo) {
+        while self.bytes > most && !self.kept.is_empty() {
+            gone.hold([self.remove(0)]);
+        }
+    }
+
+    /// Keeps the scenes whose bodies are all in the new state, each where `same` says it is there. The
+    /// others go to `gone`.
+    fn carry(&mut self, same: impl Fn(usize) -> Option<usize>, gone: &mut LetGo) {
+        for FoundScene { mut of, drawing, bytes } in std::mem::take(self).kept {
+            let moved: Option<Vec<_>> = of.bodies.into_iter().map(|(body, first, place)| Some((same(body)?, same(first)?, place))).collect();
+            if let Some(bodies) = moved {
+                of.bodies = bodies;
+                self.push(FoundScene { of, drawing, bytes });
+            } else {
+                gone.hold([drawing]);
+            }
+        }
+    }
 }
 
 /// What a sheet keeps between drawings, by kind, in the order it lets go of them when it keeps too
@@ -283,8 +361,8 @@ impl PreparedBodies {
     }
 
     /// [`Bodies::rest`].
-    pub fn rest(&mut self) {
-        self.get().rest();
+    pub fn rest(&mut self, gone: &mut LetGo) {
+        self.get().rest(gone);
     }
 
     /// [`Bodies::kept_bytes`].
@@ -293,8 +371,8 @@ impl PreparedBodies {
     }
 
     /// [`Bodies::shrink`].
-    pub(crate) fn shrink(&mut self, kind: KeptKind, most: usize) {
-        self.get().shrink(kind, most);
+    pub(crate) fn shrink(&mut self, kind: KeptKind, most: usize, gone: &mut LetGo) {
+        self.get().shrink(kind, most, gone);
     }
 
     /// [`Bodies::retained_hlr`].
@@ -303,8 +381,8 @@ impl PreparedBodies {
     }
 
     /// [`Bodies::carry`].
-    pub fn carry(&mut self, state: &Arc<ModelState>) {
-        self.get().carry(state);
+    pub fn carry(&mut self, state: &Arc<ModelState>, gone: &mut LetGo) {
+        self.get().carry(state, gone);
         self.carried_to = Some(state.clone());
     }
 
@@ -324,6 +402,18 @@ impl PreparedBodies {
     #[cfg(test)]
     pub fn holds_meshes(&self) -> bool {
         self.lock().meshes.is_some()
+    }
+
+    /// [`Bodies::walked`].
+    #[cfg(test)]
+    pub(crate) fn walked(&self) -> ([usize; 4], usize) {
+        self.lock().walked()
+    }
+
+    /// The scenes `hlr` drew that are kept, held weakly: what tells whether they are freed yet.
+    #[cfg(test)]
+    pub(crate) fn scenes(&self) -> Vec<std::sync::Weak<hlr::Drawing>> {
+        self.lock().found.kept.iter().map(|scene| Arc::downgrade(&scene.drawing)).collect()
     }
 }
 
@@ -348,7 +438,7 @@ impl Bodies {
             self.projections.remove(0);
         }
         self.projections.push(view);
-        self.trim_projections(MAX_BYTES);
+        self.trim_projections(MAX_BYTES, &mut LetGo::default());
     }
 
     fn projection_bytes(&self) -> usize {
@@ -356,9 +446,10 @@ impl Bodies {
         self.projections.iter().map(Projection::bytes).fold(slots, usize::saturating_add)
     }
 
-    fn trim_projections(&mut self, most: usize) {
+    /// Lets the oldest projections go to `gone` until those kept hold at most `most` bytes.
+    fn trim_projections(&mut self, most: usize, gone: &mut LetGo) {
         while !self.projections.is_empty() && self.projection_bytes() > most {
-            self.projections.remove(0);
+            gone.hold([self.projections.remove(0)]);
         }
         if self.projections.is_empty() {
             self.projections = Vec::new();
@@ -388,19 +479,20 @@ impl Bodies {
         Ok((scene, index))
     }
 
-    /// Lets go of what only a view still to draw is worth keeping for: the meshes as a scene (each
+    /// Lets go, to `gone`, of what only a view still to draw is worth keeping for: the meshes as a scene (each
     /// body's stays, [`KeptMeshes`]), and the prepared bodies when they hold more than [`PreparedBodies::KEPT_BYTES`]. What stays serves the next view of this model
     /// state without preparing a body again or asking `hlr` for a scene it drew: a view whose scale
     /// or style changes, or a view added to the sheet.
-    fn rest(&mut self) {
-        self.rest_within(PreparedBodies::KEPT_BYTES);
+    fn rest(&mut self, gone: &mut LetGo) {
+        self.rest_within(PreparedBodies::KEPT_BYTES, gone);
     }
 
     /// [`Bodies::rest`], keeping the prepared bodies while they hold at most `most` bytes.
-    fn rest_within(&mut self, most: usize) {
-        self.meshes = None;
-        if self.retained_body_bytes() > most {
-            self.defs = Arc::default();
+    fn rest_within(&mut self, most: usize, gone: &mut LetGo) {
+        gone.hold(self.meshes.take());
+        if self.body_bytes > most {
+            gone.hold([std::mem::take(&mut self.defs)]);
+            self.def_bytes = Vec::new();
             // Edge flags can serve projections that outlive their expensive trim data.
             let mut left = most;
             self.bodies.retain(|_, body| match body {
@@ -412,15 +504,18 @@ impl Bodies {
                 }
                 Err(_) => true,
             });
+            self.recount();
         }
     }
 
-    fn retained_body_bytes(&self) -> usize {
-        self.defs
-            .iter()
-            .map(hlr::Prepared::heap_bytes)
-            .chain(self.bodies.values().filter_map(|body| body.as_ref().ok().map(Group::edge_bytes)))
-            .fold(0usize, usize::saturating_add)
+    /// Adds up what the prepared bodies and their edge flags hold, after either changed.
+    fn recount(&mut self) {
+        self.body_bytes = self.edge_bytes(self.def_bytes.iter().sum());
+    }
+
+    /// `bytes` and what the bodies' edge flags hold.
+    fn edge_bytes(&self, bytes: usize) -> usize {
+        self.bodies.values().filter_map(|body| body.as_ref().ok().map(Group::edge_bytes)).fold(bytes, usize::saturating_add)
     }
 
     /// The heap what is kept of `kind` holds once these rest.
@@ -428,59 +523,55 @@ impl Bodies {
         match kind {
             KeptKind::Index => self.body_meshes.index.bytes().saturating_add(self.projection_bytes()),
             KeptKind::Meshes => self.body_meshes.bytes(),
-            KeptKind::Prepared => self.retained_body_bytes(),
-            KeptKind::Found => self.found.iter().map(|(_, drawing)| found_bytes(drawing)).fold(0, usize::saturating_add),
+            KeptKind::Prepared => self.body_bytes,
+            KeptKind::Found => self.found.bytes,
         }
     }
 
-    /// Lets go of what is kept of `kind` until it holds at most `most` bytes: the oldest meshes,
+    /// Lets go, to `gone`, of what is kept of `kind` until it holds at most `most` bytes: the oldest meshes,
     /// indexes and scenes first, and the prepared bodies all at once (their edge flags stay while
     /// they fit, as [`Bodies::rest`] keeps them).
-    fn shrink(&mut self, kind: KeptKind, most: usize) {
+    fn shrink(&mut self, kind: KeptKind, most: usize, gone: &mut LetGo) {
         match kind {
             KeptKind::Index => {
-                self.body_meshes.index.trim(most.saturating_sub(self.projection_bytes()));
-                self.trim_projections(most.saturating_sub(self.body_meshes.index.bytes()));
+                self.body_meshes.index.trim(most.saturating_sub(self.projection_bytes()), gone);
+                self.trim_projections(most.saturating_sub(self.body_meshes.index.bytes()), gone);
             }
-            KeptKind::Meshes => self.body_meshes.trim(most),
-            KeptKind::Prepared => self.rest_within(most),
-            KeptKind::Found => {
-                let mut bytes = self.kept_bytes(KeptKind::Found);
-                while bytes > most && !self.found.is_empty() {
-                    bytes = bytes.saturating_sub(found_bytes(&self.found.remove(0).1));
-                }
-            }
+            KeptKind::Meshes => self.body_meshes.trim(most, gone),
+            KeptKind::Prepared => self.rest_within(most, gone),
+            KeptKind::Found => self.found.trim(most, gone),
         }
     }
 
     /// Retained HLR work, counted across the section caches as well as within each one.
     fn retained_hlr(&self) -> (usize, usize) {
-        let bytes = self.retained_body_bytes();
-        let lines = self.found.iter().map(|(_, drawing)| drawing.lines.len()).fold(0, usize::saturating_add);
-        (bytes, lines)
+        (self.body_bytes, self.found.lines)
     }
 
-    /// Keeps `drawing` as what `hlr` drew for `of`, within [`PreparedBodies::KEPT_LINES`].
-    fn keep_found(found: &mut Vec<(FoundOf, Arc<hlr::Drawing>)>, of: FoundOf, drawing: Arc<hlr::Drawing>) {
-        found.retain(|(kept, _)| *kept != of);
-        found.push((of, drawing));
-        let mut lines = found.iter().map(|(_, d)| d.lines.len()).fold(0usize, usize::saturating_add);
-        while lines > PreparedBodies::KEPT_LINES && found.len() > 1 {
-            lines -= found.remove(0).1.lines.len();
-        }
+    /// [`Self::kept_bytes`] of each kind and the lines kept, counted afresh.
+    #[cfg(test)]
+    fn walked(&self) -> ([usize; 4], usize) {
+        let found = |count: &dyn Fn(&hlr::Drawing) -> usize| self.found.kept.iter().map(|scene| count(&scene.drawing)).sum::<usize>();
+        let bytes = KeptKind::ALL.map(|kind| match kind {
+            KeptKind::Index => self.body_meshes.index.walked() + self.projection_bytes(),
+            KeptKind::Meshes => self.body_meshes.walked(),
+            KeptKind::Prepared => self.edge_bytes(self.defs.iter().map(hlr::Prepared::heap_bytes).sum()),
+            KeptKind::Found => found(&found_bytes),
+        });
+        (bytes, found(&|drawing| drawing.lines.len()))
     }
 
     /// Makes these the bodies of `state`, as far as they are: a design change, even one that
     /// moves no geometry, gives the model a new state. A body the new state holds unchanged (by its
     /// name, as the same display cell: the same geometry at the same place, with the same edges)
     /// stays prepared, or stays known as one `hlr` can't draw. A scene stays as `hlr` drew it when
-    /// every body in it does. The meshes go as a scene, and so does what was prepared or meshed of
-    /// bodies that changed.
-    fn carry(&mut self, state: &Arc<ModelState>) {
+    /// every body in it does. The meshes go to `gone` as a scene, and so does what was prepared or
+    /// meshed of bodies that changed.
+    fn carry(&mut self, state: &Arc<ModelState>, gone: &mut LetGo) {
         let Some(old) = self.state.clone().filter(|old| !Arc::ptr_eq(old, state)) else { return };
-        self.meshes = None;
-        self.projections = Vec::new();
-        self.body_meshes.only_of(state);
+        gone.hold(self.meshes.take());
+        gone.hold(std::mem::take(&mut self.projections));
+        self.body_meshes.only_of(state, gone);
         let at: BTreeMap<&str, usize> = state.bodies.iter().enumerate().map(|(index, body)| (body.name.as_str(), index)).collect();
         let cell = |body: &solidcraft_doc::ModelBody| Arc::as_ptr(&body.display_identity()) as *const ();
         // Where a body of the old state is in the new one, when it is there unchanged. The old
@@ -490,7 +581,7 @@ impl Bodies {
             let now = *at.get(was.name.as_str())?;
             state.bodies.get(now).filter(|body| cell(body) == cell(was)).map(|_| now)
         };
-        let mut defs = Vec::new();
+        let (mut defs, mut def_bytes) = (Vec::new(), Vec::new());
         let mut moved: BTreeMap<usize, usize> = BTreeMap::new();
         let mut taken: Vec<Option<hlr::Prepared>> =
             Arc::try_unwrap(std::mem::take(&mut self.defs)).unwrap_or_default().into_iter().map(Some).collect();
@@ -505,6 +596,7 @@ impl Bodies {
                                 Some(to) => *to,
                                 None => {
                                     defs.push(taken.get_mut(def)?.take()?);
+                                    def_bytes.push(self.def_bytes.get(def).copied().unwrap_or(0));
                                     moved.insert(def, defs.len() - 1);
                                     defs.len() - 1
                                 }
@@ -518,15 +610,13 @@ impl Bodies {
                 Some(((now, hides), def))
             })
             .collect();
+        gone.hold(taken.into_iter().flatten());
         self.defs = Arc::new(defs);
-        self.found = std::mem::take(&mut self.found)
-            .into_iter()
-            .filter_map(|(mut of, drawing)| {
-                of.bodies = of.bodies.into_iter().map(|(body, first, place)| Some((same(body)?, same(first)?, place))).collect::<Option<_>>()?;
-                Some((of, drawing))
-            })
-            .collect();
+        self.def_bytes = def_bytes;
+        self.recount();
+        self.found.carry(same, gone);
         self.state = Some(state.clone());
+        gone.hold([old]);
     }
 }
 
@@ -777,7 +867,8 @@ impl Calls<'_> {
             axes: [self.view.x, self.view.y].map(|v| [v.x, v.y, v.z].map(f64::to_bits)).concat().try_into().unwrap_or_default(),
             opts: format!("{:?}", self.opts),
         };
-        let kept = self.prepared.lock().found.iter().find(|(kept, _)| *kept == of).map(|(_, drawing)| drawing.clone());
+        // Looked up on its own: the lock is free again before `hlr` draws what isn't kept.
+        let kept = self.prepared.lock().found.find(&of);
         let found = match kept {
             Some(found) => found,
             None => {
@@ -804,7 +895,7 @@ impl Calls<'_> {
                 exact.projection_ms += traced + crossed;
                 exact.occlusion_ms += classified + covered;
                 exact.scenes += 1;
-                Bodies::keep_found(&mut self.prepared.lock().found, of, found.clone());
+                self.prepared.lock().found.keep(of, found.clone());
                 found
             }
         };
@@ -1130,6 +1221,7 @@ fn prepare(
                     groups.push(Err(Fallback::Unread));
                     continue;
                 };
+                prepared.def_bytes.push(def.heap_bytes());
                 defs.push(*def);
                 Ok(Group { def: Some(defs.len() - 1), drawn, tangent })
             }
@@ -1148,6 +1240,7 @@ fn prepare(
         }
         groups.push(group);
     }
+    prepared.recount();
     if cancelled {
         return None;
     }
@@ -1465,10 +1558,10 @@ mod tests {
         let mut small = prepare_once();
         let bytes = small.defs.iter().map(hlr::Prepared::heap_bytes).sum::<usize>();
         assert!(bytes > 0 && bytes < PreparedBodies::KEPT_BYTES, "{bytes}");
-        small.rest();
+        small.rest(&mut LetGo::default());
         assert_eq!((small.defs.len(), small.bodies.len()), (1, 2));
         let mut past = prepare_once();
-        past.rest_within(bytes - 1);
+        past.rest_within(bytes - 1, &mut LetGo::default());
         assert!(past.defs.is_empty());
         assert!(matches!(past.bodies.into_values().collect::<Vec<_>>().as_slice(), [Ok(Group { def: None, .. }), Err(Fallback::MeshBody)]));
     }
@@ -1502,7 +1595,7 @@ mod tests {
         let first = draw(NamedView::IsoFrontRight, "1:1", &mut prepared);
         assert_eq!((first.prepared, first.scenes), (1, 1));
         // Use a small retention budget to exercise the same eviction as a large imported body.
-        prepared.get().rest_within(64);
+        prepared.get().rest_within(64, &mut LetGo::default());
         assert!(prepared.get().defs.is_empty());
         let scaled = draw(NamedView::IsoFrontRight, "1:2", &mut prepared);
         assert_eq!((scaled.prepared, scaled.scenes), (0, 0), "scaling should do no HLR preparation or solve");
@@ -1514,6 +1607,40 @@ mod tests {
         let top = draw(NamedView::Top, "1:2", &mut prepared);
         assert_eq!((top.prepared, top.scenes), (1, 1));
         assert_eq!(top.drawn, draw(NamedView::Top, "1:2", &mut PreparedBodies::default()).drawn);
+    }
+
+    /// What a store lets go of is held, not freed: its meshes and prepared bodies when it rests, and
+    /// the scenes `hlr` drew when it shrinks (#35960).
+    #[test]
+    fn what_a_store_lets_go_of_is_held() {
+        let of =
+            |body: usize| FoundOf { bodies: vec![(body, body, Vec::new())], lines_of: vec![true], hides: false, axes: [0; 6], opts: String::new() };
+        let state = Arc::new(ModelState::default());
+        let mut store = PreparedBodies::default();
+        let scene = || Scene { meshes: Vec::new(), placements: Vec::new(), triangles: 0, bytes: 0, sources: true, reference_hides_model: true };
+        let index = store
+            .meshes(&state, MeshesOf { bodies: Arc::new([]), chord: 0, tangent_edges: true }, |_| {
+                let index = mesh_lines::index(&scene(), &[]).map_err(|e| crate::EngineError::BadParams { cmd: "test".into(), msg: e.to_string() })?;
+                Ok((scene(), index))
+            })
+            .map(|(_, index)| Arc::downgrade(&index))
+            .unwrap();
+        let drawing = || Arc::new(hlr::Drawing { lines: Vec::with_capacity(4), ..hlr::Drawing::default() });
+        for body in 0..3 {
+            store.get().found.keep(of(body), drawing());
+        }
+        let alive = |scenes: &[std::sync::Weak<hlr::Drawing>]| scenes.iter().map(|scene| scene.upgrade().is_some()).collect::<Vec<_>>();
+        let scenes = store.scenes();
+        let one = store.kept_bytes(KeptKind::Found) / 3;
+        let mut gone = LetGo::default();
+        store.rest(&mut gone);
+        assert!(!store.holds_meshes() && index.upgrade().is_some(), "the meshes' index is held");
+        drop(std::mem::take(&mut gone));
+        assert!(index.upgrade().is_none());
+        store.shrink(KeptKind::Found, one, &mut gone);
+        assert_eq!((store.scenes().len(), alive(&scenes)), (1, vec![true; 3]), "the two oldest are held");
+        drop(gone);
+        assert_eq!(alive(&scenes), [false, false, true]);
     }
 
     /// While a view draws from the prepared bodies none is added to them (#43319): a view that shows one

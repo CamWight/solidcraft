@@ -70,6 +70,7 @@ pub struct State {
     /// drawing workspace closes, unlike `export`.
     export_last: Option<export::ExportForm>,
     dimension: Option<dimension::Draft>,
+    dimension_recut: Vec<dimension::Recut>,
     /// Which way the Dimension tool's linear dimensions measure, kept from one to the next (#32740).
     dimension_lock: dimension::Lock,
     /// The centre annotation the Dimension tool picked, a pitch circle alone or one end of a
@@ -178,9 +179,8 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.detail = None;
         app.drawing_workspace.section = None;
         app.drawing_workspace.breaks = None;
-        app.drawing_workspace.dimension = None;
+        dimension::clear_picks(app);
         dimension::stop_picking_edge(app);
-        app.drawing_workspace.dimension_centre = None;
         app.drawing_workspace.centre_hover = None;
         app.drawing_workspace.prefer_hidden_dimension = false;
         app.drawing_workspace.edge_hover = None;
@@ -551,6 +551,12 @@ pub(crate) fn placing_balloon(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::Balloon(None))
 }
 
+/// Whether a balloon or a centre line is half made: its picks end when the drawing changes, so
+/// nothing is added to the drawing by itself meanwhile.
+pub(crate) fn half_made(app: &SolveApp) -> bool {
+    balloon::has_pick(app) || centre_line::has_picks(app)
+}
+
 /// Drops the picks of the tool in hand, Dimension's, Balloon's or Center Line's, and keeps the tool:
 /// the first Esc, as in a sketch. Whether there were any.
 pub(crate) fn clear_picks(app: &mut SolveApp) -> bool {
@@ -730,9 +736,8 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.detail_edit = None;
     app.drawing_workspace.breaks = None;
     app.drawing_workspace.export = None;
-    app.drawing_workspace.dimension = None;
+    dimension::clear_picks(app);
     dimension::stop_picking_edge(app);
-    app.drawing_workspace.dimension_centre = None;
     app.drawing_workspace.centre_hover = None;
     app.drawing_workspace.prefer_hidden_dimension = false;
     app.drawing_workspace.edge_hover = None;
@@ -752,9 +757,10 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
 }
 
 /// Finish, from a placing tool's card or a right-click on the sheet (D08): the tool in hand keeps
-/// what it made and is put away. Center Line with a line or circle started keeps it and stays in
-/// hand for the next one ([`centre_line::finish_set`]). Only Cancel (Escape, the card's close
-/// button) drops picks. Whether a panel closed.
+/// what it made, a dimension waiting for its section's cut too, and is put away; lines picked for a
+/// dimension with no place yet go with it, or keep its card open until they have one. Center Line with a line or circle started keeps it and
+/// stays in hand for the next one ([`centre_line::finish_set`]), where Cancel (Escape, the card's
+/// close button) drops it. Whether a panel closed.
 pub(crate) fn finish_tool(app: &mut SolveApp) -> bool {
     if placing_dimension(app) && app.preferences.drawing_dimension_card && dimension::has_picks(app) {
         if let Some(reason) = dimension::refusal(app) {
