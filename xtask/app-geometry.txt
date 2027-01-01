@@ -691,7 +691,6 @@ crates/engine/src/cmd/view_navigation.rs:normal_to dot=1
 crates/engine/src/cmd/view_pick.rs:kept_material_from dot=2,normalized=1
 crates/engine/src/drawing_balloon_paper.rs:leader normalized=1
 crates/engine/src/drawing_dimension_paper.rs:Turn::on components=2
-crates/engine/src/drawing_dimension_paper.rs:across_ends normalized=2
 crates/engine/src/drawing_dimension_paper.rs:angular dot=3,normalized=2
 crates/engine/src/drawing_dimension_paper.rs:crosses_inside components=4
 crates/engine/src/drawing_dimension_paper.rs:meet dot=2,normalized=2

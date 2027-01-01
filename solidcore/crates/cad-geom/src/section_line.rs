@@ -1,6 +1,8 @@
 //! A section view's straight cutting line lined up on its sheet (#33230): turned about its middle to
 //! lie horizontal or vertical on the paper, or moved across itself to pass through a point. The line
 //! is on its parent view's plane and `map` takes that plane to paper, so it works on a turned view.
+//! Also what a drag of the line on the sheet asks of its points (#32741): whether a leg got too short
+//! to see, and whether a point is on the side its arrows point away from.
 
 use cad_values::Vec2;
 
@@ -54,9 +56,70 @@ pub fn lined_up(map: &Similarity2, [a, b]: [Vec2; 2], to: LineUp) -> [Vec2; 2] {
     }
 }
 
+/// Whether a leg of the line through `now` is shorter than `least` and shorter than the same leg of
+/// the line through `was`: one that was that short already may still be moved or made longer. The
+/// last 1e-9 is a move's rounding.
+#[must_use]
+pub fn leg_shrunk_below(now: &[Vec2], was: &[Vec2], least: f64) -> bool {
+    let lengths = |points: &[Vec2]| -> Vec<f64> {
+        let ends = points.iter().zip(points.iter().skip(1));
+        ends.map(|(a, b)| a.dist(*b)).collect()
+    };
+    lengths(now)
+        .into_iter()
+        .zip(lengths(was))
+        .any(|(now, was)| now < least && now < was - 1e-9)
+}
+
+/// Whether `p` is on the other side of the line's first leg from its arrows, which point to the left
+/// of the walk along it (`arrows_left`) or to the right. A point on the leg's own line is on
+/// neither side, and a line of fewer than two points has none.
+#[must_use]
+pub fn is_behind_arrows(points: &[Vec2], arrows_left: bool, p: Vec2) -> bool {
+    let [a, b, ..] = points else {
+        return false;
+    };
+    let (d, q) = (*b - *a, p - *a);
+    // The exact sign of the cross product: left of the walk from a to b is positive.
+    let side = crate::exact::diff_products_sign(d.x, q.y, d.y, q.x);
+    side == Some(if arrows_left { -1 } else { 1 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a leg under the least length that also got shorter counts, whichever leg it is.
+    #[test]
+    fn a_leg_that_got_too_short_is_told_from_one_that_was() {
+        let was = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 0.2)];
+        assert!(!leg_shrunk_below(&was, &was, 0.5), "short already");
+        let longer = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 0.3)];
+        assert!(!leg_shrunk_below(&longer, &was, 0.5), "made longer");
+        let shorter = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 0.1)];
+        assert!(leg_shrunk_below(&shorter, &was, 0.5), "the second leg");
+        let first = [v(9.6, 0.0), v(10.0, 0.0), v(10.0, 0.2)];
+        assert!(leg_shrunk_below(&first, &was, 0.5), "the first leg");
+        let at_least = [v(9.5, 0.0), v(10.0, 0.0), v(10.0, 0.2)];
+        assert!(!leg_shrunk_below(&at_least, &was, 0.5), "just long enough");
+        assert!(!leg_shrunk_below(&[], &[], 0.5));
+    }
+
+    /// Left and right are as seen walking along the first leg; on its line is neither.
+    #[test]
+    fn a_point_behind_the_arrows_is_on_their_other_side() {
+        let line = [v(0.0, 0.0), v(0.0, 10.0), v(20.0, 10.0)];
+        let (left, right, on) = (v(-3.0, 4.0), v(3.0, 4.0), v(0.0, 25.0));
+        assert!(is_behind_arrows(&line, true, right));
+        assert!(!is_behind_arrows(&line, true, left));
+        assert!(is_behind_arrows(&line, false, left));
+        assert!(!is_behind_arrows(&line, false, right));
+        for arrows_left in [true, false] {
+            assert!(!is_behind_arrows(&line, arrows_left, on));
+            assert!(!is_behind_arrows(&line[..1], arrows_left, left));
+            assert!(!is_behind_arrows(&line, arrows_left, v(f64::NAN, 0.0)));
+        }
+    }
 
     fn v(x: f64, y: f64) -> Vec2 {
         Vec2::new(x, y)

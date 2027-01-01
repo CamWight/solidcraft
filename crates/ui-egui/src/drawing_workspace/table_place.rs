@@ -1,12 +1,13 @@
-//! Placing a parts list on a sheet (#32740): the outline of the table to come follows the pointer, hung from it by its corner toward the nearest corner of the drawing border's
-//! inside (its top left in the upper left of the sheet), and snaps by the rule a dragged table snaps by,
-//! to the same lines ([`crate::drawing_sheet_page::table_snap_lines`]). A click adds the table there,
-//! one `drawing.table.add` and so one undo step; Esc adds nothing. Flush in a corner of the drawing
-//! border's inside, it is anchored to that corner, so it stays there as it grows.
+//! Placing a parts list on a sheet (#32740): the outline of the table to come follows the pointer by
+//! its top left, or lies in a corner of the drawing border's inside when the pointer is near that
+//! corner. Elsewhere it snaps by the rule a dragged table snaps by, to the same lines
+//! ([`crate::drawing_sheet_page::table_snap_lines`]). A click adds the table there, one
+//! `drawing.table.add` and so one undo step; Esc adds nothing. Flush in a corner of the drawing border's
+//! inside, it is anchored to that corner, so it stays there as it grows.
 //!
 //! **Cost:** the table's size and the lines are worked out once, when the tool starts on a sheet, and
-//! again only when the design changes ([`prepare`]), never per pointer move; each move is then
-//! [`cad_geom::EdgeSnap::snap`]'s four comparisons per target box.
+//! again only when the design or a table on the sheet changes ([`prepare`]), never per pointer move;
+//! each move is then [`cad_geom::EdgeSnap::snap`]'s four comparisons per target box.
 use cad_geom::EdgeSnap;
 use serde_json::json;
 use solidcraft_engine::{
@@ -30,9 +31,15 @@ use crate::{SolveApp, drawing_sheet_page::OnScreen};
 pub(crate) struct Prepared {
     /// The sheet and the design's revision.
     of: (u64, u64),
+    /// Where the sheet draws its tables: one whose words waited for a font comes later, with no new
+    /// revision.
+    tables: Vec<Aabb2>,
     /// None when the drawing refuses the table there: a click then says why.
     placing: Option<Placing>,
 }
+
+/// How far a snapped side may be from its line (mm): a rounding.
+const FLUSH_MM: f64 = 1e-9;
 
 /// What placing a table on a sheet works from.
 struct Placing {
@@ -60,20 +67,25 @@ impl Placing {
         Ok(Some(Placing { size, space, lines }))
     }
 
-    /// The table's outline hung from `point`, moved onto the lines within `band`, and where it is
-    /// saved: anchored when it is flush in a corner of the border's inside. It hangs by its corner
-    /// toward the nearest corner of the border's inside, so it grows into the sheet from there.
+    /// The table's outline with its top left at `point`, moved onto the lines within `band`, and where it
+    /// is saved: anchored when it is flush in a corner of the border's inside. A `point` within `band` of
+    /// such a corner puts it in that corner.
     fn snapped(&self, point: Vec2, band: f64) -> (Aabb2, Place, bool) {
-        // With no border it hangs by its top left.
-        let ghost = Aabb2::hung(point, self.size, self.space);
-        let snap = self.lines.snap(ghost, Vec2::ZERO, band);
-        let placed = Aabb2 { min: ghost.min + snap.by, max: ghost.max + snap.by };
-        let corner = self.space.and_then(|space| {
-            // A side lies on a line only when it snapped to it, and the lines are the space's own numbers.
-            let left = snap.lines[0] == Some(space.min.x);
-            let right = snap.lines[0] == Some(space.max.x);
-            let top = snap.lines[1] == Some(space.max.y);
-            let bottom = snap.lines[1] == Some(space.min.y);
+        let in_corner = self.space.and_then(|space| space.in_near_corner(point, self.size, band));
+        let (placed, snapped) = in_corner.map_or_else(
+            || {
+                let ghost = Aabb2::below_right(point, self.size);
+                let snap = self.lines.snap(ghost, Vec2::ZERO, band);
+                (Aabb2 { min: ghost.min + snap.by, max: ghost.max + snap.by }, snap.lines.iter().any(Option::is_some))
+            },
+            |placed| (placed, true),
+        );
+        let corner = self.space.filter(|_| snapped).and_then(|space| {
+            // The table's own side on the border's same side: its right on the border's left is no corner.
+            // A snapped side is within a rounding of its line.
+            let on = |side: f64, line: f64| (side - line).abs() <= FLUSH_MM;
+            let (left, right) = (on(placed.min.x, space.min.x), on(placed.max.x, space.max.x));
+            let (top, bottom) = (on(placed.max.y, space.max.y), on(placed.min.y, space.min.y));
             match (left, right, top, bottom) {
                 (true, _, true, _) => Some(Corner::TopLeft),
                 (_, true, true, _) => Some(Corner::TopRight),
@@ -86,26 +98,28 @@ impl Placing {
             Some(corner) => Place::Anchor { corner, offset_mm: [0.0, 0.0] },
             None => Place::At([placed.min.x, placed.max.y]),
         };
-        (placed, place, snap.lines.iter().any(Option::is_some))
+        (placed, place, snapped)
     }
 }
 
-/// Works out what placing a table on `sheet` needs, unless it is there for the design as it is now. A
-/// refusal is kept too; only a font still being looked for is asked about again on the next frame.
+/// Works out what placing a table on `sheet` needs, unless it is there for the design and the sheet's
+/// tables as they are now. A refusal is kept too; only a font still being looked for is asked about again on the next frame.
 pub(crate) fn prepare(app: &mut SolveApp, drawing: &Drawing, objects: &[SheetObject], sheet: u64) {
     let of = (sheet, app.session.revision);
-    if app.drawing_workspace.table_placing.as_ref().is_some_and(|prepared| prepared.of == of) {
+    let tables = || objects.iter().filter(|object| object.kind.is_table()).map(|object| object.bounds_mm);
+    if app.drawing_workspace.table_placing.as_ref().is_some_and(|prepared| prepared.of == of && tables().eq(prepared.tables.iter().copied())) {
         return;
     }
     app.drawing_workspace.table_placing = match Placing::new(app, drawing, sheet, objects) {
         Ok(None) => None,
-        Ok(placing) => Some(Prepared { of, placing }),
-        Err(_) => Some(Prepared { of, placing: None }),
+        Ok(placing) => Some(Prepared { of, tables: tables().collect(), placing }),
+        Err(_) => Some(Prepared { of, tables: tables().collect(), placing: None }),
     };
 }
 
 /// The table placing tool at paper point `point` of `sheet`: the outline where the table would go,
-/// and on a click the table added there. A parts list opens its panel once placed.
+/// and on a click the table added there. A parts list opens its panel once placed. While its words wait for
+/// a font there is no outline, and a click waits with it: the table goes only where its outline shows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn on_sheet(
     app: &mut SolveApp,
@@ -128,7 +142,7 @@ pub(crate) fn on_sheet(
         };
         paint_outline(painter, at, outline, snapped, corner);
     }
-    if !clicked {
+    if !clicked || app.drawing_workspace.table_placing.is_none() {
         return;
     }
     let place = shown.map_or(Place::At([point.x, point.y]), |(_, place, _)| place);

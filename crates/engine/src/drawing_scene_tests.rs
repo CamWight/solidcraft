@@ -7743,6 +7743,7 @@ fn centre_annotations_respect_the_cumulative_paper_budget() {
         fonts: Vec::new(),
         pending: false,
         rim: None,
+        strokes_missing: false,
     };
     assembly.add_centre_annotations([mark(1, ObjectKind::CentreMark, 2), mark(2, ObjectKind::CentreLine, 1)]);
     assert_eq!(assembly.annotation_failures.len(), 1);
@@ -10646,6 +10647,7 @@ fn centre_marks_draw_on_a_sheet_with_six_hundred_holes() {
                     fonts: Vec::new(),
                     pending: false,
                     rim: None,
+                    strokes_missing: false,
                 });
                 let crossing = centre + Vec2::X;
                 assembly.gap_obstacles.lines.push((crossing - Vec2::Y * 0.5, crossing + Vec2::Y * 0.5));
@@ -12223,6 +12225,32 @@ fn a_click_on_a_cutting_line_picks_its_section_view_before_its_parent() {
     assert_eq!(read["hit"]["object"], json!(ids::encode(section)), "{read}");
 }
 
+/// A revolved section's cutting line is listed for its grips but doesn't show (#36886): the sheet draws
+/// nothing for it, and a point on it finds what it found before. Shown, as the page has it while the section is
+/// selected alone, the point finds the section.
+#[test]
+fn a_revolved_sections_cut_is_listed_but_neither_drawn_nor_picked() {
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let before = built(&s, sheet);
+    let line = json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"});
+    let made = run(&mut s, "drawing.view.section", json!({"parent": ids::encode(front), "line": line, "cut_only": "revolved"}));
+    let section = ids::decode(made["view"].as_str().unwrap()).unwrap();
+    let scene = built(&s, sheet);
+    let [cut] = scene.cuts.as_slice() else { panic!("one cut: {:?}", scene.cuts) };
+    assert_eq!((cut.view, cut.parent, cut.shown), (section, front, false));
+    assert!(near_all(&cut.points_mm(), &[(150.0, 140.0), (150.0, 180.0)]), "{:?}", cut.points_mm());
+    let kinds: Vec<ObjectKind> = scene.scene.groups.iter().filter(|g| g.object == section).map(|g| g.kind).collect();
+    assert_eq!(kinds, [ObjectKind::View], "its cut faces alone");
+    let on_line = Vec2::new(150.0, 170.0);
+    let pick = |scene: &SheetScene, cuts: &[CutState]| hit_sheet(&scene.objects, cuts, on_line, 0.5).map(|hit| hit.object);
+    assert_eq!(pick(&scene, &scene.cuts), pick(&before, &before.cuts), "what was there before");
+    assert_eq!(cut_at(&scene.cuts, on_line, 0.5), None);
+    assert_eq!(pick(&scene, &[CutState { shown: true, ..cut.clone() }]), Some(section));
+    let page = settled(&mut s, sheet);
+    let [listed] = page.cuts.as_ref() else { panic!("the page's sheet lists it too: {:?}", page.cuts) };
+    assert_eq!((listed.view, listed.shown), (section, false));
+}
+
 /// A note's text over a cutting line is on top of it (#32741), whether the note is the sheet's or the
 /// parent view's: a click there finds the note, and beside it the section. A turned text covers what is
 /// inside it, not the corners of the box round it.
@@ -12280,6 +12308,37 @@ fn a_click_on_a_weld_symbols_text_over_a_cutting_line_finds_the_symbol() {
     assert_eq!(pick(p), Some((weld, ObjectKind::WeldAnnotation)), "on the text");
     assert_eq!(cut_at(&shown.cuts, p, 0.5), None, "the line has no press there");
     assert_eq!(pick(Vec2::new(150.0, 142.0)), Some((section, ObjectKind::View)), "on the line below the view");
+}
+
+/// A table's words over a cutting line are on top of it, as a note's are (#32741): the line has no press on
+/// them, and has one between the table's words and below the table.
+#[test]
+fn a_tables_words_over_a_cutting_line_are_on_top_of_it() {
+    use solidcraft_doc::drawing::table::Place;
+    let (mut s, sheet, _, section) = front_cut(json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"}));
+    let added = run(&mut s, "drawing.revision_table", json!({"sheet": ids::encode(sheet)}));
+    let table = ids::decode(added["table"].as_str().unwrap()).unwrap();
+    let words = |shown: &SheetView| -> Vec<Aabb2> {
+        let texts = group_of(&shown.scene, table).items.iter().filter(|item| matches!(item, Item::Text(_)));
+        texts.map(|item| item_bounds(item, &shown.scene.fonts)).collect()
+    };
+    // On the sheet the line runs up x 150 from 140 to 180. The table moves until a heading is on it at y 170.
+    let put = |s: &mut Session, at: Vec2| {
+        let mut d = (**s.drawing("test").unwrap()).clone();
+        d.tables.iter_mut().for_each(|one| Arc::make_mut(one).place = Place::At(at.into()));
+        s.doc_mut().put_drawing(Arc::new(d));
+    };
+    put(&mut s, Vec2::new(100.0, 175.0));
+    let first = words(&settled(&mut s, sheet))[0];
+    put(&mut s, Vec2::new(100.0, 175.0) + Vec2::new(150.0, 170.0) - first.center());
+    let shown = settled(&mut s, sheet);
+    let word = words(&shown)[0];
+    assert!((word.center() - Vec2::new(150.0, 170.0)).len() < 1e-6, "the line crosses the heading: {word:?}");
+    assert_eq!(cut_at(&shown.cuts, word.center(), 0.5), None, "the line has no press on the heading");
+    assert_eq!(cut_at(&built(&s, sheet).cuts, word.center(), 0.5), None, "nor in the sheet built at once");
+    let edge = Vec2::new(150.0, word.max.y + 0.05);
+    assert_eq!(cut_at(&shown.cuts, edge, 0.02), Some(section), "beside the heading's letters it has one");
+    assert_eq!(cut_at(&shown.cuts, Vec2::new(150.0, 142.0), 0.5), Some(section), "below the table it has one");
 }
 
 /// A detail view's region is given on the sheet as well as on the parent's plane, and both make the
@@ -13108,6 +13167,30 @@ fn a_detail_view_cuts_its_bolt_circle_and_marks_to_its_window() {
     assert_eq!((crosses.len(), circles.len()), (1, 1), "{crosses:?} {circles:?}");
     assert!((circles[0].2 - 2.0 * 0.4f64.det_asin()).abs() < 1e-6, "{circles:?}");
     assert_eq!(bytes(&scene), bytes(&built(&s, sheet).scene));
+}
+
+/// A detail view's window that leaves two arms of a gapped centre mark out leaves two arms and the small cross,
+/// four strokes as a whole mark without its small cross has (#32741). They aren't read as its four arms: the
+/// mark has no grips and no middle there. A window that only shortens its arms leaves both.
+#[test]
+fn a_detail_window_that_leaves_arms_out_leaves_no_grips_on_a_gapped_mark() {
+    let (mut s, sheet, [front, _], edge) = holed_block_for_centre_style();
+    run(&mut s, "drawing.center_style.set", json!({"gap_mm": 1.0, "mark_mm": 2.0}));
+    let hole = json!({"body": "Block", "index": edge});
+    // The hole is at (40, 10) on the front's plane, radius 6. At 1:1 its arms run from 2 to past 6 from its centre, and the small cross 1 each way.
+    for (low, strokes, whole) in [(-1.5, 4, false), (-5.0, 6, true)] {
+        let region = json!({"rectangle": {"min": [40.0 + low, 10.0 + low], "max": [60.0, 30.0]}});
+        let made = run(&mut s, "drawing.view.detail", json!({"parent": ids::encode(front), "boundary": region, "place": {"at": [300.0, 100.0]}}));
+        let detail = made["view"].clone();
+        run(&mut s, "drawing.view.edit", json!({"view": detail, "set": {"scale": "1:1"}}));
+        let mark = run(&mut s, "drawing.center_mark.add", json!({"view": detail, "edge": hole, "overshoot_mm": 2.0}))["mark"].clone();
+        let mark = ids::decode(mark.as_str().unwrap()).unwrap();
+        let shown = settled(&mut s, sheet);
+        assert_eq!(group_of(&shown.scene, mark).items.len(), strokes, "from {low}: the strokes its window leaves");
+        assert_eq!(shown.centres.iter().any(|state| state.object == mark), whole, "from {low}: its grips");
+        assert_eq!(shown.mark_middles.len(), usize::from(whole), "from {low}: its middle");
+        run(&mut s, "drawing.center_mark.remove", json!({"mark": ids::encode(mark)}));
+    }
 }
 
 /// A bolt circle's arcs take gaps at sheet obstacles as a centre line's strokes do, each piece

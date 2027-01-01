@@ -2328,16 +2328,9 @@ mod tests {
         assert!(active(&h.app));
     }
 
-    /// A box in Drawing, with a drawing of one base view open: its id.
-    /// A diameter's card offers how it is shown, and Apply sends the choice: Horizontal makes it a
-    /// linear dimension in one undo step. A radius's card offers no such choice.
-    #[test]
-    fn a_diameters_card_shows_it_as_a_horizontal_linear_dimension() {
+    /// A box with a hole in Drawing, with a drawing of one base view of it at 1:1 open: the view's id.
+    fn holed_box_view(h: &mut Harness) -> u64 {
         use serde_json::json;
-        use solidcraft_engine::doc::drawing::dimension::DimensionKind;
-        use solidcraft_engine::doc::drawing::measure::LinearDirection;
-        use solidcraft_engine::doc::ids::{decode, encode};
-        let mut h = Harness::new();
         h.app.preferences.workspace_follows_view = false;
         h.app.home.open = false;
         h.app.run("solid.box", json!({"length":40,"width":20,"height":20,"body_name":"Box"})).unwrap();
@@ -2346,12 +2339,77 @@ mod tests {
         crate::workspace::enter(&mut h.app, "drawing").unwrap();
         h.app.run("drawing.create", json!({})).unwrap();
         h.app.run("drawing.view.base", json!({"sheet":"Sheet 1","scale":"1:1","position_mm":[150,150]})).unwrap();
-        let view = encode(h.app.session.drawing("test").unwrap().views[0].id);
-        let add = |h: &mut Harness, diameter: bool| {
-            let added = h.app.run("drawing.dimension.add", json!({"view": view, "kind": {"radial": {"edge": [25, 0, 10], "diameter": diameter}}}));
-            decode(added.unwrap()["dimension"].as_str().unwrap()).unwrap()
+        h.app.session.drawing("test").unwrap().views[0].id
+    }
+
+    /// The hole's diameter, or its radius, on [`holed_box_view`]'s view.
+    fn hole_size(h: &mut Harness, view: u64, diameter: bool) -> u64 {
+        use serde_json::json;
+        use solidcraft_engine::doc::ids::{decode, encode};
+        let kind = json!({"radial": {"edge": [25, 0, 10], "diameter": diameter}});
+        let added = h.app.run("drawing.dimension.add", json!({"view": encode(view), "kind": kind})).unwrap();
+        decode(added["dimension"].as_str().unwrap()).unwrap()
+    }
+
+    /// On a view turned on its sheet, a diameter's Shown as means the paper: Horizontal lies level
+    /// there. Once the view is turned on, it lies neither level nor upright and the card says Rotated,
+    /// which it offers for no other; a choice from the list still changes it.
+    #[test]
+    fn a_diameters_card_shows_it_level_on_a_turned_views_paper() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::dimension::DimensionKind;
+        use solidcraft_engine::doc::drawing::measure::LinearDirection;
+        use solidcraft_engine::doc::ids::encode;
+        use solidcraft_engine::drawing_dimension_paper::Turn;
+        let mut h = Harness::new();
+        let view = holed_box_view(&mut h);
+        let turn = |h: &mut Harness, degrees: f64| {
+            h.app.run("drawing.view.edit", json!({"view": encode(view), "set": {"rotation": degrees}})).unwrap();
         };
-        let (radius, id) = (add(&mut h, false), add(&mut h, true));
+        let linear = |h: &Harness, id: u64| match h.app.session.drawing("test").unwrap().dimension(id).map(|d| d.kind.clone()) {
+            Some(DimensionKind::Radial { diameter: true, linear, .. }) => linear,
+            kind => panic!("a diameter: {kind:?}"),
+        };
+        // Opens the list, reads whether it offers Rotated, picks `way` and applies it.
+        let choose = |h: &mut Harness, id: u64, way: &str| {
+            edit_object(&mut h.app, "dimension", id);
+            h.frames(4);
+            h.step(&json!({"click": {"handle": "dialog:Shown as"}})).unwrap();
+            h.frames(3);
+            let rotated = crate::scenario::rect_of("dialog:Shown as:Rotated").is_some();
+            let at = crate::scenario::rect_of(&format!("dialog:Shown as:{way}")).unwrap_or_else(|| panic!("the {way} choice")).center();
+            h.step(&json!({"click": [at.x, at.y]})).unwrap();
+            h.frames(3);
+            h.step(&json!({"widget": "OK"})).unwrap();
+            h.frames(3);
+            rotated
+        };
+        turn(&mut h, 30.0);
+        let id = hole_size(&mut h, view, true);
+        assert!(!choose(&mut h, id, "Horizontal"), "a leader's card doesn't offer Rotated");
+        let way = linear(&h, id).expect("a linear dimension");
+        assert_eq!(Turn::of(30.0).on_paper(way), LinearDirection::Horizontal, "level on the paper: {way:?}");
+        assert!(!choose(&mut h, id, "Horizontal"), "it is Horizontal, so its card doesn't offer Rotated");
+        assert_eq!(linear(&h, id), Some(way), "and stays as it is");
+        turn(&mut h, 50.0);
+        assert!(choose(&mut h, id, "Rotated"), "turned on with its view, it is Rotated");
+        assert_eq!(linear(&h, id), Some(way), "which keeps its way");
+        assert!(choose(&mut h, id, "Vertical"));
+        assert_eq!(linear(&h, id).map(|way| Turn::of(50.0).on_paper(way)), Some(LinearDirection::Vertical), "upright on the paper");
+        assert!(!choose(&mut h, id, "Leader"));
+        assert_eq!(linear(&h, id), None);
+    }
+
+    /// A diameter's card offers how it is shown, and Apply sends the choice: Horizontal makes it a
+    /// linear dimension in one undo step. A radius's card offers no such choice.
+    #[test]
+    fn a_diameters_card_shows_it_as_a_horizontal_linear_dimension() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::dimension::DimensionKind;
+        use solidcraft_engine::doc::drawing::measure::LinearDirection;
+        let mut h = Harness::new();
+        let view = holed_box_view(&mut h);
+        let (radius, id) = (hole_size(&mut h, view, false), hole_size(&mut h, view, true));
 
         edit_object(&mut h.app, "dimension", radius);
         h.frames(4);
@@ -3462,6 +3520,36 @@ mod tests {
         }
         h.app.run("edit.undo", json!({})).unwrap();
         assert_eq!(label(&h), (false, true, true), "undone in one step");
+    }
+
+    /// What Shows says, chosen but not applied yet, stays when the panel's own buttons change something else
+    /// of the view (#32741): the cutting line hidden, then flipped. OK then sends it.
+    #[test]
+    fn edit_view_keeps_a_chosen_shows_through_its_cutting_line_buttons() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing_view::Shows;
+        let (mut h, _, section) = section_in_edit_view(json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 70.0]], "arrows": "right"}));
+        let shows = |h: &Harness| h.app.session.drawing("test").unwrap().resolve_view(section).unwrap().shows.value;
+        let (before, other, label) = match shows(&h) {
+            Shows::Design => (Shows::Design, Shows::All, tr!("ui.drawing_panel.shows_all")),
+            Shows::All => (Shows::All, Shows::Design, tr!("ui.drawing_panel.shows_design")),
+        };
+        let label = label.to_string();
+        h.step(&json!({"click": {"handle": "drawing:edit:shows"}})).unwrap();
+        h.frames(2);
+        h.step(&json!({"widget": label})).unwrap();
+        h.frames(2);
+        let line = section_now(&h, section).0;
+        let steps = h.app.session.undo.len();
+        for button in ["Show cutting line", "Flip direction"] {
+            h.step(&json!({"widget": button})).unwrap();
+            h.frames(3);
+        }
+        assert_ne!(section_now(&h, section).0, line, "the line flipped");
+        assert_eq!((shows(&h), h.app.session.undo.len()), (before, steps + 2), "Shows waits for OK");
+        h.step(&json!({"widget": "OK"})).unwrap();
+        h.frames(2);
+        assert_eq!((shows(&h), h.app.session.undo.len()), (other, steps + 3), "and OK sends it");
     }
 
     /// A section view's Edit View switches its cutting line between full and half (#32740): each pick
@@ -5230,6 +5318,48 @@ mod tests {
         assert_eq!(h.app.session.undo.len(), steps + 1);
         h.app.run("edit.undo", json!({})).unwrap();
         assert_eq!(now(&h), before);
+    }
+
+    /// An open Dimension panel follows an undo (#32741): opened after its dimension changed, then the change
+    /// undone, it shows the dimension as it is again, so an untouched OK sends nothing back. A field typed
+    /// over while nothing else changes the dimension is kept and sent.
+    #[test]
+    fn an_open_dimension_panel_follows_an_undo() {
+        use serde_json::json;
+        use solidcraft_engine::doc::ids;
+        let mut h = Harness::new();
+        let id = toleranced_dimension_open(&mut h, "mm", json!({"plus": 0.1, "minus": 0.2}));
+        let now = |h: &Harness| h.app.session.drawing("test").unwrap().dimension(id).unwrap().clone();
+        let before = now(&h);
+        let steps = h.app.session.undo.len();
+        for set in [
+            json!({"decimals": 4}),
+            json!({"offset_mm": 22.0}),
+            json!({"text_direction": "aligned"}),
+            json!({"override_text": "SEE NOTE"}),
+            json!({"tolerance": {"plus": 0.3, "minus": 0.4}}),
+            json!({"first_end": "dot"}),
+            json!({"alternate_unit": "none"}),
+        ] {
+            h.app.run("drawing.dimension.edit", json!({"dimension": ids::encode(id), "set": set})).unwrap();
+            h.app.drawing_workspace.options = Some(Tool::Dimension(Some(id)));
+            h.frames(3);
+            assert_ne!(now(&h), before, "{set}");
+            h.app.run("edit.undo", json!({})).unwrap();
+            h.app.drawing_workspace.options = Some(Tool::Dimension(Some(id)));
+            h.frames(3);
+            assert_eq!(now(&h), before, "{set}: undone");
+            h.step(&json!({"widget": "OK"})).unwrap();
+            h.frames(3);
+            assert_eq!((now(&h), h.app.session.undo.len()), (before.clone(), steps), "{set}: OK sends nothing back");
+        }
+        h.app.drawing_workspace.options = Some(Tool::Dimension(Some(id)));
+        h.frames(3);
+        pick(&mut h, "Decimals", "3");
+        h.frames(5);
+        h.step(&json!({"widget": "OK"})).unwrap();
+        h.frames(3);
+        assert_eq!((now(&h).decimals, h.app.session.undo.len()), (3, steps + 1), "a choice of the user's is kept and sent");
     }
 
     /// Picks `option` in the drop-down of row `row`.

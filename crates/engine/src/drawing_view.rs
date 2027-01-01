@@ -1222,14 +1222,19 @@ fn measure_cut_faces(set: &ShownSet, cut: &Cut, view: &ResolvedView, parent: Opt
     }
     let runs = faces.iter().flat_map(|face| &face.edges);
     let error_mm = runs.filter_map(|(_, run)| run.sampled_mm).fold(0.0, f64::max);
-    // The turn about the cutting line keeps what runs along the line and takes the depth square to it
-    // ([`CuttingLine::basis`]), so on the parent's plane the faces only shift, square to the line,
-    // until their middle is on it.
-    let about = match (parent, cut.line.points()) {
-        (Some(parent), &[a, b]) => cad_geom::loop_lines::stood_off_as(parent, model.center(), [a, b]),
+    Ok(Extents { model, error_mm, bodies: faces.len(), about: at_cutting_line(cut, parent, model.center()) })
+}
+
+/// The point a revolved section along `cut` puts on its centre ([`Extents::about`]) so that `middle`, of what
+/// it draws, is at its cutting line; `parent` is the point on its parent's centre, None for another section.
+/// The turn about the cutting line keeps what runs along the line and takes the depth square to it
+/// ([`CuttingLine::basis`]), so on the parent's plane the picture only shifts, square to the line, until its
+/// middle is on it.
+fn at_cutting_line(cut: &Cut, parent: Option<Vec2>, middle: Vec2) -> Option<Vec2> {
+    match (parent, cut.line.points()) {
+        (Some(parent), &[a, b]) => cad_geom::loop_lines::stood_off_as(parent, middle, [a, b]),
         _ => None,
-    };
-    Ok(Extents { model, error_mm, bodies: faces.len(), about })
+    }
 }
 
 /// What a section that shows its cut faces alone draws, but for its hatching.
@@ -1622,6 +1627,30 @@ pub(crate) fn view_on_sheet(s: &Session, d: &Drawing, id: u64, points_at_model: 
 thread_local! {
     /// How many views [`view_on_sheet`] measured on this thread rather than reading them off the page (tests).
     pub(crate) static VIEWS_MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The frame view `id` of `d` is laid out through and the middle of what it draws ([`ViewOnSheet`]). A section
+/// whose cutting line cuts none of the parts, or keeps none, draws nothing to measure: both are then the whole
+/// parts' on its plane, a revolved section's still at its cutting line, so a line slid off the parts and back
+/// on is one slide after another. None where the view has no such frame either.
+pub(crate) fn place_or_uncut(s: &Session, d: &Drawing, id: u64, cmd: &str) -> Option<(ViewFrame, Vec2)> {
+    if let Ok(on) = view_on_sheet(s, d, id, false, cmd) {
+        return Some((on.frame, on.middle));
+    }
+    let copy = (!s.pending_moves.is_empty()).then(|| crate::drawing_scene::designed(s));
+    let s = copy.as_ref().unwrap_or(s);
+    let view = drawn_view(s, d, id).ok()?;
+    let cut = view.cut.as_ref()?;
+    let shown = shown_by(&mut ViewSessions::new(s), &view);
+    if !matches!(measured(&shown, &view).err()?, Unmeasured::CutAway | Unmeasured::NotCut | Unmeasured::NoCutFaces) {
+        return None;
+    }
+    let set = shown.as_ref().ok()?.of_view(&view);
+    let parent = if cut.revolved() { Some(parent_middle(&set, cut).ok()?) } else { None };
+    let mut whole = measure(&set, &view.drawn()).ok()?;
+    let middle = whole.model.center();
+    whole.about = at_cutting_line(cut, parent, middle);
+    Some((view_frame(&view, &whole, Vec2::ZERO, cmd).ok()?, middle))
 }
 
 /// [`on_sheet`], drawn from `sessions`: one read of several views makes each copy once.

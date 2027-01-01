@@ -66,7 +66,7 @@ use solidcraft_doc::drawing::note::Note;
 use solidcraft_doc::drawing::symbol::PlacedSymbol;
 use solidcraft_doc::drawing::thread_lines::{ThreadPiece, ThreadStroke};
 use solidcraft_doc::drawing::view::{
-    Beside, CutOnly, DetailBoundary, Diagonal, HatchedSection, ResolvedView, SetBy, Setting, View, ViewKind, ViewLabel, ViewPlace,
+    Beside, CutOnly, DetailBoundary, Diagonal, HatchedSection, ModelRuns, ResolvedView, SetBy, Setting, View, ViewKind, ViewLabel, ViewPlace,
     check_hidden_bodies, check_occurrence_paths, check_overlays, check_pose, kept_turn, turn_sin_cos,
 };
 use solidcraft_doc::drawing::weld::WeldAnnotation;
@@ -1004,8 +1004,10 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let resolve = |d: &Drawing, ids: &[u64]| ids.iter().map(|id| d.resolve_view(*id).ok()).collect::<Vec<Option<ResolvedView>>>();
     let before = resolve(s.drawing(EDIT)?, &descendants);
     let slide = if set.line.is_some() { picture_slid(s, id, |d| change(d, id, set, &found).map(drop))? } else { None };
+    // Only another line or direction turns a picture round.
+    let runs = if set.line.is_some() || set.view.is_some() { model_runs(s, id)? } else { ModelRuns::default() };
     let changed = s.edit_drawing(EDIT, |d| {
-        let changed = d.keeping_children(id, |d| change(d, id, &request.set, &found))?;
+        let changed = d.keeping_children(id, &runs, |d| change(d, id, &request.set, &found))?;
         if let Some(by) = slide {
             d.slide_placed_on(id, by);
         }
@@ -1032,9 +1034,11 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
 /// ([`Drawing::keeping_children`]) about the view's centre, and a revolved section's picture is at its
 /// cutting line instead, so the way starts where the turn has put that point. A section turned to look
 /// along another line shows other points: what is placed on it keeps its place from the picture's middle,
-/// which only a revolved section's picture moves. The view keeps its place, as whoever put it there left
-/// it. None when nothing is placed on the view, there is nothing to measure before or after, or the picture
-/// stays. It cuts the section twice, so only when something would move.
+/// which only a revolved section's picture moves. A line that cuts none of the parts counts as the whole
+/// parts seen its way ([`crate::drawing_view::place_or_uncut`]), so a line slid off them and back leaves
+/// everything where it was. The view keeps its place, as whoever put it there left it. None when nothing is
+/// placed on the view, the view can't be measured, or the picture stays. It cuts the section twice, so only
+/// when something would move.
 fn picture_slid(s: &Session, id: u64, edit: impl FnOnce(&mut Drawing) -> Result<()>) -> Result<Option<Vec2>> {
     let was = s.drawing(EDIT)?;
     let mut now = Drawing::clone(was);
@@ -1042,15 +1046,47 @@ fn picture_slid(s: &Session, id: u64, edit: impl FnOnce(&mut Drawing) -> Result<
         return Ok(None);
     }
     edit(&mut now)?;
-    let on = |d: &Drawing| crate::drawing_view::view_on_sheet(s, d, id, false, EDIT).ok();
-    let Some((was, now)) = on(was).zip(on(&now)) else { return Ok(None) };
-    let (before, after) = (was.frame.basis(), now.frame.basis());
+    let place = |d: &Drawing| crate::drawing_view::place_or_uncut(s, d, id, EDIT);
+    let Some(((was, was_middle), (now, now_middle))) = place(was).zip(place(&now)) else { return Ok(None) };
+    let (before, after) = (was.basis(), now.basis());
     let turned_round = |p: Vec2| after.dir_to_local(before.dir_to_world(p));
-    let middle = before.to_world(was.middle);
-    let stood = was.frame.to_paper(middle);
+    let middle = before.to_world(was_middle);
+    let stood = was.to_paper(middle);
     let same_way = cad_geom::affine::directions_parallel(before.normal().into(), after.normal().into(), cad_geom::affine::PARALLEL_ANGLE);
-    let by = if same_way { now.frame.to_paper(middle) - turned_round(stood) } else { now.frame.to_paper(after.to_world(now.middle)) - stood };
+    let by = if same_way { now.to_paper(middle) - turned_round(stood) } else { now.to_paper(after.to_world(now_middle)) - stood };
     Ok((by.len() > EPS).then_some(by))
+}
+
+/// The lines of the model that the dimensions and centre marks on view `id`, and on the views made from it, run
+/// along: read before an edit that may turn their picture round ([`Drawing::keeping_children`], #32741). One the
+/// model no longer has is left out, as it has no line to keep to a side.
+fn model_runs(s: &Session, id: u64) -> Result<ModelRuns> {
+    let d = s.drawing(EDIT)?;
+    let views = d.with_projected(&BTreeSet::from([id]));
+    let dimensions: Vec<(u64, u64)> =
+        d.dimensions.iter().filter(|one| views.contains(&one.view) && one.runs_as_its_points()).map(|one| (one.id, one.view)).collect();
+    let uneven = |mark: &CentreMark| mark.along.is_some() && mark.end_overshoot_mm.is_some();
+    let marks: Vec<(u64, u64)> = d.centre_marks.iter().filter(|one| views.contains(&one.view) && uneven(one)).map(|one| (one.id, one.view)).collect();
+    let mut runs = ModelRuns::default();
+    if dimensions.is_empty() && marks.is_empty() {
+        return Ok(runs);
+    }
+    let mut sessions = ViewSessions::new(s);
+    let read = sessions.read_on(d, &dimensions, solidcraft_doc::Document::resolve_dimensions).unwrap_or_default();
+    for ((id, view), read) in dimensions.iter().zip(read) {
+        let (Some(dimension), Ok(view)) = (d.dimension(*id), d.resolve_view(*view)) else { continue };
+        let on: Vec<Vec2> = read.points.iter().map(|p| view.basis.to_local(*p)).collect();
+        if let Some(run) = crate::drawing_dimension_paper::aligned_run(&dimension.kind, &on) {
+            runs.dimensions.insert(*id, view.basis.dir_to_world(run));
+        }
+    }
+    let read = sessions.read_on(d, &marks, solidcraft_doc::Document::resolve_centre_marks).unwrap_or_default();
+    for ((id, _), read) in marks.iter().zip(read) {
+        if let Some(Ok(ends)) = read.along {
+            runs.marks.insert(*id, ends);
+        }
+    }
+    Ok(runs)
 }
 
 /// The display settings a linked view takes from its parent: every inheritable one but the scale,

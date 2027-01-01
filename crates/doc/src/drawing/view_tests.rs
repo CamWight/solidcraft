@@ -2120,10 +2120,16 @@ fn a_detail_boundary_switches_shape_keeping_its_centre_and_size() {
 /// A section flipped to look the other way keeps its details round the same model point (#32740),
 /// whichever way its line runs, and so do the details of a view projected from it across a level or
 /// upright line (across a slanted one that view looks another way); a second flip gives back the
-/// regions. A line only moved, or turned another way, leaves them on its plane.
+/// regions. A long rectangle shows the same part of the model, where the flip swaps the view's axes too
+/// (a line at 45 degrees); on another slant it keeps its size, as it can't turn with the picture. A line
+/// only moved, or turned another way, leaves them on its plane.
 #[test]
 fn a_flipped_section_keeps_its_details_round_the_same_model_point() {
-    let regions = [DetailBoundary::Circle { centre: [12.0, 4.0], radius: 3.0 }, DetailBoundary::Rectangle { min: [5.0, -2.0], max: [15.0, 8.0] }];
+    let regions = [
+        DetailBoundary::Circle { centre: [12.0, 4.0], radius: 3.0 },
+        DetailBoundary::Rectangle { min: [5.0, -2.0], max: [15.0, 8.0] },
+        DetailBoundary::Rectangle { min: [5.0, -2.0], max: [29.0, 6.0] },
+    ];
     let middle = |region: DetailBoundary| match region {
         DetailBoundary::Circle { centre, .. } => Vec2::from(centre),
         DetailBoundary::Rectangle { min, max } => (Vec2::from(min) + Vec2::from(max)) * 0.5,
@@ -2133,7 +2139,7 @@ fn a_flipped_section_keeps_its_details_round_the_same_model_point() {
         DetailBoundary::Rectangle { min, max } => Vec2::from(max) - Vec2::from(min),
     };
     let line = |a: [f64; 2], b: [f64; 2]| CuttingLine::new(SectionKind::Full, vec![a.into(), b.into()], ArrowSide::Right).unwrap();
-    for (a, b) in [([-30.0, 5.0], [30.0, 5.0]), ([7.0, -30.0], [7.0, 30.0]), ([-30.0, -10.0], [30.0, 25.0])] {
+    for (a, b) in [([-30.0, 5.0], [30.0, 5.0]), ([7.0, -30.0], [7.0, 30.0]), ([-30.0, -10.0], [30.0, 25.0]), ([-30.0, -20.0], [30.0, 40.0])] {
         let (mut d, mut id_source, front) = front();
         let kind = ViewKind::Section { parent: front, line: line(a, b) };
         let cut = add(&mut d, &mut id_source, kind, ViewPlace::At([320.0, 60.0]), ViewOverrides::default());
@@ -2147,7 +2153,7 @@ fn a_flipped_section_keeps_its_details_round_the_same_model_point() {
             }
         }
         let cut_along = |d: &mut Drawing, to: CuttingLine| {
-            d.keeping_children(cut, |d| -> Result<()> {
+            d.keeping_children(cut, &ModelRuns::default(), |d| -> Result<()> {
                 let ViewKind::Section { line, .. } = &mut view_mut(d, cut).kind else { panic!("a section") };
                 *line = to;
                 Ok(())
@@ -2158,11 +2164,19 @@ fn a_flipped_section_keeps_its_details_round_the_same_model_point() {
             ViewKind::Detail { boundary, .. } => boundary,
             _ => panic!("a detail"),
         };
-        let shown = |d: &Drawing| -> Vec<(Vec3, Vec2)> {
-            let point = |parent: u64, id: u64| d.resolve_view(parent).unwrap().basis.to_world(middle(region(d, id)));
-            details.iter().map(|(parent, id)| (point(*parent, *id), size(region(d, *id)))).collect()
+        // The box round the region in the model, or its size where a rectangle can't turn with the picture.
+        let turns = slanted && (b[0] - a[0]) != (b[1] - a[1]);
+        let shown = |d: &Drawing| -> Vec<(Vec3, Vec3)> {
+            let of = |parent: u64, id: u64| {
+                let (basis, region) = (d.resolve_view(parent).unwrap().basis, region(d, id));
+                let size = size(region);
+                let (x, y) = (basis.x * size.x, basis.y * size.y);
+                let round = Vec3::new(x.x.abs() + y.x.abs(), x.y.abs() + y.y.abs(), x.z.abs() + y.z.abs());
+                (basis.to_world(middle(region)), if turns { Vec3::new(size.x, size.y, 0.0) } else { round })
+            };
+            details.iter().map(|(parent, id)| of(*parent, *id)).collect()
         };
-        let same = |a: &[(Vec3, Vec2)], b: &[(Vec3, Vec2)]| a.iter().zip(b).all(|(a, b)| (a.0 - b.0).len() < 1e-9 && (a.1 - b.1).len() < 1e-9);
+        let same = |a: &[(Vec3, Vec3)], b: &[(Vec3, Vec3)]| a.iter().zip(b).all(|(a, b)| (a.0 - b.0).len() < 1e-9 && (a.1 - b.1).len() < 1e-9);
         let regions_of = |d: &Drawing| details.iter().map(|(_, id)| region(d, *id)).collect::<Vec<_>>();
         let (first, saved) = (shown(&d), regions_of(&d));
         cut_along(&mut d, line(a, b).flipped().unwrap());
@@ -2230,7 +2244,7 @@ fn a_flipped_section_keeps_the_sections_and_auxiliary_views_made_from_it() {
                 all
             };
             let cut_along = |d: &mut Drawing, to: CuttingLine| {
-                d.keeping_children(cut, |d| -> Result<()> {
+                d.keeping_children(cut, &ModelRuns::default(), |d| -> Result<()> {
                     let ViewKind::Section { line, .. } = &mut view_mut(d, cut).kind else { panic!("a section") };
                     *line = to;
                     Ok(())
@@ -2415,7 +2429,7 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
             a.0.len() == b.0.len() && a.0.iter().zip(&b.0).all(|(a, b)| (a - b).abs() < 1e-6) && a.1.iter().zip(&b.1).all(|(a, b)| near(*a, *b))
         };
         let cut_along = |d: &mut Drawing, to: CuttingLine| {
-            d.keeping_children(cut, |d| -> Result<()> {
+            d.keeping_children(cut, &ModelRuns::default(), |d| -> Result<()> {
                 let ViewKind::Section { line, .. } = &mut view_mut(d, cut).kind else { panic!("a section") };
                 *line = to;
                 Ok(())
@@ -2467,6 +2481,92 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
     }
 }
 
+/// A flipped section keeps an `aligned` dimension's line on its side of the points it runs along, and a
+/// cylinder's size on its side, whichever way they run; and the uneven arms of a centre mark that lies along an
+/// edge stay where they point (#32741). The drawing takes the runs from the model ([`ModelRuns`]).
+#[test]
+fn a_flipped_section_keeps_what_runs_along_the_model_on_its_side() {
+    use crate::drawing::centre_mark::CentreMark;
+    use crate::drawing::dimension::{Dimension, ModelFace, ModelPoint};
+    use crate::drawing::line_maths::LineCoords;
+    use crate::drawing::measure::{LinearDirection, Reading};
+    let corner: ModelPoint = serde_json::from_value(json!({"body": "Plate", "origin_feature": 7, "edges": ["F1:top"]})).unwrap();
+    let face: ModelFace = serde_json::from_value(json!({"body": "Plate", "origin_feature": 7, "name": "F1:top"})).unwrap();
+    let edge = |name: &str| ModelEdge { body: "Plate".into(), origin_feature: 7, name: name.into(), path: Vec::new() };
+    for (a, b) in [([-30.0, 5.0], [30.0, 5.0]), ([7.0, -30.0], [7.0, 30.0]), ([-30.0, -10.0], [30.0, 25.0])] {
+        let line = CuttingLine::new(SectionKind::Full, vec![a.into(), b.into()], ArrowSide::Right).unwrap();
+        let (mut d, mut id_source, front) = front();
+        let kind = ViewKind::Section { parent: front, line: line.clone() };
+        let cut = add(&mut d, &mut id_source, kind, ViewPlace::At([320.0, 60.0]), ViewOverrides::default());
+        let basis = d.resolve_view(cut).unwrap().basis;
+        let mut runs = ModelRuns::default();
+        for (x, y) in [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 2.0), (-1.0, 2.0), (3.0, -1.0), (0.0, -1.0)] {
+            let run = basis.dir_to_world(Vec2::new(x, y) * 10.0);
+            let (direction, reading) = (LinearDirection::Aligned, Reading::Projected);
+            let between = DimensionKind::Linear { a: corner.clone(), b: corner.clone(), direction, reading };
+            for (kind, offset_mm) in [(between, 7.0), (DimensionKind::Cylinder { face: face.clone() }, -4.0)] {
+                let id = d.allocate_id(&mut id_source).unwrap();
+                d.add_dimensions([Arc::new(Dimension {
+                    id,
+                    view: cut,
+                    kind,
+                    offset_mm,
+                    text: TextPlace::Centred,
+                    decimals: 2,
+                    override_text: None,
+                    tolerance: None,
+                    role: Default::default(),
+                    last_good: None,
+                    from_model: None,
+                    tolerance_from: None,
+                    text_height: None,
+                    text_direction: None,
+                    alternate_unit: None,
+                    length_format: None,
+                    first_end: None,
+                    second_end: None,
+                    extension_from_point: false,
+                })]);
+                assert!(d.dimension(id).unwrap().runs_as_its_points());
+                runs.dimensions.insert(id, run);
+            }
+            let id = d.allocate_id(&mut id_source).unwrap();
+            let (end_overshoot_mm, along) = (Some([1.0, 2.0, 3.0, 4.0]), Some(edge("F1:left")));
+            d.add_centre_marks([Arc::new(CentreMark { id, view: cut, edge: edge("F1:hole"), overshoot_mm: 2.0, end_overshoot_mm, along })]);
+            runs.marks.insert(id, [basis.origin, basis.origin + run]);
+        }
+        // Where each line is off its points, and where each arm ends, as the model has them.
+        let seen = |d: &Drawing| -> Vec<Vec3> {
+            let view = d.resolve_view(cut).unwrap();
+            let off = |(id, run): (&u64, &Vec3)| {
+                let line = LineCoords::forward(LinearDirection::Aligned, view.basis.dir_to_local(*run)).unwrap();
+                view.basis.dir_to_world(line.normal * d.dimension(*id).unwrap().offset_mm)
+            };
+            let mut all: Vec<Vec3> = runs.dimensions.iter().map(off).collect();
+            for (id, ends) in &runs.marks {
+                let frame = turned_plane(&view.drawn(), *ends);
+                let mark = d.centre_marks.iter().find(|one| one.id == *id).unwrap();
+                let arms = [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y].into_iter().zip(mark.ends());
+                let mut arms: Vec<Vec3> = arms.map(|(way, end)| frame.dir_to_world(way * end)).collect();
+                arms.sort_by(|a, b| a.len().total_cmp(&b.len()));
+                all.extend(arms);
+            }
+            all
+        };
+        let before = seen(&d);
+        for to in [line.flipped().unwrap(), line] {
+            d.keeping_children(cut, &runs, |d| -> Result<()> {
+                let ViewKind::Section { line, .. } = &mut view_mut(d, cut).kind else { panic!("a section") };
+                *line = to.clone();
+                Ok(())
+            })
+            .unwrap();
+            let now = seen(&d);
+            assert!(before.iter().zip(&now).all(|(a, b)| (*a - *b).len() < 1e-9), "{a:?} to {b:?}: {before:?} became {now:?}");
+        }
+    }
+}
+
 /// A base view turned from front to back shows the same picture mirrored left to right, so what is placed
 /// on it goes with the picture as on a flipped section (#32741): a balloon and its tip, and the arms of an
 /// uneven centre mark. Turned to the top, which shows another picture, they stay on the paper.
@@ -2489,7 +2589,7 @@ fn a_front_view_turned_to_the_back_keeps_what_is_placed_on_its_picture() {
     let end_overshoot_mm = Some([1.0, 2.0, 3.0, 4.0]);
     d.add_centre_marks([Arc::new(CentreMark { id: mark, view: front, edge, overshoot_mm: 2.0, end_overshoot_mm, along: None })]);
     let look = |d: &mut Drawing, to: NamedView| {
-        d.keeping_children(front, |d| -> Result<()> {
+        d.keeping_children(front, &ModelRuns::default(), |d| -> Result<()> {
             let ViewKind::Base { view, .. } = &mut view_mut(d, front).kind else { panic!("a base view") };
             *view = ViewDirection::Named(to);
             Ok(())
@@ -2508,6 +2608,74 @@ fn a_front_view_turned_to_the_back_keeps_what_is_placed_on_its_picture() {
     assert!(near(again, as_placed), "{again:?}");
     let top = look(&mut d, NamedView::Top);
     assert!(near(top, as_placed), "{top:?}");
+}
+
+/// A dimension on a base view turned exactly half round keeps its number and the side its line is on (#32740), also
+/// from a view that stands at an angle; one saved along a direction that is level, pointing left and very short, is
+/// level by name from then on. Turned by any other angle it stays as it is on the paper (#28319).
+#[test]
+fn a_dimension_on_a_view_turned_half_round_is_level_by_name_and_on_its_side() {
+    use crate::drawing::dimension::{Dimension, ModelPoint, TextPlace};
+    use crate::drawing::line_maths::LineCoords;
+    use crate::drawing::measure::{self, LinearDirection, Reading};
+    let (mut d, mut id_source, front) = front();
+    let corner: ModelPoint = serde_json::from_value(json!({"body": "Plate", "origin_feature": 7, "edges": ["F1:top"]})).unwrap();
+    let points = [Vec2::new(3.0, 5.0), Vec2::new(83.0, 45.0)].map(|p| d.resolve_view(front).unwrap().basis.to_world(p));
+    let ways = [LinearDirection::Horizontal, LinearDirection::Vertical, LinearDirection::Along(Vec2::X * -1.5e-9)];
+    let dimensions = ways.map(|direction| {
+        let id = d.allocate_id(&mut id_source).unwrap();
+        d.add_dimensions([Arc::new(Dimension {
+            id,
+            view: front,
+            kind: DimensionKind::Linear { a: corner.clone(), b: corner.clone(), direction, reading: Reading::Projected },
+            offset_mm: -10.0,
+            text: TextPlace::Centred,
+            decimals: 2,
+            override_text: None,
+            tolerance: None,
+            role: Default::default(),
+            last_good: None,
+            from_model: None,
+            tolerance_from: None,
+            text_height: None,
+            text_direction: None,
+            alternate_unit: None,
+            length_format: None,
+            first_end: None,
+            second_end: None,
+            extension_from_point: false,
+        })]);
+        id
+    });
+    let way = |d: &Drawing, id: u64| d.dimension(id).unwrap().kind.direction().unwrap();
+    // What it reads, and where its line is from its points in the design's frame.
+    let said = |d: &Drawing, id: u64| {
+        let (basis, way) = (d.resolve_view(front).unwrap().basis, way(d, id));
+        let line = LineCoords::forward(way, Vec2::X).unwrap();
+        let value = measure::linear(&basis, points[0], points[1], way, Reading::Projected).unwrap().value;
+        (value, basis.dir_to_world(line.normal * d.dimension(id).unwrap().offset_mm))
+    };
+    let on_paper = |d: &Drawing, id: u64| (way(d, id), d.dimension(id).unwrap().offset_mm);
+    assert_eq!(dimensions.map(|id| said(&d, id).0.round()), [80.0, 40.0, 80.0]);
+    let (level, upright) = (LinearDirection::Horizontal, LinearDirection::Vertical);
+    for (degrees, half_round) in [(30.0, false), (210.0, true), (90.0, false), (270.0, true), (0.0, false), (180.0, true), (0.0, true)] {
+        let (seen, placed) = (dimensions.map(|id| said(&d, id)), dimensions.map(|id| on_paper(&d, id)));
+        d.keeping_children(front, &ModelRuns::default(), |d| -> Result<()> {
+            let ViewKind::Base { view, .. } = &mut view_mut(d, front).kind else { panic!("a base view") };
+            *view = ViewDirection::rotated(NamedView::Front, degrees);
+            Ok(())
+        })
+        .unwrap();
+        if !half_round {
+            assert_eq!(dimensions.map(|id| on_paper(&d, id)), placed, "{degrees}");
+            continue;
+        }
+        assert_eq!(dimensions.map(|id| way(&d, id)), [level, upright, level], "{degrees}");
+        for (id, (value, side)) in dimensions.into_iter().zip(seen) {
+            let (now, now_side) = said(&d, id);
+            assert!((now - value).abs() < 1e-9 && (now_side - side).len() < 1e-9, "{degrees}: {value} {side:?} became {now} {now_side:?}");
+        }
+    }
 }
 
 fn parallel_breaks() -> ViewBreaks {

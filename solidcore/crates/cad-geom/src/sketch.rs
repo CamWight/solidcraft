@@ -673,16 +673,39 @@ pub fn sine_onto_segment(
 /// Dimension tool's horizontal or vertical distance, a drawing cylinder's diameter). `None` too
 /// where `a` and `b` coincide or `p` can't be read along the segment.
 pub fn end_passed(a: Vec2, b: Vec2, p: Vec2) -> Option<Vec2> {
+    end_passed_by(a, b, p, end_margin(a, b))
+}
+
+/// How far past an end of the segment from `a` to `b` still counts as beside it for
+/// [`end_passed`]: a tenth of its length.
+pub fn end_margin(a: Vec2, b: Vec2) -> f64 {
+    crate::vec_geom::Vec2Geom::len(b - a) / 10.0
+}
+
+/// [`end_passed`] with `p` still beside the segment up to `margin` past its ends.
+pub fn end_passed_by(a: Vec2, b: Vec2, p: Vec2, margin: f64) -> Option<Vec2> {
     let d = b - a;
     let len = crate::vec_geom::Vec2Geom::len(d);
     let along = crate::vec_geom::Vec2Geom::dot(p - a, d) / len;
-    let margin = len / 10.0;
     if !along.is_finite() || (-margin..=len + margin).contains(&along) {
         None
     } else if along < 0.0 {
         Some(a)
     } else {
         Some(b)
+    }
+}
+
+/// `b`, moved level with `a` or straight above or below it where the line between them slants from
+/// that by at most `slope` (a small angle in radians, or rise over run).
+pub fn level_end(a: Vec2, b: Vec2, slope: f64) -> Vec2 {
+    let d = b - a;
+    if d.y.abs() <= slope * d.x.abs() {
+        Vec2::new(b.x, a.y)
+    } else if d.x.abs() <= slope * d.y.abs() {
+        Vec2::new(a.x, b.y)
+    } else {
+        b
     }
 }
 
@@ -2133,6 +2156,37 @@ mod tests {
         assert_eq!(end_passed(a, b, Vec2::new(3.0, -1.5)), Some(a));
         assert_eq!(end_passed(a, b, Vec2::new(-3.0, 11.5)), Some(b));
         assert_eq!(end_passed(a, a, Vec2::new(0.0, 50.0)), None);
+    }
+
+    /// The end of a line that is level or upright but for the slope given moves onto the axis through
+    /// its other end, either way round; one that slants more stays.
+    #[test]
+    fn a_line_level_but_for_a_small_slope_ends_exactly_level() {
+        let a = Vec2::new(10.0, -4.0);
+        for way in [1.0, -1.0] {
+            let end = |x: f64, y: f64| level_end(a, a + Vec2::new(x, y) * way, 1e-3) - a;
+            assert_eq!(end(50.0, 0.04), Vec2::new(50.0 * way, 0.0));
+            assert_eq!(end(50.0, -0.04), Vec2::new(50.0 * way, 0.0));
+            assert_eq!(end(0.04, 50.0), Vec2::new(0.0, 50.0 * way));
+            for (x, y) in [(50.0, 0.06), (0.06, 50.0), (30.0, 20.0)] {
+                let b = a + Vec2::new(x, y) * way;
+                assert_eq!(level_end(a, b, 1e-3), b);
+            }
+        }
+        assert_eq!(level_end(a, a, 1e-3), a);
+    }
+
+    /// With a margin of its own, a point is beside the segment up to that far past its ends: up to
+    /// the ends themselves with none.
+    #[test]
+    fn a_point_is_past_an_end_by_more_than_the_margin_given() {
+        let (a, b) = (Vec2::new(0.0, 0.0), Vec2::new(0.0, 10.0));
+        let past = |y: f64, margin: f64| end_passed_by(a, b, Vec2::new(4.0, y), margin);
+        assert_eq!([past(0.0, 0.0), past(10.0, 0.0)], [None, None]);
+        assert_eq!([past(-0.1, 0.0), past(10.1, 0.0)], [Some(a), Some(b)]);
+        assert_eq!([past(-2.9, 3.0), past(12.9, 3.0)], [None, None]);
+        assert_eq!([past(-3.1, 3.0), past(13.1, 3.0)], [Some(a), Some(b)]);
+        assert_eq!(end_passed_by(a, a, Vec2::new(0.0, 50.0), 0.0), None);
     }
 
     /// From a line along y = -10, the far half of the circle of radius 5 at the origin is its

@@ -3842,6 +3842,30 @@ fn a_dimension_to_an_outermost_point_keeps_its_number_when_its_view_is_reversed(
     }
 }
 
+/// A level and an upright dimension stay so on the paper when a base view is turned by an angle of its own
+/// (#28319, #32740). An 80 x 40 plate from above: 80 across and 40 up. The view turned 30 degrees on its
+/// paper, by where up points, reads 80 cos 30 = 69.28 and 40 cos 30 = 34.64. Turned back, each reads what
+/// it did, on the side it was placed.
+#[test]
+fn a_view_turned_by_an_angle_reads_level_and_upright_on_the_paper_and_the_turn_back_gives_its_sizes() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 10, "body_name": "Plate"}));
+    let (mut s, view) = drawn_from(s, NamedView::Top);
+    let across = add(&mut s, view, json!({"linear": {"a": [0, 0, 10], "b": [80, 0, 10], "direction": "horizontal"}}));
+    let up = add(&mut s, view, json!({"linear": {"a": [0, 0, 10], "b": [0, 40, 10], "direction": "vertical"}}));
+    let placed = |record: &Value| (record["kind"]["linear"]["direction"].clone(), record["offset_mm"].clone());
+    let (sin, cos) = 30f64.to_radians().det_sin_cos();
+    let turned = json!({"direction": [0, 0, -1], "up": [sin, cos, 0.0]});
+    for (to, wide, tall) in [(turned, (80.0 * cos, "69.28"), (40.0 * cos, "34.64")), (json!("top"), (80.0, "80.00"), (40.0, "40.00"))] {
+        run(&mut s, "drawing.view.edit", json!({"view": ids::encode(view), "set": {"view": to}}));
+        for (one, (value, text)) in [(&across, wide), (&up, tall)] {
+            let read = run(&mut s, INSPECT, json!({"dimension": one["dimension"]}));
+            reads(&read, value, text);
+            assert_eq!(placed(&read["record"]), placed(&one["record"]));
+        }
+    }
+}
+
 /// In a tilted view the direction measured also runs along the disc's axis; that part says nothing
 /// about the side of the circle (#36404). A disc of radius 50 at the origin, seen from a corner:
 /// upwards on the paper is (1, 1, 2)/sqrt(6), whose point of the rim is 50 (1, 1, 0)/sqrt(2). From

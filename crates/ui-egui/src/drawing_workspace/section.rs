@@ -15,10 +15,11 @@
 //! the first. The two snap points the pointer rested on last are tracked, as in a sketch: the paths
 //! through them guide both points too, and where two cross. The sketch's suppress-snap keys turn
 //! that off. The third click never snaps: it says a side or a place, not a point of the line.
+//! A line already placed snaps the same way as its grips drag it ([`snapped_unless_held`]).
 
 use cad_geom::paper_snap::{PaperSnap, paper_snap};
 use cad_values::Seg2;
-use egui::{Color32, Stroke};
+use egui::{Color32, Modifiers, Stroke};
 use serde_json::json;
 use solidcraft_engine::doc::DocError;
 use solidcraft_engine::doc::drawing::Drawing;
@@ -139,9 +140,27 @@ fn snapped(app: &mut SolveApp, at: OnScreen, marks: &[Vec2], sheet: u64, view: O
     paper_snap(point, &points, from, POINT_PX / scale, ALIGN_PX / scale)
 }
 
+/// [`snapped`], or the pointer as it is while the suppress-snap keys are among those `held`: for the
+/// tool's points, and for the point of a placed line that a grip drags.
+pub(crate) fn snapped_unless_held(
+    app: &mut SolveApp,
+    held: Modifiers,
+    at: OnScreen,
+    marks: &[Vec2],
+    sheet: u64,
+    view: Option<u64>,
+    point: Vec2,
+    from: &[Vec2],
+) -> PaperSnap {
+    if crate::prefs::suppress_sketch_snap_held(app, held) {
+        return PaperSnap { at: point, point: None, held: [None, None] };
+    }
+    snapped(app, at, marks, sheet, view, point, from)
+}
+
 /// Shows what a snap took: a ring on the point, and a dashed guide from each point whose path it
 /// lies on; and a small cross on each tracked point.
-fn paint_snap(painter: &egui::Painter, at: OnScreen, snap: PaperSnap, from: &[Vec2], tracked: &[Vec2]) {
+pub(crate) fn paint_snap(painter: &egui::Painter, at: OnScreen, snap: PaperSnap, from: &[Vec2], tracked: &[Vec2]) {
     let to = at.screen(snap.at);
     if snap.point.is_some() {
         crate::tools::highlight_point(painter, to);
@@ -335,11 +354,9 @@ pub(crate) struct Drawn<'a> {
 pub(crate) fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen, drawn: Drawn, sheet: u64, point: Vec2, clicked: bool) {
     follow_sheet(app, sheet);
     let mut draft = app.drawing_workspace.section.unwrap_or_default();
-    let (shift, off) = painter.ctx().input(|i| (i.modifiers.shift, crate::prefs::suppress_sketch_snap_held(app, i.modifiers)));
-    // The suppress-snap keys held: the pointer as it is.
-    let snap = |app: &mut SolveApp, view: Option<u64>, from: &[Vec2]| {
-        if off { PaperSnap { at: point, point: None, held: [None, None] } } else { snapped(app, at, drawn.marks, sheet, view, point, from) }
-    };
+    let held = painter.ctx().input(|i| i.modifiers);
+    let shift = held.shift;
+    let snap = |app: &mut SolveApp, view: Option<u64>, from: &[Vec2]| snapped_unless_held(app, held, at, drawn.marks, sheet, view, point, from);
     // A snap point the pointer rests on is tracked for the next moves.
     let track = |draft: &mut Draft, snap: PaperSnap| {
         if snap.point.is_some() {

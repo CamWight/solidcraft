@@ -1044,12 +1044,12 @@ pub struct DimensionSet {
     /// The height its text is set at, in millimetres, 1 to 50, or `null` to set it at the drawing's
     /// text height again.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "f64")]
+    #[schemars(with = "Option<f64>")]
     pub text_height: Option<Option<f64>>,
     /// How its text sits: `aligned` with and above its line, or `unidirectional` (horizontal), or
     /// `null` to sit as the drawing's standard sets it again.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "String")]
+    #[schemars(with = "Option<String>")]
     pub text_direction: Option<Option<TextDirection>>,
     /// How it writes its length, `decimal` or `fractional_inch`, or `null` to write it as the
     /// drawing does again.

@@ -883,13 +883,14 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     // While Select Other is open, a press beside it only closes it, and only its row lights up.
     let listing = crate::select_other::is_open(app);
     let response = ui.allocate_rect(canvas, if listing { Sense::hover() } else { Sense::click_and_drag() });
-    let (view, working) = match scene_for_frame(app, sheet) {
+    let (mut view, working) = match scene_for_frame(app, sheet) {
         Ok(view) => view,
         Err(e) => {
             message(ui, canvas, &e.to_string(), t.error);
             return true;
         }
     };
+    view.cuts = cut_line::with_selected(app, drawing.id, view.cuts);
     auto_marks::keep(app, view.auto_marks.clone(), view.cuts.clone());
     // A view worked out beside the window, or text waiting for its font: look again soon.
     if working || view.waiting_for_fonts {
@@ -1111,6 +1112,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         stale: &view.stale,
         balloons: &view.balloons,
         centres: &view.centres,
+        marks: &view.mark_middles,
         free: free_area(app, canvas),
     }
     .show(app, ui, placing);

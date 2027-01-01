@@ -2617,6 +2617,164 @@ fn a_flat_patterns_dimensions_run_the_way_the_tool_is_locked_to() {
     assert_eq!(dimension_ids(&h), before, "an angle that can't be read places nothing");
 }
 
+/// On a flat pattern view turned 30 degrees on its sheet, Horizontal and Vertical are level and upright
+/// on the paper (#32740): the holes 40 mm across and 10 mm up from each other on the pattern, and the
+/// flange's 100 mm edge.
+#[test]
+fn a_turned_flat_patterns_dimensions_are_level_or_upright_on_the_paper() {
+    use crate::dim_view::DimensionOrientation::{Horizontal, Vertical};
+    use crate::drawing_workspace::dimension::set_orientation;
+
+    let mut h = flat_plate_with_holes(&[[30.0, 35.0], [70.0, 45.0]]);
+    let flat = solidcraft_engine::doc::ids::encode(h.app.session.drawing("drawing.inspect").unwrap().views[0].id);
+    h.app.run("drawing.view.edit", json!({"view": flat, "set": {"rotation": 30}})).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    let (sin, cos) = cad_geom::det::sin_cos(30f64.to_radians());
+    // Where the turned view has what it drew at paper millimetres (x, y) before.
+    let turned = |(x, y): (f64, f64)| {
+        let (x, y) = (x - 200.0, y - 150.0);
+        ((200.0 + cos * x - sin * y) as f32, (150.0 + sin * x + cos * y) as f32)
+    };
+    let (holes, edge, over) = ([(185.0, 163.57), (225.0, 173.57)].map(turned), [turned((200.0, 111.43))], turned((205.0, 215.0)));
+    let below = turned((200.0, 95.0));
+    let cases = [
+        (Horizontal, &holes[..], over, "flat_distance", 40.0 * cos - 10.0 * sin),
+        (Vertical, &holes[..], over, "flat_distance", 40.0 * sin + 10.0 * cos),
+        (Horizontal, &edge[..], below, "flat_length", 100.0 * cos),
+    ];
+    for (choice, picks, text, kind, length) in cases {
+        set_orientation(&mut h.app, choice);
+        let read = dimension_of(&mut h, picks, text);
+        assert!(read["record"]["kind"][kind]["direction"]["along"].is_array(), "{choice:?}: {read}");
+        assert!((number(&read["value"]) - length).abs() < 1e-6, "{choice:?} {kind}: {read}");
+    }
+}
+
+/// The word on the Dimension tool's label at the pointer, or none without a label.
+fn way_label(h: &Harness) -> Option<&'static str> {
+    crate::scenario::rect_of("drawing:dimension:way")?;
+    let shown = texts(&h.shapes);
+    let words: Vec<_> = ["Aligned", "Horizontal", "Vertical"].into_iter().filter(|word| shown.iter().any(|text| text == word)).collect();
+    assert_eq!(words.len(), 1, "one word at the pointer: {words:?}");
+    words.first().copied()
+}
+
+/// [`flat_plate_with_holes`] with its view turned 30 degrees and the Dimension tool in hand, and where the
+/// flange's 100 mm edge has a point `along` it from its left end and `out` from the plate, on the paper.
+fn turned_flat_plate_dimensioning() -> (Harness, impl Fn(f64, f64) -> (f64, f64)) {
+    let mut h = flat_plate_with_holes(&[[30.0, 35.0], [70.0, 45.0]]);
+    let flat = solidcraft_engine::doc::ids::encode(h.app.session.drawing("drawing.inspect").unwrap().views[0].id);
+    h.app.run("drawing.view.edit", json!({"view": flat, "set": {"rotation": 30}})).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    let (sin, cos) = cad_geom::det::sin_cos(30f64.to_radians());
+    let at = move |along: f64, out: f64| {
+        let (x, y) = (along - 50.0, 111.43 - out - 150.0);
+        (200.0 + cos * x - sin * y, 150.0 + sin * x + cos * y)
+    };
+    (h, at)
+}
+
+/// While a dimension is placed, the label at the pointer says which way it measures on the paper of its
+/// turned view: Aligned straight out from the 100 mm edge, Horizontal once the pointer is clearly past its
+/// end and down, Vertical to the side. Back over the end it changes only at the end itself, and a click in
+/// between places what the label says. With the dimension placed the label goes.
+#[test]
+fn the_label_at_the_pointer_says_which_way_the_dimension_measures() {
+    let (mut h, at) = turned_flat_plate_dimensioning();
+    let point = |h: &mut Harness, (x, y): (f64, f64)| {
+        h.step(&json!({"move": on_screen(x, y)})).unwrap();
+        h.frames(3);
+    };
+    point(&mut h, at(50.0, 20.0));
+    assert_eq!(way_label(&h), None, "nothing is picked yet");
+    let before = dimension_ids(&h);
+    let edge = at(50.0, 0.0);
+    click_paper(&mut h, edge.0 as f32, edge.1 as f32);
+    let (right_end, beside) = (at(100.0, 0.0), 10.0);
+    let walk = [
+        (at(50.0, 20.0), "Aligned"),
+        (at(50.0, 60.0), "Aligned"),
+        (at(105.0, 60.0), "Aligned"),
+        (at(112.0, 60.0), "Horizontal"),
+        (at(105.0, 60.0), "Horizontal"),
+        (at(101.0, 60.0), "Horizontal"),
+        (at(98.0, 60.0), "Aligned"),
+        (at(105.0, 60.0), "Aligned"),
+        ((right_end.0 + 40.0, right_end.1 + beside), "Vertical"),
+        (at(50.0, 40.0), "Aligned"),
+        (at(112.0, 60.0), "Horizontal"),
+        (at(105.0, 60.0), "Horizontal"),
+    ];
+    for (k, (to, word)) in walk.into_iter().enumerate() {
+        point(&mut h, to);
+        assert_eq!(way_label(&h), Some(word), "step {k}, the pointer at {to:?}");
+    }
+    let last = at(105.0, 60.0);
+    click_paper(&mut h, last.0 as f32, last.1 as f32);
+    let read = added_dimension(&mut h, &before);
+    assert!((number(&read["value"]) - 100.0 * 30f64.to_radians().det_cos()).abs() < 1e-6, "the width, as the label said: {read}");
+    point(&mut h, at(50.0, 60.0));
+    assert_eq!(way_label(&h), None, "the dimension is placed");
+}
+
+/// The label is only for a dimension whose way the card's choice decides: not for a hole's diameter, nor
+/// for the distance between two parallel lines, which measure one way wherever the pointer is. A way chosen
+/// on the card is said too; Rotated, a way of its own, isn't.
+#[test]
+fn the_label_at_the_pointer_is_only_for_a_dimension_the_choice_decides() {
+    use crate::dim_view::DimensionOrientation;
+    use crate::drawing_workspace::dimension::{choose_rotated, clear_picks, set_orientation};
+
+    let (mut h, at) = turned_flat_plate_dimensioning();
+    // The first hole's rim, the flange's free edge and its bend line, 18.57 in from it.
+    let (rim, edge, bend) = (at(35.0, -52.14), at(50.0, 0.0), at(70.0, -18.57));
+    let pointer = at(112.0, 60.0);
+    for (what, picks) in [("a diameter", &[rim][..]), ("two parallel lines", &[edge, bend][..])] {
+        for pick in picks {
+            click_paper(&mut h, pick.0 as f32, pick.1 as f32);
+        }
+        assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), picks.len(), "{what}");
+        h.step(&json!({"move": on_screen(pointer.0, pointer.1)})).unwrap();
+        h.frames(3);
+        assert_eq!(way_label(&h), None, "{what}");
+        assert!(clear_picks(&mut h.app));
+        h.frames(2);
+    }
+    click_paper(&mut h, edge.0 as f32, edge.1 as f32);
+    h.step(&json!({"move": on_screen(pointer.0, pointer.1)})).unwrap();
+    h.frames(3);
+    assert_eq!(way_label(&h), Some("Horizontal"));
+    set_orientation(&mut h.app, DimensionOrientation::Vertical);
+    h.frames(3);
+    assert_eq!(way_label(&h), Some("Vertical"), "chosen on the card");
+    choose_rotated(&mut h.app);
+    h.frames(3);
+    assert_eq!(way_label(&h), None, "Rotated");
+}
+
+/// A placed dimension keeps the way it measures when its text is dragged past an end of what it measures:
+/// where the pointer goes chooses a way only while the dimension is placed.
+#[test]
+fn a_placed_dimension_keeps_its_way_when_dragged_past_an_end() {
+    let (mut h, at) = turned_flat_plate_dimensioning();
+    let small = |(x, y): (f64, f64)| (x as f32, y as f32);
+    let placed = dimension_of(&mut h, &[small(at(50.0, 0.0))], small(at(50.0, 20.0)));
+    assert_eq!(placed["record"]["kind"]["flat_length"]["direction"], "aligned", "{placed}");
+    let id = dimension_ids(&h)[0];
+    let (from, _) = text_of(&mut h, id);
+    let to = at(120.0, 60.0);
+    h.step(&json!({"drag": [on_screen(from.x, from.y), on_screen(to.0, to.1)], "steps": 6})).unwrap();
+    h.frames(2);
+    let (_, after) = text_of(&mut h, id);
+    assert!(number(&after["record"]["offset_mm"]).abs() > number(&placed["record"]["offset_mm"]).abs() + 20.0, "it moved: {placed}\n{after}");
+    assert_eq!(after["record"]["kind"], placed["record"]["kind"], "it measures as before");
+    assert_eq!(after["value"], placed["value"]);
+}
+
 /// One round edge dimensions its size: the hole's rim, a whole circle, reads Ø12, its text where
 /// the click placed it.
 #[test]
@@ -3836,7 +3994,7 @@ fn dimension_tool_measures_between_two_automatic_centre_marks() {
 /// The Dimension tool's lock says which way the distance between two centre marks runs too (#32740):
 /// Horizontal with the pointer beside the holes, where Auto reads it as vertical, and Rotated at 30
 /// degrees. Pick edge, pressed after the marks are picked, takes the plate's edge for its way and
-/// keeps both marks.
+/// keeps both marks. With the view turned 30 degrees, Horizontal and Vertical are the paper's.
 #[test]
 fn dimension_tools_lock_applies_between_two_centre_marks() {
     use crate::dim_view::DimensionOrientation;
@@ -3866,6 +4024,23 @@ fn dimension_tools_lock_applies_between_two_centre_marks() {
         let before: Vec<u64> = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect();
         click_paper(&mut h, (c.x + 32.0) as f32, (c.y + 5.0) as f32);
         assert_eq!(added_dimension(&mut h, &before)["text"], text, "{lock}: {:?}", status(&h));
+    }
+
+    h.app.run("drawing.view.edit", json!({"view": solidcraft_engine::doc::ids::encode(top), "set": {"rotation": 30}})).unwrap();
+    settle(&mut h);
+    let c = h.app.session.drawing("drawing.inspect").unwrap().view_centre(top).unwrap();
+    let (sin, cos) = cad_geom::det::sin_cos(30f64.to_radians());
+    for (choice, text) in [(DimensionOrientation::Horizontal, "17.32"), (DimensionOrientation::Vertical, "10.00")] {
+        assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+        h.frames(4);
+        // Each mark's own centre, 10 mm apart on paper.
+        click_paper(&mut h, c.x as f32, c.y as f32);
+        click_paper(&mut h, (c.x + 10.0 * cos) as f32, (c.y + 10.0 * sin) as f32);
+        assert_eq!(picked_centres(&h.app).len(), 2, "{choice:?}: two marks");
+        set_orientation(&mut h.app, choice);
+        let before = dimension_ids(&h);
+        click_paper(&mut h, (c.x + 25.0) as f32, (c.y + 32.0) as f32);
+        assert_eq!(added_dimension(&mut h, &before)["text"], text, "turned, {choice:?}: {:?}", status(&h));
     }
 }
 
@@ -5962,6 +6137,55 @@ fn a_placed_symbols_scale_or_angle_that_is_no_number_is_refused_in_its_card() {
     assert!(why.contains("0.01 to 100") && !why.contains("invalid parameters"), "{why}");
     assert_eq!((placement(&h, id).angle, h.app.session.undo.len()), (0.0, steps), "nothing changed");
     assert_eq!(crate::drawing_workspace::inspector_title(&h.app), tr!("ui.drawing_panel.placed_symbol"), "the card stays open");
+}
+
+/// OK pressed in the frame that types a number the card refuses waits as well (#32741): the card stays open
+/// with what was typed and says why, and nothing is sent.
+#[test]
+fn a_placed_symbols_ok_waits_for_a_number_refused_in_the_same_frame() {
+    let (mut h, _) = plate_sheet();
+    let id = placed_symbol(&mut h, false, json!({}));
+    open_placed_symbol(&mut h, id);
+    let steps = h.app.session.undo.len();
+    let ok = crate::scenario::rect_of("dialog:ok").expect("the card's OK").center();
+    let button = |pressed| egui::Event::PointerButton { pos: ok, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.step(&json!({"click": {"handle": "drawing:placed_symbol:scale"}})).unwrap();
+    h.step(&json!({"key": "A", "cmd": true})).unwrap();
+    h.frame_with(vec![egui::Event::PointerMoved(ok)]);
+    h.frame_with(vec![button(true)]);
+    h.frame_with(vec![egui::Event::Text("abc".into()), button(false)]);
+    h.frames(2);
+    assert_eq!((placement(&h, id).scale, h.app.session.undo.len()), (1.0, steps), "nothing is sent");
+    assert_eq!(crate::drawing_workspace::inspector_title(&h.app), tr!("ui.drawing_panel.placed_symbol"), "the card stays open");
+}
+
+/// A placed symbol's open card follows its symbol (#32741): a prompt added to the symbol gets its field, and OK
+/// sends its answer.
+#[test]
+fn an_open_placed_symbols_card_follows_its_symbols_prompts() {
+    let (mut h, _) = plate_sheet();
+    let id = placed_symbol(&mut h, true, json!({"LOT": "A1"}));
+    open_placed_symbol(&mut h, id);
+    assert!(crate::scenario::handle_at("drawing:placed_symbol:answer:QTY").is_none());
+    // The symbol as another command leaves it: one more text, which asks for QTY.
+    let mut d = h.app.session.drawing("drawing.inspect").unwrap().as_ref().clone();
+    for symbol in d.symbols.iter_mut() {
+        let mut record = serde_json::to_value(symbol.as_ref()).unwrap();
+        let pieces = record["pieces"].as_array_mut().unwrap();
+        let mut text = pieces.last().unwrap().clone();
+        let asked = serde_json::to_string(&text).unwrap().replace("LOT", "QTY");
+        text = serde_json::from_str(&asked).unwrap();
+        pieces.push(text);
+        *symbol = std::sync::Arc::new(serde_json::from_value(record).unwrap());
+    }
+    h.app.session.doc_mut().put_drawing(std::sync::Arc::new(d));
+    h.frames(3);
+    retype(&mut h, "drawing:placed_symbol:answer:QTY", "7");
+    h.step(&json!({"widget": tr!("ui.heading_ok")})).unwrap();
+    h.frames(2);
+    let answers = placement(&h, id).answers;
+    assert_eq!(answers.get("QTY").map(String::as_str), Some("7"), "{answers:?}");
+    assert_eq!(answers.get("LOT").map(String::as_str), Some("A1"), "{answers:?}");
 }
 
 /// A placed symbol's card takes a decimal comma as a decimal point (#32741), as the drawing's other
@@ -11483,11 +11707,13 @@ fn placing_a_parts_list_snaps_onto_the_title_blocks_top() {
     h.frames(4);
     let size = sheet_size(&mut h);
     let block = title_block_of(&h).expect("the sheet has a title block");
-    let middle = (block.min.x + block.max.x) * 0.5;
-    let (_, per_point) = paper_point(&mut h, Vec2::new(middle, block.max.y));
-    // In the sheet's lower right the list hangs from the pointer by its lower right; its bottom 4 points
-    // above the block's top is a third of the snap band.
-    let point = on_sheet(size, middle, block.max.y + 4.0 * per_point);
+    let (_, per_point) = paper_point(&mut h, Vec2::new(block.min.x, block.max.y));
+    // The list's top left follows the pointer. Its bottom 4 points above the block's top is a third of the
+    // snap band, and its right 20 mm in from the block's is off every line.
+    let sheet = active_sheet(&h.app).unwrap();
+    let list = solidcraft_engine::cmd::drawing_table_new_size(&h.app.session, sheet).unwrap().expect("its words are set");
+    let left = block.max.x - 20.0 - list.x;
+    let point = on_sheet(size, left, block.max.y + list.y + 4.0 * per_point);
     assert!(!crate::shell::covered(&h.app, pos2(point[0], point[1])), "the point is on the open sheet");
     h.step(&json!({"move": point})).unwrap();
     h.step(&json!({"click": point})).unwrap();
@@ -11495,7 +11721,7 @@ fn placing_a_parts_list_snaps_onto_the_title_blocks_top() {
     let id = h.app.session.drawing("drawing.inspect").unwrap().tables[0].id;
     let placed = outline_of(&mut h, &solidcraft_engine::doc::ids::encode(id));
     assert!((placed[1] - block.max.y).abs() < 1e-9, "on the block's top: {placed:?} against {block:?}");
-    assert!((placed[2] - middle).abs() < per_point, "its right at the pointer: {placed:?}");
+    assert!((placed[0] - left).abs() < per_point, "its left at the pointer: {placed:?}");
 }
 
 /// On a sheet whose zones move the drawing border in (an explicit ASME standard, #26830), a table
@@ -11522,9 +11748,9 @@ fn tables_snap_to_an_asme_sheets_border_and_title_block_as_drawn() {
     assert!(crate::drawing_workspace::start(&mut h.app, "drawing.parts_list"));
     h.frames(4);
     let size = sheet_size(&mut h);
-    let middle = (block.min.x + block.max.x) * 0.5;
-    let (_, per_point) = paper_point(&mut h, Vec2::new(middle, block.max.y));
-    let point = on_sheet(size, middle, block.max.y + 4.0 * per_point);
+    let (_, per_point) = paper_point(&mut h, Vec2::new(block.min.x, block.max.y));
+    let list = solidcraft_engine::cmd::drawing_table_new_size(&h.app.session, sheet.id).unwrap().expect("its words are set");
+    let point = on_sheet(size, block.max.x - 20.0 - list.x, block.max.y + list.y + 4.0 * per_point);
     assert!(!crate::shell::covered(&h.app, pos2(point[0], point[1])), "the point is on the open sheet");
     h.step(&json!({"move": point})).unwrap();
     h.step(&json!({"click": point})).unwrap();
@@ -11564,6 +11790,89 @@ fn placing_a_table_works_out_its_snap_lines_once() {
         crate::drawing_workspace::table_place::prepare(&mut h.app, &drawing, &[], u64::MAX);
     }
     assert_eq!(MADE.with(std::cell::Cell::get), 4, "a refusal is kept");
+
+    // Another table that the sheet draws only now, its words' font found with no new revision of the
+    // design (#32741): the list snaps to it too, worked out once more and then kept.
+    let sheet = active_sheet(&h.app).unwrap();
+    let bounds_mm = solidcraft_engine::geom::Aabb2 { min: Vec2::new(50.0, 100.0), max: Vec2::new(90.0, 120.0) };
+    let come = [drawing_scene::SheetObject { object: 77, kind: ObjectKind::RevisionTable, bounds_mm, boundary_mm: None }];
+    for (objects, made) in [(&come[..0], 5), (&come[..], 6), (&come[..], 6)] {
+        crate::drawing_workspace::table_place::prepare(&mut h.app, &drawing, objects, sheet);
+        assert_eq!(MADE.with(std::cell::Cell::get), made, "with {} other tables", objects.len());
+    }
+}
+
+/// Away from the border's corners a parts list to come follows the pointer by its top left, in the lower
+/// right of the sheet too, as it did before it snapped (#32741).
+#[test]
+fn a_parts_list_follows_the_pointer_by_its_top_left_all_over_the_sheet() {
+    use solidcraft_engine::doc::drawing::table::Place;
+
+    for (x, y) in [(0.3, 0.6), (0.7, 0.6), (0.6, 0.4), (0.3, 0.4)] {
+        let mut h = assembly_sheet();
+        assert!(crate::drawing_workspace::start(&mut h.app, "drawing.parts_list"));
+        h.frames(4);
+        let size = sheet_size(&mut h);
+        let (point, _) = paper_point(&mut h, Vec2::new(size.x * x, size.y * y));
+        assert!(!crate::shell::covered(&h.app, pos2(point[0], point[1])), "({x}, {y}) is on the free sheet");
+        // With the keys that suppress snapping held, nothing but the pointer places it.
+        h.step(&json!({"move": point})).unwrap();
+        h.step(&json!({"click": point, "alt": true})).unwrap();
+        h.frames(4);
+        let Place::At([left, top]) = h.app.session.drawing("drawing.inspect").unwrap().tables[0].place else { panic!("a free place") };
+        let (_, per_point) = paper_point(&mut h, Vec2::new(left, top));
+        assert!((left - size.x * x).abs() <= per_point && (top - size.y * y).abs() <= per_point, "({x}, {y}): at {left}, {top}");
+    }
+}
+
+/// A list whose right side comes to lie on the border's left, beside the sheet, is saved where its outline
+/// shows, not anchored in the corner a whole width further in (#32741).
+#[test]
+fn a_parts_list_beside_the_border_is_not_anchored_in_its_corner() {
+    use solidcraft_engine::doc::drawing::table::Place;
+
+    let mut h = assembly_sheet();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.parts_list"));
+    h.frames(4);
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().clone();
+    let sheet = drawing.sheets.iter().find(|sheet| Some(sheet.id) == active_sheet(&h.app)).unwrap().clone();
+    let border = drawing.sheet_drawing_space(&sheet).unwrap();
+    let list = solidcraft_engine::cmd::drawing_table_new_size(&h.app.session, sheet.id).unwrap().expect("its words are set");
+    let at = crate::drawing_sheet_page::OnScreen::for_test();
+    let painter = h.ctx.layer_painter(egui::LayerId::background());
+    let point = Vec2::new(border.min.x - list.x, border.max.y);
+    crate::drawing_workspace::table_place::on_sheet(&mut h.app, &painter, at, &drawing, &[], sheet.id, point, 1.0, true);
+    let Place::At([left, top]) = h.app.session.drawing("drawing.inspect").unwrap().tables[0].place else { panic!("a free place") };
+    assert!((left - point.x).abs() < 1e-9 && (top - point.y).abs() < 1e-9, "at {left}, {top} for {point:?}");
+}
+
+/// While the font of a word in the list to come is still looked for, there is no outline and a click places
+/// nothing; the tool stays, and places the list once the font is there (#32741).
+#[test]
+fn a_click_waits_while_a_parts_lists_words_wait_for_a_font() {
+    let mut h = assembly_sheet();
+    let hold = solidcraft_engine::sketch::fallback::gate::hold('\u{30f8}');
+    h.app.run("component.metadata.set", json!({"component": "Bolt", "description": "Bolt \u{30f8}"})).unwrap();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.parts_list"));
+    h.frames(4);
+    let size = sheet_size(&mut h);
+    let point = on_sheet(size, size.x * 0.3, size.y * 0.6);
+    let steps = h.app.session.undo.len();
+    let click = |h: &mut Harness| {
+        h.step(&json!({"move": point})).unwrap();
+        h.step(&json!({"click": point})).unwrap();
+        h.frames(3);
+        h.app.session.drawing("drawing.inspect").unwrap().tables.len()
+    };
+    assert_eq!((click(&mut h), h.app.session.undo.len()), (0, steps), "no outline, so nothing is placed");
+    assert!(crate::drawing_workspace::placing_parts_list(&h.app), "the tool stays");
+    drop(hold);
+    // The search for the font answers on its own thread.
+    let placed = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        click(&mut h) == 1
+    });
+    assert!(placed, "with the font there, a click places it");
 }
 
 /// A table near a line can still be placed off it: dragged a little and back it stays where it was,
@@ -13801,6 +14110,98 @@ fn a_removed_sections_line_is_dragged_and_the_section_stays_where_it_was_put() {
     assert_eq!(check(&mut h, "an arrow", &[(146.0, 170.0), (150.0, 190.0)]), before.other(), "flipped");
 }
 
+/// [`plate_sheet`] with a revolved section on its front view, nothing selected: the view and the section. A
+/// tower down beside the plate makes the view reach below it: (115, 170) to (165, 190) on the sheet, the plate
+/// its upper half. The section's line runs from (140, 150) to (140, 195), bare below the plate.
+fn revolved_section() -> (Harness, u64, u64) {
+    use solidcraft_engine::doc::ids;
+    let (mut h, front) = plate_sheet();
+    let tower = json!({"length": 20, "width": 20, "height": 40, "corner": [0, 30, -20], "body_name": "Tower", "operation": "new"});
+    h.app.run("solid.box", tower).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    let line = json!({"kind": "full", "points": [[50.0, -60.0], [50.0, 30.0]], "arrows": "right"});
+    let made = h.app.run("drawing.view.section", json!({"parent": front, "line": line, "cut_only": "revolved"})).unwrap();
+    let section = ids::decode(made["view"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    h.app.session.selection.clear();
+    (h, ids::decode(&front).unwrap(), section)
+}
+
+/// A double-click on an arrow of a revolved section's line flips the section while its line shows. While the
+/// line doesn't show, the same double-click finds no line there: nothing flips and no undo step is made.
+#[test]
+fn a_double_click_on_a_section_line_that_isnt_shown_flips_nothing() {
+    let (mut h, _, section) = revolved_section();
+    let double_click = |h: &mut Harness| {
+        let (base, tip) = cut_now(h, section).arrows_mm()[0];
+        let middle = base.lerp(tip, 0.5);
+        h.step(&json!({"click": on_screen(middle.x, middle.y), "double": true})).unwrap();
+        settle(h);
+        (cut_now(h, section).line.arrows(), h.app.session.undo.len())
+    };
+    let (was, undo) = (cut_now(&mut h, section).line.arrows(), h.app.session.undo.len());
+    select_only(&mut h, section);
+    let flipped = double_click(&mut h);
+    assert_eq!(flipped, (was.other(), undo + 1), "its line shows: it flips");
+    h.app.session.selection.clear();
+    h.frames(2);
+    assert_eq!(double_click(&mut h), flipped, "its line doesn't show: nothing changes");
+}
+
+/// A revolved section's cutting line shows, with its grips, only while the section is selected alone
+/// (#36886). Otherwise the pointer finds the view under it there. Selected, the line is gripped as any
+/// section's: a click on it keeps the section, and dragged whole or by an arrow it changes in one undo step
+/// while the section stays turned into its parent, at the line.
+#[test]
+fn a_revolved_sections_line_shows_and_is_gripped_only_while_it_is_selected_alone() {
+    use solidcraft_engine::doc::{drawing::view::CutOnly, ids};
+    let (mut h, front, section) = revolved_section();
+    let drawing = h.app.session.drawing("test").unwrap().id;
+    let gripped = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(2);
+        crate::scenario::handle_at("cut_end_0").is_some()
+    };
+    assert!(near_points(&cut_now(&mut h, section).points_mm(), &[(140.0, 150.0), (140.0, 195.0)], 0.05), "{:?}", cut_now(&mut h, section));
+
+    assert!(!gripped(&mut h), "nothing selected");
+    h.step(&json!({"move": on_screen(140.0, 175.0)})).unwrap();
+    h.frames(2);
+    assert_eq!(page(&mut h)["hover"]["object"], json!(ids::encode(front)), "the view under the bare line");
+    h.step(&json!({"click": on_screen(140.0, 175.0)})).unwrap();
+    h.frames(2);
+    assert_eq!(h.app.session.selection, vec![Sel::Drawing { drawing, object: front }]);
+    assert!(!gripped(&mut h), "its parent selected");
+    h.app.session.selection = [front, section].map(|object| Sel::Drawing { drawing, object }).to_vec();
+    assert!(!gripped(&mut h), "selected with another");
+
+    select_only(&mut h, section);
+    assert!(gripped(&mut h), "selected alone");
+    h.step(&json!({"click": on_screen(140.0, 160.0)})).unwrap();
+    h.frames(2);
+    assert_eq!(h.app.session.selection, vec![Sel::Drawing { drawing, object: section }], "a click on its line keeps it");
+    let mut undo = h.app.session.undo.len();
+    let mut check = |h: &mut Harness, what: &str| {
+        settle(h);
+        let cut = cut_now(h, section);
+        assert!(near_points(&cut.points_mm(), &[(150.0, 150.0), (150.0, 195.0)], 0.05), "{what}: {cut:?}, {:?}", h.app.status);
+        let d = h.app.session.drawing("test").unwrap();
+        assert_eq!(d.cut_only(section), Some(CutOnly::Revolved), "{what}");
+        assert_eq!(d.view_centre(section).unwrap(), d.view_centre(front).unwrap(), "{what}: in its parent");
+        undo += 1;
+        assert_eq!(h.app.session.undo.len(), undo, "{what}: one undo step");
+        let sheet = crate::drawing_sheet_page::active_sheet(&h.app).unwrap();
+        let objects = drawing_scene::extract(&mut h.app.session, sheet).unwrap().objects;
+        let picture = objects.iter().find(|o| o.object == section).expect("its picture").bounds_mm.center();
+        assert!((picture - Vec2::new(150.0, 185.0)).len() < 0.05, "{what}: at its line: {picture:?}");
+        cut.line.arrows()
+    };
+    h.step(&json!({"drag": [on_screen(140.0, 160.0), on_screen(150.0, 160.0)], "steps": 6})).unwrap();
+    let was = check(&mut h, "the whole line");
+    h.step(&json!({"drag": [{"handle": "cut_arrow_0"}, on_screen(144.0, 150.0)], "steps": 6})).unwrap();
+    assert_eq!(check(&mut h, "an arrow"), was.other(), "flipped");
+}
+
 /// A drag on the cutting line of a section the sheet draws out of date (a deferred drawing whose model
 /// moved on) moves nothing and says why (#32740): the line is lit, so its parent view must not go.
 #[test]
@@ -14049,10 +14450,11 @@ fn sliding_a_half_lines_leg_and_corner_keeps_it_square() {
     assert!((slid[0].x - 125.0).abs() < 0.05 && (slid[1].x - 140.0).abs() < 0.05 && slid[0].y > 181.0, "only up, square to the leg: {slid:?}");
     assert!((slid[0].y - slid[1].y).abs() < 1e-6 && (slid[2] - Vec2::new(140.0, 190.0)).len() < 0.05, "{slid:?}");
     select_only(&mut h, section);
-    h.step(&json!({"drag": [{"handle": "cut_corner_1"}, on_screen(143.0, slid[1].y)], "steps": 6})).unwrap();
+    // Clear of the view's centre and its top edge's middle, both at x 140: the corner would snap there.
+    h.step(&json!({"drag": [{"handle": "cut_corner_1"}, on_screen(147.0, slid[1].y)], "steps": 6})).unwrap();
     settle(&mut h);
     let cornered = cut_now(&mut h, section).points_mm();
-    assert!((cornered[1].x - 143.0).abs() < 0.05 && (cornered[2].x - 143.0).abs() < 0.05 && (cornered[0].x - 125.0).abs() < 0.05, "{cornered:?}");
+    assert!((cornered[1].x - 147.0).abs() < 0.05 && (cornered[2].x - 147.0).abs() < 0.05 && (cornered[0].x - 125.0).abs() < 0.05, "{cornered:?}");
     let (line, ..) = section_kept(&h, section);
     let &[a, b, c] = line.points() else { panic!("three points: {line:?}") };
     assert!((b - a).dot(c - b).abs() < 1e-6, "square at the corner: {line:?}");
@@ -14076,6 +14478,32 @@ fn double_clicking_an_arrow_flips_the_section_in_one_undo_step() {
     assert!(line.points().iter().zip(flipped.points()).all(|(a, b)| (*a - *b).len() < 1e-9), "{line:?}");
     assert_eq!((letter_now, place_now), (letter, place), "letter and place kept");
     assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+}
+
+/// Where two sections' arrows run side by side, a double-click flips the one it is on (#32741), the one a
+/// click there picks, not the later one a millimetre away.
+#[test]
+fn double_clicking_one_of_two_arrows_side_by_side_flips_its_own_section() {
+    let longer = json!({"kind": "full", "points": [[50.0, -12.0], [50.0, 32.0]], "arrows": "right"});
+    let (mut h, front, first) = plate_section(longer);
+    let beside = json!({"kind": "full", "points": [[52.0, -10.0], [52.0, 30.0]], "arrows": "right"});
+    let parent = solidcraft_engine::doc::ids::encode(front);
+    let made = h.app.run("drawing.view.section", json!({"parent": parent, "line": beside, "place": {"at": [330, 200]}})).unwrap();
+    let second = solidcraft_engine::doc::ids::decode(made["view"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    h.app.session.selection.clear();
+    h.frames(2);
+    let (base, tip) = cut_now(&mut h, first).arrows_mm()[0];
+    let (on, near) = (base.lerp(tip, 0.6), cut_now(&mut h, second).arrows_mm());
+    let away = near.iter().map(|(a, b)| cad_geom::vec_geom::nearest_on_polylines(&[vec![*a, *b]], on).unwrap().dist(on)).fold(f64::MAX, f64::min);
+    assert!((away - 1.0).abs() < 1e-6, "the second's arrow is a millimetre away: {away}");
+    let sides = |h: &Harness| [first, second].map(|section| section_kept(h, section).0.arrows());
+    let before = sides(&h);
+    h.step(&json!({"click": on_screen(on.x, on.y), "double": true})).unwrap();
+    settle(&mut h);
+    let after = sides(&h);
+    assert_ne!(after[0], before[0], "the one under the pointer flips");
+    assert_eq!(after[1], before[1], "the one beside it stays");
 }
 
 /// An arrow dragged across its line flips the section too (#32740, Q1); dragged and let go on its own
@@ -14293,6 +14721,156 @@ fn a_cutting_line_drag_runs_no_command_until_release() {
     h.frame_with(vec![button(from + egui::vec2(20.0, 0.0), false)]);
     settle(&mut h);
     assert_eq!(h.app.session.undo.len(), undo + 1, "the release runs one");
+}
+
+/// [`block_sheet`] 80 mm tall, its front view (115 to 165 by 160 to 200 on the sheet, its centre at
+/// (140, 180)) turned by `turn` degrees, with a hole of radius 3 through the front's (30, 40): (130, 180)
+/// on the sheet when not turned, 1.5 mm in radius there. A section of that view through `line`, selected
+/// alone: the harness and the section.
+fn section_beside_a_hole(line: Value, turn: f64) -> (Harness, u64) {
+    let (mut h, front) = block_sheet(80.0);
+    let hole = json!({"radius": 3, "height": 100, "base": [30, -10, 40], "axis": "Y", "operation": "cut", "targets": ["Plate"]});
+    h.app.run("solid.cylinder", hole).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    if turn != 0.0 {
+        h.app.run("drawing.view.edit", json!({"view": front, "set": {"rotation": turn}})).unwrap();
+    }
+    let made = h.app.run("drawing.view.section", json!({"parent": front, "line": line, "place": {"at": [330, 80]}})).unwrap();
+    let section = solidcraft_engine::doc::ids::decode(made["view"].as_str().unwrap()).unwrap();
+    settle(&mut h);
+    select_only(&mut h, section);
+    (h, section)
+}
+
+/// Up across the middle of that view and past it: (140, 155) to (140, 205) on the sheet when not turned.
+fn line_through_the_middle() -> Value {
+    json!({"kind": "full", "points": [[50.0, -10.0], [50.0, 90.0]], "arrows": "right"})
+}
+
+/// Drags from `from` to `to` on screen in six moves with `held` down, and lets go unless `esc` ends it
+/// first.
+fn drag_holding(h: &mut Harness, from: Pos2, to: Pos2, held: egui::Modifiers, esc: bool) {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: held };
+    h.frame_with_modifiers(vec![egui::Event::PointerMoved(from), button(from, true)], held);
+    for step in 1..=6 {
+        h.frame_with_modifiers(vec![egui::Event::PointerMoved(from + (to - from) * (step as f32 / 6.0))], held);
+    }
+    if esc {
+        h.step(&json!({"key": "Escape"})).unwrap();
+    }
+    h.frame_with_modifiers(vec![button(to, false)], held);
+    h.frame_with_modifiers(Vec::new(), egui::Modifiers::NONE);
+    settle(h);
+}
+
+/// A placed line's end snaps as it is dragged (#36886): let go near a hole's centre it is on the centre
+/// itself, though the press was beside the grip's middle, in one undo step. Esc during the same drag
+/// leaves the line as it was.
+#[test]
+fn a_cutting_lines_end_dragged_near_a_holes_centre_lands_on_it() {
+    let (mut h, section) = section_beside_a_hole(line_through_the_middle(), 0.0);
+    let (before, ..) = section_kept(&h, section);
+    let undo = h.app.session.undo.len();
+    let beside = egui::vec2(4.0, 3.0);
+    let from = crate::scenario::handle_at("cut_end_1").expect("the end's grip") + beside;
+    let to = Pos2::from(on_screen(130.9, 181.0)) + beside;
+    drag_holding(&mut h, from, to, egui::Modifiers::NONE, true);
+    assert_eq!((section_kept(&h, section).0, h.app.session.undo.len()), (before, undo), "Esc: as it was, nothing sent");
+    select_only(&mut h, section);
+    drag_holding(&mut h, from, to, egui::Modifiers::NONE, false);
+    let now = cut_now(&mut h, section).points_mm();
+    assert!(near_points(&now, &[(140.0, 155.0), (130.0, 180.0)], 1e-6), "on the hole's centre: {now:?}, {:?}", h.app.status);
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+}
+
+/// The keys that turn the Section View tool's snaps off turn them off for a drag of a placed line too
+/// (#36886): with Alt held the end stays where it is let go, beside the hole's centre.
+#[test]
+fn a_cutting_lines_end_dragged_with_the_snaps_off_stays_beside_the_hole() {
+    let (mut h, section) = section_beside_a_hole(line_through_the_middle(), 0.0);
+    let undo = h.app.session.undo.len();
+    let from = crate::scenario::handle_at("cut_end_1").expect("the end's grip");
+    drag_holding(&mut h, from, Pos2::from(on_screen(130.9, 181.0)), egui::Modifiers::ALT, false);
+    let now = cut_now(&mut h, section).points_mm();
+    assert!(near_points(&now, &[(140.0, 155.0), (130.9, 181.0)], 0.05), "where it was let go: {now:?}, {:?}", h.app.status);
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+}
+
+/// The middle piece of a line with a jog, dragged near a hole's centre, runs through the centre (#36886):
+/// it slides square to itself, and the two pieces beside it stay level.
+#[test]
+fn a_jogged_lines_middle_piece_dragged_near_a_holes_centre_runs_through_it() {
+    let jogged = json!({"kind": "offset", "points": [[-10.0, 60.0], [40.0, 60.0], [40.0, 20.0], [110.0, 20.0]], "arrows": "right"});
+    let (mut h, section) = section_beside_a_hole(jogged, 0.0);
+    let was = cut_now(&mut h, section).points_mm();
+    assert!(near_points(&was, &[(110.0, 190.0), (135.0, 190.0), (135.0, 170.0), (170.0, 170.0)], 1e-6), "{was:?}");
+    let undo = h.app.session.undo.len();
+    let from = crate::scenario::handle_at("cut_leg_1").expect("the middle piece's grip");
+    drag_holding(&mut h, from, Pos2::from(on_screen(130.8, 180.9)), egui::Modifiers::NONE, false);
+    let now = cut_now(&mut h, section).points_mm();
+    assert!(
+        near_points(&now, &[(110.0, 190.0), (130.0, 190.0), (130.0, 170.0), (170.0, 170.0)], 1e-6),
+        "through the hole's centre: {now:?}, {:?}",
+        h.app.status
+    );
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+}
+
+/// On a view turned by 30 degrees a placed line's end snaps to the hole where the sheet shows it, and
+/// to the paper's horizontal through the other end, not the view's own (#36886).
+#[test]
+fn on_a_turned_view_a_cutting_lines_end_snaps_to_the_hole_and_to_the_papers_horizontal() {
+    let (mut h, section) = section_beside_a_hole(line_through_the_middle(), 30.0);
+    let cut = cut_now(&mut h, section);
+    let (hole, first) = (cut.to_sheet(Vec2::new(30.0, 40.0)), cut.points_mm()[0]);
+    assert!((hole.y - 180.0).abs() > 1.0, "the view is turned: {hole:?}");
+    let from = crate::scenario::handle_at("cut_end_1").expect("the end's grip");
+    drag_holding(&mut h, from, Pos2::from(on_screen(hole.x + 0.9, hole.y + 1.0)), egui::Modifiers::NONE, false);
+    let now = cut_now(&mut h, section).points_mm();
+    assert!(near_points(&now, &[(first.x, first.y), (hole.x, hole.y)], 1e-6), "on the hole's centre: {now:?}, {:?}", h.app.status);
+
+    // Level with the first end and across the lower corner of the view, on the far side of its centre.
+    select_only(&mut h, section);
+    let to = Vec2::new(if first.x > 140.0 { first.x - 42.0 } else { first.x + 42.0 }, first.y + 1.0);
+    let from = crate::scenario::handle_at("cut_end_1").expect("the end's grip");
+    drag_holding(&mut h, from, Pos2::from(on_screen(to.x, to.y)), egui::Modifiers::NONE, false);
+    let level = cut_now(&mut h, section).points_mm();
+    assert!((level[1].y - level[0].y).abs() < 1e-6, "level on the paper: {level:?}, {:?}", h.app.status);
+    assert!((level[1].x - to.x).abs() < 0.05, "as far across as it was dragged: {level:?}");
+}
+
+/// A line that rests near a snap point stays there under a long press (#36886): held still it isn't
+/// moved at all, and moved by less than a click may, it goes with the pointer. Here the line runs half
+/// a millimetre beside the view's centre.
+#[test]
+fn a_long_press_on_a_cutting_line_near_a_snap_point_does_not_move_it_there() {
+    let line = json!({"kind": "full", "points": [[51.0, -10.0], [51.0, 90.0]], "arrows": "right"});
+    let (mut h, section) = section_beside_a_hole(line, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let (before, ..) = section_kept(&h, section);
+    let per_mm = on_screen(141.0, 180.0)[0] - on_screen(140.0, 180.0)[0];
+    for aside in [0.0_f32, 3.0] {
+        select_only(&mut h, section);
+        let undo = h.app.session.undo.len();
+        let from = crate::scenario::handle_at("cut_leg_0").expect("the line's grip at its middle");
+        let to = from + egui::vec2(aside, 0.0);
+        h.frame_with(vec![egui::Event::PointerMoved(from), button(from, true)]);
+        // Over a second: longer than a click.
+        h.frames(70);
+        h.frame_with(vec![egui::Event::PointerMoved(to)]);
+        h.frames(2);
+        h.frame_with(vec![button(to, false)]);
+        settle(&mut h);
+        if aside == 0.0 {
+            assert_eq!((section_kept(&h, section).0, h.app.session.undo.len()), (before.clone(), undo), "held still: as it was");
+            continue;
+        }
+        // It went along with the pointer, so the long press was a drag, and not onto the centre's x.
+        let now = cut_now(&mut h, section).points_mm();
+        let x = 140.5 + f64::from(aside / per_mm);
+        assert!(near_points(&now, &[(x, 155.0), (x, 205.0)], 0.05), "moved {aside} px: {now:?}, {:?}", h.app.status);
+        assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+    }
 }
 
 /// A section selected alone shows its line's grips: its ends, a slide grip on its leg and a grip on

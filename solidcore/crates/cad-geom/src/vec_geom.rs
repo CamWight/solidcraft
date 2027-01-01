@@ -598,6 +598,17 @@ pub fn turned_quarters(p: Vec2, centre: Vec2, quarters: u8) -> Vec2 {
     }
 }
 
+/// The way straight across from line `a` to line `b`, which are parallel, as two silhouettes of a round
+/// part are: square to `a`, or to `b` where `a` is one point, or from one to the other where both are.
+/// Not a unit vector then.
+#[must_use]
+pub fn way_across(a: [Vec2; 2], b: [Vec2; 2]) -> Vec2 {
+    let along = |[p, q]: [Vec2; 2]| (q - p).normalized();
+    along(a)
+        .or_else(|| along(b))
+        .map_or(b[0] - a[0], Vec2::perp)
+}
+
 /// `by` split into its part along the line from `a` to `b` and its part square to it: how far a
 /// point on the line slides along it, and how far the line itself moves sideways. The two add up
 /// to `by`. None for a line whose ends are not apart.
@@ -661,6 +672,20 @@ pub fn label_beyond(anchor: Vec2, out: Vec2, half: Vec2) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Square to the first line, to the second where the first is a point, and from one point to the other.
+    #[test]
+    fn the_way_across_two_lines_is_square_to_them_or_from_point_to_point() {
+        let at = Vec2::new;
+        let (a, b) = ([at(0.0, 0.0), at(8.0, 0.0)], [at(1.0, 5.0), at(4.0, 5.0)]);
+        assert_eq!(way_across(a, b), at(0.0, 1.0));
+        assert_eq!(way_across([at(2.0, 0.0); 2], b), at(0.0, 1.0));
+        assert_eq!(
+            way_across([at(2.0, 0.0); 2], [at(5.0, 4.0); 2]),
+            at(3.0, 4.0)
+        );
+        assert_eq!(way_across([at(2.0, 0.0); 2], [at(2.0, 0.0); 2]), Vec2::ZERO);
+    }
 
     /// A handle dragged about a centre gives the stretch and the turn that take it there:
     /// anticlockwise positive, clockwise negative, half a turn at most; a point on the centre gives

@@ -36,9 +36,10 @@
 //! turned view is placed at a point, no view lines up with a turned view, and no section or auxiliary view
 //! is made from one yet; at most [`MAX_VIEWS`] views, listed by id ([`Drawing::add_views`]).
 
+use cad_geom::circle_points::turned_plane;
 use cad_geom::det::DetMath;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cad_values::{Plane, Vec2, Vec3};
@@ -761,11 +762,18 @@ pub fn turn_sin_cos(degrees: f64) -> (f64, f64) {
     }
 }
 
+/// The step a view's turn is kept in ([`kept_turn`]), in degrees. A view turned to make a line level or
+/// upright leaves it up to half a step off, and twice that where its direction is turned too.
+pub const TURN_STEP: f64 = 1.0 / TURN_STEPS;
+
+/// How many of those steps make a degree.
+const TURN_STEPS: f64 = 100.0;
+
 /// A turn of `degrees` as a view keeps it: 0 up to 360, to 0.01° as its label prints it, so a view
 /// drawn turned never reads 0° or 360°; one that rounds to a whole turn isn't turned, nor is one that
 /// isn't a number. The one rule the edit keeps a turn by and a saved drawing is checked against.
 pub fn kept_turn(degrees: f64) -> f64 {
-    let kept = (degrees.rem_euclid(360.0) * 100.0).round() / 100.0;
+    let kept = (degrees.rem_euclid(360.0) * TURN_STEPS).round() / TURN_STEPS;
     if kept < 360.0 { kept } else { 0.0 }
 }
 
@@ -795,7 +803,10 @@ impl DetailBoundary {
     }
 
     /// The region round the same model point once the view it is drawn on, seen on `was`, is seen on
-    /// `now`: its centre goes with the model and its size stays.
+    /// `now`: its centre goes with the model. A rectangle goes with it whole where the view's axes only
+    /// swap or turn round, so it shows the same part of the model. On a section whose cutting line is
+    /// slanted the flip turns the picture by another angle, which a rectangle on the view's axes can't
+    /// follow: it keeps its centre and its size there.
     fn carried(self, was: &Plane, now: &Plane) -> DetailBoundary {
         let to = |x: f64, y: f64| now.to_local(was.to_world(Vec2::new(x, y)));
         match self {
@@ -803,6 +814,11 @@ impl DetailBoundary {
             DetailBoundary::Rectangle { min, max } => {
                 let centre = to((min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5);
                 let half = Vec2::new(max[0] - min[0], max[1] - min[1]) * 0.5;
+                let turned = |p: Vec2| now.dir_to_local(was.dir_to_world(p));
+                let x = turned(Vec2::X);
+                let on_axes = x.x.abs() <= solidcraft_geom::EPS || x.y.abs() <= solidcraft_geom::EPS;
+                let half = if on_axes { turned(half) } else { half };
+                let half = Vec2::new(half.x.abs(), half.y.abs());
                 DetailBoundary::Rectangle { min: (centre - half).into(), max: (centre + half).into() }
             }
         }
@@ -992,6 +1008,21 @@ fn or_default<T>(chain: &[&View], field: impl Fn(&ViewOverrides) -> Option<T>, v
     inherited(chain, field).unwrap_or(Setting { value, set_by: SetBy::Default })
 }
 
+/// The lines of the model that what is placed on a view runs along, which the drawing alone doesn't know, in
+/// the design's frame: read from the model before an edit that can turn a picture round
+/// ([`Drawing::keeping_children`]). One it doesn't name runs as a level line does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelRuns {
+    /// By dimension: from the first point of its line to the last ([`Dimension::runs_as_its_points`]).
+    ///
+    /// [`Dimension::runs_as_its_points`]: super::dimension::Dimension::runs_as_its_points
+    pub dimensions: BTreeMap<u64, Vec3>,
+    /// By centre mark: the two ends of the edge it lies along ([`CentreMark::along`]).
+    ///
+    /// [`CentreMark::along`]: super::centre_mark::CentreMark::along
+    pub marks: BTreeMap<u64, [Vec3; 2]>,
+}
+
 impl Drawing {
     /// Adds `views`, each where its id puts it: a drawing lists its views by id, never in the order
     /// they were added in, so the same views always save as the same bytes. Every edit keeps the
@@ -1043,12 +1074,18 @@ impl Drawing {
     /// ([`PlaneGeom::shown_turned_round`]): a section flipped to look the other way (#32740), a front view
     /// made the back view. A detail's region, a section's cutting line and an auxiliary view's side are
     /// saved on that view's plane, so left as they were they would show another part ([`ViewKind::carry`]).
-    /// What is placed on a view whose own picture turns round goes with the picture ([`Drawing::carry_placed`]).
+    /// What is placed on a view whose own picture turns round goes with the picture ([`Drawing::carry_placed`]),
+    /// with the lines of the model it runs along as `runs` has them.
     ///
     /// # Errors
     ///
     /// Only `change`'s own.
-    pub fn keeping_children<T, E>(&mut self, id: u64, change: impl FnOnce(&mut Drawing) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
+    pub fn keeping_children<T, E>(
+        &mut self,
+        id: u64,
+        runs: &ModelRuns,
+        change: impl FnOnce(&mut Drawing) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
         let plane = |d: &Drawing, child: u64| match d.view(child)?.kind {
             ViewKind::Detail { parent, .. }
             | ViewKind::Section { parent, .. }
@@ -1078,7 +1115,7 @@ impl Drawing {
         for (view, was) in pictures {
             let now = self.resolve_view(view).ok().filter(|now| was.basis.shown_turned_round(&now.basis, PARALLEL));
             if let Some(now) = now {
-                self.carry_placed(view, was, &now, !set_another_way);
+                self.carry_placed(view, runs, was, &now, !set_another_way);
             }
         }
         Ok(made)
@@ -1089,19 +1126,21 @@ impl Drawing {
     /// side of it, where `dimensions` go with it ([`Dimension::carry`]), what has a place on paper from the
     /// view's centre goes with the picture ([`Drawing::move_placed_on`]), a leader's end and a balloon's tip
     /// with it, and a centre mark's arms keep their lengths where they point ([`CentreMark::carry_arms`]).
-    fn carry_placed(&mut self, id: u64, was: ResolvedView, now: &ResolvedView, dimensions: bool) {
+    fn carry_placed(&mut self, id: u64, runs: &ModelRuns, was: ResolvedView, now: &ResolvedView, dimensions: bool) {
         let to = |p: Vec2| now.basis.dir_to_local(was.basis.dir_to_world(p));
         for dimension in self.dimensions.iter_mut().filter(|dimension| dimensions && dimension.view == id) {
-            Arc::make_mut(dimension).carry(to);
+            let run = runs.dimensions.get(&dimension.id).map_or(Vec2::X, |run| was.basis.dir_to_local(*run));
+            Arc::make_mut(dimension).carry(run, to);
         }
         // A turn on the sheet in the same edit has moved these already (`drawing.view.edit`), so both
         // pictures are turned as the view is now.
         let (was, now) = (ResolvedView { rotation: now.rotation, ..was }.drawn(), now.drawn());
         let on_sheet = |p: Vec2| now.dir_to_local(was.dir_to_world(p));
         self.move_placed_on(id, |at| on_sheet(at.into()).into());
-        // A mark's arms are the sheet's axes', on a turned view too.
+        // A mark's arms are the sheet's axes', on a turned view too, or its edge's where it lies along one.
         for mark in self.centre_marks.iter_mut().filter(|mark| mark.view == id && mark.end_overshoot_mm.is_some()) {
-            Arc::make_mut(mark).carry_arms(on_sheet);
+            let (was, now) = runs.marks.get(&mark.id).map_or((was, now), |ends| (turned_plane(&was, *ends), turned_plane(&now, *ends)));
+            Arc::make_mut(mark).carry_arms(|p| now.dir_to_local(was.dir_to_world(p)));
         }
     }
 

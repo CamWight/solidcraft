@@ -7197,6 +7197,35 @@ fn a_cut_only_sections_picture_follows_its_edited_line() {
     }
 }
 
+/// A revolved section's line slid onto the bar's end face or off the bar, where it cuts nothing (#32741):
+/// what is placed on the section still goes with the line, as if the whole bar were drawn there. Slid,
+/// flipped and turned out there and brought back, a note is where the same steps on the bar would put it.
+#[test]
+fn a_revolved_sections_line_slid_off_the_part_and_back_keeps_what_is_placed_on_it() {
+    let (mut s, front) = bar_drawing();
+    let line = |points: Value, arrows: &str| json!({"line": cutting("full", points, arrows)});
+    let upright = |x: f64, arrows: &str| line(json!([[x, -20.0], [x, 20.0]]), arrows);
+    let (_, section) = create(&mut s, SECTION, cut_only_at(front, 230.0, "revolved"));
+    run(&mut s, "drawing.note.add", json!({"anchor": {"view": ids::encode(section)}, "at": [30, 12], "content": "RIB"}));
+    let mut step = |set: Value, drawn: bool, at: [f64; 2], what: &str| {
+        let steps = s.undo.len();
+        edit_view(&mut s, section, set);
+        assert_eq!(s.undo.len(), steps + 1, "{what}: one undo step");
+        let status = &inspect_view(&mut s, section)["extents"]["status"];
+        assert_eq!(status == &json!("placeholder"), !drawn, "{what}: {status}");
+        let noted = Vec2::from(s.drawing("test").unwrap().notes[0].at);
+        assert!((noted - Vec2::from(at)).len() < 1e-9, "{what}: {noted:?}");
+    };
+    // The bar runs from -40 to 40. The note is 10 mm right of the picture's middle and 12 mm above it.
+    step(upright(40.0, "right"), false, [50.0, 12.0], "on the end face");
+    step(upright(60.0, "right"), false, [70.0, 12.0], "off the bar");
+    step(upright(60.0, "left"), false, [50.0, 12.0], "flipped off the bar");
+    step(upright(-30.0, "left"), true, [-40.0, 12.0], "back on the bar, flipped");
+    step(upright(-30.0, "right"), true, [-20.0, 12.0], "flipped back");
+    step(line(json!([[-60.0, 20.0], [60.0, 20.0]]), "right"), false, [10.0, 32.0], "turned level above the bar");
+    step(upright(20.0, "right"), true, [30.0, 12.0], "where the line began");
+}
+
 /// A revolved section goes with its parent view and nowhere by itself, by either move command, and is
 /// copied with it, not alone; a removed one moves alone and stands still when the parent moves. Neither
 /// copy loses what it shows.
@@ -7939,10 +7968,46 @@ fn a_cutting_line_slid_past_a_boss_keeps_what_is_placed_by_its_model_point() {
         slide(&mut s, 15.0, "left");
         assert!(same(on_paper(&s), start), "turned {turn}: back where the line began, each is where it was put: {:?}", on_paper(&s));
 
+        // Off the parts, where nothing of them is left to draw, and back.
+        slide(&mut s, 80.0, "left");
+        assert_eq!(inspect_view(&mut s, cut)["extents"]["provenance"], json!("cut_away"), "nothing is left of the parts");
+        slide(&mut s, 45.0, "left");
+        assert!(same(by_model(&s), placed), "turned {turn}: off the parts and back past the boss: {placed:?} became {:?}", by_model(&s));
+        slide(&mut s, 15.0, "left");
+        assert!(same(on_paper(&s), start), "turned {turn}: off the parts and back where the line began: {:?}", on_paper(&s));
+
         let before = on_paper(&s);
         edit_view(&mut s, cut, json!({"line": cutting("full", json!([[50.0, -10.0], [50.0, 70.0]]), "left")}));
         assert!(same(on_paper(&s), before), "turned {turn}: a line turned to look another way moves nothing");
     }
+}
+
+/// A flipped section shows the other side of the cut, mirrored: the line of a dimension aligned with an
+/// upright edge stays on its side of the edge in the model, so its offset turns round (#32741), and a second
+/// flip puts it back. One along a level edge keeps its offset, above the edge in both.
+#[test]
+fn a_flipped_section_keeps_an_aligned_dimensions_line_on_its_side_of_its_edge() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 60, "height": 10, "body_name": "Plate"}));
+    run(&mut s, "drawing.create", json!({}));
+    let (_, top) = create(&mut s, BASE, json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1"}));
+    let line = |arrows: &str| cutting("full", json!([[-10.0, 15.0], [110.0, 15.0]]), arrows);
+    let (_, cut) = create(&mut s, SECTION, json!({"parent": ids::encode(top), "line": line("left"), "place": {"at": [300.0, 80.0]}}));
+    for edge in [json!([100, 60, 5]), json!([50, 60, 10])] {
+        let kind = json!({"length": {"edge": edge, "direction": "aligned"}});
+        run(&mut s, "drawing.dimension.add", json!({"view": ids::encode(cut), "kind": kind, "offset_mm": 7}));
+    }
+    let offsets = |s: &Session| s.drawing("test").unwrap().dimensions.iter().map(|one| one.offset_mm).collect::<Vec<f64>>();
+    let sorted = |mut all: Vec<f64>| {
+        all.sort_by(f64::total_cmp);
+        all
+    };
+    let before = offsets(&s);
+    assert_eq!(before, [7.0, 7.0]);
+    edit_view(&mut s, cut, json!({"line": line("right")}));
+    assert_eq!(sorted(offsets(&s)), [-7.0, 7.0], "the one along the upright edge turned round");
+    edit_view(&mut s, cut, json!({"line": line("left")}));
+    assert_eq!(offsets(&s), before, "flipped back");
 }
 
 /// `line_align` lines a full section's cutting line up on the sheet, resolved once into `line`, one
