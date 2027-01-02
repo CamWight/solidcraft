@@ -10,6 +10,7 @@ use solidcraft_engine::doc::drawing::{
     measure::{LinearDirection, Reading},
 };
 use solidcraft_engine::doc::drawing_view::{Exploded, Shows, TangentEdges, ViewDirection};
+use solidcraft_engine::drawing_dimension_paper::Turn;
 use solidcraft_engine::drawing_view::not_cut_yet_kind;
 
 use super::view_bodies::{self, Bodies, ReadFrom, Row};
@@ -350,6 +351,17 @@ pub(super) struct ViewEdit {
     /// `hide_bodies` and `shows`. Hide in This View, Undo or a model change under the open panel
     /// reads it again.
     read_from: Option<ReadFrom>,
+}
+
+impl ViewEdit {
+    /// Keeps the bodies ticked and the Shows chosen but not applied yet, after the panel itself ran a
+    /// command that changes something else of the view (its cutting line, its orientation): the design's
+    /// new revision alone doesn't read the list again.
+    fn keep_bodies(&mut self, app: &SolveApp) {
+        if let Some(from) = self.read_from.as_mut() {
+            from.revision = app.session.revision;
+        }
+    }
 }
 
 /// Edit View's Shows (#22107). As shown in the design is `shows: "design"`; All bodies and Chosen
@@ -879,6 +891,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         if current_direction != Some(next) && super::placement::apply_orientation(app, view, named, degrees) {
             current_direction = Some(next);
             edit.read.4 = Some(next);
+            edit.keep_bodies(app);
         }
     }
     if let Some((feature, copy)) = callout {
@@ -886,6 +899,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         if let Err(error) = app.run("drawing.hardware_callout.add", params) {
             super::say_refused(app, "drawing.hardware_callout.add", &error);
         }
+        edit.keep_bodies(app);
         app.drawing_workspace.view_edit = Some(edit);
         return false;
     }
@@ -894,11 +908,13 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         if let Err(error) = app.run("drawing.view.edit", json!({"view": ids::encode(view), "set": set})) {
             super::say_refused(app, "drawing.view.edit", &error);
         }
+        edit.keep_bodies(app);
         app.drawing_workspace.view_edit = Some(edit);
         return false;
     }
     if let Some(line) = recut {
         super::section::recut(app, view, line);
+        edit.keep_bodies(app);
         app.drawing_workspace.view_edit = Some(edit);
         return false;
     }
@@ -1012,11 +1028,47 @@ fn flat_body_row(ui: &mut egui::Ui, app: &SolveApp, body: &mut String) {
 
 pub(super) struct DimensionEdit {
     dimension: u64,
+    fields: DimensionFields,
+    /// The fields as the dimension had them when they were last read.
+    read: DimensionFields,
+    /// What the sketch dimension it follows says beside its value, read at this revision of the
+    /// design ([`solidcraft_engine::cmd::drawing_followed_tolerance`]).
+    followed: (u64, Option<Annotated>),
+}
+
+impl DimensionEdit {
+    /// Goes with the dimension as it is `now`, which a drag, an undo or a script can change while its window is
+    /// open: a field not changed here follows it, one that is stays until Apply or Cancel.
+    fn follow(&mut self, now: DimensionFields) {
+        fn one<T: Clone + PartialEq>(field: &mut T, last: &T, now: &T) {
+            if field == last {
+                field.clone_from(now);
+            }
+        }
+        let Self { fields, read, .. } = self;
+        let last = std::mem::replace(read, now);
+        one(&mut fields.offset, &last.offset, &read.offset);
+        one(&mut fields.decimals, &last.decimals, &read.decimals);
+        one(&mut fields.reading, &last.reading, &read.reading);
+        one(&mut fields.shown_as, &last.shown_as, &read.shown_as);
+        one(&mut fields.text_way, &last.text_way, &read.text_way);
+        one(&mut fields.text, &last.text, &read.text);
+        one(&mut fields.role, &last.role, &read.role);
+        one(&mut fields.tolerance, &last.tolerance, &read.tolerance);
+        one(&mut fields.ends[0], &last.ends[0], &read.ends[0]);
+        one(&mut fields.ends[1], &last.ends[1], &read.ends[1]);
+        one(&mut fields.second, &last.second, &read.second);
+    }
+}
+
+/// What a placed dimension's window shows and takes.
+#[derive(Clone)]
+struct DimensionFields {
     offset: String,
     decimals: usize,
     /// Which of the reading choices is picked: 0 projected, 1 the true model's.
     reading: usize,
-    /// How a diameter is shown: 0 a leader, 1 horizontal, 2 vertical ([`SHOWN_AS`]).
+    /// How a diameter is shown: 0 a leader, 1 horizontal, 2 vertical ([`SHOWN_AS`]), 3 another way.
     shown_as: usize,
     /// How its text sits: 0 as its drawing sets it, 1 aligned, 2 horizontal ([`TEXT_WAYS`]).
     text_way: usize,
@@ -1028,17 +1080,12 @@ pub(super) struct DimensionEdit {
     /// Its first end's style and its second's, each 0 for its sheet's, else one past its place in
     /// `EndStyle::ALL`.
     ends: [usize; 2],
-    /// What the sketch dimension it follows says beside its value, read at this revision of the
-    /// design ([`solidcraft_engine::cmd::drawing_followed_tolerance`]).
-    followed: (u64, Option<Annotated>),
-    /// Whether `role` and `tolerance` are that sketch dimension's, not typed here.
-    of_sketch: bool,
     /// Its second unit (#22084): 0 the drawing's, 1 none, else one of [`second_unit_names`] two past
     /// its place.
     second: usize,
 }
 
-/// A dimension's own second unit as the editor lists it ([`DimensionEdit::second`]).
+/// A dimension's own second unit as the editor lists it ([`DimensionFields::second`]).
 fn second_choice(own: Option<&SecondUnit>) -> usize {
     match own {
         None => 0,
@@ -1141,16 +1188,16 @@ fn ends_shown(kind: &DimensionKind) -> usize {
 const TEXT_WAYS: [Option<TextDirection>; 3] = [None, Some(TextDirection::Aligned), Some(TextDirection::Unidirectional)];
 
 /// The ways a diameter is shown that its card offers, in order: a leader, then a linear dimension
-/// horizontal or vertical.
+/// level or upright on the paper.
 const SHOWN_AS: [Option<LinearDirection>; 3] = [None, Some(LinearDirection::Horizontal), Some(LinearDirection::Vertical)];
 
-/// A dimension's shown-as choice, where it has one: a diameter shown as a leader, horizontal or
-/// vertical. One along another way (set by command) keeps it, as the card offers no choice for it.
-fn shown_as_choice(kind: &DimensionKind) -> Option<usize> {
-    match kind {
-        DimensionKind::Radial { diameter: true, linear, .. } => SHOWN_AS.iter().position(|way| way == linear),
-        _ => None,
-    }
+/// A dimension's shown-as choice, where it has one: a diameter shown as a leader, or as a linear
+/// dimension, by how it lies on the paper of its view turned by `turn`. One that lies neither level nor
+/// upright there, as after its view was turned, is past [`SHOWN_AS`]: the card says Rotated and keeps it.
+fn shown_as_choice(kind: &DimensionKind, turn: Turn) -> Option<usize> {
+    let DimensionKind::Radial { diameter: true, linear, .. } = kind else { return None };
+    let on_paper = linear.map(|way| turn.on_paper(way));
+    Some(SHOWN_AS.iter().position(|way| *way == on_paper).unwrap_or(SHOWN_AS.len()))
 }
 
 /// A dimension's reading choice, where it has one: its linear and length dimensions only along
@@ -1197,7 +1244,7 @@ fn shown_offset(offset: f64) -> String {
 
 /// A dimension's role, and its tolerance in `suffix` while it is a normal one: whether what is typed
 /// there reads.
-fn role_and_tolerance(ui: &mut egui::Ui, edit: &mut DimensionEdit, suffix: &str) -> bool {
+fn role_and_tolerance(ui: &mut egui::Ui, edit: &mut DimensionFields, suffix: &str) -> bool {
     let roles = [tr!("ui.drawing_panel.role_normal"), tr!("ui.drawing_panel.role_auxiliary"), tr!("ui.drawing_panel.role_exact")];
     edit.role = edit.role.min(roles.len() - 1);
     ui_kit::choice_row(ui, tr!("ui.drawing_panel.role"), "drawing:dimension:role", &mut edit.role, &roles);
@@ -1252,7 +1299,8 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
             DimensionKind::Angle { .. } => 2,
             _ => 0,
         };
-        let choices = (reading_choice(&item.kind), shown_as_choice(&item.kind));
+        let turn = Turn::of(drawing.view(item.view).map_or(0.0, |view| view.rotation));
+        let choices = (reading_choice(&item.kind), shown_as_choice(&item.kind, turn));
         let text_way = TEXT_WAYS.iter().position(|way| *way == item.text_direction).unwrap_or(0);
         let single = !matches!(item.kind, DimensionKind::Chain { .. } | DimensionKind::Baseline { .. } | DimensionKind::Ordinate { .. });
         let units = app.session.doc.drawing_units(drawing);
@@ -1271,14 +1319,13 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         let second = (second_choice(item.alternate_unit.as_ref()), own_unit, drawing.alternate_unit.as_ref().map(|unit| unit.place));
         let shown = (kind, item.offset_mm, usize::from(item.decimals), choices, text_way, item.override_text.clone().unwrap_or_default());
         let limits = (role, tolerance_fields(shows.tolerance.as_ref(), kind == 2, units), of_sketch);
-        Some((shown, single, suffix, limits, ends, ends_shown(&item.kind), second))
+        Some((shown, turn, single, suffix, limits, ends, ends_shown(&item.kind), second))
     });
-    let Some((shown, single, suffix, (role, tolerance, of_sketch), ends, ends_shown, (second, own_unit, drawings_place))) = placed else {
+    let Some((shown, turn, single, suffix, (role, tolerance, of_sketch), ends, ends_shown, (second, own_unit, drawings_place))) = placed else {
         return super::inset(ui, |ui| ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked());
     };
     let (kind, offset, decimals, (reading, shown_as), text_way, text) = shown;
-    let mut edit = kept.unwrap_or_else(|| DimensionEdit {
-        dimension: selected,
+    let now = DimensionFields {
         offset: shown_offset(offset),
         decimals,
         reading: reading.unwrap_or(0),
@@ -1288,16 +1335,16 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         role,
         tolerance: tolerance.clone(),
         ends,
-        followed: (revision, None),
-        of_sketch,
         second,
-    });
-    edit.followed = (revision, followed);
-    // The sketch's are never typed here, nor left behind as if they were once it follows none.
-    if of_sketch || edit.of_sketch {
+    };
+    let mut open = kept.unwrap_or_else(|| DimensionEdit { dimension: selected, fields: now.clone(), read: now.clone(), followed: (revision, None) });
+    open.followed = (revision, followed);
+    open.follow(now);
+    let edit = &mut open.fields;
+    // The sketch's are never typed here.
+    if of_sketch {
         (edit.role, edit.tolerance) = (role, tolerance.clone());
     }
-    edit.of_sketch = of_sketch;
     let (cancel, apply, ok) = super::inset(ui, |ui| {
         ui.add_enabled_ui(false, |ui| {
             segments(
@@ -1314,8 +1361,11 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
             ui_kit::choice_row(ui, tr!("ui.drawing_panel.reading"), "drawing:dimension:reading", &mut edit.reading, &readings);
         }
         if shown_as.is_some() {
-            let ways =
-                [tr!("ui.drawing_panel.shown_as_leader"), tr!("ui.drawing_panel.shown_as_horizontal"), tr!("ui.drawing_panel.shown_as_vertical")];
+            let mut ways =
+                vec![tr!("ui.drawing_panel.shown_as_leader"), tr!("ui.drawing_panel.shown_as_horizontal"), tr!("ui.drawing_panel.shown_as_vertical")];
+            if shown_as == Some(SHOWN_AS.len()) {
+                ways.push(tr!("ui.drawing_dimension_tool.rotated"));
+            }
             ui_kit::choice_row(ui, tr!("ui.drawing_panel.shown_as"), "drawing:dimension:shown_as", &mut edit.shown_as, &ways);
         }
         let ways = [tr!("ui.drawing_panel.text_way_drawing"), tr!("ui.drawing_panel.text_way_aligned"), tr!("ui.drawing_panel.text_way_horizontal")];
@@ -1342,7 +1392,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         let mut typed = true;
         if single {
             ui_kit::section_heading(ui, tr!("ui.drawing_panel.role_and_tolerance"));
-            typed = ui.add_enabled_ui(!of_sketch, |ui| role_and_tolerance(ui, &mut edit, suffix)).inner || of_sketch;
+            typed = ui.add_enabled_ui(!of_sketch, |ui| role_and_tolerance(ui, edit, suffix)).inner || of_sketch;
             if of_sketch {
                 caption(ui, "ui.drawing_panel.tolerance_of_sketch");
             }
@@ -1375,7 +1425,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         set.insert("reading".into(), json!(if edit.reading == 0 { Reading::Projected } else { Reading::True }));
     }
     if let Some(way) = shown_as.filter(|now| *now != edit.shown_as).and(SHOWN_AS.get(edit.shown_as)) {
-        set.insert("linear".into(), json!(way));
+        set.insert("linear".into(), json!(way.map(|way| turn.on_view(way))));
     }
     if edit.text_way != text_way {
         set.insert("text_direction".into(), json!(TEXT_WAYS.get(edit.text_way).copied().flatten()));
@@ -1416,14 +1466,14 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         }
     }
     if (!apply && !ok) || set.is_empty() {
-        app.drawing_workspace.dimension_edit = Some(edit);
+        app.drawing_workspace.dimension_edit = Some(open);
         return ok;
     }
     match app.run("drawing.dimension.edit", json!({"dimension": ids::encode(selected), "set": set})) {
         // The fields are read again from the dimension as it is now.
         Ok(_) => ok,
         Err(error) => {
-            app.drawing_workspace.dimension_edit = Some(edit);
+            app.drawing_workspace.dimension_edit = Some(open);
             super::say_refused(app, "drawing.dimension.edit", &error);
             false
         }

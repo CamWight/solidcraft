@@ -105,6 +105,21 @@ fn tolerance_contract_accepts_three_shapes_and_refuses_bad_ones() {
     }
 }
 
+/// An edit takes `null` for the text settings that then follow the drawing again, as its schema says.
+#[test]
+fn an_edit_takes_null_for_the_text_that_follows_the_drawing_again() {
+    let edit = crate::schema::TypedContract::<EditParams>::new();
+    let check = |set: Value| edit.check(&json!({"dimension": "0000000000002", "set": set}));
+    for set in
+        [json!({"text_height": 5.0}), json!({"text_height": null}), json!({"text_direction": "unidirectional"}), json!({"text_direction": null})]
+    {
+        assert!(check(set.clone()).is_empty(), "{set}: {:?}", check(set.clone()));
+    }
+    for set in [json!({"text_height": "5"}), json!({"text_direction": 1})] {
+        assert!(!check(set.clone()).is_empty(), "expected contract failure: {set}");
+    }
+}
+
 /// Attach takes a dimension, a slot, a pick and `dry_run`. Its pick is one of three kinds, each as
 /// add takes it with its own path; none, two kinds, another word and a bare point are refused.
 #[test]

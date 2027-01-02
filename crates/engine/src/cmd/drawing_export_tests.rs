@@ -1307,7 +1307,11 @@ fn a_sheet_with_cut_only_sections_exports_their_faces() {
         let pdf = exported(s, json!({"sheet": named, "format": "pdf"}));
         pdf_pages(&pdf)[0].1.lines().filter(|line| *line == "S").count()
     };
-    let before = strokes(&mut s);
+    let entities = |s: &mut Session| {
+        let dxf = exported(s, json!({"sheet": named, "format": "dxf"}));
+        solidcraft_io::read_dxf_file(std::str::from_utf8(&dxf).unwrap()).unwrap().entities().len()
+    };
+    let (before, entities_before) = (strokes(&mut s), entities(&mut s));
     let line = json!({"kind": "full", "points": [[210, 135], [210, 160]], "arrows": "right"});
     let revolved = run(&mut s, "drawing.view.section", json!({"parent": front["view"], "line_mm": line, "cut_only": "revolved"}));
     let drawn = |s: &Session, view: &Value| {
@@ -1319,7 +1323,7 @@ fn a_sheet_with_cut_only_sections_exports_their_faces() {
     let one = drawn(&s, &revolved);
     assert!(one > 4, "four sides and hatching: {one}");
     // Revolved, it has no letter and no cutting line, so its own strokes are all that is new.
-    assert_eq!(strokes(&mut s), before + one);
+    assert_eq!((strokes(&mut s), entities(&mut s)), (before + one, entities_before + one));
 
     let place = json!({"at": [320, 100]});
     let removed = run(&mut s, "drawing.view.section", json!({"parent": front["view"], "line_mm": line, "cut_only": "removed", "place": place}));

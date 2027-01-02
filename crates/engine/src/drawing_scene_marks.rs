@@ -59,6 +59,9 @@ pub(super) struct Mark {
     /// `drawing.auto_center_mark.exclude` (#34859), and whether it is a centre line. None for
     /// everything else, a bolt circle included.
     pub rim: Option<(solidcraft_doc::drawing::dimension::ModelEdge, bool)>,
+    /// Whether a detail view's window left some of its straight strokes out: those that are left aren't the
+    /// ones their places in the group say ([`arms`]).
+    pub strokes_missing: bool,
 }
 
 fn missing(status: solidcraft_doc::drawing::dimension::Status) -> String {
@@ -95,6 +98,7 @@ pub(super) fn centre_strokes(marks: &[Mark]) -> Vec<(Vec2, Vec2)> {
         // The four arms come first, in [`ARMS`] order, each from its inner end out, then the small cross
         // if it has one ([`drawing_centre_mark::styled_strokes`]).
         if matches!(mark.kind, ObjectKind::CentreMark)
+            && !mark.strokes_missing
             && let Some(&[(_, plus_x), (_, plus_y), (_, minus_x), (_, minus_y), ref small @ ..]) = strokes.get(first..)
             && matches!(small.len(), 0 | 2)
         {
@@ -171,6 +175,7 @@ pub(super) fn centre_groups(
             fonts: Vec::new(),
             pending: false,
             rim: None,
+            strokes_missing: false,
         });
     }
     for (i, line) in lines.into_iter().enumerate() {
@@ -208,6 +213,7 @@ pub(super) fn centre_groups(
             fonts: Vec::new(),
             pending: false,
             rim: None,
+            strokes_missing: false,
         });
     }
     let wanted_circles: Vec<_> = circles.iter().map(|circle| circle.id).collect();
@@ -248,6 +254,7 @@ pub(super) fn centre_groups(
             fonts: Vec::new(),
             pending: false,
             rim: None,
+            strokes_missing: false,
         });
     }
     for (id, (frame, at)) in frames {
@@ -321,12 +328,21 @@ fn to_detail_window(windows: &BTreeMap<u64, solidcraft_geom::drawing_detail::Sha
     };
     match solidcraft_geom::paper::clip::clipped(group, &detail_window::to_clip(*window)) {
         Ok(cut) if cut.items.is_empty() => mark.group = None,
-        Ok(cut) => mark.group = Some(cut),
+        Ok(cut) => {
+            mark.strokes_missing = straight_strokes(&cut) < straight_strokes(group);
+            mark.group = Some(cut);
+        }
         Err(e) => {
             mark.group = None;
             mark.why = Some(format!("its detail window can't cut it: {e}"));
         }
     }
+}
+
+/// How many of `group`'s strokes are one straight piece, which a window shortens or leaves out, never splits.
+fn straight_strokes(group: &Group) -> usize {
+    let line = |item: &&Item| matches!(item, Item::Stroke { path, .. } if matches!(path.as_slice(), [Seg2::Line { .. }]));
+    group.items.iter().filter(line).count()
 }
 
 /// One automatic mark, centre line or bolt circle of a view, and the hole centres it marks.
@@ -506,7 +522,7 @@ fn automatic(view: u64, result: std::result::Result<Group, String>, rim: Option<
         Ok(group) => (Some(group), None),
         Err(why) => (None, Some(why)),
     };
-    Mark { object: view, view, kind: ObjectKind::CentreMark, group, why, fonts: Vec::new(), pending: false, rim }
+    Mark { object: view, view, kind: ObjectKind::CentreMark, group, why, fonts: Vec::new(), pending: false, rim, strokes_missing: false }
 }
 
 /// Explain annotations whose view has no drawable frame.
@@ -527,6 +543,7 @@ pub(super) fn unframed(drawing: &Drawing, id: u64, status: &super::Status) -> Ve
             fonts: Vec::new(),
             pending: false,
             rim: None,
+            strokes_missing: false,
         })
         .collect();
     marks.extend(drawing.centre_lines.iter().filter(|line| line.view == id).map(|line| Mark {
@@ -538,6 +555,7 @@ pub(super) fn unframed(drawing: &Drawing, id: u64, status: &super::Status) -> Ve
         fonts: Vec::new(),
         pending: false,
         rim: None,
+        strokes_missing: false,
     }));
     marks.extend(drawing.centre_circles.iter().filter(|circle| circle.view == id).map(|circle| Mark {
         object: circle.id,
@@ -548,6 +566,7 @@ pub(super) fn unframed(drawing: &Drawing, id: u64, status: &super::Status) -> Ve
         fonts: Vec::new(),
         pending: false,
         rim: None,
+        strokes_missing: false,
     }));
     marks.extend(drawing.weld_annotations.iter().filter(|weld| weld.view == id).map(|weld| Mark {
         object: weld.id,
@@ -558,6 +577,7 @@ pub(super) fn unframed(drawing: &Drawing, id: u64, status: &super::Status) -> Ve
         fonts: Vec::new(),
         pending: false,
         rim: None,
+        strokes_missing: false,
     }));
     if drawing.view(id).is_some_and(|view| view.centre_marks.is_some()) {
         let reason = if let Some(apart) = apart {
@@ -719,8 +739,11 @@ fn group_ends(
     Ok(Group { object: id, kind: ObjectKind::CentreMark, items })
 }
 
-/// The strokes `mark`'s group draws before gaps are cut, when each is one straight piece.
+/// The strokes `mark`'s group draws before gaps are cut, when each is one straight piece and none is missing.
 fn straight(mark: &Mark) -> Option<Vec<(Vec2, Vec2)>> {
+    if mark.strokes_missing {
+        return None;
+    }
     use solidcraft_kernel::api::record::Seg2;
     let line = |item: &Item| match item {
         Item::Stroke { path, .. } => match path.as_slice() {
@@ -763,7 +786,7 @@ pub(super) fn middle(mark: &Mark) -> Option<Vec2> {
 /// pitch circle, the ways of its radial lines instead, in its holes' order. None for an automatic
 /// mark or a GD&T frame, and for one not drawn whole (a detail window cut).
 pub(super) fn ends(mark: &Mark) -> Option<CentreState> {
-    if mark.object == mark.view {
+    if mark.object == mark.view || mark.strokes_missing {
         return None;
     }
     // A pitch circle: its two round halves first, then one radial line per hole ([`circle_group`]).

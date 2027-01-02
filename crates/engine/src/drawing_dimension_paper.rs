@@ -1206,9 +1206,29 @@ impl Turn {
         Vec2::new(self.cos * p.x - self.sin * p.y, self.sin * p.x + self.cos * p.y)
     }
 
+    /// The two ends of a line on the view's own axes, on paper. A line that lies within the step a view's
+    /// turn is kept in ([`solidcraft_doc::drawing::view::TURN_STEP`]) of level or upright there is exactly
+    /// so: a view turned to make it level can't bring it closer.
+    pub fn ends_on(self, ends: [Vec2; 2]) -> [Vec2; 2] {
+        let [a, b] = ends.map(|p| self.on(p));
+        [a, sketch::level_end(a, b, solidcraft_doc::drawing::view::TURN_STEP.to_radians())]
+    }
+
     /// A point on paper, on the view's own axes.
     pub fn back(self, p: Vec2) -> Vec2 {
         Turn { sin: -self.sin, ..self }.on(p)
+    }
+
+    /// How a dimension that measures along `way` on the view lies on paper: `Horizontal` when it is
+    /// level there, `Vertical` when it is upright.
+    pub fn on_paper(self, way: LinearDirection) -> LinearDirection {
+        way.carried(|v| self.on(v))
+    }
+
+    /// The way on the view that lies along `way` on paper, [`Turn::on_paper`] the other way round: an
+    /// axis of the view by its name after a quarter turn.
+    pub fn on_view(self, way: LinearDirection) -> LinearDirection {
+        way.carried(|v| self.back(v))
     }
 
     /// A piece of a line on paper, on the view's own axes.
@@ -1531,11 +1551,31 @@ fn across(a: [Vec2; 2], b: [Vec2; 2], direction: LinearDirection, offset: f64, p
 /// tangent the view sees end-on is one point on paper, the tangent of its arc: the line is then
 /// square to the other's, or runs between the two when both are points.
 fn across_ends(a: [Vec2; 2], b: [Vec2; 2], direction: LinearDirection, side: f64) -> Option<(Vec2, Vec2, LineCoords)> {
-    let ([a0, a1], [b0, b1]) = (a, b);
-    let square = (a1 - a0).normalized().or_else(|| (b1 - b0).normalized()).map_or(b0 - a0, Vec2::perp);
-    let coords = LineCoords::forward(direction, square)?;
+    let coords = LineCoords::forward(direction, cad_geom::vec_geom::way_across(a, b))?;
     let end = |[p, q]: [Vec2; 2]| if (coords.across(p) >= coords.across(q)) == (side > 0.0) { p } else { q };
     Some((end(a), end(b), coords))
+}
+
+/// The way an `aligned` line of `kind` runs between the points it is `on` ([`Resolved::points`] on its view),
+/// as [`pieces`] lays it out: none for a kind whose line has a way of its own or isn't straight.
+pub(crate) fn aligned_run(kind: &DimensionKind, on: &[Vec2]) -> Option<Vec2> {
+    match (kind, on) {
+        (
+            DimensionKind::Linear { .. }
+            | DimensionKind::Centres { .. }
+            | DimensionKind::Length { .. }
+            | DimensionKind::FlatDistance { .. }
+            | DimensionKind::FlatLength { .. }
+            | DimensionKind::Chain { .. }
+            | DimensionKind::Baseline { .. }
+            | DimensionKind::Ordinate { .. },
+            [first, .., last],
+        ) => Some(*last - *first),
+        (DimensionKind::Cylinder { .. } | DimensionKind::Silhouettes { .. } | DimensionKind::Faces { .. }, &[a0, a1, b0, b1]) => {
+            Some(cad_geom::vec_geom::way_across([a0, a1], [b0, b1]))
+        }
+        _ => None,
+    }
 }
 
 /// Where two lines (each from one end to the other) meet on the view. `None` when they are parallel

@@ -730,6 +730,9 @@ pub struct CutState {
     pub centre: Vec2,
     /// Half the size of its letter on the sheet, when the letter is drawn.
     pub letter_half: Option<Vec2>,
+    /// Whether the line shows, so a click finds it. The sheet draws none for a revolved section, which sits
+    /// at its line; the page shows that one while the section is selected alone, for its grips (#36886).
+    pub shown: bool,
     /// The corners of the box round each text and symbol placed on the sheet, the same list for every
     /// cut: what is on top where it lies over a line ([`Self::covered_at`]).
     pub over: Arc<[[Vec2; 4]]>,
@@ -777,8 +780,9 @@ impl CutState {
         self.arrows_mm().into_iter().map(|(_, tip)| Aabb2::past_tip(tip, way, CUT_GAP_MM, half)).collect()
     }
 
-    /// Whether a note, a dimension's text, a label or a symbol lies over `p` on the sheet: there it is on
-    /// top of the line and its arrows, and a click, a drag or a double-click is its own (#32741).
+    /// Whether a note, a dimension's text, a label, a symbol or a table's words lie over `p` on the
+    /// sheet: there it is on top of the line and its arrows, and a click, a drag or a double-click is its
+    /// own (#32741).
     pub fn covered_at(&self, p: Vec2) -> bool {
         let inside = |corners: &[Vec2; 4]| corners.iter().copied().collect::<Aabb2>().contains(p) && Ring::new(corners.to_vec()).contains(p);
         self.over.iter().any(inside)
@@ -835,9 +839,12 @@ pub fn hit_by(kind: RecordKind) -> &'static [HitBy] {
 }
 
 /// Every record on the sheet found by its strokes, with its kind, what a click on it hits, the runs it
-/// draws and the boxes of the text it draws (a section's letters): one list for every such kind.
+/// draws and the boxes of the text it draws (a section's letters): one list for every such kind. A
+/// line that doesn't show ([`CutState::shown`]) isn't found.
 fn stroked(cuts: &[CutState]) -> impl Iterator<Item = (RecordKind, Hit, Vec<Vec<Vec2>>, Vec<Aabb2>)> + '_ {
-    cuts.iter().map(|cut| (RecordKind::View, Hit { object: cut.view, kind: ObjectKind::View, on_edge: true }, cut.strokes_mm(), cut.letters_mm()))
+    cuts.iter()
+        .filter(|cut| cut.shown)
+        .map(|cut| (RecordKind::View, Hit { object: cut.view, kind: ObjectKind::View, on_edge: true }, cut.strokes_mm(), cut.letters_mm()))
 }
 
 /// Of the records found by their strokes ([`stroked`]), the one whose strokes pass nearest
@@ -3677,6 +3684,8 @@ struct SectionCut {
     letter: Option<Group>,
     fonts: Vec<Font>,
     half: Vec2,
+    /// Whether the sheet draws it ([`CutState::shown`]).
+    shown: bool,
 }
 
 /// Where a detail's letter sits, from its outline's centre: up and to the right, as a reader looks
@@ -3747,11 +3756,13 @@ fn cutting_line_strokes(points: &[Vec2], pens: Pens) -> Vec<Item> {
 /// the marks and cutting lines they draw on their parents; and whether a text waits for a font to
 /// fall back to, which only the window's sheet leaves to the search's thread (`wait` false).
 fn view_labels<'a>(d: &Drawing, views: impl Iterator<Item = &'a View>, lettering: &Lettering, wait: bool) -> (Vec<SetLabel>, bool) {
-    // A section that reads nothing (its letter hidden) still draws its cutting line (#32740).
+    // A section that reads nothing (its letter hidden) still draws its cutting line (#32740), and a revolved
+    // one, which has no label, still has a line to grip.
     let read = |view: &View| {
         let text = d.label_text(view.id, &|words| crate::paper_words::resolve(&lettering.language, words));
-        let offset = view.label.as_ref()?.offset.map(Vec2::from);
-        (text.is_some() || matches!(view.kind, ViewKind::Section { .. })).then_some((view.id, text, offset))
+        let offset = view.label.as_ref().and_then(|label| label.offset).map(Vec2::from);
+        let has_line = matches!(view.kind, ViewKind::Section { .. }) && (view.label.is_some() || d.is_revolved(view.id));
+        (text.is_some() || has_line).then_some((view.id, text, offset))
     };
     let texts: Vec<(u64, Option<String>, Option<Vec2>)> = views.filter_map(read).collect();
     if texts.is_empty() {
@@ -3805,13 +3816,16 @@ fn detail_mark(d: &Drawing, view: u64, cap_mm: f64, fonts: &PaperFonts) -> Optio
 
 /// Section view `view`'s cutting line on its parent, its letter set in `fonts` at `cap_mm` unless it is
 /// hidden, and whether that text waits for a font: none for any other view, or one whose label or
-/// cutting line isn't shown.
+/// cutting line isn't shown. A revolved section's is there for its grips and never drawn.
 fn section_cut(d: &Drawing, view: u64, cap_mm: f64, fonts: &PaperFonts) -> Option<(SectionCut, bool)> {
     let record = d.view(view)?;
     let ViewKind::Section { parent, line } = &record.kind else { return None };
+    let (pens, shown) = (d.resolve_view(view).ok()?.pens(), !d.is_revolved(view));
+    let mut cut = SectionCut { parent: *parent, line: line.clone(), pens, letter: None, fonts: Vec::new(), half: Vec2::ZERO, shown };
+    if !shown {
+        return Some((cut, false));
+    }
     let label = record.label.as_ref().filter(|label| label.shown && label.show_cutting_line)?;
-    let resolved = d.resolve_view(view).ok()?;
-    let mut cut = SectionCut { parent: *parent, line: line.clone(), pens: resolved.pens(), letter: None, fonts: Vec::new(), half: Vec2::ZERO };
     if !label.show_letter {
         return Some((cut, false));
     }
@@ -4257,9 +4271,13 @@ impl Assembly {
     /// through its points ([`cutting_line_strokes`]), an arrow at each end that crosses the arrows' way
     /// ([`CuttingLine::last_end_arrowed`]), pointing that way (the side the section keeps and sees),
     /// and its letter past each arrow unless it is hidden. Nothing is drawn while
-    /// the parent isn't on the sheet.
+    /// the parent isn't on the sheet, or for a line that doesn't show, which is only listed.
     fn add_cut_mark(&mut self, view: u64, cut: &SectionCut) {
         let Some(on_sheet) = self.cut_state(view, cut) else { return };
+        if !cut.shown {
+            self.cuts.push(on_sheet);
+            return;
+        }
         // Drawn about the parent's centre, as the parent's own lines are, and moved there on joining.
         let state = CutState { centre: Vec2::ZERO, ..on_sheet.clone() };
         let width_mm = cut.pens.width_mm(Pen::SectionLine);
@@ -4302,7 +4320,8 @@ impl Assembly {
     fn cut_state(&self, view: u64, cut: &SectionCut) -> Option<CutState> {
         let (frame, centre) = self.placed.get(&cut.parent).copied()?;
         let letter_half = cut.letter.as_ref().map(|_| cut.half);
-        let state = CutState { view, parent: cut.parent, line: cut.line.clone(), map: frame.paper_map(), centre, letter_half, over: Arc::default() };
+        let (parent, line, map, over) = (cut.parent, cut.line.clone(), frame.paper_map(), Arc::default());
+        let state = CutState { view, parent, line, map, centre, letter_half, shown: cut.shown, over };
         state.arrows_way().is_some().then_some(state)
     }
 
@@ -4318,6 +4337,10 @@ impl Assembly {
                 Ok(on_paper) => match self.add(&on_paper.group, &on_paper.fonts, Vec2::ZERO, DrawnFor::Sheet) {
                     Ok(bounds_mm) => {
                         self.objects.extend(SheetObject::on_paper(*table, on_paper.group.kind, bounds_mm, None).map(banded(DrawnFor::Sheet)));
+                        // Its words lie over a cutting line under it, so they are measured only where a view has one.
+                        if !self.cuts.is_empty() {
+                            self.over.extend(inked_boxes(&on_paper.group, &on_paper.fonts));
+                        }
                         state(true, false, on_paper.why.clone())
                     }
                     Err(LeftOut::TooManyRecords) => {
@@ -4774,6 +4797,13 @@ pub(crate) fn item_bounds(item: &Item, fonts: &[Font]) -> Aabb2 {
         Item::Picture(picture) => bounds = bounds.union(&picture.rect),
     }
     bounds
+}
+
+/// The box round what each text of `group` draws in `fonts`, upright: one with nothing drawn is left out.
+fn inked_boxes<'a>(group: &'a Group, fonts: &'a [Font]) -> impl Iterator<Item = [Vec2; 4]> + 'a {
+    let texts = group.items.iter().filter(|item| matches!(item, Item::Text(_)));
+    let inked = texts.map(|item| item_bounds(item, fonts)).filter(|bounds| !bounds.is_empty());
+    inked.map(|bounds| text_box(bounds.center(), Vec2::X, bounds.size() * 0.5))
 }
 
 /// `group` moved `by` on paper: each point plus `by`, exactly, so the same lines moved to the same

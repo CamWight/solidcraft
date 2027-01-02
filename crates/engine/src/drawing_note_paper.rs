@@ -127,9 +127,10 @@ pub(crate) fn label_cap_mm(standard: solidcraft_geom::gdt::Standard) -> f64 {
 }
 
 /// View `view`'s label reading `text` (#13044), set as a note's text is, its capitals `cap_mm`
-/// high, centred on the origin for the scene to place by its view: its group, and half its size.
+/// high, centred on the origin for the scene to place by its view: its group, and half its size. An
+/// empty text reads no font.
 pub fn label_group(view: u64, text: &str, cap_mm: f64, lettering: &PaperFonts) -> (OnPaper, Vec2) {
-    let text = Text::set(Some(text), cap_mm, lettering, &TextStyle::default());
+    let text = Text::set(Some(text).filter(|text| !text.is_empty()), cap_mm, lettering, &TextStyle::default());
     let items = placed(text.runs, text.half, cap_mm, Vec2::ZERO, Vec2::X).collect();
     let group = Group { object: view, kind: ObjectKind::ViewLabel, items };
     (OnPaper { group, fonts: text.fonts, why: text.why, pending: text.pending, layout: Layout::default() }, text.half)

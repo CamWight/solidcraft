@@ -531,6 +531,8 @@ pub(super) struct Canvas<'a> {
     pub balloons: &'a [BalloonState],
     /// The manual centre marks and lines drawn, with their ends ([`drawing_scene::SheetView::centres`]).
     pub centres: &'a [CentreState],
+    /// The middle of each centre mark drawn ([`drawing_scene::SheetView::mark_middles`]).
+    pub marks: &'a [Vec2],
     pub free: Rect,
 }
 
@@ -692,7 +694,7 @@ impl Canvas<'_> {
         }
 
         if let Some(live) = state.grip.take() {
-            state.grip = grips::follow(app, ui, self.response, self.at, live);
+            state.grip = grips::follow(app, ui, self.response, self.at, self.sheet, self.marks, live);
         }
         let mut refused = None;
         if !tool {
@@ -964,7 +966,7 @@ pub(super) fn say_beside(app: &SolveApp, painter: &egui::Painter, free: Rect, po
 }
 
 /// `words` wrapped to `width`. egui would wrap right-to-left words, which come in display order, from
-/// their end, so their lines are cut here ([`solidcraft_ui_text::bidi::first_line`]) and lie against
+/// their end, so their lines are cut here ([`solidcraft_ui_text::bidi::wrapped_lines`]) and lie against
 /// the right.
 fn wrapped(painter: &egui::Painter, words: &str, width: f32, colour: egui::Color32) -> std::sync::Arc<egui::Galley> {
     let font = egui::FontId::proportional(Tokens::get().font_label);
@@ -972,12 +974,7 @@ fn wrapped(painter: &egui::Painter, words: &str, width: f32, colour: egui::Color
         return painter.layout(words.to_owned(), font, colour, width);
     }
     let fits = |line: &str| painter.layout_no_wrap(line.to_owned(), font.clone(), colour).size().x <= width;
-    let (mut rest, mut lines) = (words, Vec::new());
-    while !rest.is_empty() {
-        let (line, left) = solidcraft_ui_text::bidi::first_line(rest, fits);
-        lines.push(line);
-        rest = left;
-    }
+    let lines = solidcraft_ui_text::bidi::wrapped_lines(words, usize::MAX, fits);
     let mut job = egui::text::LayoutJob::simple(lines.join("\n"), font, colour, f32::INFINITY);
     job.halign = egui::Align::RIGHT;
     painter.layout_job(job)

@@ -49,7 +49,7 @@ mas = []
 solver-profiling = ["solidcraft-sketch/solver-profiling"]
 # Lets a test stop the clock its plugin calls' time limits read (`plugin::AppState::set_time_limit_clock_stopped`).
 # Enable it only as a dev-dependency.
-test-support = ["craft-plugin/test-support", "craft-plugin-wasm?/test-support"]
+test-support = ["craft-plugin/test-support", "craft-plugin-wasm?/test-support", "solidcraft-sketch/test-font-gate"]
 # Compile the profiler in (solidcraft-profile/enabled): every app turns it on by default, so any
 # build can be profiled; it records only once switched on (SOLIDCRAFT_PROFILE=1, the CLI's
 # --profile, the app's preference, diagnostics.profile).

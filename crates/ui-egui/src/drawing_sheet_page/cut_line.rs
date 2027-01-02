@@ -5,22 +5,28 @@
 //! section looking the way it did; an end of a half or offset line slides along its own leg. A corner
 //! slides both its legs and a leg's diamond slides that leg square to itself, so every corner stays
 //! square. A drag on the line itself moves the whole line, and an arrow dragged across the line, or
-//! double-clicked, flips the section to look the other way. The line is moved on the sheet and taken back to the parent's plane through the very map it was drawn with
-//! ([`CutState`]); a line the drawing's rule refuses ([`CuttingLine::new`]) shows in the error colour
+//! double-clicked, flips the section to look the other way. What a drag moves snaps as the tool's
+//! points do when they are placed ([`Cut::anchor`]). The line is moved on the sheet and taken back to
+//! the parent's plane through the very map it was drawn with ([`CutState`]); a line the drawing's rule refuses ([`CuttingLine::new`]) shows in the error colour
 //! with the rule's words and is never sent. Release sends one `drawing.view.edit` of the line (one
 //! undo step); the section keeps its letter and its place. A note, a dimension's text or anything else
 //! with text that lies over the line or an arrow is on top there: a click, a drag and a double-click on
 //! it are its own ([`CutState::covered_at`]). A handle keeps its press, as it is drawn over them all.
+//! The sheet draws no line for a revolved section, which sits at it: that line shows, with its grips,
+//! only while the section is selected alone ([`with_selected`], #36886).
+use std::sync::Arc;
+
 use cad_values::Vec2;
 use egui::{Color32, CursorIcon, Modifiers, Pos2};
 use serde_json::Value;
+use solidcraft_engine::Sel;
 use solidcraft_engine::doc::drawing::cutting_line::{ArrowSide, CuttingLine, SectionKind};
 use solidcraft_engine::doc::drawing::view::ViewKind;
 use solidcraft_engine::drawing_scene::CutState;
 use solidcraft_engine::drawing_view::not_cut_yet_kind;
 use solidcraft_engine::geom::prelude::*;
 
-use super::grips::{GRAB_PX, GripSet, Handle, Look, Sheet};
+use super::grips::{Anchor, GRAB_PX, GripSet, Handle, Look, Sheet};
 use super::{HOVER_BAND, OnScreen};
 use crate::SolveApp;
 use crate::drawing_workspace::{kinds, section};
@@ -77,14 +83,9 @@ impl Cut {
 
     /// Whether the grips have made a part of the line shorter on the sheet than the Section View tool
     /// draws one ([`section::LEAST_MM`]): an end dropped a hair off the other leaves a line nobody can
-    /// see or take hold of. A part drawn shorter than that already may still be moved or made longer;
-    /// the last 1e-9 mm is a move's rounding.
+    /// see or take hold of. A part drawn shorter than that already may still be moved or made longer.
     fn too_short(&self) -> bool {
-        let drawn = self.drawn.points_mm();
-        self.points.windows(2).zip(drawn.windows(2)).any(|(now, was)| {
-            let length = now[0].dist(now[1]);
-            length < section::LEAST_MM && length < was[0].dist(was[1]) - 1e-9
-        })
+        cad_geom::section_line::leg_shrunk_below(&self.points, &self.drawn.points_mm(), section::LEAST_MM)
     }
 
     /// The same section with line `line` on the parent's plane.
@@ -118,14 +119,7 @@ impl Cut {
 
     /// Whether `p` on the sheet is on the other side of the line's first segment from its arrows.
     fn across_from_arrows(&self, p: Vec2) -> bool {
-        let (Some(a), Some(b)) = (self.points.first(), self.points.get(1)) else { return false };
-        let (d, q) = (*b - *a, p - *a);
-        // The exact sign of the cross product: left of the walk from a to b is positive.
-        let side = cad_geom::exact::diff_products_sign(d.x, q.y, d.y, q.x);
-        match self.arrows {
-            ArrowSide::Left => side == Some(-1),
-            ArrowSide::Right => side == Some(1),
-        }
+        cad_geom::section_line::is_behind_arrows(&self.points, self.arrows == ArrowSide::Left, p)
     }
 }
 
@@ -176,6 +170,26 @@ impl GripSet for Cut {
         }
         let near = cad_geom::vec_geom::nearest_on_polylines(std::slice::from_ref(&self.points), p)?;
         (near.dist(p) <= HOVER_BAND / at.scale).then_some(Grip::Whole)
+    }
+
+    /// The end or the corner itself, a leg's middle, the whole line's point nearest the press; an arrow
+    /// has none. A full line's end is guided by the other end's paths too, and Shift, which holds it on
+    /// one of them, takes the place of the snaps, as in the Section View tool.
+    fn anchor(&self, grip: Grip, press: Vec2, held: Modifiers) -> Option<Anchor> {
+        let point = |i: usize| self.points.get(i).copied();
+        let (at, from) = match grip {
+            Grip::End(i) if self.drawn.line.kind() == SectionKind::Full => {
+                if held.shift {
+                    return None;
+                }
+                (point(i)?, point(if i == 0 { self.points.len().saturating_sub(1) } else { 0 }))
+            }
+            Grip::End(i) | Grip::Corner(i) => (point(i)?, None),
+            Grip::Leg(i) => (point(i)?.lerp(point(i + 1)?, 0.5), None),
+            Grip::Whole => (cad_geom::vec_geom::nearest_on_polylines(std::slice::from_ref(&self.points), press)?, None),
+            Grip::Arrow => return None,
+        };
+        Some(Anchor { at, view: self.drawn.parent, from })
     }
 
     fn reshape(&self, grip: Grip, press: Vec2, by: Vec2, held: Modifiers) -> Cut {
@@ -248,6 +262,17 @@ impl GripSet for Cut {
     }
 }
 
+/// `cuts` as the page shows them: the line of the section selected alone shows, though the sheet draws
+/// none for it ([`CutState::shown`]). Asked once a frame, before anything reads the lines, so the
+/// pointer, the grips and the clicks agree on it.
+pub(super) fn with_selected(app: &SolveApp, drawing: u64, cuts: Arc<[CutState]>) -> Arc<[CutState]> {
+    let [Sel::Drawing { drawing: of, object }] = app.session.selection.as_slice() else { return cuts };
+    if *of != drawing || !cuts.iter().any(|cut| cut.view == *object && !cut.shown) {
+        return cuts;
+    }
+    cuts.iter().map(|cut| CutState { shown: cut.shown || cut.view == *object, ..cut.clone() }).collect()
+}
+
 /// The grippable line of a section not selected alone that passes within `band` of `point` on the
 /// sheet: a press there takes the section and moves its whole line.
 pub(super) fn unselected_at(sheet: Sheet, point: Vec2, band: f64) -> Option<Cut> {
@@ -265,21 +290,20 @@ pub(super) fn waits_at(sheet: Sheet, point: Vec2, band: f64) -> bool {
 }
 
 /// A double-click on an arrow of a section's line at `screen`: the section flips to look the other way,
-/// in one `drawing.view.edit` (one undo step), and keeps its letter and its place. False when no
-/// arrow of a line with grips is there, or a text lies over it: the double-click is that text's.
+/// in one `drawing.view.edit` (one undo step), and keeps its letter and its place. The section is the
+/// one a click there picks, so of two arrows side by side the nearer one's. False when what is there
+/// isn't an arrow of a line with grips, or a text lies over it: the double-click is that text's.
 pub(super) fn flip_at(app: &mut SolveApp, at: OnScreen, sheet: Sheet, screen: Pos2) -> bool {
     let p = at.paper(screen);
     let reach = f64::from(GRAB_PX) / at.scale;
     let on_arrow = |cut: &Cut| {
         let arrows: Vec<Vec<Vec2>> = cut.drawn.arrows_mm().into_iter().map(|(base, tip)| vec![base, tip]).collect();
-        !cut.drawn.covered_at(p) && cad_geom::vec_geom::nearest_on_polylines(&arrows, p).is_some_and(|near| near.dist(p) <= reach)
+        cad_geom::vec_geom::nearest_on_polylines(&arrows, p).is_some_and(|near| near.dist(p) <= reach)
     };
-    let Some(cut) = sheet
-        .cuts
-        .iter()
-        .rev()
-        .filter(|cut| kinds::grips(sheet.drawing, cut.view).is_some())
-        .find_map(|cut| Cut::of(sheet, cut.view).filter(on_arrow))
+    let Some(cut) = solidcraft_engine::drawing_scene::cut_at(sheet.cuts, p, reach)
+        .filter(|view| kinds::grips(sheet.drawing, *view).is_some())
+        .and_then(|view| Cut::of(sheet, view))
+        .filter(on_arrow)
     else {
         return false;
     };
@@ -305,7 +329,8 @@ mod tests {
         crate::i18n::install();
         let line = CuttingLine::new(kind, points.iter().map(|(x, y)| Vec2::new(*x, *y)).collect(), arrows).unwrap();
         let map = Similarity2::new(scale, angle, Vec2::ZERO).unwrap();
-        let drawn = CutState { view: 7, parent: 3, line, map, centre: Vec2::new(100.0, 50.0), letter_half: None, over: Default::default() };
+        let drawn =
+            CutState { view: 7, parent: 3, line, map, centre: Vec2::new(100.0, 50.0), letter_half: None, shown: true, over: Default::default() };
         Cut { points: drawn.points_mm(), arrows: drawn.line.arrows(), drawn }
     }
 
@@ -514,6 +539,57 @@ mod tests {
         grips.extend((1..last).map(Grip::Corner));
         grips.extend((0..last).map(Grip::Leg));
         grips
+    }
+
+    /// Fuzz (#36886): on a full, half or offset line turned any way, a drag that puts a grip's anchor on
+    /// a point puts the line there: a corner, a full line's end and the whole line on the point itself, a
+    /// leg on a line through it, and a square kind's end level with it along its leg. An arrow has no
+    /// anchor, and neither has a full line's end with Shift held.
+    #[test]
+    fn a_grips_anchor_is_the_point_that_goes_where_it_is_dragged() {
+        let mut rng = Rng::new(36886);
+        for case in 0..CASES {
+            let (kind, pick, angle) = (rng.below(3), rng.below(16), random::between(&mut rng, -7.0, 7.0));
+            let c = match kind {
+                0 => cut(SectionKind::Full, &[(-20.0, 0.0), (20.0, 0.0)], ArrowSide::Left, angle),
+                1 => cut(SectionKind::Half, &[(-20.0, 0.0), (0.0, 0.0), (0.0, -20.0)], ArrowSide::Left, angle),
+                _ => cut(SectionKind::Offset, &[(-30.0, 0.0), (0.0, 0.0), (0.0, 10.0), (30.0, 10.0)], ArrowSide::Left, angle),
+            };
+            let grips = grips_of(&c);
+            let grip = grips[pick % grips.len()];
+            let (press, target) = (random::point(&mut rng, 200.0), random::point(&mut rng, 200.0));
+            let what = format!("case {case}: {grip:?} of line {kind} turned {angle}, pressed at {press:?}, onto {target:?}");
+            let Some(anchor) = c.anchor(grip, press, NONE) else {
+                assert_eq!(grip, Grip::Arrow, "{what}");
+                continue;
+            };
+            assert_eq!(anchor.view, 3, "{what}: its parent's centre");
+            let moved = c.reshape(grip, press, target - anchor.at, NONE);
+            match grip {
+                Grip::End(i) if kind == 0 => {
+                    assert!(moved.points[i].dist(target) < 1e-9, "{what}: {:?}", moved.points);
+                    assert_eq!(anchor.from, Some(c.points[1 - i]), "{what}: guided by the other end");
+                    assert_eq!(c.anchor(grip, press, Modifiers::SHIFT), None, "{what}: Shift holds the axis instead");
+                }
+                Grip::Corner(i) => assert!(moved.points[i].dist(target) < 1e-9, "{what}: {:?}", moved.points),
+                Grip::End(i) => {
+                    // Along the leg as it was: an end dragged onto its corner leaves a leg of no length.
+                    let next = if i == 0 { 1 } else { i - 1 };
+                    let (along, _) = cad_geom::vec_geom::split_along(target - moved.points[i], c.points[i], c.points[next]).unwrap();
+                    assert!(along.len() < 1e-9, "{what}: {:?}", moved.points);
+                }
+                Grip::Leg(i) => {
+                    let (a, b) = (moved.points[i], moved.points[i + 1]);
+                    let (_, beside) = cad_geom::vec_geom::split_along(target - a, a, b).unwrap();
+                    assert!(beside.len() < 1e-9, "{what}: {:?}", moved.points);
+                }
+                Grip::Whole => {
+                    let nearest = cad_geom::vec_geom::nearest_on_polylines(std::slice::from_ref(&moved.points), target).unwrap();
+                    assert!(nearest.dist(target) < 1e-9, "{what}: {:?}", moved.points);
+                }
+                Grip::Arrow => panic!("{what}: an arrow has no anchor"),
+            }
+        }
     }
 
     /// Fuzz (#32741): any grip of a full, half, offset or aligned line on a view turned any way,

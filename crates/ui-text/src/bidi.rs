@@ -11,7 +11,7 @@
 //! catalogs. Each line is its own paragraph and takes its direction from its first strong
 //! character, so English text comes back unchanged. The layout itself stays left to right, and
 //! text egui wraps onto several lines keeps the order of the whole string, so long right-to-left
-//! messages are best kept to one line, split with `\n` or wrapped by [`first_line`].
+//! messages are best kept to one line, split with `\n` or wrapped by [`wrapped_lines`].
 
 use std::borrow::Cow;
 
@@ -89,24 +89,94 @@ pub fn visual_template(text: &str) -> Cow<'_, str> {
     Cow::Owned(visual(&marked).into_owned())
 }
 
-/// The first line that right-to-left `text`, in display order (see [`visual`]), wraps to, and the
-/// text left for the next ones. Such text reads from its right end, so a line takes the words at
-/// the end of the string: as many as `fits` takes, one at least. It breaks at spaces and after `/`.
-pub fn first_line(text: &str, fits: impl Fn(&str) -> bool) -> (&str, &str) {
-    let text = text.trim();
-    let breaks = text.char_indices().filter(|(_, c)| c.is_whitespace() || *c == '/').map(|(at, c)| at + c.len_utf8());
-    let mut start = text.len();
-    for cut in std::iter::once(0).chain(breaks).collect::<Vec<_>>().into_iter().rev() {
-        if cut >= start {
+/// The lines that right-to-left `text`, in display order (see [`visual`]), wraps to from the top down,
+/// each in display order: as many words as `fits` takes, one at least, and what is left on the last when
+/// there are `most`. It breaks at spaces and after `/`. Such text reads from its right end, but for the
+/// words of the other direction in it, such as an English reason in an Arabic message: they keep
+/// their own reading order across the lines, with the numbers beside them.
+pub fn wrapped_lines(text: &str, most: usize, fits: impl Fn(&str) -> bool) -> Vec<String> {
+    let words = broken(text.trim());
+    // In one line the words stand in the order they have in the whole text.
+    let shown = |line: &[usize]| {
+        let mut line = line.to_vec();
+        line.sort_unstable();
+        let joined: String = line.iter().filter_map(|at| words.get(*at).copied()).collect();
+        joined.trim().to_owned()
+    };
+    let (mut lines, mut line) = (Vec::new(), Vec::new());
+    for word in reading_order(&words) {
+        line.push(word);
+        if line.len() > 1 && lines.len() + 1 < most && !fits(&shown(&line)) {
+            line.pop();
+            lines.push(shown(&line));
+            line = vec![word];
+        }
+    }
+    if !line.is_empty() {
+        lines.push(shown(&line));
+    }
+    lines
+}
+
+/// `text` cut where a line can break: after each run of spaces and each `/`.
+fn broken(text: &str) -> Vec<&str> {
+    let (mut words, mut rest) = (Vec::new(), text);
+    while !rest.is_empty() {
+        let end = rest.find(|c: char| c.is_whitespace() || c == '/').map_or(rest.len(), |at| {
+            let after = rest.get(at..).unwrap_or_default();
+            let after = after.strip_prefix('/').unwrap_or(after);
+            rest.len() - after.trim_start().len()
+        });
+        let (word, left) = rest.split_at(end);
+        words.push(word);
+        rest = left;
+    }
+    words
+}
+
+/// The places of `words`, in display order, in the order they are read.
+fn reading_order(words: &[&str]) -> Vec<usize> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Way {
+        Right,
+        Left,
+        Number,
+        Neither,
+    }
+    let ways: Vec<Way> = words
+        .iter()
+        .map(|word| match () {
+            () if has_rtl(word) => Way::Right,
+            () if word.chars().any(char::is_alphabetic) => Way::Left,
+            () if word.chars().any(char::is_numeric) => Way::Number,
+            () => Way::Neither,
+        })
+        .collect();
+    // A right-to-left line starts with such a word, at its right end.
+    let from_right = ways.iter().rev().find(|way| matches!(way, Way::Right | Way::Left)) == Some(&Way::Right);
+    let (along, against) = if from_right { (Way::Right, Way::Left) } else { (Way::Left, Way::Right) };
+    // Numbers read left to right, so in a right-to-left line they belong to the words against it.
+    let ends = |way: &Way| *way == against || (from_right && *way == Way::Number);
+    let mut order: Vec<usize> = (0..words.len()).collect();
+    let mut at = 0;
+    while let Some(way) = ways.get(at) {
+        if !ends(way) {
+            at += 1;
             continue;
         }
-        if start < text.len() && !fits(text.get(cut..).unwrap_or_default().trim()) {
-            break;
+        let run: Vec<Way> = ways.iter().skip(at).copied().take_while(|way| *way != along).collect();
+        let len = run.iter().rposition(ends).map_or(1, |last| last + 1);
+        if run.contains(&against)
+            && let Some(run) = order.get_mut(at..at + len)
+        {
+            run.reverse();
         }
-        start = cut;
+        at += len;
     }
-    let (rest, first) = text.split_at(start);
-    (first.trim(), rest.trim())
+    if from_right {
+        order.reverse();
+    }
+    order
 }
 
 fn visual_line(line: &str, output: &mut String) {
@@ -222,18 +292,33 @@ mod tests {
             let shown = visual(logical);
             for width in 0..=logical.chars().count() + 1 {
                 let fits = |line: &str| line.chars().count() <= width;
-                let (mut rest, mut read) = (&*shown, Vec::new());
-                while !rest.is_empty() {
-                    let (line, left) = first_line(rest, fits);
-                    assert!(!line.is_empty() && left.len() < rest.len(), "{logical} at {width}: no line taken");
-                    assert!(fits(line) || !line.contains(' '), "{logical} at {width}: {line}");
-                    read.extend(line.split(' ').rev());
-                    rest = left;
-                }
+                let lines = wrapped_lines(&shown, usize::MAX, fits);
+                assert!(lines.iter().all(|line| fits(line) || !line.contains(' ')), "{logical} at {width}: {lines:?}");
+                let read: Vec<&str> = lines.iter().flat_map(|line| line.split(' ').rev()).collect();
                 assert_eq!(read, logical.split_whitespace().collect::<Vec<_>>(), "{logical} at {width}");
             }
         }
-        assert_eq!(first_line("ב/א", |_| false), ("א", "ב/"));
+        assert_eq!(wrapped_lines("ב/א", usize::MAX, |_| false), ["א", "ב/"]);
+        assert_eq!(wrapped_lines("ג ב א", 2, |_| false), ["א", "ג ב"], "the second line takes the rest");
+    }
+
+    /// Words of the other direction keep their own reading order over the lines (#32741): an English
+    /// reason after a Hebrew word, one between two, one with numbers, and a Hebrew name in English text.
+    #[test]
+    fn words_of_the_other_direction_wrap_in_their_own_order() {
+        for (logical, width, lines) in [
+            ("לא: a half line must turn away", 12, vec!["a half :לא", "line must", "turn away"]),
+            ("לא: a half line must turn away", 0, vec![":לא", "a", "half", "line", "must", "turn", "away"]),
+            ("לא: a half line must turn away", 99, vec!["a half line must turn away :לא"]),
+            ("לא a half line כן", 8, vec!["a לא", "half", "כן line"]),
+            ("לא: at least 0.5 mm apart", 10, vec!["at :לא", "least 0.5", "mm apart"]),
+            ("Rename אחת שתיים now", 10, vec!["Rename אחת", "שתיים now"]),
+        ] {
+            let shown = visual(logical);
+            assert_eq!(wrapped_lines(&shown, usize::MAX, |line| line.chars().count() <= width), lines, "{logical} at {width}");
+        }
+        // Numbers with no word of the other direction beside them are read from the right, as the rest is.
+        assert_eq!(wrapped_lines(&visual("מ־ 20 עד 30 40"), usize::MAX, |_| false), ["מ־", "20", "עד", "30", "40"]);
     }
 
     #[test]

@@ -2808,3 +2808,31 @@ fn linear_extension_lines_start_past_hole_centre_mark_ends() {
     assert!(close(exts[0][0].y, SIZES.gap), "non-centre corner stays at gap: {:?}", exts[0][0]);
     assert!(close(exts[1][0].y, 8.0 + SIZES.gap), "centre endpoint clears mark: {:?}", exts[1][0]);
 }
+
+/// Level and upright on paper, as ways on a view turned on its sheet: the view's own axes by name at
+/// quarter turns, else a way that lies level or upright once the view is turned. Straight between two
+/// points is that on both.
+#[test]
+fn a_way_level_or_upright_on_paper_is_known_on_a_turned_view() {
+    use LinearDirection::{Aligned, Along, Horizontal, Vertical};
+    for (degrees, level, upright) in
+        [(0.0, Horizontal, Vertical), (90.0, Vertical, Horizontal), (180.0, Horizontal, Vertical), (270.0, Vertical, Horizontal)]
+    {
+        let turn = Turn::of(degrees);
+        assert_eq!([turn.on_view(Horizontal), turn.on_view(Vertical)], [level, upright], "{degrees}");
+        assert_eq!([turn.on_paper(level), turn.on_paper(upright)], [Horizontal, Vertical], "{degrees}");
+    }
+    for degrees in [30.0, 89.99, 135.0, 210.0, 359.99] {
+        let turn = Turn::of(degrees);
+        for way in [Horizontal, Vertical] {
+            let on_view = turn.on_view(way);
+            assert!(matches!(on_view, Along(_)), "{degrees}: {on_view:?}");
+            assert_eq!(turn.on_paper(on_view), way, "{degrees}: {on_view:?}");
+            assert!(matches!(turn.on_paper(way), Along(_)), "{degrees}: the view's own {way:?} is slanted on paper");
+        }
+        assert_eq!([turn.on_view(Aligned), turn.on_paper(Aligned)], [Aligned; 2], "{degrees}");
+    }
+    let Along(way) = Turn::of(30.0).on_view(Horizontal) else { panic!("slanted on the view") };
+    let (sin, cos) = 30f64.to_radians().det_sin_cos();
+    assert!(close(way.x, cos) && close(way.y, -sin), "{way:?}");
+}

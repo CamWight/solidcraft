@@ -168,22 +168,35 @@ impl Aabb2 {
             max: centre + half,
         })
     }
-    /// The box of `size` hung from `p` by its corner toward `inside`'s nearest corner, so it grows
-    /// toward `inside`'s middle. With no `inside` it hangs by its top left.
-    pub fn hung(p: Vec2, size: Vec2, inside: Option<Aabb2>) -> Aabb2 {
-        let middle = inside.map(|b| (b.min + b.max) * 0.5);
-        let left = match middle {
-            Some(m) if p.x > m.x => p.x - size.x,
-            _ => p.x,
-        };
-        let top = match middle {
-            Some(m) if p.y < m.y => p.y + size.y,
-            _ => p.y,
-        };
+    /// The box of `size` whose top left is at `p`, y going up.
+    pub fn below_right(p: Vec2, size: Vec2) -> Aabb2 {
         Aabb2 {
-            min: Vec2::new(left, top - size.y),
-            max: Vec2::new(left + size.x, top),
+            min: Vec2::new(p.x, p.y - size.y),
+            max: Vec2::new(p.x + size.x, p.y),
         }
+    }
+
+    /// A box of `size` in the corner of this one nearest `p`, when that corner is within `reach` of
+    /// `p`: two of its sides are this box's own, exactly. `None` with no corner in reach.
+    pub fn in_near_corner(&self, p: Vec2, size: Vec2, reach: f64) -> Option<Aabb2> {
+        let middle = self.center();
+        let (right, top) = (p.x > middle.x, p.y > middle.y);
+        let corner = Vec2::new(
+            if right { self.max.x } else { self.min.x },
+            if top { self.max.y } else { self.min.y },
+        );
+        // A distance that isn't a number is in no reach.
+        (corner.dist(p) <= reach).then(|| {
+            let min = Vec2::new(
+                if right { corner.x - size.x } else { corner.x },
+                if top { corner.y - size.y } else { corner.y },
+            );
+            let max = Vec2::new(
+                if right { corner.x } else { corner.x + size.x },
+                if top { corner.y } else { corner.y + size.y },
+            );
+            Aabb2 { min, max }
+        })
     }
     /// The box reaching `half` each way from its middle, set past `tip` along the unit direction
     /// `way`: its middle is `gap` and then, on each axis, `half`'s share of `way` further on, so a
@@ -313,24 +326,36 @@ mod tests {
         }
     }
 
-    /// A box hangs from the point by its corner toward the nearest corner of the space, and by its
-    /// top left with no space or from the space's very middle.
+    /// Near each corner of the space the box lies in that corner; away from all four, or with a reach
+    /// or a point that isn't a number, there is none.
     #[test]
-    fn a_box_hangs_into_the_space_from_any_quarter_of_it() {
-        let space = Some(boxed([10.0, 10.0], [410.0, 290.0]));
+    fn a_box_lies_in_the_corner_it_is_near() {
+        let space = boxed([10.0, 10.0], [410.0, 290.0]);
         let size = Vec2::new(60.0, 20.0);
-        for (p, inside, min) in [
-            ([20.0, 280.0], space, [20.0, 260.0]),
-            ([400.0, 280.0], space, [340.0, 260.0]),
-            ([20.0, 20.0], space, [20.0, 20.0]),
-            ([400.0, 20.0], space, [340.0, 20.0]),
-            ([210.0, 150.0], space, [210.0, 130.0]),
-            ([400.0, 20.0], None, [400.0, 0.0]),
+        for (p, min) in [
+            ([12.0, 289.0], Some([10.0, 270.0])),
+            ([411.0, 291.0], Some([350.0, 270.0])),
+            ([8.0, 11.0], Some([10.0, 10.0])),
+            ([409.0, 12.0], Some([350.0, 10.0])),
+            ([400.0, 20.0], None),
+            ([210.0, 150.0], None),
+            ([210.0, 290.0], None),
+            ([f64::NAN, 290.0], None),
         ] {
-            let got = Aabb2::hung(Vec2::new(p[0], p[1]), size, inside);
-            let want = boxed(min, [min[0] + size.x, min[1] + size.y]);
-            assert_eq!(got, want, "from {p:?}");
+            let got = space.in_near_corner(Vec2::new(p[0], p[1]), size, 3.0);
+            let want = min.map(|min| boxed(min, [min[0] + size.x, min[1] + size.y]));
+            assert_eq!(got, want, "near {p:?}");
         }
+        let hung = Aabb2::below_right(Vec2::new(30.0, 50.0), size);
+        assert_eq!(
+            hung,
+            boxed([30.0, 30.0], [90.0, 50.0]),
+            "its top left at the point"
+        );
+        let on = Vec2::new(10.0, 10.0);
+        assert!(space.in_near_corner(on, size, 0.0).is_some());
+        assert_eq!(space.in_near_corner(on, size, f64::NAN), None);
+        assert_eq!(space.in_near_corner(on, size, -1.0), None);
     }
 
     /// Fuzz (#32741): a box past a tip keeps its size and, along an axis, exactly the gap from the
