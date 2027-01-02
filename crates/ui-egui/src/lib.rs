@@ -451,6 +451,7 @@ mod revolve_edit_tests;
 #[cfg(test)]
 mod revolve_manipulator_tests;
 pub use solidcraft_ui_kit::ribbon;
+pub(crate) mod rich_editor;
 #[cfg(test)]
 mod round_pick_tests;
 mod row_rename;
@@ -2673,6 +2674,9 @@ impl SolveApp {
         {
             joint_drag::land(self);
         }
+        if matches!(id, "drawing.open" | "drawing.close") {
+            drawing_workspace::keep_typed(self);
+        }
         crate::sketch_view::sync(self)?;
         self.sketch_view_named = params.get("view").is_some_and(|view| !view.is_null());
         let finished_sketch = crate::sketch_view::prepare_edit(self, id, &params)?;
@@ -2859,6 +2863,9 @@ impl SolveApp {
         r: Result<Value, String>,
     ) -> Result<Value, String> {
         self.drop_stale_undo(revision);
+        if r.is_ok() {
+            drawing_workspace::stay_on_note(self, id, &selected_before);
+        }
         let done = self.command_completed_with_params(id, Some(params), r);
         if done.is_ok()
             && id == "view.navigate"

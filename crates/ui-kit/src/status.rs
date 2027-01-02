@@ -220,6 +220,37 @@ pub fn check_status_line(ui: &mut egui::Ui, key: &str, label: &str, status: Chec
     response
 }
 
+/// What a table cell's row has come to, on the cell's one line: a check and quiet words when it is as it should be, a dot
+/// and words in the status's colour when it isn't. Tokens: `form_icon_size, space_6, font_label, text_dim, form_success,
+/// warning, form_error`.
+pub fn cell_status(ui: &mut egui::Ui, label: &str, status: CheckStatus) -> egui::Response {
+    let t = Tokens::get();
+    let label = solidcraft_ui_text::tr_label(label);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), super::table::cell_control_height(ui)), egui::Sense::hover());
+    let icon = egui::Rect::from_center_size(egui::pos2(rect.left() + t.form_icon_size / 2.0, rect.center().y), egui::Vec2::splat(t.form_icon_size));
+    let ink = match status {
+        CheckStatus::Ok => {
+            super::checks::paint_check_glyph(ui.painter(), icon, false, t.form_success);
+            t.text_dim
+        }
+        CheckStatus::Warning | CheckStatus::Error => {
+            let ink = if status == CheckStatus::Warning { t.warning } else { t.form_error };
+            ui.painter().circle_filled(icon.center(), t.form_icon_size / 5.0, ink);
+            ink
+        }
+    };
+    let words = egui::Rect::from_min_max(egui::pos2(icon.right() + t.space_6, rect.top()), rect.max);
+    super::text::paint_text(ui, words, label, egui::FontId::proportional(t.font_label), ink, false);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), label));
+    response
+}
+
+/// How wide [`cell_status`] is with `label`.
+pub fn cell_status_width(ui: &egui::Ui, label: &str) -> f32 {
+    let t = Tokens::get();
+    t.form_icon_size + t.space_6 + super::ContentWidth::label(ui, solidcraft_ui_text::tr_label(label))
+}
+
 /// Single-row render status for a shared Navigation card: name, status, meter and Cancel, within
 /// the width the caller's `ui` offers. Cancel and the status always show in full; a long name
 /// gives way first (cut with an ellipsis, its full text on hover), then the meter narrows

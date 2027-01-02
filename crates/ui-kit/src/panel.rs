@@ -488,18 +488,41 @@ impl<'a> Panel<'a> {
         bounds.min.y = (previous.bottom() + Tokens::get().space_8).min(bounds.bottom());
         bounds
     }
-    /// Pinned inline actions inside an existing feature/card surface. This is not
+    /// `body` with pinned inline actions under it, inside an existing feature/card surface. This is not
     /// a second window or painted card: the parent owns the chrome. Tokens:
     /// control_height, space_24/8; bounded row count preserves finite geometry.
-    pub fn pinned_footer<R>(ui: &mut Ui, key: &'static str, rows: usize, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
-        let t = Tokens::get();
+    ///
+    /// The band's room is kept first, so the body gets what is left, but `footer` is drawn after the
+    /// body: Tab follows the order things are drawn in, and goes through the body before the actions.
+    /// Both draw from `state`. What each returns, the footer's with the band it stands in.
+    pub fn pinned_footer<S: ?Sized, B, F>(
+        ui: &mut Ui,
+        key: &'static str,
+        rows: usize,
+        state: &mut S,
+        body: impl FnOnce(&mut Ui, &mut S) -> B,
+        footer: impl FnOnce(&mut Ui, &mut S) -> F,
+    ) -> (B, egui::InnerResponse<F>) {
         // This band is content inside the enclosing card, not a second adaptive card.
         let host = super::Container::new(ui.ctx(), super::Surface::Viewport);
-        host.edge(key, super::Edge::Bottom)
-            .exact_size(t.control_height * rows.clamp(1, 8) as f32 + t.space_24 + t.space_8)
+        let band = host
+            .edge(key, super::Edge::Bottom)
+            .exact_size(Self::footer_height(rows))
             .resizable(false)
             .frame(host.edge_frame(egui::Color32::TRANSPARENT))
-            .show(ui, add)
+            .show(ui, |_| ())
+            .response;
+        let shown = body(ui, state);
+        let mut within = ui.new_child(egui::UiBuilder::new().id_salt(key).max_rect(band.rect).layout(egui::Layout::top_down(egui::Align::Min)));
+        within.shrink_clip_rect(band.rect);
+        let inner = footer(&mut within, state);
+        (shown, egui::InnerResponse::new(inner, band))
+    }
+
+    /// The height of a [`Self::pinned_footer`] of `rows` rows.
+    pub(crate) fn footer_height(rows: usize) -> f32 {
+        let t = Tokens::get();
+        t.control_height * rows.clamp(1, 8) as f32 + t.space_24 + t.space_8
     }
 
     /// A contextual environment's card (Sketch, Assemble, Form): its body rows above, and
@@ -530,18 +553,21 @@ impl<'a> Panel<'a> {
     ) -> (egui::Response, egui::Response, f32) {
         let at_top = DialogButtons::current(ui.ctx()) == DialogButtons::Top;
         let pair = |ui: &mut Ui| super::wide_secondary_and_primary(ui, cancel, finish);
-        let ((cancel_button, finish_button), footer) = if at_top {
-            (pair(ui), 0.0)
-        } else {
-            let footer = Self::pinned_footer(ui, key, 1, pair);
-            (footer.inner, footer.response.rect.height())
+        let options = |ui: &mut Ui| {
+            let options = egui::ScrollArea::vertical()
+                .id_salt((key, "options"))
+                .min_scrolled_height(0.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| egui::Frame::NONE.inner_margin(Self::environment_inset()).show(ui, body));
+            options.content_size.y
         };
-        let options = egui::ScrollArea::vertical()
-            .id_salt((key, "options"))
-            .min_scrolled_height(0.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| egui::Frame::NONE.inner_margin(Self::environment_inset()).show(ui, body));
-        (cancel_button, finish_button, options.content_size.y + footer)
+        if at_top {
+            let (cancel_button, finish_button) = pair(ui);
+            return (cancel_button, finish_button, options(ui));
+        }
+        let (content, footer) = Self::pinned_footer(ui, key, 1, &mut (), |ui, _| options(ui), |ui, _| pair(ui));
+        let (cancel_button, finish_button) = footer.inner;
+        (cancel_button, finish_button, content + footer.response.rect.height())
     }
 
     /// The inner margin of an environment card's body, between the card's edge and its rows.

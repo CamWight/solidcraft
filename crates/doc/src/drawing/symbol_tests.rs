@@ -160,6 +160,7 @@ fn the_symbols_rules_are_kept_on_reading() {
     assert_eq!(text("content", json!([])), rule("a text has some text"));
     let reads = rule("a text's fields read the drawing, its sheet, its component, its newest revision or a prompt");
     assert_eq!(text("content", json!([{"field": {"source": "row", "key": "qty"}}])), reads);
+    assert_eq!(text("content", json!([{"field": {"source": "callout", "key": "size"}}])), reads);
     assert_eq!(text("content", json!([{"field": {"source": "drawing", "key": "title"}}])), "read");
     assert!(text("content", json!([{"text": "x".repeat(4097)}])).starts_with(&rule("")));
     let cap = |mm: f64| text("cap_mm", json!(mm));

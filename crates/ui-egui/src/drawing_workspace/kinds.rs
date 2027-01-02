@@ -114,8 +114,13 @@ pub(crate) enum Grips {
     DetailRegion,
     /// A placed symbol: a turn about its insertion point and a scale there (#32740).
     PlacedSymbol,
-    /// A centre mark's or centre line's ends, each along its own line (#32422).
+    /// A centre mark's, centre line's or pitch circle's ends, each along its own line (#32422, #38701).
     CentreEnds,
+    /// A note's text box: its corners, which move its left and right sides and so set the width its lines
+    /// wrap to (#27222).
+    NoteSides,
+    /// The arrow tips of a callout of a hole or a chamfer (#36468), and its text box as a note's.
+    Callout,
 }
 
 /// The grips record `object` of `drawing` shows when it is selected alone: none for a kind with none
@@ -129,11 +134,15 @@ pub(crate) fn grips(drawing: &Drawing, object: u64) -> Option<Grips> {
             _ => None,
         },
         RecordKind::PlacedSymbol => Some(Grips::PlacedSymbol),
-        RecordKind::CentreMark | RecordKind::CentreLine => Some(Grips::CentreEnds),
+        RecordKind::CentreMark | RecordKind::CentreLine | RecordKind::CentreCircle => Some(Grips::CentreEnds),
+        // A note of its sheet's format changes only with its template.
+        RecordKind::Note => match drawing.notes.by_id(object)? {
+            note if note.format => None,
+            note if note.callout.is_some() => Some(Grips::Callout),
+            _ => Some(Grips::NoteSides),
+        },
         RecordKind::Balloon
         | RecordKind::Dimension
-        | RecordKind::Note
-        | RecordKind::CentreCircle
         | RecordKind::SheetImage
         | RecordKind::RevisionTag
         | RecordKind::FeatureFrame

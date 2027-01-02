@@ -5,7 +5,8 @@
 //! - [`shown`] works out each text cell's text: the text given over it on the sheet (typed, or a
 //!   built-in template's words in the drawing's language, [`crate::paper_words`]), or its content
 //!   with each field read ([`read`], [`Values::text`]). `drawing.inspect` lists it, and the sheet scene
-//!   sets it. A note's text reads its fields by the same [`read`].
+//!   sets it. A note's text reads its fields by the same [`read`], and a dimension's text the
+//!   fields it names by the same values ([`dimension_texts`]).
 //! - [`lay`] measures each label as one line at its place (a built-in one in the drawing's
 //!   language, [`crate::paper_words`]), and each value's lines in its value box,
 //!   broken between words, or between Chinese or Japanese characters, to the box's width when its fit wraps. A label or a line too wide is set
@@ -19,12 +20,16 @@
 //!   `drawing.inspect` reads the notes; the sheet scene sets what was measured ([`Laid::set`]),
 //!   without measuring again.
 
+use std::collections::BTreeMap;
+
 use cad_values::Vec2;
 use solidcraft_doc::Document;
 use solidcraft_doc::bom::{Mass, Tree, Unmade};
 use solidcraft_doc::display_units::legible_mass;
 use solidcraft_doc::drawing::Drawing;
+use solidcraft_doc::drawing::dimension::{text_fields, text_with_fields};
 use solidcraft_doc::drawing::fields::{Component, Documented, SHEET_METAL, SheetBody, SheetMetal, Values};
+use solidcraft_doc::drawing::note::Anchor;
 use solidcraft_geom::cell::{Content, DESCENDER_OF_CAP, HAlign, PADDING_MM, Part, Source, Warning, place_lines, right_to_left};
 use solidcraft_geom::date::DateFormat;
 use solidcraft_geom::drawing_sheet::{LabelAlign, SheetLayout};
@@ -151,6 +156,39 @@ pub fn with_values<'c, R>(
     answer: impl FnOnce(&Values) -> R,
 ) -> R {
     SheetValues::new(s, tree, d, at, contents).with(MassUnit::default(), answer)
+}
+
+/// The texts of dimensions `ids` of `d` that name their sheet's fields, each with them written in as
+/// a note on that sheet reads them ([`with_values`]), by dimension: what
+/// [`solidcraft_doc::Document::resolve_dimensions_with`] shows in place of each one's own. A text that
+/// names no field costs a read of it here, nothing more; the component a sheet documents is weighed
+/// once for all its texts, and only when one of them reads its material or mass.
+pub fn dimension_texts(s: &Session, d: &Drawing, ids: &[u64]) -> BTreeMap<u64, String> {
+    let mut on: BTreeMap<usize, Vec<(u64, &str, Content)>> = BTreeMap::new();
+    for &id in ids {
+        let Some(dimension) = d.dimension(id) else { continue };
+        let Some(text) = dimension.override_text.as_deref() else { continue };
+        let fields = text_fields(text);
+        if let (false, Some(at)) = (fields.0.is_empty(), d.sheet_of(&Anchor::View(dimension.view))) {
+            on.entry(at).or_default().push((id, text, fields));
+        }
+    }
+    let mut texts = BTreeMap::new();
+    if on.is_empty() {
+        return texts;
+    }
+    let state = s.model.state();
+    let mut tree = Tree::new(&s.doc, &state);
+    for (at, dimensions) in &on {
+        with_values(s, &mut tree, d, *at, dimensions.iter().map(|(_, _, fields)| fields), |values| {
+            // Each field read by the one rule a note's are ([`Values::text`]).
+            let read = |source, key: &str| values.text(&Content(vec![Part::Field { source, key: key.to_owned(), format: Default::default() }]));
+            for (id, text, _) in dimensions {
+                texts.insert(*id, text_with_fields(text, read));
+            }
+        });
+    }
+    texts
 }
 
 /// The name of the file drawing `d` is in, without its extension, for its `drawing.file_name` field: its

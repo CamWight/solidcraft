@@ -12,6 +12,8 @@
   "ui.save": "Save",
   "ui.table.gallery.configurations": "Configurations",
   "ui.table.gallery.parameters": "Parameters",
+  "ui.value_combo.presets": "{name} presets",
+  "ui.value_combo.presets_plain": "Presets",
   "ui.view_compass_tip": "View from {axis}. Click again to reverse. Drag to orbit.",
   "ui.view_compass_tip_snap": "View from {axis}. Click again to reverse. Drag to orbit; hold Shift to snap.",
   "ui.window_about": "About {title}",

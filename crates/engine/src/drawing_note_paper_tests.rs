@@ -12,14 +12,17 @@ fn note(at: [f64; 2], cap_mm: Option<f64>) -> Note {
         id: 9,
         anchor: Anchor::Sheet(1),
         at,
-        content: Content(vec![Part::Text("ROUND".into())]),
+        content: Content(vec![Part::Text("ROUND".into())]).into(),
         cap_mm,
         wrap_mm: None,
         align: None,
         rotation: 0.0,
         branches: Vec::new(),
         hardware: None,
+        callout: None,
         format: false,
+        line_breaks: Default::default(),
+        leader_text: Default::default(),
     }
 }
 
@@ -227,6 +230,130 @@ fn a_leader_from_above_runs_straight_to_the_nearer_side() {
     }
 }
 
+/// A note on its leader's line, aligned as `align`.
+fn on_line(align: HAlign) -> Note {
+    let end = solidcraft_doc::drawing::dimension::CentreEnd::Mark(5);
+    Note { anchor: Anchor::Centre { view: 2, on: end }, leader_text: LeaderText::OnLine, ..aligned([0.0, 0.0], align) }
+}
+
+/// The lowest and the highest baseline of `group`'s text, and how far across it reaches.
+fn reach_of(group: &Group) -> ([f64; 2], [f64; 2]) {
+    let (mut down, mut across) = ([f64::MAX, f64::MIN], [f64::MAX, f64::MIN]);
+    for run in runs(group) {
+        down = [down[0].min(run.origin.y), down[1].max(run.origin.y)];
+        across = [across[0].min(run.origin.x), across[1].max(run.origin.x + run.reach())];
+    }
+    (down, across)
+}
+
+/// With the text on its line the leader turns where it turns beside a text and goes on, level with the note's place, to
+/// the end of the longest row, above it or below. The first row stands on it and the rest under it, clear of it.
+#[test]
+fn a_leader_goes_on_as_the_line_its_text_stands_on() {
+    let landing = LANDING_PER_LINE_WIDTH * LINE_MM;
+    for text in ["4X M8 THRU\nCB", "4X\nCOUNTERBORE\nTYP", "ROUND edge"] {
+        for align in [HAlign::Left, HAlign::Centre, HAlign::Right] {
+            for (tip, from_left) in [(Vec2::new(-60.0, -30.0), true), (Vec2::new(60.0, 25.0), false)] {
+                let on = drawn(&on_line(align), text, Some(tip));
+                let ([lowest, highest], [start, end]) = reach_of(&on.group);
+                let (line, at) = leader_of(&on.group).unwrap();
+                let what = format!("{text:?} {align:?} {line:?}");
+                assert_eq!(at, tip);
+                let (turn, far) = if from_left { (start - GAP_MM - landing, end) } else { (end + GAP_MM + landing, start) };
+                assert!(line.len() == 3 && close(line[1].x, turn) && close(line[2].x, far), "{what} {start} {end}");
+                assert!(close(line[1].y, 0.0) && close(line[2].y, 0.0), "level with its place: {what}");
+                assert!(highest > TEXT_MM * 0.25, "the first row stands clear above it: {what} {highest}");
+                let rows = text.split('\n').count();
+                if rows > 1 {
+                    let mut second: Vec<f64> = runs(&on.group).iter().map(|run| run.origin.y).filter(|y| *y < 0.0).collect();
+                    second.sort_by(f64::total_cmp);
+                    assert_eq!(second.len(), rows - 1, "only the first row is above: {what}");
+                    assert!(close(second[rows - 2], -GAP_MM - TEXT_MM), "its capitals a gap under the line: {what} {second:?}");
+                }
+                // One box round all of it, from the first row's capitals to the last row's baseline.
+                let [[a, b, _, d]] = on.layout.text_boxes[..] else { panic!("one box: {:?}", on.layout) };
+                assert!(
+                    close(a.x, start) && close(b.x, end) && close(d.y, highest + TEXT_MM) && close(a.y, lowest),
+                    "{what} {a:?} {b:?} {d:?} {lowest}"
+                );
+                assert_eq!(on.layout.lines.len(), 1);
+            }
+        }
+    }
+    // Its place is where the text starts, is centred or ends.
+    for (align, at) in [(HAlign::Left, 0.0), (HAlign::Centre, 0.5), (HAlign::Right, 1.0)] {
+        let on = drawn(&on_line(align), "4X\nCOUNTERBORE", Some(Vec2::new(-60.0, 0.0)));
+        let (_, [start, end]) = reach_of(&on.group);
+        assert!(close(start + (end - start) * at, 0.0), "{align:?}: {start} {end}");
+    }
+}
+
+/// A first paragraph that wraps stands above the line with all its rows, and the line is as long as the longest row, also
+/// when that is the one under it.
+#[test]
+fn a_wrapped_paragraph_stands_above_the_line_whole() {
+    let wrapped = Note { wrap_mm: Some(width("4X M8", TEXT_MM) + 0.5), ..on_line(HAlign::Left) };
+    let long = width("COUNTERBORES", TEXT_MM);
+    for (under, longest) in [("COUNTERBORES", Some(long)), ("CB", None)] {
+        let on = drawn(&wrapped, &format!("4X M8 THRU ALL\n{under}"), Some(Vec2::new(-60.0, -30.0)));
+        let rows: Vec<f64> = runs(&on.group).iter().map(|run| run.origin.y).collect();
+        assert!(rows.iter().filter(|y| **y > 0.0).count() >= 2, "it wrapped: {rows:?}");
+        assert_eq!(rows.iter().filter(|y| **y < 0.0).count(), 1, "only the second paragraph is under it: {rows:?}");
+        let (line, _) = leader_of(&on.group).unwrap();
+        let [[_, right, ..]] = on.layout.text_boxes[..] else { panic!("one box: {:?}", on.layout) };
+        assert!(close(line[2].x, right.x) && close(line[2].y, 0.0), "{under}: {line:?} {right:?}");
+        assert_eq!(longest.is_some_and(|long| close(right.x, long)), under.len() > 2, "{under}: {right:?} {long}");
+    }
+}
+
+/// The line is drawn once: another leader from its side ends where it starts, and one from the other side goes on to
+/// its end. From over the text the first turns beside it, and the next draws the piece that is left. A lost leader
+/// leaves the text where it is, with no line.
+#[test]
+fn leaders_share_the_line_their_text_stands_on() {
+    let note = on_line(HAlign::Left);
+    let text = "COUNTERBORE\nTYP";
+    let fonts = PaperFonts::new("", "en", true);
+    let landing = LANDING_PER_LINE_WIDTH * LINE_MM;
+    let on = |tips: &[Vec2]| note_group(&note, text, tips, LINE_MM, EndStyle::default(), &fonts);
+    let lines = |tips: &[Vec2]| -> Vec<Vec<f64>> {
+        let (lines, ends) = leaders_of(&on(tips).group);
+        assert_eq!(ends, tips);
+        lines.iter().map(|line| line[1..].iter().map(|p| p.x).collect()).collect()
+    };
+    let end = reach_of(&on(&[]).group).1[1];
+    let (left, right) = (-GAP_MM, end + GAP_MM);
+    let same = |got: Vec<Vec<f64>>, want: &[&[f64]]| {
+        assert!(
+            got.len() == want.len() && got.iter().zip(want).all(|(a, b)| a.len() == b.len() && a.iter().zip(*b).all(|(a, b)| close(*a, *b))),
+            "{got:?} {want:?}"
+        );
+    };
+    let (west, south, east) = (Vec2::new(-60.0, -30.0), Vec2::new(-50.0, 10.0), Vec2::new(90.0, 20.0));
+    same(lines(&[west, south, east]), &[&[left - landing, end], &[left - landing], &[right + landing, end]]);
+    same(lines(&[Vec2::new(1.0, 40.0), west]), &[&[left, end], &[left - landing, left]]);
+    let none = on(&[]);
+    assert!(none.layout.lines.is_empty() && leader_of(&none.group).is_none() && none.why.is_none());
+    let places = |on: &OnPaper| runs(&on.group).iter().map(|run| run.origin).collect::<Vec<_>>();
+    assert_eq!(places(&none), places(&on(&[west])), "the text stays");
+    // A note that has no leader has no line: it stands as it does beside one.
+    let alone = Note { leader_text: LeaderText::OnLine, ..aligned([0.0, 0.0], HAlign::Left) };
+    assert_eq!(drawn(&alone, text, None).group, drawn(&aligned([0.0, 0.0], HAlign::Left), text, None).group);
+}
+
+/// With only what goes under the line, or nothing at all: the line is as long as what there is, and an empty text
+/// draws what one beside its leader draws.
+#[test]
+fn a_line_with_nothing_above_it_still_carries_the_rest() {
+    let tip = Vec2::new(-60.0, -30.0);
+    let on = drawn(&on_line(HAlign::Left), "\nTYP", Some(tip));
+    let ([_, highest], [_, end]) = reach_of(&on.group);
+    let (line, _) = leader_of(&on.group).unwrap();
+    assert!(close(highest, -GAP_MM - TEXT_MM) && close(line[2].x, end) && close(line[2].y, 0.0), "{line:?} {highest}");
+    let empty = Note { leader_text: LeaderText::Beside, ..on_line(HAlign::Left) };
+    assert_eq!(drawn(&on_line(HAlign::Left), "", Some(tip)).group, drawn(&empty, "", Some(tip)).group);
+}
+
 /// A leader too short for its arrowhead is left out and said why; the text stays.
 #[test]
 fn a_leader_too_short_for_its_arrowhead_is_left_out() {
@@ -275,6 +402,8 @@ fn hostile_places_never_panic() {
         for y in odd {
             for align in [HAlign::Left, HAlign::Centre, HAlign::Right] {
                 let on = drawn(&Note { align: Some(align), ..note([x, y], Some(x.abs())) }, "ROUND\nTWO", Some(Vec2::new(x, y)));
+                assert_eq!(on.group.kind, ObjectKind::Note);
+                let on = drawn(&Note { at: [x, y], cap_mm: Some(x.abs()), ..on_line(align) }, "ROUND\nTWO", Some(Vec2::new(y, x)));
                 assert_eq!(on.group.kind, ObjectKind::Note);
             }
         }
@@ -445,7 +574,7 @@ fn a_turned_notes_leader_lands_along_its_text() {
 fn a_turned_notes_box_holds_its_text() {
     let fonts = PaperFonts::new("", "en", true);
     let long = width("ROUND", TEXT_MM);
-    let up = text_box(&Note { rotation: 90.0, ..aligned([100.0, 60.0], HAlign::Left) }, "ROUND", &fonts).unwrap();
+    let up = text_box(&Note { rotation: 90.0, ..aligned([100.0, 60.0], HAlign::Left) }, &Rich::plain("ROUND"), &fonts).unwrap();
     assert!(close(up.min.y, 60.0) && close(up.max.y, 60.0 + long), "{up:?}");
     assert!(close(up.min.x, 100.0 - TEXT_MM / 2.0) && close(up.max.x, 100.0 + TEXT_MM / 2.0), "{up:?}");
 }

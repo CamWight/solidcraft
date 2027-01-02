@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Numbered list</title>
+  <path d="M27 16L54 16M27 32L54 32M27 48L54 48" fill="none" stroke="currentColor" stroke-width="5.6" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M9 13L14 10L14 23M9.5 43.5C10 39.5 17 39.5 17 43.5C17 47 9.5 49.5 9.5 54L17 54" fill="none" stroke="currentColor" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

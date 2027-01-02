@@ -602,6 +602,139 @@ fn a_tapped_hole_takes_every_thread_the_hole_feature_takes() {
     assert_eq!(lines(&unc), ["1/4-20 UNC ↧ 12.00"]);
 }
 
+/// A plain hole that a later Thread feature marks shows that thread, with its class, hand and
+/// length (#36468). A hole beside it of the same size keeps its own text, and a thread that is cut
+/// into the wall changes the hole, which the callout says.
+#[test]
+fn a_thread_marked_on_a_holes_wall_is_in_its_callout() {
+    let mut s = crate::session();
+    bearing_block(&mut s);
+    run(&mut s, "solid.hole", json!({"position": [90, 30, 40], "diameter": 6.8, "depth": 12, "name": "Marked"}));
+    run(&mut s, "solid.hole", json!({"position": [90, 50, 40], "diameter": 6.8, "depth": 12, "name": "Plain"}));
+    run(&mut s, "solid.hole", json!({"position": [10, 30, 40], "diameter": 5, "name": "Through"}));
+    assert_eq!(lines(&callout(&mut s, "Marked")), ["⌀6.80 ↧ 12.00"]);
+    // The whole wall: the thread takes the hole's own line.
+    run(&mut s, "solid.thread", json!({"face": [93.4, 30, 34], "designation": "M8", "class": "6H", "hand": "left"}));
+    assert_eq!(lines(&callout(&mut s, "Marked")), ["M8-6H-LH ↧ 12.00"]);
+    // Ten millimetres from the top of a through hole: the thread and the drill each have a line.
+    run(&mut s, "solid.thread", json!({"face": [12.5, 30, 35], "designation": "M6", "length": 10, "from": [12.5, 30, 40]}));
+    assert_eq!(lines(&callout(&mut s, "Through")), ["M6 ↧ 10.00", "⌀5.00 THRU"]);
+    assert_eq!(lines(&callout(&mut s, "Plain")), ["⌀6.80 ↧ 12.00"], "the hole beside them has no thread");
+    // The same thread with its class and hand typed in its designation reads the same.
+    run(&mut s, "solid.thread", json!({"face": [93.4, 50, 34], "designation": "M8-6H-LH"}));
+    assert_eq!(lines(&callout(&mut s, "Plain")), ["M8-6H-LH ↧ 12.00"]);
+}
+
+/// #36468: a Thread feature that cuts its thread into a hole's wall sets the wall to the thread's own
+/// size (M8: 6.647 mm in a 6.8 mm hole), and the callout reads that thread as it reads a marked one.
+#[test]
+fn a_thread_cut_into_a_holes_wall_is_in_its_callout() {
+    let mut s = crate::session();
+    bearing_block(&mut s);
+    let hole = |s: &mut Session, at: [f64; 3], diameter: f64, extra: Value| {
+        let mut p = json!({"position": at, "diameter": diameter});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        run(s, "solid.hole", p);
+    };
+    hole(&mut s, [90.0, 30.0, 40.0], 6.8, json!({"depth": 12, "name": "Blind"}));
+    run(&mut s, "solid.thread", json!({"face": [93.4, 30, 34], "designation": "M8", "modeled": true, "name": "Cut"}));
+    let blind = callout(&mut s, "Blind");
+    assert_eq!(blind["status"], "resolved", "{blind}");
+    assert_eq!(lines(&blind), ["M8 ↧ 12.00"], "{blind}");
+    assert!(near(&blind["callout"]["diameter"], 6.8), "the drill stays the feature's: {blind}");
+    // Its class and hand, read from the Thread feature.
+    hole(&mut s, [90.0, 50.0, 40.0], 6.8, json!({"depth": 12, "name": "Classed"}));
+    run(&mut s, "solid.thread", json!({"face": [93.4, 50, 34], "designation": "M8", "class": "6H", "hand": "left", "modeled": true}));
+    assert_eq!(lines(&callout(&mut s, "Classed")), ["M8-6H-LH ↧ 12.00"]);
+    // Ten millimetres from the top of a through hole: the thread and the drill each have a line.
+    hole(&mut s, [10.0, 30.0, 40.0], 5.0, json!({"name": "Through"}));
+    run(&mut s, "solid.thread", json!({"face": [12.5, 30, 35], "designation": "M6", "length": 10, "from": [12.5, 30, 40], "modeled": true}));
+    assert_eq!(lines(&callout(&mut s, "Through")), ["M6 ↧ 10.00", "⌀5.00 THRU"]);
+    // A chamfered end and a clearance move the thread's rim and its wall outward.
+    hole(&mut s, [10.0, 50.0, 40.0], 6.8, json!({"depth": 12, "name": "Eased"}));
+    run(
+        &mut s,
+        "solid.thread",
+        json!({"face": [13.4, 50, 34], "designation": "M8", "from": [13.4, 50, 40], "tip": "start", "clearance": 0.1, "modeled": true}),
+    );
+    assert_eq!(lines(&callout(&mut s, "Eased")), ["M8 ↧ 12.00"]);
+    // An edit of the thread: the callout follows it.
+    run(&mut s, "timeline.edit", json!({"feature": "Cut", "set": {"class": "6H"}}));
+    assert_eq!(lines(&callout(&mut s, "Blind")), ["M8-6H ↧ 12.00"]);
+}
+
+/// A through hole has no floor to be found by, so its wall is found where a loose class or a clearance sets it, wider than
+/// the drill (#27222).
+#[test]
+fn a_through_hole_widened_by_its_cut_thread_keeps_its_callout() {
+    let mut s = crate::session();
+    bearing_block(&mut s);
+    run(&mut s, "solid.hole", json!({"position": [90, 30, 40], "diameter": 6.8, "name": "H"}));
+    run(&mut s, "solid.thread", json!({"face": [93.4, 30, 34], "designation": "M8", "modeled": true, "name": "Cut"}));
+    assert_eq!(lines(&callout(&mut s, "H")), ["M8 THRU"]);
+    for (set, text) in [(json!({"class": "7H"}), "M8-7H THRU"), (json!({"class": "6H", "clearance": 0.1}), "M8-6H THRU")] {
+        run(&mut s, "timeline.edit", json!({"feature": "Cut", "set": set}));
+        let c = callout(&mut s, "H");
+        assert_eq!((&c["status"], lines(&c)), (&json!("resolved"), vec![text.to_string()]), "{c}");
+    }
+}
+
+/// A thread cut into the wall doesn't hide what a later feature did to the hole.
+#[test]
+fn a_cut_threads_hole_that_a_later_join_filled_reads_as_failed() {
+    let mut s = crate::session();
+    bearing_block(&mut s);
+    run(&mut s, "solid.hole", json!({"position": [90, 30, 40], "diameter": 6.8, "name": "H"}));
+    run(&mut s, "solid.thread", json!({"face": [93.4, 30, 34], "designation": "M8", "modeled": true}));
+    assert_eq!(lines(&callout(&mut s, "H")), ["M8 THRU"]);
+    // A plug on the hole's axis, from the block's underside 10 mm up.
+    run(&mut s, "solid.cylinder", json!({"radius": 6, "height": 10, "base": [90, 30, 0], "operation": "join", "name": "Plug"}));
+    let c = callout(&mut s, "H");
+    assert_eq!(c["status"], "failed", "{c}");
+}
+
+/// Four holes of one feature, one of them threaded: `4× M8` would ask for three threads too many.
+/// Each hole counts those that have its own thread, and the others are said to read otherwise.
+#[test]
+fn only_the_holes_with_the_same_thread_are_counted() {
+    for modeled in [false, true] {
+        let mut s = crate::session();
+        run(&mut s, "solid.box", json!({"length": 100, "width": 30, "height": 20, "name": "Block"}));
+        run(&mut s, "sketch.create", json!({"plane": {"origin": [0, 0, 20], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "Spots"}));
+        for (id, x) in [("a", 20), ("b", 40), ("c", 60), ("d", 80)] {
+            run(&mut s, "sketch.point", json!({"point": [x, 15], "id": id}));
+        }
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.hole", json!({"sketch": "Spots", "points": ["a", "b", "c", "d"], "diameter": 6.8, "depth": 12, "name": "Four"}));
+        let at = |s: &mut Session, point: &str| callout_with(s, "Four", Some(point), json!({}));
+        assert_eq!(lines(&at(&mut s, "a")), ["4× ⌀6.80 ↧ 12.00"]);
+        run(&mut s, "solid.thread", json!({"face": [23.4, 15, 14], "designation": "M8", "modeled": modeled}));
+        let (threaded, plain) = (at(&mut s, "a"), at(&mut s, "b"));
+        assert_eq!((lines(&threaded), &threaded["callout"]["unlike"]), (vec!["M8 ↧ 12.00".to_string()], &json!(3)), "{modeled}: {threaded}");
+        assert_eq!((lines(&plain), &plain["callout"]["unlike"]), (vec!["3× ⌀6.80 ↧ 12.00".to_string()], &json!(1)), "{modeled}: {plain}");
+        // The same thread in a second hole, by a feature of its own: two and two.
+        run(&mut s, "solid.thread", json!({"face": [43.4, 15, 14], "designation": "M8", "modeled": modeled}));
+        assert_eq!(lines(&at(&mut s, "a")), ["2× M8 ↧ 12.00"], "{modeled}");
+        assert_eq!(lines(&at(&mut s, "c")), ["2× ⌀6.80 ↧ 12.00"], "{modeled}");
+        // A third, but to another depth: its own callout.
+        run(&mut s, "solid.thread", json!({"face": [63.4, 15, 14], "designation": "M8", "length": 6, "from": [63.4, 15, 20], "modeled": modeled}));
+        assert_eq!(lines(&at(&mut s, "a")), ["2× M8 ↧ 12.00"], "{modeled}");
+        assert_eq!(lines(&at(&mut s, "c")), ["M8 ↧ 6.00", "⌀6.80 ↧ 12.00"], "{modeled}");
+    }
+}
+
+/// The copies a pattern makes of a hole count with its thread only where they have it.
+#[test]
+fn a_patterns_copies_count_only_with_the_same_marked_thread() {
+    let mut s = crate::session();
+    plate_with_hole(&mut s);
+    run(&mut s, "solid.pattern.rectangular", json!({"features": ["H"], "dir1": [1, 0, 0], "count1": 4, "spacing1": 20}));
+    // The hole at x = -40 alone: ⌀6 takes M7 (6 mm drill).
+    run(&mut s, "solid.thread", json!({"face": [-37, 15, 4], "designation": "M7"}));
+    let c = callout(&mut s, "H");
+    assert_eq!((lines(&c), &c["callout"]["unlike"]), (vec!["M7 THRU".to_string()], &json!(3)), "{c}");
+}
+
 /// BTUSALLC/solidcraft issue 19: the Hole feature's saved hand and tolerance class are part of the
 /// thread's designation (ISO 965-1: `M22x1-6H`, then `-LH` for a left-hand thread; ASME B1.1:
 /// `1/4-20 UNC-2B`, `-LH` likewise), read from the feature, never typed into the callout.
@@ -1107,6 +1240,38 @@ fn the_copies_a_pattern_makes_of_a_hole_are_counted() {
     assert_eq!(lines(&c), ["4× ⌀6.00 THRU"]);
     assert_eq!(c["callout"]["count"], 4);
     assert!(c["callout"].get("unlike").is_none(), "{c}");
+}
+
+#[test]
+fn a_dimensions_quantity_is_its_holes_callout_count() {
+    // A dimension's `{qty}` (#32090) on the rim of H, seen from the top, reads the callout's count:
+    // the four holes of the pattern above, and five of six where one copy lands off the plate. Where
+    // the callout fails (the plate's body copied by a pattern), it reads `?` and says the same reason.
+    let patterns = [
+        json!({"features": ["H"], "dir1": [1, 0, 0], "count1": 4, "spacing1": 20}),
+        json!({"features": ["H"], "dir1": [1, 0, 0], "count1": 6, "spacing1": 20}),
+        json!({"bodies": ["Plate"], "dir1": [0, 1, 0], "count1": 2, "spacing1": 40}),
+    ];
+    let mut counted = Vec::new();
+    for pattern in patterns {
+        let mut s = crate::session();
+        plate_with_hole(&mut s);
+        run(&mut s, "solid.pattern.rectangular", pattern.clone());
+        let c = callout(&mut s, "H");
+        counted.push(if c["status"] == "resolved" { c["callout"]["count"].clone() } else { c["status"].clone() });
+        run(&mut s, "drawing.create", json!({}));
+        let view =
+            run(&mut s, "drawing.view.base", json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1", "position_mm": [200, 150]}))["view"].clone();
+        let kind = json!({"radial": {"edge": [-37, 15, 8]}});
+        let d = run(&mut s, "drawing.dimension.add", json!({"view": view, "kind": kind, "override_text": "{qty}× {value}"}));
+        let read = (d["status"].as_str(), d["text"].as_str().map(String::from), d["why"].as_str().map(String::from));
+        let expected = match c["status"].as_str() {
+            Some("resolved") => (Some("ok"), Some(format!("{}× ⌀6.00", c["callout"]["count"])), None),
+            _ => (Some("failed"), Some("?× ⌀6.00".into()), c["reason"].as_str().map(|why| format!("its quantity can't be counted: {why}"))),
+        };
+        assert_eq!(read, expected, "{pattern}: {c} {d}");
+    }
+    assert_eq!(counted, [json!(4), json!(5), json!("failed")]);
 }
 
 #[test]

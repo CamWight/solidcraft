@@ -150,14 +150,17 @@ fn a_callout_on_a_view_of_the_model_reads_the_record() {
         id,
         anchor: solidcraft_doc::drawing::note::Anchor::View(front),
         at: [10.0, 10.0],
-        content: solidcraft_geom::cell::Content(vec![solidcraft_geom::cell::Part::Text("old".into())]),
+        content: solidcraft_geom::cell::Content(vec![solidcraft_geom::cell::Part::Text("old".into())]).into(),
         cap_mm: None,
         wrap_mm: None,
         align: None,
         rotation: 0.0,
         branches: Vec::new(),
         hardware: Some(solidcraft_doc::drawing::hardware_callout::HardwareRef { feature: first, copy: 0 }),
+        callout: None,
         format: false,
+        line_breaks: Default::default(),
+        leader_text: Default::default(),
     };
     d.notes.add([Arc::new(note)]);
     d.validate().unwrap();

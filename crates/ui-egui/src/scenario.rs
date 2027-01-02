@@ -106,7 +106,14 @@ const PAGE_CHROME: &[&str] = &[
 
 /// Handles drawn inside a scrolling area, by the start of their name, with the area's published
 /// name: a click on one scrolled out of its area scrolls it into view first.
-const SCROLLED_HANDLES: &[(&str, &str)] = &[("sketch_palette:", PALETTE_OPTIONS), ("drawing:settings:", "drawing:panel:body")];
+const SCROLLED_HANDLES: &[(&str, &str)] = &[
+    ("sketch_palette:", PALETTE_OPTIONS),
+    ("drawing:settings:", DRAWING_PANEL),
+    ("drawing:edit:", DRAWING_PANEL),
+    ("drawing:dimension:", DRAWING_PANEL),
+    ("dialog:section:", DRAWING_PANEL),
+];
+const DRAWING_PANEL: &str = "drawing:panel:body";
 const PALETTE_OPTIONS: &str = "sketch_palette:options";
 
 /// The sketch palette's options area, when `at` lies in the options content scrolled out of it
@@ -119,13 +126,17 @@ fn palette_options_hiding(at: egui::Pos2) -> Option<egui::Rect> {
 
 /// The scrolling area published as `area` (its rect, `:scroll_y` and `:content_height`), when `at`
 /// lies in the content scrolled out of it: within the scrolled-out height above or below what shows.
+/// A docked panel's bottom edge resizes it and takes the clicks there, so while there is more to scroll
+/// to, what lies under that edge counts as scrolled out too.
 fn scrolled_out_of(area: &str, at: egui::Pos2) -> Option<egui::Rect> {
-    rect_of(area).filter(|body| {
-        let scroll = count_of(&format!("{area}:scroll_y")).unwrap_or(0.0);
-        let below = count_of(&format!("{area}:content_height")).unwrap_or(0.0) - scroll - f64::from(body.height());
-        let (y, top, bottom) = (f64::from(at.y), f64::from(body.top()), f64::from(body.bottom()));
-        (y < top && scroll > 0.5 && y >= top - scroll) || (y > bottom && below > 0.5 && y <= bottom + below)
-    })
+    let body = rect_of(area)?;
+    let scroll = count_of(&format!("{area}:scroll_y")).unwrap_or(0.0);
+    let below = count_of(&format!("{area}:content_height")).unwrap_or(0.0) - scroll - f64::from(body.height());
+    let clickable = body.with_max_y(body.bottom() - solidcraft_theme::Tokens::get().space_4);
+    let (y, top) = (f64::from(at.y), f64::from(body.top()));
+    let above = y < top && scroll > 0.5 && y >= top - scroll;
+    let under = y > f64::from(clickable.bottom()) && below > 0.5 && y <= f64::from(body.bottom()) + below;
+    (above || under).then_some(clickable)
 }
 
 fn widget_centre(n: &egui::accesskit::Node) -> Option<[f64; 2]> {
@@ -675,7 +686,7 @@ impl Harness {
                     (at.y < body.top() && more_above) || (at.y > body.bottom() && more_below) || body.contains(at)
                 });
                 // Only a widget in the dialog's columns is its; one beside it may be a palette option.
-                dialog.filter(|body| body.x_range().contains(at.x)).or_else(palette)
+                dialog.filter(|body| body.x_range().contains(at.x)).or_else(palette).or_else(|| scrolled_out_of(DRAWING_PANEL, at))
             };
             let chrome = PAGE_CHROME.iter().any(|key| handle_at(key) == Some(at));
             let Some(page) = page.filter(|page| !chrome && page.x_range().contains(at.x)) else { return Ok(point) };

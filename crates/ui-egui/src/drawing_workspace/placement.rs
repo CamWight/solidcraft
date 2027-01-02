@@ -2,12 +2,13 @@ use cad_values::Vec2;
 use egui::{Stroke, vec2};
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::NamedView as SavedView;
 use solidcraft_engine::doc::drawing::{
     Drawing,
     fold::Axonometry,
     view::{Beside, kept_turn},
 };
-use solidcraft_engine::doc::drawing_view::ViewDirection;
+use solidcraft_engine::doc::drawing_view::{Looking, ViewDirection};
 use solidcraft_engine::doc::ids::encode;
 use solidcraft_engine::geom::Vec3Geom;
 use solidcraft_engine::geom::drawing_view::{NamedView, ProjectedSide, Scale};
@@ -17,7 +18,9 @@ use solidcraft_engine::render::VisualStyle;
 use solidcraft_theme::Tokens;
 use solidcraft_ui_text::tr_by_id;
 
-use crate::{SolveApp, drawing_sheet_page::Marks, ui_kit};
+use super::view_settings::Pictorial;
+use crate::ui_kit::{self, BackingTooltipExt as _};
+use crate::{SolveApp, drawing_sheet_page::Marks};
 
 pub(super) const PRINCIPAL_ORIENTATIONS: [(NamedView, &str, &str); 6] = [
     (NamedView::Front, "front", "ui.front"),
@@ -124,6 +127,57 @@ pub(super) fn apply_orientation(app: &mut SolveApp, view: u64, named: NamedView,
     }
 }
 
+/// The way a drawing view looks to show the design as its saved view does: a named view when it is one,
+/// so views made from it line up as usual. None for a saved view with no direction.
+pub(super) fn saved_direction(saved: &SavedView) -> Option<ViewDirection> {
+    let (_, up, back) = solidcraft_engine::named_view_camera(saved).basis();
+    let direction = ViewDirection::Looking(Looking { direction: [-back.x, -back.y, -back.z], up: [up.x, up.y, up.z], origin: [0.0; 3] });
+    direction.basis().ok()?;
+    Some(match direction.named_and_angle() {
+        Some((named, 0.0)) => ViewDirection::Named(named),
+        _ => direction,
+    })
+}
+
+/// The Saved view row of the Base View and Edit View panels: the design's saved views by name, after
+/// None when `none` offers it. What was picked, with the way it looks; Some(None) for None. The list
+/// is made only while it is open.
+pub(super) fn saved_view_row(
+    ui: &mut egui::Ui,
+    handle: &str,
+    doc: &Document,
+    current: Option<&str>,
+    none: bool,
+) -> Option<Option<(String, ViewDirection)>> {
+    let first = usize::from(none);
+    let label = tr!("ui.drawing_panel.saved_view");
+    let shown = current.unwrap_or(tr!("ui.drawing_panel.none"));
+    let selected = match current {
+        Some(name) => doc.named_views.iter().position(|saved| saved.name == name).map(|at| at + first),
+        None => none.then_some(0),
+    };
+    let options = || {
+        let none = none.then(|| ("none".to_string(), tr!("ui.drawing_panel.none").to_string()));
+        none.into_iter().chain(doc.named_views.iter().enumerate().map(|(at, saved)| (at.to_string(), saved.name.clone()))).collect()
+    };
+    let some = !doc.named_views.is_empty();
+    let rows = |ui: &mut egui::Ui| {
+        let row = ui.add_enabled_ui(some, |ui| super::drawing_settings::pick(ui, label, handle, shown, options, selected));
+        crate::scenario::publish_handle(handle, row.response.rect.right_center() - vec2(12.0, 0.0));
+        if !some {
+            super::drawing_settings::help(ui, label, "ui.drawing_view_settings.no_saved_views");
+        }
+        row.inner
+    };
+    // A name too long for the column the panel's rows share (German's) gets a column of its own width.
+    let (t, wide) = (Tokens::get(), ui_kit::ContentWidth::label(ui, label));
+    let index = if wide > t.form_label_width + t.space_24 { ui_kit::settings_form(ui, wide, rows) } else { rows(ui) }?;
+    match index.checked_sub(first) {
+        None => Some(None),
+        Some(at) => doc.named_views.get(at).and_then(|saved| Some(Some((saved.name.clone(), saved_direction(saved)?)))),
+    }
+}
+
 /// What a base view can draw: the whole design, then every component occurrence nested ones
 /// included, parents before their children, each with the occurrence path `drawing.view.base`
 /// takes as `source.occurrences`.
@@ -136,12 +190,62 @@ pub(super) fn sources(doc: &Document) -> Vec<(String, Option<Vec<u64>>)> {
     list
 }
 
+/// The most paper gap `drawing.view.standard` takes round its views, in millimetres.
+const MAX_GAP_MM: f64 = 1000.0;
+
+/// Whether a view that `reply` of `drawing.view.standard` names lies over one its sheet had before. The command
+/// places them by the sheet's room alone, so a second set lands on the first and nothing seems to have happened.
+fn lie_over_others(app: &mut SolveApp, reply: &Value) -> bool {
+    let made: Vec<&str> = ["view", "top", "right", "iso"].iter().filter_map(|part| reply[part].as_str()).collect();
+    let sheet = reply["sheet"].as_str().and_then(solidcraft_engine::doc::ids::decode);
+    let Ok(drawing) = app.session.drawing("drawing.inspect") else { return false };
+    let had: Vec<String> =
+        drawing.views.iter().filter(|view| Some(view.sheet) == sheet).map(|view| encode(view.id)).filter(|id| !made.contains(&id.as_str())).collect();
+    let mut boundary = |id: &str| {
+        let read = app.session.execute("drawing.view.inspect", &json!({"view": id})).ok()?;
+        let corner = |end: &str| Some([read["boundary_mm"][end][0].as_f64()?, read["boundary_mm"][end][1].as_f64()?]);
+        corner("min").zip(corner("max"))
+    };
+    let made: Vec<_> = made.into_iter().filter_map(&mut boundary).collect();
+    had.iter()
+        .filter_map(|id| boundary(id))
+        .any(|(low, high)| made.iter().any(|(from, to)| (0..2).all(|axis| from[axis] < high[axis] && low[axis] < to[axis])))
+}
+
+/// What Place standard views asks for besides the panel's own rows (#38701).
+struct StandardViews {
+    /// The largest scale at which they fit, rather than the panel's Scale.
+    fit: bool,
+    /// The least gap round each view, in millimetres on paper; empty: the command's own.
+    gap: String,
+    iso: bool,
+    /// The button was clicked this frame.
+    asked: bool,
+}
+
+impl Default for StandardViews {
+    fn default() -> Self {
+        Self { fit: true, gap: String::new(), iso: true, asked: false }
+    }
+}
+
+/// The gap typed in `text`: none while it is empty, `Err` when it isn't one the command takes.
+fn standard_gap(text: &str) -> Result<Option<f64>, ()> {
+    let typed = text.trim().trim_end_matches("mm").trim();
+    if typed.is_empty() {
+        return if text.trim().is_empty() { Ok(None) } else { Err(()) };
+    }
+    ui_kit::parse_number(typed).filter(|gap| (0.0..=MAX_GAP_MM).contains(gap)).map(Some).ok_or(())
+}
+
 pub(super) struct Placement {
     owner: (u64, u64, u64),
     orientation: NamedView,
     angle: String,
     /// The design's named view a base view looks along, by name, in place of `orientation` and `angle`.
     saved: Option<String>,
+    /// The kind of a pictorial view placed on a diagonal of its parent.
+    pictorial: Pictorial,
     scale: usize,
     /// The scale typed in, used when `scale` is the entry after [`SCALES`].
     typed_scale: String,
@@ -155,6 +259,7 @@ pub(super) struct Placement {
     orientable: bool,
     /// The occurrence path a base view draws (`None`: the whole design).
     source: Option<Vec<u64>>,
+    standard: StandardViews,
     key: Option<(u64, Value)>,
     preview: Option<Marks>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -168,6 +273,7 @@ impl Placement {
             orientation: NamedView::Front,
             angle: "0".into(),
             saved: None,
+            pictorial: Pictorial::default(),
             scale: FULL_SIZE,
             typed_scale: String::new(),
             as_sheet: true,
@@ -175,6 +281,7 @@ impl Placement {
             parent: None,
             orientable: true,
             source: None,
+            standard: StandardViews::default(),
             key: None,
             preview: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -307,18 +414,13 @@ impl Placement {
     /// nothing to choose. Until the view is placed, one deleted or renamed since it was chosen is no
     /// longer chosen.
     fn saved_field(&mut self, ui: &mut egui::Ui, doc: &Document) {
-        let names = doc.named_views.iter().map(|view| view.name.as_str());
-        let labels: Vec<&str> = std::iter::once(tr!("ui.drawing_panel.none")).chain(names).collect();
-        let mut chosen = self.saved.as_ref().and_then(|name| doc.named_views.iter().position(|view| view.name == *name)).map_or(0, |at| at + 1);
-        let row = ui
-            .add_enabled_ui(labels.len() > 1, |ui| {
-                ui_kit::choice_row(ui, tr!("ui.drawing_panel.saved_view"), "base_view_saved", &mut chosen, &labels)
-            })
-            .inner;
-        crate::scenario::publish_handle("drawing:placement:saved_view", row.rect.right_center() - vec2(12.0, 0.0));
         // A placed view keeps the direction it copied, whatever becomes of the named view.
-        if self.parent.is_none() {
-            self.saved = chosen.checked_sub(1).and_then(|at| doc.named_views.get(at)).map(|view| view.name.clone());
+        let free = self.parent.is_none();
+        self.saved.take_if(|name| free && !doc.named_views.iter().any(|view| view.name == *name));
+        if let Some(chosen) = saved_view_row(ui, "drawing:placement:saved_view", doc, self.saved.as_deref(), true)
+            && free
+        {
+            self.saved = chosen.map(|(name, _)| name);
         }
     }
 
@@ -339,8 +441,12 @@ impl Placement {
         let beside = Beside::of_offset(cursor - centre)?;
         drawing.can_project_from(parent).ok()?;
         let resolved = drawing.resolve_view(parent).ok()?;
-        // The tool places a diagonal's pictorial view isometric, as drawing.view.projected does by default.
-        let basis = beside.basis(&resolved.basis, drawing.projection, Axonometry::Isometric).ok()?;
+        // A side's view has no kind. Nothing is previewed or placed on a diagonal while the kind's scales don't read.
+        let axonometry = match beside {
+            Beside::Side(_) => Axonometry::Isometric,
+            Beside::Diagonal(_) => self.pictorial.value()?,
+        };
+        let basis = beside.basis(&resolved.basis, drawing.projection, axonometry).ok()?;
         let at = match beside {
             Beside::Side(ProjectedSide::Left | ProjectedSide::Right) => Vec2::new(cursor.x, centre.y),
             Beside::Side(ProjectedSide::Above | ProjectedSide::Below) => Vec2::new(centre.x, cursor.y),
@@ -374,6 +480,10 @@ impl Placement {
             self.orientation = chosen;
             self.saved = None;
         }
+        if self.parent.is_some() {
+            self.pictorial.rows(ui, "drawing:placement:pictorial");
+            super::drawing_settings::help(ui, tr!("ui.drawing_view_settings.pictorial_kind"), "ui.drawing_view_settings.pictorial_help");
+        }
         ui.add_enabled_ui(self.parent.is_none(), |ui| {
             self.saved_field(ui, doc);
             ui_kit::section_heading(ui, tr!("ui.drawing_panel.view"));
@@ -396,9 +506,74 @@ impl Placement {
             ui_kit::choice_row(ui, tr!("ui.drawing_panel.visual_style"), "base_view_style", &mut self.style, &styles);
         });
         if self.parent.is_none() {
-            super::panels::pending(ui, tr!("ui.drawing_panel.standard_views"));
+            self.standard_fields(ui, sheet_scale);
         }
         if pick.apply { parse_angle_deg(&self.angle).map(|degrees| (self.parent, self.orientation, degrees)) } else { None }
+    }
+
+    /// The Standard Views rows and their button: the scale that fits or the one above, the gap round
+    /// the views and the isometric view. The main view looks as Orientation says, and all draw the
+    /// Model and Visual style above.
+    fn standard_fields(&mut self, ui: &mut egui::Ui, sheet_scale: Option<Scale>) {
+        ui_kit::section_heading(ui, tr!("cmd.drawing_view_standard"));
+        let fit = ui_kit::checkbox(ui, tr!("ui.drawing_standard.fit"), &mut self.standard.fit);
+        crate::scenario::publish_target("drawing:placement:standard:fit", fit.rect);
+        let iso = ui_kit::checkbox(ui, tr!("ui.drawing_standard.iso"), &mut self.standard.iso);
+        crate::scenario::publish_target("drawing:placement:standard:iso", iso.rect);
+        let gap = tr!("ui.drawing_standard.gap");
+        let (_, field) = ui_kit::row(ui, gap, |ui| ui_kit::text_field_reserving(ui, &mut self.standard.gap, tr!("ui.drawing_panel.auto"), 0.0));
+        crate::scenario::publish_target("drawing:placement:standard:gap", field.rect);
+        if standard_gap(&self.standard.gap).is_err() {
+            ui_kit::text(ui, tr!("ui.drawing_standard.gap_unread"), ui_kit::Text::Error("ui.drawing_standard.gap_unread"));
+        }
+        let ready = self.standard_params(sheet_scale).is_some();
+        let place = ui_kit::button(ui, tr!("ui.drawing_panel.standard_views"), ui_kit::Button::Enabled(ready))
+            .backing_on_disabled_hover_text(tr!("ui.drawing_standard.fix_first"));
+        crate::scenario::publish_target("drawing:placement:standard", place.rect);
+        self.standard.asked = place.clicked();
+    }
+
+    /// The `drawing.view.standard` parameters the panel's rows give; none while one of them can't be read.
+    fn standard_params(&self, sheet_scale: Option<Scale>) -> Option<Value> {
+        let mut params = json!({"sheet": encode(self.owner.2), "view": self.direction()?, "iso": self.standard.iso, "visual_style": self.style()});
+        if !self.standard.fit {
+            params["scale"] = match sheet_scale.filter(|_| self.as_sheet) {
+                Some(scale) => json!(scale.to_string()),
+                None => json!(self.own_scale()?),
+            };
+        }
+        if let Some(gap) = standard_gap(&self.standard.gap).ok()? {
+            params["gap_mm"] = json!(gap);
+        }
+        if let Some(path) = &self.source {
+            params["source"] = json!({"occurrences": [path]});
+        }
+        Some(params)
+    }
+
+    /// Places the standard views when their button was clicked, in one undo step: whether it did, so
+    /// the tool is done. The status line says how many lie outside the drawing area at a scale that
+    /// doesn't fit, or that they lie over views the sheet had, or why they were refused, which keeps the panel.
+    pub(super) fn place_standard(&mut self, app: &mut SolveApp, sheet_scale: Option<Scale>) -> bool {
+        if !std::mem::take(&mut self.standard.asked) {
+            return false;
+        }
+        let Some(params) = self.standard_params(sheet_scale) else { return false };
+        match app.run("drawing.view.standard", params) {
+            Ok(reply) => {
+                let outside = reply["outside"].as_array().map_or(0, Vec::len);
+                if outside > 0 {
+                    app.set_status(tr!("ui.drawing_settings.outside", count = &outside.to_string()), false);
+                } else if lie_over_others(app, &reply) {
+                    app.set_status(tr!("ui.drawing_standard.over_others"), false);
+                }
+                true
+            }
+            Err(error) => {
+                super::say_refused(app, "drawing.view.standard", &error);
+                false
+            }
+        }
     }
 
     fn update_preview(&mut self, app: &SolveApp, ctx: &egui::Context, mut params: Value) {
@@ -491,7 +666,13 @@ pub(crate) fn on_sheet(
                     Beside::Side(side) => json!({"aligned":side.along(at)}),
                     Beside::Diagonal(_) => json!({"at":[at.x,at.y]}),
                 };
-                ("drawing.view.projected", json!({"parent":encode(parent),"side":beside,"place":place}))
+                let mut params = json!({"parent":encode(parent),"side":beside,"place":place});
+                if matches!(beside, Beside::Diagonal(_))
+                    && let Some(axonometry) = placement.pictorial.value().filter(|kind| !kind.is_isometric())
+                {
+                    params["axonometry"] = json!(axonometry);
+                }
+                ("drawing.view.projected", params)
             } else {
                 let mut request = request;
                 // Given no scale, the view follows its sheet's.
@@ -525,12 +706,37 @@ pub(crate) fn on_sheet(
 /// What each number field here reads `typed` as, for `typed_number_tests`.
 #[cfg(test)]
 pub(super) fn typed_numbers(typed: &str) -> Vec<(&'static str, Option<f64>)> {
-    vec![("angle", parse_angle_deg(typed))]
+    vec![("angle", parse_angle_deg(typed)), ("gap", standard_gap(typed).ok().flatten())]
 }
 
 #[cfg(test)]
 mod scale_tests {
     use super::*;
+
+    /// Any text in the gap field reads as nothing, a gap the command takes, or an error: never a
+    /// panic, and never a number the command refuses.
+    #[test]
+    fn any_gap_typed_is_one_the_command_takes_or_an_error() {
+        assert_eq!(standard_gap(""), Ok(None));
+        assert_eq!(standard_gap("  "), Ok(None));
+        assert_eq!((standard_gap("12.5"), standard_gap(" 0 mm "), standard_gap("1000")), (Ok(Some(12.5)), Ok(Some(0.0)), Ok(Some(1000.0))));
+        assert_eq!(standard_gap("1,5"), Ok(Some(1.5)), "a decimal comma");
+        for bad in ["-1", "1000.1", "NaN", "inf", "mm", "ten", "1e400", "1,5,5"] {
+            assert_eq!(standard_gap(bad), Err(()), "{bad}");
+        }
+        let letters: Vec<char> = "0123456789.-+eE mM∞N".chars().collect();
+        let mut state = 38701u64;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..8 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                text.push(letters[(state >> 33) as usize % letters.len()]);
+            }
+            if let Ok(Some(gap)) = standard_gap(&text) {
+                assert!((0.0..=MAX_GAP_MM).contains(&gap), "{text}: {gap}");
+            }
+        }
+    }
 
     #[test]
     fn the_scale_list_starts_at_full_size_and_the_command_takes_every_entry() {

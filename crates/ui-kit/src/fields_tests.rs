@@ -1398,6 +1398,22 @@ fn search_picker_finds_aliases_greys_rows_and_draws_symbols() {
     assert!(picked.borrow().is_empty() && has("sym:search"));
 }
 
+/// Outside a form too, a dropdown's long choice is cut at the end of the room it has: it never widens the panel it
+/// stands in, and the rows under it.
+#[test]
+fn a_dropdowns_long_choice_never_widens_its_row() {
+    let ctx = context();
+    for _ in 0..2 {
+        let mut shown = egui::Rect::NOTHING;
+        raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(160.0, 40.0), |ui| {
+                shown = dropdown_menu(ui, "long_choice", "A choice whose name is much longer than its row is wide", |_| {}).rect;
+            });
+        });
+        assert!(shown.width() > 150.0 && shown.width() <= 160.5, "{shown:?}");
+    }
+}
+
 /// A long list costs only the rows in view, and a long label neither widens the popup past the
 /// window nor reaches past its edge.
 /// A popup can't grow once it is open, so what appears in it later must fit in the room it opened
@@ -2795,6 +2811,357 @@ fn a_focused_value_field_is_known_and_a_text_cell_is_not() {
     };
     assert_eq!(focused(value_id), Some(value_id));
     assert_eq!(focused(text_id), None);
+}
+
+/// A selection in styled text is there after a click on a control beside it, so a second style goes on the
+/// same words; while the box doesn't have the keyboard it reports none.
+#[test]
+fn a_styled_text_area_keeps_its_selection_over_a_click_elsewhere() {
+    let (ctx, id) = (crate::test_support::context(), egui::Id::unique("styled_text"));
+    let (text, rect) = (RefCell::new("Bracket".to_owned()), Cell::new(egui::Rect::NOTHING));
+    let (kept, told) = (RefCell::new(0..0), RefCell::new(None));
+    let frame = |events: Vec<egui::Event>| {
+        menu_frame(&ctx, events, |ui| {
+            let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                ui.fonts_mut(|fonts| fonts.layout(text.as_str().to_owned(), egui::FontId::proportional(12.0), egui::Color32::BLACK, wrap))
+            };
+            let selection = kept.borrow().clone();
+            let (response, now, starts) = styled_text_area(ui, id, &mut text.borrow_mut(), 3, &selection, &[], &mut layouter);
+            assert_eq!(starts, response.rect.min);
+            rect.set(response.rect);
+            if let Some(now) = &now {
+                *kept.borrow_mut() = now.clone();
+            }
+            *told.borrow_mut() = now;
+        });
+    };
+    let click = |at: egui::Pos2| {
+        frame(pointer(at, true));
+        frame(pointer(at, false));
+    };
+    frame(vec![]);
+    assert_eq!(*told.borrow(), None, "never clicked");
+    click(rect.get().center());
+    select(&ctx, id, 2, 5);
+    frame(vec![]);
+    assert_eq!(*told.borrow(), Some(2..5));
+    for _ in 0..2 {
+        click(egui::pos2(300.0, 390.0));
+        frame(vec![]);
+        assert!(!ctx.memory(|memory| memory.has_focus(id)), "the click took the keyboard");
+        assert_eq!((told.borrow().clone(), selection(&ctx, id)), (None, Some((2, 5))));
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        frame(vec![]);
+        assert_eq!(*told.borrow(), Some(2..5), "the same words when the keyboard comes back");
+    }
+}
+
+/// A piece of styled text that is edited whole is selected and shaded whole as well, so what is shaded is what Cut
+/// takes: by a double-click on part of it, by a drag from each side and from inside it, which may turn round, and by
+/// keys.
+#[test]
+fn a_piece_of_a_styled_text_area_is_selected_and_shaded_whole() {
+    const TEXT: &str = "4x Ø6.00 THRU";
+    let piece = 3..8;
+    let (ctx, id) = (crate::test_support::context(), egui::Id::unique("styled_piece"));
+    let (text, told, fill) = (RefCell::new(TEXT.to_owned()), RefCell::new(None), Cell::new(egui::Color32::TRANSPARENT));
+    let frame = |events: Vec<egui::Event>| {
+        menu_frame(&ctx, events, |ui| {
+            let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                ui.fonts_mut(|fonts| fonts.layout(text.as_str().to_owned(), egui::FontId::proportional(12.0), egui::Color32::BLACK, wrap))
+            };
+            fill.set(ui.visuals().selection.bg_fill);
+            let (_, now, _) = styled_text_area(ui, id, &mut text.borrow_mut(), 3, &(0..0), std::slice::from_ref(&piece), &mut layouter);
+            *told.borrow_mut() = now;
+        })
+    };
+    let (origin, galley) = painted_galley(&frame(vec![]), TEXT);
+    let x = |at: usize| origin.x + galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
+    let place = |at: f32| egui::pos2(at, origin.y + galley.rect.center().y);
+    // What is shaded, from left to right, as it is clipped; stretches that meet are one.
+    let shaded = |output: &egui::FullOutput| {
+        let mut stretches: Vec<(f32, f32)> = Vec::new();
+        for clipped in &output.shapes {
+            each_shape(&clipped.shape, &mut |shape| {
+                let egui::Shape::Text(t) = shape else { return };
+                for row in &t.galley.rows {
+                    let ground: Vec<f32> =
+                        row.visuals.mesh.vertices.iter().filter(|v| v.color == fill.get()).map(|v| t.pos.x + row.pos.x + v.pos.x).collect();
+                    for corners in ground.chunks(4) {
+                        let left = corners.iter().copied().fold(f32::INFINITY, f32::min).max(clipped.clip_rect.left());
+                        let right = corners.iter().copied().fold(f32::NEG_INFINITY, f32::max).min(clipped.clip_rect.right());
+                        stretches.extend((right - left > 0.1).then_some((left, right)));
+                    }
+                }
+            });
+        }
+        stretches.sort_by(|a, b| a.0.total_cmp(&b.0));
+        stretches.dedup_by(|next, last| {
+            let meet = next.0 - last.1 < 0.6;
+            last.1 = if meet { last.1.max(next.1) } else { last.1 };
+            meet
+        });
+        stretches
+    };
+    let check = |output: &egui::FullOutput, want: std::ops::Range<usize>, what: &str| {
+        assert_eq!(*told.borrow(), Some(want.clone()), "{what}");
+        let now = shaded(output);
+        if want.is_empty() {
+            assert!(now.is_empty(), "{what}: {now:?}");
+            return;
+        }
+        assert!(now.len() == 1, "{what}: {now:?} in one stretch");
+        assert!((now[0].0 - x(want.start)).abs() < 1.0 && (now[0].1 - x(want.end)).abs() < 1.0, "{what}: {now:?} is not {want:?}");
+    };
+    let moved = |to: f32| frame(vec![egui::Event::PointerMoved(place(to))]);
+    let rest = || (0..30).for_each(|_| drop(frame(vec![])));
+
+    // A double-click on "6.00", from its second press on.
+    let six = f32::midpoint(x(4), x(5));
+    frame(pointer(place(six), true));
+    frame(pointer(place(six), false));
+    check(&frame(pointer(place(six), true)), piece.clone(), "the second press");
+    check(&frame(pointer(place(six), false)), piece.clone(), "the double-click");
+    check(&frame(vec![]), piece.clone(), "after it");
+    assert_eq!(selection(&ctx, id), Some((3, 8)));
+
+    for (what, from, stops) in [
+        ("from the left", 1, [(5, 1..8), (2, 1..2), (11, 1..11), (6, 1..8)]),
+        ("from the right", 12, [(6, 3..12), (10, 10..12), (1, 1..12), (4, 3..12)]),
+        ("from inside", 5, [(11, 3..11), (1, 1..8), (6, 3..8), (10, 3..10)]),
+    ] {
+        rest();
+        frame(pointer(place(x(from)), true));
+        for (to, want) in &stops {
+            check(&moved(x(*to)), want.clone(), &format!("{what}, over {to}"));
+        }
+        let (last, want) = stops.last().unwrap();
+        check(&frame(pointer(place(x(*last)), false)), want.clone(), &format!("{what}, let go"));
+        check(&frame(vec![]), want.clone(), &format!("{what}, at rest"));
+    }
+
+    // By keys it is one step, either way, and there is no caret in it.
+    select(&ctx, id, 3, 3);
+    frame(chord(egui::Key::ArrowRight, egui::Modifiers::SHIFT));
+    check(&frame(vec![]), piece.clone(), "Shift and the right arrow");
+    frame(chord(egui::Key::ArrowLeft, egui::Modifiers::SHIFT));
+    check(&frame(vec![]), 3..3, "Shift and the left arrow");
+    frame(key(egui::Key::ArrowRight));
+    check(&frame(vec![]), 8..8, "the right arrow");
+
+    select(&ctx, id, 5, 5);
+    frame(chord(egui::Key::ArrowRight, egui::Modifiers::SHIFT));
+    check(&frame(vec![]), piece.clone(), "from a caret inside it");
+    assert_eq!(copied(&frame(vec![egui::Event::Cut])), ["Ø6.00"], "Cut takes what is shaded");
+    assert_eq!(*text.borrow(), "4x  THRU");
+}
+
+// The template field of a drawing dimension's options (#32090): no edit leaves half a token.
+
+/// The names a dimension's text template reads. The kit takes them as data; doc owns the grammar.
+const TEMPLATE_TOKENS: &[&str] = &["value", "qty"];
+
+/// A focused token field, driven through egui events as a person drives it.
+struct TokenField {
+    ctx: egui::Context,
+    id: egui::Id,
+    text: RefCell<TokenText>,
+    rect: Cell<egui::Rect>,
+}
+
+impl TokenField {
+    fn new(text: &str) -> Self {
+        let field = Self {
+            ctx: crate::test_support::context(),
+            id: egui::Id::unique("token_field"),
+            text: RefCell::new(TokenText::new(text, TEMPLATE_TOKENS, 1024)),
+            rect: Cell::new(egui::Rect::NOTHING),
+        };
+        field.frame(vec![]);
+        let at = field.rect.get().center();
+        field.frame(pointer(at, true));
+        field.frame(pointer(at, false));
+        assert!(field.ctx.memory(|m| m.has_focus(field.id)), "the click puts the keyboard in the field");
+        field
+    }
+
+    fn frame(&self, events: Vec<egui::Event>) -> egui::FullOutput {
+        menu_frame(&self.ctx, events, |ui| self.rect.set(token_text_area(ui, "Text", self.id, &mut self.text.borrow_mut(), 3, 1024).rect))
+    }
+
+    /// The caret at `from` (`to` past it selects), then one frame of `events`.
+    fn at(&self, from: usize, to: usize, events: Vec<egui::Event>) -> egui::FullOutput {
+        select(&self.ctx, self.id, from, to);
+        self.frame(events)
+    }
+
+    fn text(&self) -> String {
+        self.text.borrow().text().to_owned()
+    }
+
+    fn caret(&self) -> Option<(usize, usize)> {
+        selection(&self.ctx, self.id)
+    }
+}
+
+fn chord(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
+}
+
+fn copied(output: &egui::FullOutput) -> Vec<String> {
+    output.platform_output.commands.iter().filter_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None }).collect()
+}
+
+/// The galley the field painted for `text`.
+fn painted_galley(output: &egui::FullOutput, text: &str) -> (egui::Pos2, std::sync::Arc<egui::text::Galley>) {
+    let mut found = None;
+    for clipped in &output.shapes {
+        each_shape(&clipped.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape
+                && t.galley.job.text == text
+            {
+                found = Some((t.pos, t.galley.clone()));
+            }
+        });
+    }
+    found.unwrap_or_else(|| panic!("the field paints {text:?}"))
+}
+
+#[test]
+fn backspace_and_delete_beside_a_token_remove_the_whole_token() {
+    let field = TokenField::new("Ø{value} mm");
+    field.at(8, 8, key(egui::Key::Backspace));
+    assert_eq!(field.text(), "Ø mm", "Backspace after the token takes all of it");
+    assert_eq!(field.caret(), Some((1, 1)), "the caret stays where the token began");
+
+    let field = TokenField::new("{qty}× Ø{value}");
+    field.at(8, 8, key(egui::Key::Delete));
+    assert_eq!(field.text(), "{qty}× Ø", "Delete before the token takes all of it");
+    field.at(5, 5, key(egui::Key::Backspace));
+    assert_eq!(field.text(), "× Ø", "the quantity is a token too");
+    assert_eq!(field.caret(), Some((0, 0)));
+}
+
+#[test]
+fn a_word_delete_never_leaves_half_a_token() {
+    // egui's word runs stop at the braces: alone, Ctrl+Backspace leaves "{" and Ctrl+Delete "}".
+    let field = TokenField::new("4× {value} THRU");
+    field.at(10, 10, chord(egui::Key::Backspace, egui::Modifiers::CTRL));
+    assert_eq!(field.text(), "4×  THRU");
+    let field = TokenField::new("4× {value} THRU");
+    field.at(3, 3, chord(egui::Key::Delete, egui::Modifiers::CTRL));
+    assert_eq!(field.text(), "4×  THRU");
+}
+
+#[test]
+fn a_cut_whose_selection_ends_inside_a_token_takes_the_whole_token() {
+    let field = TokenField::new("Ø{value} THRU");
+    let output = field.at(0, 4, vec![egui::Event::Cut]);
+    assert_eq!(field.text(), " THRU");
+    assert_eq!(copied(&output), ["Ø{value}"], "the clipboard gets what left the text");
+    // The selection's other end inside the token.
+    let field = TokenField::new("a{value}b");
+    let output = field.at(3, 9, vec![egui::Event::Cut]);
+    assert_eq!(field.text(), "a");
+    assert_eq!(copied(&output), ["{value}b"]);
+}
+
+#[test]
+fn a_paste_inside_a_token_lands_after_it() {
+    let field = TokenField::new("{value} mm");
+    field.at(3, 3, vec![egui::Event::Paste("Ø".into())]);
+    assert_eq!(field.text(), "{value}Ø mm");
+    assert_eq!(field.caret(), Some((8, 8)), "the caret follows the pasted text");
+    field.at(2, 2, vec![egui::Event::Text("x".into())]);
+    assert_eq!(field.text(), "{value}xØ mm", "typed text too");
+    // The buffer itself, as the template field's owner calls it.
+    let mut text = TokenText::new("R{qty}", TEMPLATE_TOKENS, 1024);
+    assert_eq!(egui::TextBuffer::insert_text(&mut text, "?", egui::text::CharIndex(3)), 1);
+    assert_eq!(text.text(), "R{qty}?");
+}
+
+#[test]
+fn doubled_braces_stay_literal_braces() {
+    let field = TokenField::new("{{value}} {value}");
+    assert_eq!(field.text.borrow().spans(), [std::ops::Range { start: 10, end: 17 }], "doubled braces read as words, not as a token");
+    let output = field.frame(vec![]);
+    let (_, galley) = painted_galley(&output, "{{value}} {value}");
+    let chips: Vec<&str> = galley
+        .job
+        .sections
+        .iter()
+        .filter(|s| s.format.background != egui::Color32::TRANSPARENT)
+        .filter_map(|s| galley.job.text.get(s.byte_range.start.0..s.byte_range.end.0))
+        .collect();
+    assert_eq!(chips, ["{value}"], "only the token is drawn as a chip");
+    field.at(17, 17, key(egui::Key::Backspace));
+    assert_eq!(field.text(), "{{value}} ");
+    field.at(9, 9, key(egui::Key::Backspace));
+    assert_eq!(field.text(), "{{value} ", "a literal brace goes one character at a time");
+    assert_eq!(TokenText::new("{{{value}}}", TEMPLATE_TOKENS, 1024).spans(), [std::ops::Range { start: 2, end: 9 }], "a brace, the token, a brace");
+}
+
+#[test]
+fn input_method_and_pointer_placed_text_land_outside_tokens() {
+    let field = TokenField::new("{value} mm");
+    field.at(
+        3,
+        3,
+        vec![
+            egui::Event::Ime(egui::ImeEvent::Preedit { text: "寸".into(), active_range_chars: None }),
+            egui::Event::Ime(egui::ImeEvent::Commit("寸".into())),
+        ],
+    );
+    assert_eq!(field.text(), "{value}寸 mm", "the composition and its commit go after the token");
+
+    // egui has no text drag-and-drop; the text placed where the pointer is comes as a middle-click
+    // paste (the web's dropped text arrives as typed text: `a_paste_inside_a_token_lands_after_it`).
+    let field = TokenField::new("{value}");
+    let (origin, galley) = painted_galley(&field.frame(vec![]), "{value}");
+    let at = origin + galley.pos_from_cursor(egui::text::CCursor::new(3)).center().to_vec2();
+    field.frame(vec![egui::Event::PointerMoved(at), egui::Event::MiddleClickPaste { pos: at, text: "Ø".into() }]);
+    assert_eq!(field.text(), "{value}Ø");
+}
+
+#[test]
+fn a_hostile_paste_stays_within_the_templates_cap() {
+    let field = TokenField::new("");
+    field.at(0, 0, vec![egui::Event::Paste("Ø".repeat(5000))]);
+    let text = field.text();
+    assert_eq!(text.len(), 1024, "the cap is the template's bytes, not the field's characters");
+    assert!(text.chars().all(|c| c == 'Ø'));
+    let field = TokenField::new("");
+    field.at(0, 0, vec![egui::Event::Paste("{value}".repeat(800))]);
+    assert_eq!(field.text(), "{value}".repeat(1024 / 7), "the cut falls before the token it would split");
+}
+
+#[test]
+fn arrow_keys_step_over_a_token() {
+    let field = TokenField::new("Ø{value} mm");
+    field.at(8, 8, key(egui::Key::ArrowLeft));
+    assert_eq!(field.caret(), Some((1, 1)), "Left from the token's end goes to its start");
+    field.frame(key(egui::Key::ArrowLeft));
+    assert_eq!(field.caret(), Some((0, 0)));
+    field.frame(key(egui::Key::ArrowRight));
+    field.frame(key(egui::Key::ArrowRight));
+    assert_eq!(field.caret(), Some((8, 8)), "Right from the token's start goes to its end");
+    field.at(3, 3, vec![]);
+    assert_eq!(field.caret(), Some((1, 1)), "a caret put inside goes to the nearer edge");
+}
+
+/// A token text can take its names by a rule (#32090): a template's fields can't be listed, so each
+/// name the rule takes is a token, and only those. A name ends at the next brace, which must close
+/// it, and doubled braces stay words. Equal texts are equal however their tokens are told.
+#[test]
+fn a_ruled_token_text_takes_each_name_its_rule_takes() {
+    let dotted = |name: &str| name == "value" || name.starts_with("sheet.");
+    let text = TokenText::ruled("{value} {sheet.number} {other} {sheet.{x}} {{sheet.name}}", dotted, 1024);
+    assert_eq!(text.spans(), [0..7, 8..22]);
+    let mut taken = text.clone();
+    egui::TextBuffer::delete_char_range(&mut taken, egui::text::CharIndex(12)..egui::text::CharIndex(13));
+    assert_eq!(taken.text(), "{value}  {other} {sheet.{x}} {{sheet.name}}", "a deletion inside a field takes it whole");
+    assert_eq!(TokenText::ruled("{value}", dotted, 1024), TokenText::new("{value}", TEMPLATE_TOKENS, 1024));
+    assert_eq!(TokenText::ruled("{sheet.number}", dotted, 5).text(), "", "the cap falls before the field it would split");
 }
 
 /// Tab puts the focus ring around a pick field in each of its looks, and Space and Enter click it

@@ -32,10 +32,12 @@ use cad_geom::det::DetMath;
 
 pub(crate) mod auto_marks;
 
+mod callout_grips;
 mod centre_ends;
 mod cut_line;
 mod detail_region;
 mod grips;
+mod note_box;
 mod symbol_grips;
 pub(crate) mod text_snap;
 mod view_tools;
@@ -51,7 +53,7 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
 use solidcraft_engine::drawing_scene::{self, SheetObject, SheetPicture, Status};
 use solidcraft_engine::geom::paper::text::TextRun;
-use solidcraft_engine::geom::paper::{Clip, Dashes, Group, Item, ObjectKind, Prepared, Scene};
+use solidcraft_engine::geom::paper::{Clip, Dashes, Group, Item, ObjectKind, Prepared, Rgb, Scene};
 use solidcraft_engine::geom::pixel_grid::{GridWindow, PixelGrid};
 use solidcraft_engine::geom::prelude::*;
 use solidcraft_engine::geom::{Aabb2, Region2Geom, Seg2Geom};
@@ -217,6 +219,18 @@ impl SheetColour {
 /// How light a colour looks, 0 to 1 (Rec. 709 weights on its sRGB values).
 fn lightness(c: Color32) -> f32 {
     (0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b())) / 255.0
+}
+
+/// The least [`lightness`] of words on a dark sheet.
+const LIGHT_ENOUGH: f32 = 0.45;
+
+/// A colour a person gave words, as a sheet of `ink` shows it: itself on light paper, as it prints; on
+/// a dark sheet, whose ink is light, moved toward that ink until it reads, so black words still show.
+fn shown_own(own: Color32, ink: Color32) -> Color32 {
+    if lightness(ink) < 0.5 {
+        return own;
+    }
+    (0..=20).map(|k: u8| own.lerp_to_gamma(ink, f32::from(k) / 20.0)).find(|c| lightness(*c) >= LIGHT_ENOUGH).unwrap_or(ink)
 }
 
 /// How far apart in [`lightness`] the paper and the backdrop must be for the sheet's edge to show.
@@ -516,6 +530,7 @@ pub(crate) fn select_sheet(app: &mut SolveApp, sheet: u64) {
         page.parts_list = None;
         page.drawn_at = None;
         page.shown = None;
+        crate::drawing_workspace::keep_typed(app);
     }
 }
 
@@ -920,9 +935,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let before_navigation = OnScreen::of(&page.cam, canvas);
     // As in the model, a primary drag the navigation does not take is a box selection.
     let mut box_free = true;
-    if !owns_tools
-        || !view_tools::owns_drag(app, &response, before_navigation, &drawing, &view.objects, &view.cuts, &view.stale, &view.balloons, &view.centres)
-    {
+    if !owns_tools || !view_tools::owns_drag(app, &response, before_navigation, grips::Sheet::of(&drawing, &view), &view.balloons) {
         with_sheet_camera(app, |app| {
             let input = crate::navigation::handle(app, ui, canvas, &response, crate::navigation::NavCanvas::DrawingSheet);
             box_free = input.primary_nav.is_none() && input.mode.is_none();
@@ -967,8 +980,10 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     painter.rect_filled(sheet_rect, PAPER_CORNER, paper);
     painter.rect_stroke(sheet_rect, PAPER_CORNER, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
     let visible = at.visible(canvas);
-    // A dimension a sheet drag lays out where it goes isn't drawn where it was, nor lit there.
-    let live = crate::dim_view::preview().map(|(items, way, _)| view_tools::live_dimensions(&drawing, &items, way)).unwrap_or_default();
+    // A dimension a sheet drag lays out where it goes isn't drawn where it was, nor lit there; nor is
+    // a note whose width a grip drags.
+    let mut live = crate::dim_view::preview().map(|(items, way, _)| view_tools::live_dimensions(&drawing, &items, way)).unwrap_or_default();
+    live.extend(app.drawing_workspace.page.view_tools.gripped_alone());
     let page = &app.drawing_workspace.page;
     let ideal = page.line_width == LineWidthDisplay::Ideal;
     let pen_scale = line_width_scale(page.line_width_scale);
@@ -1055,6 +1070,12 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         let clicked = response.clicked() && !response.double_clicked();
         crate::drawing_workspace::balloon::on_sheet(app, &painter, at, sheet, point, band, clicked);
     }
+    let placing_callout = owns_tools && crate::drawing_workspace::placing_callout(app);
+    if placing_callout && let Some(point) = hover {
+        // As the Dimension tool's: the second click of a double-click is not one of the tool's.
+        let clicked = response.clicked() && !response.double_clicked();
+        crate::drawing_workspace::callout::on_sheet(app, &painter, at, sheet, point, band, clicked);
+    }
     let placing_image = owns_tools && crate::drawing_workspace::placing_image(app);
     if placing_image && let Some(point) = on_paper {
         let image_painter = painter.with_clip_rect(sheet_rect.intersect(painter.clip_rect()));
@@ -1094,11 +1115,20 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         || placing_table
         || placing_dimension
         || placing_balloon
+        || placing_callout
         || placing_image
         || placing_centre_mark
         || placing_centre_line
         || placing_tag
         || gdt_clicks;
+    // While a placed callout's window is open, an edge of its own feature gives and takes leaders: not under a drag of
+    // one of its grips, which shades where it lands itself.
+    let clicked = response.clicked() && !response.double_clicked();
+    let on_leader_edge = hover
+        .filter(|_| owns_tools && !placing && (clicked || !response.is_pointer_button_down_on()))
+        .is_some_and(|point| crate::drawing_workspace::callout::leaders_on_sheet(app, &painter, at, sheet, point, band, clicked));
+    // The click is the callout's: it selects nothing else.
+    let clicks_taken = placing || (on_leader_edge && response.clicked());
     let refused = view_tools::Canvas {
         interactive: owns_tools,
         at,
@@ -1111,11 +1141,13 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         stale: &view.stale,
         balloons: &view.balloons,
         centres: &view.centres,
+        notes: &view.notes,
+        stale_notes: &view.stale_notes,
         free: free_area(app, canvas),
     }
-    .show(app, ui, placing);
+    .show(app, ui, clicks_taken);
     if owns_tools {
-        view_tools::box_select(app, ui, &painter, &response, at, &drawing, &view.objects, &view.balloons, canvas, box_free && !placing);
+        view_tools::box_select(app, ui, &painter, &response, at, &drawing, &view.objects, &view.balloons, canvas, box_free && !clicks_taken);
     }
     let selected_balloon = view_tools::sole_selected_balloon(app, &drawing);
     let hovered_balloon_tip = hover_screen.filter(|_| !placing).and_then(|p| view_tools::balloon_tip_at(&view.balloons, selected_balloon, p, at));
@@ -1153,16 +1185,20 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         }
     }
     // A double-click on an arrow of a section's cutting line flips the section (#32740); elsewhere on
-    // the line it opens the section's options, as a double-click on the section does.
-    let sheet_grips = grips::Sheet { drawing: &drawing, objects: &view.objects, cuts: &view.cuts, centres: &view.centres, stale: &view.stale };
-    let flipped = owns_tools
+    // the line it opens the section's options, as a double-click on the section does. One on a corner
+    // of a note's frame takes its wrap width away (#27222); elsewhere on the note it edits its text.
+    let sheet_grips = grips::Sheet::of(&drawing, &view);
+    let gripped = owns_tools
         && response.double_clicked()
         && !placing
-        && response.interact_pointer_pos().is_some_and(|screen| cut_line::flip_at(app, at, sheet_grips, screen));
+        && response
+            .interact_pointer_pos()
+            .is_some_and(|screen| cut_line::flip_at(app, at, sheet_grips, screen) || note_box::fit_at(app, at, sheet_grips, screen));
     if owns_tools
         && response.double_clicked()
         && !placing
-        && !flipped
+        && !gripped
+        && !on_leader_edge
         && let Some(hit) = hit
     {
         let opens = crate::drawing_workspace::kinds::double_click_opens(hit.kind);
@@ -1172,7 +1208,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         if let Some(kind) = kind
             && !at.is_some_and(|at| crate::drawing_workspace::edit_in_place(app, hit.object, at))
         {
-            crate::drawing_workspace::edit_object(app, kind, hit.object);
+            crate::drawing_workspace::edit_elsewhere(app, kind, hit.object);
         }
     }
     // A text cell of the title block likewise: what it shows is typed where it is.
@@ -1884,6 +1920,8 @@ struct GroupMarks {
     marks: Vec<Mark>,
     /// What each mark draws, by index, for its colour (#18989).
     roles: Vec<LineRole>,
+    /// The colour a person gave the words each mark is part of, by index.
+    own: Vec<Option<Rgb>>,
     /// Reused marks still take the same share of the sheet's point budget.
     points: usize,
 }
@@ -1894,9 +1932,15 @@ impl GroupMarks {
         self.marks.iter().enumerate().map(move |(index, mark)| (mark, self.ink_of(index, colours)))
     }
 
-    /// The colour of mark `index` of `colours`, by its role.
+    /// The colour of mark `index` of `colours`: its words' own, where a person gave them one, else by
+    /// its role. When all five are one ink (a highlight, a preview, a one-ink sheet) every mark is in it.
     fn ink_of(&self, index: usize, colours: [Color32; 5]) -> Color32 {
         let [base, hidden, centre, line, text] = colours;
+        if let Some(Rgb([r, g, b])) = self.own.get(index).copied().flatten()
+            && colours.iter().any(|colour| *colour != base)
+        {
+            return shown_own(Color32::from_rgb(r, g, b), base);
+        }
         self.roles.get(index).map_or(base, |role| role.colour(base, [hidden, centre, line, text]))
     }
 }
@@ -3275,11 +3319,11 @@ fn mark_group(
 ) -> Result<GroupMarks, Fault> {
     let before = *budget;
     let mut marks = Vec::new();
-    let mut roles = Vec::new();
+    let (mut roles, mut own) = (Vec::new(), Vec::new());
     // A detail view's callout on its parent is the one label group that strokes an outline.
     let callout = group.kind == ObjectKind::ViewLabel && group.items.iter().any(|item| matches!(item, Item::Stroke { .. }));
     if !detail && group.kind == ObjectKind::Fill {
-        return Ok(GroupMarks { owner: group.object, kind: group.kind, callout, marks, roles: Vec::new(), points: 0 });
+        return Ok(GroupMarks { owner: group.object, kind: group.kind, callout, marks, roles: Vec::new(), own: Vec::new(), points: 0 });
     }
     for item in &group.items {
         match item {
@@ -3322,9 +3366,16 @@ fn mark_group(
                         text: String::new(),
                         clusters: Vec::new(),
                         rtl: run.rtl,
+                        ink: None,
                     };
                     let loops: Vec<Loop2> = one.outlines(font).collect();
                     marks.extend(fill(&loops, tol, budget)?);
+                }
+            }
+            // As its words, it isn't drawn while the sheet is too small on screen to read.
+            Item::Rule { a, b, width_mm, .. } => {
+                if detail {
+                    marks.push(line(vec![*a, *b], false, *width_mm));
                 }
             }
             Item::Picture(picture) => {
@@ -3339,8 +3390,9 @@ fn mark_group(
             }
         }
         roles.resize(marks.len(), line_role(group.kind, item.into()));
+        own.resize(marks.len(), item.ink());
     }
-    Ok(GroupMarks { owner: group.object, kind: group.kind, callout, marks, roles, points: before - *budget })
+    Ok(GroupMarks { owner: group.object, kind: group.kind, callout, marks, roles, own, points: before - *budget })
 }
 
 fn bounds_of(points: &[Vec2]) -> Aabb2 {

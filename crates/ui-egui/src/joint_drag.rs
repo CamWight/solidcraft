@@ -975,11 +975,14 @@ pub(crate) fn hide_released(app: &mut SolveApp) {
 /// Land the release still computing, if any, waiting for the rest of its evaluation: what comes
 /// next (a save, another tab) takes the design as it is, and the part is where the view shows it.
 /// During a file operation, which refuses commands, it stays computing and lands after. So do the
-/// values changed on the model or in Change Parameters.
+/// values changed on the model or in Change Parameters, and what is typed in the window of a drawing's note.
 pub(crate) fn land(app: &mut SolveApp) {
     app.land_changes();
     if let Some(serial) = app.released.as_ref().map(|r| r.serial) {
         app.finish_heavy(serial);
+    }
+    if !app.file_operation_runs() {
+        crate::drawing_workspace::keep_typed(app);
     }
 }
 

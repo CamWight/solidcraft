@@ -730,6 +730,19 @@ impl<'a> ViewSessions<'a> {
         }
         Ok(out.into_iter().flatten().collect())
     }
+
+    /// The dimensions `records` of `d` as [`ViewSessions::read_on`] reads them, each text showing the
+    /// fields of its sheet it names as the notes there read them, on the design as it places its parts
+    /// ([`crate::title_block_text::dimension_texts`]): what a dimension shows wherever it is read.
+    pub fn read_dimensions(
+        &mut self,
+        d: &Drawing,
+        records: &[(u64, u64)],
+    ) -> solidcraft_doc::Result<Vec<solidcraft_doc::drawing::dimension::Resolved>> {
+        let ids: Vec<u64> = records.iter().map(|(id, _)| *id).collect();
+        let texts = crate::title_block_text::dimension_texts(self.placed, d, &ids);
+        self.read_on(d, records, |doc, model, d, ids| doc.resolve_dimensions_with(model, d, ids, &texts))
+    }
 }
 
 /// A copy of `placed` as a view drawing `choice` draws it: with thread symbols, its modelled threads
@@ -1107,6 +1120,14 @@ pub fn not_drawable_flat(view: &ResolvedView) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// The numbers of the bends of sheet metal body `body`'s flat, each once, smallest first: what a flat pattern
+/// view can be lined up by. None while the body has no flat.
+pub fn flat_bends(s: &Session, body: &str) -> Vec<usize> {
+    let flat = crate::cmd::flat_sheet(s, Some(body), "drawing.view.edit");
+    let bends: BTreeSet<usize> = flat.map(|flat| flat.bend_infos().iter().map(|bend| bend.index).collect()).unwrap_or_default();
+    bends.into_iter().collect()
 }
 
 /// Why nothing on saved view `view` can point at the model, if nothing can (#13030): a flat pattern

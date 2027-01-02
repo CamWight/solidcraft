@@ -1847,10 +1847,7 @@ fn change_sheet_text(app: &mut SolveApp, target: SheetText, typed: &str) -> Resu
             // The box holds the dimension's text as a template, `{value}` its measured number.
             let read = app.run("drawing.dimension.inspect", json!({"dimension": encode(id)}))?;
             let now = read["record"]["override_text"].as_str();
-            let plain = solidcraft_engine::doc::drawing::dimension::VALUE_TOKEN;
-            // Nothing typed, `{value}` alone, or the measured number typed back: the number, measured.
-            let measured = typed.is_empty() || typed == plain || read["measured_text"].as_str() == Some(typed);
-            let wanted = (!measured).then_some(typed);
+            let wanted = crate::drawing_workspace::dimension_text::typed_text(typed, read["measured_text"].as_str());
             if wanted == now {
                 return Ok(read);
             }

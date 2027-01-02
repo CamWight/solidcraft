@@ -1095,6 +1095,19 @@ pub fn tr_engine_error(error: &str) -> String {
         ("only a section view has a cutting line to line up", "diagnostic.cutting_line_none_to_line_up"),
         ("only a full section's straight cutting line can be lined up so far", "diagnostic.cutting_line_only_full_lines_up"),
         ("`linear` is a radial diameter's", "diagnostic.drawing_dimension_linear_is_radial"),
+        ("not supported yet: a section view with overlays", "diagnostic.drawing_view_section_overlays"),
+        ("not supported yet: an exploded view with overlays", "diagnostic.drawing_view_exploded_overlays"),
+        ("not supported yet: a shaded view with overlays", "diagnostic.drawing_view_shaded_overlays"),
+        ("not supported yet: a shaded view of an exploded view", "diagnostic.drawing_view_shaded_exploded"),
+        ("not supported yet: a shaded view in a position of its own", "diagnostic.drawing_view_shaded_position"),
+        ("not supported yet: a shaded view of a configuration of its own", "diagnostic.drawing_view_shaded_configuration"),
+        ("not supported yet: a callout of an edge that no Hole feature made", "ui.drawing_callout.not_hole"),
+        ("not supported yet: a chamfer note of an edge that no Chamfer feature made", "ui.drawing_callout.not_chamfer"),
+        ("the hole or chamfer it reads is gone", "ui.drawing_callout.gone"),
+        ("its feature is suppressed", "ui.drawing_callout.suppressed"),
+        ("two holes meet at that edge: pick another edge of the hole", "ui.drawing_callout.two_holes"),
+        ("two chamfers meet at that edge: pick another edge of the chamfer", "ui.drawing_callout.two_chamfers"),
+        ("not supported yet: a chamfer saved before its edges had names (edit it once to name them)", "ui.drawing_callout.unnamed_chamfer"),
     ] {
         if text == english {
             return tr_by_id(id).to_string();

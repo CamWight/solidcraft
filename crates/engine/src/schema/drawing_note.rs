@@ -8,6 +8,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use solidcraft_doc::drawing::note::LeaderText;
+use solidcraft_doc::drawing::rich_content::RichContent;
 use solidcraft_geom::cell::{Content, HAlign, Part, Source};
 
 use super::drawing_dimension::{ArrowResult, CandidateResult, CentrePickParam, CornerParam, EdgeParam};
@@ -36,22 +38,25 @@ impl JsonSchema for NoteIdParam {
     }
 }
 
-/// What a note says: plain text, or a list of text and field parts.
+/// What a note says: plain text, a list of text and field parts, or paragraphs of styled runs of
+/// them (#27221), as a note saves them.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ContentParam(pub Content);
+pub struct ContentParam(pub RichContent);
 
 impl<'de> Deserialize<'de> for ContentParam {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        match Value::deserialize(d)? {
-            Value::String(text) => Ok(ContentParam(Content(vec![Part::Text(text)]))),
-            parts => {
-                let content: Content = serde_json::from_value(parts).map_err(D::Error::custom)?;
-                // Refused when given; a drawing saved with one still opens, and the field reads unknown.
-                match solidcraft_doc::drawing::fields::unknown_field(&content) {
-                    Some(why) => Err(D::Error::custom(why)),
-                    None => Ok(ContentParam(content)),
-                }
-            }
+        let content = match Value::deserialize(d)? {
+            Value::String(text) => return Ok(ContentParam(Content(vec![Part::Text(text)]).into())),
+            // Plain parts or paragraphs of styled runs, as a note saves them.
+            saved => serde_json::from_value::<RichContent>(saved).map_err(D::Error::custom)?,
+        };
+        // Its limits, as a note read from a file is held to them; and a field it names that no
+        // sheet reads is refused when given (a drawing saved with one still opens, the field
+        // reading unknown).
+        content.check().map_err(D::Error::custom)?;
+        match solidcraft_doc::drawing::fields::unknown_field(&content.joined()) {
+            Some(why) => Err(D::Error::custom(why)),
+            None => Ok(ContentParam(content)),
         }
     }
 }
@@ -62,7 +67,7 @@ impl JsonSchema for ContentParam {
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "What a note says: plain text, or a list of {text} and {field: {source: component|drawing|sheet|revision, key, format?}}.",
+            "description": "What a note says: plain text, a list of {text} and {field: {source: component|drawing|sheet|revision, key, format?}}, or a list of paragraphs [{runs: [{content: {text} or {field}, style?: {bold?, italic?, underline?, strike?, size_mm?, colour?: \"#rrggbb\", baseline?: super|sub}}], align?: left|center|right, list?: bullet|number|letter, indent?: 0..8 steps, line_spacing?: a multiple of a line}].",
             "anyOf": [{"type": "string"}, {"type": "array"}]
         })
     }
@@ -70,7 +75,7 @@ impl JsonSchema for ContentParam {
 
 /// A note's alignment as a command takes it: `left`, `centre` (or `center`) or `right`, the title
 /// block's [`HAlign`]. Present when the key is.
-fn align<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HAlign>, D::Error> {
+pub(super) fn align<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HAlign>, D::Error> {
     match String::deserialize(d)?.as_str() {
         "left" => Ok(Some(HAlign::Left)),
         "centre" | "center" => Ok(Some(HAlign::Centre)),
@@ -80,8 +85,13 @@ fn align<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HAlign>, D::Error> {
 }
 
 /// The schema of an alignment: a word.
-fn align_schema(_: &mut SchemaGenerator) -> Schema {
+pub(super) fn align_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({"type": "string", "enum": ["left", "centre", "center", "right"]})
+}
+
+/// The schema of where a text stands against its leader: a word.
+pub(super) fn leader_text_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": "string", "enum": ["beside", "on_line"]})
 }
 
 /// What a note belongs to.
@@ -136,7 +146,8 @@ pub struct AddParams {
     #[schemars(with = "f64")]
     pub cap_mm: Option<f64>,
     /// The width its lines wrap to on paper, in millimetres: 1 to 5000. A line longer than that breaks
-    /// between words; a word wider stands on a line of its own. None: each line is as long as its text.
+    /// between words, and between the characters of Japanese and Chinese text; a word wider stands on a
+    /// line of its own. None: each line is as long as its text.
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "f64")]
     pub wrap_mm: Option<f64>,
@@ -145,6 +156,11 @@ pub struct AddParams {
     #[serde(default, deserialize_with = "align", skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "align_schema")]
     pub align: Option<HAlign>,
+    /// Where its text stands against its leader: `beside` its end (the default), or `on_line`: the leader goes on as a
+    /// line, with the text's first line above it and the rest under it.
+    #[serde(default)]
+    #[schemars(schema_with = "leader_text_schema")]
+    pub leader_text: LeaderText,
     /// How far its text is turned about its place, in degrees anticlockwise, kept as 0 up to 360, to 0.01. None: level.
     #[serde(default, deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "f64")]
@@ -199,6 +215,10 @@ pub struct NoteSet {
     #[serde(default, deserialize_with = "align", skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "align_schema")]
     pub align: Option<HAlign>,
+    /// Where its text stands against its leader: `beside` its end or `on_line`.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "leader_text_schema")]
+    pub leader_text: Option<LeaderText>,
     /// How far its text is turned about its place, in degrees anticlockwise; 0 makes it level again.
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "f64")]
@@ -206,17 +226,37 @@ pub struct NoteSet {
     #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "BranchesSet")]
     pub branches: Option<BranchesSet>,
+    /// What a callout of a hole or a chamfer reads and how it is written; refused for any other note.
+    #[serde(deserialize_with = "super::present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "super::drawing_callout::CalloutSet")]
+    pub callout: Option<super::drawing_callout::CalloutSet>,
 }
 
-/// The branches an edit takes out and adds, as a dimension set's targets edit does.
+/// The branches an edit takes out, points elsewhere and adds.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct BranchesSet {
     /// Branches taken out, by their numbers from 0 as the list is now; each once.
     pub remove: Vec<usize>,
+    /// Branches that point at something else from now on, each in its place in the list.
+    pub change: Vec<BranchChange>,
     /// Branches added after those that stay.
     pub add: Vec<BranchParam>,
+    /// Where the leader of each `edge` of `change` and `add` ends on it: `middle` (the default) or
+    /// `picked`, the edge's `point`.
+    pub at_edge: super::drawing_balloon::AtEdge,
+}
+
+/// One branch an edit points elsewhere.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct BranchChange {
+    /// Its number from 0, as the list is now; each once, and none `remove` takes out.
+    pub branch: usize,
+    /// What it points at from now on.
+    pub to: BranchParam,
 }
 
 /// What `drawing.note.delete` takes.
@@ -271,6 +311,9 @@ pub struct NoteResult {
     pub branches: Vec<BranchResult>,
     /// What it says now, each field read for its sheet: a field with no value says nothing.
     pub text: String,
+    /// What a callout of a hole or a chamfer reads; none for any other note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callout: Option<super::drawing_callout::CalloutResult>,
     /// Each field it reads, in order, as its sheet reads it now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<FieldResult>,

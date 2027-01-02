@@ -1,19 +1,20 @@
 //! Every number field of the drawing panels takes a decimal comma as well as a point, as a numeric
 //! keypad types either: they all read what is typed with [`crate::ui_kit::parse_number`] (#22084).
 
-use super::{detail, gdt, margins, note, panels, parts_list, placed_symbol, placement};
+use super::{centre_settings, detail, gdt, margins, panels, parts_list, placed_symbol, placement, view_settings};
 
 /// Each panel's file with what its fields read `typed` as.
 fn fields(typed: &str) -> Vec<(&'static str, Vec<(&'static str, Option<f64>)>)> {
     vec![
+        ("centre_settings.rs", centre_settings::typed_numbers(typed)),
         ("detail.rs", detail::typed_numbers(typed)),
         ("gdt.rs", gdt::typed_numbers(typed)),
         ("margins.rs", margins::typed_numbers(typed)),
-        ("note.rs", note::typed_numbers(typed)),
         ("panels.rs", panels::typed_numbers(typed)),
         ("parts_list.rs", parts_list::typed_numbers(typed)),
         ("placed_symbol.rs", placed_symbol::typed_numbers(typed)),
         ("placement.rs", placement::typed_numbers(typed)),
+        ("view_settings.rs", view_settings::typed_numbers(typed)),
     ]
 }
 

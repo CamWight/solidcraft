@@ -1185,23 +1185,34 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
     };
     let at_top = crate::ui_kit::DialogButtons::current(&ctx) == crate::ui_kit::DialogButtons::Top;
     crate::ui_kit::scope(ui, |ui| {
-        let footer_height = if at_top {
-            draw_footer(ui);
-            0.0
-        } else {
-            crate::ui_kit::Panel::pinned_footer(ui, "shared_sketch_palette_footer", 2, draw_footer).response.rect.height()
+        let draw_options = |ui: &mut egui::Ui| {
+            let top = ui.cursor().top();
+            let body_inset = body_inset();
+            let options = egui::ScrollArea::vertical()
+                .id_salt("sc_palette_options")
+                .min_scrolled_height(0.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| egui::Frame::NONE.inner_margin(body_inset).show(ui, draw_body));
+            crate::scenario::publish_rect("sketch_palette:options", options.inner_rect);
+            crate::scenario::publish_count("sketch_palette:options:scroll_y", f64::from(options.state.clamped_offset().y));
+            crate::scenario::publish_count("sketch_palette:options:content_height", f64::from(options.content_size.y));
+            (top, options.content_size.y)
         };
-        let top = ui.cursor().top();
-        let body_inset = body_inset();
-        let options = egui::ScrollArea::vertical()
-            .id_salt("sc_palette_options")
-            .min_scrolled_height(0.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| egui::Frame::NONE.inner_margin(body_inset).show(ui, draw_body));
-        crate::scenario::publish_rect("sketch_palette:options", options.inner_rect);
-        crate::scenario::publish_count("sketch_palette:options:scroll_y", f64::from(options.state.clamped_offset().y));
-        crate::scenario::publish_count("sketch_palette:options:content_height", f64::from(options.content_size.y));
-        crate::panel_runtime::report_content_extent(ui, top, options.content_size.y + footer_height, false);
+        let (top, content) = if at_top {
+            draw_footer(ui);
+            draw_options(ui)
+        } else {
+            let ((top, content), footer) = crate::ui_kit::Panel::pinned_footer(
+                ui,
+                "shared_sketch_palette_footer",
+                2,
+                &mut (),
+                |ui, _| draw_options(ui),
+                |ui, _| draw_footer(ui),
+            );
+            (top, content + footer.response.rect.height())
+        };
+        crate::panel_runtime::report_content_extent(ui, top, content, false);
     });
     if set.is_none() && slice_changed {
         set = Some(("slice".into(), !opts.slice));

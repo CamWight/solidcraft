@@ -182,14 +182,17 @@ fn a_lost_property_a_formats_note_reads_comes_back() {
         id: 9001,
         anchor: Anchor::Sheet(on),
         at: [20.0, 20.0],
-        content: Content(vec![field]),
+        content: Content(vec![field]).into(),
         cap_mm: Some(5.0),
         wrap_mm: None,
         align: None,
         rotation: 0.0,
         branches: Vec::new(),
         hardware: None,
+        callout: None,
         format: true,
+        line_breaks: Default::default(),
+        leader_text: Default::default(),
     };
     chosen.notes.add([Arc::new(note)]);
     Arc::make_mut(&mut chosen.properties).set(crate::metadata::Owner::Design, "project", serde_json::json!("J-17")).unwrap();

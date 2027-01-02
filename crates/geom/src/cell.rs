@@ -70,6 +70,8 @@ pub enum Source {
     /// The row of a sheet table the cell is on: a parts list's bill of materials row. A title
     /// block has no rows.
     Row,
+    /// What the model says of the hole or the chamfer a callout is of. Only a callout's own text has it.
+    Callout,
 }
 
 /// One part of a cell's content. Externally tagged: `{"text": "Sheet "}`,

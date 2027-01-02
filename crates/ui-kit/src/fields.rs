@@ -8,7 +8,7 @@ use crate::BackingTooltipExt as _;
 use crate::{Container, Surface};
 use egui::{Response, RichText, Ui, vec2};
 use solidcraft_theme::Tokens;
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 /// One alignment policy for every kit text input. Align the galley itself rather than
 /// approximating font metrics with integer margins (Plex Mono and Sans differ).
@@ -2103,6 +2103,8 @@ fn dropdown_menu_width(
         .selected_text(selected_text)
         .icon(dropdown_arrow)
         .close_behavior(close_behavior);
+    // A form cuts a long choice at its row's end. So does a panel that is no form, or the choice would widen it.
+    let combo = if compact { combo } else { combo.truncate() };
     let popup = super::container::show_combo(ui, widget, combo, add);
     let response = popup.response;
     // The native popup closes on Escape; keep the same key from reaching the enclosing window.
@@ -2371,7 +2373,7 @@ fn cell_editor_frame(
         .char_limit(limit)
         .id(id)
         .hint_text(solidcraft_ui_text::tr_label(hint))
-        .font(if frame { egui::FontId::monospace(t.font_label) } else { egui::FontId::proportional(t.font_label) })
+        .font(super::grid::cell_font(!frame || super::grid::is_quiet(ui)))
         .background_color(if invalid { t.form_error_fill } else { t.input_fill() })
         .text_color(if invalid { t.error_ink() } else { t.form_ink })
         .clip_text(true);
@@ -3274,6 +3276,401 @@ pub fn text_area(ui: &mut Ui, label: &str, id: egui::Id, value: &mut String, row
         info
     });
     response
+}
+
+/// A multiline editor whose text shows its own styles, laid out by `layouter`: a drawing note's bold and
+/// coloured words. Controls beside it act on what is selected in it, so the selection outlives a click on
+/// them: `kept` is the selection the caller has, in characters, and the box takes it back while another
+/// control has the keyboard. egui 0.38 leaves such a box only its caret. Returned: the selection now, or none
+/// while the box doesn't have the keyboard, when the caller's own stands; and where its text starts, for what the caller
+/// draws beside it. `pieces` are the stretches of `value` that are edited whole ([`whole_pieces`]), a live value in the
+/// text: one the selection touches is selected and shaded whole. It has no frame of its own: it stands on
+/// [`super::text_ground`].
+pub fn styled_text_area(
+    ui: &mut Ui,
+    id: egui::Id,
+    value: &mut String,
+    rows: usize,
+    kept: &Range<usize>,
+    pieces: &[Range<usize>],
+    layouter: &mut dyn FnMut(&Ui, &dyn egui::TextBuffer, f32) -> Arc<egui::Galley>,
+) -> (Response, Option<Range<usize>>, egui::Pos2) {
+    let before = egui::TextEdit::load_state(ui.ctx(), id).and_then(|state| state.cursor.char_range());
+    let edit = egui::TextEdit::multiline(value).id(id).frame(egui::Frame::NONE).desired_rows(rows.clamp(1, 16));
+    let output = edit.desired_width(f32::INFINITY).layouter(layouter).show(ui);
+    let mut response = output.response.response.clone();
+    let starts = output.galley_pos;
+    let (down, pointer) = ui.input(|i| (i.pointer.any_down(), i.pointer.any_down() || i.pointer.any_released()));
+    // As the box is drawn: egui's own `cursor_range` is from before the pointer moved it in this frame.
+    let drawn = if response.has_focus() { output.state.cursor.range(&output.galley) } else { None };
+    // An edit has moved the pieces: the caller says where they are now.
+    if let Some(now) = drawn.filter(|_| !response.changed()) {
+        let whole = whole_pieces(pieces, now, before, pointer);
+        if whole != now {
+            shade_rest(ui, &output, &now, &whole);
+            // A drag goes on from where it was pressed, so that place is kept until the button is let go.
+            if !down {
+                clamp_stored_selection(ui.ctx(), id, |_| whole);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    let held = output.cursor_range.is_some() || response.has_focus() || response.changed();
+    // An empty one is left alone: a box never clicked has no caret, and its first focus puts it at the end.
+    if !held && !kept.is_empty() {
+        let at = egui::text::CCursor::new;
+        let mut state = output.state;
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(kept.start), at(kept.end))));
+        state.store(ui.ctx(), id);
+    }
+    super::text_menu::menu(ui, &mut response, value, super::text_menu::Field::LINES);
+    // As the menu leaves it: a right click in the selection keeps it, and Cut, Paste and Select All set it.
+    let state = (held || response.has_focus() || response.changed()).then(|| egui::TextEdit::load_state(ui.ctx(), id)).flatten();
+    let selection = state.and_then(|state| state.cursor.char_range()).map(|range| {
+        let range = if response.changed() { range } else { whole_pieces(pieces, range, before, pointer) };
+        let [from, to] = range.sorted_cursors();
+        from.index.0..to.index.0
+    });
+    (response, selection, starts)
+}
+
+/// Shades what `whole` selects beyond `shaded`, the selection the box `output` was drawn with, as the box itself shades it.
+fn shade_rest(ui: &Ui, output: &egui::text_edit::TextEditOutput, shaded: &egui::text::CCursorRange, whole: &egui::text::CCursorRange) {
+    let ([from, to], [first, last]) = (whole.sorted_cursors(), shaded.sorted_cursors());
+    let origin = output.galley_pos - vec2(output.galley.rect.left(), 0.0);
+    for (from, to) in [(from, first), (last, to)].into_iter().filter(|(from, to)| from.index < to.index) {
+        let mut galley = output.galley.clone();
+        let range = egui::text::CCursorRange::two(from, to);
+        egui::text_selection::visuals::paint_text_selection(&mut galley, ui.visuals(), &range, None);
+        let (start, end) = (galley.layout_from_cursor(from), galley.layout_from_cursor(to));
+        // Only the stretch itself, on each row it is on: the rest is drawn already.
+        for (i, row) in galley.rows.iter().enumerate().take(end.row + 1).skip(start.row) {
+            let left = if i == start.row { row.x_offset(start.column) } else { 0.0 };
+            let right = if i == end.row { row.x_offset(end.column) } else { row.size.x };
+            let stretch = egui::Rect::from_min_max(egui::pos2(left, 0.0), egui::pos2(right, row.size.y));
+            let clip = stretch.translate(origin.to_vec2() + row.pos.to_vec2()).intersect(output.text_clip_rect);
+            ui.painter().with_clip_rect(clip.intersect(ui.clip_rect())).galley(origin, galley.clone(), ui.visuals().text_color());
+        }
+    }
+}
+
+/// A template text for [`token_text_area`]. `{name}` is a token for each name the caller gives
+/// (a dimension's `{value}`, `{qty}`), or each name the caller's rule takes (its fields, such as
+/// `{sheet.number}`), and `{{` and `}}` are literal braces, as the template reads them. Every edit
+/// egui makes goes through this buffer: typing, Backspace and Delete, word deletes, cut, paste,
+/// middle-click paste, input methods and undo. So each keeps tokens whole: a deletion that touches a
+/// token takes all of it, and text put inside one goes after it. The text never grows past
+/// `max_bytes` (the template's cap); an insert that would pass it is cut before any token it would
+/// split. Two are equal when they hold the same text under the same cap: the tokens say how it is
+/// edited, not what it says.
+#[derive(Clone, Debug)]
+pub struct TokenText {
+    text: String,
+    tokens: TokenNames,
+    max_bytes: usize,
+}
+
+impl PartialEq for TokenText {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.text, self.max_bytes) == (&other.text, other.max_bytes)
+    }
+}
+
+impl Eq for TokenText {}
+
+/// Which `{name}`s a [`TokenText`] holds as tokens: the caller's names, or each name its rule takes.
+/// A name never holds a brace.
+#[derive(Clone, Copy, Debug)]
+enum TokenNames {
+    Listed(&'static [&'static str]),
+    Ruled(fn(&str) -> bool),
+}
+
+impl TokenNames {
+    fn take(self, name: &str) -> bool {
+        match self {
+            TokenNames::Listed(names) => names.contains(&name),
+            TokenNames::Ruled(rule) => rule(name),
+        }
+    }
+}
+
+impl TokenText {
+    /// `text`, cut to `max_bytes`, whose `{name}` for each of `tokens` is a token.
+    pub fn new(text: &str, tokens: &'static [&'static str], max_bytes: usize) -> Self {
+        Self::with(text, TokenNames::Listed(tokens), max_bytes)
+    }
+
+    /// `text`, cut to `max_bytes`, whose `{name}` is a token for each name `rule` takes: names the
+    /// caller can't list, such as a template's fields.
+    pub fn ruled(text: &str, rule: fn(&str) -> bool, max_bytes: usize) -> Self {
+        Self::with(text, TokenNames::Ruled(rule), max_bytes)
+    }
+
+    fn with(text: &str, tokens: TokenNames, max_bytes: usize) -> Self {
+        let mut this = Self { text: String::new(), tokens, max_bytes };
+        egui::TextBuffer::insert_text(&mut this, text, egui::text::CharIndex(0));
+        this
+    }
+
+    /// The text as typed.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Where each token is, in characters (the end is not part of it), in reading order.
+    pub fn spans(&self) -> Vec<std::ops::Range<usize>> {
+        let (mut spans, mut chars, mut seen) = (Vec::new(), 0, 0);
+        for bytes in token_bytes(&self.text, self.tokens) {
+            chars += self.text.get(seen..bytes.start).map_or(0, |s| s.chars().count());
+            let len = self.text.get(bytes.clone()).map_or(0, |s| s.chars().count());
+            spans.push(chars..chars + len);
+            chars += len;
+            seen = bytes.end;
+        }
+        spans
+    }
+
+    /// Where text put at character `at` goes: after the token `at` falls inside, else `at`.
+    fn insert_point(&self, at: usize) -> usize {
+        self.spans().into_iter().find(|t| t.start < at && at < t.end).map_or(at, |t| t.end)
+    }
+
+    /// Remove the characters of `range` (within the text), grown to take whole every token it
+    /// touches. Returns what went; an empty range removes nothing.
+    fn remove(&mut self, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        let len = self.text.chars().count();
+        let (mut start, mut end) = (range.start.min(len), range.end.min(len));
+        if start >= end {
+            return start..start;
+        }
+        // Tokens never overlap, so one pass in reading order grows the range far enough.
+        for t in self.spans() {
+            if t.start < end && start < t.end {
+                (start, end) = (start.min(t.start), end.max(t.end));
+            }
+        }
+        self.text.replace_range(byte_at(&self.text, start)..byte_at(&self.text, end), "");
+        start..end
+    }
+
+    /// `range` with no end resting inside a token ([`whole_pieces`]).
+    fn clamp(&self, range: egui::text::CCursorRange, before: Option<egui::text::CCursorRange>, pointer: bool) -> egui::text::CCursorRange {
+        whole_pieces(&self.spans(), range, before, pointer)
+    }
+}
+
+/// `range` with no end resting inside one of `pieces`, the stretches of a text that are edited whole, in characters
+/// and in reading order. A caret a key moved into one steps over it the way it was going (`before` is the selection
+/// before this frame's keys); a click goes to the nearer edge; a selection grows to take the piece whole, so Cut and
+/// Copy take the characters a deletion takes. `pointer`: a pointer button is down, so `before` says nothing about
+/// direction.
+fn whole_pieces(
+    pieces: &[Range<usize>],
+    range: egui::text::CCursorRange,
+    before: Option<egui::text::CCursorRange>,
+    pointer: bool,
+) -> egui::text::CCursorRange {
+    let inside = |at: usize| pieces.iter().find(|t| t.start < at && at < t.end);
+    let (p, s) = (range.primary.index.0, range.secondary.index.0);
+    let primary = inside(p).map_or(p, |t| match before.filter(|_| !pointer).map(|b| b.primary.index.0) {
+        Some(from) if from <= t.start => t.end,
+        Some(from) if from >= t.end => t.start,
+        _ if p < s => t.start,
+        _ if p > s => t.end,
+        _ if p - t.start < t.end - p => t.start,
+        _ => t.end,
+    });
+    let secondary = if s == p { primary } else { inside(s).map_or(s, |t| if s < p { t.start } else { t.end }) };
+    if (primary, secondary) == (p, s) {
+        return range;
+    }
+    let at = |c: egui::text::CCursor, index| egui::text::CCursor { index: egui::text::CharIndex(index), ..c };
+    egui::text::CCursorRange { primary: at(range.primary, primary), secondary: at(range.secondary, secondary), h_pos: None }
+}
+
+/// Where each `{name}` `tokens` takes is in `text`, in bytes, read as a template reads it: `{{` and
+/// `}}` are literal braces, and a brace that starts no token is plain text. A name runs to the next
+/// brace, which must close it, and is looked at once, so a hostile run of braces costs no more than
+/// reading the text twice.
+fn token_bytes(text: &str, tokens: TokenNames) -> Vec<std::ops::Range<usize>> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(brace) = text.get(at..).and_then(|rest| rest.find(['{', '}'])) {
+        let start = at + brace;
+        let tail = text.get(start..).unwrap_or_default();
+        // The name after an opening brace, when the next brace closes it.
+        let name = tail.strip_prefix('{').and_then(|rest| {
+            let end = rest.find(['{', '}'])?;
+            (rest.as_bytes().get(end) == Some(&b'}')).then(|| rest.get(..end)).flatten()
+        });
+        at = if tail.starts_with("{{") || tail.starts_with("}}") {
+            start + 2
+        } else if let Some(name) = name.filter(|name| tokens.take(name)) {
+            found.push(start..start + name.len() + 2);
+            start + name.len() + 2
+        } else {
+            start + 1
+        };
+    }
+    found
+}
+
+/// The longest head of `text` within `max_bytes` that splits none of its tokens.
+fn head_within(text: &str, max_bytes: usize, tokens: TokenNames) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let cut = text.floor_char_boundary(max_bytes);
+    let cut = token_bytes(text, tokens).into_iter().find(|t| t.start < cut && cut < t.end).map_or(cut, |t| t.start);
+    text.get(..cut).unwrap_or_default()
+}
+
+/// The byte index of character `n` in `text` (its end past the last character).
+fn byte_at(text: &str, n: usize) -> usize {
+    text.char_indices().nth(n).map_or(text.len(), |(b, _)| b)
+}
+
+impl egui::TextBuffer for TokenText {
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
+        let at = self.insert_point(at.0.min(self.text.chars().count()));
+        let text = head_within(text, self.max_bytes.saturating_sub(self.text.len()), self.tokens);
+        self.text.insert_str(byte_at(&self.text, at), text);
+        text.chars().count()
+    }
+
+    fn delete_char_range(&mut self, range: std::ops::Range<egui::text::CharIndex>) {
+        self.remove(range.start.0..range.end.0);
+    }
+
+    // egui puts the caret where these three return, so each says where the text really went.
+
+    fn insert_text_at(&mut self, ccursor: &mut egui::text::CCursor, text: &str, char_limit: usize) {
+        let at = self.insert_point(ccursor.index.0.min(self.text.chars().count()));
+        let room = char_limit.saturating_sub(self.text.chars().count());
+        let text = text.char_indices().nth(room).map_or(text, |(cut, _)| head_within(text, cut, self.tokens));
+        ccursor.index = egui::text::CharIndex(at + self.insert_text(text, egui::text::CharIndex(at)));
+    }
+
+    /// An empty range removes nothing and gives the insert point: every edit that replaces the
+    /// selection (typing, paste, an input method) then inserts outside a token.
+    fn delete_selected_ccursor_range(&mut self, [min, max]: [egui::text::CCursor; 2]) -> egui::text::CCursor {
+        let at = if min.index == max.index {
+            self.insert_point(min.index.0.min(self.text.chars().count()))
+        } else {
+            self.remove(min.index.0..max.index.0).start
+        };
+        egui::text::CCursor { index: egui::text::CharIndex(at), prefer_next_row: true }
+    }
+
+    fn delete_surrounding_chars(&mut self, range: egui::text::CCursorRange, before: usize, after: usize) -> egui::text::CCursorRange {
+        // Each cursor follows the characters removed before it.
+        let moved = |range: egui::text::CCursorRange, gone: std::ops::Range<usize>| {
+            let at = |c: egui::text::CCursor| {
+                let i = c.index.0;
+                let i = if i >= gone.end { i - (gone.end - gone.start) } else { i.min(gone.start) };
+                egui::text::CCursor { index: egui::text::CharIndex(i), ..c }
+            };
+            egui::text::CCursorRange { primary: at(range.primary), secondary: at(range.secondary), ..range }
+        };
+        let mut range = range;
+        if after > 0 {
+            let [_, max] = range.sorted_cursors();
+            range = moved(range, self.remove(max.index.0..max.index.0.saturating_add(after)));
+        }
+        if before > 0 {
+            let [min, _] = range.sorted_cursors();
+            range = moved(range, self.remove(min.index.0.saturating_sub(before)..min.index.0));
+        }
+        range
+    }
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<Self>()
+    }
+}
+
+/// Clamp the selection egui keeps for the field `id` with `clamp`; returns the selection after.
+fn clamp_stored_selection(
+    ctx: &egui::Context,
+    id: egui::Id,
+    clamp: impl FnOnce(egui::text::CCursorRange) -> egui::text::CCursorRange,
+) -> Option<egui::text::CCursorRange> {
+    let mut state = egui::text_edit::TextEditState::load(ctx, id)?;
+    let range = state.cursor.char_range()?;
+    let clamped = clamp(range);
+    if clamped != range {
+        state.cursor.set_char_range(Some(clamped));
+        state.store(ctx, id);
+    }
+    Some(clamped)
+}
+
+/// [`text_area`] for a template ([`TokenText`]): its tokens are drawn as chips and edited whole,
+/// and no caret rests inside one. The window around it owns the layout; this is only the field.
+/// Tokens: control_height/fill, form_inset, font_label, form_ink, accent_soft, selected_ink.
+pub fn token_text_area(ui: &mut Ui, label: &str, id: egui::Id, text: &mut TokenText, rows: usize, limit: usize) -> Response {
+    let t = Tokens::get();
+    let font = egui::FontId::monospace(t.font_label);
+    let plain = egui::TextFormat { font_id: font.clone(), color: t.form_ink, ..Default::default() };
+    let chip = egui::TextFormat { color: t.selected_ink, background: t.accent_soft, ..plain.clone() };
+    let tokens = text.tokens;
+    // A selection made since the last frame (a drag, the owner) takes its tokens whole before egui
+    // reads it, so a cut puts on the clipboard what the buffer deletes. A caret is left where it
+    // is: what is typed there goes after the token.
+    let before = clamp_stored_selection(ui.ctx(), id, |range| if range.is_empty() { range } else { text.clamp(range, None, true) });
+    let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
+        ui.fonts_mut(|fonts| fonts.layout_job(token_job(buffer.as_str(), tokens, &plain, &chip, wrap_width)))
+    };
+    let rows = rows.clamp(1, 16);
+    let mut response = ui.add_sized(
+        vec2(dimension(ui.available_width()), row_height() * rows as f32),
+        text_input(egui::TextEdit::multiline(text))
+            .id(id)
+            .desired_rows(rows)
+            .char_limit(limit)
+            .font(font)
+            .background_color(t.input_fill())
+            .layouter(&mut layouter),
+    );
+    let pointer = ui.input(|i| i.pointer.any_down());
+    clamp_stored_selection(ui.ctx(), id, |range| text.clamp(range, before, pointer));
+    super::text_menu::menu(ui, &mut response, text, super::text_menu::Field::LINES.limited(limit));
+    t.input_bevel(ui, &response);
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, ui.is_enabled(), label);
+        info.current_text_value = Some(text.text().to_owned());
+        info
+    });
+    response
+}
+
+/// `text` as a layout job with each token drawn as a chip. Every character stays, so the caret and
+/// the selection are the editor's own.
+fn token_job(text: &str, tokens: TokenNames, plain: &egui::TextFormat, chip: &egui::TextFormat, wrap_width: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    job.keep_trailing_whitespace = true;
+    let mut at = 0;
+    for token in token_bytes(text, tokens) {
+        if let Some(words) = text.get(at..token.start).filter(|w| !w.is_empty()) {
+            job.append(words, 0.0, plain.clone());
+        }
+        job.append(text.get(token.clone()).unwrap_or_default(), 0.0, chip.clone());
+        at = token.end;
+    }
+    if let Some(rest) = text.get(at..).filter(|rest| !rest.is_empty() || job.sections.is_empty()) {
+        job.append(rest, 0.0, plain.clone());
+    }
+    job
 }
 
 /// Secret input with a stable ID. Never publishes its value in accessibility/scenario metadata.

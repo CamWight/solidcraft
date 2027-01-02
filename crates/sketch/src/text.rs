@@ -208,7 +208,7 @@ pub enum TextAlign {
 }
 
 impl TextAlign {
-    fn is_left(&self) -> bool {
+    pub(crate) fn is_left(&self) -> bool {
         *self == TextAlign::Left
     }
 
@@ -281,6 +281,9 @@ pub struct TextStyle {
     /// Along the path the other way round, so the text sits on its other side.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reverse: bool,
+    /// Where its lines may break when it is wrapped, which only text on paper is: a sketch's text saves none.
+    #[serde(skip)]
+    pub breaks: crate::LineBreaks,
 }
 
 impl Default for TextStyle {
@@ -294,6 +297,7 @@ impl Default for TextStyle {
             line_spacing: 1.0,
             path: None,
             reverse: false,
+            breaks: crate::LineBreaks::AtSpaces,
         }
     }
 }
@@ -328,7 +332,7 @@ const HEAVIER: f64 = 1.0 / 32.0;
 pub(crate) const SLANT_DEG: f64 = 12.0;
 /// Largest letter spacing (mm either way) and line spacing factor accepted.
 const MAX_LETTER_SPACING: f64 = 1e5;
-const LINE_SPACING_RANGE: (f64, f64) = (0.05, 100.0);
+pub(crate) const LINE_SPACING_RANGE: (f64, f64) = (0.05, 100.0);
 
 /// A capital height (mm) text can be set at: finite, above a micrometre and below a kilometre.
 pub(crate) fn check_height(height: f64) -> Result<()> {
@@ -348,6 +352,27 @@ pub(crate) fn check_spacing(style: &TextStyle) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// What stands beside a piece of a line set on its own, as a styled text's pieces are: the text before and
+/// after it, so letters join across the change of style as they do in one piece, and the way the line reads
+/// there, so punctuation alone keeps its order. Nothing for a whole line.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Beside {
+    pub before: String,
+    pub after: String,
+    pub rtl: Option<bool>,
+}
+
+impl Beside {
+    /// `line` with what stands beside it.
+    pub(crate) fn round<'a>(&self, line: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.before.is_empty() && self.after.is_empty() { line.into() } else { format!("{}{line}{}", self.before, self.after).into() }
+    }
+
+    fn level(&self) -> Option<unicode_bidi::Level> {
+        self.rtl.map(|rtl| if rtl { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() })
+    }
 }
 
 /// How a font sets text in a style, read once from its face: the scale for a capital height, the distance between
@@ -373,6 +398,8 @@ pub struct TextMetrics<'a> {
     weight: Option<f32>,
     /// What shaping needs from the font, read the first time a right-to-left line asks (None: the font cannot be shaped).
     shaper: std::cell::OnceCell<Option<harfrust::ShaperData>>,
+    /// What stands beside the line it measures, when that is a piece of a longer one.
+    pub(crate) beside: Beside,
     /// Whether it sets text on paper, where a number keeps its sign and its unit in text that reads from the right
     /// ([`crate::quantities`]). Sketch text doesn't: a saved model's letters stay where they were.
     pub(crate) on_paper: bool,
@@ -443,6 +470,7 @@ impl<'a> TextMetrics<'a> {
             weight: font.weight,
             shaper: std::cell::OnceCell::new(),
             face,
+            beside: Beside::default(),
             on_paper: false,
         })
     }
@@ -563,10 +591,10 @@ impl<'a> TextMetrics<'a> {
     /// advance, not after a mark. A character the font lacks is its missing-glyph box here. Brackets are not mirrored.
     fn shaped(&self, line: &str, k: f64, language: Option<&str>) -> Option<LaidLine> {
         // Nothing below U+0590 is written right to left or uses complex shaping.
-        if line.chars().all(|c| u32::from(c) < 0x0590) {
+        if self.beside.rtl != Some(true) && line.chars().all(|c| u32::from(c) < 0x0590) {
             return None;
         }
-        let info = crate::quantities::in_order(line, None, self.on_paper);
+        let info = crate::quantities::in_order(line, self.beside.level(), self.on_paper);
         if !info.has_rtl() && !line.chars().any(is_complex_script) {
             return None;
         }
@@ -616,6 +644,12 @@ impl<'a> TextMetrics<'a> {
         let first = laying.glyphs.len();
         let mut buffer = UnicodeBuffer::new();
         buffer.push_str(line.get(run.clone())?);
+        if run.start == 0 && !self.beside.before.is_empty() {
+            buffer.set_pre_context(&self.beside.before);
+        }
+        if run.end == line.len() && !self.beside.after.is_empty() {
+            buffer.set_post_context(&self.beside.after);
+        }
         buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
         if let Some(language) = language.and_then(|tag| tag.parse().ok()) {
             buffer.set_language(language);
@@ -679,8 +713,18 @@ pub(crate) fn mixed_line(
     language: Option<&str>,
     require_all: bool,
 ) -> std::result::Result<LaidLine, MixedLineError> {
-    let spans = font_spans(line, faces, found, require_all).map_err(MixedLineError::Missing)?;
-    let info = crate::quantities::in_order(line, None, faces.first().is_some_and(|metrics| metrics.on_paper));
+    // Digits and punctuation are set in the font of the letters before them, which a piece of a longer
+    // line has beside it.
+    let before = faces.first().map_or("", |metrics| metrics.beside.before.as_str());
+    let spans = if before.is_empty() {
+        font_spans(line, faces, found, require_all).map_err(MixedLineError::Missing)?
+    } else {
+        let spans = font_spans(&format!("{before}{line}"), faces, found, require_all).map_err(MixedLineError::Missing)?;
+        let own = |(span, face): (Range<usize>, usize)| (span.start.saturating_sub(before.len())..span.end.saturating_sub(before.len()), face);
+        spans.into_iter().map(own).filter(|(span, _)| !span.is_empty()).collect()
+    };
+    let (level, on_paper) = faces.first().map_or((None, false), |metrics| (metrics.beside.level(), metrics.on_paper));
+    let info = crate::quantities::in_order(line, level, on_paper);
     let mut laying = Laying::default();
     for paragraph in &info.paragraphs {
         let (levels, level_runs) = info.visual_runs(paragraph, paragraph.range.clone());
