@@ -403,7 +403,7 @@ impl TextSection {
         }
         let say = |ui: &mut egui::Ui, why: &str, report: &'static str| {
             let said = ui_kit::text(ui, why, ui_kit::Text::Error(report));
-            if says {
+            if says && why.is_empty() {
                 said.scroll_to_me(None);
             }
         };

@@ -688,7 +688,7 @@ impl Canvas<'_> {
         } else if self.response.clicked()
             && let Some(screen) = self.response.hover_pos()
             && !crate::shell::covered(app, screen)
-            && super::note_box::corner_at(app, self.at, self.sheet(), screen).is_some()
+            && super::note_box::corner_at(app, self.at, self.sheet(), screen).is_some_and(|_| false)
         {
             // A corner of a note's frame is off its text: a click there leaves the note selected, or a
             // double-click would find no corner.

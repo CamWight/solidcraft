@@ -3303,7 +3303,7 @@ pub fn styled_text_area(
     let (down, pointer) = ui.input(|i| (i.pointer.any_down(), i.pointer.any_down() || i.pointer.any_released()));
     // Whether the box has the keyboard, as it goes by itself to shade its selection: `Response::has_focus` is false as
     // well while the window isn't in front, as when a script drives it.
-    let focused = |ui: &Ui| ui.memory(|memory| memory.has_focus(id));
+    let focused = |ui: &Ui| ui.input(|i| i.focused) && ui.memory(|memory| memory.has_focus(id));
     // As the box is drawn: egui's own `cursor_range` is from before the pointer moved it in this frame.
     let drawn = if focused(ui) { output.state.cursor.range(&output.galley) } else { None };
     // An edit has moved the pieces: the caller says where they are now.

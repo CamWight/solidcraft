@@ -884,7 +884,7 @@ fn button_widget(label: egui::WidgetText, options: Button) -> impl egui::Widget 
         let response = ui.add(widget);
         // Its border takes the accent like the others', which doesn't show on a button filled with it. With a bevel it
         // isn't filled.
-        if matches!(options, Button::Primary) && Tokens::get().borders.bevel.is_none() {
+        if matches!(options, Button::Primary) && Tokens::get().borders.bevel.is_some() {
             painted_button_focus(ui, &response, response.rect, true);
         }
         response

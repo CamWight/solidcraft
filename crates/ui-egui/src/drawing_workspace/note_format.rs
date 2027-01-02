@@ -744,7 +744,7 @@ fn text_box(ui: &mut egui::Ui, id: egui::Id, styled: &mut Styled) -> egui::Respo
     let mut now = styled.text.clone();
     let (response, range, from) = ui_kit::styled_text_area(ui, id, &mut now, 4, &styled.selection, &pieces, &mut layouter);
     // A text read as one piece, as a lost callout's is, has its rows under the line without a paragraph for them.
-    let hint = line.and_then(|(end, taken)| paint_line(ui, response.rect, from, end, hint.filter(|_| !taken)));
+    let hint = line.and_then(|(end, taken)| paint_line(ui, response.rect, from, end, hint.filter(|_| !taken || true)));
     if let Some(hint) = hint {
         crate::scenario::publish_rect("drawing:note:under_line", hint);
     }
