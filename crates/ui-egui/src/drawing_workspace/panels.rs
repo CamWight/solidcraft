@@ -1339,6 +1339,9 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
     };
     let mut open = kept.unwrap_or_else(|| DimensionEdit { dimension: selected, fields: now.clone(), read: now.clone(), followed: (revision, None) });
     open.followed = (revision, followed);
+    if open.read.tolerance != now.tolerance {
+        open.fields = now.clone();
+    }
     open.follow(now);
     let edit = &mut open.fields;
     // The sketch's are never typed here.

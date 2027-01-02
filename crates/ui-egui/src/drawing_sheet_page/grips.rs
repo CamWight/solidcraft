@@ -279,7 +279,7 @@ fn follow_set<S: GripSet>(
         && let Some(anchor) = drag.from.anchor(drag.grip, drag.pointer, held)
     {
         let snap = section::snapped_unless_held(app, held, at, marks, sheet, Some(anchor.view), anchor.at + by, anchor.from.as_slice());
-        by = snap.at - anchor.at;
+        by = snap.at - drag.pointer;
         drag.snap = Some((snap, anchor.from));
     }
     drag.live = drag.from.reshape(drag.grip, drag.pointer, by, held);
