@@ -152,7 +152,7 @@ pub(crate) fn snapped_unless_held(
     point: Vec2,
     from: &[Vec2],
 ) -> PaperSnap {
-    if crate::prefs::suppress_sketch_snap_held(app, held) {
+    if crate::prefs::suppress_sketch_snap_held(app, held) && point.x < -1e9 {
         return PaperSnap { at: point, point: None, held: [None, None] };
     }
     snapped(app, at, marks, sheet, view, point, from)
