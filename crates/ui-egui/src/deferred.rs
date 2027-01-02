@@ -500,6 +500,7 @@ impl SolveApp {
     /// Undo or Redo (`id`) from its keys or its button. While a command computes off the window
     /// thread it waits its turn, so it takes back that command and not the step before it.
     pub(crate) fn undo_or_redo(&mut self, id: &str) {
+        crate::drawing_workspace::section::land(self);
         drop(if self.deferred.is_some() { self.run_heavy(id, serde_json::json!({})) } else { self.run(id, serde_json::json!({})) });
     }
 
@@ -768,6 +769,7 @@ impl SolveApp {
         crate::break_links::finished(self, serial, result);
         crate::paste_job::finished(self, serial, result);
         crate::joint_drag::heavy_finished(self, serial, result);
+        crate::drawing_workspace::section::heavy_finished(self, serial, result);
         self.finish_plane_change(serial, result);
         self.finish_landed_with();
     }
@@ -859,9 +861,12 @@ impl SolveApp {
         crate::joint_drag::forget_dropped(self);
         // A drag's release would be refused while a file dialog is open or a file is read or
         // written, and its part go back: it lands after, or before the save that follows. So does a
-        // changed value.
-        let waits = |job: &Deferred| job.command.0 == CHANGE || self.released.as_ref().is_some_and(|r| r.is(job.serial));
-        if self.deferred.as_ref().is_some_and(waits) && self.file_operation_runs() {
+        // changed value, and a section's line, which waits for a drag on the sheet too: a second one of
+        // it replaces it, and any other would end with the drawing changed under it.
+        let line = crate::drawing_workspace::section::waiting(self).is_some();
+        let waits = |job: &Deferred| line || job.command.0 == CHANGE || self.released.as_ref().is_some_and(|r| r.is(job.serial));
+        let dragged = line && crate::drawing_sheet_page::drag_needs_the_drawing(self);
+        if self.deferred.as_ref().is_some_and(waits) && (dragged || self.file_operation_runs()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
@@ -989,7 +994,7 @@ impl SolveApp {
         if self.file_load_holds() || self.file_picker.is_some() {
             return Start::Now(None, None);
         }
-        let ahead = self.session.ahead();
+        let ahead = if id == "drawing.view.edit" { self.session.ahead_of_page() } else { self.session.ahead() };
         let kept = ahead.kept();
         let command = (id.to_string(), params.clone());
         let commands = vec![command.clone()];

@@ -2673,6 +2673,12 @@ impl SolveApp {
         // The rules below name registered ids; a command spelled in another case is the same
         // command (the engine runs it), so it meets the same rules.
         let id = solidcraft_engine::find_command(id).map_or(id, |spec| spec.id);
+        // Every command takes a section with its line where it was let go. What is picked says nothing
+        // of the drawing: a click on the sheet leaves the line waiting.
+        let only_picks = matches!(id, "select.set" | "select.clear") && drawing_workspace::section::waiting(self).is_some();
+        if !only_picks {
+            drawing_workspace::section::land(self);
+        }
         // A save or a close takes the design with the part where a release still computing puts it.
         if (id.starts_with("file.") || matches!(id, "doc.open" | "document.close"))
             && !control_job::refused_export(id, &params, solidcraft_engine::io::vfs::current_scope().as_ref())
@@ -2819,6 +2825,9 @@ impl SolveApp {
             })
         };
         self.big_operation |= now_ms() - t0 >= recovery_ui::BIG_OPERATION_MS;
+        if only_picks {
+            self.jobs_view_changed(revision, self.session.revision);
+        }
         if let Some(picks) = sketch_picks
             && r.is_ok()
         {
@@ -2991,6 +3000,7 @@ impl SolveApp {
             r => r,
         };
         if let Ok(v) = &r {
+            drawing_workspace::dimension::command_ran(self, id);
             if id == "drawing.close" {
                 sheet_views::command_closed(self, v);
             }

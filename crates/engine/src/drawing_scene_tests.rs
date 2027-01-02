@@ -1331,6 +1331,7 @@ fn a_view_the_sheet_refuses_names_the_line() {
         status: Status::Drawn,
         stats: None,
         boundary: None,
+        measure: None,
         plane_box: None,
         unbroken: None,
         frame: None,
@@ -3202,6 +3203,7 @@ fn a_view_past_the_sheets_records_leaves_out_only_itself() {
             status: Status::Drawn,
             stats: None,
             boundary: None,
+            measure: None,
             plane_box: None,
             unbroken: None,
             frame: None,
@@ -3616,6 +3618,7 @@ fn a_views_box_is_what_it_draws() {
             status: Status::Drawn,
             stats: None,
             boundary: Some(boundary),
+            measure: None,
             plane_box: None,
             unbroken: None,
             frame: None,
@@ -3873,6 +3876,7 @@ fn overfill(s: &mut Session, view: u64) -> Drawn {
             status: Status::Drawn,
             stats: None,
             boundary: None,
+            measure: None,
             plane_box: None,
             unbroken: None,
             frame: None,
@@ -4253,6 +4257,7 @@ fn a_dimension_past_the_scenes_limits_is_left_out_and_says_why() {
         status: Status::Drawn,
         stats: None,
         boundary: None,
+        measure: None,
         plane_box: None,
         unbroken: None,
         frame: Some(ViewFrame::new(cad_values::Plane::XY, "1:1".parse().unwrap(), Vec2::ZERO, Vec2::ZERO).unwrap()),
@@ -4311,6 +4316,7 @@ fn a_perforated_plate_sheet_fits_all_its_diameter_dimensions() {
         status: Status::Drawn,
         stats: None,
         boundary: None,
+        measure: None,
         plane_box: None,
         unbroken: None,
         frame: Some(frame),
@@ -4453,6 +4459,7 @@ fn dimensions_share_one_font_table_and_one_left_out_adds_nothing() {
         status: Status::Drawn,
         stats: None,
         boundary: None,
+        measure: None,
         plane_box: None,
         unbroken: None,
         frame: Some(frame),
@@ -5631,10 +5638,10 @@ fn line_width_respects_the_cache_budget_and_cancelled_jobs() {
     let hot = settled(&mut s, sheet);
     let bytes_held: usize = s.drawing_scenes.widths.iter().map(|(_, _, source)| source.bytes).sum();
     assert!(bytes_held > 0);
-    s.drawing_scenes.keep_within(bytes_held - 1);
+    s.drawing_scenes.keep_within(bytes_held - 1, &mut LetGo::default());
     let now: usize = s.drawing_scenes.widths.iter().map(|(_, _, source)| source.bytes).sum();
     assert!(now < bytes_held);
-    s.drawing_scenes.keep_within(0);
+    s.drawing_scenes.keep_within(0, &mut LetGo::default());
     assert!(s.drawing_scenes.widths.is_empty());
     assert_eq!(bytes(&hot.scene), bytes(&settled(&mut s, sheet).scene));
 }
@@ -5689,6 +5696,99 @@ fn editing_a_section_before_its_first_drawing_discards_the_original_cut() {
     let hot = as_shown(&mut s, &d, sheet).unwrap();
     assert_eq!(SECTION_RUNS.get(), 1, "the new line cuts again");
     assert_eq!(bytes(&hot.scene), bytes(&built(&s, sheet).scene));
+}
+
+/// A section's line moved on a worker ahead is cut there once (#35960): the command takes that cut for its
+/// reply and for where the section's note goes, its page draws it, and the result is the one of the command
+/// run at once.
+#[test]
+fn a_line_cut_ahead_is_not_cut_again_by_its_command_or_its_page() {
+    use crate::drawing_view::SECTION_RUNS;
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let section = add_full_section(&mut s, front, 10.0);
+    run(&mut s, "drawing.note.add", json!({"anchor": {"view": ids::encode(section)}, "at": [20, 30], "content": "N"}));
+    settled(&mut s, sheet);
+    let line = json!({"kind": "full", "points": [[30, -10], [30, 30]], "arrows": "right"});
+    let params = json!({"view": ids::encode(section), "set": {"line": line}});
+    SECTION_RUNS.set(0);
+    let ahead = s.ahead_of_page().evaluate(&[("drawing.view.edit".into(), params.clone())]).unwrap();
+    assert_eq!(SECTION_RUNS.get(), 1, "the new line; the page has cut the old one");
+    s.prime(&ahead);
+    let reply = run(&mut s, "drawing.view.edit", params.clone());
+    s.unprime();
+    assert_eq!(SECTION_RUNS.get(), 1, "the command");
+    let d = s.drawing("test").unwrap().clone();
+    let hot = as_shown(&mut s, &d, sheet).unwrap();
+    assert_eq!(SECTION_RUNS.get(), 1, "its first drawing");
+    assert_eq!(bytes(&hot.scene), bytes(&built(&s, sheet).scene));
+    let moved = s.doc.to_json();
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((run(&mut s, "drawing.view.edit", params), s.doc.to_json()), (reply, moved), "as at once");
+}
+
+/// A section the page drew is placed by what that drawing measured, bit for bit as a cut places it and
+/// with no cut (#35960). One it would draw otherwise now is cut again: another line, a reason replaced
+/// since, or a cache of another drawing.
+#[test]
+fn a_section_the_page_drew_is_placed_without_cutting_it_again() {
+    use crate::drawing_view::{SECTION_RUNS, on_sheet};
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let section = add_full_section(&mut s, front, 10.0);
+    settled(&mut s, sheet);
+    let cuts = |s: &Session, d: &Drawing| {
+        SECTION_RUNS.set(0);
+        (on_sheet(s, d, section, "test").unwrap(), SECTION_RUNS.get())
+    };
+    let d = s.drawing("test").unwrap().clone();
+    let (kept, runs) = cuts(&s, &d);
+    assert_eq!(runs, 0, "the page has cut it");
+    let mut staged = Drawing::clone(&d);
+    let view = staged.views.iter_mut().find(|view| view.id == section).unwrap();
+    Arc::make_mut(view).settings.scale = Some("1:1".parse().unwrap());
+    let (scaled, runs) = cuts(&s, &staged);
+    assert_eq!(runs, 1, "the page hasn't drawn it at that scale");
+    assert!(scaled.boundary.size().x > kept.boundary.size().x);
+    s.drawing_scenes.views.get_mut(&section).unwrap().retold = true;
+    assert_eq!(cuts(&s, &d), (kept, 1), "the same place, from a cut");
+    s.drawing_scenes = Default::default();
+    assert_eq!(cuts(&s, &d), (kept, 1), "the same place, with nothing drawn");
+}
+
+/// Moving a section's line answers with no cut while its sheet has room for whatever the line keeps, and
+/// lists the view exactly when a cut finds it outside (#35960). The uncut block is 25 x 10 mm on paper
+/// and the placeholder of a line that keeps nothing 20 x 20 mm, so there is a place for both, for only
+/// the placeholder (by the side), for only the block (by the bottom), and for neither. The line the page
+/// drew last, at x 10, is never cut again.
+#[test]
+fn a_moved_cutting_line_is_cut_only_when_its_view_may_leave_the_sheet() {
+    use crate::drawing_view::{Room, SECTION_RUNS, on_sheet};
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let section = add_full_section(&mut s, front, 10.0);
+    let room = Room::on(&s.drawing("test").unwrap().sheets[0], "test").unwrap();
+    let (mut listed_some, mut empty_some) = (false, false);
+    let (right, bottom) = (room.space.max.x, room.space.min.y);
+    for (at, cut) in [([right - 60.0, 100.0], 0), ([right - 11.0, 100.0], 1), ([260.0, bottom + 7.0], 1), ([right - 2.0, 100.0], 1)] {
+        let mut d = Drawing::clone(s.drawing("test").unwrap());
+        let view = d.views.iter_mut().find(|view| view.id == section).unwrap();
+        Arc::make_mut(view).place = ViewPlace::At(at);
+        s.doc_mut().put_drawing(Arc::new(d));
+        settled(&mut s, sheet);
+        for (x, cut) in [(30.0, cut), (-50.0, cut), (250.0, cut), (10.0, 0)] {
+            let line = json!({"kind": "full", "points": [[x, -10.0], [x, 30.0]], "arrows": "right"});
+            SECTION_RUNS.set(0);
+            let reply = run(&mut s, "drawing.view.edit", json!({"view": ids::encode(section), "set": {"line": line}}));
+            assert_eq!(SECTION_RUNS.get(), cut, "view at {at:?}, line at {x}");
+            // What a cut says, with nothing the page drew to read.
+            let kept = std::mem::take(&mut s.drawing_scenes);
+            let on = on_sheet(&s, s.drawing("test").unwrap(), section, "test").unwrap();
+            s.drawing_scenes = kept;
+            let listed = reply.get("outside").is_some_and(|o| o.as_array().unwrap().iter().any(|v| v["view"] == json!(ids::encode(section))));
+            assert_eq!(listed, !room.holds(&on.boundary), "view at {at:?}, line at {x}: {reply}");
+            listed_some |= listed;
+            empty_some |= listed && on.unmeasured.is_some();
+        }
+    }
+    assert!(listed_some && empty_some, "a line that keeps nothing is listed by its placeholder");
 }
 
 #[test]
@@ -5751,14 +5851,14 @@ fn a_sheet_keeps_within_its_bytes_the_oldest_section_going_first() {
     let found = held(&s, KeptKind::Found);
     // One byte too many: the oldest section lets go of its prepared bodies, and nothing else goes.
     let before = total(&s);
-    s.drawing_scenes.keep_within(before - 1);
+    s.drawing_scenes.keep_within(before - 1, &mut LetGo::default());
     let after = held(&s, KeptKind::Prepared);
     // Its prepared bodies go; their edge flags, a few bytes, stay while they fit.
     assert!(after[0] < 64 && after[0] < prepared[0], "{after:?}");
     assert_eq!(after[1..], prepared[1..]);
     assert_eq!(held(&s, KeptKind::Found), found, "the scenes go last");
     assert!(total(&s) < before);
-    s.drawing_scenes.keep_within(0);
+    s.drawing_scenes.keep_within(0, &mut LetGo::default());
     assert_eq!(total(&s), 0);
     assert_eq!(read(&mut s), first, "a sheet read after it let go of everything is the same");
 }
@@ -5898,6 +5998,229 @@ fn a_sheet_read_bounds_retained_section_caches() {
     let kept: Vec<_> = s.drawing_scenes.section_prepared.recent.iter().map(|(id, _)| *id).collect();
     sections.sort_unstable();
     assert_eq!(kept, sections[1..].iter().rev().copied().collect::<Vec<_>>());
+}
+
+/// Moves full section `section`'s line to `x`, through the command.
+fn move_section(s: &mut Session, section: u64, x: f64) {
+    let line = json!({"kind": "full", "points": [[x, -10.0], [x, 30.0]], "arrows": "right"});
+    run(s, "drawing.view.edit", json!({"view": ids::encode(section), "set": {"line": line}}));
+}
+
+/// The views waiting on `sheet`, each drawn on a thread of its own as the window draws them.
+fn draw_beside(s: &mut Session, sheet: u64) {
+    extract(s, sheet).unwrap();
+    while let Some(job) = begin(s) {
+        let done = std::thread::spawn(move || job.run()).join().unwrap();
+        assert!(finish(s, done));
+    }
+}
+
+/// The bodies prepared for a view are never freed on the window's thread, which calls [`begin`] and
+/// [`finish`]: a moved section's old store and a changed design's old scenes go in the job, and a
+/// store no longer wanted waits to be dropped elsewhere (#35960).
+#[test]
+fn the_window_frees_no_prepared_bodies() {
+    use crate::let_go::DropMark;
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let section = add_full_section(&mut s, front, 30.0);
+    let window = std::thread::current().id();
+    let (tx, dropped) = std::sync::mpsc::channel();
+    let mark = |s: &mut Session| {
+        let (_, store) = s.drawing_scenes.section_prepared.recent.iter_mut().find(|(id, _)| *id == section).unwrap();
+        store.prepared.mark = Some(DropMark(tx.clone()));
+    };
+    let dropped = || dropped.try_iter().collect::<Vec<_>>();
+    let freed_elsewhere = |s: &mut Session| {
+        assert!(dropped().is_empty(), "held until the window has it dropped");
+        let gone = take_let_go(s);
+        std::thread::spawn(move || drop(gone)).join().unwrap();
+        assert!(matches!(dropped().as_slice(), [on] if *on != window));
+        assert!(take_let_go(s).is_empty());
+    };
+    draw_beside(&mut s, sheet);
+    // The line moved: the job frees the old cut's store.
+    mark(&mut s);
+    move_section(&mut s, section, 40.0);
+    extract(&mut s, sheet).unwrap();
+    let job = begin(&mut s).unwrap();
+    assert_eq!(job.view(), Some(section));
+    assert!(dropped().is_empty(), "begin hands it to the job");
+    let done = std::thread::spawn(move || job.run()).join().unwrap();
+    assert!(matches!(dropped().as_slice(), [on] if *on != window));
+    assert!(finish(&mut s, done));
+    // A cut that comes after a later one was drawn.
+    move_section(&mut s, section, 50.0);
+    extract(&mut s, sheet).unwrap();
+    let mut late = begin(&mut s).unwrap().run();
+    let Worked::View(view) = &mut late.0 else { panic!("expected a view's lines") };
+    view.section_prepared.as_mut().unwrap().prepared.mark = Some(DropMark(tx.clone()));
+    move_section(&mut s, section, 60.0);
+    draw_beside(&mut s, sheet);
+    drop(take_let_go(&mut s));
+    assert!(!finish(&mut s, late));
+    freed_elsewhere(&mut s);
+    // The section deleted.
+    mark(&mut s);
+    let drawing = ids::encode(s.drawing("test").unwrap().id);
+    let item = json!({"type": "drawing", "drawing": drawing, "object": ids::encode(section)});
+    run(&mut s, "selection.delete", json!({"items": [item], "contents": "delete"}));
+    draw_beside(&mut s, sheet);
+    freed_elsewhere(&mut s);
+    // The design changed: the job lets go of the scenes of the body it changed.
+    let old = s.drawing_scenes.prepared.as_ref().unwrap().scenes();
+    let freed = || old.iter().map(|scene| scene.upgrade().is_none()).collect::<Vec<_>>();
+    let notch = json!({"length": 10, "width": 10, "height": 10, "corner": [0, 0, 0], "operation": "cut", "targets": ["Block"]});
+    run(&mut s, "solid.box", notch);
+    extract(&mut s, sheet).unwrap();
+    let job = begin(&mut s).unwrap();
+    assert_eq!(freed(), [false; 2], "begin frees none of them");
+    let done = job.run();
+    assert_eq!(freed(), [true; 2]);
+    assert!(finish(&mut s, done));
+}
+
+/// The sheet keeps the same whether the window draws it, letting go to a worker, or a command reads
+/// it and frees in place: with more sections than it keeps, a line moved and put back, and a section
+/// deleted (#35960).
+#[test]
+fn the_window_keeps_what_a_command_keeps() {
+    let kept = |by_window: bool| {
+        let (mut s, sheet, [front, _]) = front_and_top();
+        // The same ids in both runs: a sheet draws its views in the order of their ids.
+        s.ids = solidcraft_doc::ids::IdSource::seeded(35960);
+        let mut sections: Vec<u64> = (0..=super::MAX_CACHED_SECTIONS).map(|at| add_full_section(&mut s, front, 30.0 + at as f64)).collect();
+        sections.sort_unstable();
+        let mut seen = Vec::new();
+        let mut look = |s: &mut Session| {
+            if by_window {
+                draw_beside(s, sheet);
+            } else {
+                let d = s.drawing("test").unwrap().clone();
+                as_shown(s, &d, sheet).unwrap();
+            }
+            let cache = &s.drawing_scenes;
+            let stores = cache.section_prepared.recent.iter().map(|(id, sp)| (sections.binary_search(id).unwrap(), sp.prepared.retained_hlr()));
+            seen.push((stores.collect::<Vec<_>>(), cache.prepared.as_ref().map(|prepared| prepared.retained_hlr())));
+        };
+        look(&mut s);
+        move_section(&mut s, sections[4], 60.0);
+        look(&mut s);
+        run(&mut s, "edit.undo", json!({}));
+        look(&mut s);
+        let drawing = ids::encode(s.drawing("test").unwrap().id);
+        let item = json!({"type": "drawing", "drawing": drawing, "object": ids::encode(sections[7])});
+        run(&mut s, "selection.delete", json!({"items": [item], "contents": "delete"}));
+        look(&mut s);
+        seen
+    };
+    let seen = kept(true);
+    assert_eq!(seen.iter().map(|(stores, _)| stores.len()).collect::<Vec<_>>(), [16, 16, 16, 15]);
+    assert_eq!(seen, kept(false));
+}
+
+/// The design of `s` with a mesh body, `MeshBody`, added: a cube 20 mm across, its corner at (120, 0, 0).
+fn with_a_mesh_cube(s: &Session) -> Session {
+    let mesh_solid = solidcraft_kernel::box_solid(cad_values::Vec3::new(120.0, 0.0, 0.0), cad_values::Vec3::new(140.0, 20.0, 20.0)).unwrap();
+    let mesh = mesh_solid.mesh(&solidcraft_kernel::MeshTolerance::chord(0.01)).unwrap();
+    let mut doc = (*s.doc).clone();
+    doc.add_feature(
+        solidcraft_doc::FeatureKind::MeshImport {
+            file: "mesh.stl".into(),
+            meshes: vec![solidcraft_doc::MeshData {
+                name: "MeshBody".into(),
+                positions: mesh.positions.iter().flat_map(|p| [p.x, p.y, p.z]).collect(),
+                triangles: mesh.triangles.iter().flatten().copied().collect(),
+                corner_normals: Default::default(),
+                fan_diagonals: Default::default(),
+                color: None,
+            }],
+        },
+        Some("ImportMesh"),
+    )
+    .unwrap();
+    Session::new(doc)
+}
+
+/// Every store of the sheet, a section's or the design's own.
+fn stores(s: &mut Session) -> Vec<&mut PreparedBodies> {
+    let cache = &mut s.drawing_scenes;
+    cache.section_prepared.stores_oldest_first().into_iter().chain(cache.prepared.as_mut().and_then(Arc::get_mut)).collect()
+}
+
+/// What each store says it keeps is what a fresh walk of it counts, after seeded mixes of every kind
+/// of change to it (#35960): drawn from, carried to a changed design, rested, shrunk, lent to a job
+/// whose lines are dropped, and lent out and put back. A mesh cube beside the block is drawn from
+/// its mesh, so the stores hold every kind.
+#[test]
+fn what_a_sheet_keeps_is_counted_right() {
+    let pick = |seed: u64, salt: u64, n: u64| ((seed ^ salt).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33) % n;
+    let mut held = [0; 4];
+    for seed in 1..=6u64 {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 100, "width": 50, "height": 20, "body_name": "Block"}));
+        let (mut s, sheet, [front, _]) = front_and_top_of(with_a_mesh_cube(&s));
+        // Off every slot's walls, which are at whole millimetres.
+        let sections = [30.5, 40.5].map(|x| add_full_section(&mut s, front, x));
+        draw_beside(&mut s, sheet);
+        for i in 0..24u64 {
+            let mut gone = LetGo::default();
+            let change = pick(seed, i, 8);
+            let some = pick(seed, 100 + i, 4) as usize;
+            match change {
+                // A new cut, whose first lines are dropped or taken.
+                0 | 1 => {
+                    move_section(&mut s, sections[some % 2], 20.5 + 3.0 * i as f64);
+                    if change == 0 {
+                        extract(&mut s, sheet).unwrap();
+                        let job = begin(&mut s).unwrap();
+                        cancel(&mut s);
+                        assert!(!finish(&mut s, job.run()));
+                    }
+                }
+                2 => {
+                    let scale = ["1:1", "1:2", "1:3", "1:4"][some];
+                    let _ = s.execute("drawing.view.edit", &json!({"view": ids::encode(front), "set": {"scale": scale}}));
+                }
+                3 => {
+                    let slot = json!({"length": 2, "width": 5, "height": 30, "corner": [4 * i, 10, -5], "operation": "cut", "targets": ["Block"]});
+                    run(&mut s, "solid.box", slot);
+                }
+                4 => stores(&mut s).into_iter().for_each(|store| store.rest(&mut gone)),
+                5 => {
+                    let kind = KeptKind::ALL[some];
+                    let most = pick(seed, 200 + i, 4) as usize;
+                    for store in stores(&mut s) {
+                        store.shrink(kind, store.kept_bytes(kind) / 4 * most, &mut gone);
+                    }
+                }
+                6 => {
+                    let total: usize = stores(&mut s).iter().flat_map(|store| KeptKind::ALL.map(|kind| store.kept_bytes(kind))).sum();
+                    s.drawing_scenes.keep_within(total / 4 * some, &mut gone);
+                }
+                _ => {
+                    let lent = &mut s.drawing_scenes.section_prepared;
+                    if let Some((id, cut)) = lent.recent.back().map(|(id, section)| (*id, section.cut.clone())) {
+                        let section = lent.take(id, &cut, &mut gone);
+                        lent.keep(id, section, &mut gone);
+                    }
+                }
+            }
+            // Counted as the change left them, and again once the sheet is drawn.
+            for drawn in [false, true] {
+                if drawn {
+                    draw_beside(&mut s, sheet);
+                }
+                for store in stores(&mut s) {
+                    let counted = KeptKind::ALL.map(|kind| store.kept_bytes(kind));
+                    assert_eq!((counted, store.retained_hlr().1), store.walked(), "seed {seed}, step {i}, change {change}, drawn {drawn}");
+                    held = std::array::from_fn(|kind| held[kind].max(counted[kind]));
+                }
+            }
+        }
+        let end = settled(&mut s, sheet);
+        assert_eq!(bytes(&end.scene), bytes(&built(&s, sheet).scene), "seed {seed}");
+    }
+    assert!(held.iter().all(|bytes| *bytes > 0), "every kind was kept at some point: {held:?}");
 }
 
 /// Only the latest request's lines are taken: asking again leaves the earlier result to be
@@ -8370,25 +8693,7 @@ fn automatic_marks_skip_mesh_bodies_and_export_sheet_successfully() {
         "solid.cylinder",
         json!({"radius": 6, "height": 52, "base": [50, -1, 10], "axis": "Y", "operation": "cut", "targets": ["Block"], "name": "Hole"}),
     );
-    let mesh_solid = solidcraft_kernel::box_solid(cad_values::Vec3::new(120.0, 0.0, 0.0), cad_values::Vec3::new(140.0, 20.0, 20.0)).unwrap();
-    let mesh = mesh_solid.mesh(&solidcraft_kernel::MeshTolerance::chord(0.01)).unwrap();
-    let mut doc = (*s.doc).clone();
-    doc.add_feature(
-        solidcraft_doc::FeatureKind::MeshImport {
-            file: "mesh.stl".into(),
-            meshes: vec![solidcraft_doc::MeshData {
-                name: "MeshBody".into(),
-                positions: mesh.positions.iter().flat_map(|p| [p.x, p.y, p.z]).collect(),
-                triangles: mesh.triangles.iter().flatten().copied().collect(),
-                corner_normals: Default::default(),
-                fan_diagonals: Default::default(),
-                color: None,
-            }],
-        },
-        Some("ImportMesh"),
-    )
-    .unwrap();
-    let (mut s, sheet, [front, _]) = front_and_top_of(Session::new(doc));
+    let (mut s, sheet, [front, _]) = front_and_top_of(with_a_mesh_cube(&s));
     let view = ids::encode(front);
 
     // Automatic centre marks enabled on the front view containing the solid hole and the mesh
@@ -9389,6 +9694,7 @@ fn a_views_sketch_holding_anything_but_strokes_is_refused_and_says_why() {
         status: Status::Drawn,
         stats: None,
         boundary: None,
+        measure: None,
         plane_box: None,
         unbroken: None,
         frame: Some(frame),
@@ -9605,6 +9911,7 @@ fn sheet_sketch_assembly_budget_names_only_the_excluded_sketch_and_can_recover()
         status: Status::Drawn,
         stats: None,
         boundary: None,
+        measure: None,
         plane_box: None,
         unbroken: None,
         frame: None,
@@ -11650,7 +11957,7 @@ fn a_pictures_setup_is_a_job_beside_the_window() {
 /// The kind of work the provider does next on the sheet last extracted ([`Next`]), or none.
 fn next_kind(s: &mut Session) -> Option<&'static str> {
     let (d, on, state) = drawable(s)?;
-    next(s, &d, &on, &state).map(|next| match next {
+    next(s, &d, &on, &state, &mut LetGo::default()).map(|next| match next {
         Next::View(..) => "view",
         Next::Dimensions(_) => "dimensions",
         Next::Fills => "fills",
@@ -13506,6 +13813,7 @@ fn assemble_compacts_real_views_only_when_sheet_exceeds_record_limit() {
             status: Status::Drawn,
             stats: None,
             boundary: None,
+            measure: None,
             plane_box: None,
             unbroken: None,
             frame: None,
@@ -13589,6 +13897,7 @@ fn a_flat_views_perforation_gives_way_to_the_sheets_other_views() {
         hatches: Vec::new(),
         unhatched: Vec::new(),
         chord_mm: Some(CHORD_MM),
+        measure: None,
         fonts: Vec::new(),
         holes,
         cuts_nothing: false,
@@ -14094,13 +14403,13 @@ fn a_sheet_counts_and_releases_original_break_strokes_without_changing_its_scene
     assert!(source > std::mem::size_of::<Group>());
     let prepared = |s: &Session| KeptKind::ALL.map(|kind| s.drawing_scenes.prepared.as_ref().map_or(0, |p| p.kept_bytes(kind)));
     let held = prepared(&s);
-    s.drawing_scenes.keep_within(held.iter().sum::<usize>() + source - 1);
+    s.drawing_scenes.keep_within(held.iter().sum::<usize>() + source - 1, &mut LetGo::default());
     assert!(s.drawing_scenes.views[&front].drawn.unbroken.is_none());
     assert_eq!(prepared(&s), held, "optional break-edit strokes go before prepared work");
     let drawing = s.drawing("test").unwrap().clone();
     validate_broken_view(&s, &drawing, front).unwrap();
     assert_eq!(bytes(&settled(&mut s, sheet).scene), before);
-    s.drawing_scenes.keep_within(0);
+    s.drawing_scenes.keep_within(0, &mut LetGo::default());
     assert_eq!(prepared(&s), [0; 4]);
     assert_eq!(bytes(&settled(&mut s, sheet).scene), before);
     set_scene_break(&mut s, front, Some(scene_break(35.0, 65.0)));
@@ -14769,6 +15078,264 @@ fn centre_mark_add_edit_and_remove_invalidate_cached_linear_dimensions() {
     let after_remove = settled(&mut s, sheet);
     assert!((left_ext_y(&s) - 1.0).abs() < 1e-4, "after remove: {}", left_ext_y(&s));
     assert_eq!(bytes(&after_remove.scene), bytes(&built(&s, sheet).scene));
+}
+
+/// The middle of each line of view `view` a pick can take, on paper, as last drawn.
+fn pickable(s: &Session, sheet: u64, view: u64) -> Vec<Vec2> {
+    let d = s.drawing("test").unwrap();
+    let (.., centre) = views_on(s, d, sheet).unwrap().into_iter().find(|(id, ..)| *id == view).unwrap();
+    let drawn = &s.drawing_scenes.views[&view].drawn;
+    let (group, owners) = (drawn.group.as_ref().unwrap(), drawn.owners.as_ref().unwrap());
+    let lines = group.items.iter().zip(&owners.items).filter(|(_, owner)| owner.is_some());
+    let middle = |item: &Item| match item {
+        Item::Stroke { path, .. } => path.first().map(|seg| seg.point_at(0.5) + centre),
+        _ => None,
+    };
+    lines.filter_map(|(item, _)| middle(item)).collect()
+}
+
+/// `line` on its view as last drawn ([`line_again`]); a refusal fails the test.
+fn found_again(s: &Session, line: &KeptLine) -> LineHit {
+    match line_again(s, line).unwrap() {
+        Again::Line(hit) => hit,
+        refused => panic!("{refused:?}: {line:?}"),
+    }
+}
+
+/// While a moved section is cut again, its lines are picked as they still show, with no cut made and
+/// nothing drawn, and each is found in the new cut by what it is (#35960). A click that must draw
+/// first (another view out of date) isn't taken this way.
+#[test]
+fn a_line_is_picked_on_a_sections_last_cut() {
+    use crate::drawing_view::SECTION_RUNS;
+    let (mut s, sheet, [front, _]) = front_and_top();
+    let section = add_full_section(&mut s, front, 30.0);
+    draw_beside(&mut s, sheet);
+    extract(&mut s, sheet).unwrap();
+    assert!(!recutting(&s, sheet), "nothing is out of date");
+    let points = pickable(&s, sheet, section);
+    let shown: Vec<_> = points.iter().map(|at| line_shown_at(&mut s, sheet, *at, 0.1).unwrap().unwrap()).collect();
+    assert!(!shown.is_empty() && shown.iter().all(|hit| hit.view == section));
+
+    move_section(&mut s, section, 40.0);
+    extract(&mut s, sheet).unwrap();
+    let job = begin(&mut s).unwrap();
+    assert_eq!(job.view(), Some(section));
+    assert!(recutting(&s, sheet));
+    SECTION_RUNS.set(0);
+    let mut kept = Vec::new();
+    for (at, shown) in points.iter().zip(&shown) {
+        assert_eq!(line_shown_at(&mut s, sheet, *at, 0.1).unwrap(), None, "the other tools wait for the cut");
+        assert_eq!(line_on_last_cut(&mut s, sheet, *at, 0.1, false).unwrap(), Some(shown.clone()));
+        kept.push(keep_line(&s, shown.clone()).unwrap().expect("the model is as it was"));
+    }
+    assert_eq!(SECTION_RUNS.get(), 0, "no cut here");
+    let done = job.run();
+    assert!(finish(&mut s, done));
+    extract(&mut s, sheet).unwrap();
+    assert!(!recutting(&s, sheet));
+    for (kept, shown) in kept.iter().zip(&shown) {
+        let again = found_again(&s, kept);
+        assert_eq!((again.source, &again.body), (shown.source, &shown.body));
+    }
+
+    // The design changed: the front and top views are out of date too, so nothing is picked early.
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "operation": "cut", "targets": ["Block"]}));
+    extract(&mut s, sheet).unwrap();
+    assert!(!recutting(&s, sheet));
+}
+
+/// With hidden edges preferred, an edge under another body's is picked on a view beside a section being
+/// cut again too, and found again after the cut, though no stroke draws it (#35960).
+#[test]
+fn a_covered_edge_is_picked_while_a_section_is_cut() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 50, "height": 20, "body_name": "Plate"}));
+    let cover = json!({"corner": [15, -10, 0], "length": 45, "width": 5, "height": 20, "body_name": "Cover", "operation": "new"});
+    run(&mut s, "solid.box", cover);
+    run(&mut s, "drawing.create", json!({}));
+    let base = json!({"sheet": "Sheet 1", "view": "front", "scale": "1:1", "position_mm": [100, 160], "visual_style": "visible_hidden"});
+    let front = ids::decode(run(&mut s, "drawing.view.base", base)["view"].as_str().unwrap()).unwrap();
+    let sheet = s.doc.drawings[0].sheets[0].id;
+    let section = add_full_section(&mut s, front, 30.0);
+    draw_beside(&mut s, sheet);
+    move_section(&mut s, section, 40.0);
+    extract(&mut s, sheet).unwrap();
+    let job = begin(&mut s).unwrap();
+    assert!(recutting(&s, sheet));
+    let at = Vec2::new(100.0, 170.0);
+    let mut pick = |hidden: bool| line_on_last_cut(&mut s, sheet, at, 0.15, hidden).unwrap().unwrap();
+    assert_eq!(pick(false).body.body, "Cover");
+    let plate = pick(true);
+    assert_eq!(plate.body.body, "Plate");
+    let kept = keep_line(&s, plate.clone()).unwrap().unwrap();
+    assert!(finish(&mut s, job.run()));
+    extract(&mut s, sheet).unwrap();
+    let again = found_again(&s, &kept);
+    assert_eq!((again.source, &again.body, &again.path), (plate.source, &plate.body, &plate.path));
+}
+
+/// A line of a section cut before the design changed names the edge the part has now under the same
+/// persistent name, and one whose edge is gone is refused, never another edge (#35960).
+#[test]
+fn a_pick_on_a_sections_last_cut_follows_a_changed_design() {
+    let (mut s, sheet, [front, top]) = front_and_top();
+    // A sheet draws its views in the order of their ids: the section's is last here, so that it alone still waits
+    // when its turn comes.
+    let last = |ids: &solidcraft_doc::ids::IdSource| ids.clone().next(&Default::default()).unwrap() > front.max(top);
+    s.ids = (0..).map(solidcraft_doc::ids::IdSource::seeded).find(last).unwrap();
+    let section = add_full_section(&mut s, front, 30.0);
+    assert!(section > front.max(top), "the section's id is the last");
+    draw_beside(&mut s, sheet);
+    let points = pickable(&s, sheet, section);
+    // Kept before the design changes, as the lines picked while only the cutting line has moved are.
+    let early: Vec<_> = points.iter().map(|at| line_on_last_cut(&mut s, sheet, *at, 0.1, false).unwrap().unwrap()).collect();
+    let early: Vec<_> = early.into_iter().map(|hit| keep_line(&s, hit).unwrap().unwrap()).collect();
+    // A notch the section doesn't show, and the top cut away: the rim along the old top is gone.
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "operation": "cut", "targets": ["Block"]}));
+    let top = json!({"length": 110, "width": 60, "height": 10, "corner": [-5, -5, 15], "operation": "cut", "targets": ["Block"]});
+    run(&mut s, "solid.box", top);
+    extract(&mut s, sheet).unwrap();
+    let job = loop {
+        let job = begin(&mut s).unwrap();
+        if job.view() == Some(section) {
+            break job;
+        }
+        assert!(finish(&mut s, job.run()));
+        extract(&mut s, sheet).unwrap();
+    };
+    assert!(recutting(&s, sheet));
+    let picks: Vec<_> = points.iter().map(|at| line_on_last_cut(&mut s, sheet, *at, 0.1, false).unwrap().unwrap()).collect();
+    let picks: Vec<_> = picks.into_iter().map(|hit| keep_line(&s, hit).unwrap()).collect();
+    assert!(finish(&mut s, job.run()));
+    extract(&mut s, sheet).unwrap();
+    let (mut kept, mut gone) = (0, 0);
+    for (early, pick) in early.iter().zip(picks) {
+        let Some(line) = pick else {
+            gone += 1;
+            assert_eq!(line_again(&s, early).unwrap(), Again::Gone, "kept before the change too");
+            continue;
+        };
+        kept += 1;
+        assert_eq!(found_again(&s, early), found_again(&s, &line), "whenever it was picked");
+    }
+    assert!(kept > 0 && gone > 0, "{kept} kept, {gone} gone");
+}
+
+/// An edge or face of a body as the model had it is found on the model now by its persistent name:
+/// the same one, at its new number, or none when the name is gone (#35960).
+#[test]
+fn an_edge_or_face_is_found_since_by_its_name() {
+    use solidcraft_doc::naming::{edge_names, face_names};
+    let (mut s, ..) = front_and_top();
+    let was = s.model.state();
+    let was = was.body("Block").unwrap();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "operation": "cut", "targets": ["Block"]}));
+    let top = json!({"length": 110, "width": 60, "height": 10, "corner": [-5, -5, 15], "operation": "cut", "targets": ["Block"]});
+    run(&mut s, "solid.box", top);
+    let state = s.model.state();
+    let now = state.body("Block").unwrap();
+    let check = |before: &[String], after: &[String], since: &dyn Fn(usize) -> Option<usize>| {
+        let found: Vec<_> = (0..before.len()).map(since).collect();
+        for (name, found) in before.iter().zip(&found) {
+            match found {
+                Some(at) => assert_eq!(after.get(*at), Some(name)),
+                None => assert!(!after.contains(name), "{name} is still there"),
+            }
+        }
+        assert!(found.iter().any(Option::is_none), "one is gone");
+        assert!(found.iter().enumerate().any(|(at, found)| found.is_some_and(|found| found != at)), "one has a new number");
+        assert_eq!(since(before.len()), None, "no such one before");
+    };
+    check(&edge_names(was), &edge_names(now), &|edge| s.doc.edge_since(&s.model, was, edge, "Block", &[]));
+    check(&face_names(was), &face_names(now), &|face| s.doc.face_since(&s.model, was, face, "Block", &[]));
+    assert_eq!(s.doc.edge_since(&s.model, was, 0, "Other", &[]), None, "no such body now");
+}
+
+/// Each outline of a cylinder seen side on, picked on the last cut of a section turned a quarter on
+/// its sheet, is that same outline on the new cut, whatever changed before it was drawn: the cut
+/// moves both on paper by more than they are apart, and the scale, the side the section looks from,
+/// the view's place or the cylinder itself change too (#35960).
+#[test]
+fn a_cylinders_outline_stays_the_one_picked() {
+    let line = |x: f64, arrows: &str| json!({"kind": "full", "points": [[x, -10.0], [x, 70.0]], "arrows": arrows});
+    // What else is set on the view, and how far along Y the design moves the post.
+    let changes = [
+        ("the cut moves", json!({}), 0.0),
+        ("another scale", json!({"scale": "1:1"}), 0.0),
+        ("another place", json!({"place": {"at": [300.0, 120.0]}}), 0.0),
+        ("from the other side", json!({"line": line(90.0, "left")}), 0.0),
+        // Its own diameter: each outline is where the other was.
+        ("the post moves", json!({}), 10.0),
+    ];
+    for (what, set, along) in changes {
+        let mut s = Session::default();
+        // 100 wide up to x 50 and 40 past it, with a post 10 across on the narrow part: a cut past x 50
+        // leaves the wide part out, so the view's middle moves 30 along Y.
+        run(&mut s, "solid.box", json!({"length": 100, "width": 40, "height": 20, "body_name": "Block"}));
+        run(&mut s, "solid.box", json!({"length": 50, "width": 100, "height": 20, "operation": "join", "targets": ["Block"]}));
+        let post = json!({"radius": 5, "height": 40, "base": [80, 20, 20], "axis": "Z", "operation": "join", "targets": ["Block"]});
+        run(&mut s, "solid.cylinder", post);
+        let post = s.doc.features.last().unwrap().id;
+        let (mut s, sheet, [front, _]) = front_and_top_of(s);
+        let place = json!({"at": [260.0, 100.0]});
+        let made = run(&mut s, "drawing.view.section", json!({"parent": ids::encode(front), "line": line(30.0, "right"), "place": place}));
+        let section = ids::decode(made["view"].as_str().unwrap()).unwrap();
+        let edit = |s: &mut Session, set: Value| run(s, "drawing.view.edit", json!({"view": made["view"], "set": set}));
+        edit(&mut s, json!({"rotation": 90}));
+        draw_beside(&mut s, sheet);
+        // The post's two outlines, half way up what stands clear of the block.
+        let outlines = [15.0, 25.0].map(|y| Vec3::new(80.0, y, 40.0));
+        let on_sheet = |s: &Session, p: Vec3| {
+            let drawn = drawn_as(s, section).unwrap();
+            drawn.frame.to_paper(p) + drawn.centre
+        };
+
+        edit(&mut s, json!({"line": line(60.0, "right")}));
+        extract(&mut s, sheet).unwrap();
+        assert!(recutting(&s, sheet), "{what}");
+        let near = outlines.map(|p| on_sheet(&s, p));
+        let kept = near.map(|at| {
+            let hit = line_on_last_cut(&mut s, sheet, at, 0.1, false).unwrap().unwrap();
+            assert!(matches!(hit.source, Source::Silhouette { .. }), "{hit:?}");
+            keep_line(&s, hit).unwrap().unwrap()
+        });
+        if set != json!({}) {
+            edit(&mut s, set);
+        }
+        if along != 0.0 {
+            run(&mut s, "timeline.edit", json!({"feature": post.to_string(), "set": {"base": [80.0, 20.0 + along, 20.0]}}));
+        }
+        draw_beside(&mut s, sheet);
+        for ((p, near), kept) in outlines.into_iter().zip(near).zip(&kept) {
+            let there = on_sheet(&s, p + Vec3::new(0.0, along, 0.0));
+            assert!(near.dist(there) > 1.0, "{what}: it moved on paper");
+            let path = found_again(&s, kept).path;
+            let off = path.iter().map(|seg| seg.point_at(seg.closest_param(there)).dist(there)).fold(f64::INFINITY, f64::min);
+            assert!(off < 1e-6, "{what}: {off} mm from the outline picked at {p:?}");
+        }
+    }
+}
+
+/// A line kept from a section's last cut is refused, never guessed, when the view then looks along
+/// another line, where a place on it stands for none on the new one, and when it couldn't be drawn
+/// (#35960).
+#[test]
+fn a_kept_line_is_refused_when_its_view_looks_another_way_or_has_no_lines() {
+    let slanted = json!({"kind": "full", "points": [[30.0, -10.0], [40.0, 30.0]], "arrows": "right"});
+    // Past the part's end: a cut that misses it draws nothing.
+    let missing = json!({"kind": "full", "points": [[500.0, -10.0], [500.0, 30.0]], "arrows": "right"});
+    for (line, refused) in [(slanted, Again::Turned), (missing, Again::NotDrawn)] {
+        let (mut s, sheet, [front, _]) = front_and_top();
+        let section = add_full_section(&mut s, front, 30.0);
+        draw_beside(&mut s, sheet);
+        let points = pickable(&s, sheet, section);
+        let hit = line_on_last_cut(&mut s, sheet, points[0], 0.1, false).unwrap().unwrap();
+        let kept = keep_line(&s, hit).unwrap().unwrap();
+        run(&mut s, "drawing.view.edit", json!({"view": ids::encode(section), "set": {"line": line}}));
+        draw_beside(&mut s, sheet);
+        assert_eq!(line_again(&s, &kept).unwrap(), refused);
+    }
 }
 
 /// A plate 100 x 60 x 6 mm about the origin, with a hole of each diameter at each place of `holes`,

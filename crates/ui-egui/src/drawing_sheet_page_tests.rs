@@ -3159,8 +3159,9 @@ fn plate_lines(h: &mut Harness) -> PlateLines {
     }
 }
 
+/// The dimensions of the design's drawing, open or not.
 fn dimension_ids(h: &Harness) -> Vec<u64> {
-    h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect()
+    h.app.session.doc.drawings[0].dimensions.iter().map(|d| d.id).collect()
 }
 
 /// Clicks `picks`, then `place`, and reads the dimension added.
@@ -13826,6 +13827,498 @@ fn a_view_wholly_in_a_dash_gap_keeps_its_empty_view_selection_fallback() {
     assert!(!marks.draws(1, ObjectKind::View), "no visible dash: selection still uses the view box");
 }
 
+/// [`block_sheet`]'s 100 x 80 x 20 mm plate with a section across it, its face 40 x 10 mm on paper
+/// centred at (280, 100), and the Dimension tool open while the section, its line edited to `line`,
+/// is cut again: the cut is made when what this returns is called.
+fn dimension_tool_on_a_section_being_cut(line: Value) -> (Harness, impl FnOnce()) {
+    let (mut h, front) = block_sheet(20.0);
+    let cut = start_dimension_on_a_section_being_cut(&mut h, json!(front), [280, 100], line);
+    (h, cut)
+}
+
+/// [`dimension_tool_on_a_section_being_cut`] on `h`'s sheet: the section of `front`, a view of a
+/// 100 x 20 mm plate from the front, stands at `at`.
+fn start_dimension_on_a_section_being_cut(h: &mut Harness, front: Value, at: [i32; 2], line: Value) -> impl FnOnce() + use<> {
+    let first = json!({"kind": "full", "points": [[50, -10], [50, 30]], "arrows": "right"});
+    let made = h.app.run("drawing.view.section", json!({"parent": front, "line": first, "place": {"at": at}})).unwrap();
+    settle(h);
+    h.app.run("drawing.view.edit", json!({"view": made["view"], "set": {"line": line}})).unwrap();
+    let sheet = h.app.session.drawing("test").unwrap().sheets[0].id;
+    drawing_scene::extract(&mut h.app.session, sheet).unwrap();
+    let cut = crate::drawing_jobs::begin_held(&mut h.app);
+    assert!(drawing_scene::recutting(&h.app.session, sheet));
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    let open = crate::drawing_workspace::placing_dimension(&h.app);
+    assert!(open && drawing_scene::recutting(&h.app.session, sheet), "the tool is open while the section is cut: {open} {:?}", status(h));
+    cut
+}
+
+/// The Dimension tool takes a view's line right under the view's label, and one inside the outline a
+/// detail has on its parent. On the label's words the label is what is pointed at, to be dragged.
+#[test]
+fn the_dimension_tool_takes_the_lines_beside_a_label_and_inside_a_details_outline() {
+    let (mut h, front) = block_sheet(20.0);
+    let line = json!({"kind": "full", "points": [[50, -10], [50, 30]], "arrows": "right"});
+    let section = h.app.run("drawing.view.section", json!({"parent": front, "line": line, "place": {"at": [280, 100]}})).unwrap();
+    let round = json!({"circle": {"centre": [50, 20], "radius": 20}});
+    h.app.run("drawing.view.detail", json!({"parent": front, "boundary": round, "place": {"at": [300, 200]}})).unwrap();
+    settle(&mut h);
+    let section = solidcraft_engine::doc::ids::decode(section["view"].as_str().unwrap()).unwrap();
+    let sheet = h.app.session.drawing("test").unwrap().sheets[0].id;
+    let shown = drawing_scene::extract(&mut h.app.session, sheet).unwrap();
+    let label = shown.objects.iter().find(|o| o.object == section && o.kind == ObjectKind::ViewLabel && o.bounds_mm.min.x > 200.0).unwrap().bounds_mm;
+    let words = (label.min + label.max) * 0.5;
+    assert!(label.min.y > 105.0 && label.min.y < 108.0, "the label is close above the section's top line: {label:?}");
+
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension"));
+    h.frames(4);
+    let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+    let at = [paper.left() + paper.width() * words.x as f32 / 420.0, paper.bottom() - paper.height() * words.y as f32 / 297.0];
+    h.step(&json!({"move": at})).unwrap();
+    h.frames(2);
+    let over = |h: &Harness| h.app.drawing_workspace.page.hover.clone();
+    assert!(matches!(over(&h), Some(solidcraft_engine::Sel::Drawing { object, .. }) if object == section), "{:?}", over(&h));
+    for (place, x, y) in [("under the section's label", 280.0, 105.0), ("inside the detail's outline", 135.0, 185.0)] {
+        h.frames(30);
+        click_paper(&mut h, x, y);
+        h.frames(2);
+        assert!(crate::drawing_workspace::dimension::has_picks(&h.app), "{place}: {:?}", status(&h));
+        assert!(crate::drawing_workspace::clear_picks(&mut h.app), "{place}");
+    }
+}
+
+/// The text of each dimension not in `before`, in order.
+fn added_texts(h: &mut Harness, before: &[u64]) -> Vec<String> {
+    let added: Vec<u64> = dimension_ids(h).into_iter().filter(|id| !before.contains(id)).collect();
+    let text = |id| h.app.run("drawing.dimension.inspect", json!({"dimension": solidcraft_engine::doc::ids::encode(id)})).unwrap()["text"].clone();
+    let mut texts: Vec<String> = added.into_iter().map(text).map(|text| text.as_str().unwrap().to_owned()).collect();
+    texts.sort_unstable();
+    texts
+}
+
+/// [`click_paper`] at each point, each after the double-click time.
+fn click_each(h: &mut Harness, points: &[(f32, f32)]) {
+    for (x, y) in points {
+        h.frames(30);
+        click_paper(h, *x, *y);
+    }
+}
+
+/// A full cutting line across [`block_sheet`]'s front view at `x`.
+fn cut_at(x: f64) -> Value {
+    json!({"kind": "full", "points": [[x, -10.0], [x, 30.0]], "arrows": "right"})
+}
+
+/// The id of the drawing's section view.
+fn section_id(h: &Harness) -> String {
+    use solidcraft_engine::doc::drawing::view::ViewKind;
+    let is_section = |view: &ViewKind| matches!(view, ViewKind::Section { .. });
+    let section = h.app.session.drawing("test").unwrap().views.iter().find(|view| is_section(&view.kind)).unwrap().id;
+    solidcraft_engine::doc::ids::encode(section)
+}
+
+/// While a moved section is cut again, the Dimension tool picks its lines as they still show, waits
+/// with the place clicked, and places the dimension once the new cut is drawn (#35960).
+#[test]
+fn a_dimension_picked_while_a_section_is_cut_lands_on_the_new_cut() {
+    let line = json!({"kind": "full", "points": [[60, -10], [60, 30]], "arrows": "right"});
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(line);
+    let before: Vec<u64> = h.app.session.drawing("test").unwrap().dimensions.iter().map(|d| d.id).collect();
+    click_paper(&mut h, 280.0, 105.0);
+    assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), 1, "picked at once: {:?}", status(&h));
+    click_paper(&mut h, 280.0, 118.0);
+    assert_eq!(h.app.session.drawing("test").unwrap().dimensions.len(), before.len(), "it waits for the cut");
+    assert_eq!(page(&mut h)["working"], true, "the window hasn't made the cut");
+    cut();
+    settle(&mut h);
+    assert_eq!(added_dimension(&mut h, &before)["text"], "80.00");
+    assert!(crate::drawing_workspace::dimension::picked_shapes(&h.app).is_empty());
+}
+
+/// A line picked on the last cut that can't be told on the new one is dropped with the reason, and
+/// nothing is placed: the section looks from the other side and doesn't draw it, looks along another
+/// line, or misses the part (#35960).
+#[test]
+fn a_line_gone_from_a_sections_new_cut_is_refused_with_the_reason() {
+    let line = |points: [[i32; 2]; 2], arrows: &str| json!({"kind": "full", "points": points, "arrows": arrows});
+    for (line, why) in [
+        (line([[50, -10], [50, 30]], "left"), tr!("ui.drawing_dimension_tool.line_gone")),
+        (line([[50, -10], [60, 30]], "right"), tr!("ui.drawing_dimension_tool.looks_another_way")),
+        (line([[500, -10], [500, 30]], "right"), tr!("ui.drawing_dimension_tool.not_cut")),
+    ] {
+        let (mut h, cut) = dimension_tool_on_a_section_being_cut(line);
+        let before = h.app.session.drawing("test").unwrap().dimensions.len();
+        click_paper(&mut h, 280.0, 105.0);
+        assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), 1, "{:?}", status(&h));
+        click_paper(&mut h, 280.0, 118.0);
+        cut();
+        settle(&mut h);
+        assert_eq!(status(&h), Some(why));
+        assert!(crate::drawing_workspace::dimension::picked_shapes(&h.app).is_empty(), "{why}");
+        assert_eq!(h.app.session.drawing("test").unwrap().dimensions.len(), before, "{why}");
+    }
+}
+
+/// A line gone from the new cut drops its own dimension only: the ones placed after it land, and the
+/// status bar still says why the first didn't (#35960).
+#[test]
+fn a_gone_line_drops_none_of_the_dimensions_placed_after_it() {
+    let line = json!({"kind": "full", "points": [[50, -10], [50, 30]], "arrows": "left"});
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(line);
+    let before = dimension_ids(&h);
+    // The section's top line, then the front view's bottom edge, which stays.
+    click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0), (125.0, 175.0), (125.0, 160.0)]);
+    cut();
+    settle(&mut h);
+    assert_eq!(status(&h), Some(tr!("ui.drawing_dimension_tool.line_gone")));
+    assert_eq!(added_texts(&mut h, &before), ["100.00"]);
+}
+
+/// The place clicked is a place on the view, as the lines picked are: a view moved on its sheet
+/// before the cut is drawn takes both with it (#35960).
+#[test]
+fn a_place_clicked_while_a_section_is_cut_moves_with_the_view() {
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+    let before = dimension_ids(&h);
+    // 13 mm above the face's top line.
+    click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0)]);
+    let section = section_id(&h);
+    h.app.run("drawing.view.edit", json!({"view": section, "set": {"place": {"at": [280, 120]}}})).unwrap();
+    cut();
+    settle(&mut h);
+    let dimensions = &h.app.session.drawing("test").unwrap().dimensions;
+    let offsets: Vec<f64> = dimensions.iter().filter(|d| !before.contains(&d.id)).map(|d| d.offset_mm.abs()).collect();
+    // Not 7 below it, where the point clicked is on the sheet now.
+    assert!(matches!(offsets[..], [offset] if (offset - 13.0).abs() < 3.0), "{offsets:?}");
+}
+
+/// A dimension that waits for the cut says so in the status bar, and its line stays lit with the
+/// pointer off the sheet and with another tool in hand (#35960).
+#[test]
+fn a_dimension_waiting_for_a_sections_cut_shows_that_it_waits() {
+    let (mut h, _cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+    let lit = |h: &mut Harness| {
+        h.step(&json!({"move": [1.0, 1.0]})).unwrap();
+        h.frames(2);
+        let accent = Tokens::get().accent;
+        let pick = |shape: &egui::Shape| matches!(shape, egui::Shape::LineSegment { stroke, .. } if stroke.width == 2.5 && stroke.color == accent);
+        h.shapes.iter().filter(|clipped| pick(&clipped.shape)).count()
+    };
+    assert_eq!(lit(&mut h), 0);
+    click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0)]);
+    assert_eq!(status(&h), Some(tr!("ui.drawing_dimension_tool.waits")));
+    assert_eq!(lit(&mut h), 1, "off the sheet");
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.balloon"));
+    assert_eq!(lit(&mut h), 1, "with another tool");
+}
+
+/// The Dimension card says that a dimension waits, as the docked panel does, until it lands on the
+/// new cut; its Finish puts the tool away and leaves the dimension its place (#35960).
+#[test]
+fn dimension_card_says_that_a_dimension_waits_for_a_sections_cut() {
+    for card in [false, true] {
+        let (mut h, cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+        h.app.preferences.drawing_dimension_card = card;
+        h.frames(3);
+        assert_eq!(in_a_card(&h), card);
+        let line = format!("dialog:{}:ui.drawing_dimension_tool.waits", if card { "hint" } else { "note" });
+        let told = || crate::scenario::rect_of(&line).is_some();
+        let before = dimension_ids(&h);
+        click_each(&mut h, &[(280.0, 105.0)]);
+        assert!(!told(), "card {card}: picked, with no place yet");
+        click_each(&mut h, &[(280.0, 118.0)]);
+        assert!(told(), "card {card}: {:?}", status(&h));
+        assert_eq!(dimension_ids(&h), before, "card {card}: it waits for the cut");
+        if card {
+            finish_leaves(&mut h, crate::drawing_workspace::placing_dimension);
+        }
+        cut();
+        settle(&mut h);
+        assert_eq!(added_texts(&mut h, &before), ["80.00"], "card {card}");
+        assert!(!told(), "card {card}: it has landed");
+    }
+}
+
+/// The same line picked and placed again about where it waits already is the one dimension; well
+/// away from it, it is another (#35960).
+#[test]
+fn the_same_dimension_asked_for_again_while_a_section_is_cut_is_one() {
+    for (again, texts) in [((281.0, 119.0), vec!["80.00"]), ((280.0, 138.0), vec!["80.00", "80.00"])] {
+        let (mut h, cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+        let before = dimension_ids(&h);
+        click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0), (280.0, 105.0), again]);
+        cut();
+        settle(&mut h);
+        assert_eq!(added_texts(&mut h, &before), texts, "{again:?}");
+    }
+}
+
+/// While a section is cut again, Pick edge takes its way from a line as it still shows, without
+/// making the cut, and keeps the line picked before it (#35960).
+#[test]
+fn pick_edge_takes_its_way_from_a_sections_last_cut() {
+    use crate::drawing_workspace::dimension::{picked_shapes, set_rotated};
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+    let before = dimension_ids(&h);
+    let sheet = h.app.session.drawing("test").unwrap().sheets[0].id;
+    // The face's top line. Upright it measures nothing: only the way of its bottom line gives its 80 mm.
+    click_each(&mut h, &[(280.0, 105.0)]);
+    set_rotated(&mut h.app, "90");
+    h.frames(2);
+    h.step(&json!({"widget": "Pick edge"})).unwrap();
+    click_each(&mut h, &[(280.0, 95.0)]);
+    assert!(drawing_scene::recutting(&h.app.session, sheet), "the window hasn't made the cut");
+    assert_eq!(picked_shapes(&h.app).len(), 1, "the top line alone is still picked: {:?}", status(&h));
+    click_each(&mut h, &[(280.0, 118.0)]);
+    cut();
+    settle(&mut h);
+    assert_eq!(added_dimension(&mut h, &before)["text"], "80.00", "{:?}", status(&h));
+}
+
+/// A dimension placed while a section is cut again measures the way the tool's lock said then, and
+/// the lock chosen since stays for the next one (#35960).
+#[test]
+fn a_dimension_placed_while_a_section_is_cut_keeps_the_way_it_was_to_measure() {
+    use crate::dim_view::DimensionOrientation;
+    use crate::drawing_workspace::dimension::{lock, set_orientation};
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+    let before = dimension_ids(&h);
+    set_orientation(&mut h.app, DimensionOrientation::Horizontal);
+    click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0)]);
+    // Upright, the face's top line measures nothing.
+    set_orientation(&mut h.app, DimensionOrientation::Vertical);
+    let chosen = lock(&h.app).clone();
+    cut();
+    settle(&mut h);
+    assert_eq!(added_dimension(&mut h, &before)["text"], "80.00", "{:?}", status(&h));
+    assert_eq!(lock(&h.app), &chosen, "for the next dimension");
+}
+
+/// While a section is cut again, a pointer or a click on another view's centre mark makes no cut in
+/// the window, and the mark is picked once the section is drawn (#35960, #32487).
+#[test]
+fn a_centre_mark_waits_while_a_section_is_cut() {
+    use crate::drawing_workspace::dimension::{clear_picks, picked_centres};
+    let (mut h, top, c) = flat_plate_with_through_holes();
+    h.app.run("drawing.auto_center_mark.set", json!({"view": solidcraft_engine::doc::ids::encode(top), "enabled": true})).unwrap();
+    settle(&mut h);
+    let front = h.app.session.drawing("test").unwrap().views.iter().find(|view| view.kind.parent().is_none()).unwrap().id;
+    let front = json!(solidcraft_engine::doc::ids::encode(front));
+    let cut = start_dimension_on_a_section_being_cut(&mut h, front, [280, 180], cut_at(60.0));
+    let sheet = h.app.session.drawing("test").unwrap().sheets[0].id;
+    // The arm of the middle hole's mark, past the hole's rim.
+    let arm = ((c.x + 2.5) as f32, c.y as f32);
+    click_each(&mut h, &[arm]);
+    assert!(drawing_scene::recutting(&h.app.session, sheet), "the window hasn't made the cut");
+    assert!(picked_centres(&h.app).is_empty(), "no mark is picked before the cut");
+    clear_picks(&mut h.app);
+    cut();
+    settle(&mut h);
+    click_each(&mut h, &[arm]);
+    assert_eq!(picked_centres(&h.app).len(), 1, "the mark is picked: {:?}", status(&h));
+}
+
+/// While a section is cut again, what is under the pointer is looked up once for each place it
+/// rests, where nothing is found too (#35960).
+#[test]
+fn a_resting_pointer_is_looked_up_once_while_a_section_is_cut() {
+    use crate::drawing_workspace::edge_pick::looked_up_at;
+    let (mut h, _cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+    // On the section's top line, and on empty paper.
+    for (x, y) in [(280.0, 105.0), (340.0, 130.0)] {
+        let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+        let mut looked_up = |right: f32| {
+            let at = [paper.left() + paper.width() * x / 420.0 + right, paper.bottom() - paper.height() * y / 297.0];
+            h.step(&json!({"move": at})).unwrap();
+            h.frames(2);
+            looked_up_at(&h.app).unwrap()
+        };
+        let first = looked_up(0.0);
+        // Half as far as the pointer goes before what is under it is looked up again.
+        assert_eq!(looked_up(0.5), first, "({x}, {y})");
+        assert_ne!(looked_up(4.0), first, "({x}, {y})");
+    }
+}
+
+/// Enter while a section is cut again places nothing, as there is no preview, and drops no pick
+/// (#35960).
+#[test]
+fn enter_while_a_section_is_cut_keeps_the_picks() {
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+    let before = dimension_ids(&h);
+    let enter = |h: &mut Harness| {
+        h.step(&json!({"key": "Enter"})).unwrap();
+        h.frames(2);
+    };
+    click_each(&mut h, &[(280.0, 105.0)]);
+    enter(&mut h);
+    assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), 1);
+    click_each(&mut h, &[(280.0, 118.0)]);
+    enter(&mut h);
+    assert!(crate::drawing_workspace::placing_dimension(&h.app), "the tool stays in hand");
+    cut();
+    settle(&mut h);
+    assert_eq!(added_texts(&mut h, &before), ["80.00"]);
+}
+
+/// Clicks made while a section is cut again give the dimensions they would on a sheet up to date: a
+/// place ends one dimension, the next line starts another, and a line with no place yet is still
+/// picked after the cut (#35960).
+#[test]
+fn each_place_clicked_while_a_section_is_cut_ends_one_dimension() {
+    let line = json!({"kind": "full", "points": [[60, -10], [60, 30]], "arrows": "right"});
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(line);
+    let picked = |h: &Harness| crate::drawing_workspace::dimension::picked_shapes(&h.app).len();
+    let before = dimension_ids(&h);
+    // The face's top line and its place, its right one and its place, then its top line again.
+    for (x, y, picks) in [(280.0, 105.0, 1), (280.0, 118.0, 0), (300.0, 100.0, 1), (315.0, 100.0, 0), (280.0, 105.0, 1)] {
+        click_paper(&mut h, x, y);
+        assert_eq!(picked(&h), picks, "after ({x}, {y}): {:?}", status(&h));
+    }
+    assert_eq!(dimension_ids(&h), before, "they wait for the cut");
+    cut();
+    settle(&mut h);
+    assert_eq!(added_texts(&mut h, &before), ["20.00", "80.00"]);
+    assert_eq!(picked(&h), 1, "the last line waits for its place");
+    click_paper(&mut h, 280.0, 126.0);
+    assert_eq!(added_texts(&mut h, &before), ["20.00", "80.00", "80.00"]);
+}
+
+/// A dimension that has its place is made: a right-click's Finish, Esc, another tool, the panel
+/// closed, Drawing left and another move of the cutting line each leave it to land on the new cut.
+/// A line with no place yet goes with its tool (#35960).
+#[test]
+fn a_dimension_placed_while_a_section_is_cut_outlives_the_tool() {
+    let ends: [(&str, usize, &dyn Fn(&mut Harness)); 6] = [
+        ("Finish", 0, &right_click_paper),
+        ("Esc", 0, &|h| {
+            for _ in 0..2 {
+                h.step(&json!({"key": "Escape"})).unwrap();
+                h.frames(2);
+            }
+            assert!(!crate::drawing_workspace::placing_dimension(&h.app), "the second Esc puts the tool away");
+        }),
+        ("another tool", 0, &|h| {
+            assert!(crate::drawing_workspace::start(&mut h.app, "drawing.balloon"));
+        }),
+        ("the panel closed", 0, &|h| {
+            assert!(crate::drawing_workspace::close_panel(&mut h.app));
+        }),
+        ("Drawing left", 0, &|h| {
+            crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+            h.frames(2);
+            crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+        }),
+        ("another move", 1, &|h| {
+            let section = section_id(h);
+            h.app.run("drawing.view.edit", json!({"view": section, "set": {"line": cut_at(70.0)}})).unwrap();
+        }),
+    ];
+    for (what, picks, end) in ends {
+        let (mut h, cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+        let before = dimension_ids(&h);
+        // The top line and its place, then the right line with none.
+        click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0), (300.0, 100.0)]);
+        h.frames(30);
+        end(&mut h);
+        cut();
+        settle(&mut h);
+        assert_eq!(added_texts(&mut h, &before), ["80.00"], "{what}");
+        assert_eq!(crate::drawing_workspace::dimension::picked_shapes(&h.app).len(), picks, "{what}");
+    }
+}
+
+/// A dimension with its place waits for a section's cut; `start` starts a file operation, and the cut is
+/// done before it ends, when what `start` returns is called. The dimension still waits then, its line
+/// lit, and is placed once in the first frame after (#35960).
+fn a_dimension_waits_for_a_file_operation<E: FnOnce()>(start: impl FnOnce(&mut Harness) -> E) {
+    let (mut h, cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+    let before = dimension_ids(&h);
+    let sheet = h.app.session.drawing("test").unwrap().sheets[0].id;
+    click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0)]);
+    // Off the sheet, where no edge lights up under it.
+    h.step(&json!({"move": [1.0, 1.0]})).unwrap();
+    let end = start(&mut h);
+    assert!(h.app.file_operation_runs());
+    cut();
+    for _ in 0..5_000 {
+        h.frame();
+        if inspect_now(&h)["working"] == false {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    h.frames(3);
+    assert!(!drawing_scene::recutting(&h.app.session, sheet) && h.app.file_operation_runs(), "the cut is done, the file operation isn't");
+    assert_eq!(dimension_ids(&h), before, "no command runs yet");
+    let accent = Tokens::get().accent;
+    let pick = |shape: &egui::Shape| matches!(shape, egui::Shape::LineSegment { stroke, .. } if stroke.width == 2.5 && stroke.color == accent);
+    assert_eq!(h.shapes.iter().filter(|clipped| pick(&clipped.shape)).count(), 1, "its line stays lit");
+    end();
+    h.frame();
+    assert!(!h.app.file_operation_runs());
+    assert_eq!(dimension_ids(&h).len(), before.len() + 1, "placed in the first frame after: {:?}", status(&h));
+    settle(&mut h);
+    assert_eq!(added_texts(&mut h, &before), ["80.00"], "once");
+    assert!(crate::drawing_workspace::dimension::picked_shapes(&h.app).is_empty());
+}
+
+/// A section cut again while the design is saved leaves the dimension that waits for it its place.
+#[test]
+fn a_dimension_waiting_for_a_sections_cut_waits_for_a_save_too() {
+    a_dimension_waits_for_a_file_operation(|h| {
+        let (writing, done) = std::sync::mpsc::channel();
+        h.app.saving = Some(crate::save_job::Saving::single("file.save", done, Default::default()));
+        // Its worker ends.
+        move || drop(writing)
+    });
+}
+
+/// So does one cut again while a file picker is open, which is closed with no file picked.
+#[test]
+fn a_dimension_waiting_for_a_sections_cut_waits_for_a_file_picker_too() {
+    use std::{cell::Cell, rc::Rc, task::Poll};
+    a_dimension_waits_for_a_file_operation(|h| {
+        let closed = Rc::new(Cell::new(false));
+        let picker = closed.clone();
+        h.app.services.pick_open = Some(Box::new(move |_| {
+            let picker = picker.clone();
+            Box::pin(std::future::poll_fn(move |_| if picker.get() { Poll::Ready(None::<String>) } else { Poll::Pending }))
+        }));
+        h.app.pick_open(|_, path| assert!(path.is_none()));
+        move || closed.set(true)
+    });
+}
+
+/// Undo, the drawing closed and the section deleted each drop a dimension that waits for the cut, and
+/// the status bar says so (#35960).
+#[test]
+fn a_dimension_dropped_before_its_section_is_cut_is_said_to_be() {
+    let drops: [(&str, &dyn Fn(&mut Harness)); 3] = [
+        ("undo", &|h| {
+            h.app.run("edit.undo", json!({})).unwrap();
+        }),
+        ("the drawing closed", &|h| {
+            h.app.run("drawing.close", json!({})).unwrap();
+        }),
+        ("the section deleted", &|h| {
+            let drawing = solidcraft_engine::doc::ids::encode(h.app.session.open_drawing.unwrap());
+            let section = json!({"type": "drawing", "drawing": drawing, "object": section_id(h)});
+            h.app.run("selection.delete", json!({"items": [section]})).unwrap();
+        }),
+    ];
+    for (what, drop) in drops {
+        let (mut h, _cut) = dimension_tool_on_a_section_being_cut(cut_at(60.0));
+        let before = dimension_ids(&h);
+        click_each(&mut h, &[(280.0, 105.0), (280.0, 118.0)]);
+        drop(&mut h);
+        h.frames(4);
+        assert_eq!(status(&h), Some(tr!("ui.drawing_dimension_tool.dropped")), "{what}");
+        assert_eq!(dimension_ids(&h), before, "{what}");
+    }
+}
+
 /// A section of the plate's front view (`plate_sheet`) through `line` on the front's plane (two plane
 /// millimetres to one on the sheet, (50, 10) at (140, 180)), placed at (330, 80) with its letter,
 /// settled, nothing selected: the harness, the front view and the section.
@@ -14516,6 +15009,307 @@ fn the_section_menu_flips_it() {
     assert_eq!(line.arrows(), before.flipped().unwrap().arrows());
     assert_eq!((letter_now, place_now), (letter, place));
     assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+}
+
+/// A plate with a boss at y 15 from above at 1:2, and a section of it whose cutting line runs through the
+/// boss with a note placed on the section, alone selected. Slid past the boss the section's picture is
+/// lower, so the note has to go with it, and the command needs the new cut (#35960).
+fn boss_section() -> (Harness, u64) {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 900}));
+    h.app.run("solid.box", json!({"length": 100, "width": 60, "height": 10, "body_name": "Plate"})).unwrap();
+    let boss = json!({"radius": 10, "height": 40, "base": [50, 15, 10], "axis": "Z", "operation": "join", "targets": ["Plate"]});
+    h.app.run("solid.cylinder", boss).unwrap();
+    h.app.run("drawing.create", json!({})).unwrap();
+    let top = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "view": "top", "scale": "1:2", "position_mm": [140, 180]})).unwrap();
+    let line = json!({"kind": "full", "points": [[-10.0, 15.0], [110.0, 15.0]], "arrows": "left"});
+    let made = h.app.run("drawing.view.section", json!({"parent": top["view"], "line": line, "place": {"at": [330, 80]}})).unwrap();
+    h.app.run("drawing.note.add", json!({"anchor": {"view": made["view"]}, "at": [20, 30], "content": "BOSS"})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    let section = solidcraft_engine::doc::ids::decode(made["view"].as_str().unwrap()).unwrap();
+    select_only(&mut h, section);
+    (h, section)
+}
+
+/// Commands compute on a worker from now on, each held until the sender is used once for it. After 20 s
+/// they are let go anyway, so a test that waits for one where it must not fails instead of hanging.
+fn hold_commands(h: &mut Harness) -> std::sync::mpsc::Sender<()> {
+    let (finish, gate) = std::sync::mpsc::channel();
+    h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+    h.app.apply_gate = Some(std::sync::Arc::new(std::sync::Mutex::new(gate)));
+    let late = finish.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        (0..20).for_each(|_| _ = late.send(()));
+    });
+    finish
+}
+
+/// `mm` on the sheet, in points on the screen.
+fn in_points(mm: f64) -> f32 {
+    on_screen(0.0, 0.0)[1] - on_screen(0.0, mm)[1]
+}
+
+/// Drags the whole cutting line `mm` up the sheet and lets it go: 15 takes it past the boss.
+fn slide_line(h: &mut Harness, mm: f64) {
+    let up = in_points(mm);
+    let from = crate::scenario::handle_at("cut_leg_0").expect("the line's slide grip");
+    drag_in_frames(h, from, egui::vec2(0.0, -up), 6);
+    release(h, from - egui::vec2(0.0, up));
+}
+
+fn line_waits(h: &Harness) -> bool {
+    crate::drawing_workspace::section::waiting(&h.app).is_some()
+}
+
+fn until_line_lands(h: &mut Harness) {
+    for _ in 0..1_000 {
+        h.frame();
+        if !line_waits(h) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the line never landed");
+}
+
+/// A cutting line let go waits for its cut on a worker when something is placed on the section (#35960):
+/// the window goes on, draws the line where it was let go and cuts nothing itself, and the drawing is as
+/// it was until the cut is in. Then it is the document the command run at once gives, in one undo step.
+#[test]
+fn a_cutting_line_let_go_is_cut_off_the_window_thread() {
+    use solidcraft_engine::drawing_view::SECTION_RUNS;
+    let (mut h, section) = boss_section();
+    let (before, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    let (start, note) = (section_kept(&h, section).0, h.app.session.drawing("test").unwrap().notes[0].at);
+    slide_line(&mut h, 15.0);
+    settle(&mut h);
+    let (at_once, line) = (h.app.session.doc.to_json(), section_kept(&h, section).0);
+    assert_ne!(h.app.session.drawing("test").unwrap().notes[0].at, note, "the note goes with the picture");
+    h.app.run("edit.undo", json!({})).unwrap();
+    settle(&mut h);
+    select_only(&mut h, section);
+    assert_eq!(h.app.session.doc.to_json(), before);
+
+    let finish = hold_commands(&mut h);
+    let gripped = crate::scenario::handle_at("cut_leg_0").unwrap();
+    SECTION_RUNS.set(0);
+    slide_line(&mut h, 15.0);
+    h.frames(10);
+    assert!(line_waits(&h), "frames pass while it is cut");
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (before.clone(), undo), "the drawing as it was");
+    let shown = crate::scenario::handle_at("cut_leg_0").unwrap();
+    assert!((gripped.y - shown.y - in_points(15.0)).abs() < 4.0, "the line stays where it was let go: {gripped:?} {shown:?}");
+    finish.send(()).unwrap();
+    until_line_lands(&mut h);
+    settle(&mut h);
+    assert_eq!(SECTION_RUNS.get(), 0, "the window cuts nothing");
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (at_once.clone(), undo + 1));
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((h.app.session.doc.to_json(), section_kept(&h, section).0), (before, start));
+    h.app.run("edit.redo", json!({})).unwrap();
+    assert_eq!((h.app.session.doc.to_json(), section_kept(&h, section).0), (at_once, line));
+}
+
+/// While the line waits for its cut, what comes next takes it as if the command had run at once: a save,
+/// an undo, and a flip, which starts from it. Dragged again, or flipped, it replaces the one waiting and
+/// is one undo step; Esc puts it back and nothing was changed (#35960).
+#[test]
+fn a_cutting_line_waiting_for_its_cut_is_in_what_comes_next() {
+    let (mut h, section) = boss_section();
+    let (before, undo) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    let finish = hold_commands(&mut h);
+    let waiting = |h: &Harness| crate::drawing_workspace::section::waiting_line(&h.app, section).cloned().expect("a line waits");
+
+    slide_line(&mut h, 15.0);
+    waiting(&h);
+    h.step(&json!({"key": "Escape"})).unwrap();
+    assert!(!line_waits(&h), "Esc puts it back");
+    // Its worker ends on its own, and nobody takes what it cut.
+    finish.send(()).unwrap();
+    settle(&mut h);
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (before.clone(), undo), "nothing was changed");
+
+    select_only(&mut h, section);
+    slide_line(&mut h, 8.0);
+    let first = waiting(&h);
+    // Its cut comes in during the second drag, which goes on.
+    let from = crate::scenario::handle_at("cut_leg_0").unwrap();
+    let up = in_points(6.0);
+    drag_in_frames(&mut h, from, egui::vec2(0.0, -up), 6);
+    finish.send(()).unwrap();
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.frame();
+    }
+    assert!(line_waits(&h), "it waits for the drag");
+    release(&mut h, from - egui::vec2(0.0, up));
+    let second = waiting(&h);
+    assert!(second.points()[0].y > first.points()[0].y, "the second starts from the first: {first:?} {second:?}");
+    assert_eq!(h.app.session.undo.len(), undo, "the first is replaced");
+    crate::drawing_workspace::section::recut(&mut h.app, section, crate::drawing_workspace::section::Recut::Flip);
+    assert_eq!(waiting(&h), second.flipped().unwrap());
+
+    (0..2).for_each(|_| finish.send(()).unwrap());
+    let path = std::env::temp_dir().join(format!("solidcraft-cutting-line-and-save-{}.scraft", std::process::id()));
+    crate::save_job::start(&mut h.app, "file.save_as", json!({"path": path.to_string_lossy()}));
+    for _ in 0..1_000 {
+        if h.app.saving.is_none() {
+            break;
+        }
+        h.frame();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut saved = solidcraft_engine_app::session();
+    saved.execute("doc.open", &json!({"path": path.to_string_lossy()})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(section_kept(&h, section).0, second.flipped().unwrap());
+    assert_eq!(saved.doc.drawings, h.app.session.doc.drawings, "the file has the line, and the note where it goes");
+    assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step for all that waited");
+    h.app.run("edit.undo", json!({})).unwrap();
+    // Save As named the design after its file, which no undo takes back.
+    let before = before.replacen("\"Untitled\"", &format!("\"{}\"", h.app.session.doc.name), 1);
+    assert_eq!(h.app.session.doc.to_json(), before);
+
+    settle(&mut h);
+    select_only(&mut h, section);
+    slide_line(&mut h, 15.0);
+    finish.send(()).unwrap();
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert!(!line_waits(&h));
+    assert_eq!(h.app.session.doc.to_json(), before, "the undo takes the line back");
+    h.app.run("edit.redo", json!({})).unwrap();
+    assert_ne!(h.app.session.doc.to_json(), before);
+}
+
+/// Flipped from the same menu while Make Vertical waits for its cut, a cutting line is both: lined up, then
+/// turned round, each its own undo step (#35960).
+#[test]
+fn a_flip_keeps_a_cutting_line_lined_up_that_waits_for_its_cut() {
+    let (mut h, section) = boss_section();
+    let start = section_kept(&h, section).0;
+    let view = solidcraft_engine::doc::ids::encode(section);
+    h.app.run("drawing.view.edit", json!({"view": view, "set": {"line_align": "vertical"}})).unwrap();
+    let upright = section_kept(&h, section).0;
+    assert_ne!(upright.points(), start.points());
+    h.app.run("edit.undo", json!({})).unwrap();
+    settle(&mut h);
+
+    let undo = h.app.session.undo.len();
+    let finish = hold_commands(&mut h);
+    let pick = |h: &mut Harness, row: &str| {
+        // On the line beside the plate.
+        h.step(&json!({"click": on_screen(112.0, 172.5), "button": "right"})).unwrap();
+        h.frames(3);
+        crate::context_menu::pick(&mut h.app, row).unwrap();
+    };
+    pick(&mut h, "Make Vertical");
+    assert!(line_waits(&h));
+    (0..2).for_each(|_| finish.send(()).unwrap());
+    pick(&mut h, "Flip direction");
+    until_line_lands(&mut h);
+    assert_eq!(section_kept(&h, section).0, upright.flipped().unwrap());
+    assert_eq!(h.app.session.undo.len(), undo + 2);
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(section_kept(&h, section).0, upright);
+}
+
+/// Another view picked and dragged while a cutting line waits for its cut goes on when the cut comes in,
+/// and both moves are in the drawing, each its own undo step. Picking it doesn't wait for the cut (#35960).
+#[test]
+fn a_view_dragged_while_a_cutting_line_waits_goes_on() {
+    use solidcraft_engine::doc::drawing::view::ViewKind;
+    let (mut h, section) = boss_section();
+    let (line, undo) = (section_kept(&h, section).0, h.app.session.undo.len());
+    let drawing = h.app.session.drawing("test").unwrap();
+    let top = drawing.views.iter().find(|view| !matches!(view.kind, ViewKind::Section { .. })).unwrap().id;
+    let centre = |h: &Harness| h.app.session.drawing("test").unwrap().view_centre(top).unwrap();
+    let was = centre(&h);
+    let finish = hold_commands(&mut h);
+    slide_line(&mut h, 15.0);
+    let [x, y] = on_screen(122.0, 180.0);
+    drag_in_frames(&mut h, egui::pos2(x, y), egui::vec2(-40.0, 0.0), 6);
+    assert!(line_waits(&h), "the view is picked and dragged, and the line still waits");
+    finish.send(()).unwrap();
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.frame();
+    }
+    assert!(line_waits(&h) && drag_needs_the_drawing(&h.app), "the drag goes on");
+    release(&mut h, egui::pos2(x - 40.0, y));
+    assert!(!line_waits(&h));
+    assert!(centre(&h).x < was.x - 5.0, "{was:?} {:?}", centre(&h));
+    assert!(section_kept(&h, section).0.points()[0].y > line.points()[0].y);
+    assert_eq!(h.app.session.undo.len(), undo + 2);
+}
+
+/// A cutting line let go while the design is saved is refused and says so, as every command is then: none
+/// waits behind the save (#35960).
+#[test]
+fn a_cutting_line_let_go_during_a_save_is_refused() {
+    let (mut h, section) = boss_section();
+    let (line, undo) = (section_kept(&h, section).0, h.app.session.undo.len());
+    h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+    let (writing, done) = std::sync::mpsc::channel();
+    h.app.saving = Some(crate::save_job::Saving::single("file.save", done, Default::default()));
+    h.app.status = None;
+    slide_line(&mut h, 15.0);
+    assert!(!line_waits(&h));
+    assert!(h.app.status.as_ref().is_some_and(|(.., bad)| *bad), "{:?}", status(&h));
+    drop(writing);
+    settle(&mut h);
+    assert_eq!((section_kept(&h, section).0, h.app.session.undo.len()), (line, undo));
+}
+
+/// The design changed, or the view deleted, while a cutting line waits for its cut: the command runs then
+/// as it does at once, with its own cut, or is refused and says so (#35960).
+#[test]
+fn a_cutting_line_waiting_for_its_cut_meets_a_changed_design() {
+    for deleted in [false, true] {
+        let (mut h, section) = boss_section();
+        let finish = hold_commands(&mut h);
+        slide_line(&mut h, 15.0);
+        let line = crate::drawing_workspace::section::waiting_line(&h.app, section).cloned().expect("a line waits");
+        // Asked of the session: a command of the window's would land the line first.
+        if deleted {
+            let mut drawing = solidcraft_engine::doc::drawing::Drawing::clone(h.app.session.drawing("test").unwrap());
+            drawing.views.retain(|view| view.id != section);
+            drawing.notes.clear();
+            h.app.session.doc_mut().put_drawing(std::sync::Arc::new(drawing));
+            h.app.session.revision += 1;
+        } else {
+            h.app.session.execute("parameters.add", &json!({"name": "late", "expression": "5 mm"})).unwrap();
+        }
+        (0..4).for_each(|_| finish.send(()).unwrap());
+        h.app.status = None;
+        until_line_lands(&mut h);
+        if deleted {
+            assert!(h.app.status.as_ref().is_some_and(|(.., bad)| *bad), "{:?}", status(&h));
+        } else {
+            assert_eq!(section_kept(&h, section).0, line);
+        }
+    }
+}
+
+/// A line moved before its section was drawn again measures the section as it was and as it is: the note
+/// goes as far as when the page had drawn it, by each line's own cut (#35960).
+#[test]
+fn a_cutting_line_moved_before_its_page_is_drawn_takes_each_lines_own_cut() {
+    let (mut h, section) = boss_section();
+    let view = solidcraft_engine::doc::ids::encode(section);
+    let note = |h: &Harness| h.app.session.drawing("test").unwrap().notes[0].at;
+    h.app.run("drawing.view.edit", json!({"view": view, "set": {"scale": "1:1"}})).unwrap();
+    let placed = note(&h);
+    let past = json!({"view": view, "set": {"line": {"kind": "full", "points": [[-10.0, 45.0], [110.0, 45.0]], "arrows": "left"}}});
+    h.app.run("drawing.view.edit", past.clone()).unwrap();
+    let undrawn = note(&h);
+    assert_ne!(undrawn, placed);
+    h.app.run("edit.undo", json!({})).unwrap();
+    settle(&mut h);
+    h.app.run("drawing.view.edit", past).unwrap();
+    assert_eq!(note(&h), undrawn);
 }
 
 /// Presses `handle` of `object` selected alone, moves it, drops the drag each way (Esc, an undo,

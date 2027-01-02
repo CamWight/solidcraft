@@ -25,7 +25,7 @@ pub(super) struct State {
     drag: Option<Drag>,
     /// A grip of the record selected alone being dragged ([`grips`]): a section's cutting line, a
     /// detail's region, a placed symbol, a centre mark's or line's end.
-    grip: Option<grips::Live>,
+    pub(super) grip: Option<grips::Live>,
     /// The box round a dimension's text on paper, as of a revision: looked up once while the
     /// pointer stays over that dimension with the Dimension tool in hand ([`over_text`]).
     text_box: Option<(u64, u64, Vec<Aabb2>)>,
@@ -204,6 +204,7 @@ pub(super) fn owns_drag(
     // With the Dimension tool in hand what is placed on the sheet still drags, as a sketch's
     // dimension text does; a view does not.
     let tool = drawing_workspace::placing_dimension(app);
+    let waiting = drawing_workspace::section::waiting(app);
     !camera_drag(app)
         && !drawing_workspace::placing_view(app)
         && !drawing_workspace::placing_note(app)
@@ -216,7 +217,7 @@ pub(super) fn owns_drag(
         && !drawing_workspace::placing_parts_list(app)
         && ((!tool && app.drawing_workspace.page.view_tools.drag.is_some())
             || (!tool && app.drawing_workspace.page.view_tools.grip.is_some())
-            || (!tool && grips::owns(app, response, at, Sheet { drawing, objects, cuts, centres, stale }))
+            || (!tool && grips::owns(app, response, at, Sheet { drawing, objects, cuts, centres, stale, waiting }))
             || dragging_dimension()
             || (response.dragged_by(PointerButton::Primary)
                 && ((!tool
@@ -352,6 +353,11 @@ fn dragged(hit: &drawing_scene::Hit) -> crate::dim_view::Dragged {
     }
 }
 
+/// Whether a view is being dragged on the sheet.
+pub(super) fn dragging_view(app: &SolveApp) -> bool {
+    app.drawing_workspace.page.view_tools.drag.is_some()
+}
+
 /// Whether something on the sheet is being dragged by the drag sketch dimensions use: a
 /// dimension's text, a note, or a selection of things together.
 pub(super) fn dragging_dimension() -> bool {
@@ -414,6 +420,12 @@ pub(super) fn over_text(app: &mut SolveApp, id: u64, point: Vec2, band: f64) -> 
     let over = texts.iter().any(|text| text.inflated(band).contains(point));
     app.drawing_workspace.page.view_tools.text_box = Some((id, revision, texts));
     over
+}
+
+/// Whether `point` on paper is on the words of view `id`'s label. The label stands close to the view, so
+/// a point beside it is on the view's own line, and a detail's outline on its parent has the view's lines in it.
+pub(super) fn over_label(objects: &[SheetObject], id: u64, point: Vec2) -> bool {
+    objects.iter().any(|o| o.object == id && o.kind == ObjectKind::ViewLabel && o.boundary_mm.is_none() && o.bounds_mm.contains(point))
 }
 
 /// Cancel a view's drag; the selection stays (Escape clears it next).
@@ -531,12 +543,14 @@ pub(super) struct Canvas<'a> {
     pub balloons: &'a [BalloonState],
     /// The manual centre marks and lines drawn, with their ends ([`drawing_scene::SheetView::centres`]).
     pub centres: &'a [CentreState],
+    pub waiting: Option<&'a drawing_workspace::section::CutWaits>,
     pub free: Rect,
 }
 
 impl Canvas<'_> {
     fn sheet(&self) -> Sheet<'_> {
-        Sheet { drawing: self.drawing, objects: self.objects, cuts: self.cuts, centres: self.centres, stale: self.stale }
+        let Canvas { drawing, objects, cuts, centres, stale, waiting, .. } = *self;
+        Sheet { drawing, objects, cuts, centres, stale, waiting }
     }
 
     /// When `object` is a table, snap the drag just begun from it onto the drawing border's inside,

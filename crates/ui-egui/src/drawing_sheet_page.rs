@@ -646,6 +646,17 @@ pub(crate) fn clear_view_selection(app: &mut SolveApp) -> bool {
     view_tools::clear(app) || auto_marks::clear(app)
 }
 
+/// Whether a grip on the sheet is being dragged.
+pub(crate) fn dragging_grip(app: &SolveApp) -> bool {
+    app.drawing_workspace.page.view_tools.grip.is_some()
+}
+
+/// Whether a drag on the sheet would end if the drawing changed under it: a grip's, a view's, or that of
+/// something placed.
+pub(crate) fn drag_needs_the_drawing(app: &SolveApp) -> bool {
+    dragging_grip(app) || view_tools::dragging_view(app) || view_tools::dragging_dimension()
+}
+
 /// Whether the pointer was on something placed on a view, or beside one, on the last frame: it
 /// covers the view's automatic centre marks and lines (#34859).
 pub(crate) fn over_placed(app: &SolveApp) -> bool {
@@ -1038,7 +1049,17 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         .and_then(|p| drawing_scene::hit(&view.objects, p, band).map(|hit| (p, hit)))
         .filter(|(_, hit)| view_tools::placed(hit.kind))
         .filter(|(p, hit)| hit.kind != ObjectKind::Dimension || view_tools::over_text(app, hit.object, *p, band))
+        .filter(|(p, hit)| hit.kind != ObjectKind::ViewLabel || view_tools::over_label(&view.objects, hit.object, *p))
         .map(|(_, hit)| hit);
+    if owns_tools {
+        // A dimension added by itself would end a drag, a sheet's sketch or another tool's picks. While a
+        // file is read, picked or written no command runs, so it waits for that too.
+        let busy = ui.input(|input| input.pointer.any_down())
+            || app.session.active_sketch.is_some()
+            || crate::drawing_workspace::half_made(app)
+            || app.file_operation_runs();
+        crate::drawing_workspace::dimension::land(app, &painter, at, sheet, view.stale.is_empty() && !busy);
+    }
     if placing_dimension
         && annotation.is_none()
         && !view_tools::dragging_dimension()
@@ -1099,6 +1120,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         || placing_centre_line
         || placing_tag
         || gdt_clicks;
+    let cut_waits = crate::drawing_workspace::section::waiting(app).cloned();
     let refused = view_tools::Canvas {
         interactive: owns_tools,
         at,
@@ -1111,6 +1133,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         stale: &view.stale,
         balloons: &view.balloons,
         centres: &view.centres,
+        waiting: cut_waits.as_ref(),
         free: free_area(app, canvas),
     }
     .show(app, ui, placing);
@@ -1154,7 +1177,14 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     }
     // A double-click on an arrow of a section's cutting line flips the section (#32740); elsewhere on
     // the line it opens the section's options, as a double-click on the section does.
-    let sheet_grips = grips::Sheet { drawing: &drawing, objects: &view.objects, cuts: &view.cuts, centres: &view.centres, stale: &view.stale };
+    let sheet_grips = grips::Sheet {
+        drawing: &drawing,
+        objects: &view.objects,
+        cuts: &view.cuts,
+        centres: &view.centres,
+        stale: &view.stale,
+        waiting: cut_waits.as_ref(),
+    };
     let flipped = owns_tools
         && response.double_clicked()
         && !placing
@@ -1187,7 +1217,15 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     if owns_tools {
         crate::dim_view::show_sheet_editor(app, ui.ctx());
     }
-    let (states, state_words) = view_states(&painter, &at, &view.views, &view.stale, &view.objects);
+    // A section whose new line waits for its cut is out of date like one being drawn again.
+    let mut stale = view.stale.clone();
+    if let Some(waits) = cut_waits.as_ref().filter(|waits| !view.stale.contains(&waits.view)) {
+        stale.push(waits.view);
+        if !dragging_grip(app) {
+            cut_line::paint_waiting(&painter, at, sheet_grips, t.accent);
+        }
+    }
+    let (states, state_words) = view_states(&painter, &at, &view.views, &stale, &view.objects);
     // What is hovered or selected is drawn again in the accent colour, as a sketch draws its
     // hovered and selected dimensions and curves: no box round it. Between the views' state boxes
     // and their words, so a view that can't be drawn shows its accent box over its red one, and
@@ -1230,8 +1268,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     let held = !undrawn.is_empty() && app.session.drawing_is_held();
     say_undrawn(&painter, &at, &drawing, &undrawn, held);
     // Views a deferred drawing holds stay out of date without being worked on: their words say so.
-    let waiting = view.stale.len() + view.stale_dimensions.len();
-    if working {
+    let waiting = stale.len() + view.stale_dimensions.len();
+    if working || cut_waits.is_some() {
         let count = waiting.max(1).to_string();
         let text = match crate::drawing_jobs::percent(app) {
             Some(percent) => tr!("ui.sheet_page.working_percent", count = &count, percent = &percent.to_string()),

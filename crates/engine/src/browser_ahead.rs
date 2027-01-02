@@ -178,14 +178,15 @@ impl Mirror {
     }
 }
 
-/// The page's side: what a worker's [`Mirror::answer`] evaluated, for [`Session::prime`].
+/// The page's side: what a worker's [`Mirror::answer`] evaluated, for [`Session::prime`]. A section it cut isn't sent:
+/// the page cuts it itself.
 pub fn evaluated(reply: &[u8]) -> Result<Evaluated> {
     if reply.len() > MAX_REPLY {
         return Err(bad("reply too large"));
     }
     let (doc, saved) = solidcraft_io::read_design_with_model(reply).map_err(|e| bad(e.to_string()))?;
     let saved = saved.ok_or_else(|| bad("the reply holds no model"))?;
-    solidcraft_doc::Model::adopt_whole(&doc, &saved).map(Evaluated).map_err(|e| bad(e.to_string()))
+    solidcraft_doc::Model::adopt_whole(&doc, &saved).map(|model| Evaluated(model, Vec::new())).map_err(|e| bad(e.to_string()))
 }
 
 #[cfg(test)]

@@ -20,10 +20,9 @@ use cad_geom::paper_snap::{PaperSnap, paper_snap};
 use cad_values::Seg2;
 use egui::{Color32, Stroke};
 use serde_json::json;
-use solidcraft_engine::doc::DocError;
 use solidcraft_engine::doc::drawing::Drawing;
 use solidcraft_engine::doc::drawing::cutting_line::{ArrowSide, CuttingLine, SectionKind};
-use solidcraft_engine::doc::drawing::view::CutOnly;
+use solidcraft_engine::doc::drawing::view::{CutOnly, ViewKind};
 use solidcraft_engine::doc::ids;
 use solidcraft_engine::drawing_scene::{self, SheetObject};
 use solidcraft_engine::geom::cell::Projection;
@@ -230,17 +229,115 @@ pub(crate) fn line_edit(view: u64, line: &CuttingLine) -> serde_json::Value {
     json!({"view": ids::encode(view), "set": {"line": {"kind": line.kind(), "points": points, "arrows": line.arrows()}}})
 }
 
-/// Sends section view `view`'s new cutting line as one `drawing.view.edit`, one undo step (#32740):
-/// Edit View's Flip and Kind, the section's menu's Flip and its line's grips. A line the drawing's
-/// rule refuses sends nothing: the status line gives the rule's words.
-pub(crate) fn recut(app: &mut SolveApp, view: u64, line: Result<CuttingLine, DocError>) {
+/// What a button or a menu row changes of a section's cutting line.
+#[derive(Clone, Copy)]
+pub(crate) enum Recut {
+    Flip,
+    Kind(SectionKind),
+}
+
+/// Makes `change` to section view `view`'s cutting line as one `drawing.view.edit`, one undo step
+/// (#32740): Edit View's Flip and Kind, the section's menu's Flip and a double-click on an arrow. It
+/// starts from the line as it is now, the one that waits for its cut too. A line the drawing's rule
+/// refuses sends nothing: the status line gives the rule's words.
+pub(crate) fn recut(app: &mut SolveApp, view: u64, change: Recut) {
+    // Lined up, its new line is known once that command has run.
+    if waiting(app).is_some_and(|cut| cut.line.is_none()) {
+        land(app);
+    }
+    let kept = app.session.drawing(EDIT).ok().and_then(|drawing| match &drawing.view(view)?.kind {
+        ViewKind::Section { line, .. } => Some(line),
+        _ => None,
+    });
+    let Some(line) = waiting_line(app, view).or(kept) else { return };
+    let line = match change {
+        Recut::Flip => line.flipped(),
+        Recut::Kind(kind) => line.switched(kind),
+    };
     match line {
         Ok(line) => {
-            if let Err(error) = app.run("drawing.view.edit", line_edit(view, &line)) {
-                super::say_refused(app, "drawing.view.edit", &error);
+            if let Err(error) = run(app, EDIT, line_edit(view, &line)) {
+                super::say_refused(app, EDIT, &error);
             }
         }
-        Err(why) => app.set_status(crate::friendly_error("drawing.view.edit", &why.to_string()), true),
+        Err(why) => app.set_status(crate::friendly_error(EDIT, &why.to_string()), true),
+    }
+}
+
+/// The command that moves a cutting line.
+const EDIT: &str = "drawing.view.edit";
+
+/// A section whose new cutting line waits for its cut ([`run`]).
+#[derive(Clone)]
+pub(crate) struct CutWaits {
+    serial: u64,
+    pub view: u64,
+    /// The line it is given; none when the command works it out (`line_align`).
+    pub line: Option<CuttingLine>,
+}
+
+/// Runs command `id` as a control of the sheet or its panel sends it: the one way the window moves a
+/// cutting line. What is placed on the section goes with its picture, so the command reads the new cut,
+/// which takes seconds on a large assembly: a worker makes it first, and the command then runs with it
+/// (#35960). The line moved again before that replaces the one waiting; one lined up, whose line isn't
+/// known yet, goes in first. During a file operation nothing waits: the command is refused at once.
+pub(crate) fn run(app: &mut SolveApp, id: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let set = &params["set"];
+    let line: Option<CuttingLine> = serde_json::from_value(set["line"].clone()).ok();
+    let view = params["view"].as_str().and_then(ids::decode);
+    let moves = id == EDIT && (line.is_some() || !set["line_align"].is_null());
+    let Some(view) = view.filter(|_| moves && !app.file_operation_runs()) else { return app.run(id, params) };
+    if line.is_some() && waiting_line(app, view).is_some() {
+        withdraw(app);
+    }
+    land(app);
+    let placed = app.session.drawing(EDIT).is_ok_and(|drawing| Drawing::clone(drawing).slide_placed_on(view, Vec2::ZERO));
+    let wait = app.apply_off_thread;
+    if !placed || wait.is_none() || cfg!(target_arch = "wasm32") || app.deferred.is_some() || !app.deferred_queue.is_empty() {
+        return app.run(id, params);
+    }
+    let serial = crate::operations::serial();
+    // The window never waits for it: the next frame is drawn while the worker cuts.
+    app.apply_off_thread = Some(std::time::Duration::ZERO);
+    let result = app.run_heavy_as(id, params, serial);
+    app.apply_off_thread = wait;
+    app.drawing_workspace.cut_waits = app.heavy_waiting(serial).then_some(CutWaits { serial, view, line });
+    result
+}
+
+/// The section whose new line waits for its cut.
+pub(crate) fn waiting(app: &SolveApp) -> Option<&CutWaits> {
+    app.drawing_workspace.cut_waits.as_ref().filter(|cut| app.heavy_waiting(cut.serial))
+}
+
+/// The line section view `view` is given once it is cut, if one waits: what a flip or another kind starts from.
+pub(crate) fn waiting_line(app: &SolveApp, view: u64) -> Option<&CuttingLine> {
+    waiting(app).filter(|cut| cut.view == view)?.line.as_ref()
+}
+
+/// Gives the section its new line now, waiting for the rest of its cut: what comes next (another command,
+/// a save, another tab) takes the drawing with the line where it was let go.
+pub(crate) fn land(app: &mut SolveApp) {
+    if let Some(serial) = waiting(app).map(|cut| cut.serial) {
+        app.finish_heavy(serial);
+    }
+}
+
+/// Drops the line that waits, which has changed nothing yet. Whether there was one.
+pub(crate) fn withdraw(app: &mut SolveApp) -> bool {
+    let Some(serial) = waiting(app).map(|cut| cut.serial) else { return false };
+    app.deferred.take_if(|job| job.serial == serial);
+    app.drawing_workspace.cut_waits = None;
+    crate::operations::ended(app, &format!("history:{serial}"), crate::operations::Outcome::Cancelled);
+    true
+}
+
+/// The command `serial` ran once its line was cut, or was refused then.
+pub(crate) fn heavy_finished(app: &mut SolveApp, serial: u64, result: &Result<serde_json::Value, String>) {
+    if app.drawing_workspace.cut_waits.take_if(|cut| cut.serial == serial).is_some()
+        && let Err(error) = result
+    {
+        super::say_refused(app, EDIT, error);
     }
 }
 
@@ -465,7 +562,6 @@ pub(super) fn panel(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
 mod tests {
     use super::*;
     use crate::scenario::Harness;
-    use solidcraft_engine::doc::drawing::view::ViewKind;
 
     /// The tool on a sheet with no centre mark drawn.
     fn on_sheet(app: &mut SolveApp, painter: &egui::Painter, at: OnScreen, objects: &[SheetObject], sheet: u64, point: Vec2, clicked: bool) {

@@ -12,11 +12,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::json;
-use solidcraft_engine::doc::drawing::view::{MAX_PATH_IDS, MAX_PATHS};
+use solidcraft_engine::doc::drawing::view::{MAX_PATH_IDS, MAX_PATHS, ResolvedView};
 use solidcraft_engine::doc::drawing_view::{HiddenBodies, HiddenBody, OccurrencePaths, Shows};
-use solidcraft_engine::doc::ids;
-use solidcraft_engine::drawing_view::Filter;
+use solidcraft_engine::drawing_view::{BodiesFrom, Filter, ViewBody, view_bodies};
 
 use crate::SolveApp;
 
@@ -40,48 +38,42 @@ pub(super) enum Row {
 /// The lists a view's settings take: `hide` (occurrence paths) and `hide_bodies`.
 pub(super) type Lists = (Vec<Vec<u64>>, Vec<HiddenBody>);
 
-/// What a view's list is read from: the model's revision and the view's source, `hide`, `hide_bodies` and `shows`.
-/// Hide in This View, an eye in the Drawing Browser, Undo or a model change reads the list again.
+/// What a view's list is read from: the design as the view draws it ([`BodiesFrom`]) and the view's source, `hide`,
+/// `hide_bodies` and `shows`. Hide in This View, an eye in the Drawing Browser, Undo of one or a change of the design
+/// reads the list again; any other edit of the drawing leaves it, with what is ticked and not applied yet.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ReadFrom {
-    pub revision: u64,
+    design: BodiesFrom,
     pub source: Option<OccurrencePaths>,
     pub hide: Option<OccurrencePaths>,
     pub hide_bodies: Option<HiddenBodies>,
     pub shows: Shows,
 }
 
-/// A body of a view's source as `drawing.view.inspect` lists it: where it is placed, its definition's name, and whether
-/// the view draws it now (with Shows set to "As shown in the design", false for a body the design hides).
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Listed {
-    pub path: Vec<u64>,
-    pub body: String,
-    pub drawn: bool,
+impl ReadFrom {
+    pub fn of(app: &SolveApp, settings: &ResolvedView) -> ReadFrom {
+        ReadFrom {
+            design: BodiesFrom::of(&app.session, settings),
+            source: settings.occurrences.value.clone(),
+            hide: settings.hide.value.clone(),
+            hide_bodies: settings.hide_bodies.value.clone(),
+            shows: settings.shows.value,
+        }
+    }
 }
 
-/// The bodies `drawing.view.inspect` says view `view`'s design places, those its source `source` keeps, in the
-/// design's order. None when the view can't be read.
-pub(super) fn listed(app: &mut SolveApp, view: u64, source: Option<&[Vec<u64>]>) -> Option<Vec<Listed>> {
-    let read = app.session.execute("drawing.view.inspect", &json!({"view": ids::encode(view)})).ok()?;
-    let filter = Filter::new(source, &[], &[]);
-    let listed: Vec<Listed> = read["bodies"]
-        .as_array()?
-        .iter()
-        .filter_map(|body| {
-            let path = serde_json::from_value::<Vec<u64>>(body["path"].clone()).ok()?;
-            let name = body["body"].as_str()?.to_owned();
-            let drawn = body["drawn"].as_bool().unwrap_or(true);
-            Some(Listed { path, body: name, drawn })
-        })
-        .filter(|listed| filter.keeps(&listed.path, &listed.body))
-        .collect();
-    Some(listed)
+/// The bodies view `view`'s design places, those its source keeps, in the design's order, each with whether the view
+/// draws it now (with Shows set to "As shown in the design", false for a body the design hides). None when the view
+/// can't be read.
+pub(super) fn listed(app: &SolveApp, view: u64) -> Option<Vec<ViewBody>> {
+    let settings = app.session.drawing("drawing.inspect").ok()?.resolve_view(view).ok()?;
+    let filter = Filter::new(settings.occurrences.value.as_deref(), &[], &[]);
+    Some(view_bodies(&app.session, &settings).into_iter().filter(|listed| filter.keeps(&listed.path, &listed.body)).collect())
 }
 
 /// The list for `listed`, ticked as `hide` and `hide_bodies` leave them. A component is named as the Browser names its
 /// occurrence.
-pub(super) fn bodies(app: &SolveApp, listed: &[Listed], hide: &[Vec<u64>], hide_bodies: &[HiddenBody]) -> Bodies {
+pub(super) fn bodies(app: &SolveApp, listed: &[ViewBody], hide: &[Vec<u64>], hide_bodies: &[HiddenBody]) -> Bodies {
     let session = &app.session;
     let name = |path: &[u64]| session.occurrence_placement(path).map(|placement| placement.name).unwrap_or_default();
     Bodies::new(listed.iter().map(|l| (l.path.clone(), l.body.clone())).collect(), hide, hide_bodies, name)
@@ -103,7 +95,7 @@ pub(super) struct Bodies {
 
 impl Bodies {
     /// The list for `listed` (the bodies the view's source places, in the design's order, as
-    /// `drawing.view.inspect` lists them), ticked as `hide` and `hide_bodies` leave them. `name`
+    /// [`listed`] gives them), ticked as `hide` and `hide_bodies` leave them. `name`
     /// gives a component's label from its occurrence path.
     pub fn new(listed: Vec<(Vec<u64>, String)>, hide: &[Vec<u64>], hide_bodies: &[HiddenBody], name: impl Fn(&[u64]) -> String) -> Bodies {
         let hidden_bodies: BTreeSet<(&[u64], &str)> = hide_bodies.iter().map(|b| (b.path.as_slice(), b.body.as_str())).collect();

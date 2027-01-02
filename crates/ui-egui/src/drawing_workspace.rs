@@ -57,12 +57,12 @@ pub struct State {
     placed_symbol: Option<placed_symbol::Draft>,
     gdt: Option<gdt::Draft>,
     view_edit: Option<panels::ViewEdit>,
-    /// The Drawing Browser's body rows (#30220): for each view whose Bodies row was open, the session, what the rows
-    /// were read from and the bodies `drawing.view.inspect` listed (none when the view couldn't be read). Read again
-    /// when the session or any of those changes.
-    browser_bodies: std::collections::HashMap<u64, (u64, view_bodies::ReadFrom, Option<std::sync::Arc<[view_bodies::Listed]>>)>,
+    /// The Drawing Browser's body rows (#30220): for each view whose Bodies row was open, what the rows were read from
+    /// and the bodies listed (none when the view couldn't be read). Read again when what they were read from changes.
+    browser_bodies: std::collections::HashMap<u64, (view_bodies::ReadFrom, Option<std::sync::Arc<[solidcraft_engine::drawing_view::ViewBody]>>)>,
     detail: Option<detail::Draft>,
     section: Option<section::Draft>,
+    cut_waits: Option<section::CutWaits>,
     detail_edit: Option<detail::DetailEdit>,
     breaks: Option<breaks::Draft>,
     export: Option<export::ExportForm>,
@@ -70,6 +70,7 @@ pub struct State {
     /// drawing workspace closes, unlike `export`.
     export_last: Option<export::ExportForm>,
     dimension: Option<dimension::Draft>,
+    dimension_recut: Vec<dimension::Recut>,
     /// Which way the Dimension tool's linear dimensions measure, kept from one to the next (#32740).
     dimension_lock: dimension::Lock,
     /// The centre annotation the Dimension tool picked, a pitch circle alone or one end of a
@@ -178,9 +179,8 @@ pub fn enter(app: &mut SolveApp, drawing: bool) -> Result<(), String> {
         app.drawing_workspace.detail = None;
         app.drawing_workspace.section = None;
         app.drawing_workspace.breaks = None;
-        app.drawing_workspace.dimension = None;
+        dimension::clear_picks(app);
         dimension::stop_picking_edge(app);
-        app.drawing_workspace.dimension_centre = None;
         app.drawing_workspace.centre_hover = None;
         app.drawing_workspace.prefer_hidden_dimension = false;
         app.drawing_workspace.edge_hover = None;
@@ -551,6 +551,12 @@ pub(crate) fn placing_balloon(app: &SolveApp) -> bool {
     app.drawing_workspace.options == Some(Tool::Balloon(None))
 }
 
+/// Whether a balloon or a centre line is half made: its picks end when the drawing changes, so
+/// nothing is added to the drawing by itself meanwhile.
+pub(crate) fn half_made(app: &SolveApp) -> bool {
+    balloon::has_pick(app) || centre_line::has_picks(app)
+}
+
 /// Drops the picks of the tool in hand, Dimension's, Balloon's or Center Line's, and keeps the tool:
 /// the first Esc, as in a sketch. Whether there were any.
 pub(crate) fn clear_picks(app: &mut SolveApp) -> bool {
@@ -730,9 +736,8 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.detail_edit = None;
     app.drawing_workspace.breaks = None;
     app.drawing_workspace.export = None;
-    app.drawing_workspace.dimension = None;
+    dimension::clear_picks(app);
     dimension::stop_picking_edge(app);
-    app.drawing_workspace.dimension_centre = None;
     app.drawing_workspace.centre_hover = None;
     app.drawing_workspace.prefer_hidden_dimension = false;
     app.drawing_workspace.edge_hover = None;
@@ -752,9 +757,10 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
 }
 
 /// Finish, from a placing tool's card or a right-click on the sheet (D08): the tool in hand keeps
-/// what it made and is put away. Center Line with a line or circle started keeps it and stays in
-/// hand for the next one ([`centre_line::finish_set`]). Only Cancel (Escape, the card's close
-/// button) drops picks. Whether a panel closed.
+/// what it made, a dimension waiting for its section's cut too, and is put away; lines picked for a
+/// dimension with no place yet go with it, or keep its card open until they have one. Center Line with a line or circle started keeps it and
+/// stays in hand for the next one ([`centre_line::finish_set`]), where Cancel (Escape, the card's
+/// close button) drops it. Whether a panel closed.
 pub(crate) fn finish_tool(app: &mut SolveApp) -> bool {
     if placing_dimension(app) && app.preferences.drawing_dimension_card && dimension::has_picks(app) {
         if let Some(reason) = dimension::refusal(app) {
@@ -3557,6 +3563,126 @@ mod tests {
             h.frames(2);
             assert_eq!(now(&h), (before.flipped().unwrap(), place, Some(only)), "{only}: {:?}", h.app.status);
             assert_eq!(h.app.session.undo.len(), steps + 1, "{only}: one undo step");
+        }
+    }
+
+    /// Edit View and the Drawing Browser list a section's bodies without cutting it in the window (#35960): neither
+    /// while its moved line waits for the new cut, with nothing placed on it or with a dimension, nor when the list is
+    /// opened then. The list stays as it was read while only the drawing changes, and is read again when the design does.
+    #[test]
+    fn a_sections_bodies_are_listed_without_cutting_it() {
+        use serde_json::json;
+        use solidcraft_engine::{doc::ids, drawing_scene, drawing_view::SECTION_RUNS};
+        let (mut h, _, sheet) = native_break_fixture(1400, 900);
+        h.app.ui.show_browser = true;
+        let front = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [120, 240]})).unwrap();
+        let line = |x: f64| json!({"kind": "full", "points": [[x, -10.0], [x, 90.0]], "arrows": "right"});
+        let made = h.app.run("drawing.view.section", json!({"parent": front["view"], "line": line(50.0), "place": {"at": [300, 200]}})).unwrap();
+        let name = made["view"].as_str().unwrap().to_owned();
+        let section = ids::decode(&name).unwrap();
+        native_break_ready(&mut h, sheet);
+        // Its line moves on, and its new cut is held back: the passes the window makes itself are counted.
+        let mut x = 50.0;
+        let mut moved = |h: &mut Harness| {
+            x += 10.0;
+            SECTION_RUNS.set(0);
+            h.app.run("drawing.view.edit", json!({"view": name, "set": {"line": line(x)}})).unwrap();
+            drawing_scene::extract(&mut h.app.session, sheet).unwrap();
+            let cut = crate::drawing_jobs::begin_held(&mut h.app);
+            h.frames(4);
+            cut
+        };
+        fn arrived(h: &mut Harness, sheet: u64, cut: impl FnOnce()) {
+            cut();
+            for _ in 0..2_000 {
+                h.frame();
+                if crate::drawing_jobs::idle(&h.app) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            native_break_ready(h, sheet);
+            assert!(!solidcraft_engine::drawing_scene::recutting(&h.app.session, sheet), "the new cut is drawn");
+        }
+        let key = format!("drawing:browser:sheet:{}:view:{name}", ids::encode(sheet));
+        let listed = |h: &Harness| h.app.drawing_workspace.browser_bodies.get(&section).and_then(|(_, listed)| listed.clone());
+
+        for placed in ["nothing", "a dimension"] {
+            if placed == "a dimension" {
+                h.app.run("drawing.dimension.add", json!({"view": name, "kind": {"length": {"edge": [240, 35, 20]}}})).unwrap();
+                native_break_ready(&mut h, sheet);
+            }
+            let cut = moved(&mut h);
+            h.app.drawing_workspace.view_edit = None;
+            edit(&mut h.app, section, egui::pos2(400.0, 300.0));
+            h.frames(4);
+            assert_eq!(h.app.drawing_workspace.options, Some(Tool::Edit(Some(section))), "{placed}");
+            assert_eq!(SECTION_RUNS.get(), 0, "{placed}: Edit View opened while the section is cut");
+            arrived(&mut h, sheet, cut);
+            let cut = moved(&mut h);
+            assert_eq!(SECTION_RUNS.get(), 0, "{placed}: a new line under Edit View");
+            arrived(&mut h, sheet, cut);
+
+            h.app.drawing_workspace.options = None;
+            let cut = moved(&mut h);
+            h.app.drawing_workspace.browser_bodies.clear();
+            if placed == "nothing" {
+                for fold in [format!("fold:{key}"), format!("fold:{key}:bodies")] {
+                    h.step(&json!({"click": {"handle": fold}})).unwrap();
+                    h.frames(4);
+                }
+            }
+            h.frames(4);
+            assert_eq!(SECTION_RUNS.get(), 0, "{placed}: the Bodies row read while the section is cut");
+            let before = listed(&h).unwrap();
+            assert_eq!(before.len(), 1, "{placed}: the Browser lists the box");
+            arrived(&mut h, sheet, cut);
+            let cut = moved(&mut h);
+            assert_eq!(SECTION_RUNS.get(), 0, "{placed}: a new line with the Bodies row open");
+            assert!(std::sync::Arc::ptr_eq(&before, &listed(&h).unwrap()), "{placed}: the design is the same, and so is its list");
+            arrived(&mut h, sheet, cut);
+        }
+        let added = json!({"length": 20, "width": 20, "height": 20, "corner": [0, 200, 0], "body_name": "Peg", "operation": "new"});
+        h.app.session.execute("solid.box", &added).unwrap();
+        h.frames(4);
+        assert!(listed(&h).unwrap().iter().any(|body| body.body == "Peg" && body.drawn), "a body the design gains is listed");
+    }
+
+    /// An assembly's list of bodies too is kept while only the drawing changes, and read again once a part moves or has
+    /// another name (#35960): the design a view draws is then placed anew.
+    #[test]
+    fn an_assemblys_bodies_are_read_again_only_when_a_part_changes() {
+        use serde_json::json;
+        use solidcraft_engine::doc::ids;
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.run("component.create", json!({"name": "Arm", "grounded": false})).unwrap();
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "Arm"})).unwrap();
+        h.app.run("component.activate", json!({"component": "root"})).unwrap();
+        h.app.run("occurrence.copy", json!({"component": "Arm", "translate": [0, 40, 0]})).unwrap();
+        let second = h.app.session.doc.occurrences.last().unwrap().id;
+        enter(&mut h.app, true).unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        let made = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "view": "top", "scale": "1:1", "position_mm": [160, 160]})).unwrap();
+        let name = made["view"].as_str().unwrap().to_owned();
+        let view = ids::decode(&name).unwrap();
+        let listed = |h: &mut Harness| {
+            let settings = h.app.session.drawing("test").unwrap().resolve_view(view).unwrap();
+            browser::listed_bodies(&mut h.app, view, &settings).unwrap()
+        };
+        let mut before = listed(&mut h);
+        assert_eq!(before.len(), 2, "both parts: {before:?}");
+        h.app.run("drawing.view.edit", json!({"view": name, "set": {"scale": "1:2"}})).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before, &listed(&mut h)), "an edit of the drawing leaves the list");
+        for (command, params) in [
+            ("occurrence.move", json!({"occurrence": second, "translate": [0, 30, 0]})),
+            ("occurrence.rename", json!({"occurrence": second, "name": "Spare"})),
+        ] {
+            h.app.run(command, params).unwrap();
+            let now = listed(&mut h);
+            assert!(!std::sync::Arc::ptr_eq(&before, &now), "{command}: read again");
+            assert_eq!(before, now, "{command}: the same two bodies");
+            before = now;
         }
     }
 

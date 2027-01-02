@@ -46,6 +46,7 @@ pub mod generator;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gpg;
 pub mod kernel_case;
+pub mod let_go;
 pub mod licences;
 mod mesh_lines;
 pub mod occurrences;
@@ -1500,7 +1501,7 @@ impl Ahead {
             if display && !solidcraft_doc::progress::cancelled() {
                 copy.world_state()?.warm_display();
             }
-            Ok((copy.doc.clone(), Evaluated(copy.model), replies))
+            Ok((copy.doc.clone(), Evaluated(copy.model, copy.drawing_scenes.cuts_ahead), replies))
         })
     }
 
@@ -1513,9 +1514,9 @@ impl Ahead {
     }
 }
 
-/// The model a session copy evaluated ahead ([`Ahead::evaluate`]).
+/// The model a session copy evaluated ahead ([`Ahead::evaluate`]), and the sections it cut.
 #[derive(Clone, Debug)]
-pub struct Evaluated(solidcraft_doc::Model);
+pub struct Evaluated(solidcraft_doc::Model, Vec<Arc<drawing_scene::CutAhead>>);
 
 /// What some commands would make, evaluated on a scratch copy of a session
 /// ([`Session::preview`]). The session itself is not changed.
@@ -1551,7 +1552,7 @@ impl Preview {
     /// Keep the model evaluated by this preview for OK. In a placed preview, this is the
     /// original model in its own frame, independent of the visible bodies in `after`.
     pub fn into_evaluated(self) -> Evaluated {
-        Evaluated(self.model)
+        Evaluated(self.model, Vec::new())
     }
 
     fn new(before: Arc<ModelState>, after: Arc<ModelState>, source: &Session, result: &Session, replies: Vec<Value>) -> Self {
@@ -8414,6 +8415,10 @@ impl Session {
             }
             self.issued_ids = self.issued_ids.max(self.doc.next_id);
         }
+        // A copy's go to the session it ran ahead of ([`Evaluated`]).
+        if outermost && !self.is_copy {
+            self.drawing_scenes.cuts_ahead.clear();
+        }
         // What undo or redo offered from its step was for the evaluation just made.
         if matches!(spec.id, "edit.undo" | "edit.redo") {
             self.model.unprime_after(offered_before);
@@ -9965,6 +9970,7 @@ impl Session {
     /// less, or nothing, and is evaluated as usual).
     pub fn prime(&mut self, evaluated: &Evaluated) {
         self.model.prime(&evaluated.0);
+        self.drawing_scenes.cuts_ahead.clone_from(&evaluated.1);
     }
 
     /// Offer what `evaluated` computed as well as what was offered already ([`Session::prime`]):
@@ -9977,6 +9983,7 @@ impl Session {
     /// Stop offering what [`Session::prime`] offered.
     pub fn unprime(&mut self) {
         self.model.unprime();
+        self.drawing_scenes.cuts_ahead.clear();
     }
 
     /// Whether undo and redo steps capture kept model evaluations ([`Self::set_keep_step_evaluations`]).
@@ -10563,7 +10570,7 @@ impl Session {
     pub fn preview_evaluated(&self, commands: &[(String, Value)]) -> Result<(Preview, Evaluated)> {
         self.preview_scratch().preview_in_place(commands, None).map(|(after, replies)| {
             let preview = Preview::new(self.model.state(), after.model.state(), self, &after, replies);
-            (preview, Evaluated(after.model))
+            (preview, Evaluated(after.model, Vec::new()))
         })
     }
 
@@ -10578,7 +10585,7 @@ impl Session {
     pub fn preview_world_evaluated(&self, commands: &[(String, Value)]) -> Result<(Preview, Evaluated)> {
         let (after, replies) = self.preview_scratch().preview_in_place(commands, None)?;
         let preview = Preview::new(self.world_state()?, after.world_state()?, self, &after, replies);
-        Ok((preview, Evaluated(after.model)))
+        Ok((preview, Evaluated(after.model, Vec::new())))
     }
 
     /// World preview with each session's visibility applied, including new body placements.
@@ -10627,6 +10634,16 @@ impl Session {
         copy.sketch_entry.clone_from(&self.sketch_entry);
         copy.model.keep(Some(Arc::default()));
         Ahead(copy, None, false, None)
+    }
+
+    /// [`Session::ahead`] with the open drawing's views as its page drew them: a section's line moved
+    /// there is cut as it will be, and not as it was, which the page has measured (#35960).
+    pub fn ahead_of_page(&self) -> Ahead {
+        // First: it warms the model state the copy shares, by which a cut is known again.
+        let page = drawing_scene::preview_cache(self);
+        let mut ahead = self.ahead();
+        ahead.0.drawing_scenes = page;
+        ahead
     }
 
     /// Give this copy the checkpoints of `of` that `commands` restore or inspect, and the number of

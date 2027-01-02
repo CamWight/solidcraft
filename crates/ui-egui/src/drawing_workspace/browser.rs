@@ -4,8 +4,9 @@ use solidcraft_engine::doc::drawing::{
     Drawing, Sheet, table,
     view::{ResolvedView, View, ViewKind},
 };
-use solidcraft_engine::doc::drawing_view::{HiddenBody, Shows};
+use solidcraft_engine::doc::drawing_view::HiddenBody;
 use solidcraft_engine::doc::ids::encode;
+use solidcraft_engine::drawing_view::ViewBody;
 use solidcraft_engine::geom::{PlaneGeom, drawing_view::NamedView};
 use solidcraft_theme::Tokens;
 use std::collections::{HashMap, HashSet};
@@ -18,7 +19,7 @@ use crate::ui_kit::{
     browser::{Dragged, Drops, Event, Node, NodeMenu, Payload, RowOut, Rows, Source, Zone, order_before},
 };
 
-use super::view_bodies::{self, Listed, ReadFrom, Row as ListRow};
+use super::view_bodies::{self, ReadFrom, Row as ListRow};
 use super::{MenuRow, active_sheet, edit_object, open_sheet_menu, page_for, select_sheet};
 
 /// What a drag of a sheet's row carries: the drawing and the sheet.
@@ -603,28 +604,18 @@ fn path_key(path: &[u64]) -> String {
     path.iter().map(u64::to_string).collect::<Vec<_>>().join(".")
 }
 
-/// The bodies view `view`'s Bodies row lists, read with `drawing.view.inspect` only when the session, the model's
-/// revision or the view's source, lists or Shows changed since the last read (#30220). For a view set to "As shown in
-/// the design", whose rows fade what the design's eyes hide, any change to what the design shows reads them again: a
-/// change of the design's eyes, and also a selection. For any other view, neither reads them again.
-fn listed_bodies(app: &mut SolveApp, view: u64, settings: &ResolvedView) -> Option<Arc<[Listed]>> {
-    let revision = if settings.shows.value == Shows::Design { app.session.revision } else { app.session.model_revision() };
-    let from = ReadFrom {
-        revision,
-        source: settings.occurrences.value.clone(),
-        hide: settings.hide.value.clone(),
-        hide_bodies: settings.hide_bodies.value.clone(),
-        shows: settings.shows.value,
-    };
-    let session = app.session.uid;
-    if let Some((read_session, read_from, listed)) = app.drawing_workspace.browser_bodies.get(&view)
-        && *read_session == session
+/// The bodies view `view`'s Bodies row lists, read again only when what they are read from changed ([`ReadFrom`],
+/// #30220). For a view set to "As shown in the design", whose rows fade what the design's eyes hide, a change of those
+/// eyes reads them again.
+pub(super) fn listed_bodies(app: &mut SolveApp, view: u64, settings: &ResolvedView) -> Option<Arc<[ViewBody]>> {
+    let from = ReadFrom::of(app, settings);
+    if let Some((read_from, listed)) = app.drawing_workspace.browser_bodies.get(&view)
         && *read_from == from
     {
         return listed.clone();
     }
-    let listed: Option<Arc<[Listed]>> = view_bodies::listed(app, view, from.source.as_deref()).map(Arc::from);
-    app.drawing_workspace.browser_bodies.insert(view, (session, from, listed.clone()));
+    let listed: Option<Arc<[ViewBody]>> = view_bodies::listed(app, view).map(Arc::from);
+    app.drawing_workspace.browser_bodies.insert(view, (from, listed.clone()));
     listed
 }
 
