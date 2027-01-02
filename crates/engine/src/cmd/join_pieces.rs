@@ -88,7 +88,7 @@ impl crate::Ahead {
         if let Ok(world) = after.world_state() {
             world.warm_display();
         }
-        (Some(Addition::Joins), Some(crate::Evaluated(after.model)))
+        (Some(Addition::Joins), Some(crate::Evaluated(after.model, Vec::new())))
     }
 }
 

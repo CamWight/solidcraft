@@ -2,8 +2,8 @@
 
 use crate::SolveApp;
 use crate::context_menu::{
-    ALIGN_MARKS, COPY_TO_SHEET, HIDE_AUTO_MARK, MOVE_TO_SHEET, SHOW_HIDDEN_AUTO_MARKS, TITLE_LOGO, TITLE_LOGO_REMOVE, id_of, restore_picked, strs,
-    title_logo, to_sheet,
+    ALIGN_MARKS, COPY_TO_SHEET, FLIP_SECTION, HIDE_AUTO_MARK, MOVE_TO_SHEET, SHOW_HIDDEN_AUTO_MARKS, TITLE_LOGO, TITLE_LOGO_REMOVE, id_of,
+    restore_picked, strs, title_logo, to_sheet,
 };
 use crate::ui_kit::Item;
 use egui::Pos2;
@@ -131,6 +131,11 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
                 && let Err(error) = crate::drawing_workspace::hide_body_in_view(app, view, body)
             {
                 app.set_status(error, true);
+            }
+        }
+        FLIP_SECTION => {
+            if let Some(view) = p.get("view").and_then(Value::as_str).and_then(solidcraft_engine::doc::ids::decode) {
+                crate::drawing_workspace::section::recut(app, view, crate::drawing_workspace::section::Recut::Flip);
             }
         }
         ALIGN_MARKS => {

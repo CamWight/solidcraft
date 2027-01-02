@@ -972,6 +972,8 @@ pub(crate) fn panel(app: &mut SolveApp, ctx: &egui::Context) {
         let params = trace_params(&mut m, c.id);
         #[cfg(not(target_arch = "wasm32"))]
         if app.apply_off_thread.is_some() || m.trace_state.resolution > PreparedTrace::DEFAULT_RESOLUTION {
+            // A section's line landing while it is traced would be a changed design, which refuses the sketch.
+            crate::drawing_workspace::section::land(app);
             if let Err(error) = begin_tracing(app, ctx, &m, params) {
                 app.set_status(error, true);
             }

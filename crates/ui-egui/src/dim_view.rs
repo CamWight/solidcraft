@@ -2620,8 +2620,10 @@ pub fn drag_to(app: &mut SolveApp, to: Vec2) {
         let still = if way == drag.pointer { drag.still.saturating_add(1) } else { 0 };
         let mut drag = drag;
         // A provisional design (its tab still rebuilding) queues commands to run after the
-        // rebuild, where Esc can't take them back: only the release moves it, once.
-        if drag.rests && still == PAUSE && by != drag.applied && !app.session.provisional && move_sheet_items(app, &mut drag, by, false) {
+        // rebuild, where Esc can't take them back: only the release moves it, once. So it is while a
+        // section's line waits for its cut, which a move here would stop the window for (#35960).
+        let moves_here = !app.session.provisional && crate::drawing_workspace::section::waiting(app).is_none();
+        if drag.rests && still == PAUSE && by != drag.applied && moves_here && move_sheet_items(app, &mut drag, by, false) {
             drag.applied = by;
         }
         DRAG.with(|g| {
@@ -2818,7 +2820,9 @@ pub fn drag_end() {
 /// undo step: a preview's move lands first, so the command sees the dimension where it was let go.
 pub(crate) fn finish_drag_with(app: &mut SolveApp, command: &str, params: &serde_json::Value) -> Result<(), String> {
     let Some(mut drag) = DRAG.with(|g| g.borrow_mut().take()) else { return Ok(()) };
-    // Taken before the move lands: the move and the command fold together, above what ran meanwhile.
+    // Taken before the move lands: the move and the command fold together, above what ran meanwhile,
+    // a section's line that waits for its cut too.
+    crate::drawing_workspace::section::land(app);
     let fold = drag.preview.then(|| drag.fold_point(app));
     if drag.preview && drag.moved != drag.applied {
         let to = drag.moved;
@@ -2868,6 +2872,8 @@ pub(crate) fn drag_finish(app: &mut SolveApp) {
 /// step, that step is no longer on top: this move is a step of its own, and the other command's
 /// stays.
 fn move_sheet_items(app: &mut SolveApp, drag: &mut Drag, to: Vec2, report: bool) -> bool {
+    // A section's line that waits for its cut lands first, as its own step below the drag's.
+    crate::drawing_workspace::section::land(app);
     // Where this move's steps fold to, keeping one step for the drag.
     let before = undo_top(app);
     let (design, keep) = drag.fold_point(app);

@@ -7530,6 +7530,27 @@ fn a_revolved_section_sits_on_its_line() {
     assert_box(&nested, [135.0, 47.5], [145.0, 72.5]);
 }
 
+/// A revolved section is listed as outside the drawing space by where its face is, at its line, not by the
+/// middle of its parent, which is its place: 2 mm from the right end of the bar's front view (170..250),
+/// the face covers x 240..256. Paper whose drawing space ends at x 253 leaves the front view inside and the
+/// section outside; 4 mm more hold both.
+#[test]
+fn a_revolved_section_leaves_its_sheet_by_where_its_line_puts_it() {
+    let (mut s, front) = bar_drawing();
+    let sheet = saved(&s, front).sheet;
+    let (_, revolved) = create(&mut s, SECTION, cut_only_at(front, 248.0, "revolved"));
+    for (width, left) in [(263.0, vec![revolved]), (267.0, vec![])] {
+        // As in a drawing just opened: no picture says yet where the face is.
+        s.drawing_scenes = Default::default();
+        let set = sheet_set(&mut s, sheet, json!({"size": {"custom": {"sides_mm": [width, 250.0]}}, "orientation": "landscape"}));
+        let (listed, views) = outside(&set);
+        assert_eq!(views, left, "{width} mm wide: {set}");
+        if let [face] = listed.as_slice() {
+            assert_box(face, [240.0, 143.5], [256.0, 153.5]);
+        }
+    }
+}
+
 /// A bore through the bar along X cuts a round hole in the face: the outline keeps it as exact arcs, and
 /// the hatched area is the face less the hole. A second bar the line crosses shows its own face; one it
 /// doesn't cross, though it lies behind the cut and in view, isn't drawn.
@@ -9880,6 +9901,43 @@ fn a_saved_views_hide_bodies_follows_its_chain() {
     assert!(e.contains("hide_bodies: no body `Door` at occurrence path [9]"), "{e}");
     edit_view(&mut s, view, json!({"hide_bodies": null}));
     assert!((width(&mut s, view) - 220.0).abs() < 1e-6, "null clears it");
+}
+
+/// The bodies of a view are read without cutting its section (#35960), as inspect lists them: each with whether the
+/// view draws it. What they are read from stays equal through an edit of the drawing, and differs once a body is
+/// renamed or, for a view that follows the design, hidden in it.
+#[test]
+fn a_views_bodies_are_listed_without_cutting_it() {
+    use crate::drawing_view::{BodiesFrom, SECTION_RUNS, view_bodies};
+    let mut s = carcass_and_door();
+    run(&mut s, "drawing.create", json!({}));
+    let sheet = ids::encode(s.drawing("test").unwrap().sheets[0].id);
+    let (_, front) = create(&mut s, BASE, json!({"sheet": sheet, "scale": "1:1", "hide_bodies": [{"body": "Door"}]}));
+    let cut = with_section(&mut s, front);
+    let settings = |s: &Session| s.drawing("test").unwrap().resolve_view(cut).unwrap();
+    SECTION_RUNS.set(0);
+    let bodies = view_bodies(&s, &settings(&s));
+    assert_eq!(SECTION_RUNS.get(), 0, "nothing is cut");
+    let as_listed: Vec<Value> = bodies.iter().map(|b| json!({"path": b.path, "body": b.body, "drawn": b.drawn})).collect();
+    assert_eq!(json!(as_listed), json!([{"path": [], "body": "Carcass", "drawn": true}, {"path": [], "body": "Door", "drawn": false}]));
+    assert_eq!(inspect_view(&mut s, cut)["bodies"], json!(as_listed));
+
+    let from = |s: &Session| BodiesFrom::of(s, &settings(s));
+    let before = from(&s);
+    edit_view(&mut s, cut, json!({"scale": "1:2"}));
+    assert!(from(&s) == before, "an edit of the drawing leaves the design as it is");
+    edit_view(&mut s, cut, json!({"shows": "design"}));
+    let before = from(&s);
+    let drawing = ids::encode(s.drawing("test").unwrap().id);
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "browser.visibility", json!({"items": ["Carcass"], "visible": false}));
+    run(&mut s, "drawing.open", json!({"drawing": drawing}));
+    assert!(from(&s) != before, "the design hides a body");
+    let before = from(&s);
+    run(&mut s, "drawing.close", json!({}));
+    run(&mut s, "body.rename", json!({"body": "Door", "name": "Gate"}));
+    run(&mut s, "drawing.open", json!({"drawing": drawing}));
+    assert!(from(&s) != before, "a body has another name");
 }
 
 /// A hidden body renamed since matches nothing (#22107, as dimensions don't follow a rename, #4892):

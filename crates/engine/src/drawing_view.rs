@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::sync::{Arc, Weak};
 
-use cad_values::{Plane, Vec2};
+use cad_values::{Plane, Vec2, Vec3};
 use solidcraft_doc::config::RowKey;
 use solidcraft_doc::drawing::cutting_line::SectionKind;
 use solidcraft_doc::drawing::view::{Cut, ResolvedView, SetBy};
@@ -26,7 +26,7 @@ use solidcraft_doc::sheet::BendWords;
 use solidcraft_doc::{MAX_PLACEMENT_DEPTH, MAX_PLACEMENTS, ModelBody, ModelState, ids};
 use solidcraft_geom::drawing_detail::{Boundary, Shape};
 use solidcraft_geom::drawing_view::{Scale, ViewFrame};
-use solidcraft_geom::{Aabb2, EPS};
+use solidcraft_geom::{Aabb2, Aabb3, EPS, PlaneGeom};
 use solidcraft_kernel::hlr::Source;
 use solidcraft_render::VisualStyle;
 
@@ -70,6 +70,10 @@ pub(crate) use flat::{hole_items, holes_fit, holes_left_out, holes_near};
 /// The paper millimetres each way of a view's boundary when there's nothing to measure, round its
 /// centre, so it can still be picked, moved and deleted.
 pub const PLACEHOLDER_MM: f64 = 20.0;
+
+/// What a view measures, which [`placed`] places it by: its extents and the box of what it shows, on
+/// its plane, or why there's nothing to measure.
+pub type Measure = std::result::Result<(Extents, Aabb2), Unmeasured>;
 
 /// How far a view reaches on its own plane, in model millimetres.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1103,6 +1107,58 @@ pub fn shown(s: &Session) -> std::result::Result<ShownSet, Unmeasured> {
     }
 }
 
+/// A body the design a saved view draws places, and whether the view draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewBody {
+    /// The occurrences that place it, from the top.
+    pub path: Vec<u64>,
+    /// Its own name, in its component.
+    pub body: String,
+    pub drawn: bool,
+}
+
+/// Every body of `all`, what the session of `view` places, before what the view leaves out: one pass, one
+/// filter look-up a body.
+pub fn bodies_in(all: &ShownSet, view: &DrawnView) -> Vec<ViewBody> {
+    let filter = Filter::of_view(view);
+    all.bodies.iter().map(|b| ViewBody { path: b.path.clone(), body: b.body.clone(), drawn: filter.keeps(&b.path, &b.body) }).collect()
+}
+
+/// [`bodies_in`] for saved view `view` of `s`'s design, empty with nothing to show. It reads names and
+/// placements alone: it measures nothing and cuts no section, so a window can ask for it (#35960).
+pub fn view_bodies(s: &Session, view: &ResolvedView) -> Vec<ViewBody> {
+    shown_by(&mut ViewSessions::new(s), view).map(|all| bodies_in(&all, &DrawnView::new(s, view.clone()))).unwrap_or_default()
+}
+
+/// What [`view_bodies`] reads beside the view's own settings: while two of them are equal, so is the list.
+/// An edit of a drawing leaves the placed design as it is, so it reads no list again.
+#[derive(Clone, Debug)]
+pub struct BodiesFrom {
+    /// Held weakly: a closed design goes, and its address isn't another's meanwhile.
+    placed: Weak<ModelState>,
+    /// What the design hides, for a view that follows it.
+    hidden: Option<Arc<DesignHidden>>,
+    /// For a view that draws a copy of the design in another state, which state, and the model's revision.
+    copy: Option<(Choice, u64)>,
+}
+
+impl BodiesFrom {
+    pub fn of(s: &Session, view: &ResolvedView) -> BodiesFrom {
+        let choice = ViewSessions::new(s).choice(view);
+        BodiesFrom {
+            placed: s.world_state().map(|state| Arc::downgrade(&state)).unwrap_or_default(),
+            hidden: (view.shows.value == Shows::Design).then(|| s.design_hidden()),
+            copy: (!choice.is_placed()).then(|| (choice, s.model_revision())),
+        }
+    }
+}
+
+impl PartialEq for BodiesFrom {
+    fn eq(&self, other: &BodiesFrom) -> bool {
+        self.placed.ptr_eq(&other.placed) && self.hidden == other.hidden && self.copy == other.copy
+    }
+}
+
 /// A saved view on its sheet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OnSheet {
@@ -1282,6 +1338,7 @@ pub fn measured<'a>(
 /// A section already cut from one world state and one selection of visible bodies, with what each
 /// body's cut came to ([`EarlierCut`]): a later world state that holds a body unchanged takes its
 /// cut from here, so the cut body is the same and what was prepared of it is kept.
+#[derive(Clone)]
 pub(crate) struct MeasuredSection {
     source: Weak<ModelState>,
     visible: Vec<Shown>,
@@ -1469,16 +1526,16 @@ fn sectioned(set: &ShownSet, cut: &Cut) -> std::result::Result<ShownSet, Unmeasu
     sectioned_reusing(set, cut, &[]).map(|(set, _)| set)
 }
 
-// Count whole section passes on the calling thread, including those that find warm body caches.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    pub(crate) static SECTION_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many whole section passes ran on this thread, including those that find warm body caches (tests).
+    pub static SECTION_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// [`sectioned`], taking the cut of a body `earlier` holds unchanged ([`EarlierCut::of`]) instead of
 /// cutting it again; with what each body's cut came to now, for the next.
 fn sectioned_reusing(set: &ShownSet, cut: &Cut, earlier: &[EarlierCut]) -> std::result::Result<(ShownSet, Vec<EarlierCut>), Unmeasured> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     SECTION_RUNS.set(SECTION_RUNS.get() + 1);
     let offset = cut.line.kind().cuts_by_region();
     // A section of its cut faces alone shows no body it doesn't cut.
@@ -1789,16 +1846,28 @@ thread_local! {
     pub(crate) static VIEWS_MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// [`on_sheet`], drawn from `sessions`: one read of several views makes each copy once.
+/// [`on_sheet`], drawn from `sessions`: one read of several views makes each copy once. A view the
+/// sheet page has drawn, and would draw so now, is placed by what that drawing measured.
 pub fn on_sheet_from(sessions: &mut ViewSessions, drawing: &Drawing, id: u64, cmd: &str) -> Result<OnSheet> {
     let view = drawn_view(sessions.placed, drawing, id).map_err(|e| bad(cmd, e.to_string()))?;
-    if let Some(of) = &view.flat {
-        return flat_on_sheet(drawing, id, &flat(sessions.placed, of, view.rotation, cmd), cmd);
-    }
     let centre = drawing.view_centre(id).map_err(|e| bad(cmd, e.to_string()))?;
-    let shown = shown_by(sessions, &view);
-    let measured = measured(&shown, &view).map(|(set, e)| (e, drawn_box(sessions, &view, &set, &e)));
-    placed(&view, measured, centre, cmd)
+    let measure = crate::drawing_scene::kept_measure(sessions.placed, drawing, id, &view);
+    let measure = measure.unwrap_or_else(|| measure_now(sessions, &view, cmd));
+    placed(&view, measure, centre, cmd)
+}
+
+/// What `view` measures from `sessions`, cutting a section and reading a flat to find it.
+fn measure_now(sessions: &mut ViewSessions, view: &DrawnView, cmd: &str) -> Measure {
+    if let Some(of) = &view.flat {
+        return flat_measured(&flat(sessions.placed, of, view.rotation, cmd));
+    }
+    measured_keeping(sessions, view, None)
+}
+
+/// What `view` measures from `sessions`, its section's cut kept in `section` ([`measured_with_section`]).
+pub(crate) fn measured_keeping(sessions: &mut ViewSessions, view: &DrawnView, section: Option<&mut Option<MeasuredSection>>) -> Measure {
+    let shown = shown_by(sessions, view);
+    measured_with_section(&shown, view, section, |_| {}).map(|(set, e)| (e, drawn_box(sessions, view, &set, &e)))
 }
 
 /// The box view `view` draws on its plane: what [`shows`] grows `extents` of `set`, the parts it
@@ -1820,14 +1889,14 @@ pub fn flat_on_sheet(drawing: &Drawing, id: u64, flat: &Result<Flat>, cmd: &str)
 }
 
 /// A flat pattern view's extents and what it shows, from its [`flat`]: [`placed`]'s input.
-pub fn flat_measured(flat: &Result<Flat>) -> std::result::Result<(Extents, Aabb2), Unmeasured> {
+pub fn flat_measured(flat: &Result<Flat>) -> Measure {
     let flat = flat.as_ref().map_err(|_| Unmeasured::NoFlat)?;
     Ok((flat.extents(), flat.model))
 }
 
 /// A view drawing as `view` does on its sheet, from what [`measure`] and [`shows`] said of it, with the
 /// model's middle on `centre`; with nothing to measure, the placeholder.
-pub fn placed(view: &ResolvedView, measured: std::result::Result<(Extents, Aabb2), Unmeasured>, centre: Vec2, cmd: &str) -> Result<OnSheet> {
+pub fn placed(view: &ResolvedView, measured: Measure, centre: Vec2, cmd: &str) -> Result<OnSheet> {
     let (mut placed, frame) = unbroken_placement(view, measured, centre, cmd)?;
     if placed.unmeasured.is_none()
         && let Some(breaks) = &view.breaks
@@ -1839,12 +1908,7 @@ pub fn placed(view: &ResolvedView, measured: std::result::Result<(Extents, Aabb2
 }
 
 /// The original view on the sheet, before a saved break is applied to its contents.
-pub(crate) fn unbroken_placement(
-    view: &ResolvedView,
-    measured: std::result::Result<(Extents, Aabb2), Unmeasured>,
-    centre: Vec2,
-    cmd: &str,
-) -> Result<(OnSheet, ViewFrame)> {
+pub(crate) fn unbroken_placement(view: &ResolvedView, measured: Measure, centre: Vec2, cmd: &str) -> Result<(OnSheet, ViewFrame)> {
     let scale = view.scale.value;
     let (extents, shows, unmeasured) = match measured {
         Ok((extents, shows)) => (extents, shows, None),
@@ -1867,13 +1931,62 @@ pub(crate) fn unbroken_placement(
 pub fn outside(s: &Session, drawing: &Drawing, views: &[u64], cmd: &str) -> Result<Vec<(u64, OnSheet)>> {
     let (mut out, mut sessions) = (Vec::new(), ViewSessions::new(s));
     for &id in views {
-        let view = drawing.view(id).ok_or_else(|| bad(cmd, format!("no view {}", ids::encode(id))))?;
-        let placed = on_sheet_from(&mut sessions, drawing, id, cmd)?;
-        if leaves(paper(drawing, view.sheet, cmd)?.as_ref(), &placed, cmd)? {
+        let record = drawing.view(id).ok_or_else(|| bad(cmd, format!("no view {}", ids::encode(id))))?;
+        let view = drawn_view(s, drawing, id).map_err(|e| bad(cmd, e.to_string()))?;
+        let centre = drawing.view_centre(id).map_err(|e| bad(cmd, e.to_string()))?;
+        let room = Room::on(paper(drawing, record.sheet, cmd)?.as_ref(), cmd)?;
+        let measure = match crate::drawing_scene::kept_measure(s, drawing, id, &view) {
+            Some(measure) => measure,
+            None if room_for_any_cut(&mut sessions, &view, centre, &room, cmd) => continue,
+            None => measure_now(&mut sessions, &view, cmd),
+        };
+        let placed = placed(&view, measure, centre, cmd)?;
+        if !room.holds(&placed.boundary) {
             out.push((id, placed));
         }
     }
     Ok(out)
+}
+
+/// Whether `room` holds section view `view`, its middle on `centre`, whatever its line keeps, told
+/// without cutting (#35960). A cut only takes away, and a view sits with the middle of what it keeps on
+/// its centre, so its box is never past that of its uncut bodies, all of them, put there; with nothing
+/// kept it is the placeholder's. False when either leaves the room, or when that isn't what places the
+/// view (a detail, breaks, overlays, reference parts shown further, a revolved section, which has its
+/// parent's centre, an aligned cut, whose turned arm can reach past the uncut bodies): the cut then tells.
+fn room_for_any_cut(sessions: &mut ViewSessions, view: &DrawnView, centre: Vec2, room: &Room, cmd: &str) -> bool {
+    let cuts = view.cut.as_ref().is_some_and(|cut| match cut.line.kind() {
+        SectionKind::Full | SectionKind::Half | SectionKind::Offset => !cut.revolved(),
+        SectionKind::Aligned => false,
+    });
+    let grows = view.reference_shown_percent > 0.0 || !view.overlays.value.is_empty();
+    if !cuts || grows || view.detail.is_some() || view.breaks.is_some() {
+        return false;
+    }
+    let holds = |measure: Measure| placed(view, measure, centre, cmd).is_ok_and(|placed| room.holds(&placed.boundary));
+    if !holds(Err(Unmeasured::CutAway)) {
+        return false;
+    }
+    let Ok(shown) = shown_by(sessions, view) else { return false };
+    let set = shown.of_view(view);
+    let basis = view.drawn();
+    let mut uncut = Extents { model: Aabb2::EMPTY, error_mm: 0.0, bodies: 0, about: None };
+    for body in set.bodies.iter().filter_map(|b| set.body(b)) {
+        let Ok(bounds) = body.body.exact_bounds() else { return false };
+        // The view's box is its display meshes', which lie within their tolerance of the exact faces.
+        uncut.model = uncut.model.union(&box_on(&bounds, &basis).inflated(body.display_tol()));
+        uncut.bodies += 1;
+    }
+    !uncut.model.is_empty() && holds(Ok((uncut, uncut.model)))
+}
+
+/// The box `bounds` covers in `plane`'s coordinates, seen along its normal.
+fn box_on(bounds: &Aabb3, plane: &Plane) -> Aabb2 {
+    let on = bounds.image_bounds(|p| {
+        let at = plane.to_local(p);
+        Vec3::new(at.x, at.y, 0.0)
+    });
+    if on.is_empty() { Aabb2::EMPTY } else { Aabb2 { min: Vec2::new(on.min.x, on.min.y), max: Vec2::new(on.max.x, on.max.y) } }
 }
 
 /// Sheet `id` of `drawing`.

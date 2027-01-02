@@ -12,6 +12,7 @@ use solidcraft_engine::doc::drawing::{
 use solidcraft_engine::doc::drawing_view::{Exploded, Shows, TangentEdges, ViewDirection};
 use solidcraft_engine::drawing_view::not_cut_yet_kind;
 
+use super::section::Recut;
 use super::view_bodies::{self, Bodies, ReadFrom, Row};
 use solidcraft_engine::doc::ids;
 use solidcraft_engine::geom::{
@@ -352,9 +353,8 @@ pub(super) struct ViewEdit {
     /// What the view draws, as Shows offers it: all bodies, as shown in the design, or the bodies
     /// chosen in the list ([`ShowsChoice`]).
     shows: ShowsChoice,
-    /// What the list was read from: the model's revision and the view's source, `hide`,
-    /// `hide_bodies` and `shows`. Hide in This View, Undo or a model change under the open panel
-    /// reads it again.
+    /// What the list was read from ([`ReadFrom`]): Hide in This View, its Undo or a change of the
+    /// design under the open panel reads it again.
     read_from: Option<ReadFrom>,
 }
 
@@ -386,11 +386,11 @@ impl ShowsChoice {
     }
 }
 
-/// The list for view `view`: the bodies `drawing.view.inspect` says its design places, those its
+/// The list for view `view`: the bodies its design places ([`view_bodies::listed`]), those its
 /// source keeps, ticked as its `hide` and `hide_bodies` leave them. A component is named as the
 /// Browser names its occurrence.
-fn read_bodies(app: &mut SolveApp, view: u64, from: &ReadFrom) -> Option<Bodies> {
-    let listed = view_bodies::listed(app, view, from.source.as_deref())?;
+fn read_bodies(app: &SolveApp, view: u64, from: &ReadFrom) -> Option<Bodies> {
+    let listed = view_bodies::listed(app, view)?;
     Some(view_bodies::bodies(app, &listed, from.hide.as_deref().unwrap_or_default(), from.hide_bodies.as_deref().unwrap_or_default()))
 }
 
@@ -630,13 +630,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         drawing.resolve_view(view.id).ok().map(|settings| {
             // A list the view takes from its parent says so, but one the drawing's default gives (none) doesn't.
             let inherited = [settings.hide.set_by, settings.hide_bodies.set_by].iter().any(|by| matches!(by, SetBy::Parent(_)));
-            let from = ReadFrom {
-                revision: app.session.revision,
-                source: settings.occurrences.value,
-                hide: settings.hide.value,
-                hide_bodies: settings.hide_bodies.value,
-                shows: settings.shows.value,
-            };
+            let from = ReadFrom::of(app, &settings);
             let has_threads = solidcraft_engine::drawing_view::has_modelled_threads(&app.session, drawing, settings.source);
             // Only the design the drawing is in can say which bodies hide their edge lines.
             let has_edgeless = !app.session.doc.edgeless_bodies.is_empty()
@@ -773,8 +767,9 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
             {
                 show_line = Some(on);
             }
+            let line = super::section::waiting_line(app, view).unwrap_or(line);
             if ui_kit::button(ui, tr!("ui.drawing_panel.flip_direction"), Button::Normal).clicked() {
-                recut = Some(line.flipped());
+                recut = Some(Recut::Flip);
             }
             // Full and half switch; an offset line keeps its steps.
             let kinds = [SectionKind::Full, SectionKind::Half];
@@ -783,7 +778,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
                 let row = ui_kit::choice_row(ui, tr!("ui.drawing_section.kind"), "drawing:edit:cut_kind", &mut chosen, &labels);
                 crate::scenario::publish_handle("drawing:edit:cut_kind", row.rect.right_center() - egui::vec2(12.0, 0.0));
                 if let Some(kind) = kinds.get(chosen).filter(|kind| **kind != line.kind()) {
-                    recut = Some(line.switched(*kind));
+                    recut = Some(Recut::Kind(*kind));
                 }
             }
         }
@@ -923,8 +918,8 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         app.drawing_workspace.view_edit = Some(edit);
         return false;
     }
-    if let Some(line) = recut {
-        super::section::recut(app, view, line);
+    if let Some(change) = recut {
+        super::section::recut(app, view, change);
         app.drawing_workspace.view_edit = Some(edit);
         return false;
     }

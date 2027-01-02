@@ -1535,11 +1535,10 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
             if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
                 && crate::drawing_workspace::kinds::grips(drawing, *one).is_some()
             {
-                let flipped = line.flipped();
-                let params = flipped.as_ref().map_or(json!({}), |line| crate::drawing_workspace::section::line_edit(*one, line));
-                let mut item = cmd(app, "drawing.view.edit", tr!(app, "ui.drawing_panel.flip_direction")).with(params).on(flipped.is_ok());
-                item.icon = "pattern_flip".into();
-                cutting_line.push(item);
+                let flips = line.flipped().is_ok();
+                cutting_line.push(
+                    act(FLIP_SECTION, tr!(app, "ui.drawing_panel.flip_direction"), "pattern_flip").with(json!({"view": encode(*one)})).on(flips),
+                );
             }
             // A full section's straight cutting line lines up on the sheet (#33230), one undo step each.
             if let Some(ViewKind::Section { line, .. }) = drawing.view(*one).map(|view| &view.kind)
@@ -1639,6 +1638,8 @@ fn drawing_items(app: &SolveApp) -> Vec<Item> {
 }
 
 pub(crate) const ALIGN_MARKS: &str = "ui.drawingAlignMarks";
+/// A section's menu's Flip direction.
+pub(crate) const FLIP_SECTION: &str = "ui.drawingFlipSection";
 pub(crate) const MOVE_TO_SHEET: &str = "drawing.view.move_to_sheet";
 /// The sheet menu's Hide Center Mark (or Line) for an automatic one (#34859).
 pub(crate) const HIDE_AUTO_MARK: &str = "ui.drawingHideAutoMark";
@@ -3984,7 +3985,7 @@ pub fn run_item(app: &mut SolveApp, item: &Item, at: Pos2) {
             crate::break_links::start(app, p.get("component").and_then(Value::as_u64).into_iter().collect(), true);
         }
         id if item.params.is_some() => {
-            let _ = app.run(id, p);
+            let _ = crate::drawing_workspace::section::run(app, id, p);
         }
         id => app.start(id),
     }

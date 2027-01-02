@@ -20,7 +20,10 @@ use solidcraft_engine::{
 use solidcraft_theme::Tokens;
 
 use super::{OnScreen, centre_ends, cut_line, detail_region, symbol_grips, view_tools};
-use crate::{SolveApp, drawing_workspace::kinds};
+use crate::{
+    SolveApp,
+    drawing_workspace::{kinds, section},
+};
 
 /// How near the pointer must be to a handle to take it (screen points).
 pub(super) const GRAB_PX: f32 = 8.0;
@@ -119,6 +122,8 @@ pub(super) struct Sheet<'a> {
     pub cuts: &'a [CutState],
     pub centres: &'a [CentreState],
     pub stale: &'a [u64],
+    /// The section whose new line waits for its cut.
+    pub waiting: Option<&'a section::CutWaits>,
 }
 
 /// The grips of the record selected alone, if it has any here.
@@ -230,7 +235,7 @@ fn follow_set<S: GripSet>(app: &mut SolveApp, ui: &egui::Ui, response: &egui::Re
     if drag.live != drag.from {
         match drag.live.release() {
             Ok(params) => {
-                if let Err(error) = app.run(drag.live.command(), params) {
+                if let Err(error) = section::run(app, drag.live.command(), params) {
                     crate::drawing_workspace::say_refused(app, drag.live.command(), &error);
                 }
             }

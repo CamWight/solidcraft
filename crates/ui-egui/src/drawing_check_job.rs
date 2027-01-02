@@ -75,6 +75,8 @@ pub(crate) fn start(app: &mut SolveApp) {
         app.set_status(why, true);
         return;
     }
+    // A section is checked with its line where it was let go.
+    crate::drawing_workspace::section::land(app);
     request(app);
 }
 

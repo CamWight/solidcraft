@@ -61,7 +61,12 @@ impl Cut {
         if sheet.stale.contains(&view) || sheet.stale.contains(&drawn.parent) || *line != drawn.line {
             return None;
         }
-        Some(Cut { points: drawn.points_mm(), arrows: drawn.line.arrows(), drawn: drawn.clone() })
+        let mut drawn = drawn.clone();
+        // One let go and not cut yet is gripped where it was let go.
+        if let Some(waits) = sheet.waiting.filter(|waits| waits.view == view) {
+            drawn.line = waits.line.clone()?;
+        }
+        Some(Cut { points: drawn.points_mm(), arrows: drawn.line.arrows(), drawn })
     }
 
     /// The line on the parent's plane, or why the drawing would refuse it: the rule
@@ -256,6 +261,13 @@ pub(super) fn unselected_at(sheet: Sheet, point: Vec2, band: f64) -> Option<Cut>
     Cut::of(sheet, view)
 }
 
+/// Draws the line that waits for its cut where it was let go, as its drag did.
+pub(super) fn paint_waiting(painter: &egui::Painter, at: OnScreen, sheet: Sheet, colour: Color32) {
+    if let Some(cut) = sheet.waiting.and_then(|waits| Cut::of(sheet, waits.view)) {
+        cut.paint_live(painter, at, colour);
+    }
+}
+
 /// Whether a press at `point` on the sheet is on the line of a section that has no grips because the
 /// sheet draws it, or its parent, out of date. The line is still lit there, so the press is the
 /// section's, never its parent's view's.
@@ -283,7 +295,7 @@ pub(super) fn flip_at(app: &mut SolveApp, at: OnScreen, sheet: Sheet, screen: Po
     else {
         return false;
     };
-    section::recut(app, cut.drawn.view, cut.drawn.line.flipped());
+    section::recut(app, cut.drawn.view, section::Recut::Flip);
     true
 }
 

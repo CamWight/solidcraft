@@ -15,6 +15,7 @@ use solidcraft_kernel::{KernelError, map_with_local_pools};
 
 use super::Refused;
 use super::progress::Stage;
+use crate::let_go::LetGo;
 use crate::params::bad;
 use crate::{Result, Session};
 
@@ -264,8 +265,8 @@ impl KeptMeshes {
         self.bytes
     }
 
-    /// Lets go of the oldest meshes until those kept hold at most `most` bytes.
-    pub(crate) fn trim(&mut self, most: usize) {
+    /// Lets the oldest meshes go to `gone` until those kept hold at most `most` bytes.
+    pub(crate) fn trim(&mut self, most: usize, gone: &mut LetGo) {
         let mut first = 0;
         while self.bytes > most
             && let Some(old) = self.kept.get(first)
@@ -273,14 +274,22 @@ impl KeptMeshes {
             self.bytes -= old.bytes;
             first += 1;
         }
-        self.kept.drain(..first);
+        gone.hold(self.kept.drain(..first));
     }
 
-    /// Lets go of the meshes of bodies `state` no longer holds as they were.
-    pub(crate) fn only_of(&mut self, state: &ModelState) {
+    /// Lets the meshes of bodies `state` no longer holds as they were go to `gone`.
+    pub(crate) fn only_of(&mut self, state: &ModelState, gone: &mut LetGo) {
         let cells: std::collections::BTreeSet<usize> = state.bodies.iter().map(cell_of).collect();
-        self.kept.retain(|k| cells.contains(&k.cell));
+        let (kept, old): (Vec<_>, Vec<_>) = std::mem::take(&mut self.kept).into_iter().partition(|k| cells.contains(&k.cell));
+        self.kept = kept;
+        gone.hold(old);
         self.bytes = self.kept.iter().map(|k| k.bytes).fold(0, usize::saturating_add);
+    }
+
+    /// [`Self::bytes`], counted afresh.
+    #[cfg(test)]
+    pub(crate) fn walked(&self) -> usize {
+        self.kept.iter().map(|k| k.bytes).fold(0, usize::saturating_add)
     }
 
     /// How many meshes are kept.
@@ -886,7 +895,7 @@ mod tests {
                 assert_eq!((&a.visibility, &a.tangent, &a.joins), (&b.visibility, &b.tangent, &b.joins));
             }
         }
-        kept.trim(0);
+        kept.trim(0, &mut LetGo::default());
         assert_eq!(kept.bytes(), 0);
         assert!(!previous.unwrap().triangles.is_empty());
     }
@@ -914,7 +923,7 @@ mod tests {
         let mut kept = KeptMeshes::default();
         let scene = |s: &Session, chord: f64, kept: &mut KeptMeshes| {
             let world = s.world_state().unwrap();
-            kept.only_of(&world);
+            kept.only_of(&world, &mut LetGo::default());
             let items = placed(s, &world, |_| true, "test").unwrap();
             let scene = prepare_limited(&items, "test", chord, ask, |why| why.to_string(), MESH_BYTES, Some(kept), counted).unwrap();
             let fresh = prepare_placed(&items, "test", chord, ask, |why| why.to_string()).unwrap();
@@ -971,7 +980,7 @@ mod tests {
             assert!(Arc::ptr_eq(&find(&a, &coarse).unwrap(), &coarse_mesh));
             assert!(find(&b, &coarse).is_none());
         }
-        kept.trim(13);
+        kept.trim(13, &mut LetGo::default());
         assert_eq!(kept.bytes(), 13);
         assert_eq!(kept.len(), 2);
         kept.keep(vec![entry(&b, coarse, KEPT_MESH_BYTES - 6)]);
@@ -979,7 +988,7 @@ mod tests {
         assert!(Arc::ptr_eq(&kept.kept[0].mesh, &winner));
         let mut state = ModelState::default();
         state.bodies.push(a);
-        kept.only_of(&state);
+        kept.only_of(&state, &mut LetGo::default());
         assert_eq!((kept.len(), kept.bytes()), (1, 6));
     }
 }

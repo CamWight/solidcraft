@@ -1010,9 +1010,10 @@ pub(crate) fn hide_released(app: &mut SolveApp) {
 /// Land the release still computing, if any, waiting for the rest of its evaluation: what comes
 /// next (a save, another tab) takes the design as it is, and the part is where the view shows it.
 /// During a file operation, which refuses commands, it stays computing and lands after. So do the
-/// values changed on the model or in Change Parameters.
+/// values changed on the model or in Change Parameters, and a section's line still being cut.
 pub(crate) fn land(app: &mut SolveApp) {
     app.land_changes();
+    crate::drawing_workspace::section::land(app);
     if let Some(serial) = app.released.as_ref().map(|r| r.serial) {
         app.finish_heavy(serial);
     }

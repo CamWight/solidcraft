@@ -787,15 +787,9 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let pose = pose_result(s, &mut sessions, &resolved, view.settings.pose.clone());
     let overlays = overlays_result(s, &mut sessions, &resolved, view.settings.overlays.clone());
     let configuration = configuration_result(&mut sessions, &resolved, view.settings.configuration);
-    // Every body its session places, before what it leaves out: one pass, one filter look-up a body.
     let all = crate::drawing_view::shown_by(&mut sessions, &resolved);
-    let filter = Filter::of_view(&drawn);
-    let bodies: Vec<ViewBodyResult> = all
-        .as_ref()
-        .map(|set| {
-            set.bodies.iter().map(|b| ViewBodyResult { path: b.path.clone(), body: b.body.clone(), drawn: filter.keeps(&b.path, &b.body) }).collect()
-        })
-        .unwrap_or_default();
+    let bodies = all.as_ref().map(|set| crate::drawing_view::bodies_in(set, &drawn)).unwrap_or_default();
+    let bodies = bodies.into_iter().map(|b| ViewBodyResult { path: b.path, body: b.body, drawn: b.drawn }).collect();
     let hidden = resolved.hide_bodies.value.as_deref().unwrap_or_default();
     let unmatched = crate::drawing_view::unmatched(&all, hidden).into_iter().map(HiddenBodyParam::from).collect();
     let own = &view.settings;
@@ -1024,6 +1018,9 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(changed)
     })?;
+    if set.line.is_some() {
+        crate::drawing_scene::stage_cut_ahead(s, id);
+    }
     let after = resolve(s.drawing(EDIT)?, &descendants);
     let followers = descendants.iter().zip(before.iter().zip(&after)).filter(|(_, (b, a))| b != a).map(|(id, _)| ids::encode(*id)).collect();
     // It and the views lined up with it, when it moved or changed size, as the other commands that
@@ -1047,16 +1044,20 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
 /// along another line shows other points: what is placed on it keeps its place from the picture's middle,
 /// which only a revolved section's picture moves. The view keeps its place, as whoever put it there left
 /// it. None when nothing is placed on the view, there is nothing to measure before or after, or the picture
-/// stays. It cuts the section twice, so only when something would move.
-fn picture_slid(s: &Session, id: u64, edit: impl FnOnce(&mut Drawing) -> Result<()>) -> Result<Option<Vec2>> {
-    let was = s.drawing(EDIT)?;
-    let mut now = Drawing::clone(was);
+/// stays. It may cut the section, so only when something would move
+/// ([`crate::drawing_scene::cut_once`]).
+fn picture_slid(s: &mut Session, id: u64, edit: impl FnOnce(&mut Drawing) -> Result<()>) -> Result<Option<Vec2>> {
+    let was = s.drawing(EDIT)?.clone();
+    let mut now = Drawing::clone(&was);
     if !now.slide_placed_on(id, Vec2::ZERO) {
         return Ok(None);
     }
     edit(&mut now)?;
-    let on = |d: &Drawing| crate::drawing_view::view_on_sheet(s, d, id, false, EDIT).ok();
-    let Some((was, now)) = on(was).zip(on(&now)) else { return Ok(None) };
+    let mut on = |d: &Drawing| {
+        crate::drawing_scene::cut_once(s, d, id);
+        crate::drawing_view::view_on_sheet(s, d, id, false, EDIT).ok()
+    };
+    let Some((was, now)) = on(&was).zip(on(&now)) else { return Ok(None) };
     let (before, after) = (was.frame.basis(), now.frame.basis());
     let turned_round = |p: Vec2| after.dir_to_local(before.dir_to_world(p));
     let middle = before.to_world(was.middle);

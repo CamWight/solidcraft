@@ -527,6 +527,7 @@ impl SolveApp {
         if crate::dim_view::preview().is_some() {
             crate::dim_view::drag_end();
         }
+        crate::drawing_workspace::section::land(self);
         drop(if self.deferred.is_some() { self.run_heavy(id, serde_json::json!({})) } else { self.run(id, serde_json::json!({})) });
     }
 
@@ -821,18 +822,20 @@ impl SolveApp {
         crate::break_links::finished(self, serial, result);
         crate::paste_job::finished(self, serial, result);
         crate::joint_drag::heavy_finished(self, serial, result);
+        crate::drawing_workspace::section::heavy_finished(self, serial, result);
         self.finish_plane_change(serial, result);
         self.finish_landed_with();
     }
 
     /// Run the command computing as the operation `serial` now, waiting for the rest of its
-    /// evaluation: for what can't go on without it.
-    pub(crate) fn finish_heavy(&mut self, serial: u64) {
+    /// evaluation: for what can't go on without it. Why it was refused, if it was; `None` when it
+    /// still computes, or waits its turn.
+    pub(crate) fn finish_heavy(&mut self, serial: u64) -> Option<Result<(), String>> {
         // It would be refused now, and lands once the file operation is over.
         if self.file_operation_runs() {
-            return;
+            return None;
         }
-        let Some(mut job) = self.deferred.take_if(|job| job.serial == serial) else { return };
+        let mut job = self.deferred.take_if(|job| job.serial == serial)?;
         // A design changed meanwhile was evaluated for nothing: the command computes here.
         if job.revision == self.session.revision && !job.finished() {
             // The browser's page can't wait for its worker.
@@ -850,11 +853,12 @@ impl SolveApp {
             crate::params_dialog::deferred_change_finished(self, &params, r.as_ref().err().map(String::as_str));
         }
         self.heavy_finished(serial, &r);
-        let outcome = match r {
+        let outcome = match &r {
             Ok(_) => crate::operations::Outcome::Done,
-            Err(e) => crate::operations::Outcome::Failed(crate::friendly_error(&id, &e)),
+            Err(e) => crate::operations::Outcome::Failed(crate::friendly_error(&id, e)),
         };
         crate::operations::ended(self, &format!("history:{serial}"), outcome);
+        Some(r.map(drop))
     }
 
     /// Whether a changed value is still computing, or waits its turn.
@@ -870,7 +874,7 @@ impl SolveApp {
             let ahead = (self.deferred.as_ref().map(|job| job.serial), self.deferred_queue.len());
             match self.deferred.as_ref().map(|job| (job.serial, job.whole.is_some())) {
                 Some((_, true)) => return,
-                Some((serial, false)) => self.finish_heavy(serial),
+                Some((serial, false)) => _ = self.finish_heavy(serial),
                 None => _ = self.start_next_queued(),
             }
             if ahead == (self.deferred.as_ref().map(|job| job.serial), self.deferred_queue.len()) {
@@ -934,9 +938,12 @@ impl SolveApp {
         crate::joint_drag::forget_dropped(self);
         // A drag's release would be refused while a file dialog is open or a file is read or
         // written, and its part go back: it lands after, or before the save that follows. So does a
-        // changed value.
-        let waits = |job: &Deferred| job.command.0 == CHANGE || self.released.as_ref().is_some_and(|r| r.is(job.serial));
-        if self.deferred.as_ref().is_some_and(waits) && self.file_operation_runs() {
+        // changed value, and a section's line, which waits for a drag on the sheet too: a second one of
+        // it replaces it, and any other would end with the drawing changed under it.
+        let line = crate::drawing_workspace::section::waiting(self).is_some();
+        let waits = |job: &Deferred| line || job.command.0 == CHANGE || self.released.as_ref().is_some_and(|r| r.is(job.serial));
+        let dragged = line && crate::drawing_sheet_page::drag_needs_the_drawing(self);
+        if self.deferred.as_ref().is_some_and(waits) && (dragged || self.file_operation_runs()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
@@ -1079,7 +1086,7 @@ impl SolveApp {
         if self.file_load_holds() || self.file_picker.is_some() {
             return Start::Now(None, None);
         }
-        let ahead = self.session.ahead();
+        let ahead = if id == "drawing.view.edit" { self.session.ahead_of_page() } else { self.session.ahead() };
         let kept = ahead.kept();
         let command = (id.to_string(), params.clone());
         let commands = vec![command.clone()];

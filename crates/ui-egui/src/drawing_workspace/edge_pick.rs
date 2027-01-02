@@ -2,17 +2,22 @@
 //! Center Mark, Center Line): what is under the pointer ([`pick`]), shaded before the click and looked up once
 //! for each place the pointer rests ([`hovered`]), and how the drawing commands name it
 //! ([`Picked::edge`]). One tool is in hand at a time, so they share the one hover.
+use std::sync::Arc;
+
 use cad_geom::sketch::{along, line_direction};
 use cad_values::{Seg2, Vec2, Vec3};
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::DrawingOutline;
 use solidcraft_engine::{
-    doc::drawing::{
-        dimension::{EdgePick, ModelEdge, RoundFace},
-        flat_ref::FlatRef,
+    doc::{
+        ModelState,
+        drawing::{
+            dimension::{EdgePick, ModelEdge, RoundFace},
+            flat_ref::FlatRef,
+        },
     },
     drawing_dimension_paper::Turn,
-    drawing_scene,
+    drawing_scene::{self, Again, KeptLine, LineHit},
     geom::{PlaneGeom, Seg2Geom, Vec2Geom},
 };
 use solidcraft_kernel::hlr::Source;
@@ -34,9 +39,7 @@ pub(super) struct Hover {
     /// since, as Update draws a held drawing's, may show other lines there.
     drawn: u64,
     at: Vec2,
-    want: Want,
-    /// Whether places of a flat pattern view's flat were picked too ([`pick_with_flat`]).
-    flat: bool,
+    from: Among,
     prefer_hidden: bool,
     hit: Option<(u64, Picked)>,
 }
@@ -46,6 +49,17 @@ impl Hover {
     pub(super) fn has_line(&self) -> bool {
         self.hit.is_some()
     }
+}
+
+/// What a hover looks among, for the click that would follow.
+#[derive(Clone, Copy, PartialEq)]
+enum Among {
+    /// The views' lines, taking the one [`Want`] says ([`pick_want`]).
+    Lines(Want),
+    /// The nearest of them, and the places of a flat pattern view's flat ([`pick_with_flat`]).
+    WithFlat,
+    /// Those, with the last cut of a section being cut again ([`pick_on_last_cut`]).
+    LastCut,
 }
 
 /// Which of the strokes within the pick band a pick takes.
@@ -71,7 +85,7 @@ pub(crate) struct Picked {
     pub(super) path: Vec<u64>,
     pub(super) shape: Shape,
     /// Its stroke on paper, as the view drew it when it was picked: the draft ends with the
-    /// revision, so it never outlives a moved view.
+    /// revision, so it never outlives a moved view, and a [`LastPick`] knows how its view was drawn.
     pub(super) stroke: Vec<Seg2>,
     /// How far its view is turned on the sheet, which `shape` and `stroke` are drawn with.
     pub(super) turn: Turn,
@@ -104,6 +118,15 @@ pub(super) enum Of {
     Edge(usize),
     Outline(usize),
     Flat(FlatRef),
+}
+
+impl From<Source> for Of {
+    fn from(source: Source) -> Of {
+        match source {
+            Source::Edge { edge, .. } => Of::Edge(edge),
+            Source::Silhouette { face } => Of::Outline(face),
+        }
+    }
 }
 
 /// What a picked edge is on paper, read from the stroke the view draws for it.
@@ -348,26 +371,81 @@ fn pick_line(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draw: bool,
 }
 
 /// The view a line was found on, and the line as the drawing tools name it.
-fn picked(hit: drawing_scene::LineHit) -> (u64, Picked) {
-    let of = match hit.source {
-        Source::Edge { edge, .. } => Of::Edge(edge),
-        Source::Silhouette { face } => Of::Outline(face),
+fn picked(hit: LineHit) -> (u64, Picked) {
+    (hit.view, of_line(hit))
+}
+
+/// The pick `hit` is.
+fn of_line(hit: LineHit) -> Picked {
+    Picked {
+        body: hit.body.body,
+        of: hit.source.into(),
+        path: hit.body.path,
+        shape: shape_of(&hit.path),
+        stroke: hit.path,
+        turn: hit.turn,
+        outline: None,
+        round: None,
+        ends: None,
+        traced: None,
+    }
+}
+
+/// A pick made while a section of the sheet is cut again, as the sheet showed it then, and what
+/// finds it once the cut is drawn ([`pick_again`]).
+pub(super) struct LastPick {
+    pub(super) picked: Picked,
+    /// Where on the sheet it was clicked.
+    at: Vec2,
+    kept: Kept,
+}
+
+enum Kept {
+    Line(Box<KeptLine>),
+    /// A flat's place is named by where it lies: on another model that may be another place.
+    Flat(Arc<ModelState>),
+}
+
+/// The line a click at `point` takes while a section of the sheet is cut again
+/// ([`drawing_scene::recutting`]), of its last cut too; nothing is drawn. Refused when the part no
+/// longer has what the line was.
+pub(super) fn pick_on_last_cut(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64) -> Result<Option<(u64, LastPick)>, String> {
+    let Some(hit) = line_on_last_cut(app, sheet, point, band)? else {
+        let Some((view, picked)) = flat_pick(app, sheet, point, band, false)? else { return Ok(None) };
+        let state = app.session.world_state().map_err(|error| error.to_string())?;
+        return Ok(Some((view, LastPick { picked, at: point, kept: Kept::Flat(state) })));
     };
-    (
-        hit.view,
-        Picked {
-            body: hit.body.body,
-            of,
-            path: hit.body.path,
-            shape: shape_of(&hit.path),
-            stroke: hit.path,
-            turn: hit.turn,
-            outline: None,
-            round: None,
-            ends: None,
-            traced: None,
-        },
-    )
+    let line = drawing_scene::keep_line(&app.session, hit.clone()).map_err(|error| error.to_string())?;
+    let line = line.ok_or_else(|| tr!("ui.drawing_dimension_tool.line_gone").to_owned())?;
+    Ok(Some((hit.view, LastPick { picked: of_line(hit), at: point, kept: Kept::Line(Box::new(line)) })))
+}
+
+fn line_on_last_cut(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64) -> Result<Option<LineHit>, String> {
+    let prefer_hidden = app.drawing_workspace.prefer_hidden_dimension;
+    drawing_scene::line_on_last_cut(&mut app.session, sheet, point, band, prefer_hidden).map_err(|error| error.to_string())
+}
+
+/// `pick` as its view draws that edge, face or place now, and where the point clicked is on the view
+/// now, or why it can't be told.
+pub(super) fn pick_again(app: &SolveApp, pick: &LastPick) -> Result<(Picked, Vec2), String> {
+    let line = match &pick.kept {
+        Kept::Line(line) => line,
+        Kept::Flat(state) => {
+            let same = app.session.world_state().is_ok_and(|now| Arc::ptr_eq(state, &now));
+            return if same { Ok((pick.picked.clone(), pick.at)) } else { Err(tr!("ui.drawing_dimension_tool.line_gone").to_owned()) };
+        }
+    };
+    let refused = match drawing_scene::line_again(&app.session, line).map_err(|error| error.to_string())? {
+        Again::Line(hit) => {
+            let now = drawing_scene::drawn_as(&app.session, hit.view);
+            let at = now.and_then(|now| line.drawn.carry(pick.at, &now)).unwrap_or(pick.at);
+            return Ok((of_line(hit), at));
+        }
+        Again::Gone => tr!("ui.drawing_dimension_tool.line_gone"),
+        Again::Turned => tr!("ui.drawing_dimension_tool.looks_another_way"),
+        Again::NotDrawn => tr!("ui.drawing_dimension_tool.not_cut"),
+    };
+    Err(refused.to_owned())
 }
 
 /// [`pick`], and on a flat pattern view, which draws no model lines, a place of its body's flat
@@ -377,6 +455,11 @@ pub(super) fn pick_with_flat(app: &mut SolveApp, sheet: u64, point: Vec2, band: 
     if let Some(hit) = pick_line(app, sheet, point, band, draw, prefer_hidden)? {
         return Ok(Some(hit));
     }
+    flat_pick(app, sheet, point, band, draw)
+}
+
+/// The place of a flat pattern view's flat under `point`, picked.
+fn flat_pick(app: &mut SolveApp, sheet: u64, point: Vec2, band: f64, draw: bool) -> Result<Option<(u64, Picked)>, String> {
     let flat = drawing_scene::flat_line_at(&mut app.session, sheet, point, band, draw).map_err(|error| error.to_string())?;
     Ok(flat.map(|hit| {
         let picked = Picked {
@@ -421,14 +504,30 @@ pub(super) fn with_traced(app: &SolveApp, view: u64, picked: Picked, point: Vec2
 
 /// Paints a picked edge's stroke, so the picks show.
 pub(super) fn paint_pick(painter: &egui::Painter, at: OnScreen, shape: Shape, path: &[Seg2]) {
+    paint_through(painter, at, shape, path, Some);
+}
+
+/// [`paint_pick`] for a pick of `view` that waits for its cut, where the view is on the sheet now.
+pub(super) fn paint_last_pick(app: &SolveApp, painter: &egui::Painter, at: OnScreen, view: u64, pick: &LastPick) {
+    let now = drawing_scene::drawn_as(&app.session, view);
+    paint_through(painter, at, pick.picked.shape, &pick.picked.stroke, |p| match (&pick.kept, &now) {
+        (Kept::Line(line), Some(now)) => line.drawn.carry(p, now),
+        _ => Some(p),
+    });
+}
+
+/// [`paint_pick`] with each point where `place` puts it; a stroke with a point it doesn't isn't painted.
+fn paint_through(painter: &egui::Painter, at: OnScreen, shape: Shape, path: &[Seg2], place: impl Fn(Vec2) -> Option<Vec2>) {
     let stroke = egui::Stroke::new(2.5, Tokens::get().accent);
     if let Shape::Straight([a, b]) = shape {
-        painter.line_segment([at.screen(a), at.screen(b)], stroke);
+        if let (Some(a), Some(b)) = (place(a), place(b)) {
+            painter.line_segment([at.screen(a), at.screen(b)], stroke);
+        }
         return;
     }
     for seg in path {
-        let line: Vec<egui::Pos2> = (0..=24).map(|i| at.screen(seg.point_at(f64::from(i) / 24.0))).collect();
-        painter.add(egui::Shape::line(line, stroke));
+        let line: Option<Vec<egui::Pos2>> = (0..=24).map(|i| Some(at.screen(place(seg.point_at(f64::from(i) / 24.0))?))).collect();
+        painter.extend(line.map(|line| egui::Shape::line(line, stroke)));
     }
 }
 
@@ -440,43 +539,53 @@ pub(super) fn hovered(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2,
 
 /// [`hovered`], taking among the lines within `band` the one `want` says.
 pub(super) fn hovered_want(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f64, more: bool, want: Want) -> Option<(u64, Picked)> {
-    hovered_in(app, at, sheet, point, band, more, want, false)
+    hovered_in(app, at, sheet, point, band, more, Among::Lines(want))
 }
 
 /// [`hovered`], with a flat pattern view's places too ([`pick_with_flat`]): the Dimension tool's.
 pub(super) fn hovered_with_flat(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f64, more: bool) -> Option<(u64, Picked)> {
-    hovered_in(app, at, sheet, point, band, more, Want::Nearest, true)
+    hovered_in(app, at, sheet, point, band, more, Among::WithFlat)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn hovered_in(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f64, more: bool, want: Want, flat: bool) -> Option<(u64, Picked)> {
+/// [`hovered_with_flat`] while a section of the sheet is cut again, for [`pick_on_last_cut`].
+pub(super) fn hovered_on_last_cut(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f64, more: bool) -> Option<(u64, Picked)> {
+    hovered_in(app, at, sheet, point, band, more, Among::LastCut)
+}
+
+fn hovered_in(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f64, more: bool, from: Among) -> Option<(u64, Picked)> {
     if !more {
         app.drawing_workspace.edge_hover = None;
         return None;
     }
     let revision = app.session.revision;
     let drawn = drawing_scene::drawn_serial(&app.session);
-    let prefer_hidden = flat && app.drawing_workspace.prefer_hidden_dimension;
+    let prefer_hidden = !matches!(from, Among::Lines(_)) && app.drawing_workspace.prefer_hidden_dimension;
     let kept = app
         .drawing_workspace
         .edge_hover
         .take()
         // A miss is not kept: the view under the pointer may be drawn since, and picking again
-        // draws nothing ([`drawing_scene::line_shown_at`]). A line is kept only while the sheet is
-        // as drawn when it was picked.
+        // draws nothing ([`drawing_scene::line_shown_at`]). On a last cut it is: every view there is
+        // drawn, and is looked in until it is drawn again. A line is kept only while the sheet is as
+        // drawn when it was picked.
         .filter(|h| {
             h.sheet == sheet
-                && h.want == want
                 && h.revision == revision
                 && h.drawn == drawn
-                && h.flat == flat
+                && h.from == from
                 && h.prefer_hidden == prefer_hidden
-                && h.hit.is_some()
+                && (h.hit.is_some() || from == Among::LastCut)
                 && h.at.dist(point) * at_scale(at) <= RELAYOUT_PX
         });
-    let looked_up =
-        |app: &mut SolveApp| if flat { pick_with_flat(app, sheet, point, band, false) } else { pick_want(app, sheet, point, band, false, want) };
-    let hover = kept.unwrap_or_else(|| Hover { sheet, revision, drawn, at: point, want, flat, prefer_hidden, hit: looked_up(app).ok().flatten() });
+    let looked_up = |app: &mut SolveApp| match from {
+        Among::Lines(want) => pick_want(app, sheet, point, band, false, want),
+        Among::WithFlat => pick_with_flat(app, sheet, point, band, false),
+        Among::LastCut => match line_on_last_cut(app, sheet, point, band)? {
+            Some(hit) => Ok(Some(picked(hit))),
+            None => flat_pick(app, sheet, point, band, false),
+        },
+    };
+    let hover = kept.unwrap_or_else(|| Hover { sheet, revision, drawn, at: point, from, prefer_hidden, hit: looked_up(app).ok().flatten() });
     let hit = hover.hit.clone();
     app.drawing_workspace.edge_hover = Some(hover);
     hit
@@ -485,6 +594,12 @@ fn hovered_in(app: &mut SolveApp, at: OnScreen, sheet: u64, point: Vec2, band: f
 /// Paper points per millimetre on screen.
 pub(super) fn at_scale(at: OnScreen) -> f64 {
     at.screen(Vec2::new(1.0, 0.0)).x as f64 - at.screen(Vec2::ZERO).x as f64
+}
+
+/// Where the pointer was when what is under it was last looked up, for tests.
+#[cfg(test)]
+pub(crate) fn looked_up_at(app: &SolveApp) -> Option<Vec2> {
+    app.drawing_workspace.edge_hover.as_ref().map(|h| h.at)
 }
 
 /// The body whose line is under the pointer, for tests.
