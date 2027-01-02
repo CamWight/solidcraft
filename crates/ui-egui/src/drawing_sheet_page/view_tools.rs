@@ -208,6 +208,8 @@ pub(super) fn owns_drag(
         && !drawing_workspace::placing_view(app)
         && !drawing_workspace::placing_note(app)
         && !drawing_workspace::placing_balloon(app)
+        && drawing_workspace::placing_dimension_set(app).is_none()
+        && drawing_workspace::dimension_set::adding(app).is_none()
         && !drawing_workspace::placing_revision_tag(app)
         && !drawing_workspace::placing_centre_mark(app)
         && !drawing_workspace::placing_centre_line(app)
@@ -244,13 +246,12 @@ pub(super) fn placed(kind: ObjectKind) -> bool {
 /// The dimensions among `items` that a sheet drag by `way` lays out where they go, each alone
 /// ([`DimensionDrag`]): every dragged dimension but one whose view moves too, dragged or lined up with
 /// a dragged view that follows it ([`views_moved`]). That one goes with its view as it is, as
-/// `drawing.object.move` takes it.
+/// `drawing.object.move` takes it. A dragged view that stays, a revolved section, takes none along.
 pub(super) fn live_dimensions(drawing: &Drawing, items: &[(crate::dim_view::Dragged, Vec2)], way: Vec2) -> Vec<u64> {
     use crate::dim_view::Dragged;
     let ids: Vec<u64> = items.iter().filter_map(|(item, _)| if let Dragged::Drawing(id) = item { Some(*id) } else { None }).collect();
     let moved = views_moved(drawing, &ids, way);
-    let stays = |view: u64| !ids.contains(&view) && !moved.contains_key(&view);
-    ids.iter().copied().filter(|id| drawing.dimension(*id).is_some_and(|dimension| stays(dimension.view))).collect()
+    ids.iter().copied().filter(|id| drawing.dimension(*id).is_some_and(|dimension| !moved.contains_key(&dimension.view))).collect()
 }
 
 /// Keeps `live` to the dimensions of `items` that `drawing`'s sheet drag by `way` lays out alone, each
@@ -502,18 +503,27 @@ pub(super) fn box_select(
     }
 }
 
-/// Where a drag on the sheet has its pointer: on the frame that ends it, where the button came up. The
-/// pointer may have moved on in that same frame, and what was dragged stays where it was let go (#39113).
-pub(super) fn drag_point(ui: &egui::Ui, response: &egui::Response) -> Option<egui::Pos2> {
-    let let_go = response.drag_stopped().then(|| {
-        ui.input(|input| {
-            input.events.iter().find_map(|event| match event {
-                egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, .. } => Some(*pos),
-                _ => None,
-            })
+/// Where the button came up in this frame. The pointer may have moved on in that same frame (#39113).
+fn let_go(ui: &egui::Ui) -> Option<egui::Pos2> {
+    ui.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, .. } => Some(*pos),
+            _ => None,
         })
-    });
-    let_go.flatten().or_else(|| response.interact_pointer_pos())
+    })
+}
+
+/// Where a drag on the sheet has its pointer: on the frame that ends it, where the button came up, so what was
+/// dragged stays where it was let go.
+pub(super) fn drag_point(ui: &egui::Ui, response: &egui::Response) -> Option<egui::Pos2> {
+    response.drag_stopped().then(|| let_go(ui)).flatten().or_else(|| response.interact_pointer_pos())
+}
+
+/// Where the sheet has its pointer, none while something covers it there: on a frame that is a click, where the
+/// button came up, so the click takes what was under it.
+pub(super) fn sheet_point(app: &SolveApp, ui: &egui::Ui, response: &egui::Response) -> Option<egui::Pos2> {
+    let clicked = response.clicked().then(|| let_go(ui)).flatten();
+    clicked.or_else(|| response.hover_pos()).filter(|point| !crate::shell::covered(app, *point))
 }
 
 pub(super) struct Canvas<'a> {
@@ -670,7 +680,7 @@ impl Canvas<'_> {
             }
             state.drag = Some(Drag { view, from, pointer, revision: app.session.revision });
         } else if self.response.clicked()
-            && let Some(mark) = self.auto_mark_clicked(app)
+            && let Some(mark) = self.auto_mark_clicked(app, ui)
         {
             // An automatic centre mark or line inside its view is picked on its own (#34859).
             super::auto_marks::pick(app, mark);
@@ -679,7 +689,7 @@ impl Canvas<'_> {
             if !add {
                 super::auto_marks::clear(app);
             }
-            let hover = self.response.hover_pos().filter(|point| !crate::shell::covered(app, *point));
+            let hover = sheet_point(app, ui, self.response);
             let only = sole_selected_balloon(app, self.drawing);
             let hit = hover
                 .and_then(|point| {
@@ -696,7 +706,7 @@ impl Canvas<'_> {
         }
         let mut refused = None;
         if !tool {
-            let hover = self.response.hover_pos().filter(|point| !crate::shell::covered(app, *point));
+            let hover = sheet_point(app, ui, self.response);
             let words = grips::paint(app, ui, self.painter, self.at, self.sheet(), state.grip.as_ref(), hover);
             refused = hover.zip(words);
         }
@@ -759,8 +769,13 @@ impl Canvas<'_> {
                     state.drag = None;
                     // One undo step, undone with Ctrl+Z as any other, by the move every drag on the sheet makes.
                     let by = target - drag.from;
-                    if let Err(error) = app.run("drawing.object.move", json!({"objects": [encode(drag.view)], "by_mm": [by.x, by.y]})) {
-                        app.set_status(error, true);
+                    match app.run("drawing.object.move", json!({"objects": [encode(drag.view)], "by_mm": [by.x, by.y]})) {
+                        Ok(reply) => {
+                            if let Some(why) = drawing_workspace::stayed(&reply) {
+                                drawing_workspace::say_refused(app, "drawing.object.move", why);
+                            }
+                        }
+                        Err(error) => app.set_status(error, true),
                     }
                 }
             } else if !ui.input(|input| input.pointer.primary_down()) {
@@ -776,8 +791,8 @@ impl Canvas<'_> {
 
     /// The automatic centre mark or line a click lands on: one under the pointer inside its view,
     /// with no balloon tip or object placed on the view over it.
-    fn auto_mark_clicked(&self, app: &SolveApp) -> Option<drawing_scene::AutoMarkState> {
-        let point = self.response.hover_pos().filter(|point| !crate::shell::covered(app, *point))?;
+    fn auto_mark_clicked(&self, app: &SolveApp, ui: &egui::Ui) -> Option<drawing_scene::AutoMarkState> {
+        let point = sheet_point(app, ui, self.response)?;
         if balloon_tip_at(self.balloons, sole_selected_balloon(app, self.drawing), point, self.at).is_some() {
             return None;
         }

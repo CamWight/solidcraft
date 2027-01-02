@@ -426,12 +426,13 @@ pub fn paper_group(
 ) -> Option<OnPaper> {
     let set = |text: Option<&str>| Text::set(text, text_height_mm, lettering, &TextStyle::default());
     let text = || set_dimension_text(resolved, lettering, text_height_mm);
-    laid_out(dimension, resolved, frame, rotation, breaks, pens, ends, text_direction, shape, text_height_mm, &set, &text)
+    laid_out(dimension, resolved, frame, rotation, breaks, pens, ends, text_direction, shape, &OnceCell::new(), text_height_mm, &set, &text)
 }
 
 /// [`paper_group`] with its texts from `set` (a chain's or a set's members', an ordinate set's numbers)
 /// and `text` (its own, as [`set_dimension_text`] sets it): set now, or kept from a drag's pickup
-/// ([`crate::cmd::DimensionDrag`]), so laying it out at another place sets no text again.
+/// ([`crate::cmd::DimensionDrag`]), so laying it out at another place sets no text again. `outline` is made from `shape`
+/// when its kind needs one, or kept from the pickup too, for this dimension alone.
 pub(crate) fn laid_out(
     dimension: &Dimension,
     resolved: &Resolved,
@@ -442,6 +443,7 @@ pub(crate) fn laid_out(
     ends: [EndStyle; 2],
     text_direction: TextDirection,
     shape: ViewShape<'_>,
+    outline: &OnceCell<ViewOutline>,
     text_height_mm: f64,
     set: &dyn Fn(Option<&str>) -> Text,
     text: &dyn Fn() -> Text,
@@ -459,8 +461,9 @@ pub(crate) fn laid_out(
             }
         }
     }
+    let outline = || outline.get_or_init(|| ViewOutline::of(shape, turn));
     let reach = match &dimension.kind {
-        DimensionKind::FlatDistance { a, b, direction, .. } => flat_reach(&on, [a, b], *direction, shape, turn),
+        DimensionKind::FlatDistance { a, b, direction, .. } => flat_reach(&on, [a, b], *direction, outline()),
         _ => reach_segments(resolved, frame, turn, breaks),
     };
     // Its own direction, where it sets one, else the drawing's.
@@ -476,8 +479,7 @@ pub(crate) fn laid_out(
         ..Drawn::default()
     };
     if let DimensionKind::Ordinate { direction, .. } = &dimension.kind {
-        let outline = Outline::of(shape, turn);
-        ordinate(&on, *direction, dimension.offset_mm, resolved, &outline, &set, stack_mm_for(text_height_mm), &mut drawn)?;
+        ordinate(&on, *direction, dimension.offset_mm, resolved, outline(), &set, stack_mm_for(text_height_mm), &mut drawn)?;
     } else {
         // A dimension from an older drawing starts its extension lines from its points, as it did.
         let lines = if dimension.extension_from_point { None } else { shape.lines };
@@ -559,7 +561,7 @@ pub(crate) fn laid_out(
 }
 
 /// Maps one 3D point in the design's frame onto the view's own 2D axes, applying any view breaks.
-fn point_on_view(point: Vec3, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Option<Vec2> {
+pub(crate) fn point_on_view(point: Vec3, frame: &ViewFrame, turn: Turn, breaks: Option<&BreakMap>) -> Option<Vec2> {
     let paper = frame.to_paper(point);
     let shown = match breaks {
         Some(map) => solidcraft_feature_drawing::view_break::paper_point(frame, map, paper).ok()??,
@@ -578,10 +580,10 @@ fn anchor_points(resolved: &Resolved, frame: &ViewFrame, turn: Turn, breaks: Opt
 /// stretch across the measuring direction through it that the flat's outline spans, so its
 /// extension line starts a gap past the outline as an edge's does, never drawn across the flat
 /// from the bend line inside it. A hole's or an edge's end starts from its point as before.
-fn flat_reach(on: &[Vec2], refs: [&FlatRef; 2], direction: LinearDirection, shape: ViewShape<'_>, turn: Turn) -> [Vec<(Vec2, Vec2)>; 2] {
+fn flat_reach(on: &[Vec2], refs: [&FlatRef; 2], direction: LinearDirection, outline: &ViewOutline) -> [Vec<(Vec2, Vec2)>; 2] {
     let (Some(&a), Some(&b)) = (on.first(), on.get(1)) else { return [Vec::new(), Vec::new()] };
     let Some(coords) = LineCoords::forward(direction, b - a) else { return [Vec::new(), Vec::new()] };
-    let lines: Vec<[Vec2; 2]> = Outline::of(shape, turn)
+    let lines: Vec<[Vec2; 2]> = outline
         .lines
         .iter()
         .filter_map(|seg| match seg {
@@ -955,7 +957,8 @@ pub(crate) enum NotDragged {
     MemberTexts,
     /// Between the ends of two silhouettes or faces: a line across them runs beyond one of them.
     BetweenEnds,
-    /// Between a set's outermost points on its two sides: its lines stand outside what it measures.
+    /// Between a set's outermost points on its two sides, or for an ordinate set between the sides of what
+    /// its view draws: its lines stand outside them.
     WithinSet,
     /// Its text's size waits for a font to fall back to, and the drag needs it.
     TextWaits,
@@ -979,7 +982,7 @@ pub(crate) fn dragged(
 ) -> Result<(f64, TextPlace), NotDragged> {
     // The text's half size, which a linear one's lift above its line depends on: set only when asked.
     let half = || half_of(&set_dimension_text(resolved, lettering, text_height_mm));
-    dragged_with(dimension, resolved, frame, rotation, breaks, text_direction, shape, drag, &half)
+    dragged_with(dimension, resolved, frame, rotation, breaks, text_direction, shape, &OnceCell::new(), drag, &half)
 }
 
 /// `text`'s half size for a drag, or why a drag can't have it yet.
@@ -995,8 +998,8 @@ pub(crate) fn half_of(text: &Text) -> Result<Vec2, NotDragged> {
 /// one's text turns with its leader; an angle's offset keeps its sign. A chain's or a set's texts sit
 /// on their members, so only its line is dragged: a baseline set's nearest line, or the end of an
 /// ordinate set's leaders, past the outermost point on the point's side (an ordinate's past what its
-/// view draws there too, `shape`, as its layout stands off it). Worked out on the view's own axes,
-/// as its offset and text place are saved.
+/// view draws there too, `shape`, as its layout stands off it, with `outline` kept as in [`laid_out`]).
+/// Worked out on the view's own axes, as its offset and text place are saved.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn dragged_with(
     dimension: &Dimension,
@@ -1006,6 +1009,7 @@ pub(crate) fn dragged_with(
     breaks: Option<&BreakMap>,
     text_direction: TextDirection,
     shape: ViewShape<'_>,
+    outline: &OnceCell<ViewOutline>,
     drag: Drag,
     half: &dyn Fn() -> Result<Vec2, NotDragged>,
 ) -> Result<(f64, TextPlace), NotDragged> {
@@ -1081,7 +1085,7 @@ pub(crate) fn dragged_with(
         // never nearer than the shortest set its layout draws.
         (DimensionKind::Ordinate { direction, .. }, points, Drag::Line(p)) => {
             let coords = set_coords(points, *direction).ok_or(NotDragged::NoPlace)?;
-            let reach = [points, &Outline::of(shape, turn).corners].concat();
+            let reach = [points, &outline.get_or_init(|| ViewOutline::of(shape, turn)).corners].concat();
             let past = |side: f64| {
                 let offset = coords.across(p) - coords.reach(&reach, side);
                 Ok((if side_of(offset) == side && offset.abs() < SHORTEST_SET_MM { side * SHORTEST_SET_MM } else { offset }, place))
@@ -1330,7 +1334,7 @@ fn ordinate(
     direction: LinearDirection,
     offset: f64,
     resolved: &Resolved,
-    outline: &Outline,
+    outline: &ViewOutline,
     set: &impl Fn(Option<&str>) -> Text,
     nearest_set_mm: f64,
     out: &mut Drawn,
@@ -1357,13 +1361,15 @@ fn ordinate(
     let at = |along: f64, across: f64| coords.unit * along + coords.normal * across;
     let reach = [points, &outline.corners].concat();
     let (positive, negative) = (coords.reach(&reach, 1.0), coords.reach(&reach, -1.0));
-    let (positive_starts, negative_starts) = (OnceCell::new(), OnceCell::new());
+    let [positive_starts, negative_starts] = &outline.starts;
     let halves: Vec<Vec2> = places.iter().map(|(_, text)| text.half).collect();
     // Even the nearest knee is at least a gap past the outline along the leader. Moving the
     // knee farther out leaves the first clear point in place. Find the starts once per side.
     let lay = |side: f64, distance: f64| {
-        let (outer, starts) = if side > 0.0 { (positive, &positive_starts) } else { (negative, &negative_starts) };
+        let (outer, starts) = if side > 0.0 { (positive, positive_starts) } else { (negative, negative_starts) };
         let starts: &Vec<Vec2> = starts.get_or_init(|| {
+            #[cfg(test)]
+            STARTS_FOUND.set(STARTS_FOUND.get() + 1);
             let near = outer + side * SHORTEST_SET_MM;
             places
                 .iter()
@@ -1461,15 +1467,28 @@ pub(crate) fn shares_area(a: &Aabb2, b: &Aabb2) -> bool {
 /// its solid lines (or of its box, without them) and those lines, and the other views' boxes on paper.
 /// Nothing, when the shape isn't known.
 #[derive(Default)]
-struct Outline {
+pub(crate) struct ViewOutline {
     corners: Vec<Vec2>,
     lines: Vec<Seg2>,
     /// The other views' boxes on paper, from the view's centre ([`ViewShape::neighbours`]).
     neighbours: Vec<Aabb2>,
+    /// Where the leaders of the ordinate set laid out past it start, on its positive side and on its negative one:
+    /// its points, its texts and the lines above say so, which all stay while the set is dragged.
+    starts: [OnceCell<Vec<Vec2>>; 2],
 }
 
-impl Outline {
-    fn of(shape: ViewShape<'_>, turn: Turn) -> Outline {
+#[cfg(test)]
+thread_local! {
+    /// How many times a set's leaders were started on one of its sides on this thread, reading all the view's lines.
+    pub(crate) static STARTS_FOUND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many [`ViewOutline`]s were made on this thread, for tests of what a drag makes again.
+    pub(crate) static OUTLINES_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl ViewOutline {
+    fn of(shape: ViewShape<'_>, turn: Turn) -> ViewOutline {
+        #[cfg(test)]
+        OUTLINES_MADE.set(OUTLINES_MADE.get() + 1);
         let lines: Vec<Seg2> = shape.lines.map_or_else(Vec::new, |group| solid_lines(group).map(|seg| turn.back_seg(seg)).collect());
         // The box round its solid lines on its own axes; else its box on paper, turned back, which for a
         // turned view stands out past them.
@@ -1482,7 +1501,7 @@ impl Outline {
             shape.boundary.filter(known).map_or_else(Vec::new, |b| corners_of(b).into_iter().map(|p| turn.back(p)).collect())
         };
         let neighbours = shape.neighbours.iter().filter(|b| known(b)).copied().collect();
-        Outline { corners, lines, neighbours }
+        ViewOutline { corners, lines, neighbours, starts: Default::default() }
     }
 }
 

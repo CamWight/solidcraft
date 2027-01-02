@@ -858,7 +858,7 @@ fn a_note_not_drawn_has_no_layout_and_says_why() {
 fn a_notes_layout_never_waits_for_a_font() {
     let (mut s, _, view, _) = placed();
     let added = run(&mut s, ADD, json!({"anchor": {"view": ids::encode(view)}, "at": [0, -30], "content": "\u{30fd} 1"}));
-    let waits = "its text waits for a font to fall back to; drawing.scene draws it when one is found";
+    let waits = "its text waits for a font to fall back to; the sheet shows it when one is found";
     assert!(added.get("layout").is_none() && added["layout_why"] == waits, "{added}");
     sheet_now(&s);
     // Found, or known to be in no font: either way the answer is in, and the layout with it.

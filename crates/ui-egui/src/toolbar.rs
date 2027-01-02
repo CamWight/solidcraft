@@ -4041,12 +4041,21 @@ fn shortcuts_focused(app: &mut SolveApp, ctx: &egui::Context) {
         if drawing
             && k == Key::Enter
             && mods.is_none()
-            && (crate::drawing_workspace::dimension::place_preview(app) || crate::drawing_workspace::centre_line::apply_by_enter(app))
+            && (crate::drawing_workspace::dimension::place_preview(app)
+                || crate::drawing_workspace::dimension_set::place_preview(app)
+                || crate::drawing_workspace::centre_line::apply_by_enter(app))
         {
             continue;
         }
         // Tab takes the model line under a centre annotation the Dimension tool shades, and back (#32487).
         if drawing && k == Key::Tab && mods.is_none() && crate::drawing_workspace::dimension::cycle_pick(app) {
+            // egui would otherwise move the keyboard to the first control, and the next Tab with it.
+            ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+            continue;
+        }
+        // Backspace drops the Ordinate or Baseline tool's last pick (#33833) before it hides
+        // or deletes anything.
+        if drawing && k == Key::Backspace && mods.is_none() && crate::drawing_workspace::dimension_set::drop_last(app) {
             continue;
         }
         // Delete and Backspace delete the selection through the model's own path.

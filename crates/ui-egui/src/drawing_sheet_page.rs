@@ -39,10 +39,13 @@ mod grips;
 mod symbol_grips;
 pub(crate) mod text_snap;
 mod view_tools;
+#[cfg(test)]
+pub(crate) use grips::random;
 pub(crate) use view_tools::table_snap_lines;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,7 +53,7 @@ use cad_values::{Loop2, Region2, Seg2, Vec2};
 use egui::{Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
 use solidcraft_engine::drawing_scene::{self, SheetObject, SheetPicture, Status};
-use solidcraft_engine::geom::paper::text::TextRun;
+use solidcraft_engine::geom::paper::text::{Font, PlacedGlyph, TextRun};
 use solidcraft_engine::geom::paper::{Clip, Dashes, Group, Item, ObjectKind, Prepared, Scene};
 use solidcraft_engine::geom::pixel_grid::{GridWindow, PixelGrid};
 use solidcraft_engine::geom::prelude::*;
@@ -980,7 +983,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     if app.drawing_workspace.page_view != 0 {
         crate::scenario::publish_rect(&format!("sheet:paper:{}", app.drawing_workspace.page_view), sheet_rect);
     }
-    let hover_screen = response.hover_pos().filter(|p| !listing && !crate::shell::covered(app, *p));
+    let hover_screen = view_tools::sheet_point(app, ui, &response).filter(|_| !listing);
     // Views and annotations use sheet coordinates throughout the unobstructed canvas.
     // Preview them with the same clip as their ink. Images and the title block stay on paper.
     let hover = hover_screen.map(|p| at.paper(p)).filter(|p| p.is_finite());
@@ -1049,6 +1052,20 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         let clicks = crate::drawing_workspace::dimension::Clicks::of_frame(response.clicked(), response.double_clicked());
         crate::drawing_workspace::dimension::on_sheet(app, &painter, at, sheet, point, HOVER_BAND / at.scale, clicks);
     }
+    let placing_set = owns_tools.then(|| crate::drawing_workspace::placing_dimension_set(app)).flatten();
+    if let Some(kind) = placing_set
+        && !view_tools::dragging_dimension()
+        && let Some(point) = hover
+    {
+        // One pick for a double-click, not a pick and a place.
+        let clicked = response.clicked() && !response.double_clicked();
+        crate::drawing_workspace::dimension_set::on_sheet(app, &painter, at, sheet, point, band, clicked, kind, &view.objects);
+    }
+    let adding_points = owns_tools && crate::drawing_workspace::dimension_set::adding(app).is_some();
+    if adding_points && let Some(point) = hover {
+        let clicked = response.clicked() && !response.double_clicked();
+        crate::drawing_workspace::dimension_set::add_on_sheet(app, &painter, at, sheet, point, band, clicked, &view.objects);
+    }
     let placing_balloon = owns_tools && crate::drawing_workspace::placing_balloon(app);
     if placing_balloon && let Some(point) = hover {
         // As the Dimension tool's: the second click of a double-click is not one of the tool's.
@@ -1082,7 +1099,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     // the sketch's Dimension tool does, and the tool stays in hand; anywhere else it changes nothing.
     if response.double_clicked()
         && let Some(hit) = annotation.filter(|hit| hit.kind == ObjectKind::Dimension)
-        && let Some(pointer) = response.interact_pointer_pos()
+        && let Some(pointer) = hover_screen
     {
         crate::drawing_workspace::edit_in_place(app, hit.object, pointer);
     }
@@ -1093,6 +1110,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         || placing_note
         || placing_table
         || placing_dimension
+        || placing_set.is_some()
+        || adding_points
         || placing_balloon
         || placing_image
         || placing_centre_mark
@@ -1145,8 +1164,17 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         && !crate::mouse_gesture::took_press(app)
         && let Some(point) = response.interact_pointer_pos().filter(|point| !crate::shell::covered(app, *point))
     {
-        if placing {
-            crate::drawing_workspace::finish_tool(app);
+        if adding_points {
+            crate::drawing_workspace::dimension_set::stop_adding(app);
+        } else if placing {
+            // A set being placed goes where its preview is first, as Enter places it (#33833); refused, or
+            // with too few points picked, the tool stays with its picks and the status bar says why.
+            let refused = placing_set.is_some()
+                && crate::drawing_workspace::dimension_set::place_preview(app)
+                && crate::drawing_workspace::dimension_set::has_picks(app);
+            if !refused {
+                crate::drawing_workspace::finish_tool(app);
+            }
         } else {
             let held = crate::tool_modifiers::Held::from_modifiers(ui.input(|input| input.modifiers));
             crate::context_menu::open(app, point, held);
@@ -1155,10 +1183,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     // A double-click on an arrow of a section's cutting line flips the section (#32740); elsewhere on
     // the line it opens the section's options, as a double-click on the section does.
     let sheet_grips = grips::Sheet { drawing: &drawing, objects: &view.objects, cuts: &view.cuts, centres: &view.centres, stale: &view.stale };
-    let flipped = owns_tools
-        && response.double_clicked()
-        && !placing
-        && response.interact_pointer_pos().is_some_and(|screen| cut_line::flip_at(app, at, sheet_grips, screen));
+    let flipped =
+        owns_tools && response.double_clicked() && !placing && hover_screen.is_some_and(|screen| cut_line::flip_at(app, at, sheet_grips, screen));
     if owns_tools
         && response.double_clicked()
         && !placing
@@ -1168,9 +1194,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         let opens = crate::drawing_workspace::kinds::double_click_opens(hit.kind);
         let kind = opens.then(|| crate::drawing_workspace::page_for(&drawing, hit.object)).flatten();
         // A dimension's or a note's text is edited where it is, as a sketch dimension's value is.
-        let at = response.interact_pointer_pos().or_else(|| response.hover_pos());
         if let Some(kind) = kind
-            && !at.is_some_and(|at| crate::drawing_workspace::edit_in_place(app, hit.object, at))
+            && !hover_screen.is_some_and(|at| crate::drawing_workspace::edit_in_place(app, hit.object, at))
         {
             crate::drawing_workspace::edit_object(app, kind, hit.object);
         }
@@ -1180,7 +1205,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
         && response.double_clicked()
         && !placing
         && !hit.is_some_and(|hit| drawing.has_object(hit.object) || crate::drawing_workspace::kinds::covers_title_cells(hit.kind))
-        && let (Some(point), Some(at)) = (on_paper, response.interact_pointer_pos())
+        && let (Some(point), Some(at)) = (on_paper, hover_screen)
     {
         crate::drawing_workspace::edit_title_cell(app, sheet, point, at);
     }
@@ -3247,6 +3272,7 @@ fn unchanged(previous: &Marks, scene: &Scene) -> Vec<bool> {
 fn mark_groups(scene: &Scene, tol: f64, detail: bool, previous: Option<(Vec<GroupMarks>, &[bool])>) -> Result<Vec<GroupMarks>, Fault> {
     let prepared = scene.prepare().map_err(|e| Fault::Invalid(e.to_string()))?;
     let mut budget = MAX_POINTS;
+    let mut glyphs = Glyphs::new();
     let mut groups = Vec::with_capacity(prepared.groups().len());
     let sheet = Aabb2 { min: Vec2::ZERO, max: scene.size_mm };
     let (old, same) = previous.unwrap_or_default();
@@ -3258,12 +3284,13 @@ fn mark_groups(scene: &Scene, tol: f64, detail: bool, previous: Option<(Vec<Grou
             budget = budget.checked_sub(cached.points).ok_or(Fault::TooMany)?;
             groups.push(cached);
         } else {
-            groups.push(mark_group(group, &prepared, clips.get(&group.object).copied(), sheet, tol, detail, &mut budget)?);
+            groups.push(mark_group(group, &prepared, clips.get(&group.object).copied(), sheet, tol, detail, &mut glyphs, &mut budget)?);
         }
     }
     Ok(groups)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mark_group(
     group: &Group,
     prepared: &Prepared<'_>,
@@ -3271,6 +3298,7 @@ fn mark_group(
     sheet: Aabb2,
     tol: f64,
     detail: bool,
+    glyphs: &mut Glyphs,
     budget: &mut usize,
 ) -> Result<GroupMarks, Fault> {
     let before = *budget;
@@ -3312,19 +3340,7 @@ fn mark_group(
                 let Some(font) = prepared.font(run) else { continue };
                 // A glyph at a time: one run's slabs across every glyph would be far more triangles.
                 for glyph in &run.glyphs {
-                    let one = TextRun {
-                        font: run.font,
-                        scale: run.scale,
-                        origin: run.origin,
-                        angle: run.angle,
-                        slant: run.slant,
-                        glyphs: vec![*glyph],
-                        text: String::new(),
-                        clusters: Vec::new(),
-                        rtl: run.rtl,
-                    };
-                    let loops: Vec<Loop2> = one.outlines(font).collect();
-                    marks.extend(fill(&loops, tol, budget)?);
+                    marks.extend(glyph_mark(run, glyph, font, tol, glyphs, budget)?);
                 }
             }
             Item::Picture(picture) => {
@@ -3341,6 +3357,45 @@ fn mark_group(
         roles.resize(marks.len(), line_role(group.kind, item.into()));
     }
     Ok(GroupMarks { owner: group.object, kind: group.kind, callout, marks, roles, points: before - *budget })
+}
+
+/// The different glyphs of one build's text, by font, glyph, and the bits of the run's scale, angle and
+/// slant: each one's mark with the glyph at the paper's origin (None when it draws nothing), and the points
+/// it takes of the budget.
+type Glyphs = HashMap<([u8; 32], u16, [u64; 3]), (Option<Mark>, usize)>;
+
+/// The mark of `run`'s `glyph`, in `font`. A sheet's or a set's numbers are the same few glyphs over and
+/// over, so each different one is cut into triangles once, in `glyphs`, and moved to each of its places.
+fn glyph_mark(run: &TextRun, glyph: &PlacedGlyph, font: &Font, tol: f64, glyphs: &mut Glyphs, budget: &mut usize) -> Result<Option<Mark>, Fault> {
+    let key = (run.font, glyph.id, [run.scale, run.angle, run.slant].map(f64::to_bits));
+    let (cut, points) = match glyphs.entry(key) {
+        Entry::Occupied(cut) => cut.into_mut(),
+        Entry::Vacant(place) => {
+            let one = TextRun {
+                font: run.font,
+                scale: run.scale,
+                origin: Vec2::ZERO,
+                angle: run.angle,
+                slant: run.slant,
+                glyphs: vec![PlacedGlyph { x: 0.0, rise: 0.0, ..*glyph }],
+                text: String::new(),
+                clusters: Vec::new(),
+                rtl: run.rtl,
+            };
+            let loops: Vec<Loop2> = one.outlines(font).collect();
+            let mut left = *budget;
+            let cut = fill(&loops, tol, &mut left)?;
+            place.insert((cut, *budget - left))
+        }
+    };
+    *budget = budget.checked_sub(*points).ok_or(Fault::TooMany)?;
+    let Some(Mark::Fill { triangles, outlines, bounds }) = cut else { return Ok(None) };
+    let by = run.placement(glyph)(Vec2::ZERO);
+    Ok(Some(Mark::Fill {
+        triangles: triangles.iter().map(|corners| corners.map(|p| p + by)).collect(),
+        outlines: outlines.iter().map(|outline| outline.iter().map(|p| *p + by).collect()).collect(),
+        bounds: Aabb2 { min: bounds.min + by, max: bounds.max + by },
+    }))
 }
 
 fn bounds_of(points: &[Vec2]) -> Aabb2 {

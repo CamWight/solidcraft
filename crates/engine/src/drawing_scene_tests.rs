@@ -1054,6 +1054,34 @@ fn the_provider_draws_a_view_a_step_until_it_is_the_built_scene() {
     assert_eq!((s.drawing_scenes.projections, extract(&mut s, sheet).unwrap().generation), (2, both.generation));
 }
 
+/// A sheet with centre marks asks for the features' statuses each time it is looked at, and copies them only when one
+/// changed (#33833): a look at a sheet that stands still, or that only the drawing changed, costs no copy per feature.
+#[test]
+fn the_features_statuses_are_copied_only_when_one_changes() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 50, "height": 20, "body_name": "Block"}));
+    let hole = json!({"radius": 6, "height": 52, "base": [40, -1, 10], "axis": "Y", "operation": "cut", "targets": ["Block"], "name": "Hole"});
+    run(&mut s, "solid.cylinder", hole);
+    let (mut s, sheet, [front, _]) = front_and_top_of(s);
+    run(&mut s, "drawing.auto_center_mark.set", json!({"view": ids::encode(front), "enabled": true}));
+    settled(&mut s, sheet);
+    STATUS_COPIES.take();
+    for _ in 0..5 {
+        extract(&mut s, sheet).unwrap();
+    }
+    run(&mut s, "drawing.view.edit", json!({"view": ids::encode(front), "set": {"place": {"at": [160.0, 150.0]}}}));
+    settled(&mut s, sheet);
+    assert_eq!(STATUS_COPIES.take(), 0, "no feature changed");
+
+    for suppressed in [true, false] {
+        run(&mut s, "timeline.suppress", json!({"feature": "Hole", "suppressed": suppressed}));
+        settled(&mut s, sheet);
+        assert_eq!(STATUS_COPIES.take(), 1, "suppressed {suppressed}: copied once, however often it is looked at");
+        let statuses = &s.drawing_scenes.last.as_ref().unwrap().reference_statuses;
+        assert!(statuses.iter().any(|(_, skipped, _)| *skipped) == suppressed, "{statuses:?}");
+    }
+}
+
 /// Moving a view moves its lines and projects nothing: the top view is lined up with the front
 /// one, so both move 50 mm right, and the scene is the built one. Undoing the move projects nothing
 /// either and gives back the scene before it, byte for byte.
@@ -1863,7 +1891,7 @@ fn adding_a_dimension_never_waits_for_its_texts_font() {
     settled(&mut s, sheet);
     let p = json!({"view": ids::encode(front), "kind": {"length": {"edge": [50, 0, 20]}}, "override_text": "\u{30f9} 100"});
     let added = run(&mut s, "drawing.dimension.add", p);
-    let waits = "its text waits for a font to fall back to; drawing.scene draws it when one is found";
+    let waits = "its text waits for a font to fall back to; the sheet shows it when one is found";
     assert!(added.get("layout").is_none() && added["layout_why"] == json!(waits), "{added}");
     settled(&mut s, sheet);
     // Found, or known to be in no font: either way the answer is in, and the layout with it.
@@ -13456,6 +13484,13 @@ fn a_saved_break_shortens_the_real_scene_and_svg_without_changing_other_views() 
         assert_eq!((endpoint.body, endpoint.source), (left.body.clone(), left.source));
     }
     assert!(line_at(&mut s, sheet, Vec2::new(142.5, 145.0), 0.1).unwrap().is_none());
+    // The break's own line names nothing of the model, yet it is a line of the view, not empty paper.
+    assert!(!on_view_line(&mut s, sheet, Vec2::new(142.5, 145.0), 0.1).unwrap(), "in the gap");
+    assert!(on_view_line(&mut s, sheet, Vec2::new(135.0, 145.0), 0.1).unwrap(), "on a model edge");
+    let mark = (0..=80)
+        .map(|i| Vec2::new(140.0, 146.0 + 0.1 * f64::from(i)))
+        .find(|p| line_at(&mut s, sheet, *p, 0.1).unwrap().is_none() && on_view_line(&mut s, sheet, *p, 0.1).unwrap());
+    assert!(mark.is_some(), "the break's line");
 }
 
 #[test]

@@ -99,11 +99,16 @@ impl DimensionOrientation {
     /// where the text is; the others are the one chosen. The sketch's and the drawing's Dimension
     /// tools share it, so a choice means the same in both (#32740).
     pub fn axis(self, auto: impl FnOnce() -> LinearAxis) -> LinearAxis {
+        self.fixed().unwrap_or_else(auto)
+    }
+
+    /// The axis this choice fixes: none for Auto.
+    pub fn fixed(self) -> Option<LinearAxis> {
         match self {
-            Self::Auto => auto(),
-            Self::Aligned => LinearAxis::Aligned,
-            Self::Horizontal => LinearAxis::Horizontal,
-            Self::Vertical => LinearAxis::Vertical,
+            Self::Auto => None,
+            Self::Aligned => Some(LinearAxis::Aligned),
+            Self::Horizontal => Some(LinearAxis::Horizontal),
+            Self::Vertical => Some(LinearAxis::Vertical),
         }
     }
 
@@ -2123,6 +2128,8 @@ struct Drag {
     owned: (usize, usize),
     /// The preview drag has an undo step of its own.
     stepped: bool,
+    /// Why the first thing the last move left where it was stays there: said when the pointer lets go.
+    stayed: Option<String>,
     /// The view the drag started in and its camera at the drag's last step: a camera that
     /// differs at the next step moved the view, not the value.
     view: Option<(View, solidcraft_viewport::Camera)>,
@@ -2502,6 +2509,7 @@ fn begin(app: &SolveApp, items: Vec<(Dragged, Vec2)>, press: Vec2, preview: bool
             still: 0,
             owned,
             stepped: false,
+            stayed: None,
             view: None,
             tile: None,
             relaid: false,
@@ -2587,6 +2595,7 @@ pub fn drag_to(app: &mut SolveApp, to: Vec2) {
             if let Some(going) = g.borrow_mut().as_mut() {
                 (going.moved, going.pointer, going.still, going.applied, going.owned, going.stepped) =
                     (by, way, still, drag.applied, drag.owned, drag.stepped);
+                going.stayed = drag.stayed;
             }
         });
         return;
@@ -2756,9 +2765,8 @@ pub(crate) fn finish_drag_with(app: &mut SolveApp, command: &str, params: &serde
     let Some(mut drag) = DRAG.with(|g| g.borrow_mut().take()) else { return Ok(()) };
     // Taken before the move lands: the move and the command fold together, above what ran meanwhile.
     let fold = drag.preview.then(|| drag.fold_point(app));
-    if drag.preview && drag.moved != drag.applied {
-        let to = drag.moved;
-        move_sheet_items(app, &mut drag, to, true);
+    if drag.preview {
+        let_go(app, &mut drag);
     }
     let done = app.session.execute(command, params).map(|_| ()).map_err(|e| e.to_string());
     match fold {
@@ -2792,29 +2800,40 @@ pub(crate) fn drag_cancel(app: &mut SolveApp) {
 /// now, in its one undo step: `drawing.object.move`, or `drawing.balloon.edit` for an arrow tip.
 pub(crate) fn drag_finish(app: &mut SolveApp) {
     let Some(mut drag) = DRAG.with(|g| g.borrow_mut().take()) else { return };
-    if drag.preview && drag.moved != drag.applied {
+    if drag.preview {
+        let_go(app, &mut drag);
+    }
+}
+
+/// Moves a sheet drag shown as a preview the rest of its way, then says why what it left where it was
+/// stays there, whether the release or an earlier rest left it.
+fn let_go(app: &mut SolveApp, drag: &mut Drag) {
+    if drag.moved != drag.applied {
         let to = drag.moved;
-        move_sheet_items(app, &mut drag, to, true);
+        move_sheet_items(app, drag, to, true);
+    }
+    if let Some(why) = drag.stayed.take() {
+        crate::drawing_workspace::say_refused(app, "drawing.object.move", &why);
     }
 }
 
 /// Moves what a sheet drag shown as a preview drags to the pointer's way `to`, from the way already
 /// moved, in the drag's one undo step (true: it moved). `report` puts a refusal in the status bar:
-/// on release, not while the pointer rests. When another command ran since the drag's own last
-/// step, that step is no longer on top: this move is a step of its own, and the other command's
-/// stays.
+/// on release, not while the pointer rests. Why it left something where it was is kept in
+/// [`Drag::stayed`]. When another command ran since the drag's own last step, that step is no longer
+/// on top: this move is a step of its own, and the other command's stays.
 fn move_sheet_items(app: &mut SolveApp, drag: &mut Drag, to: Vec2, report: bool) -> bool {
     // Where this move's steps fold to, keeping one step for the drag.
     let before = undo_top(app);
     let (design, keep) = drag.fold_point(app);
     let encode = solidcraft_engine::doc::ids::encode;
     let run = |app: &mut SolveApp, id: &str, params: serde_json::Value| match app.run(id, params) {
-        Ok(_) => true,
+        Ok(reply) => Some(reply),
         Err(error) => {
             if report {
                 app.set_status(error, true);
             }
-            false
+            None
         }
     };
     let (mut objects, mut labels, mut moved) = (Vec::new(), Vec::new(), true);
@@ -2824,7 +2843,7 @@ fn move_sheet_items(app: &mut SolveApp, drag: &mut Drag, to: Vec2, report: bool)
             Dragged::Label(view) => labels.push(encode(*view)),
             Dragged::BalloonTip(id) => {
                 let at = *from + to;
-                moved &= run(app, "drawing.balloon.edit", json!({"balloon": encode(*id), "set": {"tip": [at.x, at.y]}}));
+                moved &= run(app, "drawing.balloon.edit", json!({"balloon": encode(*id), "set": {"tip": [at.x, at.y]}})).is_some();
             }
             // Never shown as a preview: they move as the pointer goes ([`drag_to`]).
             Dragged::Sketch(_) | Dragged::Plane { .. } | Dragged::Annotation { .. } | Dragged::Weld { .. } | Dragged::WeldArrow { .. } => {}
@@ -2832,7 +2851,9 @@ fn move_sheet_items(app: &mut SolveApp, drag: &mut Drag, to: Vec2, report: bool)
     }
     let step = to - drag.applied;
     if !objects.is_empty() || !labels.is_empty() {
-        moved &= run(app, "drawing.object.move", json!({"objects": objects, "labels": labels, "by_mm": [step.x, step.y]}));
+        let reply = run(app, "drawing.object.move", json!({"objects": objects, "labels": labels, "by_mm": [step.x, step.y]}));
+        moved &= reply.is_some();
+        drag.stayed = reply.as_ref().and_then(crate::drawing_workspace::stayed).map(str::to_owned);
     }
     // Each move keeps the design as it was before the drag: one undo step for the whole drag.
     fold_above(app, design, keep);

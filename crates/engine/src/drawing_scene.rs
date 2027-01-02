@@ -957,6 +957,55 @@ pub fn has_pickable_lines(s: &Session, view: u64) -> bool {
     })
 }
 
+/// Whether `point_mm` on sheet `sheet` is on any line a view draws there, within `band_mm`: one of the
+/// model's ([`line_at`]) or one no pick names, such as a section's cut outline or a flat pattern's
+/// line. A tool that places something by a click on empty paper asks it first (#33833). The sheet's
+/// views out of date are drawn first, as for [`line_at`].
+pub fn on_view_line(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64) -> Result<bool> {
+    let d = s.drawing(CMD)?.clone();
+    let answer = answered(s, &d, sheet, true)?;
+    let views = answer.objects.iter().filter(|o| o.kind == ObjectKind::View).copied().collect();
+    for view in views_at(&d, views, point_mm, band_mm) {
+        let Some((entry, centre)) = pickable(s, &d, &answer, sheet, view, true)? else { continue };
+        let Some(group) = &entry.drawn.group else { continue };
+        if nearest_indexed_stroke(group.items.iter().enumerate(), point_mm - centre, band_mm).is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What sheet `sheet` of `d` shows, its views out of date drawn first when `draw`.
+fn answered(s: &mut Session, d: &Drawing, sheet: u64, draw: bool) -> Result<SheetView> {
+    if draw {
+        extract(s, sheet)?;
+        settle(s, d);
+    }
+    extract(s, sheet)
+}
+
+/// The view of `views` [`hit`] at `point_mm`, then the one picked through it: a revolved section lies
+/// over its parent on purpose, so where the first has no line in reach, the other of the two is asked.
+fn views_at(d: &Drawing, mut views: Vec<SheetObject>, point_mm: Vec2, band_mm: f64) -> impl Iterator<Item = u64> + use<> {
+    let first = hit(&views, point_mm, band_mm).map(|h| h.object);
+    views.retain(|o| first.is_some_and(|first| crate::drawing_view::turned_into(d, first, o.object)));
+    let through = hit(&views, point_mm, band_mm).map(|h| h.object);
+    first.into_iter().chain(through)
+}
+
+/// View `view` of sheet `sheet` as it is drawn, with its centre there, when its lines can be picked now.
+/// Following the pointer (not `draw`), a view out of date has no lines until it is drawn beside the
+/// window. A drawing held until it is updated draws nothing meanwhile: there, as for a click, the lines
+/// picked are those the view shows, of the model as it was.
+fn pickable<'s>(s: &'s Session, d: &Drawing, answer: &SheetView, sheet: u64, view: u64, draw: bool) -> Result<Option<(&'s Entry, Vec2)>> {
+    let drawing_soon = !draw && !held(s, d) && answer.stale.contains(&view);
+    if drawing_soon || !answer.views.iter().any(|v| v.view == view && v.status == Status::Drawn) {
+        return Ok(None);
+    }
+    let centre = views_on(s, d, sheet)?.into_iter().find(|(id, ..)| *id == view).map(|(.., centre)| centre);
+    Ok(s.drawing_scenes.views.get(&view).zip(centre))
+}
+
 /// What a line is picked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LineFor {
@@ -990,44 +1039,27 @@ pub fn lines_at(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw:
 }
 
 /// Picked for a [`LineFor::Dimension`], the first is the hidden line there, when there is one.
-/// `only_first` leaves out the others. A revolved section lies over its parent on purpose, so where the
-/// view [`hit`] there has no line in reach, the other of the two is picked through it.
+/// `only_first` leaves out the others. The view under the pointer first, then the one through it
+/// ([`views_at`]).
 fn lines_in(s: &mut Session, sheet: u64, point_mm: Vec2, band_mm: f64, draw: bool, pick: LineFor, only_first: bool) -> Result<Vec<LineHit>> {
     let d = s.drawing(CMD)?.clone();
-    let answer = if draw {
-        extract(s, sheet)?;
-        settle(s, &d);
-        extract(s, sheet)?
-    } else {
-        extract(s, sheet)?
-    };
+    let answer = answered(s, &d, sheet, draw)?;
     let read = |o: &SheetObject| pick != LineFor::Cut || d.cut_only(o.object).is_none();
-    let mut views: Vec<SheetObject> = answer.objects.iter().filter(|o| o.kind == ObjectKind::View && read(o)).copied().collect();
-    let Some(view) = hit(&views, point_mm, band_mm).map(|h| h.object) else { return Ok(Vec::new()) };
+    let views = answer.objects.iter().filter(|o| o.kind == ObjectKind::View && read(o)).copied().collect();
     let how = LinePick { point_mm, band_mm, draw, pick, only_first };
-    let lines = lines_on(s, &d, &answer, sheet, view, how)?;
-    if !lines.is_empty() {
-        return Ok(lines);
+    for view in views_at(&d, views, point_mm, band_mm) {
+        let lines = lines_on(s, &d, &answer, sheet, view, how)?;
+        if !lines.is_empty() {
+            return Ok(lines);
+        }
     }
-    views.retain(|o| crate::drawing_view::turned_into(&d, view, o.object));
-    match hit(&views, point_mm, band_mm) {
-        Some(through) => lines_on(s, &d, &answer, sheet, through.object, how),
-        None => Ok(lines),
-    }
+    Ok(Vec::new())
 }
 
 /// [`lines_in`] on view `view` of sheet `sheet`, as `answer` holds it.
 fn lines_on(s: &Session, d: &Drawing, answer: &SheetView, sheet: u64, view: u64, how: LinePick) -> Result<Vec<LineHit>> {
     let LinePick { point_mm, band_mm, draw, pick, only_first } = how;
-    // Following the pointer, a view out of date has no lines until it is drawn beside the window.
-    // A drawing held until it is updated draws nothing meanwhile: there, as for a click, the lines
-    // picked are those the view shows, of the model as it was.
-    let drawing_soon = !draw && !held(s, d) && answer.stale.contains(&view);
-    if drawing_soon || !answer.views.iter().any(|v| v.view == view && v.status == Status::Drawn) {
-        return Ok(Vec::new());
-    }
-    let centre = views_on(s, d, sheet)?.into_iter().find(|(id, ..)| *id == view).map(|(.., centre)| centre);
-    let (Some(centre), Some(entry)) = (centre, s.drawing_scenes.views.get(&view)) else { return Ok(Vec::new()) };
+    let Some((entry, centre)) = pickable(s, d, answer, sheet, view, draw)? else { return Ok(Vec::new()) };
     let Drawn { group: Some(group), owners: Some(owners), .. } = &entry.drawn else { return Ok(Vec::new()) };
     // The group is centred on the view, as it was drawn.
     // Break marks and section outlines can touch a genuine model edge. Only strokes with a
@@ -1526,6 +1558,12 @@ fn drawn_now(s: &Session, d: &Drawing, id: u64) -> Option<(Option<Aabb2>, Option
 thread_local! {
     /// How many views [`drawn_now`] drew on this thread rather than reading them off the page (tests).
     pub(crate) static VIEWS_DRAWN_ALONE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`extract`] copied the features' statuses on this thread (tests): only when they changed.
+    static STATUS_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A view's box, lines, centre-mark strokes and its neighbours' boxes read by [`view_shape_now`].
@@ -5592,7 +5630,8 @@ struct Assembled {
     pending: bool,
     serial: u64,
     inputs: Inputs,
-    reference_statuses: Vec<(u64, bool, Option<String>)>,
+    /// Each feature's id, whether it is skipped and its error: kept while they stay so, not copied for each [`extract`].
+    reference_statuses: Arc<[(u64, bool, Option<String>)]>,
     /// What the design hid for each of its views that shows only what the design shows, in their
     /// order (#22107): an eye toggle changes none of the rest, and its views are then out of date.
     designs: Vec<Option<Arc<DesignHidden>>>,
@@ -6123,8 +6162,15 @@ fn extract_waiting(s: &mut Session, sheet: u64, wait: bool) -> Result<SheetView>
         || !d.datum_features.is_empty()
         || !d.weld_annotations.is_empty()
         || d.views.iter().any(|v| v.centre_marks.is_some());
-    let reference_statuses: Vec<_> =
-        if has_marks { s.model.results.iter().map(|r| (r.id, r.skipped, r.error.clone())).collect() } else { Vec::new() };
+    let results = if has_marks { s.model.results.as_slice() } else { &[] };
+    let kept = s.drawing_scenes.last.as_ref().map(|last| &last.reference_statuses);
+    let kept =
+        kept.filter(|kept| kept.iter().map(|(id, skipped, error)| (*id, *skipped, error)).eq(results.iter().map(|r| (r.id, r.skipped, &r.error))));
+    let reference_statuses = kept.cloned().unwrap_or_else(|| {
+        #[cfg(test)]
+        STATUS_COPIES.set(STATUS_COPIES.get() + 1);
+        results.iter().map(|r| (r.id, r.skipped, r.error.clone())).collect()
+    });
     let designs: Vec<Option<Arc<DesignHidden>>> = on.iter().map(|(_, view, _)| view.design.clone()).collect();
     let file = title_block_text::file_name(s, &d);
     let last = s.drawing_scenes.last.as_ref().filter(|last| !last.pending && last.reads(sheet, &d, &s.doc, &state, &lettering, file.as_deref()));

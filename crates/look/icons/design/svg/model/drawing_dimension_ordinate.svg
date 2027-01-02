@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Ordinate dimensions</title>
+  <path d="M8 41L56 41L56 56L8 56Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M14 41L14 18M32 35L32 18M43 35L43 32L50 25L50 18" fill="none" stroke="currentColor" stroke-width="2.55" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M10 9L18 9M28 9L36 9M46 9L54 9" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="14" cy="41" r="5" fill="#236ead"/>
+</svg>

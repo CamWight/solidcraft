@@ -1978,6 +1978,65 @@ fn a_dimensions_offset_shows_short_keeps_its_digits_and_takes_a_decimal_comma() 
     }
 }
 
+/// A dimension's or a set's window goes with what it shows (#33833): its line dragged while the window is open stays
+/// where it was let go when OK is pressed, with no step beside the drag's, and an undo shows in the fields. An offset
+/// typed before such a drag is what OK keeps.
+#[test]
+fn a_dimensions_window_follows_it_and_keeps_what_is_typed() {
+    let (plain, dimension, _) = plate_dimension_selected();
+    for ((mut h, id), up) in [((plain, dimension), 12.0), (placed_set(), -12.0)] {
+        let offset = |h: &Harness| h.app.session.drawing("test").unwrap().dimension(id).unwrap().offset_mm;
+        let shown = |h: &Harness| crate::dialogs_assembly::num(offset(h), "mm");
+        let drag = |h: &mut Harness, up: f64| {
+            let (text, _) = text_of(h, id);
+            let [from, to] = [0.0, up].map(|up| on_screen(text.x, text.y + up)).map(|[x, y]| pos2(x, y));
+            drag_in_frames(h, from, to - from, 20);
+            release(h, to);
+            settle(h);
+        };
+        let open = |h: &mut Harness| {
+            h.app.session.selection.clear();
+            h.frames(2);
+            crate::drawing_workspace::edit_object(&mut h.app, "dimension", id);
+            h.frames(4);
+        };
+        let ok = |h: &mut Harness| {
+            let button = h.widget(tr!("ui.heading_ok")).expect("the window's OK");
+            h.step(&json!({"click": button})).unwrap();
+            settle(h);
+        };
+        open(&mut h);
+        let (before, undo) = (offset(&h), h.app.session.undo.len());
+        drag(&mut h, up);
+        let dragged = offset(&h);
+        assert!((dragged - before).abs() > 5.0, "the drag moved its line: {before} -> {dragged}");
+        ok(&mut h);
+        assert_eq!((offset(&h), h.app.session.undo.len()), (dragged, undo + 1), "it stays where it was let go");
+
+        open(&mut h);
+        let field = h.widget(&shown(&h)).expect("the Offset field");
+        h.step(&json!({"click": field})).unwrap();
+        h.step(&json!({"key": "A", "cmd": true})).unwrap();
+        let typed = dragged + 30.0 * dragged.signum();
+        h.step(&json!({"text": typed.to_string()})).unwrap();
+        h.frames(2);
+        drag(&mut h, up);
+        let moved = offset(&h);
+        assert!((moved - dragged).abs() > 5.0, "dragged again: {dragged} -> {moved}");
+        ok(&mut h);
+        assert!((offset(&h) - typed).abs() < 1e-9, "the offset typed counts: {} for {typed}", offset(&h));
+        assert_eq!(h.app.session.undo.len(), undo + 3, "one step for the drag and one for OK");
+
+        open(&mut h);
+        h.app.run("edit.undo", json!({})).unwrap();
+        settle(&mut h);
+        assert_eq!(offset(&h), moved);
+        assert!(h.widget(&shown(&h)).is_some(), "the Offset field shows what the undo brought back");
+        ok(&mut h);
+        assert_eq!((offset(&h), h.app.session.undo.len()), (moved, undo + 2), "and OK changes nothing");
+    }
+}
+
 #[test]
 fn edit_view_applies_thin_section_hatching_in_one_undo_step() {
     let (mut h, front) = plate_sheet();
@@ -2406,6 +2465,1285 @@ fn the_new_drawing_tools_open_as_tool_cards() {
     h.step(&json!({"click": on_screen(100.0, 150.0)})).unwrap();
     h.frames(4);
     assert!(in_a_card(&h), "a selected balloon's options: a tool card");
+}
+
+/// The plate's sheet with three holes 8 across through it in a row along its middle: in the front view
+/// (1:2, centred at 140, 180) their rims are circles of radius 2 about (125, 180), (140, 180) and
+/// (155, 180), and the plate's bottom edge runs from (115, 175) to (165, 175). Tool `command` is on.
+fn holes_in_a_row(command: &str) -> Harness {
+    let (mut h, _) = plate_sheet();
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    for x in [20, 50, 80] {
+        let cut =
+            json!({"radius": 4, "height": 100, "base": [x, -10, 10], "axis": "Y", "operation": "cut", "targets": ["Plate"], "name": format!("H{x}")});
+        h.app.run("solid.cylinder", cut).unwrap();
+    }
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, command));
+    h.frames(4);
+    h
+}
+
+fn dimension_ids(h: &Harness) -> Vec<u64> {
+    h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect()
+}
+
+fn member_texts(read: &Value) -> Vec<String> {
+    read["members"].as_array().into_iter().flatten().map(|m| m["text"].as_str().unwrap_or("").to_owned()).collect()
+}
+
+/// The pointer moved to `(x, y)` on the paper, with no click.
+fn move_on_paper(h: &mut Harness, x: f32, y: f32) {
+    let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+    h.step(&json!({"move": [paper.left() + paper.width() * x / 420.0, paper.bottom() - paper.height() * y / 297.0]})).unwrap();
+    h.frames(1);
+}
+
+/// A broken view can't hold a set (#33833): the first click on it says why and picks nothing, for both
+/// tools, and the tool stays in hand, so the same set can start on a whole view at once.
+#[test]
+fn a_set_tool_refuses_a_broken_view_at_the_first_click() {
+    use crate::drawing_workspace::dimension_set::counts;
+    for command in ["drawing.dimension.ordinate", "drawing.dimension.baseline"] {
+        let mut h = holes_in_a_row(command);
+        // The same front view again, 100 mm below, with the plate's middle taken out.
+        let made = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 80]})).unwrap();
+        let breaks = json!([{"start": 35, "end": 65, "gap_mm": 5}]);
+        h.app.run("drawing.view.break", json!({"view": made["view"], "angle_rad": -std::f64::consts::FRAC_PI_2, "breaks": breaks})).unwrap();
+        settle(&mut h);
+        let before = dimension_ids(&h);
+        h.app.status = None;
+        // Its bottom edge, left of the break.
+        click_paper(&mut h, 127.0, 75.0);
+        assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 0), "{command}: nothing is picked");
+        let (text, _, error) = h.app.status.clone().expect("the status bar says why");
+        let why = solidcraft_ui_text::Locale::for_language("en").text("diagnostic.drawing_dimension_on_broken_view");
+        assert!(error && text.contains(why), "{command}: {text}");
+        click_paper(&mut h, 118.0, 175.0);
+        click_paper(&mut h, 127.0, 180.0);
+        assert_eq!(counts(&h.app).0, 2, "{command}: the tool is still in hand, on the whole view");
+    }
+}
+
+/// Ordinate (#33833): the plate's bottom left corner, picked on its bottom edge nearer that end, then
+/// the three holes, then a click below the plate place one set in one undo step. It reads each hole's
+/// distance from the corner along the plate, and the picks go with it.
+#[test]
+fn ordinate_tool_places_a_set_from_a_corner_to_each_hole() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let (before, steps) = (dimension_ids(&h), h.app.session.undo.len());
+    click_paper(&mut h, 118.0, 175.0);
+    for x in [125.0, 140.0, 155.0] {
+        click_paper(&mut h, x + 2.0, 180.0);
+    }
+    assert_eq!(counts(&h.app).0, 4, "the origin and three holes");
+    click_paper(&mut h, 140.0, 160.0);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!(read["status"], "ok", "{read}");
+    assert!(read["record"]["kind"]["ordinate"].is_object(), "{read}");
+    assert_eq!(member_texts(&read), ["20.00", "50.00", "80.00"]);
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    assert_eq!(counts(&h.app).0, 0, "the picks went with it");
+}
+
+/// The Ordinate tool picks the front view's holes through a revolved section (#33833): the section, cut
+/// between two holes and turned into the front view, lies over both and has no line near their rims.
+#[test]
+fn ordinate_tool_picks_a_hole_through_a_revolved_section() {
+    use crate::drawing_workspace::dimension_set::counts;
+    use solidcraft_engine::{doc::ids, drawing_scene};
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    // By its place: a drawing keeps its views in the order of their ids, which are random.
+    let d = h.app.session.drawing("drawing.inspect").unwrap();
+    let front = d.views.iter().find(|v| d.view_centre(v.id).unwrap() == Vec2::new(140.0, 180.0)).unwrap().id;
+    // The plate cut at x = 35, 40 x 10 on paper about (132.5, 180).
+    let line = json!({"kind": "full", "points": [[35, -10], [35, 30]], "arrows": "right"});
+    let section = json!({"parent": ids::encode(front), "line": line, "cut_only": "revolved"});
+    let section = h.app.run("drawing.view.section", section).unwrap()["view"].clone();
+    settle(&mut h);
+    let d = h.app.session.drawing("drawing.inspect").unwrap().clone();
+    let mut views = drawing_scene::build(&h.app.session, &d, d.sheets[0].id).unwrap().objects;
+    views.retain(|o| o.kind == ObjectKind::View);
+    let before = dimension_ids(&h);
+    // The plate's bottom right corner, clear of the section, then the two holes under it.
+    click_paper(&mut h, 162.0, 175.0);
+    for (picks, x) in [(2, 127.0), (3, 142.0)] {
+        let over = drawing_scene::hit(&views, Vec2::new(x, 180.0), 0.1).unwrap().object;
+        assert_eq!(json!(ids::encode(over)), section, "the section lies over the hole at {x}");
+        click_paper(&mut h, x as f32, 180.0);
+        assert_eq!(counts(&h.app).0, picks, "the hole at {x} is picked: {:?}", status(&h));
+    }
+    click_paper(&mut h, 140.0, 160.0);
+    let read = added_dimension(&mut h, &before);
+    let mut texts = member_texts(&read);
+    texts.sort();
+    let on = h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().find(|d| !before.contains(&d.id)).unwrap().view;
+    assert_eq!((read["status"].as_str(), on), (Some("ok"), front), "{read}");
+    // Both holes are left of the corner picked as the origin, so they read with a minus sign (#15539).
+    assert_eq!(texts, ["-50.00", "-80.00"], "{read}");
+}
+
+/// Baseline (#33833) needs two targets: with one, a click on the paper places nothing and the picks
+/// stay; with two, Enter places the set where its preview is.
+#[test]
+fn baseline_tool_needs_two_targets_and_enter_places_it() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.baseline");
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 118.0, 175.0);
+    click_paper(&mut h, 127.0, 180.0);
+    click_paper(&mut h, 140.0, 160.0);
+    assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 2), "one target is no baseline set");
+    click_paper(&mut h, 157.0, 180.0);
+    move_on_paper(&mut h, 140.0, 160.0);
+    h.step(&json!({"key": "Enter"})).unwrap();
+    h.frames(2);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["20.00".to_owned(), "80.00".into()]), "{read}");
+    assert!(read["record"]["kind"]["baseline"].is_object(), "{read}");
+}
+
+/// Backspace drops the last pick, and the origin once no target is left; a point already in the set is
+/// refused; Esc drops every pick, adds nothing and keeps the tool (#33833).
+#[test]
+fn set_tool_backspace_drops_the_last_pick_and_esc_adds_nothing() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 118.0, 175.0);
+    click_paper(&mut h, 127.0, 180.0);
+    click_paper(&mut h, 142.0, 180.0);
+    h.step(&json!({"key": "Backspace"})).unwrap();
+    h.frames(2);
+    assert_eq!(counts(&h.app).0, 2, "the last hole dropped");
+    // The first hole again, clicked on the other side of its rim.
+    click_paper(&mut h, 123.0, 180.0);
+    assert_eq!(counts(&h.app).0, 2, "a point already in the set is refused");
+    for left in [1, 0] {
+        h.step(&json!({"key": "Backspace"})).unwrap();
+        h.frames(2);
+        assert_eq!(counts(&h.app).0, left, "Backspace drops the hole, then the origin");
+    }
+    click_paper(&mut h, 118.0, 175.0);
+    assert_eq!(counts(&h.app).0, 1, "a new origin");
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert_eq!(counts(&h.app).0, 0);
+    assert_eq!(dimension_ids(&h), before);
+    assert!(crate::drawing_workspace::placing_dimension_set(&h.app).is_some(), "the first Esc keeps the tool");
+}
+
+/// Esc with a set's preview under the pointer leaves the document and the undo list as they were, and
+/// the next set places as usual, in one undo step (#33833).
+#[test]
+fn esc_while_placing_a_set_changes_nothing_and_the_next_set_places() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let (before, steps, document) = (dimension_ids(&h), h.app.session.undo.len(), h.app.session.doc.to_json());
+    let pick = |h: &mut Harness| {
+        click_paper(h, 118.0, 175.0);
+        click_paper(h, 127.0, 180.0);
+        click_paper(h, 142.0, 180.0);
+        assert_eq!(counts(&h.app).0, 3, "the origin and two holes");
+        move_on_paper(h, 140.0, 160.0);
+    };
+    pick(&mut h);
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert_eq!(counts(&h.app).0, 0, "Esc drops the picks");
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (document, steps), "nothing changed, no undo step");
+
+    pick(&mut h);
+    click_paper(&mut h, 140.0, 160.0);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["20.00".to_owned(), "50.00".into()]), "{read}");
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+}
+
+/// The picks go with the tool (#33833): once its panel is cancelled, or Drawing is left and entered
+/// again, Enter places nothing, and the tool started again has no picks.
+#[test]
+fn a_cancelled_set_leaves_no_picks_behind() {
+    use crate::drawing_workspace::{close_panel, dimension_set, enter, start};
+    let cancel: fn(&mut Harness) = |h| {
+        close_panel(&mut h.app);
+    };
+    let leave: fn(&mut Harness) = |h| {
+        enter(&mut h.app, false).unwrap();
+        enter(&mut h.app, true).unwrap();
+        settle(h);
+    };
+    for (how, end) in [("cancelled", cancel), ("Drawing left", leave)] {
+        let mut h = holes_in_a_row("drawing.dimension.ordinate");
+        let (before, steps) = (dimension_ids(&h), h.app.session.undo.len());
+        click_paper(&mut h, 118.0, 175.0);
+        click_paper(&mut h, 127.0, 180.0);
+        move_on_paper(&mut h, 140.0, 160.0);
+        assert_eq!(dimension_set::counts(&h.app).0, 2, "{how}: the origin and a hole");
+        end(&mut h);
+        assert!(!dimension_set::has_picks(&h.app), "{how}: no picks are left");
+        h.step(&json!({"key": "Enter"})).unwrap();
+        h.frames(2);
+        assert_eq!((dimension_ids(&h), h.app.session.undo.len()), (before, steps), "{how}: Enter places nothing");
+        assert!(start(&mut h.app, "drawing.dimension.ordinate"));
+        h.frames(2);
+        assert_eq!(dimension_set::counts(&h.app).0, 0, "{how}: the tool starts afresh");
+    }
+}
+
+/// With only the origin picked, Enter and a right-click place nothing and say why, and the tool keeps
+/// its pick (#33833). Backspace is the tool's while it is in hand, picks or none.
+#[test]
+fn a_set_with_too_few_points_says_why_and_keeps_its_picks() {
+    use crate::drawing_workspace::dimension_set::{counts, drop_last};
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 118.0, 175.0);
+    move_on_paper(&mut h, 140.0, 160.0);
+    let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+    let at = [paper.left() + paper.width() * 140.0 / 420.0, paper.bottom() - paper.height() * 160.0 / 297.0];
+    for finish in [json!({"key": "Enter"}), json!({"click": at, "button": "right"})] {
+        h.app.status = None;
+        h.step(&finish).unwrap();
+        h.frames(2);
+        let status = h.app.status.as_ref().map(|(text, _, error)| (text.is_empty(), *error));
+        assert_eq!(status, Some((false, true)), "{finish}: the status bar says why");
+        assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 1), "{finish}: nothing placed, the origin kept");
+        assert!(crate::drawing_workspace::placing_dimension_set(&h.app).is_some(), "{finish}: the tool stays");
+    }
+    assert!(drop_last(&mut h.app) && counts(&h.app).0 == 0, "the origin dropped");
+    assert!(drop_last(&mut h.app), "with no picks Backspace is still the tool's");
+    crate::drawing_workspace::close_panel(&mut h.app);
+    assert!(!drop_last(&mut h.app), "without the tool it isn't");
+}
+
+/// A set is on one view (#33833): a click on another view's line neither joins it nor places it, and
+/// the status bar says so. Once Backspace has dropped the origin, a set can start on the other view.
+#[test]
+fn a_set_keeps_to_its_view_until_its_origin_is_dropped() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    // The same front view again, 100 mm below: its bottom edge is at 75 and its holes at 80.
+    h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 80]})).unwrap();
+    settle(&mut h);
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 118.0, 175.0);
+    click_paper(&mut h, 127.0, 180.0);
+    h.app.status = None;
+    click_paper(&mut h, 142.0, 80.0);
+    assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 2), "the other view's hole is not taken, nothing is placed");
+    let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+    assert_eq!(status, Some((tr!("ui.drawing_set_tool.other_view").to_owned(), true)));
+    for _ in 0..2 {
+        h.step(&json!({"key": "Backspace"})).unwrap();
+        h.frames(2);
+    }
+    click_paper(&mut h, 118.0, 75.0);
+    click_paper(&mut h, 142.0, 80.0);
+    assert_eq!(counts(&h.app).0, 2, "an origin and a hole of the other view");
+    click_paper(&mut h, 140.0, 60.0);
+    assert_eq!(member_texts(&added_dimension(&mut h, &before)), ["50.00"]);
+}
+
+/// Anywhere below the part a set measures along it (#33833): with the corner and the first hole picked,
+/// 10 mm apart, a click 10 mm below the part and 35 mm past that hole still places a horizontal set.
+#[test]
+fn a_set_placed_below_the_part_measures_along_it() {
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 118.0, 175.0);
+    click_paper(&mut h, 127.0, 180.0);
+    click_paper(&mut h, 160.0, 165.0);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!(read["record"]["kind"]["ordinate"]["direction"], "horizontal", "{read}");
+    assert_eq!(member_texts(&read), ["20.00"], "{read}");
+}
+
+/// The Dimension tool's direction lock is the Ordinate and Baseline tools' too (#33833): set in the one,
+/// it is how the next set measures, wherever the pointer is. An angle that isn't one places nothing and
+/// says why, the picks staying. Pick edge, on the set tool's own card, takes the way of the edge clicked
+/// and picks no point, and ends with the tool, as the Dimension tool's does.
+#[test]
+fn the_set_tool_shares_the_dimension_tools_direction_lock() {
+    use crate::dim_view::DimensionOrientation::{Auto, Horizontal, Vertical};
+    use crate::drawing_workspace::dimension::{lock, set_orientation, set_rotated};
+    use crate::drawing_workspace::{dimension_set::counts, start};
+    // The corner, then the hole 20 along and 10 up from it, on paper; the plate is above and right of
+    // each place the sets go.
+    let pick = |h: &mut Harness| {
+        click_paper(h, 118.0, 175.0);
+        click_paper(h, 127.0, 180.0);
+        assert_eq!(counts(&h.app).0, 2, "the origin and a hole");
+    };
+    let place = |h: &mut Harness, (x, y): (f32, f32)| {
+        let before = dimension_ids(h);
+        click_paper(h, x, y);
+        let read = added_dimension(h, &before);
+        (read["record"]["kind"]["ordinate"]["direction"].clone(), member_texts(&read))
+    };
+    let mut h = holes_in_a_row("drawing.dimension");
+    set_orientation(&mut h.app, Vertical);
+    assert!(start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    // Auto measures along the plate from below it and up it from beside it: the lock says otherwise.
+    for (choice, at, want) in [
+        (Vertical, (110.0, 160.0), ("vertical", "10.00")),
+        (Horizontal, (100.0, 165.0), ("horizontal", "20.00")),
+        (Auto, (110.0, 160.0), ("horizontal", "20.00")),
+        (Auto, (100.0, 165.0), ("vertical", "10.00")),
+    ] {
+        set_orientation(&mut h.app, choice);
+        pick(&mut h);
+        assert_eq!(place(&mut h, at), (json!(want.0), vec![want.1.to_owned()]), "{choice:?} at {at:?}");
+    }
+
+    // 20 along and 10 up, read along 30 deg: 20 cos 30 + 10 sin 30. The set's line stands clear of all
+    // its view draws, square to the way it measures: 15 below the plate's left corner is level with the
+    // plate that way, and the status bar says so; further along it is clear.
+    set_rotated(&mut h.app, "30");
+    pick(&mut h);
+    let before = dimension_ids(&h);
+    h.app.status = None;
+    click_paper(&mut h, 110.0, 160.0);
+    let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+    assert!(status.as_ref().is_some_and(|(text, error)| *error && text.contains("past everything the view draws")), "{status:?}");
+    assert_eq!((dimension_ids(&h), counts(&h.app).0), (before, 2), "level with the plate: nothing placed, the picks stay");
+    let (direction, reads) = place(&mut h, (140.0, 145.0));
+    assert_eq!((direction["along"].is_array(), reads), (true, vec!["22.32".to_owned()]), "{direction}");
+
+    set_rotated(&mut h.app, "thirty");
+    pick(&mut h);
+    let before = dimension_ids(&h);
+    let click: fn(&mut Harness) = |h| click_paper(h, 110.0, 160.0);
+    let enter: fn(&mut Harness) = |h| {
+        h.step(&json!({"key": "Enter"})).unwrap();
+        h.frames(2);
+    };
+    for (how, end) in [("a click", click), ("Enter", enter)] {
+        h.app.status = None;
+        end(&mut h);
+        assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 2), "{how}: nothing placed, the picks stay");
+        let status = h.app.status.as_ref().map(|(text, _, error)| (text.is_empty(), *error));
+        assert_eq!(status, Some((false, true)), "{how}: the status bar says why");
+    }
+
+    // The message off the screen, as a click is tested against the frame before it.
+    h.app.status = None;
+    h.frames(30);
+    let pick_edge = json!({"widget": tr!("ui.drawing_dimension_tool.pick_edge")});
+    h.step(&pick_edge).unwrap();
+    h.frames(2);
+    assert!(lock(&h.app).fixed(&h.app.session.doc).is_err(), "no way to run yet");
+    // The plate's top edge, right of its middle.
+    click_paper(&mut h, 150.0, 185.0);
+    assert_eq!(counts(&h.app).0, 2, "Pick edge takes its way and picks no point");
+    let (direction, reads) = place(&mut h, (110.0, 160.0));
+    assert!(direction["along"][1].as_f64().is_some_and(|up| up.abs() < 1e-9), "along the top edge: {direction}");
+    assert_eq!(reads, ["20.00"], "along the top edge");
+
+    h.step(&pick_edge).unwrap();
+    h.frames(2);
+    assert!(start(&mut h.app, "drawing.dimension.baseline"));
+    h.frames(4);
+    click_paper(&mut h, 118.0, 175.0);
+    assert_eq!(counts(&h.app).0, 1, "Pick edge ended with the tool: the click picks");
+}
+
+/// With Pick edge on, a click that meets no line says what to click, as one on a circle does, in the
+/// Dimension, Ordinate and Baseline tools (#33833). It stays on and nothing is placed, so the next click
+/// still takes an edge's way.
+#[test]
+fn pick_edge_says_what_to_click_when_a_click_meets_no_line() {
+    use crate::drawing_workspace::dimension::{lock, set_rotated};
+    for command in ["drawing.dimension", "drawing.dimension.ordinate", "drawing.dimension.baseline"] {
+        let mut h = holes_in_a_row(command);
+        set_rotated(&mut h.app, "30");
+        h.frames(2);
+        let before = dimension_ids(&h);
+        h.step(&json!({"widget": tr!("ui.drawing_dimension_tool.pick_edge")})).unwrap();
+        h.frames(2);
+        let why = Some((tr!("ui.drawing_dimension_tool.not_straight").to_owned(), true));
+        // Empty paper below the plate, then the rim of its first hole.
+        for (what, x, y) in [("no line", 110.0, 160.0), ("a circle", 127.0, 180.0)] {
+            h.app.status = None;
+            click_paper(&mut h, x, y);
+            let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+            assert_eq!(status, why, "{command}, {what}");
+            assert_eq!(dimension_ids(&h), before, "{command}, {what}: nothing is placed");
+        }
+        // The plate's bottom edge: the way is along it, no longer at 30 degrees.
+        click_paper(&mut h, 118.0, 175.0);
+        let way = lock(&h.app).fixed(&h.app.session.doc).unwrap().expect("a way");
+        assert!(way["along"][1].as_f64().is_some_and(|up| up.abs() < 1e-9), "{command}: along the bottom edge: {way}");
+        assert_eq!(dimension_ids(&h), before, "{command}: Pick edge places nothing");
+    }
+}
+
+/// The panel's Finish button (#33833) places the set beside the part in one undo step and puts the tool
+/// down. With only an origin it says why and keeps it; with nothing picked it puts the tool down.
+#[test]
+fn finish_places_the_set_beside_the_part() {
+    use crate::drawing_workspace::{dimension_set::counts, placing_dimension_set};
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let (before, steps) = (dimension_ids(&h), h.app.session.undo.len());
+    let finish = |h: &mut Harness| {
+        h.step(&json!({"widget": tr!("ui.drawing_panel.finish")})).unwrap();
+        h.frames(2);
+    };
+    click_paper(&mut h, 118.0, 175.0);
+    h.app.status = None;
+    finish(&mut h);
+    assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| *error && !text.is_empty()), "it says why");
+    assert_eq!((dimension_ids(&h), counts(&h.app).0), (before.clone(), 1), "nothing placed, the origin kept");
+    click_paper(&mut h, 127.0, 180.0);
+    click_paper(&mut h, 142.0, 180.0);
+    finish(&mut h);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["20.00".to_owned(), "50.00".into()]), "{read}");
+    assert_eq!(read["record"]["kind"]["ordinate"]["direction"], "horizontal", "{read}");
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    assert!(placing_dimension_set(&h.app).is_none(), "the tool is put down");
+
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    finish(&mut h);
+    assert!(placing_dimension_set(&h.app).is_none(), "nothing picked: the tool is put down");
+    assert_eq!(h.app.session.undo.len(), steps + 1, "and nothing added");
+}
+
+/// [`holes_in_a_row`] with a centre mark on each hole, made with the Center Mark tool, then tool
+/// `command` on. A mark's arms run 4 mm from its hole's centre on paper, 2 mm past the rim. The marks,
+/// left to right.
+fn marked_holes(command: &str) -> (Harness, Vec<u64>) {
+    let mut h = holes_in_a_row("drawing.centre_mark");
+    let ids = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().centre_marks.iter().map(|m| m.id).collect::<Vec<_>>();
+    let mut marks: Vec<u64> = Vec::new();
+    for x in [127.0, 142.0, 157.0] {
+        click_paper(&mut h, x, 180.0);
+        let made: Vec<u64> = ids(&h).into_iter().filter(|id| !marks.contains(id)).collect();
+        assert_eq!(made.len(), 1, "one mark on the hole at {x}");
+        marks.extend(made);
+    }
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, command));
+    h.frames(4);
+    (h, marks)
+}
+
+/// The Ordinate tool takes centre marks, its origin included (#33833): from the left hole's mark, with
+/// the other two holes' marks clicked, the set reads the holes' own distances, 30 and 60 mm. Each is
+/// saved as the mark, in one undo step, and the design saved and opened again reads the same.
+#[test]
+fn ordinate_tool_takes_centre_marks_as_origin_and_targets() {
+    use solidcraft_engine::doc::{Document, ids::encode};
+    let (mut h, marks) = marked_holes("drawing.dimension.ordinate");
+    let (before, steps) = (dimension_ids(&h), h.app.session.undo.len());
+    // On each mark's right arm, 1 mm past its hole's rim.
+    for x in [128.0, 143.0, 158.0] {
+        click_paper(&mut h, x, 180.0);
+    }
+    click_paper(&mut h, 140.0, 160.0);
+    let added = added_dimension(&mut h, &before);
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    let named: Vec<Value> = marks.iter().map(|id| json!({"mark": encode(*id)})).collect();
+    let set = &added["record"]["kind"]["ordinate"];
+    assert_eq!((&set["origin"], &set["targets"]), (&named[0], &json!(named[1..])), "{added}");
+    assert_eq!((added["status"].as_str(), member_texts(&added)), (Some("ok"), vec!["30.00".to_owned(), "60.00".to_owned()]), "{added}");
+
+    let drawing = encode(h.app.session.open_drawing.unwrap());
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    let mut read = solidcraft_engine::Session::new(Document::from_json(&h.app.session.doc.to_json()).unwrap());
+    read.execute("drawing.open", &json!({"drawing": drawing})).unwrap();
+    let again = read.execute("drawing.dimension.inspect", &json!({"dimension": added["dimension"]})).unwrap();
+    assert_eq!((again["status"].as_str(), member_texts(&again)), (Some("ok"), vec!["30.00".to_owned(), "60.00".to_owned()]), "{again}");
+}
+
+/// The Baseline tool takes automatic centre marks (#33833), which have no records: each gives its hole's
+/// own centre, saved as a model point. From the left hole of the row of three, 20 and 40 mm.
+#[test]
+fn baseline_tool_takes_automatic_centre_marks() {
+    let (mut h, top, c) = flat_plate_with_through_holes();
+    h.app.run("drawing.auto_center_mark.set", json!({"view": solidcraft_engine::doc::ids::encode(top), "enabled": true})).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.baseline"));
+    h.frames(4);
+    let before = dimension_ids(&h);
+    // On an arm of each, 1 mm off its rim; then on the plate, above the row and clear of every line.
+    for (x, y) in [(-12.5, 0.0), (2.5, 0.0), (12.5, 0.0), (13.0, 10.0)] {
+        click_paper(&mut h, (c.x + x) as f32, (c.y + y) as f32);
+    }
+    let added = added_dimension(&mut h, &before);
+    let set = &added["record"]["kind"]["baseline"];
+    for point in [&set["origin"], &set["targets"][0], &set["targets"][1]] {
+        assert_eq!(point["centre"], true, "a hole's own centre: {added}");
+    }
+    assert_eq!((added["status"].as_str(), member_texts(&added)), (Some("ok"), vec!["20.00".to_owned(), "40.00".to_owned()]), "{added}");
+}
+
+/// On a bolt circle each hole's cross, the pitch circle's own line through it, gives a set that hole's
+/// centre (#33833), and the round line between the holes the circle's: from the right hole, 12 mm back
+/// to the left one and 6 mm back to the middle.
+#[test]
+fn ordinate_tool_takes_a_bolt_circles_crosses_as_its_holes() {
+    let (mut h, _) = bolt_circle_plate();
+    for (x, y) in RIMS {
+        click_paper(&mut h, x, y);
+    }
+    crate::drawing_workspace::centre_line::apply(&mut h.app);
+    h.frames(2);
+    let circle = h.app.session.drawing("drawing.inspect").unwrap().centre_circles[0].id;
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    let before = dimension_ids(&h);
+    // The right and the left hole's cross, outside the circle; the circle between two holes, at 45°;
+    // empty paper below the plate.
+    for (x, y) in [(145.5, 180.0), (134.5, 180.0), (142.121_32, 182.121_32), (140.0, 160.0)] {
+        click_paper(&mut h, x, y);
+    }
+    let added = added_dimension(&mut h, &before);
+    let set = &added["record"]["kind"]["ordinate"];
+    assert_eq!((&set["origin"]["centre"], &set["targets"][0]["centre"]), (&json!(true), &json!(true)), "the holes' own centres: {added}");
+    assert_eq!(set["targets"][1], json!({"circle": solidcraft_engine::doc::ids::encode(circle)}), "{added}");
+    assert_eq!((added["status"].as_str(), member_texts(&added)), (Some("ok"), vec!["-12.00".to_owned(), "-6.00".to_owned()]), "{added}");
+}
+
+/// A centre line clicked between its ends gives a set the end nearer the click (#33833), its own at the
+/// hole's centre and not where its overshoot stops: from the plate's corner, 20 mm to the left hole and
+/// 80 mm to the right one.
+#[test]
+fn ordinate_tool_takes_a_centre_lines_nearer_end() {
+    let mut h = holes_in_a_row("drawing.centre_line");
+    for x in [127.0, 157.0] {
+        click_paper(&mut h, x, 180.0);
+    }
+    crate::drawing_workspace::centre_line::apply(&mut h.app);
+    h.frames(2);
+    let line = h.app.session.drawing("drawing.inspect").unwrap().centre_lines[0].id;
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    let before = dimension_ids(&h);
+    // The plate's bottom left corner, the line either side of the middle hole, and empty paper.
+    for (x, y) in [(118.0, 175.0), (133.0, 180.0), (147.0, 180.0), (140.0, 160.0)] {
+        click_paper(&mut h, x, y);
+    }
+    let added = added_dimension(&mut h, &before);
+    let targets = &added["record"]["kind"]["ordinate"]["targets"];
+    for target in [&targets[0], &targets[1]] {
+        assert_eq!(target["line_end"]["line"], solidcraft_engine::doc::ids::encode(line), "{added}");
+    }
+    assert_eq!((added["status"].as_str(), member_texts(&added)), (Some("ok"), vec!["20.00".to_owned(), "80.00".to_owned()]), "{added}");
+}
+
+/// One hole by its rim and by its mark is one point (#33833): the second is refused as picked twice, in
+/// the tool and, on a placed set, in Add Points, which still takes another hole's mark.
+#[test]
+fn a_hole_picked_by_its_rim_is_not_taken_again_by_its_mark() {
+    use crate::drawing_workspace::dimension_set::{adding, counts, found};
+    let (mut h, _) = marked_holes("drawing.dimension.ordinate");
+    let status = |h: &Harness| h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+    let twice = Some((tr!("ui.drawing_set_tool.twice").to_owned(), true));
+    let before = dimension_ids(&h);
+    // The left hole's rim at 45°, clear of the mark's arms, then its mark's left arm.
+    click_paper(&mut h, 126.414_21, 181.414_21);
+    h.app.status = None;
+    h.frames(30);
+    click_paper(&mut h, 122.0, 180.0);
+    assert_eq!((status(&h), counts(&h.app).0), (twice.clone(), 1), "by its mark, after its rim");
+    h.app.status = None;
+    h.frames(30);
+    click_paper(&mut h, 143.0, 180.0);
+    click_paper(&mut h, 140.0, 160.0);
+    let set = dimension_ids(&h).into_iter().find(|id| !before.contains(id)).expect("the set");
+    crate::drawing_workspace::close_panel(&mut h.app);
+    select_set(&mut h, set);
+    assert_eq!(found(&h.app), [true, true], "the rim's centre and the mark are both there");
+
+    h.step(&json!({"widget": tr!("ui.drawing_set_tool.add_points")})).unwrap();
+    h.app.status = None;
+    h.frames(30);
+    // The middle hole, measured to by its mark, now by its rim; then the right hole's mark.
+    click_paper(&mut h, 141.414_21, 181.414_21);
+    assert_eq!((status(&h), set_reads(&mut h, set)), (twice, vec!["30.00".to_owned()]), "by its rim, after its mark");
+    assert_eq!(adding(&h.app), Some(set));
+    h.app.status = None;
+    h.frames(30);
+    click_paper(&mut h, 158.0, 180.0);
+    assert_eq!(set_reads(&mut h, set), ["30.00", "60.00"], "another hole's mark is added");
+}
+
+/// Tab picks the model line under a centre annotation for a set too, and back (#33833), as in the
+/// Dimension tool: where the pitch circle crosses a hole's rim, the hole's centre after one Tab and the
+/// circle's after another.
+#[test]
+fn tab_picks_the_model_line_under_a_centre_annotation_for_a_set() {
+    use crate::drawing_workspace::dimension_set::picks;
+    let (mut h, _) = bolt_circle_plate();
+    for (x, y) in RIMS {
+        click_paper(&mut h, x, y);
+    }
+    crate::drawing_workspace::centre_line::apply(&mut h.app);
+    h.frames(2);
+    let circle = h.app.session.drawing("drawing.inspect").unwrap().centre_circles[0].id;
+    let circle = json!({"circle": solidcraft_engine::doc::ids::encode(circle)});
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    // The circle, 3 mm about (140, 180), crosses the right hole's rim, 0.75 mm about (143, 180), here.
+    let crossing = (142.906_25, 180.744_12);
+    move_on_paper(&mut h, crossing.0, crossing.1);
+    h.frames(30);
+    for (tab, on_circle) in [(false, true), (true, false), (true, true)] {
+        if tab {
+            h.step(&json!({"key": "Tab"})).unwrap();
+            h.frames(30);
+        }
+        click_paper(&mut h, crossing.0, crossing.1);
+        let picked = picks(&h.app);
+        assert_eq!(picked.len(), 1, "one origin: {picked:?}");
+        assert_eq!(picked[0] == circle, on_circle, "the circle's centre, or the hole's: {picked:?}");
+        assert_eq!(picked[0]["centre"].is_object(), !on_circle, "{picked:?}");
+        h.step(&json!({"key": "Escape"})).unwrap();
+        h.frames(30);
+    }
+}
+
+/// A set on centre marks follows its holes (#33833). With a mark deleted the set is lost, saying which
+/// mark, as a chain through one is, and its options say which of its points is gone; taken out, the
+/// rest measure again.
+#[test]
+fn a_set_on_centre_marks_follows_its_holes_and_shows_a_deleted_mark() {
+    use crate::drawing_workspace::dimension_set::found;
+    use solidcraft_engine::doc::ids::encode;
+    let (mut h, marks) = marked_holes("drawing.dimension.ordinate");
+    let before = dimension_ids(&h);
+    for (x, y) in [(128.0, 180.0), (143.0, 180.0), (158.0, 180.0), (140.0, 160.0)] {
+        click_paper(&mut h, x, y);
+    }
+    let set = dimension_ids(&h).into_iter().find(|id| !before.contains(id)).expect("the set");
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.app.run("timeline.edit", json!({"feature": "H50", "set": {"base": [60, -10, 10]}})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    assert_eq!(set_reads(&mut h, set), ["40.00", "60.00"], "the middle hole moved 10 mm on");
+
+    h.app.run("drawing.center_mark.remove", json!({"mark": encode(marks[1])})).unwrap();
+    settle(&mut h);
+    let lost = h.app.run("drawing.dimension.inspect", json!({"dimension": encode(set)})).unwrap();
+    let why = format!("centre mark `{}` no longer exists", encode(marks[1]));
+    assert_eq!((lost["status"].as_str(), lost["why"].as_str()), (Some("lost"), Some(why.as_str())), "{lost}");
+    select_set(&mut h, set);
+    assert_eq!(found(&h.app), [true, false, true], "its options say which point is gone");
+    h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
+    h.frames(3);
+    assert_eq!(set_reads(&mut h, set), ["60.00"]);
+}
+
+/// The plate with an ordinate set from its bottom left corner to the holes at 20 and 50, placed and
+/// selected, its options open: the harness and the set.
+fn placed_set() -> (Harness, u64) {
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let before = dimension_ids(&h);
+    for (x, y) in [(118.0, 175.0), (127.0, 180.0), (142.0, 180.0), (140.0, 160.0)] {
+        click_paper(&mut h, x, y);
+    }
+    let set = dimension_ids(&h).into_iter().find(|id| !before.contains(id)).expect("the set");
+    crate::drawing_workspace::close_panel(&mut h.app);
+    select_set(&mut h, set);
+    assert!(crate::scenario::handle_at("drawing:set:remove:1").is_some(), "its points are listed in its options");
+    (h, set)
+}
+
+/// Selects a placed set, which opens its options.
+fn select_set(h: &mut Harness, set: u64) {
+    let drawing = h.app.session.open_drawing.unwrap();
+    h.app.run("select.set", json!({"items": [solidcraft_engine::Sel::Drawing { drawing, object: set }]})).unwrap();
+    h.frames(4);
+}
+
+fn set_reads(h: &mut Harness, set: u64) -> Vec<String> {
+    let read = h.app.run("drawing.dimension.inspect", json!({"dimension": solidcraft_engine::doc::ids::encode(set)})).unwrap();
+    member_texts(&read)
+}
+
+/// A move of the pointer with a set in hand cuts each different glyph of its numbers into triangles once,
+/// however many numbers show it (#33833).
+#[test]
+fn a_sets_preview_cuts_each_different_glyph_once_a_move() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    for (x, y) in [(118.0, 175.0), (127.0, 180.0), (142.0, 180.0), (157.0, 180.0)] {
+        click_paper(&mut h, x, y);
+    }
+    move_on_paper(&mut h, 140.0, 155.0);
+    let (points, before) = counts(&h.app);
+    assert_eq!(points, 4);
+    FILL_TESSELLATIONS.set(0);
+    move_on_paper(&mut h, 140.0, 148.0);
+    assert_eq!(counts(&h.app).1, before + 1, "laid out once");
+    let cuts = FILL_TESSELLATIONS.get();
+    // 0, 20.00, 50.00 and 80.00 show 0, 2, 5, 8 and the point.
+    assert!((1..=5).contains(&cuts), "{cuts} cuts for 5 different glyphs");
+}
+
+/// A placed set's points are changed in its options (#33833): Add Points takes a click on a line of its
+/// view, a point's row makes it the origin or takes it out, each in one undo step that Undo takes back.
+/// A point already in it, a line of another view and the last target's bin change nothing and say why.
+#[test]
+fn a_placed_sets_points_are_added_removed_and_its_origin_changed_in_its_options() {
+    use crate::drawing_workspace::dimension_set::adding;
+    let (mut h, set) = placed_set();
+    let steps = h.app.session.undo.len();
+    assert!(h.step(&json!({"widget": tr!("ui.drawing_panel.text")})).is_err(), "a set has no text of its own to type");
+    h.step(&json!({"widget": tr!("ui.drawing_set_tool.add_points")})).unwrap();
+    h.frames(2);
+    assert_eq!(adding(&h.app), Some(set));
+    click_paper(&mut h, 157.0, 180.0);
+    h.frames(2);
+    assert_eq!(set_reads(&mut h, set), ["20.00", "50.00", "80.00"]);
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    // The same hole again, then the bottom edge of the view right of it, from (185, 175) to (225, 175).
+    for (x, y, why) in [(157.0, 180.0, tr!("ui.drawing_set_tool.twice")), (205.0, 175.0, tr!("ui.drawing_set_tool.other_view"))] {
+        h.app.status = None;
+        // A click is tested against the frame before it: the last message must be off the screen.
+        h.frames(30);
+        click_paper(&mut h, x, y);
+        h.frames(2);
+        let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+        assert_eq!(status, Some((why.to_owned(), true)));
+        assert_eq!((h.app.session.undo.len(), adding(&h.app)), (steps + 1, Some(set)), "{why}: nothing changed");
+    }
+    h.step(&json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert!(adding(&h.app).is_none(), "Esc ends Add Points");
+    assert!(crate::scenario::handle_at("drawing:set:remove:3").is_some(), "with the options still open, on three targets");
+
+    h.step(&json!({"click": {"handle": "drawing:set:make_origin:2"}})).unwrap();
+    h.frames(3);
+    assert_eq!(set_reads(&mut h, set), ["-30.00", "-50.00", "30.00"], "from the hole at 50, the corner in its place");
+    h.step(&json!({"click": {"handle": "drawing:set:remove:2"}})).unwrap();
+    h.frames(3);
+    assert_eq!(set_reads(&mut h, set), ["-30.00", "30.00"]);
+    assert_eq!(h.app.session.undo.len(), steps + 3, "one undo step each");
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(3);
+    assert_eq!(set_reads(&mut h, set), ["-30.00", "-50.00", "30.00"], "Undo puts the point back");
+    // Undo clears the selection, whatever was selected, and the options go with it.
+    select_set(&mut h, set);
+    for _ in 0..2 {
+        h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
+        h.frames(3);
+    }
+    let steps = h.app.session.undo.len();
+    h.app.status = None;
+    h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
+    h.frames(3);
+    let status = h.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error));
+    assert!(status.as_ref().is_some_and(|(text, error)| *error && text.contains("1 to 64 targets")), "the last target: {status:?}");
+    assert_eq!((set_reads(&mut h, set), h.app.session.undo.len()), (vec!["30.00".to_owned()], steps), "and stays");
+    let told: u32 = h.app.messages.iter().filter(|m| m.text.contains("1 to 64 targets")).map(|m| m.count).sum();
+    assert_eq!(told, 1, "said once");
+}
+
+/// While Add Points is on (#33833), Esc, a right-click and Backspace leave the drawing as it was, and
+/// Backspace doesn't delete the set that is selected.
+#[test]
+fn leaving_add_points_changes_nothing() {
+    use crate::drawing_workspace::dimension_set::{adding, start_adding};
+    let (mut h, set) = placed_set();
+    let (document, steps) = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+    let on_hole = [paper.left() + paper.width() * 157.0 / 420.0, paper.bottom() - paper.height() * 180.0 / 297.0];
+    for (how, step, still) in [
+        ("Backspace", json!({"key": "Backspace"}), Some(set)),
+        ("Esc", json!({"key": "Escape"}), None),
+        ("a right-click", json!({"click": on_hole, "button": "right"}), None),
+    ] {
+        start_adding(&mut h.app, set);
+        h.frames(2);
+        move_on_paper(&mut h, 157.0, 180.0);
+        h.step(&step).unwrap();
+        h.frames(3);
+        assert_eq!(adding(&h.app), still, "{how}");
+        assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), (document.clone(), steps), "{how}: nothing changed");
+        assert!(crate::scenario::handle_at("drawing:set:remove:1").is_some(), "{how}: its options stay open");
+    }
+}
+
+/// A set's point whose hole is gone says so in its row (#33833): it can't be made the origin, and its bin
+/// takes it out, after which the rest read again.
+#[test]
+fn a_sets_lost_point_says_so_and_is_removed_by_its_bin() {
+    use crate::drawing_workspace::dimension_set::found;
+    let (mut h, set) = placed_set();
+    h.app.run("select.clear", json!({})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.app.run("timeline.delete", json!({"feature": "H50"})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    select_set(&mut h, set);
+    assert_eq!(found(&h.app), [true, true, false], "the hole at 50 is gone");
+    let steps = h.app.session.undo.len();
+    h.step(&json!({"click": {"handle": "drawing:set:make_origin:2"}})).unwrap();
+    h.frames(3);
+    assert_eq!(h.app.session.undo.len(), steps, "a lost point is no origin");
+    h.step(&json!({"click": {"handle": "drawing:set:remove:2"}})).unwrap();
+    h.frames(3);
+    assert_eq!((found(&h.app), set_reads(&mut h, set)), (vec![true, true], vec!["20.00".to_owned()]));
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+}
+
+/// Add Points turned on from the right-click menu (#33833) ends when another sheet is opened, as the
+/// options do: clicks there select as they always do.
+#[test]
+fn add_points_from_the_menu_ends_on_another_sheet() {
+    use crate::drawing_workspace::dimension_set::{adding, start_adding};
+    let (mut h, set) = placed_set();
+    start_adding(&mut h.app, set);
+    h.frames(3);
+    assert_eq!(adding(&h.app), Some(set));
+    let drawing = h.app.session.open_drawing.unwrap();
+    let added = h.app.run("drawing.sheet.add", json!({"name": "Other sheet"})).unwrap();
+    let other = solidcraft_engine::doc::ids::decode(added["sheet"].as_str().unwrap()).unwrap();
+    crate::sheet_views::open_in(&mut h.app, drawing, other, false).unwrap();
+    h.frames(4);
+    assert_eq!((active_sheet(&h.app), adding(&h.app)), (Some(other), None));
+}
+
+/// A set's right-click menu opens its options and Add Points (#33833): it has no text to edit.
+#[test]
+fn a_sets_menu_edits_it_and_adds_points() {
+    let (mut h, set) = placed_set();
+    let read = h.app.run("drawing.dimension.inspect", json!({"dimension": solidcraft_engine::doc::ids::encode(set)})).unwrap();
+    let corners: Vec<[f64; 2]> = serde_json::from_value(read["layout"]["text_boxes"][0].clone()).unwrap();
+    let (x, y) = corners.iter().fold((0.0, 0.0), |sum, p| (sum.0 + p[0] / 4.0, sum.1 + p[1] / 4.0));
+    let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+    let at = [paper.left() + paper.width() * x as f32 / 420.0, paper.bottom() - paper.height() * y as f32 / 297.0];
+    h.step(&json!({"click": at, "button": "right"})).unwrap();
+    h.frames(3);
+    let menu = crate::context_menu::describe(&h.app);
+    let labels: Vec<&str> = menu["items"].as_array().into_iter().flatten().filter_map(|item| item["label"].as_str()).take(3).collect();
+    assert_eq!(labels, ["Edit Dimension", "Add Points", "Delete"]);
+    crate::drawing_workspace::close_panel(&mut h.app);
+    crate::context_menu::pick(&mut h.app, "Edit Dimension").unwrap();
+    h.frames(3);
+    assert!(!crate::drawing_workspace::dimension_set::found(&h.app).is_empty(), "Edit Dimension opens its options");
+    assert!(crate::drawing_workspace::dimension_set::adding(&h.app).is_none());
+    h.step(&json!({"click": at, "button": "right"})).unwrap();
+    h.frames(3);
+    crate::context_menu::pick(&mut h.app, "Add Points").unwrap();
+    h.frames(3);
+    assert_eq!(crate::drawing_workspace::dimension_set::adding(&h.app), Some(set));
+}
+
+/// On a tilted edge a set measures along the edge from beside it (#33833), as the Dimension tool
+/// measures the edge: a 15 mm chamfer's two ends are 21.21 apart along it, and 15 up the view from the
+/// right of the part.
+#[test]
+fn a_set_on_a_tilted_edge_measures_along_it() {
+    for (at, reads, along) in [((168.0, 188.5), "21.21", true), ((190.0, 180.0), "15.00", false)] {
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": 1400, "height": 900}));
+        h.app.run("solid.box", json!({"length": 100, "width": 80, "height": 20, "body_name": "Plate"})).unwrap();
+        h.app.run("solid.chamfer", json!({"body": "Plate", "edges": [[100, 40, 20]], "distance": 15})).unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        // At 1:2 the chamfer is drawn from (157.5, 185) down to (165, 177.5).
+        h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 180]})).unwrap();
+        crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+        settle(&mut h);
+        assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+        h.frames(4);
+        let before = dimension_ids(&h);
+        // The lower end first: a set up the view reads upward from its origin.
+        click_paper(&mut h, 163.0, 179.5);
+        click_paper(&mut h, 159.5, 183.0);
+        click_paper(&mut h, at.0, at.1);
+        let read = added_dimension(&mut h, &before);
+        assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec![reads.to_owned()]), "at {at:?}: {read}");
+        assert_eq!(read["record"]["kind"]["ordinate"]["direction"]["along"].is_array(), along, "at {at:?}: {read}");
+    }
+}
+
+/// A round edge seen edge-on gives its centre (#33833), as the Dimension tool takes it (#25581): the
+/// two rims of a pin 40 high, straight lines in its front view, measure its height.
+#[test]
+fn a_set_measures_from_rims_seen_edge_on() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 900}));
+    h.app.run("solid.cylinder", json!({"radius": 20, "height": 40, "base": [0, 0, 0], "axis": "Z"})).unwrap();
+    h.app.run("drawing.create", json!({})).unwrap();
+    // At 1:2 the pin is drawn from 130 to 150 across and from 170 to 190 up.
+    h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:2", "position_mm": [140, 180]})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 136.0, 170.0);
+    click_paper(&mut h, 136.0, 190.0);
+    assert_eq!(counts(&h.app).0, 2, "both rims are picked");
+    click_paper(&mut h, 110.0, 180.0);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["40.00".to_owned()]), "{read}");
+}
+
+/// With the direction lock on Aligned a set measures along the line from its origin to its last point
+/// (#33833), wherever the pointer is: from the plate's corner to the holes 20 and 50 along and 10 up,
+/// 21.57 and 50.99.
+#[test]
+fn the_aligned_lock_measures_a_set_toward_its_last_point() {
+    use crate::drawing_workspace::dimension::set_orientation;
+    for (command, kind) in [("drawing.dimension.ordinate", "ordinate"), ("drawing.dimension.baseline", "baseline")] {
+        let mut h = holes_in_a_row(command);
+        set_orientation(&mut h.app, crate::dim_view::DimensionOrientation::Aligned);
+        for at in [(140.0, 160.0), (110.0, 160.0)] {
+            let before = dimension_ids(&h);
+            for (x, y) in [(118.0, 175.0), (127.0, 180.0), (142.0, 180.0), at] {
+                click_paper(&mut h, x, y);
+            }
+            let read = added_dimension(&mut h, &before);
+            assert_eq!(read["record"]["kind"][kind]["direction"], "aligned", "{read}");
+            assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["21.57".to_owned(), "50.99".into()]), "at {at:?}: {read}");
+        }
+    }
+}
+
+/// A hole's rim drawn as an ellipse gives its centre too (#33833): the set tool picks a circle of the part,
+/// whatever its view makes of it.
+#[test]
+fn a_set_tool_picks_a_hole_drawn_as_an_ellipse() {
+    use crate::drawing_workspace::{
+        dimension_set::counts,
+        edge_pick::{Shape, hovered_shape},
+    };
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let iso = json!({"sheet": "Sheet 1", "view": "iso", "scale": "1:2", "position_mm": [300, 90]});
+    let iso = h.app.run("drawing.view.base", iso).unwrap()["view"].clone();
+    settle(&mut h);
+    let sheet = solidcraft_engine::doc::ids::encode(h.app.session.drawing("drawing.inspect").unwrap().sheets[0].id);
+    let line = |h: &mut Harness, p: Vec2| h.app.run("drawing.scene.line", json!({"sheet": sheet, "point_mm": [p.x, p.y], "band_mm": 0.01})).unwrap();
+    let drawing = h.app.session.drawing("drawing.inspect").unwrap().clone();
+    let shown = solidcraft_engine::drawing_scene::as_shown(&mut h.app.session, &drawing, drawing.sheets[0].id).unwrap();
+    let starts = |path: &[Seg2]| match path.get(path.len() / 2) {
+        Some(Seg2::Line { a, .. }) => Some(*a),
+        _ => None,
+    };
+    let items = shown.scene.groups.iter().flat_map(|g| &g.items);
+    let middles: Vec<Vec2> = items.filter_map(|item| if let Item::Stroke { path, .. } = item { starts(path) } else { None }).collect();
+    assert!(crate::drawing_workspace::placing_dimension_set(&h.app).is_some(), "the tool is still in hand");
+    // The rims of the holes at 20 and 50 on the plate's front, circles in the front view.
+    for (n, x) in [(1, 127.0), (2, 142.0)] {
+        let source = line(&mut h, Vec2::new(x, 180.0))["line"]["source"].clone();
+        let on_iso = |p: &Vec2| {
+            let hit = line(&mut h, *p);
+            hit["line"]["view"] == iso && hit["line"]["source"] == source
+        };
+        let at = middles.iter().copied().find(on_iso).expect("the pictorial view draws the rim");
+        click_paper(&mut h, at.x as f32, at.y as f32);
+        assert_eq!(hovered_shape(&h.app), Some(Shape::Other), "no circle on paper");
+        assert_eq!(counts(&h.app).0, n, "picked: {:?}", status(&h));
+    }
+}
+
+/// A curve that is no circle in the model, but that its view draws round, gives a set its centre as it gives
+/// the Dimension tool one (#33833, #35510): where the fillets meet, the centre is on paper at (127, 183).
+/// From the box's bottom left corner, on paper at (125, 175), it is 8 up.
+#[test]
+fn a_set_tool_picks_the_centre_of_a_curve_only_its_view_draws_round() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let (mut h, _) = fillets_meeting_at_a_corner();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 128.0, 175.0);
+    click_paper(&mut h, 125.586, 184.414);
+    assert_eq!(counts(&h.app).0, 2, "the corner and the curve: {:?}", status(&h));
+    click_paper(&mut h, 115.0, 179.0);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["8.00".to_owned()]), "{read}");
+}
+
+/// In a detail (#33833) a click on a line whose nearer end lies outside the detail picks nothing and says
+/// why, also as the first pick; a hole inside it is picked. The detail, at 1:1, shows the plate from 29 to
+/// 61 along, so the plate's bottom edge shows neither of its ends.
+#[test]
+fn a_set_tool_refuses_a_point_outside_the_detail_it_is_clicked_on() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    // The front view by what it is: a drawing lists its views by id, and an id is random.
+    let front = h.app.session.drawing("test").unwrap().views.iter().find(|v| v.kind.parent().is_none()).unwrap().id;
+    let front = solidcraft_engine::doc::ids::encode(front);
+    let boundary = json!({"circle": {"centre": [45, 10], "radius": 16}});
+    h.app.run("drawing.view.detail", json!({"parent": front, "boundary": boundary, "scale": "1:1", "place": {"at": [300, 100]}})).unwrap();
+    settle(&mut h);
+    click_paper(&mut h, 291.0, 90.0);
+    assert_eq!(status(&h), Some(tr!("diagnostic.drawing_point_outside_detail")));
+    assert_eq!(counts(&h.app).0, 0, "nothing is picked");
+    h.frames(30);
+    // The hole at 50, 4 mm off its centre.
+    click_paper(&mut h, 309.0, 100.0);
+    assert_eq!(counts(&h.app).0, 1, "{:?}", status(&h));
+}
+
+/// The options of a baseline set (#33833) offer only its farthest point as the origin, and when a hole has
+/// moved before its origin they say why the set isn't on its sheet, though every point is there.
+#[test]
+fn a_baseline_sets_options_say_why_it_cant_be_measured() {
+    use crate::drawing_workspace::dimension_set::{found, offered};
+    let mut h = holes_in_a_row("drawing.dimension.baseline");
+    let before = dimension_ids(&h);
+    for (x, y) in [(127.0, 180.0), (142.0, 180.0), (157.0, 180.0), (163.0, 175.0), (140.0, 160.0)] {
+        click_paper(&mut h, x, y);
+    }
+    let set = dimension_ids(&h).into_iter().find(|id| !before.contains(id)).expect("the set");
+    crate::drawing_workspace::close_panel(&mut h.app);
+    select_set(&mut h, set);
+    assert_eq!(offered(&h.app), (None, vec![false, false, true]));
+    let steps = h.app.session.undo.len();
+    h.step(&json!({"click": {"handle": "drawing:set:make_origin:1"}})).unwrap();
+    h.frames(3);
+    assert_eq!(
+        (h.app.session.undo.len(), set_reads(&mut h, set)),
+        (steps, vec!["30.00".to_owned(), "60.00".into(), "80.00".into()]),
+        "a disabled button"
+    );
+
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.app.run("timeline.edit", json!({"feature": "H50", "set": {"base": [10, -10, 10]}})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    select_set(&mut h, set);
+    assert_eq!(found(&h.app), [true; 4], "its origin and three targets are all there");
+    assert_eq!(offered(&h.app).0.as_deref(), Some(tr!("diagnostic.drawing_target_before_origin")));
+    h.step(&json!({"click": {"handle": "drawing:set:remove:1"}})).unwrap();
+    h.frames(3);
+    assert_eq!((offered(&h.app).0, set_reads(&mut h, set).len()), (None, 2), "with that point out it measures again");
+}
+
+/// Delete takes a placed set away whole, in one undo step (#33833), and Undo brings back the same set:
+/// its points, its place and its numbers.
+#[test]
+fn a_deleted_set_comes_back_whole_on_undo() {
+    let (mut h, set) = placed_set();
+    let (before, steps) = (dimension_ids(&h), h.app.session.undo.len());
+    let inspect = json!({"dimension": solidcraft_engine::doc::ids::encode(set)});
+    let was = h.app.run("drawing.dimension.inspect", inspect.clone()).unwrap();
+    h.step(&json!({"key": "Delete"})).unwrap();
+    h.frames(4);
+    let rest: Vec<u64> = before.iter().copied().filter(|id| *id != set).collect();
+    assert_eq!((dimension_ids(&h), h.app.session.undo.len()), (rest, steps + 1), "the set alone goes, in one undo step");
+    h.step(&json!({"key": "Z", "cmd": true})).unwrap();
+    h.frames(4);
+    assert_eq!((dimension_ids(&h), h.app.session.undo.len()), (before, steps));
+    let again = h.app.run("drawing.dimension.inspect", inspect).unwrap();
+    assert_eq!((&again["record"], &again["status"], &again["members"]), (&was["record"], &was["status"], &was["members"]), "{again}");
+    assert_eq!(member_texts(&again), ["20.00", "50.00"]);
+}
+
+/// A set follows a hole that moves (#33833), and the design saved and opened again has the same set with
+/// the same numbers.
+#[test]
+fn a_set_follows_a_moved_hole_and_reads_the_same_once_reopened() {
+    use solidcraft_engine::doc::{Document, ids::encode};
+    let (mut h, set) = placed_set();
+    h.app.run("select.clear", json!({})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    h.app.run("timeline.edit", json!({"feature": "H50", "set": {"base": [60, -10, 10]}})).unwrap();
+    crate::drawing_workspace::enter(&mut h.app, true).unwrap();
+    settle(&mut h);
+    let inspect = json!({"dimension": encode(set)});
+    let moved = h.app.run("drawing.dimension.inspect", inspect.clone()).unwrap();
+    assert_eq!((moved["status"].as_str(), member_texts(&moved)), (Some("ok"), vec!["20.00".to_owned(), "60.00".into()]), "{moved}");
+
+    let drawing = encode(h.app.session.open_drawing.unwrap());
+    crate::drawing_workspace::enter(&mut h.app, false).unwrap();
+    let mut read = solidcraft_engine::Session::new(Document::from_json(&h.app.session.doc.to_json()).unwrap());
+    read.execute("drawing.open", &json!({"drawing": drawing})).unwrap();
+    let again = read.execute("drawing.dimension.inspect", &inspect).unwrap();
+    assert_eq!((&again["record"], &again["status"], member_texts(&again)), (&moved["record"], &moved["status"], member_texts(&moved)), "{again}");
+}
+
+/// Placing a set lays its preview out again only once the pointer moves past the relayout distance
+/// (#33833): twenty moves of a thousandth of a millimetre lay it out no more, one of 10 mm once.
+#[test]
+fn placing_a_set_lays_its_preview_out_only_past_the_relayout_distance() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    click_paper(&mut h, 118.0, 175.0);
+    click_paper(&mut h, 127.0, 180.0);
+    move_on_paper(&mut h, 140.0, 160.0);
+    let laid = counts(&h.app).1;
+    for i in 1..=20 {
+        move_on_paper(&mut h, 140.0 + 0.001 * i as f32, 160.0);
+    }
+    assert_eq!(counts(&h.app).1, laid, "small moves lay nothing out");
+    move_on_paper(&mut h, 140.0, 150.0);
+    assert_eq!(counts(&h.app).1, laid + 1, "a move past the distance lays it out once");
+}
+
+/// What the set tool shows, checked against the same set laid out with nothing kept from before.
+fn assert_shown_as_made_now(h: &Harness, when: &str) {
+    let [shown, fresh] = crate::drawing_workspace::dimension_set::shown_and_fresh(&h.app).unwrap_or_else(|| panic!("{when}: the set shows"));
+    assert!(shown == fresh, "{when}: the set shows as it was, not as it is");
+}
+
+/// A set being placed looks its points up in the model once for each way it can measure, not at each move
+/// (#33833), and shows at each place what it would with nothing kept. Pulled from below the plate to beside
+/// it and back, three times over, it looks them up twice. Another point looks them up again; the direction
+/// lock set to the way it measures already doesn't.
+#[test]
+fn placing_a_set_looks_its_points_up_once_for_each_way_it_measures() {
+    use crate::dim_view::DimensionOrientation::Horizontal;
+    use crate::drawing_workspace::dimension_set::made_ready;
+    for command in ["drawing.dimension.ordinate", "drawing.dimension.baseline"] {
+        let mut h = holes_in_a_row(command);
+        click_paper(&mut h, 118.0, 175.0);
+        click_paper(&mut h, 127.0, 180.0);
+        if command.ends_with("baseline") {
+            // A baseline set takes two targets: the plate's far top corner.
+            click_paper(&mut h, 162.0, 185.0);
+        }
+        move_on_paper(&mut h, 110.0, 160.0);
+        // The ordinate set's last click is beside its two points, where it measures along the height.
+        let ways = if command.ends_with("ordinate") { 2 } else { 1 };
+        assert_eq!(made_ready(&h.app), ways, "{command}: looked up once for each way");
+        for i in 1..=10 {
+            move_on_paper(&mut h, 110.0 + i as f32, 160.0 - i as f32);
+            assert_shown_as_made_now(&h, &format!("{command}, move {i}"));
+        }
+        assert_eq!(made_ready(&h.app), ways, "{command}: the moves look nothing up");
+        for flip in 1..=3 {
+            move_on_paper(&mut h, 100.0, 165.0);
+            assert_shown_as_made_now(&h, &format!("{command}, beside the plate, flip {flip}"));
+            move_on_paper(&mut h, 110.0, 160.0);
+            assert_shown_as_made_now(&h, &format!("{command}, below the plate, flip {flip}"));
+        }
+        assert_eq!(made_ready(&h.app), 2, "{command}: two ways, two lookups");
+
+        crate::drawing_workspace::dimension::set_orientation(&mut h.app, Horizontal);
+        move_on_paper(&mut h, 110.0, 155.0);
+        assert_eq!(made_ready(&h.app), 2, "{command}: locked to the way it measures already");
+        click_paper(&mut h, 157.0, 180.0);
+        move_on_paper(&mut h, 110.0, 150.0);
+        assert_shown_as_made_now(&h, &format!("{command}, with another point"));
+        assert_eq!(made_ready(&h.app), 3, "{command}: another point is another set");
+    }
+}
+
+/// The Dimension tool keeps what it looked up too (#33833): once both holes are picked, the pointer moving
+/// below them looks nothing up.
+#[test]
+fn placing_a_dimension_looks_its_points_up_once() {
+    use crate::drawing_workspace::dimension::{made_ready, picked_shapes};
+    let mut h = holes_in_a_row("drawing.dimension");
+    click_paper(&mut h, 127.0, 180.0);
+    click_paper(&mut h, 142.0, 180.0);
+    assert_eq!(picked_shapes(&h.app).len(), 2, "both holes are picked");
+    settle(&mut h);
+    move_on_paper(&mut h, 132.0, 160.0);
+    let made = made_ready(&h.app);
+    assert!(made > 0, "the distance shows");
+    for i in 1..=10 {
+        move_on_paper(&mut h, 132.0, 160.0 - i as f32);
+    }
+    assert_eq!(made_ready(&h.app), made, "the moves look nothing up");
+}
+
+/// An undo while a set is being placed leaves nothing of the design before it in the set tool (#33833): the
+/// drawing's text was 7 mm high, and what shows after the undo is never in it. The same points picked again
+/// show, and are placed, in the drawing's own height.
+#[test]
+fn an_undo_while_placing_a_set_keeps_nothing_it_looked_up() {
+    use crate::drawing_workspace::dimension_set::{counts, shown_and_fresh};
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let pick = |h: &mut Harness| {
+        click_paper(h, 118.0, 175.0);
+        click_paper(h, 127.0, 180.0);
+        move_on_paper(h, 140.0, 160.0);
+    };
+    h.app.run("drawing.set", json!({"text_height": 7.0})).unwrap();
+    settle(&mut h);
+    pick(&mut h);
+    assert_shown_as_made_now(&h, "in 7 mm text");
+    let [high, _] = shown_and_fresh(&h.app).unwrap();
+    h.app.run("edit.undo", json!({})).unwrap();
+    settle(&mut h);
+    for (x, y) in [(140.0, 160.0), (140.0, 150.0)] {
+        move_on_paper(&mut h, x, y);
+        let stale = shown_and_fresh(&h.app).is_some_and(|[shown, fresh]| shown != fresh);
+        assert!(!stale, "at ({x}, {y}) after the undo: the set shows as it was before it");
+    }
+    assert_eq!(counts(&h.app).0, 0, "the picks went with the design they were made on");
+    pick(&mut h);
+    assert_shown_as_made_now(&h, "picked again");
+    assert_ne!(shown_and_fresh(&h.app).unwrap()[0], high, "the drawing's own text height");
+    let before = dimension_ids(&h);
+    click_paper(&mut h, 140.0, 160.0);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["20.00".to_owned()]), "{read}");
+}
+
+/// A right-click finishes the set tool as it finishes the others, placing the set where its preview
+/// is first, as Enter does (#33833): one dimension, one undo step, and the tool is put down.
+#[test]
+fn a_right_click_places_the_set_and_puts_the_tool_down() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    let (before, steps) = (dimension_ids(&h), h.app.session.undo.len());
+    click_paper(&mut h, 118.0, 175.0);
+    click_paper(&mut h, 127.0, 180.0);
+    click_paper(&mut h, 142.0, 180.0);
+    move_on_paper(&mut h, 140.0, 160.0);
+    let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+    let at = [paper.left() + paper.width() * 140.0 / 420.0, paper.bottom() - paper.height() * 160.0 / 297.0];
+    h.step(&json!({"click": at, "button": "right"})).unwrap();
+    h.frames(2);
+    let read = added_dimension(&mut h, &before);
+    assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec!["20.00".to_owned(), "50.00".into()]), "{read}");
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    assert_eq!(counts(&h.app).0, 0, "the picks went with it");
+    assert!(crate::drawing_workspace::placing_dimension_set(&h.app).is_none(), "the tool is put down");
+}
+
+/// Placing a set does its work only when it is placed (#33833): while the pointer moves, no command
+/// runs, nothing is added and the sheet isn't made again, and only moves past the relayout distance
+/// lay the preview out. The click that places it is one command, one undo step and one new sheet.
+#[test]
+fn placing_a_set_runs_nothing_and_makes_no_sheet_until_it_is_placed() {
+    use crate::drawing_workspace::dimension_set::counts;
+    let mut h = holes_in_a_row("drawing.dimension.ordinate");
+    click_paper(&mut h, 118.0, 175.0);
+    for x in [127.0, 142.0, 157.0] {
+        click_paper(&mut h, x, 180.0);
+    }
+    move_on_paper(&mut h, 140.0, 160.0);
+    settle(&mut h);
+    let generation = |h: &Harness| h.app.drawing_workspace.page.marks.as_ref().map(|m| m.generation);
+    let (revision, undo, dims, sheet, laid) = (h.app.session.revision, h.app.session.undo.len(), dimension_ids(&h), generation(&h), counts(&h.app).1);
+    assert!(sheet.is_some(), "the sheet is drawn");
+    // Every fourth move goes 10 mm (past the relayout distance), the rest 0.05 mm back and forth.
+    let mut far = 160.0;
+    for k in 0..40 {
+        if k % 4 == 3 {
+            far = if far == 160.0 { 150.0 } else { 160.0 };
+            move_on_paper(&mut h, 140.0, far);
+        } else {
+            move_on_paper(&mut h, 140.0 + 0.05 * (k % 2) as f32, far);
+        }
+        assert_eq!((h.app.session.revision, h.app.session.undo.len()), (revision, undo), "move {k}: no command ran");
+        assert_eq!(dimension_ids(&h), dims, "move {k}: nothing was added");
+        assert_eq!(generation(&h), sheet, "move {k}: the sheet wasn't made again");
+    }
+    assert_eq!(counts(&h.app).1, laid + 10, "one layout for each long move, none for the short ones");
+    click_paper(&mut h, 140.0, 160.0);
+    settle(&mut h);
+    assert_eq!(h.app.session.undo.len(), undo + 1, "placing it is one undo step");
+    assert_eq!(dimension_ids(&h).len(), dims.len() + 1, "one dimension added: the whole set");
+    assert_ne!(generation(&h), sheet, "the sheet is made again once, with the set on it");
+    assert_eq!(counts(&h.app).0, 0, "the picks went with it");
 }
 
 /// A click at paper millimetres (`x`, `y`) of the A3 sheet, a frame drawn after it.
@@ -3159,10 +4497,6 @@ fn plate_lines(h: &mut Harness) -> PlateLines {
     }
 }
 
-fn dimension_ids(h: &Harness) -> Vec<u64> {
-    h.app.session.drawing("drawing.inspect").unwrap().dimensions.iter().map(|d| d.id).collect()
-}
-
 /// Clicks `picks`, then `place`, and reads the dimension added.
 fn dimension_of(h: &mut Harness, picks: &[(f32, f32)], place: (f32, f32)) -> Value {
     let before = dimension_ids(h);
@@ -3583,10 +4917,11 @@ fn dimension_tool_picks_a_pitch_circle_over_the_holes_on_it() {
 }
 /// Tab takes the other of two overlapping picks (#32487). Where the pitch circle crosses a hole's rim
 /// the circle is shaded and a click picks it. After Tab the rim is shaded and picked instead. Tab
-/// again takes the circle back, and moving the pointer on forgets the choice.
+/// again takes the circle back, as often as it is pressed with no click between, as no Tab gives a
+/// control the keyboard. Moving the pointer on forgets the choice.
 #[test]
 fn tab_picks_the_model_line_under_a_centre_annotation_and_back() {
-    use crate::drawing_workspace::dimension::{picked_pitch, picked_shapes};
+    use crate::drawing_workspace::dimension::{hovered_pitch_circle, picked_pitch, picked_shapes};
     use crate::drawing_workspace::edge_pick::Shape;
     let (mut h, _) = bolt_circle_plate();
     for (x, y) in RIMS {
@@ -3606,6 +4941,13 @@ fn tab_picks_the_model_line_under_a_centre_annotation_and_back() {
     };
     h.step(&to(crossing.0, crossing.1)).unwrap();
     h.frames(2);
+
+    assert_eq!(hovered_pitch_circle(&h.app), Some(circle), "the circle is shaded first");
+    for (press, shaded) in [None, Some(circle), None, Some(circle)].into_iter().enumerate() {
+        tab(&mut h);
+        assert_eq!(hovered_pitch_circle(&h.app), shaded, "Tab {}", press + 1);
+        assert!(h.ctx.memory(|memory| memory.focused().is_none()), "Tab {}: no control has the keyboard", press + 1);
+    }
 
     tab(&mut h);
     click_paper(&mut h, crossing.0, crossing.1);
@@ -6383,6 +7725,159 @@ fn release(h: &mut Harness, at: egui::Pos2) {
     h.frames(2);
 }
 
+/// A set's line let go on the part it measures goes back where it was, and the status line says why: the
+/// move isn't refused, its reply names what stayed (#33833). Nothing is said while the button is down,
+/// and the drag leaves no undo step.
+#[test]
+fn a_set_let_go_on_its_part_goes_back_and_says_why() {
+    let (mut h, set) = placed_set();
+    let (text, _) = text_of(&mut h, set);
+    // Its leaders end at y = 160: 20 mm up is the middle of the front view, which stands from 175 to 185.
+    let [from, to] = [0.0, 20.0].map(|up| on_screen(text.x, text.y + up)).map(|[x, y]| pos2(x, y));
+    let before = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    drag_in_frames(&mut h, from, to - from, 20);
+    h.frames(5);
+    assert!(crate::dim_view::preview().is_some(), "the set is being dragged");
+    assert!(!status(&h).is_some_and(|said| said.contains("a set's lines")), "nothing is said before the release: {:?}", status(&h));
+    release(&mut h, to);
+    let why = "Move on Sheet: a set's lines stand outside what it measures: place them past everything the view draws";
+    assert_eq!(status(&h), Some(why));
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), before, "nothing moved, no undo step");
+}
+
+/// A set rested on the part it measures, then dragged on, lands where it does with no rest: the
+/// pointer's whole way from its start. Brought back to its start it is unchanged, with no undo step. The
+/// same with a note dragged along (#33833).
+#[test]
+fn a_set_rested_on_its_part_then_dragged_on_goes_the_pointers_whole_way() {
+    use solidcraft_engine::geom::Vec2Geom;
+    for with_note in [false, true] {
+        let (mut h, set) = placed_set();
+        let mut dragged = vec![set];
+        if with_note {
+            let note = json!({"anchor": {"sheet": "Sheet 1"}, "at": [300, 230], "content": "DEBURR"});
+            let note = h.app.run("drawing.note.add", note).unwrap();
+            dragged.push(solidcraft_engine::doc::ids::decode(note["note"].as_str().unwrap()).unwrap());
+            settle(&mut h);
+        }
+        let (text, _) = text_of(&mut h, set);
+        // Up on the front view, where the set can't stand, and down, clear of it.
+        let [from, on_part, clear] = [0.0, 20.0, -12.0].map(|up| on_screen(text.x, text.y + up)).map(|[x, y]| pos2(x, y));
+        let before = (h.app.session.doc.to_json(), h.app.session.undo.len());
+        let drag = |h: &mut Harness, rested: bool, end: egui::Pos2| {
+            select_drawing_objects(h, &dragged);
+            h.frames(4);
+            drag_in_frames(h, from, on_part - from, 20);
+            if rested {
+                h.frames(5);
+                assert!(crate::dim_view::preview().is_some(), "with a note {with_note}: the set is being dragged");
+            }
+            h.frame_with(vec![egui::Event::PointerMoved(end)]);
+            release(h, end);
+        };
+
+        drag(&mut h, true, from);
+        assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), before, "with a note {with_note}: back at its start");
+
+        let [straight, rested] = [false, true].map(|rested| {
+            drag(&mut h, rested, clear);
+            assert_eq!(h.app.session.undo.len(), before.1 + 1, "with a note {with_note}, rested {rested}: one undo step");
+            let went = text_of(&mut h, set).0 - text;
+            h.app.run("edit.undo", json!({})).unwrap();
+            assert_eq!(h.app.session.doc.to_json(), before.0, "with a note {with_note}, rested {rested}: one undo puts it back");
+            went
+        });
+        assert!(straight.dist(rested) < 1e-9, "with a note {with_note}: {straight:?} with no rest, {rested:?} with one");
+        // A set dragged alone can snap on its last bit of the way.
+        let off = if with_note { 0.1 } else { 4.0 };
+        assert!((straight.y + 12.0).abs() < off, "with a note {with_note}: it went {straight:?}");
+    }
+}
+
+/// A revolved section stays at its cutting line, so a dimension on it dragged along with it moves by
+/// itself: laid out where it goes, with nothing run while the pointer rests, then moved by the whole way
+/// in one undo step, while the status line says why the section stays (#33833).
+#[test]
+fn a_dimension_dragged_with_its_revolved_section_moves_once_on_release() {
+    use solidcraft_engine::geom::Vec2Geom;
+    let decode = |v: &Value, key: &str| solidcraft_engine::doc::ids::decode(v[key].as_str().unwrap()).unwrap();
+    let (mut h, front) = plate_sheet();
+    // The plate cut at x = 35: 40 x 10 on paper about (132.5, 180), its width dimensioned clear of the front view.
+    let line = json!({"kind": "full", "points": [[35, -10], [35, 30]], "arrows": "right"});
+    let section = h.app.run("drawing.view.section", json!({"parent": front, "line": line, "cut_only": "revolved"})).unwrap();
+    let width = json!({"overall": {"body": "Plate", "direction": "horizontal"}});
+    let width = h.app.run("drawing.dimension.add", json!({"view": section["view"], "kind": width, "offset_mm": 25})).unwrap();
+    let (section, width) = (decode(&section, "view"), decode(&width, "dimension"));
+    settle(&mut h);
+    let (text, _) = text_of(&mut h, width);
+    let [from, to] = [Vec2::ZERO, Vec2::new(5.0, 10.0)].map(|by| on_screen(text.x + by.x, text.y + by.y)).map(|[x, y]| pos2(x, y));
+    select_drawing_objects(&mut h, &[section, width]);
+    h.frames(4);
+    let before = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    drag_in_frames(&mut h, from, to - from, 10);
+    h.frames(5);
+    assert!(crate::dim_view::preview().is_some(), "both are being dragged");
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), before, "nothing has run while the pointer rests");
+    release(&mut h, to);
+    assert_eq!(status(&h), Some("Move on Sheet: a revolved section stays at its cutting line: move its parent view, or the line itself"));
+    assert_eq!(h.app.session.undo.len(), before.1 + 1, "one undo step");
+    let went = text_of(&mut h, width).0 - text;
+    assert!(went.dist(Vec2::new(5.0, 10.0)) < 0.1, "the dimension went the pointer's way: {went:?}");
+}
+
+/// A note dragged with a center mark moves and the mark stays on its hole: the status line says why on
+/// release, also when the drag had already moved the note there while the pointer rested.
+#[test]
+fn a_note_dragged_with_a_center_mark_moves_and_the_status_says_why_the_mark_stays() {
+    use solidcraft_engine::geom::Vec2Geom;
+    let decode = |v: &Value, key: &str| solidcraft_engine::doc::ids::decode(v[key].as_str().unwrap()).unwrap();
+    for rested in [false, true] {
+        let (mut h, front) = plate_sheet();
+        let hole = json!({"radius": 6, "height": 100, "base": [50, -10, 10], "axis": "Y", "operation": "cut", "targets": ["Plate"]});
+        h.app.run("solid.cylinder", hole).unwrap();
+        let mark = h.app.run("drawing.center_mark.add", json!({"view": front, "edge": [56, 0, 10], "overshoot_mm": 2.0})).unwrap();
+        let mark = decode(&mark, "mark");
+        let note = json!({"anchor": {"sheet": "Sheet 1"}, "at": [300, 230], "content": "DEBURR"});
+        let note = decode(&h.app.run("drawing.note.add", note).unwrap(), "note");
+        let from = screen_of(&mut h, note);
+        select_drawing_objects(&mut h, &[note, mark]);
+        let at = |h: &Harness| Vec2::from(h.app.session.drawing("drawing.inspect").unwrap().notes.by_id(note).unwrap().at);
+        let marked = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().centre_mark(mark).unwrap().clone();
+        let (was, kept, undo) = (at(&h), marked(&h), h.app.session.undo.len());
+        let by = egui::vec2(40.0, 30.0);
+        drag_in_frames(&mut h, from, by, 6);
+        if rested {
+            h.frames(5);
+            assert_ne!(at(&h), was, "the rest moved the note");
+        }
+        let why = "Move on Sheet: it sits on what it marks: it moves with its view";
+        assert_ne!(status(&h), Some(why), "rested {rested}: nothing is said before the release");
+        release(&mut h, from + by);
+        assert_eq!(status(&h), Some(why), "rested {rested}");
+        assert!((at(&h) - was).len() > 1.0, "rested {rested}: the note moved");
+        assert!(marked(&h) == kept, "rested {rested}: the mark stays on its hole");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "rested {rested}: one undo step");
+    }
+}
+
+/// A revolved section dragged off its cutting line goes back to it and the status line says why, with no
+/// undo step.
+#[test]
+fn a_revolved_section_dragged_off_its_line_goes_back_and_says_why() {
+    let (mut h, front) = plate_sheet();
+    // The plate cut at x = 35: 40 x 10 on paper about (132.5, 180).
+    let line = json!({"kind": "full", "points": [[35, -10], [35, 30]], "arrows": "right"});
+    h.app.run("drawing.view.section", json!({"parent": front, "line": line, "cut_only": "revolved"})).unwrap();
+    settle(&mut h);
+    // On the section, clear of its cutting line.
+    let [from, to] = [[146.0, 180.0], [200.0, 120.0]].map(|[x, y]| on_screen(x, y)).map(|[x, y]| pos2(x, y));
+    let before = (h.app.session.doc.to_json(), h.app.session.undo.len());
+    drag_in_frames(&mut h, from, to - from, 6);
+    release(&mut h, to);
+    assert_eq!(status(&h), Some("Move on Sheet: a revolved section stays at its cutting line: move its parent view, or the line itself"));
+    assert_eq!((h.app.session.doc.to_json(), h.app.session.undo.len()), before, "it stays, no undo step");
+}
+
 /// Where the middle of what the sheet draws for `object` is on screen.
 fn screen_of(h: &mut Harness, object: u64) -> egui::Pos2 {
     settle(h);
@@ -7511,7 +9006,7 @@ fn a_dimension_previews_exactly_as_it_is_placed() {
         for (key, value) in drag.as_object().unwrap() {
             params[key] = value.clone();
         }
-        let preview = solidcraft_engine::cmd::drawing_dimension_preview(&h.app.session, &params).unwrap();
+        let preview = solidcraft_engine::cmd::DimensionPlacing::new(&h.app.session, &params).and_then(|placing| placing.scene(&params)).unwrap();
         let [shown] = &preview.groups[..] else { panic!("one group: {:?}", preview.groups.len()) };
         let added = h.app.run("drawing.dimension.add", params).unwrap();
         let id = solidcraft_engine::doc::ids::decode(added["dimension"].as_str().unwrap()).unwrap();
@@ -10610,6 +12105,52 @@ fn the_plate_sheet_draws_its_lines_and_text() {
     assert!(page(&mut h)["views"].as_array().unwrap().iter().all(|v| v["status"] == "drawn" && v["words"] == json!([])));
 }
 
+/// A glyph shown in several places is cut once and moved (#33833): the marks and the points they take are
+/// those of each glyph cut where it stands, in a turned and slanted run with its glyphs along and above
+/// the baseline, in the same run elsewhere, and in an upright one.
+#[test]
+fn a_glyph_moved_to_its_place_is_the_glyph_cut_there() {
+    let (mut h, _) = plate_sheet();
+    let sheet = active_sheet(&h.app).unwrap();
+    let view = solidcraft_engine::drawing_scene::extract(&mut h.app.session, sheet).unwrap();
+    let mut items = view.scene.groups.iter().filter(|g| g.kind == ObjectKind::Dimension).flat_map(|g| &g.items);
+    let upright = items.find_map(|i| if let Item::Text(run) = i { Some(run.clone()) } else { None }).unwrap();
+    let mut turned = TextRun { origin: Vec2::new(60.0, 40.0), angle: 0.7, slant: 0.2, ..upright.clone() };
+    for (glyph, rise) in turned.glyphs.iter_mut().zip([1.25, -0.5].into_iter().cycle()) {
+        glyph.x += 3.0;
+        glyph.rise = rise;
+    }
+    let elsewhere = TextRun { origin: Vec2::new(311.3, 207.9), ..turned.clone() };
+    let runs = [turned, elsewhere, upright];
+    let mut font = view.scene.fonts.iter().find(|font| font.id == runs[0].font).unwrap().clone();
+    font.glyphs.retain(|id, _| runs[0].glyphs.iter().any(|glyph| glyph.id == *id));
+    let mut left = MAX_POINTS;
+    let mut there = Vec::new();
+    for run in &runs {
+        for glyph in &run.glyphs {
+            let one = TextRun { glyphs: vec![*glyph], ..run.clone() };
+            there.extend(fill(&one.outlines(&font).collect::<Vec<_>>(), 0.01, &mut left).unwrap());
+        }
+    }
+    let items = runs.into_iter().map(Item::Text).collect();
+    let mut scene = Scene::new(view.scene.size_mm, vec![Group { object: 1, kind: ObjectKind::Dimension, items }]);
+    scene.add_fonts([font]);
+    let marks = Marks::of(&scene, 1, 0.01);
+    assert_eq!((&marks.error, marks.iter().count(), marks.groups[0].points), (&None, there.len(), MAX_POINTS - left));
+    let same = |a: &[Vec2], b: &[Vec2]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.dist(*b) < 1e-9);
+    for (moved, cut) in marks.iter().zip(&there) {
+        let (Mark::Fill { triangles, outlines, bounds }, Mark::Fill { triangles: cut_triangles, outlines: cut_outlines, bounds: cut_bounds }) =
+            (moved, cut)
+        else {
+            panic!("{moved:?}, {cut:?}")
+        };
+        assert!(same(triangles.as_flattened(), cut_triangles.as_flattened()), "{moved:?}, cut there {cut:?}");
+        assert_eq!(outlines.len(), cut_outlines.len());
+        assert!(outlines.iter().zip(cut_outlines).all(|(a, b)| same(a, b)), "{moved:?}, cut there {cut:?}");
+        assert!(same(&[bounds.min, bounds.max], &[cut_bounds.min, cut_bounds.max]), "{bounds:?}, cut there {cut_bounds:?}");
+    }
+}
+
 /// Every textured mesh in `shapes` (a picture's pixels; text and fills use the font texture), with the
 /// screen box of its vertices.
 fn textured(shapes: &[egui::epaint::ClippedShape]) -> Vec<(egui::Mesh, Rect)> {
@@ -12054,6 +13595,49 @@ fn a_detail_regions_handle_and_inside_reshape_it_in_one_undo_step_each() {
     h.app.run("edit.undo", json!({})).unwrap();
     settle(&mut h);
     assert!(near_box(outline_box(&mut h, detail), (130.0, 170.0), (150.0, 190.0)), "and the radius");
+}
+
+/// A click at paper millimetres (`x`, `y`) in one frame, the pointer going on far away in that same frame when it
+/// `moves_on`, as it does on a slow frame.
+fn click_in_one_frame(h: &mut Harness, (x, y): (f64, f64), moves_on: bool) {
+    let [at, far] = [(x, y), (300.0, 250.0)].map(|(x, y)| on_screen(x, y)).map(|[x, y]| pos2(x, y));
+    h.frame_with(vec![egui::Event::PointerMoved(at)]);
+    let button = egui::PointerButton::Primary;
+    let mut events = [true, false].map(|pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE }).to_vec();
+    if moves_on {
+        events.push(egui::Event::PointerMoved(far));
+    }
+    h.frame_with(events);
+    h.frames(2);
+}
+
+/// A click takes what was under it and places where it was, as a drag ends where the button came up (#39113), though
+/// the pointer went on in that same frame (#33833): with the Ordinate and the Dimension tool, and a double-click on a
+/// dimension's text.
+#[test]
+fn a_click_counts_where_the_button_came_up_not_where_the_pointer_went_next() {
+    let set = vec![(118.0, 175.0), (127.0, 180.0), (142.0, 180.0), (140.0, 160.0)];
+    for (command, clicks) in [("drawing.dimension.ordinate", set), ("drawing.dimension", vec![(130.0, 175.0), (130.0, 160.0)])] {
+        let placed = [false, true].map(|moves_on| {
+            let mut h = holes_in_a_row(command);
+            let before = dimension_ids(&h);
+            for click in &clicks {
+                click_in_one_frame(&mut h, *click, moves_on);
+            }
+            let read = added_dimension(&mut h, &before);
+            (read["record"]["offset_mm"].clone(), read["layout"]["text_boxes"].clone(), member_texts(&read))
+        });
+        assert!(placed[0].0.is_number(), "{command}: {placed:?}");
+        assert_eq!(placed[0], placed[1], "{command}: with the pointer still, and with it moving on");
+    }
+    for moves_on in [false, true] {
+        let (mut h, _) = plate_sheet();
+        let id = dimension_ids(&h)[0];
+        let (text, _) = text_of(&mut h, id);
+        click_in_one_frame(&mut h, (text.x, text.y), false);
+        click_in_one_frame(&mut h, (text.x, text.y), moves_on);
+        assert!(crate::dim_view::editing(), "the double-click opens the box on the text, the pointer moving on: {moves_on}");
+    }
 }
 
 /// A grip's drag ends where the button came up, as a view's does (#39113), though the pointer went on
@@ -14677,6 +16261,28 @@ fn center_mark_tool_marks_a_hole_seen_beyond_a_sections_cut() {
     assert_eq!(marks.len(), 1, "one mark: {:?}", status(&h));
     let holes = [1.0, -1.0].map(|y| bush_round_edge(&h, part, [on_circle, y * on_circle, 8.0], 4.5));
     assert!(holes.contains(&marks[0].edge), "it marks the hole's rim: {:?}", marks[0].edge);
+}
+
+/// A set on a section view (#33833) measures what the section draws: two bolt holes seen beyond the cut,
+/// from one's centre to the other's, 31.82 across; and in the section through the axis the flange's
+/// bottom and top rims, seen edge-on, 8 up.
+#[test]
+fn a_set_measures_on_a_section_view() {
+    let (mut h, _) = sectioned_bush_sheet();
+    assert!(crate::drawing_workspace::start(&mut h.app, "drawing.dimension.ordinate"));
+    h.frames(4);
+    let on_circle = 22.5 * std::f64::consts::FRAC_1_SQRT_2;
+    let rim = |x: f64| ((280.0 + x) as f32, (60.0 + on_circle) as f32);
+    let holes = [rim(-on_circle - 4.5), rim(on_circle + 4.5), (300.0, 97.0)];
+    for (clicks, direction, text) in [(holes, "horizontal", "31.82"), ([(302.0, 125.0), (302.0, 133.0), (238.0, 129.0)], "vertical", "8.00")] {
+        let before = dimension_ids(&h);
+        for (x, y) in clicks {
+            click_paper(&mut h, x, y);
+        }
+        let read = added_dimension(&mut h, &before);
+        assert_eq!(read["record"]["kind"]["ordinate"]["direction"], direction, "{read}");
+        assert_eq!((read["status"].as_str(), member_texts(&read)), (Some("ok"), vec![text.to_owned()]), "{read}");
+    }
 }
 
 /// On a section of the cut face alone, turned into the front view or beside it, Center Mark marks the bolt

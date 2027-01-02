@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Baseline dimensions</title>
+  <path d="M9 10L9 54M32 30L32 54M55 10L55 54" fill="none" stroke="currentColor" stroke-width="2.55" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M9 18L55 18M15 13L9 18L15 23M49 13L55 18L49 23M9 38L32 38M15 33L9 38L15 43M26 33L32 38L26 43" fill="none" stroke="#236ead" stroke-width="2.55" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
