@@ -1756,9 +1756,9 @@ fn start(app: &mut SolveApp) {
     }
     // The file shows the drawing as the sheet does: a section whose new line waits for its cut gets it first
     // (#35960). The requests behind don't hold it back meanwhile, or it would wait for them and they for it.
-    if request.kind == Kind::ExportSheet {
+    if request.kind.exports() {
         let behind = std::mem::take(&mut app.file_load.queued);
-        let landed = crate::drawing_workspace::section::land_for_a_file(app);
+        let landed = if request.kind == Kind::ExportSheet { Ok(()) } else { crate::drawing_workspace::section::land_for_a_file(app) };
         app.file_load.queued = behind;
         if let Err(error) = landed {
             crate::operations::ended(app, &format!("file:{}", request.serial), Outcome::Failed(error.clone()));

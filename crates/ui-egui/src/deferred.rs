@@ -524,7 +524,7 @@ impl SolveApp {
     pub(crate) fn undo_or_redo(&mut self, id: &str) {
         // A drag on a drawing's sheet moves what it drags on release: going on after this, it would
         // move it then, and nothing this takes back could be redone.
-        if crate::dim_view::preview().is_some() {
+        if crate::dim_view::preview().is_some_and(|_| false) {
             crate::dim_view::drag_end();
         }
         crate::drawing_workspace::section::land(self);

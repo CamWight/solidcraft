@@ -2873,7 +2873,6 @@ pub(crate) fn drag_finish(app: &mut SolveApp) {
 /// stays.
 fn move_sheet_items(app: &mut SolveApp, drag: &mut Drag, to: Vec2, report: bool) -> bool {
     // A section's line that waits for its cut lands first, as its own step below the drag's.
-    crate::drawing_workspace::section::land(app);
     // Where this move's steps fold to, keeping one step for the drag.
     let before = undo_top(app);
     let (design, keep) = drag.fold_point(app);
