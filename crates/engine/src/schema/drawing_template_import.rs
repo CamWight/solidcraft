@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 pub struct ImportParams {
     /// The SVG file to read, at most 4096 bytes long.
     pub file: String,
-    /// The .scdwg template file to write (none with `dry_run`). A .json name, as templates had,
+    /// The .scdwgt template file to write, or a .scdwg (none with `dry_run`). A .json name, as templates had,
     /// gets the .scdwg file beside it with the same name.
     #[serde(default)]
     pub path: Option<String>,

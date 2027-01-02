@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use solidcraft_engine::doc::display_units::{AlternatePlacement, AlternateUnit};
 use solidcraft_engine::doc::drawing::auto_marks::AutoKinds;
+use solidcraft_engine::doc::drawing::callout::CalloutKind;
 use solidcraft_engine::doc::drawing::view::{MAX_VIEW_NAME_BYTES, SetBy, ViewKind};
 use solidcraft_engine::doc::drawing::{
     Drawing, MAX_DPI, MAX_NAME_BYTES, MIN_DPI, Sheet,
@@ -13,11 +14,13 @@ use solidcraft_engine::doc::drawing_view::{Exploded, Shows, TangentEdges, ViewDi
 use solidcraft_engine::drawing_view::not_cut_yet_kind;
 
 use super::view_bodies::{self, Bodies, ReadFrom, Row};
+use super::view_settings::{Saved, Settings};
 use solidcraft_engine::doc::ids;
 use solidcraft_engine::geom::{
     drawing_sheet::{DrawingBorderProfile, Orientation, PaperSize, Sheet as Paper, SheetSize},
     drawing_view::{NamedView, Scale},
     paper::annotate::EndStyle,
+    paper::line::LineGroup,
 };
 use solidcraft_engine::paper_words::{BuiltInBlock, built_in_block};
 use solidcraft_engine::render::VisualStyle;
@@ -25,7 +28,7 @@ use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::drawing_sheet_page::{active_sheet, select_sheet};
-use crate::ui_kit::{self, BackingTooltipExt as _, Button, parse_number};
+use crate::ui_kit::{self, Action, BackingTooltipExt as _, Button, parse_number};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tool {
@@ -40,6 +43,8 @@ pub(super) enum Tool {
     Datum(Option<u64>),
     PartsList(Option<u64>),
     Balloon(Option<u64>),
+    /// The Hole Callout or Chamfer Note tool, or the card of a placed callout.
+    Callout(CalloutKind, Option<u64>),
     RevisionTag(Option<u64>),
     /// The card of a placed symbol.
     PlacedSymbol(u64),
@@ -81,6 +86,7 @@ impl Tool {
             | Self::Datum(object)
             | Self::PartsList(object)
             | Self::Balloon(object)
+            | Self::Callout(_, object)
             | Self::RevisionTag(object)
             | Self::Detail(object) => object,
             Self::PlacedSymbol(object) => Some(object),
@@ -99,6 +105,8 @@ impl Tool {
             "drawing.datum" => Some(Self::Datum(None)),
             "drawing.parts_list" => Some(Self::PartsList(None)),
             "drawing.balloon" => Some(Self::Balloon(None)),
+            "drawing.hole_callout.planned" => Some(Self::Callout(CalloutKind::Hole, None)),
+            "drawing.note.chamfer" => Some(Self::Callout(CalloutKind::Chamfer, None)),
             "drawing.revision.tag.add.planned" => Some(Self::RevisionTag(None)),
             "drawing.centre_mark" => Some(Self::CentreMark),
             "drawing.centre_line" => Some(Self::CentreLine),
@@ -122,6 +130,7 @@ impl Tool {
             Self::Datum(_) => tr!("ui.drawing_gdt.datum_title"),
             Self::PartsList(_) => tr!("ui.drawing_panel.parts_list"),
             Self::Balloon(_) => tr!("ui.drawing_panel.balloon"),
+            Self::Callout(kind, _) => super::callout::title(kind),
             Self::RevisionTag(_) => tr!("ui.drawing_panel.revision_tag"),
             Self::PlacedSymbol(_) => tr!("ui.drawing_panel.placed_symbol"),
             Self::CentreMark => tr!("ui.drawing_panel.center_mark"),
@@ -205,6 +214,7 @@ pub(super) fn tool_body(app: &SolveApp, ui: &mut egui::Ui, tool: Tool) {
         | Tool::Gdt(_)
         | Tool::Datum(_)
         | Tool::Balloon(_)
+        | Tool::Callout(..)
         | Tool::RevisionTag(_)
         | Tool::PlacedSymbol(_)
         | Tool::CentreMark
@@ -259,7 +269,7 @@ fn scale(ui: &mut egui::Ui, scale: Option<String>) {
     }
 }
 
-fn visual_style_labels() -> [&'static str; VisualStyle::ALL.len()] {
+pub(super) fn visual_style_labels() -> [&'static str; VisualStyle::ALL.len()] {
     VisualStyle::ALL.map(|style| match style {
         VisualStyle::Visible => tr!("ui.drawing_panel.visible"),
         VisualStyle::VisibleHidden => tr!("ui.drawing_panel.hidden"),
@@ -350,6 +360,10 @@ pub(super) struct ViewEdit {
     /// `hide_bodies` and `shows`. Hide in This View, Undo or a model change under the open panel
     /// reads it again.
     read_from: Option<ReadFrom>,
+    /// Its other settings: references, line group, link, turn, label, configuration and position (#38701).
+    settings: Settings,
+    /// Why its rows can't be saved as they read; empty when a row says it itself.
+    refused: Option<String>,
 }
 
 /// Edit View's Shows (#22107). As shown in the design is `shows: "design"`; All bodies and Chosen
@@ -594,7 +608,61 @@ fn marks_rows(ui: &mut egui::Ui, marks: &mut MarksEdit) -> bool {
     kinds.is_some()
 }
 
-pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64>) -> bool {
+/// How many rows the buttons of the tool in hand take, for a tool whose panel has them fixed under its rows: a note's and
+/// a callout's last row, and the Cancel, Apply and OK of Edit View and of a placed dimension's options. None for any
+/// other tool.
+pub(super) fn button_rows(app: &SolveApp, ui: &egui::Ui) -> Option<usize> {
+    if app.drawing_workspace.placement.is_some() {
+        return None;
+    }
+    match app.drawing_workspace.options? {
+        Tool::Note(selected) | Tool::Callout(_, selected) => Some(super::note_format::footer_rows(ui, selected.is_some())),
+        Tool::Edit(_) | Tool::Dimension(Some(_)) => Some(1),
+        _ => None,
+    }
+}
+
+/// The buttons of a tool that has them ([`button_rows`]). They are drawn after the rows, which act on the one pressed as
+/// they are next drawn.
+pub(super) fn editor_buttons(app: &mut SolveApp, ui: &mut egui::Ui) {
+    // None left once the rows have closed the panel.
+    let Some(tool) = app.drawing_workspace.options else { return };
+    let state = &app.drawing_workspace;
+    let pressed = match tool {
+        Tool::Note(selected) => super::note::buttons(app, ui, selected),
+        Tool::Callout(kind, selected) => super::callout::buttons(app, ui, kind, selected),
+        Tool::Edit(_) => cancel_apply_ok(ui, state.view_edit.as_ref().map_or(Some(""), |edit| edit.refused.as_deref())),
+        Tool::Dimension(Some(_)) => cancel_apply_ok(ui, (!state.dimension_edit.as_ref().is_some_and(|edit| edit.valid)).then_some("")),
+        _ => None,
+    };
+    if let Some(action) = pressed {
+        app.drawing_workspace.pressed = Some((tool, action));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Cancel, Apply and OK; the last two grey where `refused` says why they can't be used, if only with no words.
+fn cancel_apply_ok(ui: &mut egui::Ui, refused: Option<&str>) -> Option<Action> {
+    super::inset(ui, |ui| {
+        ui.horizontal(|ui| {
+            let mut pressed = ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked().then_some(Action::Cancel);
+            for (label, action) in [(tr!("ui.apply"), Action::Apply), (tr!("ui.heading_ok"), Action::Ok)] {
+                let button = ui.add_enabled_ui(refused.is_none(), |ui| ui_kit::button(ui, label, Button::Normal)).inner;
+                if button.clicked() {
+                    pressed = Some(action);
+                }
+                if let Some(why) = refused.filter(|why| !why.is_empty()) {
+                    button.backing_on_disabled_hover_text(why);
+                }
+            }
+            pressed
+        })
+        .inner
+    })
+}
+
+/// Edit View's rows. `pressed`: its button just pressed ([`editor_buttons`]). Whether it is done.
+pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Option<u64>, pressed: Option<Action>) -> bool {
     let sheet = active_sheet(app);
     let drawing = app.session.drawing("drawing.inspect").ok();
     let available: Vec<_> =
@@ -622,6 +690,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         // A base view that sets nothing draws the assembly: there's no parent to follow.
         let exploded = if has_parent { view.settings.exploded } else { Some(view.settings.exploded.unwrap_or_default()) };
         drawing.resolve_view(view.id).ok().map(|settings| {
+            let saved = Saved::of(drawing, view, &settings);
             // A list the view takes from its parent says so, but one the drawing's default gives (none) doesn't.
             let inherited = [settings.hide.set_by, settings.hide_bodies.set_by].iter().any(|by| matches!(by, SetBy::Parent(_)));
             let from = ReadFrom {
@@ -642,7 +711,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
                 sheet: if has_parent { None } else { drawing.own_scale(view.sheet) },
             };
             let marks = marks_read(drawing, view);
-            (view.id, scale, display, from, inherited, settings.flat.map(|flat| flat.body), has_parent, exploded, base_direction, names, marks)
+            (view.id, scale, display, from, inherited, settings.flat.map(|flat| flat.body), has_parent, exploded, base_direction, names, marks, saved)
         })
     });
     // A flat pattern view draws one body's flat, not the model's bodies: it has no list to choose from.
@@ -658,9 +727,10 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         base_direction,
         (name, given_name),
         marks,
+        saved,
     )) = resolved
     else {
-        return ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked();
+        return matches!(pressed, Some(Action::Cancel));
     };
     let flat = flat_body.is_some();
     // The press-in hardware holes a flat pattern view can have a callout of (#20112).
@@ -690,31 +760,39 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
     let mut orient_apply = false;
     let mut current_direction = base_direction;
     let read = (scale, style, (tangent, thread_symbols), exploded, base_direction, name.clone(), hatch_thin_faces, marks, flat_body.clone());
-    let mut edit = app.drawing_workspace.view_edit.take().filter(|edit| edit.view == view && edit.read == read).unwrap_or_else(|| {
-        let (orientation, angle) = match base_direction.and_then(|direction| direction.named_and_angle()) {
-            Some((named, degrees)) => (Some(named), super::placement::format_angle_deg(degrees)),
-            None => (None, "0".into()),
-        };
-        ViewEdit {
-            view,
-            name: name.clone(),
-            flat_body: flat_body.clone(),
-            marks: marks.map(MarksEdit::of),
-            orientation,
-            angle,
-            scale: scale.text(),
-            style,
-            tangent,
-            thread_symbols,
-            hatch_thin_faces,
-            exploded,
-            read,
-            bodies: None,
-            inherited: false,
-            shows: ShowsChoice::All,
-            read_from: None,
-        }
-    });
+    let mut edit = app
+        .drawing_workspace
+        .view_edit
+        .take()
+        .filter(|edit| edit.view == view && edit.read == read && edit.settings.reads_as(&saved))
+        .unwrap_or_else(|| {
+            let (orientation, angle) = match base_direction.and_then(|direction| direction.named_and_angle()) {
+                Some((named, degrees)) => (Some(named), super::placement::format_angle_deg(degrees)),
+                None => (None, "0".into()),
+            };
+            ViewEdit {
+                view,
+                name: name.clone(),
+                flat_body: flat_body.clone(),
+                marks: marks.map(MarksEdit::of),
+                orientation,
+                angle,
+                scale: scale.text(),
+                style,
+                tangent,
+                thread_symbols,
+                hatch_thin_faces,
+                exploded,
+                read,
+                bodies: None,
+                inherited: false,
+                shows: ShowsChoice::All,
+                read_from: None,
+                settings: Settings::new(app, view, saved.clone()),
+                refused: None,
+            }
+        });
+    edit.settings.refresh(app, saved);
     if edit.read_from.as_ref() != Some(&from) {
         edit.bodies = if flat { None } else { read_bodies(app, view, &from) };
         edit.inherited = inherited;
@@ -727,7 +805,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
     let styles = VisualStyle::ALL;
     let labels = visual_style_labels();
     let mut index = styles.iter().position(|candidate| *candidate == edit.style).unwrap_or_default();
-    let (cancel, apply, ok) = super::inset(ui, |ui| {
+    edit.refused = super::inset(ui, |ui| {
         let mut valid = true;
         // Its name (#24734): empty shows, greyed out, the name the app gives it.
         ui_kit::section_heading(ui, tr!("ui.drawing_panel.view"));
@@ -745,7 +823,9 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
             let pick = super::placement::orientation_picker(ui, "drawing:edit", &mut edit.orientation, &mut edit.angle);
             valid &= pick.valid;
             orient_apply = pick.apply;
+            edit.settings.saved_view_row(ui, &app.session.doc, &mut edit.orientation);
         }
+        edit.settings.pictorial_rows(ui);
         if let Some((line, switches)) = &cut {
             ui_kit::section_heading(ui, tr!("ui.drawing_panel.cutting_line"));
             if let Some(mut on) = line_shown
@@ -787,6 +867,7 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
         if let Some(hatch) = &mut edit.hatch_thin_faces {
             ui_kit::checkbox(ui, tr!("ui.drawing_panel.hatch_thin_faces"), hatch);
         }
+        edit.settings.line_group_row(ui);
         if let Some(marks) = edit.marks.as_mut() {
             valid &= marks_rows(ui, marks);
         }
@@ -799,6 +880,10 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
             if let Some((value, _)) = exploded_choices.get(exploded_index) {
                 edit.exploded = *value;
             }
+        }
+        // A flat pattern view draws one body's flat: no reference parts.
+        if !flat {
+            edit.settings.reference_section(ui);
         }
         ui_kit::section_heading(ui, tr!("ui.scale"));
         // A view that can follow its sheet's scale does while the field is empty, which shows that scale.
@@ -841,6 +926,9 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
                 ui_kit::text(ui, tr!("ui.drawing_panel.too_many"), ui_kit::Text::Error("ui.drawing_panel.too_many"));
             }
         }
+        edit.settings.placement_rows(ui, &mut edit.style, &mut edit.tangent);
+        edit.settings.label_rows(ui, &edit.name);
+        edit.settings.configuration_section(ui, &app.session.doc);
         if !holes.is_empty() {
             ui_kit::section_heading(ui, tr!("ui.drawing_panel.press_in_hardware"));
             // One button per callout: holes alike read the same ("2× FLUSH NUT M5") and a drawing calls out
@@ -859,18 +947,19 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
                 });
             }
         }
-        ui.separator();
-        ui.horizontal(|ui| {
-            let cancel = ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked();
-            let apply = ui.add_enabled_ui(valid, |ui| ui_kit::button(ui, tr!("ui.apply"), Button::Normal)).inner.clicked();
-            let ok = ui.add_enabled_ui(valid, |ui| ui_kit::button(ui, tr!("ui.heading_ok"), Button::Normal)).inner.clicked();
-            (cancel, apply, ok)
-        })
-        .inner
+        // Say why Apply is greyed out: the row may be in a folded section. The button says it too.
+        let marks_on = edit.marks.as_ref().is_some_and(|marks| marks.on);
+        let problem = edit.settings.problem(&app.session.doc, edit.style, edit.exploded, marks_on);
+        if let Some(problem) = &problem {
+            ui_kit::text(ui, problem, ui_kit::Text::Error("drawing_view_settings_problem"));
+        }
+        problem.or_else(|| (!valid).then(String::new))
     });
-    if cancel {
-        return true;
-    }
+    let (apply, ok) = match pressed {
+        Some(Action::Cancel) => return true,
+        pressed if edit.refused.is_none() => (matches!(pressed, Some(Action::Apply)), matches!(pressed, Some(Action::Ok))),
+        _ => (false, false),
+    };
     if orient_apply
         && let Some(named) = edit.orientation
         && let Some(degrees) = super::placement::parse_angle_deg(&edit.angle)
@@ -919,10 +1008,12 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
     if let Some(Some(value)) = scale.change(&edit.scale) {
         settings.insert("scale".into(), value);
     }
-    if edit.style != style {
+    edit.settings.change(&app.session.doc, &mut settings);
+    let base = edit.settings.base();
+    if edit.style != base.style {
         settings.insert("visual_style".into(), json!(edit.style));
     }
-    if edit.tangent != tangent {
+    if edit.tangent != base.tangent {
         settings.insert("tangent_edges".into(), json!(edit.tangent));
     }
     if edit.thread_symbols != thread_symbols {
@@ -1013,14 +1104,14 @@ fn flat_body_row(ui: &mut egui::Ui, app: &SolveApp, body: &mut String) {
 pub(super) struct DimensionEdit {
     dimension: u64,
     offset: String,
-    decimals: usize,
     /// Which of the reading choices is picked: 0 projected, 1 the true model's.
     reading: usize,
     /// How a diameter is shown: 0 a leader, 1 horizontal, 2 vertical ([`SHOWN_AS`]).
     shown_as: usize,
     /// How its text sits: 0 as its drawing sets it, 1 aligned, 2 horizontal ([`TEXT_WAYS`]).
     text_way: usize,
-    text: String,
+    /// Its text, the text's height and place, and its decimals.
+    text: super::dimension_text::TextSection,
     /// 0 normal, 1 auxiliary (shown in parentheses), 2 exact (shown boxed).
     role: usize,
     /// The tolerance's choice and fields, as [`tolerance_fields`] gives them.
@@ -1036,6 +1127,8 @@ pub(super) struct DimensionEdit {
     /// Its second unit (#22084): 0 the drawing's, 1 none, else one of [`second_unit_names`] two past
     /// its place.
     second: usize,
+    /// Whether what is typed can be sent, as the rows read it when last drawn.
+    valid: bool,
 }
 
 /// A dimension's own second unit as the editor lists it ([`DimensionEdit::second`]).
@@ -1233,12 +1326,14 @@ fn role_and_tolerance(ui: &mut egui::Ui, edit: &mut DimensionEdit, suffix: &str)
 }
 
 /// A placed dimension's options: how far its line sits from what it measures, whether it reads
-/// the length or angle as the view shows it or as the model has it, how many decimals its number
-/// shows, the text shown instead of the number (none: the number), and, but for a chain's or a
-/// set's, its role (auxiliary or exact) or its tolerance: shown, not changed, while they are those of
-/// the sketch dimension it was brought in from (#39134). Apply and OK change it through
-/// `drawing.dimension.edit`, in one undo step. Returns whether to close.
-pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: u64) -> bool {
+/// the length or angle as the view shows it or as the model has it, its second unit and its ends,
+/// its text and decimals ([`super::dimension_text`]), and, but for a chain's or a set's, its role
+/// (auxiliary or exact) or its tolerance: shown, not changed, while they are those of the sketch
+/// dimension it was brought in from (#39134). `pressed`: its button just pressed
+/// ([`editor_buttons`]); Apply and OK change it through `drawing.dimension.edit`, in one undo step.
+/// Returns whether to close.
+pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: u64, pressed: Option<Action>) -> bool {
+    let take_keyboard = app.drawing_workspace.dimension_text_focus.take() == Some(selected);
     let kept = app.drawing_workspace.dimension_edit.take().filter(|edit| edit.dimension == selected);
     let revision = app.session.revision;
     let followed = match &kept {
@@ -1269,36 +1364,40 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         let ends = [item.first_end, item.second_end].map(ends_choice);
         let own_unit = if let Some(SecondUnit::Unit(unit)) = &item.alternate_unit { Some(unit.unit.clone()) } else { None };
         let second = (second_choice(item.alternate_unit.as_ref()), own_unit, drawing.alternate_unit.as_ref().map(|unit| unit.place));
-        let shown = (kind, item.offset_mm, usize::from(item.decimals), choices, text_way, item.override_text.clone().unwrap_or_default());
+        let shown = (kind, item.offset_mm, choices, text_way);
         let limits = (role, tolerance_fields(shows.tolerance.as_ref(), kind == 2, units), of_sketch);
         Some((shown, single, suffix, limits, ends, ends_shown(&item.kind), second))
     });
     let Some((shown, single, suffix, (role, tolerance, of_sketch), ends, ends_shown, (second, own_unit, drawings_place))) = placed else {
-        return super::inset(ui, |ui| ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked());
+        return pressed == Some(Action::Cancel);
     };
-    let (kind, offset, decimals, (reading, shown_as), text_way, text) = shown;
-    let mut edit = kept.unwrap_or_else(|| DimensionEdit {
-        dimension: selected,
-        offset: shown_offset(offset),
-        decimals,
-        reading: reading.unwrap_or(0),
-        shown_as: shown_as.unwrap_or(0),
-        text_way,
-        text: text.clone(),
-        role,
-        tolerance: tolerance.clone(),
-        ends,
-        followed: (revision, None),
-        of_sketch,
-        second,
-    });
+    let (kind, offset, (reading, shown_as), text_way) = shown;
+    let new = || {
+        Some(DimensionEdit {
+            dimension: selected,
+            offset: shown_offset(offset),
+            reading: reading.unwrap_or(0),
+            shown_as: shown_as.unwrap_or(0),
+            text_way,
+            text: super::dimension_text::TextSection::of(app, selected)?,
+            role,
+            tolerance: tolerance.clone(),
+            ends,
+            followed: (revision, None),
+            of_sketch,
+            second,
+            valid: true,
+        })
+    };
+    let Some(mut edit) = kept.or_else(new) else { return pressed == Some(Action::Cancel) };
     edit.followed = (revision, followed);
     // The sketch's are never typed here, nor left behind as if they were once it follows none.
     if of_sketch || edit.of_sketch {
         (edit.role, edit.tolerance) = (role, tolerance.clone());
     }
     edit.of_sketch = of_sketch;
-    let (cancel, apply, ok) = super::inset(ui, |ui| {
+    edit.text.follow(app);
+    edit.valid = super::inset(ui, |ui| {
         ui.add_enabled_ui(false, |ui| {
             segments(
                 ui,
@@ -1320,10 +1419,6 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         }
         let ways = [tr!("ui.drawing_panel.text_way_drawing"), tr!("ui.drawing_panel.text_way_aligned"), tr!("ui.drawing_panel.text_way_horizontal")];
         ui_kit::choice_row(ui, tr!("ui.drawing_panel.text_way"), "drawing:dimension:text_way", &mut edit.text_way, &ways);
-        let labels = ["0", "1", "2", "3", "4", "5", "6"];
-        edit.decimals = edit.decimals.min(labels.len() - 1);
-        ui_kit::choice_row(ui, tr!("ui.drawing_panel.decimals"), "drawing:dimension:decimals", &mut edit.decimals, &labels);
-        ui_kit::text_row(ui, tr!("ui.drawing_panel.text"), &mut edit.text, solidcraft_engine::doc::drawing::dimension::VALUE_TOKEN);
         if kind != 2 {
             let mut seconds = vec![tr!("ui.drawing_panel.as_drawing"), tr!("ui.drawing_panel.none")];
             seconds.extend(second_unit_names(own_unit.as_deref()));
@@ -1339,6 +1434,7 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
             *picked = (*picked).min(ends_labels.len() - 1);
             ui_kit::choice_row(ui, label, id, picked, &ends_labels);
         }
+        edit.text.rows(ui, take_keyboard);
         let mut typed = true;
         if single {
             ui_kit::section_heading(ui, tr!("ui.drawing_panel.role_and_tolerance"));
@@ -1347,29 +1443,20 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
                 caption(ui, "ui.drawing_panel.tolerance_of_sketch");
             }
         }
-        let valid = offset_mm(&edit.offset).is_some() && typed;
-        ui.separator();
-        ui.horizontal(|ui| {
-            let cancel = ui_kit::button(ui, tr!("ui.cancel"), Button::Normal).clicked();
-            let apply = ui.add_enabled_ui(valid, |ui| ui_kit::button(ui, tr!("ui.apply"), Button::Normal)).inner.clicked();
-            let ok = ui.add_enabled_ui(valid, |ui| ui_kit::button(ui, tr!("ui.heading_ok"), Button::Normal)).inner.clicked();
-            (cancel, apply, ok)
-        })
-        .inner
+        offset_mm(&edit.offset).is_some() && typed && edit.text.fits()
     });
-    if cancel {
-        return true;
-    }
-    let mut set = serde_json::Map::new();
+    let (apply, ok) = match pressed {
+        Some(Action::Cancel) => return true,
+        pressed if edit.valid => (matches!(pressed, Some(Action::Apply)), matches!(pressed, Some(Action::Ok))),
+        _ => (false, false),
+    };
+    let mut set = edit.text.changes();
     // Text left as shown keeps the offset's own digits.
     if edit.offset != shown_offset(offset)
         && let Some(value) = offset_mm(&edit.offset)
         && (value - offset).abs() > 1e-9
     {
         set.insert("offset_mm".into(), json!(value));
-    }
-    if edit.decimals != decimals {
-        set.insert("decimals".into(), json!(edit.decimals));
     }
     if reading.is_some_and(|now| now != edit.reading) {
         set.insert("reading".into(), json!(if edit.reading == 0 { Reading::Projected } else { Reading::True }));
@@ -1379,10 +1466,6 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
     }
     if edit.text_way != text_way {
         set.insert("text_direction".into(), json!(TEXT_WAYS.get(edit.text_way).copied().flatten()));
-    }
-    let typed = edit.text.trim();
-    if typed != text {
-        set.insert("override_text".into(), if typed.is_empty() { Value::Null } else { json!(typed) });
     }
     if edit.second != second {
         let own = match edit.second {
@@ -1419,12 +1502,14 @@ pub(super) fn dimension_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: 
         app.drawing_workspace.dimension_edit = Some(edit);
         return ok;
     }
-    match app.run("drawing.dimension.edit", json!({"dimension": ids::encode(selected), "set": set})) {
+    edit.text.measure_again(app, &mut set);
+    match app.run("drawing.dimension.edit", json!({"dimension": ids::encode(selected), "set": &set})) {
         // The fields are read again from the dimension as it is now.
         Ok(_) => ok,
         Err(error) => {
+            edit.text.refuse(app, &set, &error);
             app.drawing_workspace.dimension_edit = Some(edit);
-            super::say_refused(app, "drawing.dimension.edit", &error);
+            super::say_plainly(app, "drawing.dimension.edit", &error);
             false
         }
     }
@@ -1898,7 +1983,7 @@ pub(super) fn sheet_settings(app: &mut SolveApp, ui: &mut egui::Ui) {
         super::sheet_settings_actions(app, ui);
         ui_kit::settings_form(ui, t.form_label_width + t.space_24, |ui| {
             sheet_notice(app, ui, &drawing, sheet);
-            sheet_fields(app, ui, sheet, owner);
+            sheet_fields(app, ui, &drawing, sheet, owner);
             length_format_fields(app, ui, &drawing);
             tangent_edges_field(app, ui, &drawing);
             title_block_design_field(app, ui, &drawing, sheet);
@@ -2082,6 +2167,24 @@ fn change_drawing(app: &mut SolveApp, key: &str, value: Value) {
     }
 }
 
+/// A text field that saves on Enter or on leaving it, and not on Esc, which puts `saved` back. What
+/// is typed is kept by `id`, and only while the field has the keyboard, also when another program is in
+/// front of the window. Returns the text to save, none while it is `saved`, and the field's response.
+pub(super) fn saved_field(ui: &mut egui::Ui, id: egui::Id, saved: String, hint: &str, reserve: f32) -> (Option<String>, egui::Response) {
+    let context = ui.ctx().clone();
+    let mut text = context.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| saved.clone());
+    let (enter, response) = ui_kit::text_field_reserving(ui, &mut text, hint, reserve);
+    if !context.memory(|memory| memory.has_focus(response.id)) {
+        context.data_mut(|data| data.remove::<String>(id));
+    } else if response.changed() {
+        context.data_mut(|data| data.insert_temp(id, text.clone()));
+    }
+    // Esc takes the keyboard from the field before it draws, so it reads as leaving too.
+    let escaped = ui_kit::text_edit_escape_owner(&context) == Some(response.id);
+    let left = enter || response.lost_focus();
+    ((left && !escaped && text != saved).then_some(text), response)
+}
+
 /// The scale the sheet's views follow: empty for none. An entry that can't be read is dropped.
 fn sheet_scale_field(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet) {
     let context = ui.ctx().clone();
@@ -2109,7 +2212,39 @@ fn sheet_scale_field(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet) {
     }
 }
 
-fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u64, u64, u64)) {
+/// The ISO 128 line group the sheet's views are drawn in: the drawing's, which the first entry names,
+/// or one of its own. A view that chooses its own group keeps it.
+fn line_group_field(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing, sheet: &Sheet) {
+    let name = |group: LineGroup| serde_json::to_value(group).ok().and_then(|name| name.as_str().map(str::to_owned)).unwrap_or_default();
+    let follows = tr!("ui.drawing_panel.line_group_drawing", width = &name(drawing.line_group));
+    let own = sheet.line_group.map(name);
+    let current = own.as_ref().map_or_else(|| follows.clone(), |own| format!("{own} mm"));
+    let label = tr!("ui.drawing_settings.line_group");
+    let mut chosen = None;
+    ui_kit::row(ui, label, |ui| {
+        ui_kit::dropdown_menu(ui, "drawing_sheet_line_group", &current, |ui| {
+            if ui_kit::list_picker(ui, "drawing_sheet_line_group:drawing", &follows, own.is_none()).clicked() {
+                chosen = Some(None);
+                ui.close();
+            }
+            for group in LineGroup::NAMES {
+                let picked = own.as_deref() == Some(group);
+                if ui_kit::list_picker(ui, &format!("drawing_sheet_line_group:{group}"), &format!("{group} mm"), picked).clicked() {
+                    chosen = Some(Some(group));
+                    ui.close();
+                }
+            }
+        });
+    });
+    ui_kit::below_row_control(ui, label, ui.available_width(), |ui| {
+        settings_note(ui, "ui.drawing_settings.line_group_help");
+    });
+    if let Some(group) = chosen.filter(|group| *group != own.as_deref()) {
+        change_sheet(app, sheet.id, "line_group", json!(group));
+    }
+}
+
+fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, drawing: &Drawing, sheet: &Sheet, owner: (u64, u64, u64)) {
     let context = ui.ctx().clone();
     let name_id = ui.make_persistent_id(("sheet_settings_name", app.session.uid, sheet.id));
     let mut name = context.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| sheet.name.clone());
@@ -2254,6 +2389,7 @@ fn sheet_fields(app: &mut SolveApp, ui: &mut egui::Ui, sheet: &Sheet, owner: (u6
         // A filled arrow is what a sheet without a choice draws, so it is saved as none.
         change_sheet(app, sheet.id, "terminator", if style == EndStyle::default() { Value::Null } else { json!(style.name()) });
     }
+    line_group_field(app, ui, drawing, sheet);
     next_sheet_section(ui, "ui.drawing_panel.counting");
     let mut count = !sheet.excluded.count;
     if ui_kit::checkbox(ui, tr!("ui.drawing_panel.count_sheet"), &mut count).changed() {

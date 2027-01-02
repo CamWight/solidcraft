@@ -235,25 +235,28 @@ fn body(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut BomPanel) {
     let top = ui.cursor().top();
     let selected = d.picked.is_some();
     let rows = if selected && ui.available_width() < 290.0 { 2 } else { 1 };
-    let footer = crate::ui_kit::Panel::pinned_footer(ui, "bom-actions", rows, |ui| actions(ui, selected));
-    let available = ui.available_height().max(1.0);
-    let max = if selected || d.error.is_some() { available * 0.55 } else { available };
-    let scroll = egui::ScrollArea::vertical().id_salt("report").min_scrolled_height(0.0).max_height(max).show(ui, |ui| report(app, ui, d));
-    let row = scroll.inner;
-    let report_extent = scroll.content_size.y;
+    let shown = |ui: &mut egui::Ui, _: &mut ()| {
+        let available = ui.available_height().max(1.0);
+        let max = if selected || d.error.is_some() { available * 0.55 } else { available };
+        let scroll = egui::ScrollArea::vertical().id_salt("report").min_scrolled_height(0.0).max_height(max).show(ui, |ui| report(app, ui, d));
+        let row = scroll.inner;
+        let report_extent = scroll.content_size.y;
 
-    let mut editor_extent = 0.0;
-    if row.is_some() || d.error.is_some() {
-        ui.separator();
-        let max = ui.available_height().clamp(1.0, EDITOR_MAX_HEIGHT);
-        let own_finishes = &mut app.preferences.own_finishes;
-        let scroll = egui::ScrollArea::vertical()
-            .id_salt("editor")
-            .min_scrolled_height(0.0)
-            .max_height(max)
-            .show(ui, |ui| details(ui, d, own_finishes, row.is_some()));
-        editor_extent = scroll.content_size.y.min(EDITOR_MAX_HEIGHT) + 2.0 * ui.spacing().item_spacing.y;
-    }
+        let mut editor_extent = 0.0;
+        if row.is_some() || d.error.is_some() {
+            ui.separator();
+            let max = ui.available_height().clamp(1.0, EDITOR_MAX_HEIGHT);
+            let own_finishes = &mut app.preferences.own_finishes;
+            let scroll = egui::ScrollArea::vertical()
+                .id_salt("editor")
+                .min_scrolled_height(0.0)
+                .max_height(max)
+                .show(ui, |ui| details(ui, d, own_finishes, row.is_some()));
+            editor_extent = scroll.content_size.y.min(EDITOR_MAX_HEIGHT) + 2.0 * ui.spacing().item_spacing.y;
+        }
+        (row, report_extent + editor_extent)
+    };
+    let ((row, extent), footer) = crate::ui_kit::Panel::pinned_footer(ui, "bom-actions", rows, &mut (), shown, |ui, _| actions(ui, selected));
 
     match footer.inner {
         Some(Action::Apply) => {
@@ -264,7 +267,7 @@ fn body(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut BomPanel) {
         Some(Action::Export(ext)) => export(app, d, ext),
         None => {}
     }
-    let natural = report_extent + editor_extent + footer.response.rect.height() + ui.spacing().item_spacing.y;
+    let natural = extent + footer.response.rect.height() + ui.spacing().item_spacing.y;
     crate::panel_runtime::report_content_extent(ui, top, natural, false);
 }
 

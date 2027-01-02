@@ -80,12 +80,15 @@ use crate::{DocError, Metadata, Result, expr};
 pub mod auto_marks;
 pub mod balloon;
 pub mod by_id;
+pub mod callout;
 pub mod centre_circle;
 pub mod centre_line;
 pub mod centre_mark;
+pub mod chamfer_note;
 pub mod coverage;
 pub mod cutting_line;
 pub mod dimension;
+pub mod feature_note;
 pub mod fields;
 mod fill;
 pub mod flat_ref;
@@ -103,6 +106,7 @@ mod newer;
 pub mod note;
 pub mod projection_symbol;
 pub mod remade;
+pub mod rich_content;
 pub mod sheet_set;
 mod sketch;
 pub mod symbol;
@@ -157,6 +161,9 @@ pub const MAX_DPI: f64 = 2400.0;
 pub const DEFAULT_TEXT_MM: f64 = 3.5;
 /// The heights a drawing's text may be set at, in millimetres on paper.
 pub const TEXT_HEIGHT_MM: std::ops::RangeInclusive<f64> = 1.0..=50.0;
+/// The gaps a dimension may keep between its text and its line, in millimetres on paper
+/// ([`dimension::Dimension::text_gap_mm`]). Above 0, which the layout would read as no gap given.
+pub const TEXT_GAP_MM: std::ops::RangeInclusive<f64> = 0.1..=10.0;
 
 /// When a drawing's views follow what they draw.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,7 +294,7 @@ pub struct Drawing {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cut_only_sections: BTreeMap<HatchedSection, CutOnly>,
     /// By id ([`Drawing::add_dimensions`]), each behind its own `Arc`, as the views are.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", serialize_with = "dimension::save")]
     pub dimensions: Vec<Arc<Dimension>>,
     #[serde(default, skip_serializing_if = "ById::is_empty")]
     pub balloons: ById<Balloon>,
@@ -2090,7 +2097,7 @@ impl Drawing {
             anchor(&mut n.anchor, f);
             for b in &mut n.branches {
                 match b {
-                    Branch::Edge(e) => edge(e, f),
+                    Branch::Edge(e) | Branch::EdgeAt { edge: e, .. } => edge(e, f),
                     Branch::Corner(p) => point(p, f),
                     Branch::Centre(_) => {}
                 }

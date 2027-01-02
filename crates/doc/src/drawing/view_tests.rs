@@ -2335,6 +2335,9 @@ fn a_flipped_section_keeps_its_numbers_and_what_its_leaders_end_on() {
                     tolerance_from: None,
                     text_height: None,
                     text_direction: None,
+                    text_along: None,
+                    text_gap_mm: None,
+                    text_line: None,
                     alternate_unit: None,
                     length_format: None,
                     first_end: None,
@@ -2643,14 +2646,17 @@ fn broken_views_allow_sheet_notes_but_refuse_unmapped_view_anchors() {
         id: note,
         anchor: Anchor::Sheet(drawing.sheets[0].id),
         at: [10.0, 10.0],
-        content: Content(vec![Part::Text("Inspect before finishing".into())]),
+        content: Content(vec![Part::Text("Inspect before finishing".into())]).into(),
         cap_mm: None,
         wrap_mm: None,
         align: None,
         rotation: 0.0,
         branches: Vec::new(),
         hardware: None,
+        callout: None,
         format: false,
+        line_breaks: Default::default(),
+        leader_text: Default::default(),
     })]);
     drawing.validate().unwrap();
     let index = drawing.notes.index_of(note).unwrap();

@@ -79,6 +79,17 @@ pub(crate) fn show(
     let anchor = crate::frame::offset_anchor(docked, moved, drag_bounds, side);
     let frame = ui_kit::Panel::feature_frame(ctx, app.ui.layout, side);
     let panel = ui_kit::Panel::new(card.title, egui::Id::unique(card.key), anchor, drag_bounds, side, frame);
+    // Long labels, choices and buttons in the current language widen the card, as they do a model tool's
+    // (`dialogs::show`) and a plugin's ([`crate::plugin_menu::card_choice_growth`]).
+    let grow_key = egui::Id::unique(("sc_drawing_tool_grow", card.key));
+    let wants = |key| ctx.data(|data| data.get_temp::<f32>(key)).unwrap_or(0.0);
+    let (labels, buttons) = (wants(grow_key), wants(ui_kit::Panel::actions_width_key(grow_key)));
+    let room = (viewport.width() - solidcraft_theme::Tokens::get().space_24).max(panel.width);
+    let base = panel.width;
+    let choices = crate::plugin_menu::card_choice_growth(ctx, grow_key, base + labels, base.min(room - base - labels));
+    let width = (base + labels + choices).max(buttons).min(room);
+    crate::plugin_menu::note_card_grown(ctx, grow_key, width - base);
+    let panel = panel.width(width).grow_label(grow_key, base);
     let spec = solidcraft_engine::find_command(card.command);
     let header = ToolHeader { icon: spec.as_ref().map_or("", |s| s.icon), title: card.title };
     // A placing tool's card has Finish in place of OK and Cancel (D08).
@@ -101,6 +112,7 @@ pub(crate) fn show(
         finished = placing && !closed && action == ui_kit::Action::Cancel;
         answer = if closed { Some(ui_kit::Action::Cancel) } else { Some(action).filter(|action| *action != ui_kit::Action::None) };
     });
+    crate::plugin_menu::settle_docked_card(ctx, grow_key, grow_key);
     // A click on a placing card that none of its controls took (its own space, its title band, the
     // space round its fields) was meant for the sheet the card covers: say so rather than drop it
     // unseen. Nothing is clicked there, or the card's own space is.
@@ -114,6 +126,7 @@ pub(crate) fn show(
     }
     // The card covers the sheet under it, as a model tool's card covers the view.
     app.viewport.dialog_rect = response.filter(|_| painted).map(|r| r.response.rect);
+    app.drawing_workspace.card = app.viewport.dialog_rect;
     if let Some(rect) = app.viewport.dialog_rect {
         crate::scenario::publish_rect("dialog:outer", rect);
         crate::scenario::publish_rect("dialog:card", rect);

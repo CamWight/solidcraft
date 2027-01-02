@@ -1289,6 +1289,7 @@ fn a_moved_group_of_good_pieces_is_every_point_moved() {
                 },
             },
             Item::Text(run) => Item::Text(TextRun { origin: run.origin + by, ..run.clone() }),
+            Item::Rule { a, b, width_mm, ink } => Item::Rule { a: *a + by, b: *b + by, width_mm: *width_mm, ink: *ink },
             Item::Picture(picture) => Item::Picture(Picture {
                 rect: Aabb2 { min: picture.rect.min + by, max: picture.rect.max + by },
                 clip: picture.clip.map(|clip| match clip {
@@ -1422,6 +1423,22 @@ fn a_scene_is_for_the_faces_its_title_blocks_text_is_set_in() {
     let missing = extract(&mut s, sheet).unwrap();
     assert_eq!(missing.generation, other.generation);
     assert_eq!(missing.scene.fonts, other.scene.fonts);
+}
+
+/// The command's reply matches its schema with coloured and underlined words on the sheet (#27221): a run's colour,
+/// and the line under it in the same one.
+#[test]
+fn a_note_with_coloured_and_underlined_words_matches_the_scenes_schema() {
+    let (mut s, sheet, _) = front_and_top();
+    let content = json!([{"runs": [{"content": {"text": "DO NOT COAT"}, "style": {"underline": true, "colour": "#c81010"}}]}]);
+    sheet_note(&mut s, sheet, [60.0, 40.0], content);
+    let reply = run(&mut s, CMD, json!({"sheet": ids::encode(sheet)}));
+    let items: Vec<&Value> = reply["scene"]["groups"].as_array().unwrap().iter().flat_map(|group| group["items"].as_array().unwrap()).collect();
+    for kind in ["text", "rule"] {
+        assert!(items.iter().any(|item| item["kind"] == kind && item["ink"] == "#c81010"), "{kind}: {reply}");
+    }
+    let schema = output_schema_for::<SheetSceneResult>();
+    assert!(conforms(schema.as_value(), schema.as_value(), &reply), "{reply}");
 }
 
 /// A title block's text is set for the sheet asked for and the model as it is, whichever was last
@@ -3471,6 +3488,7 @@ fn text_moves_with_its_group() {
         text: String::new(),
         clusters: vec![],
         rtl: false,
+        ink: None,
     };
     let group = Group { object: 1, kind: ObjectKind::View, items: vec![Item::Text(run.clone())] };
     let Item::Text(placed) = &moved(&group, Vec2::new(10.0, 20.0)).items[0] else { panic!("a run") };
@@ -3586,6 +3604,27 @@ fn a_note_that_prints_nothing_is_no_object() {
     let notes: Vec<u64> = shown.objects.iter().filter(|o| o.kind == ObjectKind::Note).map(|o| o.object).collect();
     assert_eq!(notes, [printed], "{:?}", shown.objects);
     assert!(shown.notes.iter().any(|n| n.note == empty && n.drawn), "{:?}", shown.notes);
+}
+
+/// A note is read again after any change of the document only when a field stands in it, in whichever paragraph and
+/// style: one of plain words never is.
+#[test]
+fn only_a_note_with_a_field_reads_the_document() {
+    let (mut s, sheet, _) = front_and_top();
+    let field = json!({"field": {"source": "sheet", "key": "number"}});
+    let of = |runs: Value| json!([{"runs": [{"content": {"text": "All edges"}, "style": {"bold": true}}]}, {"runs": runs}]);
+    for (content, reads) in [
+        (json!("Deburr"), false),
+        (json!([{"text": "See "}, field.clone()]), true),
+        (of(json!([{"content": {"text": "{sheet.number}"}}])), false),
+        (of(json!([{"content": {"text": "See "}}, {"content": field.clone()}])), true),
+    ] {
+        let said = content.to_string();
+        let added = run(&mut s, "drawing.note.add", json!({"anchor": {"sheet": ids::encode(sheet)}, "at": [20, 20], "content": content}));
+        let id = ids::decode(added["note"].as_str().unwrap()).unwrap();
+        let note = s.drawing("test").unwrap().notes.by_id(id).unwrap().clone();
+        assert_eq!(Annotation::Note(note.into(), 0).reads_document(), reads, "{said}");
+    }
 }
 
 /// A view's box holds what it draws, whatever that is, and one that drew nothing stands at its
@@ -4271,6 +4310,7 @@ fn a_dimension_past_the_scenes_limits_is_left_out_and_says_why() {
         why: None,
         pending: false,
         tip_mm: None,
+        said: None,
         layout: Default::default(),
         neighbours: Vec::new(),
     };
@@ -4357,6 +4397,9 @@ fn a_perforated_plate_sheet_fits_all_its_diameter_dimensions() {
                 second_end: None,
                 extension_from_point: false,
                 text_height: None,
+                text_gap_mm: None,
+                text_along: None,
+                text_line: None,
                 text_direction: None,
                 length_format: None,
                 alternate_unit: None,
@@ -4406,6 +4449,7 @@ fn a_perforated_plate_sheet_fits_all_its_diameter_dimensions() {
                 layout: paper.layout,
                 neighbours: vec![],
                 tip_mm: None,
+                said: None,
             }
         })
         .collect();
@@ -4470,6 +4514,7 @@ fn dimensions_share_one_font_table_and_one_left_out_adds_nothing() {
             why: None,
             pending: false,
             tip_mm: None,
+            said: None,
             layout: Default::default(),
             neighbours: Vec::new(),
         }
@@ -6129,7 +6174,7 @@ fn a_dimensions_layout_with_a_move_not_captured_is_where_the_sheet_draws_it() {
             Item::Stroke { path, .. } => strokes.push(path.iter().map(|seg| seg.start()).chain(path.last().map(|seg| seg.end())).collect()),
             Item::Fill { region } => drawn_tips.push(region.outer.segs[0].start()),
             Item::Text(text) => origins.push(text.origin),
-            Item::Picture(_) => {}
+            Item::Rule { .. } | Item::Picture(_) => {}
         }
     }
     assert_eq!(tips, drawn_tips);
@@ -6368,6 +6413,32 @@ fn a_views_notes_move_with_it_and_read_their_fields_again() {
         assert_eq!(text_and_tips(group_of(&counted.scene, id)).0, vec!["Sheet 1 of 2".to_string()], "{id}");
     }
     assert_eq!(bytes(&counted.scene), bytes(&built(&s, sheet).scene));
+}
+
+/// A callout with the tolerance of the model's own annotation is drawn again when the annotation is edited, though
+/// neither the callout, its view nor the model changed.
+#[test]
+fn a_callouts_tolerance_is_drawn_again_when_the_annotation_changes() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 60, "height": 20}));
+    run(&mut s, "solid.hole", json!({"position": [20, 30, 20], "diameter": 6}));
+    let plane = run(&mut s, "annotation.plane.add", json!({"on": {"view": "top"}}))["plane"].clone();
+    let size = json!({"sketch": plane, "entities": [{"edge": [20, 33, 20]}], "type": "diameter", "text_at": [40, 40], "tolerance": {"fit": "H7"}});
+    run(&mut s, "sketch.dimension", size);
+    let made = s.doc.annotations.planes[0].sketch.constraints.iter().find(|c| c.kind.is_dimension()).unwrap().id.clone();
+    run(&mut s, "drawing.create", json!({}));
+    let sheet = s.drawing("test").unwrap().sheets[0].id;
+    let place = json!({"sheet": ids::encode(sheet), "view": "top", "scale": "1:1", "position_mm": [200, 150]});
+    let view = run(&mut s, "drawing.view.base", place)["view"].clone();
+    let callout = json!({"view": view, "edge": {"point": [20, 33, 20]}, "at": [-70, 40], "text": "{size} {tolerance}"});
+    let note = run(&mut s, "drawing.hole_callout.add", callout)["note"].clone();
+    let id = ids::decode(note.as_str().unwrap()).unwrap();
+    let before = settled(&mut s, sheet);
+    // The sign is a run of its own: another font has it.
+    assert_eq!(text_and_tips(group_of(&before.scene, id)).0.concat(), "⌀6.00 H7");
+    in_the_model(&mut s, "sketch.dimension_tolerance", json!({"sketch": plane, "dimension": made, "tolerance": {"fit": "F8"}}));
+    let after = settled(&mut s, sheet);
+    assert_eq!(text_and_tips(group_of(&after.scene, id)).0.concat(), "⌀6.00 F8");
 }
 
 /// A note on a view with branches draws a leader to each, its first branch as its first leader. A

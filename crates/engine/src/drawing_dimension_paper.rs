@@ -12,47 +12,67 @@ use cad_geom::circle_points;
 use cad_geom::det::DetMath;
 use cad_geom::in_line::in_line_reach;
 use cad_geom::sketch;
+use cad_geom::vec_geom::in_frame;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
-use cad_values::{Seg2, Vec2, Vec3};
+use cad_values::{Loop2, Region2, Seg2, Vec2, Vec3};
 use solidcraft_doc::drawing::Drawing;
 use solidcraft_doc::drawing::dimension::{
-    Dimension, DimensionKind, DimensionRole, LabelKind, ModelPoint, Resolved, ResolvedTolerance, TextPlace, at_pitch_centre,
+    Dimension, DimensionKind, DimensionRole, LabelKind, ModelPoint, Resolved, ResolvedTolerance, Shown, TextAlong, TextLine, TextPlace,
+    at_pitch_centre, holds_symbol, shown_pieces,
 };
 use solidcraft_doc::drawing::flat_ref::FlatRef;
 use solidcraft_doc::drawing::line_maths::{LineCoords, covers, side_of, spread_along};
 use solidcraft_doc::drawing::measure::LinearDirection;
+use solidcraft_geom::Similarity2;
 use solidcraft_geom::drawing_break::BreakMap;
 use solidcraft_geom::drawing_view::ViewFrame;
+use solidcraft_geom::gdt::{self, Characteristic, Style};
 use solidcraft_geom::paper::annotate::{ArrowShape, DOT_PER_LINE_WIDTH, EndStyle, Terminator};
 use solidcraft_geom::paper::line::{LineKind, Pen, Pens};
 use solidcraft_geom::paper::text::{Font, TextRun};
 use solidcraft_geom::paper::{Group, Item, ObjectKind};
 use solidcraft_geom::prelude::*;
 use solidcraft_geom::{Aabb2, EPS};
-use solidcraft_sketch::{DimFrame, DimLayout, DimSizes, DimText, Outcome, PaperFonts, TextStyle, dim_layout_sized, encode_text, turned_back};
+use solidcraft_sketch::{
+    DimEnd, DimFrame, DimLayout, DimSizes, DimText, Outcome, PaperFonts, Rich, RichSet, RichStroke, TextStyle, dim_layout_sized, encode_text,
+    turned_back,
+};
 
 /// How far a dimension's line stands past what it measures, on paper, where nothing gives its own
 /// offset. A new one's place and where a dragged one snaps are the drawing's
 /// ([`Drawing::dimension_spacing`]).
 const PART_OFFSET_MM: f64 = 10.0;
 /// A dimension's sizes on paper, defaulting to text above an unbroken line (ISO 129-1).
-const SIZES: DimSizes = DimSizes { arrow: 3.0, gap: 1.0, overshoot: 2.0, offset: PART_OFFSET_MM, above: true };
+const SIZES: DimSizes = DimSizes { arrow: 3.0, gap: 1.0, text_gap: 1.0, overshoot: 2.0, offset: PART_OFFSET_MM, above: true };
 
 /// How a dimension's text sits on paper, its own or the drawing's (`Dimension::text_direction`).
 pub use solidcraft_doc::drawing::dimension::TextDirection;
 
-/// A dimension's sizes for `direction`: text above its line when aligned, inside a broken line
-/// when unidirectional.
-fn sizes(direction: TextDirection) -> DimSizes {
-    DimSizes { above: matches!(direction, TextDirection::Aligned), ..SIZES }
+/// The sizes `dimension` is laid out with on a drawing whose texts sit as `drawing` says: its own
+/// text gap, when it sets one ([`text_gap_mm`]), and its text above its line or in a break of it, as
+/// its own place in its line says (#27222), else its own direction, else the drawing's.
+fn sizes(dimension: &Dimension, drawing: TextDirection) -> DimSizes {
+    let above = match dimension.text_line {
+        Some(TextLine::Above) => true,
+        Some(TextLine::InLine) => false,
+        None => matches!(dimension.text_direction.unwrap_or(drawing), TextDirection::Aligned),
+    };
+    DimSizes { above, text_gap: text_gap_mm(dimension), ..SIZES }
 }
 /// The text height `dimension`'s text is set at on paper: its own override when it sets one, else
 /// the drawing's ([`solidcraft_doc::drawing::Dimension::text_height`]).
-pub(crate) fn text_height_mm(drawing: &Drawing, dimension: &Dimension) -> f64 {
+pub fn text_height_mm(drawing: &Drawing, dimension: &Dimension) -> f64 {
     dimension.text_height.unwrap_or(drawing.text_height)
+}
+
+/// The gap `dimension`'s text keeps from its line on paper: its own when it sets one (#32090), else
+/// the one every dimension keeps ([`GAP_MM`]). Its extension lines keep their own gap from what they
+/// measure either way.
+pub fn text_gap_mm(dimension: &Dimension) -> f64 {
+    dimension.text_gap_mm.unwrap_or(GAP_MM)
 }
 
 /// A filled arrowhead, its line stopped at its base by [`stop_at_base`]: what a drawing's lines end
@@ -70,7 +90,7 @@ pub(crate) fn terminator(style: EndStyle, line_mm: f64) -> Terminator {
     style.terminator(length_mm, angle, DOT_PER_LINE_WIDTH * line_mm)
 }
 /// The gap between a text and the line beside it: a dimension's, a note's leader's and a balloon's circle's.
-pub(crate) const GAP_MM: f64 = SIZES.gap;
+pub const GAP_MM: f64 = SIZES.text_gap;
 /// The height of a dimension's capitals, and a note's unless it sets its own.
 pub(crate) const TEXT_MM: f64 = 3.5;
 /// The room one row of dimensions takes beside what it measures, on paper: its offset, and its text above its line.
@@ -236,20 +256,45 @@ pub(crate) struct Text {
     pub(crate) why: Option<String>,
     /// Whether it is unset only until the search for a font to fall back to answers.
     pub(crate) pending: bool,
+    /// A dimension's GD&T symbols (#32090): their strokes and fills in the text's own frame, as its
+    /// runs' origins are ([`Text::set_marked`]). Empty for every other text.
+    pub(crate) marks: Vec<Item>,
 }
 
 impl Text {
+    /// Nothing set, half `half` in size: `why` not, or `pending` a font to fall back to.
+    fn unset(half: Vec2, why: Option<String>, pending: bool) -> Text {
+        Text { runs: Vec::new(), fonts: Vec::new(), half, why, pending, marks: Vec::new() }
+    }
+
     /// `text` in the drawing's `lettering`, its capitals `cap_mm` high, its lines standing by
     /// `style`'s alignment in a box that starts at 0 along the baseline.
     pub(crate) fn set(text: Option<&str>, cap_mm: f64, lettering: &PaperFonts, style: &TextStyle) -> Text {
         Text::set_within(text, cap_mm, None, lettering, style)
     }
 
+    /// A dimension's shown text ([`Resolved::text`], or the words beside its stacked tolerance) as
+    /// [`Text::set`] sets it, each GD&T symbol in it (#32090) drawn with its feature control frame's
+    /// own strokes ([`symbol_marks`]) where its mark stands: the words between symbols are set
+    /// apart, one after the other along the line, each symbol in the room it takes. A text without
+    /// a symbol is set as any other text is.
+    pub(crate) fn set_marked(text: Option<&str>, cap_mm: f64, lettering: &PaperFonts) -> Text {
+        let style = TextStyle::default();
+        let Some(text) = text.filter(|text| holds_symbol(text)) else { return Text::set(text, cap_mm, lettering, &style) };
+        let mut lines: Vec<Text> = text.split('\n').map(|line| marked_line(line, cap_mm, lettering)).collect();
+        if lines.len() == 1
+            && let Some(line) = lines.pop()
+        {
+            return line;
+        }
+        as_lines(lines, text, lettering, cap_mm)
+    }
+
     /// [`Text::set`], its lines broken between words to stand at most `wrap_mm` wide when given (a
     /// word wider than that stands on a line of its own), as a title block's cell breaks them; its
     /// own line breaks stay either way.
     pub(crate) fn set_within(text: Option<&str>, cap_mm: f64, wrap_mm: Option<f64>, lettering: &PaperFonts, style: &TextStyle) -> Text {
-        let unset = |why, pending| Text { runs: Vec::new(), fonts: Vec::new(), half: Vec2::new(0.0, cap_mm * 0.5), why, pending };
+        let unset = |why, pending| Text::unset(Vec2::new(0.0, cap_mm * 0.5), why, pending);
         let laid = |text: &str| match wrap_mm {
             None => lettering.text(text, Vec2::ZERO, cap_mm, 0.0, style),
             Some(width) => lettering.lines(text, cap_mm, Some(width), style).and_then(|lines| lines.set(Vec2::ZERO, 0.0)),
@@ -267,9 +312,132 @@ impl Text {
                 }
                 // Its lines stand below the first one's baseline.
                 let below = runs.iter().map(|run| -run.origin.y).fold(0.0, f64::max);
-                Text { runs, fonts, half: Vec2::new(end - start, cap_mm + below) * 0.5, why: None, pending: false }
+                Text { runs, fonts, half: Vec2::new(end - start, cap_mm + below) * 0.5, why: None, pending: false, marks: Vec::new() }
             }
         }
+    }
+
+    /// Styled text `rich` set as [`Text::set_within`] sets plain text, in the same box, with the
+    /// strokes its styles draw (underlines, strikethroughs) beside its runs, placed as its runs are.
+    /// A first line whose capitals stand higher than `cap_mm` (a bigger size, a superscript) moves
+    /// every line down by the difference, so the box's top stays `cap_mm` above the first baseline's
+    /// place, as [`placed`] puts it, and the box holds the whole text. With `box_mm` its paragraphs line up in a box
+    /// at least that wide.
+    pub(crate) fn set_rich(
+        rich: &Rich<String>,
+        cap_mm: f64,
+        wrap_mm: Option<f64>,
+        box_mm: Option<f64>,
+        lettering: &PaperFonts,
+        style: &TextStyle,
+    ) -> (Text, Vec<RichStroke>) {
+        let unset = |why, pending| {
+            (Text { runs: Vec::new(), fonts: Vec::new(), half: Vec2::new(0.0, cap_mm * 0.5), why, pending, marks: Vec::new() }, Vec::new())
+        };
+        let lined_up = lettering.rich_lines(rich, cap_mm, wrap_mm, style).map(|lines| lines.in_box(box_mm.unwrap_or(0.0)));
+        let set = lined_up.and_then(|lines| Ok((lines.span, lines.set(Vec2::ZERO, 0.0)?)));
+        match Outcome::from(set) {
+            Outcome::Set((_, None)) => unset(None, false),
+            Outcome::Pending => unset(None, true),
+            Outcome::Refused(why) => unset(Some(why), false),
+            Outcome::Set((span, Some(RichSet { mut runs, fonts, mut strokes, .. }))) => {
+                let xs = runs.iter().flat_map(|run| [run.origin.x, run.origin.x + run.reach()]).chain(strokes.iter().flat_map(|s| [s.a.x, s.b.x]));
+                // With a paragraph lined up another way, the box they line up in: the text keeps its place in it.
+                let (start, end) = xs.fold(span.unwrap_or((0.0, 0.0)), |(lo, hi): (f64, f64), x| (lo.min(x), hi.max(x)));
+                let top = runs.iter().map(|run| run.origin.y + cap_of(run, &fonts).unwrap_or(cap_mm)).fold(cap_mm, f64::max);
+                let shift = Vec2::new(-start, cap_mm - top);
+                for run in &mut runs {
+                    run.origin += shift;
+                }
+                for stroke in &mut strokes {
+                    (stroke.a, stroke.b) = (stroke.a + shift, stroke.b + shift);
+                }
+                // Its lines, and its strokes' far edges, stand below the first one's baseline.
+                let below = runs.iter().map(|run| -run.origin.y).chain(strokes.iter().map(|s| s.width * 0.5 - s.a.y.min(s.b.y))).fold(0.0, f64::max);
+                (Text { runs, fonts, half: Vec2::new(end - start, cap_mm + below) * 0.5, why: None, pending: false, marks: Vec::new() }, strokes)
+            }
+        }
+    }
+}
+
+/// The height of `run`'s capitals: its font's, among `fonts`, at its own scale. None for a font that says none.
+pub(crate) fn cap_of(run: &TextRun, fonts: &[Font]) -> Option<f64> {
+    let font = fonts.iter().find(|font| font.id == run.font)?;
+    Some(f64::from(font.metrics.cap_height) * run.scale).filter(|cap| *cap > 0.0)
+}
+
+/// One line of a dimension's shown text with a GD&T symbol in it ([`Text::set_marked`]): its runs
+/// of words set one after the other from 0 along the baseline, each symbol's strokes in the room
+/// it takes between them. Unset as soon as any run of words can't be set.
+fn marked_line(line: &str, cap_mm: f64, lettering: &PaperFonts) -> Text {
+    let (mut runs, mut fonts, mut marks, mut x) = (Vec::new(), Vec::new(), Vec::new(), 0.0);
+    for piece in shown_pieces(line) {
+        match piece {
+            Shown::Words(words) => {
+                let set = Text::set(Some(words), cap_mm, lettering, &TextStyle::default());
+                if set.pending || set.why.is_some() {
+                    return Text::unset(Vec2::new(0.0, cap_mm * 0.5), set.why, set.pending);
+                }
+                runs.extend(set.runs.into_iter().map(|mut run| {
+                    run.origin.x += x;
+                    run
+                }));
+                fonts.push(set.fonts);
+                x += set.half.x * 2.0;
+            }
+            Shown::Symbol(symbol) => {
+                let Some((items, advance)) = symbol_marks(symbol, cap_mm) else {
+                    let why = format!("its GD&T symbol can't be drawn with text {cap_mm} mm high");
+                    return Text::unset(Vec2::new(0.0, cap_mm * 0.5), Some(why), false);
+                };
+                marks.extend(moved_marks(items, Vec2::new(x, 0.0)));
+                x += advance;
+            }
+        }
+    }
+    Text { runs, fonts: merge_fonts(fonts), half: Vec2::new(x, cap_mm) * 0.5, why: None, pending: false, marks }
+}
+
+/// GD&T symbol `symbol` as its feature control frame draws it ([`gdt::symbol`], the one drawing of
+/// it both tools use), for a text whose capitals are `cap_mm` high: the frame's symbol for lettering
+/// as high, so its ink stands as high as the capitals and its lines are a tenth of that wide. It
+/// takes the room of the frame's square (2 × `cap_mm`) from 0 along the baseline, the symbol
+/// centred in it half a capital above the baseline. The frame lays a symbol out for lettering of
+/// 1.8 to 20 mm only; for a text outside that, the symbol laid out at the frame's usual height is
+/// scaled to it. Its strokes and fills, and the room it takes; none for a height that isn't a
+/// finite number above 0.
+fn symbol_marks(symbol: Characteristic, cap_mm: f64) -> Option<(Vec<Item>, f64)> {
+    let own = Style { text_height_mm: cap_mm };
+    let (layout, laid_mm) = match gdt::symbol(symbol, own) {
+        Ok(layout) => (layout, cap_mm),
+        Err(_) => (gdt::symbol(symbol, Style::default()).ok()?, Style::default().text_height_mm),
+    };
+    let scale = cap_mm / laid_mm;
+    // The square's centre, (h, h) as laid out, goes to (cap, cap / 2).
+    let map = Similarity2::new(scale, 0.0, Vec2::new(0.0, -cap_mm * 0.5))?;
+    Some((layout.items.iter().map(|item| similar(item, &map)).collect(), layout.size_mm.x * scale))
+}
+
+/// A GD&T symbol's stroke or fill `item` mapped by `map`, a stroke's width scaled with it.
+fn similar(item: &Item, map: &Similarity2) -> Item {
+    let ring = |l: &Loop2| Loop2 { segs: l.segs.iter().map(|seg| seg.similar(map)).collect() };
+    match item {
+        Item::Stroke { path, closed, width_mm, pattern } => Item::Stroke {
+            path: path.iter().map(|seg| seg.similar(map)).collect(),
+            closed: *closed,
+            width_mm: width_mm * map.scale(),
+            pattern: pattern.clone(),
+        },
+        Item::Fill { region } => Item::Fill { region: Region2 { outer: ring(&region.outer), holes: region.holes.iter().map(ring).collect() } },
+        other => other.clone(),
+    }
+}
+
+/// `marks` (a text's GD&T symbols) moved `by` in the text's own frame, as its runs are.
+fn moved_marks(marks: Vec<Item>, by: Vec2) -> Vec<Item> {
+    match Similarity2::new(1.0, 0.0, by) {
+        Some(map) => marks.iter().map(|item| similar(item, &map)).collect(),
+        None => marks,
     }
 }
 
@@ -353,7 +521,8 @@ impl Drawn {
     /// its turned spot, reading as it did ([`Turn::reading`]).
     fn text(&mut self, text: Text, centre: Vec2, dir: Vec2) {
         let (centre, dir) = (self.turn.on(centre), self.turn.reading(dir));
-        if !text.runs.is_empty() {
+        // A text of a GD&T symbol alone has no runs, but a box all the same.
+        if !text.runs.is_empty() || !text.marks.is_empty() {
             let text_box = text_box(centre, dir, text.half);
             self.laid.text_boxes.push(text_box);
             if self.framed {
@@ -361,6 +530,10 @@ impl Drawn {
             }
         }
         self.texts.extend(placed(text.runs, text.half, self.text_mm, centre, dir));
+        // Its symbols go where its runs go, turned with them.
+        if let Some(map) = Similarity2::new(1.0, dir.angle(), text_start(text.half, self.text_mm, centre, dir)) {
+            self.texts.extend(text.marks.iter().map(|item| similar(item, &map)));
+        }
         self.fonts.extend(text.fonts);
         self.why = self.why.take().or(text.why);
         self.pending |= text.pending;
@@ -372,7 +545,8 @@ impl Drawn {
         let centre = self.turn.on(p);
         !self.texts.is_empty()
             && self.texts.iter().all(|item| {
-                let Item::Text(run) = item else { return true };
+                // A GD&T symbol's strokes have no glyph to read: its box answers for it.
+                let Item::Text(run) = item else { return false };
                 let Some(font) = solidcraft_geom::paper::text::font_in(&self.fonts, &run.font) else { return false };
                 run.outlines(font)
                     .all(|ring| ring.segs.iter().all(|seg| seg.bounds().distance_to(centre) > radius || seg.distance_to(centre) > radius))
@@ -424,7 +598,8 @@ pub fn paper_group(
     shape: ViewShape<'_>,
     text_height_mm: f64,
 ) -> Option<OnPaper> {
-    let set = |text: Option<&str>| Text::set(text, text_height_mm, lettering, &TextStyle::default());
+    // A member's text is a dimension's too: a GD&T symbol in it is drawn as everywhere else.
+    let set = |text: Option<&str>| Text::set_marked(text, text_height_mm, lettering);
     let text = || set_dimension_text(resolved, lettering, text_height_mm);
     laid_out(dimension, resolved, frame, rotation, breaks, pens, ends, text_direction, shape, text_height_mm, &set, &text)
 }
@@ -463,8 +638,7 @@ pub(crate) fn laid_out(
         DimensionKind::FlatDistance { a, b, direction, .. } => flat_reach(&on, [a, b], *direction, shape, turn),
         _ => reach_segments(resolved, frame, turn, breaks),
     };
-    // Its own direction, where it sets one, else the drawing's.
-    let sizes = sizes(dimension.text_direction.unwrap_or(text_direction));
+    let sizes = sizes(dimension, text_direction);
     // Unidirectional text stays horizontal on the sheet even on a rotated view, so non-ordinate
     // pieces are rotated onto paper axes before laying out the line break around the horizontal box.
     let in_paper = !sizes.above && !matches!(dimension.kind, DimensionKind::Ordinate { .. });
@@ -491,6 +665,7 @@ pub(crate) fn laid_out(
         };
         for piece in pieces(dimension, resolved, &on, &reach, &centre_strokes, edges, &set, text, text_height_mm)? {
             let piece = if in_paper { turn_piece(turn, rotation, piece) } else { piece };
+            let piece = Piece { at: along_its_line(piece.at, dimension.text_along, &piece.frame, drawn.turn), ..piece };
             let swapped = piece.swapped;
             let half = piece.text.half;
             let mut layout = dim_layout_sized(&piece.frame, piece.at, &sizes, half, piece.reach);
@@ -614,24 +789,31 @@ pub(crate) fn text_box(centre: Vec2, dir: Vec2, half: Vec2) -> [Vec2; 4] {
 /// `runs` of a text `half` in size, its capitals `cap_mm` high, centred on `centre` and running along
 /// `dir`.
 pub(crate) fn placed(runs: Vec<TextRun>, half: Vec2, cap_mm: f64, centre: Vec2, dir: Vec2) -> impl Iterator<Item = Item> {
-    let up = dir.perp();
-    let start = centre - dir * half.x + up * (half.y - cap_mm);
-    runs.into_iter().map(move |run| Item::Text(TextRun { origin: start + dir * run.origin.x + up * run.origin.y, angle: dir.angle(), ..run }))
+    let start = text_start(half, cap_mm, centre, dir);
+    runs.into_iter().map(move |run| Item::Text(TextRun { origin: in_frame(start, dir, run.origin), angle: dir.angle(), ..run }))
+}
+
+/// Where [`placed`] puts the origin of a text's own frame (its first baseline's start): for one line,
+/// the first corner of its box ([`text_box`]).
+fn text_start(half: Vec2, cap_mm: f64, centre: Vec2, dir: Vec2) -> Vec2 {
+    in_frame(centre, dir, Vec2::new(-half.x, half.y - cap_mm))
 }
 
 /// Sets a dimension's text at `cap_mm` (the drawing's or the dimension's text height), laying out
-/// stacked ISO 129-1 deviations or limits when present; an exact one's with room each way for the
-/// box round it, so its arrows, its text box and a drag fit round the box as they fit round a text.
+/// stacked ISO 129-1 deviations or limits when present on the value's line, with the text's lines
+/// above and below it as lines of their own; an exact one's with room each way for the box round it
+/// all, so its arrows, its text box and a drag fit round the box as they fit round a text.
 pub(crate) fn set_dimension_text(resolved: &Resolved, lettering: &PaperFonts, cap_mm: f64) -> Text {
     #[cfg(test)]
     dimension_texts::count();
     let mut text = set_toleranced_text(resolved, lettering, cap_mm);
-    if resolved.shows.role == DimensionRole::Exact && !text.runs.is_empty() {
+    if resolved.shows.role == DimensionRole::Exact && !(text.runs.is_empty() && text.marks.is_empty()) {
         let pad = BOX_PAD_MM * cap_mm / TEXT_MM;
         for run in &mut text.runs {
             run.origin.x += pad;
             run.origin.y -= pad;
         }
+        text.marks = moved_marks(std::mem::take(&mut text.marks), Vec2::new(pad, -pad));
         text.half += Vec2::new(pad, pad);
     }
     text
@@ -642,16 +824,25 @@ fn set_toleranced_text(resolved: &Resolved, lettering: &PaperFonts, cap_mm: f64)
     if resolved.text.is_none() {
         return Text::set(None, cap_mm, lettering, &TextStyle::default());
     }
+    let (before, upper, lower, after, right_align_stack) = match &resolved.tolerance {
+        None | Some(ResolvedTolerance::Inline(_)) => return Text::set_marked(resolved.text.as_deref(), cap_mm, lettering),
+        Some(ResolvedTolerance::Stacked { before, upper, lower, after }) => (before, upper, lower, after, false),
+        Some(ResolvedTolerance::Limits { before, upper, lower, after }) => (before, upper, lower, after, true),
+    };
+    // Notes above and below the value's line (#32090) are lines of their own: only the value's line
+    // stacks its tolerance.
+    let (above, before) = before.rsplit_once('\n').map_or((None, before.as_str()), |(above, before)| (Some(above), before));
+    let (after, below) = after.split_once('\n').map_or((after.as_str(), None), |(after, below)| (after, Some(below)));
+    let line = set_stacked(before, upper, lower, after, right_align_stack, lettering, cap_mm);
     let second_line = resolved.second_line.as_deref();
-    match &resolved.tolerance {
-        None | Some(ResolvedTolerance::Inline(_)) => Text::set(resolved.text.as_deref(), cap_mm, lettering, &TextStyle::default()),
-        Some(ResolvedTolerance::Stacked { before, upper, lower, after }) => {
-            under(set_stacked(before, upper, lower, after, false, lettering, cap_mm), second_line, lettering, cap_mm)
-        }
-        Some(ResolvedTolerance::Limits { before, upper, lower, after }) => {
-            under(set_stacked(before, upper, lower, after, true, lettering, cap_mm), second_line, lettering, cap_mm)
-        }
+    if above.is_none() && below.is_none() {
+        return under(line, second_line, lettering, cap_mm);
     }
+    let note = |text: Option<&str>| text.map(|text| Text::set_marked(Some(text), cap_mm, lettering));
+    let (above, below) = (note(above), note(below));
+    let parts: Vec<Text> = above.into_iter().chain([line]).chain(below).collect();
+    let whole = as_lines(parts, resolved.text.as_deref().unwrap_or_default(), lettering, cap_mm);
+    under(whole, second_line, lettering, cap_mm)
 }
 
 /// The gap from a line's baseline to the capitals of a line under it, over the capital height:
@@ -667,12 +858,13 @@ fn under(top: Text, line: Option<&str>, lettering: &PaperFonts, cap_mm: f64) -> 
     }
     let bottom = Text::set(Some(line), cap_mm, lettering, &TextStyle::default());
     if bottom.pending || bottom.why.is_some() {
-        return Text { runs: Vec::new(), fonts: Vec::new(), half: top.half, why: bottom.why, pending: bottom.pending };
+        return Text::unset(top.half, bottom.why, bottom.pending);
     }
     let (top_h, bottom_h, gap) = (top.half.y * 2.0, bottom.half.y * 2.0, LINE_GAP * cap_mm);
     let width = top.half.x.max(bottom.half.x) * 2.0;
     let (top_x, bottom_x) = ((width - top.half.x * 2.0) * 0.5, (width - bottom.half.x * 2.0) * 0.5);
     let mut runs = Vec::with_capacity(top.runs.len() + bottom.runs.len());
+    let marks = moved_marks(top.marks, Vec2::new(top_x, 0.0));
     for mut run in top.runs {
         run.origin.x += top_x;
         runs.push(run);
@@ -683,7 +875,51 @@ fn under(top: Text, line: Option<&str>, lettering: &PaperFonts, cap_mm: f64) -> 
         runs.push(run);
     }
     let fonts = merge_fonts([top.fonts, bottom.fonts]);
-    Text { runs, fonts, half: Vec2::new(width * 0.5, (top_h + gap + bottom_h) * 0.5), why: None, pending: false }
+    Text { runs, fonts, half: Vec2::new(width * 0.5, (top_h + gap + bottom_h) * 0.5), why: None, pending: false, marks }
+}
+
+/// `parts`, the lines (or groups of lines) of `text` set at `cap_mm`, one below the other a line's
+/// pitch apart, as the text's own lines stand: the space from a line's baseline to the next one's
+/// capitals. Its parts were set in these fonts, so its words measure it; a GD&T symbol's mark is no
+/// glyph, so it is left out of the measure. Unset when a part waits for a font or can't be set.
+fn as_lines(parts: Vec<Text>, text: &str, lettering: &PaperFonts, cap_mm: f64) -> Text {
+    let unset = |why, pending| Text::unset(Vec2::new(0.0, cap_mm * 0.5), why, pending);
+    if parts.iter().any(|part| part.pending) {
+        return unset(None, true);
+    }
+    if let Some(why) = parts.iter().find_map(|part| part.why.clone()) {
+        return unset(Some(why), false);
+    }
+    let words: String = shown_pieces(text)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            Shown::Words(words) => Some(words),
+            Shown::Symbol(_) => None,
+        })
+        .collect();
+    let gap = lettering.lines(&words, cap_mm, None, &TextStyle::default()).map_or(0.0, |lines| (lines.pitch - cap_mm).max(0.0));
+    lines_below_each_other(parts, gap)
+}
+
+/// `parts`, each set as [`Text::set`] sets a text (its box's top at its capitals' height above its
+/// first baseline), one below the other `gap` apart, each starting at 0 along the baseline: one text
+/// whose first baseline is the first part's.
+fn lines_below_each_other(parts: Vec<Text>, gap: f64) -> Text {
+    let (mut runs, mut fonts, mut marks, mut down, mut width) = (Vec::new(), Vec::new(), Vec::new(), 0.0, 0.0_f64);
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            down += gap;
+        }
+        runs.extend(part.runs.into_iter().map(|mut run| {
+            run.origin.y -= down;
+            run
+        }));
+        marks.extend(moved_marks(part.marks, Vec2::new(0.0, -down)));
+        fonts.push(part.fonts);
+        down += part.half.y * 2.0;
+        width = width.max(part.half.x * 2.0);
+    }
+    Text { runs, fonts: merge_fonts(fonts), half: Vec2::new(width, down) * 0.5, why: None, pending: false, marks }
 }
 
 fn set_stacked(before: &str, upper: &str, lower: &str, after: &str, right_align_stack: bool, lettering: &PaperFonts, cap_mm: f64) -> Text {
@@ -691,17 +927,18 @@ fn set_stacked(before: &str, upper: &str, lower: &str, after: &str, right_align_
     let tol_mm = TOL_MM * cap_mm / TEXT_MM;
     let stack_h = tol_mm + STACK_GAP_MM + tol_mm;
     let total_h = stack_h.max(cap_mm);
-    let empty_part = || Text { runs: Vec::new(), fonts: Vec::new(), half: Vec2::ZERO, why: None, pending: false };
-    let before_t = if before.is_empty() { empty_part() } else { Text::set(Some(before), cap_mm, lettering, &TextStyle::default()) };
+    let empty_part = || Text::unset(Vec2::ZERO, None, false);
+    // The words beside the stack may hold a GD&T symbol; the deviations are numbers.
+    let before_t = if before.is_empty() { empty_part() } else { Text::set_marked(Some(before), cap_mm, lettering) };
     let upper_t = Text::set(Some(upper), tol_mm, lettering, &TextStyle::default());
     let lower_t = Text::set(Some(lower), tol_mm, lettering, &TextStyle::default());
-    let after_t = if after.is_empty() { empty_part() } else { Text::set(Some(after), cap_mm, lettering, &TextStyle::default()) };
+    let after_t = if after.is_empty() { empty_part() } else { Text::set_marked(Some(after), cap_mm, lettering) };
 
     if before_t.pending || upper_t.pending || lower_t.pending || after_t.pending {
-        return Text { runs: Vec::new(), fonts: Vec::new(), half: Vec2::new(0.0, total_h * 0.5), why: None, pending: true };
+        return Text::unset(Vec2::new(0.0, total_h * 0.5), None, true);
     }
     if let Some(why) = before_t.why.or(upper_t.why).or(lower_t.why).or(after_t.why) {
-        return Text { runs: Vec::new(), fonts: Vec::new(), half: Vec2::new(0.0, total_h * 0.5), why: Some(why), pending: false };
+        return Text::unset(Vec2::new(0.0, total_h * 0.5), Some(why), false);
     }
 
     let before_w = if before.is_empty() { 0.0 } else { before_t.half.x * 2.0 };
@@ -740,9 +977,11 @@ fn set_stacked(before: &str, upper: &str, lower: &str, after: &str, right_align_
     shift(upper_t.runs, upper_x, upper_y, &mut runs);
     shift(lower_t.runs, lower_x, lower_y, &mut runs);
     shift(after_t.runs, after_x, main_y, &mut runs);
+    let mut marks = moved_marks(before_t.marks, Vec2::new(0.0, main_y));
+    marks.extend(moved_marks(after_t.marks, Vec2::new(after_x, main_y)));
 
     let fonts = merge_fonts([before_t.fonts, upper_t.fonts, lower_t.fonts, after_t.fonts]);
-    Text { runs, fonts, half: Vec2::new(total_w * 0.5, total_h * 0.5), why: None, pending: false }
+    Text { runs, fonts, half: Vec2::new(total_w * 0.5, total_h * 0.5), why: None, pending: false, marks }
 }
 
 /// Counts the dimension texts [`set_dimension_text`] sets on this thread, for tests of what a drag
@@ -765,7 +1004,8 @@ pub(crate) mod dimension_texts {
     }
 }
 
-fn merge_fonts(groups: impl IntoIterator<Item = Vec<Font>>) -> Vec<Font> {
+/// `groups` of fonts as one list, a font in several once with all its glyphs.
+pub(crate) fn merge_fonts(groups: impl IntoIterator<Item = Vec<Font>>) -> Vec<Font> {
     let mut by_id: BTreeMap<[u8; 32], Font> = BTreeMap::new();
     for fonts in groups {
         for font in fonts {
@@ -1009,8 +1249,7 @@ pub(crate) fn dragged_with(
     drag: Drag,
     half: &dyn Fn() -> Result<Vec2, NotDragged>,
 ) -> Result<(f64, TextPlace), NotDragged> {
-    // Its own direction, where it sets one, else the drawing's.
-    let sizes = sizes(dimension.text_direction.unwrap_or(text_direction));
+    let sizes = sizes(dimension, text_direction);
     let turn = Turn::of(rotation);
     let on = anchor_points(resolved, frame, turn, breaks).ok_or(NotDragged::NoPlace)?;
     let drag = match drag {
@@ -1614,6 +1853,30 @@ fn radial(centre: Vec2, arc: [Vec2; 3], diameter: bool, offset: f64, place: &Tex
         swapped: false,
         text,
     })
+}
+
+/// `at`, the place of a text with none of its own on a line or arc of `frame`, near or beyond the end
+/// `along` names (#27222). Left and right are as the sheet shows the line once `turn` turns it: an
+/// upright line's lower end is its left. An angle's left is its counter-clockwise end, as its arc is
+/// seen from its vertex, which a turn keeps. Any other text keeps its place.
+fn along_its_line(at: DimText, along: Option<TextAlong>, frame: &DimFrame, turn: Turn) -> DimText {
+    let (DimText::Across(h), Some(along)) = (at, along) else { return at };
+    let (left, beyond) = match along {
+        TextAlong::NearLeft => (true, false),
+        TextAlong::NearRight => (false, false),
+        TextAlong::BeyondLeft => (true, true),
+        TextAlong::BeyondRight => (false, true),
+    };
+    let left_end = match *frame {
+        DimFrame::Linear { dir, .. } => {
+            let sheet = turn.on(dir);
+            if sheet.x > 1e-9 || (sheet.x.abs() <= 1e-9 && sheet.y > 0.0) { DimEnd::Low } else { DimEnd::High }
+        }
+        DimFrame::Angular { .. } => DimEnd::High,
+        _ => return at,
+    };
+    let end = if left { left_end } else { left_end.other() };
+    if beyond { DimText::Beyond(end, h) } else { DimText::Near(end, h) }
 }
 
 /// Point at the round itself, never at an extension of its circle (#33836). Keep a hit at an

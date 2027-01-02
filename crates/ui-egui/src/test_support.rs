@@ -137,6 +137,16 @@ pub(crate) fn click(h: &mut Harness, handle: &str) {
     h.frames(3);
 }
 
+/// Makes the drawing's docked panel, which is open, `width` points wide, as a drag of its edge does. Preferences only
+/// say how wide it is the first time a workspace has it.
+pub(crate) fn drawing_panel_width(h: &mut Harness, width: f32) {
+    let column = json!({"type": "column", "id": "panel-column-drawing-inspector"});
+    h.app.run_panel_command("panel.resize", &json!({"target": column, "size": {"width": width, "height": 600}, "thickness_only": true})).unwrap();
+    h.frames(8);
+    let shown = crate::scenario::rect_of("drawing:panel:body").unwrap().width();
+    assert!(shown <= width && shown > width - 60.0, "the panel is {shown} wide inside, not {width}");
+}
+
 /// One component named Block, with its original occurrence free and the root active.
 pub(crate) fn component_box() -> (Harness, u64, u64) {
     let mut h = Harness::new();

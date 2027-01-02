@@ -367,6 +367,7 @@ pub struct Grid<'a> {
     resize: Option<egui::Id>,
     filter: Option<&'a dyn Fn(usize) -> bool>,
     density: TableDensity,
+    quiet: bool,
 }
 
 /// Where a grid with the keyboard leaves its focus id.
@@ -433,7 +434,7 @@ impl<'a> Grid<'a> {
     /// A grid whose state and handles go by `id` (as [`table_custom`]'s: its rows publish
     /// `dialog:table:{id}:{row key}`, and each cell `grid:{id}:{row key}:{column key}`).
     pub fn new(id: &'a str) -> Self {
-        Grid { id, state: None, empty: "", resize: None, filter: None, density: TableDensity::Regular }
+        Grid { id, state: None, empty: "", resize: None, filter: None, density: TableDensity::Regular, quiet: false }
     }
 
     /// Use denser rows ([`crate::compact_table_row_height`]) for long lists, dropping the extra
@@ -447,6 +448,14 @@ impl<'a> Grid<'a> {
     /// Set the grid's row density (`Regular` or `Compact`).
     pub fn density(mut self, density: TableDensity) -> Self {
         self.density = density;
+        self
+    }
+
+    /// A table to read first and edit second: its texts stand on the row in the interface's own font, an empty one is
+    /// a dash, only the cell being edited is a box, and the add-row control is a line of its own without a border.
+    /// Regular grids stay as they are unless opted in.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
         self
     }
 
@@ -568,6 +577,7 @@ impl<'a> Grid<'a> {
         let mut clicks: Vec<Click> = Vec::new();
         let mut cells: Vec<(usize, usize, egui::Rect)> = Vec::new();
         let resize = self.resize;
+        let quiet = self.quiet;
         let draw = |ui: &mut Ui, table: &mut Table<'_>| {
             let header = |ui: &mut Ui, index: usize| {
                 if index == extra && adds_column {
@@ -619,7 +629,8 @@ impl<'a> Grid<'a> {
                 let selected = source.row_selected(source_row);
                 let response = table.row_visible(ui, &table_key, selected, true, |table_row| {
                     for (col, column) in columns.iter().enumerate() {
-                        table_row.cell_with_info(egui::UiStackInfo::default().with_tag(GRID_CELL), |ui| {
+                        let info = egui::UiStackInfo::default().with_tag(GRID_CELL);
+                        table_row.cell_with_info(if quiet { info.with_tag(QUIET) } else { info }, |ui| {
                             let rect = ui.max_rect();
                             if embedded {
                                 solidcraft_ui_registry::publish_rect(&format!("dialog:table:{id}:{key}:cell:{}", column.label), rect);
@@ -653,7 +664,7 @@ impl<'a> Grid<'a> {
             footer(ui, table, source);
             if let Some(label) = source.add_row() {
                 let label = label.into_owned();
-                let response = table.add_prompt(ui, &label, &label);
+                let response = if quiet { table.add_line(ui, &label) } else { table.add_prompt(ui, &label, &label) };
                 if embedded {
                     solidcraft_ui_registry::publish_target(&format!("dialog:table:{id}:add"), response.rect);
                 }
@@ -887,17 +898,21 @@ fn draw_cell<S: GridSource>(
         let inset = super::table::cell_inset(ui);
         let control_height = super::table::cell_control_height(ui);
         control = rect.shrink2(vec2(0.0, (rect.height() - control_height).max(0.0) / 2.0));
-        if kind.types() {
+        let quiet = is_quiet(ui);
+        if kind.types() && !quiet {
             ui.painter().rect_filled(control, t.control_radius, t.input_fill());
         }
-        let ink = if error {
+        let ink = if quiet && text.is_empty() {
+            t.form_dim
+        } else if error {
             t.form_error
         } else if kind.writable() {
             t.form_ink
         } else {
             t.form_dim
         };
-        let font = cell_font();
+        let font = cell_font(quiet);
+        let text = if quiet && text.is_empty() && kind.types() { "–".to_owned() } else { text.clone() };
         let text_rect = rect.shrink2(vec2(inset, 0.0));
         if matches!(kind, CellKind::Number { .. }) {
             let width = ui.painter().layout_no_wrap(text.clone(), font.clone(), ink).size().x.min(text_rect.width());
@@ -959,16 +974,26 @@ fn cell_name(cell: &Cell<'_>) -> String {
     format!("{column}, {}", cell.key)
 }
 
-/// The font a text cell is drawn, hit-tested and measured (`ContentWidth::cell_text`) in.
-pub(crate) fn cell_font() -> egui::FontId {
-    egui::FontId::monospace(Tokens::get().font_label)
+/// The font a text cell is drawn, hit-tested and measured (`ContentWidth::cell_text`) in; a quiet grid's
+/// ([`Grid::quiet`]) is the interface's.
+pub(crate) fn cell_font(quiet: bool) -> egui::FontId {
+    let size = Tokens::get().font_label;
+    if quiet { egui::FontId::proportional(size) } else { egui::FontId::monospace(size) }
+}
+
+/// Marks the cells of a quiet grid ([`Grid::quiet`]), for what draws in them.
+const QUIET: &str = "sc_grid_quiet";
+
+/// Whether `ui` is in a cell of a quiet grid ([`Grid::quiet`]).
+pub(super) fn is_quiet(ui: &Ui) -> bool {
+    ui.stack().iter().any(|node| node.tags().contains(QUIET))
 }
 
 /// The character a click at `pos` lands before, in a cell showing `text` from `rect`'s left inset.
 fn caret_at(ui: &Ui, text: &str, rect: egui::Rect, pos: egui::Pos2) -> usize {
     let t = Tokens::get();
     let inset = super::table::cell_inset(ui);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), cell_font(), t.form_ink);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), cell_font(is_quiet(ui)), t.form_ink);
     galley.cursor_from_pos(vec2(pos.x - rect.left() - inset, galley.size().y / 2.0)).index.0
 }
 

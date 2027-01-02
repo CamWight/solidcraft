@@ -179,6 +179,24 @@ pub const REGISTRATIONS: &[solidcraft_ui_intent::form::registration::Definition]
     },
     || {
         Ok(solidcraft_ui_intent::form::registration::Registration::NonInteractive {
+            command: "drawing.chamfer_note",
+            reason: "reads what a chamfer's note says, and changes nothing",
+        })
+    },
+    || {
+        Ok(solidcraft_ui_intent::form::registration::Registration::NonInteractive {
+            command: "drawing.chamfer_note.add",
+            reason: "places a note on the edge it is given; the Chamfer Note tool (drawing.note.chamfer) picks that edge",
+        })
+    },
+    || {
+        Ok(solidcraft_ui_intent::form::registration::Registration::NonInteractive {
+            command: "drawing.hole_callout.add",
+            reason: "places a callout on the edge it is given; the Hole Callout tool (drawing.hole_callout.planned) picks that edge",
+        })
+    },
+    || {
+        Ok(solidcraft_ui_intent::form::registration::Registration::NonInteractive {
             command: "drawing.dimension.compare",
             reason: "compares the dimensions given with the model and changes nothing",
         })

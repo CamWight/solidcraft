@@ -98,6 +98,9 @@ fn measured() -> (Drawing, [u64; 3]) {
             from_model: None,
             tolerance_from: None,
             text_height: None,
+            text_gap_mm: None,
+            text_along: None,
+            text_line: None,
             text_direction: None,
             length_format: None,
             alternate_unit: None,
@@ -148,6 +151,116 @@ fn a_dimensions_text_height_is_saved_only_when_it_sets_one() {
     for hostile in [json!("7"), json!([7.0])] {
         assert_ne!(refused(&d, |v| dim(v, &id)["text_height"] = hostile.clone()), "read", "{hostile}");
     }
+}
+
+/// A dimension saves its own gap between its text and its line (#32090) only when it sets one, and
+/// reads it back; an older dimension has no key. A gap outside 0.1 to 10 mm, one that isn't a
+/// number, and an ordinate set's are refused, from a file or an edit alike.
+#[test]
+fn a_dimensions_text_gap_is_saved_only_when_it_sets_one_and_kept_in_range() {
+    let (d, added) = measured();
+    let id = ids::encode(added[0]);
+    // The drawing keeps its dimensions in id order, so the first one added needn't be first.
+    let at = d.dimensions.iter().position(|x| x.id == added[0]).unwrap();
+    assert!(dim(&mut file(&d), &id).get("text_gap_mm").is_none(), "unset keeps the usual gap");
+    for gap in [0.1, 2.5, 10.0] {
+        let mut own = d.clone();
+        Arc::make_mut(&mut own.dimensions[at]).text_gap_mm = Some(gap);
+        let mut v = file(&own);
+        assert_eq!(dim(&mut v, &id)["text_gap_mm"], json!(gap));
+        assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), own, "{gap} reads back");
+    }
+    let range = format!("damaged drawing: dimension {id}: its text gap is 0.1 to 10 mm");
+    for hostile in [json!(0.0), json!(0.09), json!(-1.0), json!(10.01)] {
+        assert_eq!(refused(&d, |v| dim(v, &id)["text_gap_mm"] = hostile.clone()), range, "{hostile}");
+    }
+    // A huge number may meet the file's number budget first; refused either way.
+    for hostile in [json!(1e300), json!("2"), json!([2.0])] {
+        assert_ne!(refused(&d, |v| dim(v, &id)["text_gap_mm"] = hostile.clone()), "read", "{hostile}");
+    }
+    // A file can't hold NaN or infinity, but an edit could ask for them.
+    for hostile in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut own = d.clone();
+        Arc::make_mut(&mut own.dimensions[at]).text_gap_mm = Some(hostile);
+        let why = own.validate().map_or_else(|e| e.to_string(), |()| "valid".into());
+        assert!(why.contains("its text gap is 0.1 to 10 mm"), "{hostile}: {why}");
+    }
+    let mut set = d.clone();
+    let ordinate = Arc::make_mut(&mut set.dimensions[0]);
+    ordinate.kind = DimensionKind::Ordinate {
+        origin: corner(&["F1:front|F1:bottom", "F1:front|F1:left"]),
+        targets: vec![corner(&["F1:front|F1:bottom", "F1:front|F1:right"])],
+        direction: LinearDirection::Horizontal,
+    };
+    set.validate().unwrap();
+    Arc::make_mut(&mut set.dimensions[0]).text_gap_mm = Some(2.0);
+    let why = set.validate().map_or_else(|e| e.to_string(), |()| "valid".into());
+    assert!(why.contains("an ordinate set's numbers stand at their leaders' ends"), "{why}");
+}
+
+/// A dimension saves where its text sits along its line and whether above or in it (#27222) only
+/// when it chooses, and reads them back; an older dimension has no keys and keeps the middle and its
+/// standard's choice. A radius takes neither, an angle its place along its arc alone, and a value
+/// this build doesn't know is refused from its own file and set aside from a newer one.
+#[test]
+fn a_dimensions_text_position_is_saved_only_when_it_chooses_one() {
+    use crate::drawing::dimension::{TextAlong, TextLine};
+    let (d, [linear, _, angle]) = measured();
+    let (lin, ang) = (ids::encode(linear), ids::encode(angle));
+    // The drawing keeps its dimensions in id order, not the order they were added.
+    let at = |id: u64| d.dimensions.iter().position(|x| x.id == id).unwrap();
+    let (lin_at, ang_at) = (at(linear), at(angle));
+    let mut v = file(&d);
+    for key in ["text_along", "text_line"] {
+        assert!(dim(&mut v, &lin).get(key).is_none(), "{key}: unset keeps today's place");
+    }
+    let alongs = [
+        (TextAlong::NearLeft, "near_left"),
+        (TextAlong::NearRight, "near_right"),
+        (TextAlong::BeyondLeft, "beyond_left"),
+        (TextAlong::BeyondRight, "beyond_right"),
+    ];
+    for ((along, saved), (line, line_saved)) in
+        alongs.into_iter().zip([(TextLine::Above, "above"), (TextLine::InLine, "in_line")].into_iter().cycle())
+    {
+        let mut own = d.clone();
+        let first = Arc::make_mut(&mut own.dimensions[lin_at]);
+        first.text_along = Some(along);
+        first.text_line = Some(line);
+        own.validate().unwrap();
+        let mut v = file(&own);
+        let record = dim(&mut v, &lin).clone();
+        assert_eq!((&record["text_along"], &record["text_line"]), (&json!(saved), &json!(line_saved)));
+        assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), own, "{saved}, {line_saved} read back");
+    }
+    // An angle takes a place along its arc, never above or in its line.
+    let mut own = d.clone();
+    Arc::make_mut(&mut own.dimensions[ang_at]).text_along = Some(TextAlong::BeyondRight);
+    own.validate().unwrap();
+    assert_eq!(dim(&mut file(&own), &ang)["text_along"], json!("beyond_right"));
+    let why = refused(&d, |v| dim(v, &ang)["text_line"] = json!("above"));
+    assert!(why.contains("its text above or in its line is a linear dimension's"), "{why}");
+    // A radius takes neither.
+    let mut radius = d.clone();
+    let r = Arc::make_mut(&mut radius.dimensions[1]);
+    r.kind = DimensionKind::Radial { edge: edge("F1:front|F1:top"), diameter: false, linear: None };
+    r.text_along = Some(TextAlong::NearLeft);
+    let why = radius.validate().map_or_else(|e| e.to_string(), |()| "valid".into());
+    assert!(why.contains("near or beyond an end is a linear dimension's or an angle's"), "{why}");
+    for hostile in [json!("over_left"), json!("below"), json!(1), json!(null)] {
+        let along = refused(&d, |v| dim(v, &lin)["text_along"] = hostile.clone());
+        let line = refused(&d, |v| dim(v, &lin)["text_line"] = hostile.clone());
+        // `null` reads as no choice.
+        assert_eq!((along == "read", line == "read"), (hostile.is_null(), hostile.is_null()), "{hostile}: {along} / {line}");
+    }
+    // A newer build's choice this one doesn't know sets the dimension aside and keeps it.
+    let mut future = file(&d);
+    dim(&mut future, &lin)["text_along"] = json!("over_left");
+    future["format"] = json!(DRAWING.format_string(DRAWING.current() + 1));
+    let opened = Drawing::from_value(future.clone()).unwrap_or_else(|why| panic!("{why}"));
+    assert!(opened.dimension(linear).is_none(), "the dimension is set aside");
+    let saved: Value = serde_json::from_str(&opened.to_json().unwrap()).unwrap();
+    assert_eq!(saved["dimensions"], future["dimensions"], "the dimension goes back as it was");
 }
 
 /// A dimension saves its length format only when it sets one of its own (#27833), as the drawing
@@ -513,6 +626,9 @@ fn a_radial_dimension_saves_its_edge_and_whether_it_is_a_diameter() {
         from_model: None,
         tolerance_from: None,
         text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
         text_direction: None,
         length_format: None,
         alternate_unit: None,
@@ -558,6 +674,9 @@ fn a_linear_diameter_saves_its_way_and_keeps_its_rules() {
         from_model: None,
         tolerance_from: None,
         text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
         text_direction: None,
         alternate_unit: None,
         length_format: None,
@@ -600,6 +719,9 @@ fn a_dimensions_own_text_direction_is_saved_and_an_old_one_follows_its_drawing()
         from_model: None,
         tolerance_from: None,
         text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
         text_direction: Some(TextDirection::Unidirectional),
         alternate_unit: None,
         length_format: None,
@@ -647,6 +769,9 @@ fn a_chain_saves_its_points_in_order_and_keeps_its_rules() {
         from_model: None,
         tolerance_from: None,
         text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
         text_direction: None,
         length_format: None,
         alternate_unit: None,
@@ -713,6 +838,9 @@ fn a_baseline_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         from_model: None,
         tolerance_from: None,
         text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
         text_direction: None,
         length_format: None,
         alternate_unit: None,
@@ -782,6 +910,9 @@ fn an_ordinate_set_saves_its_origin_and_targets_and_keeps_its_rules() {
         from_model: None,
         tolerance_from: None,
         text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
         text_direction: None,
         length_format: None,
         alternate_unit: None,
@@ -842,6 +973,9 @@ fn a_cylinder_sphere_or_cone_dimension_saves_its_face() {
             from_model: None,
             tolerance_from: None,
             text_height: None,
+            text_gap_mm: None,
+            text_along: None,
+            text_line: None,
             text_direction: None,
             length_format: None,
             alternate_unit: None,
@@ -1029,7 +1163,7 @@ fn a_small_lengths_tolerance_is_written_beside_the_number_it_shows() {
         let shown = profiled_label(LabelKind::Length, mm, "m", d.decimals, LengthFormat::Decimal, point);
         let measured = Measured { value: mm, foreshortened: false };
         let (text, _, warnings) =
-            resolve_display(d, d.tolerance.as_ref(), Some(measured), Some(LabelKind::Length), Some(&shown), "", "m", LengthFormat::Decimal);
+            resolve_display(d, None, d.tolerance.as_ref(), Some(measured), Some(LabelKind::Length), Some(&shown), "", "m", LengthFormat::Decimal);
         (text.unwrap(), warnings)
     };
     let allowed = |d: &Dimension, mm: f64| limits_shown_mm(d, d.tolerance.as_ref(), mm, "m", LengthFormat::Decimal, &point).unwrap();
@@ -1071,6 +1205,9 @@ fn a_silhouettes_dimension_saves_each_face_and_side() {
         from_model: None,
         tolerance_from: None,
         text_height: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
         text_direction: None,
         length_format: None,
         alternate_unit: None,
@@ -1399,6 +1536,115 @@ fn a_text_template_fills_its_value_and_keeps_literal_braces() {
         assert_eq!(text_shown(&kept, Some("9")), old, "an older text shows what it showed");
         assert!(!text_shows_value(&kept), "{old}: and stays words");
     }
+}
+
+/// `{qty}` is the second name a text can hold (#32090): the count of the hole it measures, written
+/// in with [`text_with_quantity`] (a `?` while it can't be counted) with the rest kept a template,
+/// so `{value}` and doubled braces read as before. Every other name is still refused, and a text
+/// of lines keeps them: notes above and below the value's line.
+#[test]
+fn a_text_template_holds_its_holes_quantity_and_keeps_its_lines() {
+    assert_eq!(text_with_quantity("{qty}× {value} THRU", Some(4)), "4× {value} THRU");
+    assert_eq!(text_shown(&text_with_quantity("{qty}× {value} THRU", Some(4)), Some("Ø6.00")), "4× Ø6.00 THRU");
+    assert_eq!(text_shown(&text_with_quantity("{value} ({qty}X) {{qty}}", Some(12)), Some("6")), "6 (12X) {qty}");
+    assert_eq!(text_with_quantity("{qty}× {value}", None), "?× {value}", "nothing counted to show");
+    assert_eq!(text_shown("{qty}× {value}", Some("6")), "?× 6", "a count not written in reads ?");
+    assert!(text_shows_quantity("{qty}X {value}") && !text_shows_quantity("{{qty}}") && !text_shows_quantity("TYP {value}"));
+    assert!(!text_shows_value("{qty}× THRU"), "a count alone still hides the number");
+    assert_eq!(text_with_quantity("SEE {{NOTE}}", Some(3)), "SEE {{NOTE}}", "a text without it is kept");
+    for name in ["count", "Qty", "qty ", " qty", "quantity", "value qty"] {
+        let text = format!("{{{name}}} {{value}}");
+        assert!(text_pieces(&text).is_err(), "{text}");
+    }
+    let noted = "TYP\n{qty}× {value}\nSEE NOTE 2";
+    assert!(text_pieces(noted).is_ok());
+    assert_eq!(text_shown(&text_with_quantity(noted, Some(2)), Some("Ø6.00")), "TYP\n2× Ø6.00\nSEE NOTE 2");
+}
+
+/// The mark a shown text holds `c`'s symbol by, as [`text_shown`] writes it.
+fn mark_of(c: Characteristic) -> String {
+    text_shown(&format!("{{{}}}", symbol_name(c)), None)
+}
+
+/// A dimension's text holds a GD&T symbol by its feature control frame's own saved name (#32090):
+/// `{flatness}` and the other 13. Any other spelling is refused as an unknown name is. The shown
+/// text holds the symbol as one mark, which a reader turns back into its character; ⌒ typed is
+/// still words (an arc length). The token is what the drawing saves, and it reads back.
+#[test]
+fn a_dimensions_text_holds_a_gdt_symbol_by_its_frame_name() {
+    assert_eq!(TEXT_TOKENS.len(), SYMBOLS_FROM + Characteristic::ALL.len());
+    for c in Characteristic::ALL.iter().copied() {
+        let name = symbol_name(c);
+        assert_eq!(serde_json::to_value(c).unwrap(), json!(name), "the frame's own name");
+        assert!(TEXT_TOKENS.contains(&name), "{name}: a token the text field keeps whole");
+        assert_eq!(text_pieces(&format!("{{{name}}}")), Ok(vec![TextPiece::Symbol(c)]), "{name}");
+        let shown = mark_of(c);
+        assert_eq!((shown.chars().count(), shown_pieces(&shown)), (1, vec![Shown::Symbol(c)]), "{name}: one mark");
+        assert_eq!(readable(&shown), c.text(), "{name}");
+    }
+    for name in ["Flatness", "flat", "gdt.flatness", " flatness", "flatness ", "FLATNESS"] {
+        let why = text_pieces(&format!("{{{name}}} {{value}}")).unwrap_err();
+        assert!(why.starts_with(&format!("`{{{name}}}` is not something a dimension's text can show")), "{name}: {why}");
+    }
+    assert_eq!(text_shown("⌒{value}", Some("12.00")), "⌒12.00", "⌒ typed is an arc length's words");
+    assert!(!holds_symbol(&text_shown("⌒ ○ ⟂ {value}", Some("1"))));
+    let shown = text_shown("{position} {value}", Some("Ø20.00"));
+    assert_eq!(shown_pieces(&shown), vec![Shown::Symbol(Characteristic::Position), Shown::Words(" Ø20.00")]);
+    assert_eq!(readable(&shown), "⌖ Ø20.00");
+    assert_eq!(text_with_quantity("{position} {qty}× {value}", Some(2)), "{position} 2× {value}", "the count written in, the symbol kept");
+
+    let (mut d, [linear, ..]) = measured();
+    let id = ids::encode(linear);
+    let i = d.dimension_index(linear).unwrap();
+    Arc::make_mut(&mut d.dimensions[i]).override_text = Some("{position} {value}".into());
+    d.validate().unwrap();
+    let mut v = file(&d);
+    assert_eq!(dim(&mut v, &id)["text_template"], json!("{position} {value}"), "the token is saved");
+    assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d, "and reads back");
+    assert!(refused(&d, |v| dim(v, &id)["text_template"] = json!("{flatnes} {value}")).contains("`{flatnes}` is not something"));
+}
+
+/// A mark typed among a text's words (U+FDD0 to U+FDDD, which only a symbol's token puts there)
+/// shows as U+FFFD, so it never draws a symbol: in a template, beside a stacked tolerance, and in
+/// a text that isn't a template.
+#[test]
+fn a_typed_internal_mark_never_draws_a_symbol() {
+    for code in 0xFDD0..=0xFDDD {
+        let typed = char::from_u32(code).unwrap();
+        let text = format!("A{typed}B {{value}}");
+        let shown = text_shown(&text, Some("1"));
+        assert_eq!(shown, "A\u{FFFD}B 1", "U+{code:04X}");
+        assert!(!holds_symbol(&shown) && shown_pieces(&shown) == vec![Shown::Words(&shown)], "U+{code:04X}");
+        assert_eq!(split_single_value_template(&text), Some(("A\u{FFFD}B ".to_owned(), String::new())), "U+{code:04X}");
+        assert_eq!(text_shown(&format!("{typed} {{"), None), "\u{FFFD} {", "U+{code:04X}: not a template");
+    }
+}
+
+/// A symbol beside a stacked tolerance (#32090) goes with the words before or after the number,
+/// as its mark: before the nominal in `before`, after the stack in `after`, never in the
+/// deviations; with limits, before the diameter sign.
+#[test]
+fn a_symbol_beside_a_stacked_tolerance_goes_in_its_before_or_after() {
+    let (d, [linear, ..]) = measured();
+    let mut dimension = Dimension::clone(d.dimension(linear).unwrap());
+    let read = |dimension: &Dimension, label| {
+        let measured = Some(Measured { value: 40.0, foreshortened: false });
+        let (template, tolerance) = (Some("{position} {value} {flatness}"), dimension.tolerance.as_ref());
+        resolve_display(dimension, template, tolerance, measured, Some(label), Some("40.00"), "", "mm", LengthFormat::Decimal)
+    };
+    let (position, flatness) = (mark_of(Characteristic::Position), mark_of(Characteristic::Flatness));
+    dimension.tolerance = Some(DimensionTolerance::PlusMinus { plus: 0.2, minus: 0.1 });
+    let (text, tolerance, _) = read(&dimension, LabelKind::Length);
+    let Some(ResolvedTolerance::Stacked { before, upper, lower, after }) = tolerance else { panic!("stacked: {tolerance:?}") };
+    assert_eq!((before, after), (format!("{position} 40.00"), format!(" {flatness}")));
+    assert!(!holds_symbol(&upper) && !holds_symbol(&lower), "{upper} {lower}");
+    assert_eq!(text.map(|text| readable(&text)), Some(format!("⌖ 40.00 {upper}/{lower} {}", Characteristic::Flatness.text())));
+
+    dimension.tolerance = Some(DimensionTolerance::Limits { upper: 40.1, lower: 39.9 });
+    let (_, tolerance, _) = read(&dimension, LabelKind::Diameter);
+    let Some(ResolvedTolerance::Limits { before, upper, lower, after }) = tolerance else { panic!("limits: {tolerance:?}") };
+    assert_eq!((before, after), (format!("{position} ⌀"), format!(" {flatness}")));
+    assert!(!holds_symbol(&upper) && !holds_symbol(&lower), "{upper} {lower}");
 }
 
 // A sphere's contour and a cone's silhouette end where the faces do, whatever curves the faces'
@@ -1991,6 +2237,12 @@ fn a_dimension_spacing_saves_only_when_set_and_a_newer_field_is_kept() {
     assert_eq!(file(&opened)["future_spacing"], future["future_spacing"], "a save keeps it as it was");
 }
 
+/// A dimension, for what is read of one alone.
+pub(super) fn any_dimension() -> Dimension {
+    let (d, [linear, ..]) = measured();
+    d.dimension(linear).unwrap().clone()
+}
+
 /// A dimension's tolerance or fit code saves only when set, roundtrips across save/reopen,
 /// leaves older drawings without `tolerance` unchanged, and enforces its validation rules.
 #[test]
@@ -2140,6 +2392,9 @@ fn a_line_intersection_point_saves_validates_and_exposes_both_references() {
         text_direction: None,
         first_end: None,
         second_end: None,
+        text_gap_mm: None,
+        text_along: None,
+        text_line: None,
         extension_from_point: false,
         length_format: None,
         alternate_unit: None,
@@ -2186,6 +2441,147 @@ fn a_cones_apex_is_the_end_of_its_seam_alone() {
     assert!(alone[0].1.len() == 1 && alone[0].1[0].dist(Vec3::new(0.0, 0.0, 20.0)) < 1e-9, "at the apex: {alone:?}");
 }
 
+/// A dimension's text may name a field of its sheet as `{source.key}` (#32090), checked by the one
+/// rule a note's fields are ([`fields::sheet_field`]): a key its source lacks, a source no text on a
+/// sheet reads (a placed symbol's prompt, a table's row) and a source there is none of are refused,
+/// naming it, and so is a drawing whose file holds one. A name with no dot is refused as before.
+#[test]
+fn a_dimensions_text_names_only_fields_its_sheet_has() {
+    for (name, why) in [
+        ("sheet.nmber", "the sheet has no field `nmber`"),
+        ("sheet.", "the sheet has no field ``"),
+        ("drawing.properties.", "the drawing has no field `properties.`"),
+        ("prompt.size", "not `prompt`"),
+        ("row.qty", "not `row`"),
+        ("part.name", "not `part`"),
+    ] {
+        let text = format!("{{value}} {{{name}}}");
+        let e = text_pieces(&text).unwrap_err();
+        assert!(e.contains(&format!("`{{{name}}}` is not something a dimension's text can show")) && e.contains(why), "{text}: {e}");
+        assert!(!is_text_token(name), "{name}");
+    }
+    assert!(text_pieces("{count} {value}").unwrap_err().contains("`{count}` is not something a dimension's text can show"));
+    let (d, [linear, ..]) = measured();
+    let id = ids::encode(linear);
+    let why = refused(&d, |v| dim(v, &id)["override_text"] = json!("{value} {sheet.nmber}"));
+    assert!(why.contains(&id) && why.contains("the sheet has no field `nmber`"), "{why}");
+}
+
+/// The fields a dimension's text names are written in as its sheet reads them
+/// ([`text_with_fields`]), the rest kept a template: `{value}` and `{qty}` still fill after, a
+/// value's braces stay braces and doubled braces stay words. Not written in, a field reads `?`, as
+/// an uncounted `{qty}` does. [`text_fields`] lists them for the sheet's values to read.
+#[test]
+fn a_dimensions_text_writes_in_the_fields_it_names() {
+    let read = |source: FieldSource, key: &str| match (source, key) {
+        (FieldSource::Sheet, "number") => "2".to_owned(),
+        (FieldSource::Drawing, "number") => "D-{7}".to_owned(),
+        _ => String::new(),
+    };
+    let text = "SHEET {sheet.number} {{sheet.number}}\n{qty}× {value} ({drawing.number})";
+    let filled = text_with_fields(text, read);
+    assert_eq!(filled, "SHEET 2 {{sheet.number}}\n{qty}× {value} (D-{{7}})");
+    assert_eq!(text_shown(&text_with_quantity(&filled, Some(3)), Some("Ø6.00")), "SHEET 2 {sheet.number}\n3× Ø6.00 (D-{7})");
+    assert_eq!(text_shown(text, Some("6")), "SHEET ? {sheet.number}\n?× 6 (?)", "nothing written in");
+    assert_eq!(text_with_quantity(text, Some(3)), "SHEET {sheet.number} {{sheet.number}}\n3× {value} ({drawing.number})", "a count keeps the fields");
+    let field = |source, key: &str| Part::Field { source, key: key.into(), format: Default::default() };
+    assert_eq!(text_fields(text), Content(vec![field(FieldSource::Sheet, "number"), field(FieldSource::Drawing, "number")]));
+    assert_eq!(text_fields("{value} {{sheet.number}}"), Content::default());
+    assert_eq!(text_fields("{value} {sheet.nmber}"), Content::default(), "a text that can't be read names none");
+    for name in ["value", "qty", "sheet.number", "drawing.name", "component.material", "component.properties.Finish", "revision.revision"] {
+        assert!(is_text_token(name), "{name}");
+    }
+    assert!(!text_shows_value("{sheet.number}"), "a field alone still hides the number");
+}
+
+/// One text can hold a field of its sheet, `{qty}` and a GD&T symbol together (#32090): the one
+/// token scheme reads all three. The pieces come in the order written; shown, the field's value,
+/// then the count, then the symbol's mark stand where they were written. The drawing saves the
+/// text as written and reads it back unchanged.
+#[test]
+fn a_dimensions_text_holds_a_field_its_quantity_and_a_gdt_symbol_together() {
+    let text = "SHEET {sheet.number} {qty}X {position} {value}";
+    let pieces = text_pieces(text).unwrap();
+    assert_eq!(
+        pieces,
+        vec![
+            TextPiece::Words("SHEET ".into()),
+            TextPiece::Field { source: FieldSource::Sheet, name: "sheet.number".into() },
+            TextPiece::Words(" ".into()),
+            TextPiece::Quantity,
+            TextPiece::Words("X ".into()),
+            TextPiece::Symbol(Characteristic::Position),
+            TextPiece::Words(" ".into()),
+            TextPiece::Value,
+        ]
+    );
+    let mark = mark_of(Characteristic::Position);
+    assert_eq!(shown_text(&pieces, Some("Ø6.00")), format!("SHEET ? ?X {mark} Ø6.00"), "nothing written in: the field and the count read ?");
+    let read = |source: FieldSource, key: &str| match (source, key) {
+        (FieldSource::Sheet, "number") => "2".to_owned(),
+        _ => String::new(),
+    };
+    let filled = text_with_quantity(&text_with_fields(text, read), Some(4));
+    assert_eq!(filled, "SHEET 2 4X {position} {value}", "the field's value and the count written in, the symbol kept");
+    let shown = shown_text(&text_pieces(&filled).unwrap(), Some("Ø6.00"));
+    assert_eq!(shown, format!("SHEET 2 4X {mark} Ø6.00"));
+    assert_eq!(shown_pieces(&shown), vec![Shown::Words("SHEET 2 4X "), Shown::Symbol(Characteristic::Position), Shown::Words(" Ø6.00")]);
+    assert_eq!(readable(&shown), "SHEET 2 4X ⌖ Ø6.00");
+
+    let (mut d, [linear, ..]) = measured();
+    let id = ids::encode(linear);
+    let i = d.dimension_index(linear).unwrap();
+    Arc::make_mut(&mut d.dimensions[i]).override_text = Some(text.into());
+    d.validate().unwrap();
+    let mut v = file(&d);
+    assert_eq!(dim(&mut v, &id)["text_template"], json!(text), "saved as written");
+    let back = Drawing::from_json(&v.to_string()).unwrap();
+    assert_eq!(back, d, "and read back unchanged");
+    assert_eq!(back.dimension(linear).and_then(|d| d.override_text.as_deref()), Some(text));
+}
+
+/// A text that names more than its number is saved under a key releases before it don't know, so they set that dimension
+/// aside, as any record with a newer field, where they would refuse the whole drawing for a name they don't know (#27222).
+/// The number alone, words and doubled braces stay where those releases read them. Both keys read back.
+#[test]
+fn a_text_that_names_more_than_its_number_is_saved_under_its_own_key() {
+    let (mut d, [linear, ..]) = measured();
+    let id = ids::encode(linear);
+    let i = d.dimension_index(linear).unwrap();
+    for (text, own) in
+        [("SEE NOTE", false), ("2× {value} {{qty}}", false), ("{qty}× {value}", true), ("{value} {sheet.number}", true), ("{flatness} {value}", true)]
+    {
+        Arc::make_mut(&mut d.dimensions[i]).override_text = Some(text.into());
+        let mut v = file(&d);
+        let (key, other) = if own { ("text_template", "override_text") } else { ("override_text", "text_template") };
+        let saved = dim(&mut v, &id).as_object_mut().unwrap();
+        assert!(saved.get(key) == Some(&json!(text)) && !saved.contains_key(other), "{text}: {saved:?}");
+        assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d, "{text}");
+        let saved = dim(&mut v, &id).as_object_mut().unwrap();
+        let text = saved.remove(key).unwrap();
+        saved.insert("override_text".into(), text);
+        assert_eq!(Drawing::from_json(&v.to_string()).unwrap(), d, "under the one key too");
+    }
+}
+
+/// A dimension whose text names something only a newer build knows sets that dimension aside
+/// (#32090): the drawing still opens, says what it couldn't read, and saves the dimension back as
+/// it was. So this build reads a text naming a field a later build adds.
+#[test]
+fn a_newer_dimension_text_is_set_aside_and_kept() {
+    let (d, [linear, ..]) = measured();
+    let mut future = file(&d);
+    dim(&mut future, &ids::encode(linear))["override_text"] = json!("{value} {sheet.future_key}");
+    assert!(Drawing::from_value(future.clone()).is_err(), "this build's own file refuses a name it doesn't know");
+    future["format"] = json!(DRAWING.format_string(DRAWING.current() + 1));
+    let opened = Drawing::from_value(future.clone()).unwrap_or_else(|why| panic!("{why}"));
+    assert!(opened.dimension(linear).is_none(), "the dimension is set aside");
+    let notice = &opened.newer_file.as_ref().unwrap().not_understood;
+    assert!(notice.iter().any(|entry| entry.starts_with("dimension")), "{notice:?}");
+    let saved: Value = serde_json::from_str(&opened.to_json().unwrap()).unwrap();
+    assert_eq!(saved["dimensions"], future["dimensions"], "the dimension goes back as it was");
+}
+
 /// A drawing that shows its units (#34893) writes the unit after a length: once, after a numeric
 /// tolerance and before a fit, and with the number where the dimension's own text shows it. An angle
 /// keeps its degree sign. The drawing's choice is saved only when it is on.
@@ -2208,6 +2604,7 @@ fn a_drawing_writes_the_unit_after_its_lengths_only_when_asked() {
         one.override_text = own.map(str::to_owned);
         let (text, tolerance, _) = resolve_display(
             &one,
+            one.override_text.as_deref(),
             one.tolerance.as_ref(),
             Some(Measured { value: 80.0, foreshortened: false }),
             Some(kind),
@@ -2393,6 +2790,30 @@ fn a_second_unit_writes_the_length_again_after_or_under_it() {
     }
 }
 
+/// What a tolerance allows in the second unit goes on the value's own line, in brackets, where a text has
+/// notes above and below it (#32090), or on a line under all of them (#22084); a text of one line has it
+/// at its end, as without a tolerance's notes.
+#[test]
+fn a_tolerances_second_unit_stays_off_the_notes_round_the_value() {
+    let limits = |place| {
+        let unit = AlternateUnit { unit: "in".into(), decimals: 3, place };
+        second_limits(39.9, 40.2, "mm", &unit, &NumberFormat::default()).unwrap()
+    };
+    let written = |place, template: &str, text: &str| {
+        let mut text = text.to_owned();
+        push_on_line(&limits(place), &mut text, line_of_value(template));
+        text
+    };
+    let (template, text) = ("NOTE A\n{value} TYP\nNOTE B", "NOTE A\n40 +0.2/−0.1 TYP\nNOTE B");
+    assert_eq!(written(AlternatePlacement::Brackets, template, text), "NOTE A\n40 +0.2/−0.1 TYP [1.582/1.571 in]\nNOTE B");
+    assert_eq!(written(AlternatePlacement::Below, template, text), "NOTE A\n40 +0.2/−0.1 TYP\nNOTE B\n1.582/1.571 in");
+    assert_eq!(written(AlternatePlacement::Brackets, "4X {value} THRU", "4X 40 THRU"), "4X 40 THRU [1.582/1.571 in]");
+    // What stands after the value beside a stack starts on the value's line.
+    let mut after = " TYP\nNOTE B".to_owned();
+    push_on_line(&limits(AlternatePlacement::Brackets), &mut after, 0);
+    assert_eq!(after, " TYP [1.582/1.571 in]\nNOTE B");
+}
+
 /// A drawing's second unit and a dimension's own choice (#22084) are saved only when set and read
 /// back: the dimension's is none or a unit of its own, and without one it takes the drawing's. A
 /// unit that isn't a length, too many decimals or an unknown place is refused.
@@ -2566,7 +2987,7 @@ fn a_second_units_limits_stay_inside_the_printed_ones() {
 
         let shown = profiled_label(LabelKind::Length, value, units, d.decimals, format, point);
         let measured = Measured { value, foreshortened: false };
-        let (text, ..) = resolve_display(&d, d.tolerance.as_ref(), Some(measured), Some(LabelKind::Length), Some(&shown), "", units, format);
+        let (text, ..) = resolve_display(&d, None, d.tolerance.as_ref(), Some(measured), Some(LabelKind::Length), Some(&shown), "", units, format);
         let text = text.unwrap();
         // What the paper allows, the lower limit first.
         let (low, high) = if limits {
@@ -2651,6 +3072,9 @@ fn a_pitch_dimension_saves_its_circle_by_id_and_whether_it_is_a_diameter() {
         second_end: None,
         extension_from_point: false,
         text_direction: None,
+        text_along: Default::default(),
+        text_line: Default::default(),
+        text_gap_mm: None,
     })]);
     d.validate().unwrap();
     let (circle_id, pitch_id) = (ids::encode(circle), ids::encode(id));
@@ -2750,6 +3174,9 @@ fn a_centres_dimension_saves_its_ends_by_id_and_refuses_a_slanted_line() {
         second_end: None,
         extension_from_point: false,
         text_direction: None,
+        text_along: Default::default(),
+        text_line: Default::default(),
+        text_gap_mm: None,
     })]);
     d.validate().unwrap();
     let (mark_id, line_id, centres_id) = (ids::encode(mark), ids::encode(line), ids::encode(id));
@@ -2824,6 +3251,9 @@ fn a_chain_saves_a_centre_point_by_id_and_a_linear_corner_refuses_one() {
         second_end: None,
         extension_from_point: false,
         text_direction: None,
+        text_along: Default::default(),
+        text_line: Default::default(),
+        text_gap_mm: None,
     };
     d.add_dimensions([Arc::new(record)]);
     d.validate().unwrap();
@@ -2882,6 +3312,9 @@ fn a_centre_angle_saves_its_radii_by_circle_and_hole() {
         second_end: None,
         extension_from_point: false,
         text_direction: None,
+        text_along: Default::default(),
+        text_line: Default::default(),
+        text_gap_mm: None,
     })]);
     d.validate().unwrap();
     let (circle_id, angle_id) = (ids::encode(circle), ids::encode(id));

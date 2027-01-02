@@ -857,7 +857,7 @@ pub fn native_button_focus(ui: &Ui, response: &Response, rect: egui::Rect) -> eg
     egui::Shape::rect_stroke(rect, Tokens::get().radius_sm, visuals.bg_stroke, egui::StrokeKind::Inside)
 }
 
-/// The outline of a button that paints its own frame while it has the keyboard focus. On a button
+/// The outline of a button that paints its own frame, or is filled, while it has the keyboard focus. On a button
 /// filled with the accent (`filled`) it lies inside the edge, in the colour of the label.
 /// Tokens: form_primary, on_accent, control_radius, space_2.
 fn painted_button_focus(ui: &Ui, response: &Response, rect: egui::Rect, filled: bool) {
@@ -881,7 +881,13 @@ fn button_widget(label: egui::WidgetText, options: Button) -> impl egui::Widget 
             Button::SmallSelected => styled_button(ui, label, ButtonTone::Selected).small(),
             _ => styled_button(ui, label, ButtonTone::Normal),
         };
-        ui.add(widget)
+        let response = ui.add(widget);
+        // Its border takes the accent like the others', which doesn't show on a button filled with it. With a bevel it
+        // isn't filled.
+        if matches!(options, Button::Primary) && Tokens::get().borders.bevel.is_none() {
+            painted_button_focus(ui, &response, response.rect, true);
+        }
+        response
     }
 }
 
@@ -907,6 +913,36 @@ pub fn button(ui: &mut Ui, label: impl Into<egui::WidgetText>, options: Button) 
     let key = if matches!(options, Button::Enabled(_)) { solidcraft_ui_text::tr_label(&key) } else { &key };
     publish_button(ui, &response, key);
     response
+}
+
+/// [`button`] as a square that shows a picture instead of a label: `icon` paints it in the button's
+/// ink, as a [`super::search_picker`] row paints its symbol ([`super::SearchIcon`]), for a symbol no
+/// font draws. `name`, already in the user's language, is what it is called: its hover, its
+/// accessible label and its handle, as a labelled button's text is. Tokens: the shared button
+/// colours and bevel; `control_height` for its side, `space_4` round the picture.
+pub fn painted_button(ui: &mut Ui, name: &str, icon: super::SearchIcon<'_>, options: Button) -> Response {
+    if super::settings_search::suppress_chrome(ui) && !super::settings_search::texts_hit(ui, &[name]) {
+        return super::settings_search::hidden_response(ui);
+    }
+    let t = Tokens::get();
+    let side = vec2(t.control_height, t.control_height);
+    let enabled = !matches!(options, Button::Enabled(false));
+    // Not `add_enabled_ui`: its area of its own is never put on the next row where a row wraps.
+    let response = ui.add_enabled(enabled, |ui: &mut Ui| ui.add_sized(side, button_widget(egui::WidgetText::default(), options)));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    if !matches!(options, Button::Ghost) {
+        t.button_bevel(ui, &response, matches!(options, Button::SmallSelected));
+    }
+    let tone = match options {
+        Button::SmallSelected => ButtonTone::Selected,
+        Button::Primary => ButtonTone::Primary,
+        Button::DangerOutlined => ButtonTone::DangerOutlined,
+        _ => ButtonTone::Normal,
+    };
+    icon(ui.painter(), response.rect.shrink(t.space_4), button_appearance(ui, Some(&response), tone).ink);
+    pointer_on_hover(ui, &response);
+    publish_button(ui, &response, name);
+    response.on_hover_text(name)
 }
 
 /// A named icon on the standard button, including its selected and disabled appearances.

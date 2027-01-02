@@ -135,6 +135,7 @@ flate2 = { workspace = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true, default-features = false, features = ["std"] }
 solidcraft-weld-curved = { workspace = true }
 # A kernel that is not solidcore, for tests of a design that runs on one of its own.
 solidcraft-kernel-probe = { workspace = true }

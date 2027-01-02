@@ -196,6 +196,9 @@ rows when the source offers an add row); Ctrl+D fills down; Delete clears. Clipb
 through egui, so it works in wasm. Rows have one height (`table_row_height`, or `compact_table_row_height`
 with `Grid::compact`) and only the visible ones are built.
 Each cell is named "{column}, {row key}" for accessibility and publishes `grid:{id}:{row}:{column}`.
+`Grid::quiet` is for a table that is read first and edited second, such as a drawing's revisions: texts stand on the
+row in the interface font, an empty one is a dash, only the edited cell is a box, and the add row is a plain line.
+`cell_status` shows what a row has come to in one of its cells.
 
 ## Stage bars
 
@@ -449,6 +452,8 @@ table. Panel/Window/Confirm compositions also have dedicated geometry and intera
 | `expandable_cell_editor` | A single-line table cell with a trailing mini-button inside its frame opening a wrapped overlay at least 30 monospace characters wide and five rows tall; Enter or leaving the field finishes editing, and pasted line breaks become spaces | field tokens, `form_close_size`, popup frame |
 | `menu_filter` | The filter at the top of a long menu: search glyph, frameless editor and a rule under them, so it does not read as an entry; the caller filters and owns focus | `space_8/16`, `font_label`, `form_dim/ink`, `dialog_rule` |
 | `text_area` | Bounded multiline JSON/data editor | field tokens |
+| `styled_text_area` | A multiline editor that shows its text's own styles (a drawing's note), laid out by the caller's layouter; the selection stays while a control beside it is clicked, and takes the caller's `pieces` whole, as an edit does | egui's own text box |
+| `token_text_area`, `TokenText` | A template editor (a dimension's text): the caller's `{name}` tokens are drawn as chips and kept whole on every edit (a deletion touching one takes it all, text put inside one goes after it, no caret rests inside one); `{{` and `}}` stay literal braces; the text never passes the caller's byte cap | field tokens, `form_ink`, `accent_soft`, `selected_ink` |
 | `dropdown`, `dropdown_menu`, `compact_dropdown_menu` | Indexed choices or caller-supplied menu controls | `control_height`, `text_dim`, form tokens |
 | `searchable_dropdown`, `SearchOption` | Case-insensitive partial-name choices in a focused search box; Up/Down highlight and scroll to a result, Enter picks it (the current choice when unfiltered, else the first match before an arrow is used), Esc closes only the popup; optional custom-value action and pending message | dropdown tokens |
 | `swatch_picker`, `SwatchPicker` | Cached raster tiles beside option titles; complete artwork opens a searchable grid. Filtering preserves option indices, and artwork keeps its colours and aspect ratio. | `control_height`, `control_fill/border/radius`, `selected_bg/ink`, `hover`, `font_small`, spacing |

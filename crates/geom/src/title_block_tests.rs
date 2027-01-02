@@ -532,6 +532,11 @@ fn hostile_definitions_are_refused() {
     // A sheet table's row source, which a title block doesn't have, even beside other parts.
     let row = vec![field(Source::Component, "name"), Part::Text(" ".into()), field(Source::Row, "item")];
     cases.push((with(&|b| b.cells[0].kind = text(5.0, CellAlign::Left, Fit::default(), row.clone())), "a title block's cells have no row to read"));
+    let hole = vec![field(Source::Callout, "size")];
+    cases.push((
+        with(&|b| b.cells[0].kind = text(5.0, CellAlign::Left, Fit::default(), hole.clone())),
+        "a title block's cells have no hole or chamfer to read",
+    ));
     // A unit on a field, which a title block would drop.
     let mut grams = field(Source::Component, "mass");
     if let Part::Field { format, .. } = &mut grams {

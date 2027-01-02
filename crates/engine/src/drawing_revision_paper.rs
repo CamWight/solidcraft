@@ -20,12 +20,18 @@ pub(crate) fn shows(record: &RevisionRecord, tag: &Tag) -> String {
     }
 }
 
-/// `tag` showing `shows`, in lines `line_mm` wide: its group.
-pub fn tag_group(tag: &Tag, shows: &str, line_mm: f64, lettering: &PaperFonts) -> OnPaper {
+/// The corners of `tag`'s triangle on the paper: its top, then its base from left to right.
+pub fn corners(tag: &Tag) -> [Vec2; 3] {
     let (at, side) = (Vec2::new(tag.at[0], tag.at[1]), tag.size_mm);
     let root3 = 3f64.sqrt();
     let (height, base) = (side * root3 * 0.5, at.y - side / (2.0 * root3));
-    let corners = [Vec2::new(at.x, base + height), Vec2::new(at.x - side * 0.5, base), Vec2::new(at.x + side * 0.5, base)];
+    [Vec2::new(at.x, base + height), Vec2::new(at.x - side * 0.5, base), Vec2::new(at.x + side * 0.5, base)]
+}
+
+/// `tag` showing `shows`, in lines `line_mm` wide: its group.
+pub fn tag_group(tag: &Tag, shows: &str, line_mm: f64, lettering: &PaperFonts) -> OnPaper {
+    let (at, root3, corners) = (Vec2::new(tag.at[0], tag.at[1]), 3f64.sqrt(), corners(tag));
+    let (height, base) = (tag.size_mm * root3 * 0.5, corners[1].y);
     let outline = (0..3).map(|i| Seg2::Line { a: corners[i], b: corners[(i + 1) % 3] }).collect();
     let items = vec![Item::Stroke { path: outline, closed: true, width_mm: line_mm, pattern: None }];
     let group = Group { object: tag.id, kind: ObjectKind::RevisionTag, items };

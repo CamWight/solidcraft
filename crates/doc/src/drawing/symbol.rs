@@ -223,7 +223,7 @@ fn check_piece(piece: &Piece) -> Result<()> {
             require(!content.0.is_empty(), || "a text has some text".into())?;
             content.validate().map_err(|e| DocError::Invalid(e.0.into()))?;
             // A symbol sits on a sheet or in a view, never in a table's row.
-            let can_read = |part: &Part| !matches!(part, Part::Field { source: Source::Row, .. });
+            let can_read = |part: &Part| !matches!(part, Part::Field { source: Source::Row | Source::Callout, .. });
             require(content.0.iter().all(can_read), || {
                 "a text's fields read the drawing, its sheet, its component, its newest revision or a prompt".into()
             })?;

@@ -41,13 +41,18 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
 
 fn body(app: &mut SolveApp, ui: &mut egui::Ui, selection: &RenderSelection) {
     let top = ui.cursor().top();
-    let available_height = ui.available_height();
-    if matches!(selection, RenderSelection::Object(_)) {
+    let (content, footer) = if matches!(selection, RenderSelection::Object(_)) {
         let stacked = selection_appearance::footer_stacked(app, ui);
-        let band = ui_kit::Panel::pinned_footer(ui, "render_appearance_footer", if stacked { 2 } else { 1 }, |ui| {
-            selection_appearance::footer(app, ui, stacked);
-        });
+        let (content, band) = ui_kit::Panel::pinned_footer(
+            ui,
+            "render_appearance_footer",
+            if stacked { 2 } else { 1 },
+            app,
+            |ui, app| rows(app, ui, selection),
+            |ui, app| selection_appearance::footer(app, ui, stacked),
+        );
         crate::scenario::publish_rect("render:appearance-footer", band.response.rect);
+        (content, band.response.rect.height())
     } else if *selection == RenderSelection::Output {
         let labels =
             [tr!(app, "cmd.render_start").to_owned(), tr!("render.batch_all_shots", count = &app.session.doc.render.setups.len().to_string())];
@@ -55,12 +60,26 @@ fn body(app: &mut SolveApp, ui: &mut egui::Ui, selection: &RenderSelection) {
             + ui.spacing().item_spacing.x
             + ui_kit::icon_label_width(ui, &labels[1], Some("play"), false)
             > ui.available_width();
-        ui_kit::Panel::pinned_footer(ui, "render_output_footer", if stacked { 2 } else { 1 }, |ui| {
-            output_actions(app, ui, labels, stacked);
-            crate::scenario::publish_rect("render:output-footer", ui.min_rect());
-        });
-    }
-    let footer = (available_height - ui.available_height()).max(0.0);
+        let (content, band) = ui_kit::Panel::pinned_footer(
+            ui,
+            "render_output_footer",
+            if stacked { 2 } else { 1 },
+            app,
+            |ui, app| rows(app, ui, selection),
+            |ui, app| {
+                output_actions(app, ui, labels, stacked);
+                crate::scenario::publish_rect("render:output-footer", ui.min_rect());
+            },
+        );
+        (content, band.response.rect.height())
+    } else {
+        (rows(app, ui, selection), 0.0)
+    };
+    crate::panel_runtime::report_content_extent(ui, top, content + footer, false);
+}
+
+/// The editor of what is selected, which scrolls in the room there is. The height of all of it.
+fn rows(app: &mut SolveApp, ui: &mut egui::Ui, selection: &RenderSelection) -> f32 {
     let kind = kind(selection);
     let scroll = egui::ScrollArea::vertical()
         .min_scrolled_height(0.0)
@@ -103,7 +122,7 @@ fn body(app: &mut SolveApp, ui: &mut egui::Ui, selection: &RenderSelection) {
             }
             crate::scenario::publish_rect(&format!("render:editor:{kind}"), response.response.rect);
         });
-    crate::panel_runtime::report_content_extent(ui, top, scroll.content_size.y + footer, false);
+    scroll.content_size.y
 }
 
 fn output_actions(app: &mut SolveApp, ui: &mut egui::Ui, labels: [String; 2], stacked: bool) {

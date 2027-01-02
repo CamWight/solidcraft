@@ -252,6 +252,12 @@ impl ViewLabel {
     pub fn new(letter: String) -> ViewLabel {
         ViewLabel { words: PaperText::typed(SAVED_VIEW_WORDS), scale_words: PaperText::typed("SCALE"), ..ViewLabel::given(letter) }
     }
+
+    /// Whether its words are the ones every made label has: the message now, the string itself in a
+    /// drawing saved before. A section view's label doesn't print them ([`View::called`]).
+    pub fn has_made_words(&self) -> bool {
+        self.words.message() == Some(VIEW_WORDS) || self.words.typed_text() == Some(SAVED_VIEW_WORDS)
+    }
 }
 
 fn yes() -> bool {
@@ -891,9 +897,7 @@ impl View {
     pub fn called(&self, words: &dyn Fn(&PaperText) -> Cow<'_, str>) -> Option<String> {
         let label = self.label.as_ref()?;
         let section = matches!(self.kind, ViewKind::Section { .. });
-        // The words every made label has: the message now, the string itself in a drawing saved before.
-        let made = label.words.message() == Some(VIEW_WORDS) || label.words.typed_text() == Some(SAVED_VIEW_WORDS);
-        let printed = if section && made { Cow::Borrowed("") } else { words(&label.words) };
+        let printed = if section && label.has_made_words() { Cow::Borrowed("") } else { words(&label.words) };
         let named = if section { format!("{}-{}", label.letter, label.letter) } else { label.letter.clone() };
         Some(if printed.is_empty() { named } else { format!("{printed} {named}") })
     }

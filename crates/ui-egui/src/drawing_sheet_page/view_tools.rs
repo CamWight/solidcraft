@@ -10,7 +10,7 @@ use solidcraft_engine::{
     Sel,
     cmd::DimensionDrag,
     doc::{drawing::Drawing, ids::encode},
-    drawing_scene::{self, BalloonState, CentreState, CutState, SheetObject},
+    drawing_scene::{self, BalloonState, CentreState, CutState, NoteState, SheetObject},
     geom::{Aabb2, paper::ObjectKind, prelude::*},
 };
 use solidcraft_theme::Tokens;
@@ -24,7 +24,7 @@ use crate::{SolveApp, drawing_workspace};
 pub(super) struct State {
     drag: Option<Drag>,
     /// A grip of the record selected alone being dragged ([`grips`]): a section's cutting line, a
-    /// detail's region, a placed symbol, a centre mark's or line's end.
+    /// detail's region, a placed symbol, a centre mark's or line's end, a note's width, a callout's arrow tip.
     grip: Option<grips::Live>,
     /// The box round a dimension's text on paper, as of a revision: looked up once while the
     /// pointer stays over that dimension with the Dimension tool in hand ([`over_text`]).
@@ -58,8 +58,20 @@ struct Shown {
     marks: Option<Marks>,
 }
 
+impl State {
+    /// What a grip lays out where the drag has it: the sheet leaves it out ([`grips::Live::drawn_alone`]).
+    pub(super) fn gripped_alone(&self) -> Option<u64> {
+        self.grip.as_ref().and_then(grips::Live::drawn_alone)
+    }
+}
+
 #[cfg(test)]
 impl State {
+    /// The grip being dragged, if any.
+    pub(super) fn grip(&self) -> Option<&grips::Live> {
+        self.grip.as_ref()
+    }
+
     /// The way dragged dimension `id` was last laid out for, and its marks there (none: where it is).
     pub(super) fn live_shown(&self, id: u64) -> Option<(Vec2, Option<&Marks>)> {
         self.live.iter().find(|one| one.id == id)?.shown.as_ref().map(|shown| (shown.way, shown.marks.as_ref()))
@@ -189,18 +201,8 @@ fn camera_drag(app: &SolveApp) -> bool {
     matches!(app.viewport.nav.or(app.viewport.primary_nav), Some(NavMode::Pan | NavMode::Zoom))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn owns_drag(
-    app: &SolveApp,
-    response: &egui::Response,
-    at: OnScreen,
-    drawing: &Drawing,
-    objects: &[SheetObject],
-    cuts: &[CutState],
-    stale: &[u64],
-    balloons: &[BalloonState],
-    centres: &[CentreState],
-) -> bool {
+pub(super) fn owns_drag(app: &SolveApp, response: &egui::Response, at: OnScreen, sheet: Sheet, balloons: &[BalloonState]) -> bool {
+    let Sheet { drawing, objects, cuts, .. } = sheet;
     // With the Dimension tool in hand what is placed on the sheet still drags, as a sketch's
     // dimension text does; a view does not.
     let tool = drawing_workspace::placing_dimension(app);
@@ -208,6 +210,7 @@ pub(super) fn owns_drag(
         && !drawing_workspace::placing_view(app)
         && !drawing_workspace::placing_note(app)
         && !drawing_workspace::placing_balloon(app)
+        && !drawing_workspace::placing_callout(app)
         && !drawing_workspace::placing_revision_tag(app)
         && !drawing_workspace::placing_centre_mark(app)
         && !drawing_workspace::placing_centre_line(app)
@@ -216,7 +219,7 @@ pub(super) fn owns_drag(
         && !drawing_workspace::placing_parts_list(app)
         && ((!tool && app.drawing_workspace.page.view_tools.drag.is_some())
             || (!tool && app.drawing_workspace.page.view_tools.grip.is_some())
-            || (!tool && grips::owns(app, response, at, Sheet { drawing, objects, cuts, centres, stale }))
+            || (!tool && grips::owns(app, response, at, sheet))
             || dragging_dimension()
             || (response.dragged_by(PointerButton::Primary)
                 && ((!tool
@@ -531,12 +534,24 @@ pub(super) struct Canvas<'a> {
     pub balloons: &'a [BalloonState],
     /// The manual centre marks and lines drawn, with their ends ([`drawing_scene::SheetView::centres`]).
     pub centres: &'a [CentreState],
+    /// The notes drawn, with their text boxes and where each of their leaders is drawn ([`drawing_scene::SheetView::notes`]).
+    pub notes: &'a [NoteState],
+    /// The notes drawn out of date ([`drawing_scene::SheetView::stale_notes`]).
+    pub stale_notes: &'a [u64],
     pub free: Rect,
 }
 
 impl Canvas<'_> {
     fn sheet(&self) -> Sheet<'_> {
-        Sheet { drawing: self.drawing, objects: self.objects, cuts: self.cuts, centres: self.centres, stale: self.stale }
+        Sheet {
+            drawing: self.drawing,
+            objects: self.objects,
+            cuts: self.cuts,
+            centres: self.centres,
+            stale: self.stale,
+            notes: self.notes,
+            stale_notes: self.stale_notes,
+        }
     }
 
     /// When `object` is a table, snap the drag just begun from it onto the drawing border's inside,
@@ -575,6 +590,7 @@ impl Canvas<'_> {
             return None;
         }
         let mut state = std::mem::take(&mut app.drawing_workspace.page.view_tools);
+        let gripped = state.grip.clone().filter(|live| live.drawn_alone().is_some());
         let mods = ui.input(|input| input.modifiers);
         let (add, toggle) =
             crate::tool_modifiers::selection_click(crate::tool_modifiers::Held::from_modifiers(mods), app.preferences.selection_shift_add_only);
@@ -600,8 +616,8 @@ impl Canvas<'_> {
             && let Some(live) = grips::start(app, self.response, self.at, self.sheet(), placed_under)
         {
             // A grip of what is selected alone (a section's cutting line, a detail's region, a
-            // placed symbol, a centre mark's or line's end), or a section's cutting line, before what
-            // lies under it.
+            // placed symbol, a centre mark's or line's end, a note's corner), or a section's cutting
+            // line, before what lies under it.
             state.grip = Some(live);
         } else if !navigating
             && !tool
@@ -670,6 +686,13 @@ impl Canvas<'_> {
             }
             state.drag = Some(Drag { view, from, pointer, revision: app.session.revision });
         } else if self.response.clicked()
+            && let Some(screen) = self.response.hover_pos()
+            && !crate::shell::covered(app, screen)
+            && super::note_box::corner_at(app, self.at, self.sheet(), screen).is_some()
+        {
+            // A corner of a note's frame is off its text: a click there leaves the note selected, or a
+            // double-click would find no corner.
+        } else if self.response.clicked()
             && let Some(mark) = self.auto_mark_clicked(app)
         {
             // An automatic centre mark or line inside its view is picked on its own (#34859).
@@ -691,8 +714,21 @@ impl Canvas<'_> {
             crate::viewport::select(app, hit.map(|object| pick(self.drawing.id, object)), add, toggle);
         }
 
+        let mut sent = None;
         if let Some(live) = state.grip.take() {
-            state.grip = grips::follow(app, ui, self.response, self.at, live);
+            match grips::follow(app, ui, self.response, self.at, live) {
+                grips::Followed::Held(live) => state.grip = Some(live),
+                grips::Followed::Sent(live) => sent = Some(live),
+                grips::Followed::Dropped => {}
+            }
+        }
+        // This frame's sheet left out what the grip laid out: let go, it shows as the release puts it, or
+        // as it was, until the next frame draws the sheet with it.
+        if let Some(gripped) = gripped.filter(|_| state.grip.is_none()) {
+            match sent {
+                Some(live) => live.paint_let_go(self.painter, self.at, true),
+                None => gripped.paint_let_go(self.painter, self.at, false),
+            }
         }
         let mut refused = None;
         if !tool {

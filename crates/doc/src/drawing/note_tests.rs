@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use solidcraft_geom::cell::Content;
 use solidcraft_geom::drawing_sheet::{self, Orientation, PaperSize};
 use solidcraft_geom::drawing_view::NamedView;
 
@@ -50,14 +51,17 @@ fn noted() -> (Drawing, [u64; 3]) {
             id: *id,
             anchor,
             at: [40.0, 25.0],
-            content: text("Break all edges"),
+            content: text("Break all edges").into(),
             cap_mm: None,
             wrap_mm: None,
             align: None,
             rotation: 0.0,
             branches: Vec::new(),
             hardware: None,
+            callout: None,
             format: false,
+            line_breaks: Default::default(),
+            leader_text: Default::default(),
         })]);
     }
     d.validate().unwrap();
@@ -150,6 +154,29 @@ fn a_notes_branches_save_by_name_and_read_back() {
     assert_eq!(paths, [vec![3], vec![], vec![3]], "the anchor's, then each branch's");
 }
 
+/// A branch let go of on an edge saves its place along it, in the order of the list, and reads back as
+/// saved; one that ends on its edge's middle saves as it always has. A place off the edge is refused.
+#[test]
+fn a_branch_let_go_of_on_an_edge_saves_its_place() {
+    let (mut d, [_, _, on_edge]) = noted();
+    let edge = ModelEdge { body: "Bolt".into(), origin_feature: 4, name: "F1:side|F2:head".into(), path: vec![3] };
+    let at = d.notes.index_of(on_edge).unwrap();
+    let branches = vec![Branch::EdgeAt { edge: edge.clone(), along: 0.25 }, Branch::Edge(edge.clone())];
+    assert_eq!(branches.iter().map(Branch::edge).collect::<Vec<_>>(), [Some((&edge, Some(0.25))), Some((&edge, None))]);
+    Arc::make_mut(d.notes.get_mut(at).unwrap()).branches = branches;
+    d.validate().unwrap();
+    let id = ids::encode(on_edge);
+    let placed = |along: f64| json!({"edge_at": {"edge": edge_branch()["edge"], "along": along}});
+    assert_eq!(note(&mut file(&d), &id)["branches"], json!([placed(0.25), edge_branch()]));
+    let reopened = Drawing::from_json(&d.to_json().unwrap()).unwrap();
+    assert_eq!(reopened, d);
+    let paths: Vec<Vec<u64>> = reopened.notes.by_id(on_edge).unwrap().paths().map(<[u64]>::to_vec).collect();
+    assert_eq!(paths, [vec![3], vec![3], vec![3]], "its part is found and renamed as any other's");
+    let read = |along: f64| refused(&d, |v| note(v, &id)["branches"] = json!([placed(along)]));
+    let off = format!("damaged drawing: note {id}: where its leader ends along its edge is a part of it from 0 to 1");
+    assert_eq!([0.0, 1.0, -0.001, 1.001].map(read), ["read".to_string(), "read".to_string(), off.clone(), off]);
+}
+
 /// What reading refuses, on both sides of every cap.
 #[test]
 fn the_notes_rules_are_kept_on_reading() {
@@ -175,7 +202,7 @@ fn the_notes_rules_are_kept_on_reading() {
     assert!(content(words(4097)).starts_with(&format!("damaged drawing: note {on_view}: ")));
     assert_eq!(content(json!([])), rule(&on_view, "it has some text"));
     let reads = "its fields read the drawing, its sheet, its component or its newest revision";
-    for source in ["prompt", "row"] {
+    for source in ["prompt", "row", "callout"] {
         assert_eq!(content(json!([{"field": {"source": source, "key": "x"}}])), rule(&on_view, reads), "{source}");
     }
     assert_eq!(content(json!([{"text": "Sheet "}, {"field": {"source": "sheet", "key": "number"}}])), "read");
@@ -347,7 +374,7 @@ fn mutated_note_files_read_or_are_refused() {
     let base = file(&d);
     let values =
         [json!(null), json!(0), json!(-1.5), json!(1e308), json!("x"), json!([]), json!({}), json!([1.0, 2.0]), json!({"sheet": "0000000000001"})];
-    let keys = ["anchor", "at", "content", "cap_mm", "wrap_mm", "id"];
+    let keys = ["anchor", "at", "content", "cap_mm", "wrap_mm", "line_breaks", "leader_text", "id"];
     let pick = |seed: u64, salt: u64, n: usize| (((seed ^ salt).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33) as usize) % n;
     for seed in 1..=500u64 {
         let mut v = base.clone();
@@ -384,6 +411,42 @@ fn a_notes_alignment_saves_and_an_older_note_has_none() {
     assert!(Drawing::from_json(&v.to_string()).is_err());
 }
 
+/// A note on its leader's line saves that and reads back; one beside its leader, as every note saved before is, saves
+/// no key, so an older drawing is the same bytes again. Another word is refused.
+#[test]
+fn a_notes_leader_text_saves_and_an_older_note_has_none() {
+    let (mut d, [.., on_edge]) = noted();
+    let before = d.to_json().unwrap();
+    assert!(!before.contains("leader_text"));
+    let at = d.notes.index_of(on_edge).unwrap();
+    Arc::make_mut(d.notes.get_mut(at).unwrap()).leader_text = LeaderText::OnLine;
+    let id = ids::encode(on_edge);
+    assert_eq!(note(&mut file(&d), &id)["leader_text"], json!("on_line"));
+    let reopened = Drawing::from_json(&d.to_json().unwrap()).unwrap();
+    assert!(reopened == d && reopened.to_json().unwrap() == d.to_json().unwrap());
+    let read = |word: Value| refused(&d, |v| note(v, &id)["leader_text"] = word);
+    assert_eq!(read(json!("beside")), "read");
+    assert!(read(json!("under")).starts_with("damaged drawing: ") && read(json!(1)).starts_with("damaged drawing: "));
+    Arc::make_mut(d.notes.get_mut(at).unwrap()).leader_text = LeaderText::Beside;
+    assert_eq!(d.to_json().unwrap(), before);
+}
+
+/// The first line stands above the line, or the whole of a list the text starts with.
+#[test]
+fn what_stands_above_the_line_is_the_first_line_or_list() {
+    let text = |lists: &[List]| {
+        let mut rich = Rich::plain(&vec!["A"; lists.len()].join("\n"));
+        for (paragraph, list) in rich.paragraphs.iter_mut().zip(lists) {
+            paragraph.list = *list;
+        }
+        above_the_line(&rich)
+    };
+    let (none, number, bullet) = (List::None, List::Number, List::Bullet);
+    assert_eq!([text(&[none]), text(&[none, none, none]), text(&[none, number])], [1, 1, 1]);
+    assert_eq!([text(&[number, bullet, number, none]), text(&[bullet, bullet])], [3, 2]);
+    assert_eq!(above_the_line(&Rich::<String> { paragraphs: Vec::new() }), 0);
+}
+
 /// A note's wrap width saves when it sets one and reads back; a note with none saves no key, so an
 /// older drawing is the same bytes again; a width outside 1 to 5000 mm, or not a number, is refused
 /// (#25829).
@@ -406,6 +469,109 @@ fn a_notes_wrap_width_saves_and_an_older_note_has_none() {
     assert_eq!([width(json!(0.99)), width(json!(5000.5)), width(json!(-60.0))], [rule.clone(), rule.clone(), rule]);
     for hostile in [json!("60"), json!([60.0]), json!({})] {
         assert!(width(hostile.clone()).starts_with("damaged drawing: "), "{hostile}");
+    }
+}
+
+/// How a note's lines break (#27221) is saved only where its lines can differ for it: it wraps, and says
+/// Japanese or Chinese or reads a value that may be. A wrapped note saved before has none, breaks at spaces
+/// and saves the same bytes again.
+#[test]
+fn a_notes_line_breaks_save_only_where_they_matter() {
+    let (mut d, [on_sheet, ..]) = noted();
+    let at = d.notes.index_of(on_sheet).unwrap();
+    let id = ids::encode(on_sheet);
+    let field = Content(vec![Part::Field { source: Source::Component, key: "material".into(), format: Default::default() }]);
+    for (content, wrap_mm, saved) in [
+        (text("すべての角を面取りすること"), Some(30.0), Some("by_script")),
+        (text("すべての角を面取りすること"), None, None),
+        (text("Break all edges"), Some(30.0), None),
+        (field, Some(30.0), Some("by_script")),
+    ] {
+        let note_now = Arc::make_mut(d.notes.get_mut(at).unwrap());
+        (note_now.content, note_now.wrap_mm) = (content.into(), wrap_mm);
+        // As it was saved before: nothing about breaks, at spaces, and the same bytes again.
+        note_now.line_breaks = LineBreaks::AtSpaces;
+        let before = d.to_json().unwrap();
+        assert!(!before.contains("line_breaks"));
+        let read = Drawing::from_json(&before).unwrap();
+        assert!(read.notes.by_id(on_sheet).unwrap().line_breaks.is_at_spaces());
+        assert_eq!(read.to_json().unwrap(), before);
+        // As it is saved now.
+        Arc::make_mut(d.notes.get_mut(at).unwrap()).set_line_breaks();
+        let mut now = file(&d);
+        assert_eq!(note(&mut now, &id).get("line_breaks").and_then(Value::as_str), saved);
+        assert_eq!(Drawing::from_json(&d.to_json().unwrap()).unwrap(), d);
+    }
+    assert!(refused(&d, |v| note(v, &id)["line_breaks"] = json!("anywhere")).starts_with("damaged drawing: "));
+}
+
+/// N1: a note saved before styles (#27221), its text with line breaks and fields, reads back what it
+/// said and saves its content as it was; a styled note saves its paragraphs and reads back as saved;
+/// a broken styled content is refused, naming the note.
+#[test]
+fn a_notes_content_saves_as_before_unless_styled() {
+    let (d, [on_sheet, _, _]) = noted();
+    let id = ids::encode(on_sheet);
+    let older = json!([{"text": "Sheet "}, {"field": {"source": "sheet", "key": "number"}}, {"text": "\nof two\n"}]);
+    let mut v = file(&d);
+    note(&mut v, &id)["content"] = older.clone();
+    let read = Drawing::from_json(&v.to_string()).unwrap();
+    let content = &read.notes.by_id(on_sheet).unwrap().content;
+    assert!(content.is_unstyled());
+    assert_eq!(content.rich().paragraphs.len(), 3, "a paragraph a line");
+    let mut again = file(&read);
+    let saved = note(&mut again, &id)["content"].clone();
+    assert_eq!(
+        saved,
+        json!([{"text": "Sheet "}, {"field": {"source": "sheet", "key": "number", "format": {"unit": null, "decimals": null}}}, {"text": "\nof two\n"}])
+    );
+    // Styled: its paragraphs, and the same bytes again.
+    let styled = json!([{"runs": [{"content": {"text": "Break all edges"}, "style": {"bold": true, "underline": true}}], "align": "center"}]);
+    note(&mut v, &id)["content"] = styled.clone();
+    let read = Drawing::from_json(&v.to_string()).unwrap();
+    assert!(!read.notes.by_id(on_sheet).unwrap().content.is_unstyled());
+    assert_eq!(note(&mut file(&read), &id)["content"], styled);
+    assert_eq!(Drawing::from_json(&read.to_json().unwrap()).unwrap().to_json().unwrap(), read.to_json().unwrap());
+    // Broken: refused, naming the note.
+    let broken = |content: Value| refused(&d, |v| note(v, &id)["content"] = content);
+    assert_eq!(
+        broken(json!([{"runs": [{"content": {"text": "a\nb"}, "style": {"bold": true}}]}])),
+        format!("damaged drawing: note {id}: a run holds no line break: a break starts the next paragraph")
+    );
+    assert_eq!(broken(json!([{"runs": [], "align": "center"}])), format!("damaged drawing: note {id}: it has some text"));
+    assert!(broken(json!([{"runs": [{"content": {"text": "a"}, "style": {"blink": true}}]}])).starts_with("damaged drawing: "));
+}
+
+/// A drawing saved before notes had styles opens with a plain note of any number of lines, and saves it as it
+/// was: the limit on paragraphs is for styled text.
+#[test]
+fn a_plain_note_of_many_lines_still_reads() {
+    let (d, [on_sheet, _, _]) = noted();
+    let id = ids::encode(on_sheet);
+    let long = json!([{"text": vec!["x"; 300].join("\n")}]);
+    let mut v = file(&d);
+    note(&mut v, &id)["content"] = long.clone();
+    let read = Drawing::from_json(&v.to_string()).unwrap();
+    assert_eq!(read.notes.by_id(on_sheet).unwrap().content.rich().paragraphs.len(), 300);
+    assert_eq!(note(&mut file(&read), &id)["content"], long);
+    // One word of it styled: more paragraphs than styled text holds.
+    let mut lines: Vec<Value> = (0..300).map(|_| json!({"runs": [{"content": {"text": "x"}}]})).collect();
+    lines[7]["runs"][0]["style"] = json!({"bold": true});
+    let why = refused(&d, |v| note(v, &id)["content"] = json!(lines));
+    assert!(why.contains("at most 256 paragraphs"), "{why}");
+}
+
+/// A word's own text height is held to a note's.
+#[test]
+fn a_words_size_is_held_to_a_notes() {
+    let (d, [on_sheet, _, _]) = noted();
+    let id = ids::encode(on_sheet);
+    let with = |size: f64| refused(&d, |v| note(v, &id)["content"] = json!([{"runs": [{"content": {"text": "a"}, "style": {"size_mm": size}}]}]));
+    for size in [0.5, 7.0, 100.0] {
+        assert_eq!(with(size), "read", "{size}");
+    }
+    for size in [0.4, 100.5, 200.0] {
+        assert!(with(size).contains("text height is 0.5 to 100 mm"), "{size}: {}", with(size));
     }
 }
 

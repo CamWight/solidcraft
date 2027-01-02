@@ -65,7 +65,13 @@ impl ContentWidth {
     /// Width of a grid text cell showing `text` in full: the cell's own font and insets.
     pub fn cell_text(ui: &Ui, text: &str) -> f32 {
         let t = Tokens::get();
-        ui.painter().layout_no_wrap(text.to_owned(), super::grid::cell_font(), t.form_ink).size().x.ceil() + 2.0 * t.form_inset
+        ui.painter().layout_no_wrap(text.to_owned(), super::grid::cell_font(false), t.form_ink).size().x.ceil() + 2.0 * t.form_inset
+    }
+
+    /// [`Self::cell_text`] in a quiet grid ([`crate::Grid::quiet`]).
+    pub fn quiet_cell_text(ui: &Ui, text: &str) -> f32 {
+        let t = Tokens::get();
+        ui.painter().layout_no_wrap(text.to_owned(), super::grid::cell_font(true), t.form_ink).size().x.ceil() + 2.0 * t.form_inset
     }
 
     pub fn button(ui: &Ui, label: &str) -> f32 {

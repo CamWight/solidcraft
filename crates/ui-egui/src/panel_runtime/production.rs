@@ -105,7 +105,7 @@ impl Product {
             Self::RenderShots => app.preferences.render_shots_strip = open,
             Self::DrawingSheets => crate::drawing_workspace::set_sheets_visible(app, open),
             Self::DrawingInspector if !open && crate::drawing_workspace::inspector_visible(app) => {
-                crate::drawing_workspace::close_panel(app);
+                crate::drawing_workspace::drop_panel(app);
             }
             Self::DrawingInspector => {}
             Self::Bom if !open => app.bom = None,
@@ -296,6 +296,9 @@ impl Product {
         }
         if self == Self::DrawingInspector {
             presentation.title = crate::drawing_workspace::inspector_title(app).into();
+            if let Some(icon) = crate::drawing_workspace::inspector_icon(app) {
+                presentation.icon = icon.into();
+            }
         }
         if self == Self::Browser && crate::drawing_workspace::active(app) && app.session.drawing("drawing.inspect").is_ok() {
             presentation.status = Some(tr!(app, "ui.drawing_browser_one_drawing").into());

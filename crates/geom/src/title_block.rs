@@ -384,8 +384,9 @@ impl TitleBlock {
             }
             if let CellKind::Text(text) = &cell.kind {
                 text.content.validate().map_err(|cell::Invalid(message)| Invalid(message))?;
-                let row = text.content.0.iter().any(|part| matches!(part, Part::Field { source: Source::Row, .. }));
-                require(!row, "a title block's cells have no row to read")?;
+                let reads = |one: Source| text.content.0.iter().any(|part| matches!(part, Part::Field { source, .. } if *source == one));
+                require(!reads(Source::Row), "a title block's cells have no row to read")?;
+                require(!reads(Source::Callout), "a title block's cells have no hole or chamfer to read")?;
                 // A unit or decimals would be dropped: nothing applies them to a title block yet (#4867).
                 let formatted = text
                     .content

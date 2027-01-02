@@ -82,6 +82,18 @@ pub fn color_field_swatch(ui: &mut Ui, rgb: &mut [u8; 3], selected: bool, tip: &
     color_popup(ui, response, rgb, None, false).backing_on_hover_text(tip)
 }
 
+/// The same picker, opened by the caller under `anchor`, a button that does something else when it is clicked: a menu
+/// whose row asks for it. `open` opens it in this frame, and it stays until a click outside it. The response is
+/// marked changed when a colour was chosen.
+pub fn color_popover_under(ui: &mut Ui, anchor: &Response, rgb: &mut [u8; 3], mixed: bool, open: bool) -> Response {
+    let under = egui::Rect::from_min_size(anchor.rect.left_bottom(), vec2(0.0, 0.0));
+    let origin = ui.interact(under, anchor.id.with("color_popover"), Sense::hover());
+    if open {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&origin));
+    }
+    color_popup(ui, origin, rgb, None, mixed)
+}
+
 fn color_field_inner(ui: &mut Ui, rgb: &mut [u8; 3], opacity: Option<&mut f64>, mixed: bool) -> Response {
     let t = Tokens::get();
     let (rect, response) = ui.allocate_exact_size(vec2(t.control_height + t.space_6, t.control_height), Sense::click());

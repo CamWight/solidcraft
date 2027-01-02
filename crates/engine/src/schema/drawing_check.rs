@@ -57,6 +57,8 @@ pub enum FindingKind {
     InvalidFrame,
     /// A datum feature whose letters another datum feature has too.
     DuplicateDatum,
+    /// A callout of a hole or a chamfer whose typed text leaves out something its hole or chamfer has.
+    LeftOut,
     /// A title block's mass or material, or a parts list's quantity, mass or material, that is the active
     /// configuration's while every view on the sheet shows another one, where it differs.
     OtherConfiguration,
@@ -82,6 +84,7 @@ impl FindingKind {
         FindingKind::MissingDatum,
         FindingKind::InvalidFrame,
         FindingKind::DuplicateDatum,
+        FindingKind::LeftOut,
         FindingKind::OtherConfiguration,
     ];
 }

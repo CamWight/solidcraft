@@ -80,7 +80,8 @@ struct DragStart {
 /// The egui id of the handles' drag.
 pub(crate) const TRIAD_ID: &str = "sc_capture_triad";
 
-fn dof_label(name: &str) -> &'static str {
+/// The label of a joint value by its name ([`solidcraft_engine::doc::joints::JointKind::dofs`]).
+pub(crate) fn dof_label(name: &str) -> &'static str {
     match name {
         "angle" => "ui.angle",
         "distance" => "ui.distance",

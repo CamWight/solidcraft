@@ -1,4 +1,4 @@
-//! Character policies for single-line drawing annotations.
+//! Character policies for single-line drawing annotations, and which characters are marks on another.
 //!
 //! Callers impose their own length and surrounding-whitespace rules.
 
@@ -65,9 +65,14 @@ fn kind(c: char) -> Kind {
         | Gc::CurrencySymbol
         | Gc::ModifierSymbol
         | Gc::OtherSymbol => Kind::Base,
-        Gc::NonspacingMark | Gc::SpacingMark | Gc::EnclosingMark => Kind::Mark,
+        _ if is_mark(c) => Kind::Mark,
         _ => Kind::Refused,
     }
+}
+
+/// Whether `c` is written on or round the character before it: an accent, a vowel point or a vowel sign.
+pub fn is_mark(c: char) -> bool {
+    matches!(get_general_category(c), Gc::NonspacingMark | Gc::SpacingMark | Gc::EnclosingMark)
 }
 
 /// Letters, marks and symbols that draw nothing: the default-ignorable code points outside
@@ -90,7 +95,19 @@ fn invisible(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_plain_line;
+    use super::{is_mark, is_plain_line};
+
+    /// An accent, a Hebrew point, a Hindi vowel sign beside its letter and a ring round it are marks; what they
+    /// stand on, a joiner and a space are not.
+    #[test]
+    fn a_mark_is_told_from_the_letter_it_is_on() {
+        for mark in ['\u{301}', '\u{5c1}', '\u{93f}', '\u{20dd}'] {
+            assert!(is_mark(mark), "{mark:?}");
+        }
+        for other in ['e', '\u{5e9}', '\u{915}', '\u{200d}', ' '] {
+            assert!(!is_mark(other), "{other:?}");
+        }
+    }
 
     #[test]
     fn invisible_direction_marks_and_bom_are_rejected() {

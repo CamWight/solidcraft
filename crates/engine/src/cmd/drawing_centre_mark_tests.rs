@@ -910,10 +910,17 @@ fn a_pitch_circle_draws_two_chain_half_circles_and_a_radial_line_per_hole() {
     assert_eq!(radial.len(), 4, "{radial:?}");
     let first = (radial[0].0 + radial[0].1) * 0.5 - *center;
     assert!(same(*start, first.y.det_atan2(first.x) - FRAC_PI_2), "split a quarter turn before the first hole: {round:?} {first:?}");
-    for (a, b) in radial {
+    for &(a, b) in &radial {
         // 2 x (hole radius 4 + overshoot 2), along the line from the circle's centre.
         assert!((a.dist(b) - 12.0).abs() < 1e-9, "{a:?} {b:?}");
         assert!((b - a).cross(a - *center).abs() < 1e-6 * a.dist(*center), "radial: {a:?} {b:?} about {center:?}");
+    }
+    // The sheet's grips are on the outer end of each radial line, in the holes' order (#38701).
+    let state = scene.centres.iter().find(|state| state.object == id).unwrap_or_else(|| panic!("no ends: {:?}", scene.centres));
+    assert_eq!(state.ends.len(), 4);
+    for (end, (inner, outer)) in state.ends.iter().zip(&radial) {
+        assert!(end.key == "hole" && end.end_mm.dist(*outer) < 1e-9 && end.from_mm.dist(*inner) < 1e-9, "{end:?} {inner:?} {outer:?}");
+        assert!(end.end_mm.dist(*center) > end.from_mm.dist(*center), "outwards: {end:?}");
     }
     let drawing = ids::encode(s.drawing("test").unwrap().id);
     let deleted = run(&mut s, "selection.delete", json!({"items": [{"type": "drawing", "drawing": drawing, "object": circle}]}));
@@ -1082,6 +1089,8 @@ fn a_pitch_circle_dimension_reads_its_diameter_as_a_pcd() {
     let refused = s.execute(DIMENSION_EDIT, &direction).unwrap_err().to_string();
     assert!(refused.contains("a pitch circle's dimension has only `diameter`"), "{refused}");
     assert!(s.execute("drawing.center_style.set", &json!({"pitch_text": "{count} PCD"})).is_err(), "a text a dimension can't show");
+    let why = s.execute("drawing.center_style.set", &json!({"pitch_text": "{qty}x {value} PCD"})).unwrap_err().to_string();
+    assert!(why.contains("can't show `{qty}`"), "the text itself is refused, not each dimension after it: {why}");
     assert_eq!(s.drawing("test").unwrap().to_json().unwrap(), before, "a refusal changes nothing");
 }
 

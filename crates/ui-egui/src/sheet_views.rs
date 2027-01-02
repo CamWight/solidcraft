@@ -103,6 +103,10 @@ pub(crate) fn focus(app: &mut SolveApp, view: &DesignView) -> Result<(), String>
     if view.kind != ViewKind::Sheet {
         return Ok(());
     }
+    // What is typed in a note's window is saved in the note's own drawing, before another one is open.
+    if Some(resolve(app, view.subject.as_deref())?.0) != app.session.open_drawing {
+        crate::drawing_workspace::keep_typed(app);
+    }
     bind(app, view)?;
     crate::drawing_workspace::focus_sheet_selection(app);
     Ok(())

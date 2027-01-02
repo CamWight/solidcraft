@@ -78,8 +78,8 @@ pub struct CalloutParams {
     /// else `en`.
     #[serde(default)]
     pub language: Option<String>,
-    /// Where the count of holes alike goes: `before` (the default, `2× ⌀6 THRU`) or `after`
-    /// (`⌀6 THRU (x2)`).
+    /// Where the count of holes alike goes: `before` (the default, `2× ⌀6 THRU`), `after`
+    /// (`⌀6 THRU (x2)`) or `none` (`⌀6 THRU`).
     #[serde(default)]
     pub count: CountPlaceParam,
 }
@@ -93,6 +93,9 @@ pub enum CountPlaceParam {
     Before,
     /// After its first line: `⌀6 THRU (x2)`.
     After,
+    /// Not written: `⌀6 THRU`.
+    #[serde(rename = "none")]
+    Omitted,
 }
 
 impl From<CountPlaceParam> for doc::CountPlace {
@@ -100,6 +103,7 @@ impl From<CountPlaceParam> for doc::CountPlace {
         match count {
             CountPlaceParam::Before => doc::CountPlace::Before,
             CountPlaceParam::After => doc::CountPlace::After,
+            CountPlaceParam::Omitted => doc::CountPlace::Omitted,
         }
     }
 }
@@ -163,7 +167,8 @@ pub struct CalloutValues {
     /// one does (same diameter, through or blind to the same depth below their own start face).
     pub count: usize,
     /// How many copies read otherwise (another diameter, through where this is blind, blind to
-    /// another depth): not in `count`. Absent when none.
+    /// another depth), and how many of the feature's holes have another thread on their wall, or
+    /// none: not in `count`. Absent when none.
     #[serde(skip_serializing_if = "is_zero")]
     pub unlike: usize,
     /// The drilled diameter (for a tapped hole, the tap drill).
